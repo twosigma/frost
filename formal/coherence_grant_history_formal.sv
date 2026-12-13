@@ -89,10 +89,9 @@ module coherence_grant_history_formal #(
   logic ready, ready_q, pending, done, fatal;
   logic sc_ready, sc_result, sc_success, sc_error, sc_done;
   logic [2:0] dma_phase_q;
-  logic [4:0] sc_age_q;
   logic sc_seen_q, absorbed_q, withdrawn_q, dma_returned_q, sc_written_q;
   logic held_offer_seen_q;
-  wire sc_history_complete = dma_returned_q && sc_seen_q && sc_written_q &&
+  wire sc_history_complete = dma_returned_q && dma_phase_q == 6 && sc_seen_q && sc_written_q &&
       absorbed_q && held_offer_seen_q && (LINK_STAGES == 0 || withdrawn_q);
   logic [1:0] held_offer_pending_q;
   coh_w_t outgoing_write;
@@ -226,7 +225,6 @@ module coherence_grant_history_formal #(
       pair_reference_q <= 0;
       dma_phase_q <= 0;
       dma_completion_q <= '0;
-      sc_age_q <= 0;
       sc_seen_q <= 0;
       absorbed_q <= 0;
       withdrawn_q <= 0;
@@ -324,7 +322,10 @@ module coherence_grant_history_formal #(
             dma_completion_q.status <= coherence_pkg::Consumed;
             dma_phase_q <= 3;
           end
-          3: if (sc_seen_q && sc_age_q >= 5 + LINK_STAGES) dma_phase_q <= 4;
+          // The snapshot hands off sector order at its result but still blocks
+          // W until Release. Hold Done until the SC probe reaches the hart so
+          // a queued SC cannot lose the dirty offer to an ordinary writeback.
+          3: if (sc_seen_q && cluster.hart.i_p_valid && cluster.hart.o_p_ready) dma_phase_q <= 4;
           4: if (dma_c_ready) dma_phase_q <= 5;
           5: if (dma_u_valid) dma_phase_q <= 6;
           default: begin
@@ -362,7 +363,6 @@ module coherence_grant_history_formal #(
           default: begin
           end
         endcase
-        if (sc_seen_q && !(&sc_age_q)) sc_age_q <= sc_age_q + 1'b1;
         if (sc_result) p_history_sc_success : assert (sc_success && !sc_error);
         if (cluster.hart.active && cluster.hart.phase_q == 7 && cluster.hart.absorb_go)
           absorbed_q <= 1;

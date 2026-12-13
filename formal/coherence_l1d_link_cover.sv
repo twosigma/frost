@@ -93,7 +93,6 @@ module coherence_l1d_link_cover #(
   wire cover_idle = store_credit_q && o_sc_ready && !o_pending_store && !o_atomic_live;
   wire [5:0] dma_overlap = 6'd10 + 6'(LINK_STAGES);
   wire [5:0] case1_rel = 6'(LINK_STAGES);
-  wire [5:0] case2_rel = 6'd5 + 6'(LINK_STAGES);
   wire [5:0] case3_rel = 6'd18 + 6'(5 * LINK_STAGES);
 
   always_ff @(posedge i_clk) begin
@@ -265,8 +264,11 @@ module coherence_l1d_link_cover #(
             c_res_valid = 1'b1;
             c_res_addr  = cover_case_q == 3'd3 ? 8'h20 : 8'h40;
             if (cover_case_q == 3'd1) c_dma_c_valid = cover_wait_q >= case1_rel;
-            else if (cover_case_q == 3'd2) c_dma_c_valid = cover_wait_q >= case2_rel;
-            else c_dma_c_valid = cover_wait_q >= case3_rel;
+            else if (cover_case_q == 3'd2) begin
+              // The DMA result lets SC proceed, but Release unblocks ordinary W.
+              // Hold Done until the hart accepts the SC probe to force absorption.
+              c_dma_c_valid = dut.l1d_p_valid && dut.l1d_p_ready;
+            end else c_dma_c_valid = cover_wait_q >= case3_rel;
           end
         endcase
       end

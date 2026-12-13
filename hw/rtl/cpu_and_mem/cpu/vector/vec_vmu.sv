@@ -34,11 +34,13 @@
       registered write-port flops (preserving undisturbed prestart, masked-off,
       and tail bytes).
     - A response error on a retired command or Case-C partial Page-0 raises
-      a sticky hart fatal error with no VRF write. A checked run-sector load
-      reports o_run_error with o_done, without writing that sector's bytes.
+      a sticky hart fatal error and suppresses further VRF writes. A
+      head-executed run reports o_run_error with o_done after draining its
+      requests. A split load waits for both responses before writing either part.
 
-  i_run_sector identifies an isolated head-executed load of one checked
-  sector. i_stride2 selects its stride-8 word layout: four fixed word muxes
+  i_run_sector identifies the sectors of one isolated run command: a load
+  or store of one element or segment field (at most two sectors), or a load
+  group within one sector. i_stride2 selects the stride-8 layout: four word muxes
   compact the response before ordinary contiguous writeback. The descriptor
   still names architectural element indices and their active mask. A cancelled
   run drops an unissued sector, drains an issued response, and inhibits further
@@ -160,6 +162,8 @@ module vec_vmu #(
     output logic                 o_idle_next,
     output logic                 o_done,
     output logic                 o_run_error,
+    // Valid only with o_run_error. Only the upper sector failed.
+    output logic                 o_run_error_upper,
     output logic                 o_vmt_done_valid,
     output logic [  VmtIdxW-1:0] o_vmt_done_idx,
     // Register ownership of live commands
@@ -460,6 +464,14 @@ module vec_vmu #(
     end
   end
 
+  // A checked command runs alone and fits in the existing slots. Keep
+  // both halves of a split field there until all responses have arrived.
+  // Spans can exceed the slot count and keep streaming writeback.
+  logic response_sector_q, run_pending, run_error_upper_q;
+  assign run_pending = response_sector_q && ((|ctx_issuing_q) || (|(buf_valid_q & ~buf_ready_q)));
+  logic [NumCtx-1:0] discard_load;
+  assign discard_load = ctx_cancel_now | ctx_error_q;
+
   // Load-writeback slot selection & beat alignment
   logic wb_pick_valid;
   logic [SlotBits-1:0] wb_pick_slot;
@@ -467,7 +479,8 @@ module vec_vmu #(
     wb_pick_valid = 1'b0;
     wb_pick_slot  = '0;
     for (int s = 0; s < NumSlots; s++) begin
-      if (!wb_pick_valid && buf_valid_q[s] && buf_ready_q[s] && !ctx_cancel_now[buf_ctx_q[s]]) begin
+      if (!wb_pick_valid && buf_valid_q[s] && buf_ready_q[s] &&
+          !run_pending && !discard_load[buf_ctx_q[s]]) begin
         wb_pick_valid = 1'b1;
         wb_pick_slot  = SlotBits'(s);
       end
@@ -498,8 +511,6 @@ module vec_vmu #(
   logic resp_error_now;
   // Checked sectors run alone. Every outstanding identity therefore has
   // the last accepted command's class, even while a different command waits.
-  logic response_sector_q;
-
   assign resp_id_rel    = i_lc_resp_id - LineIdBits'(LineIdBase);
   assign resp_slot      = resp_id_rel[SlotBits-1:0];
   assign resp_error_now = i_lc_resp_valid && i_lc_resp_error && !response_sector_q;
@@ -581,7 +592,7 @@ module vec_vmu #(
   logic fatal_now, capture_last;
   assign fatal_now = i_fatal_stop || resp_error_now || fatal_q;
   assign capture_last = !fatal_now && (issue_state_q == VMU_ACTIVE) &&
-      ((l_skip && l_last_q) || (g_last_cap && g_last_q));
+      (ctx_cancel_now[iss_ctx_q] || (l_skip && l_last_q) || (g_last_cap && g_last_q));
 
   // The record completes once it owns no identity, after any context that
   // completes on the same edge (one completion per cycle).
@@ -710,7 +721,7 @@ module vec_vmu #(
   // Sample the command while idle and the context fields while free, so
   // acceptance controls only ownership. The accepting edge captures the
   // same descriptor as the ownership flags, including an immediate launch.
-  // A checked sector retains its coordinates until the next acceptance.
+  // A checked run retains its coordinates until the next acceptance.
   always_ff @(posedge i_clk) begin
     if ((issue_state_q == VMU_IDLE) && (!response_sector_q || cmd_accept)) begin
       ppn0_q <= i_ppn0;
@@ -844,9 +855,15 @@ module vec_vmu #(
         ctx_cancel_q <= ctx_cancel_now;
         // 1. The response data takes one indexed write, preserving RAM inference.
         if (i_lc_resp_valid) begin
-          if (buf_sector_any[resp_slot] && i_lc_resp_error)
+          if (buf_sector_any[resp_slot] && i_lc_resp_error) begin
             ctx_error_q[buf_ctx_any[resp_slot]] <= 1'b1;
-          if (buf_store_any[resp_slot] || ctx_cancel_now[buf_ctx_any[resp_slot]] ||
+            // A checked field spans at most two adjacent sectors. Bit 5
+            // toggles even across pages. A second error always selects
+            // the lower part, regardless of response order.
+            run_error_upper_q <= !ctx_error_q[buf_ctx_any[resp_slot]] &&
+                (buf_pa_q[resp_slot][5] != page_offset_q[5]);
+          end
+          if (buf_store_any[resp_slot] || discard_load[buf_ctx_any[resp_slot]] ||
               (buf_sector_any[resp_slot] && i_lc_resp_error)) begin
             buf_valid_q[resp_slot] <= 1'b0;
             buf_ready_q[resp_slot] <= 1'b0;
@@ -856,7 +873,7 @@ module vec_vmu #(
           end
         end
         for (int s = 0; s < NumSlots; s++) begin
-          if (buf_valid_q[s] && buf_ready_q[s] && ctx_cancel_now[buf_ctx_q[s]]) begin
+          if (buf_valid_q[s] && buf_ready_q[s] && discard_load[buf_ctx_q[s]]) begin
             buf_valid_q[s] <= 1'b0;
             buf_ready_q[s] <= 1'b0;
           end
@@ -926,9 +943,15 @@ module vec_vmu #(
         rec_busy_q <= move_any || (rec_busy_q && !rec_done_q);
 
         // 5. Pipelined sector issue (A -> M -> L -> G). A cancelled
-        // checked load drops every unallocated stage; accepted requests drain.
+        // run drops every unallocated stage. Accepted requests drain.
         if ((issue_state_q == VMU_ACTIVE) && ctx_cancel_now[iss_ctx_q]) begin
           ctx_issuing_q[iss_ctx_q] <= 1'b0;
+          ctx_captured_q[iss_ctx_q] <= 1'b1;
+          ctx_store_report_q[iss_ctx_q] <= 1'b0;
+          g_valid_q <= 1'b0;
+          g_rd_valid_q <= 1'b0;
+          g_cap_valid_q <= 1'b0;
+          g_last_cap_q <= 1'b0;
           issue_state_q <= VMU_IDLE;
           a_valid_q <= 1'b0;
           m_valid_q <= 1'b0;
@@ -957,7 +980,7 @@ module vec_vmu #(
             buf_ready_q[alloc_ptr_q]   <= 1'b0;
             buf_ctx_q[alloc_ptr_q]     <= iss_ctx_q;
             buf_store_q[alloc_ptr_q]   <= 1'b1;
-            buf_sector_q[alloc_ptr_q]  <= 1'b0;
+            buf_sector_q[alloc_ptr_q]  <= ctx_sector_q[iss_ctx_q];
             buf_stride2_q[alloc_ptr_q] <= 1'b0;
             buf_rec_q[alloc_ptr_q]     <= move_cap && !(|move_def);
             buf_pa_q[alloc_ptr_q]      <= st_sec_pa_q;
@@ -1167,6 +1190,7 @@ module vec_vmu #(
   assign o_vmt_done_valid = o_done && (rec_done_q || ctx_free_vmt_q[done_ctx]);
   assign o_vmt_done_idx = rec_done_q ? rec_vmt_idx_q : ctx_vmt_idx_q[done_ctx];
   assign o_run_error = o_done && !rec_done_q && ctx_error_q[done_ctx] && !ctx_cancel_now[done_ctx];
+  assign o_run_error_upper = run_error_upper_q;
 
   always_comb begin
     o_load_mask  = 32'd0;
@@ -1236,7 +1260,7 @@ module vec_vmu #(
   always @(posedge i_clk) cmd_hold_q <= cmd_hold;
   // The reported masks as the context flags define them, and as the kept
   // masks and the accepted command predicted them a cycle earlier. A command
-  // accepted on the edge of a response error or fatal stop is dropped (the
+  // accepted on the edge of a fatal response or external stop is dropped (the
   // unit enters VMU_FATAL), so it adds nothing to the prediction.
   logic [31:0] ref_load_mask, ref_store_mask, next_load_mask_q, next_store_mask_q;
   always @(posedge i_clk) begin
@@ -1276,8 +1300,9 @@ module vec_vmu #(
       assert (!i_cmd_valid || ((i_row_count == 16'd1) && (i_row_stride == 64'd0)));
       assert (!cmd_accept || !i_stride2 || (i_run_sector && (i_eew_log2 == 2'd2)));
       assert (!cmd_accept || !i_run_sector ||
-              (!i_is_store && !i_free_vmt_on_done && unit_empty &&
-               (cmd_p0_start[13:5] == cmd_p0_end[13:5])));
+              (!i_free_vmt_on_done && unit_empty &&
+               ((!i_stride2 && i_first_elem == i_last_elem) ||
+                (!i_is_store && cmd_p0_start[13:5] == cmd_p0_end[13:5]))));
       // A presented command holds still until the unit takes it: the
       // registered ordering check is made from the command a cycle earlier.
       assert (!(cmd_seen_q && i_cmd_valid) || (cmd_hold == cmd_hold_q));

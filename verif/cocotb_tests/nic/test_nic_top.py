@@ -21,11 +21,13 @@ nic_mac_10g's raw loopback or the independent net10g 64b/66b wire model.
 
 RAW_LOOPBACK=1 uses aligned TX and RX clocks. RAW_LOOPBACK=0 runs the
 unrelated-clock case, reports no shared clock in PHY_STATUS, and exchanges
-frames in both directions over the wire.
+frames in both directions over the wire. The wire receiver also checks
+that a failed TX payload read drops the frame.
 """
 
 import random
 from collections import deque
+from dataclasses import dataclass
 from typing import Any
 
 import cocotb
@@ -90,6 +92,7 @@ CNT_RX_FRAMES, CNT_RX_BYTES, CNT_RX_FILTERED, CNT_TX_FRAMES, CNT_TX_BYTES = (
     6,
     7,
 )
+CNT_RX_DESC_ERR, CNT_TX_DESC_ERR = 4, 8
 CNT_RX_MAC_OVERFLOW, CNT_RX_MAC_BAD_FRAME, CNT_RX_MAC_BAD_FCS = 10, 11, 12
 CNT_TX_ABORTED, CNT_TX_MAC_DROP = 9, 14
 CNT_RX_MAC_OVERFLOW_NO_DESC = 25
@@ -97,7 +100,7 @@ CNT_RX_MAC_OVERFLOW_NO_DESC = 25
 RX_RING, TX_RING = 0x8010_0000, 0x8011_0000
 RX_SIZE_LOG2, TX_SIZE_LOG2 = 4, 4
 RX_BUF, TX_BUF = 0x8020_0000, 0x8030_0000
-SLVERR = 2
+SLVERR, DECERR = 2, 3
 STATION = bytes([0x02, 0x11, 0x22, 0x33, 0x44, 0x55])
 OTHER = bytes([0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE])
 BROADCAST = bytes([0xFF] * 6)
@@ -120,37 +123,74 @@ def _raw_loopback_built() -> bool:
 RAW_LOOPBACK = _raw_loopback_built()
 
 
+@dataclass
+class _AxiResponse:
+    """One line request and its pending or accepted response."""
+
+    delay: int
+    channel: str
+    xid: int
+    resp: int
+    addr: int
+    data: int
+    strb: int = 0
+
+
 class _AxiPort:
     """The NIC's DMA AXI4 master's slave: a memory, gaps, reordered responses.
 
     Like the coherent port behind the bridge it holds at most three requests
     at once. It answers each single-beat line burst after 2 to 10 cycles, in
     any order across ids, and checks the burst forms the NIC must use. A
-    burst to a line in one of error_ranges ([start, end) pairs) is answered
-    SLVERR: a failed read returns zeros and a failed write leaves memory
-    unchanged.
+    burst in error_ranges ([start, end) pairs) gets error_resp (default
+    SLVERR). With single_shot each range fails only its first access.
+    Failed reads return error_rdata (default zero) and failed writes leave
+    memory unchanged. hold_b delays new B offers without blocking reads.
     """
 
     def __init__(self, dut: Any, mem: Memory, seed: int) -> None:
         self.dut = dut
         self.mem = mem
         self.rng = random.Random(seed)
-        self.pending: list[list[Any]] = []  # [cycles left, "b" or "r", id, rdata]
+        self.pending: list[_AxiResponse] = []
         self.requests = 0
         self.writes = 0
         self.seen_addrs: list[int] = []
         self.error_ranges: list[tuple[int, int]] = []
+        self.single_shot = False
+        self.error_resp = SLVERR
+        self.error_rdata = 0
+        self.hold_b = False
+        self.trace: list[_AxiResponse] | None = None
         self.allocating_ranges = [
             (ring, ring + 32 * (1 << size))
             for ring, size in ((RX_RING, RX_SIZE_LOG2), (TX_RING, TX_SIZE_LOG2))
         ]
         self._aw: list[tuple[int, int]] = []  # accepted AWs waiting for W: (id, addr)
-        self._b: list[Any] | None = None
-        self._r: list[Any] | None = None
+        self._b: _AxiResponse | None = None
+        self._r: _AxiResponse | None = None
         self._task = cocotb.start_soon(self._run())
 
-    def _fails(self, addr: int) -> bool:
-        return any(start <= addr < end for start, end in self.error_ranges)
+    def _response(self, addr: int) -> int:
+        for i, (start, end) in enumerate(self.error_ranges):
+            if start <= addr < end:
+                if self.single_shot:
+                    self.error_ranges.pop(i)
+                return self.error_resp
+        return 0
+
+    def _record(self, entry: _AxiResponse) -> None:
+        if self.trace is not None:
+            self.trace.append(entry)
+            self.dut._log.info(
+                "AXI %s id=%d line=%#x resp=%d strb=%08x data=%064x",
+                entry.channel.upper(),
+                entry.xid,
+                entry.addr,
+                entry.resp,
+                entry.strb,
+                entry.data,
+            )
 
     def _check_form(self, addr: int, length: int, size: int, burst: int) -> None:
         dut = self.dut
@@ -172,23 +212,27 @@ class _AxiPort:
             await FallingEdge(dut.i_clk)
             rng = self.rng
             for entry in self.pending:
-                entry[0] -= 1
+                entry.delay -= 1
             for kind in ("b", "r"):
+                if kind == "b" and self.hold_b:
+                    continue
                 if getattr(self, "_" + kind) is None:
-                    due = [e for e in self.pending if e[0] <= 0 and e[1] == kind]
+                    due = [
+                        e for e in self.pending if e.delay <= 0 and e.channel == kind
+                    ]
                     if due:
                         entry = rng.choice(due)
                         self.pending.remove(entry)
                         setattr(self, "_" + kind, entry)
             dut.i_dma_axi_bvalid.value = int(self._b is not None)
             if self._b is not None:
-                dut.i_dma_axi_bid.value = self._b[2]
-                dut.i_dma_axi_bresp.value = self._b[3]
+                dut.i_dma_axi_bid.value = self._b.xid
+                dut.i_dma_axi_bresp.value = self._b.resp
             dut.i_dma_axi_rvalid.value = int(self._r is not None)
             if self._r is not None:
-                dut.i_dma_axi_rid.value = self._r[2]
-                dut.i_dma_axi_rdata.value = self._r[3]
-                dut.i_dma_axi_rresp.value = self._r[4]
+                dut.i_dma_axi_rid.value = self._r.xid
+                dut.i_dma_axi_rdata.value = self._r.data
+                dut.i_dma_axi_rresp.value = self._r.resp
                 dut.i_dma_axi_rlast.value = 1
             room = len(self.pending) + len(self._aw) < 3
             awready = room and rng.random() >= 0.15
@@ -207,8 +251,10 @@ class _AxiPort:
                         15 if allocating else 3
                     )
             if self._b is not None and int(dut.o_dma_axi_bready.value):
+                self._record(self._b)
                 self._b = None
             if self._r is not None and int(dut.o_dma_axi_rready.value):
+                self._record(self._r)
                 self._r = None
             if awready and int(dut.o_dma_axi_awvalid.value):
                 addr = int(dut.o_dma_axi_awaddr.value)
@@ -224,15 +270,15 @@ class _AxiPort:
                 assert int(dut.o_dma_axi_wlast.value) == 1
                 wdata = int(dut.o_dma_axi_wdata.value)
                 wstrb = int(dut.o_dma_axi_wstrb.value)
-                fails = self._fails(addr)
+                resp = self._response(addr)
                 for b in range(LINE):
-                    if (wstrb >> b) & 1 and not fails:
+                    if (wstrb >> b) & 1 and not resp:
                         self.mem.write(addr + b, (wdata >> (8 * b)) & 0xFF)
                 self.writes += 1
                 self.requests += 1
                 self.seen_addrs.append(addr)
                 self.pending.append(
-                    [rng.randint(2, 10), "b", wid, SLVERR if fails else 0]
+                    _AxiResponse(rng.randint(2, 10), "b", wid, resp, addr, wdata, wstrb)
                 )
             if arready and int(dut.o_dma_axi_arvalid.value):
                 addr = int(dut.o_dma_axi_araddr.value)
@@ -244,16 +290,17 @@ class _AxiPort:
                 )
                 self.requests += 1
                 self.seen_addrs.append(addr)
-                resp = SLVERR if self._fails(addr) else 0
-                rdata = 0 if resp else self.mem.read_line(addr)
+                resp = self._response(addr)
+                rdata = self.error_rdata if resp else self.mem.read_line(addr)
                 self.pending.append(
-                    [
+                    _AxiResponse(
                         rng.randint(2, 10),
                         "r",
                         int(dut.o_dma_axi_arid.value),
-                        rdata,
                         resp,
-                    ]
+                        addr,
+                        rdata,
+                    )
                 )
 
     def stop(self) -> None:
@@ -909,9 +956,8 @@ async def test_wire_rx_filter_and_tx_capture(dut: Any) -> None:
 async def test_dma_error_responses(dut: Any) -> None:
     """SLVERR on a buffer read or write fails the descriptor it serves.
 
-    A TX frame whose buffer reads fail still leaves with the zeros those reads
-    returned, so its destination address is filtered; the frames around the
-    failures are delivered intact.
+    The MAC drops the failed TX frame. The frames around both failures
+    are delivered intact.
     """
     nic = await _start(dut, 6, loopback=True)
     await nic.program_rings()
@@ -928,6 +974,8 @@ async def test_dma_error_responses(dut: Any) -> None:
     for i, f in enumerate((frames[0], frames[2])):
         assert await nic.wait_done(RX_RING, i) == DONE | len(f)
         assert nic.rx_frame(i) == f, f"RX frame {i} differs"
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_FILTERED) == 0
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_DESC_ERR) == 1
     # RX descriptor 2's buffer writes fail.
     nic.port.error_ranges = [(RX_BUF + 0x8000, RX_BUF + 0xC000)]
     more = [nic.frame(n) for n in (400, 500)]
@@ -937,11 +985,67 @@ async def test_dma_error_responses(dut: Any) -> None:
     assert s & (DONE | ERR) == DONE | ERR, hex(s)
     assert await nic.wait_done(RX_RING, 3) == DONE | len(more[1])
     assert nic.rx_frame(3) == more[1]
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_DESC_ERR) == 1
     assert (
         desc_status(nic.mem, TX_RING, 3) == DONE
         and desc_status(nic.mem, TX_RING, 4) == DONE
     )
     nic.stop()
+
+
+async def _tx_line_on_wire(dut: Any, fail: bool) -> None:
+    nic = await _start(dut, seed=69, loopback=False)
+    await nic.program_rings()
+    await nic.wr(CTRL, CTRL_TX_EN)
+    await nic.wait_carrier()
+    await nic.wr(IRQ_STATUS, 0x1F)
+    await nic.wr(IRQ_MASK, IRQ_TX | IRQ_DESC_ERR)
+
+    # Keep the Ethernet header and final line intact. Only the failed AXI
+    # response supplies the marker sequence.
+    frame = STATION + OTHER + b"\x88\xb5" + bytes(range(82))
+    marker = bytes(range(0xC0, 0xE0))
+    nic.mem.write_bytes(TX_BUF, frame)
+    post_desc(nic.mem, TX_RING, 0, TX_BUF, len(frame) | FIRST | LAST)
+    nic.port.trace = []
+    if fail:
+        nic.port.error_ranges.append((TX_BUF + LINE, TX_BUF + 2 * LINE))
+        nic.port.single_shot = True
+        nic.port.error_rdata = int.from_bytes(marker, "little")
+    await nic.wr(TX_TAIL, 1)
+    status = await nic.wait_done(TX_RING, 0)
+    await nic.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    await nic.cycles(1000)  # Allow the MAC to drain even if it discards the frame.
+    irq = await nic.rd(IRQ_STATUS)
+    errors = await nic.rd64(COUNTERS + 8 * CNT_TX_DESC_ERR)
+    frames = nic.wire.frames
+    nic.stop()
+    dut._log.info(
+        "TX status=%08x IRQ_STATUS=%02x TX_DESC_ERR=%d wire=%s",
+        status,
+        irq,
+        errors,
+        [f.hex() for f in frames],
+    )
+    assert [(e.channel, e.addr, e.resp, e.data) for e in nic.port.trace if e.resp] == (
+        [("r", TX_BUF + LINE, SLVERR, int.from_bytes(marker, "little"))] if fail else []
+    )
+    assert status == DONE | (ERR if fail else 0)
+    assert irq == IRQ_TX | (IRQ_DESC_ERR if fail else 0)
+    assert int(dut.o_irq.value) == 1 and errors == int(fail)
+    assert frames == ([] if fail else [frame])
+
+
+@cocotb.test()
+async def test_tx_good_payload_reaches_wire(dut: Any) -> None:
+    """All three lines of a successful DMA read reach the wire intact."""
+    await _tx_line_on_wire(dut, fail=False)
+
+
+@cocotb.test()
+async def test_tx_drops_frame_on_failed_payload_read(dut: Any) -> None:
+    """A failed middle line must not be transmitted as valid frame data."""
+    await _tx_line_on_wire(dut, fail=True)
 
 
 @cocotb.skipif(not RAW_LOOPBACK, reason="needs the raw loopback")

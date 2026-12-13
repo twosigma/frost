@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Normal read-cache ordering, SQ exclusion and committed-store updates."""
+"""Normal read-cache ordering, SQ exclusion, rejected SCs and store updates."""
 
 from typing import Any
 import cocotb
@@ -32,6 +32,37 @@ from .lq_model import (
     MEM_SIZE_DOUBLE,
     load_unit_model,
 )
+
+
+@cocotb.test()
+async def rejected_sc_invalidates_only_its_dword(dut: Any) -> None:
+    """Invalidate a hashed dword on port 2 and keep its neighbor hot."""
+    interface, model = await setup(dut)
+    for addr, data in ((0x5010, 0x1234), (0x5018, 0x5678)):
+        interface.drive_cache_invalidate(addr)
+        dut.i_cache_store_data.value = data
+        dut.i_cache_store_strb.value = 0xFF
+        await interface.step()
+    interface.clear_cache_invalidate()
+    dut.i_cache_store_strb.value = 0
+    await interface.step()
+    dut.i_sc_fault_addr.value = 0x5018
+    dut.i_sc_fault_valid.value = 1
+    await interface.step()
+    dut.i_sc_fault_valid.value = 0
+
+    await alloc_and_addr(interface, model, 1, 0x5010, size=MEM_SIZE_WORD)
+    interface.drive_sq_all_older_known(True)
+    interface.drive_sq_forward(match=False, can_forward=False)
+    result = await wait_for_fu_complete(interface, max_cycles=16)
+    assert result.valid and result.tag == 1 and result.value == 0x1234
+    await accept_fu_complete(interface)
+    await launch(interface, 2, 0x5018)
+    interface.drive_mem_response(0xABCD)
+    await interface.step()
+    interface.clear_mem_response()
+    result = await wait_for_fu_complete(interface, max_cycles=12)
+    assert result.valid and result.tag == 2 and result.value == 0xABCD
 
 
 @cocotb.test()

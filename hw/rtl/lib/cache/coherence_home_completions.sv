@@ -90,6 +90,9 @@ module coherence_home_completions #(
     output logic [ResultBits-1:0] o_work_buffer,
     output logic o_work_error,
     output logic o_work_counted,
+    // A hit has pinned way zero in this set since this slot's first
+    // lookup. A retry may now drop the streaming placement hint.
+    output logic o_work_repinned,
     // The work is a prefetch whose block a non-prefetch request held live
     // before the prefetch's dispatch: it must not allocate a fill.
     output logic o_work_nofill,
@@ -135,11 +138,12 @@ module coherence_home_completions #(
     input logic [WayBits-1:0] i_pin_way,
     input logic [ADDR_WIDTH-1:0] i_query_addr,
     output logic [WAYS-1:0] o_exclude,
-    // o_put_busy reports a live slot in the same 32-byte sector as the put
-    // address. i_next_put_addr is the put address of the next cycle; its
-    // sector comparisons are registered, so o_put_busy answers for it then.
+    // o_put_busy reports any live non-prefetch in the same 32-byte sector.
+    // Only the issued subset, o_put_issued, holds W. Both answer for the
+    // previous cycle's i_next_put_addr.
     input logic [ADDR_WIDTH-1:0] i_next_put_addr,
     output logic o_put_busy,
+    output logic o_put_issued,
     input logic i_result_valid,
     output logic o_result_ready,
     // Per engine, registered: the slot the engine serves is issued, owns its
@@ -398,6 +402,11 @@ module coherence_home_completions #(
   end
   assign o_put_busy = |(put_sector_live_q & ~released_q) ||
       (request_accepted_q && put_incoming_sector_q);
+  // A queued request can depend on the very put that it matches. Dispatch
+  // and forwarding set issued_q, retry and U clear it. A new admission
+  // cannot issue on its admission edge, so the registered sector matches
+  // already cover every issued slot and exclude every released slot.
+  assign o_put_issued = |(put_sector_live_q & issued_q);
   assign o_accepted = request_accepted_q;
   assign o_accepted_opcode = accepted_opcode_q;
   assign o_accepted_q = accepted_q_q;
@@ -409,6 +418,16 @@ module coherence_home_completions #(
   always_ff @(posedge i_clk) begin
     for (int slot = 0; slot < SLOTS; slot++)
     query_set_q[slot] <= l2_set(work_address[slot]) == l2_set(i_query_addr);
+  end
+  // Alternating hits can renew the way-zero pin on every retry. Remember
+  // a new hit after the first lookup, even if it lands while another
+  // attempt is in flight. A single held pin does not relax placement.
+  logic [SLOTS-1:0] repinned_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) repinned_q <= '0;
+    else
+      repinned_q <= (repinned_q |
+          (counted_q & query_set_q & {SLOTS{i_pin_valid && i_pin_way == '0}})) & ~release_fire;
   end
   // The lowest idle slot of the presented request's partition.
   logic main_free, prefetch_free;
@@ -609,6 +628,7 @@ module coherence_home_completions #(
   assign o_work_tid = 6'(work_slot_q);
   assign o_work_buffer = work_buffer_q;
   assign o_work_counted = counted_q[work_slot_q];
+  assign o_work_repinned = WAYS > 1 && repinned_q[work_slot_q];
   assign o_work_nofill = nofill_q[work_slot_q];
   if (FAST_TAG_LAUNCH) begin : gen_work_meta
     logic [ADDR_WIDTH-1:0] work_addr_q;
@@ -1546,7 +1566,13 @@ module coherence_home_completions #(
       assert (i_g_ready);
 `endif
 `ifndef FORMAL
-  // Simulation checks o_put_busy against the direct comparison. The proof
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst) begin
+      assert ((repinned_q & ~live) == '0);
+      assert ((repinned_q & ~counted_q) == '0);
+    end
+
+  // Simulation checks both put masks against direct comparisons. The proof
   // leaves this check out: its engine does not close the address relation.
   logic [ADDR_WIDTH-1:0] reference_put_addr_q;
   logic reference_put_valid_q;
@@ -1554,8 +1580,10 @@ module coherence_home_completions #(
   always_ff @(posedge i_clk) begin
     reference_put_addr_q  <= i_next_put_addr;
     reference_put_valid_q <= !i_rst;
-    if (sim_reset_seen_q && !i_rst && reference_put_valid_q)
+    if (sim_reset_seen_q && !i_rst && reference_put_valid_q) begin
       assert (o_put_busy == (|reference_put_conflicts));
+      assert (o_put_issued == (|(reference_put_conflicts & issued_q)));
+    end
   end
   for (genvar slot = 0; slot < SLOTS; slot++) begin : gen_reference_put_conflict
     assign reference_put_conflicts[slot] = live[slot] && !slot_prefetch[slot] &&

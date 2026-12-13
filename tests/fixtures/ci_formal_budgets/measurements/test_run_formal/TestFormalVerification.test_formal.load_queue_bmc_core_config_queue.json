@@ -1,8 +1,8 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_core_config_queue]": {
-    "seconds": 477.753,
-    "source": "local-lq-core-config-partitions",
-    "memory_peak_bytes": 1523179520,
+    "seconds": 959.699,
+    "source": "local-lq-core-config-queue-cadical",
+    "memory_peak_bytes": 1523068928,
     "observations": [
       {
         "seconds": 467.795,
@@ -13,6 +13,15 @@
         "seconds": 477.753,
         "source": "local-lq-core-config-partitions",
         "memory_peak_bytes": 1523179520
+      },
+      {
+        "seconds": 959.699,
+        "source": "local-lq-core-config-queue-cadical"
+      },
+      {
+        "seconds": 863.314,
+        "source": "local-lq-core-config-queue-cadical",
+        "memory_peak_bytes": 1523068928
       }
     ]
   }

@@ -88,6 +88,93 @@ def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
 
 
 @cocotb.test()
+async def debug_slice_last_byte_is_precise(dut: Any) -> None:
+    """Check a precise store fault at the last debug byte and a fill on the next page."""
+    s = System(dut)
+    pkg = cocotb.packages.riscv_pkg
+    last = int(pkg.DebugSliceBase.value) + int(pkg.DebugSliceBytes.value) - 1
+    next_page = (last & ~0xFFF) + 0x1000
+    # Split the address between LUI x4 and the signed 12-bit load/store offset.
+    upper = (last + 0x800) & ~0xFFF
+    offset = last - upper
+    body = [
+        next_page | 0x237,
+        load(6, 4, 3, 4),
+        upper | 0x237,
+        load(5, 4, offset, 4),
+        store(5, 4, offset, 0),
+    ]
+    fault_pc = trap_program(s, body) + 4 * (len(body) - 1)
+    s.memory[last] = 0xA5
+    s.error_writes.add(last)
+    await s.reset()
+    assert await s.until_write(0x40000020) == last
+    values = {addr: value for _, addr, value in s.effects}
+    assert values[last] == 0xA5
+    assert values[0x40000010] == 7 and values[0x40000018] == fault_pc
+    assert 0x40000008 not in values
+    assert not int(dut.o_fatal_error.value)
+    assert any(
+        (kind, addr, size, cache) == ("read", next_page, 3, 14)
+        for _, kind, addr, size, cache, _ in s.transactions
+    )
+    assert [
+        (kind, size, cache)
+        for _, kind, addr, size, cache, _ in s.transactions
+        if addr == last
+    ] == [("read", 0, 2), ("write", 0, 2)]
+
+
+@cocotb.test()
+async def device_read_waits_for_buffered_store(dut: Any) -> None:
+    """Check that a parked MMIO load leaves the device untouched until drain."""
+    s = System(dut)
+    s.program(
+        [
+            0x400000B7,  # x1 = device base
+            0x00109213,  # slli x4, x1, 1 (cached DDR)
+            addi(6, 0, 0x5A),
+            # Fill all four L1D store slots with distinct cold blocks. The
+            # fifth store stays buffered while the LQ presents the read.
+            store(6, 4, 0, 3),
+            store(6, 4, 64, 3),
+            store(6, 4, 128, 3),
+            store(6, 4, 192, 3),
+            store(6, 4, 256, 3),
+            load(7, 1, 4, 4),  # destructive byte read
+            store(7, 1, 8, 0),
+            0x0000006F,
+        ]
+    )
+    await s.reset()
+    cpu = dut.hart.cpu_inst
+    wrapper = cpu.u_tomasulo
+    buffered_cycles = 0
+    parked = 0
+    accepts = 0
+
+    def observe() -> None:
+        nonlocal buffered_cycles, parked, accepts
+        buffered = int(wrapper.wbuf_count.value)
+        if buffered:
+            buffered_cycles += 1
+            assert not cpu.sq_committed_empty.value
+            assert not cpu.o_mmio_read_pulse.value
+            assert s.pops == 0
+            parked += int(cpu.lq_device_request_pending.value)
+        if cpu.o_mmio_read_pulse.value:
+            assert not buffered and cpu.sq_committed_empty.value
+            assert int(cpu.o_mmio_load_addr.value) == s.device_base + 4
+            accepts += 1
+
+    s.before_edge = observe
+    assert await s.until_write(s.device_base + 8) == 0xA5
+    assert buffered_cycles, "cached stores never reached the write buffer"
+    assert parked, f"device request missed all {buffered_cycles} buffered cycles"
+    assert accepts == s.pops == 1
+
+
+@cocotb.test()
 async def normal_load_error_is_precise_and_does_not_fill_l0(dut: Any) -> None:
     """Report a widened Normal-read fault against the requesting load."""
     s = System(dut)

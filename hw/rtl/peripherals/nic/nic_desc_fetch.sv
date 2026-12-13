@@ -34,8 +34,8 @@
  * with i_desc_take: the take would be lost (HEAD would not advance past a
  * descriptor the engine then uses), so the engines never take in such a
  * cycle. A response to a read issued before an invalidation is dropped, as
- * is a response with i_resp_error set (the front-end refused or withdrew the
- * read).
+ * is the data of a failed read. Only a successful response advances the
+ * cursor, so a failed read retries at the same descriptor while enabled.
  */
 module nic_desc_fetch #(
     parameter int unsigned ADDR_WIDTH = 32,
@@ -181,7 +181,6 @@ module nic_desc_fetch #(
           pend_slot_q   <= slot_free_idx;
           pend_index_q  <= cursor_line;
           pend_elig_q   <= cursor_q[0] ? 2'b10 : (next_elig ? 2'b11 : 2'b01);
-          cursor_q      <= (cursor_q + (next_elig ? 16'd2 : 16'd1)) & mask;
         end
         if (i_desc_take && head_hit) begin
           slot_elig_q[head_slot][head_q[0]] <= 1'b0;
@@ -193,6 +192,9 @@ module nic_desc_fetch #(
       if (i_resp_valid && pending_q) begin
         pending_q <= 1'b0;
         if (!pend_orphan_q && !i_resp_error && !(i_invalidate || i_restart)) begin
+          // There is only one outstanding read. Advance by the eligibility
+          // captured at issue, even if TAIL has moved since then.
+          cursor_q <= (cursor_q + ((pend_elig_q == 2'b11) ? 16'd2 : 16'd1)) & mask;
           slot_valid_q[pend_slot_q] <= 1'b1;
           slot_index_q[pend_slot_q] <= pend_index_q;
           slot_elig_q[pend_slot_q]  <= pend_elig_q;

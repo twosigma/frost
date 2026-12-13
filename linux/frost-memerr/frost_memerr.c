@@ -14,8 +14,8 @@
  * The driver enables every kind, logs each report, clears the status bits it
  * handled, and exposes counters as read-only sysfs attributes. A new CE
  * address queues a line scrub in process context. A background patrol reads
- * RAM to find errors in idle data. A read that ends in an error response
- * still delivers its data; the kernel is not stopped.
+ * RAM to find errors in idle data. A DDR read error on a CPU load raises a
+ * precise load access fault (cause 5).
  *
  * Registers are 32 bits, read with readl() and written with writel() at
  * 4-aligned offsets; the two 64-bit address registers are read with readq().

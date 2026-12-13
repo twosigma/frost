@@ -125,7 +125,8 @@ module coherence_store_boundary_formal #(
   wire vec_commit_hold = 0;  // no vector unit in this proof
   logic trap_mret_commit_hold_q;
   logic [4:0] trap_mret_commit_hold_causes_q;
-  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q;
+  logic atomic_retire_hold_q;
+  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q || atomic_retire_hold_q;
   wire commit_hold = csr_commit_fire || trap_mret_commit_hold_q ||
       mispredict_recovery_pending || i_fatal_stop || coherent_retire_hold ||
       vec_commit_hold;
@@ -234,8 +235,18 @@ module coherence_store_boundary_formal #(
   assign coherent_retire_hold = coherent_atomic_active && coherent_atomic_retired &&
       i_coherent_atomic_live;
   (* anyseq *)logic control_pending;
+  (* anyseq *)logic int_take_armed;
+  wire  rob_commit_valid_raw = retire_atomic;
+  wire  rob_head_is_amo = Mode == 1 || Mode == 2;
   wire  i_rst = rst, flush_all = 0, trap_pending = 0, mret_start = 0;
   wire  trap_drain_wait = control_pending, step_done_set = 0, step_done_q = 0;
+  // The selected atomic can retire even if a take arms in that cycle.
+  always_ff @(posedge i_clk) begin
+    if (i_rst || flush_all) atomic_retire_hold_q <= 1'b0;
+    else
+      atomic_retire_hold_q <= int_take_armed &&
+          (atomic_retire_hold_q || (rob_commit_valid_raw && rob_head_is_amo));
+  end
   always_ff @(posedge i_clk) begin
     if (i_rst || flush_all) trap_mret_commit_hold_causes_q <= '0;
     // A drain holds younger retirement. The protected cached SC retires

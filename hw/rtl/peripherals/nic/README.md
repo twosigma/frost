@@ -22,8 +22,9 @@ driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 | `nic_mac_cdc.sv` | MAC + core | Shared core-to-MAC crossing shell: core-clock 64-bit AXI4-Stream TX/RX to 68-bit packet FIFOs and TX checksum side FIFO, `nic_mac_reset_ctrl` and `nic_domain_reset`, 802.3x pause control, status synchronizers, and event counters |
 | `nic_mac_10g.sv` | MAC + core | Pluggable 10GBASE-R MAC/PCS block (`eth10g_mac_pcs` behind `nic_mac_cdc`) with raw 64-bit PMA ports and optional raw loopback (`RAW_LOOPBACK`) |
 | `nic_mac_1g.sv` | MAC + core | Pluggable 1 Gb/s GMII MAC block behind `nic_mac_cdc` with native GMII TX/RX ports, 1G PCS status-vector diagnostics, and optional preamble error tolerance (`RX_PREAMBLE_ER_TOLERANT`) |
-| `nic_dma_front.sv` | core | Both engines' requests onto the one DMA line port: eight entries with at most six per side, an order guard for a read and a write of one line, RX priority with a grant-counted bound, response steering, aperture refusal, and the RESET drain |
+| `nic_dma_front.sv` | core | Both engines' requests onto the one DMA line port: eight entries with at most six per side, an order guard for a read and a write of one line, RX priority with grant-counted TX aging, response steering, aperture refusal, and the RESET drain |
 | `nic_desc_fetch.sv` | core | One ring's descriptor supply: prefetch cursor, two-line cache, eligibility fixed when the read is requested |
+| `nic_completion.sv` | core | One ring's status writes, retries, completion pulses and descriptor error events |
 | `nic_rx_engine.sv` | core | Frames from the RX FIFO into ring buffers: filter, `nic_byte_pack`, truncation, status writes |
 | `nic_tx_engine.sv` | core | Ring buffers into the TX FIFO: validation, reads through a reorder buffer, `nic_byte_unpack`, status writes |
 | `nic_tx_beat_merge.sv` | core | Joins discontiguous segments into a continuous stream of 8-byte beats |
@@ -152,8 +153,11 @@ X3). Each MAC domain's reset comes from a handshake:
   without waiting for a clock edge, so a domain whose clock is absent still
   sits in reset. Once its own clock has held the reset for at least
   `HOLD_CYCLES` (8) cycles, it answers with the generation it applied; an
-  `applied_valid` bit keeps the generation's reset value from ever counting
-  as an answer.
+  `applied_valid` bit distinguishes the generation's reset value from an
+  answer. Subsystem reset asynchronously clears the acknowledgement's
+  valid bit, even if the MAC clock is stopped. The clear releases on the
+  synchronized local reset. Reusing a generation therefore requires a
+  fresh acknowledgement even when clock-OK arrives before the first edge.
 - After the controller drops the request, the reset stays asserted for at
   least another `HOLD_CYCLES` domain clocks, with no gap in between. A gap
   would let the core side see the domain out of reset and report it READY
@@ -253,13 +257,13 @@ frame and completes with DONE|ERR.
 
 The status write is issued only after every data write of the frame has been
 acknowledged, and each direction has one status write in flight at a time.
-DONE therefore becomes visible in ring order, and a reader that sees DONE and
-then reads the buffer sees the data.
+DONE becomes visible in ring order, including across status retries. After
+a clean DONE, a reader that then reads the buffer sees the received data.
 
 `nic_tx_engine` checks the descriptor length, FIRST flag and cached DDR
 aperture. It reads each valid buffer in address order, with up to four lines
 in flight or in the reorder buffer. `nic_byte_unpack` turns the lines into
-beats. The engine issues the status write once the descriptor's last beat
+beats. On a successful read the engine issues status once the last beat
 enters the merge stage. DONE tells software it can reuse the buffer.
 An invalid descriptor received with no frame open completes with
 DONE|ERR and sends nothing.
@@ -282,8 +286,9 @@ no frame open and complete with DONE|ERR.
 VALID and READY high. After an edge with VALID high and READY low, the engine holds
 VALID, all 64 data bits, the last/byte-count code, checksum request and abort flag
 unchanged through the accepting edge. This includes stalled first, middle, final,
-and abort beats. Descriptor rejection and the software reset drain preserve an
-outstanding offer. Core reset or loss of TX-domain readiness cancels the offer.
+and abort beats. Descriptor rejection, data read errors and the software reset
+drain preserve an outstanding offer. Core reset or loss of TX-domain readiness
+cancels the offer.
 
 The TX FIFO stores 68 bits per beat: data and the four-bit beat code. A 32-entry
 side FIFO holds one checksum request per frame. A first beat is accepted only
@@ -293,12 +298,13 @@ non-final beats contain eight bytes (code `0111`); final codes are `1000` throug
 beat with the abort flag set. The checksum request is consumed at frame start.
 
 Packet data requests carry AxCACHE `0011`. Descriptor and status requests
-carry `1111`. The coherent home restricts packet data miss allocations to
-way 0; descriptor and status misses may use any unpinned way. All requests
+carry `1111`. The coherent home steers packet data misses to way 0. A new
+hit pinning way 0 in the same set lets a retry use normal replacement.
+Descriptor and status misses may use any unpinned way. All requests
 probe private caches and can hit in any L2 way.
 
-`nic_dma_front` puts both engines on the one DMA port. Every request an
-engine hands it gets exactly one response.
+`nic_dma_front` puts both engines on the one DMA port. It owes one response
+for every request it accepts from an engine.
 
 - It has eight entries, and the port id is the entry index, so every
   accepted request has a place for its response. Each engine may hold at most
@@ -313,8 +319,32 @@ engine hands it gets exactly one response.
   cannot hold it forever.
 - It presents RX before TX, but a TX request that has watched
   `STARVATION_LIMIT` (8) RX grants goes first.
-- After the port refuses a request, the other engine's request is presented
-  next if that engine was already eligible and remains eligible.
+- After a refusal, an eligible peer normally gets the next turn. Each
+  group of eight grants to that peer while both engines are eligible
+  gives the priority request a run of consecutive offers. The first run
+  suppresses seven handoffs. If all those offers are refused, the next
+  run grows by half, rounded up. The runs suppress 7, 11, 17, 26, 39, 59
+  and then 64 handoffs. Only a priority grant, an uncontested grant,
+  stop or reset clears this history. `HOLD_LIMIT` also caps retry growth
+  and must be at least 8 so the first run can grow with the default
+  `STARVATION_LIMIT`.
+- With these defaults, the bound requires the port to accept whatever
+  request is offered on at least one cycle in every `G` consecutive
+  cycles, `1 <= G <= 64`. A request that stays eligible
+  (buffered, free entry, no same-line veto, no stop or reset) fires
+  within `57G` cycles of having priority. At most seven groups of eight
+  peer grants precede a run that covers the next ready opportunity.
+  From first eligibility, TX may wait for eight RX grants to gain
+  priority, giving a bound of `65G` cycles. RX may wait for one grant
+  to an already aged TX, giving a bound of `58G` cycles.
+- If the priority line stays locked, its peer has no service bound.
+  The peer still gets turns, but every ready cycle can coincide with
+  an offer of the locked line. With ready every second or fourth cycle,
+  the peer received zero or one grant in 2,000 cycles. With the port
+  accepting unlocked requests every cycle, the peer received about
+  8–12 grants per 100 cycles once retries reached the cap. Under the
+  same lock, fixing each run at seven suppressed handoffs allowed
+  24–27 grants per 100 cycles.
 - It refuses an address outside cached DDR with an error response instead of
   a port request.
 - During the RESET drain it answers its registered requests with error
@@ -322,15 +352,61 @@ engine hands it gets exactly one response.
 - It relies on the port answering only ids it was given; simulation asserts
   this rather than the hardware filtering responses.
 
+### DMA error responses
+
+Outside the RESET drain, SLVERR and DECERR set IRQ_STATUS.DESC_ERR and
+increment RX_DESC_ERR or TX_DESC_ERR (`ethtool -S` names `rx_desc_err` and
+`tx_desc_err`). Each failed descriptor fetch or status write counts once
+per attempt. Buffer errors count once per descriptor, on the first failed
+data response. A failed buffer read followed by a failed status write thus
+counts twice, even before the status retry succeeds. A malformed descriptor
+that completes with ERR and no ABORT also counts once. ABORT completions
+have separate counters.
+
+- **Descriptor read.** The engine discards the response data and keeps the
+  prefetch cursor at the first descriptor of the failed request. It retries
+  while enabled, sampling eligibility again on each request. Software need
+  not repost the slot. A disable invalidates the cache as usual.
+- **Status write.** HEAD advances when the engine takes a descriptor. It
+  may already point past the next descriptor when the write fails.
+  Retrying leaves HEAD unchanged. The engine repeats only the saved write with
+  its original flags, byte strobes and any RX checksum. It never repeats
+  the frame transfer. Later status writes wait until this one succeeds,
+  including at ring wrap. Only success generates a completion and counts
+  toward the moderated RX or TX interrupt. Software reclaims slots by DONE.
+  This assumes a rejected status write leaves the descriptor unchanged.
+  If a memory target published DONE and then reported failure, a retry
+  could overwrite a slot that software had already reused.
+- **TX buffer read.** Failed data never enters the reorder buffer. TX stops
+  issuing reads for the descriptor, drains outstanding reads and completes
+  with DONE|ERR. It discards unsent data and closes any partial FIFO frame
+  with the abort beat described above, so the MAC drops that frame. The
+  descriptor's ABORT bit stays clear for a read error. Already transmitted
+  segments of a segmented frame cannot be recalled.
+- **RX buffer write.** RX waits for outstanding writes and reports DONE|ERR
+  with SUM_VALID clear. Software must discard the buffer.
+
+A status retry keeps the direction busy even if software clears its enable.
+If a ring access keeps failing, CTRL.RESET stops retries, drains accepted
+requests and clears the rings, interrupts and counters. Read diagnostics
+before resetting and reprogram the rings afterward. Withdrawals during the
+drain produce neither retries nor error events.
+
+### MAC reset during a frame
+
 A MAC-domain reset outside a NIC RESET (a lost clock or a transceiver reset)
 abandons the frame in progress; the engines see it as the `i_abort` level.
 RX writes no more bytes and completes the descriptor with DONE|ERR|ABORT once
 its outstanding writes are acknowledged; a frame whose last beat has already
-arrived completes normally, since it needs nothing more from the MAC. TX
-pushes no more beats and completes with DONE|ERR|ABORT after its outstanding
-reads. Both resume at a frame boundary when the reset ends. The RESET drain
-(`i_stop`) abandons the frame without a completion and reaches idle once
-every response is in.
+arrived completes normally, since it needs nothing more from the MAC.
+
+If the TX domain loses READY while the engine is still feeding the merge
+stage, the engine stops sending beats, drains outstanding reads and reports
+DONE|ERR|ABORT. After the last transfer into the merge stage, losing domain
+readiness can discard a stalled final MAC beat while the pending status
+still reports a clean DONE. Both directions resume at a frame boundary when
+the reset ends. The RESET drain (`i_stop`) abandons the frame without a
+completion and reaches idle once every response is in.
 
 ## Buffer chaining and integrity offload
 
@@ -372,8 +448,8 @@ insertion, requested for every segment, then completes the TCP checksum over the
 Headers up to 160 bytes are supported. A frame the stage cannot segment (MSS or payload 0,
 an oversize or inconsistent header, a frame shorter than its headers) is dropped; one whose
 payload differs from the declared length is padded with zeros or has the excess discarded.
-Either raises DESC_ERR. A segmented frame is the one place where a frame's status (DONE, the buffers
-were read) is written before every segment has left; the segments follow in order.
+Either raises DESC_ERR. A clean DONE releases the descriptor's buffer and
+can precede transmission of the last segment. The segments leave in order.
 
 **Receive integrity assist / checksum.** With ABI_CTRL bit 2 set, each RX
 status write carries descriptor words 2 and 3 together, including the
@@ -548,10 +624,13 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   for more buffering; do not set it so low that
   the link pauses at idle.
 
-Use 32-bit loads and stores for the 32-bit register bank. A write updates a
-complete selected word. A byte or halfword store is replicated over the
-whole register, so a byte store of 1 to CTRL sets RESET. A 64-bit store
-writes only the upper register of its dword. A 64-bit load returns an
+Use 32-bit loads for individual registers. Byte and halfword stores
+select which bytes to update or act on. A byte store of 1 to CTRL + 1
+sets RESET. Writes to RX_FIFO_LIMIT, PAUSE_HIGH_WATER and PAUSE_LOW_WATER
+require a strobe in a byte that contains implemented bits. The FIFO depth
+sets the width of those fields, and their range checks use the merged value.
+A 64-bit store writes only the upper register of its dword.
+A 64-bit load returns an
 aligned register pair; read each counter
 whole with one 64-bit load. The two extended ring-base registers are the
 exception: `axil_reg_bridge` admits only one aligned, full-strobe `sd`, passed
@@ -600,7 +679,7 @@ change the extended base.
 | 1 | TX | Moderated TX completions |
 | 2 | RX_DROP | A received frame filtered out, completed with ERR or ABORT, or lost to MAC overflow |
 | 3 | LINK | A change of LINK's CARRIER |
-| 4 | DESC_ERR | A descriptor completed with ERR or ABORT, a TX segmentation error, or a refused enable |
+| 4 | DESC_ERR | A [DMA error](#dma-error-responses), a malformed descriptor, an ABORT completion, a TX segmentation error, or a refused enable |
 
 RX_DROP, LINK, and DESC_ERR are plain event latches. RX and TX are moderated
 notifications, not "descriptors are waiting". For each direction:
@@ -608,7 +687,7 @@ notifications, not "descriptors are waiting". For each direction:
 - Acknowledging the bit (writing 1 to it in IRQ_STATUS, even when it reads 0)
   starts a new interval: it clears the notification, the completion count,
   and the timer.
-- Every completion (one per DONE write response) in an interval counts,
+- Every completion (one per successful DONE write response) in an interval counts,
   saturating. The first one snapshots RX_COALESCE or TX_COALESCE (`0x048` / `0x04C`:
   `[15:0]` delay in ticks, `[23:16]` max count) and TICK (`0x050`: core cycles
   per tick, 0 counting as 1; it resets to `CLK_FREQ_HZ / 1_000_000`, about
@@ -630,9 +709,10 @@ final scan.
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
-| `nic_dma_front` | Tagged responses, fairness, aperture errors, drain, and the same-line order guard with its bound on waiting |
+| `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
+| `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
-| `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
+| `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, RX checksum retries in both layouts, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
 | `nic_pause_gmii`, `nic_pause_10g` | Pause reception through blocked RX and MAC overflow, timer duration, generation, refresh, release, and publication of the interval with its completed-frame event |
@@ -640,8 +720,8 @@ final scan.
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
-| `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model: every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, and TX abort signalling |
-| `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses and DMA errors |
+| `nic_engine` | Core-clock AXI4-Stream MAC model, every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX abort and READY loss at the last merge transfer, descriptor retries, status retries across ring wrap, separate error counts and a stalled TX prefix on read failure |
+| `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses, DMA errors and wire checks that a failed TX read drops the frame |
 | `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0` |
 | `nic_cmo_loopback` | Eight loopback frames while CPU cleans overlap packet DMA reads |
 | `nic_loopback`, `nic_echo` | Full-system software tests in both memory tiers |

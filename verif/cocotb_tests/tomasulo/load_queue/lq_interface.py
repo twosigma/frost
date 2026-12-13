@@ -257,6 +257,8 @@ class LQInterface:
         self.dut.i_cache_invalidate_valid.value = 0
         self.dut.i_cache_invalidate_block.value = 0
         self.dut.i_cache_invalidate_addr.value = 0
+        self.dut.i_sc_fault_valid.value = 0
+        self.dut.i_sc_fault_addr.value = 0
         self.dut.i_sc_clear_reservation.value = 0
         self.dut.i_reservation_snoop_invalidate.value = 0
         self.dut.i_sq_empty.value = 0

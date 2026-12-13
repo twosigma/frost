@@ -25,7 +25,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 
 | Parameter | Default | Meaning |
 |-----------|---------|---------|
-| `CACHE_NORMAL_MEMORY` | 0; 1 in FROST | Allow L0 caching of Normal write-through memory (excluding the debug data page) |
+| `CACHE_NORMAL_MEMORY` | 0; 1 in FROST | Allow L0 caching of Normal write-through memory outside the pages occupied by the debug slice |
 | `DEPTH` | `riscv_pkg::LqDepth` (8) | Queue entries |
 | `L0_CACHE_DEPTH` | `riscv_pkg::LqL0Depth` (128) | L0 entries (see [L0 cache](#l0-cache)) |
 | `L0_STORE_INDEX_IN` | 0; 1 in the core | The store source supplies the hashed index through `i_cache_invalidate_index_lo`. It comes from the SQ for direct writes and the write buffer for its drains. |
@@ -101,15 +101,17 @@ dispatch a cycle longer than needed but never report room that is not there.
 
 MEM_RS (or the data MMU, under address translation) sends each load's address
 with its ROB tag (`i_addr_update`), and a CAM on the entries' ROB tags finds
-the entry. The look-ahead arrives exactly one cycle earlier, so the LQ
-registers the match and selects the load in the cycle its address arrives.
+the entry. Each address transfer has a matching look-ahead in the preceding
+cycle, so the LQ can select the load as its address arrives. If MEM_RS
+stage 2 stalls without translation, the wrapper repeats the staged tag for
+every cycle of the hold.
 The scalar mode compares `i_pre_issue_rob_tag`; the candidate mode compares
 every candidate and registers the match of the one `i_pre_issue_sel` names,
 which arrives early in the cycle. In the core
 (`PREISSUE_READY_PICK=1`) the LQ compares its tags against every MEM_RS entry
 tag, and each candidate's ready vector picks the compare result of that
-candidate's winner (entry 0 when nothing is ready). Under translation it
-compares `i_pre_issue_direct_tag` instead. The DMMU can announce a load before
+candidate's winner (entry 0 when nothing is ready). For a held load or
+under translation it compares `i_pre_issue_direct_tag` instead. The DMMU can announce a load before
 its lookup settles. The registered match takes effect only when the load's
 address-update packet arrives.
 
@@ -510,10 +512,10 @@ interrupts wait; exceptions stay enabled. Arming only adds a precondition: the
 flush, write-port and drain conditions are checked again at accept.
 
 A take that is already armed goes first. While the trap unit reports an armed
-interrupt or halt take (`o_int_take_armed`), the device shield is down and no
-AMO, LR, SC, coherent atomic, misaligned-access engine, or head-executed vector
-memory operation holds the head, `cpu_ooo` holds back the next device access: the router keeps the parked request
-but does not report it pending, so the shield does not rise and the request
+interrupt or halt take (`o_int_take_armed`), `cpu_ooo` prevents the next device
+access from acquiring the shield. A shielded SC can still start its own
+precise store. The router keeps a held request parked without reporting it
+pending, so the shield does not rise and the request
 does not arm, and a precise uncached store does not raise the shield either.
 The take follows once committed stores drain, and its flush cancels the parked
 access, which executes again after the handler. The hold bounds interrupt
@@ -545,9 +547,9 @@ which keep the shield up from one to the next, each start a new count.
 bypass L0 and cannot fill it, because unused narrow AXI byte lanes are not
 valid data. It defaults to 1, which the unit benches use.
 The independent `CACHE_NORMAL_MEMORY` option permits caching the configured
-Normal region outside the debug slice's 4 KiB page; its AXI adapter fetches
-complete aligned dwords. FROST enables this option, while standalone
-`cpu_top` defaults it off. Device traffic always bypasses L0.
+Normal region outside the 4 KiB pages touched by the debug slice. Its AXI
+adapter fetches complete aligned dwords there. FROST enables this option,
+while standalone `cpu_top` defaults it off. Device traffic always bypasses L0.
 
 The L0 is direct-mapped with 8-byte (dword) lines: valid bits in flip-flops,
 tags and data in LUTRAM. Above 64 entries the LUTRAMs are split into 64-entry
@@ -585,10 +587,12 @@ Sv39) over 2 to 8 pages.
 With `L0_STORE_DEFER` (the core sets it with Normal caching,
 `riscv_pkg::NormalLqL0StoreDefer`) the L0 writes a store one cycle after its
 launch. The launch cycle reads and compares the store's tag and registers a
-verdict: update (a full dword, or a partial store that hits), clear (a
-same-cycle AMO invalidation of the entry, or a fill of the store's own dword,
-leaves its state unknown) or nothing (the entry holds another dword or none).
-The next cycle applies the verdict through the store port, so every store
+verdict. With update permission, a full-dword store can allocate and a
+partial store can update a hit. Without permission a hit clears the entry.
+A simultaneous port 2 invalidation or fill of the store's own dword can
+also force a clear when the entry's state is uncertain.
+The L0 computes both outcomes in parallel, with and without the fill.
+The fill kill selects the verdict to register. The next cycle applies the verdict through the store port, so every store
 term at an L0 LUTRAM write port or valid bit comes from a register, and the
 store's tag hit no longer selects the write address of every LUTRAM bank. A
 lookup of the store's dword misses in both cycles. A pending update also
@@ -600,23 +604,29 @@ cycle, when the response is being drained (apart from the partial-flush case
 below), or when a store or DMA write hit the line while the load was in
 flight. The Normal response tracker remembers overlapping stores through
 the response edge, including same-cycle invalidation, so an old read cannot
-replace newer L0 store data. Each invalidation source has its own port:
+replace newer L0 store data. Head-serialized operations share port 2.
 
 | Source | Granule | When |
 |--------|---------|------|
-| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores update the enabled bytes on a hit and can allocate with a full-dword write. Stores without write-through permission clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
+| Direct SQ write or plain write-buffer drain | Dword | Launch suppresses a hit on the dword. Normal write-through stores, including SC, update the enabled bytes on a hit and can allocate with a full-dword write. Stores with zero L0 strobes clear a matching entry. The update or clear occurs in the launch cycle with `L0_STORE_DEFER=0` and one cycle later with `L0_STORE_DEFER=1`. |
+| Rejected Normal SC | Dword | On `i_sc_fault_valid`, port 2 clears the dword at the saved physical address before the trap redirects execution. |
 | Cached `cbo.zero` | 64-byte block (eight entries, tag-blind) | At the direct SQ launch or the buffer drain, suppress same-cycle hits and clear the block. An in-flight load of the block fills no L0 entry. |
 | SQ cbo.flush / cbo.inval | 64-byte block (eight entries, tag-blind) | The cycle the entry frees, without a write; as for cached cbo.zero, including an in-flight load of the block |
 | AMO write / vector low-BRAM store (`VECTOR=1`) | Dword | When the AMO write completes, or on `i_vec_inval_valid` (both head-serialized on L0 port 2) |
 | DMA write | 32-byte line (four entries, tag-blind) | On the coherence port's invalidation edge; a same-cycle hit is suppressed |
 
-A Normal write-through store updates a matching dword using its byte enables.
 The wrapper qualifies the byte enables with the registered write-through
-permission from the SQ on direct writes and from the buffer on drains.
+PMA from the SQ on direct writes and from the buffer on drains.
+SC.W merges into a matching dword and SC.D can allocate one before B.
+An OKAY response leaves those bytes in place. SC entries never forward,
+so the SQ holds overlapping loads until the SC completes. On a precise
+write error, the wrapper sends the SC address to port 2. The trap squashes
+any younger load that read the rejected bytes
+between the SQ completion and the invalidation.
 A standalone LQ with `STORE_STRB_PMA_CHECKED=0` checks the invalidate address
 itself. A full-dword store can allocate a new entry. A partial miss leaves
 the entry invalid to avoid allocating unknown bytes. Store updates take the RAM port ahead of a simultaneous read
-fill, while AMO and DMA invalidation take priority over both.
+fill. Port 2 and DMA invalidations take priority over both.
 
 With `PREPARE_LOAD_WHILE_BUSY`, the LQ can prepare an SQ check while the
 port is busy. With Normal caching, the wrapper can allow an eligible L0
@@ -625,9 +635,11 @@ response wait. SQ disambiguation still applies. Every memory read launch,
 including a probe launch, requires a free port. A write absorbed by the
 write buffer uses no memory-port cycle.
 
-The L0 survives pipeline flushes: committed stores invalidate or update their
+The L0 survives pipeline flushes. Committed stores invalidate or update their
 dword, and filtered successful loads fill with what memory returned, so a
-mispredict leaves no speculative store data in it. CPU reset invalidates it.
+mispredict leaves no speculative store data in the L0. A branch recovery
+cannot kill a precise SC that has launched at the ROB head. CPU reset
+invalidates the L0.
 A response that arrives with the
 partial flush that kills its load may therefore still fill. A lookup sees a
 fill only from the next cycle; forwarding the fill would put the flush logic
@@ -703,6 +715,18 @@ full flush that reaches an active AMO write. A flush that arrives earlier, inclu
 response slot. A cached AMO holds either the L1D service engine or its home
 lock through write installation and ownership release. CPU protection also
 waits for retirement.
+
+The registered head shield covers LR, SC and AMO through raw retirement.
+Once a halt or interrupt take is armed, the shield cannot pass to a new
+atomic. Without a shielded head, the CPU blocks fresh LQ reads and coherent
+atomic acquisition until the take fires or disarms. An already protected
+atomic can finish, including a successful SC. If it retires while the take
+is armed, younger instructions cannot retire or seed a WFI successor PC
+while committed stores or coherent ownership drain. The first legal
+boundary therefore saves the PC directly after the atomic, even in a loop
+of LR, a cached store and a predicted branch. The take need not wait for a
+matching SC after an LR. The trap itself satisfies the constrained LR/SC
+loop progress rule.
 
 ### Older-AMO fence
 

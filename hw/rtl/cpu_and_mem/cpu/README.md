@@ -74,11 +74,11 @@ in `frost_hart.sv`.
   vector unit's commit hold, which does not hold the device access under the
   interrupt shield, the interrupt shields that stop an interrupt from
   re-executing an AMO or device read that has already started, the hold that
-  keeps a new device access from starting while an interrupt take is armed,
+  gives an armed interrupt priority over a new atomic or device access,
   the quiet window around
   [translation-changing CSR writes](#csr-writes), and the interrupt resume PC
-  (the PC an interrupt saves, which trap entry and xRET preset to their target
-  because an interrupt can arrive before the first instruction there retires);
+  (reset loads the boot address, and trap entry and xRET preset their target
+  because a halt or interrupt can precede the first retirement there);
 - the page-table walker's request select (`walk_request_select.sv` and the
   misaligned-access engine's turn);
 - the Debug Mode single-step engine and the status bits the debug module
@@ -389,15 +389,16 @@ predictor, so the same coverage check applies. An entry holds a tag, the
 target's low bits. The upper bits come from the JALR's own PC, including
 when the second slot starts in the next virtual address region. The entry also holds a
 2-bit confidence and a usefulness bit, and the longest-history match
-provides the target. PD redirects a JALR that is not a return to that target
-when its lookup matched and the BTB did not already predict the same target,
-like a backing BTB redirect: two bubbles, a push for an indirect call the
-BTB did not predict, and ID gives the JALR the target to check. PD compares
-the two targets after registering them with the packet. An eligible hit
-supplies the jump's history bit directly because equal targets share that
-bit. At commit a
-correct target raises the provider's confidence; a wrong one lowers it or,
-at zero, replaces the target; and a mispredicted JALR allocates in the
+provides the target. PD redirects a non-return JALR on a hit unless the
+fast BTB already predicted the same target. The redirect costs two bubbles
+and ID gives the JALR the new target to check. IF restores the pre-window
+return stack, discarding any speculative push by the fast BTB. It then
+pushes the link once for a call and leaves the checkpoint unchanged for
+a plain indirect jump. PD compares the two targets after registering them
+with the packet. An eligible hit supplies the jump's history bit directly
+because equal targets share that bit. At commit a correct target raises
+the provider's confidence. A wrong prediction lowers the confidence or
+replaces the target if confidence is zero. A mispredicted JALR allocates in the
 shortest table above its provider whose entry is not useful. If the training
 row belongs to another tag, both copies receive that row. Because the BTB
 keeps only the last target, the indirect target predictor avoids repeated
@@ -901,9 +902,12 @@ one and waits for both responses. A load response error gives a load access
 fault whose trap value is the first byte of the lowest failed part: the
 original virtual address when the lower part failed, otherwise the upper
 part's first byte. A store response error and a hart stop are terminal at
-once, with no further request. A hart stop also makes an idle engine busy
-until reset. The registered dispatch hold samples the stop on the same edge
-as the engine, so neither dispatch slot allocates in that terminal state.
+once, with no further request. A failed write sets `o_fatal_error` and records
+the failing sector's physical base from the response identity until reset,
+even if the hart stops on the same edge. A hart stop alone leaves the flag
+clear and makes even an idle engine busy until reset. The registered dispatch
+hold samples the stop on the same edge as the engine, so neither dispatch
+slot allocates in that terminal state.
 `hw/rtl/lib/line_align.sv` moves the access between register order and the two
 sectors.
 
@@ -928,6 +932,11 @@ transport. Inside the CPU the work is divided like this:
 | `control/trap_unit.sv` | Treats Debug Mode as a third trap target: halt requests and step completion (ahead of all interrupts), the debug module's `go` redirect, `ebreak` routing by `dcsr.ebreakm/s/u`, and re-parking without CSR side effects on any exception in Debug Mode. Masks M and S interrupts in Debug Mode and while a step is armed |
 | ROB | Runs `dret` through the MRET path, and raises illegal-instruction for `dret` or a debug CSR outside Debug Mode |
 | `cpu_ooo.sv` | The single-step engine, and the status the debug module reads (`o_debug_mode`, `o_dbg_parked`, `o_dbg_cmd_err`, a snoop of low-BRAM stores) |
+
+Reset seeds the interrupt resume PC with `i_boot_addr`. A halt request
+at reset release therefore saves the boot address in `dpc` before the
+first instruction executes. A `dret` without a debugger edit resumes at
+that first instruction.
 
 A `dret` with `dcsr.step` set arms a single step. The first retirement after
 that (a commit, an xRET, or a trap that does not enter Debug Mode) completes
@@ -1266,11 +1275,31 @@ skipping the two mask-search states while retaining registered address sums
 and page checks. Empty spans still perform no memory access.
 
 A completed preparation waits in `HM_PREPARED` when the backend is busy;
-an already-ready result bypasses that holding state. A prepared span that
+an already-ready result bypasses that holding state. The head retains the last
+legal ordinary load and store decode descriptors. Their keys include the
+operation, encoding modifiers and `vtype`. A different scalar base or vector
+register group can reuse the decode when the new group is aligned for EMUL. The head registers the scalar base register number and
+element width with the candidate, then selects the stride register at decode
+for a strided instruction. A match
+uses the first wait cycle to settle the scalar base read.
+The following decode cycle rechecks the sampled configuration and registers
+both span addresses from the read response. A newly decoded Bare span can
+also capture both addresses here when the scalar store queue has drained and
+the backend grants credit. Its first wait cycle still checks the head. A
+blocked or translated cold span retains the separate address stage.
+A Bare span with its endpoints already registered checks PMA alongside the
+page split. For a single-page span, when the store queue has drained and
+the backend grants admission, the same edge reserves the range and sets the
+head shield. Range publication and CDB completion still have separate cycles.
+Translated spans, faults and uncached fallbacks retain their page checks. Cold
+descriptors keep the extra head-check cycle. The candidate's tag comparison
+remains registered, and every instruction samples its own base and CSRs and
+repeats translation with a fresh preparation epoch. A prepared span that
 translated to cached DDR without a fault also leaves that state once
 `vec_unit` admits it (`i_span_admit`, registered): one of the two retired
 descriptor entries is free, and every older arithmetic instruction has left
-the queue. Arming reserves that entry before VMT publication; the reservation
+the queue. The last issue may grant the next cycle's credit if the commit
+registers hold no new arithmetic. Arming reserves that entry before VMT publication; the reservation
 lasts through retirement or cancellation. Only this head can consume it.
 Both retired descriptors survive younger flushes and carry their complete
 routing payload, register group and VMT index. The private head record may
@@ -1355,9 +1384,10 @@ memory fault is pending for the matching ROB head (`HM_CDB_FAULT` and
 `HM_WAIT_TRAP`), the head unit raises `o_vmem_head_fault`, which excludes the
 faulting vector memory op from `cpu_ooo`'s misaligned-access assist without
 relying on the interrupt shield (which stays high through `HM_WAIT_RETIRE` for
-non-faulting vector ops). Faults are reported precisely at the head (`xtval` holds the first
-active byte's virtual address in the faulting page, or the second page's base
-when a single element straddles into a faulting second page); if earlier whole
+non-faulting vector ops). For a page or access fault found during translation,
+`xtval` holds the virtual address of the first active byte in the faulting
+page. If an element straddles two pages and the second page faults, this
+address is the base of the second page. If earlier whole
 elements lie on a valid first page before a faulting second page, `vec_vmu`
 executes those first-page elements before a synchronous machine or supervisor
 trap records the first unexecuted element in `vstart`. The CSR file registers
@@ -1424,9 +1454,19 @@ unit (record included), and uncached accesses wait for the whole unit to drain. 
 registers its live loads own until their last write and the registers its
 live stores read until every byte is captured, and the vector unit orders
 younger arithmetic against them, so arithmetic may overwrite a store's
-source while the store waits for its acknowledgements. A failed sector response after retirement, or during a partial
-first-page run ahead of a second-page fault, suppresses any VRF write and
-raises a sticky hart fatal error alongside `o_cache_fatal`.
+source while the store waits for its acknowledgements. A failed sector
+response after retirement, or during a partial first-page run ahead of a
+second-page fault, suppresses further VRF writes and raises a sticky hart
+fatal error alongside `o_cache_fatal`.
+
+For a cached element run the instruction is still at the ROB head. The VMU
+checks each element, segment field or sector group before reporting completion.
+If a load field spans two sectors, both replies must succeed before either
+part can write the VRF. On an error the VMU drains the command and reports
+the failure to the head unit. The head stops the run with a load or store
+access fault (cause 5 or 7), or trims a fault-only-first load past element
+zero. A split store can already have written the successful part. No later
+field or element issues.
 
 Vector loads and stores reach every region a scalar load or store of the same
 width and kind can (cached DDR, low BRAM, the device windows, and Svpbmt NC/IO
@@ -1496,10 +1536,10 @@ two pages are translated first, and each field then either gets its own
 head uncached data port (when uncached), for register
 group `vd + f * EMUL` (EMUL at least one register), so translation, permission,
 PMA, and alignment faults on a segment are reported before any of its fields is
-accessed (an uncached bus error on field `k > 0` occurs after fields `0..k-1`
-have completed and reports the segment's index in `vstart` with the failing
-field's address in `xtval`, or trims `vl` to the segment on a fault-only-first
-load). NF * EMUL may not exceed 8, the
+accessed. A cached or uncached response error on field `k > 0` leaves
+fields `0..k-1` completed. A trap records the segment index in `vstart`.
+A fault-only-first load past segment zero trims `vl` to that index.
+NF * EMUL may not exceed 8, the
 last field group may not pass `v31`, and an indexed segment load's field groups
 may not overlap the index group. The first access waits for older committed
 scalar stores to drain. Before launching each element, segment, or sector group, the unit
@@ -1512,10 +1552,15 @@ boundary, writes `vstart` and sets VS Dirty, and resumes from `vstart` after
 `mret`, `sret`, or `dret`; one armed before the first access is taken first,
 and the instruction then runs from its initial `vstart`. A fault on
 element `i` is reported on the same sideband with `vstart = i` after elements
-`vstart..i-1` are performed; `xtval` is the element's transformed address, the
-second page's base when the element straddles into a faulting page, or the
-failing field's address on an uncached segment bus error. The instruction never
-writes a range into `vec_vmt`, so every younger scalar load and store waits
+`vstart..i-1` are performed. A translation fault reports the element's
+transformed address in `xtval`, or the second page's base if that page
+faults. On a response error, `xtval` holds the virtual address of the first
+byte of the failing element or segment field. If the field spans two
+32-byte sectors and only the upper part fails, `xtval` holds the upper
+sector's virtual base. This includes splits across a 64-byte line within
+one page and splits across pages. If both parts fail, the field's start
+address wins in either reply order. The instruction never writes a range
+into `vec_vmt`, so every younger scalar load and store waits
 until the entry is freed, which happens when the instruction retires after its
 last element. A load whose head-executed part (an element of a run, or the
 first-page run ahead of a second-page fault) writes the VRF reports it to the
@@ -1532,9 +1577,9 @@ fields and uncached accesses retain their element path. The next sector starts
 only after every write from the previous group completes. A failed checked
 sector writes no bytes and reports its first active element as the access fault
 or FF trim index. A pending interrupt waits for the group to complete and
-restarts at the next element. Cancellation drops an unpublished checked sector,
-drains an issued response, and prevents further writes from that group. It
-does not cancel retired spans. The run's VMT entry is still released only by
+restarts at the next element. Cancellation drops unpublished run requests,
+drains issued responses and prevents further VRF writes from the command.
+Retired spans survive cancellation. The run's VMT entry is still released only by
 head retirement or the existing flush path.
 
 A fault-only-first load (`vle<eew>ff.v`, `vlseg<nf>e<eew>ff.v`) runs as a
@@ -1685,7 +1730,9 @@ pending writes and accumulated flags through ordered completion. A single
 operand producer releases its snapshots after its final launch, so a register-
 independent FP instruction can enter while older results drain. Admission checks
 RAW, WAW and WAR against both contexts through each context's conflict with the
-VIQ head, registered on the edge that changes the head or allocates the context.
+VIQ head. Each live owner registers its conflict on allocation, on FP issue
+and on insertion into an empty queue. All other issue paths require an idle
+FP executor, so the integer group's final read cannot affect the FP check.
 Stream launches read lane readiness and the in-order return check registered a
 cycle ahead. Qualified unmasked FP32/64 arithmetic can also consume rounded
 beats from a finished producer before its writes drain. Both instructions must
@@ -1718,13 +1765,18 @@ tags and results pass through another register before write formatting.
 A per-lane metadata calendar selects each fixed-latency result. The executor
 reserves strictly increasing return positions, preserving FIFO order across
 mixed units and formats while equal-latency streams keep one beat per cycle.
+When an equal-width FP stream finishes a register and its ports are free
+of operand preparation, the final beat advances all three data addresses
+for the next register read. Mixed widths use the general address stage.
+
 Unmasked `vfmv.v.f` broadcasts copy a prepared register pattern per transfer;
 `vl` and `vstart` bound the byte enables. A tagged pending broadcast write waits
 behind packed arithmetic writes. The final formatting edge can admit an
 independent instruction while the old payload drains. Masked `vfmerge.vfm`,
 slides, mask comparisons and reductions retain sequential
-service. Reductions reuse each source snapshot and wait for each rounded
-accumulator before launching the next element. Ordered and unordered FP32/FP64
+service. Reductions reuse each source snapshot and advance the source
+index at the edge that captures each non-final rounded accumulator.
+Ordered and unordered FP32/FP64
 sums and widening sums use `vec_ordered_sum` and `vec_ordered_add`. Same-width
 steps within each source snapshot launch every four/five clocks; widening
 prepends exact conversion. See [ordered accumulation](vector/README.md).
@@ -1757,7 +1809,11 @@ back to back (stalling on RAW hazards or in-flight mask-destination compares),
 and register-independent instructions pop from the VIQ and run in
 `vec_engine` concurrently with an active `vec_vmu` transfer: an instruction
 waits only while it would read or write a load's destination group or write a
-store's source group. The next VIQ head's overlaps with each memory
+store's source group. A group instruction can also issue while a single older
+retired descriptor waits for acceptance. Its register mask must have passed
+the same dependency check on the preceding cycle, and the head must have no
+reserved descriptor entry. A second waiting descriptor holds group issue.
+The next VIQ head's overlaps with each memory
 context and the context's ownership after retirement are sampled separately
 on the same edge. Their narrow registered verdicts combine for issue, so a
 completed load or captured store releases its registers without another cycle.
@@ -1995,6 +2051,7 @@ The fast-lookup training contract is pinned per mechanism:
 | Fault suppression and fault-packet veto | `if_fault_ras_veto` formal proof (`bmc`, `cover`, `prove`, and `prove_slot2_veto_redundant` proving intact `if_stage` never pairs a faulting slot 2, clears `btb_predicted_taken` on fetch faults, vetoes F0 spanning RAS ops on word-0 faults, and restores RAS on spanning second-word faults), `if_stage` unit bench, and `odd_halfword_pred_test` |
 | Invalidation events and four-cycle hold | `btb_invalidate_hold` formal proof, `if_stage` unit bench (`test_btb_invalidate_four_cycle_hold`), `btb_mode_alias_test` (bare/Sv39 switch), `smc_predict_test` (`FENCE.I`), `debug_progbuf_btb_test` (Debug Mode), and `fast_btb_contract_test` (`SFENCE.VMA` and `satp` writes, with the retired-PC check `next_pc_expected_q` and reach assertions) |
 | Backing BTB no-clear-all vetoes | `pd_backing_redirect` formal proof (`prove_indirect`), `pd_stage` bench (non-jump, illegal, fault, bubble, and size-mismatch vetoes in both slots), live `p_pd_redirect_registered_veto_exact` and `p_pd_redirect_target_boundary_exact` in `pd_stage`, and `fast_btb_contract_test` |
+| ITTAGE overrides of taken fast hits | `pd_backing_redirect` proves the push and pop controls in both slots. `pd_history_twin` checks the replayed link. `cpu_top_boundary` checks the restored stack on a call and a plain jump and the matching RET prediction. |
 
 Most front-end modules and `cpu_ooo` glue submodules have their own cocotb
 bench, such as `if_stage`, `backing_btb`, `return_address_stack`, `tage_predictor`,

@@ -272,6 +272,13 @@ module cpu_uncached_adapter #(
       else $error("cpu_uncached_adapter: SQ exceeded two outstanding stores");
       assert (!i_resp_valid || active_q)
       else $error("cpu_uncached_adapter: response without an outstanding request");
+      // Check the byte range independently of the PMA page decode, including stalls.
+      if (o_req_valid && !o_req_write && !read_device_q &&
+          64'(read_addr_q) - 64'(riscv_pkg::DebugSliceBase) < 64'(riscv_pkg::DebugSliceBytes)) begin
+        p_debug_read_narrow :
+        assert (o_req_addr == read_addr_q && o_req_size == {1'b0, read_size_q} &&
+                o_req_cache == 4'b0010);
+      end
     end
   end
 `endif

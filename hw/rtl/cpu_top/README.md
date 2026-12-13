@@ -81,9 +81,9 @@ one cycle later per stage.
 
 All ports are synchronous to the rising edge of `i_clk`. There are no clock crossings in `cpu_top`; the integrating wrapper must synchronize external controls and interrupt levels and provide a coherent snapshot of multibit inputs.
 
-- `i_rst` is the active-high synchronous CPU reset. Hold it for at least two clock edges. Keep the halfword-aligned `i_boot_addr` stable throughout reset. The shared fetch PC samples it on reset edges and the predictor lookup registers capture the corresponding address bits. Both fetch providers use that PC. After release, cache initialization and normal fetch handshakes determine when execution starts. `o_rst_done` clears on reset and rises after 255 rising edges without CPU reset. It is a reset-duration indication; it does not gate execution or indicate fabric idle.
+- `i_rst` is the active-high synchronous CPU reset. Hold it for at least two clock edges. Keep the halfword-aligned `i_boot_addr` stable throughout reset. The shared fetch PC and the interrupt resume PC sample it on reset edges. The predictor lookup registers capture the corresponding address bits. Both fetch providers use the shared PC. A halt at reset release saves the boot address in DPC. After release, cache initialization and normal fetch handshakes determine when execution starts. `o_rst_done` clears on reset and rises after 255 rising edges without CPU reset. It is a reset-duration indication. It does not gate execution or indicate fabric idle.
 - `i_axi_rst` resets **both sides** of the AXI connection. Assert it during initial system reset and whenever the fabric discards outstanding transactions. The CPU must discard its owners before the transport accepts new work. On the first common-clock fabric reset edge, the transport blocks outgoing VALID and incoming READY. The SoC sets the CPU and DMA bridge reset registers on that edge. Both discard their owners on the next edge, and the CPU remains in reset for one edge after the bridge reset clears. Transport reset releases synchronously to `i_clk`.
-- A CPU-only reset does not withdraw an already presented AXI request. The master completes outstanding AW/W/AR handshakes, drains R/B responses from the old CPU epoch, and blocks new requests until that debt is gone. The fabric must continue making progress. A previously accepted device access can still have its side effect during this drain.
+- A CPU-only reset does not withdraw an already presented AXI request. The master completes outstanding AW/W/AR handshakes and drains R/B responses from the old CPU epoch before issuing new hart traffic. A stale DDR alias read or write can require the home to issue memory traffic during this drain, as described below. A previously accepted device access can still have its side effect.
 - CPU reset invalidates caches and discards dirty lines in the writeback region. The Normal read-cache policy creates no dirty lines. Drain stores and write back cached data that must survive reset before asserting it; reset itself performs no cache writeback.
 - CPU reset does not clear the integer or floating-point register files. Apart from hardwired `x0`, software must initialize register values before using them; integration must not assume zeroed GPRs after reset.
 - `o_axi_idle` covers the master's queued requests, fabric transactions, buffered responses, and reset drain. It does not prove that all dirty cache lines have reached memory, and it is not a clock-gating permission by itself.
@@ -122,6 +122,25 @@ The cache is a unified physical memory domain below its private levels: a downst
 
 ID 33 and IDs above 35 are unused. An ID stays owned until its CPU-side response is consumed. Different IDs may complete out of order; each response is matched to its owner. ID values do not select cacheability, device behavior, ordering or address routing.
 
+The master holds a presented AR until the slave accepts it. On FROST, an
+uncached DDR alias read (ID 32) can need a cache fill on that same channel.
+The [SoC slave](../soc_top/README.md) can queue both BRAM fetches (IDs 34
+and 35) behind the active alias and still accept the fill. The master
+never has to withdraw a stalled address to make progress.
+
+An alias read or write in transit at CPU reset can reach the SoC after
+reset and miss in the newly initialized cache. A narrow store needs the
+old line to preserve the other bytes. The fabric remembers whether the
+last ID 32 request accepted by the master used the alias. While that
+alias request is stale, the fabric reserves the register for the home
+and the cluster holds both cached hart demand ports. Once all old fills
+and writebacks have returned, the master can issue home requests on free
+IDs 0–31. Waiting for fetch IDs 34–35 here could block the fill because
+those reads can be queued behind the alias. The home receives the fill
+and merges the written bytes for a store. The master discards the stale
+ID 32 R or B response and waits for any remaining stale IDs before issuing
+new hart traffic.
+
 Instruction-fetch IDs belong only to reads. The fabric keeps a dedicated copy of the fetch slot ID, captured with the master's R ID and held through either reset. Data and error status use the master's registered R payload directly. For an accepted owned R response, the fabric captures the word-lane selection with the R payload; this metadata holds with the buffered response. Shared R/B arbitration produces a read-publication flag before fetch-ID decoding. The fetch payload is consumed only when that arbitration publishes its ID.
 
 The R-data payload write condition uses incoming RVALID and either buffer
@@ -141,6 +160,10 @@ are registered, and held read responses stay stable.
 Attribute encodings follow the [Arm AXI specification](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/IHI0022H_amba_axi_protocol_spec.pdf).
 
 ## Completion, faults and ordering
+
+The [memory error response tests](../../../tests/README.md#cpu-memory-error-responses)
+check rejected store-conditionals, vector element faults and the physical
+sector address reported for a failed split store.
 
 External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. The optional policy allows ordinary Normal stores to retire into the store queue before B; the queue retains their ownership until the response.
 
@@ -165,7 +188,26 @@ address in `xtval`, as Sstvala requires: the load, store or atomic's address
 failed part, or the fetch address of the failed instruction parcel. See the
 [privileged architecture](https://docs.riscv.org/reference/isa/priv/machine.html).
 
-Buffered cached stores may already have retired when a writeback or write-allocated refill fails; the same holds for a failed sector read or write response on a retired vector load or store (or on the first-page elements executed ahead of a second-page fault). Such failures retain any dirty cache ownership, suppress vector register writes, assert sticky `o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and new side effects. They do not fabricate a precise exception for an instruction that has already retired. The wrapper must handle the fatal indication and eventually reset the CPU; automatic retries are not performed.
+For a vector element run at the reorder-buffer head, a failed cache fill
+reports a load or store access fault at the first byte of the lowest
+failing part of the element or segment field. A fault-only-first load
+past element zero retires with a shorter `vl`. The
+[vector memory rules](../cpu_and_mem/cpu/README.md) describe restart,
+split fields and sector groups.
+
+Buffered cached stores may already have retired when a writeback or
+write-allocated refill fails. Failed sector responses on retired vector
+loads or stores and on first-page elements executed ahead of a second-page
+fault also take the fatal path. Such failures retain any dirty cache
+ownership, suppress further vector register writes, assert sticky
+`o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and
+new side effects. They do not fabricate a precise exception for an
+instruction that has already retired. The wrapper must handle the fatal
+indication and eventually reset the CPU. There are no automatic retries.
+
+A failed store response to the misaligned-access engine also stops the
+hart. The engine records a fatal diagnostic with the physical base of the
+failed sector on `o_fatal_addr`, in either response order for a split store.
 
 Fetch delivery and frontend backpressure use local fatal-stop registers and
 stop one edge after the incoming fatal indication. The providers sample
@@ -181,7 +223,20 @@ Fences cannot pass an uncached store waiting for B. The request router drains ol
 
 `CACHE_NORMAL_MEMORY=0` is the standalone default. FROST's `platform_top` and `frost` enable it by default to avoid paying an AXI round trip for every BRAM instruction and repeated data load. It applies only to the configured Normal region named by `FROST_PMA_UNCACHED_BASE` / `..._BYTES`; it does not reclassify Device regions or route BRAM through the DDR writeback caches.
 
-With this option, data reads outside the configured debug slice's 4 KiB page fetch an aligned dword into L0. `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise; an explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes; a full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data. Debug-page data accesses bypass this cache and remain precise.
+With this option, Normal data reads fetch an aligned dword into L0 except on
+the 4 KiB pages that contain any part of the 1 KiB debug slice. Data accesses
+on those pages bypass L0 and remain precise. Reads retain their original
+address and size. The default slice ends at `0x17fff`, so `0x18000` is
+cacheable. If `FROST_CPU_DEBUG_BASE` is `0x17fe0`, both pages from `0x17000`
+through `0x18fff` bypass L0.
+
+`L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise. An explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes. A full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data.
+
+A Normal SC that passes its reservation check updates L0 at write launch.
+SC.D can allocate a dword and SC.W merges its bytes into a matching entry.
+On OKAY, a subsequent load can hit that entry without another AXI read.
+On a write error, the core invalidates the dword before redirecting to the
+store access fault handler, so the handler cannot read the rejected bytes.
 
 Executable Normal memory uses a direct-mapped instruction cache with `NORMAL_FETCH_LINES` 32-byte lines (default 256 lines, or 8 KiB). The same parameter is exposed by `frost`, `platform_top`, and the X3 subsystem and wrapper; it has no effect when `CACHE_NORMAL_MEMORY=0`. Two fill slots serve instruction windows and permitted next-line prefetches. The prefetch address must remain executable under the configured PMA. Branches retain these entries; FENCE.I, CPU reset, and debug GO requests invalidate them and discard old fills.
 
@@ -288,8 +343,9 @@ noncoherent. AMOs use CPU serialization and this coherence protocol, not AXI
 exclusives. Uncached atomic memory must be private to the hart or protected
 by the integrating system from competing noncoherent masters.
 
-`i_coherent_req_non_alloc` defaults to zero. When asserted, it restricts
-miss allocations to L2 way 0. Hits in every way and probes of private
+`i_coherent_req_non_alloc` defaults to zero. When asserted, it steers
+misses to L2 way 0. If a hit pins way 0 in that set after the first
+lookup, retries use normal replacement. Hits in every way and probes of private
 caches are coherent. The AXI bridge derives this hint from each channel's
 allocation attribute.
 
@@ -329,10 +385,15 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb cpu_top_strict_map
 ./scripts/frost.py cocotb cpu_top_writethrough
 ./scripts/frost.py cocotb cpu_top_writethrough_custom_map
+./scripts/frost.py cocotb cpu_top_memory_errors
 ./scripts/frost.py cocotb cpu_writethrough_adapter
+./scripts/frost.py cocotb cpu_debug_slice_cross_page
 ./scripts/frost.py cocotb load_queue_writethrough
 ./scripts/frost.py cocotb fetch_provider_direct
 ./scripts/frost.py cocotb soc_axi_slave
+./scripts/frost.py cocotb cluster_alias_two_fetch_progress
+./scripts/frost.py cocotb cluster_alias_redirect
+./scripts/frost.py cocotb memory_cdc_late_alias_core_reset
 ./scripts/frost.py cocotb ptw_errors
 ./scripts/frost.py cocotb cpu_axi_master
 ./scripts/frost.py cocotb cpu_memory_fabric
@@ -350,14 +411,20 @@ The standalone bench executes real instructions while an external AXI model vari
 | --- | --- |
 | Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
+| Debug data | `cpu_debug_slice_cross_page` checks narrow reads on both pages of a relocated slice. `cpu_top_writethrough` checks narrow access and a precise store fault at the last debug byte and a cacheable fill on the following page. |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
-| AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |
+| DDR alias progress | `soc_axi_slave` checks all address orders and repeated local IDs. `cluster_alias_two_fetch_progress` and `cluster_alias_redirect` check alias and fetch data through the cluster and the running hart. `memory_cdc_late_alias_core_reset` checks a cold fill during reset drain and the load after reboot |
+| DDR alias stores across reset | `memory_cdc_late_alias_core_reset` checks that a queued store updates one byte, the master discards the stale response and the rebooted hart reads the result without repeating the store |
+| AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure. `cpu_top_memory_errors` checks handler readback after rejected Normal SC.W and SC.D writes. `ptw_errors` checks walker failures. |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
+| Instruction visibility | `cpu_top_boundary` warms a 32-bit instruction split across noncontiguous Sv39 frames, rewrites both halfwords, executes FENCE.I and checks the new result |
+| Indirect calls and jumps | `cpu_top_boundary` trains ITTAGE to override a taken fast BTB hit above an older link. A call must leave exactly one inner link and predict the matching RET correctly. A plain jump must leave just the older link. Both cases check the architectural link register and target sequence. |
 | Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access |
+| Debug and interrupt retirement boundaries | `cpu_top_boundary` checks DPC, DRET and the first resumed PC for a halt during reset, at reset release or with the boot fetch outstanding. It checks a timer interrupt between LR.D and SD in a predicted loop and before the WFI following a cached or uncached SC.D or AMOADD.D. |
 | Reset and boot address | `cpu_top_boundary`, `cpu_axi_master`, and `cpu_memory_fabric` distinguish queued cancellation from draining presented transactions, check retained external RAM, and boot at a new address |
 | Disabled DMA ingress | `cpu_top_boundary` checks that the disabled ingress remains inactive while outgoing traffic runs |
 | Configurable PMA | `cpu_top_custom_map` checks relocated regions. `cpu_top_boundary` and `cpu_top_strict_map` check rejection outside the device windows with both address decoders |
-| Optional Normal read caching | `cpu_top_writethrough` repeats the standalone boundary cases and checks FENCE.I, read faults, precise SC/AMO errors, and fatal buffered writes; `cpu_top_writethrough_custom_map` relocates the regions above 4 GiB |
+| Optional Normal read caching | `cpu_top_writethrough` repeats the cases in `test_cpu_top.py` and checks FENCE.I, read faults, precise SC/AMO errors, fatal buffered writes and a device read parked behind the post-commit write buffer. `cpu_top_writethrough_custom_map` relocates the regions above 4 GiB |
 | Read-cache coherence and fills | `load_queue_writethrough` prevents stale responses from replacing newer store data; `lq_l0_cache_128` / `256` / `512` check byte updates and invalidation priority; `fetch_provider_direct` checks hits, conflicts, straddles, late fills and executable-region limits |
 
 The full-platform `debug_openocd_test` additionally checks halt, resume,

@@ -22,8 +22,9 @@
  * about every millisecond), and the error responses the cache hierarchy's
  * AXI bridge receives from DDR. Its 256-byte window at MEMORY_ERROR_BASE
  * holds 32-bit registers; the 64-bit address registers also read with one
- * 64-bit load. STATUS bits are cleared by writing ones, and the unit's
- * interrupt (APLIC source 5) is STATUS & IRQ_EN. STATUS also flags a new
+ * 64-bit load. STATUS and IRQ_EN write fields occupy the low byte. STATUS
+ * bits are cleared by writing ones, and the unit's interrupt (APLIC source
+ * 5) is STATUS & IRQ_EN. STATUS also flags a new
  * CE_ADDR or UE_ADDR, so software can tell a report with an address from one
  * without.
  *
@@ -33,7 +34,8 @@
  * one uncorrectable-error address until its UE status is cleared over JTAG,
  * and a capture that a clear overlapped leaves its error without an address;
  * every uncorrectable read the CPU makes also returns an AXI error, counted
- * in AXI_RD_ERRS. A read that ends in an AXI error still delivers its data.
+ * in AXI_RD_ERRS. A DDR read error on a CPU load raises a precise load
+ * access fault (cause 5).
  * ECC_POLLS stops advancing when the reader stops.
  */
 #ifndef MEMORY_ERROR_H

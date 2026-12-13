@@ -46,7 +46,7 @@ class Bench:
 
     async def wr(self, offset: int, data: int) -> None:
         """Write one register through the native MMIO interface."""
-        await self.step(wr_en=1, wr_offset=offset, wr_data=data)
+        await self.step(wr_en=1, wr_offset=offset, wr_data=data, wr_strb=0xF)
         await self.step(wr_en=0)
 
 
