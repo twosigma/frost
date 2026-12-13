@@ -113,6 +113,7 @@ each AXI write through AWUSER bit 0; the adapter holds that bit while AW
 waits. A debug store to low BRAM receives OKAY only after the slice writer has
 mirrored its words into the instruction copy. An external reset that
 cancels a pending mirror returns SLVERR while the memory transport drains.
+An unmapped debug write retains its DECERR response across that reset.
 The local slave carries the AWUSER value with its request. CPU-generated
 USER values have no other platform meaning.
 
