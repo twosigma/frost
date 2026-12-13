@@ -34,10 +34,12 @@ from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 from cocotb_tests.debug.jtag_dtm import (
     CMDERR_EXCEPTION,
     CMDERR_NOT_SUPPORTED,
+    CSR_DCSR,
     CSR_DPC,
     CSR_DSCRATCH0,
     CSR_MEPC,
     CSR_MISA,
+    CSR_MSTATUS,
     CSR_MTVEC,
     DCSR_CAUSE_EBREAK,
     DCSR_CAUSE_HALTREQ,
@@ -73,6 +75,7 @@ from cocotb_tests.debug.jtag_dtm import (
     Dtm,
     JtagDriver,
     addi,
+    csrr,
     load,
     store,
 )
@@ -353,6 +356,72 @@ async def test_postexec_once_three_endings(dut: Any) -> None:
             assert (await dm.read_dpc(), await dm.read_dcsr()) == (dpc, dcsr)
         cocotb.log.info(
             "%s read and write each ran once, dpc=%#x dcsr=%#x", ending, dpc, dcsr
+        )
+    observer.cancel()
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_progbuf_fault_stops_younger(dut: Any) -> None:
+    """Keep only the older increment on a program-buffer exception."""
+    dm = await _halted_debugger(dut)
+    assist = int(dut.MISALIGNED_HW.value)
+    assert assist == int(os.environ.get("MISALIGNED_HW", "1"))
+    csrs = (0x342, CSR_MEPC, 0x343, CSR_MSTATUS, CSR_DPC, CSR_DCSR)
+    seeds = [11, 0x1A00, 0xBAD01234]  # mcause, mepc, mtval
+    for csr, seed in zip(csrs, seeds):
+        await dm.write_csr(csr, seed)
+
+    async def snapshot() -> list[int]:
+        await dm.exec_progbuf([csrr(10 + i, csr) for i, csr in enumerate(csrs)])
+        return [await dm.read_gpr(10 + i) for i in range(len(csrs))]
+
+    before = await snapshot()
+    assert before[:3] == seeds
+    base = DDR_SCRATCH_ADDR + 24
+    guard = [0x1122334455667788, 0x99AABBCCDDEEFF00, 0xFACEB00C12345678]
+    for i, word in enumerate(guard):
+        await dm.write_mem(base + i * 8, 8, word, fence=False)
+        assert await dm.read_mem(base + i * 8, 8) == word
+    data = 0xFEEDCAFEDEADBEEF
+    await dm.write_gpr(5, data)
+    await dm.write_gpr(6, 40)
+    await dm.write_gpr(7, base)
+    await dm.write_gpr(8, 0x100000)
+    assert await dm.read_gpr(8) == 0x100000
+    assert await dm.read_gpr(7) == base
+    # Offset 7 crosses a 32-byte sector boundary. Check both sides of the store.
+    faults = {
+        "illegal": 0xC0001073,  # unimp (write read-only cycle)
+        "unmapped ld": load(5, 8, 8),
+        "misaligned ld": load(5, 7, 8, 7),
+        "misaligned sd": store(5, 7, 8, 7),
+    }
+    runs: list[list[tuple[int, int]]] = []
+    observer = cocotb.start_soon(_trace_commands(dut, runs))
+    for count, (name, op) in enumerate(faults.items(), 1):
+        runs.clear()
+        await dm.exec_progbuf(
+            [addi(6, 6, 1), op, store(5, 7, 4, 16)], expect=CMDERR_EXCEPTION
+        )
+        assert await dm.is_halted() and int(
+            dut.cpu_and_memory_subsystem.soc.u_debug_module.i_parked.value
+        )
+        assert len(runs) == 1
+        assert [pc for pc, _ in runs[0] if PROGBUF_PC <= pc < PROGBUF_PC + 32] == [
+            PROGBUF_PC
+        ]
+        await dm.clear_cmderr()
+        assert await dm.read_gpr(6) == 40 + count
+        assert await dm.read_gpr(5) == data
+        assert await snapshot() == before
+        for i, word in enumerate(guard):
+            assert await dm.read_mem(base + i * 8, 8) == word, (name, i)
+        cocotb.log.info(
+            "%s parked with cmderr=3, x6=%d, CSRs and memory unchanged, assist=%d",
+            name,
+            40 + count,
+            assist,
         )
     observer.cancel()
 
