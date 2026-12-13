@@ -700,16 +700,23 @@ class Boot:
                     )
             self.prog.sample(self.cycle, phase)
             if self.prog.a and not self.started:
+                cover(len(self.nor.frames) == 4, "three commands and one FSBL header")
+                cover(self.status is not None, "ROM status read")
                 self.nor.check_start(self.hz)
                 cover(self.read_bytes == 8 + 5 + 32 + 5 + 4, "ROM receive responses")
                 cover(len(self.header) == 32, "all ROM header stores")
-                assert self.header == self.image.flash[:32]
-                assert self.status is not None
+                assert self.header == self.nor.frames[3][1][5:]
+                assert not self.nor.received
                 assert (
                     f"SYS_STATUS=0x{self.status:08x}  SPI Flash JEDEC ID=0x{JEDEC.hex()}"
                     in self.uart
                 )
-                cocotb.log.info("First SRAM programming write at clock %d", self.cycle)
+                cocotb.log.info(
+                    "ROM header at %#x matches MISO. First SRAM programming write at clock %d, word=%08x",
+                    self.header_base,
+                    self.cycle,
+                    self.prog.words[0],
+                )
                 self.started = True
             if self.prog.a and self.prog.a[-1][0] == self.cycle:
                 self.progress = self.cycle

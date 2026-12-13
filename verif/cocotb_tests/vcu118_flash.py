@@ -228,6 +228,8 @@ class SpiNor:
         while True:
             await ValueChange(self.dut.o_spi_cs_n)
             assert not self.bits and not self.dut.o_spi_sck.value
+            if not self.frames:
+                assert self.high == b"\xff\xff", "missing deselected startup clocks"
             if self.dut.o_spi_cs_n.value:
                 assert self.tx
                 if self.tx == b"\xb7":
@@ -289,6 +291,8 @@ class SpiNor:
         assert self.frames[1][1][1:] == JEDEC and self.four_byte
         assert self.frames[3][0] == bytes.fromhex("13 04 00 00 00") + bytes(32)
         assert self.frames[3][1][5:] == self.image.flash[:32]
+        assert self.tx == bytes.fromhex("13 04 00 00 20") + bytes(4)
+        assert self.rx[5:] == self.image.payloads[0][:4]
         assert self.periods == {12 * self.period_ps}, self.periods
         (period,) = self.periods
         assert 10**12 <= self.image.max_hz * period
