@@ -284,8 +284,9 @@ module fetch_provider #(
   logic [1:0][LineAddrBits-1:0] cand_line_q;
   logic [1:0][LineAddrBits-1:0] load_cand_line;
   logic [LineAddrBits-1:0] load_line0, load_line_next, load_line_after;
+  logic load_line_carry;
   assign load_line0 = i_pa0[riscv_pkg::PhysAddrBits-1:OffsetBits];
-  assign load_line_next = load_line0 + 1'b1;
+  assign {load_line_carry, load_line_next} = {1'b0, load_line0} + 1'b1;
   assign load_line_after = (&i_pa0[OffsetBits-1:2]) ?
       i_pa1[riscv_pkg::PhysAddrBits-1:OffsetBits] : load_line_next;
   for (genvar p = 0; p < 2; p++) begin : gen_load_candidate
@@ -327,7 +328,9 @@ module fetch_provider #(
       ask_fault0_page_q <= i_fault0_page;
       ask_fault1_q      <= i_fault1;
       ask_fault1_page_q <= i_fault1_page;
-      ask_after_ok_q    <= i_line_after_ok;
+      // A wrapped address can pass PMA as executable low memory. Only a
+      // speculative successor uses this permission. A straddle uses PA1.
+      ask_after_ok_q    <= i_line_after_ok && !load_line_carry;
       ask_need_word1_q  <= i_need_word1;
       ask_split_q       <= load_split;
       for (int p = 0; p < 2; p++) begin
@@ -751,7 +754,7 @@ module fetch_provider #(
   // ===========================================================================
   // Each parity can fill concurrently from the registered request. A
   // straddle uses word 1's physical line, including across pages. Otherwise
-  // prefetch uses the next physical line only with i_line_after_ok.
+  // prefetch requires i_line_after_ok and a representable successor.
   // The two lines have opposite parity because each page has an even number
   // of lines. Candidate selection trails a new request by one cycle.
   logic [LineAddrBits-1:0] fill_line0, fill_line_after;
@@ -766,6 +769,7 @@ module fetch_provider #(
     if (i_rst) ask_line_next_armed_q <= 1'b1;
     if (ask_line_next_armed_q) begin
       p_ask_line_next_matches : assert (ask_line_next_q == fill_line0 + 1'b1);
+      p_no_wrapped_prefetch : assert (!ask_after_ok_q || !(&fill_line0));
       p_ask_straddle_matches : assert (ask_straddle_q == &ask_pa0_q[OffsetBits-1:2]);
     end
   end

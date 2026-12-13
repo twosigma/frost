@@ -25,10 +25,6 @@ ENTRY = 0xFFFF_FFE0
 SUCCESSOR = 0x1_0000_0000
 
 
-class UnexpectedFetchSuccessorError(AssertionError):
-    """The cached fetch path requested the wrapped successor."""
-
-
 async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
     platform = dut.cpu_and_memory_subsystem
     hart = platform.cpu.hart
@@ -115,34 +111,27 @@ async def _run_fetch(dut: Any, *, wider_address: bool) -> None:
     cocotb.log.info(
         "L2 instruction training addresses %s", [hex(a) for a in if_training]
     )
-    zero_requests = [
-        name
-        for name, addresses in (
-            ("L1I", l1i_reads),
-            ("home", home_requests),
-            ("CPU AR", cache_reads),
-        )
-        if 0 in addresses
-    ]
-    cocotb.log.info(
-        "Fetch completed without a trap. Address-zero requests: %s", zero_requests
-    )
-    if zero_requests:
-        raise UnexpectedFetchSuccessorError(
-            f"Cached fetch successor requested address zero at {', '.join(zero_requests)}"
-        )
-    if wider_address:
-        cocotb.log.info(
-            "Legal successor %#x observed at L1I=%s home=%s CPU AR=%s",
-            SUCCESSOR,
-            SUCCESSOR in l1i_reads,
-            SUCCESSOR in home_requests,
-            SUCCESSOR in cache_reads,
-        )
+    ddr_base = 0x8000_0000
+    ddr_limit = ddr_base + (4 if wider_address else 2) * (1 << 30)
+    assert ENTRY in home_requests and ENTRY in if_training
+    assert cache_reads, "no cache AXI reads observed"
+    for name, addresses in (
+        ("L1I", l1i_reads),
+        ("home", home_requests),
+        ("CPU AR", cache_reads),
+        ("L2 instruction training", if_training),
+    ):
+        for address in addresses:
+            assert ddr_base <= address < ddr_limit, (
+                f"{name} outside DDR at {address:#x}"
+            )
+        if wider_address:
+            assert SUCCESSOR in addresses, (
+                f"{name} missed legal successor {SUCCESSOR:#x}"
+            )
 
 
-# The 32-bit cached fetch line increment drops the carry and requests address zero.
-@cocotb.test(expect_error=UnexpectedFetchSuccessorError)
+@cocotb.test()
 async def fetch_prefetch_physical_limit_carry(dut: Any) -> None:
     """Check the successor of the final 2 GiB DDR line for address wrap."""
     await _run_fetch(dut, wider_address=False)

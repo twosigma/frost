@@ -549,8 +549,11 @@ overwrite a live demand fault. Device regions
 cannot be fetched. FROST enables the optional Normal cache; its entries survive
 branches and invalidate on FENCE.I, reset, and debug GO requests. The
 [debug GO contract](../../cpu_top/README.md#optional-normal-read-caching-and-write-through-stores)
-orders invalidation before CPU acceptance. Next-line prefetches must remain
-executable under the configured PMA. The standalone
+orders invalidation before CPU acceptance. Next-line prefetches require
+an executable PMA and a successor within the physical address width.
+A carry out of the last line suppresses prefetch even if address zero is
+executable. A demand across a page still uses the translated second PA.
+The standalone
 CPU defaults to strict uncached access. The `low_bram_fetch_presenter` serves
 the RVFI fixtures and component tests.
 
