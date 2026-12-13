@@ -2075,9 +2075,8 @@ package riscv_pkg;
     pte_ppn_out_of_range = (XLEN'(ppn) >> (PhysAddrBits - 12)) != '0;
   endfunction
 
-  // Svpbmt classifies a clean leaf by its base PPN. On maps with an alias,
-  // DDR and alias boundaries are 1 GiB aligned. An NC or IO leaf based in
-  // DDR takes the alias PPN if covered and raises an access fault otherwise.
+  // On maps with an alias, DDR and alias boundaries are 1 GiB aligned.
+  // The base PPN therefore suffices to select the alias for any leaf size.
   function automatic logic pbmt_ddr_leaf(input logic [PtePpnBits-1:0] ppn);
     // The exclusive limit can be 2**56 even though each PA fits in 56 bits.
     pbmt_ddr_leaf = pma_cached_ok(XLEN'({ppn, 12'h000}));
@@ -2091,8 +2090,16 @@ package riscv_pkg;
         (ppn | PtePpnBits'(PbmtAliasOffset >> 12)) : ppn;
   endfunction
   function automatic logic pbmt_leaf_access_fault(input logic [PtePpnBits-1:0] ppn,
-                                                  input logic [1:0] pbmt);
-    pbmt_leaf_access_fault = (pbmt != PbmtPma) && pbmt_ddr_leaf(ppn) && !pbmt_alias_covered(ppn);
+                                                  input logic [1:0] pbmt, input logic [1:0] level);
+    // A TLB fill can serve the entire leaf. Refuse any overlap with DDR
+    // lacking an alias, even when the first page precedes relocated DDR.
+    logic [PtePpnBits-1:0] last_ppn;
+    last_ppn = ppn;
+    if (level == 2'd2) last_ppn[17:0] = '1;
+    else if (level == 2'd1) last_ppn[8:0] = '1;
+    pbmt_leaf_access_fault = (pbmt != PbmtPma) &&
+        (XLEN'({ppn, 12'h000}) < DdrLimit) &&
+        (XLEN'({last_ppn, 12'hfff}) >= PbmtAliasCoverLimit);
   endfunction
 
   // satp.ASID is 9 bits (ASIDLEN = 9). Linux discovers it by writing all ones

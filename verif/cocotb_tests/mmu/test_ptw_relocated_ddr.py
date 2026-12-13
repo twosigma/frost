@@ -32,12 +32,7 @@ from cocotb_tests.mmu.test_ptw_walk_cache import (
 )
 
 
-class SuperpageAcceptedError(AssertionError):
-    """A superpage returns a clean translation for a refused DDR page."""
-
-
-# The walker tests the base PPN before the superpage takes low bits from the VPN.
-@cocotb.test(expect_error=SuperpageAcceptedError)
+@cocotb.test()
 @cocotb.parametrize(pbmt=(PBMT_NC, PBMT_IO), level=(1, 2))
 async def first_ddr_page_without_alias(dut: Any, pbmt: int, level: int) -> None:
     """VA 0x1000 translates to DDR at 0x80001000 for both page sizes."""
@@ -59,8 +54,24 @@ async def first_ddr_page_without_alias(dut: Any, pbmt: int, level: int) -> None:
     large = await b.walk(1)
     dut._log.info("4 KiB %s, superpage %s", small, large)
     assert (large["vpn"], large["level"], large["pbmt"]) == (1, level, pbmt)
-    if large["fault"] == DFAULT_NONE and large["ppn"] == 0x80000:
-        raise SuperpageAcceptedError(
-            f"PA 0x80001000 expected access fault, got {large}"
+    assert (large["fault"], large["ppn"], large["perms"]) == (
+        DFAULT_ACCESS,
+        0x80000,
+        small["perms"],
+    )
+
+    # A walk starting just below DDR must not install that same superpage.
+    below = await b.walk(0)
+    assert below["fault"] == DFAULT_ACCESS and below["pbmt"] == pbmt
+
+    # Ordinary PMA mappings can use per-page checks. A disjoint NC/IO
+    # superpage also remains valid.
+    for ppn, kind in ((0x80000, 0), (0x40000, pbmt)):
+        await b.discard()
+        b.mem.write(ROOT if level == 2 else table(0), pte(ppn, V | R | A, kind))
+        allowed = await b.walk(1)
+        assert (allowed["fault"], allowed["ppn"], allowed["pbmt"]) == (
+            DFAULT_NONE,
+            ppn,
+            kind,
         )
-    assert large["fault"] == DFAULT_ACCESS

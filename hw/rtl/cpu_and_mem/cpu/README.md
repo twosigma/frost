@@ -795,9 +795,12 @@ PPN substitution (riscv_pkg "Svpbmt":
 bit 30 for 1 GiB of DDR, bit c for a 2^c-byte window of c >= 32, which
 leaves its top 2 GiB without an alias and makes an NC or IO leaf there an
 access fault). DDR windows below 1 GiB and the 2 GiB window (including the
-VCU118 map) disable the alias, so NC and IO leaves based in DDR raise an
-access fault. Page-permission faults take precedence over
-this PMA refusal. Device mappings are unaffected. The alias
+VCU118 map) and custom maps disable the alias. The walker refuses an NC or
+IO leaf if any part overlaps DDR without an alias. This includes a 2 MiB or
+1 GiB superpage beginning below a relocated DDR window, since a single TLB
+entry would authorize every page in the leaf. Svnapot still installs only
+the requested 4 KiB page. Page-permission faults take precedence over
+this PMA refusal. Device mappings outside that range are unaffected. The alias
 window is not in the PMA map (an untranslated
 access or a PMA leaf there faults as before); an NC or IO leaf over it is a
 device page in the DTLB's per-entry checks and the walk-response checks, so
