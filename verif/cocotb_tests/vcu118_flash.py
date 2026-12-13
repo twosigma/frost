@@ -124,11 +124,24 @@ def build_image(signature: bool = False) -> Image:
     """Build the stock FSBL or a short programming pattern and pack all four slots."""
     with TemporaryDirectory() as directory:
         work = Path(directory)
-        fsbl_dir = ROOT / "sw/apps/fsbl"
+        elf = work / "fsbl.elf"
+        binary = work / "fsbl.bin"
+        # Parallel workers also need private make dependencies and build flags.
         subprocess.run(
-            ["make", "-s", "-C", fsbl_dir, "MEM_CONFIG=bram", "sw.bin"], check=True
+            [
+                "make",
+                "-s",
+                "MEM_CONFIG=bram",
+                f"EXECUTABLE_ELF_FILE={elf}",
+                f"RAW_BINARY_FILE={binary}",
+                f"BUILD_CONFIG_FILE={work / 'fsbl.config'}",
+                f"DEPENDENCY_FILE={work / 'fsbl.d'}",
+                binary,
+            ],
+            cwd=ROOT / "sw/apps/fsbl",
+            check=True,
         )
-        fsbl = _link(work, "signature", FSBL) if signature else fsbl_dir / "sw.bin"
+        fsbl = _link(work, "signature", FSBL) if signature else binary
         dtb = work / "vcu118-boot.dtb"
         subprocess.run(
             [
@@ -197,7 +210,7 @@ def build_image(signature: bool = False) -> Image:
         if signature:
             words = list(struct.iter_unpack("<I", payloads[0]))
             assert len(set(words)) == len(words) and len(words) % 2 == 0
-        return Image(flash, payloads, max_hz, *_fsbl_pcs(fsbl_dir / "sw.elf"))
+        return Image(flash, payloads, max_hz, *_fsbl_pcs(elf))
 
 
 class SpiNor:
