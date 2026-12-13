@@ -7164,7 +7164,7 @@ module cpu_ooo #(
   // register on the next edge, and the ROB's actual completion inputs all count.
   // A partial flush excuses only the entries whose valid bits it clears.
   logic completion_owner_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) completion_owner_reset_seen_q <= 1'b1;
+  always_ff @(posedge i_clk) if (rst_self) completion_owner_reset_seen_q <= 1'b1;
 
   typedef logic [riscv_pkg::ReorderBufferDepth-1:0] completion_owner_mask_t;
   completion_owner_mask_t completion_owner_rs, completion_owner_fu;
@@ -7346,7 +7346,7 @@ module cpu_ooo #(
 
   for (genvar t = 0; t < riscv_pkg::ReorderBufferDepth; t++) begin : gen_completion_owner_check
     always @(posedge i_clk) begin
-      if (completion_owner_reset_seen_q && !i_rst) begin
+      if (completion_owner_reset_seen_q && !rst_self) begin
         p_live_incomplete_has_owner : assert (!completion_owner_missing[t])
         else
           $error("cpu_ooo: completion owner missing tag=%0d head=%0d head_pc=%016x exception=%0b",

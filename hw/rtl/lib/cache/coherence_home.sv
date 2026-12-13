@@ -1629,7 +1629,7 @@ module coherence_home #(
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
 `else
   always @(posedge i_clk)
-    if (sim_reset_seen_q && !i_rst)
+    if (sim_reset_seen_q && !rst_self)
       assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
 `endif
@@ -3131,14 +3131,14 @@ module coherence_home #(
     end
 `ifdef COHERENCE_HOME_WB_COVER
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_wb_forward_nonzero_upper :
       cover (fill_done_q[0] && !zero_clear_q[0] && forward_pick[0] &&
              fill_primary_upper_q[0] && f_byte[OffsetBits-1] && f_fill_byte_q[0] != 8'h00);
       c_wb_zero_fill_done :
       cover (fill_done_q[0] && zero_clear_q[0] && f_fill_byte_q[0] == 8'h00);
     end
-    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+    if (f_past_valid && !rst_self && !$past(rst_self)) begin
       c_wb_frozen_nonzero_hold :
       cover (wb_valid_q[0] && wb_frozen_q[0] && $past(wb_frozen_q[0]) &&
              (wb_data_q[0][8*f_byte+:8] != 8'h00));
@@ -3383,7 +3383,7 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_CTL_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_ctl_put_update :
       cover (run && (put_phase_q[0] == PutUpdateWait || put_phase_q[1] == PutUpdateWait));
       c_ctl_put_ack :
@@ -3395,7 +3395,7 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_PARTITION_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_part_prefetch_admit : cover (run && i_d_valid && o_d_ready &&
                                      (request_opcode(i_d) == coherence_pkg::Prefetch));
       c_part_main_and_prefetch_live :
@@ -3408,7 +3408,7 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_WAYS4_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_prefetch_alloc_reachable :
       cover (run && array_response && decision_fill && lookup_prefetch_q && array_two_available);
       c_streaming_exclude_nonzero :
@@ -3419,7 +3419,7 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_BMC4_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_control4_resident_hit_spec :
       cover (run && array_response && decision_hit && (ULTRA ? |engine_take_spec : pin_valid));
       c_control4_put_update :
@@ -3443,7 +3443,7 @@ module coherence_home #(
 `ifdef COHERENCE_HOME_CTL_COVER
   if (LINE_BYTES == 64) begin : gen_ctl64_cover
     always_ff @(posedge i_clk)
-      if (!i_rst)
+      if (!rst_self)
         c_ctl_forward_upper_64 :
         cover (run && forward_accept && forward_pick[0] && fill_primary_upper_q[0]);
   end
@@ -3451,7 +3451,7 @@ module coherence_home #(
 `ifdef COHERENCE_HOME_BMC4_COVER
   if (ULTRA) begin : gen_bmc4_ultra_cover
     always_ff @(posedge i_clk)
-      if (!i_rst) begin
+      if (!rst_self) begin
         c_control4_ultra_spec_wait : cover (run && (|f_spec_wait_valid_q));
         c_control4_ultra_excl :
         cover (run && array_response && (streaming_exclude != '0) && decision_fill);
