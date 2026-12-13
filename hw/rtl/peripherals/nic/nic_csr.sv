@@ -198,8 +198,12 @@ module nic_csr #(
   assign tx_ring_writable = !reset_busy && (i_wr_en || i_wr64_en) && !tx_en_q && i_tx_idle;
 
   // ---- link ------------------------------------------------------------------------------
+  // A stopped clock can leave lock and link-ready frozen high. Wait for
+  // both reset handshakes as well as clock presence before reporting carrier.
   logic carrier;
-  assign carrier = i_link[nic_pkg::LinkBitRxLocked] && !i_link[nic_pkg::LinkBitRxHighBer] &&
+  assign carrier = i_rx_ready && i_tx_ready &&
+      i_link[nic_pkg::LinkBitRxClkOk] && i_link[nic_pkg::LinkBitTxClkOk] &&
+      i_link[nic_pkg::LinkBitRxLocked] && !i_link[nic_pkg::LinkBitRxHighBer] &&
       !i_link[nic_pkg::LinkBitRxLocalFault] && !i_link[nic_pkg::LinkBitRxRemoteFault] &&
       i_link[nic_pkg::LinkBitTxLinkReady];
 

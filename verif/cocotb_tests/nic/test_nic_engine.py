@@ -667,6 +667,36 @@ async def axis_loopback_all_keep_lanes(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_carrier_requires_both_clocks_and_ready(dut: Any) -> None:
+    """A MAC can retain lock and TX link status through a clock loss or restart."""
+    bench = _EngineBench(dut, seed=203)
+    await bench.start()
+    await bench.wr(IRQ_MASK, IRQ_LINK)
+    await bench.wr(IRQ_STATUS, IRQ_LINK)
+    live = bench.mac.link_bits
+    assert await bench.rd(LINK) == live | LINK_CARRIER
+    for direction in range(2):
+        # Vary the two indications independently on the external MAC boundary.
+        for ready, link in (
+            (3, live ^ (1 << (6 + direction))),
+            (3 ^ (1 << direction), live),
+        ):
+            bench.mac.ready_bits = ready
+            bench.mac.link_bits = link
+            await bench.cycles(6)
+            assert await bench.rd(LINK) == link
+            assert await bench.rd(IRQ_STATUS) == IRQ_LINK
+            await bench.wr(IRQ_STATUS, IRQ_LINK)
+            bench.mac.ready_bits = 3
+            bench.mac.link_bits = live
+            await bench.cycles(6)
+            assert await bench.rd(LINK) == live | LINK_CARRIER
+            assert await bench.rd(IRQ_STATUS) == IRQ_LINK
+            await bench.wr(IRQ_STATUS, IRQ_LINK)
+    bench.stop()
+
+
+@cocotb.test()
 async def sideband_controls_counters_and_reset(dut: Any) -> None:
     """Verify MAC sideband wiring, CLK_SHARED masking, MAC totals and RESET."""
     bench = _EngineBench(dut, seed=202)

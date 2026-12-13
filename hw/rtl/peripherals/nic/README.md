@@ -152,8 +152,10 @@ X3). Each MAC domain's reset comes from a handshake:
   without waiting for a clock edge, so a domain whose clock is absent still
   sits in reset. Once its own clock has held the reset for at least
   `HOLD_CYCLES` (8) cycles, it answers with the generation it applied; an
-  `applied_valid` bit keeps the generation's reset value from ever counting
-  as an answer.
+  `applied_valid` bit distinguishes that answer from the reset value. Core
+  reset clears this bit asynchronously, even if the MAC clock has stopped.
+  This prevents a frozen acknowledgement from satisfying the first request
+  after reset when the generation bit repeats.
 - After the controller drops the request, the reset stays asserted for at
   least another `HOLD_CYCLES` domain clocks, with no gap in between. A gap
   would let the core side see the domain out of reset and report it READY
@@ -165,6 +167,11 @@ FIFO half and the engines' MAC-facing state are held in reset, the register
 block refuses an enable, and the domain's event counters rebase. A clock loss
 in operation starts a new generation by itself, so nothing resumes on stale
 state when the clock returns.
+
+Losing either clock drops CARRIER and generates a LINK event if carrier was up.
+The MAC status bits in LINK[5:0] can retain their last samples while a clock is
+stopped. Neither a reset nor the return of clock-OK alone restores carrier.
+Both domains must be READY and report a healthy link before CARRIER rises again.
 
 From reset with both MAC clocks absent and their clock-OK levels low, as on
 a board with no link clock, both domains stay in reset with their requests
@@ -413,7 +420,7 @@ bits:
 | `0x020`–`0x02C` | RX_BASE, RX_SIZE, RX_TAIL, RX_HEAD | RX ring: base address, log2 of the entry count, producer index, consumer index (read-only) |
 | `0x030`–`0x03C` | TX_BASE, TX_SIZE, TX_TAIL, TX_HEAD | TX ring, same layout |
 | `0x040`–`0x058` | IRQ_STATUS, IRQ_MASK, RX_COALESCE, TX_COALESCE, TICK, IRQ_MASK_SET, IRQ_MASK_CLR | See [Interrupts](#interrupts) |
-| `0x060` | LINK | 0 RX_LOCKED, 1 RX_HIGH_BER, 2 RX_LOCAL_FAULT, 3 RX_REMOTE_FAULT, 4 TX_LINK_READY, 5 RX_SIGNAL_OK, 6 TX_CLK_OK, 7 RX_CLK_OK, 8 CARRIER (RX locked with no high BER or fault, and TX link ready) |
+| `0x060` | LINK | 0 RX_LOCKED, 1 RX_HIGH_BER, 2 RX_LOCAL_FAULT, 3 RX_REMOTE_FAULT, 4 TX_LINK_READY, 5 RX_SIGNAL_OK, 6 TX_CLK_OK, 7 RX_CLK_OK, 8 CARRIER (both clocks OK, both domains READY, RX locked with no high BER or fault, and TX link ready) |
 | `0x064` | PHY_CTRL | 0 MAC_LOOPBACK, 1 PHY_RESET, 2 PMA_LOOPBACK, 3 TX_DISABLE |
 | `0x068` | PHY_STATUS | 0 CLK_SHARED, 1 GT_RESET_DONE, 2 CDR_LOCK, 3 MODULE_PRESENT, 4 LOS |
 | `0x06C` | ABI_CTRL | R: bit 0 extended mode, bit 1 extended mode supported, bit 2 RX checksum enabled, bit 3 checksum offload supported, bit 4 packet segmentation supported, bit 5 pause supported, bit 6 long TX segments with descriptor chaining and frame abort supported; W: bits 0 and 2 change only while both directions are disabled and idle (bit 0 also clears the rings) |
@@ -653,15 +660,11 @@ final scan.
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
 | `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model covering every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX abort signalling, PARAM lifetime, IPv4 header consistency and TX descriptor error accounting |
 | `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses and DMA errors |
-| `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0`, plus LINK and its interrupt across resets with clock-OK low and clocks stopped or running |
+| `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0`, plus LINK and its interrupt across clock loss, resets and recovery from either acknowledgement generation |
 | `nic_cmo_loopback` | Eight loopback frames while CPU cleans overlap packet DMA reads |
 | `nic_loopback`, `nic_echo` | Full-system software tests in both memory tiers |
 | `nic_sg_loopback`, `nic_rate` | Full-system scatter-gather, checksum, segmentation and TX rate applications |
 | `nic_dma_stress` | Two rounds of 15 queued 1518- and 64-byte loopback frames per mode, each overlapping a 4 KiB DMA copy, in plain and burst modes, in both memory tiers; DMA must be busy at the first RX completion, every frame byte and copied word is checked, and MAC RX overflow must stay zero |
-
-One case has an expected failure. With both MAC clocks stopped after link-up,
-LINK retains carrier and signals a new rise after each reset. The control with
-running clocks must pass.
 
 The rate applications measure CPU cycles with `rdcycle`. Their bytes/cycle values use those
 counts; displayed Gb/s values use the fixed reference frequency printed in the output.

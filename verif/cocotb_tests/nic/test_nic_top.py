@@ -1125,11 +1125,9 @@ async def test_unrelated_mac_clocks(dut: Any) -> None:
     nic.stop()
 
 
-class _StaleCarrierError(AssertionError):
-    """Both resets reported a fresh carrier from stopped MAC domains."""
-
-
-async def _link_after_live_reset(dut: Any, *, stop_clocks: bool) -> None:
+async def _link_after_live_reset(
+    dut: Any, *, stop_clocks: bool, extra_reset: bool = True
+) -> None:
     """Compare loss of clock-OK alone with loss of the actual clock edges too."""
     nic = await with_timeout(
         _start(dut, 17, False, UNRELATED_RX_PS, UNRELATED_RX_DELAY_PS, 0xE),
@@ -1155,6 +1153,8 @@ async def _link_after_live_reset(dut: Any, *, stop_clocks: bool) -> None:
             # IRQ_STATUS is sticky. Count pulses and their direction independently.
             if int(engine.link_change.value):
                 changes.append(int(engine.u_csr.carrier_q.value))
+                if changes[-1]:
+                    assert int(dut.mac_ready.value) == 3, "carrier rose before READY"
 
     async def acknowledge() -> None:
         await nic.wr(IRQ_STATUS, IRQ_LINK)
@@ -1165,9 +1165,7 @@ async def _link_after_live_reset(dut: Any, *, stop_clocks: bool) -> None:
         await with_timeout(nic.wait_carrier(), 500, "us")
         await with_timeout(nic.cycles(64), 1, "us")
         link = await nic.rd(LINK)
-        assert link == 0x1F1, (
-            f"undecided: expected clean RX lock and TX ready, LINK={link:#x}"
-        )
+        assert link == 0x1F1, f"expected clean RX lock and TX ready, LINK={link:#x}"
         assert int(dut.mac_ready.value) == 3
         dut._log.info("Live LINK=%#x MAC edges=%s changes=%s", link, edges, changes)
 
@@ -1176,11 +1174,11 @@ async def _link_after_live_reset(dut: Any, *, stop_clocks: bool) -> None:
     ]
     tasks.append(cocotb.start_soon(monitor()))
     try:
-        # Start live on the other reset generation. Otherwise a stale startup
-        # acknowledgement can prevent READY when clocks and clock-OK return together.
-        await with_timeout(nic.reset_and_ready(), 10, "us")
+        # Exercise both possible generations of the last live acknowledgement.
+        if extra_reset:
+            await with_timeout(nic.reset_and_ready(), 10, "us")
         await live()
-        assert min(edges) > 0, "undecided: missing live MAC edges"
+        assert min(edges) > 0, "missing live MAC edges"
         await nic.wr(IRQ_MASK, IRQ_LINK)
         await acknowledge()
         if stop_clocks:
@@ -1188,7 +1186,6 @@ async def _link_after_live_reset(dut: Any, *, stop_clocks: bool) -> None:
                 clk.stop()
         dut.i_tx_clk_ok.value = 0
         dut.i_rx_clk_ok.value = 0
-        samples = []
         for phase in ("clock loss", "CTRL.RESET", "i_rst"):
             before = edges.copy()
             busy_cycles = 0
@@ -1200,7 +1197,7 @@ async def _link_after_live_reset(dut: Any, *, stop_clocks: bool) -> None:
                 dut.i_rst.value = 0
             if phase != "clock loss":
                 await with_timeout(nic.wait_status(ST_RESET_BUSY, 0), 5, "us")
-                assert busy_cycles, f"undecided: {phase} missed RESET_BUSY"
+                assert busy_cycles, f"{phase} missed RESET_BUSY"
             await with_timeout(nic.cycles(64), 1, "us")
             link = await nic.rd(LINK)
             irq = await nic.rd(IRQ_STATUS)
@@ -1222,13 +1219,11 @@ async def _link_after_live_reset(dut: Any, *, stop_clocks: bool) -> None:
                 pin,
                 changes,
             )
-            assert all((n == 0) == stop_clocks for n in delta), (
-                "undecided: MAC clock coverage"
-            )
+            assert all((n == 0) == stop_clocks for n in delta), "MAC clock coverage"
             assert not int(dut.i_tx_clk_ok.value) and not int(dut.i_rx_clk_ok.value)
-            assert link & 0xC0 == 0
+            assert link & (LINK_CARRIER | 0xC0) == 0
+            assert changes == ([0] if phase == "clock loss" else []), phase
             assert irq == (IRQ_LINK if changes else 0) and pin == bool(changes)
-            samples.append((link >> 6, changes.copy()))
             await acknowledge()
 
         before = edges.copy()
@@ -1243,17 +1238,10 @@ async def _link_after_live_reset(dut: Any, *, stop_clocks: bool) -> None:
             "us",
         )
         await live()
-        assert all(n > old for n, old in zip(edges, before)), (
-            "undecided: MAC clock restart"
-        )
-        assert changes == ([0, 1] if samples[-1][0] else [1]), changes
+        assert all(n > old for n, old in zip(edges, before)), "MAC clock restart"
+        assert changes == [1]
         assert await nic.rd(IRQ_STATUS) == IRQ_LINK and int(dut.o_irq.value)
         await acknowledge()
-        if stop_clocks and samples == [(4, []), (4, [1]), (4, [1])]:
-            raise _StaleCarrierError(f"LINK[8:6] and carrier events: {samples}")
-        assert samples == [(0, [0]), (0, []), (0, [])], (
-            f"LINK[8:6] and carrier events: {samples}"
-        )
     finally:
         observing = False
         for task in tasks:
@@ -1269,14 +1257,17 @@ async def test_clock_ok_low_link_after_live_reset(dut: Any) -> None:
 
 
 @cocotb.skipif(RAW_LOOPBACK, reason="needs RAW_LOOPBACK = 0")
-@cocotb.xfail(
-    raises=_StaleCarrierError,
-    reason="Frozen MAC status reasserts CARRIER and LINK after both resets.",
-)
 @cocotb.test(timeout_time=1200, timeout_unit="us")
 async def test_no_clock_link_after_live_reset(dut: Any) -> None:
     """Reset a live NIC twice with both MAC clocks stopped, then restore link."""
     await _link_after_live_reset(dut, stop_clocks=True)
+
+
+@cocotb.skipif(RAW_LOOPBACK, reason="needs RAW_LOOPBACK = 0")
+@cocotb.test(timeout_time=1200, timeout_unit="us")
+async def test_no_clock_link_from_startup(dut: Any) -> None:
+    """The pre-reset startup acknowledgement cannot release a new request."""
+    await _link_after_live_reset(dut, stop_clocks=True, extra_reset=False)
 
 
 @cocotb.test()
