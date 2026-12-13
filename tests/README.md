@@ -250,6 +250,12 @@ overlaps of those forms.
 blocks, directed CPU tests, and applications from `sw/apps/`, which the
 runner compiles first. A failing RTL assertion fails the simulation.
 
+| Peripheral test | What it checks |
+| --- | --- |
+| `uart_echo` | Interactive echo, then fresh boots for a valid 8N1 byte and a 10.25-bit low. The bench checks the synchronized stop samples, FIFO transfer, LSR, IIR, RBR and APLIC source 1. Only the extra `0xff` on break release is an expected failure. |
+| `dma_errors` | Read, data-write and status-write errors, interrupt lifetime on accepted and rejected restarts with an ACK control, and two-line copies with disjoint and overlapping buffers. The responder makes writes visible on completion. |
+| `dma_torture` | Cached DDR copies, CPU coherence, atomics, completion interrupts, abort and reuse. The bench samples raw APLIC source 3 across two starts without ACK and checks write completion before the second source read in both overlap directions and a disjoint copy. |
+
 | Branch prediction test | What it checks |
 |---|---|
 | `ittage_predictor` | Indirect target allocation, provider confidence, lookup capture and convergence of independently initialized table copies. |
