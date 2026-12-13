@@ -1,0 +1,5 @@
+{
+  "local-store-boundary-issue-windows": {
+    "description": "Completed one-worker pytest calls for the depth-114 watched-store 2 issue windows and the depth-140 other-sector AMO flow at a95dd9f4b with this split. Measured in separate frost:toolchain-linux containers with ci_parallel.py formal and no result reuse. Memory uses the container peak with a 10% margin."
+  }
+}

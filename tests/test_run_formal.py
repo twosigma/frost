@@ -352,10 +352,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "install_bmc"): 2880,
     ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("coherence_l1d_grant_line", "owned_prove"): 780,
-    ("coherence_l1d_grant_line", "snapshot_prove"): 3120,
+    ("coherence_l1d_grant_line", "snapshot_prove"): 9000,
     ("coherence_l1d_grant_line", "prove"): 1500,
     ("coherence_l1d_grant_line", "owned_prove_32"): 960,
-    ("coherence_l1d_grant_line", "snapshot_prove_32"): 12720,
+    ("coherence_l1d_grant_line", "snapshot_prove_32"): 4114,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
     ("coherence_l1d_grant_line", "cover"): 900,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
@@ -708,7 +708,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_four_value_0_w2"): 14400,
     ("coherence_store_boundary", "bmc_four_value_0_w3"): 15000,
     ("coherence_store_boundary", "bmc_four_value_1"): 15540,
-    ("coherence_store_boundary", "bmc_four_value_2"): 9480,
+    ("coherence_store_boundary", "bmc_four_value_2_w0"): 6300,
+    ("coherence_store_boundary", "bmc_four_value_2_w1"): 6600,
+    ("coherence_store_boundary", "bmc_four_value_2_w2"): 14400,
+    ("coherence_store_boundary", "bmc_four_value_2_w3"): 15000,
     ("coherence_store_boundary", "bmc_four_value_3"): 5400,
     ("coherence_store_boundary", "cover_four"): 7200,
     ("coherence_store_boundary", "bmc_intervening_same_flow"): 13080,
@@ -718,7 +721,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_intervening_fatal"): 1200,
     ("coherence_store_boundary", "bmc_load_same"): 3780,
     ("coherence_store_boundary", "bmc_amo_same"): 17520,
-    ("coherence_store_boundary", "bmc_amo_other"): 9660,
+    ("coherence_store_boundary", "bmc_amo_other"): 16800,
     ("coherence_store_boundary", "bmc_amo_other_home_state"): 1380,
     ("coherence_store_boundary", "bmc_amo_other_home_id"): 16800,
     ("coherence_store_boundary", "bmc_amo_other_c2b"): 9360,
@@ -763,13 +766,14 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc"): 1800,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2400,
+    ("load_queue", "bmc_no_prepare_busy"): 2520,
     ("load_queue", "cover_no_prepare_busy"): 1320,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config"): 2400,
+    ("load_queue", "bmc_core_config_amo"): 720,
+    ("load_queue", "bmc_core_config_queue"): 1200,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -1014,7 +1018,10 @@ FORMAL_TARGETS = [
             "bmc_four_value_0_w2",
             "bmc_four_value_0_w3",
             "bmc_four_value_1",
-            "bmc_four_value_2",
+            "bmc_four_value_2_w0",
+            "bmc_four_value_2_w1",
+            "bmc_four_value_2_w2",
+            "bmc_four_value_2_w3",
             "bmc_four_value_3",
             "cover_four",
             "bmc_intervening_same_flow",
@@ -1981,7 +1988,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf.sby",
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
-        "absorption-cycle matching, pending coverage and the L1D credit contract",
+        "absorption-cycle matching, pending coverage, delayed in-order completions, "
+        "SQ cursor priority and the L1D credit contract",
         tasks=("bmc", "bmc_deep", "cover"),
     ),
     FormalTarget(
@@ -3030,7 +3038,8 @@ FORMAL_TARGETS = [
             "bmc_probe_launch",
             "cover_probe_launch",
             "cover_probe_launch_depth14",
-            "bmc_core_config",
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
             "cover_core_config",
             "bmc_cut",
             "bmc_l0_defer",
@@ -4695,8 +4704,20 @@ SBY_TASKS = [
         "Four sector records preserve the load value for watched store 1 through 114 cycles.",
     ),
     (
-        "bmc_four_value_2",
-        "Four sector records preserve the load value for watched store 2 through 114 cycles.",
+        "bmc_four_value_2_w0",
+        "Four sector records preserve the load value for watched store 2 (load issue cycles < 48) through 114 cycles.",
+    ),
+    (
+        "bmc_four_value_2_w1",
+        "Four sector records preserve the load value for watched store 2 (load issue cycles 48..72) through 114 cycles.",
+    ),
+    (
+        "bmc_four_value_2_w2",
+        "Four sector records preserve the load value for watched store 2 (load issue cycles 73..91) through 114 cycles.",
+    ),
+    (
+        "bmc_four_value_2_w3",
+        "Four sector records preserve the load value for watched store 2 (load issue cycles >= 92) through 114 cycles.",
     ),
     (
         "bmc_four_value_3",
@@ -6975,8 +6996,12 @@ SBY_TASKS = [
         "Stage2 and stage2b stall, flush, back-to-back issue, and reset reachability.",
     ),
     (
-        "bmc_core_config",
-        "Bounded load-queue check in the full 16-entry core configuration.",
+        "bmc_core_config_amo",
+        "AMO assertions in the 16-entry load-queue core configuration.",
+    ),
+    (
+        "bmc_core_config_queue",
+        "Remaining queue assertions in the 16-entry load-queue core configuration.",
     ),
     (
         "bmc_free_pressure",
@@ -9122,6 +9147,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "load_queue": ["bmc_core_config_amo", "bmc_core_config_queue"],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
@@ -9140,6 +9166,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
+        "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
             "prove_soc",
@@ -9169,7 +9196,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bmc_four_value_0_w2",
             "bmc_four_value_0_w3",
             "bmc_four_value_1",
-            "bmc_four_value_2",
+            "bmc_four_value_2_w0",
+            "bmc_four_value_2_w1",
+            "bmc_four_value_2_w2",
+            "bmc_four_value_2_w3",
             "bmc_four_value_3",
             "bmc_intervening_same_flow",
             "bmc_intervening_other_flow",
@@ -9366,6 +9396,18 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ):
             assert shard_name == "Vector 1b", node
         selected_by_shard[shard_name].append(node)
+    grant_line_prefix = (
+        "tests/test_run_formal.py::TestFormalVerification::"
+        "test_formal[coherence_l1d_grant_line_"
+    )
+    grant_line = {node for node in nodes if node.startswith(grant_line_prefix)}
+    grant_line_a = {
+        f"{grant_line_prefix}{task}]" for task in ("snapshot_prove", "zero_cover")
+    }
+    assert set(selected_by_shard["Coherence L1D grant line A"]) == grant_line_a
+    assert set(selected_by_shard["Coherence L1D grant line B"]) == (
+        grant_line - grant_line_a
+    )
     for task in ("prove", "cover"):
         assert any(
             node.endswith(f"[nic_tx_hold_{task}]")
@@ -9804,7 +9846,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_store_boundary": (
         "plain memory_map and opt: its BMC tasks run them before their setundef, its cover and sticky tasks have none",
         {
-            "bmc_four_control bmc_four_value_0_w0 bmc_four_value_0_w1 bmc_four_value_0_w2 bmc_four_value_0_w3 bmc_four_value_1 bmc_four_value_2 bmc_four_value_3 bmc_intervening_same_flow bmc_intervening_other_flow bmc_intervening_same_value bmc_intervening_other_value bmc_intervening_fatal bmc_load_same bmc_load_other bmc_load_same_probe_launch bmc_probe_kept_other_flow bmc_probe_kept_other_value bmc_probe_kept_same bmc_amo_same bmc_amo_same_owner bmc_amo_same_fatal bmc_amo_other bmc_amo_other_home_state bmc_amo_other_home_id bmc_amo_other_c2b bmc_amo_other_fatal bmc_sc bmc_old": [
+            "bmc_four_control bmc_four_value_0_w0 bmc_four_value_0_w1 bmc_four_value_0_w2 bmc_four_value_0_w3 bmc_four_value_1 bmc_four_value_2_w0 bmc_four_value_2_w1 bmc_four_value_2_w2 bmc_four_value_2_w3 bmc_four_value_3 bmc_intervening_same_flow bmc_intervening_other_flow bmc_intervening_same_value bmc_intervening_other_value bmc_intervening_fatal bmc_load_same bmc_load_other bmc_load_same_probe_launch bmc_probe_kept_other_flow bmc_probe_kept_other_value bmc_probe_kept_same bmc_amo_same bmc_amo_same_owner bmc_amo_same_fatal bmc_amo_other bmc_amo_other_home_state bmc_amo_other_home_id bmc_amo_other_c2b bmc_amo_other_fatal bmc_sc bmc_old": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -11024,7 +11066,7 @@ TWIN_COMPARISONS = {
         ),
         registers=347,
         clock="i_clk",
-        paired_free=491,
+        paired_free=493,
         gold_only_free=52,
         gate_only_free=180,
         equiv_free=28,
@@ -11047,7 +11089,7 @@ TWIN_COMPARISONS = {
         ),
         registers=452,
         clock="i_clk",
-        paired_free=528,
+        paired_free=535,
         gold_only_free=56,
         gate_only_free=184,
         equiv_free=3,
@@ -11070,7 +11112,7 @@ TWIN_COMPARISONS = {
         ),
         registers=446,
         clock="i_clk",
-        paired_free=528,
+        paired_free=535,
         gold_only_free=56,
         gate_only_free=184,
         equiv_free=3,
@@ -17032,7 +17074,7 @@ def test_zero_cover_keeps_reset_and_legal_input_profile() -> None:
 
 
 def test_store_boundary_four_and_intervening_partitions_complete() -> None:
-    """Require disjoint, exhaustive assertion partitions for bmc_four and bmc_intervening."""
+    """Check every four-store issue window and both models' assertion partitions."""
     root = Path(__file__).resolve().parents[1]
     sby_path = root / FORMAL_DIR / "coherence_store_boundary.sby"
     configs = {
@@ -17077,6 +17119,10 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
         )
         assert not ctrl_specs
         assert "free_undefined.ys" in ctrl["[files]"]
+        assert "chparam -set MODE 0 coherence_store_boundary_formal" in ctrl_model
+        assert (
+            "chparam -set FOUR_STORES 1 coherence_store_boundary_formal" in ctrl_model
+        )
         assert "setundef -anyseq t:$mux t:$pmux t:$bwmux w:*" in ctrl_model
         assert not any(
             line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
@@ -17097,14 +17143,30 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
             "assign offer_window = rst || (",
         ):
             assert snippet in sv_source, snippet
-        # Disjoint union: control keeps 23 - 1 = 22 assertions across all four
-        # watched_store values; value_0_w0..w3 partition WATCHED_STORE = 0 into
-        # four exhaustive normal-load issue-cycle windows; value_1..3 check
-        # WATCHED_STORE = 1, 2, 3 unpartitioned.
-        seen_watched: set[int] = set()
-        seen_windows: set[int] = set()
-        value_0_tasks = [f"bmc_four_value_0_w{win}" for win in range(4)]
-        for win, name in enumerate(value_0_tasks, start=1):
+        # After the first pre_issue, addressed_q prevents a second issue.
+        # A trace with no issue is possible in every window.
+        for snippet in (
+            "assign offer_window = 1'b1;",
+            "(offer_normal_load && offer_window)",
+            "step_q >= 2 && offer_load",
+            "!addressed_q && Mode != 2",
+            "if ((pre_issue && !LocalLR) || sc_issue.valid) addressed_q <= 1;",
+        ):
+            assert snippet in sv_source, snippet
+
+        # Control covers all four stores. Check the same load-value assertion
+        # in every issue window for stores 0 and 2 and without a window for
+        # stores 1 and 3.
+        value_tasks = {
+            f"bmc_four_value_{idx}_w{win}": (idx, win + 1)
+            for idx in (0, 2)
+            for win in range(4)
+        }
+        value_tasks.update({f"bmc_four_value_{idx}": (idx, 0) for idx in (1, 3)})
+        assert {name for name in tasks if name.startswith("bmc_four_value_")} == set(
+            value_tasks
+        )
+        for name, (idx, window) in value_tasks.items():
             task = tasks[name]
             assert task["[files]"] == ctrl["[files]"]
             assert task["[engines]"] == ["abc bmc3 -c"]
@@ -17112,52 +17174,37 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
                 task["[script]"], ("WATCHED_STORE", "ISSUE_WINDOW")
             )
             assert model == ctrl_model
-            assert specs == {
-                "WATCHED_STORE": "chparam -set WATCHED_STORE 0 coherence_store_boundary_formal",
-                "ISSUE_WINDOW": f"chparam -set ISSUE_WINDOW {win} coherence_store_boundary_formal",
-            }
-            seen_windows.add(win)
-            assert partition_lines(task["[script]"]) == [
-                "select -assert-count 23 t:$check r:FLAVOR=assert %i",
-                "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_load_value %d",
-                "select -assert-count 1 t:$check r:FLAVOR=assert %i",
-                "select -assert-count 1 c:p_load_value",
-                "select -assert-none t:$assume",
-                "select -assert-none t:$check r:FLAVOR=assume %i",
-            ]
-        assert seen_windows == {1, 2, 3, 4}
-        seen_watched.add(0)
-        for idx in range(1, 4):
-            name = f"bmc_four_value_{idx}"
-            task = tasks[name]
-            assert task["[files]"] == ctrl["[files]"]
-            assert task["[engines]"] == ["abc bmc3 -c"]
-            model, specs = model_without_specializations(
-                task["[script]"], ("WATCHED_STORE", "ISSUE_WINDOW")
-            )
-            assert model == ctrl_model
-            assert specs == {
+            expected_specs = {
                 "WATCHED_STORE": f"chparam -set WATCHED_STORE {idx} coherence_store_boundary_formal",
             }
-            seen_watched.add(idx)
-            assert partition_lines(task["[script]"]) == [
+            checks = [
                 "select -assert-count 23 t:$check r:FLAVOR=assert %i",
                 "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_load_value %d",
                 "select -assert-count 1 t:$check r:FLAVOR=assert %i",
                 "select -assert-count 1 c:p_load_value",
             ]
-        assert seen_watched == {0, 1, 2, 3}
-        for name in (
-            "bmc_four_control",
-            *value_0_tasks,
-            *(f"bmc_four_value_{idx}" for idx in range(1, 4)),
-        ):
+            if window:
+                expected_specs["ISSUE_WINDOW"] = (
+                    f"chparam -set ISSUE_WINDOW {window} coherence_store_boundary_formal"
+                )
+                checks.extend(
+                    [
+                        "select -assert-none t:$assume",
+                        "select -assert-none t:$check r:FLAVOR=assume %i",
+                    ]
+                )
+            assert specs == expected_specs
+            assert partition_lines(task["[script]"]) == checks
+        for name in ("bmc_four_control", *value_tasks):
             opts = dict(line.split(maxsplit=1) for line in tasks[name]["[options]"])
-            assert opts["mode"] == "bmc"
-            assert opts["depth"] == "114"
-            assert opts["aigsmt"] == "boolector"
-            assert int(opts["timeout"]) <= 15840
-            assert formal_task_timeout_s("coherence_store_boundary", name) <= 15840
+            timeout = formal_task_timeout_s("coherence_store_boundary", name)
+            assert timeout <= 15840
+            assert opts == {
+                "mode": "bmc",
+                "depth": "114",
+                "aigsmt": "boolector",
+                "timeout": str(timeout),
+            }
 
     def validate_intervening(tasks: dict[str, dict[str, list[str]]]) -> None:
         fatal = tasks["bmc_intervening_fatal"]
@@ -17248,6 +17295,12 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
     validate_four(configs)
     validate_intervening(configs)
 
+    # Repeating a neighboring window would leave issue cycles 73–91 unchecked.
+    with pytest.raises(AssertionError):
+        validate_four(
+            {**configs, "bmc_four_value_2_w2": configs["bmc_four_value_2_w1"]}
+        )
+
     # Negative self-checks: dropping an assertion, lowering depth, or adding an
     # assumption/cutpoint must fail validation.
     for validator, target_task, section, line in (
@@ -17271,6 +17324,8 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
             "[script]",
             "chparam -set ISSUE_WINDOW 3 coherence_store_boundary_formal",
         ),
+        (validate_four, "bmc_four_value_2_w3", "[options]", "depth 113"),
+        (validate_four, "bmc_four_value_2_w0", "[options]", "skip 1"),
         (
             validate_intervening,
             "bmc_intervening_same_flow",
@@ -17704,12 +17759,12 @@ def test_l1d_grant_line_induction_contract() -> None:
     ):
         assert not re.search(r"\bassume\s*\(", (root / name).read_text())
     for task, measured_s in (
-        ("owned_prove", 171),
-        ("snapshot_prove", 868),
-        ("prove", 340),
-        ("owned_prove_32", 267),
+        ("owned_prove", 318),
+        ("snapshot_prove", 4068),
+        ("prove", 471),
+        ("owned_prove_32", 274),
         ("snapshot_prove_32", 1870),
-        ("prove_32", 219),
+        ("prove_32", 340),
         ("cover", 349),
         ("zero_cover", 270),
         ("hit_cover", 682),
@@ -21466,7 +21521,10 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_four_value_0_w2", 14400),
         ("coherence_store_boundary", "bmc_four_value_0_w3", 15000),
         ("coherence_store_boundary", "bmc_four_value_1", 15540),
-        ("coherence_store_boundary", "bmc_four_value_2", 9480),
+        ("coherence_store_boundary", "bmc_four_value_2_w0", 6300),
+        ("coherence_store_boundary", "bmc_four_value_2_w1", 6600),
+        ("coherence_store_boundary", "bmc_four_value_2_w2", 14400),
+        ("coherence_store_boundary", "bmc_four_value_2_w3", 15000),
         ("coherence_store_boundary", "bmc_four_value_3", 5400),
         ("coherence_store_boundary", "bmc_intervening_same_flow", 13080),
         ("coherence_store_boundary", "bmc_intervening_other_flow", 13200),
@@ -21475,7 +21533,7 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_intervening_fatal", 1200),
         ("coherence_store_boundary", "bmc_load_same", 3780),
         ("coherence_store_boundary", "bmc_amo_same", 17520),
-        ("coherence_store_boundary", "bmc_amo_other", 9660),
+        ("coherence_store_boundary", "bmc_amo_other", 16800),
         ("coherence_store_boundary", "bmc_amo_other_home_state", 1380),
         ("coherence_store_boundary", "bmc_amo_other_home_id", 16800),
         ("coherence_store_boundary", "bmc_amo_other_c2b", 9360),
