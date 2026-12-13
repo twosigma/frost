@@ -133,6 +133,7 @@ module immu_test_harness #(
       .o_fault0_page(o_fault0_page),
       .o_fault1(o_fault1),
       .o_fault1_page(o_fault1_page),
+      .o_split_tier(),
       .o_line_after_ok(o_line_after_ok),
       .o_walk_req_valid(o_walk_req_valid),
       .i_walk_req_ready(i_walk_req_ready),

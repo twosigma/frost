@@ -85,6 +85,7 @@ module immu #(
     output logic o_fault0_page,
     output logic o_fault1,
     output logic o_fault1_page,
+    output logic o_split_tier,
     output logic o_line_after_ok,
 
     // Shared page-table walker port; cpu_ooo arbitrates it with the data side.
@@ -649,6 +650,19 @@ module immu #(
     after_ok_d = (pa0_d[11:5] != 7'h7F) || (pa0_d[4:2] == 3'b111);
   end
 
+  // Capture the port change alongside the translation. Keep both fault
+  // outputs and both physical address decoders off the live PC select.
+  // A resolved crossing uses the successor of the first leaf or a known
+  // neighbour. Unresolved captures cannot issue a fetch.
+  logic split_tier_d, split_tier_q;
+  logic cached0_d, cached1_d;
+  assign cached0_d = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res0.ppn, 12'b0}));
+  assign cached1_d = super_next_ok ?
+      riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({super_next_ppn, 12'b0})) :
+      riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res1.ppn, 12'b0}));
+  assign split_tier_d = pc_page_cross && !res0.fault &&
+      !(super_next_ok ? super_next_pma_bad : res1.fault) && (cached0_d != cached1_d);
+
   logic [riscv_pkg::PhysAddrBits-1:0] pa0_q;
   logic [PpnBits-1:0] pa1_own_q;
   logic pa1_giga_q, pa1_mega_q;
@@ -871,6 +885,7 @@ module immu #(
       resolved_q <= 1'b0;
       miss0_q <= 1'b0;
       pa0_q <= '0;
+      split_tier_q <= 1'b0;
       pa1_own_q <= '0;
       pa1_giga_q <= 1'b0;
       pa1_mega_q <= 1'b0;
@@ -893,6 +908,7 @@ module immu #(
       resolved_q <= resolved_d;
       miss0_q <= miss0_d;
       pa0_q <= pa0_d;
+      split_tier_q <= split_tier_d;
       pa1_own_q <= pa1_own_d;
       pa1_giga_q <= pa1_giga_d;
       pa1_mega_q <= pa1_mega_d;
@@ -968,6 +984,18 @@ module immu #(
     pc_plus4_lo,
     2'b00
   };
+  // Bare can change ports only between adjacent executable regions.
+  // These comparisons fold away on the standard map. Compare the current
+  // page with a constant so word 1 needs no live address increment.
+  logic bare_split_tier;
+  assign bare_split_tier = (riscv_pkg::PmaUncachedExecBytes != 0) &&
+      (((riscv_pkg::PmaUncachedExecLimit == riscv_pkg::DdrBase) &&
+        (riscv_pkg::XLEN'({i_pc[XLEN-1:12], 12'b0}) == riscv_pkg::DdrBase - 4096)) ||
+       ((riscv_pkg::DdrLimit == riscv_pkg::PmaUncachedBase) &&
+        (riscv_pkg::XLEN'({i_pc[XLEN-1:12], 12'b0}) == riscv_pkg::DdrLimit - 4096)));
+  assign o_split_tier = pc_page_cross &&
+      (i_active ? (translated_visible && split_tier_q) : bare_split_tier);
+
   // Apply the live-PC compare last, for timing.
   (* keep = "true" *) logic visible_before_pc_compare;
   assign visible_before_pc_compare = !i_tlb_invalidate && key_valid_q &&
@@ -1127,6 +1155,15 @@ module immu #(
     if (f_offset_past_valid) begin
       p_captured_word1_page_exact : assert (pa1_ppn == f_pa1_ppn_ref_q);
       p_key_cross_exact : assert (key_cross_q == &key_va_q[11:2]);
+      p_captured_split_exact :
+      assert (!resolved_q || !key_cross_q ||
+          split_tier_q == (!f0_q && !f1_q &&
+            (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(pa0_q)) !=
+             riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({pa1_ppn, 12'b0})))));
+      p_split_exact :
+      assert (o_split_tier == (o_pa_valid && pc_page_cross && !o_fault0 && !o_fault1 &&
+          (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_pa0)) !=
+           riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_pa1)))));
       p_pc_low_ok_exact : assert (pc_low_ok == (!pc_page_cross || (key_va_q[11:0] == i_pc[11:0])));
       p_key_pa0_offset : assert (!key_valid_q || pa0_q[11:0] == key_va_q[11:0]);
       p_public_pa0_exact :
@@ -1144,6 +1181,7 @@ module immu #(
       p_same_page_word1_faults :
       assert (!translated_visible || pc_page_cross ||
               {o_fault1, o_fault1_page} == {o_fault0, o_fault0_page});
+      c_visible_split : cover (translated_visible && o_split_tier);
       c_visible_same_page : cover (translated_visible && !pc_page_cross);
       c_visible_crossing_superpage :
       cover (translated_visible && pc_page_cross && (pa1_giga_q || pa1_mega_q) && !pa1_use_va_q);

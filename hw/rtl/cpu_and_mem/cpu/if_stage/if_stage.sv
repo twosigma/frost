@@ -755,15 +755,9 @@ module if_stage #(
   // then fetch word 1 as the leading word on its own port. Leave a fault
   // on either word attached to the original request. Keep a stalled
   // collapsed request's width until F1 can capture another translation.
-  logic f0_split_tier;
+  logic immu_split_tier, f0_split_tier;
   logic f0_short_window;
-  assign f0_split_tier = (&pc[11:2]) && fetch_pa_valid && !fetch_fault0_live && !o_fetch_fault1 &&
-      (!collapsed_armed_q || !f0_stop_fetch) &&
-      (riscv_pkg::pma_cached_ok(
-      XLEN'(fetch_pa0_live)
-  ) != riscv_pkg::pma_cached_ok(
-      XLEN'(fetch_pa1_live)
-  ));
+  assign f0_split_tier = immu_split_tier && (!collapsed_armed_q || !f0_stop_fetch);
   assign f0_short_window = (&pc[$clog2(
       FETCH_LINE_BYTES
   )-1:2]) && (pc_realign_allowed || f0_split_tier);
@@ -917,6 +911,7 @@ module if_stage #(
       .o_fault0_page(o_fetch_fault0_page),
       .o_fault1(o_fetch_fault1),
       .o_fault1_page(o_fetch_fault1_page),
+      .o_split_tier(immu_split_tier),
       .o_line_after_ok(immu_line_after_ok),
       .o_walk_req_valid(o_walk_req_valid),
       .i_walk_req_ready(i_walk_req_ready),

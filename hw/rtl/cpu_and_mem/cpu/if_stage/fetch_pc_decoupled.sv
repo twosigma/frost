@@ -217,7 +217,10 @@ module fetch_pc_decoupled #(
   // seq_next_pc adds 8 bytes (bit 3 += 1, bit 2 unchanged), so the even index
   // steps by one. A short window (bit 2 set) lands on the even word its even
   // index already names, so the index holds.
-  assign arm13_dir = pc_even_dir_idx_q + EvenDirBits'(!pc_short_window);
+  // Keep the window decision out of the incrementer's carry input.
+  (* keep = "true" *) logic [EvenDirBits-1:0] pc_even_dir_idx_p1;
+  assign pc_even_dir_idx_p1 = pc_even_dir_idx_q + EvenDirBits'(1);
+  assign arm13_dir = pc_short_window ? pc_even_dir_idx_q : pc_even_dir_idx_p1;
 
   // Two-level carry-lookahead increment for PD's late redirect target so the
   // even-bank index never ripples through four serial LUT2 stages.

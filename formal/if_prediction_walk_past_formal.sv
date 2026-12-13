@@ -1038,6 +1038,7 @@ module immu #(
     output logic                                                o_fault0_page,
     output logic                                                o_fault1,
     output logic                                                o_fault1_page,
+    output logic                                                o_split_tier,
     output logic                                                o_line_after_ok,
     output logic                                                o_walk_req_valid,
     input  logic                                                i_walk_req_ready,
@@ -1057,6 +1058,13 @@ module immu #(
   assign o_fault0_page = f_fault0_page;
   assign o_fault1 = f_fault1;
   assign o_fault1_page = f_fault1_page;
+  // The real IMMU checks this relation in the page-offset proof.
+  assign o_split_tier = (&i_pc[11:2]) && f_pa_valid && !f_fault0 && !f_fault1 &&
+      (riscv_pkg::pma_cached_ok(
+      riscv_pkg::XLEN'(f_pa0)
+  ) != riscv_pkg::pma_cached_ok(
+      riscv_pkg::XLEN'(f_pa1)
+  ));
   assign o_line_after_ok = f_line_ok;
   assign o_walk_req_valid = f_walk_req;
   assign o_walk_vpn = f_walk_vpn;
