@@ -4394,10 +4394,6 @@ async def lr_last_put_slot_g_on_lookup(dut: Any) -> None:
             raise GrantPolicyError("Load could not install until WA or LR service")
 
 
-@cocotb.xfail(
-    raises=GrantPolicyError,
-    reason="A G on the reply edge is visible before the registered demand hold.",
-)
 @cocotb.test(skip=_GRANT_ENDPOINTS != 2)
 async def load_g_on_probe_reply_store_waiting(dut: Any) -> None:
     """Compare the first eligible Idle turn for two consecutive arrival times."""
@@ -4431,11 +4427,7 @@ async def load_g_on_probe_reply_store_waiting(dut: Any) -> None:
         await b.finish()
         assert b.installed == 1
         await b.readback(store)
-        if order != [1, 0]:
-            assert (
-                not early and order == [0, 1] and not first.hold and not first.read_wait
-            )
-            raise GrantPolicyError("Endpoint zero preceded the coincident demand grant")
+        assert order == [1, 0]
 
 
 async def _borrow_third(

@@ -1849,15 +1849,15 @@ module coherence_l1d #(
   // Demand load grants (including a speculative endpoint with an attached
   // demand load) take one turn ahead of a waiting store grant, then yield to
   // the store grant through grant_store_turn_q so store grants cannot starve.
-  // The hold flag registers ahead of grant selection, as read_waiting_q does.
+  // A G handshake and the registered hold must reach grant selection together.
   always_comb begin
     load_grant_eligible = 1'b0;
     demand_load_grant_eligible = 1'b0;
     for (int ep = 0; ep < EpSlots; ep++)
-      if (ep_grant_valid[ep] && !ep_store[ep] &&
-          (ep == 0 ? wb_reserved_q : wb_free)) begin
-        load_grant_eligible = 1'b1;
-        if (!ld_prefetch_q[ep] || ld_pf_attached_q[ep]) demand_load_grant_eligible = 1'b1;
+      if (!ep_store[ep] && (ep == 0 ? wb_reserved_q : wb_free)) begin
+        load_grant_eligible |= ep_grant_valid[ep];
+        if (!ld_prefetch_q[ep] || ld_pf_attached_q[ep])
+          demand_load_grant_eligible |= ep_grant_valid[ep] || (i_g_valid && ep_g_ready[ep]);
       end
   end
   always_comb begin
