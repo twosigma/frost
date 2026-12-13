@@ -28,11 +28,14 @@ finished or partial build.
 import argparse
 import contextlib
 import csv
+import fcntl
+import hashlib
 import json
 import math
 import os
 import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -40,7 +43,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -66,7 +69,16 @@ CONTAINER_BUILD = CONTAINER_ROOT / "asic" / "build"
 
 # ORFS's stages in order, as make goals: grt is global routing and route is
 # detailed routing.
-STAGES = ("synth", "floorplan", "place", "cts", "grt", "route", "finish")
+STAGE_DATABASES = {
+    "synth": "1_synth",
+    "floorplan": "2_floorplan",
+    "place": "3_place",
+    "cts": "4_cts",
+    "grt": "5_1_grt",
+    "route": "5_route",
+    "finish": "6_final",
+}
+STAGES = tuple(STAGE_DATABASES)
 # ORFS's targets that rerun a stage unconditionally. ORFS's do-route also
 # reruns global routing, so detailed routing names its steps; finishing
 # includes the GDS.
@@ -93,10 +105,10 @@ STAGE_TIMING = (
 # The databases that `paths` reads, by stage, and the stage's name in its
 # report.
 PATH_DATABASES = {
-    "place": ("3_place", "detailed placement"),
-    "cts": ("4_cts", "clock tree synthesis"),
-    "grt": ("5_1_grt", "global routing"),
-    "final": ("6_final", "the final report"),
+    "place": (STAGE_DATABASES["place"], "detailed placement"),
+    "cts": (STAGE_DATABASES["cts"], "clock tree synthesis"),
+    "grt": (STAGE_DATABASES["grt"], "global routing"),
+    "final": (STAGE_DATABASES["finish"], "the final report"),
 }
 # Where `paths` logs OpenROAD, under the build directory.
 PATHS_LOG_SUBDIRECTORY = "logs/paths"
@@ -722,6 +734,16 @@ def default_clock_period() -> float:
     return float(match[1])
 
 
+def _literal_periods(sdc: str) -> dict[str, float]:
+    """Read primary clock literals regardless of how the port is quoted."""
+    return {
+        name: float(period)
+        for name, period in re.findall(
+            r"^create_clock -name (\S+) -period ([\d.]+) ", sdc, re.M
+        )
+    }
+
+
 def built_clock_period(
     build_directory: Path, clock_name: str = "core_clk"
 ) -> float | None:
@@ -732,13 +754,9 @@ def built_clock_period(
     """
     results = build_directory / FLOW_SUBDIRECTORY.format(kind="results")
     for sdc in sorted(results.glob("*.sdc")):
-        match = re.search(
-            rf"^create_clock -name {re.escape(clock_name)} -period ([\d.]+) ",
-            sdc.read_text(),
-            re.M,
-        )
-        if match:
-            return float(match[1])
+        period = _literal_periods(sdc.read_text()).get(clock_name)
+        if period is not None:
+            return period
     return None
 
 
@@ -759,25 +777,362 @@ def make_variables(
     return variables
 
 
-def make_goals(first: str | None, last: str) -> list[str]:
-    """Return the make goals that run the flow through stage last.
+# The exit trap in ORFS flow.sh installs 6_report.log even on error.
+# def2stream.py can likewise write a GDS before returning an error count.
+# Require an independent completion record and the stage's actual outputs.
+CLOCK_REPORT = "6_clock_slack.rpt"
+SRAM_INVENTORY = "1_1_expected_srams.txt"
 
-    With no first stage, make runs every stage whose inputs changed. Otherwise
-    ORFS's do- targets rerun first through last unconditionally, from the
-    results of the stage before first, whatever the files' timestamps.
-    """
-    if first is None:
-        return [last]
-    stages = STAGES[STAGES.index(first) : STAGES.index(last) + 1]
+
+def make_goals(first: str | None, last: str) -> list[str]:
+    """Run each stage and only then record its completion in config.mk."""
+    start = 0 if first is None else STAGES.index(first)
+    stages = STAGES[start : STAGES.index(last) + 1]
     if not stages:
         raise ValueError(f"--from {first} comes after --target {last}")
-    return [goal for stage in stages for goal in RESUME_GOALS[stage]]
+    goals: list[str] = []
+    for stage in stages:
+        goals.extend((stage,) if first is None else RESUME_GOALS[stage])
+        goals.append(f"frost-complete-{stage}")
+    return goals
+
+
+def _complete_clock_report(report: Path, clocks: dict[str, float]) -> bool:
+    """Expect one complete row per SDC clock, even for clocks with no paths."""
+    rows = [line.split() for line in report.read_text().splitlines() if line.strip()]
+    if (
+        not clocks
+        or len(rows) != len(clocks) + 1
+        or rows[0] != ["Clock", "Period/ns", "Setup/ns", "Hold/ns"]
+        or {row[0] for row in rows[1:] if len(row) == 4} != clocks.keys()
+    ):
+        return False
+    try:
+        return all(
+            math.isclose(float(period), clocks[name], abs_tol=0.00005)
+            and all(value == "none" or math.isfinite(float(value)) for value in values)
+            for name, period, *values in rows[1:]
+        )
+    except ValueError:
+        return False
+
+
+def missing_output(build: Path, stage: str) -> Path | None:
+    """Return a missing or incomplete output, including the completion marker."""
+    results = build / FLOW_SUBDIRECTORY.format(kind="results")
+    marker = build / f".frost-complete-{stage}"
+    if not marker.is_file():
+        return marker
+    if stage == "synth":
+        inventory = results / SRAM_INVENTORY
+        if not inventory.is_file() or not inventory.read_text().startswith("macro "):
+            return inventory
+    base = results / STAGE_DATABASES[stage]
+    extensions = [".odb", ".sdc"]
+    if stage == "finish":
+        extensions.extend((".def", ".v", ".spef", ".gds"))
+    for extension in extensions:
+        path = base.with_suffix(extension)
+        if not path.is_file() or not path.stat().st_size:
+            return path
+    if stage == "finish":
+        report = build / FLOW_SUBDIRECTORY.format(kind="reports") / CLOCK_REPORT
+        if not report.is_file():
+            return report
+        clocks = clock_periods(base.with_suffix(".sdc").read_text())
+        if not _complete_clock_report(report, clocks):
+            return report
+    return None
+
+
+def output_stage(name: str) -> str | None:
+    """Identify the ORFS stage owning a log, report or database."""
+    # save_images.tcl draws the clock trees during the final report.
+    if name.startswith("cts_") and name.endswith(".webp"):
+        return "finish"
+    if name == "route.guide":
+        return "grt"
+    # Both routing stages are numbered 5. Keep global routing's database
+    # and constraints for a detailed routing resume.
+    for stage, prefixes in (
+        ("synth", ("1_", "synth_")),
+        ("floorplan", ("2_",)),
+        ("place", ("3_",)),
+        ("cts", ("4_", "cts_")),
+        ("grt", ("5_1_", "5_global_route", "grt_", "congestion")),
+        ("route", ("5_", "drt_", "maze.log")),
+        ("finish", ("6_", "final_", "VDD.rpt", "VSS.rpt", "klayout")),
+    ):
+        if name.startswith(prefixes):
+            return stage
+    return None
+
+
+def invalidate_from(build: Path, start: int) -> None:
+    """Remove untrusted Make targets and downstream reports before a new run."""
+    stages = STAGES[start:]
+    for stage in stages:
+        (build / f".frost-complete-{stage}").unlink(missing_ok=True)
+        path_stage = "final" if stage == "finish" else stage
+        (build / f"paths_{path_stage}.md").unlink(missing_ok=True)
+    directories = [
+        build / FLOW_SUBDIRECTORY.format(kind=kind)
+        for kind in ("logs", "reports", "results", "objects")
+    ]
+    for directory in [*directories, build / PATHS_LOG_SUBDIRECTORY]:
+        for path in directory.glob("*"):
+            if start and output_stage(path.name) not in stages:
+                continue
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+
+
+def input_fingerprints(build: Path) -> dict[str, str]:
+    """Hash the FROST inputs that the pinned Makefile cannot track reliably."""
+    root = REPOSITORY_ROOT
+    asic = root / "asic"
+    # Include the source lists themselves and headers beside sources as well
+    # as in +incdir+ directories. A removed file or reordered list matters too.
+    synth = [
+        path
+        for path in (root / "hw/rtl").rglob("*")
+        if path.suffix in {".f", ".sv", ".v", ".vh", ".svh"} and path.is_file()
+    ]
+    synth.extend(
+        (
+            root / "tests/test_run_yosys.py",
+            asic / "config.mk",
+            asic / "constraint.sdc",
+            asic / "canonicalize.tcl",
+            asic / "sram/array_exceptions.txt",
+        )
+    )
+    synth.extend(path for path in (asic / "sram").glob("*.sv*") if path.is_file())
+    for extension in ("lib", "lef"):
+        synth.extend(
+            path
+            for path in (asic / "sram/macros").glob(f"*/*.{extension}")
+            if path.is_file()
+        )
+
+    def digest(files: Iterable[Path], base: Path) -> str:
+        result = hashlib.sha256()
+        for path in sorted(files):
+            result.update(os.fsencode(path.relative_to(base)) + b"\0")
+            result.update(hashlib.sha256(path.read_bytes()).digest())
+        return result.hexdigest()
+
+    prepared = [build / "sources.mk", build / "src/nic.v"]
+    if (build / "settings.mk").exists():
+        prepared.append(build / "settings.mk")
+    return {
+        "synth": ORFS_IMAGE + digest(synth, root) + digest(prepared, build),
+        "floorplan": digest(
+            (
+                asic / name
+                for name in (
+                    "macro_placement.tcl",
+                    "sram_power.tcl",
+                    "check_power_grid.tcl",
+                )
+            ),
+            root,
+        ),
+        "finish": digest([asic / "clock_slack.tcl"], root),
+    }
+
+
+def clock_warnings(core: float, cpu: float | None) -> list[str]:
+    """Flag characterization points outside the FIFO and SRAM clock limits."""
+    warnings = []
+    # A write finishes after half a write cycle. An empty FIFO can read
+    # after just 2.5 read cycles. Equality is unsafe in either direction.
+    if core <= 1.2412:
+        warnings.append("RX FIFO requires core_clk above 1.2412 ns.")
+    if core >= 31.03:
+        warnings.append("TX FIFO requires core_clk below 31.03 ns.")
+
+    # The slowest SRAMs on the SoC and CPU clocks are the data RAM and L2
+    # respectively. Read both ports' minimum-period arcs from the views.
+    for clock, period, name in (
+        ("core_clk", core, "sram_2rw_4096x64_m8"),
+        ("cpu_clk" if cpu else "core_clk", cpu or core, "sram_1w1r_4096x64_m8"),
+    ):
+        lib = (SRAM_MACRO_DIRECTORY / name / f"{name}.lib").read_text()
+        minima = re.findall(
+            r'timing_type\s*:\s*"minimum_period";\s*related_pin\s*:\s*clk\d;'
+            r'\s*rise_constraint\(scalar\)\s*\{\s*values\("([\d.]+)"\);\s*\}'
+            r'\s*fall_constraint\(scalar\)\s*\{\s*values\("([\d.]+)"\);',
+            lib,
+        )
+        if len(minima) != 2:
+            raise ValueError(f"cannot read both minimum periods of {name}")
+        limit = max(float(value) for pair in minima for value in pair)
+        if period < limit:
+            warnings.append(
+                f"{clock} is below the {name} Liberty minimum of {limit:g} ns."
+            )
+    return warnings
+
+
+def characterization_notes(warnings: list[str]) -> list[str]:
+    """Mark unsafe sweeps in both Markdown reports."""
+    if not warnings:
+        return []
+    return ["**Characterization only.** " + " ".join(warnings), ""]
+
+
+@dataclass
+class Build:
+    """Inputs recorded before Make starts, and the outcome of its last invocation."""
+
+    core: float
+    cpu: float | None
+    inputs: dict[str, str]
+    target: str
+    status: int | None
+    sizes: dict[str, tuple[float, float] | None]
+    warnings: list[str] = field(default_factory=list)
+
+    def save(self, directory: Path) -> None:
+        """Replace the entire record, including on an interrupted retry."""
+        temporary = directory / "build.json.tmp"
+        temporary.write_text(json.dumps(asdict(self), indent=2) + "\n")
+        temporary.replace(directory / "build.json")
+
+    @classmethod
+    def read(cls, directory: Path) -> "Build | None":
+        """Refuse to infer the clock mode of an unidentified checkpoint."""
+        path = directory / "build.json"
+        if not path.exists():
+            if any(
+                (directory / kind).exists()
+                for kind in ("results", "logs", "objects", "reports")
+            ):
+                raise ValueError(
+                    "unidentified ASIC build, use an empty build directory"
+                )
+            return None
+        try:
+            record = cls(**json.loads(path.read_text()))
+            if record.target not in STAGES or not isinstance(record.inputs, dict):
+                raise ValueError
+            return record
+        except (ValueError, TypeError) as error:
+            raise ValueError(f"invalid {path}, use an empty build directory") from error
+
+    def check_clocks(self, directory: Path) -> None:
+        """Compare the saved request with each evaluated stage constraint file."""
+        results = directory / FLOW_SUBDIRECTORY.format(kind="results")
+        for sdc in results.glob("*.sdc"):
+            clocks = _literal_periods(sdc.read_text())
+            if sdc.name == "1_2_yosys.sdc" and clocks.keys().isdisjoint(
+                {"core_clk", "cpu_clk"}
+            ):
+                # This is the source copy. Its periods still refer to variables.
+                continue
+            if clocks.get("core_clk") != self.core:
+                raise ValueError(f"core clock differs from the build in {sdc}")
+            if clocks.get("cpu_clk") != self.cpu:
+                raise ValueError(
+                    f"CPU clock configuration differs from the build in {sdc}"
+                )
+
+    def completed(self, directory: Path, inputs: dict[str, str]) -> int:
+        """Return the number of consecutive successful stages with unchanged inputs."""
+        if not self.inputs:
+            return 0
+        for i, stage in enumerate(STAGES):
+            if stage == self.target and self.status != 0:
+                return i
+            if inputs.get(stage) != self.inputs.get(stage) or missing_output(
+                directory, stage
+            ):
+                return i
+            if stage == self.target:
+                return i + 1
+        raise ValueError(f"unknown target {self.target}")
+
+
+def _run_build(
+    args: argparse.Namespace, memory_limit: int | None, signals: _Signals
+) -> int:
+    """Reuse only a verified prefix, never an unfinished Make target."""
+    directory = BUILD_DIRECTORY
+    previous = Build.read(directory)
+    core = args.clock_period or default_clock_period()
+    cpu = args.cpu_clock_period
+    if previous:
+        previous.check_clocks(directory)
+        if args.first:
+            core, cpu = previous.core, previous.cpu
+        elif core != previous.core:
+            raise ValueError(
+                f"{directory} holds a build with a {format_period(previous.core)} ns core clock; "
+                f"delete it to run the flow at {format_period(core)} ns"
+            )
+        elif cpu != previous.cpu:
+            raise ValueError(
+                "CPU clock configuration differs from the build; use an empty build directory"
+            )
+
+    record = Build(core, cpu, {}, args.target, None, {}, clock_warnings(core, cpu))
+    if args.first:
+        record.inputs = input_fingerprints(directory)
+        completed = previous.completed(directory, record.inputs) if previous else 0
+        if STAGES.index(args.first) > completed:
+            raise ValueError(
+                f"--from {args.first} needs a current, successful {STAGES[completed]} stage"
+            )
+
+    log_path = directory / "orfs.log"
+    for name in ("summary.md", "elapsed.txt"):
+        (directory / name).unlink(missing_ok=True)
+    if not args.first:
+        log_path.unlink(missing_ok=True)
+    for warning in record.warnings:
+        _report(f"Warning: characterization only. {warning}", log_path)
+
+    if not args.first:
+        # Until preparation succeeds there is no verified input set for this
+        # invocation. Even a SIGKILL here cannot resurrect the last summary.
+        record.save(directory)
+        status = prepare_in_frost_image(args.frost_image, log_path)
+        if status:
+            record.status = status
+            record.save(directory)
+            (directory / "summary.md").write_text(summary_markdown(directory, ""))
+            return status
+
+        record.inputs = input_fingerprints(directory)
+        completed = previous.completed(directory, record.inputs) if previous else 0
+    stop = STAGES.index(args.target) + 1
+    start = STAGES.index(args.first) if args.first else min(completed, stop)
+    invalidate_from(directory, start)
+    record.sizes = {
+        path.stem: macro_size(path.stem)
+        for path in SRAM_MACRO_DIRECTORY.glob("*/*.lef")
+    }
+    record.status = 0 if start == stop else None
+    record.save(directory)
+    if start == stop:
+        return summarize(uid=os.getuid(), gid=os.getgid(), signals=signals)
+
+    # After a checked prefix, run only unconditional goals. A timestamp change
+    # must not rebuild a prerequisite behind its still-valid completion record.
+    goals = make_goals(STAGES[start] if start else None, args.target)
+    variables = make_variables(
+        args.num_cores, core if args.first else args.clock_period, cpu
+    )
+    return _run_flow([*variables, *goals], memory_limit, log_path, signals, record)
 
 
 def run(args: argparse.Namespace) -> int:
     """Prepare the sources unless resuming, run the flow, and summarize it."""
     try:
-        goals = make_goals(args.first, args.target)
+        make_goals(args.first, args.target)
     except ValueError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
@@ -796,27 +1151,6 @@ def run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    if args.first is None:
-        # Make does not see a changed period, so it would keep stale stages.
-        requested = args.clock_period or default_clock_period()
-        built = built_clock_period(BUILD_DIRECTORY)
-        if built is not None and format_period(built) != format_period(requested):
-            print(
-                f"Error: {BUILD_DIRECTORY} holds a build with a "
-                f"{format_period(built)} ns core clock; delete it to run the flow "
-                f"at {format_period(requested)} ns",
-                file=sys.stderr,
-            )
-            return 2
-    built_cpu_period = built_clock_period(BUILD_DIRECTORY, "cpu_clk")
-    if args.first is None and built_clock_period(BUILD_DIRECTORY) is not None:
-        if built_cpu_period != args.cpu_clock_period:
-            print(
-                "Error: CPU clock configuration differs from the build; use an empty build directory",
-                file=sys.stderr,
-            )
-            return 2
-    cpu_period = built_cpu_period if args.first is not None else args.cpu_clock_period
     try:
         memory_limit = (
             None if args.memory_limit is None else args.memory_limit.size(host_ram)
@@ -825,21 +1159,15 @@ def run(args: argparse.Namespace) -> int:
         print(f"Error: {error}", file=sys.stderr)
         return 2
     BUILD_DIRECTORY.mkdir(parents=True, exist_ok=True)
-    log_path = BUILD_DIRECTORY / "orfs.log"
-    # From here on SIGTERM unwinds run as SIGINT does, so that the commands it
-    # started, preparation's included, and their containers stop.
+    # Serialize changes to the checkpoint records and Make targets.
     signals = _Signals()
-    with _signals_handled(signals):
-        if args.first is None:
-            log_path.unlink(missing_ok=True)
-            status = prepare_in_frost_image(args.frost_image, log_path)
-            if status != 0:
-                return status
-        make_arguments = [
-            *make_variables(args.num_cores, args.clock_period, cpu_period),
-            *goals,
-        ]
-        return _run_flow(make_arguments, memory_limit, log_path, signals)
+    with _signals_handled(signals), (BUILD_DIRECTORY / ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return _run_build(args, memory_limit, signals)
+        except (ValueError, OSError) as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return 2
 
 
 def _run_flow(
@@ -847,6 +1175,7 @@ def _run_flow(
     memory_limit: int | None,
     log_path: Path,
     signals: _Signals,
+    record: Build,
 ) -> int:
     """Run the flow's make in its container, remove the container, and summarize.
 
@@ -926,6 +1255,21 @@ def _run_flow(
             log_path,
         )
     try:
+        if flow_status == 0:
+            try:
+                record.check_clocks(BUILD_DIRECTORY)
+                if input_fingerprints(BUILD_DIRECTORY) != record.inputs:
+                    record.inputs = {}
+                    raise ValueError("flow inputs changed during the run")
+                for stage in STAGES[: STAGES.index(record.target) + 1]:
+                    missing = missing_output(BUILD_DIRECTORY, stage)
+                    if missing:
+                        raise ValueError(f"{stage} did not produce {missing}")
+            except (OSError, ValueError, KeyError) as error:
+                _report(f"Error: {error}", log_path)
+                flow_status = 1
+        record.status = flow_status or int(removal_error is not None)
+        record.save(BUILD_DIRECTORY)
         summary_status = summarize(uid=uid, gid=gid, signals=signals)
     except Exception as error:
         # A summary that fails must not hide the flow's own status.
@@ -978,13 +1322,37 @@ def _number(value: object, digits: int = 0) -> str:
 
 def summary_markdown(build_directory: Path, elapsed: str) -> str:
     """Return a Markdown summary of the cell counts, slack, and run time."""
-    synth = _metrics(build_directory, "1_synth")
-    final = _metrics(build_directory, "6_report")
-    route = _metrics(build_directory, "5_2_route")
-    lines = ["# FROST on Nangate45", ""]
-    period = built_clock_period(build_directory)
-    if period is not None:
-        lines += [f"Core clock period: {format_period(period)} ns.", ""]
+    record = Build.read(build_directory)
+    if record is None:
+        raise ValueError("no recorded flow invocation")
+    completed = record.completed(build_directory, record.inputs)
+    trusted = STAGES[:completed]
+
+    def stage_metrics(step: str) -> dict[str, object]:
+        if output_stage(step) not in trusted:
+            return {}
+        return _metrics(build_directory, step)
+
+    synth = stage_metrics("1_synth")
+    final = stage_metrics("6_report")
+    route = stage_metrics("5_2_route")
+    outcome = "incomplete"
+    if record.status:
+        outcome = f"failed (status {record.status})"
+    elif record.target in trusted:
+        outcome = "succeeded"
+    last = STAGES[completed - 1] if completed else "none"
+    lines = [
+        "# FROST on Nangate45",
+        "",
+        f"Flow to **{record.target}** {outcome}. Verified through **{last}**.",
+        "",
+        f"Core clock period: {format_period(record.core)} ns.",
+        "",
+    ]
+    if record.cpu is not None:
+        lines += [f"CPU clock period: {format_period(record.cpu)} ns.", ""]
+    lines += characterization_notes(record.warnings)
     lines += [
         "| Metric | After synthesis | Final |",
         "| --- | ---: | ---: |",
@@ -1015,7 +1383,7 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
         "| --- | ---: | ---: |",
     ]
     for stage, step, prefix in STAGE_TIMING:
-        metrics = _metrics(build_directory, step)
+        metrics = stage_metrics(step)
         if metrics:
             lines.append(
                 f"| {stage} | {_number(metrics.get(f'{prefix}__timing__setup__ws'), 3)}"
@@ -1026,14 +1394,26 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
     reports = build_directory / FLOW_SUBDIRECTORY.format(kind="reports")
     slack = reports / "6_clock_slack.rpt"
     lines += ["## Final worst slack by capture clock", ""]
-    if slack.exists():
+    if "finish" in trusted:
         rows = [row.split() for row in slack.read_text().splitlines() if row.strip()]
         lines += ["| Clock | Period (ns) | Setup (ns) | Hold (ns) |"]
         lines += ["| --- | ---: | ---: | ---: |"]
         lines += [f"| {' | '.join(row)} |" for row in rows[1:] if len(row) == 4]
     else:
         lines += ["The final report has not run."]
-    lines += ["", "## Elapsed time and peak memory", "", "```", elapsed.strip(), "```"]
+    if record.target in trusted:
+        lines += [
+            "",
+            "## Elapsed time and peak memory",
+            "",
+            "```",
+            elapsed.strip(),
+            "```",
+        ]
+    else:
+        lines += ["", "See the step logs for the incomplete run."]
+    if not completed:
+        return "\n".join(lines) + "\n"
 
     macros = sram_macros(reports / "synth_stat.txt")
     if macros:
@@ -1045,7 +1425,7 @@ def summary_markdown(build_directory: Path, elapsed: str) -> str:
             "| --- | ---: | --- | ---: |",
         ]
         for name, count in macros:
-            size = macro_size(name)
+            size = record.sizes.get(name)
             if size is None:
                 lines.append(f"| `{name}` | {count:,} | - | - |")
             else:
@@ -1123,7 +1503,7 @@ def mocked_memories(yosys_log: Path) -> list[tuple[str, int, int]]:
 
 
 def summarize(*, uid: int, gid: int, signals: _Signals | None = None) -> int:
-    """Write elapsed.txt and summary.md into the build directory and print them.
+    """Print and save summary.md, keeping elapsed.txt for successful runs.
 
     With signals, a signal during the removal of make elapsed's container
     takes effect once it is gone.
@@ -1175,7 +1555,17 @@ def summarize(*, uid: int, gid: int, signals: _Signals | None = None) -> int:
         print(f"Error: {failure}", file=sys.stderr)
         return 1
     try:
-        (BUILD_DIRECTORY / "elapsed.txt").write_text(elapsed.stdout + elapsed.stderr)
+        record = Build.read(BUILD_DIRECTORY)
+        elapsed_path = BUILD_DIRECTORY / "elapsed.txt"
+        if (
+            record
+            and elapsed.returncode == 0
+            and record.completed(BUILD_DIRECTORY, record.inputs)
+            > STAGES.index(record.target)
+        ):
+            elapsed_path.write_text(elapsed.stdout + elapsed.stderr)
+        else:
+            elapsed_path.unlink(missing_ok=True)
         summary = summary_markdown(BUILD_DIRECTORY, elapsed.stdout)
         (BUILD_DIRECTORY / "summary.md").write_text(summary)
     except OSError as error:
@@ -1208,6 +1598,7 @@ class TimingPath:
     endpoint: str
     launch_edge: float | None
     capture_edge: float | None
+    endpoint_pin: str
 
 
 def read_paths(table: Path) -> list[TimingPath]:
@@ -1226,6 +1617,7 @@ def read_paths(table: Path) -> list[TimingPath]:
                 buffers=int(row["buffers"]),
                 startpoint=row["startpoint"],
                 endpoint=row["endpoint"],
+                endpoint_pin=row["endpoint_pin"],
                 launch_edge=(
                     float(row["launch_edge"])
                     if row.get("launch_edge", "-") != "-"
@@ -1244,8 +1636,7 @@ def read_paths(table: Path) -> list[TimingPath]:
 def clock_periods(sdc: str) -> dict[str, float]:
     """Return each clock's period in ns from an SDC file that OpenSTA wrote.
 
-    A generated clock has its master's period over its divisor; its master
-    is the clock created on its source port.
+    A divider multiplies the period of the master on its source port.
     """
     periods: dict[str, float] = {}
     sources: dict[str, str] = {}
@@ -1262,7 +1653,9 @@ def clock_periods(sdc: str) -> dict[str, float]:
         sdc,
         re.M,
     ):
-        periods[name] = periods[sources[port]] / int(divisor)
+        if int(divisor) == 0:
+            raise ValueError(f"invalid clock divider for {name}")
+        periods[name] = periods[sources[port]] * int(divisor)
     return periods
 
 
@@ -1376,20 +1769,15 @@ def _megahertz(frequency: float) -> str:
     return "-" if math.isinf(frequency) else f"{frequency:.1f}"
 
 
-def paths_markdown(
+def _setup_overview(
     stage: str,
     paths: Sequence[TimingPath],
     register_paths: Sequence[TimingPath],
     periods: dict[str, float],
     mocked: set[str],
     ports: set[str],
-    rows: int = 30,
-) -> str:
-    """Return a Markdown report of one stage's setup paths.
-
-    paths has the worst path to each endpoint, and register_paths the worst
-    path between registers for each pair of core clock edges, which set the fmax.
-    """
+) -> list[str]:
+    """Summarize endpoint results and the separate register-only searches."""
     period = periods["core_clk"]
     fmax = min(path_fmax(path, period) for path in register_paths)
     lines = [
@@ -1398,9 +1786,10 @@ def paths_markdown(
         f"Core clock period: {format_period(period)} ns. Core clock fmax "
         f"estimate: {_megahertz(fmax)} MHz, from the paths between registers.",
         "",
+        *characterization_notes(clock_warnings(period, periods.get("cpu_clk"))),
         "## Worst slack by capture clock",
         "",
-        "| Clock | Period (ns) | Endpoints | Failing | WNS (ns) | TNS (ns) |",
+        "| Clock | Period (ns) | Endpoints | Failing | Worst (ns) | Negative sum (ns) |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for clock, clock_period in periods.items():
@@ -1431,10 +1820,37 @@ def paths_markdown(
             f"{_path_note(path, mocked, ports, clocks=False)} |"
         )
 
-    core = sorted(
-        (path for path in paths if master_clock(path.capture) == "core_clk"),
+    return lines
+
+
+def paths_markdown(
+    stage: str,
+    paths: Sequence[TimingPath],
+    register_paths: Sequence[TimingPath],
+    periods: dict[str, float],
+    mocked: set[str],
+    ports: set[str],
+    rows: int = 30,
+) -> str:
+    """Return a Markdown report of one stage's setup paths.
+
+    paths has one path per endpoint per group, and register_paths the worst
+    path between registers for each pair of core clock edges, which set the fmax.
+    """
+    # Delay constraints can put one pin in a second path group. Rank once
+    # and retain its worst result, keeping different SRAM pins distinct.
+    ranked = sorted(
+        paths,
         key=lambda path: path.slack,
     )
+    endpoints: dict[tuple[str, str], TimingPath] = {}
+    for path in ranked:
+        if not path.endpoint_pin:
+            raise ValueError("missing endpoint pin in path table")
+        endpoints.setdefault((path.capture, path.endpoint_pin), path)
+    distinct = list(endpoints.values())
+    lines = _setup_overview(stage, distinct, register_paths, periods, mocked, ports)
+    core = [path for path in distinct if master_clock(path.capture) == "core_clk"]
     worst = core[0].slack
     window = worst + CRITICAL_WINDOW_NS
     blocks: dict[str, list[TimingPath]] = defaultdict(list)
@@ -1491,6 +1907,17 @@ def report_paths(stage: str, num_cores: int, *, uid: int, gid: int) -> int:
     if not (results / f"{database}.odb").exists():
         print(f"Error: {results} has no {database}.odb", file=sys.stderr)
         return 1
+    record = Build.read(BUILD_DIRECTORY)
+    required = "finish" if stage == "final" else stage
+    if record is None or record.completed(
+        BUILD_DIRECTORY, input_fingerprints(BUILD_DIRECTORY)
+    ) <= STAGES.index(required):
+        raise ValueError(f"no current, successful {required} stage")
+    record.check_clocks(BUILD_DIRECTORY)
+    reports = BUILD_DIRECTORY / FLOW_SUBDIRECTORY.format(kind="reports")
+    (BUILD_DIRECTORY / f"paths_{stage}.md").unlink(missing_ok=True)
+    for output in reports.glob(f"{database}_*paths.*"):
+        output.unlink()
     status = subprocess.run(
         orfs_command(
             [
@@ -1510,7 +1937,6 @@ def report_paths(stage: str, num_cores: int, *, uid: int, gid: int) -> int:
     if status != 0:
         print(f"Error: the path report failed with status {status}", file=sys.stderr)
         return status
-    reports = BUILD_DIRECTORY / FLOW_SUBDIRECTORY.format(kind="reports")
     logs = BUILD_DIRECTORY / FLOW_SUBDIRECTORY.format(kind="logs")
     paths = read_paths(reports / f"{database}_paths.tsv")
     register_paths = read_paths(reports / f"{database}_register_paths.tsv")
@@ -1672,15 +2098,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "prepare":
             prepare(BUILD_DIRECTORY)
             return 0
-        if args.command == "summary":
-            signals = _Signals()
-            with _signals_handled(signals):
-                return summarize(uid=os.getuid(), gid=os.getgid(), signals=signals)
-        if args.command == "paths":
+        if args.command == "run":
+            return run(args)
+        # Do not read databases or write reports during an invalidation.
+        with (BUILD_DIRECTORY / ".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.command == "summary":
+                signals = _Signals()
+                with _signals_handled(signals):
+                    return summarize(uid=os.getuid(), gid=os.getgid(), signals=signals)
             return report_paths(
                 args.stage, args.num_cores, uid=os.getuid(), gid=os.getgid()
             )
-        return run(args)
+    except (OSError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     except KeyboardInterrupt:
         print("Error: interrupted", file=sys.stderr)
         return 130
