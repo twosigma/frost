@@ -1304,8 +1304,8 @@ and every per-task measurement and parallel-calibrated limit lives in
 
 Every formal matrix entry declares `workers` (`1..4`, default `1`) and
 `budget_convention: allowances` or `budget_convention: measured` in
-`.github/workflows/ci.yml`, ordered longest-first by the duration of the job in a hosted
-run (`tests/fixtures/ci_hosted_job_seconds.json`).
+`.github/workflows/ci.yml`, ordered longest-first by hosted duration or by an
+estimate for a new or rebalanced shard (`tests/fixtures/ci_hosted_job_seconds.json`).
 Formal jobs run independent pytest tasks via `tests/ci_parallel.py formal`,
 ordered longest-first and capped at a 12.0 GB concurrent recorded-peak memory
 budget (leaving 4 GB headroom on a 16 GB hosted runner; tasks without a
@@ -2150,6 +2150,12 @@ Both groups leave the SC fault address and valid bit free to drive L0
 invalidation. ABC BMC3 uses CaDiCaL for `bmc`, `bmc_no_prepare_busy`,
 `bmc_probe_launch` and `bmc_core_config_queue`, and Glucose for
 `bmc_core_config_amo`.
+
+The single-worker `Load queue configurations` CI shard runs both
+core-configuration BMCs, `cover_core_config`, and `bmc_l0_defer`, which
+checks the queue with deferred L0 store writes. `Load queue` and
+`Load queue overflow` also run one task at a time. The two
+`store_queue_twin` tasks each have a 240-second limit.
 
 | Target | Checks |
 | --- | --- |

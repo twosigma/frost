@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_l0_defer]": {
-    "seconds": 783.547,
-    "source": "local-aligned-integer-loads",
+    "seconds": 1101,
+    "source": "local-load-store-regression",
     "observations": [
       {
         "seconds": 660.498,
@@ -10,6 +10,10 @@
       {
         "seconds": 762,
         "source": "local-l0-index-write-buffer"
+      },
+      {
+        "seconds": 783.547,
+        "source": "local-aligned-integer-loads"
       }
     ]
   }

@@ -3555,6 +3555,12 @@ only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
 360-minute cap. Larger groups split into separate shards; the depth-20
 store-buffer task runs alone. Single-task jobs follow the same cap.
+
+The load-queue jobs use three single-worker shards. `Load queue configurations`
+runs the core-configuration proof pair, its cover, and the BMC with deferred L0
+store writes. The other load-queue checks run in `Load queue` and
+`Load queue overflow`.
+
 Each formal queue passes `--memory-records` to write a JSON line with the
 peak memory for each freshly passed task. The queue report determines
 whether the job must upload a `formal-memory-<job index>` artifact. A job
