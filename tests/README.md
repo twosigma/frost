@@ -3227,6 +3227,11 @@ formal negative controls against `load_queue:bmc_probe_launch` (removing
 `!probe_zero_hold`, clearing `twin_wait_q` on flush) and
 `coherence_store_boundary` (delaying the SQ forwarding match by one cycle, and
 removing the `push_prev_q` push-match term from `coherent_sector_hold`).
+Each control requires a failure at a named assertion and a saved Yosys witness.
+The two load-queue mutations use `smtbmc boolector` on the word-level design
+in private copies of the depth-12 BMC. Both fail at step 5, where ABC can
+exceed the 300-second mutation limit. The copies retain the full probe-launch
+configuration, assumptions and assertions. The unmodified proof runs with ABC.
 `test_lq_port1_amo_mutations.py` runs four registered formal negative controls
 against `load_queue:prove_port1_amo`: dropping `older_amo_block_d` from
 `issue_block_q` (testing both SQ-forward and L0-hit collisions and unmodified
