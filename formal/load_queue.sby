@@ -72,7 +72,7 @@ cover_port1_amo: depth 14
 [engines]
 bmc: abc dc2; bmc3 -c
 bmc_no_prepare_busy: abc dc2; bmc3 -c
-bmc_probe_launch: abc dc2; bmc3 -c
+bmc_probe_launch: abc bmc3 -c
 bmc_cut: abc dc2; bmc3 -c
 bmc_l0_defer: abc dc2; bmc3 -c
 bmc_core_config_amo: abc bmc3 -g
