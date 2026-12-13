@@ -37,6 +37,7 @@ from cocotb_tests.debug.jtag_dtm import (
     CSR_DCSR,
     CSR_DPC,
     CSR_DSCRATCH0,
+    CSR_DSCRATCH1,
     CSR_MEPC,
     CSR_MISA,
     CSR_MSTATUS,
@@ -76,6 +77,7 @@ from cocotb_tests.debug.jtag_dtm import (
     JtagDriver,
     addi,
     csrr,
+    csrw,
     load,
     store,
 )
@@ -424,6 +426,64 @@ async def test_progbuf_fault_stops_younger(dut: Any) -> None:
             assist,
         )
     observer.cancel()
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_progbuf_csr_roundtrip(dut: Any) -> None:
+    """Read and set dpc, round-trip both scratch CSRs and resume at the new PC."""
+    dm = await _halted_debugger(dut)
+    assert (await dm.dtm.read(DM_HARTINFO) >> 20) & 15 == 2
+    saved = await dm.read_gpr(dm.S0)
+    await dm.exec_progbuf([csrr(dm.S0, CSR_DPC)])
+    original = await dm.read_gpr(dm.S0)
+    pc = 0x1E000
+    assert original != pc and original % 2 == 0
+    await dm.exec_progbuf([addi(7, 0, 23)])
+    assert await dm.read_gpr(7) == 23
+    await dm.exec_progbuf([addi(7, 7, -23)])
+    assert await dm.read_gpr(7) == 0
+    # Resume into an observable instruction followed by a jump to itself.
+    await dm.write_mem(pc, 8, addi(7, 0, 37) | (0x6F << 32))
+    await dm.write_gpr(dm.S0, pc)
+    assert await dm.read_dpc() == original
+    await dm.exec_progbuf(
+        [csrw(CSR_DPC, dm.S0), addi(dm.S0, 0, 0), csrr(dm.S0, CSR_DPC)]
+    )
+    assert await dm.read_gpr(dm.S0) == pc
+    a, b = 0x12345678ABCDEF00, 0xFEDCBA9876543210
+    await dm.write_gpr(5, a)
+    await dm.write_gpr(6, b)
+    await dm.exec_progbuf(
+        [
+            csrw(CSR_DSCRATCH0, 5),
+            csrw(CSR_DSCRATCH1, 6),
+            csrr(5, CSR_DSCRATCH1),
+            csrr(6, CSR_DSCRATCH0),
+        ]
+    )
+    assert (await dm.read_gpr(5), await dm.read_gpr(6)) == (b, a)
+    assert await dm.read_dpc() == pc
+    await dm.write_gpr(dm.S0, saved)
+    assert await dm.read_gpr(dm.S0) == saved
+
+    async def first_pc() -> int:
+        cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        await FallingEdge(cpu.csr_debug_mode)
+        while True:
+            await RisingEdge(cpu_clock(dut))
+            if int(cpu.dbg_commit_valid.value):
+                return int(cpu.dbg_commit_pc.value)
+
+    first = cocotb.start_soon(first_pc())
+    await dm.resume()
+    await dm.halt()
+    assert first.done() and first.result() == pc
+    assert await dm.read_gpr(7) == 37 and await dm.read_dpc() == pc + 4
+    assert await dm.read_gpr(dm.S0) == saved
+    cocotb.log.info(
+        "dpc stayed at %#x until CSRW, first resumed PC=%#x", original, first.result()
+    )
 
 
 async def _misaligned_steps(dm: DebugModule, patch_addr: int, resume_pc: int) -> None:
