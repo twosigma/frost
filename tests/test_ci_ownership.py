@@ -33,6 +33,11 @@ from test_run_cocotb import TEST_REGISTRY
 # Local configurations by reason. Enumerate the bases and widths explicitly so
 # neither a new variant nor an inherited include_in_pytest=False opts itself out.
 LOCAL = {
+    "VCU118 flash boot and SRAM write-order checks": [
+        "vcu118_boot_chain",
+        "vcu118_boot_sram",
+        "vcu118_boot_sram_async",
+    ],
     "Long board-scale benchmarks and stress sweeps": """
         amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
         copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs

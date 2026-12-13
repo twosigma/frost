@@ -3294,7 +3294,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="bootrom",
         description=(
-            "VCU118 SPI boot, SRAM write margin, FSBL image checks, "
+            "VCU118 SPI boot, serialized SRAM writes, FSBL image checks, "
             "OpenSBI entry and SYSRESET reload"
         ),
         include_in_pytest=False,
@@ -3316,7 +3316,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.test_vcu118_boot_sram",
             hdl_toplevel_module="frost",
             app_name="bootrom",
-            description=f"VCU118 ROM SRAM writes with {clock_mode}",
+            description=f"VCU118 ROM serialized SRAM writes with {clock_mode}",
             include_in_pytest=False,
             nic_mac_clocks=False,
             rerun_after_reset=False,

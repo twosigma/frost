@@ -17,6 +17,8 @@
 import os
 import zlib
 from collections import deque
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import cocotb
@@ -63,8 +65,12 @@ SCRUB = ((OPENSBI, 0x40000), (UBOOT, 0x200000), (DTB, 0x20000))
 STALL = 1 << 20
 SCALAR = 200_000_000
 VECTOR = 162_500_000
-ASYNC_CPU = bool(os.environ.get("FROST_CPU_PERIOD_PS"))
+ASYNC_CPU = bool(os.environ.get("FROST_CPU_PERIOD_PS", "").strip())
+SHARED_RESET_RELEASE_PHASES = (3, 2, 1, 0)
+PROGRAMMING_PHASES = frozenset(range(4))
 EXC_MEM_REPLAY = 24
+
+type ProgrammingPhases = tuple[set[int], set[int]]
 
 
 def cover(condition: bool, message: str) -> None:
@@ -72,19 +78,30 @@ def cover(condition: bool, message: str) -> None:
     assert condition, f"undecided (missing coverage): {message}"
 
 
-async def start_flash(dut: Any, nor: SpiNor, *, reload_images: bool) -> None:
-    """Release reset on a known phase and serve the flash from the first command."""
+@asynccontextmanager
+async def start_flash(
+    dut: Any,
+    nor: SpiNor,
+    *,
+    reload_images: bool,
+    reset_release_phase: int = 3,
+    clocks_running: bool = False,
+) -> AsyncIterator[None]:
+    """Release reset on a known phase and serve flash for one boot."""
     soc = dut.cpu_and_memory_subsystem.soc
-    if reload_images:
+    if reload_images and not clocks_running:
         # Multiple boot cases can share one simulator process.
         await prepare_program_start(dut)
-        soc.data_memory.sim_load_image.value = 0
-        soc.gen_behavioral_ddr.ddr_model.sim_load_image.value = 0
     else:
-        # Standalone SRAM cases use the RTL's power-up images and pins only.
+        if clocks_running:
+            await FallingEdge(dut.i_clk)
         dut.i_rst_n.value = 0
         dut.i_instr_mem_en.value = 0
         await Timer(1, unit="ps")
+    if reload_images:
+        soc.data_memory.sim_load_image.value = 0
+        soc.gen_behavioral_ddr.ddr_model.sim_load_image.value = 0
+
     hold_nic_without_mac_clocks(dut, (soc.nic_access_q,))
     dut.i_instr_mem_we.value = 0
     dut.i_uart_rx.value = 1
@@ -92,9 +109,10 @@ async def start_flash(dut: Any, nor: SpiNor, *, reload_images: bool) -> None:
     dut.i_ddr_status.value = 3
     dut.i_external_interrupt.value = 0
     dut.i_power_on_rst.value = 1
-    start_clocks((dut.i_clk,), nor.period_ps)
-    start_cpu_clock(dut)
-    start_clocks((dut.i_clk_div4,), 4 * nor.period_ps)
+    if not clocks_running:
+        start_clocks((dut.i_clk,), nor.period_ps)
+        start_cpu_clock(dut)
+        start_clocks((dut.i_clk_div4,), 4 * nor.period_ps)
     await ClockCycles(dut.i_clk, 8)
     dut.i_power_on_rst.value = 0
     await ClockCycles(dut.i_clk, 12)
@@ -106,13 +124,30 @@ async def start_flash(dut: Any, nor: SpiNor, *, reload_images: bool) -> None:
         # Only the independent-clock build asserts this reset pair.
         assert bool(dut.async_soc_reset.value) == ASYNC_CPU
     enable_simulation_assertions()
-    # Use actual divided edges to establish phase zero for the monitor.
+    # Release reset after the selected SoC edge within the divided-clock period.
     await RisingEdge(dut.i_clk_div4)
-    await ClockCycles(dut.i_clk, 3)
+    if reset_release_phase:
+        await ClockCycles(dut.i_clk, reset_release_phase)
     await FallingEdge(dut.i_clk)
     dut.i_rst_n.value = 1
-    cocotb.start_soon(nor.clock())
-    cocotb.start_soon(nor.select())
+    clock = cocotb.start_soon(nor.clock())
+    select = cocotb.start_soon(nor.select())
+    try:
+        # The monitor always starts on a divided-clock rising edge.
+        if reset_release_phase < 3:
+            await ClockCycles(dut.i_clk, 3 - reset_release_phase)
+            await FallingEdge(dut.i_clk)
+        yield
+    finally:
+        clock.cancel()
+        select.cancel()
+
+
+def check_programming_phases(phases: ProgrammingPhases) -> None:
+    """Require all four phases at both the MMIO request and FIFO acceptance."""
+    requests, accepts = phases
+    cover(requests == PROGRAMMING_PHASES, f"SRAM request phases {requests}")
+    cover(accepts == PROGRAMMING_PHASES, f"slice acceptance phases {accepts}")
 
 
 class PortCollisionError(AssertionError):
@@ -122,7 +157,14 @@ class PortCollisionError(AssertionError):
 class Programming:
     """Scoreboard the independent ports at their respective rising edges."""
 
-    def __init__(self, dut: Any, data: bytes, *, hold_last: bool = False) -> None:
+    def __init__(
+        self,
+        dut: Any,
+        data: bytes,
+        *,
+        hold_last: bool = False,
+        phase_coverage: ProgrammingPhases | None = None,
+    ) -> None:
         """Start with empty physical traces and a known payload."""
         self.dut = dut
         self.soc = dut.cpu_and_memory_subsystem.soc
@@ -132,6 +174,7 @@ class Programming:
             int.from_bytes(data[i : i + 4], "little") for i in range(0, len(data), 4)
         ]
         self.hold_last = hold_last
+        self.phase_coverage = phase_coverage
         self.requests: list[int] = []
         self.responses: list[int] = []
         self.accept: list[int] = []
@@ -258,9 +301,9 @@ class Programming:
             ), (row, i, word)
             phase = (self.requests[i] - 1) % 4
             writer_phase = (self.accept[i] - 1) % 4
-            distance = self.a[i][0] - self.b[i][0]
+            margin = self.b[i][0] - self.a[i][0]
             if not self.hold_last or i < len(self.words) - 1:
-                closest[phase] = min(closest.get(phase, distance), distance)
+                closest[phase] = min(closest.get(phase, margin), margin)
                 writer_phases.add(writer_phase)
             assert self.requests[i] < self.accept[i] <= self.a[i][0]
             assert self.requests[i] < self.responses[i] < self.b[i][0]
@@ -277,21 +320,22 @@ class Programming:
                     *self.b[i],
                 )
         cocotb.log.info(
-            "SRAM %d words, minimum A minus B clocks by phase %s, drain=%d, held=%d",
+            "SRAM %d words, minimum B minus A clocks by request phase %s, drain=%d, held=%d",
             len(self.words),
             closest,
             cycle - self.requests[-1],
             self.blocked,
         )
-        # The shared-clock CPU writes B at request + 14. The programming
-        # FIFO reaches A at request + 20 - phase. Keep the signed margin
-        # so a change in write order cannot hide a loss of separation.
-        if ASYNC_CPU:
-            return
-        for phase, margin in closest.items():
-            assert margin >= 6 - phase, f"SRAM write margin shrank: {closest}"
-        cover(set(closest) == set(range(4)), f"request phases {closest}")
-        cover(writer_phases == set(range(4)), f"slice phases {writer_phases}")
+        # Check every word, including the held final word in the signature case.
+        for i, (a, b) in enumerate(zip(self.a, self.b, strict=True)):
+            assert a[0] < b[0], (
+                f"SRAM write margin shrank: word {i}, port A at {a[0]}, "
+                f"port B at {b[0]}, minimum margins {closest}"
+            )
+        if self.phase_coverage is not None:
+            requests, accepts = self.phase_coverage
+            requests.update(closest)
+            accepts.update(writer_phases)
         if self.hold_last:
             cover(self.blocked > 0 and self.tail_busy, "ROM polling delayed last write")
             assert self.a[-1][0] >= self.requests[-1] + 128
@@ -435,13 +479,10 @@ class Dram:
                 "little",
             )
             actual = zlib.crc32(data)
-            assert (
+            assert {
                 boot.regs[crc.rs1] & 0xFFFFFFFF,
                 boot.regs[crc.rs2] & 0xFFFFFFFF,
-            ) == (
-                expected,
-                actual,
-            )
+            } == {expected, actual}
             cocotb.log.info(
                 "Stage %d, first/last stores %d/%d, drain %d, fence %d, CRC pc=%#x clock=%d expected=%08x actual=%08x",
                 self.stage,
@@ -596,7 +637,15 @@ class Writebacks:
 class Boot:
     """Observe a boot from reset through the last requested milestone."""
 
-    def __init__(self, dut: Any, nor: SpiNor, hz: int, mode: str) -> None:
+    def __init__(
+        self,
+        dut: Any,
+        nor: SpiNor,
+        hz: int,
+        mode: str,
+        *,
+        phase_coverage: ProgrammingPhases | None = None,
+    ) -> None:
         """Use a new architectural shadow and scoreboards for each boot."""
         self.dut = dut
         self.soc = dut.cpu_and_memory_subsystem.soc
@@ -605,7 +654,10 @@ class Boot:
         self.image = nor.image
         self.hz = hz
         self.prog = Programming(
-            dut, self.image.payloads[0], hold_last=mode == "signature"
+            dut,
+            self.image.payloads[0],
+            hold_last=mode == "signature",
+            phase_coverage=phase_coverage,
         )
         self.regs = IntegerRegisters()
         self.uart = ""
@@ -792,7 +844,16 @@ class Boot:
                 self._retire(fields(COMMIT_FIELDS, packet), slot)
 
 
-async def _run(dut: Any, image: Image, hz: int, mode: str) -> None:
+async def _run(
+    dut: Any,
+    image: Image,
+    hz: int,
+    mode: str,
+    *,
+    phase_coverage: ProgrammingPhases | None = None,
+    reset_release_phase: int = 3,
+    clocks_running: bool = False,
+) -> None:
     period = round(1e12 / hz)
     nor = SpiNor(dut, image, period)
     total = (
@@ -801,9 +862,8 @@ async def _run(dut: Any, image: Image, hz: int, mode: str) -> None:
         + 8192 * sum(len(p) + 32 for p in image.payloads)
     )
 
-    async def simulate() -> None:
-        await start_flash(dut, nor, reload_images=True)
-        boot = Boot(dut, nor, hz, mode)
+    async def observe_boot() -> None:
+        boot = Boot(dut, nor, hz, mode, phase_coverage=phase_coverage)
         writes = Writebacks(dut)
         restart = 0
         pulse = 0
@@ -878,6 +938,16 @@ async def _run(dut: Any, image: Image, hz: int, mode: str) -> None:
             assert cycle - boot.progress < STALL, (cycle, boot.last_pc, boot.uart)
         raise AssertionError("total boot deadline")
 
+    async def simulate() -> None:
+        async with start_flash(
+            dut,
+            nor,
+            reload_images=True,
+            reset_release_phase=reset_release_phase,
+            clocks_running=clocks_running,
+        ):
+            await observe_boot()
+
     await with_timeout(simulate(), (total + 32) * period, "ps")
 
 
@@ -890,8 +960,22 @@ async def bootrom_spi_first_read(dut: Any, hz: int) -> None:
 
 @cocotb.test()
 async def bootrom_dual_port_margin(dut: Any) -> None:
-    """Check all four programming phases and execute the delayed final word."""
-    await _run(dut, build_image(signature=True), SCALAR, "signature")
+    """Require port A before B in every phase and execute the held final word."""
+    image = build_image(signature=True)
+    phases: ProgrammingPhases = (set(), set())
+    for boot, phase in enumerate(SHARED_RESET_RELEASE_PHASES):
+        await _run(
+            dut,
+            image,
+            SCALAR,
+            "signature",
+            phase_coverage=phases,
+            reset_release_phase=phase,
+            clocks_running=boot > 0,
+        )
+        if all(seen == PROGRAMMING_PHASES for seen in phases):
+            break
+    check_programming_phases(phases)
 
 
 @cocotb.test()
