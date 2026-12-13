@@ -1,0 +1,6 @@
+{
+  "local-grant-line-shared-host": {
+    "measurement": "SBY elapsed clock time in seconds.",
+    "description": "Successful SBY elapsed clock times on a shared host in the pinned frost image on 2026-12-12. All 23 inputs to coherence_l1d_grant_line match 4ecfdbe2d. The 64-byte snapshot_prove completed in 3675 seconds with only the SBY and runner timeouts extended to 12720 seconds."
+  }
+}
