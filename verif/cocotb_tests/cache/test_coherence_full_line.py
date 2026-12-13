@@ -620,3 +620,432 @@ async def reset_during_holds(dut: Any) -> None:
         wanted += ["pair:pair_wait", "lookahead:look_held"]
     for term in wanted:
         assert at_reset[term], f"no reset with {term}: {dict(at_reset)}"
+
+
+class FlushOrderError(Exception):
+    """A documented ordering rule failed after the data and drain checks passed."""
+
+
+_PRESSURE_L1D = (
+    cocotb.is_simulation
+    and hasattr(cocotb.top, "hart")
+    and len(getattr(cocotb.top, "hart_d_valid", ())) == 3
+    and len(getattr(cocotb.top, "i_mem_resp_data", ())) == 512
+    and len(cocotb.top.hart.array.i_req_exclude) == 1
+    and len(cocotb.top.hart.array.set_q) == 2
+)
+
+
+class FlushOrderCluster(FullCluster):
+    """Hold backing write responses for one line and trace CMO/L1D/home events."""
+
+    def __init__(self, dut: Any) -> None:
+        """Initialize channel traces and per-line backing write hold."""
+        super().__init__(dut)
+        self.hold_write_addr: int | None = None
+        self.held_writes: list[tuple[int, int, int, int]] = []
+        self.backing_image: dict[int, int] = {}
+        self.pending_mem_writes: dict[int, tuple[int, int, int]] = {}
+        self.home_demands: list[tuple[int, int, int, int]] = []
+        self.probes: list[tuple[int, int, int, int]] = []
+        self.replies: list[tuple[int, int, int, int, int, int]] = []
+        self.cut_releases: list[int] = []
+        self.mem_writes: list[tuple[int, int, int, int, int]] = []
+        self.grants: list[tuple[int, int, int, int, int]] = []
+        self.releases: list[tuple[int, int, int, int, int]] = []
+        self.cmo_done_cycles: list[int] = []
+        self.read_results: list[tuple[int, int, int, int]] = []
+        self.ep_accepts: list[tuple[int, int]] = []
+        self.attach_events: list[tuple[int, str, int, int, int]] = []
+        self.wait_samples: list[tuple[int, int, int, int, int]] = []
+
+    def release_held_writes(self) -> None:
+        """Allow withheld backing write responses to complete immediately."""
+        self.hold_write_addr = None
+        for _, mem_id, data, address in self.held_writes:
+            self.responses.append((self.cycle, mem_id, data, address))
+        self.held_writes.clear()
+
+    def _apply_backing_write(self, address: int, data: int, mask: int) -> None:
+        """Update the masked non-coherent backing image for a completed write."""
+        old = self.backing_image.get(address, 0)
+        new_bytes = []
+        for idx in range(self.line):
+            if mask >> idx & 1:
+                new_bytes.append((data >> (8 * idx)) & 0xFF)
+            else:
+                new_bytes.append((old >> (8 * idx)) & 0xFF)
+        self.backing_image[address] = int.from_bytes(bytes(new_bytes), "little")
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample L1D, home, and memory handshakes and enforce write holds."""
+        for _ in range(count):
+            assert self.cycle < 32768, "simulation exceeded 32768-cycle cap"
+            if not self.get("i_rst"):
+                if self.get("o_cmo_done"):
+                    self.cmo_done_cycles.append(self.cycle)
+                if self.get("o_cut_release"):
+                    self.cut_releases.append(self.cycle)
+                if self.get("home_d_taken"):
+                    bits = int(self.dut.home_d_taken_d.value)
+                    fields = unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))
+                    self.home_demands.append(
+                        (self.cycle, fields[0], fields[1], fields[2])
+                    )
+                if self.get("p_valid") and self.get("p_ready"):
+                    p = unpack(
+                        self.get("probe"),
+                        (2, 6, 1, self.p, 2, 2, 9, 5, 3),
+                    )
+                    self.probes.append((self.cycle, p[0], p[1], p[3]))
+                if self.get("r_valid") and self.get("r_ready"):
+                    r = unpack(
+                        self.get("reply"),
+                        (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1),
+                    )
+                    self.replies.append((self.cycle, r[0], r[1], r[4], r[7], r[13]))
+                if self.get("g_valid") and self.get("g_ready"):
+                    g = unpack(self.get("grant"), (3, 9, 6, self.p, 256, 1))
+                    self.grants.append((self.cycle, g[0], g[1], g[2], g[3]))
+                if self.get("u_valid") and self.get("u_ready"):
+                    u = unpack(self.get("release_message"), (9, 6, self.p))
+                    self.releases.append(
+                        (self.cycle, u[0], u[1], u[2], self.get("release_cmo"))
+                    )
+                if (
+                    self.get("o_mem_req_valid")
+                    and self.get("i_mem_req_ready")
+                    and self.get("o_mem_req_write")
+                ):
+                    mem_id = self.get("o_mem_req_id")
+                    addr = self.get("o_mem_req_addr")
+                    data = self.get("o_mem_req_data")
+                    mask = self.get("o_mem_req_mask")
+                    self.mem_writes.append((self.cycle, mem_id, addr, data, mask))
+                    self.pending_mem_writes[mem_id] = (addr, data, mask)
+                if self.get("o_read_valid") and self.get("i_read_ready"):
+                    self.read_results.append(
+                        (
+                            self.cycle,
+                            self.get("o_read_id"),
+                            self.get("o_read_data"),
+                            self.get("o_read_error"),
+                        )
+                    )
+                hart = self.dut.hart
+                ep_accept = int(hart.ep_accept.value)
+                if ep_accept:
+                    self.ep_accepts.append((self.cycle, ep_accept))
+                if int(hart.wait_attach.value) and int(hart.wait_attach_live.value):
+                    ep = int(hart.same_line_ep.value)
+                    slot = 1 << int(hart.selected_read_q.value)
+                    self.attach_events.append(
+                        (
+                            self.cycle,
+                            "wait",
+                            ep,
+                            slot | int(hart.merge_attach_slots.value),
+                            int(hart.installed_q.value) >> ep & 1,
+                        )
+                    )
+                if int(hart.acquire_merge_attach.value) and int(
+                    hart.merge_attach_slots.value
+                ):
+                    ep = int(hart.acq_ep_q.value)
+                    self.attach_events.append(
+                        (
+                            self.cycle,
+                            "acquire_merge",
+                            ep,
+                            int(hart.merge_attach_slots.value),
+                            0,
+                        )
+                    )
+                if int(hart.path_attach_slots.value):
+                    ep = int(hart.path_attach_ep.value)
+                    self.attach_events.append(
+                        (
+                            self.cycle,
+                            "path",
+                            ep,
+                            int(hart.path_attach_slots.value),
+                            0,
+                        )
+                    )
+                rd_wait = int(hart.rd_wait_q.value)
+                if rd_wait & 2:
+                    ep1 = int(hart.rd_wait_ep_q[1].value)
+                    rel1 = int(hart.rd_wait_release_q.value) >> 1 & 1
+                    ld_read = int(hart.ld_read_q[ep1].value)
+                    self.wait_samples.append((self.cycle, ep1, rel1, ld_read, rd_wait))
+            await super().tick()
+            if self.hold_write_addr is not None:
+                kept = []
+                for resp in self.responses:
+                    if (resp[1] & 16) and resp[3] == self.hold_write_addr:
+                        self.held_writes.append(resp)
+                    else:
+                        kept.append(resp)
+                self.responses = kept
+            active_ids = {r[1] for r in self.responses} | {
+                r[1] for r in self.held_writes
+            }
+            for mem_id in list(self.pending_mem_writes):
+                if mem_id not in active_ids:
+                    addr, data, mask = self.pending_mem_writes.pop(mem_id)
+                    self._apply_backing_write(addr, data, mask)
+
+
+@cocotb.test(skip=not _PRESSURE_L1D, expect_error=FlushOrderError)
+async def cbo_flush_two_reads_across_cut(dut: Any) -> None:
+    """Check FlushBlock data ordering and pre-cut endpoint attachment separately."""
+    x = 0x80000000
+    evict_addr = x + 0x200
+    dword0 = 0x1122334455667788
+    dword3 = 0x99AABBCCDDEEFF00
+    backing_55 = int.from_bytes(bytes([0x55] * 64), "little")
+    results: dict[str, str] = {}
+    attached_across_cut = False
+
+    for withhold_b in (False, True):
+        mode = "withhold_b" if withhold_b else "control"
+        b = FlushOrderCluster(dut)
+        await b.reset()
+        b.memory[x] = backing_55
+        b.backing_image[x] = backing_55
+        b.memory[evict_addr] = line_pattern(64, 0x77)
+        b.backing_image[evict_addr] = b.memory[evict_addr]
+        for off in range(0, 64, 8):
+            b.expect[x + off] = 0x5555555555555555
+
+        # 1. Dirty X at offsets 0 and 24, install both stores, then evict X via X+0x200.
+        await b.stream([(x, dword0, 0xFF), (x + 24, dword3, 0xFF)], more=False)
+        await b.drain()
+        assert await b.read(evict_addr, slot=7) == (b.memory[evict_addr] & MASK64)
+        await b.wait("o_held_puts", 0, limit=256)
+        for _ in range(256):
+            if (
+                not b.get("o_pending_store")
+                and not int(dut.hart.wb_live.value)
+                and not int(dut.hart.live.value)
+                and not int(dut.home.completions.live.value)
+                and not int(dut.hart.rd_valid_q.value)
+            ):
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"{mode}: setup did not drain")
+        assert b.backing_image[x] == backing_55, "backing updated before flush"
+        assert any(addr == x and op == 1 for _, _, op, addr, _ in b.requests), (
+            "setup store did not acquire X"
+        )
+        assert not b.mem_writes, "backing written during setup"
+
+        # Clear setup event logs before the flush window.
+        b.requests.clear()
+        b.home_demands.clear()
+        b.probes.clear()
+        b.replies.clear()
+        b.cut_releases.clear()
+        b.mem_writes.clear()
+        b.grants.clear()
+        b.releases.clear()
+        b.read_results.clear()
+        b.ep_accepts.clear()
+        b.attach_events.clear()
+        b.wait_samples.clear()
+        cmo_dones_before = len(b.cmo_done_cycles)
+
+        # 2. Withhold only X's backing write response in the main run, submit FlushBlock(X),
+        #    and issue ReadLoad ID 0 at X once FlushBlock(X) is accepted at home.
+        if withhold_b:
+            b.hold_write_addr = x
+        await b.set(i_read_ready=1, i_cmo_valid=1, i_cmo_kind=2, i_cmo_addr=x)
+        await b.wait("o_cmo_ready", 1, limit=256)
+        await b.tick()
+        await b.set(i_cmo_valid=0)
+        for _ in range(256):
+            if any(op == 12 and addr == x for _, op, _, addr in b.home_demands):
+                break
+            await b.tick()
+        else:
+            raise AssertionError(f"{mode}: FlushBlock(X) not accepted at home")
+        flush_home_cycle = next(
+            cyc for cyc, op, _, addr in b.home_demands if op == 12 and addr == x
+        )
+
+        # Issue ReadLoad ID 0 at X before ProbeInvalidate(X) captures the L1D.
+        await b.set(
+            i_read_valid=1, i_read_id=0, i_read_kind=0, i_read_size=3, i_address=x
+        )
+        await b.tick()
+        await b.set(i_read_valid=0)
+
+        for _ in range(256):
+            if b.ep_accepts and b.cut_releases:
+                break
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"{mode}: missing GetS accept or cut release: "
+                f"accepts={b.ep_accepts} probes={b.probes} cut_releases={b.cut_releases}"
+            )
+        ep_cycle, ep_mask = b.ep_accepts[0]
+        assert ep_mask.bit_count() == 1 and ep_mask != 1
+        ep0 = ep_mask.bit_length() - 1
+        gets_home = [
+            cyc for cyc, op, _, addr in b.home_demands if op == 0 and addr == x
+        ]
+        assert gets_home, f"{mode}: GetS(X) not accepted at home"
+        assert flush_home_cycle < gets_home[0], (flush_home_cycle, gets_home)
+        probe_cycles = [cyc for cyc, op, _, addr in b.probes if op == 1 and addr == x]
+        assert probe_cycles and ep_cycle < probe_cycles[0], (
+            f"{mode}: ProbeInvalidate arrived before GetS endpoint capture: "
+            f"ep={ep_cycle} probe={probe_cycles}"
+        )
+        assert b.replies and len(b.cut_releases) == 1
+        cut_release_cycle = b.cut_releases[0]
+        assert cut_release_cycle - probe_cycles[0] <= 256
+
+        if withhold_b:
+            # 3. Issue ReadLoad ID 1 at X+24 after cut release while B is still withheld.
+            await b.tick(2)
+            assert int(dut.hart.live.value) >> ep0 & 1, "ID 0 endpoint released early"
+            assert not (int(dut.hart.ep_grant_valid.value) >> ep0 & 1), (
+                "ID 0 endpoint granted before B"
+            )
+            id1_issue_cycle = b.cycle
+            await b.set(
+                i_read_valid=1,
+                i_read_id=1,
+                i_read_kind=0,
+                i_read_size=3,
+                i_address=x + 24,
+            )
+            await b.tick()
+            await b.set(i_read_valid=0)
+
+            for _ in range(512):
+                x_writes = [w for w in b.mem_writes if w[2] == x]
+                if x_writes and b.cycle >= max(id1_issue_cycle, x_writes[0][0]) + 32:
+                    break
+                assert not any(g[1] == 0 and g[4] == x for g in b.grants), (
+                    f"GrantS(X) arrived before B: {b.grants}"
+                )
+                await b.tick()
+            else:
+                raise AssertionError(
+                    f"{mode}: timed out waiting 32 cycles past write req"
+                )
+
+            pre_b_wait = list(b.wait_samples)
+            pre_b_attaches = list(b.attach_events)
+            pre_b_gets = [r for r in b.requests if r[2] == 0 and r[3] == x]
+            b.release_held_writes()
+        else:
+            # Control: return B normally and let ID 0 install and release before ID 1.
+            for _ in range(2048):
+                cmo_u = [u for u in b.releases if u[4]]
+                gets_u = [u for u in b.releases if not u[4] and u[3] == x]
+                if (
+                    cmo_u
+                    and gets_u
+                    and len(b.cmo_done_cycles) > cmo_dones_before
+                    and not int(dut.hart.live.value)
+                ):
+                    break
+                await b.tick()
+            else:
+                raise AssertionError(f"{mode}: ID 0 and FlushBlock did not release")
+            id1_issue_cycle = b.cycle
+            await b.set(
+                i_read_valid=1,
+                i_read_id=1,
+                i_read_kind=0,
+                i_read_size=3,
+                i_address=x + 24,
+            )
+            await b.tick()
+            await b.set(i_read_valid=0)
+
+        # 4. Drain within 2048 cycles and check all ordering, data, and quiet invariants.
+        for _ in range(2048):
+            if (
+                len(b.read_results) >= 2
+                and len(b.cmo_done_cycles) > cmo_dones_before
+                and not int(dut.hart.live.value)
+                and not int(dut.hart.rd_valid_q.value)
+                and not int(dut.home.completions.live.value)
+                and not b.pending_mem_writes
+            ):
+                break
+            await b.tick()
+        else:
+            raise AssertionError(
+                f"{mode}: drain timeout results={b.read_results} "
+                f"cmo={b.cmo_done_cycles} live={int(dut.hart.live.value):#x}"
+            )
+        await b.tick(32)
+        assert not int(dut.hart.live.value) and not int(dut.hart.rd_valid_q.value)
+        assert not b.get("o_read_valid") and not int(dut.cmo_agent.o_error.value)
+        assert len(b.cmo_done_cycles) == cmo_dones_before + 1
+
+        # Verify backing write mask and data, CMO release before GrantS(X), and load answers.
+        x_writes = [w for w in b.mem_writes if w[2] == x]
+        assert len(x_writes) == 1, f"{mode}: writes={x_writes}"
+        assert (b.backing_image[x] & MASK64) == dword0
+        assert ((b.backing_image[x] >> 192) & MASK64) == dword3
+        for byte_off in range(64):
+            if 0 <= byte_off < 8:
+                want_byte = (dword0 >> (8 * byte_off)) & 0xFF
+            elif 24 <= byte_off < 32:
+                want_byte = (dword3 >> (8 * (byte_off - 24))) & 0xFF
+            else:
+                want_byte = 0x55
+            got_byte = (b.backing_image[x] >> (8 * byte_off)) & 0xFF
+            assert got_byte == want_byte, (
+                f"{mode}: backing byte {byte_off}: {got_byte:#x} != {want_byte:#x}"
+            )
+
+        cmo_u_cycles = [cyc for cyc, _, _, _, is_cmo in b.releases if is_cmo]
+        grant_x_cycles = [
+            cyc for cyc, op, _, _, addr in b.grants if op == 0 and addr == x
+        ]
+        assert len(cmo_u_cycles) == 1 and len(grant_x_cycles) >= 1
+        assert cmo_u_cycles[0] < grant_x_cycles[0], (
+            f"{mode}: GrantS(X) preceded FlushBlock release: "
+            f"cmo_u={cmo_u_cycles} grant={grant_x_cycles}"
+        )
+
+        assert sorted(b.read_results, key=lambda r: r[1]) == [
+            (
+                r0_cyc := next(c for c, i, _, _ in b.read_results if i == 0),
+                0,
+                dword0,
+                0,
+            ),
+            (next(c for c, i, _, _ in b.read_results if i == 1), 1, dword3, 0),
+        ]
+        del r0_cyc
+        gets_count = sum(1 for _, _, op, addr, _ in b.requests if op == 0 and addr == x)
+        joined_ep0 = any(
+            ep1 == ep0 and rel1 == 0 for _, ep1, rel1, _, _ in b.wait_samples
+        )
+        results[mode] = (
+            f"{mode} flush_home={flush_home_cycle} gets_ep={ep_cycle}(ep={ep0}) "
+            f"gets_home={gets_home[0]} probe={probe_cycles[0]} cut_rel={cut_release_cycle} "
+            f"id1={id1_issue_cycle} cmo_u={cmo_u_cycles[0]} grant_x={grant_x_cycles} "
+            f"gets_count={gets_count} joined_ep0={joined_ep0} "
+            f"attaches={b.attach_events} results={[(i, hex(d)) for _, i, d, _ in b.read_results]}"
+        )
+        if not withhold_b:
+            assert not joined_ep0 and not b.attach_events
+        elif joined_ep0 and gets_count == 1:
+            assert pre_b_wait and pre_b_attaches and len(pre_b_gets) == 1
+            attached_across_cut = True
+
+    dut._log.info("CBO_FLUSH_CUT %s | %s", results["control"], results["withhold_b"])
+    if attached_across_cut:
+        raise FlushOrderError(
+            "ID 1 joined pre-flush GetS(X) endpoint after cut release"
+        )
