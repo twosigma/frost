@@ -670,9 +670,15 @@ module trap_unit #(
   // Clear each class's latch on its own take. trap_taken_prev clears other
   // pending classes next cycle; their level sources re-latch when eligible.
   // Class D takes priority over both interrupt classes.
-  assign take_trap_d = take_trap && d_int_take_ready;
-  assign take_trap_m = take_trap && !d_int_take_ready && m_int_take_ready;
-  assign take_trap_s = take_trap && !d_int_take_ready && !m_int_take_ready && s_int_take_ready;
+  // Only an M retry can block a ready S request when neither debug nor
+  // M is ready. Resolve the winners without feeding the combined trap
+  // decision back through the pending latches' same-cycle take masks.
+  logic m_wins_raw, s_wins_raw;
+  assign m_wins_raw  = !d_take_ready_raw && m_take_ready_raw;
+  assign s_wins_raw  = !d_take_ready_raw && !m_take_ready_raw && !m_due_raw && s_take_ready_raw;
+  assign take_trap_d = base_take_gate && d_int_take_ready;
+  assign take_trap_m = base_take_gate && !trap_taken_prev && m_wins_raw;
+  assign take_trap_s = base_take_gate && !trap_taken_prev && s_wins_raw;
 
   // Which side's CSRs the entry writes. Interrupt takes steer by the winning
   // class; an exception steers by delegation.
@@ -701,18 +707,18 @@ module trap_unit #(
   // take readiness and the retry hold before the re-entry inhibit. During
   // the inhibit no interrupt can take or wait, so an exception needs only
   // the pipeline and store-drain gate. FORMAL checks the plain forms.
-  logic take_gate_raw;
-  assign take_gate_raw = base_take_gate && !irq_wait_raw;
+  // If any request is ready or due, an interrupt wins or the core waits
+  // for a retry. Both outcomes block exceptions and returns.
+  (* keep = "true" *) logic no_irq_raw;
+  assign no_irq_raw = !d_take_ready_raw && !m_take_ready_raw && !s_take_ready_raw &&
+      !m_due_raw && !s_due_raw;
   (* keep = "true" *) logic trap_save_m_raw, trap_save_s_raw, trap_enter_d_raw, assist_start_raw;
-  assign trap_save_m_raw = take_gate_raw && !d_take_ready_raw &&
-      (m_take_ready_raw || (!s_take_ready_raw && exception_saves_m));
-  assign trap_save_s_raw = take_gate_raw && !d_take_ready_raw && !m_take_ready_raw &&
-      (s_take_ready_raw || exception_saves_s);
-  assign trap_enter_d_raw = take_gate_raw &&
+  assign trap_save_m_raw = base_take_gate && (m_wins_raw || (no_irq_raw && exception_saves_m));
+  assign trap_save_s_raw = base_take_gate && (s_wins_raw || (no_irq_raw && exception_saves_s));
+  assign trap_enter_d_raw = base_take_gate &&
       ((d_take_ready_raw && !i_debug_mode) ||
-       (!d_take_ready_raw && !m_take_ready_raw && !s_take_ready_raw && exception_enters_d));
-  assign assist_start_raw = take_gate_raw && exception_assist &&
-      !d_take_ready_raw && !m_take_ready_raw && !s_take_ready_raw;
+       (no_irq_raw && exception_enters_d));
+  assign assist_start_raw = base_take_gate && exception_assist && no_irq_raw;
   (* keep = "true" *) logic save_m_on_exception, save_s_on_exception;
   (* keep = "true" *) logic enter_d_on_exception, assist_on_exception;
   assign save_m_on_exception = base_take_gate && exception_saves_m;
@@ -742,8 +748,7 @@ module trap_unit #(
   // interrupt either wins or holds for a retry, so both block a return
   // without waiting for priority resolution.
   (* keep = "true" *) logic xret_allowed;
-  assign xret_allowed = base_take_gate && !trap_taken_prev && !exception_pending &&
-      !d_take_ready_raw && !m_take_ready_raw && !s_take_ready_raw && !m_due_raw && !s_due_raw;
+  assign xret_allowed = base_take_gate && !trap_taken_prev && !exception_pending && no_irq_raw;
   logic take_mret, take_sret, take_dret;
   assign take_mret = i_mret_start && xret_allowed;
   assign take_sret = i_sret_start && xret_allowed;

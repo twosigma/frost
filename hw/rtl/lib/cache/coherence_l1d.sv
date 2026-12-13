@@ -1485,7 +1485,7 @@ module coherence_l1d #(
   logic [EpSlots-1:0] ep_borrowed_next, ep_borrowed_done_next;
   logic [3:0] borrowed_count_next;
   logic borrowed_younger_next, borrowed_full_next;
-  (* keep = "true" *) logic borrowed_younger_n0, borrowed_younger_n1;
+  (* keep = "true" *) logic [EpSlots-1:0] borrowed_younger_eligible;
   logic borrowed_younger_q, borrowed_full_q, borrowed_any_q, borrowed_load_wait_q;
   logic ep0_store_conflict_q;
   logic rd_miss_waiting_next, rd_miss_waiting_q;
@@ -2121,11 +2121,11 @@ module coherence_l1d #(
   // it stores to it keeps its load misses ahead of its own store stream, as
   // with a single lent endpoint; store streams without load misses still lend
   // up to MaxBorrowedStores endpoints.
-  // ep_borrowed_done_next[ep] is ld_done_q[ep]'s next value without its
-  // failed-grant term, ep_failed[ep] (grant_accept && pick_onehot[ep] &&
-  // ep_fail[ep] && !ep_store[ep]). grant_accept follows the grant selection
-  // and arrives last, so the younger flag is formed for grant_accept 0 and 1
-  // (borrowed_younger_n0/n1) and grant_accept selects one in the final step.
+  //
+  // A failed read grant cannot complete a borrowed store. A surviving
+  // store already has ep_store set, and a new store enters in Acquire
+  // while grants are accepted only in Idle. This lets the younger flag
+  // use the install events without waiting for grant selection.
   assign twin_install = active && phase_q == UpdateWait && update_ready && operation_q == TwinOp;
   assign twin_fill_next = TwinLine &&
       ((twin_fill_q && !twin_install) || (grant_install && grant_twin));
@@ -2133,29 +2133,29 @@ module coherence_l1d #(
   always_comb begin
     ep_borrowed_next = '0;
     ep_borrowed_done_next = '0;
-    borrowed_younger_n0 = 1'b0;
-    borrowed_younger_n1 = 1'b0;
+    borrowed_younger_eligible = '0;
     borrowed_count_next = '0;
     if (Multi) begin
       for (int ep = 1; ep < MISSES; ep++) begin
         ep_borrowed_next[ep] = (live[ep] && ld_store_q[ep] && !ep_release[ep]) ||
             (ep_accept[ep] && (operation_q == LookaheadOp || operation_q == StoreOp));
-        ep_borrowed_done_next[ep] = ld_done_q[ep];
-        if (ep_accept[ep]) ep_borrowed_done_next[ep] = 1'b0;
+
+        // Only a borrowed endpoint uses this value. If it was idle, the
+        // new acquisition clears done. A live endpoint cannot accept.
+        ep_borrowed_done_next[ep] = live[ep] && ld_done_q[ep];
         if (grant_install && grant_ep_q == EpBits'(ep) && !grant_twin)
           ep_borrowed_done_next[ep] = 1'b1;
         if (twin_install && twin_ep_q == EpBits'(ep))
           ep_borrowed_done_next[ep] = 1'b1;
-        if (ep_borrowed_next[ep] && !ep_borrowed_done_next[ep] &&
+
+        // Prepare the exclusions in parallel with endpoint admission.
+        borrowed_younger_eligible[ep] = !ep_borrowed_done_next[ep] &&
             !store_grant_head_next[ep] &&
-            !(twin_fill_next && twin_ep_next == EpBits'(ep))) begin
-          borrowed_younger_n0 = 1'b1;
-          if (!(pick_onehot[ep] && ep_fail[ep] && !ep_store[ep])) borrowed_younger_n1 = 1'b1;
-        end
+            !(twin_fill_next && twin_ep_next == EpBits'(ep));
         borrowed_count_next = borrowed_count_next + 4'(ep_borrowed_next[ep]);
       end
     end
-    borrowed_younger_next = grant_accept ? borrowed_younger_n1 : borrowed_younger_n0;
+    borrowed_younger_next = |(ep_borrowed_next & borrowed_younger_eligible);
     borrowed_full_next = (MaxBorrowedStores == 0) ||
         (borrowed_count_next >= 4'(MaxBorrowedStores));
     rd_miss_waiting_next = 1'b0;
