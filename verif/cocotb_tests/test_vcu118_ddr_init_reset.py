@@ -20,6 +20,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+HOLD_CYCLES = 20
 WORDS = 4
 WORD_BYTES = 64
 FULL_STRB = (1 << WORD_BYTES) - 1
@@ -39,9 +40,8 @@ class Board:
         self.cycle = 0
         self.epoch = 0
         self.in_reset = False
-        self.core_shift = self.jtag_shift = 0
+        self.good_edges = self.loader_edges = 0
         self.hold_aw = self.hold_w = self.hold_b = False
-        self.check_pipeline = True
         self.refuse_one = False
         self.ecc_faults = 0
         self.aw: deque[tuple[int, int, bool]] = deque()
@@ -80,7 +80,7 @@ class Board:
         assert int(self.ddr.cpu_aresetn.value) == (not reset)
         assert int(self.cpu.i_ddr_axi_rst_n.value) == (not reset)
         if reset:
-            self.core_shift = self.jtag_shift = 0
+            self.good_edges = self.loader_edges = 0
             if not self.in_reset:
                 self._controller_reset()
         self.in_reset = reset
@@ -185,27 +185,24 @@ class Board:
         self._drive_slave()
         await Timer(4, unit="ns")
         qualified = bool(self.dut.mem_ok_synced.value and self.init.o_done.value)
-        self.core_shift = (
-            ((self.core_shift << 1 | qualified) & 15) if not self.in_reset else 0
-        )
-        div_rise = self.cycle % 4 == 0
-        if div_rise:
-            self.jtag_shift = (
-                ((self.jtag_shift << 1 | qualified) & 3) if not self.in_reset else 0
-            )
+        released = self.good_edges >= HOLD_CYCLES
+        self.good_edges = self.good_edges + 1 if qualified and not self.in_reset else 0
+        if self.good_edges < HOLD_CYCLES:
+            self.loader_edges = 0
+        elif released and self.cycle % 4 == 0:
+            self.loader_edges += 1
         self._sample_axi()
         self.clk.o_clk_cpu.value = 1
         self.clk.o_clk_div4.value = int(self.cycle % 4 < 2)
         await Timer(5, unit="ns")
         assert int(self.init.b_q.value) == len(self.scrub_b)
         assert int(self.dut.frost_rst_n.value) == int(self.cpu.i_rst_n.value)
-        if self.check_pipeline:
-            assert int(self.cpu.i_rst_n.value) == self.core_shift >> 3, (
-                f"core at edge {self.cycle}"
-            )
-            assert int(self.ddr.jtag_aresetn.value) == self.jtag_shift >> 1, (
-                f"JTAG at edge {self.cycle}"
-            )
+        assert bool(self.cpu.i_rst_n.value) == (self.good_edges >= HOLD_CYCLES), (
+            f"core at edge {self.cycle}"
+        )
+        assert bool(self.ddr.jtag_aresetn.value) == (self.loader_edges >= 2), (
+            f"JTAG at edge {self.cycle}"
+        )
         self.clk.o_clk_cpu.value = 0
         await Timer(1, unit="ns")
         self.cycle += 1
@@ -286,10 +283,10 @@ class Board:
         done_edge = self.cycle
         jtag_edges = 0
         jtag_release = 0
-        for offset in range(1, 9):
-            jtag_edges += int(self.cycle % 4 == 0)
+        for offset in range(1, HOLD_CYCLES + 9):
+            jtag_edges += int(offset > HOLD_CYCLES and self.cycle % 4 == 0)
             await self.tick()
-            assert bool(self.cpu.i_rst_n.value) == (offset >= 4)
+            assert bool(self.cpu.i_rst_n.value) == (offset >= HOLD_CYCLES)
             assert bool(self.ddr.jtag_aresetn.value) == (jtag_edges >= 2)
             if self.ddr.jtag_aresetn.value and not jtag_release:
                 jtag_release = self.cycle
@@ -299,7 +296,7 @@ class Board:
             self.scrub_writes,
             len(self.scrub_b),
             done_edge,
-            done_edge + 4,
+            done_edge + HOLD_CYCLES,
             jtag_release,
         )
 
@@ -497,7 +494,7 @@ async def test_calibration_only(dut: Any) -> None:
     await board.pins(0, 1, 1)
     await board.tick()
     c.o_ddr_axi_wvalid.value = 0
-    for _ in range(10):
+    for _ in range(HOLD_CYCLES + 10):
         await board.tick()
     assert c.i_rst_n.value and d.jtag_aresetn.value
     assert board.cpu_b[count:] == [(5, OKAY)]
@@ -559,10 +556,6 @@ async def test_reset_split_write(dut: Any, accepted: str, source: str) -> None:
     await board.first_accesses()
 
 
-class CalibrationHoldError(Exception):
-    """Only an observed reset-contract violation is an expected failure."""
-
-
 async def _calibration_trace(
     board: Board, phase: int, high: int, low: int
 ) -> tuple[bool, bool, str]:
@@ -571,7 +564,6 @@ async def _calibration_trace(
     while board.cycle % 4 != phase:
         await board.tick()
     assert bool(c.i_rst_n.value) == bool(d.jtag_aresetn.value) == (high == 0)
-    board.check_pipeline = False
     levels = [1] * high + [0] * low + [1] * 44
     main, loader, synced, raw = [], [], [], []
     div = []
@@ -650,42 +642,27 @@ async def _calibration_trace(
     return early, any(m < 20 or slow < 5 for m, slow in widths), trace
 
 
-# An isolated good sample travels through the release shifters after calibration falls.
-@cocotb.test(expect_error=CalibrationHoldError, timeout_time=2, timeout_unit="ms")
+@cocotb.test(timeout_time=2, timeout_unit="ms")
 @cocotb.parametrize(phase=(0, 1, 2, 3))
 async def test_calibration_bounce(dut: Any, phase: int) -> None:
-    """Try all 64 high/low pairs at the first release for each CPU/4 phase."""
-    premature = []
-    brief = []
-    for high in range(1, 9):
+    """Exercise short bounces and interrupt the last cycle of a pending release."""
+    for high in (*range(1, 9), HOLD_CYCLES - 1):
         for low in range(1, 9):
             board = Board(dut)
             await board.prepare()
             await board.sweep(pause_at_done=True)
             early, short, trace = await _calibration_trace(board, phase, high, low)
-            if early:
-                premature.append(trace)
-            if short:
-                brief.append(trace)
-    if premature or brief:
-        reason = (
-            f"{len(premature)}/64 releases during loss, {len(brief)}/64 short holds, "
-            f"e.g. {(premature or brief)[0]}"
-        )
-        dut._log.warning(reason)
-        raise CalibrationHoldError(reason)
+            assert not early and not short, trace
 
 
-# Neither release shifter stretches calibration loss to the minimum reset width.
-@cocotb.test(expect_error=CalibrationHoldError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(phase=(0, 1, 2, 3), width=(1, 3))
 async def test_short_calibration_dip(dut: Any, phase: int, width: int) -> None:
     """Require both requesters to see 20 main and five divided reset edges."""
     board = Board(dut)
     await board.boot()
     early, short, trace = await _calibration_trace(board, phase, 0, width)
-    if early or short:
-        raise CalibrationHoldError(trace)
+    assert not early and not short, trace
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
