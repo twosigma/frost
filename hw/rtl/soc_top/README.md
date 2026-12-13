@@ -11,6 +11,31 @@ instruction memory. The SoC instantiates the instruction memory in data-only
 mode. The CPU performs fetch predecode after the AXI response. Normal CPU
 stores do not silently rewrite the separate instruction copy.
 
+The low data BRAM has two write ports. Port B takes stores from the
+CPU's local AXI requests. Port A selects the image loader
+or `debug_slice_writer`. The X3 and VCU118 wrappers assert CPU reset on
+each programming write. Integrations that drive `platform_top` directly
+must hold the CPU in reset while loading an image. The Debug Module writes
+its reserved execution slice through port A. Its program buffer runs memory
+commands on the halted hart, and mirroring a store only writes the
+instruction copy. There is no independent debug system bus master.
+
+On VCU118 (`ENABLE_1G_ETH=1`), the boot controller also uses
+`debug_slice_writer`. A hart store to `0x40023010` selects a byte address.
+A word store to `0x40023014` queues a write there and the address advances
+by four on acceptance. The writer updates the data copy throughout low RAM
+and the instruction copy in the code region. It runs on the divided clock
+while the hart executes. Bit 1 of `0x40023004` stays high until the writer
+drains. The boot ROM also stores each word through the CPU data path to
+keep L0 current.
+
+The DMA test engine, both NICs, optional external DMA ports and the CPU's
+Svpbmt DDR alias share the bridge to cached DDR. None has a route to
+either BRAM port. The `soc_ext_plugins` test writes a DDR line through
+external DMA, then checks that the engine reports an error for a low RAM
+destination, external DMA reads and writes return DECERR, and CPU reads
+still see the original words.
+
 `soc_top` captures the debug mirror address while its hold slot is empty.
 An occupied slot holds its address until the slice writer accepts it. The held
 address is selected only while the slot is valid. The debug module
