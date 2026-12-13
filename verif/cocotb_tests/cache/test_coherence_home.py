@@ -2758,17 +2758,9 @@ async def service_counter_clean_recall(dut: Any) -> None:
     assert sums[3:] == [1, 0, 0, 0]
 
 
-class StreamingMissStarvedError(AssertionError):
-    """Overlapping sector hits keep the only streaming victim pinned across retries."""
-
-
-@cocotb.test(
-    expect_error=()
-    if "-GLINE_BYTES=32" in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
-    else StreamingMissStarvedError,
-)
+@cocotb.test()
 async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
-    """Release and reuse each sector in turn, never delaying both clients together."""
+    """Release and reuse each sector until normal replacement allocates a free way."""
     b = Home(dut)
     await b.reset()
     assert b.line in (32, 64)
@@ -2790,10 +2782,20 @@ async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
             return
         if dut.array.selecting.value:
             # The array samples exclusions one cycle before its reply.
-            assert b.get("streaming_exclude") == (1 << len(dut.streaming_exclude)) - 2
+            if not retries:
+                assert (
+                    b.get("streaming_exclude") == (1 << len(dut.streaming_exclude)) - 2
+                )
             assert b.get("array_exclude") & 1 == b.get("completion_exclude") & 1
         if b.get("array_response"):
             if b.get("decision_fill"):
+                if len(pins) == 2:
+                    assert retries and b.get("streaming_exclude") == 0
+                else:
+                    assert (
+                        b.get("streaming_exclude")
+                        == (1 << len(dut.streaming_exclude)) - 2
+                    )
                 fills.append(b.cycle + 1)
             else:
                 assert b.get("retry_valid") and not b.get("retry_park")
@@ -2836,27 +2838,37 @@ async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
         pins[slot] = await read(slot)
         turns += 1
         if fills:
-            return
-    pressure = b.cycle - start
-    if len(pins) == 2:
-        assert turns >= 32 and len(retries) >= 32
+            break
     assert len(set(retries)) == 1 and not b.get("o_fatal")
-    for pin in pins:
-        await b.complete(pin)
+    if len(pins) == 1:
+        for pin in pins:
+            await b.complete(pin)
     waiting = await b.take_grant()
-    assert len(delays) == turns + len(pins) + 1 and max(delays) < 128
+    assert len(fills) == 1
     assert waiting[1] == b.demand(7, target, slot=2, non_alloc=1)[0]
     assert waiting[2] == retries[0] and waiting[3:] == (target, b.expected(target), 0)
-    assert b.allocations[2:] == [(target, 0)] and len(fills) == 1
     grant_wait = b.cycle - start
     await b.complete(waiting)
     if len(pins) == 1:
+        assert len(delays) == turns + len(pins) + 1 and max(delays) < 128
+        assert b.allocations[2:] == [(target, 0)] and len(fills) == 1
         dut._log.info(
             "Single sector allocated at %d, grant at %d", fills[0] - start, grant_wait
         )
         assert fills[0] - start < 64
         return
-    raise StreamingMissStarvedError(
-        f"TID {waiting[2]} waited {fills[0] - start} clocks to allocate, {grant_wait} to G, "
-        f"{len(retries)} retries, {turns} renewals in {pressure} clocks, max G to C {max(delays)}"
+    for pin in pins:
+        await b.complete(pin)
+    assert len(delays) == turns + len(pins) + 1 and max(delays) < 128
+    assert len(b.allocations) == 3 and b.allocations[2][0] == target
+    assert b.allocations[2][1] != 0 and len(fills) == 1
+    assert fills[0] - start < 256 and grant_wait < 256
+    dut._log.info(
+        "TID %d allocated way %d at %d clocks (%d to G) after %d retries in %d renewals",
+        waiting[2],
+        b.allocations[2][1],
+        fills[0] - start,
+        grant_wait,
+        len(retries),
+        turns,
     )
