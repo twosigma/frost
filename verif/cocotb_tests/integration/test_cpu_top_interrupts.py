@@ -22,9 +22,11 @@ from cocotb_tests.integration.test_cpu_top import System, addi, csr, load, store
 from cocotb_tests.integration.test_cpu_top_writethrough import atomic
 
 IRQ = 1 << 63
+MRET = 0x30200073
 WFI = 0x10500073
 FENCE_I = 0x0000100F
 DATA = 0x80000000
+B = DATA + 64
 MTVEC = 0x1400
 STVEC = 0x1600
 M_SEED = (5, 0x110, 0x220)
@@ -124,6 +126,15 @@ class TrapBench(System):
         if cpu.rob_commit_2_valid_raw.value:
             commits.append(int(r.head_next_pc.value))
         self.retired.extend(commits)
+        sc = cpu.u_tomasulo.sc_pending_unit_inst
+        if sc.coherent_selected_q.value or sc.sc_fire_now.value:
+            self.dut._log.info(
+                "c%d coherent_selected=%d sc_fire=%d result_zero=%d",
+                self.cycle,
+                int(sc.coherent_selected_q.value),
+                int(sc.sc_fire_now.value),
+                int(sc.o_sc_value_zero.value),
+            )
         self.dut._log.info(
             "c%d head=%d@%#x valid=%d retire=%s hold=%d empty=%d shield=%d/%d "
             "pending=%d/%d sel=%x/%x armed=%d/%d save=%d/%d",
@@ -240,3 +251,134 @@ async def wfi_wake_before_amoadd(dut: Any) -> None:
 async def wfi_wake_before_addi(dut: Any) -> None:
     """Take MTIP before a queued ADDI writes its destination."""
     await wake_with_successor(dut, addi(5, 5, 1))
+
+
+class AtomicBeforeSoftwareInterruptError(AssertionError):
+    """An atomic retires before SSI enabled by sie during store drain."""
+
+
+async def enable_ssi(dut: Any, warm: bool = False, amo: bool = False) -> None:
+    """Enable SSIE in S mode just before a queued atomic."""
+    b = TrapBench(dut)
+    start = 0x1218 if warm else 0x1200
+    pc = start + (4 if amo else 8)
+    b.program([17, 0], B)
+    b.setup += [
+        addi(11, 10, 64),
+        addi(6, 0, 1 if amo else 42),
+        addi(7, 0, 55),
+        *write_csr(0x303, 2),
+        *write_csr(0x344, 2),
+        *write_csr(0x341, start),
+        *write_csr(0x300, 0x802),  # MPP=S, SIE=1
+    ]
+    # For the drained control, warm both lines and put the CSR in the
+    # next fetch block. Return that block 64 clocks after its request.
+    if warm:
+        b.setup += [load(8, 10, 0, 3), load(9, 11, 0, 3), 0x0FF0000F]
+    b.program(
+        [
+            *([] if amo else [atomic(2, 28, 10)]),
+            store(0, 11, 0, 3),
+            csr(7, 2, 0x104, 6),
+            atomic(0 if amo else 3, 5, 10, 6),
+            FENCE_I,
+            0x6F,
+        ],
+        start,
+    )
+    b.program(
+        [
+            load(8, 10, 0, 3),
+            load(9, 11, 0, 3),
+            store(5, 1, 16, 3),
+            store(8, 1, 24, 3),
+            0x6F,
+        ],
+        STVEC,
+    )
+    await b.start([MRET])
+    r, cpu, t = b.rob, b.cpu, b.trap
+    for _ in range(65535):
+        await b.step()
+        if warm and b.transactions and b.transactions[-1][:3] == (b.cycle, "read", pc):
+            _, ident, value, status = b.reads[-1]
+            b.reads[-1] = (b.cycle + 64, ident, value, status)
+        if r.head_valid.value and int(r.head_pc.value) == pc:
+            break
+    else:
+        raise AssertionError("CSR did not reach the head")
+    assert int(cpu.csr_priv.value) == 1 and cpu.csr_sstatus_sie_direct.value
+    assert int(cpu.csr_mideleg_s.value) == int(cpu.csr_s_pending.value) == 1
+    assert int(cpu.csr_mie.value) == int(b.file.satp.value) == 0
+    assert (b.reg(5), b.reg(6), b.reg(7)) == (99, 1 if amo else 42, 55)
+    assert (b.reg(10), b.reg(11)) == (DATA, B)
+    b.arm(m=(*M_SEED[:2], start))
+    for _ in range(64):
+        if cpu.csr_commit_fire.value:
+            break
+        await b.step()
+    else:
+        raise AssertionError("no write to sie at the CSR head")
+    assert b.retired == [pc] and int(b.file.i_csr_address.value) == 0x104
+    assert bool(cpu.u_tomasulo.lq_reservation_valid.value) == (not amo)
+    if not amo:
+        assert b.reg(28) == 41
+    w = b.cycle + 1
+    await b.step()  # W
+    await b.step()
+    dispatch = cpu.u_dispatch
+    assert dispatch.i_valid.value and int(dispatch.i_rs1_addr.value) == 10
+    assert int(dispatch.i_rs2_addr.value) == 6
+    allocated = bool(r.alloc_en.value)
+    held = bool(dispatch.i_hold.value)
+    assert allocated != held, "queued atomic must allocate or see dispatch hold at W+2"
+    await b.step()
+    assert t.s_take_armed_q.value and int(cpu.csr_mie.value) == 2
+    if allocated:
+        assert r.head_valid.value and int(r.head_pc.value) == pc + 4
+        assert r.head_is_amo.value if amo else r.head_is_sc.value
+    else:
+        assert not r.head_valid.value and dispatch.i_hold.value
+    # B is the only older store. On the cold path the miss reaches AXI
+    # after W+3, so normal service from W+4 already provides the delay.
+    assert bool(cpu.sq_committed_empty_for_trap.value) == warm
+    assert any(a == B for _, _, a, *_ in b.transactions) == warm
+    dut._log.info(
+        "W=%d atomic alloc=%d dispatch hold=%d drained=%d", w, allocated, held, warm
+    )
+    await b.step()  # W+3
+    saved = await b.first_save(w + 1024 - b.trigger)
+    assert sum(a == B for _, _, a, *_ in b.transactions) == 1
+    assert cpu.sq_committed_empty_for_trap.value
+    data = await b.handler_data()
+    dut._log.info("t2=%d B=%d", b.reg(7), b.reg(9))
+    assert (b.reg(7), b.reg(9)) == (0, 0)
+    if (
+        not warm
+        and allocated
+        and saved == ("s", (IRQ | 1, 0, pc + 8), STVEC)
+        and b.retired == [pc, pc + 4]
+        and data == (41 if amo else 0, 42)
+    ):
+        raise AtomicBeforeSoftwareInterruptError("atomic updated A before SSI")
+    assert saved == ("s", (IRQ | 1, 0, pc + 4), STVEC)
+    assert data == (99, 41) and b.retired == [pc]
+
+
+@cocotb.test(expect_error=AtomicBeforeSoftwareInterruptError)
+async def sie_enable_before_sc(dut: Any) -> None:
+    """Take SSI before SC.D with an older cold store."""
+    await enable_ssi(dut)
+
+
+@cocotb.test()
+async def sie_enable_before_sc_drained(dut: Any) -> None:
+    """Take SSI before SC.D after the store drains."""
+    await enable_ssi(dut, warm=True)
+
+
+@cocotb.test(expect_error=AtomicBeforeSoftwareInterruptError)
+async def sie_enable_before_amoadd(dut: Any) -> None:
+    """Take SSI before AMOADD.D with an older cold store."""
+    await enable_ssi(dut, amo=True)
