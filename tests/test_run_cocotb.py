@@ -5023,8 +5023,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-DFROST_WIDE_DDR_TEST",
         ),
     ),
-    # The RAM wrappers built from the ASIC flow's SRAM macros, each with the
-    # parameters of one of the design's memories.
+    # The ASIC memory shapes and the legacy 256 x 36 wrapper case.
     **{
         name: CocotbRunConfig(
             python_test_module="cocotb_tests.test_sram_macros",
@@ -5118,7 +5117,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             (
                 "sram_macros_btb_payload",
                 "sdp_block_ram",
-                "Legacy 256 x 36 BTB payload shape",
+                "256 x 36 SRAM wrapper coverage (unused by the current design)",
                 "1x1",
                 ("-GADDR_WIDTH=8", "-GDATA_WIDTH=36"),
             ),
@@ -5151,9 +5150,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             (
                 "sram_macros_data_memory",
                 "tdp_bram_dc_byte_en",
-                "Data memory",
-                "4x1",
-                ("-GDATA_WIDTH=64", "-GADDR_WIDTH=14", "-GUSE_INIT_FILE=0"),
+                "256 KiB low data memory",
+                "8x1",
+                ("-GDATA_WIDTH=64", "-GADDR_WIDTH=15", "-GUSE_INIT_FILE=0"),
             ),
         )
     },

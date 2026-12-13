@@ -14,8 +14,9 @@
 
 # Setup timing of one stage's database, for asic/orfs.py paths. ORFS's
 # `make run` runs this with FROST_PATHS_STAGE set to the database's name:
-# 3_place, 4_cts, 5_1_grt, or 6_final. The parasitics and clocks match the
-# stage's own report: placement estimates and ideal clocks after placement,
+# 2_floorplan, 3_place, 4_cts, 5_1_grt, or 6_final. The parasitics and clocks
+# match the stage's report. Ideal clocks and no wires at floorplan,
+# placement estimates and ideal clocks after placement,
 # propagated clocks after clock tree synthesis, global routes after global
 # routing, and the extracted SPEF at the end.
 #
@@ -40,6 +41,9 @@ source $::env(SCRIPTS_DIR)/load.tcl
 set frost_stage $::env(FROST_PATHS_STAGE)
 load_design $frost_stage.odb $frost_stage.sdc
 switch -- $frost_stage {
+  2_floorplan {
+    # Standard cells are still unplaced.
+  }
   3_place {
     estimate_parasitics -placement
   }
@@ -56,7 +60,7 @@ switch -- $frost_stage {
     read_spef $::env(RESULTS_DIR)/6_final.spef
   }
   default {
-    error "FROST_PATHS_STAGE must be 3_place, 4_cts, 5_1_grt, or 6_final"
+    error "FROST_PATHS_STAGE must be 2_floorplan, 3_place, 4_cts, 5_1_grt, or 6_final"
   }
 }
 
@@ -191,7 +195,10 @@ proc frost_register_paths { channel } {
         set paths [find_timing_paths -path_delay max -${edge}_from $pins \
           -to $data -path_group $groups -group_path_count 1 \
           -endpoint_path_count 1 -sort_by_slack]
-        if { ![llength $paths] } { continue }
+        if { ![llength $paths] } {
+          puts stderr "No register path from $launch ($edge) to $capture"
+          continue
+        }
         set path_end [lindex $paths 0]
         set path [$path_end path]
         set target [$path_end target_clk]
@@ -210,8 +217,13 @@ puts $frost_out [frost_columns]
 frost_register_paths $frost_out
 close $frost_out
 
-report_checks -path_delay max -path_group core_clk -group_path_count 100 \
-  -endpoint_path_count 1 -format json > $::env(REPORTS_DIR)/${frost_stage}_worst_paths.json
+# The count is per group. Merge and truncate before OpenSTA writes JSON.
+set frost_worst [find_timing_paths -path_delay max -path_group {core_clk core_clk_io} \
+  -group_path_count 100 -endpoint_path_count 1 -sort_by_slack]
+set frost_options {-format json}
+sta::parse_report_path_options "report_checks" frost_options full 0
+tee -quiet -file $::env(REPORTS_DIR)/${frost_stage}_worst_paths.json \
+  [list sta::report_path_ends [lrange $frost_worst 0 99]]
 report_checks -path_delay max -group_path_count 5 -endpoint_path_count 1 \
   -fields {fanout capacitance slew} -digits 3 \
   > $::env(REPORTS_DIR)/${frost_stage}_worst_paths.rpt
