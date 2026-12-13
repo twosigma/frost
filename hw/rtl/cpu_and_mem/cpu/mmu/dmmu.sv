@@ -480,6 +480,12 @@ module dmmu (
   //   4. Only an otherwise permitted access can trap for misalignment.
   //      Keep the VA for the trap or the head's misaligned-access assist.
   // Otherwise the op waits in S1 and asks for a walk (o_walk_req_valid).
+  logic clean_without_tlb, clean_translation;
+  assign clean_without_tlb = s1c_hit ? s1c_clean :
+      (walk_resp_for_s1 && walk_fault == riscv_pkg::DFAULT_NONE);
+  assign clean_translation = !s1_noncanonical &&
+      (tlb_hit[0] ? tlb_fault == riscv_pkg::DFAULT_NONE : clean_without_tlb);
+
   logic resolve_now;
   riscv_pkg::data_fault_kind_e resolve_fault;
   logic [riscv_pkg::XLEN-1:0] resolve_addr;
@@ -489,7 +495,11 @@ module dmmu (
     resolve_addr = s1_q.va;
     resolve_is_mmio = riscv_pkg::pma_device_quadrant(s1_q.va);
     if (s1_valid_q) begin
-      if (s1_noncanonical) begin
+      if (clean_translation && i_trap_misaligned && s1_misaligned) begin
+        resolve_now = 1'b1;
+        resolve_fault = riscv_pkg::DFAULT_MISALIGN;
+        resolve_is_mmio = 1'b0;
+      end else if (s1_noncanonical) begin
         resolve_now = 1'b1;
         resolve_fault = riscv_pkg::DFAULT_PAGE;
         resolve_is_mmio = 1'b0;
@@ -509,12 +519,6 @@ module dmmu (
         resolve_addr = walk_resolve_addr;
         resolve_is_mmio = walk_is_mmio;
       end
-      if (resolve_now && i_trap_misaligned && s1_misaligned &&
-          resolve_fault == riscv_pkg::DFAULT_NONE) begin
-        resolve_fault = riscv_pkg::DFAULT_MISALIGN;
-        resolve_addr = s1_q.va;
-        resolve_is_mmio = 1'b0;
-      end
     end
   end
 
@@ -523,10 +527,7 @@ module dmmu (
   // timing.
   logic resolve_pa;
   logic [PpnBits-1:0] resolve_ppn;
-  assign resolve_pa = s1_valid_q && !(i_trap_misaligned && s1_misaligned) && !s1_noncanonical &&
-      (tlb_hit[0] ? (tlb_fault == riscv_pkg::DFAULT_NONE) :
-       s1c_hit    ? s1c_clean :
-                    (walk_resp_for_s1 && (walk_fault == riscv_pkg::DFAULT_NONE)));
+  assign resolve_pa  = s1_valid_q && clean_translation && !(i_trap_misaligned && s1_misaligned);
   assign resolve_ppn = tlb_hit[0] ? tlb_ppn[0] : (s1c_hit ? s1c_ppn : walk_ppn);
 
   // ---------------------------------------------------------------------------
@@ -842,18 +843,17 @@ module dmmu (
   always_comb begin
     s2_fault_without_leaf = riscv_pkg::DFAULT_NONE;
     if (s1_valid_q) begin
-      if (s1_noncanonical) s2_fault_without_leaf = riscv_pkg::DFAULT_PAGE;
+      if (!s1_noncanonical && clean_without_tlb && i_trap_misaligned && s1_misaligned)
+        s2_fault_without_leaf = riscv_pkg::DFAULT_MISALIGN;
+      else if (s1_noncanonical) s2_fault_without_leaf = riscv_pkg::DFAULT_PAGE;
       else if (s1c_hit) s2_fault_without_leaf = s1c_fault;
       else if (walk_resp_for_s1) s2_fault_without_leaf = walk_fault;
-      if ((s1c_hit || walk_resp_for_s1) && s2_fault_without_leaf == riscv_pkg::DFAULT_NONE &&
-          i_trap_misaligned && s1_misaligned)
-        s2_fault_without_leaf = riscv_pkg::DFAULT_MISALIGN;
     end
-    s2_leaf_fault = riscv_pkg::DFAULT_NONE;
+    s2_leaf_fault = (i_trap_misaligned && s1_misaligned) ?
+        riscv_pkg::DFAULT_MISALIGN : riscv_pkg::DFAULT_NONE;
     if (!tlb_perm_ok[0]) s2_leaf_fault = riscv_pkg::DFAULT_PAGE;
     else if (tlb_hi_nonzero[0] || !(tlb_atomic_page[0] || (tlb_device_page[0] && !s1_q.atomic)))
       s2_leaf_fault = riscv_pkg::DFAULT_ACCESS;
-    else if (i_trap_misaligned && s1_misaligned) s2_leaf_fault = riscv_pkg::DFAULT_MISALIGN;
   end
   // A misaligned hit participates in fault selection but cannot replace
   // the faulting VA with a PA or start a speculative DTLB refill.
