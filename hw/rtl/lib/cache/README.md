@@ -2032,6 +2032,17 @@ a port waits at most 17 competing grants. The bound counts grants, not cycles,
 so it holds however slowly the L2 accepts, and it gives the DMA port a
 progress guarantee under a sustained stream of CPU-side misses.
 
+That bound applies to each **group** at the top arbiter. Both child
+arbiters in `frost_cluster_cache` use `STARVATION_LIMIT=0`. Port 1 gets
+the first parent acceptance with port 0 absent. There is no finite bound
+if the walker or DMA takes every opening, even with idle clocks between
+them. `line_port_arbiter_fixed` checks this with 64 openings 32 clocks
+apart and a final uncontested grant. Only the `frost_cache_hierarchy`
+component bench connects these pairs. The CPU uses `coherent_hart_cache`
+with separate instruction and walker endpoints. DMA and prefetch enter
+the coherent home as distinct sources, so neither pair arbitrates live
+CPU or peripheral traffic.
+
 Each arbiter prefixes its port index to the ids it forwards, so ids stay
 unique across all upstream masters without a global plan. The tree yields a
 prefix-free code in `UP_ID_BITS + 2` bits:
