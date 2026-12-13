@@ -66,6 +66,7 @@ from cocotb_tests.debug.jtag_dtm import (
     DMSTATUS_AUTHENTICATED,
     DMSTATUS_IMPEBREAK,
     FROST_IDCODE,
+    GPR_REGNO_BASE,
     INSN_C_EBREAK,
     INSN_EBREAK,
     DebugModule,
@@ -95,6 +96,7 @@ MTIME_LO_ADDR = 0x4000_0010
 # The DDR build places the whole program at 0x8000_0000 and up, so a scratch
 # address near the image would corrupt it.
 DDR_SCRATCH_ADDR = 0x8010_0000
+PROGBUF_PC = 0x17C14
 
 
 def _expected_misa() -> int:
@@ -203,6 +205,100 @@ async def test_gpr_roundtrip_first_idle(dut: Any) -> None:
     for n in range(1, 32):
         assert await dm.read_gpr(n) == values[n], f"x{n} changed"
     cocotb.log.info("All 32 GPR stores and first-idle results matched, x31=%#x", got)
+
+
+async def _trace_commands(dut: Any, runs: list[list[tuple[int, int]]]) -> None:
+    """Record both retirement slots from departure until the hart parks again."""
+    module = dut.cpu_and_memory_subsystem.soc.u_debug_module
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    while True:
+        await FallingEdge(module.i_parked)
+        run: list[tuple[int, int]] = []
+        runs.append(run)
+        while not int(module.i_parked.value):
+            await RisingEdge(clock)
+            assert int(cpu.csr_debug_mode.value), "hart left Debug Mode"
+            if int(cpu.dbg_commit_valid.value):
+                run.append(
+                    (int(cpu.dbg_commit_pc.value), int(cpu.dbg_commit_value.value))
+                )
+            if int(cpu.dbg_commit_2_valid.value):
+                run.append(
+                    (int(cpu.dbg_commit_2_pc.value), int(cpu.dbg_commit_2_value.value))
+                )
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_autoexec_both_halves_stream(dut: Any) -> None:
+    """Advance once per selected half and stop at the first unmapped element."""
+    dm = await _halted_debugger(dut)
+    dtm = dm.dtm
+    end = 0x40000
+    start = end - 5 * 8
+    runs: list[list[tuple[int, int]]] = []
+    observer = cocotb.start_soon(_trace_commands(dut, runs))
+    for trigger in (0, 1):
+        words = [
+            0x9182_0000_A5B6_0000 + i * 0x1_0000_0011
+            for i in range(1 + 5 * trigger, 6 + 5 * trigger)
+        ]
+        for write in (True, False):
+            await dm.write_gpr(dm.S0, start)
+            op = store if write else load
+            program = [op(dm.S1, dm.S0, 8), addi(dm.S0, dm.S0, 8)]
+            if write:
+                await dm.write_progbuf([*program, INSN_EBREAK])
+                await dtm.write(DM_DATA0, words[0] & 0xFFFFFFFF)
+                await dtm.write(DM_DATA1, words[0] >> 32)
+            else:
+                # Prime s1. Each read transfers it before fetching the next word.
+                await dm.exec_progbuf(program)
+            await dm.command(
+                dm.access_register(GPR_REGNO_BASE + dm.S1, write=write, postexec=True)
+            )
+            await dtm.write(DM_ABSTRACTAUTO, 1 << trigger)
+            assert await dtm.read(DM_ABSTRACTAUTO) == 1 << trigger
+            runs.clear()
+            first = start + (8 if write else 16)
+            for index, next_addr in enumerate(range(first, end + 1, 8)):
+                halves = [0, 0]
+                for half in (1 - trigger, trigger):
+                    assert len(runs) == index, "other half ran the command"
+                    if write:
+                        value = words[index + 1] if next_addr < end else 0
+                        await dtm.write(
+                            DM_DATA0 + half, (value >> (32 * half)) & 0xFFFFFFFF
+                        )
+                    else:
+                        halves[half] = await dtm.read(DM_DATA0 + half)
+                if not write:
+                    assert halves[0] | (halves[1] << 32) == words[index]
+                fault = next_addr == end
+                assert await dm.wait_command() == (CMDERR_EXCEPTION if fault else 0)
+                assert len(runs) == index + 1
+                advances = [v for pc, v in runs[-1] if pc == PROGBUF_PC + 4]
+                assert advances == ([] if fault else [next_addr + 8]), runs[-1]
+
+            count = len(runs)
+            assert await dtm.read(DM_ABSTRACTAUTO) == 1 << trigger
+            await dtm.read(DM_DATA0 + trigger)
+            await dtm.write(DM_DATA0 + trigger, 0xA5A5A5A5)
+            assert await dm.wait_command() == CMDERR_EXCEPTION
+            await dtm.write(DM_ABSTRACTAUTO, 0)
+            assert len(runs) == count, "hart ran again before W1C"
+            await dm.clear_cmderr()
+            assert await dm.read_gpr(dm.S0) == end
+            if not write:
+                assert await dm.read_gpr(dm.S1) == words[-1]
+            cocotb.log.info(
+                "data%d %s: %d advances then cmderr=3, no rerun before W1C",
+                trigger,
+                op.__name__,
+                count - 1,
+            )
+    observer.cancel()
 
 
 async def _misaligned_steps(dm: DebugModule, patch_addr: int, resume_pc: int) -> None:
