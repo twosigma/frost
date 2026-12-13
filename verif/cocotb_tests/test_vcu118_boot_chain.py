@@ -61,6 +61,7 @@ SCRUB = ((OPENSBI, 0x40000), (UBOOT, 0x200000), (DTB, 0x20000))
 STALL = 1 << 20
 SCALAR = 200_000_000
 VECTOR = 162_500_000
+EXC_MEM_REPLAY = 24
 
 
 def cover(condition: bool, message: str) -> None:
@@ -599,6 +600,7 @@ class Boot:
         self.uart = ""
         self.cycle = self.progress = 0
         self.last_pc: int | None = None
+        self.replay_pc: int | None = None
         self.status: int | None = None
         self.read_bytes = 0
         self.header = bytearray()
@@ -655,6 +657,17 @@ class Boot:
         assert not commit["exception"], (self.cycle, pc, commit["exc_cause"])
         if self.last_pc is None:
             assert pc == 0, f"first retirement {pc:#x}"
+            cocotb.log.info("First ROM retirement pc=0 clock=%d", self.cycle)
+        if self.replay_pc is not None:
+            assert pc == self.replay_pc
+            assert commit["dest_valid"] and commit["dest_reg"] == 7
+            cocotb.log.info(
+                "Retried U-Boot load pc=%#x retired value=%#x at clock %d",
+                pc,
+                commit["value"],
+                self.cycle,
+            )
+            self.replay_pc = None
         if pc == OPENSBI:
             assert self.fsbl and self.dram.mode == "reboot", (
                 "unexpected firmware retirement"
@@ -747,10 +760,16 @@ class Boot:
                 self.progress = self.cycle
         if self.fsbl and self.prog.delay is None:
             self.dram.sample(self)
-        assert not core.trap_taken.value, (
-            f"clock {self.cycle} trap PC={int(core.trap_pc_internal.value):#x} "
-            f"cause={int(core.trap_cause_internal.value):#x} last PC={self.last_pc}"
-        )
+        if core.trap_taken.value:
+            pc = int(core.trap_pc_internal.value)
+            cause = int(core.trap_cause_internal.value)
+            assert self.dram.uboot and cause == EXC_MEM_REPLAY, (
+                f"clock {self.cycle} trap PC={pc:#x} cause={cause:#x}"
+            )
+            assert not core.trap_save_m.value and int(core.csr_priv.value) == 3
+            assert int(core.trap_target.value) == pc
+            assert UBOOT <= pc < UBOOT + len(self.image.payloads[3])
+            self.replay_pc = pc
         # commit_actions sends older delayed CSR and auxiliary results to
         # integer port 0. Sample them before this edge's raw ROB commits.
         if core.csr_wb_pending.value or core.ma_wb_valid_q.value:
@@ -788,6 +807,8 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
             await edge
             if mode == "reboot":
                 writes.sample(cycle)
+                if boot.dram.reset_store:
+                    assert writes.saved == {MARKER: KEEP, OPENSBI: POISON}, writes.saved
                 if boot.soc.sysreset_q.value:
                     assert not boot.soc.soc_axi_rst.value and dut.i_rst_n.value
                     if not restart:
@@ -795,9 +816,7 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
                             boot.dram.reset_store and "PASS\n" in boot.uart,
                             "U-Boot reset request",
                         )
-                        assert writes.saved == {MARKER: KEEP, OPENSBI: POISON}, (
-                            writes.saved
-                        )
+                        assert boot.replay_pc is None
                         assert not boot.prog.collisions
                         nor.restart()
                         restart = cycle
@@ -806,9 +825,15 @@ async def _run(dut: Any, image: Image, hz: int, delay: int | None, mode: str) ->
                         boot.progress = cycle
                     pulse += 1
                     assert pulse <= 64
+                    if pulse > 1:
+                        assert boot.soc.soc_cpu_rst.value
+                    assert not boot.soc.debug_soc_rst.value
                     continue
                 if restart:
                     assert pulse == 64 and not boot.soc.soc_axi_rst.value
+                    assert writes.saved[MARKER] == KEEP
+                    if cycle == restart + pulse:
+                        cocotb.log.info("SYSRESET released after %d clocks", pulse)
             boot.cycle = cycle
             phase = (cycle - 1) % 4
             if cycle <= 8:
