@@ -31,6 +31,7 @@ INTERRUPT_MTIP = 0b010
 MCAUSE_MTI = (1 << 63) | 7
 EXC_MEM_REPLAY = 24  # riscv_pkg::ExcMemReplay
 PRIV_U = 0
+PRIV_S = 1
 PRIV_M = 3
 
 
@@ -493,17 +494,25 @@ async def test_stip_and_ecall_at_machine_timer_arrival(dut: Any) -> None:
         assert int(dut.o_trap_to_s.value) == (arrival != 1)
         assert int(dut.o_trap_cause.value) == (1 << 63) | (7 if arrival == 1 else 5)
         assert dut.o_trap_pc.value == dut.i_interrupt_pc.value
+        entry_pc = int(dut.o_trap_entry_target.value)
         await RisingEdge(dut.i_clk)
         if arrival == 2:
-            # STI took the boundary. MTIP remains pending in the S handler.
-            dut.i_priv.value = 1
-            dut.i_s_pending.value = 0
-            for _ in range(4):
+            # STI entry clears SIE but leaves STIP asserted. MTIP must
+            # preempt the handler before its first instruction retires.
+            assert entry_pc == int(dut.i_stvec.value)
+            dut.i_priv.value = PRIV_S
+            dut.i_sstatus_sie_direct.value = 0
+            dut.i_interrupt_pc.value = entry_pc
+            await FallingEdge(dut.i_clk)  # T+1, re-entry inhibited
+            assert not dut.o_trap_taken.value and not dut.o_trap_drain_wait.value
+            for _ in range(2):  # T+2 and T+3, sample and arm MTI
                 await FallingEdge(dut.i_clk)
-                if dut.o_trap_taken.value:
-                    break
+                _check_retry_hold(dut)
+            await FallingEdge(dut.i_clk)  # T+4
             assert dut.o_trap_taken.value and dut.o_trap_save_m.value
+            assert not dut.o_trap_save_s.value
             assert int(dut.o_trap_cause.value) == MCAUSE_MTI
+            assert dut.o_trap_pc.value == dut.i_interrupt_pc.value
             await RisingEdge(dut.i_clk)
 
 

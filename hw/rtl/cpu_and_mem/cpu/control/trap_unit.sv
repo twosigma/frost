@@ -407,11 +407,11 @@ module trap_unit #(
   // inside it. Requesters hold these levels until the requested take, so
   // the latch needs no hold-across-disable term.
   logic take_trap_d;
-  logic d_halt_source_live, d_go_source_live, d_source_live;
+  logic d_halt_source_live, d_go_source_live, d_source_live_raw, d_source_live;
   assign d_halt_source_live = (i_dbg_haltreq || i_dbg_step_req) && !i_debug_mode;
   assign d_go_source_live = i_dbg_go && i_debug_mode;
-  assign d_source_live = (d_halt_source_live || d_go_source_live) &&
-      !trap_taken_prev && !mret_interrupt_inhibit;
+  assign d_source_live_raw = (d_halt_source_live || d_go_source_live) && !mret_interrupt_inhibit;
+  assign d_source_live = d_source_live_raw && !trap_taken_prev;
   logic d_int_pending_comb, d_int_pending;
   assign d_int_pending_comb = d_source_live && !take_trap_d;
   always_ff @(posedge i_clk) begin
@@ -425,9 +425,10 @@ module trap_unit #(
     if (i_rst) d_take_armed_q <= 1'b0;
     else d_take_armed_q <= d_int_eligible && !o_trap_taken;
   end
-  logic d_int_take_ready;
-  assign d_int_take_ready = d_int_eligible && d_take_armed_q &&
+  logic d_take_ready_raw, d_int_take_ready;
+  assign d_take_ready_raw = d_int_pending && d_source_live_raw && d_take_armed_q &&
       !i_amo_at_head && !i_device_read_at_head;
+  assign d_int_take_ready = d_take_ready_raw && !trap_taken_prev;
   // dcsr.ebreak{m,s,u} for the current privilege: an ebreak here enters
   // Debug Mode instead of trapping.
   logic dcsr_ebreak_here;
@@ -571,17 +572,15 @@ module trap_unit #(
   assign m_latched_source_enabled = |m_candidates;
   assign s_latched_source_enabled = |s_candidates;
 
-  logic m_int_eligible, s_int_eligible;
-  assign m_int_eligible = m_int_pending &&
-      m_latched_source_enabled &&
-      m_int_globally_enabled &&
-      !trap_taken_prev &&
-      !mret_interrupt_inhibit;
-  assign s_int_eligible = s_int_pending &&
-      s_latched_source_enabled &&
-      s_int_globally_enabled &&
-      !trap_taken_prev &&
-      !mret_interrupt_inhibit;
+  // The raw terms include the xRET inhibit but leave the trap re-entry
+  // inhibit for the final selection of the CSR and assist strobes.
+  logic m_eligible_raw, s_eligible_raw, m_int_eligible, s_int_eligible;
+  assign m_eligible_raw = m_int_pending && m_latched_source_enabled &&
+      m_int_globally_enabled && !mret_interrupt_inhibit;
+  assign s_eligible_raw = s_int_pending && s_latched_source_enabled &&
+      s_int_globally_enabled && !mret_interrupt_inhibit;
+  assign m_int_eligible = m_eligible_raw && !trap_taken_prev;
+  assign s_int_eligible = s_eligible_raw && !trap_taken_prev;
 
   // Interrupts arm for one cycle before taking. o_trap_drain_wait registers
   // a commit hold; a store committed while arming has already cleared the
@@ -625,13 +624,17 @@ module trap_unit #(
   assign m_int_take_ready = m_take_ready_raw && !trap_taken_prev;
   assign s_int_take_ready = s_take_ready_raw && !trap_taken_prev;
 
-  // Hold the boundary when a sampled interrupt is owed but its pick
-  // withdrew, or when S must wait for the registered M block to clear.
-  // Keep debug priority and let shielded operations retire or fault.
-  assign m_retry = m_take_armed_q && m_int_eligible && !m_pick_live && irq_window;
-  assign s_retry = s_take_armed_q && s_int_eligible && !s_pick_live && irq_window;
-  assign irq_wait = !d_int_take_ready && !m_int_take_ready &&
-      (m_retry || s_retry || (s_take_armed_q && s_int_eligible && m_preempts_s && irq_window));
+  // A ready debug or M take wins outright. Otherwise an armed, eligible
+  // M request is waiting for a new pick. S can also be waiting for the
+  // sampled M block to clear. Only a withdrawn pick narrows the retry set.
+  logic m_due_raw, s_due_raw, irq_wait_raw;
+  assign m_due_raw = m_take_armed_q && m_eligible_raw && irq_window;
+  assign s_due_raw = s_take_armed_q && s_eligible_raw && irq_window;
+  assign m_retry = m_due_raw && !m_pick_live && !trap_taken_prev;
+  assign s_retry = s_due_raw && !s_pick_live && !trap_taken_prev;
+  assign irq_wait_raw = !d_take_ready_raw && !m_take_ready_raw &&
+      (m_due_raw || (s_due_raw && !s_take_ready_raw));
+  assign irq_wait = irq_wait_raw && !trap_taken_prev;
 
   // Exception delegation: decided from the registered exception cause (the
   // exception waits at the head with commit held, so priv and medeleg are
@@ -658,8 +661,9 @@ module trap_unit #(
   assign exception_to_s = (i_priv != riscv_pkg::PrivM) && i_medeleg[exception_cause_q[3:0]] &&
       !exception_ebreak_to_d && !exception_replay && !exception_assist;
 
-  logic take_gate, trap_requested, take_trap;
-  assign take_gate = !i_pipeline_stall && i_sq_committed_empty && !irq_wait;
+  logic base_take_gate, take_gate, trap_requested, take_trap;
+  assign base_take_gate = !i_pipeline_stall && i_sq_committed_empty;
+  assign take_gate = base_take_gate && !irq_wait;
   assign trap_requested =
       d_int_take_ready || m_int_take_ready || s_int_take_ready || exception_pending;
   assign take_trap = trap_requested && take_gate;
@@ -692,33 +696,33 @@ module trap_unit #(
       !exception_in_debug && !exception_replay && !exception_assist;
   assign exception_saves_s = exception_pending && exception_to_s && !exception_in_debug;
   assign exception_enters_d = exception_ebreak_to_d && !exception_replay && !exception_assist;
-  // Build the high-fanout CSR entry enables and misaligned-access assist
-  // start twice. The *_raw nets use the interrupt take-ready terms before
-  // the re-entry inhibit. The exception-only versions assume no interrupt
-  // is ready. Both paths share take_gate, including the retry hold, which
-  // itself requires an eligible interrupt and clears during the inhibit.
-  // At the last level trap_taken_prev selects the exception-only versions
-  // during the inhibit. The FORMAL block checks these strobes against
-  // their plain forms. The other strobes use the plain forms directly.
-  logic d_source_live_raw;
-  assign d_source_live_raw = (d_halt_source_live || d_go_source_live) && !mret_interrupt_inhibit;
-  logic d_take_ready_raw;
-  assign d_take_ready_raw = d_int_pending && d_source_live_raw && d_take_armed_q &&
-      !i_amo_at_head && !i_device_read_at_head;
+  // Keep trap_taken_prev out of both inputs to the final select for the
+  // high-fanout CSR entry enables and assist start. The raw path checks
+  // take readiness and the retry hold before the re-entry inhibit. During
+  // the inhibit no interrupt can take or wait, so an exception needs only
+  // the pipeline and store-drain gate. FORMAL checks the plain forms.
+  logic take_gate_raw;
+  assign take_gate_raw = base_take_gate && !irq_wait_raw;
   (* keep = "true" *) logic trap_save_m_raw, trap_save_s_raw, trap_enter_d_raw, assist_start_raw;
-  assign trap_save_m_raw = take_gate && !d_take_ready_raw &&
+  assign trap_save_m_raw = take_gate_raw && !d_take_ready_raw &&
       (m_take_ready_raw || (!s_take_ready_raw && exception_saves_m));
-  assign trap_save_s_raw = take_gate && !d_take_ready_raw && !m_take_ready_raw &&
+  assign trap_save_s_raw = take_gate_raw && !d_take_ready_raw && !m_take_ready_raw &&
       (s_take_ready_raw || exception_saves_s);
-  assign trap_enter_d_raw = take_gate &&
+  assign trap_enter_d_raw = take_gate_raw &&
       ((d_take_ready_raw && !i_debug_mode) ||
        (!d_take_ready_raw && !m_take_ready_raw && !s_take_ready_raw && exception_enters_d));
-  assign assist_start_raw = take_gate && exception_assist &&
+  assign assist_start_raw = take_gate_raw && exception_assist &&
       !d_take_ready_raw && !m_take_ready_raw && !s_take_ready_raw;
-  assign o_trap_save_m = trap_taken_prev ? (take_gate && exception_saves_m) : trap_save_m_raw;
-  assign o_trap_save_s = trap_taken_prev ? (take_gate && exception_saves_s) : trap_save_s_raw;
-  assign o_trap_enter_d = trap_taken_prev ? (take_gate && exception_enters_d) : trap_enter_d_raw;
-  assign o_assist_start = trap_taken_prev ? (take_gate && exception_assist) : assist_start_raw;
+  (* keep = "true" *) logic save_m_on_exception, save_s_on_exception;
+  (* keep = "true" *) logic enter_d_on_exception, assist_on_exception;
+  assign save_m_on_exception = base_take_gate && exception_saves_m;
+  assign save_s_on_exception = base_take_gate && exception_saves_s;
+  assign enter_d_on_exception = base_take_gate && exception_enters_d;
+  assign assist_on_exception = base_take_gate && exception_assist;
+  assign o_trap_save_m = trap_taken_prev ? save_m_on_exception : trap_save_m_raw;
+  assign o_trap_save_s = trap_taken_prev ? save_s_on_exception : trap_save_s_raw;
+  assign o_trap_enter_d = trap_taken_prev ? enter_d_on_exception : trap_enter_d_raw;
+  assign o_assist_start = trap_taken_prev ? assist_on_exception : assist_start_raw;
   assign o_dbg_go_taken = take_trap_d && i_debug_mode;
   assign o_dbg_park_entry = exception_take && exception_in_debug;
   assign o_dbg_park_exception = o_dbg_park_entry && !exception_ebreak_q;
