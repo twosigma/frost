@@ -103,17 +103,28 @@ checks land and an entry for a block that gained one fails as stale.
 sources, defines and parameters in Yosys without running the flow. Allow a
 few minutes for this check. It fails when a RAM wrapper's memory of more
 than 4,096 bits becomes an array where an SRAM macro is expected, naming the
-memory (the BTB's two 512-row payload images and its update memory, which
-have no macro, are listed in the test), when a macro's instance
+memory (the BTB's two 512-row payload images and its update memory are
+listed in [`array_exceptions.txt`](../asic/sram/array_exceptions.txt)),
+when a macro's instance
 count differs from the table in [`asic/README.md`](../asic/README.md#sram-macros),
 and when [`macro_placement.tcl`](../asic/macro_placement.tcl) cannot select,
 place or fit the macros that elaboration found; a selector group that matches
 no macro stops that script with the group's name. Separate cases elaborate the
-home and L1D arrays and the predictor memories.
+home and L1D arrays and the predictor memories. The platform test runs
+the canonicalization hook and checks that all 512 cached fetch words
+survive before ORFS reduces large inferred memories. It compares the
+hook's SRAM inventory with an independent walk of the Yosys JSON
+hierarchy. The placement and post-PDN tests use those same instances.
+The post-PDN cases include missing L1I data columns, renamed or duplicate
+blocks, swapped masters with unchanged counts, unexpected or missing
+large wrapper arrays, and incorrect or missing supply bindings.
 
-`test_asic_flow.py` checks the flow launcher and evaluates its SDC with a
-small connectivity model. The I/O-reference cases cover merged and renamed
-registers, different library pin names, dual-clock memories, multiple
+`test_asic_sram.py` checks macro generation, including signal exits and
+publication of complete view sets. `test_asic_flow.py` checks retries,
+input and clock changes, interrupted runs, reporting, clock units and path
+selection. It evaluates the SDC with a small connectivity model. The
+I/O-reference cases cover merged and renamed registers, different
+library pin names, dual-clock memories, multiple
 endpoints, missing and ambiguous ports, empty input and output cones, and
 wrong clock domains, including a macro whose wrong-domain clock pin sorts
 first. Cone queries enforce input/output direction. All six reference
@@ -3237,9 +3248,11 @@ no-store stream model uses the same split at depth 24
 (`coh_l1d_stream_free_nostore_hold_bmc` and `coh_l1d_stream_free_nostore_bmc`).
 Fast tests enforce the model match and complete property coverage.
 
-The four-record store-boundary BMC runs to depth 114 as eight independent
-tasks; its depth-120 cover task reaches handoff at frame 57 and drain at frame
-92 (restoring the BMC to depth 120 is an open
+The four-record store-boundary BMC runs to depth 114 as eleven independent
+tasks. One checks control for all watched stores. The value check uses four
+load-issue windows each for stores 0 and 2 and one unrestricted task each for
+stores 1 and 3. The depth-120 cover task reaches handoff at frame 57 and
+drain at frame 92 (restoring the BMC to depth 120 is an open
 [verification item](../ROADMAP.md#verification)). The intervening-load BMC
 keeps depth 140 as five BMC tasks and a sticky-fatal induction. The
 same-sector and different-sector AMO assertions, fatal/sticky checks,
@@ -3266,15 +3279,20 @@ only when every task in it has a recorded `memory_peak_bytes`; every other
 formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
 360-minute cap. Larger groups split into separate shards; the depth-20
 store-buffer task runs alone. Single-task jobs follow the same cap.
-Every formal job passes `--memory-records` so each task that
-passes appends its sampled peak memory to a JSON-lines file, uploaded as the
-`formal-memory-<job index>` artifact;
+Every formal job passes `--memory-records` to write a JSON line with the peak
+memory for each passed task. CI uploads the file as the
+`formal-memory-<job index>` artifact. The scheduler tracks each task's maximum
+concurrency (`max_overlap`) at slot claims and releases, counting failed and
+timed-out tasks while they hold slots.
 `tests/import_formal_memory.py --run <run id>` writes `memory_peak_bytes`
 into `fixtures/ci_formal_budgets/measurements/`. By default, it takes the
 largest adjusted peak for each task with an exact peak or bound. A larger
 plain sample can raise that value. Use `--accept-sampled` for tasks that
-have only plain samples. Use `--accept-overlapped` to include jobs in which
-tasks overlapped and `--allow-lower` to permit lowering a recorded value.
+have only plain samples. A record with `max_overlap` above 1 excludes the
+whole file by default. `--accept-overlapped` makes every record in that file
+eligible, including later solo tasks and exact records. A later solo task's
+lifetime bound can inherit the combined peak of earlier overlapping tasks.
+Use `--allow-lower` to permit lowering a recorded value.
 Recorded peaks let the scheduler run tasks in parallel. The
 [formal guide](../formal/README.md) gives the method and its measured error.
 `FROST_PARALLEL_CLAIM_TIMEOUT_SEC` makes a worker that has
