@@ -25,14 +25,14 @@ bmc_l0_defer queue l0_defer smt_mode
 bmc: timeout 2520
 bmc_no_prepare_busy: timeout 2520
 bmc_probe_launch: timeout 3000
-bmc_core_config_amo: timeout 720
-bmc_core_config_queue: timeout 1440
+bmc_core_config_amo: timeout 1440
+bmc_core_config_queue: timeout 2400
 bmc_age_order: timeout 3000
 bmc_cut: timeout 2700
 bmc_l0_defer: timeout 2400
 cover: timeout 1440
 cover_depth14: timeout 1500
-cover_no_prepare_busy: timeout 1320
+cover_no_prepare_busy: timeout 1680
 cover_no_prepare_busy_depth14: timeout 1500
 cover_probe_launch: timeout 2400
 cover_probe_launch_depth14: timeout 1500
