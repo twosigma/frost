@@ -179,7 +179,8 @@
     "Store boundary 3b overflow": "The #707 integration shard has no hosted sample; half its 182-minute timeout.",
     "Coherence home overflow": "The #707 integration shard has no hosted sample; half its 181-minute timeout.",
     "Store boundary 2b": "The AMO flow now runs alone. Its largest measured duration plus 600 seconds for setup rounds up to 7200 seconds.",
-    "Store boundary 2d": "The four watched-store 2 windows have no hosted sample yet. The two-worker plan with 10% contention and 600 seconds for setup rounds up to 8324 seconds."
+    "Store boundary 2d": "The four watched-store 2 windows have no hosted sample yet. The two-worker plan with 10% contention and 600 seconds for setup rounds up to 8324 seconds.",
+    "Write buffer wrapper": "The shard is newer than the run; half its 170-minute timeout."
   },
   "formal": {
     "CSR profiling": 7757,
@@ -203,6 +204,7 @@
     "Coherence L1D 7a": 5026,
     "Coherence L1D 7b": 4509,
     "Coherence L1D 8a": 5425,
+    "Write buffer wrapper": 5100,
     "Coherence L1D 8b": 5086,
     "Coherence L1D 8c": 6652,
     "Coherence L1D 8d": 5121,
