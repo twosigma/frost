@@ -39,7 +39,7 @@ CMOS = {"CBO_INVAL": 0, "CBO_CLEAN": 1, "CBO_FLUSH": 2}
 async def dispatch(
     tb: TomasuloInterface, op: str, address: int, *, size: int = 2
 ) -> int:
-    """Allocate through the ROB and issue through the memory reservation station."""
+    """Allocate in the ROB and present a memory dispatch packet to the wrapper."""
     store = op in CMOS or op in ("STORE", "SC", "CBO_ZERO")
     req = AllocationRequest(
         pc=0x1000 if address == CACHED and store else 0x1004,
@@ -224,6 +224,9 @@ async def test_drain_order(dut: Any, op: str) -> None:
         await Timer(1, unit="ps")
         check_held(tb, allow_zero=op == "CBO_ZERO")
         assert not dut.o_lq_mem_read_en.value
+        if op == "FENCE":
+            # The ROB handles plain FENCE without allocating a memory issue row.
+            assert tb.rs_count_for(RS_MEM) == 0
         issue = tb.read_rs_issue_for(RS_MEM)
         if issue["valid"]:
             assert issue["rob_tag"] == tag
@@ -233,7 +236,7 @@ async def test_drain_order(dut: Any, op: str) -> None:
         if op not in CMOS and op != "CBO_ZERO":
             assert not tb.commit_valid and tb.rob_count == 1
         if cycle == 15:
-            assert issued
+            assert issued == (op != "FENCE")
             if op in CMOS or op == "STORE":
                 assert dut.sq_waits_drain.value and tb.sq_count == 1
             if op in CMOS:
