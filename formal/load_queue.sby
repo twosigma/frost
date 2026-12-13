@@ -72,7 +72,11 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-bmc_mode: abc bmc3 -g
+bmc: abc dc2; bmc3 -c
+bmc_no_prepare_busy: abc dc2; bmc3 -c
+bmc_probe_launch: abc dc2; bmc3 -c
+bmc_core_config_amo: abc bmc3 -g
+bmc_core_config_queue: abc bmc3 -g
 d14_cover: btor btormc
 smt_mode: smtbmc boolector
 
