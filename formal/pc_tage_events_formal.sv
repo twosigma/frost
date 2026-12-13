@@ -45,7 +45,8 @@ module pc_tage_events_formal #(
     input logic               i_f0_launch,
     input logic               i_force_short,
     input logic               i_f1_collapsed_accept,
-    input logic               i_span_btb_fire,
+    input logic               i_f0_span_btb_fire,
+    input logic               i_collapsed_span_btb_fire,
     input logic [   XLEN-1:0] i_span_btb_target,
     input logic [BimBits-3:0] i_span_btb_even_dir_idx,
     input logic               i_collapsed_btb_taken,
@@ -100,7 +101,8 @@ module pc_tage_events_formal #(
       .i_f0_launch,
       .i_force_short,
       .i_f1_collapsed_accept,
-      .i_span_btb_fire,
+      .i_f0_span_btb_fire,
+      .i_collapsed_span_btb_fire,
       .i_span_btb_target,
       .i_span_btb_even_dir_idx,
       .i_collapsed_btb_taken,
@@ -163,7 +165,7 @@ module pc_tage_events_formal #(
       ref_sel[6]    = 1'b1;
       ref_update_en = 1'b0;
       ref_next_pc   = o_pc;
-    end else if (i_span_btb_fire) begin
+    end else if (i_f1_collapsed_accept ? i_collapsed_span_btb_fire : i_f0_span_btb_fire) begin
       ref_sel[7]  = 1'b1;
       ref_next_pc = i_span_btb_target;
     end else if (i_f1_collapsed_accept ? i_collapsed_btb_taken : (i_btb_en && i_btb_taken)) begin

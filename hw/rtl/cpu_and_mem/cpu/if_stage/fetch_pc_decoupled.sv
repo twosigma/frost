@@ -81,7 +81,8 @@ module fetch_pc_decoupled #(
     input logic i_f1_collapsed_accept,
 
     // F0 and collapsed-lead predicted-taken arms (with precomputed even dir indices)
-    input logic                i_span_btb_fire,
+    input logic                i_f0_span_btb_fire,
+    input logic                i_collapsed_span_btb_fire,
     input logic [    XLEN-1:0] i_span_btb_target,
     input logic [BIM_BITS-3:0] i_span_btb_even_dir_idx,
     input logic                i_collapsed_btb_taken,
@@ -148,6 +149,8 @@ module fetch_pc_decoupled #(
   logic trap_or_mret;
   assign trap_or_mret = i_trap_taken || i_mret_taken;
 
+  logic span_btb_fire;
+  assign span_btb_fire = i_f1_collapsed_accept ? i_collapsed_span_btb_fire : i_f0_span_btb_fire;
   logic f0_step_raw;
   logic f1_resteer_qual;
   logic f0_step_qual;
@@ -171,7 +174,7 @@ module fetch_pc_decoupled #(
     npc_cond[4] = i_pd_redirect;
     npc_cond[5] = f1_resteer_qual;
     npc_cond[6] = !f0_step_qual;
-    npc_cond[7] = f0_step_qual && i_span_btb_fire;
+    npc_cond[7] = f0_step_qual && span_btb_fire;
     npc_cond[8]  = f0_step_qual &&
         (i_f1_collapsed_accept ? i_collapsed_btb_taken : (i_btb_en && i_btb_taken));
     npc_cond[13] = 1'b1;
@@ -285,12 +288,12 @@ module fetch_pc_decoupled #(
 
   logic [XLEN-1:0] early_next_pc_comb;
   logic [EvenDirBits-1:0] early_even_dir_comb;
-  assign early_next_pc_comb = !early_recovery && i_span_btb_fire ? i_span_btb_target :
+  assign early_next_pc_comb = !early_recovery && span_btb_fire ? i_span_btb_target :
       !early_recovery && collapsed_taken ? i_collapsed_btb_target : recovery_or_resteer_pc;
-  assign early_even_dir_comb = !early_recovery && i_span_btb_fire ? i_span_btb_even_dir_idx :
+  assign early_even_dir_comb = !early_recovery && span_btb_fire ? i_span_btb_even_dir_idx :
       !early_recovery && collapsed_taken ? i_collapsed_btb_even_dir_idx : recovery_or_resteer_dir;
   logic early_next_realign_comb;
-  assign early_next_realign_comb = !early_recovery && (i_span_btb_fire || collapsed_taken) ?
+  assign early_next_realign_comb = !early_recovery && (span_btb_fire || collapsed_taken) ?
       !i_early_entry_protect : (!backend_recovery && i_f1_resteer ? 1'b0 : recovery_or_seq_realign);
 
   (* keep = "true" *) logic [XLEN-1:0] early_next_pc;
@@ -304,7 +307,7 @@ module fetch_pc_decoupled #(
   (* max_fanout = 24 *)logic use_pd_redir;
   (* max_fanout = 24 *)logic use_f0_btb;
   assign f0_btb_qual  = !i_any_redirect && !i_f1_resteer && !i_f1_collapsed_accept &&
-                        !i_span_btb_fire && i_btb_en;
+                        !span_btb_fire && i_btb_en;
   assign use_pd_redir = !trap_or_mret && !i_fence_i_flush && !i_branch_taken && i_pd_redirect;
   assign use_f0_btb = f0_btb_qual && i_btb_taken;
 
@@ -339,11 +342,13 @@ module fetch_pc_decoupled #(
   // so fetch_provider immediately reloads ask_need_word1_q for the new entry.
   // Include a forced short ask sampled beside a collapsed transfer even
   // when that transfer itself consumed a protected complete window.
+  // Only the collapsed transfer can retarget here. Its span verdict
+  // already accounts for the response fault, independent of live F0.
   logic collapsed_boundary_retarget;
   assign collapsed_boundary_retarget = f0_step_qual && i_f1_collapsed_accept &&
       (o_realign_allowed || i_force_short) && i_early_entry_protect &&
-      ((i_span_btb_fire && (&i_span_btb_target[LineOffsetBits-1:2])) ||
-       (!i_span_btb_fire && i_collapsed_btb_taken &&
+      ((i_collapsed_span_btb_fire && (&i_span_btb_target[LineOffsetBits-1:2])) ||
+       (!i_collapsed_span_btb_fire && i_collapsed_btb_taken &&
         (&i_collapsed_btb_target[LineOffsetBits-1:2])));
 
   always_ff @(posedge i_clk) begin

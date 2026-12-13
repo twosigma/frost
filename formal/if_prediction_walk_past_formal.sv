@@ -663,7 +663,7 @@ module if_prediction_walk_past_formal (
   assign f_early_cached_weak_ret_interior_fire =
       u_if_stage.pc_update_en && !u_if_stage.pc_controller_inst.use_pd_redir &&
       !u_if_stage.pc_controller_inst.use_f0_btb && !u_if_stage.pc_controller_inst.early_recovery &&
-      (u_if_stage.pc_controller_inst.i_span_btb_fire ||
+      (u_if_stage.pc_controller_inst.span_btb_fire ||
        u_if_stage.pc_controller_inst.collapsed_taken) &&
       u_if_stage.pc_is_cached && u_if_stage.early_pred_jump && u_if_stage.early_pred_ret &&
       !u_if_stage.call_recovery_q && !u_if_stage.early_pred_strong &&
