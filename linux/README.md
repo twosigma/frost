@@ -318,23 +318,26 @@ through the SBI PMU. The DTB's `riscv,pmu` node maps both events to
 counters 9 and 10. Standard events map retired branches, branch mispredictions,
 ITLB read misses, and L1D permission misses. Permission misses include
 atomic requests that require cache permission. Raw selectors 3 through 10
-select branches, mispredictions, L1 ITLB misses, DMMU walk requests (data
-misses past both the 16-entry L1 DTLB and its 256-entry S1 4 KiB cache), L1D
+select branches, mispredictions, L1 ITLB misses, DMMU walk requests, L1D
 permission misses, store-queue capacity stalls, cycles, and retired
 instructions, respectively. Both translation-miss events include requests
-answered by the second-level TLB; selector 6 counts loads and stores and leaves
-out DTLB misses answered by the S1 cache, while SQ stalls cover one source of
-backend stalls. These two
-events are exposed only through `riscv,raw-event-to-mhpmcounters`. Three raw
-translation selectors share those counters: 16 counts page-walker busy
+answered by the second-level TLB. Selector 6 counts accepted scalar data
+requests from the DMMU after misses in both the 16-entry L1 DTLB and its
+256-entry S1 4 KiB cache, including requests from LR, SC, AMOs and cache-block
+operations. SQ stalls cover one source of backend stalls. The DMMU walk and
+SQ stall events are exposed only through `riscv,raw-event-to-mhpmcounters`.
+Three raw translation selectors share those counters: 16 counts page-walker busy
 cycles on counter 8, 17 counts SFENCE.VMA and SINVAL.VMA TLB invalidates on counter 7, and
 18 counts CSR-requested translation-state flushes (any `satp` access, or an `mstatus`
-write that changes MPRV, or MPP while MPRV is set) on counter 4. Walker busy
-cycles divided by the sum of L1 ITLB misses and DMMU walk requests give walker
-busy cycles per request to the second-level TLB and walker, including
-second-level TLB hits in the denominator (and excluding DTLB misses answered by
-the S1 cache). CSR-requested
-flushes can preserve ASID-tagged TLB entries. Three raw
+write that changes MPRV, or MPP while MPRV is set) on counter 4. The sum of
+L1 ITLB misses and DMMU walk requests (selectors 5 and 6) counts instruction
+and scalar data requests to the second-level TLB and walker, including
+second-level TLB hits and excluding DTLB misses answered by the S1 cache.
+Dividing walker busy cycles (selector 16) by that sum gives busy cycles per
+request when only those requesters use the walker. Vector and
+misaligned-access assist walks also add busy cycles, so the numerator can
+be positive with a zero denominator. CSR-requested flushes can preserve
+ASID-tagged TLB entries. Three raw
 cache refill selectors follow: 19 counts L1I refills (lines the L1I requests
 from the L2, including the fetch provider's next-line prefetches) on counter
 3, 20 counts L2 demand misses (lines the coherence home reads from memory for
@@ -575,6 +578,10 @@ CI boots the packaged kernel and initramfs on QEMU's `virt` machine (with
 third boot uses FROST's firmware and 3 GiB of RAM starting at `0x8000_0000`.
 It requires Linux's `NODE_DATA` allocation above 4 GiB, successful module
 loads, the userspace stress token, the `frost_supm_probe` pass token, and a
-login prompt. This checks firmware and Linux use of high physical memory on
+login prompt. CI accepts a clean exit or the expected timeout at login.
+Other exits, failure tokens and kernel panics fail the check even if the
+prompt appeared. The producer checks the extracted Debian banner and all
+six firmware, kernel, device-tree and initramfs files before upload.
+This checks firmware and Linux use of high physical memory on
 QEMU. It does not exercise FROST's RTL, DDR controller, or NIC traffic above
 4 GiB.
