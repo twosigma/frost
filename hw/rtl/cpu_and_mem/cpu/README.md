@@ -102,6 +102,10 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   Sequential fetch normally realigns at the last word of a 32-byte fetch
   line, supplying only `W` and stepping four bytes. Selected control-flow
   entries retain a complete first line to preserve useful instruction pairs.
+  When two executable words map to different memory tiers, the first
+  provider supplies only `W` even at a protected entry. F0 skips prediction
+  for this pair and steps four bytes. The other provider then serves `W+1`
+  as its leading word. The usual halfword carry joins a split instruction.
   The source PC's bare PMA class supplies a grouping hint, including under
   translation: in the uncached class, predicted returns keep a complete first
   line and other predicted branches, jumps, and calls keep a complete first line
@@ -188,7 +192,8 @@ hit), hold when neither an F0 launch nor a collapsed-lead accept fires,
 spanning-branch BTB target completion, F0 or collapsed-lead fast-BTB taken
 prediction, then the sequential next window: the current word address plus
 eight bytes, or plus four bytes for a short line-end window when the entry
-policy allows realignment. F1's sequential resteer advances by the width it actually consumed,
+policy allows realignment or the words use different ports. F1's sequential
+resteer advances by the width it actually consumed,
 including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
@@ -550,7 +555,10 @@ CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presen
 serves only the positional TestRIG fixture and component tests.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
-boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line
+boundary (`FETCH_LINE_BYTES`). A provider may fill or prefetch only its
+own tier. A BRAM-to-DDR crossing therefore uses the coherent instruction
+path for DDR after FENCE.I, even when the new bytes reside in a dirty L1D
+line. Within a tier, IF requests word 1 at protected entry-line
 crossings and for non-spanning F0 predictions that need it.
 Cached return recovery suppresses optional predicted-word waits. The provider
 captures this requirement with the owed virtual PC, physical word pair and

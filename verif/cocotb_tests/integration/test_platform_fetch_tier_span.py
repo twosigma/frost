@@ -65,10 +65,6 @@ PTE_CODE = (1 << 0) | (1 << 3) | (1 << 6)  # V | X | A
 PTE_RWX = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 6) | (1 << 7)
 
 
-class CrossTierFetchFaultError(AssertionError):
-    """A fetch window spanning BRAM and DDR raises a false instruction access fault."""
-
-
 def _pte(pa: int, flags: int) -> int:
     return ((pa >> 12) << 10) | flags
 
@@ -435,8 +431,7 @@ def _build_driver_and_cases() -> tuple[
     return image, cases
 
 
-# Fetch selects the word-0 provider for word 1, so soc_axi_slave refuses cross-tier reads.
-@cocotb.test(expect_error=CrossTierFetchFaultError)
+@cocotb.test()
 async def cross_tier_sv39_fetch(dut: Any) -> None:
     """Run all BRAM/DDR cross-tier fetch cases and the SoC L2 dirty-line variant."""
     image, cases = _build_driver_and_cases()
@@ -476,23 +471,15 @@ async def cross_tier_sv39_fetch(dut: Any) -> None:
         cursor += iters
         dut._log.info("%-12s -> %s", name, items)
 
-    for ctrl_name in ("ctrl_d2b", "ctrl_b2d"):
-        for cause, epc, _, a0 in results[ctrl_name]:
-            assert (cause, epc, a0) == (9, VA_A_NEXT + 4, 3), (
-                ctrl_name,
-                results[ctrl_name],
-            )
-
-    faults = {
-        name: items
-        for name, items in results.items()
-        if not name.startswith("ctrl_") and any(c == 1 for c, _, _, _ in items)
-    }
-    if faults:
-        raise CrossTierFetchFaultError(
-            f"Cross-tier fetches raised access faults: {faults}"
-        )
     for name, items in results.items():
-        if name != "l2_soc":
-            for cause, _, _, a0 in items:
-                assert (cause, a0) == (9, 3), (name, items)
+        # E2 starts at +0xffe, so ECALL follows at +2 on the second page.
+        # The dirty-line case patches the upper halfword to produce a0=2.
+        expected_epc = VA_A_NEXT + (2 if "e2" in name else 4)
+        expected_a0 = 3
+        if name == "l2_soc":
+            expected_epc, expected_a0 = 0x41002, 2
+        for cause, epc, tval, a0 in items:
+            assert (cause, epc, tval, a0) == (9, expected_epc, 0, expected_a0), (
+                name,
+                items,
+            )

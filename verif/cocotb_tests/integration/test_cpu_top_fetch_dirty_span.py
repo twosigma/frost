@@ -30,10 +30,6 @@ from encoders.instruction_encode import (
 )
 
 
-class StaleSpanFetchError(AssertionError):
-    """A BRAM-to-DDR straddle reads stale external DDR past FENCE.I."""
-
-
 def _write_pt_and_pages(system: System) -> None:
     """Install Sv39 mappings and initial external BRAM/DDR instruction bytes."""
     for addr, pte in (
@@ -122,8 +118,7 @@ async def _run_variant(
     )
 
 
-# BRAM-to-DDR straddle uses the uncached fetch port for word 1, missing dirty L1D data.
-@cocotb.test(expect_error=StaleSpanFetchError)
+@cocotb.test()
 async def bram_ddr_fence_i_dirty_span(dut: Any) -> None:
     """Compare sequential and straddling FENCE.I patches from BRAM into cached DDR."""
     ctrl_cause, ctrl_epc, _, ctrl_a0, ctrl_tx = await _run_variant(dut, straddle=False)
@@ -152,8 +147,5 @@ async def bram_ddr_fence_i_dirty_span(dut: Any) -> None:
     assert not any(
         kind == "write" and 0x80010000 <= addr < 0x80010040 for _, kind, addr, *_ in tx
     )
-    if a0 == 1 and uncached_ddr_fetch:
-        raise StaleSpanFetchError(
-            f"straddle observed stale a0=1 via uncached DDR fetch {uncached_ddr_fetch}"
-        )
+    assert not uncached_ddr_fetch
     assert a0 == 2

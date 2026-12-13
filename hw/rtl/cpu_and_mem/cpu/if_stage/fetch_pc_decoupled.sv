@@ -33,7 +33,7 @@
  *   arm 7: spanning-branch BTB target completion
  *   arm 8: F0 fast-BTB taken prediction
  *   arm 13: sequential next window: the word-aligned PC + 8, or + 4 from
- *           the last word of a FETCH_LINE_BYTES line when entry protection allows,
+ *           the last word of a FETCH_LINE_BYTES line on realignment or a tier change,
  *           so subsequent windows realign to 8 bytes
  *
  * Reset loads o_pc from i_boot_addr at the flop only.
@@ -77,6 +77,7 @@ module fetch_pc_decoupled #(
     input logic i_ex_redirect_protect = 1'b0,
     input logic i_pd_redirect_protect = 1'b0,
     input logic i_f0_launch,
+    input logic i_force_short,
     input logic i_f1_collapsed_accept,
 
     // F0 and collapsed-lead predicted-taken arms (with precomputed even dir indices)
@@ -131,13 +132,16 @@ module fetch_pc_decoupled #(
   (* max_fanout = 32 *) logic [EvenDirBits-1:0] pc_even_dir_idx_q;
 
   // Preserve complete windows through the first line of a protected control-flow
-  // run. Subsequent sequential crossings use word 0 only and step +4 from
+  // run unless word 1 needs a different memory port. Such crossings and
+  // subsequent sequential crossings use word 0 only and step +4 from
   // the last word, making the stream 8-byte aligned. Ordinary windows step
-  // +8. The run state holds across a stalled request and resets on redirects
+  // +8. A stalled tier change releases protection. The run resets on redirects
   // and predicted transfers, including a transfer back to the same PC.
   localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
   logic pc_short_window;
-  assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) && o_realign_allowed;
+  // A collapsed response consumes the width already armed on the stall.
+  assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) &&
+      (o_realign_allowed || (i_force_short && !i_f1_collapsed_accept));
   logic [XLEN-1:0] seq_next_pc;
   assign seq_next_pc = {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !pc_short_window, 2'b00};
 
@@ -330,10 +334,11 @@ module fetch_pc_decoupled #(
   // A collapsed-lead predicted transfer onto a fetch-line boundary clears
   // o_realign_allowed without an F1 request in flight; pulse cached retarget
   // so fetch_provider immediately reloads ask_need_word1_q for the new entry.
-  // Evaluated purely from registered collapsed/spanning metadata, off live BTB.
+  // Include a forced short ask sampled beside a collapsed transfer even
+  // when that transfer itself consumed a protected complete window.
   logic collapsed_boundary_retarget;
   assign collapsed_boundary_retarget = f0_step_qual && i_f1_collapsed_accept &&
-      o_realign_allowed && i_early_entry_protect &&
+      (o_realign_allowed || i_force_short) && i_early_entry_protect &&
       ((i_span_btb_fire && (&i_span_btb_target[LineOffsetBits-1:2])) ||
        (!i_span_btb_fire && i_collapsed_btb_taken &&
         (&i_collapsed_btb_target[LineOffsetBits-1:2])));
@@ -357,10 +362,10 @@ module fetch_pc_decoupled #(
         pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
         pc_even_btb_idx_q <= next_even_btb_idx;
         pc_even_dir_idx_q <= next_even_dir_idx;
-      end else if (i_any_redirect) begin
-        // An unrelated flush or stalled redirect clears any in-flight F1
-        // request without pulsing o_fetch_cached_retarget; drop boundary
-        // protection too so no held short ask is re-armed as complete.
+      end else if (i_any_redirect || i_force_short) begin
+        // A flush drops any in-flight request. A tier change may already
+        // have issued a short request. In both cases keep a held short
+        // window from being re-armed as complete on a later cycle.
         o_realign_allowed <= 1'b1;
       end
       o_tage_hist_push        <= pc_update_en && (npc_sel[7] || npc_sel[8]);

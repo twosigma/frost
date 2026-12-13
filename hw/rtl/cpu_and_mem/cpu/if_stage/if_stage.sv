@@ -224,7 +224,7 @@ module if_stage #(
   typedef struct packed {
     logic [XLEN-1:0] pc;
     logic [riscv_pkg::BpDirIdxBits-3:0] even_dir_idx;
-    // Permit word-0-only consumption at an unprotected boundary.
+    // Permit word 0 alone at an unprotected or cross-tier boundary.
     // A certified jump prediction can expand this request to a complete window.
     logic short_win;
     logic btb_strong;
@@ -750,18 +750,36 @@ module if_stage #(
   logic [XLEN-1:0] f0_btb_link;
   logic f0_btb_link_cached;
 
+  // A translated pair can cross from BRAM to DDR or back at a page
+  // boundary. Each provider owns only its own tier. Consume word 0 alone,
+  // then fetch word 1 as the leading word on its own port. Leave a fault
+  // on either word attached to the original request. Keep a stalled
+  // collapsed request's width until F1 can capture another translation.
+  logic f0_split_tier;
+  logic f0_short_window;
+  assign f0_split_tier = (&pc[11:2]) && fetch_pa_valid && !fetch_fault0_live && !o_fetch_fault1 &&
+      (!collapsed_armed_q || !f0_stop_fetch) &&
+      (riscv_pkg::pma_cached_ok(
+      XLEN'(fetch_pa0_live)
+  ) != riscv_pkg::pma_cached_ok(
+      XLEN'(fetch_pa1_live)
+  ));
+  assign f0_short_window = (&pc[$clog2(
+      FETCH_LINE_BYTES
+  )-1:2]) && (pc_realign_allowed || f0_split_tier);
+
   assign f0_span_fault_veto = span_btb_valid_q && !f1_cancel_span_raw && fetch_fault0_live;
   assign f0_span_btb_fire = span_btb_valid_q && !f1_cancel_span_raw && !fetch_fault0_live;
-  assign f0_pred_en = !i_disable_branch_prediction && !fetch_fault0_live &&
+  assign f0_pred_en = !i_disable_branch_prediction && !fetch_fault0_live && !f0_split_tier &&
       !f1_resteer_nopred_q && !ras_restore_pure_pop_q && !f0_span_btb_fire &&
       (i_fetch_translation_active || riscv_pkg::pma_fetch_ok(
       pc
   ));
   assign f0_btb_valid = f0_pred_en && btb_taken_raw;
-  // Keep protected entries complete. Other crossings request word 1 for
+  // Keep same-tier protected entries complete. Request word 1 for
   // a launched non-spanning prediction beyond word 0 unless cached return
   // recovery suppresses the optional wait.
-  assign o_fetch_need_word1 = (&pc[$clog2(
+  assign o_fetch_need_word1 = !f0_split_tier && (&pc[$clog2(
       FETCH_LINE_BYTES
   )-1:2]) && (!pc_realign_allowed ||
               (f0_pred_en && !(pc_is_cached && return_recovery_q) && btb_need_word1));
@@ -778,7 +796,7 @@ module if_stage #(
   assign f1_cancel_span_pc = f1_req_valid_q && i_instr_valid &&
       !f1_req_q.span_tail && f1_req_q.btb_taken && f1_req_q.btb_is_span && !f1_btb_ok;
   assign f0_span_btb_fire_pc = span_btb_valid_q && !f1_cancel_span_pc && !fetch_fault0_live;
-  assign f0_pred_en_pc = !i_disable_branch_prediction && !fetch_fault0_live &&
+  assign f0_pred_en_pc = !i_disable_branch_prediction && !fetch_fault0_live && !f0_split_tier &&
       !f1_resteer_nopred_q && !ras_restore_pure_pop_q && !f0_span_btb_fire_pc &&
       (i_fetch_translation_active || riscv_pkg::pma_fetch_ok(
       pc
@@ -840,6 +858,7 @@ module if_stage #(
       .i_ex_redirect_protect(ex_redirect_protect),
       .i_pd_redirect_protect(pd_redirect_protect),
       .i_f0_launch(f0_launch_raw),
+      .i_force_short(f0_split_tier),
       .i_f1_collapsed_accept(f1_collapsed_accept_raw),
       .i_span_btb_fire(f1_collapsed_accept_raw ? f1_collapsed_span_fire_raw : f0_span_btb_fire_pc),
       .i_span_btb_target(span_btb_pending_q.target),
@@ -872,7 +891,7 @@ module if_stage #(
   assign o_tage_fetch_path_bits = pc_tage_lookup[3:2];
 
   // ===========================================================================
-  // Instruction MMU (decoupled from PD/ID: fetch_pa_valid gates F0 launch only)
+  // Instruction MMU (decoupled from PD/ID, also selects the F0 window width)
   // ===========================================================================
   logic immu_line_after_ok;
   immu #(
@@ -1911,9 +1930,7 @@ module if_stage #(
     end else if (f1_req_data_we) begin
       f1_start_off_q <= pc[1];
       f1_req_q.span_veto <= f0_span_fault_veto;
-      f1_req_q.btb_veto <= f0_span_fault_veto || (&pc[$clog2(
-          FETCH_LINE_BYTES
-      )-1:2] && pc_realign_allowed &&
+      f1_req_q.btb_veto <= f0_span_fault_veto || (f0_short_window &&
           (btb_taken_pos[1] || (btb_taken_pos == 2'd1 && !btb_compressed)));
       f1_req_q.span_tail <= i_instr_valid && f0_span_btb_fire;
       f1_req_q.btb_taken <= f0_btb_valid;
@@ -1927,7 +1944,7 @@ module if_stage #(
   always_ff @(posedge i_clk) begin
     if (f1_req_data_we) begin
       f1_req_q.pc               <= pc;
-      f1_req_q.short_win        <= (&pc[$clog2(FETCH_LINE_BYTES)-1:2]) && pc_realign_allowed;
+      f1_req_q.short_win        <= f0_short_window;
       f1_req_q.even_dir_idx     <= pc_even_dir_idx;
       f1_req_q.btb_is_jump      <= btb_is_jump;
       f1_req_q.btb_strong       <= btb_strong;
@@ -3198,6 +3215,18 @@ module if_stage #(
   always_ff @(posedge i_clk) begin
     f_width_past_valid <= 1'b1;
     if (f_width_past_valid && !i_pipeline_ctrl.reset) begin
+      if ($past(
+              !i_pipeline_ctrl.reset && f1_req_data_we && (&pc[11:2]) &&
+                !fetch_fault0_live && !o_fetch_fault1 &&
+                (riscv_pkg::pma_cached_ok(
+                  XLEN'(fetch_pa0_live)
+              ) != riscv_pkg::pma_cached_ok(
+                  XLEN'(fetch_pa1_live)
+              ))
+          )) begin
+        p_width_cross_tier_short :
+        assert (f1_req_q.short_win && !f1_req_q.btb_taken && !$past(o_fetch_need_word1));
+      end
       if (f1_push_valid && !any_redirect) begin
         p_width_push_range : assert (f1_push_count > 0 && f1_push_count <= (f1_start_off ? 3 : 4));
         p_width_short_excludes_word1 :

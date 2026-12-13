@@ -36,8 +36,9 @@
  * steering advances through ordinary progress; an unresolved ask follows the
  * live translation sample.
  *
- * Each slot has one fill engine. The window's two lines can fill concurrently;
- * a non-straddling window may prefetch the following line. A straddling
+ * Each slot has one fill engine. Two lines in this tier can fill concurrently.
+ * A word in another tier is fetched by its owner as the next leading word.
+ * A non-straddling window may prefetch the following line. A straddling
  * window can publish on word 0 alone when the request permits realignment.
  * Complete entry or predicted windows require word 1 as well. The registered
  * word-1 certificate lets F1 retain a complete prediction when both words
@@ -611,7 +612,7 @@ module fetch_provider #(
   // requirement follows the same live/held selection as both physical words.
   // Independently report word-1 availability with the response so IF can
   // retain a predicted window when both words are already resident.
-  // Prefetch still requests the next line for a straddling window.
+  // A straddling window may prefetch the next line within this tier.
   localparam int unsigned RealignOffsetBits = $clog2(FETCH_LINE_BYTES);
   logic window_ready;
   logic window_fault0, window_fault1;
@@ -733,7 +734,7 @@ module fetch_provider #(
   // Miss engines: one fill in flight per slot (window line + following line)
   // ===========================================================================
   // Each parity can fill concurrently from the registered request. A
-  // straddle uses word 1's physical line, including across pages. Otherwise
+  // straddle uses word 1's physical line only within this tier. Otherwise
   // prefetch uses the next physical line only with i_line_after_ok.
   // The two lines have opposite parity because each page has an even number
   // of lines. Candidate selection trails a new request by one cycle.
@@ -762,14 +763,17 @@ module fetch_provider #(
   logic [1:0] cand_fetchable;
   always_comb begin
     for (int p = 0; p < 2; p++) begin
+      logic [riscv_pkg::XLEN-1:0] line_addr;
+      line_addr = riscv_pkg::XLEN'({cand_line_q[p], {OffsetBits{1'b0}}});
       cand_is_line0[p] = (fill_line0[0] == 1'(p));
       cand_line[p] = cand_line_q[p];
       if (cand_is_line0[p]) begin
         cand_fetchable[p] = !ask_fault0_q;
       end else begin
-        cand_fetchable[p] = !ask_fault0_q && (fill_straddle ? !ask_fault1_q :
-            (ask_after_ok_q && riscv_pkg::pma_fetch_ok(
-            riscv_pkg::XLEN'({cand_line_q[p], {OffsetBits{1'b0}}}))));
+        cand_fetchable[p] = !ask_fault0_q &&
+            (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(line_addr)) &&
+            (fill_straddle ? !ask_fault1_q :
+             (ask_after_ok_q && riscv_pkg::pma_fetch_ok(line_addr)));
       end
       // Include validity in the tag comparison, for timing.
       cand_present[p] = DIRECT_LOOKUP ?
@@ -1610,6 +1614,14 @@ module fetch_provider #(
     end else if (i_pc != f_pair_refresh_pc_q) f_pair_refresh_seen_q <= 1'b0;
 
     if (f_pair_past_valid && !i_rst) begin
+      // Check every pending line, including speculative and borrowed fills.
+      p_pair_leading_line : assert (cand_line_q[fill_line0[0]] == fill_line0);
+      p_pair_fill0_owner :
+      assert (!fill_busy_q[0] || (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(
+          riscv_pkg::XLEN'({fill_line_q[0], {OffsetBits{1'b0}}}))));
+      p_pair_fill1_owner :
+      assert (!fill_busy_q[1] || (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(
+          riscv_pkg::XLEN'({fill_line_q[1], {OffsetBits{1'b0}}}))));
       p_pair_owed_identity : assert (ask_q == f_pair_pa_pc_q);
       p_pair_owed_width : assert (ask_need_word1_q == f_pair_owed_need1_q);
       p_pair_selected_width :
