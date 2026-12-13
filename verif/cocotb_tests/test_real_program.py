@@ -6175,7 +6175,7 @@ async def test_real_program(dut: Any) -> None:
 # The standalone tile exposes both fetch IDs. Drive its AXI port so a single
 # response can fail or wait independently of the page-table walks.
 if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
-    from cocotb_tests.integration.test_cpu_top import System, addi, csr
+    from cocotb_tests.integration.test_cpu_top import System, addi, csr, store
     from encoders.instruction_encode import enc_b, enc_i, enc_lui, enc_r
 
     P = 0x40FFE
@@ -6183,41 +6183,49 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
     P_LINE = 0x12FE0
     Q_LINE = 0x16000
     HANDLER = 0x2000
+    DATA = 0x80008000
     MRET = 0x30200073
 
-    def _split_program(dut: Any, entry: int) -> System:
+    def _split_program(
+        dut: Any, entry: int, low: int = 0x0293, *, page_fault: bool = False
+    ) -> System:
         """Enter S at entry with Sv39 RX code and M traps."""
         s = System(dut)
         # Root, middle and leaf tables in cached DDR. Set A/D in advance.
         s.program([(0x80002 << 10) | 1], 0x80001000)
         s.program([(0x80003 << 10) | 1], 0x80002000)
         s.program([(0x12 << 10) | 0x4B], 0x80003000 + 8 * (P >> 12))
-        s.program([(0x16 << 10) | 0x4B], 0x80003000 + 8 * (Q >> 12))
-        # ADDI t0,zero,1 across two noncontiguous physical pages.
-        s.program([0x0293], P_LINE + 30)
-        s.program([0x0010], Q_LINE)
-        s.program([0x6F], HANDLER)
-        s.program(
-            [
-                enc_lui(5, HANDLER >> 12),
-                csr(0, 5, 0x305),  # mtvec
-                csr(0, 0, 0x302),  # medeleg
-                addi(5, 0, 1),
-                enc_i(63, 5, 1, 5),  # Sv39
-                enc_lui(6, 0x80),
-                addi(6, 6, 1),  # root PPN
-                enc_r(0, 6, 5, 6, 5),
-                csr(0, 5, 0x180),
-                0x12000073,  # or, satp, sfence.vma
-                addi(5, 0, 1),
-                enc_i(11, 5, 1, 5),
-                csr(0, 5, 0x300),  # MPP=S
-                enc_lui(5, (entry + 2048) >> 12),
-                addi(5, 5, entry),
-                csr(0, 5, 0x341),  # mepc
-                MRET,
-            ]
-        )
+        if page_fault:
+            s.program([((DATA >> 12) << 10) | 0xC7], 0x80003000 + 8 * 0x50)
+            s.program([store(0, 6, 0, 3)], P_LINE + 26)  # SD at P-4
+        else:
+            # ADDI t0,zero,1 across two noncontiguous physical pages.
+            s.program([(0x16 << 10) | 0x4B], 0x80003000 + 8 * (Q >> 12))
+            s.program([0x0010], Q_LINE)
+        s.program([low], P_LINE + 30)
+        s.program([MRET if page_fault else 0x6F], HANDLER)
+        boot = [
+            enc_lui(5, HANDLER >> 12),
+            csr(0, 5, 0x305),  # mtvec
+            csr(0, 0, 0x302),  # medeleg
+            addi(5, 0, 1),
+            enc_i(63, 5, 1, 5),  # Sv39
+            enc_lui(6, 0x80),
+            addi(6, 6, 1),  # root PPN
+            enc_r(0, 6, 5, 6, 5),
+            csr(0, 5, 0x180),
+            0x12000073,  # or, satp, sfence.vma
+            addi(5, 0, 1),
+            enc_i(11, 5, 1, 5),
+            csr(0, 5, 0x300),  # MPP=S
+            enc_lui(5, (entry + 2048) >> 12),
+            addi(5, 5, entry),
+            csr(0, 5, 0x341),  # mepc
+        ]
+        if page_fault:
+            # Enable only MTIE and point x6 at the cached store page.
+            boot.extend([addi(5, 0, 128), csr(0, 5, 0x304), enc_lui(6, 0x50)])
+        s.program([*boot, MRET])
         return s
 
     def _save(cpu: Any) -> tuple[int, int, int] | None:
@@ -6355,3 +6363,136 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
     async def split_fetch_branch_error(dut: Any) -> None:
         """Require one access fault when branch recovery requests both words."""
         await _early_error(dut, branch=True)
+
+    class _FaultShieldError(Exception):
+        """The AMO bit on a fetch fault prevents the armed timer take."""
+
+    # The 0x202f fetch fault sets the head AMO shield without an atomic launch.
+    @cocotb.test(expect_error=_FaultShieldError)
+    async def split_fetch_interrupt(dut: Any) -> None:
+        """Compare an armed timer with a pending page fault at the same drain edge."""
+        timer = (MCAUSE_INTERRUPT_BIT | 7, P, 0)
+        fault = (12, P, Q)
+        control = None
+        for low in (0x0013, 0x202F):
+            s = _split_program(dut, P - 4, low, page_fault=True)
+            s.read_delays[DATA] = 32
+            await s.reset()
+            dut.i_disable_branch_prediction.value = 1
+            cpu = dut.hart.cpu_inst
+            t = cpu.trap_unit_inst
+            packet = _PackedStruct(
+                cpu.decoded_packet, ID_TO_EX_FIELDS, "decoded_packet"
+            )
+            decoded_amo = None
+            pending = armed = refill = 0
+            store_retired = took_timer = returned = False
+            for _ in range(1500):
+                await s.step()
+                assert not cpu.u_tomasulo.u_lq.amo_launch.value
+                assert not (
+                    cpu.coherent_atomic_active.value or cpu.amo_mem_write_en.value
+                )
+                retired = s.committed_pcs()
+                assert P not in retired
+                store_retired |= P - 4 in retired
+                returned |= took_timer and bool(cpu.mret_taken.value)
+                v = int(packet.handle.value)
+                if packet.field(v, "is_real") and packet.field(v, "is_fetch_fault"):
+                    assert packet.field(v, "program_counter") == P
+                    assert packet.field(v, "is_fetch_fault_page")
+                    assert packet.field(v, "instruction") & 0xFFFF == low
+                    decoded_amo = packet.field(v, "is_amo_instruction")
+                    cocotb.log.info(
+                        "c%d low=%#06x fault decode AMO=%d", s.cycle, low, decoded_amo
+                    )
+                if t.exception_pending.value and not pending:
+                    assert store_retired and decoded_amo is not None
+                    assert (
+                        int(cpu.csr_priv.value) == 1
+                        and cpu.csr_fetch_translation_active.value
+                    )
+                    assert int(cpu.csr_mie.value) == 1 << 7
+                    assert not (int(cpu.csr_medeleg.value) & (1 << 12))
+                    assert not (t.i_sq_committed_empty.value or t.m_take_armed_q.value)
+                    pending = s.cycle
+                    dut.i_interrupts.value = 2  # MTIP
+                if t.m_take_armed_q.value and not armed:
+                    assert pending and not t.i_sq_committed_empty.value
+                    armed = s.cycle
+                if s.accepted_read and s.accepted_read[0] == DATA:
+                    # The store miss cannot drain until its line comes back.
+                    assert armed and not t.i_sq_committed_empty.value
+                    refill = s.cycle
+
+                trap = _save(cpu)
+                if pending and not took_timer:
+                    assert t.exception_pending.value and cpu.head_valid.value
+                    assert int(cpu.rob_trap_pc.value) == P
+                    assert (
+                        int(t.exception_cause_q.value),
+                        int(t.exception_pc_q.value),
+                        int(t.exception_tval_q.value),
+                    ) == fault
+                    if t.i_sq_committed_empty.value:
+                        assert (
+                            trap
+                            and refill
+                            and t.m_take_armed_q.value
+                            and t.m_int_eligible.value
+                        )
+                        assert not (
+                            t.i_device_read_at_head.value
+                            or t.i_csr_irq_update.value
+                            or t.i_pipeline_stall.value
+                            or cpu.ma_shield.value
+                            or cpu.vec_head_shield.value
+                        )
+                        # No Device transaction or other source of deferral.
+                        assert all(tx[4] != 0 for tx in s.transactions)
+                        timing = (pending, armed, refill, s.cycle)
+                        shield = (
+                            decoded_amo,
+                            int(cpu.rob_head_is_amo.value),
+                            int(cpu.amo_at_head_shield_q.value),
+                            int(cpu.trap_amo_shield.value),
+                        )
+                        cocotb.log.info(
+                            "low=%#06x pending/armed/refill/drained=%s AMO decode/head/registered/shield=%s",
+                            low,
+                            timing,
+                            shield,
+                        )
+                        if low == 0x0013:
+                            assert shield == (0, 0, 0, 0)
+                            control = timing
+                        else:
+                            assert timing == control
+                if trap:
+                    cocotb.log.info(
+                        "c%d save cause=%#x epc=%#x tval=%#x", s.cycle, *trap
+                    )
+                    assert pending and t.i_sq_committed_empty.value
+                    await s.step()
+                    assert P not in s.committed_pcs()
+                    csrs = cpu.csr_file_inst
+                    assert (
+                        int(csrs.mcause.value),
+                        int(csrs.mepc.value),
+                        int(csrs.mtval.value),
+                    ) == trap
+                    dut.i_interrupts.value = 0
+                    if took_timer:
+                        assert returned and trap == fault
+                        break
+                    if trap == fault:
+                        assert low == 0x202F and shield == (1, 1, 1, 1)
+                        raise _FaultShieldError(
+                            "Only the AMO low half makes the page fault precede MTIP"
+                        )
+                    assert trap == timer
+                    took_timer = True
+            else:
+                raise AssertionError(
+                    f"split fetch timeout {low=:#x} {pending=} {armed=} {refill=}"
+                )

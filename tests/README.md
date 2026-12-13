@@ -734,8 +734,12 @@ Zicbom, CBO.ZERO and MMIO stores.
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
 of `cpu_top` with Normal read caching enabled. They return a second-page
 fetch error before the first page completes and compare a short MRET window
-with a full window after a mispredicted branch. The short window currently
-retries the failed read and retires the split instruction (expected failure).
+with a full window after a mispredicted branch. After the short window the
+provider currently retries and the hart retires the split instruction
+(expected failure). With an invalid second page, `split_fetch_interrupt`
+raises MTIP while an older store drains. Both low halfwords should allow
+the timer first. Only `0x202f` currently raises the AMO shield and lets the
+page fault go first (expected failure).
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
