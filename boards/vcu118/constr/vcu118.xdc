@@ -283,14 +283,18 @@ set freerun_clk [get_clocks -of_objects [get_pins u_clock_gen/u_bufg_freerun_150
 set gty_channel [get_cells -quiet -hierarchical -filter {REF_NAME == GTYE4_CHANNEL && NAME =~ "u_nic_gty/*"}]
 set nic_tx_clk [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $gty_channel -filter {REF_PIN_NAME == TXUSRCLK2}]]
 set nic_rx_clk [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $gty_channel -filter {REF_PIN_NAME == RXUSRCLK2}]]
-set pcs_clk [get_clocks -of_objects [get_pins {u_eth1g/u_loop_125_sync/stage_q_reg[0][0]/C}]]
+set pcs_clk [get_clocks -quiet -of_objects [get_pins -quiet {u_eth1g/u_loop_125_sync/stage_q_reg[0][0]/C}]]
 
 # USER3 and USER4 share a TAP with the USER1 hub. Time both falling-edge
 # TDO paths at the VU9P limit of 20 MHz (DS923). As on X3, req/ack toggle
 # synchronizers get 0.8 of the faster period. Held data cannot be sampled
 # until at least two destination periods after launch, so allow 1.5.
-set tck_pins [get_pins {u_frost_subsystem/bscan_dtmcs/INTERNAL_TCK u_frost_subsystem/bscan_dmi/INTERNAL_TCK}]
-expr {[get_clocks -quiet -of_objects $tck_pins] eq "" ?
+set dtmcs_tck [get_pins u_frost_subsystem/bscan_dtmcs/INTERNAL_TCK]
+set dmi_tck [get_pins u_frost_subsystem/bscan_dmi/INTERNAL_TCK]
+set tck_pins [list $dtmcs_tck $dmi_tck]
+expr {[get_clocks -quiet -of_objects $dtmcs_tck] ne "cpu_dtm_tck" ||
+      [get_clocks -quiet -of_objects $dmi_tck] ne "cpu_dtm_tck" ||
+      [get_property PERIOD [get_clocks cpu_dtm_tck]] > 50.0 ?
       [create_clock -period 50.0 -name cpu_dtm_tck $tck_pins] : ""}
 set tck [get_clocks -of_objects $tck_pins]
 set fast_period [expr {min([get_property PERIOD $core_clk], [get_property PERIOD $tck])}]
@@ -370,9 +374,14 @@ set_max_delay -datapath_only $jtag_skew -from $hub_clk -to [get_pins -hierarchic
 # CPU/4 diagnostic, PHY control and 125 MHz PAUSE paths fully timed.
 set nic_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" &&
     (NAME =~ "*nic_mac/u_cdc/*" || NAME =~ "*nic_mac/u_mac/fault_sync/*" ||
+     NAME =~ "*nic/u_phy_status_sync/stage_q_reg[0][1]/D" ||
+     NAME =~ "*nic/u_phy_status_sync/stage_q_reg[0][2]/D" ||
      NAME =~ "u_nic_gty/u_supervisor/*")}]
+# CPU reset restarts the MMCM while the SYSCLK1 divide-by-two keeps
+# running. Only bound the first sample in each direction across these
+# two trees. The CPU and CPU/4 outputs of the MMCM stay timed together.
 set_max_delay -datapath_only 3.0 -from $core_clk -to [filter $nic_levels {
-    NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" ||
+    NAME =~ "*/u_core_sync/*" || NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" ||
     NAME =~ "*/u_rx_limit/sync_request/*" || NAME =~ "*/u_mac_rx_mbx/sync_request/*" ||
     NAME =~ "*/u_tx_cfg_mbx/sync_request/*"}]
 set_max_delay -datapath_only 3.0 -from $nic_tx_clk -to [filter $nic_levels {
@@ -385,8 +394,8 @@ set_max_delay -datapath_only 3.0 -from $nic_rx_clk -to [filter $nic_levels {
     NAME =~ "*/u_rx_rst_to_tx/*" || NAME =~ "*/fault_sync/*" || NAME =~ "*/u_pause_lvl_sync/*" ||
     NAME =~ "*/u_pause_ev_mbx/sync_request/*" || NAME =~ "*/u_rx_limit/sync_acknowledge/*" ||
     NAME =~ "*/u_mac_rx_mbx/sync_acknowledge/*"}]
-# CPU and freerun are both derived from SYSCLK1. Keep their relationship.
-set_max_delay -datapath_only 3.0 -from $freerun_clk -to [filter $nic_levels {NAME =~ "*/u_permit_sync/*"}]
+set_max_delay -datapath_only 3.0 -from $freerun_clk -to [filter $nic_levels {
+    NAME =~ "*/u_permit_sync/*" || NAME =~ "*/u_clk_ok_sync/*" || NAME =~ "*nic/u_phy_status_sync/*"}]
 # Only QPLL0LOCK and GTPOWERGOOD lack a launch clock. RXRESETDONE is bit 0.
 set_false_path -to [filter $nic_levels {
     NAME =~ "*/u_gt_sync/stage_q_reg[0][1]/D" || NAME =~ "*/u_gt_sync/stage_q_reg[0][2]/D"}]
@@ -396,7 +405,7 @@ set_false_path -to [filter $nic_levels {
 set gmii_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" &&
     (NAME =~ "*nic_1g_mac/*" || NAME =~ "*nic_1g/u_phy_status_sync/*")}]
 set_max_delay -datapath_only 3.0 -from $core_clk -to [filter $gmii_levels {
-    NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" || NAME =~ "*/gen_raw_loopback.u_loop_sync/*" ||
+    NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" ||
     NAME =~ "*/u_rx_limit/sync_request/*" || NAME =~ "*/u_mac_rx_mbx/sync_request/*" ||
     NAME =~ "*/u_tx_cfg_mbx/sync_request/*"}]
 # The 1G MAC ties high BER (bit 1) and remote fault (bit 3) low.

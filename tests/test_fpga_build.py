@@ -3186,7 +3186,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/constr/vcu118.xdc").read_bytes()
         ).hexdigest()
-        == "1a18bbe483d8f1603398a44af57e8ff3fdd8c24dd5517784ae511eb0cde50a87"
+        == "dc9298984aaac4cc81dda60405d0c2059d3fb95b8b3864a218ed2434cf15d1b0"
     )
     assert (
         hashlib.sha256(
