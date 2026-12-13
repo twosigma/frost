@@ -354,6 +354,7 @@
     "tomasulo_wrapper_axi": 149,
     "tomasulo_wrapper_no_early_load": 157,
     "tomasulo_wrapper_probe_launch": 155,
+    "tomasulo_wrapper_shared_link": 144,
     "tomasulo_wrapper_split_rs": 144,
     "tomasulo_wrapper_wbuf": 256,
     "trap_unit": 17,
@@ -652,7 +653,7 @@
   },
   "shard_planned_seconds": {
     "Unit Tests A": 9776,
-    "Unit Tests B": 9648,
+    "Unit Tests B": 9749,
     "Unit Tests C": 8962,
     "Unit Tests D": 4710,
     "Unit Tests E": 8036

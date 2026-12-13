@@ -7564,6 +7564,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GENABLE_DISPATCH_DONE_REPAIR=1",
         ),
     ),
+    "tomasulo_wrapper_shared_link": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="CDB delivery and shared JAL link storage across ROB tag reuse",
+        extra_env=(
+            ("FROST_TEST_SHARED_LINK", "1"),
+            (
+                "COCOTB_TEST_FILTER",
+                "(test_cdb_exactly_once_wrap_and_reuse|test_rob_reuse_after_flush_cdb_drain)$",
+            ),
+        ),
+        verilator_extra_args=(
+            "-GSPLIT_RS_DISPATCH=1",
+            "-GENABLE_DISPATCH_DONE_REPAIR=1",
+            "-GROB_SHARED_LINK_BANK=1",
+        ),
+    ),
     # Directed machine-mode trap/interrupt tests on the cpu_tb harness, which
     # feeds one instruction per ready cycle into the cpu_ooo core. Pytest
     # collects this entry so CI notices when the cpu_tb harness breaks.
@@ -8222,6 +8239,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "tomasulo_load_wakeup",
         "tomasulo_wrapper",
         "tomasulo_wrapper_axi",
+        "tomasulo_wrapper_shared_link",
         "trap_unit",
         "vec_clmul_lane",
         "vec_engine_v128",

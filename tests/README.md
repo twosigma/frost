@@ -722,6 +722,10 @@ record, and `coremark_profile` runs CoreMark with the profiling counters.
 The `rob_link_value_ram` and `rob_link_value_ram_onehot` benches compare
 shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
+`tomasulo_wrapper_shared_link` adds the CPU's shared link bank to the
+`tomasulo_wrapper_split_rs` configuration. It checks both CDB lanes when
+held ALU results span a tag wrap, then checks JAL link repair and retirement
+after early recovery, a full flush and recovery at branch retirement.
 
 `store_wbuf` checks merging, byte ordering and load forwarding while two
 drains can await delayed completions. Its two merge-rate benchmarks keep
@@ -3985,7 +3989,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 439 benches, with 228 in A, 193 in B, 13 in C, two in D
+The five jobs run 440 benches, with 228 in A, 194 in B, 13 in C, two in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases
@@ -4004,7 +4008,9 @@ than the observed overhead in any of the six jobs. The new
 `fetch_parcel_queue` bench has an initial
 allowance of 60 seconds, pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
-of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
+of 27.4, 36.2 and 41.5 seconds. The shared-link wrapper uses the 144-second
+split-RS wrapper allowance.
+The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also
 pending hosted measurements. The table shows earlier shard plans. The
