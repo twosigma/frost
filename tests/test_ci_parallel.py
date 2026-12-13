@@ -95,14 +95,24 @@ def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
     tmp_path: Path,
 ) -> None:
     """Every collected node runs once across workers, and any failure returns non-zero."""
+    # Workers enter the test body after claiming a node. The queue directory
+    # gives each invocation of the runner a fresh set of markers.
     suite = tmp_path / "test_sample_par.py"
     suite.write_text(
         "import os\n"
         "import time\n"
+        "from pathlib import Path\n\n"
         "import pytest\n\n"
         "@pytest.mark.parametrize('idx', [0, 1, 2, 3, 4, 5])\n"
         "def test_case(idx: int) -> None:\n"
-        "    time.sleep(0.05)\n"
+        "    queue_dir = Path(os.environ['FROST_PARALLEL_QUEUE_DIR'])\n"
+        "    worker = os.environ['FROST_PARALLEL_WORKER_ID']\n"
+        "    (queue_dir / f'claimed-{worker}').touch()\n"
+        "    deadline = time.monotonic() + 60\n"
+        "    while len(list(queue_dir.glob('claimed-*'))) < 2:\n"
+        "        if time.monotonic() >= deadline:\n"
+        "            pytest.fail('timed out waiting for a second worker to claim a node')\n"
+        "        time.sleep(0.01)\n"
         "    if idx == int(os.environ.get('FAIL_IDX', '-1')):\n"
         "        assert False, 'injected failure'\n"
     )
