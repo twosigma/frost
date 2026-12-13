@@ -402,10 +402,13 @@ set_false_path -to [filter $nic_levels {
 
 # clk125_out drives both 1G directions. In particular, only PCS launches
 # into the mixed clk_ok and PHY status logic are asynchronous to the CPU.
+# soc_top enables raw loopback on the 1G MAC independently of the 10G
+# RAW_LOOPBACK parameter. Its CPU control crosses into the 125 MHz domain.
 set gmii_levels [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0][*]/D" &&
     (NAME =~ "*nic_1g_mac/*" || NAME =~ "*nic_1g/u_phy_status_sync/*")}]
 set_max_delay -datapath_only 3.0 -from $core_clk -to [filter $gmii_levels {
     NAME =~ "*/sync_gen/*" || NAME =~ "*/u_desc_starved_sync/*" ||
+    NAME =~ "*nic_1g_mac/gen_raw_loopback.u_loop_sync/stage_q_reg[0][0]/D" ||
     NAME =~ "*/u_rx_limit/sync_request/*" || NAME =~ "*/u_mac_rx_mbx/sync_request/*" ||
     NAME =~ "*/u_tx_cfg_mbx/sync_request/*"}]
 # The 1G MAC ties high BER (bit 1) and remote fault (bit 3) low.
