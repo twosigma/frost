@@ -730,7 +730,13 @@ next-cycle acknowledgements for comparable drain counts.
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
 Zicbom, CBO.ZERO and MMIO stores.
-`cpu_top_writethrough` checks device-read acceptance at the router.
+`cpu_top_writethrough` checks device-read acceptance at the router. Its
+`wfi_wake_before_*` tests wake a waiting WFI with a machine timer interrupt.
+The handler must see the queued ADDI, SC.D or AMOADD.D as the resume PC,
+with its destination register and memory still unchanged. The same bench
+enables a pending supervisor software interrupt ahead of SC.D and AMOADD.D
+while an older store drains. A timer interrupt during an AMOADD.D refill
+must wait for the atomic to retire and observe exactly one update.
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`

@@ -6628,11 +6628,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_top_writethrough": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top,"
-            "cocotb_tests.integration.test_cpu_top_writethrough"
+            "cocotb_tests.integration.test_cpu_top_writethrough,"
+            "cocotb_tests.integration.test_cpu_top_interrupts"
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
-        "buffered stores, fences, reset and precise atomic errors",
+        "buffered stores, fences, reset, precise atomic errors and interrupt entry "
+        "around WFI and atomics",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",
