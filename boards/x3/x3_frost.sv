@@ -250,12 +250,23 @@ module x3_frost #(
   logic [L2LineBytes-1:0] ddr_axi_wstrb;
   logic [4:0] ddr_axi_awid, ddr_axi_arid, ddr_axi_bid, ddr_axi_rid;
 
-  // SmartConnect spans the CPU, CPU/4 and DDR UI clock domains. After
-  // lock returns, overlap reset for 16 edges of its slowest clock (CPU/4).
-  // Loss of lock must clear the entire hold even if both CPU clocks stop.
-  (* ASYNC_REG = "TRUE" *) logic [15:0] ddr_hold_q = '0;
+  // Release the controller independently of its UI reset. Feeding the UI
+  // reset back to sys_reset would keep the controller in reset at startup.
+  (* ASYNC_REG = "TRUE" *) logic [15:0] controller_hold_q = '0;
   always_ff @(posedge divided_clock_by_4 or negedge cpu_clock_locked) begin
-    if (!cpu_clock_locked) ddr_hold_q <= '0;
+    if (!cpu_clock_locked) controller_hold_q <= '0;
+    else controller_hold_q <= {controller_hold_q[14:0], 1'b1};
+  end
+
+  // A UI reset can discard a pending write or ECC read even with CPU lock
+  // high. These two sources drive only the asynchronous clear pins of the
+  // hold register. Overlap the masters and SmartConnect for 16 returning
+  // edges of their slowest clock (CPU/4) after both sources clear.
+  logic ddr_ui_reset;
+  wire fabric_reset_request = !controller_hold_q[15] || ddr_ui_reset;
+  (* ASYNC_REG = "TRUE" *) logic [15:0] ddr_hold_q = '0;
+  always_ff @(posedge divided_clock_by_4 or posedge fabric_reset_request) begin
+    if (fabric_reset_request) ddr_hold_q <= '0;
     else ddr_hold_q <= {ddr_hold_q[14:0], 1'b1};
   end
 
@@ -414,13 +425,14 @@ module x3_frost #(
   // a SmartConnect whose S00 is the FROST bridge below (its write channels
   // through the mux above), whose S01 is the JTAG DDR-image loader and whose
   // S02 (ECC_AXI) is the ECC reader.
-  // The controller shares the lock-loss hold with the interconnect.
+  // Its AXI reset returns on ui_reset independently of calibration.
   ddr_subsys_wrapper ddr_subsystem (
       .cpu_clk(main_clock),
       .jtag_clk(divided_clock_by_4),
       .default_300mhz_clk0_clk_p(default_300mhz_clk0_clk_p),
       .default_300mhz_clk0_clk_n(default_300mhz_clk0_clk_n),
-      .sys_reset(!ddr_hold_q[15]),
+      .sys_reset(!controller_hold_q[15]),
+      .ui_reset(ddr_ui_reset),
       .cpu_aresetn(cpu_side_aresetn),
       .jtag_aresetn(jtag_aresetn_synchronizer[1]),
       .mem_ok(mem_ok),

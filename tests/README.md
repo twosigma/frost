@@ -3427,10 +3427,13 @@ and restart clocks with pending writes and ECC reads, check the resets
 and AXI offers at the interconnect, and test recalibration. The X3 peer
 shortens the poll interval to 16 cycles. A passive copy of the subsystem's
 programming reset flops checks the first uninterrupted reset interval.
-The models can withdraw calibration and discard pending replies.
-They test the board's response if this happens
-and make no prediction about generated DDR IP. Expected failures match
-specific reset or polling violations. Missing setup and timeouts fail the run.
+Both boards require 20 good CPU clocks after the last sampled calibration
+drop. X3 also checks at least 16 overlapping CPU/4 reset edges, loss of a
+pending ECC read on a controller UI reset and a delayed reply through
+calibration loss alone. A separate negative control discards accepted sweep
+work without signaling reset and verifies that the CPU stays held. The
+models exercise these inputs independently of the generated IP. Missing
+setup, early releases and timeouts fail the run.
 
 `frost_reset_release` checks the reset pipelines in FROST. Its explicit
 external-DDR variants `frost_reset_release_x3` and

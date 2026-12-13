@@ -54,16 +54,24 @@ a partial-word write would make the controller read the uninitialized rest of
 the word to recompute ECC. Loss of CPU clock lock asserts reset even when
 the clocks stop. It clears the calibration samples and holds the transport,
 initializer, ECC reader and both requesters in reset across clock restart.
-The initializer and reader discard pending requests as soon as reset
-asserts. The controller and SmartConnect share a hold of at least 16
-returning CPU/4 edges. SmartConnect and its CPU-side masters then leave
-reset together on the CPU clock.
+
+The DDR controller leaves system reset after 16 CPU/4 edges with clock
+lock. Its independent UI reset also asserts the controller's AXI reset and
+can discard accepted requests. Either reset immediately clears the
+initializer, ECC reader and DDR loader and holds the CPU and SmartConnect
+in reset. SmartConnect and its CPU-side masters leave reset together on
+the CPU clock after both sources have been clear for 16 CPU/4 edges.
+The UI reset never feeds back to the controller's system reset.
+
 After fresh calibration the initializer starts over at offset zero. The DDR
 loader leaves reset two CPU/4 edges after initialization completes. The CPU
 requires 20 consecutive clocks with initialization complete and synchronized
 calibration high, spanning at least five CPU/4 edges. Even one low sample
 restarts that hold. Calibration loss alone after initialization leaves
-the DDR loader released. Check for ECC errors with
+the DDR loader released. It preserves the completed sweep and outstanding
+AXI transactions, including any ECC read awaiting its response. A controller
+AXI reset restarts polling at ECC_ON_OFF after the new sweep. Check for
+ECC errors with
 `fpga/ddr_ecc/ddr_ecc_status.py`.
 
 Once initialization is done, `x3_ecc_reader` polls the ECC registers.

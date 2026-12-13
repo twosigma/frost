@@ -129,7 +129,7 @@ class X3Board:
         self.jaw = self.jw = False
 
     async def calibration(self, ready: bool, *, lose_pending: bool = False) -> None:
-        """Optionally model a controller-side AXI reset, separate from lock loss."""
+        """Change calibration, optionally losing work without signaling reset."""
         if lose_pending:
             assert not ready
             self._flush()
@@ -149,14 +149,32 @@ class X3Board:
         assert bool(self.dut.cpu_clock_locked.value) == (good and not GTY)
         if not good:
             assert self.d.sys_reset.value and not self.d.cpu_aresetn.value
-            self._flush()
-            self.addresses.clear()
-            self.beats = 0
-            self.responses.clear()
-            self.reads.clear()
-            self.polls = 0
-            self.accepted.clear()
+            self._new_epoch()
         self._drive()
+
+    def _new_epoch(self) -> None:
+        self._flush()
+        self.addresses.clear()
+        self.beats = 0
+        self.responses.clear()
+        self.reads.clear()
+        self.polls = 0
+        self.accepted.clear()
+
+    async def pulse_ui_reset(self) -> None:
+        """Lose all controller work with lock high and both CPU clocks stopped."""
+        before = self.edges()
+        self.d.ui_reset.value = 1
+        self._new_epoch()
+        self._drive()
+        await Timer(9, unit="ns")
+        assert self.dut.cpu_clock_locked.value and not self.d.sys_reset.value
+        assert self.edges()[:2] == before[:2] and self.edges()[2] >= before[2] + 2
+        assert self.sample() == Sample(False, False, False, True, False, ())
+        assert not self.ecc.addr_done_q.value and not self.init.started_q.value
+        self.d.ui_reset.value = 0
+        await Timer(1, unit="ps")
+        assert not self.d.cpu_aresetn.value and not self.d.sys_reset.value
 
     def _drive(self) -> None:
         d, j = self.d, self.j
@@ -285,6 +303,7 @@ class X3Board:
         if GTY:
             self.source.o_clk_div4.value = 0
         self.j.start.value = 0
+        self.d.ui_reset.value = 1
         self.cpu.o_ddr_axi_arvalid.value = 0
         self.cpu.o_ddr_axi_awvalid.value = self.cpu.o_ddr_axi_wvalid.value = 0
         self.cpu.o_ddr_axi_rready.value = self.cpu.o_ddr_axi_bready.value = 1
@@ -299,6 +318,16 @@ class X3Board:
         await self.supervisor(False)
         await self.advance(12)
         await self.supervisor(True)
+        # The controller must leave system reset while its UI still holds
+        # the fabric in reset. Only count overlap after the UI is ready.
+        start_edge = self.edges()[1]
+        while self.d.sys_reset.value:
+            assert not self.d.cpu_aresetn.value
+            await self.tick()
+        assert self.edges()[1] - start_edge >= 16
+        await self.advance(12)
+        assert not self.d.sys_reset.value and not self.d.cpu_aresetn.value
+        self.d.ui_reset.value = 0
         start = self.reset_counts()
         while not self.d.cpu_aresetn.value:
             assert self.sample() == Sample(False, False, False, True, False, ())

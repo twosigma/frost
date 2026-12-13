@@ -25,6 +25,7 @@ module ddr_subsys_wrapper (
     cpu_aresetn,
     jtag_aresetn,
     output logic mem_ok,
+    output logic ui_reset,
 
     input logic S00_AXI_awvalid,
     output logic S00_AXI_awready,

@@ -35,10 +35,6 @@ from cocotb_tests.x3_board import (
 )
 
 
-class LostPollError(Exception):
-    """After a lost R the reader failed to issue another poll."""
-
-
 @cocotb.test(timeout_time=10, timeout_unit="us")
 async def test_cold_handoff(dut: Any) -> None:
     """Positive control for sweep accounting, polling and the S01 write peer."""
@@ -361,9 +357,9 @@ async def test_calibration_bounce(dut: Any, phase: int) -> None:
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
-@cocotb.parametrize(point=("stalled", "split", "final_b"))
-async def test_sweep_recalibration(dut: Any, point: str) -> None:
-    """Drop calibration with lock held and lose any controller-side pending work."""
+@cocotb.parametrize(point=("stalled", "split", "final_b"), reset=(False, True))
+async def test_sweep_recalibration(dut: Any, point: str, reset: bool) -> None:
+    """Compare silent loss of work with a signaled controller reset during a sweep."""
     b = X3Board(dut)
     await b.prepare()
     if point != "final_b":
@@ -386,16 +382,18 @@ async def test_sweep_recalibration(dut: Any, point: str) -> None:
         assert list(b.aw) == ([] if point == "stalled" else WORDS)
         assert not b.beats
     assert b.init.started_q.value and not b.init.o_done.value
-    await b.calibration(False, lose_pending=True)
+    await b.calibration(False, lose_pending=not reset)
+    if reset:
+        await b.pulse_ui_reset()
     b.stall.clear()
     assert not b.b and not b.aw
     await b.advance(24)
-    assert not b.dut.mem_ok_synced.value and b.d.cpu_aresetn.value
+    assert not b.dut.mem_ok_synced.value
+    assert bool(b.d.cpu_aresetn.value) == (not reset)
     assert not b.cpu.i_rst_n.value and not b.d.jtag_aresetn.value
-    if point != "final_b":
-        assert b.d.S00_AXI_wvalid.value
+    assert bool(b.d.S00_AXI_wvalid.value) == (not reset and point != "final_b")
     await b.calibration(True)
-    for _ in range(64):
+    for _ in range(128):
         if b.responses != WORDS:
             assert (
                 not b.init.o_done.value
@@ -403,15 +401,16 @@ async def test_sweep_recalibration(dut: Any, point: str) -> None:
                 and not b.d.jtag_aresetn.value
             )
         await b.tick()
-    if point == "stalled":
+    if reset or point == "stalled":
         assert b.addresses == b.responses == WORDS and b.beats == 4
         assert b.cpu.i_rst_n.value and b.d.jtag_aresetn.value and b.polls
     else:
         assert b.responses == (WORDS[:-1] if point == "final_b" else [])
         assert not b.init.o_done.value and not b.reads
     dut._log.info(
-        "%s recalibrated AW=%s W=%d B=%s done=%d",
+        "%s recalibrated UI reset=%s AW=%s W=%d B=%s done=%d",
         point,
+        reset,
         b.addresses,
         b.beats,
         b.responses,
@@ -430,18 +429,45 @@ async def _reader_recalibration(dut: Any, lost: bool) -> None:
             break
     assert b.polls == 1 and b.r == STATUS and b.ecc.addr_done_q.value
     assert b.reads == [ON_OFF, STATUS, COUNT, STATUS]
-    await b.calibration(False, lose_pending=lost)
-    b.stall.clear()
+    await b.calibration(False)
+    start = b.reset_counts()
+    if lost:
+        await b.pulse_ui_reset()
     assert b.r == (None if lost else STATUS)
     await b.advance(24)
-    assert not b.cpu.i_rst_n.value and b.d.jtag_aresetn.value
-    assert b.d.cpu_aresetn.value and b.init.o_done.value
+    assert not b.cpu.i_rst_n.value
+    assert bool(b.d.jtag_aresetn.value) == (not lost)
+    assert bool(b.d.cpu_aresetn.value) == bool(b.init.o_done.value) == (not lost)
     reads, polls = len(b.reads), b.polls
     await b.calibration(True)
+    if not lost:
+        # A late reply remains live indefinitely. Hold it beyond eight poll
+        # periods after calibration returns to catch abandonment or replay.
+        for _ in range(8 * POLL):
+            assert b.d.ECC_AXI_arready.value and b.d.jtag_aresetn.value
+            assert b.ecc.addr_done_q.value and not b.d.ECC_AXI_arvalid.value
+            await b.tick()
+        assert b.r == STATUS and len(b.reads) == reads and b.polls == polls
+    b.stall.clear()
     for _ in range(8 * POLL):
-        assert b.d.ECC_AXI_arready.value and b.d.cpu_aresetn.value
-        await b.tick()
-    assert b.cpu.i_rst_n.value and b.d.jtag_aresetn.value and b.responses == WORDS
+        if b.responses != WORDS:
+            assert (
+                not b.cpu.i_rst_n.value and not b.d.jtag_aresetn.value and not b.reads
+            )
+        sample = await b.tick()
+        assert bool(b.d.ECC_AXI_arready.value) == sample.fabric
+    low = tuple(end - old for end, old in zip(b.reset_counts(), start))
+    if lost:
+        assert min(low) >= 16 and low[0] == low[3] == low[4], low
+    else:
+        assert not any(low), low
+    assert b.cpu.i_rst_n.value and b.d.jtag_aresetn.value
+    assert b.addresses == b.responses == WORDS and b.beats == 4
+    assert b.polls > polls
+    if lost:
+        assert b.reads[:3] == [ON_OFF, STATUS, COUNT]
+    else:
+        assert b.reads[reads] == COUNT
     dut._log.info(
         "STATUS R lost=%s after %d clocks new AR=%d polls=%d->%d",
         lost,
@@ -450,13 +476,6 @@ async def _reader_recalibration(dut: Any, lost: bool) -> None:
         polls,
         b.polls,
     )
-    if b.polls == polls:
-        assert lost and not b.d.ECC_AXI_rvalid.value
-        assert len(b.reads) == reads and b.ecc.addr_done_q.value
-        raise LostPollError(
-            f"div={DIV} lost STATUS R, {8 * POLL} clocks with ARREADY=1, "
-            f"addr_done=1 new AR=0 polls={polls}->{b.polls}"
-        )
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
@@ -465,8 +484,7 @@ async def test_retained_poll(dut: Any) -> None:
     await _reader_recalibration(dut, False)
 
 
-# The poller waits indefinitely for a reply discarded by the modeled slave.
-@cocotb.test(expect_error=LostPollError, timeout_time=10, timeout_unit="us")
+@cocotb.test(timeout_time=10, timeout_unit="us")
 async def test_reader_recalibration(dut: Any) -> None:
-    """Lose the status R and require a new poll after recalibration."""
+    """Lose STATUS R to a controller reset and require a fresh sweep and poll."""
     await _reader_recalibration(dut, True)
