@@ -11010,7 +11010,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=13,
-        all_points=31866,
+        all_points=31874,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11020,7 +11020,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=306,
+        registers=307,
         clock="i_clk",
         paired_free=477,
         gold_only_free=57,
@@ -11033,7 +11033,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=16,
-        all_points=41514,
+        all_points=41524,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11043,9 +11043,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=347,
+        registers=348,
         clock="i_clk",
-        paired_free=497,
+        paired_free=495,
         gold_only_free=52,
         gate_only_free=150,
         equiv_free=28,
@@ -11056,7 +11056,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=18,
-        all_points=65388,
+        all_points=65406,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11066,9 +11066,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=452,
+        registers=453,
         clock="i_clk",
-        paired_free=542,
+        paired_free=535,
         gold_only_free=56,
         gate_only_free=154,
         equiv_free=3,
@@ -11079,7 +11079,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=18,
-        all_points=65365,
+        all_points=65383,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11089,9 +11089,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=446,
+        registers=447,
         clock="i_clk",
-        paired_free=542,
+        paired_free=535,
         gold_only_free=56,
         gate_only_free=154,
         equiv_free=3,

@@ -4424,6 +4424,116 @@ async def load_g_on_probe_reply_store_waiting(dut: Any) -> None:
         assert order == [1, 0]
 
 
+@cocotb.test(skip=_GRANT_ENDPOINTS != 2)
+async def credit_return_on_probe_reply(dut: Any) -> None:
+    """Return the missing credit on R with the demand grant queued or arriving."""
+    base = 0x80000000
+    for queued in (True, False):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(base, dirty=True)
+        b.hold_wa = True
+        await b.fill(base + 128, 0x5A)
+        assert len(w.puts) == 1 and not w.acks
+        head = await b.miss(base + 32, byte=0x3C)
+        demand = await b.miss(base + 64)
+        await b.probe(base + 768)
+        await b.send_grant(head)
+        if queued:
+            await b.send_grant(demand)
+        assert b.get("wb_reserved_q") and not b.get("wb_free")
+        before = len(w.turns)
+        b.hold_wa = False
+        await b.set(i_r_ready=1)
+        if queued:
+            await b.tick()
+        else:
+            await b.send_grant(demand)
+        assert w.acks == [base] and w.replies == [w.cycle]
+        assert w.grants[-1] == (w.cycle - int(queued), base + 64)
+        await b.finish()
+        first, second = w.turns[before:]
+        assert first.pending == 3 and first.free and first.cycle == w.replies[0] + 1
+        assert (first.ep, second.ep) == (1, 0)
+        await b.readback(base + 32)
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 4)
+async def prefetch_grant_on_demand_attachment(dut: Any) -> None:
+    """Give a prefetch the demand turn when a load attaches on the grant edge."""
+    b = AttachedMemory(dut)
+    await b.reset()
+    base = 0x80000FA0  # Only one speculative sector fits before the page end.
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.issue(1, base + 32)
+    await b.requests_at_least(3)
+    pf = next(i for i, (_, r) in enumerate(b.requests) if r[2] == base + 64)
+    ep = b.requests[pf][0]
+    assert b.get("ld_prefetch_q") & (1 << ep)
+    await b.store(0x800020A0, 0x5A, 1)
+    await b.requests_at_least(4)
+    assert b.requests[3][0] == 0
+    await b.issue(2, base + 64)
+    await b.wait("phase_q", 1)
+    assert b.get("operation_q") == 0
+    await b.send_grant(3)
+    await b.wait("wait_attach")
+    assert b.get("wait_attach_live") and not b.get("ld_pf_attached_q")
+    await b.send_grant(pf)
+    assert b.get("ld_pf_attached_q") & (1 << ep)
+    assert b.get("ep_grant_valid") == (1 | (1 << ep))
+    assert b.get("grant_accept") and b.get("grant_pick") == ep
+    await b.complete(pf)
+    await b.complete(3)
+    await b.drain(3)
+    await b.checked()
+    assert not b.get("live") and not b.get("o_pending_store")
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 4)
+async def borrowed_head_before_unattached_prefetch(dut: Any) -> None:
+    """Keep a speculative endpoint below the head out of its open turn."""
+    b = AttachedMemory(dut)
+    await b.reset()
+    base = 0x80000F80  # End the stream after the two speculative sectors.
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.issue(1, base + 32)
+    await b.requests_at_least(3)
+    # Free endpoint 2 for the second prefetch, then 3 for the borrower.
+    await b.grant(1)
+    await b.release(1)
+    await b.requests_at_least(4)
+    assert [ep for ep, _ in b.requests] == [1, 2, 3, 2]
+    assert b.get("ld_prefetch_q") == 12
+    await b.grant(2)
+    await b.release(2)
+    await b.set(i_read_ready=1)
+    await b.store(0x80002000, 0x3C, 1)
+    await b.store(0x800020A0, 0x5A, 1)
+    await b.requests_at_least(6)
+    assert [ep for ep, _ in b.requests[4:]] == [0, 3]
+    for index in (4, 0):
+        await b.grant(index)
+        await b.release(index)
+    await _hold_on_probe(b, 0x80006000)
+    await b.send_grant(3)
+    await b.send_grant(5)
+    await b.tick()
+    assert b.get("ep_grant_valid") == 12 and b.get("store_grant_head_q") == 8
+    assert not b.get("ld_pf_attached_q") and not b.get("grant_store_turn_q")
+    await b.set(i_r_ready=1)
+    await b.tick()
+    assert b.get("grant_accept") and b.get("grant_pick") == 3
+    await b.complete(5)
+    await b.complete(3)
+    await b.issue(0, 0x800020A0)
+    await b.checked()
+    assert not b.get("live") and not b.get("o_pending_store")
+
+
 async def _borrow_third(
     b: GrantBench, loads: list[int], head: int, borrowed: int
 ) -> int:
@@ -4544,25 +4654,33 @@ async def same_way_two_puts_before_wa(dut: Any) -> None:
 async def same_set_promotion_last_zero_way0(dut: Any) -> None:
     """Distinguish a promotion write from actual next-victim protection."""
     base, first, second = 0x80000000, 0x80004000, 0x80005000
-    for recent in (0b1100, 0b1110):
+    for recent, late_hit in ((0b1100, False), (0b1110, False), (0b1100, True)):
         b = GrantBench(dut)
         await b.reset()
-        await b.prime(base, recent=recent)
+        await b.prime(base, dirty=late_hit, recent=recent)
         one = await b.miss(first)
         two = await b.miss(second, slot=1)
-        assert b.get("live") == 6 and not b.get("installed_q")
+        # The dirty seed leaves endpoint 0 installed until its next acquisition.
+        assert b.get("live") == 6 and b.get("installed_q") == int(late_hit)
         await b.send_grant(one)
+        if late_hit:
+            # Touch way 1 after victim selection while the dirty fill is in flight.
+            assert b.get("grant_launch")
+            await b.tick()
+            await b.hit(base + 4096)
         await b.watch.until(lambda: bool(b.get("installed_q") & 2))
         assert b.get("live") & 4 and not b.get("installed_q") & 4
         await b.send_grant(two)
         await b.finish()
         x, y = b.insertions[first], b.insertions[second]
         dut._log.info("Starting NRU %s, B %s, C %s", f"{recent:04b}", x, y)
-        assert x.nru == recent and x.way == 0 and x.touch and x.promote
-        assert x.clear == (recent == 0b1110)
+        assert x.nru == (0b1110 if late_hit else recent)
+        assert x.way == 0 and x.touch and x.promote
+        assert x.clear == (x.nru == 0b1110)
         assert y.nru == (0b0001 if x.clear else 0b1101)
         assert y.way == 1 and y.victim == base + 4096
-        assert b.rows[0, 0] == first and b.rows[0, 1] == second and not b.watch.puts
+        assert b.rows[0, 0] == first and b.rows[0, 1] == second
+        assert b.watch.acks == ([base] if late_hit else [])
 
 
 @cocotb.test(skip=_GRANT_ENDPOINTS != 8)

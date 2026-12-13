@@ -1470,7 +1470,6 @@ module coherence_l1d #(
   logic [EpSlots-1:0] ep_borrowed_next, ep_borrowed_done_next;
   logic [3:0] borrowed_count_next;
   logic borrowed_younger_next, borrowed_full_next;
-  (* keep = "true" *) logic borrowed_younger_n0, borrowed_younger_n1;
   logic borrowed_younger_q, borrowed_full_q, borrowed_any_q, borrowed_load_wait_q;
   logic ep0_store_conflict_q;
   logic rd_miss_waiting_next, rd_miss_waiting_q;
@@ -1819,8 +1818,7 @@ module coherence_l1d #(
     assign ep_done_status[ep] = coherence_pkg::Consumed;
     assign ep_write_done[ep] = ld_store_q[ep] && ld_done_q[ep];
   end
-  // Nonzero load grants need a free WB slot. A credited read cannot acquire
-  // while a grant is selectable. Endpoint kind is stable throughout Grant.
+  // Endpoint kind is stable throughout Grant. Nonzero loads need free credit.
   assign load_grant_waiting = Multi && |(ep_grant_valid[EpSlots-1:1] & ~ep_store[EpSlots-1:1]);
   // Eligibility precedes priority. A held younger store grant cannot block
   // the head's lookup or a load grant that can install.
@@ -1833,39 +1831,56 @@ module coherence_l1d #(
     if (store_acquire && store_selected_q == store_grant_index)
       store_grant_head_next = EpSlots'(1) << acq_ep_q;
   end
+  // Follow the endpoint Grant flops and the next head together. A G entering
+  // on a pop counts for the new head. An accepted grant leaves its endpoint.
+  wire [EpSlots-1:0] grant_arriving = ep_g_ready & {EpSlots{i_g_valid}};
+  wire [EpSlots-1:0] grant_pending = (ep_grant_valid & ~ep_grant_ready) | grant_arriving;
   always_ff @(posedge i_clk) begin
-    if (i_rst) store_grant_head_q <= '0;
-    else store_grant_head_q <= store_grant_head_next;
+    if (i_rst) begin
+      store_grant_head_q <= '0;
+      store_grant_head_waiting <= 1'b0;
+    end else begin
+      store_grant_head_q <= store_grant_head_next;
+      store_grant_head_waiting <= |(grant_pending & ep_store & store_grant_head_next);
+    end
   end
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst)
       p_store_grant_head_exact : assert (store_grant_head_q ==
           ((pending_q && store_acquired[store_head_index]) ?
-           (EpSlots'(1) << store_ep[store_head_index]) : '0));
+           (EpSlots'(1) << store_ep[store_head_index]) : '0) &&
+          store_grant_head_waiting == (|(ep_grant_valid & ep_store & store_grant_head_q)));
 `endif
-  // Demand load grants (including a speculative endpoint with an attached
-  // demand load) take one turn ahead of a waiting store grant, then yield to
-  // the store grant through grant_store_turn_q so store grants cannot starve.
-  // A G handshake and the registered hold must reach grant selection together.
+  // The demand turn sees arrivals, attachments and returned credit on the
+  // edge that makes them available. Lookup admission still uses current credit.
+  wire load_attaching = wait_attach && wait_attach_live && selected_kind_q == ReadLoad;
+  wire release_reservation = (grant_install && grant_ep_q == '0 && !grant_twin) ||
+      (twin_install && twin_ep_q == '0);
+  wire load_grant_credit = wb_free || (i_wa_valid && o_wa_ready && !ack.error) ||
+      (release_reservation && !wb_live[reserved_wb_q]);
   always_comb begin
     load_grant_eligible = 1'b0;
     demand_load_grant_eligible = 1'b0;
     for (int ep = 0; ep < EpSlots; ep++)
-      if (!ep_store[ep] && (ep == 0 ? wb_reserved_q : wb_free)) begin
-        load_grant_eligible |= ep_grant_valid[ep];
-        if (!ld_prefetch_q[ep] || ld_pf_attached_q[ep])
-          demand_load_grant_eligible |= ep_grant_valid[ep] || (i_g_valid && ep_g_ready[ep]);
+      if (!ep_store[ep]) begin
+        load_grant_eligible |= ep_grant_valid[ep] && (ep == 0 ? wb_reserved_q : wb_free);
+        if (!ld_prefetch_q[ep] || ld_pf_attached_q[ep] || (load_attaching && same_line_q[ep]))
+          demand_load_grant_eligible |= (ep_grant_valid[ep] || grant_arriving[ep]) &&
+              (ep == 0 ? wb_reserved_q : load_grant_credit);
       end
   end
-  wire store_grant_open = !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
+  // Once the head is eligible, neither a lower speculative endpoint nor a
+  // second demand can pass it. Only registered flags feed each local offer.
+  (* keep = "true" *) wire store_grant_open;
+  assign store_grant_open = !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
   always_comb begin
     for (int ep = 0; ep < EpSlots; ep++) begin
       grant_offer[ep] = ep_grant_valid[ep];
       if (ep_store[ep])
         grant_offer[ep] &= store_grant_head_q[ep] && store_grant_open;
       else if (ep != 0)
-        grant_offer[ep] &= !(grant_store_turn_q && store_grant_head_waiting && store_grant_open);
+        grant_offer[ep] &= !(store_grant_head_waiting && store_grant_open);
     end
   end
   coherence_grant_select #(
@@ -2093,24 +2108,14 @@ module coherence_l1d #(
     if (i_rst) load_ep_free <= Multi;
     else load_ep_free <= load_ep_free_next;
   end
-  // Track borrowed store endpoints from their events so look-ahead and head
-  // borrowing read registered flags rather than scanning endpoint state.
-  // At most one younger (non-head, uninstalled) borrowed store may be live so
-  // a two-fill home always has a fill for the head store. Once one borrowed
-  // store is live, load misses come ahead of look-ahead: a load miss does not
-  // yield its allocation to look-ahead (borrowed_any_q), and look-ahead does
-  // not start while borrowed_load_wait_q is set. That flag follows the read
-  // slots a cycle late: it sets in the second cycle of a load miss's wait for
-  // an endpoint, so look-ahead can still start in the first, and it clears a
-  // cycle after the wait ends. Otherwise a loop that loads each sector before
-  // it stores to it keeps its load misses ahead of its own store stream, as
-  // with a single lent endpoint; store streams without load misses still lend
-  // up to MaxBorrowedStores endpoints.
-  // ep_borrowed_done_next[ep] is ld_done_q[ep]'s next value without its
-  // failed-grant term, ep_failed[ep] (grant_accept && pick_onehot[ep] &&
-  // ep_fail[ep] && !ep_store[ep]). grant_accept follows the grant selection
-  // and arrives last, so the younger flag is formed for grant_accept 0 and 1
-  // (borrowed_younger_n0/n1) and grant_accept selects one in the final step.
+  // Only one uninstalled borrower may be younger than the head, leaving
+  // a home fill for the head. With any borrower, a load miss keeps its
+  // allocation turn. Its second waiting cycle also blocks look-ahead until
+  // one cycle after the wait ends. This lets loads lead their own store
+  // stream while store-only traffic can borrow up to MaxBorrowedStores.
+  // A failed read grant cannot retire a borrowed store. A live borrowed
+  // endpoint is a store, and a new borrower enters in Acquire while grants
+  // transfer only in Idle. Keep selection out of the younger-store scan.
   assign twin_install = active && phase_q == UpdateWait && update_ready && operation_q == TwinOp;
   assign twin_fill_next = TwinLine &&
       ((twin_fill_q && !twin_install) || (grant_install && grant_twin));
@@ -2118,8 +2123,7 @@ module coherence_l1d #(
   always_comb begin
     ep_borrowed_next = '0;
     ep_borrowed_done_next = '0;
-    borrowed_younger_n0 = 1'b0;
-    borrowed_younger_n1 = 1'b0;
+    borrowed_younger_next = 1'b0;
     borrowed_count_next = '0;
     if (Multi) begin
       for (int ep = 1; ep < MISSES; ep++) begin
@@ -2133,14 +2137,10 @@ module coherence_l1d #(
           ep_borrowed_done_next[ep] = 1'b1;
         if (ep_borrowed_next[ep] && !ep_borrowed_done_next[ep] &&
             !store_grant_head_next[ep] &&
-            !(twin_fill_next && twin_ep_next == EpBits'(ep))) begin
-          borrowed_younger_n0 = 1'b1;
-          if (!(pick_onehot[ep] && ep_fail[ep] && !ep_store[ep])) borrowed_younger_n1 = 1'b1;
-        end
+            !(twin_fill_next && twin_ep_next == EpBits'(ep))) borrowed_younger_next = 1'b1;
         borrowed_count_next = borrowed_count_next + 4'(ep_borrowed_next[ep]);
       end
     end
-    borrowed_younger_next = grant_accept ? borrowed_younger_n1 : borrowed_younger_n0;
     borrowed_full_next = (MaxBorrowedStores == 0) ||
         (borrowed_count_next >= 4'(MaxBorrowedStores));
     rd_miss_waiting_next = 1'b0;
@@ -2297,7 +2297,7 @@ module coherence_l1d #(
           end
         end
         if (ep_grant_ready[ep]) ld_granted_q[ep] <= 1'b1;
-        if (wait_attach && wait_attach_live && selected_kind_q == ReadLoad && same_line_q[ep])
+        if (load_attaching && same_line_q[ep])
           ld_pf_attached_q[ep] <= 1'b1;
         if (ep_install[ep]) installed_q[ep] <= 1'b1;
         if (ep_failed[ep] && ep > 0) begin
@@ -3053,7 +3053,7 @@ module coherence_l1d #(
   // Read demand is registered before store selection and continuation.
   // A continuation uses a resident tail and a comparison from the preceding
   // cycle. Freeze and probe service cannot run beside a StoreOp update.
-  assign store_grant_head_waiting = |(ep_grant_valid & ep_store & store_grant_head_q);
+  // After one demand grant the head keeps the next turn through credit gaps.
   always_comb begin
     grant_store_turn_next = grant_store_turn_q;
     if (!store_grant_head_waiting)
@@ -4260,9 +4260,9 @@ module coherence_l1d #(
       // A cbo.zero twin allocates on a cycle without a write.
       if (!atomic_q && store_twin_alloc && store_twin_index == 2'd0)
         block_zero_addr_q <= store_twin_addr;
-      if (active && phase_q == UpdateWait && update_ready &&
-          ((operation_q == GrantOp && grant_ep_q == '0 && !grant_twin) ||
-           (operation_q == TwinOp && twin_ep_q == '0))) wb_reserved_q <= 1'b0;
+      // A lower grant keeps the reservation through its owed twin. A frozen
+      // victim can keep the slot live beyond the release of the reservation.
+      if (release_reservation) wb_reserved_q <= 1'b0;
       if (o_sc_result_valid && i_sc_result_ready) o_sc_result_valid <= 1'b0;
       // The idle selector samples wb_valid before the edge, so it can pick a
       // slot that an absorbed acknowledgement cancels on the same edge. A

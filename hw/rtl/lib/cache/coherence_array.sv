@@ -311,8 +311,8 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
   // The metadata write finishes before another request or update can enter.
   // Each tree bit has its own RAM, and a touch writes only the bits on its
   // way's path, so no write depends on the state read before it.
-  // A hit-port touch writes when the array writes no replacement state; one
-  // that meets an array write is dropped.
+  // A hit-port touch yields only on a conflicting NRU way. In tree mode,
+  // any controller replacement write takes priority over the hit port.
 `ifdef ARRAY_PROGRESS_PROOF
   // Both copies run their own hit ports. Four-way comparisons replay only
   // the accepted replacement history at the tree writer to name the same victim.
@@ -696,11 +696,10 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
           insert_lfsr_q[14:0],
           insert_lfsr_q[15] ^ insert_lfsr_q[13] ^ insert_lfsr_q[12] ^ insert_lfsr_q[10]
         };
-      // Each insertion follows its own lookup with no intervening lookup (the
-      // same one-lookup-per-insert contract already assumed by set_q as the
-      // NRU write address), and hit-port touches only set bits to 1. Tracking
-      // controller writes in nru_q therefore keeps nru_q[way] == 1 a safe
-      // subset of the RAM state for suppressing no-op 1->1 writes.
+      // The lookup fixes the victim. Track later hit-port touches to its set
+      // while the controller services the response, so a promoted insertion
+      // also sees a way touched while freezing a dirty victim. A port touch
+      // only sets bits, so a recorded 1 still implies a 1 in the NRU RAM.
       if (phase_q == Tags && count_q == CountBits'(TAG_READ_LATENCY)) begin
         plru_q <= plru_read;
         nru_q  <= nru_read;
@@ -710,6 +709,11 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
           if (nru_clear) nru_q <= insert_promote ? (WAYS'(1) << i_update_way) : '0;
           else nru_q[i_update_way] <= insert_promote;
         end
+        // Outside Init and insertion, a coincident controller hit also sets
+        // its bit. Both touches count even when they name the same way.
+        if (HIT_PORT && phase_q != Init && phase_q != Tags && !(update_fire && i_update_insert) &&
+            replacement_touch && replacement_set == set_q)
+          nru_q[replacement_way] <= 1'b1;
       end
       if (update_fire && i_update_insert) nru_clear_q <= 1'b0;
       case (phase_q)
@@ -953,6 +957,9 @@ DATA_READ_LATENCY + DATA_WRITE_LATENCY + TAG_READ_LATENCY + 3
            (insert_lfsr_q[4:0] != 0)));
       if (BIMODAL_INSERT && WAYS > 1) begin
         c_plru_nru_clear : cover (update_fire && i_update_insert && nru_clear_q);
+        c_plru_nru_promote_clear :
+        cover (update_fire && i_update_insert && i_update_touch && !nru_q[i_update_way] &&
+            !nru_clear_q && nru_clear);
       end
       if (HIT_PORT) begin
         c_plru_port_touch : cover (hp_touch_we && select_valid && hit && hp_touch_set == set_q);

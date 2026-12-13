@@ -311,8 +311,11 @@ sets the filled way's bit to 1 on an upgrade hit, `i_update_touch`, or 1 time
 in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise); a
 miss fill into a full set whose NRU bits are all 1 clears the other ways to 0.
 An explicit promotion (`i_update_touch`) also clears the other ways if
-setting the inserted way's bit would leave all bits at 1. This keeps a
-promoted way 0 out of the all-ones fallback on the next miss.
+setting the inserted way's bit would leave all bits at 1. After tag
+selection, the controller records hit-port touches to the same set during
+victim service, up to the edge before insertion. They count toward this
+clear without changing the chosen victim. A hit-port touch on the insertion
+edge still follows the per-way write priority below.
 Without `BIMODAL_INSERT` (or with one way), the array keeps tree pseudo-LRU state with
 one RAM per tree bit, and a touch writes only the bits on its way's path. A
 controller hit writes from the registered way during data service or the
@@ -320,8 +323,8 @@ reply, before another request or update can enter. A hit-port hit writes its
 way's NRU bit in its third cycle unless the controller writes that same way's
 NRU RAM in that cycle (touches to distinct ways proceed concurrently, and the
 controller suppresses no-op `1 -> 1` NRU writes on hits and promoted or upgrade
-insertions when the lookup's NRU bit is already 1 so they leave the port free
-for hit-port touches); in
+insertions when the tracked NRU bit is already 1 so they leave the port free
+for hit-port touches). In
 tree pseudo-LRU configurations (`!(BIMODAL_INSERT && WAYS > 1)`), any
 controller replacement write in that cycle drops the hit-port touch. A
 lookup marked `i_req_no_touch` leaves replacement state unchanged on a hit; the
@@ -415,10 +418,15 @@ and store grant pops set the turn, while an unattached speculative grant leaves
 it intact. When a waiting store grant competes with an eligible demand load
 grant (including a speculative endpoint that already has an attached demand
 load), the registered `demand_load_grant_hold_q` flag includes grants
-accepted into endpoints on the preceding edge, even on a probe reply. After
-one demand turn, `grant_store_turn_q` excludes competing nonzero load grants
-from selection and bypass while the head store grant is eligible. This gives
-the head its turn even on a borrowed endpoint above the load endpoints.
+accepted into endpoints on the preceding edge, even on a probe reply.
+The same decision sees a demand attaching to a prefetch and credit returned
+by a successful PutM acknowledgement or the end of a reservation on that
+edge. After one demand turn, `grant_store_turn_q` gives the head the next
+turn through any gaps in write-back credit. The registered
+`store_grant_head_waiting` tracks the next head and grants entering and
+leaving each endpoint together. When the head grant is open, lower nonzero
+endpoints cannot pass it in selection or bypass. This also applies when the
+only competitor is an unattached prefetch.
 Lookahead lookups and store grant installations also
 yield to waiting reads. Probes and atomic operations have priority. A selected
 array operation completes before probe capture; queued bytes and held grants
@@ -2330,7 +2338,7 @@ to answer.
 | `coherence_cbo_mgmt*` | Zicbom write-back on the hart-and-home cluster with one and three L1D endpoints, direct tag launch in the home, 32- and 64-byte home lines and link stages: clean and flush of L1D-Modified, half-dirty and L2-only dirty blocks write the latest bytes to memory before done, inval leaves memory and the next load at memory's bytes, clean, resident and absent blocks write nothing, no eviction rewrites a cleaned block after a non-coherent write, DMA writes at every delay around a flush, a block whose dirty sector is leaving as a PutM, and stores, loads and CMOs in program order |
 | `coherence_full_line*` | Full-line stores on the hart-and-home cluster with one and three L1D endpoints, 64- and 32-byte home lines and a two-set L1D: stores at the SQ cadence and back to back fill blocks without memory reads; the same stores without the SQ hint, partial, reversed and byte-written blocks fill; independent partial blocks overlap before a sibling sector acquires, including a final store hint whose following stores are flushed; loads between the stores, DMA reads and writes of the block at every delay, stale Shared and dirty copies, and streams through evictions keep every byte; streams with irregular gaps keep the store queue's claim standing between writes and combine claimed writes at four records; a hint whose stores the store queue flushes holds a record only for its window; a reset with a gathering head, a pair hold or a held look-ahead leaves the cluster clean |
 | `coherence_stale_line*` | Slab-like 256-byte node reuse on the hart-and-home cluster (default, two-set L1D, eight endpoints, link stages, L1D stream prefetch): seeded programs of memset, memcpy, cbo.zero, rewrites, partial stores and loads that run ahead of older stores, under the store queue's ordering and hints, random memory latency, grant, put-ack and release holds, and background DMA reads, DMA writes and L2 prefetches in the same sets; every load checks its program-order value and every byte is checked at the end |
-| `coherence_array_nru_hit_port` | Streaming insertions choose identical victims and retain identical data with and without idle gaps; controller no-op NRU writes preserve concurrent load touches, including upgrades and explicit-touch insertions |
+| `coherence_array_nru_hit_port` | Streaming insertions choose identical victims and retain identical data with and without idle gaps; controller no-op NRU writes preserve concurrent load touches, and promotion counts same-set touches during victim service |
 | `full_line_test` (program) | Full-line stores from the production store queue into the L1D on the whole system: gapped, unaligned and partial memset and copy streams, stores squashed by a mispredicted branch or a faulting load inside a gathered line, ordering after two overlapped cached stores (forwarding, fence, fence.i, cbo.clean/flush/inval/zero, LR/SC), and DMA copies and fills of lines the CPU writes whole; `FullLineWatch` requires the write-gathering hints, claims at three and four records, overlap, gather and pair holds, head and look-ahead pairs, data twins, flushes in a window and a DMA request accepted for a pending pair's block. It separately requires a probe within 64 cycles of a data twin's installation for the probed block. |
 | `frost_cache*` | Tagged data, instruction, and walker traffic, maintenance (also on the fast simulation path), out-of-order memory completion, dirty-L1D walker coherence, and one refill event per allocation that reads a line |
 | `coherence_home*` | Home service and ownership, with each accepted memory line read producing exactly one demand or prefetch refill pulse, including a held read accepted after fatal stop |
