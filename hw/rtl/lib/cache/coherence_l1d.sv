@@ -785,10 +785,10 @@ module coherence_l1d #(
     perf_raw.slot_full_stall = active && phase_q == LookupWait && array_valid &&
           (operation_q == StoreOp || operation_q == ReadOp) && !array_hit &&
           !(shadow_q && shadow_path_hit) &&
-          (!Multi ? (request_live || !wb_free) : operation_q == StoreOp ?
-           (request_live || !ep0_wb_ok || store_same_line_q) :
-           selected_kind_q == ReadLR ?
-           (same_line || request_live || !ep0_wb_ok || load_block) :
+          (!Multi ? (request_live || !wb_free ||
+           (operation_q == ReadOp && selected_kind_q != ReadAMO && atomic_q)) :
+           operation_q == StoreOp ? (request_live || !ep0_wb_ok || store_same_line_q) :
+           selected_kind_q == ReadLR ? (same_line || request_live || !ep0_wb_ok || load_block) :
            selected_kind_q == ReadAMO ? (any_live || !wb_free) :
            (same_line || !load_ep_free || load_block));
     perf_raw.conflict_stall = active && phase_q == Idle &&
@@ -4082,7 +4082,7 @@ module coherence_l1d #(
               if (shadow_q && shadow_path_hit) phase_base = Idle;
               else if (selected_kind_q == ReadAMO) phase_base = LocalCheck;
               else if (array_hit) phase_base = Idle;
-              else if (!Multi) phase_base = !request_live && wb_free ? Acquire : Idle;
+              else if (!Multi) phase_base = !request_live && wb_free && !atomic_q ? Acquire : Idle;
               else if (same_line) phase_base = Idle;
               else if (selected_kind_q == ReadLR)
                 phase_base = !request_live && ep0_wb_ok && !load_block ? Acquire : Idle;
@@ -4621,7 +4621,7 @@ module coherence_l1d #(
 `endif
                 end else if (!Multi) begin
 `ifndef FROST_XILINX_PRIMS
-                  phase_q <= !request_live && wb_free ? Acquire : Idle;
+                  phase_q <= !request_live && wb_free && !atomic_q ? Acquire : Idle;
 `endif
                 end else if (same_line) begin
                   // Wait for the endpoint already acquiring this line.
@@ -7677,6 +7677,15 @@ module coherence_l1d #(
 `endif
 `ifdef GRANT_LINE_PROOF
 `include "coherence_l1d_line_properties.svh"
+`endif
+`endif
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // A home AMO acquires as ReadOp with its own atomic state already set.
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst && active && phase_q == Acquire && acq_ep_q == '0 &&
+        operation_q == ReadOp && selected_kind_q != ReadAMO)
+      p_acquire_zero_read : assert (!atomic_q);
 `endif
 `endif
 endmodule

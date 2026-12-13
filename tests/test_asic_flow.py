@@ -1415,10 +1415,21 @@ set reference_ports {
     o_uart_rx_ready {output {uart_ff/Q}}
 }
 set async_pins {
-    soc.gen_clock_resets.fabric_reset.renamed_ff/SET
-    soc.gen_clock_resets.debug_reset.another_ff/CLEAR
     soc.gen_clock_resets_other.ff/RN
     soc.unrelated_ff/RN
+    soc.gen_jtag_tap.u_jtag_tap.state/RN
+}
+foreach reset {u_tx_reset u_rx_reset} {
+    foreach chain {sync_core sync_req} {
+        set path soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.$reset.$chain
+        lappend async_pins $path.first/SET $path.last/SET
+    }
+}
+foreach pair {fabric_reset core_reset debug_reset} {
+    foreach chain {reset_a reset_b peer_a peer_b} {
+        set path soc.gen_clock_resets.$pair.$chain
+        lappend async_pins $path.renamed_ff/SET $path.another_ff/CLEAR
+    }
 }
 proc option {arguments name} {
     return [lindex $arguments [expr {[lsearch -exact $arguments $name] + 1}]]
@@ -1483,7 +1494,12 @@ proc all_registers {args} {
     if {$args ne "-async_pins"} {error "expected asynchronous control pins"}
     return $::async_pins
 }
-proc get_clocks {names} {return $names}
+proc get_clocks {names} {
+    foreach name $names {
+        if {![dict exists $::clocks $name]} {error "unknown clock $name"}
+    }
+    return $names
+}
 proc set_clock_groups {args} {
     foreach {flag members} [lrange $args 1 end] {
         if {$flag eq "-group"} {puts "group [join $members { }]"}
@@ -1509,6 +1525,9 @@ proc get_property {object property} {
 }
 proc set_input_delay {delay args} {
     puts "input [lindex $args end] [option $args -clock] $delay"
+    if {"-clock_fall" in $args} {
+        puts "falling_input $delay [join $args { }]"
+    }
 }
 proc set_output_delay {delay args} {
     puts "output [lindex $args end] [option $args -clock] $delay"
@@ -1539,7 +1558,7 @@ PORT_CLOCKS = {
     "i_nic_rx_signal_ok": "nic_rx_clk",
     "i_jtag_tms": "jtag_tck",
     "i_jtag_tdi": "jtag_tck",
-    "i_jtag_trst_n": "core_clk",
+    "i_jtag_trst_n": "jtag_tck",
     "i_power_on_rst": "core_clk",
     "i_nic_tx_clk_ok": "core_clk",
     "i_nic_rx_clk_ok": "core_clk",
@@ -1608,7 +1627,7 @@ def _sdc_constraints(
         if kind == "clock":
             periods[fields[0]] = float(fields[1])
         elif kind == "generated":
-            periods[fields[0]] = periods[fields[1]] / int(fields[2])
+            periods[fields[0]] = periods[fields[1]] * int(fields[2])
         elif kind in ("input", "output"):
             delays[fields[0]] = (fields[1], float(fields[2]))
     return periods, delays
@@ -1803,7 +1822,7 @@ def test_io_reference_ports_match_rtl(port: str, direction: str) -> None:
 def test_cpu_boundary_reset_scope_matches_rtl() -> None:
     """The flattened SDC scope names the SoC's conditional reset-pair block."""
     sdc = (ASIC_DIRECTORY / "constraint.sdc").read_text()
-    scope = re.search(r"string match \{(\w+)\.(\w+)\.\*\} \[get_full_name \$pin\]", sdc)
+    scope = re.search(r"lappend reset_chains (\w+)\.(\w+)\.\$pair\.\$chain", sdc)
     assert scope is not None
     platform = _rtl_without_comments("hw/rtl/platform_top.sv")
     assert re.search(rf"\bsoc_top\s*#\(.*?\)\s*{scope[1]}\s*\(", platform, re.DOTALL)
@@ -1900,7 +1919,6 @@ def test_only_the_asynchronous_levels_are_false_paths(tmp_path: Path) -> None:
     assert false_paths == {
         "hold": set(),
         "all": {
-            "i_jtag_trst_n",
             "i_power_on_rst",
             "i_nic_tx_clk_ok",
             "i_nic_rx_clk_ok",
@@ -1936,100 +1954,134 @@ def test_abc_reads_the_default_core_period() -> None:
         pytest.fail("ORFS finds no clock period in asic/constraint.sdc")
 
 
-def test_quarter_rate_clock_is_related_to_the_core_clock(tmp_path: Path) -> None:
-    """Crossings between the core clocks are timed; the other clocks are apart.
-
-    The debug slice writer's dc_fifo needs the core clock and its quarter-rate
-    programming clock timed together, as the X3 constraints do.
-    """
-    result = _evaluate_sdc(tmp_path)
-    assert result.returncode == 0, result.stderr
-    groups = [
-        set(line.split()[1:])
-        for line in result.stdout.splitlines()
-        if line.startswith("group ")
-    ]
-
-    assert sorted(map(sorted, groups)) == [
-        ["core_clk", "core_clk_div4", "core_clk_div4_io", "core_clk_io"],
-        ["jtag_tck", "jtag_tck_io"],
-        ["nic_rx_clk", "nic_rx_clk_io"],
-        ["nic_tx_clk", "nic_tx_clk_io"],
-    ]
-    assert set().union(*groups) == set(_sdc_constraints(tmp_path)[0])
-
-
-@pytest.mark.parametrize("cpu_period", ["1.3", "3.103", "7"])
-def test_cpu_boundary_constraints_bound_both_directions(
-    tmp_path: Path, cpu_period: str
+@pytest.mark.parametrize("cpu_period", [None, "2.5"])
+def test_trst_release_is_timed_while_tck_is_low(
+    tmp_path: Path, cpu_period: str | None
 ) -> None:
-    """CPU, SoC and debug clocks share a group with bounded crossing delays."""
+    """The TAP needs recovery and removal at both edges after external release."""
+    result = _evaluate_sdc(tmp_path, cpu_period=cpu_period)
+    assert result.returncode == 0, result.stderr
+    assert [s for s in result.stdout.splitlines() if s.startswith("falling_input")] == [
+        "falling_input 10 -clock jtag_tck_io -clock_fall -min i_jtag_trst_n",
+        "falling_input 20 -clock jtag_tck_io -clock_fall -max -add_delay i_jtag_trst_n",
+    ]
+
+
+@pytest.mark.parametrize(
+    "period,unsafe",
+    [
+        ("1.2412", True),
+        ("1.2413", False),
+        ("31.0299", False),
+        ("31.03", True),
+        ("40", True),
+    ],
+)
+def test_fifo_period_limits(tmp_path: Path, period: str, unsafe: bool) -> None:
+    """Both SRAM FIFOs depend on the SoC clock, independently of CPU period."""
+    result = _evaluate_sdc(tmp_path, period, cpu_period="1.2")
+    assert result.returncode == 0, result.stderr
+    assert ("timing experiment only" in result.stdout) == unsafe
+    _write_synthesized_build(tmp_path, period, cpu=1.2)
+    record = orfs.Build.read(tmp_path)
+    assert record is not None
+    record.warnings = orfs.clock_warnings(record.core, record.cpu)
+    record.save(tmp_path)
+    summary = orfs.summary_markdown(tmp_path, "")
+    # Liberty can independently flag a fast CPU. Isolate the FIFO warning.
+    assert ("FIFO" in summary) == unsafe
+
+
+@pytest.mark.parametrize("core_period", ["1.6", "3.103", "8"])
+@pytest.mark.parametrize("cpu_period", [None, "1.3", "3.103", "7"])
+def test_crossing_limits(
+    tmp_path: Path, core_period: str, cpu_period: str | None
+) -> None:
+    """Bound asynchronous pairs only, leaving the related loader fully timed."""
     result = _evaluate_sdc(
         tmp_path,
+        core_period,
         cpu_period=cpu_period,
-        netlist_changes="dict set reference_cells request_ff {C cpu_clk}",
+        netlist_changes="dict set reference_cells request_ff {C cpu_clk}"
+        if cpu_period
+        else "",
     )
     assert result.returncode == 0, result.stderr
-    assert "generated core_clk_io core_clk 1 uart_ff/C" in result.stdout
-    groups = [
-        set(line.split()[1:])
-        for line in result.stdout.splitlines()
-        if line.startswith("group ")
-    ]
-    assert any(
-        {"cpu_clk", "core_clk", "core_clk_io", "jtag_tck", "jtag_tck_io"} <= group
-        for group in groups
-    )
-    limits = [
-        line.split()
-        for line in result.stdout.splitlines()
-        if line.startswith("max_delay ")
-    ]
-    assert len(limits) == 4
-    for row in limits[:2]:
-        assert float(row[1]) < min(float(cpu_period), orfs.default_clock_period())
-        assert "-ignore_clock_latency" in row
-    for row in limits[2:]:
-        assert float(row[1]) < min(float(cpu_period), 100.0)
-        assert "-ignore_clock_latency" in row
-    assert limits[0][3:] == ["-from", "cpu_clk", "-to", "core_clk", "core_clk_io"]
-    assert limits[1][3:] == ["-from", "core_clk", "core_clk_io", "-to", "cpu_clk"]
-    assert limits[2][3:] == ["-from", "jtag_tck", "jtag_tck_io", "-to", "cpu_clk"]
-    assert limits[3][3:] == ["-from", "cpu_clk", "-to", "jtag_tck", "jtag_tck_io"]
+    if cpu_period:
+        assert "generated core_clk_io core_clk 1 uart_ff/C" in result.stdout
+    assert not any(line.startswith("group ") for line in result.stdout.splitlines())
 
-    reset_paths = [
-        line.split()[1:]
+    soc = "core_clk core_clk_io"
+    cpu = "cpu_clk" if cpu_period else soc
+    tx = "nic_tx_clk nic_tx_clk_io"
+    rx = "nic_rx_clk nic_rx_clk_io"
+    tck = "jtag_tck jtag_tck_io"
+    periods = {soc: float(core_period), tx: 6.206, rx: 6.206, tck: 100.0}
+    pairs = [(soc, tx), (soc, rx), (tx, rx), (tck, cpu)]
+    if cpu_period:
+        periods[cpu] = float(cpu_period)
+        pairs.append((cpu, soc))
+
+    expected = {
+        f"-ignore_clock_latency -from {src} -to {dst}": 0.8
+        * min(periods[src], periods[dst])
+        for a, b in pairs
+        for src, dst in ((a, b), (b, a))
+    }
+    for kind in ("min_delay", "max_delay"):
+        rows = [
+            line.split(maxsplit=2)
+            for line in result.stdout.splitlines()
+            if line.startswith(kind)
+        ]
+        assert len(rows) == len(expected)
+        actual = {opts: float(delay) for _, delay, opts in rows}
+        assert actual == pytest.approx(
+            expected if kind == "max_delay" else dict.fromkeys(expected, 0.0)
+        )
+
+
+@pytest.mark.parametrize("cpu_period", [None, "2.5"])
+def test_only_release_chains_have_reset_exceptions(
+    tmp_path: Path, cpu_period: str | None
+) -> None:
+    """Cut both asynchronous pins per chain, excluding the TAP and siblings."""
+    result = _evaluate_sdc(tmp_path, cpu_period=cpu_period)
+    assert result.returncode == 0, result.stderr
+    paths = [
+        pin
         for line in result.stdout.splitlines()
         if line.startswith("false_path_to ")
+        for pin in line.split()[1:]
     ]
-    assert reset_paths == [
-        [
-            "soc.gen_clock_resets.fabric_reset.renamed_ff/SET",
-            "soc.gen_clock_resets.debug_reset.another_ff/CLEAR",
-        ]
-    ]
+    assert len(set(paths)) == len(paths) == (32 if cpu_period else 8)
+    assert sum(pin.startswith("soc.gen_clock_resets.") for pin in paths) == (
+        24 if cpu_period else 0
+    )
+    assert sum(".nic_mac.u_cdc.u_" in pin for pin in paths) == 8
 
 
-def test_cpu_boundary_requires_its_reset_controls(tmp_path: Path) -> None:
-    """Unrelated asynchronous pins must not hide a missing reset scope."""
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "soc.gen_clock_resets.fabric_reset.reset_a",
+        "soc.gen_clock_resets.debug_reset.peer_b",
+        "soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_tx_reset.sync_req",
+        "soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_rx_reset.sync_core",
+    ],
+)
+def test_incomplete_reset_match_fails(tmp_path: Path, scope: str) -> None:
+    """Other complete chains and similarly named siblings cannot mask a lost pin."""
     result = _evaluate_sdc(
         tmp_path,
         cpu_period="3.103",
-        netlist_changes="set async_pins {soc.unrelated_ff/RN}",
+        netlist_changes=f"""
+            set index [lsearch -glob $async_pins {scope}.*]
+            lset async_pins $index {scope}_other.ff/RN
+        """,
     )
     assert result.returncode != 0
-    assert "CPU boundary reset pins are missing" in result.stderr
-
-
-def test_cpu_boundary_rejects_sibling_reset_scope(tmp_path: Path) -> None:
-    """A scope sharing the reset block's prefix cannot hide missing controls."""
-    result = _evaluate_sdc(
-        tmp_path,
-        cpu_period="3.103",
-        netlist_changes="set async_pins {soc.gen_clock_resets_other.ff/RN}",
-    )
-    assert result.returncode != 0
-    assert "CPU boundary reset pins are missing" in result.stderr
+    assert f"expected two asynchronous reset pins in {scope}, found 1" in result.stderr
 
 
 def test_mocked_memories_come_from_the_synthesis_log(tmp_path: Path) -> None:
@@ -2076,10 +2128,10 @@ def test_macro_size_reads_the_lef() -> None:
 
 
 @pytest.mark.synthesis
-def test_mac_buffers_map_to_sram_and_only_descriptors_need_mocking(
+def test_mac_buffers_map_to_sram_and_only_descriptors_exceed_threshold(
     tmp_path: Path,
 ) -> None:
-    """The full-size MAC uses nine SRAMs; its large array is the descriptor queue."""
+    """Before the ASIC Tcl maps RX lengths, check the MAC's nine SRAMs and queue."""
     root = orfs.REPOSITORY_ROOT
     net10g = root / "hw/rtl/net10g"
     sources = sorted(net10g.glob("*_pkg.sv")) + sorted(
@@ -2405,6 +2457,66 @@ def test_clock_edge_export_reads_times_without_clock_latency(
     assert tuple(map(float, result.stdout.split())) == pytest.approx(edges)
 
 
+def test_register_search_filters_before_ranking(tmp_path: Path) -> None:
+    """Keep input ports and the other SRAM clock out of each bounded search."""
+    source = (ASIC_DIRECTORY / "critical_paths.tcl").read_text()
+    start = source.index("proc frost_master_clock")
+    procedure = source[start : source.index("set frost_out", start)]
+    script = tmp_path / "search.tcl"
+    script.write_text(
+        procedure
+        + r"""
+proc get_clocks {names} {return $names}
+proc get_name {name} {return $name}
+proc all_registers {args} {
+    if {$args eq "-clock_pins"} {return {core_clk/CK core_clk_div4/CK ram/clk0 ram/clk1}}
+    set clock [lindex $args 1 0]
+    return [list $clock/D ram/din0 ram/din1]
+}
+proc get_property {pin property} {
+    switch $pin {
+        ram/clk0 {return core_clk_div4_io}
+        ram/clk1 {return core_clk}
+        default {return [file dirname $pin]}
+    }
+}
+proc find_timing_paths {args} {
+    if {"-sort_by_slack" ni $args} {error "groups need a common ranking"}
+    set edge [lindex $args [lsearch -glob $args -*_from]]
+    foreach key [list $edge -to -path_group] {
+        set index [lsearch -exact $args $key]
+        if {$index < 0} {error "missing $key"}
+        lappend query [join [lindex $args [expr {$index + 1}]] ,]
+    }
+    set ::row "$edge [join $query]"
+    set ::launch [file dirname [lindex [split [lindex $query 0] ,] 0]]
+    set ::capture [lindex [split [lindex $query 2] ,] 0]
+    return {first_group second_group}
+}
+proc first_group {method} {
+    switch $method {
+        target_clk {return $::capture}
+        path - start_path {return first_group}
+        pin {return launch_pin}
+    }
+}
+proc launch_pin {arg} {return 0}
+proc frost_launch_clock {path} {return $::launch}
+proc frost_clock_edges {path} {return {}}
+proc frost_row {path edges} {return $::row}
+frost_register_paths stdout
+"""
+    )
+    rows = subprocess.check_output(["tclsh", str(script)], text=True).splitlines()
+    assert rows == [
+        f"-{edge}_from {launch}/CK,ram/clk{pin} "
+        f"{capture}/D,ram/din0,ram/din1 {capture},{capture}_io"
+        for capture in ("core_clk", "core_clk_div4")
+        for launch, pin in (("core_clk", 1), ("core_clk_div4", 0))
+        for edge in ("rise", "fall")
+    ]
+
+
 @pytest.mark.parametrize(
     ("launch_edge", "capture_edge", "cycles"),
     [(0.0, 12.412, 4), (6.206, 12.412, 2), (9.309, 12.412, 1)],
@@ -2649,7 +2761,7 @@ def test_summary_removes_elapsed_if_target_is_now_incomplete(fake_docker: Path) 
     [
         ("hw/rtl/lib/cache/coherence_l2_index.svh", 0),
         ("asic/canonicalize.tcl", 0),
-        ("asic/sram/array_exceptions.txt", 0),
+        ("asic/array_exceptions.txt", 0),
         ("asic/config.mk", 0),
         ("asic/sram_power.tcl", 1),
         ("asic/check_power_grid.tcl", 1),
@@ -2665,7 +2777,7 @@ def test_resume_detects_input_changes(
     for filename in (
         relative,
         "asic/canonicalize.tcl",
-        "asic/sram/array_exceptions.txt",
+        "asic/array_exceptions.txt",
         "asic/config.mk",
         "asic/constraint.sdc",
         "asic/macro_placement.tcl",
@@ -2682,7 +2794,7 @@ def test_resume_detects_input_changes(
     _write_synthesized_build(build, "3.103", target="finish")
     record = orfs.Build.read(build)
     (root / "hw/rtl/archive.svh").mkdir(parents=True)
-    (root / "asic/sram/archive.sv").mkdir()
+    (root / "asic/sram/archive.sv").mkdir(parents=True)
     assert record and record.completed(build, orfs.input_fingerprints(build)) == 7
     (root / relative).write_text("edited")
     os.utime(root / relative, (1, 1))
@@ -2771,13 +2883,55 @@ def test_truncated_rerun_invalidates_downstream(
 
 
 @pytest.mark.parametrize(
-    ("period", "fifo"),
-    [(1.2412, "RX"), (1.2413, None), (31.0299, None), (31.03, "TX"), (40, "TX")],
+    ("period", "fifo", "limit"),
+    [
+        ("1", "RX", "1.2412"),
+        ("1.2412", "RX", "1.2412"),
+        ("31.03", "TX", "31.03"),
+        ("40", "TX", "31.03"),
+    ],
 )
-def test_fifo_clock_limits_are_strict(period: float, fifo: str | None) -> None:
-    """Include equality and the stale-word case in the sweep warnings."""
-    warnings = orfs.clock_warnings(period, None)
-    assert [w.split()[0] for w in warnings if "FIFO" in w] == ([fifo] if fifo else [])
+def test_fifo_clock_limits_are_strict(
+    period: str, fifo: str, limit: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reject equality and the stale-word case before launching any container."""
+    with pytest.raises(SystemExit) as error:
+        orfs.main(["run", "--clock-period", period])
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert f"{fifo} FIFO" in message and f"{limit} ns" in message
+
+
+@pytest.mark.parametrize("period", ["1.2413", "31.0299"])
+def test_fifo_clock_limits_apply_only_to_soc(period: str) -> None:
+    """One SDC tick inside either limit is legal even with a slow separate CPU."""
+    args = orfs._argument_parser().parse_args(
+        ["run", "--clock-period", period, "--cpu-clock-period", "40"]
+    )
+    assert args.clock_period == float(period)
+    assert args.cpu_clock_period == 40
+
+
+def test_fifo_clock_limits_follow_the_mac_period(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner and SDC must use the same MAC clock for both FIFO directions."""
+    sdc = tmp_path / "constraint.sdc"
+    sdc.write_text("set mac_period 8.0\n")
+    monkeypatch.setattr(orfs, "SDC_PATH", sdc)
+    assert "RX FIFO" in (orfs.fifo_clock_error(1.6) or "")
+    assert orfs.fifo_clock_error(32) is None
+    assert "TX FIFO" in (orfs.fifo_clock_error(40) or "")
+
+
+def test_resume_checks_saved_fifo_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An older unsafe characterization point cannot bypass the check via --from."""
+    monkeypatch.setattr(orfs, "BUILD_DIRECTORY", tmp_path)
+    _write_synthesized_build(tmp_path, "40")
+    assert orfs.main(["run", "--from", "floorplan", "--target", "floorplan"]) == 2
+    assert "TX FIFO" in capsys.readouterr().err
 
 
 def test_liberty_limits_follow_split_clocks() -> None:
@@ -2791,20 +2945,20 @@ def test_liberty_limits_follow_split_clocks() -> None:
     assert "Characterization only" in report and "TX FIFO" in report
 
 
-def test_slow_sweep_is_flagged_in_the_log_and_saved_summary(
+def test_short_sweep_is_flagged_in_the_log_and_saved_summary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Even a sweep that stops during preparation retains the TX warning."""
+    """Even a sweep that stops during preparation retains the SRAM warning."""
     monkeypatch.setattr(orfs, "BUILD_DIRECTORY", tmp_path)
     monkeypatch.setattr(orfs, "prepare_in_frost_image", lambda *args: 8)
-    assert orfs.main(["run", "--clock-period", "40"]) == 8
+    assert orfs.main(["run", "--clock-period", "1.6"]) == 8
     for text in (
         (tmp_path / "orfs.log").read_text(),
         (tmp_path / "summary.md").read_text(),
         orfs.summary_markdown(tmp_path, ""),
     ):
         assert "characterization only" in text.lower()
-        assert "TX FIFO" in text and "31.03 ns" in text
+        assert "sram_2rw_4096x64_m8" in text and "2.15 ns" in text
 
 
 def test_register_search_ranks_only_matching_clock_pins(tmp_path: Path) -> None:
@@ -2865,6 +3019,7 @@ frost_register_paths stdout
         ["tclsh", str(script)], capture_output=True, text=True, check=True
     )
     assert result.stdout.splitlines() == ["copy", "ram"]
+    assert result.stderr.count("No register path from") == 6
 
 
 def test_path_groups_count_each_capture_pin_once() -> None:
@@ -2883,16 +3038,28 @@ def test_path_groups_count_each_capture_pin_once() -> None:
     assert "| `local` |" not in report
 
 
-def test_generated_clock_divider_multiplies_the_period() -> None:
-    """A divide-by-four clock has four times its source period."""
+@pytest.mark.parametrize(
+    ("operation", "expected"), [("divide_by", 12.412), ("multiply_by", 0.77575)]
+)
+def test_generated_clock_period_in_capture_table(
+    operation: str, expected: float
+) -> None:
+    """The generated clock scales frequency and has its own period in the report."""
     constraints = (
         "create_clock -name core_clk -period 3.1030 [get_ports {i_clk}]\n"
-        "create_generated_clock -name divided -source [get_ports {i_clk}] "
-        "-divide_by 4 [get_pins {reg/CK}]\n"
+        "create_generated_clock -name derived -source [get_ports {i_clk}] "
+        f"-{operation} 4 [get_pins {{reg/CK}}]\n"
     )
-    assert orfs.clock_periods(constraints)["divided"] == pytest.approx(12.412)
-    with pytest.raises(ValueError, match="divider"):
-        orfs.clock_periods(constraints.replace("-divide_by 4", "-divide_by 0"))
+    periods = orfs.clock_periods(constraints)
+    assert periods["derived"] == pytest.approx(expected)
+    path = _path(0.1, "a", "b", capture="derived")
+    register = _path(0.2, "c", "d")
+    report = orfs.paths_markdown(
+        "cts", [path, register], [register], periods, set(), set()
+    )
+    assert f"| derived | {orfs.format_period(expected)} | 1 |" in report
+    with pytest.raises(ValueError, match=operation):
+        orfs.clock_periods(constraints.replace(f"-{operation} 4", f"-{operation} 0"))
 
 
 @pytest.mark.parametrize("period", [None, 1.6, 3.1034, 99.9999])

@@ -20,14 +20,17 @@ memory, and the NIC's packet FIFOs and MAC frame and packet buffers
 where the X3's holds 2 MiB, which keeps the die and the memory that the
 flow's stages need smaller ([The whole flow](#the-whole-flow)).
 Arrays of 4,096 bits or less, such as the L1I's tags and the caches'
-replacement state, become flip-flops. ORFS reduces inferred memories still
-larger than 4,096 bits after coarse synthesis to one row of flip-flops.
-These include arrays read without a clock, such as the BTB tags,
-the TAGE tables, and banks of the ROB and the INT RS. The MAC's registered
-packet-length memory also lacks a matching macro. An ASIC would build
+replacement state, become flip-flops. So do the cached fetch buffer's
+data and sideband and the MAC's RX packet lengths, at full depth.
+Other memories larger than 4,096 bits without a matching macro keep a
+single row of flip-flops. These include arrays read without a clock, such
+as the BTB tags, the TAGE tables, and banks of the ROB and the INT RS.
+An ASIC would build
 those asynchronous arrays from flip-flops or latches rather than SRAM.
 Their area and the paths through them are therefore missing. The summary
-lists the macros and every mocked memory with its dimensions.
+lists the macro counts and the dimensions of memories Yosys shrank. A
+single row aliases all addresses. The resulting netlist estimates cost and
+timing and cannot run software correctly in general.
 
 ## Running
 
@@ -42,6 +45,7 @@ From the repository root:
 ./asic/orfs.py run --cpu-clock-period 2.5 # give the CPU its own clock, period in ns (ASYNC_CPU_CLOCK)
 ./asic/orfs.py run --memory-limit 75%     # keep the ORFS container within three quarters of the RAM
 ./asic/orfs.py summary                    # summarize asic/build again
+./asic/orfs.py paths --stage floorplan    # report setup paths with ideal clocks and no wire parasitics
 ./asic/orfs.py paths --stage grt          # report a stage's setup paths by block
 ```
 
@@ -108,7 +112,8 @@ Stages run in order from `synth` through `floorplan`, `place`, `cts`, `grt`
 (global routing), `route` (detailed routing) and `finish`. A normal run
 reuses consecutive successful stages whose inputs still match. Changes
 to RTL, headers, file lists, generated inputs, SRAM views, synthesis hooks,
-constraints or `config.mk` restart synthesis. Placement and power hook
+[`array_exceptions.txt`](array_exceptions.txt), constraints or `config.mk`
+restart synthesis. Placement and power hook
 changes restart floorplanning. Editing the final report hook reruns
 finishing. Rerunning a stage invalidates its old outputs and those of
 later stages. These include `route.guide` from global routing and the
@@ -142,10 +147,13 @@ dimensions for a build even when the checkout's LEFs have changed.
 
 | Setting | Value |
 | --- | --- |
-| Top module | `platform_top`, with `ENABLE_CACHED_TIER=1` and `USE_BEHAVIORAL_DDR=0`, so the cached tier ends at the DDR AXI port, and `L2_CACHE_BYTES=262144`, a 256 KiB L2 where the X3's holds 2 MiB, which keeps the die and the memory that the flow's stages need smaller ([The whole flow](#the-whole-flow)); other parameters keep their defaults |
+| Top module | `platform_top` with `ENABLE_CACHED_TIER=1`, `USE_BEHAVIORAL_DDR=0` and `L2_CACHE_BYTES=262144`. The cached tier ends at the DDR AXI port and the L2 holds 256 KiB. |
+| Low RAM | `MEM_SIZE_BYTES=262144` matches the CPU's 256 KiB data range and the linker script. The low 128 KiB remains executable. `soc_top` rejects data RAM smaller than the low PMA window at elaboration. |
+| MAC clocks | `MAC_CLOCKS_SHARED=0` declares independent TX and recovered RX clocks. `RAW_LOOPBACK=0` removes the direct TX-to-RX path. The MAC rejects raw loopback with separate clocks. |
+| CPU clock | `--cpu-clock-period` adds `ASYNC_CPU_CLOCK=1`. All other parameters retain their RTL defaults. |
 | Defines | `SYNTHESIS`, and `FROST_SRAM_MACROS` for the [SRAM macros](#sram-macros); not `FROST_XILINX_PRIMS`, so every block uses its portable version |
-| Memories | Supported RAM wrapper shapes use SRAM macros. Unsupported 2RW shapes fail. With `SYNTH_MOCK_LARGE_MEMORIES=1`, inferred memories still over 4,096 bits after coarse synthesis keep one row and smaller ones become flip-flops |
-| Die size | `DIE_AREA`: 5.13 by 8.105 mm; `CORE_AREA` leaves 15 um on each side. The core fits the macro placement |
+| Memories | 98 SRAM macros. With `SYNTH_MOCK_LARGE_MEMORIES=1` and `SYNTH_MEMORY_MAX_BITS=4096`, remaining inferred memories over 4,096 bits keep one row. Smaller ones map to logic. |
+| Die size | `DIE_AREA` is 5.13 by 9.005 mm. `CORE_AREA` leaves 15 um on each side. |
 | Macro placement | [`macro_placement.tcl`](macro_placement.tcl) (`MACRO_PLACEMENT_TCL`) |
 | Pin placement | `PLACE_PINS_ARGS`: the die's left and right edges only, which pass the logic band |
 | Power grid | [`sram_power.tcl`](sram_power.tcl) adds the SRAM rules before the platform builds the grid. [`check_power_grid.tcl`](check_power_grid.tcl) checks inventory, logical supply bindings and physical connectivity. |
@@ -161,15 +169,16 @@ dimensions for a build even when the checkout's LEFs have changed.
 [`canonicalize.tcl`](canonicalize.tcl) edits the elaborated design before
 synthesis: it keeps the 10G receive parser's state encoding, as the Yosys
 checks do. It preserves the coherence home engine's module boundary.
-Yosys maps one engine definition and writes eight instances in the netlist;
+Yosys maps one engine definition and writes eight instances in the netlist.
 OpenROAD links all eight instances into the design.
 
-The same hook maps `cached_fetch.direct_data_q` to flip-flops before
-the one-row approximation. Yosys combines eight word banks into one
-512 × 32 array. Reducing it to one row would leave only 32 of the 256
-L1I response bits in use and remove three SRAM tiles from each way.
-Retaining all 512 words keeps every slice in the read path. The uncached
-fetch buffer and the separate predecode arrays still use the approximation.
+The same script maps three inferred arrays to flip-flops before ORFS
+shrinks large memories. The cached fetch buffer's `direct_data_q`
+(512 x 32) and `direct_sb_q` (512 x 80) encode the word within the line
+in the row address. Keeping only row zero would discard seven of the
+eight words and let synthesis remove three of each L1I bank's four SRAM
+columns. The MAC's RX `packet_length` (512 x 14) keeps a separate length
+for each queued packet. The uncached fetch arrays still use one row.
 
 [`clock_slack.tcl`](clock_slack.tcl) runs after the final report
 and writes each clock's worst setup and hold slack.
@@ -194,7 +203,7 @@ trigger `$fatal`.
 | Macro | Words x bits | Write mask | Size (um) | Read (ns) | Minimum period (ns) | Instances | Memories |
 | --- | --- | --- | --- | ---: | ---: | ---: | --- |
 | `sram_1w1r_4096x64_m8` | 4,096 x 64 | Bytes | 751.9 x 845.1 | 0.514 to 0.581 | 2.15 | 9 | L2 data, 1 row of 8; the NIC's transmit frame buffer, 1 macro |
-| `sram_2rw_4096x64_m8` | 4,096 x 64 | Bytes, both ports | 752.5 x 859.4 | 0.514 to 0.581 | 2.15 | 4 | Data memory, 4 rows |
+| `sram_2rw_4096x64_m8` | 4,096 x 64 | Bytes, both ports | 752.5 x 859.4 | 0.514 to 0.581 | 2.15 | 8 | Data memory, 8 rows |
 | `sram_1w1r_1024x64_m8` | 1,024 x 64 | Bytes | 416.5 x 436.5 | 0.378 to 0.445 | 1.65 | 16 | L1D data, 1 row of 4 in each way's bank |
 | `sram_1w1r_1024x20` | 1,024 x 20 | | 274.5 x 261.3 | 0.310 to 0.377 | 1.40 | 8 | L1D tags and the hit path's copy of them, one each for each way |
 | `sram_1w1r_1024x18` | 1,024 x 18 | | 253.5 x 260.7 | 0.302 to 0.369 | 1.37 | 4 | L2 tags, 1 row of 4 ways |
@@ -204,8 +213,10 @@ trigger `$fatal`.
 | `sram_1w1r_8192x4` | 8,192 x 4 | | 173.1 x 871.8 | 0.268 to 0.335 | 1.24 | 8 | Instruction memory's frontend-hot and compressed banks, 2 rows in each |
 | `sram_1w1r_4096x8` | 4,096 x 8 | | 234.2 x 489.9 | 0.294 to 0.362 | 1.34 | 8 | The NIC's receive packet buffer, 1 macro per byte lane |
 
-Read is the delay
-from the read clock's falling edge to the read data in the macro's Liberty
+The 98 macros hold 7,907,328 physical bits (965.25 KiB), including tags,
+replicas and unused lanes. Data RAM accounts for 2,097,152 of these bits.
+
+Read is the delay from the read clock's falling edge to the read data in the macro's Liberty
 model, driving 0.84 fF and 53.5 fF: an OpenRAM macro registers its inputs at
 the rising edge and reads in the second half of the cycle, so a read returns
 its word in the next cycle, as a block RAM's registered read does. A macro
@@ -236,15 +247,19 @@ differ from the block RAMs they replace in these cases:
   removes that register from the instruction banks, since `soc_top` reads
   them every cycle. The MAC's receive lanes also read every cycle and need
   no holding register.
-- A macro completes a write half a write-clock period after the clock edge.
-  The NIC's FIFOs use a word's read data only from two and a half
-  read-clock periods after its write pointer leaves the write side, which
-  covers that while the write clock's period is under five read-clock
-  periods. Both NIC clocks have a 6.206 ns period. The receive FIFO
-  needs `P > 6.206 / 5 = 1.2412 ns` for the SoC period P. The transmit
-  FIFO needs `P < 5 × 6.206 = 31.03 ns`. At 40 ns, for example, a TX
-  read can precede the write at 20 ns and buffer stale data. These
-  ideal edge bounds exclude equality.
+- A macro completes a write half a write period after the rising edge.
+  The first useful FIFO array read can occur 2.5 read periods after the
+  write pointer advances. At 50% duty cycle this requires
+  `Twrite < 5 × Tread`. RX writes on the MAC clock and reads on the SoC
+  clock. TX reverses those roles. With both MAC periods fixed at 6.206 ns,
+  **1.2412 ns < SoC period < 31.030 ns** before allowing for skew, duty
+  cycle error and macro timing. Neither endpoint is safe. The runner
+  rejects periods outside this open interval, including on resume.
+  The SDC and reports for earlier runs retain warnings for unsafe periods.
+  The separate CPU period has no effect on these limits. SRAM minimum
+  periods and setup and hold checks still apply within the interval.
+  For example, at 40 ns a TX read can precede the write at 20 ns and
+  buffer stale data.
 - The instruction memory takes its writes on the quarter-rate clock, so its
   macros complete a write two core cycles after the edge. `soc_top` reads the
   instruction memory every cycle, and the CPU fetches a written word only
@@ -277,12 +292,18 @@ differ from the block RAMs they replace in these cases:
   simulation's fast maintenance (`SIM_FAST_MAINT`) clears those macros'
   models directly.
 
-The registry's `sram_macros_*` benches check tiling and compare random
-accesses with a wrapper model, including forwarded reads and quarter-rate
-instruction writes. `sram_macros_btb_payload` covers the legacy 256 × 36
-shape. The present BTB uses arrays. The `*_sram_macros` programs run
-`isa_test`, `ddr_test`, `ddr_exec_test` and `nic_loopback` on the SoC with
-the SRAM models.
+The registry's `sram_macros_*` benches check the macro grid and compare
+random reads and writes with a wrapper model, including forwarded reads
+and quarter-rate instruction writes. The data RAM case also writes
+the last word of every bank before reading them through the opposite port,
+in both directions. `sram_macros_btb_payload` tests the 256 x 36 tile in
+isolation. No memory in the current design uses this shape.
+The backing BTB uses two 512 x 62 payload images and a
+512 x 177 update array, all mocked in synthesis.
+
+The `*_sram_macros` programs run `isa_test`, `ddr_test`, `ddr_exec_test`
+and `nic_loopback` with the SRAM models and full-depth behavioral arrays.
+The loopback simulation supplies a shared MAC clock.
 
 Collision detection has limits. Only 1W1R macros with `COMMON_CLOCK`
 inject X on a same-address read and write, and forwarding can override
@@ -298,20 +319,29 @@ TX, RX, and MAC/PCS integration cases with `FROST_SRAM_MACROS`, including
 stalls, wraparound, rotated frames, and reset. Their clocks exercise the
 macro models' falling-edge writes and delayed reads.
 
-Fast Python runs `tests/test_asic_macro_placement.py` with the default
-clock mode and the frost image's Yosys 0.70. It checks the fetch buffer
-and independently walks the JSON hierarchy after `proc` and
-`memory_collect`. It checks the synthesis inventory and the counts above,
-then tests placement and disjointness with a Tcl stub.
+Fast Python runs `tests/test_asic_macro_placement.py` with both CPU clock
+modes and the parameters expanded by Make. It checks the cached fetch
+data and sideband and RX lengths for 512 distinct rows each. Using the
+frost image's Yosys, it independently walks the JSON hierarchy after
+`proc` and `memory_collect`. It compares the synthesis inventory and the
+counts above, then tests placement and disjointness with a Tcl stub.
+The placement script checks each group's count, including all eight
+data RAM banks. Even a partially missing group stops floorplanning.
 
 The ASIC job uses ORFS's Yosys 0.68. Immediately after elaboration,
 [`canonicalize.tcl`](canonicalize.tcl) records each SRAM instance path
 and master in `1_1_expected_srams.txt`, before optimization or memory
-reduction. Changing the cache parameters regenerates the inventory.
-Elaboration fails if no SRAMs exist. It also records paths and dimensions
-for wrapper arrays larger than 4,096 bits. Only the BTB's two 512 × 62
-payload images and 512 × 177 update RAM are allowed by
-[`array_exceptions.txt`](sram/array_exceptions.txt).
+reduction. It also records paths and dimensions for wrapper arrays larger
+than 4,096 bits. Canonicalization stops before writing the inventory if
+there are no SRAMs or the arrays differ from
+[`array_exceptions.txt`](array_exceptions.txt). A cache change that
+introduces such an array requires a macro that can build it or approval
+of its exact path and dimensions in the exception list.
+
+The BTB's two 512 × 62 payload images and 512 × 177 update RAM are
+exceptions because neither 62 nor 177 is a multiple of any available
+macro width. ORFS reduces each to one row, so the results omit the full
+arrays' area and timing paths.
 
 After PDN generation, [`check_power_grid.tcl`](check_power_grid.tcl)
 matches every OpenROAD block to its expected path and master, even if
@@ -381,17 +411,17 @@ clock.
 [`macro_placement.tcl`](macro_placement.tcl) places the macros in three
 bands across the core, with the logic in a band between the top two. The
 bottom band holds the L2 data's eight 64-bit slices, a macro each, in two
-blocks of two by two, and the data memory's four macros between them. The
-band above it holds the instruction memory's twelve macros in a row: each
-parity's cold, frontend-hot, and compressed banks side by side, two macros a
-bank, the even parity at the left and the odd parity, in mirror order, at
-the right. The top band holds the L1D data in the middle, a row of four
+blocks of two by two, with data RAM banks 0–3 between them. Banks 4–7
+occupy a third row centered above those blocks. The next band holds the
+instruction memory's twelve macros in a row. Each parity uses two macros
+apiece for its cold, frontend-hot and compressed banks. The even parity
+sits at the left and the odd parity mirrors it at the right. The top band holds the L1D data in the middle, a row of four
 macros for each way; at its left the L1I data, arranged the same way, then
 eight rows of two receive FIFO tiles, the transmit FIFO, and two rows
 of four receive packet macros; and at its right the L1D tags, a row of four
-with the hit path's copy in a second row, the L2 tags, and the transmit frame
-macro. The 5.1 mm by 8.075 mm core retains an approximately 800 um logic band with
-the larger ingress FIFO, and the script stops the flow if the core leaves
+below the hit path's copy, the L2 tags, and the transmit frame macro.
+The 5.1 mm by 8.975 mm core retains an approximately 800 um logic band.
+The script stops the flow if the core leaves
 less than 600 um for it. The transmit FIFO uses one macro; its checksum side
 FIFO is small enough to use flip-flops.
 Macros above one another stand 40 um apart and groups of macros 80 um.
@@ -428,7 +458,7 @@ to 3, one for each way.
 | `cpu.hart.gen_coherent_tier.hart_cache.l1d.array.gen_tag_block.gen_way[w].tags` | `sdp_block_ram` | 1,024 x 20 | 1 `sram_1w1r_1024x20` each |
 | `cpu.hart.gen_coherent_tier.hart_cache.l1d.array.gen_hit_port.gen_copy[w].tags` | `sdp_block_ram` | 1,024 x 20 | 1 `sram_1w1r_1024x20` each |
 | `cpu.hart.gen_coherent_tier.hart_cache.l1i.gen_data_banks.gen_bank[w].data_bank` | `sdp_ram_byte_en` | 128 x 256, byte lanes | 1 row of 4 `sram_1w1r_128x64_m8` each |
-| `soc.data_memory` | `tdp_bram_dc_byte_en` | 16,384 x 64, byte lanes, two ports | 4 rows of 1 `sram_2rw_4096x64_m8` |
+| `soc.data_memory` | `tdp_bram_dc_byte_en` | 32,768 x 64, byte lanes, two ports | 8 rows of 1 `sram_2rw_4096x64_m8` |
 | `soc.instruction_memory.u_even_cold` and `u_odd_cold` | `sdp_block_ram_dc_init` | 16,384 x 28 | 2 rows of 1 `sram_1w1r_8192x28` each |
 | `soc.instruction_memory.u_even_frontend_hot`, `u_odd_frontend_hot`, `u_even_compressed`, and `u_odd_compressed` | `sdp_block_ram_dc_init` | 16,384 x 4 | 2 rows of 1 `sram_1w1r_8192x4` each |
 | `soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_rx_fifo.storage` | `sdp_block_ram_dc` | 8,192 x 68 | 16 `sram_1w1r_512x68` |
@@ -468,13 +498,29 @@ on `i_cpu_clk`. In that configuration, `core_clk` names the SoC clock on
 `i_clk`, and its I/O reference is a register feeding the SoC UART's receive
 ready output.
 The CPU clock has no data ports. Clock tree synthesis includes `i_cpu_clk`.
-The CPU, SoC and debug transport clocks belong to the same exception
-group. Explicit maximum delays below the faster clock's period bound
-Gray pointers and held handshake payloads in both CPU/SoC and CPU/TCK
-directions, excluding clock-tree latency. Asynchronous control pins in the
-RTL's `soc.gen_clock_resets` scope have false paths, selected by their
-function rather than generated register names or library pin names.
-Changing either clock configuration requires an empty build directory.
+Start with an empty build directory when changing either clock configuration.
+
+For the following asynchronous pairs the SDC applies `set_max_delay` at
+0.8 of the shorter period and `set_min_delay` at zero in **both directions**.
+The bounds include each domain's `_io` copy where present. They use
+`-ignore_clock_latency` and have no overlapping clock-group cut.
+
+| Pair | Paths | Default maximum (ns) |
+| --- | --- | ---: |
+| SoC and TX | TX data and checksum FIFO Gray pointers, checksum data, TX events, configuration mailbox and status | 2.4824 |
+| SoC and RX | RX FIFO Gray pointers, RX events, limit and MAC address mailboxes and status | 2.4824 |
+| RX and TX | Pause-event mailbox, acknowledgement and synchronized levels | 4.9648 |
+| JTAG and CPU | DMI requests and replies, including their toggles. CPU uses `core_clk` by default and `cpu_clk` with the override | 2.4824 |
+| CPU and SoC | Gray pointers and held payloads with the separate CPU clock | Depends on both periods |
+
+The interval limits inter-bit delay spread on Gray buses and gives held
+data time to settle before the synchronized request can trigger capture.
+It also covers toggle and level paths to their first receive stages. Local
+timing applies between synchronizer stages. The remaining 20% must cover
+skew and other margin. These checks alone cannot establish CDC correctness.
+The flow exempts only the asynchronous control pins of the NIC TX/RX
+`sync_core` and `sync_req` reset chains and the optional CPU boundary reset
+chains described below.
 
 `core_clk_div4` is derived from the core clock, as on the X3, so the two are
 related: both rise at time 0, and OpenSTA times the paths between them, as
@@ -482,19 +528,23 @@ Vivado does on the X3. The debug slice writer's crossing to the
 program-loading port depends on that timing: its `dc_fifo` passes binary
 pointers through synchronizers whose first stage must meet timing.
 
-The default SDC cuts timing between the NIC TX, NIC RX, system and JTAG
-groups. It leaves the NIC Gray buses and held mailbox data without
-cross-domain delay checks, and in single-clock mode also cuts the JTAG
-request and reply paths to the core. Raw NIC loopback requires a shared
-TX/RX clock. Equal nominal periods alone do not meet that requirement.
-Leave this mode disabled with independent clocks.
+**External TAP reset.** With power-on reset inactive, `i_jtag_trst_n`
+directly resets the rising-edge TAP state and falling-edge instruction
+register. Assert it asynchronously. Release it 10–20 ns after TCK falls
+and keep TCK parked low until at least 50 ns after that fall. The SDC
+uses separate minimum and maximum delays from the falling edge of
+`jtag_tck_io` and keeps recovery and removal checks at both edges.
+The external controller must meet this window at the interface.
+Power-on reset has its own synchronized release.
 
-Inputs and outputs take a fifth of their clock's period outside the design:
+For the other ports the flow assumes the same nominal external delay for
+minimum and maximum timing, one fifth of their clock period. It times
 the program-loading port on `core_clk_div4`, the raw transceiver data on the
 NIC clocks, the JTAG pins on `jtag_tck`, and the other ports on `core_clk`.
-The delays count from the clock as it arrives inside the design, as if a PLL
-aligned the board's clock with a point inside the chip, or the logic beyond
-the ports shared the clock tree. Each clock has an I/O copy, a generated
+These estimates do not include measured board delays or device-specific
+min/max limits. The delays count from the clock as it arrives inside the design, as if a PLL
+aligned the board's clock with a point inside the chip, or the logic beyond the ports shared the clock tree. Each interface clock
+has an I/O copy, a generated
 clock named after it with `_io` appended, defined at the clock pin of one
 register at its interface, and each port's delay is set against its clock's
 copy. The constraints traverse an interface port's combinational cone to
@@ -555,16 +605,14 @@ flow; clock membership alone would not establish them for another design:
    there, before the TAP's falling-edge instruction-update and TDO
    registers. Generating the I/O copies without `-invert` therefore
    preserves their edge sense.
-4. The reset selector's literal `soc.gen_clock_resets.` prefix assumes
-   flattened `.` hierarchy. The pinned ORFS synthesis defaults to
-   `SYNTH_HIERARCHICAL=0`; [`config.mk`](config.mk) leaves that default, and
-   [`canonicalize.tcl`](canonicalize.tcl) preserves hierarchy only on
-   `coherence_home_engine`, outside the reset scope. Keeping hierarchy on
-   `soc_top` or `cdc_reset_pair`, or enabling hierarchical synthesis,
-   requires checking this selector again. A `/` replacing either literal
-   dot in the prefix would leave it empty and stop with
-   `CPU boundary reset pins are missing`. The literal dot also excludes
-   sibling scopes such as `soc.gen_clock_resets_other`.
+4. Reset selection uses `all_registers -async_pins` and flattened RTL
+   scopes under `soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc`
+   and, in split mode, `soc.gen_clock_resets`. Each MAC direction has
+   two release chains. Each CPU boundary reset pair has four chains
+   (`reset_a`, `reset_b`, `peer_a`, `peer_b`). The SDC requires exactly
+   two pins per chain, eight NIC pins plus 24 in split mode. A partial
+   match or hierarchy change stops synthesis. The flow preserves
+   hierarchy only on `coherence_home_engine`, outside those scopes.
 
 Changes to these cones or synthesis hierarchy must revisit those
 assumptions. The fast SDC tests check all six reference ports against
@@ -587,12 +635,11 @@ The register at a copy's pin is clocked by the copy. In the tables of worst
 slack by capture clock, in `summary.md` and the `paths` report, each copy
 has its own row for the paths that it captures: those to the output ports
 and to that register. The `paths` report's other tables count a copy's
-paths as its clock's. The asynchronous levels (`i_power_on_rst`,
-`i_jtag_trst_n`, the NIC's
-clock-presence and PHY status inputs) are not timed. Successful execution
-can coexist with negative setup or hold margins, outstanding detailed
-router markers or unavailable metrics. Check the reports separately.
-The router count excludes standalone layout DRC and antenna checks.
+paths as its clock's. The input exceptions cover `i_power_on_rst`, NIC
+clock presence and PHY status. Successful execution can coexist with
+negative setup or hold margins, outstanding detailed router markers or
+unavailable metrics. Check the reports separately. The router count
+excludes standalone layout DRC and antenna checks.
 
 The data memory's macros clock their program-loading port with `i_clk_div4`
 and their core port with `i_clk`, and the instruction memory's macros their
@@ -602,8 +649,9 @@ write port and their read port, as the X3's block RAMs do.
 
 ### Periodic full-flow runs
 
-CI stops at floorplanning ([CI](#ci)). The following historical snapshot
-used
+CI runs through floorplanning ([CI](#ci)). The following historical
+snapshot used the earlier 128 KiB data RAM and clock exceptions. It
+predates the current constraints and floorplan. The full run used
 `./asic/orfs.py run --num-cores 8 --memory-limit 48 --target finish`
 with the pinned `openroad/orfs:26Q3-705-gecb3cfdeb` image (`256 KiB` L2,
 `3.103 ns` default core clock period, `PLACE_DENSITY_LB_ADDON=0.10`, and
@@ -665,8 +713,9 @@ has no DRC errors. The worst IR drop is 88 mV on VDD and 65 mV on VSS.
 ## Finding the fmax
 
 An aggressive target can help identify limiting register paths.
-`--clock-period` sets the core clock period in ns, below 100 ns with
-at most four decimals. The quarter-rate clock and the I/O delays follow it.
+`--clock-period` sets the core clock period in ns with at most four decimals.
+The [NIC FIFOs](#sram-macros) require `1.2412 < period < 31.03`. The
+quarter-rate clock and the I/O delays follow it.
 With a period shorter than the design reaches, ORFS's repair steps resize,
 buffer, clone, and swap pins on the failing paths until no move helps. For a
 register path whose launch and capture edges span f core periods, its slack
@@ -678,15 +727,15 @@ with half a cycle, so f is 0.5 for those core paths. CTS is the last
 explicit setup and hold repair here. The flow skips incremental repair
 after global routing.
 
-The wrapper permits infeasible sweeps. It marks runs outside the FIFO
-bounds or below the limiting Liberty periods as **characterization only**
+The wrapper rejects periods outside the FIFO bounds. It marks runs
+below the limiting Liberty periods as **characterization only**
 in the log and both reports. The SoC data RAM requires 2.15 ns and the
 CPU's L2 requires 2.149 ns. Both run on `core_clk` unless the CPU has
 its own clock. Use `paths` to inspect one stage's setup paths.
 
 ```bash
 ./asic/orfs.py run --target grt --num-cores 16 --clock-period 2.2
-./asic/orfs.py paths --stage place    # or cts, grt, final
+./asic/orfs.py paths --stage place    # or floorplan, cts, grt, final
 ```
 
 `paths` runs [`critical_paths.tcl`](critical_paths.tcl) in the ORFS image
@@ -695,7 +744,7 @@ with the parasitics and clocks of the stage's own report, logs OpenROAD to
 
 | Table | Contents |
 | --- | --- |
-| Capture clocks | Distinct endpoint pins, failing pins, signed worst setup margin and sum of negative margins |
+| Capture clocks | Each clock's period (including generated frequency ratios), distinct endpoint pins, failing pins, signed worst setup margin and sum of negative margins |
 | Paths between core clock registers | The worst path between registers for each pair of core clocks and launching edge, and the fmax it allows |
 | Core clock endpoints by block | The blocks whose registers have the worst core clock slack |
 | Core clock paths by start and end block | Each endpoint's worst path, grouped by the blocks of its startpoint and endpoint, with its cells and notes on ports, the quarter-rate clock, and mocked memories |
@@ -706,11 +755,14 @@ capture clock and full pin, keeping different pins on one SRAM distinct.
 The block tables combine `core_clk` with `core_clk_io`. A block is the first
 four levels of the instance name, such as `cpu.hart.cpu_inst.u_tomasulo`.
 In split mode these tables describe the SoC. The capture table also
-includes `cpu_clk`.
+includes `cpu_clk`. At floorplan the report uses ideal clocks and no
+wire parasitics.
 
 For the frequency estimate, OpenSTA starts at register clock pins,
 including the registers on I/O copies, before ranking the paths. Each
 launch domain, edge and capture domain is searched separately. The
+clock on each pin disambiguates dual-clock SRAMs. The script reports
+empty edge combinations and rejects mismatched paths. The
 estimate assumes fixed delays and excludes port paths, hold checks,
 FIFO bounds, SRAM minimum periods and a separate CPU clock. It cannot
 establish an operating frequency.
@@ -718,8 +770,8 @@ establish an operating frequency.
 In `reports/nangate45/frost/base/`, `<database>_paths.tsv` holds one worst
 path per endpoint per group. `<database>_register_paths.tsv` includes the
 launch and capture edge times without latency. The pin-by-pin JSON dump
-`<database>_worst_paths.json` selects up to 100 paths from the literal
-`core_clk` group alone. `<database>_worst_paths.rpt` shows up to five
+`<database>_worst_paths.json` selects the worst 100 paths across
+`core_clk` and `core_clk_io` combined. `<database>_worst_paths.rpt` shows up to five
 paths per group.
 
 For a fixed RTL configuration the wrapper converts the core period from
@@ -803,8 +855,10 @@ on `main` are recorded under
 
 ## The whole flow
 
-`./asic/orfs.py run` takes the design from synthesis to GDS. The routing
-stages and the final report need more memory than synthesis:
+`./asic/orfs.py run` takes the design from synthesis to GDS. These
+resource estimates come from earlier floorplans with fewer data RAM
+banks. The routing stages and the final report need more memory than
+synthesis.
 
 | Stage | Peak memory |
 | --- | ---: |

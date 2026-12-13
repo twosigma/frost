@@ -305,6 +305,8 @@
     "pd_stage": 20,
     "perf_counter_aggregator": 16,
     "perf_csr_half": 25,
+    "perf_held_jalr_link": 320,
+    "perf_vector_and_store_accounting": 2500,
     "platform_dma_reset": 532,
     "platform_dma_reset_async": 553,
     "platform_ext_ddr_reset": 509,
@@ -649,11 +651,11 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9558,
+    "Unit Tests A": 9776,
     "Unit Tests B": 9648,
     "Unit Tests C": 8962,
     "Unit Tests D": 4710,
-    "Unit Tests E": 6029
+    "Unit Tests E": 8036
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -684,8 +686,11 @@
     }
   },
   "memory_budget_bytes": 11500000000,
+  "case_memory_peak_bytes": {
+    "perf_vector_and_store_accounting": 10500000000
+  },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (141 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). Any unrecorded toplevel runs alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (141 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {

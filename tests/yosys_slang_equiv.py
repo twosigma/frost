@@ -81,6 +81,9 @@ VIEWS = {
             ("ENABLE_CACHED_TIER", "1"),
             ("USE_BEHAVIORAL_DDR", "0"),
             ("L2_CACHE_BYTES", "262144"),
+            ("MEM_SIZE_BYTES", "262144"),
+            ("MAC_CLOCKS_SHARED", "0"),
+            ("RAW_LOOPBACK", "0"),
         ),
     ),
     # The default synthesis tops disable the vector unit. Include its shipping

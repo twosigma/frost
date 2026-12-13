@@ -495,7 +495,7 @@ The main parameters; `frost.sv` documents the rest.
 |--------|-----------|---------|-------------|
 | `frost.sv` | `CLK_FREQ_HZ` | Defined in `frost.sv` | SoC clock frequency |
 | `frost.sv` | `ASYNC_CPU_CLOCK` | `0` | 1 selects the independent `i_cpu_clk` input and asynchronous CPU boundary |
-| `frost.sv` | `MEM_SIZE_BYTES` | `2 ** 18` | Low BRAM size (256 KiB); instruction fetch reaches its first 128 KiB (`riscv_pkg::LowBramCodeAddrBits`) |
+| `frost.sv` | `MEM_SIZE_BYTES` | `2 ** 18` | Low BRAM size. `soc_top` requires at least 256 KiB for the low data window. Instruction fetch reaches the first 128 KiB (`riscv_pkg::LowBramCodeAddrBits`) |
 | `frost.sv` | `SIM_TIMER_SPEEDUP` | `1` | `mtime` increment per cycle (simulation) |
 | `frost.sv` | `CACHED_BASE` | `32'h8000_0000` | Cached-region base address |
 | `riscv_pkg.sv` | `FROST_DDR_CAPACITY_LOG2_BYTES` | `30` | Compile-time DDR aperture size as log2 bytes; 30–37 selects 1–128 GiB and derives the physical and AXI-offset widths |

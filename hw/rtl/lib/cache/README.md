@@ -556,7 +556,10 @@ load; an attached LR waits for installation, and a read that attaches after
 installation, when the installed sector has been replaced, waits for release;
 each then looks up again. Load and lookahead acquisitions stop
 while an atomic is active or an AMO, SC or maintenance operation waits for
-admission. Contending eligible load misses and lookahead acquisitions alternate
+admission. With one endpoint, a load or LR can look up a line while an SC
+waits for a write-back slot. If a slot frees during the lookup, the SC still
+gets endpoint 0 first. A read that misses retries after the SC's release.
+Contending eligible load misses and lookahead acquisitions alternate
 successful allocations while no borrowed store is live. Permission lookups
 precede endpoint-allocation arbitration.
 A lookahead miss that yields its allocation remains eligible for another lookup.
@@ -1381,7 +1384,9 @@ by prefetches. `coherence_prefetch` and `coherence_prefetch_equal` run the
 agent against the home at both line sizes. `coherence_cluster_misses` repeats the cluster cases with three
 L1D request endpoints, including several loads in flight.
 `coherence_l1d_stream_*` checks look-ahead capacity, occupied response IDs,
-resident hints, error disposal, cancellation and atomic drain.
+resident hints, error disposal, cancellation and atomic drain. It also sweeps
+PutM acknowledgements across a load or LR lookup and checks that a waiting
+SC acquires its own sector before the read miss retries.
 `coherence_stream_dirty` checks frozen dirty ownership and writeback errors.
 `coherent_stream_order` composes speculative fills with the LQ and ROB to
 check clean invalidation, stale observations and same-address load replay.
