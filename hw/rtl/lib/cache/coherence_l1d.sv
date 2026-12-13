@@ -3952,15 +3952,15 @@ module coherence_l1d #(
   assign lookup_head_addr = lookup_read_turn ? rd_selected_addr :
       (lookup_upper_valid ? lookup_upper_addr : pending_addr_q);
   assign lookup_other_addr = lookup_other_valid ? lookup_prepared_addr : rd_selected_addr;
-  // Lookup and grant payloads are read only after Idle hands them to the
-  // controller, so they have no reset or stop term and capture every Idle
-  // cycle.
+  // Lookup and grant payloads capture every Idle cycle without reset or stop.
+  // An owed twin uses its own endpoint for promotion. A grant still waiting
+  // in another endpoint must remain visible to the same-set comparison.
   always_ff @(posedge i_clk) begin
     if (phase_q == Idle) begin
       lookup_addr_q <= store_head_ready ? lookup_head_addr : lookup_other_addr;
       selected_read_q <= rd_pick;
       grant_q <= grant;
-      grant_ep_q <= grant_pick;
+      grant_ep_q <= twin_owed ? twin_ep_q : grant_pick;
       grant_prefetch_q <= StreamEnabled && ld_prefetch_q[grant_pick];
     end else if (phase_q == UpdateWait && operation_q == StoreOp) lookup_addr_q <= tail_addr;
   end

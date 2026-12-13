@@ -21,10 +21,6 @@ from typing import Any, NamedTuple
 from cocotb_tests.cache.test_coherence_home import unpack
 
 
-class GrantPolicyError(Exception):
-    """A witnessed priority or insertion discrepancy after a successful drain."""
-
-
 class Turn(NamedTuple):
     """Grant selection and competition immediately before acceptance."""
 

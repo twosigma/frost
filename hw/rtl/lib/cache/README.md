@@ -1593,7 +1593,10 @@ before any other local work, once a write-back slot is free for its victim
 and no frozen PutM holds its sector, as for any store; probes keep their
 priority meanwhile, and a grant for another endpoint stays in that endpoint
 until the twin has installed, since the L1D accepts a grant only on a cycle
-that also starts its `GrantOp`. A twin whose lower record received
+that also starts its `GrantOp`. The twin's fill-promotion check excludes
+the endpoint that owns the twin. A queued grant on another endpoint still
+counts as an uninstalled miss of the twin's set if the sets match.
+A twin whose lower record received
 `GrantM`, or installed on a Modified hit, is an ordinary sealed store record.
 
 **Invariant: each byte of the block is performed once.** The lower sector's

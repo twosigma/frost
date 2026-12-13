@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 
 import cocotb
 
-from cocotb_tests.cache.l1d_grant_watch import GrantPolicyError, GrantWatch
+from cocotb_tests.cache.l1d_grant_watch import GrantWatch
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.cache.test_coherence_l1d import Private, put_ack
@@ -4628,10 +4628,6 @@ async def attached_id_reuse_dirty_install_nru(dut: Any) -> None:
         assert b.rows[0, 0] == first and b.rows[0, 1] == second
 
 
-@cocotb.xfail(
-    raises=GrantPolicyError,
-    reason="The unaccepted pick of X excludes X from the twin's pending-set comparison.",
-)
 @cocotb.test(skip=_GRANT_ENDPOINTS != 8)
 async def twin_promotion_with_pending_set_miss(dut: Any) -> None:
     """Move GrantS across a zero twin while the same-set miss stays outstanding."""
@@ -4681,14 +4677,8 @@ async def twin_promotion_with_pending_set_miss(dut: Any) -> None:
             t.nru == 0 and t.way == 0 and [addr for _, addr in b.pops] == [block, twin]
         )
         assert b.rows[0, 0] == block and load in b.rows.values()
-        if not t.touch:
-            assert queued and picked == 1 and not t.promote
-            assert x.way == 0 and x.victim == twin and w.acks == [twin]
-            assert w.puts[0][4] == 0
-            raise GrantPolicyError(
-                "Pending GrantS evicted the unpromoted Modified twin"
-            )
-        assert t.promote and x.way == 1 and not w.puts
+        assert picked == 0 and t.touch and t.promote
+        assert b.rows[32, 0] == twin and x.way == 1 and not w.puts
 
 
 @cocotb.test(skip=_GRANT_ENDPOINTS != 4 or len(getattr(cocotb.top, "array").set_q) != 5)
