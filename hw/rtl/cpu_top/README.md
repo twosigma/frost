@@ -165,6 +165,12 @@ address in `xtval`, as Sstvala requires: the load, store or atomic's address
 failed part, or the fetch address of the failed instruction parcel. See the
 [privileged architecture](https://docs.riscv.org/reference/isa/priv/machine.html).
 
+With `CACHE_NORMAL_MEMORY=0`, a registered retarget discards buffered
+instruction bytes and outstanding fills. An error returning on that edge
+keeps its tag if the PC is unchanged and the old and new translations
+still require the failed line. This includes word 1 of a straddling pair.
+An explicit flush such as FENCE.I takes precedence and discards the error.
+
 Buffered cached stores may already have retired when a writeback or write-allocated refill fails; the same holds for a failed sector read or write response on a retired vector load or store (or on the first-page elements executed ahead of a second-page fault). Such failures retain any dirty cache ownership, suppress vector register writes, assert sticky `o_fatal_error`, record `o_fatal_addr`, and stop further CPU retirement and new side effects. They do not fabricate a precise exception for an instruction that has already retired. The wrapper must handle the fatal indication and eventually reset the CPU; automatic retries are not performed.
 
 Fetch delivery and frontend backpressure use local fatal-stop registers and
@@ -354,7 +360,7 @@ a second read of the target.
 
 | Interface requirement | Directed coverage |
 | --- | --- |
-| Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
+| Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache. `fetch_provider_uncached` checks memory-tier handoff, page faults and response ownership across redirects and flushes |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |

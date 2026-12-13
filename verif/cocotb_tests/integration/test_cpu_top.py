@@ -623,7 +623,7 @@ async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
                 assert not int(p.fill_discard_q.value) & 1
                 assert int(p.fill_line_q.value) & tag_mask == target // line_bytes
                 assert int(p.fill_error_owned.value) & 1
-                invalidated = bool(dut.hart.normal_fetch_invalidate.value)
+                invalidated = bool(p.invalidate.value)
                 dut._log.info(
                     "c%d owned SLVERR slot=%d P=%#x invalidate=%d slot_valid=%d",
                     error,
