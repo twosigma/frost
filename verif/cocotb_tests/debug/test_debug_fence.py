@@ -275,3 +275,101 @@ async def test_debug_fence_cached_patch(dut: Any) -> None:
         l1i_refills,
     )
     await ClockCycles(dut.i_clk, 10)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_debug_fence_two_word_younger_store(dut: Any) -> None:
+    """Stall the second half of an SD mirror while a younger debug store waits."""
+    dm = await _halt(dut)
+    hart = dut.cpu_and_memory_subsystem.cpu.hart
+    soc = dut.cpu_and_memory_subsystem.soc
+    asynchronous = bool(os.environ.get("FROST_CPU_PERIOD_PS"))
+
+    patch = 0x1E000
+    await dm.write_mem(patch, 8, addi(5, 0, 1) | (addi(5, 5, 2) << 32))
+    await dm.write_mem(patch + 8, 8, addi(5, 5, 0) | (0x00008067 << 32))
+    await dm.write_gpr(dm.S0, patch)
+    await dm.write_gpr(dm.S1, PATCH_WORDS)
+    tail_insn = addi(5, 5, 5)
+    await dm.write_gpr(7, tail_insn)
+
+    writes: list[tuple[int, int]] = []
+
+    async def capture() -> None:
+        while True:
+            await RisingEdge(dut.i_clk_div4)
+            if int(soc.prog_port_imem_we.value) and not int(soc.slice_dmem_we.value):
+                writes.append(
+                    (int(soc.prog_port_addr.value), int(soc.prog_port_data.value))
+                )
+
+    async def hold_second_half() -> None:
+        for _ in range(200000):
+            await RisingEdge(dut.i_clk_div4)
+            if (
+                int(soc.prog_port_imem_we.value)
+                and not int(soc.slice_dmem_we.value)
+                and int(soc.prog_port_addr.value) == patch
+            ):
+                break
+        else:
+            raise AssertionError("first mirror half did not arrive")
+        await FallingEdge(dut.i_clk)
+        dut.i_instr_mem_en.value = 1
+        dut.i_instr_mem_we.value = 0
+        waited = False
+        for _ in range(96):
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            assert not int(hart.fence_i_sync_done.value), (
+                "fence passed a stalled second mirror half"
+            )
+            assert writes == [(patch, PATCH_WORDS & 0xFFFFFFFF)], (
+                f"second half or younger store bypassed stall: {writes}"
+            )
+            if asynchronous:
+                assert not int(soc.local_resp_valid.value), (
+                    "SD store response passed a stalled second mirror half"
+                )
+                waited |= not int(soc.debug_store_done.value)
+            else:
+                waited |= (not int(soc.slice_all_done.value)) or bool(
+                    int(hart.fence_i_sync_req.value)
+                )
+        await FallingEdge(dut.i_clk)
+        dut.i_instr_mem_en.value = 0
+        assert waited, "mirror drain or fence did not wait on stalled second half"
+        for _ in range(10000):
+            await RisingEdge(cpu_clock(dut))
+            await ReadOnly()
+            if int(hart.fence_i_sync_done.value):
+                assert int(soc.slice_all_done.value) and not int(
+                    soc.slice_req_valid.value
+                )
+                return
+        raise AssertionError("fence did not complete after releasing second half")
+
+    monitor = cocotb.start_soon(capture())
+    observer = cocotb.start_soon(hold_second_half())
+    await dm.exec_progbuf(
+        [
+            CALL_PATCH,
+            addi(6, 5, 0),
+            store(dm.S1, dm.S0, 8),
+            store(7, dm.S0, 4, 8),
+            INSN_FENCE_I,
+            CALL_PATCH,
+        ]
+    )
+    await observer
+    monitor.cancel()
+    assert writes == [
+        (patch, PATCH_WORDS & 0xFFFFFFFF),
+        (patch + 4, PATCH_WORDS >> 32),
+        (patch + 8, tail_insn),
+    ]
+    assert await dm.read_gpr(6) == 3
+    assert await dm.read_gpr(5) == 45
+    cocotb.log.info("two-word + younger store mirrored=3 words x5=45")
+    await ClockCycles(dut.i_clk, 10)

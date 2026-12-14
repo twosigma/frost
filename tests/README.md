@@ -627,7 +627,9 @@ completion ordering, or checks the store response held before fence entry when
 asynchronous. Adjacent halfword stores straddle a word boundary, and the test
 checks the preserved neighbours and the resumed `dpc` at `c.ebreak`. The cached
 DDR case checks L1I warming and refill across FENCE.I, a dirty L1D line with
-zero DDR writebacks or BRAM mirror writes, and the first resumed call.
+zero DDR writebacks or BRAM mirror writes, and the first resumed call. A
+two-word BRAM store stalls its second mirror half while a younger debug store
+waits before completing in order.
 `debug_progbuf_btb_test` runs a program buffer whose taken branches train the
 BTB, rewrites those words as `addi`s, and checks that no old entry redirects
 them.
@@ -3463,7 +3465,8 @@ reset cancellation and reset release with a stopped clock. The explicit
 targets check register mapping, subsystem reset and fabric reset across the
 CPU boundary at those CPU periods in ps, with a SoC period of 3000 ps. The
 7000 ps configuration runs in the unit-test CI job.
-`soc_async_reset` checks retained writes and interrupted debug mirrors.
+`soc_async_reset` checks retained writes, two-word debug mirrors with second-half
+backpressure beside a younger debug store, and interrupted debug mirrors.
 `frost_async_reset` checks paired system reset with a stopped CPU or SoC
 clock, CPU state on the first two resumed CPU edges, and power-on reset
 with a stopped SoC clock. Both targets check that
