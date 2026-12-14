@@ -668,10 +668,17 @@ runs CoreMark with the profiling counters. The `rob_link_value_ram` and
 `rob_link_value_ram_onehot` benches compare shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 
-The `tomasulo_wrapper` random memory-station test predicts the lowest ready
-slot from the operands at dispatch and the broadcasts on the common data bus.
-It checks the next cycle's issue valid bit, ROB tag and both operand values,
-including wakeups that coincide with dispatch.
+The `tomasulo_wrapper` random tests predict the lowest ready slot from
+dispatch operands and common data bus broadcasts. They check each memory
+and floating-point issue against its expected cycle, ROB tag and operand
+values, including wakeups that coincide with station insertion. Both tests
+check the valid bits, order, destinations, PCs and values on both retirement
+lanes before and after registration. The test supplies memory completions
+independently of issue. The FP pipeline computes `FMADD.D` and the test
+checks each result against the arithmetic reference. After the random work
+drains, each test waits for two ready requests to issue. The younger one
+finishes first and both must retire together in program order. The tests
+check that the ROB and stations are empty before the final flush.
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
