@@ -668,6 +668,11 @@ runs CoreMark with the profiling counters. The `rob_link_value_ram` and
 `rob_link_value_ram_onehot` benches compare shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 
+The `tomasulo_wrapper` random memory-station test predicts the lowest ready
+slot from the operands at dispatch and the broadcasts on the common data bus.
+It checks the next cycle's issue valid bit, ROB tag and both operand values,
+including wakeups that coincide with dispatch.
+
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
 flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s

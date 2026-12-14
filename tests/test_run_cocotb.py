@@ -7387,8 +7387,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_wrapper": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="Tomasulo integration with single-bus dispatch and dispatch done "
-        "repair enabled",
+        description="Tomasulo integration with single-bus dispatch, dispatch done "
+        "repair and cycle-by-cycle MEM issue order and operand checks",
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
     "tomasulo_wrapper_axi": CocotbRunConfig(

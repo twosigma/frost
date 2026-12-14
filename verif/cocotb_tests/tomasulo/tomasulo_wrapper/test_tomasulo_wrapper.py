@@ -1935,9 +1935,32 @@ async def test_rob_entry_read_with_rs_state(dut: Any) -> None:
     cocotb.log.info("=== Test Passed ===")
 
 
+def _check_rs_issue(
+    dut_if: TomasuloInterface,
+    rs_type: int,
+    expected: dict | None,
+    cycle: int,
+) -> None:
+    """Compare the registered issue with the previous cycle's ready selection."""
+    issue = dut_if.read_rs_issue_for(rs_type)
+    where = f"Cycle {cycle} {RS_NAMES[rs_type]}"
+    assert issue["valid"] == (expected is not None), (
+        f"{where} issue valid={issue['valid']} tag={issue['rob_tag']}, expected {expected}"
+    )
+    if expected is None:
+        return
+    fields = ["rob_tag", "op", "src1_value", "src2_value"]
+    if rs_type == RS_FP:
+        fields.append("src3_value")
+    for field in fields:
+        assert issue[field] == expected[field], (
+            f"{where} issue {field}={issue[field]:#x}, expected {expected[field]:#x}"
+        )
+
+
 @cocotb.test()
 async def test_random_dispatch_execute_commit(dut: Any) -> None:
-    """Constrained random: dispatch, RS dispatch, CDB, issue, commit, flush."""
+    """Check MEM issue timing, order and operand values through CDB wakes and flushes."""
     cocotb.log.info("=== Test: Random Dispatch/Execute/Commit ===")
     seed = log_random_seed()
     dut_if, model = await setup_test(dut)
@@ -1951,70 +1974,23 @@ async def test_random_dispatch_execute_commit(dut: Any) -> None:
     # Identical slot indices are required for lowest-index issue tie-breaking.
     model.set_strict_alloc_timing(True)
     num_dispatches = 0
-    prev_was_flush = False
-    pending_tags: set[int] = set()  # Track valid ROB tags for safe CDB
-    # Tags that may still appear on the MEM_RS issue output. Kept separate
-    # from pending_tags because this synthetic test can mark a ROB entry done
-    # before its manually-dispatched RS entry has issued.
-    rs_live_tags: set[int] = set()
-    # Compare issue order through a FIFO; the CDB register changes latency
-    # relative to the model.
+    pending_tags: set[int] = set()
     deferred_cdb: tuple[int, int] | None = None
-    expected_issues: list[int] = []  # ROB tags the model expects DUT to issue
-
-    def consume_model_rs_tag(tag: int) -> None:
-        rs = model.get_rs(RS_MEM)
-        for idx, entry in enumerate(rs.entries):
-            if entry.valid and entry.rob_tag == tag:
-                rs.consume_issue(idx)
-                return
+    expected_issue: dict | None = None
 
     for cycle in range(200):
-        # tick() delivers dispatch-cycle CDB matches one edge after dispatch.
         model.tick()
-        # Apply last cycle's CDB result and keep it for dispatch snooping.
-        # A new entry must see this broadcast or it could wait forever.
-        live_cdb: tuple[int, int] | None = None
-        if deferred_cdb is not None:
-            live_cdb = deferred_cdb
-            model.cdb_write_and_snoop(tag=deferred_cdb[0], value=deferred_cdb[1])
-            deferred_cdb = None
+        _check_rs_issue(dut_if, RS_MEM, expected_issue, cycle)
 
+        # The wrapper registers the CDB before the station sees it. Resident
+        # entries can use it for this selection. A new dispatch snoops it below.
+        live_cdb = deferred_cdb
+        deferred_cdb = None
+        if live_cdb is not None:
+            model.cdb_write_and_snoop(tag=live_cdb[0], value=live_cdb[1])
+        expected_issue = model.rs_try_issue(rs_type=RS_MEM)
         dut_rob_full = dut_if.rob_full
         dut_rs_full = dut_if.rs_full_for(RS_MEM)
-
-        if not prev_was_flush:
-            issue = dut_if.read_rs_issue_for(RS_MEM)
-            model_issue = None
-            if issue["valid"]:
-                if expected_issues:
-                    expected_tag = expected_issues.pop(0)
-                else:
-                    # Accept same-cycle issue when the model first becomes ready.
-                    # This test is order-based rather than cycle-exact.
-                    model_issue = model.rs_try_issue(rs_type=RS_MEM, fu_ready=True)
-                    if model_issue is not None:
-                        expected_tag = model_issue["rob_tag"]
-                    else:
-                        assert issue["rob_tag"] in rs_live_tags, (
-                            f"Cycle {cycle}: DUT issued unknown tag {issue['rob_tag']}"
-                        )
-                        expected_tag = issue["rob_tag"]
-                        consume_model_rs_tag(expected_tag)
-                assert issue["rob_tag"] == expected_tag, (
-                    f"Cycle {cycle}: DUT issued tag {issue['rob_tag']} but model expected {expected_tag}"
-                )
-                rs_live_tags.discard(issue["rob_tag"])
-            if model_issue is None:
-                model_issue = model.rs_try_issue(rs_type=RS_MEM, fu_ready=True)
-            if model_issue is not None:
-                if not issue["valid"] or issue["rob_tag"] != model_issue["rob_tag"]:
-                    expected_issues.append(model_issue["rob_tag"])
-        else:
-            # Flush clears pending issues
-            expected_issues.clear()
-            rs_live_tags.clear()
-            model.rs_try_issue(rs_type=RS_MEM, fu_ready=True)  # keep model in sync
 
         # Auto-commit ROB head if done (one per cycle, matching DUT rate)
         c = model.try_commit()
@@ -2022,7 +1998,6 @@ async def test_random_dispatch_execute_commit(dut: Any) -> None:
             pending_tags.discard(c["tag"])
 
         r = random.random()
-        prev_was_flush = False
 
         # Dispatch + RS dispatch (~35%)
         # Drive ROB alloc + RAT rename + RS dispatch all before a single
@@ -2074,7 +2049,6 @@ async def test_random_dispatch_execute_commit(dut: Any) -> None:
                     cdb_tag=live_cdb[0] if live_cdb else 0,
                     cdb_value=live_cdb[1] if live_cdb else 0,
                 )
-                rs_live_tags.add(tag)
                 await dut_if.step()
                 dut_if.clear_alloc_request()
                 dut_if.clear_rat_rename()
@@ -2088,25 +2062,31 @@ async def test_random_dispatch_execute_commit(dut: Any) -> None:
             cdb_tag = random.choice(list(pending_tags))
             cdb_value = random.getrandbits(64)
             dut_if.drive_cdb(tag=cdb_tag, value=cdb_value)
-            # Defer model CDB update by 1 cycle to match registered CDB pipeline
-            deferred_cdb = (cdb_tag, cdb_value)
+            await Timer(1, unit="ps")
+            broadcast = dut_if.read_cdb_output()
+            assert broadcast.valid and (broadcast.tag, broadcast.value) == (
+                cdb_tag,
+                cdb_value,
+            ), f"Cycle {cycle} wrong CDB broadcast {broadcast}"
+            deferred_cdb = (broadcast.tag, broadcast.value)
             pending_tags.discard(cdb_tag)  # An instruction completes only once
             await dut_if.step()
             dut_if.clear_cdb()
 
         # Flush all (~5%)
         elif r < 0.70:
-            prev_was_flush = True
+            expected_issue = None
             deferred_cdb = None  # Flush cancels any pending CDB
             dut_if.drive_flush_all()
             model.flush_all()
             pending_tags.clear()
-            rs_live_tags.clear()
             await dut_if.step()
             dut_if.clear_flush_all()
 
         else:
             await dut_if.step()
+
+    _check_rs_issue(dut_if, RS_MEM, expected_issue, cycle + 1)
 
     # Final: flush and verify clean state
     dut_if.drive_flush_all()
