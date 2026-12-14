@@ -1396,7 +1396,7 @@ class FefuzzActivity:
 
     def sample(self) -> None:
         """Sample the transaction consumed at this CPU edge, once per acceptance."""
-        if int(self.cpu.i_rst.value):
+        if int(self.cpu.rst_self.value):
             return
         if int(self.cpu.tage_pd_accept.value):
             hits = int(self.pd.i_itt_hit.value) & int(self.pd.o_itt_eligible.value)
@@ -1592,7 +1592,7 @@ class FastBtbContractCoverage:
         while True:
             await RisingEdge(cpu_clock(self.dut))
             await ReadOnly()
-            if not int(self.dut.i_rst_n.value) or int(self.cpu.i_rst.value):
+            if not int(self.dut.i_rst_n.value) or int(self.cpu.rst_self.value):
                 continue
 
             em = int(self.cpu.early_mispredict_active.value)
@@ -1867,7 +1867,7 @@ class WfiRecoveryWatch:
         clock = cpu_clock(self.dut)
         while True:
             await FallingEdge(clock)
-            if not int(self.dut.i_rst_n.value) or int(cpu.i_rst.value):
+            if not int(self.dut.i_rst_n.value) or int(cpu.rst_self.value):
                 continue
             if not int(cpu.head_valid.value):
                 continue
@@ -1964,7 +1964,7 @@ class DelayedBranchFetchCoverage:
         pcc = f"{stage}.pc_controller_inst"
         soc = "cpu_and_memory_subsystem.soc"
         paths = {
-            "reset": f"{cpu}.i_rst",
+            "reset": f"{cpu}.rst_self",
             "local_state": f"{soc}.local_state_q",
             "instruction": f"{soc}.local_read_instruction_q",
             "instr_valid": f"{stage}.i_instr_valid",
@@ -2057,7 +2057,7 @@ class OddHalfwordPredictionCoverage:
         cpu = "cpu_and_memory_subsystem.cpu.hart.cpu_inst"
         stage = f"{cpu}.if_stage_inst"
         paths = {
-            "reset": f"{cpu}.i_rst",
+            "reset": f"{cpu}.rst_self",
             "stall": f"{cpu}.dbg_pipeline_stall",
             "f0_launch": f"{stage}.f0_launch",
             "f1_collapsed": f"{stage}.f1_collapsed_accept",

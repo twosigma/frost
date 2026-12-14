@@ -349,12 +349,10 @@ module cpu_ooo #(
     output logic [31:0] o_dbg_bram_store_addr,
     output logic [ 7:0] o_dbg_bram_store_strb
 );
-  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each child below and this module's own registers take a
-  // register of their own from i_rst, so every replica Vivado makes of a leaf drives loads of one child; a single
-  // copy with max_fanout lets synthesis group its loads by netlist order across children placed far apart. With
-  // cpu_top's RESET_NEXT, i_rst here runs one edge ahead of cpu_top's i_rst and every leaf equals cpu_top's i_rst;
-  // without it, i_rst is cpu_top's registered copy and every consumer of the CPU reset sees the same depth, two
-  // registers after cpu_top's i_rst. A child that builds its own leaves takes i_rst itself.
+  // RESET_LEAVES gives the core and the child reset groups local registers from i_rst. IF, PD and ID share the
+  // pipeline control leaf via pipeline_ctrl.reset. With cpu_top's RESET_NEXT, i_rst here runs one edge ahead of
+  // cpu_top's i_rst so the leaves track cpu_top's i_rst. In the standalone tile the leaves load cpu_top's reset
+  // copy and follow cpu_top.i_rst by two edges. Children with their own reset leaves take i_rst directly.
   localparam int unsigned RstLeafSelf = 0;
   localparam int unsigned RstLeafTomasulo = 1;
   localparam int unsigned RstLeafPipelineControl = RstLeafTomasulo + 1;
