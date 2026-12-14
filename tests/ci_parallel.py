@@ -84,28 +84,42 @@ def _strip_pytest_reporting_flags(args: list[str]) -> list[str]:
     return cleaned
 
 
-def _parse_collected_nodes(stdout: str) -> list[str]:
-    """Extract pytest node IDs from ``pytest --collect-only -q`` output."""
-    nodes = [line.strip() for line in stdout.splitlines() if "::" in line]
-    return nodes
-
-
 def _collect_pytest_nodes(
     pytest_args: list[str], env: dict[str, str]
 ) -> tuple[int, list[str], str]:
-    """Run pytest --collect-only -q and return (returncode, nodeids, output)."""
+    """Ask pytest for its exact selection. Workers must collect the same IDs."""
     collect_args = _strip_pytest_reporting_flags(pytest_args)
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", *collect_args, "--collect-only", "-q"],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    combined = (result.stdout or "") + (result.stderr or "")
-    return result.returncode, _parse_collected_nodes(result.stdout or ""), combined
+    with tempfile.TemporaryDirectory(prefix="frost_collection_") as tmp:
+        path = Path(tmp) / "nodes.json"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                *collect_args,
+                "--collect-only",
+                "-q",
+                "-p",
+                "ci_parallel_worker",
+            ],
+            cwd=ROOT,
+            env={
+                **env,
+                "FROST_PARALLEL_COLLECTION": str(path),
+                "PYTHONPATH": f"{TESTS}:{env.get('PYTHONPATH', '')}",
+            },
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        combined = (result.stdout or "") + (result.stderr or "")
+        if result.returncode:
+            return result.returncode, [], combined
+        nodes = json.loads(path.read_text())
+        if not nodes or len(nodes) != len(set(nodes)):
+            return 1, [], combined + "Missing or duplicate pytest IDs\n"
+        return 0, nodes, combined
 
 
 def _formal_duration_estimates() -> dict[str, float]:
@@ -413,6 +427,60 @@ def _print_summary(
     print("Summary: " + (", ".join(parts) or "no tasks"), flush=True)
 
 
+def check_completions(
+    mode: str,
+    nodes: list[str],
+    records: list[dict[str, Any]],
+    memory_records: str | None,
+) -> None:
+    """Match every collected node with one outcome and any required evidence."""
+    passed = [r["nodeid"] for r in records if r["outcome"] == "passed"]
+    skipped = [r["nodeid"] for r in records if r["outcome"] == "skipped"]
+    if not nodes or Counter(passed + skipped) != Counter(nodes):
+        raise ValueError("pytest results do not match the selection")
+    if mode == "cocotb":
+        allowed: set[str] = set()
+        if os.environ.get("FROST_COCOTB_MEM_CONFIG") == "ddr":
+            from test_run_cocotb import DDR_TIER_EXCLUDE
+
+            allowed = {n for n in nodes if _node_test_name(n) in DDR_TIER_EXCLUDE}
+        if not passed or set(skipped) != allowed:
+            raise ValueError(f"No executed tests or unexpected Cocotb skips: {skipped}")
+    elif memory_records:
+        from ci_formal_memory import load_records
+        from ci_reuse import FORMAL_NODE
+
+        # Only test_formal reports marker-backed skips. Mutation controls and
+        # the SBY installation check always need a fresh measurement.
+        if skipped:
+            report = Path(os.environ.get("FROST_REUSE_REPORT", "ci-reuse-report.jsonl"))
+            reused = [
+                row["test"]
+                for line in report.read_text().splitlines()
+                if (row := json.loads(line))["status"] == "reused"
+                and row["kind"] == "formal"
+                and row["key"]
+            ]
+            tasks = [m[1] for node in skipped if (m := FORMAL_NODE.fullmatch(node))]
+            if len(tasks) != len(skipped) or Counter(tasks) != Counter(reused):
+                raise ValueError(f"Unexpected formal skips: {skipped}")
+        path = Path(memory_records)
+        measured = load_records(path) if path.exists() else []
+        if Counter(r["task"] for r in measured) != Counter(passed):
+            raise ValueError("Memory records do not match freshly passed formal tasks")
+
+
+def _worker_coverage(env: dict[str, str], index: int) -> None:
+    """Keep one launch manifest for all workers below the selected directory."""
+    if env.get("FROST_COVERAGE") != "1":
+        return
+    root = ROOT / (env.get("FROST_COVERAGE_DIR") or "tests/coverage")
+    worker = root / f"w{index}"
+    worker.mkdir(parents=True, exist_ok=True)
+    env["FROST_COVERAGE_ROOT"] = str(root)
+    env["FROST_COVERAGE_DIR"] = str(worker)
+
+
 def run_pytest_parallel(
     mode: str,
     workers: int,
@@ -429,11 +497,14 @@ def run_pytest_parallel(
     """
     pytest_args = _extract_pytest_args(command)
     workers = max(1, workers)
+    if mode == "formal" and memory_records and shutil.which("sby") is None:
+        print("ERROR: CI formal jobs require sby", file=sys.stderr)
+        return 1
     if mode == "formal" and memory_budget_bytes is None:
         memory_budget_bytes = DEFAULT_FORMAL_MEMORY_BUDGET_BYTES
     if memory_budget_bytes is not None and memory_budget_bytes <= 0:
         memory_budget_bytes = None
-    if workers == 1 and not report_json and not memory_records:
+    if mode == "formal" and workers == 1 and not report_json and not memory_records:
         result = subprocess.run(
             [sys.executable, "-m", "pytest", *pytest_args], cwd=ROOT
         )
@@ -468,9 +539,8 @@ def run_pytest_parallel(
     if mode == "formal":
         estimates = _formal_duration_estimates()
         ordered = _order_longest_first(nodes, estimates, by_test_name=False)
-        if workers == 1 and not report_json:
-            # Only recording sent this single-worker run down the queue path:
-            # keep the collection order the plain pytest run would use.
+        if workers == 1 and memory_records:
+            # Measuring one worker preserves pytest order, even with a report.
             ordered = list(nodes)
         if memory_budget_bytes is not None:
             peaks = _formal_memory_peaks()
@@ -530,13 +600,13 @@ def run_pytest_parallel(
                 "max_scheduled_bytes": 0,
                 "max_concurrent_workers": 0,
             }
+            (queue_dir / "nodes.json").write_text(json.dumps(nodes))
             (queue_dir / "queue.json").write_text(json.dumps(initial_state))
             (queue_dir / "results.jsonl").write_text("")
 
             lock_dir: Path | None = None
             local_cache_dir: Path | None = None
             shared_local_keys = ""
-            base_cov_dir: Path | None = None
             per_worker_cores = max(1, available_cpus() // active_workers)
 
             if mode == "cocotb":
@@ -549,10 +619,6 @@ def run_pytest_parallel(
                 shared_set, _distinct_models = _local_model_stats(test_names, env)
                 shared_local_keys = ",".join(sorted(shared_set))
                 per_worker_cores = max(1, available_cpus() // active_workers)
-                raw_cov = env.get("FROST_COVERAGE_DIR") or "tests/coverage"
-                base_cov_dir = Path(raw_cov)
-                if not base_cov_dir.is_absolute():
-                    base_cov_dir = ROOT / base_cov_dir
 
             worker_args = _strip_pytest_reporting_flags(pytest_args)
             worker_cmd = [
@@ -589,10 +655,7 @@ def run_pytest_parallel(
                     w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
                     w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
                     w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
-                    if env.get("FROST_COVERAGE") == "1" and base_cov_dir is not None:
-                        w_cov = base_cov_dir / f"w{idx}"
-                        w_cov.mkdir(parents=True, exist_ok=True)
-                        w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+                    _worker_coverage(w_env, idx)
 
                 proc = subprocess.Popen(
                     worker_cmd,
@@ -723,6 +786,11 @@ def run_pytest_parallel(
                 )
             if failed or missing or bad_workers or reader_errors or parse_errors:
                 return 1
+            try:
+                check_completions(mode, nodes, records, memory_records)
+            except (OSError, ValueError) as error:
+                print(f"ERROR: {error}", file=sys.stderr)
+                return 1
             return 0
     finally:
         for path in cleanup_paths:
@@ -776,10 +844,6 @@ def run_cocotb_names_parallel(
         shared_set, _distinct_models = _local_model_stats(ordered, env)
         shared_local_keys = ",".join(sorted(shared_set))
         per_worker_cores = max(1, available_cpus() // active_workers)
-        raw_cov = env.get("FROST_COVERAGE_DIR") or "tests/coverage"
-        base_cov_dir = Path(raw_cov)
-        if not base_cov_dir.is_absolute():
-            base_cov_dir = ROOT / base_cov_dir
 
         def worker_loop(idx: int) -> None:
             try:
@@ -796,10 +860,7 @@ def run_cocotb_names_parallel(
                 w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
                 w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
                 w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
-                if env.get("FROST_COVERAGE") == "1":
-                    w_cov = base_cov_dir / f"w{idx}"
-                    w_cov.mkdir(parents=True, exist_ok=True)
-                    w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+                _worker_coverage(w_env, idx)
             except Exception as exc:
                 with queue_lock:
                     worker_errors.append(f"worker {idx} setup failed: {exc!r}")
@@ -904,10 +965,6 @@ def run_commands_parallel(
     per_worker_cores = max(1, available_cpus() // active_workers)
     env = os.environ.copy()
     env["FROST_PARALLEL_WORKERS"] = str(active_workers)
-    raw_cov = env.get("FROST_COVERAGE_DIR") or "tests/coverage"
-    base_cov_dir = Path(raw_cov)
-    if not base_cov_dir.is_absolute():
-        base_cov_dir = ROOT / base_cov_dir
 
     run_tag = f"{os.getpid()}_{int(time.time() * 1000) % 1000000}"
     cleanup_paths: list[Path] = []
@@ -941,10 +998,7 @@ def run_commands_parallel(
                 w_env.setdefault("FROST_SIM_SCOPE", f"local-{run_tag}")
                 w_env["NUMBER_OF_CPU_CORES"] = str(per_worker_cores)
                 w_env["FROST_PARALLEL_BUILD_CORES"] = str(available_cpus())
-                if env.get("FROST_COVERAGE") == "1":
-                    w_cov = base_cov_dir / f"w{idx}"
-                    w_cov.mkdir(parents=True, exist_ok=True)
-                    w_env["FROST_COVERAGE_DIR"] = str(w_cov)
+                _worker_coverage(w_env, idx)
             except Exception as exc:
                 with queue_lock:
                     worker_errors.append(f"worker {idx} setup failed: {exc!r}")

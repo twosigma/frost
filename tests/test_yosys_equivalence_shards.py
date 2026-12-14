@@ -280,6 +280,10 @@ def test_success_requires_every_module_receipt(tmp_path: Path) -> None:
     run_shard(tmp_path, shard, 3, command=command)
     results = json.loads((tmp_path / "generic/results.json").read_text())
     assert len(results) == 3 and all(r["status"] == "pass" for r in results)
+    shards.verify_shard_evidence(tmp_path, shard)
+    (tmp_path / "generic/receipts/second.json").unlink()
+    with pytest.raises(ValueError, match="Incomplete"):
+        shards.verify_shard_evidence(tmp_path, shard)
 
 
 def test_worker_launch_failure_records_every_selected_module(tmp_path: Path) -> None:
