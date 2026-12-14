@@ -5200,6 +5200,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
     ),
+    "rva23_cached_memory": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_rva23_memory",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "X3 cached DDR profile companions for Zic64b, Ziccif, Ziccrse, "
+            "Ziccamoa and Za64rs with coherent DMA (CLI only)"
+        ),
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_COHERENCE=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GMISALIGNED_HW=1",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GVECTOR_ADVERTISE=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+            "-GSIM_FAST_MAINT=1",
+        ),
+    ),
     "coherent_cpu_local_contention": CocotbRunConfig(
         python_test_module="cocotb_tests.integration.test_local_atomic_contention",
         hdl_toplevel_module="cpu_top",

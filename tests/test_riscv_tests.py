@@ -27,6 +27,12 @@ before each invocation:
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --benchmarks median qsort
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all-benchmarks
     ./scripts/frost.py run pytest tests/test_riscv_tests.py -v -m slow
+
+The pinned rv64ua/lrsc case uses LR.W and SC.W. Its disabled granule
+case provides no reservation-size evidence. The AMOs, rv64mzicbo/zero
+and DDR rv64si/icache-alias also remain in their upstream suites. Run
+./scripts/frost.py cocotb rva23_cached_memory separately for the FROST
+cache-block, fetch and atomic profile tests under coherent DMA.
 """
 
 import argparse
