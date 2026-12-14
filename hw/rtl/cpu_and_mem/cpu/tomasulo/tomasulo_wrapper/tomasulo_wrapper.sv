@@ -6845,6 +6845,90 @@ module tomasulo_wrapper #(
   end
 `endif
 
+  // Check both commit slots for all tags. Track a selectable tag through reuse.
+`ifdef FV089
+  localparam int FV89W = riscv_pkg::ReorderBufferTagWidth;
+  localparam int FV89MaxAge = 95;
+  (* anyseq *) logic [FV89W-1:0] fv89_pick;
+  logic [FV89W-1:0] fv89_tag;
+  logic fv89_prev, fv89_seen, fv89_retired, fv89_race;
+  logic fv89_admit_d, fv89_inval_d;
+  logic [63:5] fv89_adm_line;
+  logic [FV89W-1:0] fv89_prev_tag;
+  logic [riscv_pkg::XLEN-1:5] fv89_line;
+  logic [6:0] fv89_age;
+  wire fv89_obs = coh_observe_valid && coh_observe_rob_tag == fv89_tag;
+  wire fv89_c0 = commit_bus_q_valid && commit_q_tag == fv89_tag;
+  wire fv89_c1 = commit_bus_2_q_valid && commit_q_2_tag == fv89_tag;
+  wire fv89_alloc = (i_alloc_req.alloc_valid && o_alloc_resp.alloc_ready &&
+                     o_alloc_resp.alloc_tag == fv89_tag) ||
+                    (i_alloc_req_2.alloc_valid && o_alloc_resp_2.alloc_ready &&
+                     o_alloc_resp_2.alloc_tag == fv89_tag);
+  wire fv89_offer = i_rst_n && i_coherent_cut_hold && i_coh_admit_valid &&
+                    i_coh_admit_slot == 0 && !i_coh_inval_valid && !i_coh_release_valid &&
+                    i_coh_admit_addr[4:0] == 0;
+  wire fv89_cut = i_coherent_cut_hold && !i_coh_admit_valid && !i_coh_release_valid &&
+                  i_coh_inval_valid && i_coh_inval_slot == 0;
+  wire fv89_inv = fv89_inval_d && coh_lq_inval_valid && fv89_cut &&
+                  coh_lq_inval_addr[63:5] == fv89_line && fv89_adm_line == fv89_line;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      fv89_tag <= fv89_pick;
+      fv89_prev <= 0;
+      fv89_seen <= 0;
+      fv89_admit_d <= 0;
+      fv89_inval_d <= 0;
+      fv89_retired <= 0;
+      fv89_race <= 0;
+      fv89_age <= 0;
+    end else begin
+      fv89_admit_d <= fv89_offer && o_coh_admit_ready && !o_coh_admit_clean &&
+          $past(fv89_offer) && $past(i_rst_n && !i_coherent_cut_hold,3) &&
+          i_coh_admit_addr == $past(i_coh_cut_capture_addr,2) &&
+          $past(fv89_offer,2) && i_coh_admit_addr == $past(i_coh_admit_addr) &&
+          i_coh_admit_addr == $past(i_coh_admit_addr,2);
+      if (fv89_offer && o_coh_admit_ready) fv89_adm_line <= i_coh_admit_addr[63:5];
+      fv89_inval_d <= fv89_admit_d && fv89_cut;
+      fv89_prev <= coh_observe_valid;
+      fv89_prev_tag <= coh_observe_rob_tag;
+      if (commit_bus_q_valid)
+        assert (!(coh_observe_valid && commit_q_tag == coh_observe_rob_tag) &&
+                !(fv89_prev && commit_q_tag == fv89_prev_tag));
+      if (commit_bus_2_q_valid)
+        assert (!(coh_observe_valid && commit_q_2_tag == coh_observe_rob_tag) &&
+                !(fv89_prev && commit_q_2_tag == fv89_prev_tag));
+      if (fv89_seen && (fv89_c0 || fv89_c1)) begin
+        cover (fv89_c0);
+        cover (fv89_c1);
+        cover (fv89_inv && fv89_age <= FV89MaxAge);
+        fv89_retired <= 1;
+        fv89_race <= fv89_inv && fv89_age <= FV89MaxAge;
+        fv89_seen <= 0;
+      end
+      if (fv89_retired) begin
+        assert (!u_coherence_port.obs_valid_q[fv89_tag]);
+        assert (!(u_coherence_port.obs_pend_valid_q &&
+                  u_coherence_port.obs_pend_tag_q == fv89_tag));
+      end
+      if (fv89_seen) fv89_age <= fv89_age + 1'b1;
+      if (fv89_alloc) begin
+        cover (fv89_retired && fv89_race && !u_coherence_port.obs_valid_q[fv89_tag] &&
+               !(u_coherence_port.obs_pend_valid_q && u_coherence_port.obs_pend_tag_q == fv89_tag));
+        fv89_retired <= 0;
+        fv89_race <= 0;
+        fv89_seen <= 0;
+      end
+      if (fv89_obs) begin
+        fv89_seen <= 1;
+        fv89_age <= 1;
+        fv89_line <= coh_observe_addr[63:5];
+      end
+      if (speculative_flush_all || (speculative_flush_en &&
+          is_younger(fv89_tag,i_flush_tag,head_tag))) fv89_seen <= 0;
+    end
+  end
+`endif
+
 endmodule
 
 

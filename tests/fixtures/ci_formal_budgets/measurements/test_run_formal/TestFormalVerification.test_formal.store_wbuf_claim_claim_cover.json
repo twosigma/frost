@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_claim_claim_cover]": {
+    "seconds": 11,
+    "source": "local-formal-reachability"
+  }
+}

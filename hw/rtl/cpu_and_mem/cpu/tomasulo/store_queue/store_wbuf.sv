@@ -568,6 +568,37 @@ module store_wbuf #(
       c_zero_drain : cover (dr_en_q && o_write_zero);
       c_yield : cover (lq_blocked_q && d_avail && !fire && i_l1d_store_ready);
     end
+
+  // A credit can refer to the preceding drain across a bubble.
+`ifdef FV115
+  logic fv_claim, fv_plain, fv_gap, fv_more;
+  logic [XLEN-1:5] fv_sector;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      fv_claim <= 0;
+      fv_plain <= 0;
+      fv_gap <= 0;
+      fv_more <= 0;
+      fv_sector <= '0;
+    end else begin
+      fv_claim <= o_next_same;
+      fv_gap   <= o_next_same && !o_drain_write;
+      fv_more  <= o_drain_write && o_write_more && !o_write_zero;
+      if (o_drain_write) begin
+        fv_sector <= o_write_addr[XLEN-1:5];
+        fv_plain  <= !o_write_zero;
+      end
+      if (f_past_q) begin
+        if (o_next_same) p_claim_plain : assert (o_drain_write ? !o_write_zero : fv_plain);
+        if (fv_claim && o_drain_write)
+          p_claim_sector : assert (!o_write_zero && o_write_addr[XLEN-1:5] == fv_sector);
+        c_claim_gap : cover (fv_gap && o_drain_write);
+        c_more_other :
+        cover (fv_more && o_drain_write && !o_write_zero && o_write_addr[XLEN-1:5] != fv_sector);
+      end
+    end
+  end
+`endif
 `endif
 
 `ifndef SYNTHESIS

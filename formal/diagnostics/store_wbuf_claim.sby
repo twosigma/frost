@@ -1,0 +1,22 @@
+[tasks]
+claim_bmc
+
+[options]
+claim_bmc: mode bmc
+depth 24
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv -D FV115 riscv_pkg.sv store_wbuf.sv
+hierarchy -top store_wbuf
+script free_undefined.ys
+prep -top store_wbuf
+select -assert-count 19 t:$check r:FLAVOR=assert %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+free_undefined.ys

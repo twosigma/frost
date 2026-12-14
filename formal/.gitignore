@@ -9,3 +9,6 @@
 # Frozen source for the complete integer station comparison.
 !rs_int_reference/
 !rs_int_reference/*
+
+# Standalone SBY configurations retain unresolved checks and counterexamples.
+!diagnostics/

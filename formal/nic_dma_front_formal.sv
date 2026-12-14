@@ -28,8 +28,13 @@ module nic_dma_front_formal #(
     parameter int unsigned        STARVATION_LIMIT = 2,
     parameter int unsigned        HOLD_LIMIT       = 3,
     parameter int unsigned        TAG_BITS         = 3,
+`ifdef FV092
+    parameter logic        [63:0] APERTURE_BASE    = 64'h8000_0000,
+    parameter logic        [63:0] APERTURE_BYTES   = 64'h4000_0000
+`else
     parameter logic        [63:0] APERTURE_BASE    = 64'h0000_0040,
     parameter logic        [63:0] APERTURE_BYTES   = 64'h0000_0080
+`endif
 ) (
     input logic                                             i_clk,
     input logic                                             i_rst,
@@ -158,10 +163,20 @@ module nic_dma_front_formal #(
         (65'(a) < (65'(APERTURE_BASE) + 65'(APERTURE_BYTES)));
   endfunction
 
+  // Equal descriptor keys require observing the grant before the ID is recorded.
+`ifdef FV092
+  wire fire_rx_match = !dut.sel && f_buf_valid[0] &&
+    {o_dma_req_addr,o_dma_req_write,o_dma_req_kind} ==
+    {f_buf_addr[0],f_buf_write[0],f_buf_kind[0]};
+  wire fire_tx_match = dut.sel && f_buf_valid[1] &&
+    {o_dma_req_addr,o_dma_req_write,o_dma_req_kind} ==
+    {f_buf_addr[1],f_buf_write[1],f_buf_kind[1]};
+`else
   wire fire_rx_match = f_buf_valid[0] && (o_dma_req_addr == f_buf_addr[0]) &&
       (o_dma_req_write == f_buf_write[0]) && (o_dma_req_kind == f_buf_kind[0]);
   wire fire_tx_match = f_buf_valid[1] && (o_dma_req_addr == f_buf_addr[1]) &&
       (o_dma_req_write == f_buf_write[1]) && (o_dma_req_kind == f_buf_kind[1]);
+`endif
 
   logic stop_d = 1'b0;
   always_ff @(posedge i_clk) stop_d <= i_rst ? 1'b0 : i_stop;
@@ -417,4 +432,106 @@ module nic_dma_front_formal #(
     end
   end
 
+
+`ifdef FV092
+  wire fv92_pair = (&f_buf_valid) && f_buf_addr[0] == f_buf_addr[1] &&
+    f_buf_addr[0][4:0] == 0 && f_buf_write == 0 &&
+    f_buf_kind[0] == 1 && f_buf_kind[1] == 1 &&
+    f_buf_tag[0] < 2 && f_buf_tag[1] < 2 && f_buf_tag[0] != f_buf_tag[1];
+  logic [2:0] fv92_step;
+  logic [IdBits-1:0] fv92_rx, fv92_tx;
+  logic fv92_rx_error;
+  logic [1:0][LINE_BYTES*9-1:0] fv92_write;
+  wire fv92_status = (&f_buf_valid) && (&f_buf_write) && f_buf_addr[0] == f_buf_addr[1] &&
+    f_buf_addr[0][4:0] == 0 && f_buf_kind[0] == 2 && f_buf_kind[1] == 2 &&
+    f_buf_tag == 0 && fv92_write[0] != fv92_write[1];
+  always @(posedge i_clk) begin
+    if (i_rst) fv92_step <= 0;
+    else begin
+      for (int i = 0; i < 2; i++)
+      if (load_in_ap[i]) fv92_write[i] <= {i_req_wdata[i], i_req_wstrb[i]};
+      if (o_dma_req_valid) begin
+        assert (fire_rx_match ^ fire_tx_match);
+        if (o_dma_req_write) assert ({o_dma_req_wdata, o_dma_req_wstrb} == fv92_write[dut.sel]);
+      end
+      cover (fv92_status && dma_fire && !stop_d && !i_stop);
+      assert (!f_buf_ambig);
+      if (i_dma_resp_valid) begin
+        assert (f_dma_owner_known[i_dma_resp_id]);
+        assert (o_resp_rdata == i_dma_resp_rdata);
+      end
+      if (stop_d || i_stop) fv92_step <= 0;
+      else
+        case (fv92_step)
+          0:
+          if (fv92_pair && rx_fires) begin
+            fv92_rx   <= o_dma_req_id;
+            fv92_step <= 1;
+          end
+          1:
+          if (dma_fire || !f_buf_valid[1] || (i_dma_resp_valid && i_dma_resp_id == fv92_rx))
+            fv92_step <= 0;
+          else fv92_step <= 2;
+          2:
+          if (!f_buf_valid[1] || (i_dma_resp_valid && i_dma_resp_id == fv92_rx)) fv92_step <= 0;
+          else if (tx_fires && o_dma_req_id != fv92_rx) begin
+            fv92_tx   <= o_dma_req_id;
+            fv92_step <= 3;
+          end
+          3:
+          if (i_dma_resp_valid && i_dma_resp_id == fv92_tx) fv92_step <= 0;
+          else if (i_dma_resp_valid && i_dma_resp_id == fv92_rx) begin
+            fv92_rx_error <= i_dma_resp_error;
+            fv92_step <= 4;
+          end
+          4:
+          if (i_dma_resp_valid && i_dma_resp_id == fv92_tx) begin
+            cover (i_dma_resp_error != fv92_rx_error);
+            fv92_step <= 5;
+          end
+          5: begin
+            cover (fv92_step == 5);
+            cover (f_buf_valid[1] && f_exact_hold_cnt[1] == HoldBits'(HOLD_LIMIT)
+                 && i_req_valid[0] && !f_buf_valid[0] && !o_req_ready[0]
+                 && f_eng_outstanding[0] < SIDE_CAP && !dut.err_pending_q[0]);
+          end
+          default: fv92_step <= 0;
+        endcase
+    end
+  end
+`endif
+
+`ifdef FV092_WITNESS
+  // Short examples use arbitrary traffic. For the 64-cycle hold, first
+  // fetch the same descriptor with distinct tags and return both IDs.
+  // Leave a later read outstanding and offer the opposite status write.
+  // The safety task has no stimulus restrictions from this block.
+  logic [6:0] tick = '0;
+  (* anyseq *)logic [1:0] scenario;
+  logic guided, hold_tx;
+  wire [1:0] reader = hold_tx ? 2'b01 : 2'b10;
+  always_ff @(posedge i_clk) begin
+    tick <= tick + 1'b1;
+    if (tick == 0) {guided, hold_tx} <= scenario;
+  end
+  always_comb begin
+    if (tick != 0 && guided) begin
+      assume (!i_rst && !i_stop && i_dma_req_ready == (tick != 3));
+      assume (i_dma_resp_valid == (tick == 5 || tick == 6));
+      if (i_dma_resp_valid) assume (i_dma_resp_id == IdBits'(tick == 6));
+      assume (i_req_addr == {2{tick == 1 ? 32'h80000000 : 32'h80000020}});
+      assume (i_req_write == {2{tick == 9}});
+      assume (i_req_kind == {2{tick == 9 ? 2'd2 : 2'd1}});
+      assume (i_req_tag == (tick == 1 ? 8'h01 : 8'h00));
+      case (tick)
+        1: assume (i_req_valid == 2'b11);
+        7: assume (i_req_valid == reader);
+        9: assume (i_req_valid == ~reader);
+        default: assume (i_req_valid == (tick >= 10 + HOLD_LIMIT ? reader : 2'b00));
+      endcase
+    end else if (tick >= 24) begin
+      assume (i_rst);
+    end
+  end
+`endif
 endmodule

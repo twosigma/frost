@@ -1984,6 +1984,11 @@ FORMAL_TARGETS = [
         tasks=("bmc",),
     ),
     FormalTarget(
+        "store_wbuf_claim.sby",
+        "Write-buffer merge credit identifies a nonzeroing drain to the same sector",
+        tasks=("claim_cover",),
+    ),
+    FormalTarget(
         "store_wbuf.sby",
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
         "absorption-cycle matching, pending coverage and the L1D credit contract",
@@ -2387,6 +2392,11 @@ FORMAL_TARGETS = [
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
+        "vec_int_exec_mask_pair.sby",
+        "Two dependent packed mask instructions at VLEN 256, reissuing at first idle",
+        tasks=("pair_cover",),
+    ),
+    FormalTarget(
         "vec_int_exec_mask.sby",
         "VLEN-128 packed mask logic matches RVV bit truth tables with prestart and "
         "tail preservation, every source/destination overlap, and bounded completion",
@@ -2487,6 +2497,11 @@ FORMAL_TARGETS = [
         tasks=("add32_bmc", "add64_bmc", "add32_cover", "add64_cover"),
     ),
     FormalTarget(
+        "vec_hold_reuse.sby",
+        "Vector holds through delayed cleanup and a different published range in the same slot",
+        tasks=("vhold_lq_cover", "vhold_sq_cover", "vhold_sq_cursor_cover"),
+    ),
+    FormalTarget(
         "vec_hold_rows.sby",
         "Vector range holds: an older live vector memory table entry holds an "
         "atomic or NC/IO scalar entry, or one with an unknown address, unknown vector range, "
@@ -2580,6 +2595,16 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_vmt_wrap.sby",
+        "Retirement and delayed token return after the VMT generation wraps",
+        tasks=("vmt_bmc", "cover"),
+    ),
+    FormalTarget(
+        "fv118.sby",
+        "Connected vector head, VMU and scalar holds through rollback, VMT reuse and generation wrap",
+        tasks=("fv118_cover",),
+    ),
+    FormalTarget(
         "vec_vmt.sby",
         "Vector memory table lifecycle: allocation into free entries, retirement "
         "exactly as the head passes, registered flush cleanup, independent paired completions, "
@@ -2616,7 +2641,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "trap_unit.sby",
-        "Trap-unit exception and interrupt handling, the CSR entry enables in "
+        "Trap-unit exception handling, interrupt priority and vectored offsets, debug GO, CSR entry enables in "
         "every state, and the trap value with its pointer-masking transform after "
         "the register",
         tasks=("bmc", "cover", "prove"),
@@ -3584,6 +3609,11 @@ FORMAL_TARGETS = [
         tasks=("prove", "bmc", "cover"),
     ),
     FormalTarget(
+        "nic_dma_equal.sby",
+        "X3 NIC front routes equal-key descriptor and status requests using the actual arbitration grant",
+        tasks=("equal_cover",),
+    ),
+    FormalTarget(
         "nic_dma_front.sby",
         "NIC DMA front-end: aperture filter, unique IDs, side caps and same-line RW exclusion.",
         tasks=("bmc", "cover"),
@@ -3633,6 +3663,16 @@ FORMAL_TARGETS = [
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
     ("ma_request_cover", "Misaligned upper request held through refusal and accepted"),
+    ("claim_cover", "Reach a credit gap and consecutive drains to different sectors"),
+    (
+        "equal_cover",
+        "Reach equal descriptor keys with distinct responses and a later TX hold",
+    ),
+    ("vhold_sq_cover", "Reach direct store-queue release after a different-page reuse"),
+    (
+        "fv118_cover",
+        "Reach rollback at publication, changed range, wrap and generation aliasing",
+    ),
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),
     (
@@ -4121,7 +4161,7 @@ SBY_TASKS = [
     ),
     (
         "pair_cover",
-        "Reach borrowed full-pair completion with dirty victims and readback.",
+        "Reach paired transfers with readback or back-to-back mask operations.",
     ),
     ("pair_bmc", "Check full-pair installation and victim readback bytes."),
     (
@@ -8990,6 +9030,46 @@ def test_fp_engine_op_formal_matches_wrapper_params() -> None:
     assert set(
         affected_nodes(nodes, {ROOT / "tests/test_fp_forward_wake_mutations.py"})
     ) == set(nodes)
+
+
+# The standalone jobs retain their full bounds while waiting for a completed
+# timing sample. They are kept separate from the measured CI task matrix.
+DIAGNOSTIC_DEPTHS = {
+    ("fv118", "fv118_bmc"): 320,
+    ("fvtri_cpu", "fv080_bmc"): 96,
+    ("fvtri_cpu", "fv080_cover"): 96,
+    ("fvtri_cpu", "fv082_bmc"): 96,
+    ("fvtri_cpu", "fv082_cover"): 96,
+    ("fvtri_cpu", "fv089_bmc"): 96,
+    ("fvtri_cpu", "fv089_cover"): 96,
+    ("fvtri_cpu", "fv100_bmc"): 96,
+    ("fvtri_cpu", "fv100_cover"): 96,
+    ("nic_dma_equal", "equal_bmc"): 96,
+    ("store_wbuf_claim", "claim_bmc"): 24,
+    ("vec_hold_reuse", "vhold_lq_bmc"): 16,
+    ("vec_hold_reuse", "vhold_sq_bmc"): 16,
+    ("vec_hold_reuse", "vhold_sq_cursor_bmc"): 16,
+    ("vec_int_exec_mask_pair", "pair_bmc"): 24,
+    ("vec_unit_prepare", "admit_owner_reach"): 128,
+    ("vec_unit_prepare", "admit_queue_reach"): 128,
+}
+
+
+def test_standalone_formal_tasks() -> None:
+    """Audit modes, bounds and script resolution for uncalibrated configurations."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR
+    active = {(target.name, task) for target in FORMAL_TARGETS for task in target.tasks}
+    assert active.isdisjoint(DIAGNOSTIC_DEPTHS)
+    found = {}
+    for path in (directory / "diagnostics").glob("*.sby"):
+        source = sby_config.source(path)
+        for task in source.tasks:
+            cfg = source.task(task)
+            mode = "cover" if task.endswith(("_cover", "_reach")) else "bmc"
+            assert cfg.options["mode"] == mode, (path, task)
+            assert cfg.commands(directory), (path, task)
+            found[path.stem, task] = int(cfg.options["depth"])
+    assert found == DIAGNOSTIC_DEPTHS
 
 
 def test_formal_target_tasks_are_registered() -> None:
