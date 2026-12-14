@@ -1108,7 +1108,7 @@ class ZeroCArbCluster(FullCluster):
 
 @cocotb.test(skip=not _PRESSURE_L1D)
 async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
-    """Replay Case 6 with real home and C arbitration on coherence_full_line_pressure."""
+    """Check upper-sector eviction and reload through the cluster harness and home."""
     x = 0x80000000
     upper = x + 32
     evictor = x + 160  # Same set 1 as x+32 in 128B 1-way L1D, distinct home line.

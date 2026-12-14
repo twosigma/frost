@@ -19,7 +19,6 @@ from collections.abc import Callable
 from typing import Any
 
 import cocotb
-from cocotb.regression import SimFailure
 import pytest
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
@@ -4434,7 +4433,7 @@ async def lr_attached_prefetch_keeps_read_debt_and_store_turn(dut: Any) -> None:
 
 
 class ReadOrderError(Exception):
-    """A documented ordering bound failed after the data and drain checks passed."""
+    """A specific read ordering check failed."""
 
 
 # This module also supplies StreamPrivate to a different top level.
@@ -5205,7 +5204,7 @@ def _is_two_set_zero_geom(dut: Any) -> bool:
 
 
 # Holding C0 lets a same-set fill evict X+32 via PutM+WA before C0 transfers, clearing upper-sector exclusion.
-@cocotb.test(expect_error=(ReadOrderError, SimFailure))
+@cocotb.test(expect_error=ReadOrderError)
 async def upper_sector_load_before_zero_done(dut: Any) -> None:
     """Check whether GetS(X+32) is accepted after twin eviction while GetMZero(X) C0 is stalled."""
     if not _is_two_set_zero_geom(dut):
@@ -5380,6 +5379,11 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
                     b.get("f_zero_open_q"),
                     b.cycles,
                 )
+                assert b.get("lookup_addr_q") == upper_addr
+                assert b.get("f_zero_open_q") & 1 and b.get("o_c_valid") & 1
+                raise ReadOrderError(
+                    f"Upper sector accepted on {req_accept:#x} before C0"
+                )
 
             await b.tick()
         else:
@@ -5415,7 +5419,7 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
 
 
 # Holding C0 lets a borrowed store to X+96 evict X+32 via PutM+WA, then store X+32 borrows an endpoint and emits GetM(X+32).
-@cocotb.test(expect_error=(ReadOrderError, SimFailure))
+@cocotb.test(expect_error=ReadOrderError)
 async def upper_sector_store_before_zero_done(dut: Any) -> None:
     """Check whether borrowed GetM(X+32) is accepted after twin eviction while GetMZero(X) C0 is stalled."""
     if not _is_two_set_zero_geom(dut):
@@ -5613,6 +5617,11 @@ async def upper_sector_store_before_zero_done(dut: Any) -> None:
                     b.get("lookup_addr_q"),
                     b.get("f_zero_open_q"),
                     b.cycles,
+                )
+                assert b.get("lookup_addr_q") == upper_addr
+                assert b.get("f_zero_open_q") & 1 and b.get("o_c_valid") & 1
+                raise ReadOrderError(
+                    f"Upper sector accepted on {req_accept:#x} before C0"
                 )
 
             await b.tick()

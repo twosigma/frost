@@ -5363,7 +5363,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        include_in_pytest=False,
         extra_env=(
             (
                 "COCOTB_TEST_FILTER",
@@ -5383,7 +5382,6 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
         hdl_toplevel_module="coherence_l1d",
-        include_in_pytest=False,
         extra_env=(
             (
                 "COCOTB_TEST_FILTER",
@@ -8315,6 +8313,8 @@ UNIT_TESTS_IN_JOB_B = frozenset(
 )
 UNIT_TESTS_IN_JOB_C = frozenset(
     {
+        "coherence_l1d_zero_two_set",
+        "coherence_l1d_zero_two_set_store",
         "coherence_stale_line",
         "coherence_stale_line_prefetch_l2",
         "coherence_stale_line_pressure",
