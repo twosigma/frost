@@ -3417,13 +3417,13 @@
       },
       "tests": {
         "existing": [
-          "tests/test_arch_compliance.py"
+          "tests/test_riscv_tests.py"
         ],
         "routes": [
           "T1",
           "T6"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "The pinned riscv-tests rv64ua/lrsc.S checks LR.W and SC.W. The riscv-arch-test A suite checks AMOs only."
       }
     },
     {

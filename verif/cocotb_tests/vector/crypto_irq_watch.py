@@ -12,15 +12,16 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Gate younger ECALLs and require traps during both SHA element widths."""
+"""Check vector crypto traps at ECALL gates, during execution and under CDB contention."""
 
 import os
 from collections import Counter
+from dataclasses import dataclass, field
 from typing import Any
 
 import cocotb
 from cocotb.handle import Force, Release
-from cocotb.triggers import FallingEdge
+from cocotb.triggers import FallingEdge, RisingEdge
 
 
 class CryptoIrqWatch:
@@ -238,3 +239,292 @@ class CryptoIrqWatch:
                 assert self.sha256_hits[f6, event], (
                     f"SHA-256 funct6={f6:#x} missed {event}: {self.sha256_hits}"
                 )
+
+
+@dataclass
+class GrantTrial:
+    """Keep speculative attempts separate from the one retired operation."""
+
+    phase: str
+    start: int
+    tag: int
+    denied: int = 0
+    grant: int = 0
+    registered: int = 0
+    winner: int = -1
+    last_grant: int = 0
+    last_registered: int = 0
+    irq: int = 0
+    trap: int = 0
+    mepc: int = 0
+    commit: int = 0
+    insertion: int = 0
+    pops: int = 0
+    reused: bool = False
+    wrapped: bool = False
+    masks: list[int] = field(default_factory=list)
+    writes: list[int] = field(default_factory=list)
+    stores: dict[int, int] = field(default_factory=dict)
+    reads: dict[int, int] = field(default_factory=dict)
+
+
+class GrantWatch:
+    """Time MTIP from real slot 6 competition and score the handler and restart."""
+
+    GATE_NAMES = ("grant_op", "grant_handler")
+    SWEEP = (
+        "deny",
+        "grant",
+        "registered",
+        "request",
+        "retire",
+        "commit",
+        "write",
+        "last",
+    )
+    PHASES = ("warm", "warm", "measure") + SWEEP * 2
+
+    def __init__(self, dut: Any, symbols: dict[str, tuple[int, int]]) -> None:
+        """Use the group models with the program's v16, v8 and v24 images."""
+        from cocotb_tests.vector.test_vec_ghash_group import zvkg
+        from cocotb_tests.vector.test_vec_sha2_group import model as sha, pack
+
+        self.platform = dut.cpu_and_memory_subsystem
+        self.hart = self.platform.cpu.hart
+        self.cpu = self.hart.cpu_inst
+        self.vec = self.cpu.gen_vector_unit.u_vec_unit
+        self.crypto = self.vec.u_engine.u_crypto_exec
+        self.vlen = len(self.crypto.o_wdata)
+        self.pc, self.handler = (symbols[n][0] for n in self.GATE_NAMES)
+        f6 = int(os.environ["FROST_CRYPTO_IRQ_GRANT"])
+        self.word = (f6 << 26) | 0x028C2877
+        self.sew = 32 if f6 == 0x2C else 64
+        self.old = pack([5] * 4, self.sew)
+        if self.sew == 32:
+            self.result = zvkg(
+                self.old, pack([3] * 4, 32), pack(list(range(4)), 32), False
+            )
+        else:
+            op = {0x2D: "MS", 0x2E: "CH", 0x2F: "CL"}[f6]
+            self.result = pack(sha(op, 64, [5] * 4, [3] * 4, list(range(4))), 64)
+        self.index = 0
+        self.delay = 0
+        self.write_delay = 0
+        self.trial: GrantTrial | None = None
+
+    def check(self, q: GrantTrial) -> None:
+        """Verify each committed write and consumer, including the split high half."""
+        cocotb.log.info(
+            "slot 6 pc=%#x VLEN=%d %s tag=%d X_OUT=%d denials=%d grant=%d CDB=%d "
+            "MTIP=%d trap=%d mepc=%#x winner=%d commit=%d VIQ=%d writes=%s enables=%s read=%#x reused=%s",
+            self.pc,
+            self.vlen,
+            q.phase,
+            q.tag,
+            q.start,
+            q.denied,
+            q.grant,
+            q.registered,
+            q.irq,
+            q.trap,
+            q.mepc,
+            q.winner,
+            q.commit,
+            q.insertion,
+            q.writes,
+            q.masks,
+            q.reads.get(self.pc + 4, 0),
+            q.reused,
+        )
+        assert q.irq and q.trap and q.mepc in (self.pc, self.pc + 4, self.pc + 8)
+        assert q.commit and q.pops == 1
+        assert q.reused and q.wrapped, f"undecided: no tag reuse after commit {q}"
+        image = self.old if q.mepc == self.pc else self.result
+        assert (q.commit < q.trap) == (q.mepc > self.pc)
+        assert q.stores == {0x81000000: self.result, 0x81000040: image}
+        assert len(q.writes) == (2 if self.vlen == 128 and self.sew == 64 else 1)
+
+        def scalar(value: int) -> int:
+            mask = (1 << self.sew) - 1
+            sign = 1 << (self.sew - 1)
+            return (((value & mask) ^ sign) - sign) & ((1 << 64) - 1)
+
+        assert q.reads[self.pc + 4] == scalar(self.result)
+        values = [q.mepc, 4, 25 if self.sew == 64 else 17, 0, scalar(image)]
+        if self.vlen == 128 and self.sew == 64:
+            values.append(scalar(image >> 128))
+        assert [
+            q.reads[self.handler + 16 + 4 * i] for i in range(len(values))
+        ] == values
+        if q.phase == "measure":
+            self.delay = q.grant - q.start
+            self.write_delay = q.writes[0] - q.grant
+        if q.phase in self.SWEEP:
+            assert q.denied > 0, f"undecided: no contested X_OUT {q}"
+            assert q.trap == q.irq + 2, f"undecided: unexpected trap timing {q}"
+            if q.phase == "deny":
+                assert q.denied >= 3, f"undecided: trap missed denial {q}"
+            elif q.phase == "grant":
+                assert q.grant == q.trap, f"undecided: trap missed grant {q}"
+            elif q.phase == "registered":
+                assert q.registered == q.trap, (
+                    f"undecided: trap missed registered result {q}"
+                )
+            elif q.phase == "request":
+                assert q.irq == q.grant
+            elif q.phase == "retire":
+                assert q.irq == q.commit
+            elif q.phase == "commit":
+                assert q.irq == q.commit + 1
+            elif q.phase == "write":
+                assert q.trap == q.writes[0], f"undecided: missed first write {q}"
+            else:
+                assert q.irq == q.writes[0], f"undecided: MTIP missed write {q}"
+                if len(q.writes) > 1:
+                    assert q.trap == q.writes[-1], f"undecided: missed high write {q}"
+
+    def inject(self, q: GrantTrial, now: int) -> bool:
+        """MTIP is latched and armed before it is accepted two clocks later."""
+        if q.irq:
+            return False
+        if q.phase == "deny":
+            return True
+        if q.phase in ("grant", "registered"):
+            return now == q.start + self.delay - (2 if q.phase == "grant" else 1)
+        if not q.grant:
+            return False
+        offset = {
+            "request": 0,
+            "retire": 1,
+            "commit": 2,
+            "write": self.write_delay - 2,
+            "last": self.write_delay,
+        }
+        return now == q.grant + offset.get(q.phase, 4)
+
+    def observe(self, q: GrantTrial, now: int) -> None:
+        """Observe actual pre-edge handshakes on both retirement and write ports."""
+        c, v, crypto = self.cpu, self.vec, self.crypto
+        r = c.u_tomasulo.u_rob
+        if int(c.trap_taken.value):
+            assert (
+                q.irq
+                and not q.trap
+                and int(c.trap_cause_internal.value) == (1 << 63) | 7
+            )
+            q.trap = now
+            q.mepc = int(c.trap_pc_internal.value)
+        for valid, address, result, tag in (
+            (c.dbg_commit_valid, c.dbg_commit_pc, c.dbg_commit_value, r.head_idx),
+            (
+                c.dbg_commit_2_valid,
+                c.dbg_commit_2_pc,
+                c.dbg_commit_2_value,
+                r.head_next_idx,
+            ),
+        ):
+            if not int(valid.value):
+                continue
+            pc = int(address.value)
+            if pc == self.pc:
+                assert not q.commit and q.last_registered
+                assert int(tag.value) == q.winner
+                q.commit = now
+            elif q.commit:
+                q.reused |= int(tag.value) == q.tag
+                q.wrapped |= int(tag.value) == q.winner
+            if pc == self.pc + 4 or self.handler + 16 <= pc <= self.handler + 36:
+                assert pc not in q.reads
+                q.reads[pc] = int(result.value)
+        if q.commit and now == q.commit + 1:
+            assert (
+                int(v.varith_commit_only.value)
+                and int(v.i_commit_tag.value) == q.winner
+            )
+        if q.commit and now == q.commit + 2:
+            assert int(v.push.value)
+            q.insertion = now
+        if int(v.pop.value) and int(v.e_insn.value) == self.word:
+            assert q.commit
+            q.pops += 1
+        if int(crypto.o_we.value):
+            assert q.commit and q.pops == 1
+            offset = len(q.writes) * self.vlen
+            width = min(self.vlen, self.sew * 4)
+            assert int(crypto.o_waddr.value) == 16 + len(q.writes)
+            assert int(crypto.o_wbe.value) == (1 << (width // 8)) - 1
+            assert int(crypto.o_wdata.value) & (
+                (1 << width) - 1
+            ) == self.result >> offset & ((1 << width) - 1)
+            q.masks.append(int(crypto.o_wbe.value))
+            q.writes.append(now)
+        if int(v.o_lc_req_valid.value) and int(v.i_lc_req_ready.value):
+            addr = int(v.o_lc_req_addr.value)
+            assert addr not in q.stores and int(v.o_lc_req_write.value)
+            assert int(v.o_lc_req_mask.value) == (1 << (self.sew // 2)) - 1
+            q.stores[addr] = int(v.o_lc_req_data.value) & ((1 << (self.sew * 4)) - 1)
+
+    async def run(self) -> None:
+        """Keep the timer asserted through the accepting edge, including on replay."""
+        from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
+            unpack_cdb_broadcast,
+        )
+
+        c, v = self.cpu, self.vec
+        t = c.u_tomasulo
+        now = 0
+        while True:
+            await FallingEdge(self.hart.i_clk)
+            now += 1
+            if int(self.hart.i_rst.value):
+                continue
+            q = self.trial
+            if int(v.xs.value) == 3:  # X_OUT, held until grant or flush
+                assert (
+                    int(v.xi.value) == self.word
+                    and int(t.u_rob.head_pc.value) == self.pc
+                )
+                tag = int(v.vtox_tag_q.value)
+                if q is None or q.commit:
+                    if q:
+                        self.check(q)
+                    q = GrantTrial(self.PHASES[self.index], now, tag)
+                    self.trial = q
+                    self.index += 1
+                if int(v.i_grant.value):
+                    q.winner = tag
+                    q.last_grant = now
+                    # A replay needs its own broadcast even if the discarded
+                    # attempt reached a registered lane on the trap edge.
+                    q.last_registered = 0
+                if not q.trap:
+                    assert tag == q.tag
+                    grants = int(t.o_cdb_grant.value)
+                    if int(v.i_grant.value):
+                        assert grants & 64
+                        q.grant = now
+                    else:
+                        assert grants.bit_count() == 2 and not grants & 64
+                        q.denied += 1
+            if not q:
+                continue
+            if q.last_grant and now == q.last_grant + 1:
+                for lane in (t.cdb_bus_qualified, t.cdb_bus_2_qualified):
+                    msg = unpack_cdb_broadcast(int(lane.value))
+                    if msg.valid and msg.fu_type == 6 and msg.tag == q.winner:
+                        assert not msg.exception and msg.value == self.word
+                        q.last_registered = now
+                        if q.last_grant == q.grant:
+                            q.registered = now
+            self.observe(q, now)
+            if self.inject(q, now):
+                self.platform.cpu_interrupts.value = Force(2)
+                q.irq = now
+            if q.trap == now:
+                await RisingEdge(self.hart.i_clk)
+                self.platform.cpu_interrupts.value = Release()
+
+    def verify(self) -> None:
+        """Every directed interrupt must have executed and returned."""
+        assert self.trial and self.index == len(self.PHASES)
+        self.check(self.trial)

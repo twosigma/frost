@@ -1,0 +1,250 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+/* Run the driver's probe and IRQ with a scripted memory_error_unit. */
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef unsigned int u32;
+typedef unsigned long long u64;
+typedef u64 phys_addr_t, atomic64_t;
+typedef int irqreturn_t, spinlock_t;
+struct work_struct { int unused; };
+struct delayed_work { int unused; };
+struct device { int unused; };
+struct platform_device { struct device dev; };
+#define __iomem
+#define IRQ_NONE 0
+#define IRQ_HANDLED 1
+#define U32_MAX UINT32_MAX
+#define BIT(n) (1UL << (n))
+#define GENMASK(h, l) ((BIT((h) + 1) - 1) & ~(BIT(l) - 1))
+#define FIELD_GET(mask, v) (((v) & (mask)) >> __builtin_ctzl(mask))
+#define module_param(...)
+#define MODULE_PARM_DESC(...)
+#define DEFINE_SHOW_ATTRIBUTE(...)
+#define DECLARE_KFIFO(name, type, size) type name[size]
+
+static u32 readl(void *p);
+@REGISTERS_AND_STATE@
+
+static struct frost_memerr unit;
+static unsigned char base[0x40];
+static u32 status, enabled, ce, ue, rd, wr, axi;
+static u64 ce_addr, ue_addr;
+static const char *event;
+static u64 second;
+static unsigned int clears;
+static bool in_probe;
+
+static void increment(u32 *count)
+{
+    if (*count != U32_MAX)
+        ++*count;
+}
+
+static void capture(u64 addr)
+{
+    status |= MEMERR_CE | MEMERR_CE_ADDR_NEW;
+    increment(&ce);
+    ce_addr = addr;
+}
+
+static void inject(const char *when)
+{
+    if (!strcmp(event, when)) {
+        capture(second);
+        event = "";
+    }
+}
+
+static u32 readl(void *p)
+{
+    u32 value;
+
+    switch ((unsigned char *)p - base) {
+    case MEMERR_CAPS: return 0x101;
+    case MEMERR_STATUS:
+        value = status;
+        inject("before-sample");
+        return value;
+    case MEMERR_CE_COUNT: return ce;
+    case MEMERR_UE_COUNT: return ue;
+    case MEMERR_AXI_RD_ERRS: return rd;
+    case MEMERR_AXI_WR_ERRS:
+        value = wr;
+        if (!strcmp(event, "axi")) {
+            /* A write arrives between the +1c and +30 samples. */
+            status |= MEMERR_AXI_WR;
+            increment(&wr);
+            axi = (19 << 8) | (3 << 1) | MEMERR_AXI_ERR_WRITE;
+            event = "";
+        }
+        return value;
+    case MEMERR_AXI_ERR: return axi;
+    default: assert(false);
+    }
+}
+
+static u64 readq(void *p)
+{
+    if (p == base + MEMERR_UE_ADDR)
+        return ue_addr;
+    assert(p == base + MEMERR_CE_ADDR);
+    /* Arrive just before the post-clear read. Checking STATUS first would
+     * miss the pending bit and consume this capture twice. */
+    if (clears)
+        inject("after-clear");
+    return ce_addr;
+}
+
+static void writel(u32 bits, void *p)
+{
+    if (p == base + MEMERR_IRQ_EN) {
+        enabled = bits;
+        return;
+    }
+    assert(p == base + MEMERR_STATUS);
+    assert(!in_probe || !enabled);
+    assert(++clears == 1);
+    inject("before-clear");
+    if (!strcmp(event, "new-kind")) {
+        status |= MEMERR_UE;
+        increment(&ue);
+        event = "";
+    }
+    status &= ~bits;
+    /* The RTL gives a simultaneous capture priority over W1C. */
+    inject("on-clear");
+    if (!strcmp(event, "continuous"))
+        capture(ce_addr + 64);
+    if (!strcmp(event, "ue")) {
+        status |= MEMERR_UE | MEMERR_UE_ADDR_NEW;
+        increment(&ue);
+        ue_addr = second;
+        event = "";
+    }
+}
+
+#define dev_warn_ratelimited(dev, ...) do { \
+    inject("log"); \
+    if (strcmp(event, "muted")) \
+        printf("warn " __VA_ARGS__); \
+} while (0)
+#define dev_err_ratelimited(dev, ...) printf("err " __VA_ARGS__)
+#define dev_crit_ratelimited(dev, ...) printf("crit " __VA_ARGS__)
+#define dev_crit(dev, ...) printf("unlimited " __VA_ARGS__)
+#define kfifo_in_spinlocked(fifo, addr, n, lock) (printf("queue %#llx\n", *(addr)), 1)
+#define atomic64_inc(p) (++*(p))
+#define schedule_work(work) puts("schedule")
+
+@QUEUE_AND_REPORTING@
+
+/* Successful platform setup, no RAM patrol or debugfs consumers. */
+#define devm_kzalloc(...) (&unit)
+#define INIT_KFIFO(...)
+#define spin_lock_init(...)
+#define INIT_WORK(...)
+#define INIT_DELAYED_WORK(...)
+#define devm_platform_ioremap_resource(...) base
+#define IS_ERR(p) false
+#define PTR_ERR(p) (-1)
+#define platform_get_irq(...) 5
+#define platform_get_resource(...) (&(struct { u64 start; }){0})
+#define platform_set_drvdata(...)
+#define dev_err_probe(dev, err, ...) (err)
+#define devm_request_irq(...) (assert(!enabled), 0)
+#define devm_add_action_or_reset(...) 0
+#define debugfs_create_dir(...) NULL
+#define debugfs_create_file_unsafe(...)
+#define debugfs_create_file(...)
+#define walk_iomem_res_desc(...)
+#define clamp_t(...) 1
+#define get_jiffies_64() 0
+#define schedule_delayed_work(...)
+#define dev_info(...)
+
+@PROBE@
+
+int main(int argc, char **argv)
+{
+    assert(argc == 4);
+    bool probe = !strcmp(argv[1], "probe");
+    event = argv[2];
+    const u64 first = 0x180000040ULL;
+    second = !strcmp(argv[3], "same") ? first : 0x280000080ULL;
+    unit.base = base;
+    enabled = MEMERR_ALL;
+    patrol_seconds = 0;
+    if (!strcmp(event, "axi")) {
+        status = MEMERR_AXI_RD;
+        rd = 1;
+        axi = (7 << 8) | (2 << 1);
+    } else if (!strcmp(event, "saturate")) {
+        ce = ue = rd = wr = U32_MAX - 1;
+        axi = (7 << 8) | (2 << 1);
+    } else if (!strcmp(event, "history")) {
+        ce = 7;
+        rd = 3;
+        ce_addr = first;
+        axi = (7 << 8) | (2 << 1);
+    } else if (!strcmp(event, "ue")) {
+        status = MEMERR_UE | MEMERR_UE_ADDR_NEW;
+        ue = 1;
+        ue_addr = first;
+    } else {
+        capture(first);
+    }
+
+    for (int i = 0; i < 4; i++) {
+        if (!strcmp(event, "saturate")) {
+            /* Reach all four limits together, then repeat just one kind. */
+            if (i == 1)
+                status |= MEMERR_CE | MEMERR_UE | MEMERR_AXI_RD | MEMERR_AXI_WR;
+            if (i == 2)
+                status |= BIT(argv[3][0] - '0');
+            if (status & MEMERR_CE)
+                increment(&ce);
+            if (status & MEMERR_UE)
+                increment(&ue);
+            if (status & MEMERR_AXI_RD) {
+                increment(&rd);
+                axi = (7 << 8) | (2 << 1);
+            }
+            if (status & MEMERR_AXI_WR) {
+                increment(&wr);
+                axi = (19 << 8) | (3 << 1) | MEMERR_AXI_ERR_WRITE;
+            }
+        }
+        clears = 0;
+        if (!i && probe) {
+            struct platform_device pdev = {0};
+            in_probe = true;
+            assert(!frost_memerr_probe(&pdev));
+            in_probe = false;
+            assert(enabled == MEMERR_ALL);
+        } else {
+            int expected = (enabled & status) ? IRQ_HANDLED : IRQ_NONE;
+            assert(frost_memerr_irq(5, &unit) == expected);
+        }
+        printf("pending %u\n", status);
+    }
+    return 0;
+}
