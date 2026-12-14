@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -90,20 +91,33 @@ def test_order_longest_first_uses_estimates_and_stable_tiebreak() -> None:
     ]
 
 
+@pytest.mark.parametrize("fail_idx", [-1, 3], ids=["success", "failure"])
 def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
-    tmp_path: Path,
+    tmp_path: Path, fail_idx: int
 ) -> None:
-    """Every collected node runs once across workers, and any failure returns non-zero."""
+    """Both runs report every node across workers and propagate the exit status."""
+    # Keep the first claimant busy until a peer claims a node. Exit the worker
+    # immediately if the runner planned only one, or after one startup deadline
+    # if it planned several and no peer claims a node.
     suite = tmp_path / "test_sample_par.py"
     suite.write_text(
         "import os\n"
         "import time\n"
+        "from pathlib import Path\n\n"
         "import pytest\n\n"
-        "@pytest.mark.parametrize('idx', [0, 1, 2, 3, 4, 5])\n"
+        "@pytest.mark.parametrize('idx', range(6))\n"
         "def test_case(idx: int) -> None:\n"
-        "    time.sleep(0.05)\n"
-        "    if idx == int(os.environ.get('FAIL_IDX', '-1')):\n"
-        "        assert False, 'injected failure'\n"
+        "    if int(os.environ['FROST_PARALLEL_WORKERS']) < 2:\n"
+        "        pytest.exit('runner planned fewer than two workers', returncode=1)\n"
+        "    queue_dir = Path(os.environ['FROST_PARALLEL_QUEUE_DIR'])\n"
+        "    worker = os.environ['FROST_PARALLEL_WORKER_ID']\n"
+        "    (queue_dir / f'claimed-{worker}').touch()\n"
+        "    deadline = time.monotonic() + 60\n"
+        "    while len(list(queue_dir.glob('claimed-*'))) < 2:\n"
+        "        if time.monotonic() >= deadline:\n"
+        "            pytest.exit('second worker claim timed out', returncode=1)\n"
+        "        time.sleep(0.01)\n"
+        f"    assert idx != {fail_idx}, 'injected failure'\n"
     )
     report = tmp_path / "report.json"
     rc = ci_parallel.main(
@@ -121,43 +135,19 @@ def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
             "-v",
         ]
     )
-    assert rc == 0
     data = json.loads(report.read_text())
+    assert len({task["worker"] for task in data["tasks"]}) >= 2
     assert data["workers"] == 3
     assert len(data["tasks"]) == 6
     assert data["missing"] == []
-    assert all(task["outcome"] == "passed" for task in data["tasks"])
-    assert len({task["worker"] for task in data["tasks"]}) >= 2
-
-    fail_report = tmp_path / "fail_report.json"
-    monkey = pytest.MonkeyPatch()
-    monkey.setenv("FAIL_IDX", "3")
-    try:
-        fail_rc = ci_parallel.main(
-            [
-                "formal",
-                "--workers",
-                "3",
-                "--memory-budget-bytes",
-                "0",
-                "--report-json",
-                str(fail_report),
-                "--",
-                "pytest",
-                str(suite),
-                "-v",
-            ]
-        )
-    finally:
-        monkey.undo()
-    assert fail_rc != 0
-    fail_data = json.loads(fail_report.read_text())
     outcomes = {
         task["nodeid"].rsplit("[", 1)[-1][:-1]: task["outcome"]
-        for task in fail_data["tasks"]
+        for task in data["tasks"]
     }
-    assert outcomes["3"] == "failed"
-    assert sum(v == "passed" for v in outcomes.values()) == 5
+    assert outcomes == {
+        str(idx): "failed" if idx == fail_idx else "passed" for idx in range(6)
+    }
+    assert (rc != 0) == (fail_idx >= 0)
 
 
 def test_parallel_commands_runner_isolates_workdirs_and_propagates_status(
@@ -1132,3 +1122,90 @@ def test_empty_selection_is_rejected(
     """An empty command or test-name list fails instead of reporting success."""
     assert ci_parallel.main([mode, "--workers", "2", *separator]) != 0
     assert "no " in capsys.readouterr().err
+
+
+def test_skip_only_and_duplicate_completions_are_errors(tmp_path: Path) -> None:
+    """Require one completion per ID and actual execution."""
+    skipped = {"nodeid": "t::test_control", "outcome": "skipped"}
+    passed = {"nodeid": "t::test_control", "outcome": "passed"}
+    with pytest.raises(ValueError):
+        ci_parallel.check_completions("cocotb", [skipped["nodeid"]], [skipped], None)
+    with pytest.raises(ValueError):
+        ci_parallel.check_completions(
+            "cocotb", [passed["nodeid"]], [passed, passed], None
+        )
+    with pytest.raises(ValueError, match="Memory records"):
+        ci_parallel.check_completions(
+            "formal", [passed["nodeid"]], [passed], str(tmp_path / "absent")
+        )
+
+
+def test_only_formal_marker_skips_waive_measurements(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutation controls cannot claim a proof's reuse decision."""
+    report = tmp_path / "reuse.jsonl"
+    monkeypatch.setenv("FROST_REUSE_REPORT", str(report))
+    report.write_text(
+        json.dumps(
+            {"kind": "formal", "test": "foo_bmc", "key": "key", "status": "reused"}
+        )
+    )
+    for node in (
+        "test_mutation.py::test_reject",
+        "tests/test_run_formal.py::TestFormalVerification::test_formal[foo_bmc]",
+    ):
+        record = {"nodeid": node, "outcome": "skipped"}
+        if "mutation" in node:
+            with pytest.raises(ValueError, match="Unexpected formal"):
+                ci_parallel.check_completions(
+                    "formal", [node], [record], str(tmp_path / "absent")
+                )
+        else:
+            ci_parallel.check_completions(
+                "formal", [node], [record], str(tmp_path / "absent")
+            )
+
+
+def test_recorded_formal_run_needs_sby(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fail before collecting even a shard made entirely of mutation controls."""
+    monkeypatch.setattr(ci_parallel.shutil, "which", lambda command: None)
+    assert (
+        ci_parallel.run_pytest_parallel(
+            "formal", 1, ["pytest", "tests"], memory_records="memory.jsonl"
+        )
+        == 1
+    )
+    assert "require sby" in capsys.readouterr().err
+
+
+def test_ddr_skips_must_match_the_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One passing DDR program cannot excuse a skip outside the exclusion list."""
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "ddr")
+    passed = {"nodeid": "test_program[hello_world]", "outcome": "passed"}
+    allowed = {"nodeid": "test_program[ecc_scrub_test]", "outcome": "skipped"}
+    other = {"nodeid": "test_program[coremark]", "outcome": "skipped"}
+    nodes = [passed["nodeid"], allowed["nodeid"]]
+    ci_parallel.check_completions("cocotb", nodes, [passed, allowed], None)
+    with pytest.raises(ValueError, match="unexpected Cocotb skips"):
+        ci_parallel.check_completions(
+            "cocotb", nodes + [other["nodeid"]], [passed, allowed, other], None
+        )
+
+
+@pytest.mark.parametrize("collected", [[], ["a", "b"], ["a", "a"]])
+def test_worker_rejects_a_different_collection(
+    tmp_path: Path, collected: list[str]
+) -> None:
+    """Workers reject missing, extra and duplicate items before claiming a task."""
+    (tmp_path / "nodes.json").write_text(json.dumps(["a"]))
+    plugin = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "0")
+    session = SimpleNamespace(
+        testsfailed=0,
+        config=SimpleNamespace(option=SimpleNamespace(collectonly=False)),
+        items=[SimpleNamespace(nodeid=node) for node in collected],
+    )
+    with pytest.raises(pytest.UsageError, match="worker collection differs"):
+        plugin.pytest_runtestloop(session)

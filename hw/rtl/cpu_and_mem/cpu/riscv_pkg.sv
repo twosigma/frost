@@ -2788,6 +2788,13 @@ package riscv_pkg;
   localparam int unsigned MulRsDepth = 4;  // Multiply/divide operations
   localparam int unsigned MemRsDepth = 8;  // Load/store operations
   localparam int unsigned FpRsDepth = 6;  // Every FP compute operation (3 sources)
+  // Dispatch done-repair: register copies of the six repair requests, one per
+  // station that captures repaired values (INT_RS, MUL_RS, MEM_RS), so each
+  // station's ROB done lookup and entry compares load a copy beside it.
+  localparam int unsigned RepairCopies = 3;
+  localparam int unsigned RepairCopyInt = 0;
+  localparam int unsigned RepairCopyMul = 1;
+  localparam int unsigned RepairCopyMem = 2;
   // fp_fma_pipe latency, from the issue cycle to its result register.
   localparam int unsigned FpPipeDepth = 7;
 
