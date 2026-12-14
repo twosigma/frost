@@ -20,9 +20,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
-from cocotb_tests.axi.streams import Streams, Trace
-
 from cocotb_tests.axi.axil_model import AxilMaster
+from cocotb_tests.axi.streams import Streams, Trace
 
 
 @cocotb.test()
@@ -98,8 +97,11 @@ async def register_transactions(dut: Any) -> None:
         )
         assert writes == expected, (hex(addr), hex(strb), writes, expected)
 
+    # Each byte offset, including both aligned words, sees every delay.
+    read_delays = list(range(4))
+    rng.shuffle(read_delays)
     for addr in range(4096):
-        result = await master.read(addr, response_delay=addr % 4)
+        result = await master.read(addr, response_delay=read_delays[(addr >> 3) % 4])
         aligned = addr & ~7
         assert result == ((aligned + 4) << 32) | aligned
 

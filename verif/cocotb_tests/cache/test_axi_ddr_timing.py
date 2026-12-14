@@ -28,7 +28,7 @@ from cocotb_tests.cache.test_axi_behavioral_memory import (
     FULL_STRB,
     IMAGE,
     LINE_BYTES,
-    _read,
+    _check_read,
     _start,
 )
 
@@ -48,6 +48,8 @@ PINS = {
 }
 CHANNELS = ("ar", "aw", "w")
 SLOTS = 4
+# Each stream can schedule 16 transactions. FROST reserves IDs across R and B.
+WRITE_ID_BASE = 16
 
 
 def _pattern(index: int) -> int:
@@ -236,7 +238,7 @@ async def runtime_schedule(dut: Any) -> None:
         dut.i_axi_arid.value = ar or 0
         dut.i_axi_araddr.value = ((ar or 0) % 2) * LINE_BYTES
         dut.i_axi_awvalid.value = int(aw is not None)
-        dut.i_axi_awid.value = aw or 0
+        dut.i_axi_awid.value = WRITE_ID_BASE + (aw or 0)
         dut.i_axi_awaddr.value = (16 + (aw or 0)) * LINE_BYTES
         dut.i_axi_wvalid.value = int(w is not None)
         dut.i_axi_wdata.value = _pattern(w or 0)
@@ -273,7 +275,10 @@ async def runtime_schedule(dut: Any) -> None:
         for ch, index in (("r", rid), ("b", bid)):
             valid = int(getattr(dut, f"o_axi_{ch}valid").value)
             actual = int(getattr(dut, f"o_axi_{ch}id").value) if valid else None
-            _response_id(ch, edge, index, actual)
+            expected_id = (
+                None if index is None else index + (WRITE_ID_BASE if ch == "b" else 0)
+            )
+            _response_id(ch, edge, expected_id, actual)
             if actual is not None:
                 assert int(getattr(dut, f"o_axi_{ch}resp").value) == 0
                 trace.update(f"{edge}:{ch}:{actual}:{take}\n".encode())
@@ -297,4 +302,4 @@ async def runtime_schedule(dut: Any) -> None:
     dut.i_axi_rready.value = 0
     dut.i_axi_bready.value = 0
     for index in range(len(plan.writes.retired)):
-        await _read(dut, (16 + index) * LINE_BYTES, _pattern(index))
+        await _check_read(dut, (16 + index) * LINE_BYTES, _pattern(index))

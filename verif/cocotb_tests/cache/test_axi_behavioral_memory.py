@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check DDR image loading and reset behavior through the model's AXI port.
+"""Check DDR addressing, split writes, image loading and resets through AXI.
 
 Dense and wide sparse storage load the image and preserve writes
 across reset. TestRIG starts empty, ignores the image, and clears on reset.
@@ -20,12 +20,14 @@ across reset. TestRIG starts empty, ignores the image, and clears on reset.
 
 import json
 import os
+import random
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
 
+MEM_BYTES = 12 * 1024 * 1024
 LINE_BYTES = 32
 FULL_STRB = (1 << LINE_BYTES) - 1
 IMAGE = sum(
@@ -45,10 +47,19 @@ IMAGE = sum(
 )
 
 
-async def _wait_high(dut: Any, signal: Any, *, response: bool = False) -> None:
+async def _wait_high(
+    dut: Any, signal: Any, *, response: bool = False, exact_timing: bool = True
+) -> None:
     # The checked upper limit on an isolated transfer includes the legacy
     # selection edge. Exact service timing is checked by test_axi_ddr_timing.
-    profile = json.loads(os.environ["FROST_DDR_PROFILE"])
+    raw = os.environ.get("FROST_DDR_PROFILE")
+    if not raw:
+        for _ in range(256):
+            await RisingEdge(dut.i_clk)
+            if int(signal.value):
+                return
+        raise AssertionError(f"Timed out waiting for {signal._name}")
+    profile = json.loads(raw)
     timing = profile["timing"]
     limit = profile["max_stall"] + 1
     if response:
@@ -61,8 +72,12 @@ async def _wait_high(dut: Any, signal: Any, *, response: bool = False) -> None:
     for distance in range(1, limit + 1):
         await RisingEdge(dut.i_clk)
         if int(signal.value):
-            if response and not (
-                timing["DDR_MODEL_LATENCY_JITTER"] or timing["DDR_MODEL_REORDER"]
+            if (
+                response
+                and exact_timing
+                and not (
+                    timing["DDR_MODEL_LATENCY_JITTER"] or timing["DDR_MODEL_REORDER"]
+                )
             ):
                 assert distance == limit, (
                     f"Early {signal._name} at +{distance}, expected +{limit}"
@@ -80,54 +95,72 @@ async def _reset(dut: Any) -> None:
     dut.i_rst.value = 0
 
 
-async def _read(dut: Any, address: int, expected: int) -> None:
+async def _check_read(dut: Any, address: int, expected: int) -> None:
+    def check_offer() -> None:
+        assert int(dut.o_axi_rvalid.value)
+        assert int(dut.o_axi_rid.value) == 0
+        assert int(dut.o_axi_rresp.value) == 0
+        assert int(dut.o_axi_rlast.value) == 1
+        actual = int(dut.o_axi_rdata.value)
+        assert actual == expected, (
+            f"DDR read at {address:#x}: got {actual:#x}, expected {expected:#x}"
+        )
+
     await FallingEdge(dut.i_clk)
+    dut.i_axi_arid.value = 0
     dut.i_axi_araddr.value = address
     dut.i_axi_arvalid.value = 1
     await _wait_high(dut, dut.o_axi_arready)
     await FallingEdge(dut.i_clk)
     dut.i_axi_arvalid.value = 0
     await _wait_high(dut, dut.o_axi_rvalid, response=True)
-    assert int(dut.o_axi_rid.value) == 0
-    assert int(dut.o_axi_rresp.value) == 0
-    assert int(dut.o_axi_rlast.value) == 1
-    assert int(dut.o_axi_rdata.value) == expected, f"bad R offer at {address:#x}"
+    check_offer()
     await FallingEdge(dut.i_clk)
     dut.i_axi_rready.value = 1
     await RisingEdge(dut.i_clk)
-    assert int(dut.o_axi_rvalid.value) == 1
-    assert int(dut.o_axi_rid.value) == 0
-    assert int(dut.o_axi_rresp.value) == 0
-    assert int(dut.o_axi_rlast.value) == 1
-    assert int(dut.o_axi_rdata.value) == expected, f"bad R transfer at {address:#x}"
+    check_offer()
     await FallingEdge(dut.i_clk)
     dut.i_axi_rready.value = 0
 
 
-async def _write(dut: Any, address: int, data: int, strobes: int) -> None:
+async def _aw(dut: Any, wid: int, address: int) -> None:
     await FallingEdge(dut.i_clk)
+    dut.i_axi_awid.value = wid
     dut.i_axi_awaddr.value = address
     dut.i_axi_awvalid.value = 1
     await _wait_high(dut, dut.o_axi_awready)
     await FallingEdge(dut.i_clk)
     dut.i_axi_awvalid.value = 0
+
+
+async def _w(dut: Any, data: int, strobes: int) -> None:
+    await FallingEdge(dut.i_clk)
     dut.i_axi_wdata.value = data
     dut.i_axi_wstrb.value = strobes
     dut.i_axi_wvalid.value = 1
     await _wait_high(dut, dut.o_axi_wready)
     await FallingEdge(dut.i_clk)
     dut.i_axi_wvalid.value = 0
-    await _wait_high(dut, dut.o_axi_bvalid, response=True)
-    assert int(dut.o_axi_bid.value) == 0
+
+
+async def _b(dut: Any, wid: int, *, exact_timing: bool = False) -> None:
+    await _wait_high(dut, dut.o_axi_bvalid, response=True, exact_timing=exact_timing)
+    assert int(dut.o_axi_bid.value) == wid
     assert int(dut.o_axi_bresp.value) == 0
     await FallingEdge(dut.i_clk)
     dut.i_axi_bready.value = 1
     await RisingEdge(dut.i_clk)
-    assert int(dut.o_axi_bvalid.value) == 1
-    assert int(dut.o_axi_bid.value) == 0
+    assert int(dut.o_axi_bvalid.value)
+    assert int(dut.o_axi_bid.value) == wid
     assert int(dut.o_axi_bresp.value) == 0
     await FallingEdge(dut.i_clk)
     dut.i_axi_bready.value = 0
+
+
+async def _write(dut: Any, address: int, data: int, strobes: int) -> None:
+    await _aw(dut, 0, address)
+    await _w(dut, data, strobes)
+    await _b(dut, 0, exact_timing=True)
 
 
 async def _start(dut: Any) -> None:
@@ -159,10 +192,10 @@ async def image_and_writes_follow_reset_contract(dut: Any) -> None:
     mode = os.environ["FROST_AXI_MEMORY_TEST_MODE"]
     await _start(dut)
     initial = 0 if mode == "dii" else IMAGE
-    await _read(dut, 0, initial)
-    # The second fixture line is explicit even with randomized startup.
+    await _check_read(dut, 0, initial)
+    # A second known image line keeps this independent of simulator power-up.
     untouched = 0 if mode == "dii" else int.from_bytes(b"\x39" * LINE_BYTES, "little")
-    await _read(dut, LINE_BYTES, untouched)
+    await _check_read(dut, LINE_BYTES, untouched)
 
     # Overwrite part of the boot image. A reset must retain the modified
     # bytes, not clear the memory or reload the original image.
@@ -170,15 +203,45 @@ async def image_and_writes_follow_reset_contract(dut: Any) -> None:
     updated = (initial & ~(0xFFFF << 8)) | (0xBBAA << 8)
     expected = {0: updated, LINE_BYTES: int.from_bytes(b"\x57" * LINE_BYTES, "little")}
     await _write(dut, LINE_BYTES, expected[LINE_BYTES], FULL_STRB)
-    if mode != "dense":
+    # MEM_BYTES-1 would discard bit 22 and alias 4 MiB to the boot line.
+    # Queue distinct IDs before either W, then reuse them after their Bs
+    # with both W beats ahead of AW. Reorder is off in this configuration.
+    rng = random.Random(os.environ.get("FROST_DDR_MODEL_SEED", "").strip() or 0)
+    addresses = [0x400000, MEM_BYTES - LINE_BYTES]
+    for data_first in (False, True):
+        rng.shuffle(addresses)
+        for addr in addresses:
+            expected[addr] = rng.getrandbits(8 * LINE_BYTES)
+        for send_data in (data_first, not data_first):
+            for wid, addr in enumerate(addresses, start=1):
+                if send_data:
+                    await _w(dut, expected[addr], FULL_STRB)
+                else:
+                    await _aw(dut, wid, addr)
+            if send_data == data_first:
+                # An unrelated ID can read while one write channel is queued.
+                await _check_read(dut, 0, updated)
+                assert not int(dut.o_axi_bvalid.value), "B before both write halves"
+        for wid in (1, 2):
+            await _b(dut, wid)
+        for address, data in expected.items():
+            await _check_read(dut, address, data)
+
+    if mode == "dense":
+        # More than the diagnostic limit, including a high address with the
+        # same low bits as the boot line. Empty writes have no byte effects.
+        for address in [MEM_BYTES + i * LINE_BYTES for i in range(8)] + [1 << 35]:
+            await _check_read(dut, address, 0)
+        await _write(dut, 1 << 35, FULL_STRB, 0)
+    else:
         # Same low bits as the image, but beyond 32-bit AXI addressing.
         high = 1 << 35
-        await _read(dut, high, 0)
+        await _check_read(dut, high, 0)
         expected[high] = int.from_bytes(b"\xa3" * LINE_BYTES, "little")
         await _write(dut, high, expected[high], FULL_STRB)
     for address, data in expected.items():
-        await _read(dut, address, data)
+        await _check_read(dut, address, data)
 
     await _reset(dut)
     for address, data in expected.items():
-        await _read(dut, address, 0 if mode == "dii" else data)
+        await _check_read(dut, address, 0 if mode == "dii" else data)

@@ -51,6 +51,7 @@ from typing import Any, TextIO
 
 import cocotb
 import ddr_timing
+from sw.apps.coremark_report import parse_coremark_reports
 
 from cocotb_tests.cpu_structs import ID_TO_EX_FIELDS
 
@@ -286,6 +287,8 @@ class CalibrationTrace:
         manifest_path = os.environ.get("FROST_CALIBRATION_MANIFEST_PATH", "")
         self.counters_path = output_path(counters_path) if counters_path else None
         self.manifest_path = output_path(manifest_path) if manifest_path else None
+        if app_name == "coremark" and self.manifest_path is not None:
+            self.manifest_path.unlink(missing_ok=True)
         self.start_pc, self.stop_pc = window
         self.commit = git_commit()
         self.state = "ARMED" if self.start_pc else "ACTIVE"
@@ -400,6 +403,7 @@ class CalibrationTrace:
         self.file.write(
             f'{{"cycle":0,"event":"meta","source":"frost_perf_probe",'
             f'"rtl_commit":"{self.commit}","clock_domain":"cpu",'
+            f'"benchmark":{json.dumps(self.app_name or "program")},'
             f'"memory_configuration":"axi_behavioral_memory"}}\n'
         )
 
@@ -509,11 +513,13 @@ class CalibrationTrace:
             self.state = "DONE"
             trace.close()
             self.file = None
-            cocotb.log.info(
-                "Performance calibration: timed window finished! "
-                f"{self.timed_cycle} cycles, {counters['retired_uops']} retired uops "
-                f"-> {self.trace_path}"
-            )
+            # CoreMark's result is still pending when the timing window closes.
+            if self.app_name != "coremark":
+                cocotb.log.info(
+                    "Performance calibration: timed window finished! "
+                    f"{self.timed_cycle} cycles, {counters['retired_uops']} retired uops "
+                    f"-> {self.trace_path}"
+                )
 
     def finish(self, uart_text: str) -> None:
         """Close the trace and write the counters and the manifest.
@@ -645,12 +651,8 @@ class CalibrationTrace:
             memory["ddr_model_seed"] = seed
         seedcrc = re.search(r"seedcrc\s*:\s*(0x[0-9a-fA-F]+)", uart_text)
         crcfinal = re.search(r"\[0\]crcfinal\s*:\s*(0x[0-9a-fA-F]+)", uart_text)
-        status = (
-            "PASS"
-            if "<<PASS>>" in uart_text or "Correct operation validated" in uart_text
-            else "UNKNOWN"
-        )
-        return {
+        status = "PASS" if "<<PASS>>" in uart_text else "UNKNOWN"
+        manifest = {
             "benchmark": self.app_name or "program",
             "run_number": self.run_number,
             "wall_time_seconds": round(wall_time_s, 3),
@@ -673,3 +675,13 @@ class CalibrationTrace:
                 "status": status,
             },
         }
+        if self.app_name == "coremark":
+            parse_coremark_reports(
+                uart_text, seed_set=os.environ.get("COREMARK_SEED_SET", "performance")
+            )
+            manifest["coremark_uart"] = uart_text
+            with self.trace_path.open("rb") as trace:
+                manifest["trace_sha256"] = hashlib.file_digest(
+                    trace, "sha256"
+                ).hexdigest()
+        return manifest
