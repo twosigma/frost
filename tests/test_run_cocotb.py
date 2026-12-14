@@ -299,24 +299,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Core reset at coherent DMA read and write completion with {mode} clocks"
                 + (" and DDR-only reset between clock edges" if period_ps else "")
+                + (" using the hardware cache initialization walk" if not fast else "")
             ),
+            include_in_pytest=bool(fast),
             verilator_extra_args=(
                 "--assert",
                 "+define+FROST_SIM_ASSERTIONS",
                 "-GUSE_BEHAVIORAL_DDR=0",
                 "-GENABLE_CACHED_TIER=1",
-                "-GSIM_FAST_MAINT=1",
+                f"-GSIM_FAST_MAINT={fast}",
                 "-GL2_PREFETCH=0",
                 "-GL1_CACHE_BYTES=4096",
                 "-GL1I_CACHE_BYTES=4096",
                 "-GL2_CACHE_BYTES=16384",
                 f"-GASYNC_CPU_CLOCK={int(period_ps != 0)}",
             ),
-            extra_env=(("FROST_CPU_PERIOD_PS", str(period_ps)),),
+            extra_env=(
+                ("FROST_CPU_PERIOD_PS", str(period_ps)),
+                ("FROST_EXPECT_HW_CACHE_INIT", str(1 - fast)),
+            ),
         )
-        for suffix, mode, period_ps in (
-            ("", "common", 0),
-            ("_async", "independent", 7000),
+        for suffix, mode, period_ps, fast in (
+            ("", "common", 0, 1),
+            ("_async", "independent", 7000, 1),
+            ("_async_hw_init", "independent", 7000, 0),
         )
     },
     **{
@@ -360,12 +366,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
     },
     **{
-        f"platform_ext_ddr_reset{suffix}": CocotbRunConfig(
-            python_test_module="cocotb_tests.integration.test_platform_ext_ddr_reset",
+        name: CocotbRunConfig(
+            python_test_module=f"cocotb_tests.integration.test_{module}",
             hdl_toplevel_module="platform_top",
+            include_in_pytest=not visibility,
             extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
             description=(
-                "DDR-only reset with external DMA and AXI4-Lite requests in flight "
+                "External DMA B after all four releases at the coherent L2"
+                if visibility
+                else "DDR-only reset with external DMA and AXI4-Lite requests in flight "
                 f"at MEMORY_LINK_STAGES={stages}"
             ),
             verilator_extra_args=(
@@ -384,9 +393,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GEXT_DMA_ID_BITS=4",
                 "-GEXT_AXIL_WINDOW=1",
                 "-GEXTERNAL_MAC=1",
+                *(
+                    (
+                        "-GL2_LINE_BYTES=32",
+                        str(
+                            REPOSITORY_ROOT
+                            / "verif/cocotb_tests/integration/platform_ext_dma_b_visibility.vlt"
+                        ),
+                    )
+                    if visibility
+                    else ()
+                ),
             ),
         )
-        for suffix, stages in (("", 0), ("_link", 1))
+        for name, module, stages, visibility in (
+            ("platform_ext_ddr_reset", "platform_ext_ddr_reset", 0, False),
+            ("platform_ext_ddr_reset_link", "platform_ext_ddr_reset", 1, False),
+            ("platform_ext_dma_b_visibility", "platform_ext_dma_b_visibility", 0, True),
+        )
     },
     "soc_async_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.test_async_boundary",
@@ -1615,17 +1639,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
         ),
     ),
-    "sysreset_test": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_sysreset",
-        hdl_toplevel_module="frost",
-        app_name="sysreset_test",
-        nic_mac_clocks=False,
-        rerun_after_reset=False,
-        description=(
-            "SYSRESET word and halfword requests restart the program and reset "
-            "hart/timer state after reloads over stale markers; invalid writes do nothing"
-        ),
-    ),
+    **{
+        f"sysreset_test{suffix}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_sysreset",
+            hdl_toplevel_module="frost",
+            app_name="sysreset_test",
+            nic_mac_clocks=False,
+            rerun_after_reset=False,
+            include_in_pytest=not suffix,
+            description=(
+                "SYSRESET word and halfword requests restart the program and reset "
+                "hart/timer state after reloads over stale markers; invalid writes do nothing"
+                + (". Check the hardware cache initialization walk." if suffix else "")
+            ),
+            verilator_extra_args=verilator_args,
+            extra_env=(("FROST_EXPECT_HW_CACHE_INIT", "1"),) if suffix else (),
+        )
+        for suffix, verilator_args in (("", ()), ("_hw_init", ("-GSIM_FAST_MAINT=0",)))
+    },
     "vec_state_test_v512": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -6313,11 +6344,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("-GQUIET_CYCLES=40", "-GREEMIT_CYCLES=100"),
     ),
     # Clock-crossing library and the NIC.
-    "axi_cdc": CocotbRunConfig(
-        python_test_module="cocotb_tests.axi.test_axi_cdc",
-        hdl_toplevel_module="axi_cdc",
-        description="Independent AXI channels across unrelated clocks and reset",
-        verilator_extra_args=("-GDATA_WIDTH=512", "-GID_WIDTH=6", "-GADDR_WIDTH=32"),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.axi.test_axi_cdc",
+            hdl_toplevel_module="axi_cdc",
+            description=f"{width}-bit AXI CDC with full-rate traffic and staggered resets",
+            verilator_extra_args=(
+                f"-GDATA_WIDTH={width}",
+                "-GID_WIDTH=6",
+                "-GADDR_WIDTH=32",
+            ),
+        )
+        for name, width in (("axi_cdc", 512), ("axi_cdc_256", 256))
+    },
+    "axi_cdc_reset_pair": CocotbRunConfig(
+        python_test_module="cocotb_tests.axi.test_axi_cdc_reset_pair",
+        hdl_toplevel_module="axi_cdc_reset_pair_tb",
+        description="Paired reset of queued AXI CDC traffic with either clock stopped",
     ),
     "cdc_mailbox": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_mailbox",
@@ -6335,11 +6378,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="FST waveform output during reset release",
         extra_env=(("WAVES", "1"),),
     ),
-    "frost_reset_release": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_frost_reset_release",
-        hdl_toplevel_module="frost",
-        description="i_rst_n release edges at both synchronizers and their consumers",
-    ),
+    **{
+        f"frost_reset_release{suffix}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_frost_reset_release",
+            hdl_toplevel_module="frost",
+            include_in_pytest=not suffix,
+            description=(
+                "i_rst_n release edges at both synchronizers and their consumers, "
+                "followed by a cached load"
+                + (" after the hardware cache initialization walk" if suffix else "")
+            ),
+            verilator_extra_args=verilator_args,
+            extra_env=(("FROST_EXPECT_HW_CACHE_INIT", "1"),) if suffix else (),
+        )
+        for suffix, verilator_args in (("", ()), ("_hw_init", ("-GSIM_FAST_MAINT=0",)))
+    },
     "async_fifo": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_async_fifo",
         hdl_toplevel_module="async_fifo",

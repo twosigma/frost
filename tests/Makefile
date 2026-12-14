@@ -397,13 +397,16 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/fetch_provider.sv \
         $(ROOT)/hw/rtl/cpu_top/debug_fetch_barrier.sv
 VERILOG_SOURCES := $(ROOT)/hw/sim/debug_fetch_barrier_tb.sv
-else ifneq ($(filter $(TOPLEVEL),axi_cdc cdc_mailbox cdc_reset_pair),)
+else ifneq ($(filter $(TOPLEVEL),axi_cdc axi_cdc_reset_pair_tb cdc_mailbox cdc_reset_pair),)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
         -f $(ROOT)/hw/rtl/lib/cdc/cdc.f \
         -f $(ROOT)/hw/rtl/lib/fifo/fifo.f \
         $(ROOT)/hw/rtl/lib/axi/axi_cdc.sv
 VERILOG_SOURCES :=
+ifeq ($(TOPLEVEL),axi_cdc_reset_pair_tb)
+VERILOG_SOURCES += $(ROOT)/hw/sim/axi_cdc_reset_pair_tb.sv
+endif
 else ifeq ($(TOPLEVEL),async_fifo)
 # Asynchronous FIFO unit bench (Gray pointers over the dual-clock block RAM)
 COMPILE_ARGS := \

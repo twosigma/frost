@@ -44,6 +44,8 @@
     "axi_behavioral_memory_dii": 15,
     "axi_behavioral_memory_wide": 15,
     "axi_cdc": 19,
+    "axi_cdc_256": 30,
+    "axi_cdc_reset_pair": 24,
     "axi_checker": 14,
     "axi_coherent_bridge": 19,
     "axi_coherent_bridge_32": 18,
@@ -651,7 +653,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9776,
+    "Unit Tests A": 9817,
     "Unit Tests B": 9648,
     "Unit Tests C": 8962,
     "Unit Tests D": 4710,
@@ -690,7 +692,7 @@
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (141 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (142 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -906,6 +908,10 @@
       "source": "assumed"
     },
     "axi_cdc": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axi_cdc_reset_pair_tb": {
       "bytes": 1500000000,
       "source": "assumed"
     },
