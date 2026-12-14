@@ -186,3 +186,50 @@ async def test_vec_mask_unit_random(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
     assert checked == len(feed)
     dut._log.info(f"{checked} steps checked")
+
+
+@cocotb.test()
+async def mask_unit_reset_midstream(dut: Any) -> None:
+    """Ignore bubbles with i_first set and flush in-flight mask steps on reset."""
+    Clock(dut.i_clk, 2, unit="ns").start()
+
+    async def step(
+        *,
+        valid: bool = False,
+        first: bool = False,
+        op: str = "CPOP",
+        bits: int = 0,
+        reset: bool = False,
+        count: int | None = None,
+    ) -> None:
+        dut.i_rst.value = int(reset)
+        dut.i_valid.value = int(valid)
+        dut.i_first.value = int(first)
+        dut.i_op.value = OPS[op]
+        dut.i_sew.value = 0
+        dut.i_a.value = bits
+        dut.i_b.value = M64
+        dut.i_act.value = M64
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        assert int(dut.o_valid.value) == (count is not None)
+        if count is not None:
+            assert int(dut.o_scalar.value) == count
+        await FallingEdge(dut.i_clk)
+
+    await step(reset=True)
+    await step(valid=True, first=True, bits=0b1011)
+    await step(first=True, op="FIRST", bits=M64)
+    await step(valid=True, bits=0b1001, count=3)
+    await step(first=True, op="IOTA", bits=M64)
+    await step(valid=True, bits=0b111, count=5)
+    # Reset with a continuation in flight and another on the input.
+    await step(reset=True, valid=True, bits=M64)
+    for _ in range(LATENCY + 1):
+        await step(first=True, op="IOTA", bits=M64)
+
+    await step(valid=True, first=True, bits=0b100)
+    await step(valid=True, bits=0b10001)
+    await step(count=1)
+    await step(count=3)
+    await step()

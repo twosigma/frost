@@ -2185,6 +2185,12 @@ body beats plus a fixed overhead. Bits before `vstart` and tail bits are
 retained. Keeping tail bits is permitted under the mask destination's
 always-tail-agnostic policy, regardless of `vta`.
 
+`vec_mask_unit` and `vec_red_unit` compare running results with scalar
+models. `mask_unit_reset_midstream` and `red_unit_reset_midstream` insert
+invalid steps with a different operation and the first-step flag set,
+then reset with a continuation in flight. They check output validity
+through reset and the result of a fresh instruction.
+
 Each of `vec_fp_test_v128`, `vec_fp_test_v256` and `vec_fp_test_v512` runs
 100 register-image cases across SEW 16, 32 and 64. Each row selects one
 vtype. The program reads register images through scalar moves and checks

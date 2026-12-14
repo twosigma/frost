@@ -147,3 +147,56 @@ async def test_vec_red_unit_random(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
     assert checked == len(feed)
     dut._log.info(f"{checked} steps checked")
+
+
+@cocotb.test()
+async def red_unit_reset_midstream(dut: Any) -> None:
+    """Ignore bubbles and restart a reduction with a fresh seed after reset."""
+    Clock(dut.i_clk, 2, unit="ns").start()
+
+    async def step(
+        *,
+        valid: bool = False,
+        first: bool = False,
+        op: str = "SUM",
+        word: int = 0,
+        seed: int = 0,
+        reset: bool = False,
+        acc: int | None = None,
+    ) -> None:
+        dut.i_rst.value = int(reset)
+        dut.i_valid.value = int(valid)
+        dut.i_first.value = int(first)
+        dut.i_op.value = OPS[op]
+        dut.i_sew.value = 0
+        dut.i_word.value = word
+        dut.i_act.value = 0b11
+        dut.i_init.value = seed
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        assert int(dut.o_valid.value) == (acc is not None)
+        if acc is not None:
+            assert int(dut.o_acc.value) == acc
+        await FallingEdge(dut.i_clk)
+
+    await step(reset=True)
+    await step(valid=True, first=True, word=0x0201, seed=10)
+    await step(first=True, op="XOR", word=0xFFFF, seed=200)
+    await step(valid=True, word=0x0403, seed=200)
+    for _ in range(LATENCY - 3):
+        await step(first=True, op="AND", seed=200)
+    await step(first=True, op="AND", seed=200, acc=13)
+    await step(first=True, op="XOR", seed=200)
+    await step(valid=True, word=0x0605, acc=20)
+    # The second output retired, but the next continuation is still in flight.
+    await step(reset=True, valid=True, word=0xFFFF)
+    for _ in range(LATENCY + 1):
+        await step(first=True, op="AND", word=0xFFFF, seed=200)
+
+    await step(valid=True, first=True, word=0x0807, seed=30)
+    await step(valid=True, word=0x0A09, seed=200)
+    for _ in range(LATENCY - 2):
+        await step()
+    await step(acc=45)
+    await step(acc=64)
+    await step()
