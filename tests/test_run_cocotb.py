@@ -3496,8 +3496,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "Straight-line 32-bit streams from cached DDR entered at word 1, word 7 and "
-            "halfwords 28 and 30 run at the even-entry rate (fetch realigns at the line)"
+            "Check four sums, retirement and cycles on both runs of each BRAM and DDR "
+            "stream. Compare cached DDR timings to the even entry"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DFETCH_ALIGN_LIMITS"),
