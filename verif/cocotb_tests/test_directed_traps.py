@@ -71,12 +71,7 @@ async def run_directed_trap_test(dut: Any, config: TestConfig | None = None) -> 
     # No stores are queued, so the memory monitor fails the test on any DUT
     # store.
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     state.register_file_previous = state.register_file_current.copy()
 
@@ -380,12 +375,7 @@ async def run_directed_interrupt_trap_test(
     await dut_if.reset_dut(config.reset_cycles)
 
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     state.register_file_previous = state.register_file_current.copy()
 
@@ -1153,12 +1143,7 @@ async def run_directed_csrsi_enable_mie_test(
     await dut_if.reset_dut(config.reset_cycles)
 
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     state.register_file_previous = state.register_file_current.copy()
 
@@ -1361,12 +1346,7 @@ async def run_directed_illegal_instruction_test(
     # No stores are queued, so the memory monitor fails the test on any DUT
     # store.
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     state.register_file_previous = state.register_file_current.copy()
 

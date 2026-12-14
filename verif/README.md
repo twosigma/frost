@@ -194,9 +194,9 @@ riscv-torture suite checks them against Spike.
 
 | Component | Role |
 |-----------|------|
-| `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queues |
+| `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queue |
 | `DUTInterface` | Signal access through `DUTSignalPaths` |
-| Memory monitor | Checks each store's address and data against the expected queues (the byte mask only marks that a store happened); it does not drive reads or update model memory |
+| Memory monitor | Checks each store's address, replicated beat and exact byte mask against the expected queue. The monitor leaves reads and reference memory updates to the driver |
 
 `encoders/op_tables.py` pairs an encoder with a reference evaluator for each
 modeled instruction. Atomic modeling covers word operations; supervisor
