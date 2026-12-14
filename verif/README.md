@@ -94,12 +94,13 @@ latency 160 for the seeded cases, jitter 0 and reordering 0. Bare
 `DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` environment variables were
 ignored in those runs.
 
+Use compatibility service with the default phases and no request stalls.
 Pin all three DDR parameters through `FROST_VERILATOR_EXTRA_ARGS` for a
 qualification run (substitute each of 38, 40, 44, 80 and 160 for latency,
 and run each program in BRAM and DDR):
 
 ```bash
-FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 \
+FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 FROST_DDR_STRESS=0 \
 FROST_RANDOM_START_SEED=rva23priv-qualification \
 FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1" \
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test

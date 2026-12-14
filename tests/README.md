@@ -484,6 +484,9 @@ that trap entry waits for the stores to drain.
 Ordinary patterns keep a 200-cycle limit in BRAM mode. In DDR mode their
 limit is `200 + max(0, R - 80)`, with
 `R = DDR_MODEL_LATENCY + DDR_MODEL_LATENCY_JITTER + (DDR_MODEL_REORDER ? 7 : 0)`.
+Here `R` is the largest delay draw before scheduling. The IRQ registry entry
+retains the calibrated DDR phases, presentation cycle and capacity-only READY
+policy even with a job seed. Contention and backpressure can extend service.
 That extra allowance covers one already accepted instruction fill delaying the
 handler's first `time` read after a prompt trap redirect. BRAM fetches never
 use DDR, so they receive no instruction-fill allowance.
@@ -629,6 +632,14 @@ The `cocotb` and `pytest` shortcuts clean `tests/` first. `--testcase` takes
 a regex for the cocotb test function; with pytest, `-k` and `-m` select
 registry targets. A seed sweep gives each run its own build directory and
 prints a command that reproduces each failing seed.
+
+For AXI, a seed selects separate streams for stimulus and peer behavior.
+The log identifies each stream and prints request and handshake digests.
+Unseeded runs retain the named fixed regression sequences. `--random-seed`
+and each `--seed-sweep` worker also seed DDR unless the job explicitly supplies
+`FROST_DDR_MODEL_SEED`. In that case DDR stays pinned and the string makes
+the list of sweep seeds repeatable. Replay with the printed seed and the same
+job environment. IRQ sweeps build the program with each worker's own budget.
 
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
@@ -963,8 +974,9 @@ derived Verilator seed. Repeating the string reproduces the power-up draw
 for the same compiled design. Because Verilator's seeded initialization depends
 on the compiled variable set, `WAVES=1`, `FROST_HANG_PROBE`, `FROST_COVERAGE=1`,
 and `FROST_FULL_VISIBILITY=1` change the draw; reproduce a run with its exact
-model settings and `FROST_VERILATOR_THREADS`. The DDR timing seed and cocotb's
-stimulus seed are independent.
+model settings and `FROST_VERILATOR_THREADS`. The startup draw is independent
+of DDR timing. To vary cocotb stimulus while keeping DDR fixed, set
+`FROST_DDR_MODEL_SEED` explicitly when using `--seed-sweep`.
 
 The `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512` and
 corresponding `vec_perf_bench_shapes_v*` entries pin default initialization and fixed memory settings for comparable
@@ -1629,7 +1641,8 @@ numerical checks, image identity and CI allowances.
 All three original-program widths run in Vector programs, scalar comparisons.
 This shard selects the BRAM matrix axis once, forces cached DDR and skips the duplicate
 DDR-axis run. The entries pin DDR latency/jitter/reorder
-to 80/0/0, use cocotb seed 1 and default zero register initialization to match
+to 80/0/0 with compatibility timing and fixed phases, use cocotb seed 1 and
+default zero register initialization to match
 the archived samples, disable startup sweeps, and carry 2.2x measured cycle
 limits (`_VECTOR_PERF_CYCLE_LIMITS`). Because each width shares its 4-thread,
 default-initialization, coverage-off Verilator configuration with the
@@ -1812,7 +1825,7 @@ exits nonzero if any failed.
 
 Both RTL backends build a core at the selected VLEN, use cached DDR and arm
 RTL assertions after reset. The simulated DDR defaults to 8 MiB with an
-80-cycle access latency. `--ddr-bytes` (or `DDR_MODEL_BYTES`) sizes both the
+80-cycle base delay. `--ddr-bytes` (or `DDR_MODEL_BYTES`) sizes both the
 model and the linker region, including zero-initialized data and heap.
 `--jobs` controls reference generation and parallel image builds. Each
 `--rtl-jobs` worker runs one program in its own process. `--workdir DIR`
@@ -1844,7 +1857,8 @@ supply the build recipe, C++ harness, signal visibility, assertion control,
 and multithreaded mtask ID normalization. Build and consume artifacts in the
 pinned frost image.
 `FROST_DDR_MODEL_SEED` selects the system bench's repeatable latency, jitter
-and reordering settings in both backends. Give every shard the build job's
+and reordering settings in both backends. The additional channel phases,
+stalls and response scheduling below apply to cocotb. Give every shard the build job's
 DDR settings. Native simulations use synchronous clocks and a cold reset.
 `--results-jsonl` writes one line per completed test. Each line identifies
 the name, class, VLEN, simulator, SHA-256 of the three memory files,
@@ -3269,7 +3283,11 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `COCOTB_RANDOM_SEED` | Random seed (set by `--random-seed`) |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |
-| `FROST_DDR_MODEL_SEED` | Draws the DDR model's latency (1 to 160 cycles), latency jitter, and out-of-order completion for whole-SoC simulations from this string, and prints the draw. A setting the target pins, in its registry entry, in `FROST_VERILATOR_EXTRA_ARGS`, or with `DDR_MODEL_LATENCY`, keeps its value |
+| `FROST_DDR_MODEL_SEED` | Draws latency (1 to 160 cycles), jitter and reorder for whole-SoC and direct DDR simulations. Selects independent DDR channel phases and AXI streams. The runner prints the effective settings including pinned terms. Cache harnesses keep their compiled timing triple. |
+| `FROST_DDR_STRESS` | Defaults to 1 with a DDR seed, 0 otherwise. Enables next-edge and consecutive responses. The IRQ and archived vector comparisons retain compatibility timing. |
+| `FROST_DDR_MAX_STALL` | Maximum consecutive injected stalls on each of AR, AW and W independently (0..65535, default 3 in stress mode, otherwise 0). A full queue can still block requests. |
+| `FROST_DDR_{RD,WR,AR,AW,W}_SEED` | Override individual service or READY phases with values from 1 to 65535. |
+| `FROST_DDR_WATCHDOG` | AR no-progress limit in cycles (default 1024, 0 disables). Deliberate READY stalls, outstanding countdowns and response backpressure do not count. |
 | `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
 | `FROST_COVERAGE=1` | Build with line and branch coverage and the cover points (see [Coverage](#coverage)) |
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` disables toggle coverage, `1` collects the default set, and `control` selects control signals |
@@ -3300,6 +3318,30 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `MEMORY_LINK_STAGES` | Register stages between the hart and the cluster memory in `frost` builds (default 0). The `*_link1` registry entries run the memory-system programs with one stage |
 | `MISALIGNED_HW` | Enables hardware completion of plain misaligned loads and stores to cached DDR. Defaults to 1 with the cached tier and 0 without it. Set to 0 to exercise firmware handling with either memory layout |
 | `SIM_FAST_MAINT` | Clears coherent-array tags, coherence states and replacement bits in one simulation cycle and bulk-clears the L1I tag and replacement RAMs on reset and every invalidate-all (default 1). L1I invalidate-all clears valid flip-flops in one cycle in either mode. Data RAM is not cleared. Hardware uses 0. Coherent fences leave dirty L1D data available to home probes. The Physical address aperture (1 GiB / Bare access) CI job uses 0 with randomized start values to cover the real reset sweep |
+
+### DDR timing and replay
+
+For whole-SoC runs, the last `-GDDR_MODEL_LATENCY`, `-GDDR_MODEL_LATENCY_JITTER`
+and `-GDDR_MODEL_REORDER` values win individually. The runner applies registry
+arguments before `FROST_VERILATOR_EXTRA_ARGS`. The `DDR_MODEL_LATENCY`
+environment variable pins the base delay unless overridden by a parameter.
+An empty value pins the default (80 cycles for the SoC). With no seed or
+pins, the SoC uses 80, 0 and 0. Use these inputs for overrides. The runner
+rejects raw DDR timing plusargs to keep the IRQ budget, calibration manifest
+and simulator in sync. The HDL checks the effective values at startup.
+Reorder must be 0 or 1 and the maximum delay draw must fit in 16 bits,
+including up to 7 extra cycles with reorder enabled.
+
+For an idle channel with READY high, the earliest response transfer is
+`max(1, draw)` cycles after slot allocation in stress mode and one cycle
+later in compatibility mode. See [the DDR service rules](../hw/rtl/lib/cache/README.md)
+for queueing and pairing. The `axi_behavioral_memory_*` cases check observed
+request, first offer and transfer edges against fixed schedules. The Python
+AXI and line peers draw 1 through `max_eligibility_delay` cycles to eligibility.
+Their `timings` records separate this from the first offer and accepted beats.
+Burst serialization, arbitration and backpressure can postpone transfers.
+
+### Build products
 
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
@@ -4106,7 +4148,9 @@ They use profiling, 16 KiB private caches, a 256 KiB L2, a 256 MiB DDR model,
 a scale shift of 3 and a 120-million-cycle ceiling. Each runs once, without
 reset repetition. Clean `tests/` before every invocation, including latency
 sweeps. Pin `DDR_MODEL_LATENCY`, `DDR_MODEL_LATENCY_JITTER=0` and
-`DDR_MODEL_REORDER=0` for reproducible service comparisons. The program
+`DDR_MODEL_REORDER=0` through `FROST_VERILATOR_EXTRA_ARGS`. Set
+`FROST_DDR_STRESS=0` and leave the phase and stall overrides unset to retain
+fixed phases and capacity-only READY for service comparisons. The program
 READMEs describe the output contract and compile-time group masks.
 
 `coherence_home_service_counters` explicitly enables service events and

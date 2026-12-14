@@ -1413,11 +1413,12 @@ async def _hold_shared_level(
 
     Interleave three early-acknowledged partial writes with two I-side reads,
     each on an L2 line of its own. A following writeback miss waits for a
-    memory response. Distinct L1 sets avoid evictions and writebacks from
-    this setup.
+    memory response. Use even L1D sets for the partial stores so they
+    cannot evict the dirty target in set 5 or 7 while the bridge is held.
     """
     l2_line = l2_line_bytes(dut)
-    lines = [base + (8 + 3 * k + n) * l2_line for n in range(3)]
+    stride = max(l2_line, 2 * LINE_BYTES)
+    lines = [base + (8 + 3 * k + n) * stride for n in range(3)]
     instr = [base + 0x800 + (2 * k + n) * l2_line for n in range(2)]
     await _line_transaction(dut, write=True, addr=lines[0], wdata=0, wstrb=1)
     model.write_line(lines[0], 0, 1)
@@ -1532,7 +1533,8 @@ async def test_no_fetch_refill_waits_for_own_writeback(dut: Any) -> None:
     """
     await _setup(dut)
     mon = _WritebackHazardMonitor(dut)
-    model = ReferenceModel(dut)
+    # Every checked line below is initialized by a complete testbench write.
+    model = ReferenceModel()
     full = (1 << LINE_BYTES) - 1
     base = WALK3_BASE + 0x20000
     hold_base = base + 0x8000

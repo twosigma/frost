@@ -24,6 +24,7 @@ DDR, for lines no cache holds. The L2's write-cost events are checked against
 those transfers and against the L2's tag-stage decisions on a line's writes.
 """
 
+import os
 from collections.abc import Iterable
 from typing import Any
 
@@ -137,6 +138,7 @@ class AxiMonitor:
         self.write_data: list[tuple[int, int]] = []  # (cycle, data)
         self.read_done: list[tuple[int, int]] = []  # (cycle, id)
         self.write_done: list[tuple[int, int]] = []  # (cycle, id)
+        self.outstanding_writes: set[int] = set()
         self.outstanding_reads: dict[int, int] = {}  # id -> region offset
         self.max_outstanding_reads = 0
         self.out_of_order_reads = 0
@@ -154,6 +156,25 @@ class AxiMonitor:
             await FallingEdge(dut.i_clk)
             self.cycle += 1
             await ReadOnly()
+            # Validate offers before admitting this edge's addresses. An
+            # unknown or repeated response must never count as reordering.
+            if int(dut.axi_rvalid.value):
+                rid = int(dut.axi_rid.value)
+                live = rid in self.outstanding_reads
+                self._check(live, f"unexpected RID {rid}")
+                if live and int(dut.axi_rready.value):
+                    if self._read_order[0] != rid:
+                        self.out_of_order_reads += 1
+                    self._read_order.remove(rid)
+                    del self.outstanding_reads[rid]
+                    self.read_done.append((self.cycle, rid))
+            if int(dut.axi_bvalid.value):
+                bid = int(dut.axi_bid.value)
+                live = bid in self.outstanding_writes
+                self._check(live, f"unexpected BID {bid}")
+                if live and int(dut.axi_bready.value):
+                    self.outstanding_writes.remove(bid)
+                    self.write_done.append((self.cycle, bid))
             if int(dut.axi_arvalid.value) and int(dut.axi_arready.value):
                 rid = int(dut.axi_arid.value)
                 addr = int(dut.axi_araddr.value)
@@ -161,6 +182,7 @@ class AxiMonitor:
                 self._check(int(dut.axi_arsize.value) == AXI_SIZE_L2_LINE, "read size")
                 self._check(addr % L2_LINE_BYTES == 0, f"unaligned read 0x{addr:x}")
                 self.reads.append((self.cycle, rid, addr))
+                self._check(rid not in self.outstanding_reads, f"duplicate ARID {rid}")
                 self.outstanding_reads[rid] = addr
                 self._read_order.append(rid)
                 self.max_outstanding_reads = max(
@@ -171,7 +193,10 @@ class AxiMonitor:
                 self._check(int(dut.axi_awlen.value) == 0, "multi-beat write")
                 self._check(int(dut.axi_awsize.value) == AXI_SIZE_L2_LINE, "write size")
                 self._check(addr % L2_LINE_BYTES == 0, f"unaligned write 0x{addr:x}")
-                self.writes.append((self.cycle, int(dut.axi_awid.value), addr))
+                bid = int(dut.axi_awid.value)
+                self._check(bid not in self.outstanding_writes, f"duplicate AWID {bid}")
+                self.outstanding_writes.add(bid)
+                self.writes.append((self.cycle, bid, addr))
             if int(dut.axi_wvalid.value) and int(dut.axi_wready.value):
                 self._check(int(dut.axi_wlast.value) == 1, "write beat without WLAST")
                 strb = int(dut.axi_wstrb.value)
@@ -179,16 +204,6 @@ class AxiMonitor:
                     strb == (1 << L2_LINE_BYTES) - 1, f"partial writeback 0x{strb:x}"
                 )
                 self.write_data.append((self.cycle, int(dut.axi_wdata.value)))
-            if int(dut.axi_rvalid.value) and int(dut.axi_rready.value):
-                rid = int(dut.axi_rid.value)
-                if self._read_order and self._read_order[0] != rid:
-                    self.out_of_order_reads += 1
-                if rid in self._read_order:
-                    self._read_order.remove(rid)
-                self.outstanding_reads.pop(rid, None)
-                self.read_done.append((self.cycle, rid))
-            if int(dut.axi_bvalid.value) and int(dut.axi_bready.value):
-                self.write_done.append((self.cycle, int(dut.axi_bid.value)))
 
     def reads_of(self, addr: int, since: int = 0) -> list[int]:
         """Return the cycles of the reads of addr's L2 line after cycle since."""
@@ -836,11 +851,19 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     for port, req_id, addr in plan:
         got = (await cols[port].wait_for(req_id))[1]
         assert got == model.read_line(addr), f"{port} id {req_id} @0x{addr:08x}"
-    num_mshr = int(_l2(dut).NUM_MSHR.value)
+    args = dict(
+        arg[2:].split("=", 1)
+        for arg in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
+        if arg.startswith("-G") and "=" in arg
+    )
+    num_mshr = int(args.get("L2_NUM_MSHR", "4"))
+    reorder = int(args.get("MEM_REORDER", "0"))
+    assert int(_l2(dut).NUM_MSHR.value) == num_mshr
+    assert int(dut.MEM_REORDER.value) == reorder
     assert mon.max_outstanding_reads >= min(num_mshr, 4), (
         f"at most {mon.max_outstanding_reads} reads were outstanding"
     )
-    if int(dut.MEM_REORDER.value):
+    if reorder:
         assert mon.out_of_order_reads > 0, "no read completed out of order"
     for col in cols.values():
         col.stop()

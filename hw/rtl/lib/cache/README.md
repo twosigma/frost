@@ -2057,6 +2057,22 @@ This also applies to the sparse storage selected by `FROST_WIDE_DDR_TEST`.
 Only TestRIG (`FROST_RVFI_DII`) skips image loading and clears memory on reset,
 so each instruction sequence starts with empty storage.
 
+The cocotb runner logs and checks the DDR timing profile at startup. For a
+free read slot, count from the AR handshake. For a write, count from the
+edge when both AW and W are available and an execution slot is allocated.
+Let `T` be the base latency plus the jitter draw and, with reorder enabled,
+another 0 to 7 cycles. In seeded stress mode the earliest transfer on an
+idle channel with READY high is `max(1,T)` edges later. The response register
+can replace a retiring beat on the same edge, including after backpressure.
+Compatibility mode adds one presentation cycle and a gap between transfers.
+Either mode holds a stalled presentation stable. Occupied slots retain their
+relative age through any number of retirements. Reorder selects the oldest
+eligible request, while ordered service waits for the oldest live request.
+
+Seeded runs also vary the read and write phases independently and can stall
+each request channel even with free slots. See the
+[cocotb controls](../../../../tests/README.md#environment-and-output) for replay.
+
 ## The L2 line size
 
 In the generic line-cache hierarchy, the L1s, walker and DMA port use
@@ -2304,7 +2320,7 @@ to answer.
 | `l2_stream_prefetcher*` | Stream confirmation, read distance, page bounds, response ID reuse, four- and eight-request caps under excess demand, bounded backward instruction refills, and disabled request loading |
 | `line_port_arbiter*` | Arbitration and tagged responses |
 | `line_port_axi_bridge` | The bridge across a CPU reset against a slave that keeps running: held beats, AW/W pairing, dropped stale responses, and a reused id held back until the stale response for it has arrived; and across the slave's own reset, which withdraws the held beats |
-| `axi_behavioral_memory_*` | Boot-image loading and reset persistence for dense and wide sparse DDR, distinct high-address writes, and TestRIG's empty-memory reset contract |
+| `axi_behavioral_memory_*` | Dense, sparse and TestRIG reset and image behavior, distinct high-address writes, and independent edge schedules for seeded stalls, skew, latency boundaries, consecutive responses, reordering and slot age |
 | `fence_speed_slow`, `fence_speed_fast` | Maintenance latency; CLI-only |
 | `dma_envelope_lock3`, `dma_envelope_lock4`, `dma_envelope_lock6`, `dma_envelope_lock8`, `dma_envelope_lock3_mem30`, `dma_envelope_lock3_big_l2` | DMA throughput and latency by lock count and scenario; CLI-only |
 | `l2_slots_4x2`, `l2_slots_8x2`, `l2_slots_16x4` | L2 miss-slot use with every port missing at once, by slot count, with no read waiting more than 1,000 cycles; `l2_slots_8x2` and `l2_slots_16x4` CLI-only |
