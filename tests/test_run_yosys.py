@@ -918,7 +918,7 @@ class TestYosysSynthesis:
             print(f"\nRunning Yosys synthesis for {description}...")
 
         try:
-            state["completed"] = self.synthesize(
+            self.synthesize(
                 runner,
                 target_name,
                 synth_command,
@@ -947,12 +947,6 @@ class TestYosysSynthesis:
             if not state.get("stable"):
                 reuse.report(test_id, "failed", state["key"])
                 pytest.fail(f"The inputs of {test_id} changed while it ran")
-            if not state.get("completed"):
-                # Only a run that printed Yosys's end-of-script line earns a
-                # marker, and an earlier marker for this key no longer stands.
-                reuse.store.drop(test_id)
-                reuse.report(test_id, "proved-without-marker", state["key"])
-                return
             reuse.store.record_pass(
                 test_id, state["key"], ci_reuse.environment_origin()
             )
@@ -967,11 +961,8 @@ class TestYosysSynthesis:
         capsys: Any,
         reuse_hook: Callable[[str, Path, int, bool], None] | None,
         after_hierarchy: Sequence[str] = (),
-    ) -> bool:
-        """Run one synthesis target and fail the test unless it succeeds.
-
-        Return whether Yosys exited with 0 and printed its end-of-script line.
-        """
+    ) -> None:
+        """Require a clean exit and positive end-of-script evidence."""
         try:
             result = runner.run_synthesis(
                 capture_output=True,
@@ -981,6 +972,13 @@ class TestYosysSynthesis:
             )
 
             has_error, error_lines = runner.check_for_errors(result)
+            if not has_error and not any(
+                line.startswith("End of script.")
+                for line in (result.stdout or "").splitlines()
+            ):
+                pytest.fail(
+                    f"Yosys synthesis for {target_name} did not finish the script"
+                )
 
             with capsys.disabled():
                 if has_error:
@@ -999,7 +997,6 @@ class TestYosysSynthesis:
                     error_lines
                 )
                 pytest.fail(error_msg)
-            return result.returncode == 0 and "End of script" in (result.stdout or "")
 
         except subprocess.TimeoutExpired:
             timeout_sec = _get_timeout_seconds(synth_command)

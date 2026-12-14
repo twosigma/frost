@@ -62,7 +62,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig, CocotbRunner
+from coverage_report import record_run
+
+from test_run_cocotb import (
+    TEST_REGISTRY,
+    CocotbRunConfig,
+    CocotbRunner,
+    check_simulation_report,
+)
 
 if TYPE_CHECKING:
     from testrig.wfi import WfiStrand
@@ -166,10 +173,11 @@ ATOMICS_ARCHITECTURE = "rv64imafdcs_zicsr_zifencei"
 # and other implementation-defined encodings), and HPM-event templates are
 # left out, as are the A-extension templates (atomic, atomic64, memAmo,
 # memAmo64), which need A in --arch.
-DEFAULT_TEST_INCLUDE = (
-    "^(arith|arith64|mem|mem64|control|cache|cache64|muldiv|muldiv64|compressed|"
-    "float|float64|double|double64|csr|fencei|fencei64|pte|all|random)$"
-)
+DEFAULT_TEMPLATES = (
+    "arith arith64 mem mem64 control cache cache64 muldiv muldiv64 compressed "
+    "float float64 double double64 csr fencei fencei64 pte all random"
+).split()
+DEFAULT_TEST_INCLUDE = "^(" + "|".join(DEFAULT_TEMPLATES) + ")$"
 
 # HPM event selectors 3..10 have implementation-defined WARL values and are
 # checked by the CSR, privilege and --sscofpmf traces; leaving them untouched
@@ -414,14 +422,15 @@ def start_frost(
         finally:
             os.chdir(original_cwd)
     if not prebuilt_local and runner._verilator_needs_rebuild(sim_build_dir):
-        subprocess.run([*make_argv, "clean"], cwd=work_dir, check=False)
+        subprocess.run([*make_argv, "clean"], cwd=work_dir, check=True)
     if before_launch is not None:
         before_launch()
     make_prefix = shlex.join(make_argv)
+    environment["COCOTB_RESULTS_FILE"] = str(log_path.with_suffix(".xml"))
     command = (
-        f"{make_prefix} COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost && "
-        "touch .rvfi_dii_build_ok"
+        f"{make_prefix} COCOTB_TEST_MODULES=cocotb_tests.test_rvfi_dii TOPLEVEL=frost"
     )
+    record_run(environment)
     log = log_path.open("w", encoding="utf-8")
     process = subprocess.Popen(
         ["bash", "-c", command],
@@ -438,18 +447,19 @@ def start_frost(
     return process, record_build
 
 
-def stop(process: subprocess.Popen | None, grace: float) -> None:
-    """Wait briefly for a process group to exit, then kill it."""
-    if process is None or process.poll() is not None:
-        return
+def stop(process: subprocess.Popen | None, grace: float) -> int | None:
+    """Return the exit status, or None for a missing or forcibly stopped peer."""
+    if process is None:
+        return None
     try:
-        process.wait(timeout=grace)
+        return process.wait(timeout=grace)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         process.wait()
+        return None
 
 
 @dataclass
@@ -460,6 +470,7 @@ class TracePlan:
     traces: int
     instructions: int
     generated: bool = False
+    require_default_templates: bool = False
     mode_check: tuple[str, tuple[str, ...], int, list[list[Any]]] | None = None
     wfi_strands: tuple["WfiStrand", ...] = ()
 
@@ -693,7 +704,17 @@ def prepare_inputs(
         paths = [Path(command[command.index("-t") + 1])]
         requested = 1
     else:
-        return TracePlan(command, arguments.tests, 1, generated=True)
+        return TracePlan(
+            command,
+            arguments.tests,
+            1,
+            generated=True,
+            require_default_templates=(
+                arguments.arch in (None, DEFAULT_ARCHITECTURE)
+                and arguments.include == DEFAULT_TEST_INCLUDE
+                and not arguments.exclude
+            ),
+        )
     instructions = 0
     for path in paths:
         if not path.is_file():
@@ -716,20 +737,28 @@ def comparison_counts(
     expected_traces, expected_instructions = plan.traces, plan.instructions
     error = ""
     if plan.generated:
-        templates = []
-        successes = []
+        templates: list[str] = []
+        successes: list[int] = []
         with engine_log.open(encoding="utf-8", errors="replace") as log:
             for line in log:
                 if re.match(r"^\w+ -- .+:$", line.rstrip()):
+                    if len(templates) != len(successes):
+                        error = "missing template result"
                     templates.append(line.split(" -- ", 1)[0])
                 if match := re.search(r"\+\+\+ OK, passed (\d+) tests?\.", line):
+                    if len(templates) != len(successes) + 1:
+                        error = "unexpected template result"
                     successes.append(int(match[1]))
+        if plan.require_default_templates and sorted(templates) != sorted(
+            DEFAULT_TEMPLATES
+        ):
+            error = f"expected each default template exactly once, found {templates}"
         expected_traces = tests * max(1, len(templates))
         expected_instructions = 1
         if (
             not templates
             or len(successes) != len(templates)
-            or any(count < tests for count in successes)
+            or any(count != tests for count in successes)
         ):
             error = (
                 f"expected {tests} successful tests per selected template; "
@@ -754,6 +783,13 @@ def comparison_counts(
     instructions = sum(
         min(a.requested, b.requested, a.received, b.received) for a, b in paired
     )
+    if plan.generated and not error:
+        if len(paired) != expected_traces:
+            error = "trace count differs from the selected template blocks"
+        for index, template in enumerate(templates):
+            block = paired[index * tests : (index + 1) * tests]
+            if not any(a.received and b.received for a, b in block):
+                error = error or f"no instructions compared for template {template}"
     if len(monitors[0].traces) != len(monitors[1].traces):
         error = (
             error
@@ -787,6 +823,7 @@ def run(arguments: argparse.Namespace) -> int:
     ready_file = work_dir / "frost_ready"
     ready_file.unlink(missing_ok=True)
     frost_log = work_dir / "frost.log"
+    frost_log.with_suffix(".xml").unlink(missing_ok=True)
     sail_log = work_dir / "sail.log"
     records_log = (
         work_dir / "rvfi_records.jsonl"
@@ -937,21 +974,27 @@ def run(arguments: argparse.Namespace) -> int:
             monitor.close()
         # The engine closes both connections when it finishes, which ends the
         # simulation and the model.
-        stop(frost, grace=120)
-        stop(sail, grace=10)
+        frost_status = stop(frost, grace=120)
+        sail_status = stop(sail, grace=10)
         frost_text = frost_log.read_text(encoding="utf-8", errors="replace")
-        build_ok_dir = (
-            Path(os.environ["FROST_COCOTB_WORK_DIR"]).resolve()
-            if os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
-            else TESTS_DIR
-        )
-        if (build_ok_dir / ".rvfi_dii_build_ok").exists():
-            record_frost_build()
-        harness_failed = "FAIL=0" not in frost_text or "harness errors" in frost_text
-        if harness_failed:
+        try:
+            if frost_status != 0:
+                raise RuntimeError(f"FROST exit {frost_status} (None means timeout)")
+            check_simulation_report(frost_log.with_suffix(".xml"), ("test_rvfi_dii",))
+            if "FAIL=0" not in frost_text or "harness errors" in frost_text:
+                raise RuntimeError("missing FROST pass summary or harness error")
+        except RuntimeError as failure:
             print(frost_text[-8000:])
-            print("The frost RVFI-DII simulation reported an error")
-            status = status or 1
+            print(f"The frost RVFI-DII simulation reported an error: {failure}")
+            # Exit 1 is also the expected injected-mismatch verdict in CI.
+            # A failed peer must never satisfy that control.
+            status = 2
+        else:
+            record_frost_build()
+        if sail_status != 0:
+            print(f"Sail exit {sail_status} (None means timeout)")
+            print(sail_log.read_text(encoding="utf-8", errors="replace")[-2000:])
+            status = 2
         if mode_check is not None and records_log is not None:
             mode_name, catalog, min_sample, strands = mode_check
             summary = mmu.verify_mode_rvfi(
@@ -1009,12 +1052,6 @@ def run(arguments: argparse.Namespace) -> int:
         stop(sail, grace=1)
         for image in images:
             image.unlink(missing_ok=True)
-        build_ok_dir = (
-            Path(os.environ["FROST_COCOTB_WORK_DIR"]).resolve()
-            if os.environ.get("FROST_COCOTB_WORK_DIR", "").strip()
-            else TESTS_DIR
-        )
-        (build_ok_dir / ".rvfi_dii_build_ok").unlink(missing_ok=True)
 
 
 def positive_count(value: str) -> int:

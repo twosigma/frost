@@ -12,19 +12,27 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Tests for the CI memory record writer and the fixture import script."""
+"""Tests for the CI memory record writer and the fixture import script.
+
+The live burst check requires cgroup-v2 ``memory.peak``. A temporary file
+fixture exercises that prerequisite independently of the container's cgroup.
+"""
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import ci_formal
 import ci_formal_memory
+from ci_matrix import workflow_jobs
 import ci_parallel
 import ci_parallel_worker
 import import_formal_memory
@@ -156,6 +164,78 @@ def test_parallel_runner_writes_a_record_per_passed_task(tmp_path: Path) -> None
     )
 
 
+@pytest.mark.parametrize("timed_out", [False, True], ids=["failed", "timed-out"])
+def test_short_unsuccessful_sibling_makes_survivor_non_exact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timed_out: bool
+) -> None:
+    """A sibling that fails between the survivor's samples still counts as overlap."""
+    records = tmp_path / "records.jsonl"
+    monkeypatch.setenv(ci_formal_memory.RECORDS_ENV, str(records))
+    nodes = [TASK_A, TASK_B]
+    (tmp_path / "queue.json").write_text(json.dumps(nodes))
+    (tmp_path / "nodes.json").write_text(json.dumps(nodes))
+    survivor = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "0")
+    sibling = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "1")
+
+    container_peak = 100
+    monkeypatch.setattr(
+        ci_parallel_worker, "_read_cgroup_peak_bytes", lambda: container_peak
+    )
+    monkeypatch.setattr(ci_parallel_worker, "_read_cgroup_current_bytes", lambda: 100)
+    monkeypatch.setattr(ci_parallel_worker, "_process_tree_rss_bytes", lambda _pid: 100)
+    # Keep only the entry and exit samples, regardless of how fast the test runs.
+    monkeypatch.setattr(
+        ci_parallel_worker._TaskMemorySampler, "_run", lambda _self: None
+    )
+
+    def run_sibling(**_kwargs: Any) -> None:
+        nonlocal container_peak
+        container_peak = 300
+        if timed_out:
+            raise subprocess.TimeoutExpired("formal", timeout=1)
+        sibling.pytest_runtest_logreport(
+            SimpleNamespace(nodeid=TASK_B, failed=True, when="call", longrepr="failed")
+        )
+
+    def session() -> SimpleNamespace:
+        # Both workers collect the same tests, then claim their own queue slots.
+        return SimpleNamespace(
+            items=[
+                SimpleNamespace(
+                    nodeid=nodeid,
+                    ihook=SimpleNamespace(pytest_runtest_protocol=protocol),
+                )
+                for nodeid, protocol in (
+                    (TASK_A, run_survivor),
+                    (TASK_B, run_sibling),
+                )
+            ],
+            config=SimpleNamespace(option=SimpleNamespace(collectonly=False)),
+            testsfailed=0,
+            shouldfail=False,
+            shouldstop=False,
+        )
+
+    def run_survivor(**_kwargs: Any) -> None:
+        sibling_session = session()
+        if timed_out:
+            with pytest.raises(subprocess.TimeoutExpired):
+                sibling.pytest_runtestloop(sibling_session)
+        else:
+            assert sibling.pytest_runtestloop(sibling_session)
+
+    assert survivor.pytest_runtestloop(session())
+    (record,) = ci_formal_memory.load_records(records)
+    assert record["task"] == TASK_A
+    assert record["samples"] == 2
+    assert record["max_overlap"] == 2
+    assert record["exact"] is False
+    assert record["method"] == ci_formal_memory.METHOD_RSS
+    assert record["peak_bytes"] == 100
+    assert record["upper_bound_bytes"] == 300
+    assert import_formal_memory.collect_peaks([records]) == ({}, [], [TASK_A])
+
+
 def test_import_adds_memory_and_source(tmp_path: Path) -> None:
     """A task without a peak gets the value, a source label and keeps key order."""
     directory = _fixtures(tmp_path, {TASK_A: {"seconds": 3.0, "source": "s"}})
@@ -172,7 +252,7 @@ def test_import_adds_memory_and_source(tmp_path: Path) -> None:
 def test_collect_peaks_prefers_exact_then_upper_bound_and_skips_samples(
     tmp_path: Path,
 ) -> None:
-    """Exact peaks win; else the smallest container bound; samples need opt-in."""
+    """Take the largest exact peak or bound across runs and gate sampled-only tasks."""
     path = tmp_path / "r.jsonl"
     add = ci_formal_memory.append_record
     add(path, _record(TASK_A, 1000))
@@ -193,11 +273,12 @@ def test_collect_peaks_prefers_exact_then_upper_bound_and_skips_samples(
 def test_collect_peaks_skips_containers_that_ever_overlapped_unless_accepted(
     tmp_path: Path,
 ) -> None:
-    """A solo task after overlapping ones inherits their lifetime bound, so none is imported."""
+    """An overlapped record excludes even earlier exact peaks and later solo bounds."""
     add = ci_formal_memory.append_record
     make = ci_formal_memory.make_record
     cgroup = ci_formal_memory.METHOD_CGROUP
     path = tmp_path / "overlapped.jsonl"
+    add(path, _record("t::first", 200))
     # Two tasks overlap (combined container peak 900); a third later runs alone
     # (its own peak is 100) but its record carries the same lifetime bound.
     add(
@@ -219,9 +300,15 @@ def test_collect_peaks_skips_containers_that_ever_overlapped_unless_accepted(
     collect = import_formal_memory.collect_peaks
     peaks, uncertified, skipped = collect([path, clean], margin=1.0)
     assert peaks == {"t::other": 100} and uncertified == []
-    assert skipped == sorted([TASK_A, TASK_B, "t::solo"])
+    assert skipped == sorted([TASK_A, TASK_B, "t::first", "t::solo"])
     peaks, _, skipped = collect([path, clean], margin=1.0, accept_overlapped=True)
-    assert peaks == {TASK_A: 900, TASK_B: 900, "t::solo": 900, "t::other": 100}
+    assert peaks == {
+        TASK_A: 900,
+        TASK_B: 900,
+        "t::first": 200,
+        "t::solo": 900,
+        "t::other": 100,
+    }
     assert skipped == []
     # A task with a usable record in another container is not reported as skipped.
     add(clean, _record(TASK_A, 200))
@@ -266,12 +353,35 @@ def test_choose_peak_marks_only_a_rising_container_peak_exact() -> None:
     assert choose(None, None, None, None, 1) is None
 
 
+def _require_cgroup_peak() -> None:
+    if ci_parallel_worker._read_cgroup_peak_bytes() is None:
+        pytest.skip("no cgroup v2 memory.peak")
+
+
+@pytest.mark.parametrize("peak_bytes", [4096, None], ids=["present", "missing"])
+def test_burst_cgroup_peak_prerequisite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, peak_bytes: int | None
+) -> None:
+    """A recorded high-water mark enables the burst check, and absence skips it."""
+
+    def fixture_path(filename: str) -> Path:
+        return tmp_path / Path(filename).relative_to("/sys/fs/cgroup")
+
+    monkeypatch.setattr(ci_parallel_worker, "Path", fixture_path)
+    if peak_bytes is None:
+        with pytest.raises(pytest.skip.Exception, match=r"^no cgroup v2 memory\.peak$"):
+            _require_cgroup_peak()
+    else:
+        (tmp_path / "memory.peak").write_text(f"{peak_bytes}\n", encoding="utf-8")
+        assert ci_parallel_worker._read_cgroup_peak_bytes() == peak_bytes
+        _require_cgroup_peak()
+
+
 def test_burst_after_a_larger_task_is_bounded_not_understated(
     tmp_path: Path,
 ) -> None:
     """A short spike below an earlier high-water mark gets a sound container bound."""
-    if ci_parallel_worker._read_cgroup_peak_bytes() is None:
-        pytest.skip("no cgroup v2 memory.peak")
+    _require_cgroup_peak()
     suite = tmp_path / "test_burst.py"
     suite.write_text(
         "import time\n\n"
@@ -338,6 +448,8 @@ def test_formal_single_worker_recording_keeps_collection_order(
             "1",
             "--memory-records",
             str(records),
+            "--report-json",
+            str(tmp_path / "formal-queue.json"),
             "--",
             "pytest",
             str(suite),
@@ -346,6 +458,8 @@ def test_formal_single_worker_recording_keeps_collection_order(
     assert rc == 0
     got = [r["task"] for r in ci_formal_memory.load_records(records)]
     assert got == collected
+    report = json.loads((tmp_path / "formal-queue.json").read_text())
+    assert [r["nodeid"] for r in report["tasks"] if r["outcome"] == "passed"] == got
 
 
 def test_import_never_lowers_unless_asked(tmp_path: Path) -> None:
@@ -434,6 +548,18 @@ def test_import_cli_rejects_margin_below_one_and_missing_input(
         import_formal_memory.main([])
 
 
+def test_import_cli_help_describes_whole_file_overlap_opt_in(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Help describes file-wide eligibility and inheritance of combined peaks."""
+    with pytest.raises(SystemExit) as exc:
+        import_formal_memory.main(["--help"])
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "every record in a file that reports overlap" in help_text
+    assert "inherit the combined peak of earlier overlapping tasks" in help_text
+
+
 def test_import_downloads_a_run_with_gh(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -466,3 +592,48 @@ def test_formal_memory_budget_is_defined_once() -> None:
     )
     source = Path(ci_parallel.__file__).read_text()
     assert "12_000_000_000" not in source
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "expected"),
+    [(["passed", "skipped"], "true"), (["skipped"], "false"), ([], None)],
+)
+def test_formal_upload_uses_queue_outcomes(
+    tmp_path: Path, outcomes: list[str], expected: str | None
+) -> None:
+    """A missing memory file cannot suppress an upload after a fresh pass."""
+    steps = workflow_jobs()["test-formal"]["steps"]
+    summary = next(s for s in steps if s.get("id") == "proof-summary")
+    upload = next(
+        s["with"]
+        for s in steps
+        if s.get("with", {}).get("path") == "formal-memory-records.jsonl"
+    )
+    assert (
+        "steps.proof-summary.outputs.fresh == 'true' && 'error'"
+        in upload["if-no-files-found"]
+    )
+    (tmp_path / "formal-queue.json").write_text(
+        json.dumps({"tasks": [{"outcome": outcome} for outcome in outcomes]})
+    )
+    output = tmp_path / "output"
+    command = summary["run"].replace(
+        "tests/ci_reuse.py", str(Path(__file__).with_name("ci_reuse.py").resolve())
+    )
+    status = subprocess.run(
+        ["bash", "-ec", command],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CHECK_QUEUE": "true",
+            "SHARD": "example",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "FROST_REUSE_REPORT": "ci-reuse-report.jsonl",
+        },
+    ).returncode
+    if expected is None:
+        assert status != 0
+    else:
+        assert status == 0
+        assert output.read_text().strip() == f"fresh={expected}"
