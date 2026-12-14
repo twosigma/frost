@@ -1687,6 +1687,14 @@ package riscv_pkg;
   localparam int unsigned CachedLoadSlots = 8;
   localparam int unsigned CachedLoadSlotBits = 3;
 
+  // LQ request kind. The first three encodings match coherence_l1d. The
+  // fourth carries PBMT=IO to the router on uncached requests. NC memory
+  // uses LqReadLoad. The router recognizes physical devices by address.
+  localparam bit [1:0] LqReadLoad = 2'd0;
+  localparam bit [1:0] LqReadLr = 2'd1;
+  localparam bit [1:0] LqReadAmo = 2'd2;
+  localparam bit [1:0] LqReadDevice = 2'd3;
+
   // Entries in the load queue's direct-mapped L0 cache, eight bytes each.
   // Default when Normal read caching is disabled. L0_CACHE_DEPTH can override
   // this capacity without changing the queue or coherence-table capacity.
@@ -1807,10 +1815,9 @@ package riscv_pkg;
   // the pma_* decodes below contain it). Only an NC or IO leaf reaches it, and
   // the MMUs classify that access as MMIO. NC/IO loads over the alias or low
   // BRAM issue at the ROB head and bypass caches and store forwarding. The
-  // router uses the physical device quadrant for parking, committed-store
-  // draining and interrupt shielding. Memory loads do not get those three
-  // protections: an interrupt or debug halt can flush an accepted load and
-  // cause a second read after resumption. These targets are idempotent memory.
+  // LQ passes PBMT=IO to the router as LqReadDevice. IO is non-idempotent
+  // even over RAM, so the router parks it until committed stores drain and
+  // the interrupt/debug shield is up. NC memory can issue live and replay.
   // Alias stores retire after their bus response; NC/IO low-BRAM stores are
   // buffered and can retire before it. Device registers use the full device
   // mechanism regardless of PBMT. The load queue's PMA check accepts the alias
@@ -2789,6 +2796,13 @@ package riscv_pkg;
   localparam int unsigned MulRsDepth = 4;  // Multiply/divide operations
   localparam int unsigned MemRsDepth = 8;  // Load/store operations
   localparam int unsigned FpRsDepth = 6;  // Every FP compute operation (3 sources)
+  // Dispatch done-repair: register copies of the six repair requests, one per
+  // station that captures repaired values (INT_RS, MUL_RS, MEM_RS), so each
+  // station's ROB done lookup and entry compares load a copy beside it.
+  localparam int unsigned RepairCopies = 3;
+  localparam int unsigned RepairCopyInt = 0;
+  localparam int unsigned RepairCopyMul = 1;
+  localparam int unsigned RepairCopyMem = 2;
   // fp_fma_pipe latency, from the issue cycle to its result register.
   localparam int unsigned FpPipeDepth = 7;
 

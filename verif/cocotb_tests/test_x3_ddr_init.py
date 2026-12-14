@@ -398,7 +398,7 @@ async def test_a_refused_write_never_completes(dut: Any) -> None:
     slave.stop()
 
 
-@cocotb.test(skip=os.environ.get("DDR_INIT_ASYNC_RESET") != "1")
+@cocotb.test()
 @cocotb.parametrize(pulse=("between_edges", "stopped_clock", "mid_sweep"))
 async def test_async_restart(dut: Any, pulse: str) -> None:
     """A clockless reset drops DONE or outstanding work and restarts at zero."""

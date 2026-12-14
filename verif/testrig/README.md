@@ -121,8 +121,15 @@ or a directory containing `.S` files, including subdirectories. Every replay
 file must contain at least one `.4byte` or `.2byte` instruction. All requested
 traces and instructions must be compared, and each implementation must
 return every injected instruction. Generated runs require the requested
-number of tests for each selected template; a filter or architecture that
-selects no runnable templates fails. Explicit test counts and instruction
+number of tests for each selected template. The default scalar architecture
+and filter require all 20 template names exactly once. Each block must
+compare real instructions, though individual size-zero cases are allowed.
+A filter or architecture that selects no runnable templates fails. FROST
+and Sail must both exit cleanly after the engine disconnects. The runner
+checks the fresh `frost.xml` for an executed `test_rvfi_dii` pass.
+A failed peer or invalid report returns status 2, keeping it distinct
+from the expected status 1 of an injected vector mismatch.
+Explicit test counts and instruction
 limits must be positive, including counts for every generator option.
 
 Replay paths are relative to the command's working directory. The examples
@@ -306,7 +313,7 @@ different implementation choice:
 
 | Setting | FROST |
 |---------|-------|
-| Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only |
+| Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
 | Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
 | Misaligned accesses | Plain loads and stores to cached DDR complete in hardware (`Zicclsm` enabled in `sail_frost.json`), while plain misaligned accesses to low BRAM and device windows raise address-misaligned traps after translation and the PMA check in `ma_engine`; misaligned atomics bypass `ma_engine`, trapping before translation under Sv39 and after the PMA check in Bare mode |
