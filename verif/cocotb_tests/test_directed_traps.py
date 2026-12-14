@@ -26,307 +26,143 @@ from cocotb.clock import Clock
 from cocotb.triggers import RisingEdge, FallingEdge
 from typing import Any
 
-from config import MASK32, PIPELINE_DEPTH
+from config import MASK32, MASK_XLEN, PIPELINE_DEPTH
 from models.memory_model import MemoryModel
 from cocotb_tests.test_helpers import DUTInterface
 from cocotb_tests.test_state import TestState
-from cocotb_tests.test_common import TestConfig, execute_nop
+from cocotb_tests.test_common import (
+    TestConfig,
+    execute_nop,
+    EVENT_WAIT_BUDGET_CYCLES,
+    wait_for_int_reg_commit,
+)
+
+
+async def _check_machine_traps(
+    dut: Any, config: TestConfig | None, cases: list[tuple[str, int, int]]
+) -> None:
+    """Check each faulting word through entry, CSR readback and return."""
+    from encoders.op_tables import I_ALU, CSRS, TRAP_INSTRS
+    from encoders.instruction_encode import CSRAddress
+
+    config = config or TestConfig()
+    dut_if = DUTInterface(dut)
+    core = dut.device_under_test
+    csr = core.csr_file_inst
+    trap = core.trap_unit_inst
+    state = TestState()
+    nop = 0x00000013
+    dut_if.instruction = nop
+    dut.i_interrupts_reg.value = 0
+    Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+    await dut_if.reset_dut(config.reset_cycles)
+    # Empty expected-write queues reject stores by a faulting instruction.
+    cocotb.start_soon(MemoryModel(dut).driver_and_monitor([], []))
+
+    async def feed(word: int) -> int:
+        """Return the request PC that cpu_tb pairs with this word."""
+        await FallingEdge(dut_if.clock)
+        await dut_if.wait_ready()
+        pc = int(dut.o_pc.value)
+        dut_if.instruction = word
+        await RisingEdge(dut_if.clock)
+        return pc
+
+    async def check_redirect(
+        name: str, source: int, target: int, *, returning: bool = False
+    ) -> None:
+        # Check every cycle, including fetch stalls. The first retirement
+        # after the take (apart from MRET itself) is on the redirected path.
+        taken = False
+        for _ in range(EVENT_WAIT_BUDGET_CYCLES):
+            await FallingEdge(dut_if.clock)
+            dut_if.instruction = nop
+            await RisingEdge(dut_if.clock)
+            entry = bool(trap.o_trap_taken.value)
+            mret = bool(trap.o_mret_taken.value)
+            if entry or mret:
+                assert not taken and (entry, mret) == (not returning, returning), name
+                assert int(trap.o_trap_target.value) == target, name
+                if entry:
+                    assert int(trap.o_trap_pc.value) == source, name
+                taken = True
+            if not returning:
+                assert not int(dut.o_data_mem_read_enable.value), f"{name}: data read"
+                assert not int(core.csr_commit_fire.value), f"{name}: CSR write"
+            for prefix in ("dbg_commit", "dbg_commit_2"):
+                if not int(getattr(core, f"{prefix}_valid").value):
+                    continue
+                pc = int(getattr(core, f"{prefix}_pc").value)
+                if not returning:
+                    assert pc != source, f"{name}: faulting instruction retired"
+                    assert not int(getattr(core, f"{prefix}_dest_valid").value), name
+                if taken and not (returning and pc == source):
+                    assert pc == target, (
+                        f"{name}: retired {pc:#x}, expected {target:#x}"
+                    )
+                    return
+        raise AssertionError(f"{name}: no redirect to {target:#x} (taken={taken})")
+
+    addi = I_ALU["addi"][0]
+    for _ in range(8):
+        await feed(nop)
+    await feed(addi(1, 0, 1))
+    await feed(I_ALU["slli"][0](1, 1, 12))  # x1 = mtvec = 0x1000
+    for index, (name, encoding, cause) in enumerate(cases):
+        await feed(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
+        # Exercise both saved MIE states and poison both the cause and its
+        # read destination, even between two cases with the same cause.
+        mie = MSTATUS_MIE if index % 2 == 0 else 0
+        # A write to mstatus can squash younger words. Wait for its readback
+        # to retire before issuing the poison writes on the resumed path.
+        await feed(
+            CSRS["csrrsi" if mie else "csrrci"](4, CSRAddress.MSTATUS, MSTATUS_MIE)
+        )
+        await wait_for_int_reg_commit(dut, dut_if, state, 4, f"{name}: set MIE")
+        await feed(CSRS["csrrwi"](0, CSRAddress.MCAUSE, 31))
+        await feed(addi(3, 0, -1))
+        await wait_for_int_reg_commit(dut, dut_if, state, 3, f"{name}: poison x3")
+        assert int(csr.mcause.value) == 31 and dut_if.read_register(3) == MASK_XLEN
+        assert int(csr.mstatus.value) & MSTATUS_MIE == mie
+        priv = int(core.csr_priv.value)
+        assert priv == 3
+
+        pc = await feed(encoding)
+        cocotb.log.info(f"{name}: {encoding:#010x} at {pc:#x}")
+        await check_redirect(name, pc, M_VECTOR)
+        assert int(csr.mepc.value) == pc and int(csr.mcause.value) == cause, name
+        if cause == EXC_ILLEGAL_INSTR:
+            assert int(csr.mtval.value) == encoding, name
+        status = int(csr.mstatus.value)
+        assert (status >> 11) & 3 == priv and not status & MSTATUS_MIE
+        assert bool(status & MSTATUS_MPIE) == bool(mie)
+        for rd, address, expected in (
+            (2, CSRAddress.MEPC, pc),
+            (3, CSRAddress.MCAUSE, cause),
+        ):
+            await feed(CSRS["csrrs"](rd, address, 0))
+            await wait_for_int_reg_commit(
+                dut, dut_if, state, rd, f"{name}: read {address}"
+            )
+            assert dut_if.read_register(rd) == expected, name
+
+        mret_pc = await feed(TRAP_INSTRS["mret"]())
+        await check_redirect(f"MRET after {name}", mret_pc, pc, returning=True)
+        assert int(core.csr_priv.value) == priv
+        status = int(csr.mstatus.value)
+        assert status & MSTATUS_MIE == mie and status & MSTATUS_MPIE
+        assert (status >> 11) & 3 == 0, "MRET did not clear MPP"
 
 
 async def run_directed_trap_test(dut: Any, config: TestConfig | None = None) -> None:
-    """Check machine trap entry and MRET using CSR readback.
+    """Check ECALL and EBREAK entry, saved PC, cause and MRET recovery."""
+    from encoders.op_tables import TRAP_INSTRS
 
-    ECALL must save its exact PC in mepc and set mcause=11. After MRET,
-    EBREAK must set mcause=3. config supplies clock and reset settings,
-    or uses defaults if None.
-    """
-    from encoders.op_tables import TRAP_INSTRS, CSRS
-    from encoders.instruction_encode import CSRAddress
-
-    if config is None:
-        config = TestConfig(num_loops=100)
-
-    # ========================================================================
-    # Initialization
-    # ========================================================================
-    dut_if = DUTInterface(dut)
-    state = TestState()
-
-    dut_if.instruction = 0x00000013  # 32-bit NOP (addi x0, x0, 0)
-
-    state.register_file_current = [0] * 32
-    for i in range(1, 32):
-        state.register_file_current[i] = (i * 0x11111111) & MASK32
-
-    trap_handler_address = 0x1000  # Trap handler at 0x1000
-    state.register_file_current[1] = trap_handler_address  # x1 = trap handler addr
-
-    for i in range(1, 32):
-        dut_if.write_register(i, state.register_file_current[i])
-
-    Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
-
-    await dut_if.reset_dut(config.reset_cycles)
-
-    # No stores are queued, so the memory monitor fails the test on any DUT
-    # store.
-    mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
+    await _check_machine_traps(
+        dut,
+        config,
+        [("ECALL", TRAP_INSTRS["ecall"](), 11), ("EBREAK", TRAP_INSTRS["ebreak"](), 3)],
     )
-
-    state.register_file_previous = state.register_file_current.copy()
-
-    # ========================================================================
-    # Pipeline warmup
-    # ========================================================================
-    cocotb.log.info("=== Warming up pipeline ===")
-    for _ in range(8):
-        await execute_nop(dut_if, state)
-
-    # ========================================================================
-    # Step 1: Set up mtvec (trap vector base address)
-    # ========================================================================
-    cocotb.log.info("=== Setting up mtvec ===")
-
-    # CSRRW x0, mtvec, x1 - write x1 to mtvec, discard old value
-    enc_csrrw = CSRS["csrrw"]
-    instr_csrrw_mtvec = enc_csrrw(0, CSRAddress.MTVEC, 1)  # rd=0, csr=mtvec, rs1=x1
-
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_csrrw_mtvec
-    await RisingEdge(dut_if.clock)
-
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    expected_pc = (state.program_counter_current + 4) & MASK32
-    state.program_counter_expected_values_queue.append(expected_pc)
-    state.update_program_counter(expected_pc)
-    state.advance_register_state()
-
-    cocotb.log.info(f"Set mtvec = 0x{trap_handler_address:08X}")
-
-    # Wait for the CSR write.
-    for _ in range(PIPELINE_DEPTH):
-        await execute_nop(dut_if, state)
-
-    # ========================================================================
-    # Step 2: Execute ECALL - should trap to mtvec
-    # ========================================================================
-    cocotb.log.info("=== Executing ECALL ===")
-
-    enc_ecall = TRAP_INSTRS["ecall"]
-    instr_ecall = enc_ecall()
-
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    # cpu_tb registers the instruction with the fetch request PC. Use that
-    # PC; TestState's synthetic PC does not track the DUT's reset vector.
-    ecall_pc = int(dut.o_pc.value)
-    cocotb.log.info(f"ECALL fetch request PC=0x{ecall_pc:08X}")
-    dut_if.instruction = instr_ecall
-    await RisingEdge(dut_if.clock)
-
-    # ECALL redirects to mtvec with mepc = ecall_pc and mcause = 11 (ECALL
-    # from M-mode). The harness PC model does not follow the flush, so the
-    # expected-PC queue is fed mtvec and the CSRs are checked by reading them
-    # back below.
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    state.program_counter_expected_values_queue.append(trap_handler_address)
-    state.update_program_counter(trap_handler_address)
-    state.advance_register_state()
-
-    cocotb.log.info("ECALL executed, expecting jump to trap handler")
-
-    # Wait for trap entry.
-    for _ in range(10):
-        await execute_nop(dut_if, state)
-
-    # ========================================================================
-    # Step 3: Verify mepc and mcause via CSR reads
-    # ========================================================================
-    cocotb.log.info("=== Verifying mepc and mcause ===")
-
-    # Read mepc into x2: CSRRS x2, mepc, x0
-    enc_csrrs = CSRS["csrrs"]
-    instr_read_mepc = enc_csrrs(2, CSRAddress.MEPC, 0)  # rd=x2, csr=mepc, rs1=x0
-
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_read_mepc
-    await RisingEdge(dut_if.clock)
-
-    # x2 receives mepc once the read drains. A synchronous exception must
-    # report the exact faulting instruction PC, independent of later MRET use.
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    expected_pc = (state.program_counter_current + 4) & MASK32
-    state.program_counter_expected_values_queue.append(expected_pc)
-    state.update_program_counter(expected_pc)
-    state.advance_register_state()
-
-    for _ in range(PIPELINE_DEPTH):
-        await execute_nop(dut_if, state)
-
-    mepc_value = dut_if.read_register(2)
-    cocotb.log.info(f"mepc = 0x{mepc_value:08X} (expected 0x{ecall_pc:08X})")
-    assert mepc_value == ecall_pc, (
-        f"mepc mismatch: got 0x{mepc_value:X}, expected ECALL PC 0x{ecall_pc:X}"
-    )
-
-    # Read mcause into x3: CSRRS x3, mcause, x0
-    instr_read_mcause = enc_csrrs(3, CSRAddress.MCAUSE, 0)  # rd=x3, csr=mcause, rs1=x0
-
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_read_mcause
-    await RisingEdge(dut_if.clock)
-
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    expected_pc = (state.program_counter_current + 4) & MASK32
-    state.program_counter_expected_values_queue.append(expected_pc)
-    state.update_program_counter(expected_pc)
-    state.advance_register_state()
-
-    for _ in range(PIPELINE_DEPTH):
-        await execute_nop(dut_if, state)
-
-    mcause_value = dut_if.read_register(3)
-    cocotb.log.info(
-        f"mcause = 0x{mcause_value:08X} (expected 11 for ECALL from M-mode)"
-    )
-
-    assert mcause_value == 11, f"mcause mismatch: got {mcause_value}, expected 11"
-    cocotb.log.info("mcause verification PASSED")
-
-    # ========================================================================
-    # Step 4: Execute MRET - should return to mepc
-    # ========================================================================
-    cocotb.log.info("=== Executing MRET ===")
-
-    enc_mret = TRAP_INSTRS["mret"]
-    instr_mret = enc_mret()
-
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_mret
-    await RisingEdge(dut_if.clock)
-
-    # After MRET, PC should return to mepc
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    state.program_counter_expected_values_queue.append(mepc_value)
-    state.update_program_counter(mepc_value)
-    state.advance_register_state()
-
-    cocotb.log.info(f"MRET executed, expecting return to 0x{mepc_value:08X}")
-
-    # Wait for MRET to complete
-    for _ in range(10):
-        await execute_nop(dut_if, state)
-
-    # ========================================================================
-    # Step 5: Test EBREAK (breakpoint exception)
-    # ========================================================================
-    cocotb.log.info("=== Testing EBREAK ===")
-
-    # Rewrite mtvec so this step does not depend on what the ECALL/MRET
-    # sequence left behind.
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_csrrw_mtvec  # Re-use the CSRRW instruction
-    await RisingEdge(dut_if.clock)
-
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    expected_pc = (state.program_counter_current + 4) & MASK32
-    state.program_counter_expected_values_queue.append(expected_pc)
-    state.update_program_counter(expected_pc)
-    state.advance_register_state()
-
-    for _ in range(PIPELINE_DEPTH):
-        await execute_nop(dut_if, state)
-
-    ebreak_pc = state.program_counter_current
-
-    enc_ebreak = TRAP_INSTRS["ebreak"]
-    instr_ebreak = enc_ebreak()
-
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_ebreak
-    await RisingEdge(dut_if.clock)
-
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    state.program_counter_expected_values_queue.append(trap_handler_address)
-    state.update_program_counter(trap_handler_address)
-    state.advance_register_state()
-
-    cocotb.log.info(f"EBREAK executed at PC=0x{ebreak_pc:08X}")
-
-    for _ in range(10):
-        await execute_nop(dut_if, state)
-
-    # Verify mcause is 3 (Breakpoint)
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_read_mcause
-    await RisingEdge(dut_if.clock)
-
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    expected_pc = (state.program_counter_current + 4) & MASK32
-    state.program_counter_expected_values_queue.append(expected_pc)
-    state.update_program_counter(expected_pc)
-    state.advance_register_state()
-
-    for _ in range(PIPELINE_DEPTH):
-        await execute_nop(dut_if, state)
-
-    mcause_value = dut_if.read_register(3)
-    cocotb.log.info(f"mcause = {mcause_value} (expected 3 for breakpoint)")
-    assert mcause_value == 3, f"mcause mismatch: got {mcause_value}, expected 3"
-    cocotb.log.info("EBREAK mcause verification PASSED")
-
-    # Execute MRET to return from EBREAK
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_mret
-    await RisingEdge(dut_if.clock)
-
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    state.program_counter_expected_values_queue.append(0)  # Unused PC placeholder
-    state.update_program_counter(0)
-    state.advance_register_state()
-
-    for _ in range(10):
-        await execute_nop(dut_if, state)
-
-    # ========================================================================
-    # Cleanup
-    # ========================================================================
-    cocotb.log.info("=== Flushing pipeline ===")
-    for _ in range(10):
-        await execute_nop(dut_if, state)
-
-    cocotb.log.info("=== All trap handling tests passed! ===")
 
 
 @cocotb.test()
@@ -1316,13 +1152,8 @@ async def test_directed_csrsi_enable_mie(dut: Any) -> None:
 async def run_directed_illegal_instruction_test(
     dut: Any, config: TestConfig | None = None
 ) -> None:
-    """Check mcause=2 for illegal encodings, then MRET between cases.
-
-    config supplies clock and reset settings, or uses defaults if None.
-    """
-    from encoders.op_tables import TRAP_INSTRS, CSRS
+    """Require a fresh illegal trap, precise mtval and MRET for each word."""
     from encoders.instruction_encode import (
-        CSRAddress,
         RType,
         IType,
         SType,
@@ -1333,81 +1164,6 @@ async def run_directed_illegal_instruction_test(
         Opcode,
     )
 
-    if config is None:
-        config = TestConfig(num_loops=100)
-
-    # ========================================================================
-    # Initialization
-    # ========================================================================
-    dut_if = DUTInterface(dut)
-    state = TestState()
-
-    dut_if.instruction = 0x00000013  # 32-bit NOP (addi x0, x0, 0)
-
-    state.register_file_current = [0] * 32
-    for i in range(1, 32):
-        state.register_file_current[i] = (i * 0x11111111) & MASK32
-
-    trap_handler_address = 0x1000  # Trap handler at 0x1000
-    state.register_file_current[1] = trap_handler_address  # x1 = trap handler addr
-
-    for i in range(1, 32):
-        dut_if.write_register(i, state.register_file_current[i])
-
-    Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
-
-    await dut_if.reset_dut(config.reset_cycles)
-
-    # No stores are queued, so the memory monitor fails the test on any DUT
-    # store.
-    mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
-
-    state.register_file_previous = state.register_file_current.copy()
-
-    # ========================================================================
-    # Pipeline warmup
-    # ========================================================================
-    cocotb.log.info("=== Warming up pipeline ===")
-    for _ in range(8):
-        await execute_nop(dut_if, state)
-
-    # ========================================================================
-    # Step 1: Set up mtvec (trap vector base address)
-    # ========================================================================
-    cocotb.log.info("=== Setting up mtvec ===")
-
-    # CSRRW x0, mtvec, x1 - write x1 to mtvec, discard old value
-    enc_csrrw = CSRS["csrrw"]
-    instr_csrrw_mtvec = enc_csrrw(0, CSRAddress.MTVEC, 1)  # rd=0, csr=mtvec, rs1=x1
-
-    await FallingEdge(dut_if.clock)
-    await dut_if.wait_ready()
-    dut_if.instruction = instr_csrrw_mtvec
-    await RisingEdge(dut_if.clock)
-
-    state.register_file_current_expected_queue.append(
-        state.register_file_current.copy()
-    )
-    expected_pc = (state.program_counter_current + 4) & MASK32
-    state.program_counter_expected_values_queue.append(expected_pc)
-    state.update_program_counter(expected_pc)
-    state.advance_register_state()
-
-    cocotb.log.info(f"Set mtvec = 0x{trap_handler_address:08X}")
-
-    # Wait for the CSR write.
-    for _ in range(PIPELINE_DEPTH):
-        await execute_nop(dut_if, state)
-
-    # ========================================================================
-    # Step 2: Define illegal instruction encodings to test
-    # ========================================================================
     illegal_cases = [
         ("unknown opcode 0x7F", IType.encode(0, 0, 0, 0, 0b1111111)),
         ("bad funct3=010 in BRANCH", BType.encode(0, 0, 0, 0b010, 0x63)),
@@ -1422,120 +1178,16 @@ async def run_directed_illegal_instruction_test(
         ("reserved rm=6 in FMADD.S", R4Type.encode(0, 2, 1, 6, 3, Opcode.FMADD, fmt=0)),
     ]
 
-    # Prepare MRET and CSRRS instructions for reuse
-    enc_mret = TRAP_INSTRS["mret"]
-    instr_mret = enc_mret()
-
-    enc_csrrs = CSRS["csrrs"]
-    instr_read_mcause = enc_csrrs(3, CSRAddress.MCAUSE, 0)  # rd=x3, csr=mcause, rs1=x0
-
-    # ========================================================================
-    # Step 3: Test each illegal instruction encoding
-    # ========================================================================
-    for name, encoding in illegal_cases:
-        cocotb.log.info(f"=== Testing illegal: {name} (0x{encoding:08X}) ===")
-
-        illegal_pc = state.program_counter_current
-
-        await FallingEdge(dut_if.clock)
-        await dut_if.wait_ready()
-        dut_if.instruction = encoding
-        await RisingEdge(dut_if.clock)
-
-        # After illegal instruction, PC should jump to mtvec (trap_handler_address)
-        state.register_file_current_expected_queue.append(
-            state.register_file_current.copy()
-        )
-        state.program_counter_expected_values_queue.append(trap_handler_address)
-        state.update_program_counter(trap_handler_address)
-        state.advance_register_state()
-
-        cocotb.log.info(
-            f"Illegal instruction executed at PC=0x{illegal_pc:08X}, "
-            f"expecting jump to trap handler"
-        )
-
-        # Wait for trap entry.
-        for _ in range(10):
-            await execute_nop(dut_if, state)
-
-        # Read mcause into x3: CSRRS x3, mcause, x0
-        await FallingEdge(dut_if.clock)
-        await dut_if.wait_ready()
-        dut_if.instruction = instr_read_mcause
-        await RisingEdge(dut_if.clock)
-
-        state.register_file_current_expected_queue.append(
-            state.register_file_current.copy()
-        )
-        expected_pc = (state.program_counter_current + 4) & MASK32
-        state.program_counter_expected_values_queue.append(expected_pc)
-        state.update_program_counter(expected_pc)
-        state.advance_register_state()
-
-        # Wait for the CSR read.
-        for _ in range(PIPELINE_DEPTH):
-            await execute_nop(dut_if, state)
-
-        # Verify mcause is 2 (Illegal instruction)
-        mcause_value = dut_if.read_register(3)
-        cocotb.log.info(f"mcause = {mcause_value} (expected 2 for illegal instruction)")
-        assert mcause_value == 2, (
-            f"mcause mismatch for '{name}': got {mcause_value}, expected 2"
-        )
-        cocotb.log.info(f"mcause verification PASSED for '{name}'")
-
-        # Execute MRET to return from trap handler
-        await FallingEdge(dut_if.clock)
-        await dut_if.wait_ready()
-        dut_if.instruction = instr_mret
-        await RisingEdge(dut_if.clock)
-
-        # After MRET, PC returns to mepc
-        state.register_file_current_expected_queue.append(
-            state.register_file_current.copy()
-        )
-        state.program_counter_expected_values_queue.append(0)  # Unused PC placeholder
-        state.update_program_counter(0)
-        state.advance_register_state()
-
-        cocotb.log.info("MRET executed, returning from trap handler")
-
-        # Wait for MRET.
-        for _ in range(10):
-            await execute_nop(dut_if, state)
-
-        # Rewrite mtvec so the next case does not depend on what this one left
-        # behind.
-        await FallingEdge(dut_if.clock)
-        await dut_if.wait_ready()
-        dut_if.instruction = instr_csrrw_mtvec
-        await RisingEdge(dut_if.clock)
-
-        state.register_file_current_expected_queue.append(
-            state.register_file_current.copy()
-        )
-        expected_pc = (state.program_counter_current + 4) & MASK32
-        state.program_counter_expected_values_queue.append(expected_pc)
-        state.update_program_counter(expected_pc)
-        state.advance_register_state()
-
-        for _ in range(PIPELINE_DEPTH):
-            await execute_nop(dut_if, state)
-
-    # ========================================================================
-    # Cleanup
-    # ========================================================================
-    cocotb.log.info("=== Flushing pipeline ===")
-    for _ in range(10):
-        await execute_nop(dut_if, state)
-
-    cocotb.log.info("=== All illegal instruction trap tests passed! ===")
+    await _check_machine_traps(
+        dut,
+        config,
+        [(name, encoding, EXC_ILLEGAL_INSTR) for name, encoding in illegal_cases],
+    )
 
 
 @cocotb.test()
 async def test_directed_illegal_instruction(dut: Any) -> None:
-    """Directed test for illegal instruction trapping (mcause=2)."""
+    """Check each illegal encoding, its fault PC and trap return."""
     await run_directed_illegal_instruction_test(dut)
 
 

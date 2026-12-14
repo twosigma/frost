@@ -586,6 +586,8 @@ them.
 The debug-module unit bench checks stalled slice requests and overlapping
 program-buffer writes. The reservation-station unit checks capacity after
 second-port issue, dual issue, simultaneous dispatch and issue, and flush.
+Its randomized flush test compares issued tags and operands with the model,
+including the last staged packet.
 
 The `coherent_cpu_faults` bench injects SC refill errors after clean replacement.
 Successful local atomic cases inject interrupt and debug requests at every

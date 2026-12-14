@@ -1823,75 +1823,86 @@ async def test_empty_sq_skips_disambiguation_query(dut: Any) -> None:
 # ============================================================================
 @cocotb.test()
 async def test_constrained_random(dut: Any) -> None:
-    """Random allocations, memory traffic, and full flushes; check count/full/empty."""
-    dut_if, _model = await setup(dut)
+    """Check allocation, read requests, extended results and flushes against the model."""
+    dut_if, model = await setup(dut)
     dut_if.drive_sq_empty(True)
-
+    dut_if.drive_sq_all_older_known(True)
+    dut_if.drive_sq_forward(match=False, can_forward=False)
     rng = random.Random(cocotb.RANDOM_SEED)
+    allocated = completed = flushed = 0
+    pending_addr: tuple[int, int] | None = None
+    expected = model.get_fu_complete()
     num_cycles = 200
-    next_tag = 0
 
-    for cycle in range(num_cycles):
-        action = rng.random()
+    for cycle in range(num_cycles + 8 * LQ_DEPTH):
+        # Use distinct low-BRAM beats so there are no L0 hits or cached
+        # slots. The oldest live load has priority and reads are single-file.
+        head = (completed + flushed) % 32
+        dut_if.drive_rob_head_tag(head)
+        action = rng.random() if cycle < num_cycles else 1.0
+        result = dut_if.read_fu_complete()
+        assert result.valid == expected.valid, (cycle, result, expected)
+        if expected.valid:
+            assert result == expected, (cycle, result, expected)
+            dut_if.drive_result_accepted()
+            model.free_cdb_entry()
+            completed += 1
 
-        # Drain staged results first. Response and cache bypasses free entries
-        # as they stage results; check interface invariants without modeling
-        # each bypass cycle.
-        dut_cdb = dut_if.read_fu_complete()
-        if dut_cdb.valid:
-            dut_if.drive_result_accepted(True)
-            await dut_if.step()
-            dut_if.clear_result_accepted()
+        responding = model.mem_outstanding
+        if responding:
+            data = 0x80 if completed == 0 else rng.getrandbits(64)
+            dut_if.drive_mem_response(data, dword=True)
+            model.mem_response(data)
 
-        # Priority 2: Provide memory response if outstanding
-        elif bool(dut.mem_outstanding.value):
-            data = rng.randint(0, MASK32)
-            dut_if.drive_mem_response(data)
-            await dut_if.step()
-            dut_if.clear_mem_response()
-
-        # Priority 3: Random action
-        elif action < 0.05:
+        if pending_addr is not None:
+            dut_if.drive_addr_update(*pending_addr)
+            model.addr_update(*pending_addr)
+            pending_addr = None
+        elif action < 0.05 and completed and not expected.valid and not responding:
             dut_if.drive_flush_all()
-            await dut_if.step()
-            dut_if.clear_flush_all()
-
-        elif action < 0.35 and not dut_if.full:
-            tag = next_tag % 32
-            next_tag += 1
-            size = rng.choice([MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD])
-            sign_ext = rng.random() < 0.5
+            flushed += model.count
+            model.flush_all()
+        elif (cycle == 0 or action < 0.35) and not model.full:
+            tag = allocated % 32
+            if cycle == 0:
+                size, sign_ext, addr = MEM_SIZE_BYTE, True, 0x1000
+            else:
+                size = rng.choice([MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD])
+                sign_ext = rng.random() < 0.5
+                addr = 0x1000 + 8 * allocated + rng.randrange(0, 8, 1 << size)
+            assert model.alloc(tag, False, size, sign_ext)
             dut_if.drive_alloc(rob_tag=tag, size=size, sign_ext=sign_ext)
-            await dut_if.step()
-            dut_if.clear_alloc()
+            pending_addr = tag, addr
+            allocated += 1
 
-            addr = rng.randint(0, 0xFFFF) & ~0x3
-            dut_if.drive_addr_update(tag, addr)
-            await dut_if.step()
-            dut_if.clear_addr_update()
+        await Timer(1, unit="ns")
+        request = dut_if.read_mem_request()
+        if request["en"]:
+            read = model.issue_to_memory(True, SQForwardResult(), rob_head_tag=head)
+            assert read is not None, f"cycle {cycle}: unexpected read {request}"
+            assert (
+                request["addr"] == read["addr"] and request["size"] == read["size"]
+            ), (cycle, request, read)
 
-        else:
-            # Try to issue a memory read
-            dut_if.drive_sq_all_older_known(True)
-            dut_if.drive_sq_forward(match=False, can_forward=False)
-            await Timer(1, unit="ns")
+        await dut_if.step()
+        dut_if.clear_alloc()
+        dut_if.clear_addr_update()
+        dut_if.clear_result_accepted()
+        dut_if.clear_mem_response()
+        dut_if.clear_flush_all()
 
-            await dut_if.step()
-            dut_if.drive_sq_all_older_known(False)
-            dut_if.clear_sq_forward()
+        # A response can bypass directly into the staging register, freeing
+        # the slot before the result is accepted on the next edge.
+        expected = model.get_fu_complete()
+        model.advance_head()
+        assert dut_if.mem_outstanding == model.mem_outstanding, cycle
+        assert dut_if.count == model.count, cycle
+        assert dut_if.full == model.full and dut_if.empty == model.empty, cycle
 
-        # Check DUT-visible queue invariants.
-        assert 0 <= dut_if.count <= LQ_DEPTH, (
-            f"cycle {cycle}: invalid count {dut_if.count}"
-        )
-        assert dut_if.full == (dut_if.count == LQ_DEPTH), (
-            f"cycle {cycle}: full/count mismatch"
-        )
-        assert dut_if.empty == (dut_if.count == 0), (
-            f"cycle {cycle}: empty/count mismatch"
-        )
-
-    cocotb.log.info(f"=== Constrained random test passed ({num_cycles} cycles) ===")
+    assert not dut_if.read_fu_complete().valid and not dut_if.mem_outstanding
+    assert dut_if.empty and model.empty
+    assert completed == allocated - flushed > 0
+    cocotb.log.info(f"Checked {completed} completions, {flushed} loads flushed")
 
 
 # ============================================================================

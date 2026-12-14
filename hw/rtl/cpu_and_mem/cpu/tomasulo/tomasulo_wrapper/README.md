@@ -606,6 +606,9 @@ top-level and cache counter blocks. See the
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
+  They sweep partial flushes across a store-to-load forward, check its
+  tag, address and value, and verify that DMA invalidation leaves a reused
+  tag free of replay.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,
   and the SC and CDB-copy assertions above, with translation off. Its

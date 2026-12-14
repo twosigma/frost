@@ -184,8 +184,12 @@ offsets. (`cpu_tb` packs sequential 32-bit instruction words into 64-bit fetch
 windows with `riscv_pkg::imem_make_sideband` metadata, serves single-word
 short windows at 32-byte fetch-line ends when `o_fetch_need_word1` is low,
 and holds an unclaimed window until `o_fetch_live_claim` or a redirect.)
-Random instruction streams run as compiled programs instead: the
-riscv-torture suite checks them against Spike.
+`directed_traps` checks the fault PC, cause, handler entry and MRET recovery
+for ECALL, EBREAK and each illegal encoding. For illegal instructions it
+also checks the original word in `mtval`. The `compressed` random stream
+checks both results of a packed pair in retirement order, including when
+the two instructions write the same register. The riscv-torture suite
+checks compiled random programs against Spike.
 
 | CPU harness target | Status |
 |--------------------|--------|
