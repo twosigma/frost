@@ -1729,6 +1729,45 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    "vec_cfg_recovery_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="vec_cfg_recovery_test",
+        nic_mac_clocks=False,
+        description="Slot 5 vector configuration across ROB wrap and wrong-path vsetvl recovery",
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
+        extra_env=(("COCOTB_MAX_CYCLES", "10000"),),
+        rerun_after_reset=False,
+        include_in_pytest=False,
+    ),
+    **{
+        f"vec_crypto_irq_test_v{vlen}_grant_{op}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_crypto_irq_test",
+            nic_mac_clocks=False,
+            description=f"Interrupt {op} during slot 6 contention and register writeback at VLEN {vlen}",
+            verilator_extra_args=(
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                "../verif/cocotb_tests/vector/crypto_irq.vlt",
+            ),
+            extra_env=(
+                ("COCOTB_MAX_CYCLES", "30000"),
+                ("EXTRA_CFLAGS", f"-DCRYPTO_IRQ_GRANT={f6}"),
+                ("FROST_CRYPTO_IRQ_GRANT", str(f6)),
+            ),
+            rerun_after_reset=False,
+            include_in_pytest=False,
+        )
+        for op, f6 in (
+            ("vsha2ms", 0x2D),
+            ("vsha2ch", 0x2E),
+            ("vsha2cl", 0x2F),
+            ("vghsh", 0x2C),
+        )
+        for vlen in (128, 256, 512)
+    },
     **{
         f"vec_crypto_irq_test_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
@@ -4752,7 +4791,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, FP CSR ownership across posted stores "
+                f"reordered line-client responses, masked reductions and viota beside memory, "
+                f"FP CSR ownership across posted stores "
                 f"and a full flush, a full retired queue across flush, and a load response "
                 f"error on the edge another load is accepted, checked-sector handoff and "
                 f"retired spans after checked-sector cancellation, at VLEN {vlen}"
@@ -5439,6 +5479,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="The hart's line client: sector reads see dirty L1D data, masked "
         "sector writes replace L1D copies, two identities in flight, mixed with L1D traffic",
+    ),
+    "coherence_cluster_vector_retry": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GL1D_MISSES=8",
+            "-GHOME_FILLS=8",
+            "-GHOME_CACHE_BYTES=2097152",
+            "-GHOME_WAYS=4",
+            "-GLINE_BYTES=64",
+            "-GHOME_FAST_TAG_LAUNCH=1",
+        ),
+        python_test_module="cocotb_tests.cache.test_cluster_vector_retry",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        description="Allocating line-client write retries under sustained L1D set contention",
+        include_in_pytest=False,
     ),
     "coherence_cluster_misses": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
@@ -6697,6 +6752,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GENABLE_RESPONSE_ERRORS=1",
         ),
     ),
+    **{
+        f"cpu_top_vector_store_retry{suffix}": CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_vector_store_retry",
+            hdl_toplevel_module="cpu_top",
+            description=(
+                "A 480-byte vector store competing for the last sector's L2 set "
+                f"with four scalar misses, VLEN 512, {stages} memory link stages"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                "-GVECTOR=1",
+                "-GVLEN=512",
+                "-GL1D_NUM_MSHR=8",
+                "-GL2_NUM_MSHR=8",
+                "-GL2_CACHE_BYTES=2097152",
+                "-GL2_WAYS=4",
+                "-GL2_LINE_BYTES=64",
+                "-GL2_PREFETCH=0",
+                f"-GMEMORY_LINK_STAGES={stages}",
+            ),
+            include_in_pytest=False,
+        )
+        for stages, suffix in enumerate(("", "_link1"))
+    },
     "cpu_top_boundary": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top,"
@@ -8023,6 +8102,7 @@ for _name in MEMORY_LINK_PROGRAMS:
     )
 for _name in (
     "coherence_cluster_misses",
+    "coherence_cluster_vector_retry",
     "coherence_store_pressure",
     "coherence_line_client",
     "coherence_full_line_misses",
