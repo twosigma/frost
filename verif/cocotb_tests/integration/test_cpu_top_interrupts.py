@@ -282,3 +282,25 @@ async def timer_waits_for_launched_amoadd(dut: Any) -> None:
     assert await b.first_save() == ("m", (IRQ | 7, 0, pc + 4), MTVEC)
     assert b.retired == [pc] and not b.cpu.coherent_atomic_active.value
     assert await b.handler_data() == (41, 42)
+
+
+@cocotb.test()
+async def timer_between_consecutive_amoadds(dut: Any) -> None:
+    """Assert MTIP as a protected AMO retires with another already queued."""
+    b = TrapBench(dut)
+    b.setup += write_csr(0x304, 128) + write_csr(0x300, 8)
+    amo = atomic(0, 5, 10, 6)
+    pc = await b.start([amo, amo, FENCE_I, 0x6F])
+    await b.wait_for(
+        lambda: (
+            bool(b.cpu.rob_commit_valid_raw.value) and int(b.rob.head_pc.value) == pc
+        ),
+        "first AMOADD.D ready to retire",
+    )
+    assert b.cpu.coherent_head_protected.value
+    assert b.rob.head_next_valid.value and int(b.rob.head_next_pc.value) == pc + 4
+    b.arm()
+    dut.i_interrupts.value = 2
+    assert await b.first_save() == ("m", (IRQ | 7, 0, pc + 4), MTVEC)
+    assert b.retired == [pc]
+    assert await b.handler_data() == (41, 42)

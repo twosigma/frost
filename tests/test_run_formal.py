@@ -1118,7 +1118,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A head WFI cannot retire during an early redirect, "
+        "retirement qualification. A pending take blocks a new atomic while an "
+        "admitted atomic stays protected. A head WFI cannot retire during an early redirect, "
         "commit recovery, or flush.",
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
     ),

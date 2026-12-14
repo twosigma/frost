@@ -28,6 +28,13 @@ module wfi_commit_guard_formal (
     input logic i_mret_start,
     input logic i_trap_drain_wait,
     input logic i_coherent_head_protected,
+    input logic i_atomic_head,
+    input logic i_prior_commit,
+    input logic i_int_take_armed,
+    input logic i_atomic_start_hold,
+    input logic i_amo_at_head_shield_q,
+    input logic i_coherent_atomic_active,
+    input logic i_trap_amo_shield,
     input logic i_step_done_set,
     input logic i_step_done_q,
     input logic i_step_armed_q,
@@ -134,6 +141,30 @@ module wfi_commit_guard_formal (
   always_ff @(posedge i_clk) begin
     if (i_rst) reset_seen <= 1'b1;
 
+    // The registered drain hold bridges a retiring WFI and the armed take.
+    // Check both outcomes at the actual wrapper and trap unit inputs.
+    if (reset_seen && !$past(i_rst)) begin
+      if ($past(
+              i_atomic_head && (i_prior_commit || !i_amo_at_head_shield_q)
+          ) && ($past(
+              i_int_take_armed
+          ) || $past(
+              !i_rst && i_trap_drain_wait, 2
+          )))
+        p_wfi_interrupt_blocks_new_atomic : assert (i_atomic_start_hold && !i_amo_at_head_shield_q);
+      if ($past(i_atomic_head && !i_prior_commit && i_amo_at_head_shield_q))
+        p_wfi_admitted_atomic_stays_protected :
+        assert (!i_atomic_start_hold && i_amo_at_head_shield_q);
+      c_wfi_armed_before_atomic :
+      cover ($past(
+          reset_seen && !i_rst && i_valid_wfi_head && i_slot1_retires && i_trap_drain_wait, 2
+      ) && $past(
+          i_atomic_head && hold_from_drain_q && !i_int_take_armed
+      ) && i_int_take_armed && i_atomic_start_hold && !i_trap_amo_shield);
+    end
+    if (i_coherent_atomic_active)
+      p_wfi_coherent_ownership_shields_entry : assert (i_trap_amo_shield);
+
     // Inductive invariants on cpu_ooo's real hold and single-step registers.
     if (reset_seen) begin
       p_wfi_hold_decomp :
@@ -218,6 +249,13 @@ bind cpu_ooo wfi_commit_guard_formal wfi_guard (
     .i_mret_start(mret_start),
     .i_trap_drain_wait(trap_drain_wait),
     .i_coherent_head_protected(coherent_head_protected),
+    .i_atomic_head(head_valid && rob_head_is_amo),
+    .i_prior_commit(rob_commit_valid),
+    .i_int_take_armed(int_take_armed),
+    .i_atomic_start_hold(u_tomasulo.i_atomic_start_hold),
+    .i_amo_at_head_shield_q(amo_at_head_shield_q),
+    .i_coherent_atomic_active(coherent_atomic_active),
+    .i_trap_amo_shield(trap_amo_shield),
     .i_step_done_set(step_done_set),
     .i_step_done_q(step_done_q),
     .i_step_armed_q(step_armed_q),

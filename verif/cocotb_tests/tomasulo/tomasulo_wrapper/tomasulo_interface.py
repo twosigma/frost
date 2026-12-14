@@ -430,6 +430,8 @@ class TomasuloInterface:
         self.dut.i_trap_misaligned_accesses.value = 0
         self.dut.i_widen_commit_ok.value = 0
         self.dut.i_commit_hold.value = 0
+        if hasattr(self.dut, "i_atomic_start_hold"):
+            self.dut.i_atomic_start_hold.value = 0
         # No vector memory instruction is in flight (Verilator does not apply
         # the port default at the top level).
         if hasattr(self.dut, "i_vmem_quiet"):

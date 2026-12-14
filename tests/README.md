@@ -736,7 +736,8 @@ The handler must see the queued ADDI, SC.D or AMOADD.D as the resume PC,
 with its destination register and memory still unchanged. The same bench
 enables a pending supervisor software interrupt ahead of SC.D and AMOADD.D
 while an older store drains. A timer interrupt during an AMOADD.D refill
-must wait for the atomic to retire and observe exactly one update.
+or on the first retirement of two consecutive AMOADD.D instructions must
+observe exactly one update.
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
@@ -3621,7 +3622,8 @@ all of them.
 | `data_mem_request_router` | `cover_flush_cancels_parked_device_read` | A full flush cancels a device read parked before accept |
 | `trap_unit` | `cover_memory_order_replay_taken` | A memory-order replay restarts the load at the ROB head |
 | `trap_unit` | `cover_interrupt_waits_for_device_read` | An armed interrupt waits while a device read is at the ROB head |
-| `trap_unit` | `cover_interrupt_waits_for_amo` | An armed interrupt waits while an AMO is at the ROB head |
+| `trap_unit` | `cover_interrupt_waits_for_amo` | An armed interrupt waits while the atomic shield is active |
+| `wfi_commit_guard` | `c_wfi_armed_before_atomic` | A waiting interrupt arms after WFI retires and holds the next atomic before issue |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
 | `frost_cache` | `cover_read_waits_for_waiter_seat` | A read waits because every seat of its line's miss slot is taken |

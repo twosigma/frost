@@ -41,9 +41,9 @@ retirement: chformal -assume -remove c:wfi_guard.a_*
 retirement: chformal -cover -remove c:wfi_guard.c_wfi_*
 
 prep -top cpu_ooo -flatten
-resume: select -assert-count 8 t:$check r:FLAVOR=assert %i
+resume: select -assert-count 11 t:$check r:FLAVOR=assert %i
 resume: select -assert-count 3 t:$check r:FLAVOR=assume %i
-resume: select -assert-count 9 t:$check r:FLAVOR=cover %i
+resume: select -assert-count 10 t:$check r:FLAVOR=cover %i
 retirement: select -assert-count 2 t:$check r:FLAVOR=assert %i
 retirement: select -assert-none t:$check r:FLAVOR=assume %i
 retirement: select -assert-none t:$assume

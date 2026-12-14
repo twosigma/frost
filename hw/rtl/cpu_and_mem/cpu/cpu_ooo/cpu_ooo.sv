@@ -2522,9 +2522,10 @@ module cpu_ooo #(
   logic rob_head_bypass_fp_we_early;
   logic rob_head_next_bypass_int_we_early;
   logic rob_head_next_bypass_fp_we_early;
-  // Registered valid AMO-at-head indication (trap_unit.i_amo_at_head).
-  // The AMO's at least three-cycle head-to-write delay covers the one-cycle lag.
+  // Registered decision for an atomic at the ROB head. Only an admitted
+  // operation can raise the interrupt shield.
   logic amo_at_head_shield_q;
+  logic atomic_start_hold_q;
   // Hold interrupts from a pending device request through its commit. The
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
@@ -2847,6 +2848,7 @@ module cpu_ooo #(
       .o_coherent_reservation_addr(o_coherent_reservation_addr),
       .o_coherent_reservation_size(o_coherent_reservation_size),
       .i_coherent_atomic_protected(coherent_head_protected),
+      .i_atomic_start_hold(atomic_start_hold_q),
       .o_coherent_arm_valid(coherent_arm_valid),
       .o_coherent_arm_tag(coherent_arm_tag),
       .o_coherent_read_kind(coherent_lq_kind),
@@ -6413,15 +6415,37 @@ module cpu_ooo #(
   // committed scalar stores and retired vector memory ops to drain.
   assign sq_committed_empty_for_trap = sq_committed_empty_trap && vec_vmem_quiet;
 
-  // AMO interrupt shield register (see trap_unit.i_amo_at_head port comment
-  // for the hazard and the lag-safety argument).
+  // Sample the drain request before the commit hold exempts a protected
+  // head. An interrupt can retire WFI or arrive as a coherent atomic
+  // retires, leaving its successor at the head one cycle before the take
+  // arms. The retiring atomic's exemption must not pass to its successor.
+  logic atomic_drain_wait_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) amo_at_head_shield_q <= 1'b0;
-    else amo_at_head_shield_q <= rob_head_is_amo && head_valid;
+    if (i_rst) atomic_drain_wait_q <= 1'b0;
+    else atomic_drain_wait_q <= trap_drain_wait;
   end
 
-  // The trap unit's AMO-class shield: an AMO, LR or SC at the head, a coherent
-  // atomic, the misaligned-access engine, or head-executed vector memory.
+  // Once admitted, keep the shield through retirement. rob_commit_valid
+  // marks the previous head's commit, including back-to-back atomics.
+  logic defer_atomic_start;
+  assign defer_atomic_start = (atomic_drain_wait_q || int_take_armed) &&
+      (!amo_at_head_shield_q || rob_commit_valid);
+
+  // The LQ and SC table both register their ROB head match before issue.
+  // Hold their starts on the same edge that withholds the shield. A
+  // withdrawn interrupt releases the hold without requiring a flush.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      amo_at_head_shield_q <= 1'b0;
+      atomic_start_hold_q <= 1'b0;
+    end else begin
+      amo_at_head_shield_q <= rob_head_is_amo && head_valid && !defer_atomic_start;
+      atomic_start_hold_q <= rob_head_is_amo && head_valid && defer_atomic_start;
+    end
+  end
+
+  // Coherent ownership protects an admitted atomic independently, including
+  // the interval after retirement until the home releases the operation.
   logic trap_amo_shield;
   assign trap_amo_shield = (amo_at_head_shield_q && !(step_done_q)) || coherent_atomic_active ||
       ma_shield || vec_head_shield;

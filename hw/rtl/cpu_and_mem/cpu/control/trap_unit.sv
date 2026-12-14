@@ -78,8 +78,9 @@ module trap_unit #(
     // amo_variable_inflight hides it from the SQ, stranding write_inflight_cnt
     // for a colliding handler store. AMOs issue after committed stores drain,
     // and commit stays enabled during deferral, so the interrupt follows commit.
-    // The shield rises one cycle after the AMO reaches the head, before its
-    // earliest write launch (at least three cycles later). Earlier flushes use
+    // A pending take can hold a new atomic before issue. Otherwise the shield
+    // rises one cycle after the AMO reaches the head, before its earliest
+    // write launch (at least three cycles later). Earlier flushes use
     // the LQ's drop_mem_response_pending. Exceptions remain enabled because
     // AMOs fault before accessing memory.
     input logic i_amo_at_head,
@@ -91,9 +92,9 @@ module trap_unit #(
     // neither term of o_trap_drain_wait holds commit; the interrupt follows the
     // load's commit. Misalignment faults remain enabled and access no device.
     input  logic i_device_read_at_head,
-    // A D, M or S take is armed (registered). cpu_ooo holds back the next
-    // device access while the shield is down, so closely spaced device
-    // accesses cannot keep re-raising it and starve the take.
+    // A D, M or S take is armed (registered). cpu_ooo holds back new atomic
+    // and device accesses so they cannot keep raising their shields and
+    // starve the take.
     output logic o_int_take_armed,
 
     // CSR values from csr_file
