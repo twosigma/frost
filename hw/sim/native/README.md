@@ -26,16 +26,13 @@ Keeping the rest of the hierarchy internal lets Verilator inline and partition
 combinational and sequential logic across C++ translation units without VPI
 signal tables.
 
-`frost-native` matches unseeded cocotb runs of the same tree cycle for cycle and
-byte for byte on `hello_world` and CoreMark in both memory tiers. On every CI
-run, `test-native` checks that a live cocotb BRAM `hello_world` run and the
-native run agree in cycles and UART bytes, compares DDR `hello_world` and
-BRAM CoreMark cycles, ticks, and UART bytes against live cocotb runs, and
-checks each program's pass and summary conditions without stored cycle or
-tick counts. `test-demo-image` builds `demo/Dockerfile` and runs the packaged
-demo container. Running `python3 tests/test_native_sim.py --all` locally
-compares all four `hello_world` and CoreMark cases (`bram` and `ddr`) directly
-against live unseeded cocotb runs of the same tree.
+Full CI runs include `test-native` and `test-demo-image`. `test-native` compares
+BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded cocotb runs of
+the same tree. It compares total cycles, CPU UART output reconstructed from
+the cocotb Run 1 log, and CoreMark's printed tick value. `test-demo-image`
+builds and runs the packaged demo container. The full local suite adds DDR
+CoreMark and BRAM `hello_world` checkpoint replay. See
+[Verification and Portability](#verification-and-portability).
 
 Both [`tests/Makefile`](../../../tests/Makefile) (`TOPLEVEL=frost`) and
 `hw/sim/native/Makefile` (`ASSERTIONS=1`, the default) build
@@ -148,11 +145,18 @@ under `hw/sim/native/sim_build`, separate from `tests/sim_build`.
 For `hello_world`, the runner stops 10,000 drain cycles after the UART prints
 `Hello, world!`, matching the cocotb bench, and reports both the stop-marker
 cycle and the drain window in the summary. For other applications, the runner
-stops as soon as the UART prints `<<PASS>>`, exits nonzero if the UART prints
-`<<FAIL>>`, an HDL assertion fails, or HDL executes `$finish`, and stops with a
-nonzero status if `--max-cycles` is reached first (default 5,000,000 cycles; `0`
-disables the cycle limit). Applications with a custom UART completion string can
-be run through `make -C hw/sim/native` inside the `frost` image:
+stops as soon as the UART prints `<<PASS>>`. The runner exits nonzero if the
+UART prints `<<FAIL>>`, an HDL assertion fails, or HDL executes `$finish`.
+
+`--max-cycles` counts total cycles, including the cycles in a restored
+checkpoint. The default is 5,000,000 cycles, and `0` disables the limit. Use
+`--stop ""` for a limit-only run. A limit-only run or a successful checkpoint
+save with `--save-at` equal to `--max-cycles` can exit zero with `"passed": false`
+in the JSON summary. Other runs that reach the limit before the required
+marker and drain complete exit nonzero.
+
+Applications with a custom UART completion string can be run through
+`make -C hw/sim/native` inside the `frost` image.
 
 ```bash
 ./scripts/frost.py run make -C hw/sim/native run \
@@ -332,6 +336,11 @@ statically for baseline 64-bit x86 Linux hosts.
 | Activity counters (`--stats <path>`) | Once per `i_clk` cycle after reset releases, `main.cpp` adds up `cpu_ooo`'s retired-instruction, retired-branch and misprediction counts (the inputs of HPM counters 10, 3 and 4) and the reorder buffer's occupancy (`count`). These are existing RTL signals; `frost_native.vlt` makes them readable and nothing in the RTL changes for them. Every `--stats-interval` cycles (default 10,000) and when the run ends it writes one line of cumulative counts: `cycle`, `instructions`, `branches`, `mispredicts`, `rob_occupancy_sum`, `retired0`, `retired1`, `retired2` (cycles that retired zero, one, or two or more instructions), `uart_bytes`, and `final=1` on the last line. After `--restore`, `cycle` and `uart_bytes` include the saved run. Activity and region counters start at zero. For IPC after a restore, use the cycles elapsed since the checkpoint. With `--regions <file>` the same counts are also kept over one region of the run and written as `region_cycles`, `region_instructions`, `region_branches`, `region_mispredicts`, `region_rob_occupancy_sum` and `region_retired0` to `region_retired2`, together with `rob_depth` (the reorder buffer's size). The file holds `start <pc>` (counting begins after the cycle in which that PC retires), `end <pc>` (the cycle in which that PC retires is the last one counted; a start and an end that retire in the same cycle bound an empty region), `skip <lo> <hi>` (cycles that end in the retirement of an instruction in the range are left out, the stall before an instruction being charged to it) and `rob_depth <N>`. `frost_native.vlt` also exposes the reorder buffer's head PCs for this (sampled one clock before the registered retirement count they are charged to, so the width, the branch events and the PCs that select the region all come from the same retirement; when the two instructions of a pair fall on different sides of a skipped range, two branch events count one and a single event goes with the first); the program and its timing are not touched. [`demo/make_regions.py`](../../../demo/make_regions.py) writes the file from a program's ELF symbols at image build. The demonstration image's `frost-show` reads these lines for its status line and closing table. |
 | Checkpoints (`SAVABLE=1`) | Building with `SAVABLE=1` enables `--save <path>`, `--save-at <cycle>`, and `--restore <path>`. A checkpoint stores the cycle count, simulation time, stop-marker state, accumulated UART bytes, and the serialized `Vtop` model (including BRAM and behavioral AXI memory contents). `--restore <path>` resumes simulation from that cycle without needing `.mem` files on disk. If `--save-at <cycle>` is not reached before simulation stops, `frost-native` exits nonzero. |
 
+The optional ROB retirement log records commit diagnostics. On restore, the
+runner opens fresh `--retire-trace` and `--stats` files, truncating existing
+files at those paths. Standard output shows only newly emitted UART bytes.
+The `--uart-out` file includes the saved UART prefix followed by the new bytes.
+
 Save the checkpoint under the mounted build directory so it is available to
 the restore command in a separate container.
 
@@ -353,35 +362,33 @@ the restore command in a separate container.
 parameters and differs from `tests/Makefile`'s Verilator flags only by the
 documented native runner options, exercises RTL assertion, reset-arming, HDL
 `$finish`, split success and failure markers, and UART ordering through a
-delayed container log relay, and provides two simulation modes
-with no stored cycle counts, tick counts, or output hashes:
+delayed container log relay. Both comparison modes use live, unseeded cocotb
+runs of the same tree. They compare total cycles (including any drain), the
+length and SHA-256 of CPU UART output reconstructed from the cocotb Run 1
+log, and CoreMark's printed tick value. They check native summary fields and
+workload pass conditions, including the `Frost: Hello, world!` banner and
+CoreMark's validated 2K performance report with the five expected CRCs,
+`<<PASS>>`, and a positive tick count. Both modes also use a synthetic
+`SAVABLE=1` run to verify that a `<<FAIL>>` marker split across save and restore
+fails the resumed run.
 
-- **CI mode (`--ci`, run by `test-native` in
-  [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml)):** runs live
-  unseeded cocotb simulations of BRAM and DDR `hello_world` and BRAM `coremark`,
-  builds the checked 4-thread portable static binary (`ASSERTIONS=1 SAVABLE=0
-  PORTABLE=1 STATIC_RUNTIME=1`, or 1 thread when fewer than 4 CPUs are
-  available), checks `readelf -d`, verifies cycle-for-cycle, tick-for-tick, and
-  byte-for-byte UART equality between the native runner and those three live
-  cocotb runs alongside each program's own pass conditions (`Frost: Hello,
-  world!`; CoreMark's `2K performance run` banner, all five CRC lines, `"Correct
-  operation validated."`, `<<PASS>>`, and a present non-zero tick count) and
-  summary invariants, and exercises `demo/run_demo.sh` (`--app hello_world`).
-  Alongside `test-native`, `test-demo-image` builds `demo/Dockerfile` into
-  `frost-demo:local` and runs the quick demonstration (`--quick`, checking
-  its self-check sentences), the unfiltered two-program run (`--raw`, with
-  CoreMark's CRC lines) and a single-application invocation (`--threads 1
-  --app hello_world`). Neither CI job runs DDR `coremark` or `SAVABLE=1` checkpoints.
+- **CI mode (`--ci`)** runs in `test-native` on full CI runs. It compares BRAM
+  and DDR `hello_world` and BRAM `coremark` with the checked 4-thread portable
+  static binary (`ASSERTIONS=1 SAVABLE=0 PORTABLE=1 STATIC_RUNTIME=1`, or 1
+  thread when fewer than 4 CPUs are available), checks `readelf -d`, and
+  exercises `demo/run_demo.sh` (`--app hello_world`). On the same full runs,
+  `test-demo-image` builds `demo/Dockerfile` into `frost-demo:local` and runs
+  the quick demonstration (`--quick`, checking its self-check sentences),
+  the unfiltered two-program run (`--raw`, with CoreMark's CRC lines) and a
+  single-application invocation (`--threads 1 --app hello_world`). See
+  [the CI workflow](../../../.github/workflows/ci.yml).
 - **Full comparison mode (`--all`, the CLI default and the `slow` pytest
-  target):** runs live unseeded cocotb simulations of `hello_world` and
-  `coremark` in both `bram` and `ddr`, builds the checked native runner,
-  verifies cycle-for-cycle, tick-for-tick, and byte-for-byte UART equality
-  against those four live cocotb runs alongside the program and summary
-  invariants, and verifies `SAVABLE=1` mid-execution and mid-drain checkpoint
-  save and restore against the live BRAM `hello_world` run:
+  target)** uses the checked native runner for `hello_world` and `coremark`
+  in both `bram` and `ddr`. It verifies `SAVABLE=1` mid-execution and mid-drain
+  checkpoint replay against the live BRAM `hello_world` run.
 
 ```bash
-./scripts/frost.py run python3 tests/test_native_sim.py --all
+./scripts/frost.py run python3 -m tests.test_native_sim --all
 ```
 
 Portability scope:
