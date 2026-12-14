@@ -334,12 +334,44 @@ statically for baseline 64-bit x86 Linux hosts.
 | Assertions (`ASSERTIONS=1`) | Default for `hw/sim/native/Makefile`, `./scripts/frost.py native`, `demo/Dockerfile`, and `tests/test_native_sim.py`. Verilator compiles immediate and concurrent SystemVerilog assertions (`--assert +define+FROST_SIM_ASSERTIONS`) and links [`hw/sim/sim_assertions.cpp`](../sim_assertions.cpp), matching `tests/Makefile` (`TOPLEVEL=frost`). `main.cpp` starts every run with `VerilatedContext::assertOn(false)` before model construction and time-zero evaluation so uninitialized state during cold reset cannot trip assertions, and calls `frost_sim_assertions_enable()` after rising edge 17 of `i_clk`, two edges before it raises `i_rst_n`. Pass `--no-assert` or `+verilator+noassert` to keep runtime assertions disabled in a checked build; in an `ASSERTIONS=0` build, assertions are neither compiled nor enabled. |
 | Retirement trace | Outside synthesis and when `FROST_NO_RETIRE_TRACE` is undefined, `reorder_buffer.sv` opens `retire_trace.log` in an `initial` block and calls `$fwrite(retire_trace_fd, ...)` on each retired instruction. `main.cpp` constructs the model inside a private temporary staging directory, closes `retire_trace_fd` and sets it to `0` before cycle 0 (for descriptor `0`, Verilator discards `$fwrite` output without writing a file), and removes the temporary directory. No `retire_trace.log` is written unless `--retire-trace <path>` is passed; when combined with `--restore`, the trace file is opened after checkpoint deserialization. |
 | Activity counters (`--stats <path>`) | Once per `i_clk` cycle after reset releases, `main.cpp` adds up `cpu_ooo`'s retired-instruction, retired-branch and misprediction counts (the inputs of HPM counters 10, 3 and 4) and the reorder buffer's occupancy (`count`). These are existing RTL signals; `frost_native.vlt` makes them readable and nothing in the RTL changes for them. Every `--stats-interval` cycles (default 10,000) and when the run ends it writes one line of cumulative counts: `cycle`, `instructions`, `branches`, `mispredicts`, `rob_occupancy_sum`, `retired0`, `retired1`, `retired2` (cycles that retired zero, one, or two or more instructions), `uart_bytes`, and `final=1` on the last line. After `--restore`, `cycle` and `uart_bytes` include the saved run. Activity and region counters start at zero. For IPC after a restore, use the cycles elapsed since the checkpoint. With `--regions <file>` the same counts are also kept over one region of the run and written as `region_cycles`, `region_instructions`, `region_branches`, `region_mispredicts`, `region_rob_occupancy_sum` and `region_retired0` to `region_retired2`, together with `rob_depth` (the reorder buffer's size). The file holds `start <pc>` (counting begins after the cycle in which that PC retires), `end <pc>` (the cycle in which that PC retires is the last one counted; a start and an end that retire in the same cycle bound an empty region), `skip <lo> <hi>` (cycles that end in the retirement of an instruction in the range are left out, the stall before an instruction being charged to it) and `rob_depth <N>`. `frost_native.vlt` also exposes the reorder buffer's head PCs for this (sampled one clock before the registered retirement count they are charged to, so the width, the branch events and the PCs that select the region all come from the same retirement; when the two instructions of a pair fall on different sides of a skipped range, two branch events count one and a single event goes with the first); the program and its timing are not touched. [`demo/make_regions.py`](../../../demo/make_regions.py) writes the file from a program's ELF symbols at image build. The demonstration image's `frost-show` reads these lines for its status line and closing table. |
-| Checkpoints (`SAVABLE=1`) | Building with `SAVABLE=1` enables `--save <path>`, `--save-at <cycle>`, and `--restore <path>`. A checkpoint stores the cycle count, simulation time, stop-marker state, accumulated UART bytes, and the serialized `Vtop` model (including BRAM and behavioral AXI memory contents). `--restore <path>` resumes simulation from that cycle without needing `.mem` files on disk. If `--save-at <cycle>` is not reached before simulation stops, `frost-native` exits nonzero. |
+| Checkpoints (`SAVABLE=1`) | Enables `--save <path>`, `--save-at <cycle>` and `--restore <path>`. The checkpoint includes the serialized Verilator model, BRAM and behavioral AXI memory, the UART prefix and the stop request with its end edge. Savable builds use OpenSSL libcrypto for SHA-256 and Linux `/proc/self/exe` for executable identity. |
 
-The optional ROB retirement log records commit diagnostics. On restore, the
-runner opens fresh `--retire-trace` and `--stats` files, truncating existing
-files at those paths. Standard output shows only newly emitted UART bytes.
-The `--uart-out` file includes the saved UART prefix followed by the new bytes.
+### Restoring a checkpoint
+
+Reuse the **same executable**, thread count, NUMA settings, assertion options
+and ordered plusargs. The runner checks the format version, file integrity,
+executable, build-time source and configuration digests, assertion state and
+falling-edge time before resuming. Older checkpoints are incompatible. Use
+trusted files only. A checksum detects corruption but does not prove authorship.
+
+The checkpoint records the SHA-256 of each original image. On restore,
+`--mem-dir` verifies all three files against those digests. Omit it to run
+without image files. In either case, initialization uses placeholders so that
+only the checkpoint supplies the restored memory. Allow temporary space for a
+private copy of the checkpoint.
+
+- Keep both `--stop` and `--drain` unchanged to continue an unfinished drain
+  from the saved marker edge. Replaying an already completed stop exits nonzero.
+  Changing either option requires a match ending on a newly emitted byte.
+  A marker can straddle the cut, and `<<FAIL>>` always takes precedence.
+- `--max-cycles` and `--save-at` count from reset, including the saved cycles.
+  Missing a save target or timing out before the required marker and drain
+  finish causes a nonzero exit. With `--stop ""` or a successful cut where
+  `--save-at` equals `--max-cycles`, an incomplete run can exit zero. Its JSON
+  `passed` and `failed` are both false.
+- With `--save`, omitting `--save-at` or setting it to zero saves at a clean
+  stop, including a diagnostic run with `--stop ""`. A missing marker, an
+  unfinished drain or a failed CoreMark validation leaves the destination
+  unchanged. Each save writes a unique temporary file in the destination
+  directory and renames it into place when complete.
+- `--uart-out` includes the saved prefix followed by newly emitted UART bytes.
+  Standard output shows only the new bytes. Use fresh `--retire-trace` and
+  `--stats` paths. The runner truncates existing files at those paths on
+  restore and starts recording again from the checkpoint.
+- A checked result requires `passed`, positive `advanced_cycles`, armed
+  assertions and `unchecked_prefix=false`. Resuming a prefix that ran past
+  the arming boundary without checks requires the same disabled settings and
+  reports `unchecked_prefix=true`.
 
 Save the checkpoint under the mounted build directory so it is available to
 the restore command in a separate container.
@@ -360,17 +392,19 @@ the restore command in a separate container.
 [`tests/test_native_sim.py`](../../../tests/test_native_sim.py) checks that
 `hw/sim/native/Makefile` matches `tests/Makefile`'s `frost` top-level
 parameters and differs from `tests/Makefile`'s Verilator flags only by the
-documented native runner options, exercises RTL assertion, reset-arming, HDL
-`$finish`, split success and failure markers, and UART ordering through a
-delayed container log relay. Both comparison modes use live, unseeded cocotb
-runs of the same tree. They compare total cycles (including any drain), the
-length and SHA-256 of CPU UART output reconstructed from the cocotb Run 1
-log, and CoreMark's printed tick value. They check native summary fields and
-workload pass conditions, including the `Frost: Hello, world!` banner and
-CoreMark's validated 2K performance report with the five expected CRCs,
-`<<PASS>>`, and a positive tick count. Both modes also use a synthetic
-`SAVABLE=1` run to verify that a `<<FAIL>>` marker split across save and restore
-fails the resumed run.
+documented native runner options. A scripted test exercises assertion arming,
+HDL `$finish`, split markers, changed stops, stop and drain timeouts, failed
+saves, incompatible checkpoints and UART ordering through a delayed container
+log relay. That test runs in both comparison modes, including a synthetic
+`SAVABLE=1` run that must fail when a `<<FAIL>>` marker spans save and restore.
+
+Both comparison modes use live, unseeded cocotb runs of the same tree as their
+reference. They compare total cycles (including any drain), the length and
+SHA-256 of CPU UART output reconstructed from the cocotb Run 1 log, and
+CoreMark's printed tick value. They check native summary fields, the
+`Frost: Hello, world!` banner and the CoreMark 2K performance report, which
+must include `Correct operation validated.`, all five expected CRCs,
+`<<PASS>>`, and a positive tick count.
 
 - **CI mode (`--ci`)** runs in `test-native` on full CI runs. It compares BRAM
   and DDR `hello_world` and BRAM `coremark` with the checked 4-thread portable

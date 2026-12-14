@@ -222,7 +222,7 @@ class ModuleSource:
         namespace = {"__builtins__": builtins, **(constructors or {})}
         try:
             code = compile(ast.Expression(node.value), str(self.path), "eval")
-            return eval(code, namespace)  # noqa: S307
+            return eval(code, namespace)
         except Exception as error:
             raise ReuseKeyError(f"{self.path.name}: {name} is not a literal") from error
 
@@ -738,6 +738,11 @@ def selection_universe(root: Path, tools_id: str, expression: str) -> str:
     )
 
 
+def roster_digest(nodes: list[str]) -> str:
+    """Fingerprint a complete collection independent of collection order."""
+    return canonical_digest({"count": len(nodes), "nodes": sorted(nodes)})
+
+
 def parse_collection(text: str) -> list[str]:
     """Return the node ids of `pytest --collect-only -q` output, checked."""
     nodes = [line.strip() for line in text.splitlines() if "::" in line]
@@ -747,7 +752,12 @@ def parse_collection(text: str) -> list[str]:
         text,
         re.M,
     )
-    if match is None or int(match.group(1)) != len(nodes) or not nodes:
+    if (
+        match is None
+        or int(match.group(1)) != len(nodes)
+        or not nodes
+        or len(nodes) != len(set(nodes))
+    ):
         raise ValueError("collection output does not match its own count")
     return nodes
 
@@ -779,7 +789,12 @@ def command_formal_record(arguments: argparse.Namespace) -> int:
         Path(arguments.root), arguments.tools_id, arguments.expression
     )
     directory.mkdir(parents=True, exist_ok=True)
-    record = {"schema": SCHEMA, "universe": universe, "nodes": nodes}
+    record = {
+        "schema": SCHEMA,
+        "universe": universe,
+        "nodes": nodes,
+        "roster": roster_digest(nodes),
+    }
     (directory / RECORD_NAME).write_text(json.dumps(record, indent=1) + "\n")
     print(f"Recorded {len(nodes)} selected tests")
     return 0
@@ -799,13 +814,23 @@ def plan_reason(
         return "no selection record", keys, decisions
     if record.get("universe") != selection_universe(root, reuse.tools_id, expression):
         return "the selection inputs changed", keys, decisions
+    nodes = record.get("nodes")
+    if (
+        not isinstance(nodes, list)
+        or not nodes
+        or not all(isinstance(node, str) and node for node in nodes)
+        or len(nodes) != len(set(nodes))
+        or roster_digest(nodes) != record.get("roster")
+        or record["roster"] != os.environ.get("FROST_REUSE_EXPECTED_ROSTER")
+    ):
+        return "incomplete or changed formal selection", keys, decisions
     try:
         registry = FormalRegistry(root)
     except ReuseKeyError as error:
         return str(error), keys, decisions
     cache = FileCache()
     reason = ""
-    for node in record["nodes"]:
+    for node in nodes:
         match = FORMAL_NODE.match(node)
         if match is None or match.group(1) not in registry.tasks:
             return f"{node} always runs", keys, decisions

@@ -377,3 +377,29 @@ def run_shard(
     ]
     if failed:
         raise RuntimeError("frontend equivalence failed: " + ", ".join(failed))
+
+
+def verify_shard_evidence(directory: Path, shard: dict[str, Any]) -> None:
+    """Reconcile the exported results, resource record and individual receipts."""
+    work = directory / shard["view"]
+    selected = shard["cases"]
+    results = json.loads((work / "results.json").read_text())
+    resources = json.loads((work / "resources.json").read_text())
+    receipts = work / "receipts"
+    if (
+        not selected
+        or sorted(r["id"] for r in results) != sorted(selected)
+        or any(r["status"] != "pass" for r in results)
+        or resources["workers"] != shard["workers"]
+        or resources["planned_memory_bytes"] != shard["memory_bytes"]
+        or sorted(path.stem for path in receipts.glob("*.json")) != sorted(selected)
+    ):
+        raise ValueError("Incomplete frontend shard evidence")
+    for ident in selected:
+        receipt = json.loads((receipts / f"{ident}.json").read_text())
+        if (
+            len(receipt) != 1
+            or receipt[0]["id"] != ident
+            or receipt[0]["status"] != "pass"
+        ):
+            raise ValueError(f"Invalid receipt for {ident}")
