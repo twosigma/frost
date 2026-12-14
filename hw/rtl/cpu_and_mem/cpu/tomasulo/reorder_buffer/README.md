@@ -212,8 +212,10 @@ When both slots write the same register, slot 2 holds the newer value. The
 register files (two write ports merged by an LVT) give its write priority.
 The RAT cannot still map the register to slot 1, because slot 2 renamed it
 later, so only slot 2's commit can clear the mapping, and only if nothing
-younger has renamed the register since. The store queue has a second commit
-port for slot 2, which retires only plain stores.
+younger has renamed the register since.
+
+The store queue's second commit port accepts a plain store, `cbo.zero`, or a
+Zicbom operation marked done in the ROB. SCs and AMOs retire alone.
 
 ### Commit buses
 

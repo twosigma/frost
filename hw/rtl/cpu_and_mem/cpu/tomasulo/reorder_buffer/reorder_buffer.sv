@@ -18,8 +18,8 @@
  * Reorder buffer: 32 entries shared by integer and FP instructions, allocated
  * and retired up to two per cycle in program order. An entry's index is its
  * ROB tag. Entries complete at allocation (JAL, FENCE, FENCE.I, WFI, xRET), on
- * either CDB lane, on a branch update, or, for plain stores, on the
- * store-completion port. rob_serializer holds the following at the head:
+ * either CDB lane, on a branch update, or on the direct store-completion
+ * port. rob_serializer holds the following at the head:
  *   - CSR: raises o_csr_start and retires on i_csr_done. A translation CSR
  *     retires in a later cycle, once committed stores have drained, and ends
  *     in a full flush. The CSR file reads and writes the register the cycle
@@ -90,8 +90,8 @@ module reorder_buffer #(
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_cdb_match_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_cdb_match_tag_2,
 
-    // Direct non-CDB completion for plain stores. Stores do not need wakeup or
-    // a CDB value broadcast; the ROB only needs to know the entry is done.
+    // Direct ROB completion for stores that complete at issue, including
+    // permitted Zicbom operations. The tag identifies the entry to mark done.
     input logic                                        i_store_complete_valid,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_store_complete_tag,
 
@@ -2197,7 +2197,7 @@ module reorder_buffer #(
     end
 
     // ---------------------------------------------------------------------
-    // Direct store completion (mark plain store entry done)
+    // Mark the entry done on direct store completion
     // ---------------------------------------------------------------------
     if (i_store_complete_valid && !i_flush_all && rob_valid[i_store_complete_tag]) begin
       f_done_next[i_store_complete_tag] = 1'b1;
