@@ -24,10 +24,40 @@
 #include "string.h"
 #include "uart.h"
 
+#ifdef UART_ECHO_RX_TEST
+#include "csr.h"
+
+/* Let the serial stimulus finish before inspecting and draining the FIFO.
+ * The bench observes the register reads and the raw interrupt level.
+ */
+static void probe_receive(void)
+{
+    volatile uint32_t *const ns = (volatile uint32_t *) 0x40001000u;
+    csr_clear(mstatus, MSTATUS_MIE);
+    ns[3] = 3; /* 8N1, DLAB clear */
+    ns[2] = 1; /* FIFO enabled */
+    ns[1] = 1; /* Received data available */
+    /* The runner sets this interval in SoC timer ticks. */
+    uint64_t start = rdtime64();
+    while (rdtime64() - start < UART_ECHO_RX_WAIT_TICKS) {
+    }
+    uint32_t lsr = ns[5];
+    (void) ns[2]; /* IIR before RBR */
+    if (lsr & 1u)
+        (void) ns[0];
+    (void) ns[5];
+    (void) ns[2];
+    ns[1] = 0;
+}
+#endif
+
 int main(void)
 {
     char line_buffer[128];
 
+#ifdef UART_ECHO_RX_TEST
+    probe_receive();
+#endif
     uart_puts("\n");
     uart_puts("========================================\n");
     uart_puts("  FROST RISC-V UART Echo Demo\n");

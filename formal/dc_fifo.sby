@@ -10,7 +10,7 @@ prove: depth 3
 prove_margin2: mode prove
 prove_margin2: depth 3
 cover: mode cover
-cover: depth 112
+cover: depth 128
 
 [engines]
 smtbmc boolector

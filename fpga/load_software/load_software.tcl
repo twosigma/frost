@@ -47,13 +47,13 @@ set coremark_pro_apps [list coremark_pro_core coremark_pro_cjpeg \
 set valid_apps [list bootrom amo_irq_torture asid_test bpred_probe bpred_trap_pair_test branch_pred_test c_ext_test cbo_mgmt_test call_stress cf_ext_test copy_pair coremark \
                      {*}$coremark_pro_apps csr_test imsic_csr_test imsic_msi_test imsic_aplic_coexist_test debug_target ddr_atomic_test ddr_bench ddr_exec_test ddr_heap_test \
                      ddr_smc_test ddr_test dma_torture dram_timing fencei_jit_bench fplat_probe freertos_demo fpu_assembly_test fpu_test full_line_test \
-                     hello_world isa_test itlb_test l1i_set_test l2_capacity_chase linux_irq_active_ddr_test linux_boot linux_irq_ddr_test linux_irq_stack_slot_test lq_stale_slot_probe memerr_readback \
+                     hello_world isa_test itlb_test l1i_set_test l2_capacity_chase linux_irq_active_ddr_test linux_boot linux_irq_ddr_test linux_irq_stack_slot_test lq_stale_slot_probe memerr_readback x3_ue_each_ddr_read \
                      memory_test misaligned_test mispen_probe sysreset_test nic_bench nic_cmo_loopback nic_echo nic_loopback odd_halfword_pred_test opensbi_smoke packet_parser pd_itt_slot2 pde_return_hazard perf_off_test pma_fault_test print_clock_speed ptw_coherence_test ras_stress_test ras_test \
                      smc_predict_test smode_test spanning_test sprintf_test sscofpmf_test store_fill_bench strings_test sum_toggle_test svpbmt_cmo_test tick_torture tomasulo_perf \
                      tomasulo_test uart_echo umode_test vec_arith_test vec_crypto_exec_test vec_ff_test vec_fp_test \
                      vec_index_test vec_integer_test vec_mem_reserved_forms_test vec_mem_source_eew_test vec_mem_test vec_order_test vec_segment_test \
                      vec_source_eew_test vec_state_test vec_stride_test vec_vsetvl_test vec_vstart_reload_test \
-                     vec_vtype_handoff_test vm_test x3_ue_each_ddr_read]
+                     vec_vtype_handoff_test vm_test]
 
 if { [lsearch -exact $valid_apps $software_application_name] == -1 } {
     puts "Error: Invalid software app '$software_application_name'"
@@ -174,7 +174,12 @@ puts $axi_report
 
 set bram_base_address 0x00000000
 set ddr_text_file ${project_root}/sw/apps/${firmware_application_name}/sw_ddr.txt
-if {$has_ddr && [file exists $ddr_text_file] && [file size $ddr_text_file] > 12 && $ddr_axi eq ""} {
+if {$has_ddr && (![file isfile $ddr_text_file] || ![file readable $ddr_text_file])} {
+    error "Missing or unreadable DDR image: $ddr_text_file"
+}
+# The build emits an empty file for no payload. Even one word needs a write.
+set load_ddr [expr {$has_ddr && [file size $ddr_text_file] > 0}]
+if {$load_ddr && $ddr_axi eq ""} {
     error "The software has a DDR image but the DDR-loader JTAG-AXI master is missing"
 }
 
@@ -184,7 +189,7 @@ if {$has_ddr && [file exists $ddr_text_file] && [file size $ddr_text_file] > 12 
 # it with BRAM writes and the CPU never runs a partial image. The BRAM load
 # that follows extends the reset, and reset invalidates the caches, so the new
 # program cannot hit stale lines from an earlier DDR image.
-if { $has_ddr && $ddr_axi ne "" && [file exists $ddr_text_file] && [file size $ddr_text_file] > 12 } {
+if {$load_ddr} {
     set first_word_fd [open $firmware_text_file r]
     gets $first_word_fd first_word
     close $first_word_fd

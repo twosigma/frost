@@ -6,6 +6,7 @@ and checks the corrected word returned to a third load. It saves the
 memory-error unit's `AXI_RD_ERRS` and `AXI_ERR` after each fault. It prints the
 saved results and the ECC reader's UE report after the third read so the
 console can drain after the capture interval.
+Use the standalone loader and the interactive fixture procedure below.
 
 ## Injection path
 
@@ -50,10 +51,9 @@ mode. Verify the one-shot path with a corrected-read pilot.
    `0x01030000`. Read back the pilot via the DDR master and require the original
    word, `OKAY` and a corrected-error report for that line. Reinitialize the
    fixture and repeat step 2 before preparing the three trial lines.
-4. With the CPU parked at `READY a`, prepare the lines below using the shared
-   ECC capture-order fixture's `x3_ecc_inject.tcl` helper, one `x3_inject` call
-   per line. In each call, write `FI_D0` as one 32-bit register transfer. The
-   next DDR write is an aligned INCR burst of 16 32-bit `a55aa55a` words to the
+4. With the CPU parked at `READY a`, prepare the lines below. For each line,
+   write `FI_D0` as one 32-bit register transfer. The next DDR write is an
+   aligned INCR burst of 16 32-bit `a55aa55a` words to the
    given offset. Wait for completion before arming the next mask. Keep
    `FI_D1` and `FI_ECC` zero. The first reads of these lines are the CPU's
    trial loads.

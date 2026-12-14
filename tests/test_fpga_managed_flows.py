@@ -495,7 +495,11 @@ def test_debug_profile_emits_dwarf_and_validates_settings(
 
 
 def minimal_debug_elf(
-    *, main: bool = True, writable_ddr: bool = False, entry: int = 0
+    *,
+    main: bool = True,
+    writable_ddr: bool = False,
+    entry: int = 0,
+    ddr_address: int = 0x80000000,
 ) -> bytes:
     """Build a minimal RISC-V ELF for the start-strategy and malformed-ELF tests."""
     definitions = [
@@ -515,7 +519,7 @@ def minimal_debug_elf(
         ),
     ]
     if writable_ddr:
-        definitions.append((".ddr_data", 1, 3, 0x80000000, b"data", 0, 0))
+        definitions.append((".ddr_data", 1, 3, ddr_address, b"data", 0, 0))
     names = b"\0"
     for definition in definitions[1:]:
         names += definition[0].encode() + b"\0"
@@ -687,8 +691,13 @@ def test_config_hash_binds_build_before_cable(
 ) -> None:
     """The config hash must match, in either letter case, before the cable is used."""
     directory = tmp_path / "sw/apps/hello_world"
-    write_prebuilt(directory, minimal_debug_elf())
-    descriptor = loader.validate_prebuilt_app(directory, 161132812, "bram", True)
+    write_prebuilt(
+        directory, minimal_debug_elf(), CFLAGS="-DFROST_DDR_CAPACITY_LOG2_BYTES=30"
+    )
+    descriptor = loader.validate_prebuilt_app(
+        directory, 161_132_812, "bram", True, ddr_bytes=1 << 30
+    )
+    monkeypatch.setattr(loader, "board_ddr_bytes", lambda board: 1 << 30)
     monkeypatch.setattr(loader, "PROJECT_ROOT", tmp_path)
     monkeypatch.setenv("FROST_CPU_CLK_HZ", "161132812")
     monkeypatch.delenv("MEM_CONFIG", raising=False)
@@ -998,15 +1007,18 @@ source $actual_script
 
 
 @pytest.mark.parametrize("failure", [False, True])
-def test_tcl_loader_transfer_and_cleanup(tmp_path: Path, failure: bool) -> None:
+@pytest.mark.parametrize("ddr_words", [0, 1, 2])
+def test_tcl_loader_transfer_and_cleanup(
+    tmp_path: Path, failure: bool, ddr_words: int
+) -> None:
     """load_software.tcl loads BRAM and DDR and disconnects, pass or fail.
 
     Stub Vivado commands stand in for the hardware manager and AXI transactions.
     """
     app_dir = tmp_path / "sw/apps/debug_target"
     app_dir.mkdir(parents=True)
-    for name in ("sw.txt", "sw_ddr.txt"):
-        (app_dir / name).write_text("00000013\n00000013\n")
+    (app_dir / "sw.txt").write_text("00000013\n")
+    (app_dir / "sw_ddr.txt").write_text("00000013\n" * ddr_words)
     harness = tmp_path / "mock-load.tcl"
     harness.write_text("""
 set actual_script [lindex $argv 0]
@@ -1067,6 +1079,10 @@ source $actual_script
     assert "CONNECT:-url 127.0.0.1:3219" in result.stdout
     assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
     assert ("FROST_LOAD_COMPLETE" in result.stdout) is not failure
+    if not failure:
+        assert ("words into DDR" in result.stdout) == bool(ddr_words)
+        if ddr_words:
+            assert f"Loaded {ddr_words} DDR words" in result.stdout
 
 
 # --- DDR4 ECC state ----------------------------------------------------------
@@ -3310,3 +3326,76 @@ def test_vcu118_bitstream_metadata_and_dtb_verification(
             ["load_software.py", "vcu118", "linux_boot", "--vector", "--build-only"],
         )
         loader.main()
+
+
+def test_standalone_asm_prebuilt_has_no_capacity_cflag(tmp_path: Path) -> None:
+    """Raw assembly uses ASM_FLAGS and defines _start directly."""
+    app = tmp_path / "c_ext_test"
+    write_prebuilt(
+        app,
+        minimal_debug_elf(main=False),
+        ASM_SRC="c_ext_test.S",
+        ASM_FLAGS="-march=rv64gc -mabi=lp64d",
+        BOOT_CFLAGS="-nostdlib",
+    )
+    result = loader.validate_prebuilt_app(
+        app, 161_132_812, "bram", True, ddr_bytes=loader.board_ddr_bytes("x3")
+    )
+    assert result["startStrategy"] == "reset"
+
+
+def test_common_prebuilt_requires_cflags(tmp_path: Path) -> None:
+    """A truncated common.mk stamp must still fail the board check."""
+    app = tmp_path / "hello_world"
+    write_prebuilt(app, minimal_debug_elf(), SRC_C="main.c")
+    with pytest.raises(ValueError, match="DDR capacity"):
+        loader.validate_prebuilt_app(
+            app, 161_132_812, "bram", True, ddr_bytes=loader.board_ddr_bytes("x3")
+        )
+
+
+@pytest.mark.parametrize("bits", [None, 30, 31, 32])
+def test_prebuilt_checks_board_aperture_and_initialized_ddr(
+    tmp_path: Path, bits: int | None
+) -> None:
+    """Even a single initialized DDR word must reach the matching board."""
+    app = tmp_path / "pma_fault_test"
+    flags = f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}" if bits else ""
+    write_prebuilt(app, minimal_debug_elf(writable_ddr=True), CFLAGS=flags)
+
+    def validate() -> None:
+        loader.validate_prebuilt_app(
+            app, 161_132_812, "bram", True, ddr_bytes=loader.board_ddr_bytes("x3")
+        )
+
+    if bits != 30:
+        with pytest.raises(ValueError, match="DDR capacity"):
+            validate()
+    else:
+        validate()
+        (app / "sw_ddr.txt").write_text("")
+        with pytest.raises(ValueError, match="sw_ddr.txt is empty"):
+            validate()
+
+
+@pytest.mark.parametrize("app", ["linux_boot", "opensbi_smoke"])
+def test_composite_build_reports_no_single_elf(
+    app: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The composite recipes have no single application ELF."""
+    monkeypatch.setattr(sys, "argv", ["load_software.py", "x3", app, "--build-only"])
+    monkeypatch.setattr(loader, "_linux_boot_preflight", lambda: None)
+    monkeypatch.setattr(loader, "compile_app_for_board", lambda *a, **kw: True)
+    loader.main()
+    output = capsys.readouterr().out
+    assert "FROST_BUILD_COMPLETE" in output
+    assert "FROST_ELF=" not in output
+
+
+def test_upper_vcu118_ddr_needs_an_image() -> None:
+    """The second GiB of VCU118 DDR needs the same checks as the first."""
+    elf = minimal_debug_elf(writable_ddr=True, ddr_address=0xC0000000)
+    with pytest.raises(ValueError, match="sw_ddr.txt is empty"):
+        loader.inspect_debug_elf(
+            elf, True, empty_ddr=True, ddr_bytes=loader.board_ddr_bytes("vcu118")
+        )

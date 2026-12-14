@@ -113,6 +113,12 @@ static void test_memmove(void)
 
     char buf[32];
 
+    char other[8] = "seven";
+    memmove(buf, other, sizeof(other));
+    memset(other, 0, sizeof(other));
+    memmove(other, buf, sizeof(other));
+    check("distinct objects both directions", strcmp(other, "seven") == 0);
+
     /* Non-overlapping copy must match memcpy. */
     memset(buf, 0, sizeof(buf));
     memcpy(buf, "Hello, World!", 14);
@@ -305,6 +311,8 @@ static void test_strchr(void)
     check("not found", strchr(str, 'z') == NULL);
     check("not found empty", strchr("", 'a') == NULL);
 
+    const char *empty = "";
+    check("narrow to null", strchr(str, 256) == str + 13 && strchr(empty, 256) == empty);
     /* Find null terminator */
     check("find null", strchr(str, '\0') == str + 13);
 }
