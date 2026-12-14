@@ -114,3 +114,44 @@ def test_torture_fails_without_the_submodule_or_without_tests(
     (tmp_path / "tests").mkdir()
     status, output = _run(monkeypatch, capsys, test_riscv_torture, *arguments)
     assert status == 1 and "no riscv-torture test ran" in output
+
+
+def test_populated_sibling_cannot_mask_missing_suite(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The CLI checks every requested extension, suite and benchmark separately."""
+    monkeypatch.setattr(suite_guard, "missing_checkout", lambda *args: None)
+    monkeypatch.setattr(test_arch_compliance, "SUITE_ROOT", tmp_path)
+    monkeypatch.setattr(
+        test_arch_compliance,
+        "run_extension_tests",
+        lambda ext, **kw: (
+            [test_arch_compliance.TestResult("add", ext, "PASS")] if ext == "I" else []
+        ),
+    )
+    status, out = _run(
+        monkeypatch, capsys, test_arch_compliance, "--extensions", "I", "CMO"
+    )
+    assert status == 1 and "no riscv-arch-test test ran for CMO" in out
+    monkeypatch.setattr(
+        test_riscv_tests,
+        "run_suite_tests",
+        lambda suite, *args, **kw: (
+            [test_riscv_tests.TestResult("add", suite, "PASS")]
+            if suite == "rv64ui"
+            else []
+        ),
+    )
+    status, out = _run(
+        monkeypatch, capsys, test_riscv_tests, "--suites", "rv64ui", "rv64uc"
+    )
+    assert status == 1 and "no riscv-tests test ran for suite rv64uc" in out
+    monkeypatch.setattr(
+        test_riscv_tests,
+        "run_benchmark_tests",
+        lambda *args: [test_riscv_tests.TestResult("median", "benchmarks", "PASS")],
+    )
+    status, out = _run(
+        monkeypatch, capsys, test_riscv_tests, "--benchmarks", "median", "spmv"
+    )
+    assert status == 1 and "spmv" in out

@@ -20,6 +20,7 @@
  * The M handler records mcause and MPP, then returns to an mscratch
  * continuation. The S handler records scause, sepc, stval and SPP, then
  * either ecalls to M (cause 9) or clears STIE/SSIE and resumes with SRET.
+ * Case R also checks the trap state and destination for absent trigger CSRs.
  * Case V uses a separate S handler to model signal delivery, sigreturn
  * and restart at the original U-mode ecall, with timer interrupts near SRET.
  */
@@ -290,7 +291,7 @@ __attribute__((naked, aligned(4), used)) static void u_v_tramp(void)
 }
 
 /*
- * Enter privilege `mpp` (2'b01 = S, 2'b00 = U) at fn; the M handler returns
+ * Enter privilege `mpp` (2'b11 = M, 2'b01 = S, 2'b00 = U) at fn; the M handler returns
  * control to the instruction after the MRET. Returns mcause of the trap that
  * ended the case.
  */
@@ -521,6 +522,142 @@ static int report(const char *name, unsigned long got, unsigned long want)
 #define MCAUSE_INT_BIT (1ul << 63)
 #define PRIV_U 0ul
 #define PRIV_S 1ul
+#define PRIV_M 3ul
+
+static const unsigned trigger_forms[] = {1, 2, 3, 5, 6, 7};
+#define TRIGGER_CSR_FIRST 0x7a0u
+#define TRIGGER_CSR_COUNT 5u
+#define TRIGGER_PROBES_PER_CSR (4u * sizeof(trigger_forms) / sizeof(trigger_forms[0]))
+#define TRIGGER_PROBE_COUNT (TRIGGER_CSR_COUNT * TRIGGER_PROBES_PER_CSR)
+
+static volatile struct trigger_result {
+    unsigned long count, cause, epc, tval, bank, rd;
+} g_trigger_results[TRIGGER_PROBE_COUNT];
+_Static_assert(sizeof(struct trigger_result) == 48, "trigger probe assembly uses 48-byte records");
+static volatile unsigned long g_trigger_exit_pc;
+
+/* a2 points to this probe's record and a3 holds its PC. Preserve the probe's
+ * registers while recording the trap, then return to the instruction after it. */
+#define TRIGGER_TRAP(mode, bank, exit)                                                             \
+    "csrr t0, " #mode "epc\n bne t0, a3, 1f\n"                                                     \
+    "ld   t1, 0(a2)\n addi t1, t1, 1\n sd t1, 0(a2)\n"                                             \
+    "csrr t1, " #mode "cause\n sd t1, 8(a2)\n sd t0, 16(a2)\n"                                     \
+    "csrr t1, " #mode "tval\n sd t1, 24(a2)\n"                                                     \
+    "li   t1, " #bank "\n sd t1, 32(a2)\n"                                                         \
+    "addi t0, t0, 4\n csrw " #mode "epc, t0\n " #mode "ret\n"                                      \
+    "1:\n" exit
+
+__attribute__((naked, aligned(4))) static void m_trigger_handler(void)
+{
+    __asm__ volatile(
+        TRIGGER_TRAP(m, 3, "la t1, g_trigger_exit_pc\n sd t0, 0(t1)\n j m_trap_handler\n"));
+}
+
+__attribute__((naked, aligned(4))) static void s_trigger_handler(void)
+{
+    __asm__ volatile(TRIGGER_TRAP(s, 1, "ecall\n j .\n"));
+}
+
+extern const char trigger_csr_probes[], trigger_csr_exit[];
+
+__attribute__((naked, aligned(4))) static void b_trigger_csrs(void)
+{
+    /* Each two-word entry probes a CSR and returns to the loop body. The
+     * whole table runs in one privilege before the ECALL back to the caller. */
+    __asm__ volatile(
+        "li   a1, -1\n"
+        "la   a2, g_trigger_results\n"
+        "la   a3, trigger_csr_probes\n"
+        "la   a4, 2f\n"
+        "1: li a0, 0x5a5a\n jr a3\n"
+        ".option push\n .option norvc\n .balign 4\n"
+        "trigger_csr_probes:\n"
+        ".irp csr, 0x7a0, 0x7a1, 0x7a2, 0x7a3, 0x7a4\n"
+        " .irp form, 1, 2, 3, 5, 6, 7\n"
+        "  .irp rd, 0, 10\n"
+        "   .irp src, 0, 11\n"
+        "    .word (\\csr << 20) | (\\src << 15) | (\\form << 12) | (\\rd << 7) | 0x73\n"
+        "    j 2f\n"
+        "   .endr\n"
+        "  .endr\n"
+        " .endr\n"
+        ".endr\n"
+        ".option pop\n"
+        "2: add a0, a0, zero\n sd a0, 40(a2)\n"
+        "addi a2, a2, 48\n addi a3, a3, 8\n bne a3, a4, 1b\n"
+        "trigger_csr_exit: ecall\n j .\n");
+}
+
+static int check_trigger_probe(unsigned index, unsigned long priv, unsigned deleg)
+{
+    unsigned csr = TRIGGER_CSR_FIRST + index / TRIGGER_PROBES_PER_CSR;
+    unsigned slot = index % TRIGGER_PROBES_PER_CSR;
+    unsigned rd = (slot & 2u) ? 10u : 0u;
+    unsigned src = (slot & 1u) ? 11u : 0u;
+    unsigned insn = (csr << 20) | (src << 15) | (trigger_forms[slot / 4u] << 12) | (rd << 7) | 0x73;
+    unsigned long pc = (unsigned long) trigger_csr_probes + index * 8u;
+    unsigned long bank = (deleg && priv != PRIV_M) ? PRIV_S : PRIV_M;
+    const volatile struct trigger_result *trap = &g_trigger_results[index];
+    if (trap->count == 1 && trap->cause == 2 && trap->epc == pc && trap->tval == insn &&
+        trap->bank == bank && trap->rd == 0x5a5a)
+        return 1;
+
+    uart_puts("R trigger probe insn=");
+    uart_hex(insn);
+    uart_puts(" priv=");
+    uart_hex(priv);
+    uart_puts(" medeleg[2]=");
+    uart_hex(deleg);
+    uart_puts("\r\n");
+    report("R trigger trap count", trap->count, 1);
+    report("R trigger cause", trap->cause, 2);
+    report("R trigger epc", trap->epc, pc);
+    report("R trigger tval", trap->tval, insn);
+    report("R trigger trap bank", trap->bank, bank);
+    report("R trigger destination", trap->rd, 0x5a5a);
+    return 0;
+}
+
+static int test_absent_trigger_csrs(void)
+{
+    static const unsigned privs[] = {PRIV_M, PRIV_S, PRIV_U};
+    unsigned failed[TRIGGER_CSR_COUNT] = {0};
+    int ok = 1;
+
+    set_trap_handler(&m_trigger_handler);
+    csr_write(stvec, (unsigned long) &s_trigger_handler);
+    for (unsigned deleg = 0; deleg <= 1; deleg++) {
+        csr_write(medeleg, deleg << 2);
+        for (unsigned p = 0; p < sizeof(privs) / sizeof(privs[0]); p++) {
+            for (unsigned i = 0; i < TRIGGER_PROBE_COUNT; i++)
+                g_trigger_results[i] = (struct trigger_result){0};
+            g_trigger_exit_pc = 0;
+            unsigned long priv = privs[p];
+            unsigned long expected_exit = priv == PRIV_M ? 11ul : 8ul + priv;
+            unsigned long cause = run_at_priv(&b_trigger_csrs, priv);
+            if (cause != expected_exit || g_trigger_exit_pc != (unsigned long) trigger_csr_exit ||
+                g_from_priv != priv) {
+                ok = 0;
+                report("R trigger exit cause", cause, expected_exit);
+                report("R trigger exit PC", g_trigger_exit_pc, (unsigned long) trigger_csr_exit);
+                report("R trigger exit privilege", g_from_priv, priv);
+            }
+            for (unsigned i = 0; i < TRIGGER_PROBE_COUNT; i++)
+                if (!check_trigger_probe(i, priv, deleg))
+                    failed[i / TRIGGER_PROBES_PER_CSR]++;
+        }
+    }
+    for (unsigned i = 0; i < TRIGGER_CSR_COUNT; i++) {
+        uart_puts(failed[i] ? "[FAIL] R absent trigger CSR " : "[PASS] R absent trigger CSR ");
+        uart_hex(TRIGGER_CSR_FIRST + i);
+        uart_puts("\r\n");
+        ok &= !failed[i];
+    }
+    csr_write(medeleg, 0);
+    csr_write(stvec, (unsigned long) &s_trap_handler);
+    set_trap_handler(&m_trap_handler);
+    return ok;
+}
 
 int main(void)
 {
@@ -910,6 +1047,7 @@ int main(void)
     all_ok &= report("R hpmcounter31-from-S", cause, 2u);
     cause = run_at_priv(&b_read_hpm3, PRIV_S);
     all_ok &= report("R hpmcounter3-gated-from-S", cause, 2u);
+    all_ok &= test_absent_trigger_csrs();
 
     /* R: counters 3..10 have storage and reset-disabled selectors. Machine
      * counters and selectors 11..31 read zero and ignore writes. An all-ones

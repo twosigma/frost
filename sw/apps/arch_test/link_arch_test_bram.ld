@@ -3,8 +3,9 @@
  * Code, data and the signature area all live in the 256 KiB low BRAM (95 KiB
  * ROM, the 1 KiB debug slice, 160 KiB RAM), so neither cached tier is
  * involved: this is the pure ISA-conformance tier. Data and signatures share
- * the 160 KiB RAM; a test whose image exceeds the low BRAM is covered by the
- * ddr tier (link_arch_test.ld) instead. This suite runs only in simulation.
+ * the 160 KiB RAM. Use a separate run with --mem-config ddr for images that
+ * exceed low BRAM. That tier uses link_arch_test.ld. This suite runs only in
+ * simulation.
  *
  * The .data load image sits directly after .rodata and crt0 copies it into
  * RAM. A load image that does not fit in the rest of the ROM continues across
@@ -51,7 +52,8 @@ SECTIONS
         . = ALIGN(4);
     } > RAM
 
-    .sdata : AT(LOADADDR(.data) + SIZEOF(.data)) {
+    /* Startup copies one span. Mirror any input-alignment gap in ROM. */
+    .sdata : AT(LOADADDR(.data) + (ADDR(.sdata) - ADDR(.data))) {
         *(.sdata*)
         . = ALIGN(4);
         __data_end = .;
@@ -95,3 +97,6 @@ SECTIONS
     PROVIDE(MTIMECMP_HI_ADDR = 0x4000001C);
     PROVIDE(MSIP_ADDR        = 0x40000020);
 }
+
+ASSERT(LOADADDR(.sdata) - __data_load_start == ADDR(.sdata) - __data_start,
+       "startup copy requires equal .sdata offsets")

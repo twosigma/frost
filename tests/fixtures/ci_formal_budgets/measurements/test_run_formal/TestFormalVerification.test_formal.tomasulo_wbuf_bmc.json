@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_bmc]": {
+    "seconds": 89.112,
+    "source": "local-wrapper-write-buffer"
+  }
+}

@@ -380,7 +380,8 @@ tests. Systemd must report `running`, or `degraded` with only failed
 races are logged as tolerated. Every other failed unit or result fails the
 stage. It loads the memory error driver, requires its scrub self-test and an
 accelerated RAM patrol pass with zero memory error counts, and reloads it at
-the daily default. The X3 checks require advancing CPU-visible ECC polls.
+the daily default. The X3 checks require an advancing, unsaturated
+CPU-visible ECC poll count.
 VCU118 reports the controller's ECC state separately through JTAG in the
 `ddr_ecc` stage. The patrol check allows 150 one-second waits. It then runs
 `frost_isa_probe` to check ISA discovery and register-state handling against
