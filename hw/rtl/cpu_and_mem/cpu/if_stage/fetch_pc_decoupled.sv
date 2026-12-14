@@ -293,9 +293,12 @@ module fetch_pc_decoupled #(
   assign early_even_dir     = early_even_dir_comb;
   assign early_next_realign = early_next_realign_comb;
 
-  logic f0_btb_qual;
+  // Resolve eligibility in parallel with the live BTB lookup. Keep both
+  // boundaries so the late taken bit only gates the completed qualifier
+  // before the shared PC, index and realignment selects.
+  (* keep = "true" *)logic f0_btb_qual;
   (* max_fanout = 24 *)logic use_pd_redir;
-  (* max_fanout = 24 *)logic use_f0_btb;
+  (* keep = "true", max_fanout = 24 *)logic use_f0_btb;
   assign f0_btb_qual  = !i_any_redirect && !i_f1_resteer && !i_f1_collapsed_accept &&
                         !i_span_btb_fire && i_btb_en;
   assign use_pd_redir = !trap_or_mret && !i_fence_i_flush && !i_branch_taken && i_pd_redirect;
