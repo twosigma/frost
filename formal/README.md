@@ -172,7 +172,6 @@ original single-endpoint control assertions at depth 40. The
 three-endpoint control assertions run in eleven BMC tasks at depth 40: the
 hold, complement, acquire, store, atomic and path groups, the thirteen-check
 grant control task, and four endpoint cases of Modified-line preservation.
-`coh_l1d_multi_path_bmc` checks its 76 assertions with Glucose.
 `coh_l1d_full_bmc`, `coh_l1d_withdraw_full_bmc`, `coh_l1d_zero_bmc`, and
 `coh_l1d_withdraw_zero_bmc` all run at
 depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the

@@ -17498,10 +17498,7 @@ def test_l1d_multi_partitions_complete() -> None:
             for line in parts[name]
         )
         grant = name == "coh_l1d_multi_grant_bmc"
-        engine = {
-            "coh_l1d_multi_grant_bmc": "abc dc2; bmc3 -c",
-            "coh_l1d_multi_path_bmc": "abc bmc3 -g",
-        }.get(name, "abc bmc3 -c")
+        engine = "abc dc2; bmc3 -c" if grant else "abc bmc3 -c"
         assert configs[name]["[engines]"] == [engine]
         opts = dict(line.split(maxsplit=1) for line in configs[name]["[options]"])
         assert opts["mode"] == "bmc"

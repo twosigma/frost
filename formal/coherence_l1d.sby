@@ -18,7 +18,7 @@ coh_l1d_multi_grant_ep1_bmc multi control_multi multiparts multigrant grantmodif
 coh_l1d_multi_grant_ep2_bmc multi control_multi multiparts multigrant grantmodified grant2 padded
 coh_l1d_multi_grant_ep3_bmc multi control_multi multiparts multigrant grantmodified grant3 padded
 coh_l1d_multi_acquire_bmc multi control control_multi multiparts multiacquire padded
-coh_l1d_multi_path_bmc multi control multiparts multipath padded
+coh_l1d_multi_path_bmc multi control control_multi multiparts multipath padded
 coh_l1d_conf1_stores_bmc single control control_single singleparts single_stores conf1
 coh_l1d_conf1_paths_bmc single control control_single singleparts single_paths conf1
 coh_l1d_conf1_multi_store_bmc multi control control_multi multiparts multistore padded conf1
@@ -360,8 +360,8 @@ perfretime: smtbmc boolector
 singleparts: abc bmc3
 # With zero writes and full-line stores in the model, Glucose finishes the
 # single-endpoint control BMCs in about half the default engine's time.
-# Optimize the combinational AIG before the zero, full-withdrawal and grant BMCs. The
-# transition relation, inputs, assertions and depth remain unchanged.
+# Optimize the AIG before the zero-line, full-line withdrawal and grant BMCs.
+# The rewrite preserves the transition relation, inputs, assertions and depth.
 coh_l1d_zero_bmc: abc dc2; bmc3 -g
 coh_l1d_full_bmc: abc bmc3 -g
 coh_l1d_withdraw_full_bmc: abc dc2; bmc3 -g
@@ -371,7 +371,6 @@ pdr: abc pdr
 control_multi: abc bmc3 -c
 --
 multigrant: abc dc2; bmc3 -c
-multipath: abc bmc3 -g
 control_stream: abc bmc3
 data: abc bmc3 -c
 cadical: abc bmc3 -c
