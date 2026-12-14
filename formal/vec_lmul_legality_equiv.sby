@@ -28,8 +28,10 @@ dispatch: hierarchy -top dispatch
 dispatch: script free_undefined.ys
 dispatch: prep -top dispatch
 dispatch: select -assert-none t:$assume a:init
-dispatch: select -assert-count 2 t:$check r:FLAVOR=assume %i
-dispatch: select -assert-count 6 t:$check r:FLAVOR=assert %i
+# Each of the RepairCopies (3) station bypass copies adds an initial-state
+# valid and tag assume and a valid and tag equality assert (dispatch.sv).
+dispatch: select -assert-count 8 t:$check r:FLAVOR=assume %i
+dispatch: select -assert-count 12 t:$check r:FLAVOR=assert %i
 # stage: vec_dispatch_legality's registered result is the queue head's
 # legality under the current vtype whenever it is ready, given that the
 # queue keeps an unpopped, unflushed head and the tracker keeps a known vtype
