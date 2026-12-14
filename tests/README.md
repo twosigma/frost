@@ -2072,6 +2072,13 @@ this runs in the Fast Python job and needs no vector hardware.
 The registry runs vector programs at each vector length as
 `vec_<program>_v<VLEN>`, for example
 `./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512).
+`vec_smoke` and `vec_vsetvl_test` check `vlenb` and compute expected results from
+the registered width. The smoke test permits traps only on its explicit illegal
+instructions and checks `vl`, `vtype`, `vstart` and writable destinations after
+reconfiguration. The configuration sweep checks three consecutive writebacks
+individually. Its monitor requires both immediate forms to dispatch with the
+immediate source ready while the x19 producer is done and still in the ROB.
+
 The `vec_smoke`, `vec_ldst`, `vec_string`, `vec_dot_int`, `vec_dot_fp`,
 `vec_crypto` and `vec_zvbb` bring-up programs are command-line entries. The
 complete string sweep uses the regular-CI partitions listed above; for example,
@@ -2326,13 +2333,16 @@ producers and dependent ALU/integer consumers, checking all registers after each
 burst.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
-engine while six short divides fill the vector issue queue, then issue a
-FIFO0 push or pop. Queue pressure must permit the scalar access and the
-interrupt handler to retire. A four-byte branch after the access supplies a
-stable interrupt resume PC; the handler advances past it. FIFO0 and every
-quotient element are checked. The latency monitor requires two timer traps
-in the arming cycle and first handler instruction and CSR retirement within
-256 cycles. `EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7` makes every queued divide long.
+engine while six short divides queue behind it, then issue a FIFO0 push
+or pop. Each divide consumes the previous quotient. The monitor checks all
+seven queue admissions, issues and completions per phase. It requires six
+waiting divides (the pressure threshold, with two slots reserved for the
+commit pipeline) and a busy engine at FIFO and handler retirement. A four-byte
+branch after the access supplies a stable interrupt resume PC. The handler
+advances past it. The program checks FIFO0 and every quotient element. Both
+timer traps must occur in the arming cycle, with the first handler instruction
+and CSR retiring within 256 cycles. `EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7`
+makes every queued divide long.
 CI runs VLEN 256; VLEN 128 and 512 are also registered.
 
 `vec_csr_order_test_v*` checks 29 expected results after queued saturation,

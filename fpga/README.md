@@ -92,9 +92,10 @@ share one build directory, so building another one meanwhile replaces them.
 
 The compile-time vector-width applications (`vec_crypto_exec_test`,
 `vec_fp_test`, `vec_integer_test`, `vec_source_eew_test`, `vec_state_test`,
-`vec_vstart_reload_test`, and `vec_vtype_handoff_test`) default to the vector
-width and advertisement state declared in `boards/<board>/<board>_frost.sv`
-and `boards/xilinx_frost_subsystem.sv`. Pass `--vlen` when targeting an FPGA
+`vec_vsetvl_test`, `vec_vstart_reload_test`, and `vec_vtype_handoff_test`)
+default to the vector width and advertisement state declared in
+`boards/<board>/<board>_frost.sv` and `boards/xilinx_frost_subsystem.sv`.
+Pass `--vlen` when targeting an FPGA
 image built at another width, or `--vlen 0` to build `vec_state_test` for a
 scalar core (which clears `VEC_ADVERTISE` and rejects `--vec-advertise`).
 The loader passes `-DVEC_VLEN` (and `-DVEC_ADVERTISE` for `vec_state_test`)

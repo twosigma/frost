@@ -171,6 +171,7 @@ VEC_VLEN_APPS = frozenset(
         "vec_integer_test",
         "vec_source_eew_test",
         "vec_state_test",
+        "vec_vsetvl_test",
         "vec_vstart_reload_test",
         "vec_vtype_handoff_test",
     }

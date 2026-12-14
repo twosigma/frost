@@ -74,6 +74,11 @@ expected `misa.V` bit; the simulation runner supplies it from `VECTOR` and
 and for `vec_state_test` with nonzero `VEC_VLEN`; use
 `EXTRA_CFLAGS=-DVEC_ADVERTISE=0` for an unadvertised unit.
 
+Cocotb supplies `VEC_VLEN` to `vec_smoke`, `vec_vsetvl_test` and
+`vec_device_shield_test` as an independent width expectation. The FPGA loader
+also supplies the selected width for `vec_vsetvl_test`. Direct builds without
+the macro use the runtime `vlenb`.
+
 ### Memory configuration
 
 | `MEM_CONFIG` | Linker script | Placement |
@@ -338,7 +343,7 @@ can be debugged and where each one first stops.
 | `fsbl/` | Stage-2 VCU118 flash bootloader: polls DDR4 calibration and ECC scrub, checks DRAM, and loads OpenSBI, U-Boot, and device-tree payloads from SPI NOR flash into DRAM |
 | `freertos_demo/` | FreeRTOS V11.3.2 tasks passing data through a queue and sharing the UART under a mutex, while worker tasks increment one counter with `amoadd.w` and the 1 ms tick time-slices them; a tick inside a critical section must defer its task switch |
 | `vec_state_test/` | Vector state: with `VEC_VLEN` set, `mstatus.VS` reset to Off, vector CSR and memory accesses illegal while it is Off, `vlenb`, `vl` and `vtype` reset values, `vstart` width, `vxrm`/`vxsat`/`vcsr` aliasing, VS Dirty and SD on writes but not on reads, the `sstatus.VS` view, illegal writes to `vl`, `vtype` and `vlenb`, and `vill`, low-BRAM alignment, and unmapped access-fault checks on vector memory forms; with `VEC_VLEN=0`, a core without the vector unit |
-| `vec_vsetvl_test/` | `vsetvli`, `vsetivli` and `vsetvl` across `VLEN` 128, 256 and 512: `rd`, `vl`, `vtype` and `vstart` against a reference model, `vl`-preserving forms, `VS` Dirty, and the `VS`-Off trap |
+| `vec_vsetvl_test/` | `vsetvli`, `vsetivli` and `vsetvl` across `VLEN` 128, 256 and 512: `rd`, `vl`, `vtype` and `vstart` against a reference model, individual back-to-back results, immediate dispatch while x19 awaits retirement in cocotb, `vl`-preserving forms, `VS` Dirty, and the `VS`-Off trap |
 | `vec_arith_test/` | Single-width vector integer arithmetic, logical, shift, min/max, compare, mask-scalar (`vmv.x.s`, `vcpop.m`, `vfirst.m`) and Zvbb instructions checked by algebraic identities |
 | `vec_alloc_fault_test/` | Full-core completion and precise illegal-instruction traps for allocation-faulted `VARITH`, `VARITH_C`, `VARITH_F`, `VTOX`, and `VTOF` instructions under reset `vill`, nonzero `vstart`, SEW 8, and reserved `frm` |
 | `vec_csr_order_test/` | CSR reads, write-after-write clears, rounding-mode snapshots, and status-bit updates ordered against queued vector work |
@@ -346,7 +351,7 @@ can be debugged and where each one first stops.
 | `vec_mem_test/` | Unit-stride, whole-register and mask vector loads and stores across `VLEN` 128, 256 and 512 in cached DDR: all widths and legal EMULs across sector, line and page boundaries, masking, `vstart`, tail undisturbed, zero-active pointers, `mstatus.VS`, head legality, ordering after older scalar stores, holds on younger overlapping scalar loads and stores, and fence/atomic waits, Zicbom/Zicboz, Sv39 `MPRV` faults and demand-paging resumption, speculative squashes, misaligned scalar interleaving, and timer interrupts |
 | `vec_crypto_exec_test/` | Known register images for AES encrypt and decrypt rounds, both AES key schedules, SHA-256 and SHA-512, GHASH, GMUL and carry-less multiply. Checks restart, precise illegal-instruction traps, group capacity, VS Off and FS independence at each vector length. Register images use cached DDR in both linker layouts. |
 | `vec_crypto_irq_test/` | Machine-timer interrupts swept one cycle at a time across vector crypto ROB-head service and post-retirement execution |
-| `vec_device_shield_test/` | A device store and a device read (FIFO0 push and pop) at the ROB head behind a long `vdivu.vv` and a full vector issue queue retire without waiting for the vector commit hold, once each; a machine-timer interrupt due meanwhile is taken once with `mepc` at the next instruction, and every quotient element is checked |
+| `vec_device_shield_test/` | A device store and a device read (FIFO0 push and pop) at the ROB head behind a long `vdivu.vv` and a full vector issue queue retire without waiting for the vector commit hold, once each; a machine-timer interrupt due meanwhile is taken once with `mepc` at the next instruction, and every quotient element is checked after seven dependent divides per phase. Cocotb checks queue pressure at access and handler retirement |
 | `vec_mem_reserved_forms_test/` | Exhaustive legality check over all 8,192 unit-stride-class (`mop = 00`) vector load and store encodings (all 32 `lumop`/`sumop`, 8 `nf`, both `mew`, four vector widths, both `vm`) against the 214 defined combinations, all 256 whole-register alignments across `v0..v31` under `vill = 1`, and state-preservation checks (`vstart`, `mstatus.VS`, memory and destination registers unchanged) for every reserved class beside legal transfers |
 | `vec_mem_source_eew_test/` | Vector loads and stores that would read one register at two element widths (a masked form's data or index group containing `v0`, an indexed store's data overlapping its index at a different EEW) raise illegal-instruction traps with memory and the destination unchanged; legal neighbors execute |
 | `vec_page_reuse_test/` | Translated strided, indexed and segment vector loads and stores whose element runs reuse earlier page translations: one, two and three pages, a page per element and every index width, a 2 MiB leaf, an invalid PTE made valid by a store without a fence and retried from `vstart`, a lost write permission, elements alternating with an Svpbmt NC page, and the canonical boundary, checked through scalar accesses; then cycle counts of warm same-page forms, translated and bare |
@@ -364,7 +369,7 @@ can be debugged and where each one first stops.
 | `vec_source_eew_test/` | Precise traps for masked v0 data sources, with destination, `vstart` and `mstatus.VS` preservation |
 | `vec_alloc_fault_test/` | Allocation-fault traps for `VARITH`, `VARITH_C`, `VARITH_F`, `VTOX` (`vmv.x.s`, `vcpop.m`, `vfirst.m`) and `VTOF` (`vfmv.f.s`) under `vill`, nonzero `vstart`, reserved FP/AES `SEW` and reserved `frm`, checking exact `mcause`, `mtval`, `mepc` and `vstart`; `VEC_VLEN` selects 128, 256 or 512 |
 | `vec_common/` | Shared by the vector bring-up programs below: the check and trap-recording helpers in `vec_test.h` (UART output on FROST, HTIF console on Spike with `-DVT_SPIKE`), and the Spike start-up, linker script and makefile in `spike/` |
-| `vec_smoke/` | `vsetvli`, `vsetivli` and `vsetvl` for every SEW and LMUL, reserved `vtype` setting `vill`, `vstart`, `vxrm`, `vxsat` and `vcsr`, `mstatus.VS` states, and read-only vector CSRs trapping |
+| `vec_smoke/` | `vsetvli`, `vsetivli` and `vsetvl` for every SEW and LMUL, reserved `vtype` setting `vill`, `vstart`, `vxrm`, `vxsat` and `vcsr`, `mstatus.VS` states, and traps confined to read-only writes and a VS-Off operation. Legal reconfiguration checks `vstart`, `vl`, `vtype` and the destination |
 | `vec_ldst/` | Unit-stride, mask, whole-register, strided, indexed and segment loads and stores, fault-only-first, masked forms, and precise faults reporting `vstart` and `mtval` |
 | `vec_string/` | Vector `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strchr` and `strcpy` for lengths 0 to 300, including strings that end at the last mapped byte; `-DVT_QUICK` steps lengths by 7 for simulation |
 | `vec_string_sweep/` | Complete string-correctness sweep using the shared `vec_string` routines, partitioned for regular CI; includes every early offset through 80, seven fill values, and overlap lengths 63/64/65 at every displacement |

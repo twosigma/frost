@@ -1643,17 +1643,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "vsetvli, vsetivli and vsetvl with the vector unit at VLEN 256: rd, vl, vtype and "
-            "vstart against a reference model, keep forms, VS Dirty and the VS-Off trap"
+            "vstart at the requested width, distinct writebacks, immediate dispatch with "
+            "s3 pending, keep forms, VS Dirty and the VS-Off trap"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
     ),
     "vec_vsetvl_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name="vec_vsetvl_test",
         nic_mac_clocks=False,
-        description="vsetvl* with the vector unit at VLEN 128; CLI-only",
+        description="vsetvl* at configured VLEN 128, writebacks and immediate dispatch; CLI-only",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
     ),
     "vec_vsetvl_test_v512": CocotbRunConfig(
@@ -1661,8 +1664,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vsetvl_test",
         nic_mac_clocks=False,
-        description="vsetvl* with the vector unit at VLEN 512; CLI-only",
+        description="vsetvl* at configured VLEN 512, writebacks and immediate dispatch; CLI-only",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
     ),
     **{
@@ -1790,11 +1794,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "A device store and a device read at the ROB head behind a full vector "
                 f"issue queue retire without waiting for the vector commit hold at VLEN "
                 f"{vlen}, once each, and a timer interrupt due meanwhile is taken at the "
-                "loop after the access; handler retirement is bounded independently of VLEN"
+                "loop after the access. Check all seven dependent divides and queue pressure "
+                "at access and handler retirement within 256 cycles"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
                 ("COCOTB_MAX_CYCLES", "1000000"),
+                ("VEC_VLEN", str(vlen)),
                 ("FROST_VEC_IRQ_LATENCY", "1"),
                 ("FROST_VEC_IRQ_LATENCY_LIMIT", "256"),
             ),
@@ -7668,9 +7674,9 @@ TEST_REGISTRY["debug_fatal_stop_with_engine"] = replace(
 # rounded up to ten million cycles. These are planning ceilings.
 VECTOR_BRING_UP_PROGRAMS = {
     "vec_smoke": (
-        "vsetvl and CSR configuration, VS states and advertised misa.V",
+        "Configured vlenb, vsetvl and CSR state, precise illegal traps, VS states and advertised misa.V",
         3_000_000,
-        "",
+        "-DVEC_VLEN={vlen}",
     ),
     "vec_ldst": (
         "vector loads and stores, segments, fault-only-first, faults",
@@ -7713,7 +7719,7 @@ for _program, (_what, _budget, _cflags) in VECTOR_BRING_UP_PROGRAMS.items():
             extra_env=(
                 ("VLEN", str(_vlen)),
                 ("COCOTB_MAX_CYCLES", str(_budget)),
-                *((("EXTRA_CFLAGS", _cflags),) if _cflags else ()),
+                *((("EXTRA_CFLAGS", _cflags.format(vlen=_vlen)),) if _cflags else ()),
             ),
         )
 for _part in STRING_SHARDS:

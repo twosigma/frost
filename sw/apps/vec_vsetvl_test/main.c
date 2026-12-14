@@ -18,7 +18,7 @@
 /*
  * vsetvli, vsetivli and vsetvl: rd, vl, vtype and vstart after each, against
  * a reference model of the specification's rules (Spike's set_vl), at the
- * VLEN the vector unit reports in vlenb. Sweeps vtype through every vsew,
+ * requested VLEN (runtime vlenb in standalone builds). Sweeps every vsew,
  * vlmul, vta and vma value plus reserved bits, and AVL around VLMAX; covers
  * the rs1 = x0 forms (VLMAX, and keep with rd = x0), a dependent use of rd,
  * back-to-back configuration, the Dirty setting of mstatus.VS, and the
@@ -159,7 +159,17 @@ int main(void)
 
     csr_set(mstatus, VS_INITIAL);
     __asm__ volatile("csrr %0, 0xC22" : "=r"(v));
+#ifdef VEC_VLEN
+    check("configured vlenb", v, VEC_VLEN / 8);
+    if (!g_ok) {
+        uart_printf("<<FAIL>>\n");
+        for (;;) {
+        }
+    }
+    g_vlen = VEC_VLEN;
+#else
     g_vlen = v * 8;
+#endif
     uart_printf("VLEN %lu\n", g_vlen);
 
     /* Every vsew/vlmul/vta/vma value, then reserved high bits. */
@@ -237,15 +247,21 @@ int main(void)
 
     /* A dependent use of rd, and back-to-back configuration. */
     {
-        unsigned long sum;
-        __asm__ volatile(".insn i 0x57, 7, t3, %1, 0x008\n" /* e16 m1 */
-                         ".insn i 0x57, 7, t4, %1, 0x000\n" /* e8 m1 */
-                         ".insn i 0x57, 7, t5, %1, 0x018\n" /* e64 m1 */
+        unsigned long sum, e16, e8, e64;
+        __asm__ volatile(".insn i 0x57, 7, t3, %4, 0x008\n" /* e16 m1 */
+                         ".insn i 0x57, 7, t4, %4, 0x000\n" /* e8 m1 */
+                         ".insn i 0x57, 7, t5, %4, 0x018\n" /* e64 m1 */
                          "add %0, t3, t4\n"
                          "add %0, %0, t5\n"
-                         : "=&r"(sum)
+                         "mv %1, t3\n"
+                         "mv %2, t4\n"
+                         "mv %3, t5\n"
+                         : "=&r"(sum), "=r"(e16), "=r"(e8), "=r"(e64)
                          : "r"(1000ul)
                          : "t3", "t4", "t5", "memory");
+        check("back-to-back t3", e16, ref_vlmax(0x008));
+        check("back-to-back t4", e8, ref_vlmax(0x000));
+        check("back-to-back t5", e64, ref_vlmax(0x018));
         check("dependent rd sum", sum, ref_vlmax(0x008) + ref_vlmax(0x000) + ref_vlmax(0x018));
         check("last vtype wins", read_vtype(), 0x018);
     }
@@ -260,6 +276,7 @@ int main(void)
         __asm__ volatile("li t1, 1000000007\n"
                          "li t2, 3\n"
                          "div %1, t1, t2\n"
+                         "vsetvli_producer:\n"
                          "li s3, 1\n"
                          "nop\n"
                          "nop\n"
@@ -273,6 +290,7 @@ int main(void)
                          "nop\n"
                          "nop\n"
                          "nop\n"
+                         "vsetvli_consumer:\n"
                          ".insn i 0x57, 7, %0, x0, 0x013\n" /* vsetvli rd, x0, e32 m8 */
                          : "=r"(rd), "=&r"(q)
                          :
@@ -282,6 +300,7 @@ int main(void)
         __asm__ volatile("li t1, 1000000007\n"
                          "li t2, 3\n"
                          "div %1, t1, t2\n"
+                         "vsetivli_producer:\n"
                          "li s3, 1\n"
                          "nop\n"
                          "nop\n"
@@ -295,6 +314,7 @@ int main(void)
                          "nop\n"
                          "nop\n"
                          "nop\n"
+                         "vsetivli_consumer:\n"
                          ".insn i 0x57, 7, %0, x19, %2\n" /* vsetivli rd, 19, e32 m1 */
                          : "=r"(rd), "=&r"(q)
                          : "i"(0x010 - 0x400)

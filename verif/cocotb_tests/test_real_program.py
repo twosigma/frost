@@ -58,6 +58,7 @@ from cocotb_tests.cpu_structs import (
     ID_TO_EX_FIELDS,
     IF_TO_PD_FIELDS,
     PD_TO_ID_FIELDS,
+    ROB_ALLOC_REQ_FIELDS,
 )
 
 CLK_PERIOD_NS = 3
@@ -1790,6 +1791,81 @@ class FastBtbContractCoverage:
             f"fast_btb_contract_test run {run_number} retired recovery counts: "
             f"{self.retired_cases}"
         )
+
+
+class VectorConfigCoverage:
+    """Check both immediate fields with a completed, unretired x19 producer."""
+
+    def __init__(self, dut: Any) -> None:
+        """Bind the two producer/consumer pairs in the linked program."""
+        self.clock = cpu_clock(dut)
+        self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        self.rob = self.cpu.u_tomasulo.u_rob
+        symbols = _load_symbol_ranges(
+            [
+                f"{op}_{role}"
+                for op in ("vsetvli", "vsetivli")
+                for role in ("producer", "consumer")
+            ],
+            "vec_vsetvl_test",
+        )
+        self.pairs = {
+            symbols["vsetvli_consumer"][0]: (
+                symbols["vsetvli_producer"][0],
+                self.cpu.dbg_rs_dispatch_src2_ready,
+            ),
+            symbols["vsetivli_consumer"][0]: (
+                symbols["vsetivli_producer"][0],
+                self.cpu.dbg_rs_dispatch_src1_ready,
+            ),
+        }
+        self.alloc = _PackedStruct(
+            self.cpu.rob_alloc_req, ROB_ALLOC_REQ_FIELDS, "rob_alloc_req"
+        )
+        self.pending: dict[int, int] = {}
+        self.seen: set[int] = set()
+
+    def clear(self) -> None:
+        """Start a new program run."""
+        self.seen.clear()
+        self.pending.clear()
+
+    async def run(self) -> None:
+        """Sample the dispatch packet before the accepting edge."""
+        slots = (
+            (self.rob.alloc_en, self.rob.tail_idx, self.cpu.rob_alloc_req),
+            (self.rob.alloc_en_2, self.rob.tail_idx_2, self.cpu.rob_alloc_req_2),
+        )
+        producers = {pc for pc, _ in self.pairs.values()}
+        while True:
+            await FallingEdge(self.clock)
+            if int(self.cpu.i_rst.value):
+                continue
+            for tag in self.pending.values():
+                assert int(self.rob.rob_valid.value) & (1 << tag), (
+                    "x19 retired before immediate dispatch"
+                )
+            for enable, tail, request in slots:
+                if int(enable.value):
+                    bits = int(request.value)
+                    pc = self.alloc.field(bits, "pc")
+                    if pc in producers:
+                        assert self.alloc.field(bits, "dest_reg") == 19
+                        self.pending[pc] = int(tail.value)
+            if not self.pending or not int(self.cpu.dbg_rs_dispatch_valid.value):
+                continue
+            pc = int(self.cpu.dbg_rs_dispatch_pc.value)
+            if pc not in self.pairs:
+                continue
+            producer, ready = self.pairs[pc]
+            tag = self.pending.pop(producer)
+            assert int(self.rob.rob_done.value) & (1 << tag), f"x19 not done at {pc:#x}"
+            assert int(ready.value), f"immediate waited on x19 at {pc:#x}"
+            self.seen.add(pc)
+
+    def verify(self, run_number: int) -> None:
+        """Require the two distinct dispatches in every run."""
+        assert self.seen == self.pairs.keys(), (run_number, self.seen, self.pairs)
 
 
 class CmoTimerCoverage:
@@ -5984,6 +6060,8 @@ async def test_real_program(dut: Any) -> None:
     coverage = (
         DelayedBranchFetchCoverage(dut)
         if app_name == "served_window_resteer"
+        else VectorConfigCoverage(dut)
+        if app_name == "vec_vsetvl_test"
         else CmoTimerCoverage(dut)
         if app_name == "cbo_mgmt_test"
         else PointerMaskingInterruptCoverage(dut)
