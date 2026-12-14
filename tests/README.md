@@ -3779,11 +3779,13 @@ at each width. The `controls` group sets
 `FROST_RVV_TESTS_RTL=1` to check native parity, corrupt data and modified
 RTL. The `dependencies` group fetches CoreMark-PRO, the architecture suite
 and riscv-tests including its environment. It checks the release/debug
-rebuild, image bytes and bounds, references and source inventories. The
-Linux producer runs the `kernel` group on the actual Debian kernel. Each
-named pytest ID needs an executed pass. The `bridge` job requires every
-collected Linux serial test to pass. It also requires a nonempty Node
-suite with zero failures, skips, cancellations or TODOs.
+rebuild, image bytes and bounds, references and source inventories. It also
+runs all 17 [benchmark fault-injection cases](test_riscv_benchmark_checks.py)
+on Spike. Each case requires the original driver to pass and the driver
+with an injected fault to fail. The Linux producer runs the `kernel` group
+on the actual Debian kernel. Each named pytest ID needs an executed pass.
+The `bridge` job requires every collected Linux serial test to pass. It also
+requires a nonempty Node suite with zero failures, skips, cancellations or TODOs.
 
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
 key, including local performance experiments, intermediate apertures,
