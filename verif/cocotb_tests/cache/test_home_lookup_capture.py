@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Capture uncontended lookup acceptance from a selected historical array."""
+"""Capture uncontended lookup service from the array staged by the capture driver."""
 
 import json
 import os
@@ -25,7 +25,7 @@ from cocotb.triggers import Timer
 
 @cocotb.test()
 async def capture_lookup_service(dut: Any) -> None:
-    """Offer alternating sets continuously with the response always ready."""
+    """Measure twelve token-matched lookups with an always-ready response port."""
     for signal in dut:
         if signal._name.startswith("i_"):
             signal.value = 0
@@ -47,29 +47,33 @@ async def capture_lookup_service(dut: Any) -> None:
     dut.i_resp_ready.value = 1
     # No claim hazard: this measures the minimum port occupancy only.
     dut.i_resp_claim.value = 0
+    lookup_count = 12
     accepted: list[int] = []
     responses: list[int] = []
     for cycle in range(160):
-        dut.i_req_valid.value = int(len(accepted) < 12)
+        dut.i_req_valid.value = int(len(accepted) < lookup_count)
         dut.i_req_addr.value = 64 * (len(accepted) % 2)
-        dut.i_req_token.value = len(accepted) % 16
+        dut.i_req_token.value = len(accepted)
         await Timer(1, unit="ns")
         if int(dut.i_req_valid.value) and int(dut.o_req_ready.value):
             accepted.append(cycle)
         if int(dut.o_resp_valid.value):
+            assert len(responses) < len(accepted), "response without a lookup"
+            assert int(dut.o_resp_token.value) == len(responses)
             responses.append(cycle)
         await edge()
-        if len(responses) == 12:
+        if len(responses) == lookup_count:
             break
-    assert len(accepted) == len(responses) == 12
+    assert len(accepted) == len(responses) == lookup_count
     intervals = [b - a for a, b in zip(accepted, accepted[1:])]
     latencies = [b - a for a, b in zip(accepted, responses)]
     expected = int(os.environ["FROST_LOOKUP_EXPECTED_INTERVAL"])
-    assert intervals == [expected] * 11, intervals
-    assert latencies == [expected] * 12, latencies
+    assert intervals == [expected] * (lookup_count - 1), intervals
+    assert latencies == [expected] * lookup_count, latencies
     Path(os.environ["FROST_LOOKUP_CAPTURE"]).write_text(
         json.dumps(
             {
+                "rtl_commit": os.environ["FROST_LOOKUP_RTL_COMMIT"],
                 "accepted_cycles": accepted,
                 "response_cycles": responses,
                 "interval_cycles": intervals,

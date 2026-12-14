@@ -1393,10 +1393,10 @@ exclusions in the runner define the exact set.
 
 The pytest entry point reads the tier from `FROST_ARCH_MEM_CONFIG`. Extension
 runs leave out tests with more than 5,000 cases (`SIM_MAX_TEST_CASES`) unless
-you pass `--no-sim-filter`; `--test` runs any one test. In the `bram` and
-`icache` tiers, a test too large for low BRAM (95 KiB of code, 1 KiB reserved
-for debug, and 160 KiB of data and stack) reports SKIP; the `ddr` tier still
-runs it. `--shard K/N` runs part K of N of each
+you pass `--no-sim-filter`. `--test` runs any one test. If a test in the
+`bram` or `icache` tier reports SKIP for exceeding low BRAM (95 KiB of code,
+1 KiB reserved for debug, and 160 KiB of data and stack), select
+`--mem-config ddr` in a separate run. `--shard K/N` runs part K of N of each
 selected extension, with the parts balanced by case count. A selected test with no committed reference
 fails; `sw/apps/arch_test/generate_references.py`, run in the frost image,
 generates references with the pinned Spike.
@@ -1482,14 +1482,19 @@ no kernel and each test in the mode its RVTEST macro selects (user mode for
 supervisor in `sw/apps/riscv_tests/env_v/`. The virtual environment needs DDR,
 and it sets page-table A and D bits from page faults (Svade).
 
-`ISA_SKIP_TESTS` leaves out tests for behavior FROST does not implement:
-debug triggers (`breakpoint`), PMP (`pmpaddr`), and hardware A/D updates
-(`dirty`). In BRAM, `ISA_SKIP_TESTS_BRAM` also leaves out `fence_i` and
-`icache-alias`, which need DDR for instruction storage or page tables, and
-`ma_data`: misaligned accesses are performed in hardware only in cached DDR,
-and low BRAM raises the address-misaligned exception. In DDR, `ma_data` runs
-in both environments; under `--env v` its accesses cross demand-paged Sv39
-pages.
+`ISA_SKIP_TESTS` leaves out `breakpoint`, which needs debug triggers, and
+`pmpaddr`, which needs PMP. In BRAM, `ISA_SKIP_TESTS_BRAM` also leaves out
+`fence_i`, `icache-alias`, and `dirty`, which need DDR for instruction storage
+or page tables. It leaves out `ma_data` because low BRAM raises the
+address-misaligned exception. In DDR, `ma_data` runs in both environments.
+Under `--env v` its accesses cross demand-paged Sv39 pages.
+
+The DDR physical suite includes `rv64si/dirty`. The image links at the
+pinned test's `DRAM_BASE` of `0x80000000`. The harness requires the store
+faults with SUM clear, with D clear, and with the malformed superpage. The
+pinned handler sets D in software, executes `SFENCE.VMA`, and retries the
+second store before testing the malformed superpage. To run it individually,
+use `--test rv64si/dirty --mem-config ddr --env p`.
 
 The `vec_order_test_v128`, `vec_order_test_v256`, and `vec_order_test_v512`
 programs check vector stores before instruction fetch, page walks, and the
@@ -3324,12 +3329,26 @@ answered. Where a stage's induction base case is too short to reach the bug
 (the home stages for the first bug, which fails at step 3; every stage for the
 second, which fails at step 8), the case runs that stage's own premises and
 targets as a bounded check deep enough to reach it.
-The standalone `aplic_msi_mutations.py` diagnostic
-checks the baseline and isolated mutants with both cocotb and formal.
 Tests that relocate a checkout proof use `sby_config.stage_proof` to copy the
 proof's `[files]` inputs in checkout-relative layout before applying edits.
 This includes files read by nested Yosys scripts. Inline `[file]` sections
 travel with the proof.
+
+On a regular manual CI run, select `aplic_msi_mutations` to add one job
+per [APLIC MSI fault](../hw/rtl/peripherals/aplic/README.md#verification).
+CI runs all five faults (`supervisor_shift`, `retire_at_accept`,
+`unlocked_writes`, `generator_ie` and `fixed_priority`). Run one locally with
+`./scripts/frost.py run python3 tests/aplic_msi_mutations.py --fault supervisor_shift`
+or omit `--fault` to run all five serially.
+
+Each job stages the runners, fixtures, bench and proof under `sim_build/`.
+The unmodified `aplic_msi` bench and `aplic:msi_prove` must pass before
+the runner plants the fault in a separate copy. The directed cocotb test
+must fail its expected assertion and `aplic:msi_bmc` must report a
+counterexample at the corresponding RTL assertion. For `retire_at_accept`,
+a second bounded check omits the pending transition assertion in a fresh
+copy and requires a counterexample at the conservation assertion.
+CI saves the logs and XML reports for each fault.
 
 `formal_selection.py` lists exact pytest node IDs for the workflow's
 **Other tasks** shard. Pass one or more repository paths to select cases that
@@ -3790,11 +3809,13 @@ requires a nonempty Node suite with zero failures, skips, cancellations or TODOs
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
 key, including local performance experiments, intermediate apertures,
 additional widths and debug configurations. It audits slow and Cocotb
-pytest discovery against these jobs and standalone runners. Two slow
-developer checks stay local. `test_rtl_sample` exercises a small subset
-of the generated vector campaign. `test_native_exactness_and_checkpoints`
-requires a separate savable build and an extra live CoreMark run. The
-native CI job checks the portable runner with `--ci`.
+pytest discovery against these jobs and standalone runners. Three developer
+checks stay local. `test_rtl_sample` exercises a small subset of the generated
+vector campaign. `test_home_lookup_calibration` checks lookup latency and
+initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
+to select the current revision. `test_native_exactness_and_checkpoints`
+requires a separate savable build and an extra live CoreMark run. The native
+CI job checks the portable runner with `--ci`.
 
 The initramfs integration test
 `test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs` stays local
@@ -3820,7 +3841,7 @@ initramfs validation logic with fixtures.
 | Tooling | Lint, fast Python tests (which include the ASIC flow's macro mapping and placement checks) and synthesis; the Xilinx target's partitions run in two synthesis jobs and the other synthesis tests in a third; the generic target and each Xilinx partition [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time at or below 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
-| Linux | Firmware and root filesystem build, extracted kernel banner check and QEMU boots with 256 MiB and 3 GiB to check Linux memory use above 4 GiB |
+| Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
 | Coverage | One job merges coverage from 40 jobs into a report |
 
 The software aperture tests also have registry entries for 2, 4, 8, 16,
