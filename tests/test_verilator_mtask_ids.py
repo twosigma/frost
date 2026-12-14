@@ -381,7 +381,6 @@ def test_minimal_threaded_mtask0_stop_exits_cleanly_after_fix(tmp_path: Path) ->
             "--assert",
             "--threads",
             "2",
-            "-Wno-UNOPTTHREADS",
             "-CFLAGS",
             "-DVL_THREADS_SERIAL_COST=0",
             "-Mdir",
