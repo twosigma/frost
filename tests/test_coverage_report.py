@@ -423,6 +423,78 @@ def test_annotation_keeps_sources_that_share_a_name(tmp_path: Path) -> None:
     assert "two" in (annotated / "duplicate-1" / "pkg.sv").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(
+    shutil.which("verilator_coverage") is None,
+    reason="verilator_coverage is in the frost image",
+)
+def test_full_report_reuses_parsed_records_without_changing_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare all report bytes to separate LCOV, annotation and summary passes."""
+    first, second = (tmp_path / directory / "m.sv" for directory in ("a", "b"))
+    for path in (first, second):
+        path.parent.mkdir()
+        path.write_text(
+            f"module m; // {path.parent.name}\nendmodule\n", encoding="utf-8"
+        )
+    data = _write(
+        tmp_path / "run.dat",
+        _record("line", "m", "block", 3, recorded=str(first), line=1),
+        _record("line", "m", "block", 2, recorded=str(first), line=1, top="bench"),
+        _record("line", "m", "other", 0, recorded=str(first), line=2),
+        _record("branch", "m", "if", 1, recorded=str(second), line=1),
+        _record("line", "m", "miss", 0, recorded=str(second), line=2),
+        _record("user", "m", "cover_a", 0, recorded=str(first), line=1),
+        _record("toggle", "m", "q:0->1", 1, recorded=str(second), line=1, top="bench"),
+    )
+    reference = tmp_path / "reference"
+    merged = reference / "coverage.dat"
+    coverage_report.merge([data], merged)
+    records = merged.read_bytes().splitlines(keepends=True)
+    parse = coverage_report.parse_point
+    part = tmp_path / "part.dat"
+    with part.open("wb") as copy:
+        for record in records:
+            point = parse(record)
+            if point is None or point.kind in ("line", "branch"):
+                copy.write(record)
+    coverage_report.write_lcov(part, reference / "coverage.info")
+    annotated = reference / "annotated"
+    for path, destination in ((first, annotated), (second, annotated / "duplicate-1")):
+        with part.open("wb") as copy:
+            for record in records:
+                point = parse(record)
+                if point is None or point.file == str(path):
+                    copy.write(record)
+        coverage_report.verilator_coverage(
+            ["--annotate", str(destination), "--annotate-min", "1", str(part)]
+        )
+        assert (destination / path.name).is_file()
+    summary = coverage_report.summary_markdown(
+        coverage_report.read_points(merged), [data.name]
+    )
+    (reference / "summary.md").write_text(summary, encoding="utf-8")
+
+    parsed: list[bytes] = []
+
+    def track(record: bytes) -> coverage_report.CoveragePoint | None:
+        parsed.append(record)
+        return parse(record)
+
+    def contents(directory: Path) -> dict[Path, bytes]:
+        return {
+            path.relative_to(directory): path.read_bytes()
+            for path in directory.rglob("*")
+            if path.is_file()
+        }
+
+    monkeypatch.setattr(coverage_report, "parse_point", track)
+    output = tmp_path / "out"
+    assert coverage_report.report([data], output, annotate=True) == 0
+    assert parsed == records
+    assert contents(output) == contents(reference)
+
+
 def test_report_without_coverage_files_fails(tmp_path: Path) -> None:
     """A report with nothing to merge is an error, not an empty success."""
     (tmp_path / "runs").mkdir()

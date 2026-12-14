@@ -286,6 +286,9 @@ def _command_scripts(words: list[str]) -> Iterator[str]:
         argv = _skip_options(argv, {"--image"})
         if argv[:1] == ["run"]:
             yield from _command_scripts(argv[1:])
+    elif Path(script).parts[-2:] == ("tests", "ci_plan_python.py"):
+        if len(argv) >= 2 and SCRIPT_PATH.fullmatch(argv[1]):
+            yield argv[1]
     elif Path(script).parts[-2:] == ("tests", "ci_parallel.py") and "--" in argv:
         commands = argv[argv.index("--") + 1 :]
         if argv[0] == "commands":
@@ -604,13 +607,16 @@ def test_current_workflow_script_discovery() -> None:
         "asic/orfs.py",
         "perf-modeling/tools/run_calibration.py",
         "scripts/frost.py",
+        "tests/aplic_msi_mutations.py",
         "tests/ci_formal.py",
         "tests/ci_parallel.py",
+        "tests/ci_plan_python.py",
         "tests/ci_qemu_boot.py",
         "tests/ci_required.py",
         "tests/ci_reuse.py",
         "tests/ci_sim_models.py",
         "tests/ci_sim_plan.py",
+        "tests/ci_transfers.py",
         "tests/ci_verilator.py",
         "tests/coverage_report.py",
         "tests/net10g/run.py",

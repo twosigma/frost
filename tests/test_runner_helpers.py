@@ -1029,6 +1029,85 @@ def test_run_in_process_group_kills_grandchildren_on_timeout(tmp_path: Path) -> 
     pytest.fail(f"grandchild {child} survived the timeout")
 
 
+@pytest.mark.parametrize(
+    "target,args,message",
+    [
+        ("vec_perf_bench_v128", ["--random-seed", "73"], "COCOTB_RANDOM_SEED"),
+        (
+            "vec_perf_bench_shapes_v512",
+            ["--seed-sweep", "2"],
+            "fixed COCOTB_RANDOM_SEED",
+        ),
+        (
+            "coherence_stale_line",
+            ["--testcase", "zero_push_before_prefetch_decision"],
+            "COCOTB_TEST_FILTER",
+        ),
+        (
+            "coherence_stale_line",
+            ["--testcase", "other", "--seed-sweep", "2"],
+            "COCOTB_TEST_FILTER",
+        ),
+        ("cdb_arbiter", ["--seed-sweep", "0"], "positive integer"),
+    ],
+)
+def test_cli_rejects_an_unavailable_selection_before_running(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    args: list[str],
+    message: str,
+) -> None:
+    """Reject conflicting arguments without compiling, drawing seeds or launching."""
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("selection should have failed before starting work")
+
+    monkeypatch.setattr(sys, "argv", ["runner", target, *args])
+    monkeypatch.setattr(test_run_cocotb.random, "randint", unexpected)
+    runner = test_run_cocotb.CocotbRunner
+    monkeypatch.setattr(runner, "run_simulation", unexpected)
+    monkeypatch.setattr(runner, "_compile_app", unexpected)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    with pytest.raises(SystemExit) as stopped:
+        test_run_cocotb.main()
+    assert stopped.value.code == 2
+    output = capsys.readouterr()
+    assert message in output.err
+    assert "Seed Sweep" not in output.out
+
+
+@pytest.mark.parametrize(
+    "target,key,conflict",
+    [
+        ("vec_perf_bench_v128", "COCOTB_RANDOM_SEED", "73"),
+        (
+            "coherence_stale_line",
+            "COCOTB_TEST_FILTER",
+            "zero_push_before_prefetch_decision$",
+        ),
+    ],
+)
+def test_registry_selection_is_never_substituted(
+    monkeypatch: pytest.MonkeyPatch, target: str, key: str, conflict: str
+) -> None:
+    """Reject conflicting environment values without leaking any registry changes."""
+    runner = test_run_cocotb.CocotbRunner
+    pinned = dict(test_run_cocotb.TEST_REGISTRY[target].extra_env)[key]
+    monkeypatch.setenv(key, conflict)
+    before = dict(os.environ)
+    with pytest.raises(test_run_cocotb.SelectionError, match=key):
+        runner.for_test(target)
+    assert dict(os.environ) == before
+
+    monkeypatch.setenv(key, pinned)
+    selected = runner.for_test(target)
+    try:
+        assert selected.setup_environment()[key] == pinned
+    finally:
+        selected.restore_environment()
+
+
 def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """A seed sweep undoes its registry entry's environment overrides."""
     from concurrent.futures import Future
@@ -1361,3 +1440,40 @@ def test_skipped_xml_cases_do_not_count_as_passes(tmp_path: Path) -> None:
     test_run_cocotb.check_simulation_report(path, ("active",))
     with pytest.raises(RuntimeError):
         test_run_cocotb.check_simulation_report(path, ("inactive",))
+
+
+def test_app_uses_effective_simulator_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apply registry pins, then user overrides, for the duration of the build."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    monkeypatch.setenv("DDR_MODEL_BYTES", "67108864")
+    monkeypatch.delenv("SIM_MEM_SIZE_BYTES", raising=False)
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "-GDDR_MODEL_BYTES=268435456")
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        assert kwargs["simulation_memory"] == {
+            "DDR_MODEL_BYTES": 268435456,
+            "SIM_MEM_SIZE_BYTES": 262144,
+            "sparse_capacity_bits": 33,
+        }
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner(
+        "cocotb_tests.test_real_program",
+        "frost",
+        "hello_world",
+        (
+            "-GDDR_MODEL_BYTES=134217728",
+            "-GMEM_SIZE_BYTES=262144",
+            "-DFROST_WIDE_DDR_TEST",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=33",
+        ),
+    )
+    try:
+        assert runner._compile_app()
+        assert os.environ["DDR_MODEL_BYTES"] == "67108864"
+        assert "SIM_MEM_SIZE_BYTES" not in os.environ
+    finally:
+        runner.restore_environment()
