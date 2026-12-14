@@ -3234,12 +3234,26 @@ answered. Where a stage's induction base case is too short to reach the bug
 (the home stages for the first bug, which fails at step 3; every stage for the
 second, which fails at step 8), the case runs that stage's own premises and
 targets as a bounded check deep enough to reach it.
-The standalone `aplic_msi_mutations.py` diagnostic
-checks the baseline and isolated mutants with both cocotb and formal.
 Tests that relocate a checkout proof use `sby_config.stage_proof` to copy the
 proof's `[files]` inputs in checkout-relative layout before applying edits.
 This includes files read by nested Yosys scripts. Inline `[file]` sections
 travel with the proof.
+
+On a regular manual CI run, select `aplic_msi_mutations` to add one job
+per [APLIC MSI fault](../hw/rtl/peripherals/aplic/README.md#verification).
+CI runs all five faults (`supervisor_shift`, `retire_at_accept`,
+`unlocked_writes`, `generator_ie` and `fixed_priority`). Run one locally with
+`./scripts/frost.py run python3 tests/aplic_msi_mutations.py --fault supervisor_shift`
+or omit `--fault` to run all five serially.
+
+Each job stages the runners, fixtures, bench and proof under `sim_build/`.
+The unmodified `aplic_msi` bench and `aplic:msi_prove` must pass before
+the runner plants the fault in a separate copy. The directed cocotb test
+must fail its expected assertion and `aplic:msi_bmc` must report a
+counterexample at the corresponding RTL assertion. For `retire_at_accept`,
+a second bounded check omits the pending transition assertion in a fresh
+copy and requires a counterexample at the conservation assertion.
+CI saves the logs and XML reports for each fault.
 
 `formal_selection.py` lists exact pytest node IDs for the workflow's
 **Other tasks** shard. Pass one or more repository paths to select cases that
