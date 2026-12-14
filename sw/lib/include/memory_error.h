@@ -18,22 +18,26 @@
  * Memory error unit register interface (hw/rtl/cpu_and_mem/memory_error_unit.sv).
  *
  * The unit counts the DDR controller's corrected (CE) and uncorrectable (UE)
- * ECC errors, which a board's reader reports (the X3's polls the controller
- * about every millisecond), and the error responses the cache hierarchy's
- * AXI bridge receives from DDR. Its 256-byte window at MEMORY_ERROR_BASE
- * holds 32-bit registers; the 64-bit address registers also read with one
- * 64-bit load. STATUS bits are cleared by writing ones, and the unit's
+ * ECC errors, which a board's reader reports, and the error responses the
+ * cache hierarchy's AXI bridge receives from DDR. The X3 reader waits 262,144
+ * main-clock cycles between polls. The unit's 256-byte window at
+ * MEMORY_ERROR_BASE holds 32-bit registers. The 64-bit address registers read
+ * with one 64-bit load. STATUS bits are cleared by writing ones, and the unit's
  * interrupt (APLIC source 5) is STATUS & IRQ_EN. STATUS also flags a new
  * CE_ADDR or UE_ADDR, so software can tell a report with an address from one
  * without.
  *
  * Counts start at reset. CE_ADDR and UE_ADDR hold the physical address of
  * the 64-byte line of the latest report of each kind that had one. On the X3
- * the controller captures one corrected-error address per poll interval and
- * one uncorrectable-error address until its UE status is cleared over JTAG,
- * and a capture that a clear overlapped leaves its error without an address;
- * every uncorrectable read the CPU makes also returns an AXI error, counted
- * in AXI_RD_ERRS. A read that ends in an AXI error still delivers its data.
+ * the controller captures one corrected-error address per poll interval.
+ * It holds the first uncorrectable-error address until its UE bit is cleared.
+ * The reader reports an uncorrectable error when a poll finds the controller's
+ * UE bit set after seeing it clear (assumed clear at reset). It never clears
+ * the UE bit. If a poll saw it set, a JTAG clear and a new error before the
+ * next poll produce no new report. A clear that overlaps a capture can
+ * leave a report without an address. Every uncorrectable read the CPU makes
+ * also returns an AXI error, counted in AXI_RD_ERRS. A read that ends in an
+ * AXI error still delivers its data.
  * ECC_POLLS stops advancing when the reader stops.
  */
 #ifndef MEMORY_ERROR_H

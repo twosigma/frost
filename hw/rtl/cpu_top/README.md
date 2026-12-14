@@ -58,7 +58,7 @@ Each channel uses one kind of `coherence_link`
 | G, U, WA | home to hart | always taken: the requester or put slot waits for each one |
 | line client D, C; G, U | hart to home; home to hart | credit; always taken, as for the L1D's channels |
 | fatal stop, L2 events | both | always taken |
-| coherent DMA request, response | SoC to cluster memory and back | credit (a request the ingress would refuse is refused before the link), always taken |
+| coherent DMA request, response | SoC to cluster memory and back | Requests use credits. With stages, acceptance requires enabled coherence and cached tier and a cached, 32-byte-aligned address. Reset clears the link's credits. After a fatal stop the link can still take requests on any remaining credits. They wait until CPU reset discards them. Responses are always taken. |
 | memory request, response | home to `cpu_memory_fabric` and back | credit, always taken |
 
 The hart's uncached data and instruction ports are not staged: they reach

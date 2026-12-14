@@ -173,8 +173,8 @@ MMIO registers:
 |---------|------|-------------|
 | `0x4000_0000` | UART_TX | UART transmit write |
 | `0x4000_0004` | UART_RX_DATA | UART receive read, pops one byte |
-| `0x4000_0008` | FIFO0 | MMIO FIFO channel 0 |
-| `0x4000_000C` | FIFO1 | MMIO FIFO channel 1 |
+| `0x4000_0008` | FIFO0 | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
+| `0x4000_000C` | FIFO1 | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
 | `0x4000_0010` | MTIME_LO | Machine timer low word |
 | `0x4000_0014` | MTIME_HI | Machine timer high word |
 | `0x4000_0018` | MTIMECMP_LO | Timer compare low word |
@@ -191,6 +191,14 @@ MMIO registers:
 | `0x4002_4000`–`7FFF` | External AXI4-Lite window | Optional 16 KiB board peripheral window (`EXT_AXIL_WINDOW=1`) behind an `axil_register_slice` ([AXI integration guide](lib/axi/README.md#integrating-board-level-blocks)) |
 | `0x4002_F000` | SYSRESET | Stores at this address with both low byte strobes set and low 16 bits `0x7777` reset the core domain like `ndmreset`, including doubleword stores; upper data bits are ignored and reads return zero. The CPU restarts at the boot address. BRAM and DDR storage survive, but dirty cache lines are discarded. OpenSBI uses it through `syscon-reboot` (see [reset contract](soc_top/README.md)). |
 | `0x4003_0000`–`0FFF` | NIC | 4 KiB window: control and status, station address, rings, link and PHY, 64-bit counters (`peripherals/nic/nic_pkg.sv`, `sw/lib/include/nic.h`) |
+
+Byte, halfword and word stores at a FIFO's register address each push one
+32-bit word. Byte and halfword values repeat across the word. A doubleword
+store at FIFO0 pushes only the low word into FIFO0.
+Each FIFO holds 512 words and exposes no full flag to software. A store to a
+full FIFO overwrites the oldest word and increments the count past capacity.
+Further stores can wrap the count to zero. Software must keep at most 512
+words queued in each FIFO.
 
 The UART console runs at 115200 baud, 8N1. For Linux, the same UART also
 appears as an ns16550a at `0x4000_1000` (word stride: device tree

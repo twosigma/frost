@@ -651,10 +651,10 @@ module cpu_top #(
   );
   // The SoC's coherent DMA port enters the cluster memory through the same
   // kind of link: requests take credits, responses are always taken.
-  // With stages, a request the cluster memory would refuse (coherence off,
-  // an address outside cached memory, or the tile in reset) is refused here
-  // instead, so it cannot wait in the link ahead of later requests or vanish
-  // with the link's reset.
+  // With stages, admission requires coherence, a cached tier, and a cached,
+  // 32-byte-aligned address. Reset clears the link's credits. After a fatal
+  // stop the link can still take requests on any remaining credits. They
+  // wait until CPU reset discards them.
   logic dma_link_valid, dma_link_ready;
   if (LinkStages == 0) begin : gen_dma_direct
     assign dma_link_valid = i_coherent_req_valid;
