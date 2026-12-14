@@ -25,16 +25,14 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from ci_matrix import workflow_jobs
+from ci_matrix import expand_matrix, workflow_jobs
 import ci_startup_plan
-from ci_verilator import HOSTED_SECONDS_FILE
+from ci_verilator import HOSTED_SECONDS_FILE, job_matrix
 
 ROOT = Path(__file__).resolve().parents[1]
 SUBMODULE_ACTION = "./.github/actions/submodules"
 # The standard hosted-runner limit of the account that runs the workflow.
 RUNNER_LIMIT = 20
-# Jobs that fetch every submodule: the Linux image build needs Buildroot.
-FULL_SUBMODULE_JOBS = {"build-frost-linux-mmu"}
 
 
 def _submodules() -> set[str]:
@@ -135,6 +133,22 @@ def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
     assert artifacts["coverage-job-test-verilator-13"] == (
         "test-verilator / Real Programs (C library and RTOS) / ddr"
     )
+    assert artifacts["coverage-job-test-verilator-144"] == (
+        "test-verilator / Real Programs (Debug program buffer) / bram"
+    )
+    assert any(
+        row["artifact_index"] == 145
+        and row["mem_config"] == "ddr"
+        and row["shard"]["name"] == "Real Programs (Debug program buffer)"
+        for row in job_matrix(coverage_only=False)["include"]
+    )
+    # Retire the former combined BRAM slot. The three replacements must
+    # keep their own coverage names even when their dispatch order changes.
+    assert "coverage-job-test-verilator-27" not in artifacts
+    for index, group in enumerate(("trap pair", "probes", "fuzz"), start=146):
+        assert artifacts[f"coverage-job-test-verilator-{index}"] == (
+            f"test-verilator / Real Programs (Fetch and branch prediction, {group}) / bram"
+        )
 
 
 def test_l1d_5a_can_run_any_pair_under_the_memory_budget() -> None:
@@ -177,23 +191,26 @@ def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
             for step in steps
         )
         fetch = _fetch_step(job)
-        if uses_checkout_submodules:
-            # The slow, complete form is for the Linux image build only.
-            assert name in FULL_SUBMODULE_JOBS, name
-        if fetch is None:
-            continue
         assert not uses_checkout_submodules, name
-        assert _fetched(fetch) <= known, (name, _fetched(fetch) - known)
+        assert all("git submodule update" not in step.get("run", "") for step in steps)
+        if fetch is None and name != "test-pa-width":
+            continue
+        if name == "test-verilator":
+            assert fetch and fetch["if"] == "matrix.shard.submodules"
+            assert fetch["with"] == {"paths": "${{ matrix.shard.submodules }}"}
+        elif fetch:
+            assert _fetched(fetch) <= known, (name, _fetched(fetch) - known)
         # The entrypoint of the image fetches every missing submodule unless
         # told not to, so each container the job starts must carry the switch.
         assert job["env"]["FROST_SKIP_SUBMODULE_INIT"] == "1", name
         for step in steps:
             for line in str(step.get("run", "")).splitlines():
-                if "docker run" in line:
+                if "docker run" in line and "frost-demo:local" not in line:
                     assert "-e FROST_SKIP_SUBMODULE_INIT" in line, (name, line)
 
 
 SUBMODULE_NEEDLES = {
+    "sw/apps/riscv_tests/riscv-tests": re.compile(r"riscv-tests"),
     "linux/buildroot": re.compile(r"linux/buildroot(?!-)"),
     "sw/apps/arch_test/riscv-arch-test": re.compile(r"riscv-arch-test"),
 }
@@ -228,26 +245,58 @@ def test_submodule_guard_finds_a_program_that_needs_buildroot() -> None:
 
 def test_program_jobs_fetch_the_submodules_their_programs_use() -> None:
     """Tie the fetched set of the program jobs to the programs they run."""
+    from ci_sim_plan import aperture_tests, registry_tests
     from test_run_cocotb import REAL_PROGRAM_TESTS, TEST_REGISTRY
 
     jobs = workflow_jobs()
     fetched = {name: _fetched(_fetch_step(jobs[name]) or {}) for name in jobs}
-    program_jobs = ("test-verilator", "test-pa-width")
-    for name in program_jobs:
-        assert fetched[name] == {
-            "sw/FreeRTOS-Kernel",
-            "sw/apps/coremark/coremark",
-            "sw/apps/coremark_pro/coremark-pro",
-            "linux/opensbi",
-            "sw/apps/riscv_tests/riscv-tests",
-        }, name
+    dependencies = {
+        "coremark": "sw/apps/coremark/coremark",
+        "coremark_pro": "sw/apps/coremark_pro/coremark-pro",
+        "freertos_demo": "sw/FreeRTOS-Kernel",
+        "opensbi_smoke": "linux/opensbi",
+    }
+    assert set(dependencies.values()) | set(SUBMODULE_NEEDLES) == _submodules()
+
+    def required(cases: list[str]) -> set[str]:
+        paths = set()
+        for case in cases:
+            app = TEST_REGISTRY[case].app_name or ""
+            if app.startswith("coremark_pro_"):
+                app = "coremark_pro"
+            if app in dependencies:
+                paths.add(dependencies[app])
+        return paths
+
+    for toggle in (False, True):
+        for row in job_matrix(coverage_only=toggle)["include"]:
+            planned = set(row["shard"].get("submodules", "").split())
+            assert planned == required(registry_tests(row)), row
+    assert not fetched["test-pa-width"]
+    for row in expand_matrix(jobs["test-pa-width"]["strategy"]["matrix"]):
+        assert not required(aperture_tests(row["capacity_gib"], row["shard"]))
     apps = {app for name in REAL_PROGRAM_TESTS if (app := TEST_REGISTRY[name].app_name)}
     for path in SUBMODULE_NEEDLES:
-        assert path not in fetched["test-verilator"], path
         assert not submodule_users(apps, path), path
     assert fetched["test-arch-compliance"] == {"sw/apps/arch_test/riscv-arch-test"}
-    for name in ("test-riscv-tests", "test-riscv-benchmarks", "test-riscv-torture"):
+    for name in (
+        "test-riscv-tests",
+        "test-riscv-benchmarks",
+        "test-riscv-torture",
+        "test-rvv",
+    ):
         assert fetched[name] == {"sw/apps/riscv_tests/riscv-tests"}, name
+    assert fetched["build-frost-linux-mmu"] == {"linux/buildroot", "linux/opensbi"}
+    assert (
+        fetched["test-demo-image"]
+        == fetched["test-native"]
+        == {"sw/apps/coremark/coremark"}
+    )
+    assert fetched["lint"] == _submodules() - {
+        "linux/buildroot",
+        "linux/opensbi",
+        "sw/apps/arch_test/riscv-arch-test",
+    }
 
 
 def test_riscv_tests_are_fetched_with_their_nested_environment() -> None:
@@ -260,15 +309,17 @@ def test_riscv_tests_are_fetched_with_their_nested_environment() -> None:
             assert riscv_tests not in step["with"].get("paths", "").split(), name
 
 
-def test_submodule_action_fetches_shallow_and_in_parallel() -> None:
-    """Keep the action from fetching history or one submodule at a time."""
+def test_submodule_action_uses_checked_fetches() -> None:
+    """All paths go through the shallow, parallel fetch and pin check."""
     action = yaml.safe_load(
         (ROOT / ".github/actions/submodules/action.yml").read_text()
     )
-    script = action["runs"]["steps"][0]["run"]
-    assert "--depth 1" in script
-    assert "--jobs 8" in script
-    assert "--recursive" in script
+    (step,) = action["runs"]["steps"]
+    assert step["run"] == "python3 tests/ci_transfers.py submodules"
+    assert step["env"] == {
+        "PATHS": "${{ inputs.paths }}",
+        "RECURSIVE": "${{ inputs.recursive }}",
+    }
 
 
 def test_job_seeds_come_from_the_job_identity_not_its_position() -> None:
@@ -286,7 +337,6 @@ def test_job_seeds_come_from_the_job_identity_not_its_position() -> None:
         seed = step["env"][name]
         assert "job-index" not in seed, name
         assert "matrix.mem_config" in seed and "matrix.shard.name" in seed, name
-    from ci_verilator import job_matrix
 
     for coverage_only in (False, True):
         rows = job_matrix(coverage_only=coverage_only)["include"]

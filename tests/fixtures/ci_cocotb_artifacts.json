@@ -142,5 +142,10 @@
   "ddr/Real Programs (RVA23 privilege properties)",
   "bram/Real Programs (Runtime benchmarks)",
   "bram/Real Programs (Vector programs, FP software shapes VLEN128)",
-  "ddr/Real Programs (Runtime benchmarks)"
+  "ddr/Real Programs (Runtime benchmarks)",
+  "bram/Real Programs (Debug program buffer)",
+  "ddr/Real Programs (Debug program buffer)",
+  "bram/Real Programs (Fetch and branch prediction, trap pair)",
+  "bram/Real Programs (Fetch and branch prediction, probes)",
+  "bram/Real Programs (Fetch and branch prediction, fuzz)"
 ]

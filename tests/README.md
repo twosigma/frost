@@ -2134,9 +2134,23 @@ rotations have a 90-minute inner deadline, a 100-minute step and a
 
 The shard summary gives the DDR seed and local command. Each failed
 or unfinished program has a command with `--test NAME` for its exact
-split. The shard artifact retains the summary, selected names,
-completed results, simulator manifest, suite log and available output
-from failed or interrupted programs. The `rvv-forms` artifact on main
+split. A successful run writes `manifest.json` with the width, mode, part
+and SHA-256 of the summary, selected names, results, simulator manifest
+and suite log. CI checks those files before packing them once into
+`rvv-v<width>-<job-index>.zip`. A failed or interrupted simulation keeps
+its verdict and publishes available diagnostics, including failure logs.
+The upload remains required on every non-cancelled job.
+
+The [upload action](../.github/actions/rvv-upload/index.js) checks the
+commit-pinned `actions/upload-artifact` distribution against its SHA-256.
+The client download can retry twice, including on connection resets.
+The five-minute upload step allows up to 140 seconds per attempt so the
+client can use its own HTTP backoff of up to 120 seconds.
+It sends the ZIP directly and can repeat the transfer once after a
+recognized network error. It checks the ZIP before each attempt. CI
+requires an artifact ID and a returned digest matching the original ZIP.
+Both the main and complete campaigns check the downloaded digests, each
+shard manifest and the full set of parts. The `rvv-forms` artifact on main
 and `rvv-complete` on a complete dispatch merge every width's results,
 reject duplicate, missing or inconsistent program identities and record
 the commit, tools and simulator inputs. A rotation checks its exact
@@ -3843,7 +3857,7 @@ initramfs validation logic with fixtures.
 | Formal verification | Subsystem-grouped jobs ordered longest-first cover CPU control and execution, caches and coherence, address translation, memory ordering, vector and floating-point units, and shared helper blocks. Jobs dispatch via `tests/ci_parallel.py formal` under a 12.0 GB concurrent recorded-peak memory budget (`workers > 1` only on shards where every task has a recorded `memory_peak_bytes`, `workers: 1` otherwise with 2.2x wall time at or below 360 minutes; tasks without a recorded peak or above 12.0 GB run alone). See the [formal guide](../formal/README.md) for the task partitions and budgets. Tasks [reuse](#reusing-formal-and-synthesis-results) earlier passes |
 | ASIC flow | [OpenROAD](../asic/README.md) synthesis and floorplanning on Nangate45, with OpenRAM's SRAM macros, in a separate workflow started after `CI` completes on `main` (unless cancelled), which a newer run on `main` does not cancel; the rest of the flow, to GDS, runs with `./asic/orfs.py run` outside CI |
 | Linux | Firmware and root filesystem build, extracted kernel banner check, and three QEMU boots that each require ordered `frost_sigprobe` results and completion before stress, SUPM and login. The 3 GiB boot checks Linux memory use above 4 GiB |
-| Coverage | One job merges coverage from 40 jobs into a report |
+| Coverage | One job merges coverage from 42 jobs into a report |
 
 The software aperture tests also have registry entries for 2, 4, 8, 16,
 and 32 GiB, available through `./scripts/frost.py cocotb <test_name>`.
@@ -3889,7 +3903,9 @@ Each job runs its own programs, startup checks and coverage collection.
 The program image and memory tier are selected at runtime. Decimal DDR latency,
 jitter and reordering overrides reach the behavioral memory as plusargs. The
 registry and environment use the same parameter precedence for local and CI
-runs. A missing or incompatible artifact fails the job.
+runs. A missing or incompatible artifact fails the job. Each vector
+TestRIG shard requires the producer for its VLEN. An unrelated failed
+producer does not skip the fetch or the comparison.
 
 Generated vector shards that share a vector length download the four-thread
 native executable for that width. A single shard for a width compiles it
@@ -3930,7 +3946,7 @@ Debug program buffer, both OpenSBI smoke
 configurations, cold and warm OpenSBI reset,
 NIC stress, Memory stress, Cache management and memory errors, Self-modifying code and
 fence.i, Runtime benchmarks, Vector programs (memory and strides, CSR ordering, and the remaining
-vector programs), Vector crypto interrupts, Fetch and branch prediction,
+vector programs), Vector crypto interrupts, the three Fetch and branch prediction shards,
 ISA, NAPOT and pointer masking,
 Runtime and other, and
 SRAM macros in BRAM and C library and RTOS, DMA NIC and coherence, Interrupts,
@@ -3972,7 +3988,8 @@ generated `riscv_pkg.sv` and the original) are written to
 
 The manual `toggle_coverage` input runs the shared image build, the five
 unit-bench jobs, the whole-SoC Verilator shards selected for toggle coverage,
-and Coverage Report. It takes precedence over the vector and proof inputs.
+and Coverage Report. It requires 43 coverage inputs and takes precedence
+over the vector and proof inputs.
 Each full OpenSBI smoke boot must fit its own toggle-mode job budget as a
 single workload. The smoke configurations with and without misaligned hardware
 run only in regular coverage. The cold and warm reset tests collect toggles
@@ -3998,11 +4015,16 @@ application they don't list. NIC stress holds the NIC benchmarks, and Memory
 stress holds the L2 capacity checks, misaligned accesses and DDR reset checks.
 Cache management and memory errors holds the cache management and memory fault
 checks, Self-modifying code and fence.i holds the self-modifying code programs
-and the fence.i benchmark, Fetch and branch prediction holds the front-end
-fuzzer seeds and branch-prediction checks, and ISA, NAPOT and pointer masking
-holds the ISA extension, Svnapot, Sstvala, Svpbmt CMO and pointer-masking
-checks; all were split off to keep their parents inside their
-time limits. Runtime benchmarks groups the PAUSE and RAS benchmarks by
+and the fence.i benchmark, and ISA, NAPOT and pointer masking holds the
+ISA extension, Svnapot, Sstvala, Svpbmt CMO and pointer-masking checks.
+Fetch and branch prediction runs together in DDR. In BRAM the trap pair,
+probes and fuzz jobs each have four workers, a full startup sweep and a
+required coverage artifact. In [hosted job 144869385410](https://github.com/twosigma/frost/actions/runs/47263193237/job/144869385410)
+the trap pair took 1,435 seconds, so it shares a runner with only the
+three shortest fuzz seeds. The fast budget test charges the measured calls
+serially at 6.2 times their duration, plus startup and setup, and requires
+each part to fit within 80 percent of four hours.
+Runtime benchmarks groups the PAUSE and RAS benchmarks by
 their shared builds. Vector programs, memory and strides holds the vector
 memory ordering, strided, indexed, segment, fault-only-first, mid-run interrupt
 and debug checks.
@@ -4325,15 +4347,28 @@ reduce image setup time.
   uploaded without deflating it again, and each job loads it with
   `zstd -dc ... | docker load`. The archive is 1.6 GB, against 1.8 GB as a zip of
   the 5.8 GB tar, and unpacks as fast as `docker load` reads it.
-- The simulation jobs fetch only the submodules their programs build against,
-  shallow and eight at a time (`.github/actions/submodules`), where
-  `actions/checkout` fetched all seven, one after another. The Real Programs and
-  Physical address aperture jobs take FreeRTOS, CoreMark, CoreMark-PRO, OpenSBI
-  and riscv-tests; Arch Tests take riscv-arch-test; the riscv-tests, benchmark
-  and torture jobs take riscv-tests. Only the Linux image build needs Buildroot.
-  These jobs set `FROST_SKIP_SUBMODULE_INIT=1`, and every `docker run` in them
-  passes it on, because the image's entrypoint otherwise fetches whatever is
-  missing. A job whose programs need another submodule fails on the missing
+  Simulator producers and TestRIG jobs allow three download attempts of
+  210 seconds each within a 12-minute step. Each uses a fresh directory
+  and checks the compressed archive against the build job's SHA-256 before
+  the separate load step.
+- The [submodule action](../.github/actions/submodules/action.yml) fetches
+  only the named submodules, shallow and up to eight at a time. It checks
+  gitlink revisions, including nested ones for riscv-tests. A transport
+  error, including Git's low-speed abort, allows up to two retries. Each
+  fetch has a 240-second limit including clone helpers, subject to the
+  enclosing step's deadline. Each retry clears the partial checkout and its
+  object store using the logical name in `.gitmodules`. Both this action
+  and the image download wait 5 and 10 seconds between attempts.
+  Real Programs shards request FreeRTOS, CoreMark, CoreMark-PRO or OpenSBI
+  only when their applications use it. Unit and aperture jobs need none.
+  Arch Tests alone fetch riscv-arch-test. The riscv-tests, benchmark,
+  torture and generated vector jobs fetch riscv-tests and its environment.
+  Lint uses those headers, FreeRTOS and both CoreMark trees. The native
+  and demo jobs use CoreMark. The Linux image build uses Buildroot and OpenSBI.
+  These jobs pass `FROST_SKIP_SUBMODULE_INIT=1` to the development image
+  because its entrypoint otherwise fetches every missing submodule. The
+  demo image has its own entrypoint.
+  A job whose programs need another submodule fails on the missing
   file, and `tests/test_arch_compliance.py`, `tests/test_riscv_tests.py` and
   `tests/test_riscv_torture.py` exit with an error when their submodule is
   absent or when no test ran, so a suite cannot pass after zero tests.
@@ -4344,12 +4379,14 @@ reduce image setup time.
 The Cocotb and formal matrices each admit up to 20 jobs, longest first.
 `tests/fixtures/ci_hosted_job_seconds.json` records median successful Cocotb
 durations and formal times from a run with substantial fresh proof work.
+The three BRAM fetch jobs use their projected durations until measured separately.
 Refresh both the file and the formal matrix order when durations change.
-The formal shard's `memory_index` stays with it. The original ordinary Cocotb
+The formal shard's `memory_index` stays with it. The ordinary Cocotb
 indices in `fixtures/ci_cocotb_artifacts.json` determine coverage upload
-names and the order in which the simulator planner groups builds. Keep these
-slots stable when refreshing timings. New jobs receive slots after the list
-in declaration order. Toggle jobs keep their separately planned order.
+names and the order in which the simulator planner groups builds. Keep retired
+slots as reservations and append shards to reserve their indices. Jobs without
+a reservation receive slots after the list in declaration order. Toggle jobs
+keep their separately planned order.
 
 Matrix order alone cannot prioritize jobs across the simulator fan-out.
 In main run 48973327847 all 24 generated vector jobs started before the

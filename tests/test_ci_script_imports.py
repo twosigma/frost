@@ -616,6 +616,7 @@ def test_current_workflow_script_discovery() -> None:
         "tests/ci_reuse.py",
         "tests/ci_sim_models.py",
         "tests/ci_sim_plan.py",
+        "tests/ci_transfers.py",
         "tests/ci_verilator.py",
         "tests/coverage_report.py",
         "tests/net10g/run.py",
