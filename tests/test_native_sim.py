@@ -17,12 +17,14 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -207,6 +209,7 @@ EXPECTED_SUMMARY_KEYS = {
     "threads",
     "assertions_compiled",
     "assertions_armed",
+    "unchecked_prefix",
     "passed",
     "failed",
 }
@@ -571,13 +574,13 @@ def assert_program_and_summary_invariants(
 ) -> None:
     """Check native results independently of the live reference."""
     require(
-        set(summary) - {"unchecked_prefix"} == EXPECTED_SUMMARY_KEYS,
+        set(summary) == EXPECTED_SUMMARY_KEYS,
         f"{case.name}: unexpected summary keys {sorted(summary)}",
     )
+    require(summary["assertions_compiled"] is True, f"{case.name}: assertions missing")
     require(
-        summary["assertions_compiled"] is True
-        and summary.get("unchecked_prefix", False) is False,
-        f"{case.name}: assertions missing or restored prefix unchecked",
+        summary["unchecked_prefix"] is False,
+        f"{case.name}: restored prefix was unchecked",
     )
     ticks = _check_run(case, summary, uart_bytes)
     require(
@@ -1039,6 +1042,8 @@ def _compare_native_runs(
         # restored with --retire-trace and checked against the live cocotb run.
         mid_exec_cycle = max(100, (live_hello.cycles - hello_case.drain_cycles) // 2)
         ckpt_exec = work_dir / "hello_exec.ckpt"
+        prefix_exec_json = work_dir / "hello_exec.json"
+        prefix_exec_uart = work_dir / "hello_exec.uart"
         restored_exec_uart = work_dir / "hello_exec_restored.uart"
         restored_exec_json = work_dir / "hello_exec_restored.json"
         restored_exec_retire = work_dir / "hello_exec_restored.retire.log"
@@ -1057,11 +1062,18 @@ def _compare_native_runs(
                 str(ckpt_exec),
                 "--save-at",
                 str(mid_exec_cycle),
+                "--summary-json",
+                str(prefix_exec_json),
+                "--uart-out",
+                str(prefix_exec_uart),
                 "--quiet-summary",
             ],
             cwd=work_dir,
         )
         require(ckpt_exec.is_file(), "mid-execution checkpoint file was not created")
+        prefix = json.loads(prefix_exec_json.read_bytes())
+        assert prefix["cycles"] == mid_exec_cycle and prefix["marker_cycle"] is None
+        assert prefix["passed"] is False and prefix["failed"] is False
 
         _run_checked(
             [
@@ -1094,6 +1106,9 @@ def _compare_native_runs(
         )
         restored_exec_summary = read_summary(restored_exec_json)
         restored_exec_bytes = restored_exec_uart.read_bytes()
+        assert restored_exec_bytes.startswith(prefix_exec_uart.read_bytes())
+        assert restored_exec_summary["marker_cycle"] > mid_exec_cycle
+        assert restored_exec_summary["uart_bytes"] > prefix["uart_bytes"]
         assert_program_and_summary_invariants(
             hello_case,
             restored_exec_summary,
@@ -1111,6 +1126,7 @@ def _compare_native_runs(
         # 2. Mid-drain checkpoint after stop marker has already matched.
         mid_drain_cycle = live_hello.cycles - (hello_case.drain_cycles // 2)
         ckpt_drain = work_dir / "hello_drain.ckpt"
+        prefix_drain_json = work_dir / "hello_drain.json"
         restored_drain_uart = work_dir / "hello_drain_restored.uart"
         restored_drain_json = work_dir / "hello_drain_restored.json"
         _run_checked(
@@ -1130,11 +1146,17 @@ def _compare_native_runs(
                 str(ckpt_drain),
                 "--save-at",
                 str(mid_drain_cycle),
+                "--summary-json",
+                str(prefix_drain_json),
                 "--quiet-summary",
             ],
             cwd=work_dir,
         )
         require(ckpt_drain.is_file(), "mid-drain checkpoint file was not created")
+        prefix = json.loads(prefix_drain_json.read_bytes())
+        assert prefix["cycles"] == mid_drain_cycle
+        assert prefix["marker_cycle"] == live_hello.cycles - hello_case.drain_cycles
+        assert prefix["passed"] is False and prefix["failed"] is False
 
         _run_checked(
             [
@@ -1161,6 +1183,7 @@ def _compare_native_runs(
         )
         restored_drain_summary = read_summary(restored_drain_json)
         restored_drain_bytes = restored_drain_uart.read_bytes()
+        assert restored_drain_summary["marker_cycle"] == prefix["marker_cycle"]
         assert_program_and_summary_invariants(
             hello_case,
             restored_drain_summary,
@@ -1309,6 +1332,8 @@ module frost (
   string uart_text;
   initial if (!$value$plusargs("UART_STREAM=%s", uart_text)) uart_text = "";
   string pass_text = "Hello, world!\\n<<PASS>>TAIL\\n";
+  string report;
+  initial void'($value$plusargs("REPORT=%s", report));
 
   always_ff @(posedge i_clk) begin
     clk_edge_count <= clk_edge_count + 1;
@@ -1383,6 +1408,9 @@ module frost (
       end else if (post_rst_step < uart_text.len()) begin
         uart_write_enable_from_cpu <= 1'b1;
         uart_write_data_from_cpu <= uart_text[post_rst_step];
+      end else if (post_rst_step < report.len()) begin
+        uart_write_enable_from_cpu <= 1'b1;
+        uart_write_data_from_cpu <= report[post_rst_step];
       end else if ($test$plusargs("SPLIT_PASS_MARKER")) begin
         if (post_rst_step < 21) begin
           uart_write_enable_from_cpu <= 1'b1;
@@ -1436,7 +1464,7 @@ endmodule
 
 
 def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
-    """Compile the native runner on a test top to check arming, faults, and UART order."""
+    """Check arming, faults, checkpoint saves and restores, and UART order."""
     work_dir.mkdir(parents=True, exist_ok=True)
     harness_sv = work_dir / "frost_fault_harness.sv"
     harness_sv.write_text(_SYNTHETIC_FROST_HARNESS_SV, encoding="utf-8")
@@ -1462,10 +1490,11 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             "--timescale",
             "1ns/1ps",
             "-Wno-UNUSED",
-            "-Wno-UNDRIVEN",
             "--assert",
             "+define+FROST_SIM_ASSERTIONS",
             "--savable",
+            "-LDFLAGS",
+            "-lcrypto",
             "-CFLAGS",
             "-std=c++17 -Wall -Wextra -DFROST_COMPILED_THREADS=1 "
             "-DFROST_NATIVE_ASSERTIONS -DFROST_NATIVE_SAVABLE",
@@ -1473,6 +1502,13 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             str(SIM_ASSERTIONS_CPP),
         ],
         cwd=work_dir,
+    )
+    source = hashlib.sha256(harness_sv.read_bytes() + NATIVE_MAIN_CPP.read_bytes())
+    model = hashlib.sha256((mdir / "Vtop.mk").read_bytes())
+    (mdir / "checkpoint_build.h").write_text(
+        f'#define FROST_SOURCE_SHA256 "{source.hexdigest()}"\n'
+        f'#define FROST_MODEL_SHA256 "{model.hexdigest()}"\n',
+        encoding="ascii",
     )
     _run_checked(
         ["make", "-C", str(mdir), "-f", "Vtop.mk", f"-j{cores}"],
@@ -1499,7 +1535,6 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             "--timescale",
             "1ns/1ps",
             "-Wno-UNUSED",
-            "-Wno-UNDRIVEN",
             "-CFLAGS",
             "-std=c++17 -Wall -Wextra -DFROST_COMPILED_THREADS=1",
             str(NATIVE_MAIN_CPP),
@@ -1768,8 +1803,8 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         f"invalid HDL finish result: {finish_summary}",
     )
 
-    # 4. <<FAIL>> split across a checkpoint --save-at / --restore exits 1, and
-    # restoring at cycle 25 (>= 18) re-arms assertions via frost_sim_assertions_enable().
+    # 4. A FAIL completed after restore takes precedence even when the last
+    # byte also completes the requested stop. The prefix was checked.
     split_ckpt = work_dir / "split_fail.ckpt"
     _run_checked(
         [
@@ -1801,7 +1836,7 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             "--restore",
             str(split_ckpt),
             "--stop",
-            "<<PASS>>",
+            "<<FAIL>>",
             "--max-cycles",
             "100",
             "--uart-out",
@@ -1823,18 +1858,21 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
         and split_summary["stop_reason"] == "uart_failure"
         and split_summary["passed"] is False
         and split_summary["failed"] is True
-        and split_summary["assertions_armed"] is True,
+        and split_summary["assertions_armed"] is True
+        and split_summary["advanced_cycles"] == 4,
         f"missed failure across restore: {split_summary}",
     )
 
     # The final '>' arrives after a gap. A partial marker cannot stop the run.
     for max_cycles, drain, expected_cycles, expected_uart in (
         (55, 0, 55, b"Hello, world!\n<<PASS>"),
+        (57, 5, 57, b"Hello, world!\n<<PASS>>T"),
         (100, 0, 56, b"Hello, world!\n<<PASS>>"),
         (100, 5, 61, b"Hello, world!\n<<PASS>>"),
     ):
         pass_json = work_dir / f"split_pass_{max_cycles}_{drain}.json"
         pass_uart = pass_json.with_suffix(".uart")
+        pass_ckpt = pass_json.with_suffix(".ckpt")
         pass_proc = subprocess.run(
             [
                 str(bin_path),
@@ -1848,8 +1886,12 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
                 str(pass_uart),
                 "--summary-json",
                 str(pass_json),
+                "--save",
+                str(pass_ckpt),
+                "--save-at",
+                "0",
                 "+SPLIT_PASS_MARKER",
-                "+END_AT_PASS",
+                *(["+END_AT_PASS"] if max_cycles == 100 else []),
             ],
             cwd=work_dir,
             capture_output=True,
@@ -1862,16 +1904,24 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             pass_proc.returncode == (0 if passed else 1)
             and pass_proc.stdout == pass_uart.read_bytes() == expected_uart
             and pass_summary["cycles"] == expected_cycles
-            and pass_summary["marker_cycle"] == (56 if passed else None)
+            and pass_summary["marker_cycle"] == (56 if max_cycles >= 56 else None)
             and pass_summary["passed"] is passed
             and pass_summary["failed"] is not passed
             and pass_summary["stop_reason"] == ("marker" if passed else "timeout")
             and pass_summary["verdict_check_cycles"]
-            == (VERDICT_CHECK_CYCLES - drain if passed else 0),
+            == (VERDICT_CHECK_CYCLES - drain if passed else 0)
+            and pass_ckpt.exists() is passed,
             f"invalid split PASS result: {pass_summary}",
         )
+        if not passed:
+            reason = "drain not completed" if max_cycles >= 56 else "not reached"
+            assert (
+                f"stop marker '<<PASS>>' {reason} within {max_cycles} cycles".encode()
+                in pass_proc.stderr
+            )
 
     _verify_stop_reasons(bin_path, mem_dir, work_dir)
+    _verify_checkpoint_replay(bin_path, mem_dir, work_dir)
     _verify_demo_uart_summary_order(bin_path, mem_dir, work_dir)
 
 
@@ -1970,6 +2020,229 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     )
     restored = run("no_progress", 1, "<<PASS>>", "--restore", completed)
     require(restored["advanced_cycles"] == 0, "expected an already completed stop")
+
+
+def _verify_checkpoint_replay(binary: Path, mem_dir: Path, work_dir: Path) -> None:
+    """Check save failures, checkpoint integrity and stop inheritance on replay."""
+    custom, success = "world!", "<<PASS>>"
+    snapshot = work_dir / "stream.ckpt"
+    summary = work_dir / "stream.json"
+
+    def run(
+        *args: str,
+        status: int = 0,
+        exe: Path = binary,
+        stimulus: str = "+SPLIT_PASS_MARKER",
+    ) -> dict[str, Any]:
+        summary.unlink(missing_ok=True)
+        proc = subprocess.run(
+            [str(exe), "--summary-json", str(summary), stimulus, *args],
+            cwd=work_dir,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        result = json.loads(summary.read_bytes()) if summary.exists() else {}
+        assert proc.returncode == status, (args, result, proc.stderr)
+        if status == 2:
+            assert not result and not proc.stdout
+            return {"error": proc.stderr.decode()}
+        assert result
+        return {**result, "stdout": proc.stdout, "stderr": proc.stderr}
+
+    def save(cut: int, marker: str, drain: int, *extra: str) -> dict[str, Any]:
+        snapshot.unlink(missing_ok=True)
+        result = run(
+            "--mem-dir",
+            str(mem_dir),
+            "--max-cycles",
+            str(cut),
+            "--stop",
+            marker,
+            "--drain",
+            str(drain),
+            "--save",
+            str(snapshot),
+            "--save-at",
+            str(cut),
+            *extra,
+        )
+        assert snapshot.is_file() and result["cycles"] == cut
+        assert result["failed"] is False
+        return result
+
+    # A failed rename must leave no temporary file, even under a unique name.
+    destination = work_dir / "saves" / "existing"
+    destination.mkdir(parents=True)
+    diagnostic_args = ("--mem-dir", str(mem_dir), "--stop", "", "--max-cycles", "20")
+    failed_save = run(*diagnostic_args, "--save", str(destination), status=2)
+    assert "rename" in failed_save["error"]
+    assert list(destination.parent.iterdir()) == [destination]
+    sibling = destination / "run.ckpt.tmp"
+    sibling.write_bytes(b"another writer")
+    clean = run(*diagnostic_args, "--save", str(destination / "run.ckpt"))
+    assert not clean["failed"] and (destination / "run.ckpt").is_file()
+    assert sibling.read_bytes() == b"another writer"
+
+    # A PASS marker alone cannot authorize a save if CoreMark's CRC is wrong.
+    report = _sample_coremark_uart(123).decode("ascii")
+    report_args = ("--mem-dir", str(mem_dir), "--save", str(snapshot))
+    good = run(*report_args, stimulus=f"+REPORT={report}")
+    assert good["coremark_ticks"] == 123 and snapshot.is_file()
+    original = snapshot.read_bytes()
+    bad_report = report.replace("0x1fd7", "0x1fd6")
+    bad = run(*report_args, stimulus=f"+REPORT={bad_report}", status=1)
+    assert b"CoreMark validation or reference CRC check failed" in bad["stderr"]
+    assert bad["failed"] and not bad["passed"] and snapshot.read_bytes() == original
+
+    restore = ("--restore", str(snapshot), "--max-cycles", "100")
+    for marker in (custom, ""):
+        prefix = save(57, marker, 50)
+        assert prefix["marker_cycle"] == (34 if marker else None)
+        assert prefix["stdout"] == b"Hello, world!\n<<PASS>>T"
+        assert prefix["passed"] is False
+        # PASS ended at 56. No later byte completes another PASS.
+        changed = run(*restore, "--stop", success, "--drain", "10", status=1)
+        assert changed["stdout"] == b"AIL\n"
+        assert changed["cycles"] == 100 and changed["advanced_cycles"] == 43
+        assert changed["marker_cycle"] is None and changed["passed"] is False
+        assert changed["failed"] is True
+
+    save(57, custom, 50)
+    continued = run(*restore, "--stop", custom, "--drain", "50")
+    assert continued["marker_cycle"] == 34 and continued["cycles"] == 84
+    assert (
+        continued["advanced_cycles"] == 27
+        and continued["stop_reason"] == "custom_marker"
+    )
+    assert continued["passed"] is False and continued["failed"] is False
+    different_drain = run(*restore, "--stop", custom, "--drain", "10", status=1)
+    assert different_drain["marker_cycle"] is None
+    # The first A belongs to PASS. Only the A in TAIL can start a new drain.
+    repeated = run(*restore, "--stop", "A", "--drain", "10")
+    assert repeated["marker_cycle"] == 58 and repeated["advanced_cycles"] == 11
+    diagnostic = run(*restore, "--stop", "")
+    assert diagnostic["cycles"] == 100 and diagnostic["marker_cycle"] is None
+    assert diagnostic["passed"] is False and diagnostic["failed"] is False
+
+    # A changed marker can start before the cut if it ends on a new byte.
+    tail = run(*restore, "--stop", "TAIL", "--drain", "2")
+    assert tail["marker_cycle"] == 60 and tail["advanced_cycles"] == 5
+    restore_terminal = (*restore, "+END_AT_PASS")
+    save(55, custom, 50, "+END_AT_PASS")
+    split = run(*restore_terminal, "--stop", success, "--drain", "10")
+    assert split["marker_cycle"] == 56 and split["cycles"] == 66
+    assert split["advanced_cycles"] == 11 and split["passed"] is True
+
+    cut_at_marker = save(56, success, 0, "+END_AT_PASS")
+    assert (
+        cut_at_marker["stop_reason"] == "checkpoint"
+        and cut_at_marker["passed"] is False
+    )
+    finished = run(*restore_terminal, status=1)
+    assert finished["advanced_cycles"] == 0 and finished["passed"] is False
+    assert b"already complete" in finished["stderr"]
+
+    # The assertion state saved on either side of the arming edge must
+    # agree with the serialized context. Both replays finish checked.
+    for cut in (17, 18):
+        early = save(cut, success, 0, "+END_AT_PASS")
+        assert early["assertions_armed"] is (cut == 18)
+        checked = run(*restore_terminal)
+        assert checked["assertions_armed"] is True
+        assert checked["unchecked_prefix"] is False
+        assert checked["advanced_cycles"] == 56 - cut
+
+    save(25, success, 0, "+END_AT_PASS", "--no-assert")
+    assert "unchecked prefix" in run(*restore_terminal, status=2)["error"]
+    unchecked = run(*restore_terminal, "--no-assert")
+    assert unchecked["unchecked_prefix"] is True
+    assert unchecked["assertions_armed"] is False
+    assert b"unchecked prefix" in unchecked["stderr"]
+
+    save(25, success, 0, "+END_AT_PASS")
+    assert "assertion" in run(*restore_terminal, "--no-assert", status=2)["error"]
+    for options in (("--threads", "2"), ("--numa-assign",), ("+extra",)):
+        assert "runtime controls" in run(*restore_terminal, *options, status=2)["error"]
+
+    other_binary = work_dir / "other-native"
+    shutil.copy2(binary, other_binary)
+    with other_binary.open("ab") as stream:
+        stream.write(b"different")
+    assert "executable" in run(*restore_terminal, exe=other_binary, status=2)["error"]
+
+    # Re-saving without any .mem files preserves the original image digests.
+    child = work_dir / "child.ckpt"
+    run(*restore_terminal, "--save", str(child), "--save-at", "30")
+    from_child = ("--restore", str(child), "--mem-dir", str(mem_dir), "+END_AT_PASS")
+    assert run(*from_child)["advanced_cycles"] == 26
+    for name in ("sw.mem", "sw64.mem", "sw_ddr.mem"):
+        image = mem_dir / name
+        original = image.read_bytes()
+        image.write_bytes(b"1" + original[1:])
+        assert name in run(*from_child, status=2)["error"]
+        image.write_bytes(original)
+
+    data = snapshot.read_bytes()
+    for broken in (
+        b"",
+        data[:32],
+        data[:-1],
+        data + b"!",
+        bytes([data[0] ^ 1]) + data[1:],
+        data[:-33] + b"x" + data[-32:],
+    ):
+        snapshot.write_bytes(broken)
+        assert "checkpoint" in run(*restore_terminal, status=2)["error"]
+
+    # Rewrite fields and recompute the file checksum. Exercise the individual
+    # compatibility checks independently of accidental corruption detection.
+    body = data[:-32]
+    header = body.rindex(b"FROST\r\n")
+    fields = struct.Struct("=8Q")  # cycle, time, marker edge and byte, drain, sizes
+    cycles, simtime, edge, end_byte, drain, model_size, marker_size, uart_size = (
+        fields.unpack_from(body, len(body) - fields.size)
+    )
+    assert (cycles, simtime, edge) == (25, 73501, 0)
+    assert model_size + marker_size + uart_size == header
+    for offset, reason in (
+        (header + 8, "version"),
+        (header + 13, "assertion"),
+        (header + 14, "source"),
+        (header + 14 + 65, "model"),
+        (-fields.size + 8, "time"),
+        (-fields.size + 16, "end edge"),
+        (-8, "length"),
+    ):
+        mutated = bytearray(body)
+        mutated[offset] ^= 1
+        snapshot.write_bytes(mutated + hashlib.sha256(mutated).digest())
+        assert reason in run(*restore_terminal, status=2)["error"]
+
+    # A consistent pair of wrapper fields must still match the model clock.
+    shifted = body[: -fields.size] + fields.pack(
+        cycles + 1,
+        simtime + 3000,
+        edge,
+        end_byte,
+        drain,
+        model_size,
+        marker_size,
+        uart_size,
+    )
+    snapshot.write_bytes(shifted + hashlib.sha256(shifted).digest())
+    assert "model time" in run(*restore_terminal, status=2)["error"]
+
+    # Keep the matched edge and lengths valid but corrupt its last UART byte.
+    save(57, custom, 50)
+    matched = bytearray(snapshot.read_bytes()[:-32])
+    _, _, edge, end_byte, _, model_size, marker_size, _ = fields.unpack_from(
+        matched, -fields.size
+    )
+    assert edge == 34 and end_byte == len("Hello, world!")
+    matched[model_size + marker_size + end_byte - 1] ^= 1
+    snapshot.write_bytes(matched + hashlib.sha256(matched).digest())
+    assert "invalid checkpoint stop marker" in run(*restore, status=2)["error"]
 
 
 def _verify_demo_uart_summary_order(
@@ -2286,6 +2559,7 @@ def _sample_summary(
         "threads": 4,
         "assertions_compiled": True,
         "assertions_armed": True,
+        "unchecked_prefix": False,
         "passed": True,
         "failed": False,
     }
@@ -2329,6 +2603,14 @@ def test_program_and_summary_invariants_are_cycle_independent() -> None:
         assert_program_and_summary_invariants(
             hello_case,
             {**hello_summary, "assertions_armed": False},
+            hello_uart,
+            expected_threads=4,
+        )
+
+    with pytest.raises(AssertionError, match="prefix was unchecked"):
+        assert_program_and_summary_invariants(
+            hello_case,
+            {**hello_summary, "unchecked_prefix": True},
             hello_uart,
             expected_threads=4,
         )
@@ -2816,7 +3098,11 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
     native_cmds = "\n".join(
         str(step.get("run", "")) for step in native_job.get("steps", [])
     )
-    assert "sw/apps/coremark/coremark" in native_cmds
+    assert any(
+        step.get("uses") == "./.github/actions/submodules"
+        and step["with"]["paths"] == "sw/apps/coremark/coremark"
+        for step in native_job["steps"]
+    )
     assert "python3 tests/test_native_sim.py --ci" in native_cmds
 
     assert "test-demo-image" in jobs
@@ -2827,7 +3113,11 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
     demo_cmds = "\n".join(
         str(step.get("run", "")) for step in demo_job.get("steps", [])
     )
-    assert "sw/apps/coremark/coremark" in demo_cmds
+    assert any(
+        step.get("uses") == "./.github/actions/submodules"
+        and step["with"]["paths"] == "sw/apps/coremark/coremark"
+        for step in demo_job["steps"]
+    )
     assert "zstd -dc /tmp/frost-dev.tar.zst | docker load" in demo_cmds
     assert "docker tag frost-dev:latest frost:latest" in demo_cmds
     assert "docker build -f demo/Dockerfile -t frost-demo:local ." in demo_cmds
@@ -2853,7 +3143,7 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
 
 
 def test_native_runner_rtl_assertion_finish_and_split_fail(tmp_path: Path) -> None:
-    """Native runner checks arming, HDL exits, complete markers, and demo UART order."""
+    """Check arming, HDL exits, checkpoint identity, split markers and UART order."""
     if shutil.which("verilator") is None:
         pytest.skip("verilator is not installed in this environment")
     verify_runner_assertion_finish_and_split_fail(tmp_path)
@@ -3003,7 +3293,6 @@ def region_runner(
             "--timescale",
             "1ns/1ps",
             "-Wno-UNUSED",
-            "-Wno-UNDRIVEN",
             "-CFLAGS",
             "-std=c++17 -Wall -Wextra -DFROST_COMPILED_THREADS=1",
             str(NATIVE_MAIN_CPP),
@@ -3054,14 +3343,9 @@ def region_runner(
             check=True,
         )
         last = stats.read_text(encoding="utf-8").splitlines()[-1]
-        counts = {
-            k: int(v) for k, v in (f.split("=") for f in last.split() if "=" in f)
-        }
-        require(
-            counts["final"] == 1 and counts["cycle"] == 400,
-            "incomplete region counters",
-        )
-        return counts
+        fields = {k: int(v) for k, v in (f.split("=") for f in last.split())}
+        assert fields["final"] == 1 and fields["cycle"] == 400, last
+        return fields
 
     return counted
 

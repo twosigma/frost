@@ -20,9 +20,13 @@
 #include "Vtop___024root.h"
 #include "verilated.h"
 #ifdef FROST_NATIVE_SAVABLE
+#include "checkpoint_build.h"
 #include "verilated_save.h"
+#include <openssl/evp.h>
 #endif
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -37,7 +41,10 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <system_error>
+#include <type_traits>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -67,6 +74,10 @@ constexpr uint64_t kResetCycles = 20;
 constexpr uint64_t kVerdictCheckCycles = 32;
 // CoreMark's formatted writes take longer. Require its full CRLF as well.
 constexpr uint64_t kCoreMarkCheckCycles = 512;
+constexpr uint64_t kArmCycle = 18;
+constexpr uint64_t kPeriod = 3000;
+constexpr uint64_t kFallingEdge = 1501;
+constexpr const char *kImages[] = {"sw.mem", "sw64.mem", "sw_ddr.mem"};
 static_assert(kCompiledThreads >= 1 && kCompiledThreads <= kMaxThreads,
               "FROST_COMPILED_THREADS must be between 1 and 256");
 
@@ -132,8 +143,11 @@ void print_usage(const char *prog)
         << "  --numa-assign         Enable Verilator fixed CPU affinity for worker threads\n"
         << "  --quiet-summary       Omit human-readable summary block on stderr\n"
         << "  --save <path>         Save simulator checkpoint to <path> (requires SAVABLE=1)\n"
-        << "  --save-at <cycle>     Cycle at which --save writes checkpoint (0 saves at stop)\n"
+        << "  --save-at <cycle>     Checkpoint cycle (default: 0 saves at a clean stop)\n"
         << "  --restore <path>      Restore simulator checkpoint from <path> (requires SAVABLE=1)\n"
+        << "                        Repeat binary, threads, assertion mode and plusargs. Optional\n"
+        << "                        --mem-dir verifies the original images. Changing --stop or\n"
+        << "                        --drain requires a match ending on a new UART byte.\n"
         << "  --stats <path>        Write core activity counters to <path> (see README.md)\n"
         << "  --stats-interval <N>  Cycles between --stats lines (default: 10000)\n"
         << "  --regions <path>      With --stats: also count one region of the run (README.md)\n"
@@ -157,7 +171,7 @@ struct StagingGuard {
 };
 
 bool setup_image_staging(const fs::path &mem_dir,
-                         bool mem_dir_explicit,
+                         bool snapshot_images,
                          bool restoring,
                          StagingGuard *guard,
                          std::string *error_message)
@@ -183,24 +197,31 @@ bool setup_image_staging(const fs::path &mem_dir,
     }
     guard->temp_dir = fs::path(created);
 
-    const char *image_names[] = {"sw.mem", "sw64.mem", "sw_ddr.mem"};
     const char *dummy_words[] = {"00000000\n", "0000000000000000\n", "00000000\n"};
 
     fs::path abs_mem_dir = mem_dir.is_absolute() ? mem_dir : (guard->original_cwd / mem_dir);
-    for (size_t i = 0; i < 3; ++i) {
-        fs::path src = abs_mem_dir / image_names[i];
-        fs::path dst = guard->temp_dir / image_names[i];
-        if (fs::exists(src, ec)) {
-            fs::create_symlink(src, dst, ec);
-            if (ec) {
-                *error_message = "failed to symlink " + src.string() + ": " + ec.message();
-                return false;
-            }
-        } else if (restoring && !mem_dir_explicit) {
+    for (size_t i = 0; i < std::size(kImages); ++i) {
+        fs::path src = abs_mem_dir / kImages[i];
+        fs::path dst = guard->temp_dir / kImages[i];
+        if (restoring) {
+            // Only the serialized model supplies memory on restore, even
+            // when the caller supplies images for identity checking.
             std::ofstream placeholder(dst, std::ios::binary);
             placeholder << dummy_words[i];
+            placeholder.close();
             if (!placeholder) {
                 *error_message = "failed to create placeholder " + dst.string();
+                return false;
+            }
+        } else if (fs::is_regular_file(src, ec)) {
+            if (snapshot_images) {
+                // Hash and load the same bytes, even if stage-app runs again.
+                fs::copy_file(src, dst, ec);
+            } else {
+                fs::create_symlink(src, dst, ec);
+            }
+            if (ec) {
+                *error_message = "failed to stage " + src.string() + ": " + ec.message();
                 return false;
             }
         } else {
@@ -217,21 +238,43 @@ bool setup_image_staging(const fs::path &mem_dir,
     return true;
 }
 
+struct Stop {
+    std::string marker = "<<PASS>>";
+    uint64_t drain = 0;
+    uint64_t edge = 0; // One-based end edge, or zero while waiting for a match.
+    uint64_t end_byte = 0;
+
+    // Call only after appending a new byte. A prefix from a checkpoint
+    // can participate in the match but cannot finish it.
+    void observe(const std::string &uart, uint64_t cycle)
+    {
+        if (!edge && !marker.empty() && uart.size() >= marker.size() &&
+            uart.compare(uart.size() - marker.size(), marker.size(), marker) == 0) {
+            edge = cycle;
+            end_byte = uart.size();
+        }
+    }
+
+    bool complete(uint64_t cycles) const
+    {
+        return edge && cycles >= edge && cycles - edge >= drain;
+    }
+};
+
 bool write_run_outputs(const fs::path &uart_out_path,
                        const fs::path &summary_json_path,
                        const std::string &uart_output,
                        std::optional<uint64_t> coremark_ticks,
                        uint64_t cycles,
                        uint64_t start_cycle,
-                       bool marker_seen,
-                       uint64_t marker_cycle,
-                       uint64_t drain_cycles,
+                       const Stop &stop,
                        uint64_t verdict_check_cycles,
                        const char *stop_reason,
                        double wall_seconds,
                        uint64_t threads_u64,
                        bool assertions_compiled,
                        bool assertions_armed,
+                       bool unchecked_prefix,
                        bool passed,
                        bool failed)
 {
@@ -244,7 +287,7 @@ bool write_run_outputs(const fs::path &uart_out_path,
         uart_out.write(uart_output.data(), static_cast<std::streamsize>(uart_output.size()));
         uart_out.close();
         if (!uart_out) {
-            std::cerr << "Error: incomplete CPU UART capture " << uart_out_path << "\n";
+            std::cerr << "Error: incomplete UART output " << uart_out_path << "\n";
             return false;
         }
     }
@@ -265,13 +308,13 @@ bool write_run_outputs(const fs::path &uart_out_path,
                  << "  \"cycles\": " << cycles << ",\n"
                  << "  \"advanced_cycles\": " << advanced_cycles << ",\n"
                  << "  \"marker_cycle\": ";
-        if (marker_seen) {
-            json_out << (marker_cycle + 1);
+        if (stop.edge) {
+            json_out << stop.edge;
         } else {
             json_out << "null";
         }
         json_out << ",\n"
-                 << "  \"drain_cycles\": " << drain_cycles << ",\n"
+                 << "  \"drain_cycles\": " << stop.drain << ",\n"
                  << "  \"uart_bytes\": " << uart_output.size() << ",\n"
                  << "  \"coremark_ticks\": ";
         if (coremark_ticks.has_value()) {
@@ -287,6 +330,7 @@ bool write_run_outputs(const fs::path &uart_out_path,
                  << "  \"assertions_compiled\": " << (assertions_compiled ? "true" : "false")
                  << ",\n"
                  << "  \"assertions_armed\": " << (assertions_armed ? "true" : "false") << ",\n"
+                 << "  \"unchecked_prefix\": " << (unchecked_prefix ? "true" : "false") << ",\n"
                  << "  \"passed\": " << (passed ? "true" : "false") << ",\n"
                  << "  \"failed\": " << (failed ? "true" : "false") << "\n"
                  << "}\n";
@@ -300,29 +344,238 @@ bool write_run_outputs(const fs::path &uart_out_path,
 }
 
 #ifdef FROST_NATIVE_SAVABLE
-bool write_checkpoint(const fs::path &save_path,
-                      uint64_t cycles,
-                      uint64_t simtime,
-                      bool marker_seen,
-                      uint64_t marker_cycle,
-                      const std::string &uart_output,
-                      Vtop *top)
+using Digest = std::array<unsigned char, 32>;
+
+Digest sha256(std::istream &input, uint64_t bytes)
 {
-    fs::path tmp_path = save_path;
-    tmp_path += ".tmp";
-    VerilatedSave out;
-    out.open(tmp_path.c_str());
-    uint8_t seen_flag = marker_seen ? 1U : 0U;
-    out << cycles << simtime << seen_flag << marker_cycle << uart_output << *top;
-    out.close();
-    std::error_code ec;
-    fs::rename(tmp_path, save_path, ec);
-    if (ec) {
-        std::cerr << "Error: failed to rename checkpoint to " << save_path << ": " << ec.message()
-                  << "\n";
-        return false;
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!ctx || !EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr)) {
+        throw std::runtime_error("cannot initialize SHA-256");
     }
-    return true;
+    char buf[65536];
+    while (bytes) {
+        const auto n = std::min<uint64_t>(bytes, sizeof(buf));
+        if (!input.read(buf, n) || !EVP_DigestUpdate(ctx.get(), buf, n)) {
+            throw std::runtime_error("incomplete input while computing SHA-256");
+        }
+        bytes -= n;
+    }
+    Digest result;
+    if (!EVP_DigestFinal_ex(ctx.get(), result.data(), nullptr)) {
+        throw std::runtime_error("cannot finish SHA-256");
+    }
+    return result;
+}
+
+Digest file_digest(const fs::path &path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file || !fs::is_regular_file(path)) {
+        throw std::runtime_error("cannot read checkpoint input " + path.string());
+    }
+    return sha256(file, fs::file_size(path));
+}
+
+// The file contains Verilator's stream, the stop text and raw UART prefix,
+// this fixed-size record, then SHA-256 of everything preceding the digest.
+// Read the record from the end so no Verilator internals need to be parsed.
+// The format is local to one executable, including its ABI and byte order.
+struct Checkpoint {
+    char magic[8] = "FROST\r\n";
+    uint32_t version = 1;
+    uint8_t arm_after_reset = 0;
+    uint8_t armed = 0;
+    char source[65] = FROST_SOURCE_SHA256;
+    char model[65] = FROST_MODEL_SHA256;
+    Digest binary;
+    Digest controls;
+    std::array<Digest, std::size(kImages)> images;
+    uint64_t cycles = 0;
+    uint64_t simtime = 0;
+    uint64_t marker_edge = 0;
+    uint64_t end_byte = 0;
+    uint64_t drain = 0;
+    uint64_t model_bytes = 0;
+    uint64_t marker_bytes = 0;
+    uint64_t uart_bytes = 0;
+};
+static_assert(std::is_trivially_copyable_v<Checkpoint> && sizeof(Checkpoint) == 368);
+
+Digest runtime_digest(uint64_t threads, bool numa_assign, const std::vector<const char *> &args)
+{
+    // Include argument boundaries and order, excluding the executable's path.
+    // Limits, stop requests and diagnostic output paths can change at a cut.
+    std::ostringstream controls;
+    controls << threads << '\0' << numa_assign << '\0';
+    if (const char *strategy = std::getenv("VERILATOR_NUMA_STRATEGY")) {
+        controls << strategy;
+    }
+    for (size_t i = 1; i < args.size(); ++i) {
+        controls << '\0' << args[i];
+    }
+    std::istringstream input(controls.str());
+    return sha256(input, controls.tellp());
+}
+
+struct CheckpointTempFile {
+    std::string name;
+
+    ~CheckpointTempFile()
+    {
+        if (!name.empty()) {
+            ::unlink(name.c_str());
+        }
+    }
+
+    void publish(const fs::path &path)
+    {
+        fs::rename(name, path);
+        name.clear();
+    }
+};
+
+void stage_checkpoint(CheckpointTempFile &file,
+                      const fs::path &path,
+                      Checkpoint saved,
+                      uint64_t cycles,
+                      const Stop &stop,
+                      const std::string &uart,
+                      Vtop &top)
+{
+    std::string tmp = (path.parent_path() / ".frost-checkpoint.XXXXXX").string();
+    const int fd = ::mkstemp(tmp.data());
+    if (fd < 0) {
+        throw std::system_error(
+            errno, std::generic_category(), "cannot create checkpoint " + path.string());
+    }
+    // VerilatedSave reopens the reserved file by name.
+    ::close(fd);
+    file.name = std::move(tmp);
+
+    VerilatedSave out;
+    out.open(file.name.c_str());
+    if (!out.isOpen()) {
+        throw std::runtime_error("cannot create checkpoint " + file.name);
+    }
+    out << top;
+    out.close();
+
+    saved.cycles = cycles;
+    saved.simtime = top.contextp()->time();
+    saved.armed = frost_sim_assertions_enabled();
+    saved.marker_edge = stop.edge;
+    saved.end_byte = stop.end_byte;
+    saved.drain = stop.drain;
+    saved.model_bytes = fs::file_size(file.name);
+    saved.marker_bytes = stop.marker.size();
+    saved.uart_bytes = uart.size();
+
+    std::ofstream tail(file.name, std::ios::binary | std::ios::app);
+    tail.exceptions(std::ios::badbit | std::ios::failbit);
+    tail.write(stop.marker.data(), stop.marker.size());
+    tail.write(uart.data(), uart.size());
+    tail.write(reinterpret_cast<const char *>(&saved), sizeof(saved));
+    tail.flush();
+    const auto digest = file_digest(file.name);
+    tail.write(reinterpret_cast<const char *>(digest.data()), digest.size());
+    tail.close();
+}
+
+Checkpoint read_checkpoint(const fs::path &path,
+                           const Checkpoint &expected,
+                           bool verify_images,
+                           Stop &stop,
+                           std::string &uart)
+{
+    // Check the complete file before passing anything to VerilatedRestore,
+    // which can zero-fill short reads and abort on incompatible input.
+    std::ifstream file(path, std::ios::binary);
+    const uint64_t size = fs::file_size(path);
+    Checkpoint saved;
+    Digest digest;
+    if (size <= sizeof(saved) + digest.size()) {
+        throw std::runtime_error("truncated checkpoint or unsupported version");
+    }
+    const uint64_t payload = size - digest.size() - sizeof(saved);
+    file.seekg(payload);
+    file.read(reinterpret_cast<char *>(&saved), sizeof(saved));
+    file.read(reinterpret_cast<char *>(digest.data()), digest.size());
+    if (!file || std::memcmp(saved.magic, expected.magic, sizeof(saved.magic)) != 0 ||
+        saved.version != expected.version) {
+        throw std::runtime_error("unsupported checkpoint version or truncated file");
+    }
+    file.seekg(0);
+    if (digest != sha256(file, size - digest.size())) {
+        throw std::runtime_error("checkpoint SHA-256 mismatch (corrupt or truncated file)");
+    }
+    if (std::memcmp(saved.source, expected.source, sizeof(saved.source)) != 0) {
+        throw std::runtime_error("checkpoint source mismatch");
+    }
+    if (std::memcmp(saved.model, expected.model, sizeof(saved.model)) != 0) {
+        throw std::runtime_error("checkpoint model configuration mismatch");
+    }
+    if (saved.binary != expected.binary) {
+        throw std::runtime_error("checkpoint executable mismatch");
+    }
+    if (verify_images) {
+        for (size_t i = 0; i < saved.images.size(); ++i) {
+            if (saved.images[i] != expected.images[i]) {
+                throw std::runtime_error(std::string("checkpoint image mismatch for ") +
+                                         kImages[i]);
+            }
+        }
+    }
+    if (!saved.armed && saved.cycles >= kArmCycle && kAssertionsCompiled &&
+        expected.arm_after_reset) {
+        throw std::runtime_error(
+            "checkpoint has an unchecked prefix, cannot resume with assertions");
+    }
+    if (saved.arm_after_reset != expected.arm_after_reset ||
+        saved.armed !=
+            (kAssertionsCompiled && saved.arm_after_reset && saved.cycles >= kArmCycle)) {
+        throw std::runtime_error("checkpoint assertion policy or history mismatch");
+    }
+    if (saved.controls != expected.controls) {
+        throw std::runtime_error(
+            "checkpoint runtime controls mismatch (threads, NUMA or plusargs)");
+    }
+    if (saved.cycles == 0 || saved.cycles - 1 > (UINT64_MAX - kFallingEdge) / kPeriod ||
+        saved.simtime != kFallingEdge + (saved.cycles - 1) * kPeriod) {
+        throw std::runtime_error("checkpoint time inconsistent with completed cycles");
+    }
+    if (!saved.model_bytes || saved.model_bytes > payload ||
+        saved.marker_bytes > payload - saved.model_bytes ||
+        saved.uart_bytes != payload - saved.model_bytes - saved.marker_bytes ||
+        saved.uart_bytes > (saved.cycles > 20 ? saved.cycles - 20 : 0)) {
+        throw std::runtime_error("invalid checkpoint payload lengths");
+    }
+    std::string marker(saved.marker_bytes, '\0');
+    uart.resize(saved.uart_bytes);
+    file.seekg(saved.model_bytes);
+    file.read(marker.data(), marker.size());
+    file.read(uart.data(), uart.size());
+    if (!file) {
+        throw std::runtime_error("truncated checkpoint UART or stop marker");
+    }
+    // At most one byte can arrive at each sampled edge. Even if the same
+    // text occurs repeatedly, validate the exact occurrence that matched.
+    if (!saved.marker_edge && saved.end_byte) {
+        throw std::runtime_error("checkpoint stop byte has no end edge");
+    }
+    if (saved.marker_edge &&
+        (saved.marker_edge <= 20 || saved.marker_edge > saved.cycles ||
+         saved.cycles - saved.marker_edge > saved.drain || marker.empty() ||
+         saved.end_byte < marker.size() || saved.end_byte > uart.size() ||
+         saved.end_byte > saved.marker_edge - 20 ||
+         uart.size() - saved.end_byte > saved.cycles - saved.marker_edge ||
+         uart.compare(saved.end_byte - marker.size(), marker.size(), marker) != 0)) {
+        throw std::runtime_error("invalid checkpoint stop marker or end edge");
+    }
+    if (marker == stop.marker && saved.drain == stop.drain) {
+        stop.edge = saved.marker_edge;
+        stop.end_byte = saved.end_byte;
+    }
+    return saved;
 }
 #endif
 
@@ -446,17 +699,16 @@ void write_stats_line(std::FILE *out,
 } // namespace
 
 int main(int argc, char **argv)
-{
+try {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
     fs::path mem_dir = ".";
-    bool mem_dir_explicit = false;
+    [[maybe_unused]] bool mem_dir_explicit = false;
     uint64_t threads_u64 = kCompiledThreads;
     uint64_t max_cycles = 5000000;
-    std::string stop_marker = "<<PASS>>";
+    Stop stop;
     std::string expected_app;
-    uint64_t drain_cycles = 0;
     fs::path uart_out_path;
     fs::path summary_json_path;
     fs::path retire_trace_path;
@@ -507,7 +759,7 @@ int main(int argc, char **argv)
                 return 2;
             }
         } else if (arg == "--stop") {
-            stop_marker = require_value("--stop");
+            stop.marker = require_value("--stop");
         } else if (arg == "--expect") {
             expected_app = require_value("--expect");
             if (expected_app != "coremark" && expected_app != "hello_world") {
@@ -515,7 +767,7 @@ int main(int argc, char **argv)
                 return 2;
             }
         } else if (arg == "--drain") {
-            if (!parse_u64(require_value("--drain"), &drain_cycles)) {
+            if (!parse_u64(require_value("--drain"), &stop.drain)) {
                 std::cerr << "Error: --drain must be a non-negative integer\n";
                 return 2;
             }
@@ -577,10 +829,38 @@ int main(int argc, char **argv)
     StagingGuard staging;
     std::string staging_error;
     if (!setup_image_staging(
-            mem_dir, mem_dir_explicit, !restore_path.empty(), &staging, &staging_error)) {
+            mem_dir, !save_path.empty(), !restore_path.empty(), &staging, &staging_error)) {
         std::cerr << "Error: " << staging_error << "\n";
         return 2;
     }
+
+    uint64_t cycles = 0;
+    std::string uart_output;
+    bool unchecked_prefix = false;
+#ifdef FROST_NATIVE_SAVABLE
+    Checkpoint checkpoint{};
+    if (!restore_path.empty() || !save_path.empty()) {
+        checkpoint.binary = file_digest("/proc/self/exe");
+        checkpoint.controls = runtime_digest(threads_u64, numa_assign, verilator_args);
+        checkpoint.arm_after_reset = arm_assertions_after_reset;
+        if (restore_path.empty() || mem_dir_explicit) {
+            const fs::path dir =
+                restore_path.empty() ? staging.temp_dir : staging.original_cwd / mem_dir;
+            for (size_t i = 0; i < checkpoint.images.size(); ++i) {
+                checkpoint.images[i] = file_digest(dir / kImages[i]);
+            }
+        }
+        if (!restore_path.empty()) {
+            // Validate and deserialize the same private copy, even if a
+            // concurrent save replaces the original path.
+            fs::copy_file(staging.original_cwd / restore_path, "restore.ckpt");
+            checkpoint =
+                read_checkpoint("restore.ckpt", checkpoint, mem_dir_explicit, stop, uart_output);
+            cycles = checkpoint.cycles;
+            unchecked_prefix = cycles >= kArmCycle && !checkpoint.armed;
+        }
+    }
+#endif
 
     auto ctx = std::make_unique<VerilatedContext>();
     ctx->fatalOnError(false);
@@ -601,12 +881,8 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    uint64_t cycles = 0;
-    bool marker_seen = false;
-    uint64_t marker_cycle = 0;
     bool assertions_armed_after_reset = false;
     bool assertions_ever_enabled = false;
-    std::string uart_output;
 
     auto top = std::make_unique<Vtop>(ctx.get());
     auto *root = top->rootp;
@@ -655,59 +931,35 @@ int main(int argc, char **argv)
         retire_fd = 0;
     }
 
-    // Restore caller working directory and clean temporary staging files before
-    // opening output or checkpoint paths.
-    {
-        std::error_code ec;
-        fs::current_path(staging.original_cwd, ec);
-        staging.original_cwd.clear();
-        fs::remove_all(staging.temp_dir, ec);
-        staging.temp_dir.clear();
-    }
-
 #ifdef FROST_NATIVE_SAVABLE
     if (!restore_path.empty()) {
-        std::error_code ec;
-        if (!fs::exists(restore_path, ec)) {
-            std::cerr << "Error: checkpoint file not found: " << restore_path << "\n";
-            return 2;
-        }
         VerilatedRestore in;
-        in.open(restore_path.c_str());
-        uint64_t simtime = 0;
-        uint8_t seen_flag = 0;
-        in >> cycles >> simtime >> seen_flag >> marker_cycle >> uart_output >> *top;
-        in.close();
-        marker_seen = (seen_flag != 0);
-        if (stop_marker.empty()) {
-            marker_seen = false;
-            marker_cycle = 0;
-        } else {
-            const size_t pos = uart_output.find(stop_marker);
-            if (pos == std::string::npos) {
-                marker_seen = false;
-                marker_cycle = 0;
-            } else if (!marker_seen) {
-                marker_seen = true;
-                marker_cycle = cycles > 0 ? cycles - 1 : 0;
-            }
+        in.open("restore.ckpt");
+        if (!in.isOpen()) {
+            throw std::runtime_error("cannot open staged checkpoint");
         }
-        ctx->time(simtime);
+        in >> *top;
+        in.close();
+        // Vtop serializes the context too. Do not repair inconsistent
+        // evidence by setting time or re-arming assertions here.
+        if (ctx->time() != checkpoint.simtime || top->i_clk != 0) {
+            throw std::runtime_error("checkpoint model time or clock phase mismatch");
+        }
+        if (frost_sim_assertions_enabled() != checkpoint.armed) {
+            throw std::runtime_error("checkpoint model assertion history mismatch");
+        }
+        assertions_armed_after_reset = checkpoint.armed;
+        assertions_ever_enabled = assertions_ever_enabled || checkpoint.armed;
         // Never carry a serialized file descriptor integer across a restore.
         retire_fd = 0;
-#ifdef FROST_NATIVE_ASSERTIONS
-        if (cycles >= 18 && arm_assertions_after_reset) {
-            frost_sim_assertions_enable();
-            if (!frost_sim_assertions_enabled()) {
-                std::cerr << "Error: simulation assertions failed to arm after restore\n";
-                return 2;
-            }
-            assertions_armed_after_reset = true;
-        }
-#endif
-        assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
     }
 #endif
+
+    // Resolve output paths in the caller's directory.
+    fs::current_path(staging.original_cwd);
+    staging.original_cwd.clear();
+    fs::remove_all(staging.temp_dir);
+    staging.temp_dir.clear();
 
     // Open --retire-trace after any checkpoint restore so VerilatedRestore
     // cannot overwrite retire_fd or leak an earlier descriptor.
@@ -755,22 +1007,19 @@ int main(int argc, char **argv)
         root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__u_tomasulo__DOT__u_rob__DOT__count;
 
     const uint64_t start_cycle = cycles;
-    const auto drain_complete = [&]() {
-        return marker_seen && cycles > marker_cycle && cycles - marker_cycle - 1 >= drain_cycles;
-    };
-    const bool pass_marker = stop_marker == "<<PASS>>";
+    const bool pass_marker = stop.marker == "<<PASS>>";
     uint64_t check_target = 0;
     uint64_t verdict_check_cycles = 0;
     bool uart_failed = uart_output.find("<<FAIL>>") != std::string::npos ||
                        uart_output.find("<<TRAP>>") != std::string::npos;
     bool failed = ctx->gotError() || uart_failed;
-    bool reached = drain_complete();
+    bool reached = stop.complete(cycles);
+    if (!failed && reached) {
+        std::cerr << "Error: checkpoint stop already complete, no cycles advanced\n";
+    }
     bool saved_at_target = false;
 #ifdef FROST_NATIVE_SAVABLE
-    const auto save_now = [&]() {
-        return write_checkpoint(
-            save_path, cycles, ctx->time(), marker_seen, marker_cycle, uart_output, top.get());
-    };
+    CheckpointTempFile implicit_save;
 #endif
 
     const auto sim_start = SteadyClock::now();
@@ -786,10 +1035,8 @@ int main(int argc, char **argv)
             if (verdict_check_cycles == 0) {
 #ifdef FROST_NATIVE_SAVABLE
                 if (!save_path.empty() && save_at_cycle == 0) {
-                    if (!save_now()) {
-                        return 2;
-                    }
-                    saved_at_target = true;
+                    stage_checkpoint(
+                        implicit_save, save_path, checkpoint, cycles, stop, uart_output, *top);
                 }
 #endif
                 if (retire_fd != 0) {
@@ -800,7 +1047,7 @@ int main(int argc, char **argv)
         }
         const uint64_t n = cycles + verdict_check_cycles;
 
-        ctx->time(1 + n * 3000);
+        ctx->time(1 + n * kPeriod);
         if (n >= kResetCycles && root->frost__DOT__uart_write_enable_from_cpu) {
             char ch = static_cast<char>(root->frost__DOT__uart_write_data_from_cpu);
             uart_output.push_back(ch);
@@ -812,13 +1059,7 @@ int main(int argc, char **argv)
             }
             std::fwrite(&ch, 1, 1, stdout);
             std::fflush(stdout);
-            if (!stop_marker.empty() && !marker_seen && uart_output.size() >= stop_marker.size() &&
-                uart_output.compare(uart_output.size() - stop_marker.size(),
-                                    stop_marker.size(),
-                                    stop_marker) == 0) {
-                marker_seen = true;
-                marker_cycle = n;
-            }
+            stop.observe(uart_output, n + 1);
         }
 
         top->i_clk = 1;
@@ -860,7 +1101,7 @@ int main(int argc, char **argv)
         }
 
 #ifdef FROST_NATIVE_ASSERTIONS
-        if (n == 17 && arm_assertions_after_reset) {
+        if (n + 1 == kArmCycle && arm_assertions_after_reset) {
             frost_sim_assertions_enable();
             if (!frost_sim_assertions_enabled()) {
                 std::cerr << "Error: simulation assertions failed to arm after reset\n";
@@ -931,7 +1172,7 @@ int main(int argc, char **argv)
             region_prev_pc2 = stat_head_next_pc;
         }
 
-        ctx->time(1501 + n * 3000);
+        ctx->time(kFallingEdge + n * kPeriod);
         top->i_clk = 0;
         top->eval();
         if (ctx->gotError()) {
@@ -956,18 +1197,18 @@ int main(int argc, char **argv)
 
 #ifdef FROST_NATIVE_SAVABLE
         if (!save_path.empty() && save_at_cycle != 0 && cycles == save_at_cycle) {
-            if (!save_now()) {
-                return 2;
-            }
+            CheckpointTempFile exact_save;
+            stage_checkpoint(exact_save, save_path, checkpoint, cycles, stop, uart_output, *top);
+            exact_save.publish(save_path);
             saved_at_target = true;
         }
 #endif
-        reached = drain_complete();
+        reached = stop.complete(cycles);
         if (reached && pass_marker) {
             const bool coremark =
                 expected_app == "coremark" || frost_coremark::has_report(uart_output);
             const uint64_t window = coremark ? kCoreMarkCheckCycles : kVerdictCheckCycles;
-            check_target = drain_cycles < window ? window - drain_cycles : 0;
+            check_target = stop.drain < window ? window - stop.drain : 0;
         }
     }
 
@@ -977,19 +1218,8 @@ int main(int argc, char **argv)
                   << format_with_commas(cycles) << "\n";
     }
 
-    bool missed_save_target = false;
-#ifdef FROST_NATIVE_SAVABLE
-    if (!save_path.empty() && save_at_cycle == 0 && !saved_at_target && !failed && !g_interrupted) {
-        if (!save_now()) {
-            return 2;
-        }
-    } else if (!save_path.empty() && save_at_cycle != 0 && !saved_at_target && !failed &&
-               !g_interrupted) {
-        missed_save_target = true;
-    }
-#else
-    (void) saved_at_target;
-#endif
+    const bool missed_save_target =
+        save_at_cycle != 0 && !saved_at_target && !failed && !g_interrupted;
 
     const double wall_seconds = elapsed_seconds(sim_start);
     const uint64_t advanced_cycles = cycles - start_cycle;
@@ -1010,25 +1240,27 @@ int main(int argc, char **argv)
         failed = true;
     } else if (advanced_cycles == 0) {
         stop_reason = "no_progress";
-        failed = !stop_marker.empty();
+        failed = !stop.marker.empty();
     } else if (!reached || verdict_check_cycles < check_target) {
         if (stopped_for_checkpoint) {
             stop_reason = "checkpoint";
-        } else if (stop_marker.empty()) {
+        } else if (stop.marker.empty()) {
             stop_reason = "capture";
         } else {
             stop_reason = "timeout";
             failed = true;
-            std::cerr << "Error: stop marker '" << stop_marker
-                      << "' and required checks not reached within "
+            std::cerr << "Error: stop marker '" << stop.marker << "' "
+                      << (reached     ? "verdict observation not completed within "
+                          : stop.edge ? "drain not completed within "
+                                      : "not reached within ")
                       << format_with_commas(cycles + verdict_check_cycles) << " cycles\n";
         }
-    } else if (!pass_marker && stop_marker != "Hello, world!") {
+    } else if (!pass_marker && stop.marker != "Hello, world!") {
         stop_reason = "custom_marker";
     } else {
         stop_reason = "marker";
-        if (expected_app == "hello_world" || stop_marker == "Hello, world!") {
-            passed = expected_app != "coremark" && stop_marker == "Hello, world!" &&
+        if (expected_app == "hello_world" || stop.marker == "Hello, world!") {
+            passed = expected_app != "coremark" && stop.marker == "Hello, world!" &&
                      uart_output == "[     0 s] Frost: Hello, world!\r\n";
         } else if (expected_app == "coremark" || frost_coremark::has_report(uart_output)) {
             constexpr std::string_view banner =
@@ -1041,6 +1273,8 @@ int main(int argc, char **argv)
                      uart_output.find(ending) == uart_output.size() - ending.size();
             if (passed) {
                 coremark_ticks = report->ticks;
+            } else {
+                std::cerr << "Error: CoreMark validation or reference CRC check failed\n";
             }
         } else {
             passed = frost_coremark::terminal_pass(uart_output) &&
@@ -1061,21 +1295,30 @@ int main(int argc, char **argv)
     const bool assertions_armed =
         kAssertionsCompiled && assertions_armed_after_reset && frost_sim_assertions_enabled();
 
+#ifdef FROST_NATIVE_SAVABLE
+    if (!save_path.empty() && save_at_cycle == 0 && !failed) {
+        // Publish the measured endpoint only after the workload verdict passes
+        // or the requested diagnostic stop completes.
+        if (implicit_save.name.empty()) {
+            stage_checkpoint(implicit_save, save_path, checkpoint, cycles, stop, uart_output, *top);
+        }
+        implicit_save.publish(save_path);
+    }
+#endif
     if (!write_run_outputs(uart_out_path,
                            summary_json_path,
                            uart_output,
                            coremark_ticks,
                            cycles,
                            start_cycle,
-                           marker_seen,
-                           marker_cycle,
-                           drain_cycles,
+                           stop,
                            verdict_check_cycles,
                            stop_reason,
                            wall_seconds,
                            threads_u64,
                            kAssertionsCompiled,
                            assertions_armed,
+                           unchecked_prefix,
                            passed,
                            failed)) {
         return 2;
@@ -1103,21 +1346,24 @@ int main(int argc, char **argv)
             std::cerr << "Verdict check    : " << verdict_check_cycles << " extra cycles\n";
         }
         std::cerr << "Simulated cycles : " << format_with_commas(cycles);
-        if (start_cycle != 0 && passed && drain_cycles > 0) {
+        if (start_cycle != 0 && passed && stop.drain > 0) {
             std::cerr << " (" << format_with_commas(advanced_cycles) << " advanced; "
-                      << format_with_commas(marker_cycle + 1) << " to stop marker + "
-                      << format_with_commas(drain_cycles) << " drain)";
+                      << format_with_commas(stop.edge) << " to stop marker + "
+                      << format_with_commas(stop.drain) << " drain)";
         } else if (start_cycle != 0) {
             std::cerr << " (" << format_with_commas(advanced_cycles) << " advanced)";
-        } else if (passed && drain_cycles > 0) {
-            std::cerr << " (" << format_with_commas(marker_cycle + 1) << " to stop marker + "
-                      << format_with_commas(drain_cycles) << " drain)";
+        } else if (passed && stop.drain > 0) {
+            std::cerr << " (" << format_with_commas(stop.edge) << " to stop marker + "
+                      << format_with_commas(stop.drain) << " drain)";
         }
         std::cerr << "\n";
         if (coremark_ticks.has_value()) {
             std::cerr << "CoreMark ticks   : " << format_with_commas(*coremark_ticks) << "\n";
         }
         std::cerr << "RTL assertions   : " << assertions_status << "\n";
+        if (unchecked_prefix) {
+            std::cerr << "Checkpoint       : unchecked prefix\n";
+        }
         std::cerr << std::fixed << std::setprecision(3) << "Wall time        : " << wall_seconds
                   << " s\n"
                   << "Simulation speed : " << rate_text.str()
@@ -1148,4 +1394,7 @@ int main(int argc, char **argv)
         return 1;
     }
     return failed ? 1 : 0;
+} catch (const std::exception &error) {
+    std::cerr << "Error: " << error.what() << "\n";
+    return 2;
 }

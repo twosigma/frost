@@ -942,7 +942,16 @@ def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
         "bitmanip": 63,
         "crypto": 18,
     }
-    assert len(one_per_form(names, vlen)) == 665
+    # Verify the pinned slice plan against the generator's actual inputs.
+    import rvv_ci
+
+    forms = one_per_form(names, vlen)
+    assert len(forms) == 665
+    weights = shard_weights(tmp_path / "stage1", forms, vlen, b"", one=True)
+    for index in range(rvv_ci.SLICES):
+        assert select_shard(weights, index + 1, rvv_ci.SLICES) == rvv_ci.rotation_names(
+            vlen, str(index)
+        )
 
 
 @needs_suite

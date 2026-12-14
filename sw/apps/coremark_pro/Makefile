@@ -58,6 +58,7 @@ COREMARK_PRO_CACHE_COUNTERS ?= 0
 FROST_MALLOC_DISABLE_FREE ?= 0
 FROST_MALLOC_GUARD_FREE ?= 0
 FROST_MALLOC_EVICT_FREE ?= 0
+FROST_MALLOC_EVICT_L0_DEPTH ?= 512
 FROST_MEMORY_FENCE_WRITES ?= 0
 
 # --- Toolchain -------------------------------------------------------------
@@ -469,6 +470,7 @@ FROST_CFLAGS := $(BASE_FLAGS) -I$(LIB_DIR)/include \
                 -DFPGA_CPU_CLK_FREQ=$(FPGA_CPU_CLK_FREQ) \
                 -DUART_PRINTF_ENABLE_FLOAT=1 \
                 -DFROST_MALLOC_DISABLE_FREE=$(FROST_MALLOC_DISABLE_FREE) \
+                -DFROST_MALLOC_EVICT_L0_DEPTH=$(FROST_MALLOC_EVICT_L0_DEPTH) \
                 -DFROST_MALLOC_GUARD_FREE=$(FROST_MALLOC_GUARD_FREE) \
                 -DFROST_MALLOC_EVICT_FREE=$(FROST_MALLOC_EVICT_FREE) \
                 -DFROST_MEMORY_FENCE_WRITES=$(FROST_MEMORY_FENCE_WRITES) \
@@ -522,6 +524,9 @@ endif
 # stdio, errno, and stack-check symbols, so Linux startup and TLS stay absent.
 FROST_BAREMETAL_LIBS ?= -Wl,--start-group -lm -lc -lgcc -Wl,--end-group
 LDFLAGS := $(BASE_FLAGS) -T $(LINKER_SCRIPT) -Wl,--gc-sections $(FROST_BAREMETAL_LIBS)
+ifneq ($(strip $(FROST_SIM_DDR_BYTES)),)
+LDFLAGS += -Wl,--defsym=__frost_ddr_usable_bytes=$(FROST_SIM_DDR_BYTES)
+endif
 
 # --- Source sets -----------------------------------------------------------
 CRT0 := crt0_coremark_pro.S

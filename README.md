@@ -393,8 +393,9 @@ vector lengths, TestRIG's comparison of each instruction with the Sail
 RISC-V model, unit benches for the CPU and SoC
 blocks, full programs from on-chip BRAM and from cached DDR, formal proofs,
 strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
-benches, and QEMU boots of the Linux images, and it merges the coverage of the
-simulations that contribute most to it, cover points included, into one report.
+benches, the VS Code extension and serial bridge tests, and QEMU boots of
+the Linux images. CI merges coverage from selected simulations, including
+cover points, into one report.
 On `main`, a completed, non-cancelled CI run triggers the separate OpenROAD
 ASIC workflow. An active ASIC run continues through later pushes to `main`
 and can share the runner pool with CI for a later commit.
@@ -410,11 +411,12 @@ It can expand to 256 shards when the estimated work needs more job headroom.
 Ordinary runs share one execution queue capped at six runners; the separate
 weekly queue has two, bounding total frontend usage at eight runners even when
 main, pull requests and weekly work overlap. Each run retains its image through
-the workflow lifetime and removes it after its consumers finish. A change-based
-run creates zero shards when it finds no affected RTL or inputs requiring a
-full pass. Changes to the Dockerfile, synthesis manifests, or frontend checker
-can trigger a full pass. See the [comparison guide](tests/README.md#automatic-frontend-equivalence)
-for its proof model and resource limits.
+the workflow lifetime and removes it after its consumers finish. Changes to
+the Dockerfile, synthesis manifests, reader commands, shared inputs or
+comparison workflows trigger all five views. A verified diff with no
+relevant changes creates no shards. See the
+[comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
+model and resource limits.
 
 In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to build
 the shared image, build or restore the shared Verilator models, run the

@@ -18,8 +18,8 @@
  * frost-show: the demonstration container's default program.
  *
  * Runs two programs on the FROST RTL through frost-native and presents them:
- *   1. raytrace: draws a coarse version of its picture, then each row in
- *      full detail, as the simulated CPU sends it.
+ *   1. raytrace: checks the coarse preview and each final row as the CPU
+ *      sends them. The received RGB checksum is checked even without drawing.
  *   2. CoreMark: one iteration, reported as passed and in how many cycles by
  *      the benchmark's own count.
  * Each act is one program and its presentation; another program can take an
@@ -27,7 +27,8 @@
  * A status line follows the simulated core while it runs (on a terminal),
  * and a closing table shows what the core did in each program. Every figure
  * comes from the simulation: the UART output, or frost-native --stats, which
- * samples the core's retirement, branch and reorder-buffer signals.
+ * samples the core's retirement, branch and reorder-buffer signals. Only a
+ * final sample with work in the requested region can populate the table.
  *
  * Output adapts to the terminal. Plain text, with no color and no cursor or
  * erase commands, when NO_COLOR is set, TERM is not a known cursor-addressable
@@ -41,6 +42,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -59,6 +61,7 @@
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include "../hw/sim/native/coremark_report.h"
@@ -148,21 +151,17 @@ struct Sample {
     uint64_t rob_occupancy_sum = 0;
     uint64_t retired[3] = {0, 0, 0};
     uint64_t rob_depth = 0; /* the reorder buffer's size as built, 0 if not reported */
-    /* The same counts over the region frost-native was asked to count (see
-       demo/make_regions.py); has_region is false when it was not. */
-    bool has_region = false;
+    /* Use the final totals for the region selected by demo/make_regions.py. */
+    bool final = false;
     uint64_t region_cycles = 0;
     uint64_t region_instructions = 0;
     uint64_t region_branches = 0;
     uint64_t region_mispredicts = 0;
     uint64_t region_rob_occupancy_sum = 0;
     uint64_t region_retired[3] = {0, 0, 0};
-    bool valid = false;
-    bool final = false;
 };
 
-/* The sample as the closing table counts it: over the region only. The caller has
-   checked has_region; whole-run counters are never shown as the region's. */
+/* The closing table counts only the measured region of each program. */
 Sample counted(const Sample &s)
 {
     Sample c = s;
@@ -191,36 +190,42 @@ bool parse_sample(const std::string &line, Sample *s)
         if (eq == std::string::npos || eq == 0) {
             return false;
         }
-        const auto value = frost_coremark::number(std::string_view(item).substr(eq + 1));
-        if (!value || !kv.emplace(item.substr(0, eq), *value).second) {
+        uint64_t value;
+        const char *limit = item.data() + item.size();
+        const auto number = std::from_chars(item.data() + eq + 1, limit, value);
+        if (number.ec != std::errc{} || number.ptr != limit ||
+            !kv.emplace(item.substr(0, eq), value).second) {
             return false;
         }
         pos = end + 1;
     }
-    if (kv.count("cycle") == 0 || kv.count("instructions") == 0) {
+    auto read = [&](const char *name, uint64_t &value) {
+        const auto it = kv.find(name);
+        if (it == kv.end()) {
+            return false;
+        }
+        value = it->second;
+        return true;
+    };
+    if (!read("cycle", s->cycle) || !read("instructions", s->instructions) ||
+        !read("branches", s->branches) || !read("mispredicts", s->mispredicts) ||
+        !read("rob_occupancy_sum", s->rob_occupancy_sum) || !read("retired0", s->retired[0]) ||
+        !read("retired1", s->retired[1]) || !read("retired2", s->retired[2])) {
         return false;
     }
-    s->cycle = kv["cycle"];
-    s->instructions = kv["instructions"];
-    s->branches = kv["branches"];
-    s->mispredicts = kv["mispredicts"];
-    s->rob_occupancy_sum = kv["rob_occupancy_sum"];
-    s->retired[0] = kv["retired0"];
-    s->retired[1] = kv["retired1"];
-    s->retired[2] = kv["retired2"];
-    s->rob_depth = kv["rob_depth"];
-    s->has_region = kv.count("region_cycles") != 0;
-    s->region_cycles = kv["region_cycles"];
-    s->region_instructions = kv["region_instructions"];
-    s->region_branches = kv["region_branches"];
-    s->region_mispredicts = kv["region_mispredicts"];
-    s->region_rob_occupancy_sum = kv["region_rob_occupancy_sum"];
-    s->region_retired[0] = kv["region_retired0"];
-    s->region_retired[1] = kv["region_retired1"];
-    s->region_retired[2] = kv["region_retired2"];
-    s->final = kv["final"] == 1;
-    s->valid = true;
-    return true;
+    read("rob_depth", s->rob_depth);
+    if (!kv.count("final")) {
+        return true; /* Progress only. The region may not have started yet. */
+    }
+    s->final = kv.at("final") == 1;
+    return s->final && s->rob_depth > 0 && read("region_cycles", s->region_cycles) &&
+           read("region_instructions", s->region_instructions) &&
+           read("region_branches", s->region_branches) &&
+           read("region_mispredicts", s->region_mispredicts) &&
+           read("region_rob_occupancy_sum", s->region_rob_occupancy_sum) &&
+           read("region_retired0", s->region_retired[0]) &&
+           read("region_retired1", s->region_retired[1]) &&
+           read("region_retired2", s->region_retired[2]);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -232,12 +237,21 @@ struct RunResult {
     std::string uart;
     std::string errors;
     Sample last;
-    bool invalid_stats = false;
+    bool stats_ok = true;
     double seconds = 0.0;
 
-    bool completed() const
+    bool measured() const
     {
-        return exit_status == 0 && !invalid_stats && last.final && last.cycle > 0;
+        if (!stats_ok || !last.final) {
+            return false;
+        }
+        const Sample r = counted(last);
+        return r.cycle > 0 && r.cycle <= last.cycle && r.instructions > 0 &&
+               r.instructions <= last.instructions && r.branches > 0 &&
+               r.branches <= last.branches && r.mispredicts <= r.branches &&
+               r.rob_occupancy_sum > 0 && r.rob_occupancy_sum <= last.rob_occupancy_sum &&
+               r.retired[0] < r.cycle && r.retired[1] <= r.cycle - r.retired[0] &&
+               r.retired[2] == r.cycle - r.retired[0] - r.retired[1];
     }
 };
 
@@ -345,7 +359,7 @@ RunResult run_program(const std::string &binary,
                         while ((nl = stats_buf.find('\n')) != std::string::npos) {
                             Sample s;
                             if (result.last.final || !parse_sample(stats_buf.substr(0, nl), &s)) {
-                                result.invalid_stats = true;
+                                result.stats_ok = false;
                             } else {
                                 result.last = s;
                                 on_sample(s);
@@ -367,7 +381,9 @@ RunResult run_program(const std::string &binary,
             on_tick();
         }
     }
-    result.invalid_stats |= !stats_buf.empty();
+    if (!stats_buf.empty()) {
+        result.stats_ok = false; /* Truncated record at EOF. */
+    }
     int status = 0;
     pid_t waited;
     do {
@@ -395,6 +411,28 @@ size_t utf8_columns(const std::string &s)
     return n;
 }
 
+/* The size is selected by the staged application. Never allocate from UART
+   dimensions or use the guest's reported checksum as the expected value. */
+struct Render {
+    int width, height;
+    uint32_t crc;
+};
+
+constexpr Render kSmall{24, 12, 0xfce9da14u};
+constexpr Render kFull{76, 44, 0x7d3f7e65u};
+constexpr int kCoarse = 4; /* RT_COARSE in sw/apps/raytrace/raytrace.c */
+
+struct Picture {
+    enum Step { Header, Preview, Row, Checksum, Pass, Complete, Invalid };
+    Step next = Header;
+    int width = 0, height = 0;
+    int preview_rows = 0, final_rows = 0;
+    std::vector<std::vector<int>> pixels; /* Full resolution, 0xRRGGBB. */
+
+    bool receive(const std::string &line, const Render &expected);
+    uint32_t crc() const;
+};
+
 /* ------------------------------------------------------------------------ */
 /* Presentation                                                              */
 /* ------------------------------------------------------------------------ */
@@ -421,15 +459,14 @@ class Show
 
     /* Picture state. The program's pixels are kept at full size; they are
        drawn scaled down by a whole factor when the terminal is too narrow. */
-    int pic_width_ = 0;
-    int pic_height_ = 0;
+    Picture picture_;
+    const Render &render() const { return small_ ? kSmall : kFull; }
     int scale_ = 1;            /* pixels per drawn pixel, each way */
     int disp_w_ = 0;           /* drawn pixels per row */
     int disp_h_ = 0;           /* drawn pixel rows */
     bool show_picture_ = true; /* false: too narrow to draw at all */
     std::string line_buf_;
-    std::vector<std::vector<int>> pic_rows_; /* 0xRRGGBB pixels per row */
-    int rows_drawn_ = 0;                     /* text rows printed */
+    int rows_drawn_ = 0; /* text rows printed */
 
     void out(const std::string &s) { std::fwrite(s.data(), 1, s.size(), stdout); }
     void flush() { std::fflush(stdout); }
@@ -567,26 +604,21 @@ class Show
     void check_slow_host();
     void reset_picture()
     {
-        pic_width_ = pic_height_ = 0;
+        picture_ = Picture{};
         scale_ = 1;
         disp_w_ = disp_h_ = 0;
         show_picture_ = true;
         line_buf_.clear();
-        pic_rows_.clear();
         rows_drawn_ = 0;
-        rows_received_ = 0;
         canvas_ = false;
         canvas_rows_ = 0;
-        final_rows_.clear();
     }
-    int rows_received_ = 0; /* pixel rows of the picture received */
     /* On a live terminal tall enough for it, the picture's text rows are
        reserved when its size arrives and redrawn in place: first from the
        coarse pass, then row by row in full detail. */
     bool canvas_ = false;
     int indent_ = 0;
     int canvas_rows_ = 0;
-    std::vector<bool> final_rows_;
     std::string row_string(int text_row) const;
     std::vector<int> drawn_row(int y) const;
     void redraw_canvas_rows(int first_pixel_row, int last_pixel_row);
@@ -672,9 +704,9 @@ void Show::refresh_status()
     } else {
         const Sample &now = window_.back();
         const Sample &then = window_.front();
-        if (pic_height_ > 0) {
-            std::string t =
-                "row " + std::to_string(rows_received_) + " of " + std::to_string(pic_height_);
+        if (picture_.height > 0) {
+            std::string t = "row " + std::to_string(picture_.final_rows) + " of " +
+                            std::to_string(picture_.height);
             parts.push_back({t, t});
         } else {
             std::string t = "cycle " + with_commas(now.cycle);
@@ -684,10 +716,10 @@ void Show::refresh_status()
         if (rate > 0.0 && estimate_cycles_ > 0) {
             double left_cycles =
                 static_cast<double>(estimate_cycles_) - static_cast<double>(now.cycle);
-            if (left_cycles <= 0.0 && pic_height_ > 0 && rows_received_ > 0) {
+            if (left_cycles <= 0.0 && picture_.height > 0 && picture_.final_rows > 0) {
                 /* Past the estimate: go by the rows still to come. */
-                left_cycles = static_cast<double>(now.cycle) * (pic_height_ - rows_received_) /
-                              rows_received_;
+                left_cycles = static_cast<double>(now.cycle) *
+                              (picture_.height - picture_.final_rows) / picture_.final_rows;
             }
             left_cycles = std::max(0.0, left_cycles);
             std::string t = "about " + time_text(left_cycles / rate) + " left";
@@ -759,9 +791,12 @@ void Show::picture_uart(const std::string &chunk)
 {
     for (char c : chunk) {
         if (c == '\n') {
+            if (!line_buf_.empty() && line_buf_.back() == '\r') {
+                line_buf_.pop_back();
+            }
             picture_line(line_buf_);
             line_buf_.clear();
-        } else if (c != '\r') {
+        } else {
             line_buf_.push_back(c);
         }
     }
@@ -771,7 +806,7 @@ void Show::picture_uart(const std::string &chunk)
    line[4], into 0xRRGGBB. */
 bool decode_pixels(const std::string &line, int n, std::vector<int> *px)
 {
-    if (line.size() < static_cast<size_t>(4 + 4 * n)) {
+    if (line.size() != static_cast<size_t>(4 + 4 * n)) {
         return false;
     }
     px->assign(static_cast<size_t>(n), 0);
@@ -779,14 +814,104 @@ bool decode_pixels(const std::string &line, int n, std::vector<int> *px)
         int v = 0;
         for (int k = 0; k < 4; ++k) {
             int d = b64_value(line[static_cast<size_t>(4 + 4 * x + k)]);
-            v = (v << 6) | (d < 0 ? 0 : d);
+            if (d < 0) {
+                return false;
+            }
+            v = (v << 6) | d;
         }
         (*px)[static_cast<size_t>(x)] = v;
     }
     return true;
 }
 
-const int kCoarse = 4; /* RT_COARSE in sw/apps/raytrace/raytrace.c */
+/* CRC-32 over received RGB bytes in raster order, before any display scaling
+   or color conversion. This implementation is independent of render.h. */
+uint32_t Picture::crc() const
+{
+    uint32_t value = 0xffffffffu;
+    for (const auto &row : pixels) {
+        for (int rgb : row) {
+            for (int shift : {16, 8, 0}) {
+                value ^= (rgb >> shift) & 255;
+                for (int bit = 0; bit < 8; ++bit) {
+                    value = (value >> 1) ^ ((value & 1) ? 0xedb88320u : 0u);
+                }
+            }
+        }
+    }
+    return ~value;
+}
+
+bool Picture::receive(const std::string &line, const Render &expected)
+{
+    if (next == Header) {
+        if (line != "FROST ray tracer " + std::to_string(expected.width) + "x" +
+                        std::to_string(expected.height)) {
+            return false;
+        }
+        width = expected.width;
+        height = expected.height;
+        pixels.resize(height);
+        next = Preview;
+        return true;
+    }
+    if (next == Checksum) {
+        char report[64];
+        std::snprintf(report,
+                      sizeof(report),
+                      "Frame CRC-32 0x%08x matches the reference.",
+                      static_cast<unsigned>(expected.crc));
+        if (line != report || crc() != expected.crc) {
+            return false;
+        }
+        next = Pass;
+        return true;
+    }
+    if (next == Pass && line == "<<PASS>>") {
+        next = Complete;
+        return true;
+    }
+    if (next != Preview && next != Row) {
+        return false;
+    }
+
+    /* Preview labels advance by four and final labels by one. Requiring the
+       next label keeps preview coverage separate from completed rows. */
+    const bool coarse = next == Preview;
+    const int y = coarse ? preview_rows * kCoarse : final_rows;
+    const int count = coarse ? (width + kCoarse - 1) / kCoarse : width;
+    std::vector<int> row;
+    if (line.size() < 4 || line[0] != (coarse ? 'C' : 'P') || line[1] != '0' + y / 10 ||
+        line[2] != '0' + y % 10 || line[3] != ' ' || !decode_pixels(line, count, &row)) {
+        return false;
+    }
+    if (coarse) {
+        std::vector<int> wide(width);
+        for (int x = 0; x < width; ++x) {
+            wide[x] = row[x / kCoarse];
+        }
+        for (int i = y; i < std::min(y + kCoarse, height); ++i) {
+            pixels[i] = wide;
+        }
+        if (++preview_rows * kCoarse >= height) {
+            next = Row;
+        }
+    } else {
+        /* The guest reuses the top-left pixel of each preview block. */
+        if (y % kCoarse == 0) {
+            for (int x = 0; x < width; x += kCoarse) {
+                if (row[x] != pixels[y][x]) {
+                    return false;
+                }
+            }
+        }
+        pixels[y] = std::move(row);
+        if (++final_rows == height) {
+            next = Checksum;
+        }
+    }
+    return true;
+}
 
 /* A picture is never drawn narrower than this many pixels across. */
 const int kMinDrawnWidth = 32;
@@ -819,12 +944,13 @@ int least_columns(int w)
 
 void Show::picture_line(const std::string &line)
 {
-    int w = 0, h = 0;
-    if (std::sscanf(line.c_str(), "FROST ray tracer %dx%d", &w, &h) == 2 && w > 0 && h > 0) {
-        pic_width_ = w;
-        pic_height_ = h;
-        pic_rows_.assign(static_cast<size_t>(h), {});
-        final_rows_.assign(static_cast<size_t>(h), false);
+    const auto step = picture_.next;
+    if (!picture_.receive(line, render())) {
+        picture_.next = Picture::Invalid;
+        return;
+    }
+    if (step == Picture::Header) {
+        const int w = picture_.width, h = picture_.height;
         const int cols = term_.tty ? width() : 80;
         scale_ = pick_scale(w, cols);
         show_picture_ = scale_ > 0;
@@ -856,52 +982,21 @@ void Show::picture_line(const std::string &line)
         }
         return;
     }
-    if (line.size() < 4 || (line[0] != 'P' && line[0] != 'C') || pic_width_ == 0) {
+    if (step == Picture::Preview && canvas_) {
+        const int first = (picture_.preview_rows - 1) * kCoarse;
+        redraw_canvas_rows(first, std::min(first + kCoarse, picture_.height) - 1);
+    }
+    if (step != Picture::Row || !show_picture_) {
         return;
     }
-    const int row = std::atoi(line.substr(1, 2).c_str());
-    if (row < 0 || row >= pic_height_) {
-        return;
-    }
-    if (!show_picture_) {
-        if (line[0] == 'P') {
-            rows_received_ = std::max(rows_received_, row + 1);
-        }
-        return;
-    }
-    std::vector<int> px;
-    if (line[0] == 'C') {
-        /* Coarse pass: each pixel stands for a block of kCoarse x kCoarse. */
-        const int blocks = (pic_width_ + kCoarse - 1) / kCoarse;
-        if (!canvas_ || !decode_pixels(line, blocks, &px)) {
-            return;
-        }
-        std::vector<int> wide(static_cast<size_t>(pic_width_));
-        for (int x = 0; x < pic_width_; ++x) {
-            wide[static_cast<size_t>(x)] = px[static_cast<size_t>(x / kCoarse)];
-        }
-        const int last = std::min(pic_height_, row + kCoarse);
-        for (int y = row; y < last; ++y) {
-            if (!final_rows_[static_cast<size_t>(y)]) {
-                pic_rows_[static_cast<size_t>(y)] = wide;
-            }
-        }
-        redraw_canvas_rows(row, last - 1);
-        return;
-    }
-    if (!decode_pixels(line, pic_width_, &px)) {
-        return;
-    }
-    pic_rows_[static_cast<size_t>(row)] = px;
-    final_rows_[static_cast<size_t>(row)] = true;
-    rows_received_ = std::max(rows_received_, row + 1);
     if (canvas_) {
+        const int row = picture_.final_rows - 1;
         redraw_canvas_rows(row, row);
         return;
     }
     /* Print each text row once all the pixel rows it covers have arrived. */
     while (rows_drawn_ < canvas_rows_ &&
-           rows_received_ >= std::min(pic_height_, 2 * (rows_drawn_ + 1) * scale_)) {
+           picture_.final_rows >= std::min(picture_.height, 2 * (rows_drawn_ + 1) * scale_)) {
         draw_text_row(rows_drawn_);
         rows_drawn_++;
     }
@@ -1030,12 +1125,12 @@ int luminance(int rgb)
 std::vector<int> Show::drawn_row(int y) const
 {
     std::vector<int> row(static_cast<size_t>(disp_w_), 0);
-    const int y0 = y * scale_, y1 = std::min(pic_height_, y0 + scale_);
+    const int y0 = y * scale_, y1 = std::min(picture_.height, y0 + scale_);
     for (int x = 0; x < disp_w_; ++x) {
-        const int x0 = x * scale_, x1 = std::min(pic_width_, x0 + scale_);
+        const int x0 = x * scale_, x1 = std::min(picture_.width, x0 + scale_);
         long r = 0, g = 0, b = 0, n = 0;
         for (int yy = y0; yy < y1; ++yy) {
-            const std::vector<int> &src = pic_rows_[static_cast<size_t>(yy)];
+            const std::vector<int> &src = picture_.pixels[static_cast<size_t>(yy)];
             for (int xx = x0; xx < x1 && static_cast<size_t>(xx) < src.size(); ++xx) {
                 const int v = src[static_cast<size_t>(xx)];
                 r += (v >> 16) & 255;
@@ -1159,9 +1254,8 @@ std::string first_error_line(const std::string &errors)
 std::string no_region_message(const char *what)
 {
     return std::string("The ") + what +
-           " run did not report the cycles of its counted region: the program was staged "
-           "without its regions file (demo/make_regions.py), so the closing table cannot "
-           "be shown.";
+           " run did not report the cycles of its counted region with complete, "
+           "nonempty final statistics.";
 }
 
 std::string unexpected_stop(const char *what, const RunResult &r)
@@ -1233,8 +1327,7 @@ bool Show::act_raytrace(std::string *failure)
         reset_picture();
         switching_ = false;
         act_start_ = Clock::now();
-        /* Until the program announces its size, assume the picture it was built for. */
-        estimate_cycles_ = (small_ ? 24 * 12 : 76 * 44) * kCyclesPerPixel;
+        estimate_cycles_ = render().width * render().height * kCyclesPerPixel;
         set_status(starting_status());
         r = run_program(
             runner_binary(opt_),
@@ -1277,7 +1370,7 @@ bool Show::act_raytrace(std::string *failure)
     constexpr std::string_view prefix = "Frame CRC-32 0x";
     constexpr std::string_view suffix = " matches the reference.\r\n<<PASS>>";
     const auto start = r.uart.find(prefix);
-    if (!r.completed() || !frost_coremark::terminal_pass(r.uart) ||
+    if (r.exit_status != 0 || !frost_coremark::terminal_pass(r.uart) ||
         r.uart.find("<<TRAP>>") != std::string::npos || start == std::string::npos ||
         (start != 0 && r.uart[start - 1] != '\n') ||
         !frost_coremark::number(std::string_view(r.uart).substr(start + prefix.size(), 8), 16) ||
@@ -1285,20 +1378,27 @@ bool Show::act_raytrace(std::string *failure)
         *failure = unexpected_stop("ray tracer", r);
         return false;
     }
-    if (!r.last.has_region) {
+    /* With zero drain frost-native stops at the last byte of <<PASS>>. */
+    if (!line_buf_.empty()) {
+        picture_line(line_buf_);
+    }
+    if (picture_.next != Picture::Complete) {
+        *failure = "The ray tracer's received picture was incomplete or failed verification.";
+        return false;
+    }
+    if (!r.measured()) {
         *failure = no_region_message("ray tracer");
         return false;
     }
-    const uint64_t per_row =
-        pic_height_ > 0 ? r.last.instructions / static_cast<uint64_t>(pic_height_) : 0;
+    const uint64_t per_row = r.last.instructions / static_cast<uint64_t>(picture_.height);
     out("\n");
     if (term_.fallback_256 && show_picture_) {
         para("256 colors here; for full color use -e COLORTERM=truecolor or --truecolor", 2, 0);
     }
-    para("Above: " + std::to_string(pic_width_) + " x " + std::to_string(pic_height_) +
-             " pixels, " + with_commas(r.last.instructions) + " instructions (about " +
-             with_commas(per_row) + " a row)" +
-             (scale_ > 1 ? ", drawn at 1/" + std::to_string(scale_) + " size" : ""),
+    para(std::string(show_picture_ ? "Above: " : "Received: ") + std::to_string(picture_.width) +
+             " x " + std::to_string(picture_.height) + " pixels, " +
+             with_commas(r.last.instructions) + " instructions (about " + with_commas(per_row) +
+             " a row)" + (scale_ > 1 ? ", drawn at 1/" + std::to_string(scale_) + " size" : ""),
          2,
          0);
     para("in " + with_commas(r.last.cycle) + " clock cycles, checksum verified.", 2, 0);
@@ -1337,8 +1437,8 @@ bool Show::act_coremark(std::string *failure)
     }
     act_totals_[1] = r.last;
     total_cycles_ += r.last.cycle;
-    /* Require completed counters and CoreMark's final verdict before scoring. */
-    if (!r.completed()) {
+    /* Require a clean simulation exit before reading CoreMark's verdict. */
+    if (r.exit_status != 0) {
         *failure = unexpected_stop("CoreMark", r);
         return false;
     }
@@ -1349,11 +1449,9 @@ bool Show::act_coremark(std::string *failure)
     }
     const uint64_t ticks = report->ticks;
     const uint64_t iterations = report->iterations;
-    /* The closing table counts CoreMark's timed loop; its cycles are the ticks
-       CoreMark reports, or the table would contradict the line above it. Without
-       region counters (a program staged without its regions file) the table cannot
-       be shown, and this check cannot be skipped. */
-    if (!r.last.has_region) {
+    /* The closing table needs a measured timed loop whose cycles agree with
+       the ticks CoreMark reports. */
+    if (!r.measured()) {
         *failure = no_region_message("CoreMark");
         return false;
     }
