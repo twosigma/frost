@@ -160,6 +160,8 @@ async def check_cpu_l1d_wait(dut: Any) -> None:
     in_loop = False
     observed_flushed_slot = False
     drained_flushed_slot = False
+    drain_cycle: int | None = None
+    post_drain_retire_cycle: int | None = None
     max_drop_wait = 0
     drop_wait = 0
     retired_in_loop = 0
@@ -194,21 +196,29 @@ async def check_cpu_l1d_wait(dut: Any) -> None:
             if rd_v & cs_d:
                 observed_flushed_slot = True
                 drained_flushed_slot = False
+                drain_cycle = None
+                post_drain_retire_cycle = None
                 retired_after_drain = 0
                 drop_wait += 1
                 max_drop_wait = max(max_drop_wait, drop_wait)
             else:
-                if observed_flushed_slot:
+                # Count retirements only on clock edges strictly after the drain edge.
+                if drained_flushed_slot:
+                    retired_after_drain += retired_now
+                    if retired_now > 0 and post_drain_retire_cycle is None:
+                        post_drain_retire_cycle = cycle
+                elif observed_flushed_slot:
                     drained_flushed_slot = True
+                    drain_cycle = cycle
                 drop_wait = 0
-            if drained_flushed_slot:
-                retired_after_drain += retired_now
     dut._log.info(
-        "CPU L1D max flushed-slot wait=%d cycles (retired_in_loop=%d, loop_iterations=%d, retired_after_drain=%d)",
+        "CPU L1D max flushed-slot wait=%d cycles (retired_in_loop=%d, loop_iterations=%d, retired_after_drain=%d, drain_cycle=%s, post_drain_retire_cycle=%s)",
         max_drop_wait,
         retired_in_loop,
         loop_iterations,
         retired_after_drain,
+        drain_cycle,
+        post_drain_retire_cycle,
     )
     assert in_loop, f"Workload never reached loop_pc={loop_pc:#x}"
     assert retired_in_loop > 0 and loop_iterations >= 2, (
@@ -217,11 +227,15 @@ async def check_cpu_l1d_wait(dut: Any) -> None:
     assert observed_flushed_slot and max_drop_wait > 0, (
         "Flushed live L1D read slot (rd_valid_q & cs_drop) was never observed"
     )
-    assert drained_flushed_slot and drop_wait == 0, (
+    assert drained_flushed_slot and drop_wait == 0 and drain_cycle is not None, (
         "Flushed live L1D read slot failed to drain before simulation ended"
     )
-    assert retired_after_drain > 0, (
-        "CPU failed to retire instructions after flushed L1D slot drained"
+    assert (
+        retired_after_drain > 0
+        and post_drain_retire_cycle is not None
+        and post_drain_retire_cycle > drain_cycle
+    ), (
+        "CPU failed to retire instructions on a clock edge after flushed L1D slot drained"
     )
     assert max_drop_wait < 128, (
         f"Flushed L1D read slot waited {max_drop_wait} cycles behind hit/store traffic"
