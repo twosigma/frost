@@ -687,6 +687,17 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     pc = {name: 0x80001004 + 128 * i for i, name in enumerate(checks.SYMBOLS)}
     rows = checks.expectations(pc)
     assert len({(row.extension, row.name) for row in rows}) == sum(counts.values())
+    base = pc["vectors"]
+    assert [
+        (row.fields["stvec"], row.fields["entry"])
+        for row in rows
+        if row.extension == "Sstvecd"
+    ] == [(base, base)] * 2 + [(base | 1, base)] * 2
+    assert [
+        (row.fields["irq9.entry"], row.fields["irq5.entry"])
+        for row in rows
+        if "irq9.entry" in row.fields
+    ] == [(base, base), (base + 36, base + 20)]
     words = [len(rows), 0, 1 << 21, 32]
     time = {"before": 100, "a0": 120, "after": 140}
     mutations = []
@@ -709,7 +720,12 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     # moves a legal time read or lower bound outside its sampling interval.
     for index, extension, field in mutations:
         corrupted = words.copy()
-        corrupted[index] = 0 if field == "after" else words[index] ^ (1 << 63)
+        if field.endswith("entry"):
+            corrupted[index] -= 4  # Adjacent slot, including rounded-down BASE.
+        elif field.endswith("stvec"):
+            corrupted[index] ^= 1  # Right BASE but wrong mode.
+        else:
+            corrupted[index] = 0 if field == "after" else words[index] ^ (1 << 63)
         with pytest.raises(AssertionError, match=extension):
             checks.compare(rows, corrupted)
 

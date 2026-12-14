@@ -63,9 +63,10 @@ probe:
 
 /* BASE is four bytes past a 64-byte boundary. Every slot links to the
  * same handler. The link minus four identifies the actual entry PC even
- * when the cause is wrong or redirection went to an adjacent slot. */
+ * when the cause is wrong or redirection went to an adjacent slot.
+ * The slot before BASE catches a target rounded down to 64 bytes. */
     .balign 64
-    nop
+    jal    t0, .Lsupervisor
     .globl vectors
 vectors:
     .rept 16
@@ -77,6 +78,7 @@ vectors:
     addi   a4, a4, -1
     addi   t0, t0, -4
     record t0
+    capture stvec
     csrr   t2, scause
     record t2
     capture sepc

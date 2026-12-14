@@ -75,16 +75,25 @@ def _machine(
     )
 
 
-def _supervisor(base: int, cause: int, pc: int, tval: int, status: int) -> Fields:
-    return dict(entry=base, scause=cause, sepc=pc, stval=tval, sstatus=status)
+def _supervisor(
+    base: int, cause: int, pc: int, tval: int, status: int, *, vector: int = 0
+) -> Fields:
+    offset = 4 * (cause & ~IRQ) if vector and cause & IRQ else 0
+    return dict(
+        entry=base + offset,
+        stvec=base | vector,
+        scause=cause,
+        sepc=pc,
+        stval=tval,
+        sstatus=status,
+    )
 
 
 def _interrupt(
     base: int, vector: int, number: int, pc: int, pending: int, *, scountovf: int = 0
 ) -> Fields:
-    target = base + (4 * number if vector else 0)
     # From S with SIE set, entry sets SPP and SPIE while clearing SIE.
-    obs = _supervisor(target, IRQ | number, pc, 0, 0x120)
+    obs = _supervisor(base, IRQ | number, pc, 0, 0x120, vector=vector)
     obs.update(sip=pending, sie=0x2000 if number == 13 else 0x220, scountovf=scountovf)
     if number == 9:
         obs["stopei"] = 0x000B000B
@@ -193,7 +202,9 @@ def _privilege(pc: dict[str, int]) -> Iterator[Body]:
                 if delegated:
                     # A synchronous trap always targets BASE. SRET restores
                     # SIE from SPIE, sets SPIE, clears SPP and resumes at +4.
-                    obs = _supervisor(pc["vectors"], 3, bp, bp, 0x100 if mode else 0x20)
+                    obs = _supervisor(
+                        pc["vectors"], 3, bp, bp, 0x100 if mode else 0x20, vector=vector
+                    )
                     obs.update(
                         _machine(mode, bp + 8, arg + 1, status=0x20 if mode else 0x22)
                     )
@@ -340,6 +351,7 @@ def verify(
             f"missing DDR symbol {name}"
         )
         addresses[name] = value
+    assert addresses["vectors"] % 64 == 4, "stvec test needs a nonzero low BASE bit"
     rows = expectations(addresses)
     words = read(SIGNATURE, 2 * (4 + sum(len(row.fields) for row in rows)))
     return compare(
