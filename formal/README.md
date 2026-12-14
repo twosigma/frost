@@ -2686,9 +2686,11 @@ standalone component environments are disabled. A witness at the CPU pins
 can involve traffic the surrounding system would never present.
 
 In `fv080_bmc` the CPU requests a restore with no live checkpoint.
-Slot 2 receives a compressed parcel marked illegal with expansion
-`0xa033e3ef` (JAL x7). The illegal bit clears the branch class while
-the jump still requests recovery. The ownership check fails at frame 7.
+Slot 2 receives a compressed parcel marked illegal whose expansion
+encodes JAL. The symbolic expansion varies across witnesses. One trace
+uses `0xa033e3ef` (JAL x7) and another uses `0x43e01fef` (JAL x31).
+In both, the illegal bit clears the branch class while the jump still
+requests recovery. The ownership check fails at frame 7.
 The separate `rvc_predecode:bmc` check shows that neither half of a
 word from `imem_make_sideband` can carry this combination. The CPU
 test keeps the fetch metadata symbolic and checks ownership on every
