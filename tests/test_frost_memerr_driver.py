@@ -227,7 +227,10 @@ def test_scrub_line_size_matches_the_ddr_port() -> None:
 
 @pytest.fixture(scope="module")
 def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]:
-    """Compile the real driver paths with the MMIO, kernel log and workqueue fixture."""
+    """Compile the real driver paths with the MMIO, kernel log and workqueue fixture.
+
+    The fixture requires interrupts to be masked when probe acknowledges STATUS.
+    """
     driver = DRIVER_SOURCE.read_text()
 
     def section(start: str, end: str) -> str:

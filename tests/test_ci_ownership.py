@@ -80,6 +80,20 @@ LOCAL = {
             for width in (128, 256, 512)
         ),
     ],
+    "Directed vector result contention and recovery": [
+        "vec_cfg_recovery_test",
+        *(
+            f"vec_crypto_irq_test_v{width}_grant_{op}"
+            for width in (128, 256, 512)
+            for op in ("vsha2ms", "vsha2ch", "vsha2cl", "vghsh")
+        ),
+    ],
+    "Vector store retry with dedicated cache geometries": [
+        "coherence_cluster_vector_retry",
+        "coherence_cluster_vector_retry_link1",
+        "cpu_top_vector_store_retry",
+        "cpu_top_vector_store_retry_link1",
+    ],
 }
 
 
