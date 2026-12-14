@@ -312,7 +312,7 @@ can be debugged and where each one first stops.
 | `coremark_pro/` | All nine EEMBC CoreMark-PRO workloads, loaded as `coremark_pro_<workload>`; the heap and large datasets live in DDR. `COREMARK_PRO_CACHE_COUNTERS=1` prints the cache counters' deltas over the timed region as one `FROST_CACHE_COUNTERS` line |
 | `csr_rmw_test/` | Old and new values for `csrrw`/`csrrs`/`csrrc`, including the same-register `mscratch` swap that OpenSBI's trap entry uses |
 | `csr_test/` | `mstatus.MIE` writes and the M-mode counter controls: `mcountinhibit`, 64-bit `mcycle`/`minstret` writes, HPM counter storage and fixed-event selectors, pure reads checked against the independent timer/retirement count, and the Zicsr rule that a `minstret` write replaces the writing instruction's own increment |
-| `ddr_atomic_test/` | Word LR/SC and AMOs on cached DDR, printing a progress letter before each step |
+| `ddr_atomic_test/` | Word LR/SC and AMOs on cached DDR, including sign-extended LR values and successful SC writes, with UART progress letters |
 | `ddr_bench/` | Memory-bound kernels on cold cached-DDR regions (sequential, strided, interleaved, interleaved within one cache set, random, dependent, copy, write); separate cycle reads bracket each kernel, with both profiling snapshots outside that interval. Instruction and cache-counter deltas span the snapshots, including the starting snapshot's read loop; `DDR_BENCH_SHIFT` shrinks the kernels for simulation |
 | `ddr_exec_test/` | Code in DDR: calls into BRAM, recursion, a multi-line straight-line body, cold and warm runs |
 | `ddr_heap_test/` | Multi-MiB `malloc` from the DDR heap, checked for address aliasing |
@@ -398,7 +398,7 @@ can be debugged and where each one first stops.
 | `mem_divergence_probe/` | Cold versus warm reads of cached DDR (both dword halves, 64-bit reads, store forwarding) |
 | `memerr_readback/` | The memory error unit on the X3: the ECC reader is active and polling, and a DDR write and readback twice the L2's size reports no error |
 | `memerr_test/` | The memory error unit in simulation: DDR error responses injected by the model and ECC reports from the bench reach its counters, addresses, and APLIC interrupt; dependent conflict reads after FENCE.I evict the fatal-writeback line |
-| `memory_test/` | Arena allocator and `malloc`/`free`/`calloc`/`realloc`, including coalescing and overflow rejection |
+| `memory_test/` | Arena allocator and `malloc`/`free`/`calloc`/`realloc`, including a full neighbor canary after coalescing and byte preservation across successful and failed growth |
 | `misaligned_test/` | Misaligned loads and stores in cached DDR checked byte by byte (all sizes, FP and compressed forms, across doubleword, sector, line and page boundaries), a load to and a store of `x0`, the `minstret` count, the address-misaligned trap in low BRAM, Sv39 page crossings and lower-, upper- and both-page faults through MPRV and in S and U modes (with non-adjacent physical frames, direct and delegated traps, `SUM`, `MXR` and global leaves in S and U modes), and accesses under timer interrupts at varying phases; needs `MISALIGNED_HW` |
 | `mmu_reach/` | Sv39 TLB capacity, page-walk depth, and address-space switch latency loops |
 | `mmu_resident/` | Sv39 timing of 4 KiB working sets that fit the DTLB, before and after superpage traffic pushes them out of it: a 32 KiB pointer chase, and a patrol-style scan through a superpage that stores each word it reads to a 4 KiB stack page |
@@ -452,7 +452,7 @@ can be debugged and where each one first stops.
 | `restore_window_stress/` | Timer interrupts swept across 800 Linux-style M-mode exception returns; none may be taken between `csrci` and `mret`. Simulation allows 3M cycles for cold DDR and restore latency |
 | `riscv_tests/` | Upstream riscv-tests ISA suites, built per test with `TEST_SRC`, and benchmarks, built with `Makefile.bench`; also builds the generated riscv-vector-tests for `tests/test_riscv_vector_tests.py --rtl` |
 | `riscv_torture/` | Committed riscv-torture random tests compared with Spike register signatures; built per test with `TEST_SRC` |
-| `rv64_amo_test/` | Doubleword AMOs, LR.D/SC.D, and word AMOs on a dword cell, with full 64-bit value checks |
+| `rv64_amo_test/` | Doubleword AMOs, LR.D/SC.D and word AMOs on a dword cell, including both operand orders for signed and unsigned min/max with 64-bit readback |
 | `rv64_smoke/` | The smallest RV64I program: W-form operations, 6-bit shift amounts, and 64-bit loads and stores |
 | `satp_drain_test/` | A store committed just before a `satp` or `mstatus` write must drain before that write retires and flushes the pipeline |
 | `sum_toggle_test/` | S-mode SUM and MXR toggles against resident TLB entries: the live bits decide every access, no toggle walks a page table, and the toggle cost is reported |

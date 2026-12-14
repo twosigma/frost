@@ -1223,7 +1223,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ddr_atomic_test",
         nic_mac_clocks=False,
-        description="Word-form LR/SC and AMO operations in cached DDR with 32-byte L2 lines",
+        description="Cached DDR word atomics, including sign-extended LR results and SC writes with 32-byte L2 lines",
         verilator_extra_args=("-GL2_LINE_BYTES=32",),
     ),
     "dma_torture_equal_lines": CocotbRunConfig(
@@ -3519,7 +3519,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ddr_atomic_test",
         nic_mac_clocks=False,
-        description="Word-form LR/SC and AMO operations in cached DDR",
+        description="Cached DDR word atomics, including sign-extended LR results and SC writes",
         include_in_pytest=True,
     ),
     "pde_return_hazard": CocotbRunConfig(
@@ -3615,7 +3615,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="memory_test",
         nic_mac_clocks=False,
-        description="Arena allocation and malloc/free behavior",
+        description="Arena and heap allocation, coalescing canary and full realloc preservation",
     ),
     "rv64_smoke": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3630,7 +3630,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="rv64_amo_test",
         nic_mac_clocks=False,
         description=(
-            "Doubleword AMO and LR/SC results, plus word-atomic byte selection"
+            "Doubleword AMO and LR/SC results, both min/max selections and word-atomic byte selection"
         ),
     ),
     "packet_parser": CocotbRunConfig(
