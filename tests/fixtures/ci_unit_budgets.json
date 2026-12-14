@@ -156,6 +156,7 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
+
     "cpu_top_writethrough": 839,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
@@ -655,6 +656,7 @@
     "Unit Tests A": 9776,
     "Unit Tests B": 9733,
     "Unit Tests C": 8962,
+
     "Unit Tests D": 4710,
     "Unit Tests E": 8036
   },
