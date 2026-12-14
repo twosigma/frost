@@ -269,6 +269,7 @@
     "low_bram_fetch_presenter": 14,
     "lq_l0_cache_128": 20,
     "lq_l0_cache_256": 21,
+    "lq_l0_cache_256_pre_index": 90,
     "lq_l0_cache_512": 22,
     "lq_l0_cache_8": 19,
     "ma_engine": 18,
@@ -638,7 +639,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
+    "Unit Tests A": 8844,
     "Unit Tests B": 9648,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,

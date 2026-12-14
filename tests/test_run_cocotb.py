@@ -4022,7 +4022,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
         description=(
-            "Load-queue ordering, completion, atomics, recovery, zero-block fill exclusion "
+            "Load-queue request ownership, completion, atomic ordering, flush and slot reuse, zero-block fill exclusion "
             "and older-vector NC/IO alias holds"
         ),
     ),
@@ -4081,6 +4081,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for depth in (8, 128, 512)
     },
+    "lq_l0_cache_256_pre_index": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
+        hdl_toplevel_module="lq_l0_cache",
+        description="Deferred L0 with caller-supplied hash bits, line queries and upper DDR",
+        verilator_extra_args=(
+            "-GDEPTH=256",
+            "-GPRE_INDEX=1",
+            "-GSTORE_DEFER=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=32",
+        ),
+        extra_env=(
+            ("FROST_TEST_L0_DEPTH", "256"),
+            ("FROST_TEST_L0_DEFER", "1"),
+            ("FROST_TEST_L0_WIDE", "1"),
+        ),
+    ),
     "load_queue_l0_defer": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
@@ -4090,7 +4106,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue",
         hdl_toplevel_module="store_queue",
-        description="Store-queue allocation, forwarding, committed writes, recovery, "
+        description="Store-queue allocation, forwarding, tag reuse, pipelined writes, drain, recovery, "
         "and scalar/Zicbom ordering against vector memory across Svpbmt aliases",
     ),
     "store_wbuf": CocotbRunConfig(
@@ -4102,7 +4118,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "store_queue_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.store_queue.test_store_queue_axi",
         hdl_toplevel_module="store_queue",
-        description="Head-only uncached stores, shield arming, AXI faults, SC, and ordering",
+        description="Head-only uncached stores, precise payloads, shield arming, AXI faults, SC and ordering",
         verilator_extra_args=("-GPRECISE_UNCACHED=1",),
     ),
     "int_alu_shim": CocotbRunConfig(
@@ -6662,7 +6678,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ma_engine",
         description=(
             "Misaligned-access engine against a reference: faults and trap values, "
-            "split sector request cycles and backpressure, loaded values and stored bytes"
+            "split sector requests and backpressure, terminal ordering, writebacks and stored bytes"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -7932,6 +7948,7 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
         "lq_l0_cache_8",
         "lq_l0_cache_128",
         "lq_l0_cache_256",
+        "lq_l0_cache_256_pre_index",
         "lq_l0_cache_512",
         "lq_l0_cache_8_defer",
         "lq_l0_cache_128_defer",
