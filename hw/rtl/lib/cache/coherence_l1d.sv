@@ -1196,15 +1196,19 @@ module coherence_l1d #(
 
 `ifndef SYNTHESIS
   logic prefetch_conflict_ref;
+  logic [MISSES-1:0] prefetch_ep_zero;
+  for (genvar ep = 0; ep < MISSES; ep++) begin : gen_prefetch_ref_endpoint
+    coh_d_t held;
+    assign held = o_d[ep];
+    assign prefetch_ep_zero[ep] = HOME_LINE_BYTES == 64 && held.opcode == coherence_pkg::GetMZero;
+  end
   always_comb begin
     prefetch_conflict_ref = atomic_q || probe_valid_q || cut_phase_q != CutIdle;
     for (int ep = 0; ep < MISSES; ep++) begin
-      coh_d_t prefetch_endpoint;
-      prefetch_endpoint = o_d[ep];
       prefetch_conflict_ref |= live[ep] && (prefetch_check_addr[ADDR_WIDTH-1:5] ==
           (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:5] : ld_line_q[ep]) ||
-          (HOME_LINE_BYTES == 64 && prefetch_endpoint.opcode == coherence_pkg::GetMZero &&
-           prefetch_check_addr[ADDR_WIDTH-1:6] == prefetch_endpoint.addr[ADDR_WIDTH-1:6]));
+          (prefetch_ep_zero[ep] && prefetch_check_addr[ADDR_WIDTH-1:6] ==
+           (ep == 0 ? acquisition_q.addr[ADDR_WIDTH-1:6] : ld_line_q[ep][ADDR_WIDTH-6:1])));
     end
     for (int slot = 0; slot < 2; slot++)
       prefetch_conflict_ref |= wb_live[slot] &&
