@@ -320,7 +320,8 @@ static void run(const char *first,
 
 int main(void)
 {
-    capture_init();
+    if (!capture_init())
+        return 1;
     uart_printf("COPY_PAIR shift=%u kernels=%x dma_len_shift=%u\n",
                 COPY_PAIR_SHIFT,
                 COPY_PAIR_KERNELS,
@@ -331,6 +332,14 @@ int main(void)
         capture_pattern(ADDR(0x91000000u), SIZE(512u << 10));
         capture_pattern(ADDR(0x92000000u), SIZE(512u << 10));
     }
+    /* Poison write targets before eviction. The XOR pattern differs from
+     * every group address, even after a previous run or across halves. */
+    if (ENABLE(1)) {
+        capture_pattern(ADDR(0x99000000u), SIZE(512u << 10));
+        capture_pattern(ADDR(0x9a000000u), SIZE(512u << 10));
+    }
+    if (ENABLE(4))
+        capture_pattern(ADDR(0x9b000000u), SIZE(8u << 20));
     if (ENABLE(3)) {
         capture_pattern(ADDR(0x95000000u), SIZE(8u << 20));
         capture_pattern(ADDR(0x96000000u), SIZE(8u << 20));

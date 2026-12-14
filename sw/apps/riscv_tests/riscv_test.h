@@ -326,6 +326,23 @@
     addi t1, t1, 4;                                                                                \
     j _frost_copy_data;                                                                            \
     _frost_copy_done:                                                                              \
+    /* Flat loads omit both NOBITS intervals, including in DDR. */                                 \
+    la t0, __sbss_start;                                                                           \
+    la t1, __sbss_end;                                                                             \
+    _frost_clear_sbss:                                                                             \
+    beq t0, t1, _frost_clear_sbss_done;                                                            \
+    sw zero, 0(t0);                                                                                \
+    addi t0, t0, 4;                                                                                \
+    j _frost_clear_sbss;                                                                           \
+    _frost_clear_sbss_done:                                                                        \
+    la t0, __bss_start;                                                                            \
+    la t1, __bss_end;                                                                              \
+    _frost_clear_bss:                                                                              \
+    beq t0, t1, _frost_clear_bss_done;                                                             \
+    sw zero, 0(t0);                                                                                \
+    addi t0, t0, 4;                                                                                \
+    j _frost_clear_bss;                                                                            \
+    _frost_clear_bss_done:                                                                         \
     li TESTNUM, 0;                                                                                 \
     la t0, trap_vector;                                                                            \
     csrw mtvec, t0;                                                                                \

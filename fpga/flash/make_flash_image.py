@@ -30,6 +30,10 @@ import sys
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[2] / "linux/buildroot-external/board/frost")
+)
+from frost_boot_image import DDR_BASE, dtb_memory_size  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
     VCU118_DEFAULT_VECTOR_VLEN,
     verify_dtb_vector_config,
@@ -128,6 +132,9 @@ def build_flash_image(
                 raise ValueError("DTB: expected a flattened device tree")
             if int.from_bytes(payload[4:8], "big") != len(payload):
                 raise ValueError("DTB: total size does not match the payload")
+            memory = dtb_memory_size(payload, 2 << 30)
+            if int(part["load_addr"]) + capacity > DDR_BASE + memory:
+                raise ValueError("DTB: memory bank does not cover the flash DTB slot")
             try:
                 verify_dtb_vector_config(
                     payload,

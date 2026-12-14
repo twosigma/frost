@@ -33,6 +33,9 @@ from test_run_cocotb import TEST_REGISTRY
 # Local configurations by reason. Enumerate the bases and widths explicitly so
 # neither a new variant nor an inherited include_in_pytest=False opts itself out.
 LOCAL = {
+    "Directed X3 cached-memory profile checks with coherent DMA": [
+        "rva23_cached_memory"
+    ],
     "Long board-scale benchmarks and stress sweeps": """
         amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
         copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs
