@@ -410,7 +410,7 @@
       ]
     },
     "Unit Tests D": {
-      "observed_seconds": 4710,
+      "observed_seconds": 6064,
       "old_timeout_minutes": 360,
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },

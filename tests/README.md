@@ -40,7 +40,10 @@ peer checks for withdrawn, changed and duplicate responses between accesses
 as well as during them.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
-backpressure, and subsystem reset during reads and writes. Both `soc_axil`
+backpressure, and subsystem reset during reads and writes. Its common-clock
+`timer_alias_atomic_rollover` case holds R and B over low-word carries,
+compares loads with the value at read capture, counts timer write pulses
+and checks half writes at carry and a high/low/high retry. Both `soc_axil`
 and `soc_axil_no_cached_tier` check the NIC-access guard. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
@@ -58,6 +61,30 @@ in M, S and U, every WARL bit, reset, all write forms, independent SE gates,
 AIA selector permissions, absent H/high halves and denied-write effects.
 Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
 the Interrupts shard for both memory tiers and in the DDR toggle partition.
+
+The `interrupt_boundaries` bench loads short RV64 programs through the BRAM
+programming port of `frost`. Run them with
+`./scripts/frost.py cocotb interrupt_boundaries`, or select a case with
+`--testcase`. They complement `imsic_csr_test`, `imsic_msi_test`,
+`imsic_collision_test` and `clint_test`.
+
+| Case | Checks |
+| --- | --- |
+| `imsic_page_access_filter` | Store widths, misalignment, AMO faults and both word byte orders at the M and S pages |
+| `imsic_page_read_zero` | Zero reads from active and unused pages with both pending words preserved |
+| `imsic_topei_write_intent` | Register and immediate CSR forms, discarded results and U-mode traps |
+| `imsic_topei_next_access` | Retirement adjacency, file access spacing and the next winner after a claim, clear, disable or threshold write |
+| `imsic_topei_msi_order` | APLIC source 2 edges timed around M and S claims, including a duplicate MSI |
+| `imsic_rv64_ireg_exception` | Illegal odd array selectors, reserved controls and absent even words |
+| `imsic_predecode_producer` | The hart's registered select and MSI bitmaps against their binary inputs |
+| `timer_compare_steps` | Unsigned comparison through wrap, time rewrites, guarded and unguarded compare updates, registered MTIP and the hart's mip.MTIP |
+| `timer_alias_accesses` | Native and CLINT timer loads and stores in both half orders, sign extension and misaligned doubleword traps |
+
+`timer_compare_steps_3` reruns the compare case with three ticks per SoC
+edge so a tick can cross the deadline without sampling equality.
+Alongside the `imsic`, `imsic_default` and `imsic_limits` unit benches,
+`imsic_predecode_alignment` compares registered and internal decode for
+63 identities at each level with consecutive MSIs, idle cycles and claims.
 
 ## Fast checks
 
@@ -3985,12 +4012,13 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 439 benches, with 228 in A, 193 in B, 13 in C, two in D
+The five jobs run 442 benches, with 228 in A, 193 in B, 13 in C, five in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases
 and `directed_traps`. D and E split the four VLEN 256 and 512 vector FP
-executor benches, and E also runs `perf_vector_and_store_accounting`.
+executor benches. D also runs `interrupt_boundaries`, `timer_compare_steps_3`
+and `imsic_predecode_alignment`. E also runs `perf_vector_and_store_accounting`.
 The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -4000,9 +4028,11 @@ measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases and clean coverage
 runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
 Each job also receives ten minutes for setup and coverage uploads, more
-than the observed overhead in any of the six jobs. The new
-`fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. The memory-order
+than the observed overhead in any of the six jobs. Pending hosted
+measurements, D allows 720 seconds each for the two full-system interrupt
+and timer configurations and 45 seconds for the paired IMSIC files.
+The `fetch_parcel_queue` bench has an initial allowance of 60 seconds,
+pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
@@ -4027,7 +4057,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (141 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (142 ceilings of
 1.5 GB or 2.0 GB). The vector and store accounting bench has its own
 `case_memory_peak_bytes` entry for its vector-enabled model with full signal
 visibility. A bench-specific estimate takes precedence over its toplevel

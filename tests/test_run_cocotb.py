@@ -6747,7 +6747,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "soc_axil": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_axil",
         hdl_toplevel_module="soc_top",
-        description="SoC register mapping, empty FIFO reads, CPU backpressure and alias recovery after an accepted-transfer reset",
+        description=(
+            "SoC register mapping, timer alias rollover, empty FIFO reads, CPU "
+            "backpressure and alias recovery after an accepted-transfer reset"
+        ),
         verilator_extra_args=("-GENABLE_CACHED_TIER=1", "-GUSE_BEHAVIORAL_DDR=0"),
     ),
     **{
@@ -7062,6 +7065,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for harts in range(1, 5)
     },
+    "imsic_predecode_alignment": CocotbRunConfig(
+        python_test_module="cocotb_tests.imsic.test_predecode",
+        hdl_toplevel_module="imsic_predecode_harness",
+        description="Registered and binary IMSIC decode, alternating levels, MSI bursts and claims",
+    ),
+    "interrupt_boundaries": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_interrupt_boundaries",
+        hdl_toplevel_module="frost",
+        description="RV64 IMSIC pages, claims, indirect selectors, predecode and machine timer edges",
+    ),
+    "timer_compare_steps_3": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_interrupt_boundaries",
+        hdl_toplevel_module="frost",
+        verilator_extra_args=("-GSIM_TIMER_SPEEDUP=3",),
+        extra_env=(("COCOTB_TEST_FILTER", "timer_compare_steps$"), ("TIMER_STEP", "3")),
+        description="Registered MTIP and mip.MTIP with three ticks per SoC edge",
+    ),
     # The IMSIC in three shapes: two harts with 191 identities, three eip
     # words of which identities 192-255 do not exist; the module defaults;
     # and three harts, a page per region unused, with the spec's 2047
@@ -8286,7 +8306,15 @@ UNIT_TESTS_IN_JOB_C = frozenset(
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
 # sweep in each.
-UNIT_TESTS_IN_JOB_D = frozenset({"vec_fp_exec_v512", "vec_fp_exec_reg_v256"})
+UNIT_TESTS_IN_JOB_D = frozenset(
+    {
+        "imsic_predecode_alignment",
+        "interrupt_boundaries",
+        "timer_compare_steps_3",
+        "vec_fp_exec_v512",
+        "vec_fp_exec_reg_v256",
+    }
+)
 UNIT_TESTS_IN_JOB_E = frozenset(
     {"perf_vector_and_store_accounting", "vec_fp_exec_reg_v512", "vec_fp_exec_v256"}
 )
