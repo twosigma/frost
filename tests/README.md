@@ -576,6 +576,10 @@ mirroring. The debugger executes both words of an aligned doubleword patch.
 It steps over a misaligned `ld` and `sd` to DDR, each retiring as one
 instruction through the misaligned-access engine, and checks that the same
 load from the program buffer, in Debug Mode, reports an exception.
+Both `debug_test` and the OpenOCD session in `debug_openocd_test` require
+a waiting WFI at `park_forever` when HALTREQ arrives, a saved PC four bytes
+past that WFI and another wait after resume. A UART failure remains fatal
+across reset.
 `debug_fence_test` warms BRAM and cached DDR instructions, patches both
 executed words, executes FENCE.I and calls the patch in one command. The BRAM
 case stalls the mirror through programming-port backpressure and checks fence

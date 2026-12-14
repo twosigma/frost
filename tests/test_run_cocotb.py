@@ -2718,7 +2718,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), and reset"
+            "misaligned accesses and U pointer masking), WFI halt and resume, and reset"
         ),
     ),
     "debug_fence_test": CocotbRunConfig(
@@ -2740,7 +2740,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "OpenOCD and GDB integration (optional unless FROST_REQUIRE_OPENOCD=1)"
+            "OpenOCD WFI halt and resume, and GDB integration "
+            "(optional unless FROST_REQUIRE_OPENOCD=1)"
         ),
     ),
     # fpga/debug/cache_counters.py through OpenOCD against a program with L2
