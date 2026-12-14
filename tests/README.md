@@ -3788,11 +3788,13 @@ suite with zero failures, skips, cancellations or TODOs.
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
 key, including local performance experiments, intermediate apertures,
 additional widths and debug configurations. It audits slow and Cocotb
-pytest discovery against these jobs and standalone runners. Two slow
-developer checks stay local. `test_rtl_sample` exercises a small subset
-of the generated vector campaign. `test_native_exactness_and_checkpoints`
-requires a separate savable build and an extra live CoreMark run. The
-native CI job checks the portable runner with `--ci`.
+pytest discovery against these jobs and standalone runners. Three developer
+checks stay local. `test_rtl_sample` exercises a small subset of the generated
+vector campaign. `test_home_lookup_calibration` checks lookup latency and
+initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
+to select the current revision. `test_native_exactness_and_checkpoints`
+requires a separate savable build and an extra live CoreMark run. The native
+CI job checks the portable runner with `--ci`.
 
 The initramfs integration test
 `test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs` stays local
