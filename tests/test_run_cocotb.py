@@ -4611,7 +4611,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_page_reuse",
         description=(
             "Head translation reuse: two entries, registered per-page lookups, held copies, "
-            "least-recently-used replacement and clearing ahead of fills, against a model"
+            "victim selection by slot and clearing ahead of fills, against a model"
         ),
         verilator_extra_args=("--assert",),
     ),
