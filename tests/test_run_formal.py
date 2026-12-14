@@ -6579,7 +6579,7 @@ SBY_TASKS = [
     ),
     (
         "drain_bmc",
-        "Write buffer at wrapper level: check drain progress after four quiet cycles",
+        "Check wrapper drains after four quiet cycles or five for a repeated byte",
     ),
     (
         "wbuf_cover",
@@ -6591,7 +6591,7 @@ SBY_TASKS = [
     ),
     (
         "wbuf_cover_drain",
-        "Write buffer at wrapper level: a drained buffer and the drain-progress state reached",
+        "Reach an empty write buffer and drains at both the four- and five-cycle deadlines",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),

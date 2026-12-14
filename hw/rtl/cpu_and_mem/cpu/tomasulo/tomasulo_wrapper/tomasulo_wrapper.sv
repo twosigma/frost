@@ -6858,8 +6858,8 @@ module tomasulo_wrapper #(
   //     hashed index bits and write-through permission;
   //   - drain: beats follow the L1D's store credit, pass-through writes find
   //     the buffer empty with no beat outstanding, an empty buffer has
-  //     written the latest value, and a buffer with credit drains after
-  //     four quiet cycles when no load or write blocks it.
+  //     written the latest value, and an unblocked buffer with credit drains
+  //     after four quiet cycles, or five for a repeated byte.
   // The router acknowledges only outstanding writes. The program uses the
   // memory station alone (no INT, MUL or FP dispatch).
   if (STORE_WBUF) begin : gen_wbuf_proof
@@ -6954,22 +6954,55 @@ module tomasulo_wrapper #(
         sq_check_addr[riscv_pkg::XLEN-1:6] == o_sq_mem_write_addr[riscv_pkg::XLEN-1:6] :
         sq_check_addr[riscv_pkg::XLEN-1:3] == o_sq_mem_write_addr[riscv_pkg::XLEN-1:3];
 
-    // Count quiet cycles independently of the buffer. The four-cycle bound
-    // includes repeated bytes, for which store_wbuf can keep the youngest
-    // entry open one extra cycle.
-    localparam int unsigned WbGather = 4;
+    // Reconstruct byte reuse from the SQ port, independently of the buffer.
+    // History survives a drain. A fence, pass-through or non-byte write ends
+    // the run, and the first byte in a different sector starts a new mask.
+    logic [riscv_pkg::XLEN-1:5] f_wb_sector_q;
+    logic [31:0] f_wb_seen_q;
+    logic f_wb_repeat_q;
+    wire wb_fence = commit_bus_q_valid && commit_bus_q.is_fence;
+    wire wb_byte = !sq_wr_zero && sq_wr_size == riscv_pkg::MEM_SIZE_BYTE;
+    wire [31:0] wb_prior = sq_wr_addr[riscv_pkg::XLEN-1:5] == f_wb_sector_q ? f_wb_seen_q : '0;
+    always_ff @(posedge i_clk) begin
+      if (wb_absorb) f_wb_sector_q <= sq_wr_addr[riscv_pkg::XLEN-1:5];
+      if (!i_rst_n || wb_fence || wb_sq_pass || (wb_absorb && !wb_byte)) f_wb_seen_q <= '0;
+      else if (wb_absorb) f_wb_seen_q <= wb_prior | (32'd1 << sq_wr_addr[4:0]);
+      // Latch the deadline at absorption. Clearing history later cannot
+      // shorten the window of the store already in the buffer.
+      if (!i_rst_n) f_wb_repeat_q <= 1'b0;
+      else if (wb_absorb) f_wb_repeat_q <= !wb_fence && wb_byte && wb_prior[sq_wr_addr[4:0]];
+    end
+
+    // Count every quiet cycle. Saturation keeps the drain obligation live
+    // if credit returns or a load stops blocking after the deadline.
+    wire [2:0] wb_limit = f_wb_repeat_q ? 3'd5 : 3'd4;
     logic [2:0] f_wb_quiet_q;
-    logic f_wb_blocked_q, f_wb_idle_q;
+    logic f_wb_blocked_q, f_wb_cursor_q, f_wb_plain_q;
+    logic [4:0] f_wb_age_q;
+    logic f_wb_idle_q, f_wb_hold_q, f_wb_first_q;
+    wire wb_unblocked = wbuf_count != 3'd0 && i_coherent_store_ready &&
+        f_wb_out_q == 3'd0 && !o_sq_mem_write_en && !sq_wr_en && !f_wb_blocked_q;
+    // Only a lone, unsealed plain entry must wait. A waiting cursor, a
+    // blocked forward or a 16-cycle head wait can force an earlier drain.
+    // Time since empty bounds the head wait from above.
+    wire wb_gather = wbuf_count == 3'd1 && f_wb_plain_q && f_wb_age_q < 5'd16 &&
+        !f_wb_cursor_q && !(wbuf_forward.match && !wbuf_forward.can_forward);
     always_ff @(posedge i_clk) begin
       if (!i_rst_n || wb_absorb) f_wb_quiet_q <= '0;
-      else if (f_wb_quiet_q != 3'(WbGather)) f_wb_quiet_q <= f_wb_quiet_q + 3'd1;
+      else if (f_wb_quiet_q < wb_limit) f_wb_quiet_q <= f_wb_quiet_q + 3'd1;
+      if (!i_rst_n || wbuf_count == 3'd0) f_wb_age_q <= '0;
+      else if (f_wb_age_q < 5'd16) f_wb_age_q <= f_wb_age_q + 5'd1;
+      if (!i_rst_n) f_wb_plain_q <= 1'b0;
+      else if (wb_absorb) f_wb_plain_q <= !sq_wr_zero;
+      else if (wbuf_drain_write) f_wb_plain_q <= 1'b0;
       f_wb_blocked_q <= lq_mem_launch_blocked;
-      // Last cycle: entries held, credit, nothing outstanding or on the SQ
-      // port, no store absorbed for four cycles, and no staged load
-      // found blocked the cycle before (the buffer yields to it).
-      f_wb_idle_q <= i_rst_n && f_past_valid && wbuf_count != 3'd0 && i_coherent_store_ready &&
-          f_wb_out_q == 3'd0 && !o_sq_mem_write_en && !sq_wr_en &&
-          f_wb_quiet_q == 3'(WbGather) && !f_wb_blocked_q;
+      f_wb_cursor_q <= sq_waits_drain;
+      // The router sees the decision one cycle later. Only the early-drain
+      // check depends on gathering. Progress still applies to every entry.
+      f_wb_idle_q <= i_rst_n && f_past_valid && wb_unblocked && f_wb_quiet_q == wb_limit;
+      f_wb_hold_q <= i_rst_n && f_past_valid && wb_unblocked && wb_gather &&
+          f_wb_quiet_q < wb_limit;
+      f_wb_first_q <= f_wb_hold_q && wb_gather && !wbuf_drain_write;
     end
 
     always_comb
@@ -7001,6 +7034,7 @@ module tomasulo_wrapper #(
         if (wbuf_count == 3'd0 && !f_wb_untracked_q)
           p_wbuf_no_loss : assert (f_wb_mem_q == f_wb_latest_q);
         if (f_wb_idle_q) p_wbuf_drain_progress : assert (wbuf_drain_write);
+        if (f_wb_hold_q) p_wbuf_no_early_drain : assert (!wbuf_drain_write);
       end
 
     // Non-vacuity.
@@ -7017,7 +7051,11 @@ module tomasulo_wrapper #(
         cover (lq_l0_hit && wb_ld_hits && f_wb_absorbed_q && !f_wb_stale);
         cover_wbuf_drained_empty :
         cover (f_wb_absorbed_q && wbuf_count == 3'd0 && f_wb_mem_q != f_wb_init);
-        cover_wbuf_progress : cover (f_wb_idle_q);
+        // Credit was available one cycle too soon and on the deadline.
+        cover_wbuf_progress :
+        cover (f_wb_first_q && f_wb_idle_q && !f_wb_repeat_q && wbuf_drain_write);
+        cover_wbuf_progress_repeat :
+        cover (f_wb_first_q && f_wb_idle_q && f_wb_repeat_q && wbuf_drain_write);
       end
   end
 `endif
