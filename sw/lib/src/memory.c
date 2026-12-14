@@ -99,11 +99,10 @@ static int align_size_up(size_t value, size_t align, size_t *result)
 
 #if FROST_MALLOC_EVICT_FREE
 /* Entries in the load queue's direct-mapped L0 (riscv_pkg::LqL0Depth, frost's
- * L0_CACHE_DEPTH); this must not be below the hardware's depth. An entry
- * holds one aligned dword, so address bits [3, 3 + log2(depth)) index it and
- * the bits above are its tag. */
+ * L0_CACHE_DEPTH). Match the hardware depth. The three low tag bits
+ * are XORed into the low three dword index bits (lq_l0_cache.sv). */
 #ifndef FROST_MALLOC_EVICT_L0_DEPTH
-#define FROST_MALLOC_EVICT_L0_DEPTH 128
+#define FROST_MALLOC_EVICT_L0_DEPTH 512
 #endif
 _Static_assert(FROST_MALLOC_EVICT_L0_DEPTH >= 8 &&
                    (FROST_MALLOC_EVICT_L0_DEPTH & (FROST_MALLOC_EVICT_L0_DEPTH - 1)) == 0,
@@ -121,7 +120,9 @@ _Static_assert(FROST_MALLOC_EVICT_L0_DEPTH >= 8 &&
  * dword. The flipped bit is worth at least the range's span, counted from the
  * dword that holds start, which puts every alias outside the range, so no load
  * here reinstalls a freed dword (for spans up to L0_ALIAS_LIMIT). A range
- * longer than the L0 needs one load per entry.
+ * spanning the L0 can start partway through a 64-byte line. Round out
+ * to whole lines in that case so each line covers all eight dword
+ * indices even when the range crosses a tag boundary.
  * Best effort: a load answered by store forwarding, or whose fill a store or
  * DMA write suppresses, leaves its entry in place.
  */
@@ -130,8 +131,13 @@ static void evict_l0_dwords_for_range(uintptr_t start, uint32_t size)
     volatile uint32_t sink = 0;
     uintptr_t first = start & ~(uintptr_t) 7;
     uintptr_t span = start + size - first;
-    uintptr_t alias = L0_BYTES;
-    uintptr_t count = span < L0_BYTES ? (span + 7) / 8 : FROST_MALLOC_EVICT_L0_DEPTH;
+    uintptr_t alias = L0_BYTES << 3; /* skip the folded tag bits */
+    uintptr_t count = (span + 7) / 8;
+    if (count >= FROST_MALLOC_EVICT_L0_DEPTH) {
+        first &= ~(uintptr_t) 63;
+        span = start + size - first;
+        count = FROST_MALLOC_EVICT_L0_DEPTH;
+    }
 
     while (alias < span && alias < L0_ALIAS_LIMIT)
         alias <<= 1;
@@ -201,7 +207,7 @@ void arena_release(arena_t *arena)
 
 struct free_slot {
     struct free_slot *next;
-    uint32_t size;
+    size_t size; /* Adjacent 32-bit allocations can coalesce beyond 4 GiB. */
 };
 
 _Static_assert(sizeof(struct free_slot) == DEFAULT_ALIGN,

@@ -586,12 +586,32 @@ retarget on the path fetched past the xRET) clear any active refill priority
 without consuming the hint. On an `i_retarget` or `i_invalidate` cycle,
 `fetch_provider` suppresses miss fills and victim copies from its stale
 registered ask so abandoned pre-redirect lines do not occupy fill slots ahead
-of the recovery target. Once `cpu_ooo` accepts an unconditional trap, xRET, or
-fence-class instruction (`FENCE.I`, `SFENCE.VMA`, `satp`, or a write to
-`mstatus`/`sstatus`) into PD or decodes one in ID, it asserts
-`i_fetch_trap_hold` until the recovery redirect clears it, pausing F0
-fetch-ahead, parcel-queue drain, and next-line prefetch
-(`o_fetch_line_after_ok`).
+of the recovery target.
+
+`cpu_ooo` drives `i_fetch_trap_hold` from `fetch_trap_hold_q` for unconditional
+traps, xRET, and selected fence and CSR instructions. While the hold is
+asserted, IF marks both slots as NOPs and pauses F0 launches, parcel-queue
+drain, and next-line prefetch (`o_fetch_line_after_ok`). A recovery redirect,
+a PD redirect, or reset clears the hold.
+
+On IF acceptance into PD, `if_s1_trap_hold_set` detects a slot-1 fetch fault,
+a compressed trap such as `C.EBREAK` (`0x9002`) or the illegal parcel `0x0000`,
+and the 32-bit encodings for `ECALL`, `EBREAK`, `MRET`, `SRET`, `DRET`,
+`FENCE.I`, `SFENCE.VMA`, `SINVAL.VMA`, `satp` accesses, and write-intent
+`mstatus`/`sstatus` accesses. The hold asserts on the next cycle. IF leaves
+slot 2 empty for a slot-1 fetch fault or one of these serializing 32-bit
+instructions. PD suppresses slot 2 for the compressed traps.
+
+Slot-1 32-bit instructions first found illegal in ID can arrive in a pair.
+After ID registers the decoded packets, `id_slot1_uncond_trap` covers these
+slot-1 traps and `id_slot2_uncond_trap` covers slot-2 traps. With
+uninterrupted pipeline advance, the hold asserts three cycles after IF
+acceptance. IF can deliver up to two more wrong-path bundles in the two
+intervening drain cycles. Each instruction pair consumes two to four 16-bit
+parcels, for a maximum of eight parcels total. A PD redirect from younger
+work can clear the hold before the trap reaches the ROB head. Recovery
+flushes all younger wrong-path work, preserving the trap save, architectural
+register state, and retirement order.
 
 Every 32-bit word carries 80 bits of predecode metadata: 12 fetch-control
 bits (instruction size, pairing, and slot-2 eligibility) and, for each

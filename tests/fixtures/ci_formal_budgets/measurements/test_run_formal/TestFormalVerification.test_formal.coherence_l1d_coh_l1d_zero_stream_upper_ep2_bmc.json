@@ -1,6 +1,14 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_coh_l1d_zero_stream_upper_ep2_bmc]": {
-    "seconds": 644.08,
-    "source": "ci-46807564232"
+    "seconds": 947.415,
+    "source": "ci-48847619461",
+    "memory_peak_bytes": 957372416,
+    "memory_source": "ci-48847619461",
+    "observations": [
+      {
+        "seconds": 644.08,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }
