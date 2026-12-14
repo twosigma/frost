@@ -2451,13 +2451,16 @@ make all seven divides long, set the build flag inside the image.
 ./scripts/frost.py run bash -c 'cd tests && make clean && EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7 ./test_run_cocotb.py vec_device_shield_test_v256'
 ```
 
-`vec_csr_order_test_v*` checks 29 expected results after queued saturation,
+`vec_csr_order_test_v*` checks results after queued saturation,
 FP divide by zero, restart-capable scalar insertion and configuration.
 It covers `vxsat`, `vcsr`, `fflags`, `fcsr`, `mstatus` and `sstatus` FS/VS/SD,
 `vstart`, `vl`, `vtype`, `vxrm` and `frm`, including independent CSR accesses
 across vector completion, write-after-write clears, fractional multiply and
 narrowing saturation, and snapshots of both rounding modes. The status
 transition check begins Clean and uses only unrelated status-bit writes.
+An e8, m8 add at VLMAX saturates only on its final element. The program checks
+the immediate CSR reads and clear, the flag at ecall entry, and the clear flag
+after a counted branch misprediction discards the add.
 CI runs VLEN 256. The [ordering and writer
 audit](../docs/vector-retirement.md) explains which effects require a wait.
 

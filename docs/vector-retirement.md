@@ -101,7 +101,8 @@ completion.
 
 ## Directed checks
 
-`vec_csr_order_test_v128`, `_v256` and `_v512` each check 29 expected values.
+`vec_csr_order_test_v128`, `_v256` and `_v512` check results and CSR state
+after queued operations at each vector length.
 Saturating addition follows a long queued integer divide and must set
 `vxsat`/`vcsr`. Vector 1.0f divided by +0.0f must set only DZ in
 `fflags`/`fcsr` and dirty FS/VS/SD in both status aliases. Restart-capable
@@ -118,6 +119,9 @@ checking that the cleared value survives completion. The status clears use
 `vsmul`, `vnclipu` and `vnclip` check both the sticky bit and result. A queued
 `vssrl` must use RNU even after a later RDN write; a queued FP addition at a
 half-ULP tie must use RNE even after a later RUP write.
+An e8, m8 add at VLMAX saturates only on its final element. The program
+reads and clears the sticky flag, observes it at ecall entry, and checks
+that the flag stays clear when a misprediction discards the add.
 
 The independent-status check first verifies FS and VS are Clean, queues FP
 work, and uses only MIE set/clear instructions until completion. It avoids
