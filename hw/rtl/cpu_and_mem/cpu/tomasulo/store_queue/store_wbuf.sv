@@ -44,7 +44,9 @@
 module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
     // The youngest entry stays open for merging until it has been idle for
-    // GATHER cycles (or another entry is behind it).
+    // GATHER cycles (or another entry is behind it). 4 is measured: with 1,
+    // vec_perf_bench_v128's memcpy_256 runs slower in vector than in scalar
+    // (161 against 159 cycles), which fails the bench's ratchet.
     parameter int unsigned GATHER = 4,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
     parameter int unsigned AGE_MAX = 16,
@@ -141,16 +143,23 @@ module store_wbuf #(
 
   logic [IdxW-1:0] head_q, dptr_q;
   logic [CntW-1:0] count_q;
-  wire  [IdxW-1:0] tail = head_q + IdxW'(count_q);
-  wire  [IdxW-1:0] yng = tail - IdxW'(1);
+  wire [IdxW-1:0] tail = head_q + IdxW'(count_q);
+  wire [IdxW-1:0] yng = tail - IdxW'(1);
 
-  assign o_empty = ~|v_q;
+  // Empty leaves a flop: the LQ's issue gate reads it beside the SQ's own
+  // empty, so a flop loads the next value of |v_q (v_next below). It holds
+  // nonempty so that its power-on and reset value, zero, reads as empty.
+  logic nonempty_q;
+  assign o_empty = !nonempty_q;
   assign o_count = count_q;
 
   // ===========================================================================
   // Absorb, merge, pass-through
   // ===========================================================================
-  logic absorb, pass, merge, alloc;
+  logic absorb, pass, alloc;
+  // merge stays a net of its own, so the gather data and mask write enables
+  // read it directly rather than through the next-state selects below.
+  (* keep = "true" *) logic merge;
   logic urgent, drain_now, dptr_is_yng;
   assign absorb = i_sq_write_en && i_sq_write_is_cached && !i_sq_write_sc && !i_sq_write_is_mmio;
   assign pass = i_sq_write_en && !absorb;
@@ -195,8 +204,17 @@ module store_wbuf #(
   wire [1:0] inflight_after_done = inflight_q - {1'b0, own_done};
   wire room = inflight_after_done < 2'd2;
   wire zero_ok = d_zero ? (inflight_q == 2'd0) : 1'b1;
-  wire fire = eligible && !yield && i_l1d_store_ready && room && zero_ok && !zero_inflight_q &&
-      !pass && pt_inflight_q == 3'd0;
+  // The L1D's credit arrives late: it counts this cycle's write on the router
+  // port, which can be this buffer's own drain (dr_en_q, the router's cached
+  // strobes, the L1D's store push, its credit). fire_pre is fire without the
+  // credit, from registers and the SQ's registered port. Each register that
+  // fire updates has its next state for both values of fire on kept nets
+  // (*_n0, *_n1 below), so the credit only selects between them in the
+  // register's last LUT.
+  (* keep = "true" *) logic fire_pre;
+  assign fire_pre = eligible && !yield && room && zero_ok && !zero_inflight_q && !pass &&
+      pt_inflight_q == 3'd0;
+  wire fire = fire_pre && i_l1d_store_ready;
 
   // Lowest pending dword of the drain entry.
   logic [1:0] fire_dw;
@@ -218,9 +236,71 @@ module store_wbuf #(
   logic [7:0] dr_strb_q;
   logic dr_zero_q, dr_more_q, dr_buffered_q, nsame_q;
 
+  // The head frees on its last write's done.
+  wire free_head = own_done && last_fifo_q[0];
+
+  // The valid bits' next value: a free clears the head, then an allocation
+  // sets the tail.
+  logic [DEPTH-1:0] v_next;
+  always_comb begin
+    v_next = v_q;
+    if (free_head) v_next[head_q] = 1'b0;
+    if (alloc) v_next[tail] = 1'b1;
+  end
+
+  // Next state of the registers that fire updates, without a drain (_n0) and
+  // with one (_n1). A drain seals its entry, clears the dword's pending bit,
+  // advances the cursor after the entry's last dword and pushes its last flag;
+  // an allocation or a merge this cycle applies after it, as does a free.
+  (* keep = "true" *) logic [AgeW-1:0] head_wait_n0;
+  (* keep = "true" *) logic [DEPTH-1:0] sealed_n0, sealed_n1;
+  (* keep = "true" *) logic [DEPTH-1:0][3:0] pend_n0, pend_n1;
+  (* keep = "true" *) logic [IdxW-1:0] dptr_n1;
+  (* keep = "true" *) logic nsame_n1, zero_inflight_n0, zero_inflight_n1;
+  (* keep = "true" *) logic [1:0] inflight_n0, inflight_n1, last_fifo_n0, last_fifo_n1;
+  always_comb begin
+    // The head's wait count restarts on a drain (_n1 is zero).
+    if (!d_avail) head_wait_n0 = '0;
+    else if (head_wait_q != AgeW'(AGE_MAX)) head_wait_n0 = head_wait_q + AgeW'(1);
+    else head_wait_n0 = head_wait_q;
+    sealed_n0 = sealed_q;
+    sealed_n1 = sealed_q;
+    sealed_n1[dptr_q] = 1'b1;
+    for (int i = 0; i < DEPTH; i++) begin
+      pend_n0[i] = pend_q[i];
+      pend_n1[i] = pend_q[i];
+    end
+    pend_n1[dptr_q] = d_zero ? 4'd0 : pend_after;
+    // Absorb: allocate at the tail or merge into the youngest entry.
+    if (alloc) begin
+      sealed_n0[tail] = 1'b0;
+      sealed_n1[tail] = 1'b0;
+      pend_n0[tail]   = i_sq_write_zero ? 4'b0001 : (4'b0001 << sq_dw);
+      pend_n1[tail]   = i_sq_write_zero ? 4'b0001 : (4'b0001 << sq_dw);
+    end else if (merge) begin
+      pend_n0[yng][sq_dw] = 1'b1;
+      pend_n1[yng][sq_dw] = 1'b1;
+    end
+    dptr_n1 = fire_last ? dnext : dptr_q;
+    nsame_n1 = !d_zero && !fire_last;
+    // A zero drain is in flight until its entry frees.
+    zero_inflight_n0 = zero_inflight_q && !(free_head && zero_q[head_q]);
+    zero_inflight_n1 = (zero_inflight_q || d_zero) && !(free_head && zero_q[head_q]);
+    // Outstanding drains: a drain pushes its last flag, a done pops bit 0.
+    inflight_n0 = inflight_q - {1'b0, own_done};
+    last_fifo_n0 = own_done ? {1'b0, last_fifo_q[1]} : last_fifo_q;
+    inflight_n1 = inflight_q + {1'b0, !own_done};
+    last_fifo_n1 = last_fifo_q;
+    if (!own_done) last_fifo_n1[inflight_q[0]] = fire_last;
+    // One pops from bit 0, one pushes behind the remaining one.
+    else if (inflight_q == 2'd1) last_fifo_n1[0] = fire_last;
+    else last_fifo_n1 = {fire_last, last_fifo_q[1]};
+  end
+
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       v_q <= '0;
+      nonempty_q <= 1'b0;
       zero_q <= '0;
       sealed_q <= '0;
       head_q <= '0;
@@ -245,59 +325,32 @@ module store_wbuf #(
       dr_en_q <= fire;
       if (absorb) idle_q <= '0;
       else if (idle_q != IdleW'(GATHER)) idle_q <= idle_q + IdleW'(1);
-      if (!d_avail || fire) head_wait_q <= '0;
-      else if (head_wait_q != AgeW'(AGE_MAX)) head_wait_q <= head_wait_q + AgeW'(1);
       pt_inflight_q <= pt_inflight_q + {2'b0, pass} - {2'b0, pt_done};
 
-      // Drain: seal, clear the dword's pending bit, advance the cursor.
-      if (fire) begin
-        sealed_q[dptr_q] <= 1'b1;
-        pend_q[dptr_q]   <= d_zero ? 4'd0 : pend_after;
-        if (fire_last) dptr_q <= dnext;
-        nsame_q <= !d_zero && !fire_last;
-        if (d_zero) zero_inflight_q <= 1'b1;
-      end
-      // Outstanding drains: push the last flag on fire, pop on done.
-      unique case ({
-        fire, own_done
-      })
-        2'b10: begin
-          last_fifo_q[inflight_q[0]] <= fire_last;
-          inflight_q <= inflight_q + 2'd1;
-        end
-        2'b01: begin
-          last_fifo_q <= {1'b0, last_fifo_q[1]};
-          inflight_q  <= inflight_q - 2'd1;
-        end
-        2'b11: begin
-          // One pops from bit 0, one pushes behind the remaining one.
-          if (inflight_q == 2'd1) last_fifo_q[0] <= fire_last;
-          else last_fifo_q <= {fire_last, last_fifo_q[1]};
-        end
-        default: ;
-      endcase
+      // Drain: the credit selects each next state.
+      head_wait_q <= fire ? '0 : head_wait_n0;
+      sealed_q <= fire ? sealed_n1 : sealed_n0;
+      for (int i = 0; i < DEPTH; i++) pend_q[i] <= fire ? pend_n1[i] : pend_n0[i];
+      if (fire) dptr_q <= dptr_n1;
+      if (fire) nsame_q <= nsame_n1;
+      zero_inflight_q <= fire ? zero_inflight_n1 : zero_inflight_n0;
+      inflight_q <= fire ? inflight_n1 : inflight_n0;
+      last_fifo_q <= fire ? last_fifo_n1 : last_fifo_n0;
 
-      // Free the head on its last write's done.
-      if (own_done && last_fifo_q[0]) begin
-        v_q[head_q] <= 1'b0;
-        head_q <= head_q + IdxW'(1);
-        if (zero_q[head_q]) zero_inflight_q <= 1'b0;
-      end
-      count_q <= count_q + CntW'(alloc) - CntW'(own_done && last_fifo_q[0]);
-
-      // Absorb: allocate at the tail or merge into the youngest entry.
-      if (alloc) begin
-        v_q[tail] <= 1'b1;
-        zero_q[tail] <= i_sq_write_zero;
-        sealed_q[tail] <= 1'b0;
-        pend_q[tail] <= i_sq_write_zero ? 4'b0001 : (4'b0001 << sq_dw);
-      end else if (merge) begin
-        pend_q[yng][sq_dw] <= 1'b1;
-      end
+      // Free the head on its last write's done; absorb: allocate at the tail.
+      v_q <= v_next;
+      nonempty_q <= |v_next;
+      if (free_head) head_q <= head_q + IdxW'(1);
+      count_q <= count_q + CntW'(alloc) - CntW'(free_head);
+      if (alloc) zero_q[tail] <= i_sq_write_zero;
     end
   end
 
-  // Payload (no reset; read only under valid masks).
+  // Payload (no reset; read only under valid masks). The drain payload loads
+  // the dword that would drain on every cycle, so the credit does not reach
+  // it: it is read only with dr_en_q, which follows a fire cycle, and a fire
+  // cycle loads the dword that fires. The drain's L0 index bits and
+  // write-through permission are outputs of their own and load only on fire.
   always_ff @(posedge i_clk) begin
     if (alloc) begin
       sec_q[tail] <= i_sq_write_addr[XLEN-1:5];
@@ -310,13 +363,13 @@ module store_wbuf #(
       for (int b = 0; b < 8; b++)
       if (i_sq_write_byte_en[b]) data_q[yng][sq_dw][b*8+:8] <= i_sq_write_data[b*8+:8];
     end
+    dr_addr_q <= fire_l0_addr;
+    dr_data_q <= d_zero ? 64'd0 : data_q[dptr_q][fire_dw];
+    dr_strb_q <= d_zero ? 8'hff : mask_q[dptr_q][fire_dw];
+    dr_zero_q <= d_zero;
+    dr_more_q <= !d_zero && (!fire_last || more_behind);
+    dr_buffered_q <= buffered_q[dptr_q];
     if (fire) begin
-      dr_addr_q <= fire_l0_addr;
-      dr_data_q <= d_zero ? 64'd0 : data_q[dptr_q][fire_dw];
-      dr_strb_q <= d_zero ? 8'hff : mask_q[dptr_q][fire_dw];
-      dr_zero_q <= d_zero;
-      dr_more_q <= !d_zero && (!fire_last || more_behind);
-      dr_buffered_q <= buffered_q[dptr_q];
       o_drain_index_lo <= fire_l0_addr[5:3] ^ fire_l0_addr[L0_HASH_LSB+:3];
       o_drain_writethrough <= riscv_pkg::pma_writethrough_ok(fire_l0_addr);
     end
@@ -411,8 +464,9 @@ module store_wbuf #(
   // ===========================================================================
   // One symbolic byte, f_addr. The harness side of the environment is assumed
   // here: the SQ writes absorbed stores only under the previous cycle's credit,
-  // the L1D acknowledges each drain write on the next cycle, and pass-through
-  // writes (a mux, covered in simulation) are left out.
+  // the L1D may acknowledge the oldest previously launched drain after any
+  // delay, and pass-through writes (a mux, covered in simulation) are left
+  // out. SQ cursor waits, load contention and L1D credit vary independently.
   //   - no lost store: an entry that holds the byte has written it before it
   //     frees;
   //   - no reordering: the drain writes of the byte carry strictly increasing
@@ -426,11 +480,18 @@ module store_wbuf #(
   always_ff @(posedge i_clk) f_past_q <= 1'b1;
   always_comb if (!f_past_q) assume (!i_rst_n);
 
-  logic f_ready_q, f_drain_q, f_l1d_ready_q;
+  // Count beats seen at the router, independently of the internal decisions
+  // and their last-beat FIFO. At most one response per cycle, never for a
+  // beat just arriving on the port. No fairness or maximum delay assumption.
+  logic [1:0] f_outstanding_q;
+  logic f_ready_q, f_l1d_ready_q, f_waits_q, f_absorb_q;
   always_ff @(posedge i_clk) begin
     f_ready_q <= o_sq_store_ready;
     f_l1d_ready_q <= i_l1d_store_ready;
-    f_drain_q <= i_rst_n && dr_en_q;
+    f_waits_q <= i_rst_n && i_sq_waits_drain;
+    f_absorb_q <= i_rst_n && absorb;
+    if (!i_rst_n) f_outstanding_q <= '0;
+    else f_outstanding_q <= f_outstanding_q + 2'(o_drain_write) - 2'(i_write_done);
   end
   always_comb begin
     assume (!i_sq_write_sc && !i_sq_write_is_mmio && i_sq_write_is_cached);
@@ -442,7 +503,7 @@ module store_wbuf #(
     if (i_check_capture_valid) assume (i_check_addr[XLEN-1:7] == f_addr[XLEN-1:7]);
     if (i_sq_write_en && i_sq_write_zero)
       assume (i_sq_write_byte_en == 8'hff && i_sq_write_addr[5:0] == 6'd0);
-    assume (i_write_done == f_drain_q);
+    if (i_rst_n && i_write_done) assume (f_outstanding_q != 0);
     assume (!i_write_error);
   end
 
@@ -464,6 +525,24 @@ module store_wbuf #(
   // The drain on the bus this cycle came from the entry chosen a cycle ago.
   logic [IdxW-1:0] f_fire_idx_q;
   wire [IdxW-1:0] f_bus_idx = f_fire_idx_q;
+  // At launch the sealed entry's pending mask already excludes this beat.
+  // Remember the two most recent launches. With one response owed the newest
+  // beat completes, with two the previous one does, even on a refill cycle.
+  logic [1:0] f_last_q;
+  logic [IdxW-1:0] f_recent_idx_q, f_previous_idx_q;
+  logic f_zero_q;
+  always_ff @(posedge i_clk) begin
+    if (o_drain_write) begin
+      f_last_q <= {f_last_q[0], pend_q[f_bus_idx] == 4'd0};
+      f_previous_idx_q <= f_recent_idx_q;
+      f_recent_idx_q <= f_bus_idx;
+      f_zero_q <= o_write_zero;
+    end
+  end
+  wire f_last_done = i_write_done && f_last_q[f_outstanding_q==2];
+  wire [IdxW-1:0] f_oldest_idx = f_outstanding_q == 2 ? f_previous_idx_q : f_recent_idx_q;
+  wire f_cursor_ready = f_waits_q && d_avail && !d_zero && !zero_inflight_q &&
+      i_l1d_store_ready && (inflight_q < 2 || i_write_done);
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
       f_seq_q <= '0;
@@ -526,6 +605,12 @@ module store_wbuf #(
         p_drain_valid : assert (v_q[f_bus_idx]);
       end
       p_inflight_bound : assert (inflight_q <= 2'd2);
+      p_inflight_exact : assert (3'(inflight_q) == 3'(f_outstanding_q) + 3'(o_drain_write));
+      p_zero_alone : assert (!o_drain_write || f_outstanding_q == 0 || !(o_write_zero || f_zero_q));
+      p_held_until_done : assert (f_outstanding_q == 0 || (head_q == f_oldest_idx && v_q[head_q]));
+      p_free_on_last_done : assert ((own_done && last_fifo_q[0]) == f_last_done);
+      p_sq_done_owner : assert (o_sq_write_done == f_absorb_q);
+      p_cursor_forces_drain : assert (!f_cursor_ready || fire);
       p_count_bound : assert (count_q <= CntW'(DEPTH));
       p_pending_covers : assert (!(|v_q) || o_sq_store_pending);
       p_count_matches : assert (f_valid_count == count_q);
@@ -558,6 +643,11 @@ module store_wbuf #(
     if (f_past_q && i_rst_n && f_any_q && !(|f_held) && !(absorb && f_sq_hits))
       p_latest_in_memory : assert (f_mem_valid_q && f_mem_q == f_latest_q);
 
+  // An idle cycle with an acknowledgement owed distinguishes a late response
+  // from a next-cycle response, including after the final launch.
+  logic f_delayed_q;
+  always_ff @(posedge i_clk)
+    f_delayed_q <= i_rst_n && f_outstanding_q != 0 && !o_drain_write && !i_write_done;
   always_ff @(posedge i_clk)
     if (f_past_q && i_rst_n) begin
       c_merge : cover (merge && f_sq_hits);
@@ -565,6 +655,15 @@ module store_wbuf #(
       c_absorb_match : cover (f_chk_q && f_chk_absorb_q && !f_chk_held_q);
       c_full : cover (count_q == CntW'(DEPTH));
       c_two_out : cover (inflight_q == 2'd2);
+      c_two_waiting : cover (f_outstanding_q == 2 && !i_write_done);
+      c_pop_refill : cover (f_delayed_q && f_outstanding_q == 2 && i_write_done && fire);
+      c_late_last_done :
+      cover (f_delayed_q && f_outstanding_q == 1 && f_last_done && count_q == 1 &&
+             !o_drain_write && !absorb && !i_l1d_store_pending);
+      c_cursor_beats_gather_and_yield :
+      cover (f_cursor_ready && fire && lq_blocked_q && count_q == 1 && dptr_is_yng &&
+             !sealed_q[dptr_q] && idle_q < IdleW'(GATHER) && !fwd_wait_q &&
+             head_wait_q < AgeW'(AGE_MAX) && !absorb);
       c_zero_drain : cover (dr_en_q && o_write_zero);
       c_yield : cover (lq_blocked_q && d_avail && !fire && i_l1d_store_ready);
     end

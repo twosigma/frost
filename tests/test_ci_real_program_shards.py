@@ -34,6 +34,7 @@ from ci_formal import (
     worst_case_concurrent_memory_bytes,
 )
 from ci_matrix import WORKFLOW, workflow_jobs
+from ci_parallel import _cocotb_memory_peaks
 from ci_sim_models import (
     DOWNLOAD_RETRY_DELAYS,
     DOWNLOAD_TIMEOUT_SECONDS,
@@ -51,7 +52,7 @@ from ci_verilator import (
     job_matrix,
     toggle_job_minutes,
 )
-from real_program_limits import real_program_cycle_limit
+from real_program_limits import real_program_cycle_limit, real_program_runs
 from rvv_ci import matrix
 from test_run_cocotb import (
     COREMARK_PRO_TESTS,
@@ -406,16 +407,60 @@ def test_registered_programs_have_one_ci_shard(
     real_program_shards: list[ProgramShard],
 ) -> None:
     """Require one CI selection for each supported program tier."""
-    # Fixed-layout programs and tier-independent builds run on the BRAM axis.
+    # Review omissions independently of the runner's prefix-based skip list.
+    # These fixed-layout, already DDR-focused or tier-independent builds run
+    # once on the BRAM axis. The generated string sweep also fixes its layout.
     bram_axis_only = {
+        "branch_pred_test_fetch_fuzz",
+        "c_ext_test_fetch_fuzz",
+        "cache_counters_openocd",
+        "call_stress_fetch_fuzz",
         "cbo_zero_bench",
         "cbo_zero_pages_board",
         "cbo_zero_pages_board_ddr",
-    } | {
-        name
-        for name in REAL_PROGRAM_TESTS
-        if _is_opensbi(name) or name.endswith("_sram_macros")
-    }
+        "ddr_atomic_test",
+        "ddr_atomic_test_equal_lines",
+        "ddr_atomic_test_link1",
+        "ddr_bench",
+        "ddr_bench_link1",
+        "ddr_exec_test",
+        "ddr_exec_test_equal_lines",
+        "ddr_exec_test_sram_macros",
+        "ddr_heap_test",
+        "ddr_hpm_refill_test",
+        "ddr_mlp_test",
+        "ddr_mlp_test_link1",
+        "ddr_reset_distribution",
+        "ddr_reset_distribution_async",
+        "ddr_smc_test",
+        "ddr_test",
+        "ddr_test_equal_lines",
+        "ddr_test_sram_macros",
+        "device_shield_test",
+        "ecc_scrub_test",
+        "fencei_jit_bench",
+        "hello_world_fetch_fuzz",
+        "hw_debug_check_openocd",
+        "isa_test_sram_macros",
+        "itlb_test_fetch_fuzz",
+        "nic_loopback_sram_macros",
+        "odd_halfword_pred_test_fetch_fuzz",
+        "opensbi_reset_cold",
+        "opensbi_reset_warm",
+        "opensbi_smoke",
+        "opensbi_smoke_no_misaligned_hw",
+        "rvfi_memory",
+        "rvfi_memory_l1i32",
+        "served_window_resteer_fetch_fuzz",
+        "vec_perf_bench_shapes_v128",
+        "vec_perf_bench_shapes_v256",
+        "vec_perf_bench_shapes_v512",
+        "vec_perf_bench_v128",
+        "vec_perf_bench_v256",
+        "vec_perf_bench_v512",
+        "walk_past_test_fetch_fuzz",
+    } | {part.test_name(width) for part in STRING_SHARDS for width in (128, 256, 512)}
+    assert DDR_TIER_EXCLUDE <= bram_axis_only <= set(REAL_PROGRAM_TESTS)
     crypto_irq_split = {
         "vec_crypto_irq_test_v128_sha512",
         "vec_crypto_irq_test_v128_aes_sha256",
@@ -442,9 +487,7 @@ def test_registered_programs_have_one_ci_shard(
                 for shard in real_program_shards
                 if shard.tier == tier and name in shard.cases
             ]
-            expected = (
-                0 if tier == "ddr" and name in bram_axis_only | DDR_TIER_EXCLUDE else 1
-            )
+            expected = 0 if tier == "ddr" and name in bram_axis_only else 1
             if len(matches) != expected:
                 errors.append((name, tier, matches, expected))
             if name in (
@@ -829,10 +872,12 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     )
     assert len(UNIT_TEST_PARAMS) == len(UNIT_TESTS)
     selected: dict[str, list[str]] = {}
+    nodeids: dict[str, str] = {}
     for param in UNIT_TEST_PARAMS:
         name = str(param.values[0])
         marks = {"cocotb"} | {mark.name for mark in param.marks}
         node = f"tests/test_run_cocotb.py::TestUnitTests::test_unit[{name}]"
+        nodeids[name] = node
 
         def matches_mark(keyword: str, /, **kwargs: str | int | bool | None) -> bool:
             assert not kwargs
@@ -885,7 +930,6 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         "update toplevel_memory_peak_bytes for unit toplevels"
     )
     assert measured_tops.keys() <= unit_toplevels
-    peak_bytes_by_top: dict[str, int] = {}
     for top, entry in top_peaks.items():
         assert isinstance(entry, dict) and set(entry) == {"bytes", "source"}, (
             top,
@@ -900,7 +944,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
             assert pk == measured_tops[top]["planned_peak_bytes"], (top, entry)
         else:
             assert top not in measured_tops, (top, "measured toplevel marked assumed")
-        peak_bytes_by_top[top] = pk
+    peak_bytes_by_node = _cocotb_memory_peaks(list(nodeids.values()))
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
     toggle_unit_rows = {
         row["shard"]["name"]: row["shard"]
@@ -918,7 +962,10 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
         assert cases, job["name"]
-        expected_workers = min(UNIT_WORKERS, len(cases))
+        worker_limit = (
+            2 if job["name"] in {"Unit Tests D", "Unit Tests E"} else UNIT_WORKERS
+        )
+        expected_workers = min(worker_limit, len(cases))
         workers = int(job.get("workers", 1))
         assert workers == expected_workers, job["name"]
         memory_budget = job.get("memory_budget_bytes")
@@ -928,9 +975,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
             toggle_unit_rows[job["name"]]["memory_budget_bytes"]
             == UNIT_MEMORY_BUDGET_BYTES
         )
-        peaks = [
-            peak_bytes_by_top[TEST_REGISTRY[name].hdl_toplevel_module] for name in cases
-        ]
+        peaks = [peak_bytes_by_node[nodeids[name]] for name in cases]
         worst_mem, unrecorded = worst_case_concurrent_memory_bytes(
             peaks, workers, memory_budget
         )
@@ -942,8 +987,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         # simulation-dominated benches with REAL_PROGRAM_PARALLEL_FACTOR rather
         # than compile-bound UNIT_PARALLEL_FACTOR.
         mem_tasks = []
-        for name in cases:
-            pk = peak_bytes_by_top[TEST_REGISTRY[name].hdl_toplevel_module]
+        for name, pk in zip(cases, peaks, strict=True):
             if name in measured:
                 hosted = Decimal(
                     ceil(Decimal(str(scale)) * Decimal(str(measured[name])))
@@ -967,6 +1011,29 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         assert 5 * timeout >= 11 * planned, (job["name"], planned, timeout)
         # Unit coverage is identical in regular and manual toggle runs.
         assert toggle_budgets[job["name"]]["observed_seconds"] == planned
+
+
+def test_store_buffer_unit_configurations() -> None:
+    """Keep the standalone, wrapper and device-read checks in the unit shards."""
+    for name in ("store_wbuf", "tomasulo_wrapper_wbuf", "cpu_top_writethrough"):
+        assert name in UNIT_TESTS
+        assert "--assert" in TEST_REGISTRY[name].verilator_extra_args
+    wrapper = TEST_REGISTRY["tomasulo_wrapper_wbuf"]
+    assert wrapper.hdl_toplevel_module == "tomasulo_wrapper"
+    assert {
+        "-GSTORE_WBUF=1",
+        "-GCACHE_NORMAL_MEMORY=1",
+        "-GCMO_HOME=1",
+        "-GMEM_RESPONSE_ERRORS=1",
+        "-GL0_CACHE_DEPTH=512",
+        "-GL0_STORE_DEFER=1",
+        "-GLQ_PROBE_LAUNCH=1",
+    } <= set(wrapper.verilator_extra_args)
+    cpu = TEST_REGISTRY["cpu_top_writethrough"]
+    assert "-GCACHE_NORMAL_MEMORY=1" in cpu.verilator_extra_args
+    assert "cocotb_tests.integration.test_cpu_top_writethrough" in (
+        cpu.python_test_module.split(",")
+    )
 
 
 def test_vector_fp_coverage_allowances_and_assertions() -> None:
@@ -1016,3 +1083,57 @@ def test_shard_time_limits_stay_within_github_and_policy(
             for tier in ("bram", "ddr")
         ]
     ), exceptions
+
+
+def test_home_service_counters_have_an_enabled_ci_owner() -> None:
+    """The bench switch, RTL parameter and required XML cases must travel together."""
+    from ci_sim_plan import registry_tests
+
+    owners = [
+        config
+        for row in job_matrix(coverage_only=False)["include"]
+        if row["shard"]["name"].startswith("Unit Tests")
+        for name in registry_tests(row)
+        if (config := TEST_REGISTRY[name]).hdl_toplevel_module == "coherence_home"
+        and dict(config.extra_env).get("FROST_TEST_SERVICE_COUNTERS") == "1"
+        and "-GPERF_COUNTERS=1" in config.verilator_extra_args
+    ]
+    assert len(owners) == 1
+    assert owners[0].python_test_module == "cocotb_tests.cache.test_coherence_home"
+    assert dict(owners[0].extra_env)["COCOTB_TEST_FILTER"] == "service_counter_"
+    assert set(owners[0].required_cases) == {
+        "service_counter_windows",
+        "service_counter_dma_sources",
+        "service_counter_clean_recall",
+    }
+
+
+@pytest.mark.parametrize("second", ["", "<skipped/>", "<failure/>", "<error/>"])
+def test_required_simulation_results(tmp_path: Path, second: str) -> None:
+    """Require every selected function to run and pass."""
+    from test_run_cocotb import check_simulation_report
+
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="one"/><testcase name="two">'
+        f"{second}</testcase></testsuite>"
+    )
+    if not second:
+        check_simulation_report(path, ("one", "two"))
+    else:
+        with pytest.raises(RuntimeError):
+            check_simulation_report(path, ("one", "two"))
+    with pytest.raises(RuntimeError):
+        check_simulation_report(path, ("one", "missing"))
+
+
+def test_real_program_boot_count() -> None:
+    """Boots must be positive, including the per-interrupt override."""
+    assert real_program_runs() == 2
+    assert real_program_runs(1) == 1
+    assert real_program_runs(0, irq_cases=4) == 4
+    for count in (0, -1):
+        with pytest.raises(ValueError, match="at least one boot"):
+            real_program_runs(count)
+        with pytest.raises(ValueError, match="at least one boot"):
+            real_program_runs(2, irq_cases=count)

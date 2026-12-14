@@ -427,12 +427,15 @@ def gen_dts(
 
 \tpmu {{
 \t\tcompatible = "riscv,pmu";
-\t\t/* Fixed events: retired branches, branch mispredictions, ITLB walks,
-\t\t * DMMU walk requests, L1D permission misses, SQ capacity stalls, cycles, and
-\t\t * retired instructions on counters 3..10. Counter N selects its event
-\t\t * with mhpmeventN=N; zero disables it. With Sscofpmf, OpenSBI places
-\t\t * cycles and instructions on counters 9 and 10, which overflow and
-\t\t * filter by privilege; the fixed counters 0 and 2 do neither.
+\t\t/* Fixed events: retired branches, branch mispredictions, L1 ITLB
+\t\t * misses, DMMU walk requests, L1D permission misses, SQ capacity
+\t\t * stalls, cycles, and retired instructions on counters 3..10.
+\t\t * Both translation events include L2 TLB hits. DMMU walk requests
+\t\t * miss both the DTLB and its S1 4 KiB cache. Counter N selects its
+\t\t * event with mhpmeventN=N, and zero disables it. With Sscofpmf,
+\t\t * OpenSBI places cycles and instructions on counters 9 and 10,
+\t\t * which overflow and filter by privilege. The fixed counters 0
+\t\t * and 2 do neither.
 \t\t * Raw translation events: 16 = page-walker busy cycles (counter 8),
 \t\t * 17 = SFENCE.VMA and SINVAL.VMA TLB invalidates (counter 7), 18 = CSR-requested TLB
 \t\t * invalidates (counter 4). Raw cache refill events: 19 = L1I refills

@@ -41,8 +41,11 @@ a NaN reference requires a NaN.
 ## Existing `vec_perf_bench` (updated `gemm_v` and `softmax_v`)
 
 Both `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` strictly beat scalar at VLEN
-128, 256, and 512. The scalar comparison checks each width against
-[`known_slower.json`](known_slower.json) for the allowed losses.
+128, 256, and 512. The shape integration runs passed all 81 `PAIR` and 79
+`VARIANT` checks at each width. The list then held 71 entries (`27`, `24`, and
+`20` at VLEN 128, 256, and 512). The scalar comparison checks each width's
+allowed losses against [`known_slower.json`](known_slower.json). See the
+[current counts](README.md).
 
 Container elapsed durations come from fresh-build local runs, and each case
 allowance reserves at least 2.2 times the measured duration. Each job adds

@@ -184,12 +184,15 @@ showmount -e localhost       # lists the export
 If version 3 is missing, set `vers3=y` under `[nfsd]` in `/etc/nfs.conf` and
 restart `nfs-server`.
 
-Put the export on its own filesystem or a size-limited image, so a full board
-root cannot fill the server's root. To move the tree into a file-backed
-filesystem, with the board stopped:
+Put the export on a dedicated filesystem or keep its size-limited backing
+image on storage with independently reserved capacity. A sparse backing file
+grows as the board writes. If it sits on the server's root filesystem, it can
+exhaust that filesystem's free space. The following example moves the tree into
+a file-backed filesystem with the board stopped. Use `/srv/nfs` on dedicated
+storage for the image.
 
 ```bash
-truncate -s 20G /srv/nfs/debian.img          # sparse: no space used yet
+truncate -s 20G /srv/nfs/debian.img          # sparse file, grows as data is written
 mkfs.ext4 -q -F -L frost-root /srv/nfs/debian.img
 # with the board stopped, move the tree into it and mount it in its place
 mkdir /mnt/img && mount -o loop /srv/nfs/debian.img /mnt/img
@@ -337,7 +340,7 @@ Beyond a root that boots by hand, the stage needs:
 | The export directory on the loading host | The stage reads the tree's console configuration and installs programs into it. If the server is another machine, mount the export on the loading host at the same path, or run the regression on the server. |
 | The console autologin from step 2 | The stage logs in on the UART, and root has no usable password. |
 | `usr/local/bin` writable by the user running the regression | Before each run, the stage cross-compiles `frost_stress`, `frost_nettest`, `frost_isa_probe`, and `frost_supm_probe` from `linux/buildroot-external/package/frost-stress` and installs them there, so the programs it runs come from this checkout. The tree belongs to root, so give that one directory away: `install -d -m 755 -o <user> /srv/nfs/debian/usr/local/bin`. |
-| A riscv64 Linux cross compiler on the loading host | Use Debian's `gcc-riscv64-linux-gnu`, a `FROST_LINUX_CROSS_COMPILE` prefix, or the toolchain a Buildroot build leaves in `linux/build-mmu/host/bin`. Preflight checks the static binaries for `v` and `zve*` ISA attributes and scans disassembly for vector instructions and vector CSR accesses. It permits those encodings in `frost_isa_probe` symbols beginning with `isa_probe_`. |
+| A riscv64 Linux cross compiler on the loading host | Use Debian's `gcc-riscv64-linux-gnu`, a `FROST_LINUX_CROSS_COMPILE` prefix, or the toolchain a Buildroot build leaves in `linux/build-mmu/host/bin` to build those programs as static binaries. Preflight checks ELF attributes for `v` and `zve*` with `readelf` and checks for vector instruction encodings and vector CSR accesses with `objdump`. The instruction scan allows these encodings only in `frost_isa_probe` routines whose names start with `isa_probe_`. |
 | The pinned kernel release on the root | The stage requires that release's boot banner, and the preflight reads the release out of the packed `Image` first. Install that version on the root, with `frost_net10g` in its initramfs (step 3). |
 | The pinned kernel in the checkout's cache | Unless `FROST_LINUX_KERNEL` names a kernel, the stage packs the one in `linux/debian-kernel` (or `FROST_DEBIAN_KERNEL_CACHE`), and the preflight fails if it is not there yet. Run `python3 linux/debian_kernel.py fetch` once to fill the cache. |
 | NFSv3 over TCP | Step 4. The preflight sends the server an NFSv3 NULL call. |
@@ -371,10 +374,11 @@ Repetitions before the last report `FROST_NET_DIAG_PASS rep=<r>` or
 `FROST_NET_DIAG_FAIL rep=<r> <reason>`, which do not end the capture, and any
 failed repetition fails the stage. A repetition holds the link down for 65
 seconds and takes about 80 in all, so raise `--linux-timeout` to match.
-`FROST_HW_NETTEST_POKE_NFS=<s>` (1 to 300) schedules a background lookup of a
-new name under `/root`, with the delay measured from just before the test.
-Use a delay well inside the 65-second hold to target the outage. The stage
-reports scheduling and discards the lookup result.
+`FROST_HW_NETTEST_POKE_NFS=<s>` schedules a background lookup of a fresh name
+under `/root`. It accepts delays from 1 to 300 seconds, measured from just
+before each repetition runs the test. Choose a delay well inside the
+65-second hold to target the outage. The stage prints
+`FROST_NET_DIAG: nfs poke scheduled at +<s> s` and discards the lookup result.
 
 The stage checks the NFS mount and systemd and runs the stress and counter
 tests. Systemd must report `running`, or `degraded` with only failed
@@ -382,7 +386,8 @@ tests. Systemd must report `running`, or `degraded` with only failed
 races are logged as tolerated. Every other failed unit or result fails the
 stage. It loads the memory error driver, requires its scrub self-test and an
 accelerated RAM patrol pass with zero memory error counts, and reloads it at
-the daily default. The X3 checks require advancing CPU-visible ECC polls.
+the daily default. The X3 checks require an advancing, unsaturated
+CPU-visible ECC poll count.
 VCU118 reports the controller's ECC state separately through JTAG in the
 `ddr_ecc` stage. The patrol check allows 150 one-second waits. It then runs
 `frost_isa_probe` to check ISA discovery and register-state handling against
@@ -397,11 +402,12 @@ The test holds the interface down for 65 seconds before reading counters,
 exceeding NFS's default directory attribute cache lifetime.
 It verifies a queued burst at MTU 1500, including frame lengths around the
 RX copybreak threshold, before checking jumbo frames and teardown at MTU 9000.
-The shell saves the MTU and flags and disables IPv6 before the test. It
-restores the MTU and flags and writes `0` to `disable_ipv6` through files
-opened before the outage, regardless of the previous IPv6 setting. Absolute
-sysfs or proc lookups can revalidate the NFS root. The shell writes, syncs
-and removes a file to check that the root is reachable again. It leaves
+The shell saves the MTU and flags, disables IPv6, and opens the MTU, flags,
+and `disable_ipv6` files before the test drops the link. It restores the
+saved MTU and flags and writes `0` to `disable_ipv6` regardless of the
+previous IPv6 setting. The open descriptors avoid absolute sysfs or proc
+lookups that can revalidate the NFS root. It writes, syncs, and removes a
+file on the root to check that the root is reachable again. It leaves
 `frost_stress`, `frost_nettest`, `frost_isa_probe`, `frost_supm_probe`, and
 `frost_memerr.ko` in `/usr/local/bin`.
 Reload the X3 images for a fresh boot: SYSRESET does not restore the mutable

@@ -50,6 +50,8 @@ from typing import Any
 
 import pytest
 
+from test_coremark_sweep import report as coremark_report
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FPGA_DIR = REPO_ROOT / "fpga"
 for extra in (
@@ -731,6 +733,19 @@ def test_the_memory_error_readback_must_be_clean(line: str, expected: str) -> No
     )
     ok, note = stage().judge(transcript)
     assert not ok and expected in note
+
+
+@pytest.mark.parametrize("before", [4294967294, 4294967295])
+def test_saturated_ecc_polls_cannot_establish_liveness(before: int) -> None:
+    """A saturated final sample cannot show continued progress or a stall."""
+    transcript = FULL_TRANSCRIPT.replace(
+        "polls=4113,5342", f"polls={before},4294967295"
+    )
+    ok, note = stage().judge(transcript)
+    assert (
+        not ok and "ECC poll counter saturated" in note and "liveness unknown" in note
+    )
+    assert "did not advance" not in note
 
 
 def test_an_unbound_memory_error_driver_prints_no_counts() -> None:
@@ -6391,10 +6406,16 @@ def test_vcu118_vector_regression_options(
     # CoreMark score calculation uses 162.5 MHz on VCU118 --vector.
     monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
     stage_vec = hw.build_stage("coremark", "vcu118", 1.0, vector=True)
-    ok, note = stage_vec.judge("Total 64-bit ticks : 1625000000\n<<PASS>>\n")
-    assert ok and "1080.00" in note
+    ok, note = stage_vec.judge(
+        coremark_report(
+            ticks=1625000000, clock_hz=162500000, iterations=12500, auto_iterations=True
+        )
+    )
+    assert ok and "1250.00" in note
     stage_scalar = hw.build_stage("coremark", "vcu118", 1.0, vector=False)
-    ok_s, note_s = stage_scalar.judge("Total 64-bit ticks : 2000000000\n<<PASS>>\n")
+    ok_s, note_s = stage_scalar.judge(
+        coremark_report(ticks=2000000000, clock_hz=200000000, iterations=10800)
+    )
     assert ok_s and "1080.00" in note_s
 
     # CLI forwards --vector to UART stages and sweep_coremark_pro.
@@ -6450,7 +6471,7 @@ def test_vcu118_vector_regression_options(
     assert seen_uart == {"vec_arith_test": ["--vector"]}
     assert seen_sweep == [["--vector"]]
 
-    # Reject x3 --no-vector and duplicate --vector in --loader-extra.
+    # Keep the regression judge and the loader on the same clock.
     for bad_argv, expected_err in (
         (
             ["--board", "x3", "--no-vector", "hello_world"],
@@ -6464,7 +6485,11 @@ def test_vcu118_vector_regression_options(
                 "--loader-extra=--vector",
                 "hello_world",
             ],
-            "cannot also be passed through --loader-extra",
+            "pass --vector/--no-vector directly",
+        ),
+        (
+            ["--board", "vcu118", "--loader-extra=--vector", "coremark"],
+            "pass --vector/--no-vector directly",
         ),
     ):
         monkeypatch.setattr(hw.sys, "argv", ["runner", *bad_argv])
@@ -6472,6 +6497,38 @@ def test_vcu118_vector_regression_options(
             hw.main()
         assert stopped.value.code == 2
         assert expected_err in capsys.readouterr().err
+
+
+def test_coremark_board_judge_requires_validation_and_full_duration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Require the selected reference CRCs and exactly ten elapsed seconds or more."""
+    monkeypatch.delenv("FROST_CPU_CLK_HZ", raising=False)
+    monkeypatch.setenv("COREMARK_SEED_SET", "performance")
+    judge = hw.build_stage("coremark", "vcu118", 1.0, vector=False).judge
+    valid = coremark_report(ticks=2000000000, clock_hz=200000000, iterations=12300)
+    assert judge(valid)[0]
+    bad = [
+        ("Total 64-bit ticks : 2000000000\n<<PASS>>\n", "CoreMark report"),
+        (valid.replace("reporting rules.", "reporting rulez."), "validation success"),
+        (valid.replace("0x1fd7", "0x0000"), "CRC"),
+        (valid.replace("2000000000", "1999999999"), "10 seconds"),
+        (valid.replace("2000000000", "2000000000x"), "count"),
+        (valid.replace("2000000000", "0"), "count"),
+        (valid.replace("200000000 Hz", "162500000 Hz"), "expected 200000000 Hz"),
+    ]
+    for output, error in bad:
+        ok, note = judge(output)
+        assert not ok and error in note and "score" not in note
+
+    monkeypatch.setenv("COREMARK_SEED_SET", "validation")
+    judge = hw.build_stage("coremark", "vcu118", 1.0, vector=False).judge
+    assert not judge(valid)[0]
+    assert judge(
+        coremark_report(
+            "validation", ticks=2000000000, clock_hz=200000000, iterations=12300
+        )
+    ) == (True, "CoreMark validation data set passed")
 
 
 def test_vcu118_vector_vlen_forwards_to_linux_stage_and_probe(

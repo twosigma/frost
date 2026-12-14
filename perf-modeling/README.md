@@ -208,7 +208,8 @@ capture paths start at the repository root.
 
 ### Step 2: Validate the Trace and Run Correlation
 
-Run the CI comparison with the files produced by the capture.
+Run the CI comparison with the files produced by the capture. The manifest
+retains the validated UART report and the event trace's SHA-256 digest.
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/run_calibration.py \
@@ -358,14 +359,17 @@ The Fast Python Tests job also runs `tests/test_perf_memory.py`, `tests/test_per
 
 CI's BRAM CoreMark shard records aggregate events and a separate compressed
 instruction stream during its ordinary CoreMark run. `run_calibration.py`
-checks the instruction stream against the manifest for binary hashes, run,
-memory tier, and window PCs. It checks the RTL commit and retirement count
-across the streams, compares aggregate dispatch, retirement and AXI totals
-with the counters, and checks replay IPC within 10% of measured RTL IPC.
-The baseline retains its
-measured ten-cycle dependent local-BRAM load path and production 512-entry L0.
-Two cycles occupy the local port; eight account for the remaining pipeline stages. Pass or fail,
-the check prints current and stored figures and deltas. To check a local capture:
+validates the UART success report and reference CRCs in the manifest and
+matches its trace digest to the event file. It checks the instruction stream
+against the manifest's binary hashes, run, memory tier, and window PCs. It
+checks the RTL commit and retirement count across the streams, requires
+dispatch, retirement, and AXI events, and checks aggregate totals against
+the counters. Replay IPC must be within 10% of measured RTL IPC.
+The baseline retains its measured ten-cycle dependent local-BRAM load path
+and production 512-entry L0.
+Two cycles occupy the local port and eight account for the remaining pipeline
+stages. For a validated capture the check prints current and stored figures
+and deltas with the IPC verdict. To check a local capture:
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/run_calibration.py \
@@ -394,7 +398,7 @@ As the FROST design evolves, maintainers can easily keep the performance model s
   `load_queue_entries`, and `store_queue_entries` in `ModelConfig`.
 - **SoC and interconnect.** Set `ddr_bytes`, `local_bram_read_cycles`,
   `local_bram_write_cycles`, and address decode boundaries in the `soc`
-  object (`SocConfig)), or supply a custom `SocTopPort`.
+  object (`SocConfig`), or supply a custom `SocTopPort`.
 - **Modifying Memory Controller / DDR Timing**: Adjust `DdrConfig` (`latency_cycles`, `num_slots`, reorder jitter) or replace `SingleChannelDdrController`.
 - **Adding New Workload Traces**: Supply instruction records with kinds, fetch and data addresses, and dependencies to `--trace`. Cocotb captures selected by `FROST_CALIBRATION_TRACE_PATH` contain aggregate calibration events.
 
@@ -649,12 +653,13 @@ The RTL uses power-of-two pointers and would need depth-specific wrap and
 full detection for that size.
 
 CI's BRAM comparison requires both streams and the manifest from the same
-simulation. See [Calibration Check in CI](#calibration-check-in-ci) for the
-identity and counter checks. `calibration/ci_baseline.json` retains the
-measured figures and stream identity with a 10% tolerance.
-`tools/refresh_baseline.py` recaptures
-and compares before updating any figures. A passing check calibrates only
-this workload and BRAM configuration.
+simulation, including the full UART report retained in the manifest. The
+UART, identity, and counter checks are described in
+[Calibration Check in CI](#calibration-check-in-ci).
+`calibration/ci_baseline.json` retains the measured figures and stream
+identity with a 10% tolerance. `tools/refresh_baseline.py` recaptures and
+compares before updating any figures. A passing check calibrates this
+workload in the BRAM configuration.
 
 For the current 226,801-instruction capture, RTL takes 200,797 cycles
 (IPC 1.1295) and replay takes 190,556 cycles (IPC 1.1902), a +5.37% IPC gap.

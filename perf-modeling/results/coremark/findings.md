@@ -11,11 +11,13 @@
 
 The [manifest](manifest.json) identifies the archived binary and configuration.
 It records run 2 of a checkout with local changes and the 30-cycle DDR setting.
-For a current capture, follow the
+It predates the `coremark_uart` and `trace_sha256` fields required by the
+current comparator.
+
+For a current capture, the bench runs once and derives the timed window
+from the new `sw.S`. Use the event, instruction, counter, and manifest files
+from that run together for the CI comparison. Follow the
 [BRAM CoreMark recipe](../../README.md#step-1-execute-simulation-with-trace-capture).
-The bench selects the single run and derives the window from the new
-`sw.S`. Use the new event, instruction, counter, and manifest files together
-for the CI comparison.
 
 ---
 

@@ -65,11 +65,13 @@ module cdc_mailbox_formal #(
   logic pair_b_rst;
 
   cdc_reset_pair u_reset_pair (
-      .i_arst (pair_arst),
+      .i_arst(pair_arst),
       .i_a_clk(i_src_clk),
       .i_b_clk(i_dst_clk),
       .o_a_rst(pair_a_rst),
-      .o_b_rst(pair_b_rst)
+      .o_b_rst(pair_b_rst),
+      .o_a_rst_next(),
+      .o_b_rst_next()
   );
 
   wire  src_rst = use_nic_rst_skew ? (i_arst || pair_a_rst) : pair_a_rst;

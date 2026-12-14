@@ -1,6 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_l1d_grant_line_owned_prove]": {
-    "seconds": 171,
-    "source": "local-grant-line-path-lemmas"
+    "seconds": 318,
+    "source": "local-grant-line-shared-host",
+    "observations": [
+      {
+        "seconds": 171,
+        "source": "local-grant-line-path-lemmas"
+      },
+      {
+        "seconds": 201.93,
+        "source": "ci-48847619461"
+      }
+    ]
   }
 }

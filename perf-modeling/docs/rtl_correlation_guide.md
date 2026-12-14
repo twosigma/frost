@@ -80,23 +80,27 @@ FROST_GIT_COMMIT=$(git rev-parse HEAD) \
 ## 4. Validating Trace Integrity & Calibration
 
 For CI's current binary-bound BRAM comparison, use `--baseline`, `--manifest`,
-`--counters` and `--instructions` as shown in the
-[README](../README.md#calibration-check-in-ci). It checks binary hashes, run,
-memory tier, and window PCs between the instruction stream and manifest.
-Across the streams, it checks the RTL commit and retirement count. The
-counter totals check the aggregate stream, and the IPC gate uses a 10%
-tolerance.
+`--counters` and `--instructions`. The comparator validates the UART report
+and trace digest, checks binary hashes, run, memory tier, and window PCs
+between the instruction stream and manifest, and compares the RTL commit
+and retirement count across the streams. The counter totals check the
+aggregate stream, and the IPC gate uses a 10% tolerance. See the
+[CI comparison command](../README.md#calibration-check-in-ci).
 
 An aggregate-only comparison with `--model-run` checks the event contract
-and records deltas in cycles and retired operations. Use the event header's
-commit for `--rtl-commit`. This example uses the archived CoreMark events and
-the current synthetic fixture.
+and records deltas in cycles and retired operations. Pass the event
+header's commit as `--rtl-commit`. CoreMark also requires a manifest with
+`coremark_uart` and `trace_sha256`, fields introduced after the archived
+manifest. The example uses the current synthetic fixture and the shell
+variables and files from the fresh
+[BRAM CoreMark capture](../README.md#step-1-execute-simulation-with-trace-capture).
 
 ```bash
-python3 perf-modeling/tools/run_calibration.py \
-    --trace perf-modeling/results/coremark/coremark_timed.jsonl \
-    --out tests/calibration/coremark_aggregate_comparison.json \
-    --rtl-commit 411dee2224700a3d9d325a4f2df8bcbe83a9bed5 \
+./scripts/frost.py run python3 perf-modeling/tools/run_calibration.py \
+    --trace "$capture_dir/events.jsonl" \
+    --manifest "$capture_dir/manifest.json" \
+    --out "$capture_dir/aggregate_comparison.json" \
+    --rtl-commit "$rtl_commit" \
     --model-run perf-modeling/results/coremark/model_coremark_output.json
 ```
 
@@ -112,10 +116,21 @@ The original CoreMark manifest records binary hashes, tool versions and
 window boundaries. The Tomasulo and DDR MLP manifests record a memory-image
 hash and duration, with both boundary cycles set to zero. Their
 `calibration.json` files summarize the aggregate traces with `model: null`.
-New captures write the requested paths. Use
-`FROST_CALIBRATION_COUNTERS_PATH` for cycle and uop counts, IPC, slot
-distributions and AXI totals, and `FROST_CALIBRATION_MANIFEST_PATH` for run
-identity and environment details.
+
+New captures write to the requested paths. The aggregate trace records
+cycle-accurate events in the timed region and identifies the workload in the
+first `meta` record's `benchmark` field. `FROST_CALIBRATION_COUNTERS_PATH`
+selects the file for cycle and uop counts, IPC, dispatch and retirement slot
+distributions, and AXI totals.
+
+`FROST_CALIBRATION_MANIFEST_PATH` selects the file for run identity,
+available binary hashes, memory tier and DDR settings, simulated clock,
+timed window, and wall time. The commit comes from `FROST_GIT_COMMIT` or
+Git when it is unset. The recorder gets the compiler version from the
+program's ELF, tool versions from cocotb and the simulator, and the clock
+from the bench. New CoreMark manifests record the validated UART report in
+`coremark_uart` and the event trace's SHA-256 digest in `trace_sha256`.
+`run_calibration.py` writes the comparison to the path given by `--out`.
 
 ## 6. Memory-system resource comparisons
 
