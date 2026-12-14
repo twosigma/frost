@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 /* Copyright 2026 Two Sigma Open Source, LLC */
 
+#include <linux/atomic.h>
 #include <linux/cpumask.h>
 #include <linux/kthread.h>
 #include <linux/platform_device.h>
 #include <linux/vmalloc.h>
 
 static struct page *bad_page;
+static struct page *good_page;
+static atomic64_t *writer_word;
+static void *good_mapping;
+static s64 window_before;
+static s64 window_after;
+static bool window_closed;
 static unsigned int unmaps;
 
 static void *test_vmap(struct page **pages, unsigned int count,
@@ -17,14 +24,30 @@ static void *test_vmap(struct page **pages, unsigned int count,
 	 * the architectural result of either SLVERR or DECERR on a fill.
 	 */
 	unsigned long missing = PHYS_PFN(1ULL << 32);
+	void *mapping;
 
 	if (*pages == bad_page)
 		return vmap_pfn(&missing, 1, prot);
-	return vmap(pages, count, flags, prot);
+	mapping = vmap(pages, count, flags, prot);
+	if (mapping && count == 1 && *pages == good_page && writer_word) {
+		good_mapping = mapping;
+		window_closed = false;
+		window_before = atomic64_read(writer_word);
+		/* Order the opening snapshot before the scrub AMOs. */
+		smp_mb();
+	}
+	return mapping;
 }
 
 static void test_vunmap(void *mapping)
 {
+	if (mapping && mapping == good_mapping && writer_word) {
+		/* Order the closing snapshot after the scrub AMOs. */
+		smp_mb();
+		window_after = atomic64_read(writer_word);
+		good_mapping = NULL;
+		window_closed = true;
+	}
 	vunmap(mapping);
 	unmaps++;
 }
@@ -38,11 +61,22 @@ static void test_vunmap(void *mapping)
 #undef vunmap
 
 static DECLARE_COMPLETION(started);
+static s64 writer_updates;
+
+struct scrub_race {
+	struct work_struct work;
+	struct frost_memerr *me;
+	u64 good;
+	unsigned int scrubs;
+	unsigned int in_window_scrubs;
+	s64 in_window_updates;
+	int err;
+};
 
 static int writer(void *arg)
 {
 	atomic64_t *word = arg;
-	int updates = 0;
+	s64 updates = 0;
 
 	while (!kthread_should_stop()) {
 		atomic64_inc(word);
@@ -50,23 +84,54 @@ static int writer(void *arg)
 			complete(&started);
 		cond_resched();
 	}
-	return updates;
+	writer_updates = updates;
+	return 0;
+}
+
+static void scrub_race_work(struct work_struct *work)
+{
+	struct scrub_race *race = container_of(work, struct scrub_race, work);
+	unsigned long deadline = jiffies + 5 * HZ;
+
+	while (race->scrubs < 128 ||
+	       (!race->in_window_scrubs && time_before(jiffies, deadline))) {
+		good_mapping = NULL;
+		window_closed = false;
+		race->err = memerr_scrub_set(race->me, race->good);
+		if (race->err)
+			break;
+		if (!window_closed || window_after < window_before) {
+			race->err = -EIO;
+			break;
+		}
+		race->scrubs++;
+		if (window_after > window_before) {
+			race->in_window_scrubs++;
+			race->in_window_updates += window_after - window_before;
+		}
+		cond_resched();
+	}
+	if (!race->err && !race->in_window_scrubs)
+		race->err = -ETIMEDOUT;
 }
 
 static int __init scrub_test_init(void)
 {
 	static struct frost_memerr me;
+	struct scrub_race race = {
+		.me = &me,
+	};
 	struct task_struct *task;
 	atomic64_t *words;
 	u64 bad, good;
-	unsigned int cpu, scrubs = 0;
-	unsigned long deadline;
-	int before, updates;
+	unsigned int scrub_cpu, writer_cpu;
+	int stop_err;
 	int ret = -EINVAL;
 
 	bad_page = alloc_pages(GFP_KERNEL | __GFP_ZERO, 1);
 	if (!bad_page)
 		return -ENOMEM;
+	good_page = bad_page + 1;
 	me.dev = root_device_register(frost_memerr_driver.driver.name);
 	if (IS_ERR(me.dev)) {
 		ret = PTR_ERR(me.dev);
@@ -77,7 +142,7 @@ static int __init scrub_test_init(void)
 	INIT_WORK(&me.scrub_work, frost_memerr_scrub_work);
 	bad = page_to_phys(bad_page);
 	good = bad + PAGE_SIZE;
-	words = page_address(bad_page + 1);
+	words = page_address(good_page);
 	atomic64_set(&words[0], 1234);
 
 	/* Both entries must be present before the worker starts. */
@@ -95,40 +160,53 @@ static int __init scrub_test_init(void)
 	    atomic64_read(&me.scrubbed_lines) != 1)
 		goto done;
 
-	/* Count all updates independently of the scrubbed last word. */
+	/* Pin writer and scrubber to distinct online CPUs when SMP is available. */
+	writer_updates = 0;
 	task = kthread_create(writer, &words[7], "scrub_writer");
 	if (IS_ERR(task))
 		goto done;
-	cpu = cpumask_any_but(cpu_online_mask, raw_smp_processor_id());
-	if (cpu < nr_cpu_ids)
-		kthread_bind(task, cpu);
+	scrub_cpu = cpumask_first(cpu_online_mask);
+	writer_cpu = cpumask_next(scrub_cpu, cpu_online_mask);
+	if (writer_cpu < nr_cpu_ids)
+		kthread_bind(task, writer_cpu);
 	wake_up_process(task);
 	wait_for_completion(&started);
-	before = atomic64_read(&words[7]);
-	deadline = jiffies + 2 * HZ;
-	while (scrubs < 128 ||
-	       (atomic64_read(&words[7]) == before &&
-		time_before(jiffies, deadline))) {
-		if (memerr_scrub_set(&me, good))
-			break;
-		scrubs++;
-		cond_resched();
+
+	race.good = good;
+	writer_word = &words[7];
+	INIT_WORK_ONSTACK(&race.work, scrub_race_work);
+	if (writer_cpu < nr_cpu_ids) {
+		schedule_work_on(scrub_cpu, &race.work);
+		flush_work(&race.work);
+	} else {
+		scrub_race_work(&race.work);
 	}
-	updates = kthread_stop(task);
-	if (scrubs >= 128 && updates > before &&
-	    atomic64_read(&words[7]) == updates &&
-	    atomic64_read(&words[0]) == 1234 && unmaps == 3 + scrubs &&
-	    atomic64_read(&me.scrubbed_lines) == 1 + scrubs &&
+	destroy_work_on_stack(&race.work);
+	writer_word = NULL;
+	good_mapping = NULL;
+	stop_err = kthread_stop(task);
+	if (!race.err && !stop_err && race.scrubs >= 128 &&
+	    race.in_window_scrubs > 0 && race.in_window_updates > 0 &&
+	    writer_updates >= race.in_window_updates &&
+	    atomic64_read(&words[7]) == writer_updates &&
+	    atomic64_read(&words[0]) == 1234 && unmaps == 3 + race.scrubs &&
+	    atomic64_read(&me.scrubbed_lines) == 1 + race.scrubs &&
 	    atomic64_read(&me.scrub_skipped) == 2) {
-		pr_info("FROST_SCRUB_PASS (%d updates, %u scrubs)\n",
-			updates, scrubs);
+		pr_info("FROST_SCRUB_PASS (%lld updates, %u scrubs, %u in-window, %lld in-window updates)\n",
+			writer_updates, race.scrubs, race.in_window_scrubs,
+			race.in_window_updates);
 		ret = 0;
 	} else {
-		pr_err("FROST_SCRUB_FAIL scrubs=%u before=%d updates=%d w7=%lld w0=%lld unmaps=%u scrubbed=%lld skipped=%lld\n",
-		       scrubs, before, updates, atomic64_read(&words[7]),
-		       atomic64_read(&words[0]), unmaps,
-		       atomic64_read(&me.scrubbed_lines),
+		pr_err("FROST_SCRUB_FAIL err=%d stop=%d scrubs=%u in_window=%u in_window_updates=%lld updates=%lld w7=%lld w0=%lld unmaps=%u scrubbed=%lld skipped=%lld\n",
+		       race.err, stop_err, race.scrubs, race.in_window_scrubs,
+		       race.in_window_updates, writer_updates,
+		       atomic64_read(&words[7]), atomic64_read(&words[0]),
+		       unmaps, atomic64_read(&me.scrubbed_lines),
 		       atomic64_read(&me.scrub_skipped));
+		if (race.err)
+			ret = race.err;
+		else if (stop_err)
+			ret = stop_err;
 	}
 done:
 	cancel_work_sync(&me.scrub_work);
