@@ -26,14 +26,20 @@ the repository root:
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard bits --mem-config ddr --vlen 256
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard aes --mem-config ddr --vlen 512
+    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard keys sha vx --mem-config ddr --vlen 256
 
 For the counted Zvk checks, enable arch_zvk on a regular manual CI run.
-Three DDR jobs each run --zvk-shard bits aes at one of 128, 256 and 512 bits.
-Both shards share a VECTOR=1 simulator with retirement tracing at that width.
-Each case must retire its active operations and match Spike at that width.
-At 128 bits Spike must also reproduce the committed signature. The aes shard
-checks each final and middle round in both .vs and .vv forms, including the
-additional 128-bit blocks processed by a single instruction at wider VLENs.
+Three DDR jobs run --zvk-shard bits aes keys sha vx, one width per job.
+The shards share a traced VECTOR=1 build at 128, 256 or 512 bits. The aes
+shard checks final and middle rounds in both .vs and .vv forms, including
+additional 128-bit blocks processed by one instruction at wider VLENs.
+The keys shard covers AES key scheduling, vaesz and GCM. The sha shard
+checks SHA-256 and SHA-512 and runs a separate illegal-overlap program.
+The vx shard covers AND-NOT and both rotates. Only these counted runs use
+local register corrections for five SHA and three VX inputs. Each file must
+match Spike at that width and retire exactly its active operations. At 128
+also compare every available pin. The three e64 SHA files at 128 are fill
+controls with zero retirements. SHA-512 coverage requires 256 and 512.
 
 Every test runs on the RV64 core, including the F and D tests that RV32 and
 RV64 share, which the suite keeps under rv32i_m. The pytest entry point
@@ -55,6 +61,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from xml.etree import ElementTree
 
 import pytest
 
@@ -118,21 +125,33 @@ ZVK_SHARDS = {
         "vaesem.vs-01.S",
         "vaesem.vv-01.S",
     ),
+    "keys": (
+        "vaeskf1.vi-01.S",
+        "vaeskf2.vi-01.S",
+        "vaesz.vs-01.S",
+        "vghsh.vv-01.S",
+        "vgmul.vv-01.S",
+    ),
+    "sha": (
+        "vsha2ch-e32.vv-01.S",
+        "vsha2cl-e32.vv-01.S",
+        "vsha2ms-e32.vv-01.S",
+        "vsha2ch-e64.vv-01.S",
+        "vsha2cl-e64.vv-01.S",
+        "vsha2ms-e64.vv-01.S",
+    ),
+    "vx": ("vandn.vx-01.S", "vrol.vx-01.S", "vror.vx-01.S"),
 }
 
-# The other supported Zvk files remain available through --test. Keep
-# these separate from the unsupported or broken sources excluded below.
-ZVK_LOCAL = (
-    "vaeskf1.vi-01.S",
-    "vaeskf2.vi-01.S",
-    "vaesz.vs-01.S",
-    "vghsh.vv-01.S",
-    "vgmul.vv-01.S",
-    "vsha2ch-e64.vv-01.S",
-    "vsha2cl-e64.vv-01.S",
-    "vsha2ms-e32.vv-01.S",
-    "vsha2ms-e64.vv-01.S",
-)
+# Only these corrected inputs lack 128-bit pins. A missing pin for any
+# other file must still fail, even when a live Spike result is available.
+ZVK_UNPINNED = {
+    "vandn.vx-01.S",
+    "vrol.vx-01.S",
+    "vror.vx-01.S",
+    "vsha2ch-e32.vv-01.S",
+    "vsha2cl-e32.vv-01.S",
+}
 
 # The suite's extension directories that FROST runs.
 SUPPORTED_EXTENSIONS = [
@@ -192,11 +211,9 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
 
 # Tests excluded by filename prefix. The C directory's Zcb tests
 # (clbu/clh/csb/cmul/...) run: FROST implements Zcb.
-# Zvk: five of the 37 tests in the pinned suite trap on Spike at RV64 and then
-# loop at address 0. vandn.vx, vrol.vx and vror.vx load their scalar operand into
-# the register that holds the test's data pointer, and vsha2ch-e32 and
-# vsha2cl-e32 give the vector SHA-2 instructions overlapping operands, which are
-# illegal. Five more exercise unimplemented SM3/SM4 instructions; 27 remain.
+# Original Zvk inputs with pointer clobbers or e32 SHA overlap have no 128-bit
+# reference. Only the counted shards admit their corrected copies. The five
+# unsupported ShangMi files stay excluded in both modes.
 EXTENSION_TEST_EXCLUDES: dict[str, set[str]] = {
     "Zvk": {
         "vandn.vx",
@@ -286,15 +303,18 @@ def declares_rv64(test_src: Path) -> bool:
     return match is not None and "RV64" in match.group(1)
 
 
-def discover_tests(extension: str, include_all: bool = False) -> list[Path]:
+def discover_tests(
+    extension: str, include_all: bool = False, *, counted_zvk: bool = False
+) -> list[Path]:
     """Find the RV64 .S test files for an extension.
 
     Tests come from the extension's EXTENSION_SUITES directories. If the
     extension has a filter in EXTENSION_TEST_FILTERS, only tests whose
     filename (without numeric suffix) matches a filter prefix are returned.
 
-    Unless include_all is True, tests with more than SIM_MAX_TEST_CASES cases
-    are left out as too slow to simulate.
+    counted_zvk also admits the corrected VX and SHA cases without pins.
+    Unless include_all is True, tests with more than SIM_MAX_TEST_CASES
+    cases are left out as too slow to simulate.
     """
     tests: list[Path] = []
     for suite in EXTENSION_SUITES.get(extension, DEFAULT_SUITES):
@@ -314,6 +334,7 @@ def discover_tests(extension: str, include_all: bool = False) -> list[Path]:
             t
             for t in tests
             if not any(t.stem.startswith(prefix) for prefix in excluded_prefixes)
+            or (counted_zvk and extension == "Zvk" and t.name in ZVK_UNPINNED)
         ]
     if not include_all:
         filtered = []
@@ -578,10 +599,28 @@ def check_zvk_retirements(
     """Require exactly one retirement of each active operation, in source order."""
     # The retire log contains PCs but no opcodes. Match the instruction in
     # each TEST_CASE macro to its own DDR PC, excluding setup and stores.
-    op = test_src.name.removesuffix("-01.S")
+    # SHA file names include SEW, but the mnemonic in the ELF does not.
+    op = re.sub(r"-e(32|64)", "", test_src.name.removesuffix("-01.S"))
     groups = re.findall(
         r"^TEST_CASE_\w+\((\d+),\s*(\d+),\s*VINST,", test_src.read_text(), re.M
     )
+    grouped = test_src.name in ZVK_SHARDS["sha"] + ZVK_SHARDS["keys"]
+    e64 = grouped and "-e64" in test_src.name
+    if grouped:
+        # The first seven sites request one through seven four-element
+        # groups. Ten more sites each process one group.
+        avls = list(range(4, 29, 4)) + [4] * 10
+        layout = [(str(avl), "64" if e64 else "32") for avl in avls]
+        if groups != layout:
+            raise ValueError(
+                f"Unexpected four-element group layout for {test_src.name}"
+            )
+    if grouped or test_src.name in ZVK_SHARDS["vx"]:
+        # SHA-256 and SHA-512 share opcodes. Check the actual SEW and AVL
+        # in the compiled test, including the sites skipped by the VLEN gate.
+        setups = re.findall(r"\bvsetivli\s+zero,(\d+),e(\d+),m1,", disassembly)
+        if setups != groups:
+            raise ValueError(f"Unexpected vector configuration for {test_src.name}")
     pcs = [
         int(pc, 16)
         for pc in re.findall(
@@ -596,7 +635,7 @@ def check_zvk_retirements(
         for pc, (avl, sew) in zip(pcs, groups, strict=True)
         if 0 < int(avl) * int(sew) <= vlen
     ]
-    if not expected:
+    if not expected and not (e64 and vlen == 128):
         raise ValueError(f"No active {op} groups at VLEN {vlen}")
 
     # Several tests run the same groups at 256 and 512. Check the width
@@ -618,24 +657,30 @@ def check_zvk_retirements(
     return len(actual)
 
 
-def check_aes_activity(vlen: int, retired: int, signature: list[str]) -> int:
-    """Count 128-bit results independently of the source and PC decoder."""
-    # The first seven instructions reserve 1 through 7 blocks, even when
-    # skipped. Ten single-block cases follow at block 28. The signature
-    # brackets its 256 data words with two-word canaries.
-    instructions, first_blocks = {128: (11, 1), 256: (12, 3), 512: (14, 10)}[vlen]
+def check_zvk_blocks(
+    vlen: int, retired: int, signature: list[str], sew: int = 32
+) -> int:
+    """Check the live four-element groups independently of the PC decoder."""
+    # .fill 256,8,0xdeadbeefdeadbeef zero-extends its low word in GNU as.
+    # Skip the two-word canary at each end. Skipped sites still reserve space.
+    fill = ("deadbeef",) * 4 if sew == 32 else ("deadbeef", "00000000") * 4
+    if len(signature) != 64 * len(fill) + 4:
+        raise ValueError(f"Unexpected e{sew} signature length {len(signature)}")
+    # For a capacity of N groups the first N instructions write 1..N
+    # groups. The final ten single-group cases start at block 28.
+    instructions, first_blocks = {0: (0, 0), 1: (11, 1), 2: (12, 3), 4: (14, 10)}[
+        vlen // (4 * sew)
+    ]
+    expected = [*range(first_blocks), *range(28, 38)] if instructions else []
     if retired != instructions:
-        raise ValueError(f"Expected {instructions} AES retirements, got {retired}")
-    if len(signature) != 260:
-        raise ValueError(f"Expected 260 AES signature words, got {len(signature)}")
+        raise ValueError(f"Expected {instructions} e{sew} retirements, got {retired}")
     active = [
         i
-        for i, block in enumerate(batched(signature[2:-2], 4))
-        if block != ("deadbeef",) * 4
+        for i, block in enumerate(batched(signature[2:-2], len(fill)))
+        if block != fill
     ]
-    expected = [*range(first_blocks), *range(28, 38)]
     if active != expected:
-        raise ValueError(f"Expected AES blocks {expected}, got {active}")
+        raise ValueError(f"Expected e{sew} blocks {expected}, got {active}")
     return len(active)
 
 
@@ -699,6 +744,9 @@ def run_single_test(
                 f"begin_signature 0x{begin:x} is not {CBO_BLOCK_BYTES}-byte aligned",
             )
 
+    report = TESTS_DIR / os.environ.get("COCOTB_RESULTS_FILE", "results.xml")
+    if zvk_vlen is not None:
+        report.unlink(missing_ok=True)
     result = run_simulation(coverage_label=f"arch_{extension}_{test_name}")
     if result is None:
         return TestResult(
@@ -723,6 +771,25 @@ def run_single_test(
 
     if "<<PASS>>" not in combined_output:
         return TestResult(test_name, extension, "FAIL", "No <<PASS>> marker in output")
+
+    if zvk_vlen is not None:
+        try:
+            cases = ElementTree.parse(report).findall(".//testcase")
+        except (OSError, ElementTree.ParseError) as exc:
+            return TestResult(
+                test_name, extension, "FAIL", f"Invalid cocotb report: {exc}"
+            )
+        if (
+            len(cases) != 1
+            or cases[0].get("name") != "test_real_program"
+            or any(
+                cases[0].find(tag) is not None
+                for tag in ("skipped", "failure", "error")
+            )
+        ):
+            return TestResult(
+                test_name, extension, "FAIL", "Expected one passing cocotb case"
+            )
 
     actual_signatures = read_signatures(SIGNATURE_FILE)
     if not actual_signatures:
@@ -758,7 +825,7 @@ def run_zvk_case(test_src: Path, vlen: int) -> TestResult:
         if status != "OK":
             return TestResult(test_src.stem, "Zvk", "FAIL", f"Spike {status}: {detail}")
         reference = Path(tmp) / pinned.name
-        if vlen == 128:
+        if vlen == 128 and test_src.name not in ZVK_UNPINNED:
             match, diff = compare_signatures(
                 load_reference(reference), load_reference(pinned)
             )
@@ -784,18 +851,57 @@ def run_zvk_case(test_src: Path, vlen: int) -> TestResult:
             activity = f"{count} active groups retired"
             if test_src.name in ZVK_SHARDS["aes"]:
                 # run_single_test already required exact equality to this signature.
-                blocks = check_aes_activity(vlen, count, load_reference(reference))
+                blocks = check_zvk_blocks(vlen, count, load_reference(reference))
                 activity = f"{count} instructions retired, {blocks} AES blocks"
+            elif test_src.name in ZVK_SHARDS["keys"] + ZVK_SHARDS["sha"]:
+                sew = 64 if "-e64" in test_src.name else 32
+                blocks = check_zvk_blocks(vlen, count, load_reference(reference), sew)
+                activity = (
+                    f"{count} instructions retired, {blocks} four-element e{sew} groups"
+                    if blocks
+                    else "SHA-512 fill control, 0 instructions retired"
+                )
+            elif test_src.name in ZVK_SHARDS["vx"]:
+                expected = {128: 21, 256: 25, 512: 28}[vlen]
+                if count != expected:
+                    raise ValueError(f"Expected {expected} VX retirements, got {count}")
         except (OSError, ValueError) as exc:
             return TestResult(test_src.stem, "Zvk", "FAIL", str(exc))
         result.message = f"{activity}, {detail} matched"
         return result
 
 
+def run_sha_overlap_control(vlen: int) -> TestResult:
+    """Require a precise illegal instruction trap at each original overlap."""
+    # Each record holds mcause, mepc minus the expected fault PC, mtval
+    # (the instruction encoding), and (vtype << 8) | vl for m1, ta, ma.
+    ch, cl, ms = 0xBB182877, 0xBF182877, 0xB7182877
+    cases = [(ch, 0xD004), (cl, 0xD004)]
+    if vlen >= 256:
+        cases.extend((op, 0xD804) for op in (ch, cl, ms))
+    with TemporaryDirectory() as tmp:
+        reference = Path(tmp) / "overlap.reference_output"
+        reference.write_text(
+            "".join(
+                f"00000002\n00000000\n{op:08x}\n{config:08x}\n" for op, config in cases
+            )
+        )
+        result = run_single_test(
+            ARCH_TEST_APP_DIR / "zvk_sha_overlap.S",
+            "Zvk",
+            "ddr",
+            reference=reference,
+            zvk_vlen=vlen,
+        )
+        if result.status == "PASS":
+            result.message = f"{len(cases)} precise illegal-instruction traps"
+        return result
+
+
 def run_zvk_shard(shard: str, vlen: int) -> int:
     """Run exactly the selected DDR files and fail on any missing or skipped case."""
     names = ZVK_SHARDS[shard]
-    sources = {p.name: p for p in discover_tests("Zvk")}
+    sources = {p.name: p for p in discover_tests("Zvk", counted_zvk=True)}
     if not names or len(set(names)) != len(names) or not set(names) <= sources.keys():
         raise ValueError(f"Empty, duplicate or unavailable Zvk selection: {names}")
     os.environ["FROST_VERILATOR_EXTRA_ARGS"] = f"-GVECTOR=1 -GVLEN={vlen}"
@@ -813,6 +919,16 @@ def run_zvk_shard(shard: str, vlen: int) -> int:
         if result.status == "PASS":
             passed.append(result.test_name + ".S")
     print(f"Zvk {shard} VLEN={vlen}: {len(passed)}/{len(names)} passed")
+    if shard == "sha":
+        start = monotonic()
+        control = run_sha_overlap_control(vlen)
+        print(
+            f"{control.test_name}.S VLEN={vlen} {control.status} "
+            f"{monotonic() - start:.2f}s {control.message}",
+            flush=True,
+        )
+        if control.status != "PASS":
+            return 1
     return int(passed != list(names))
 
 
@@ -880,14 +996,16 @@ def _zvk_inventory() -> set[str]:
 
 
 def _check_zvk_selection(rows: list[dict[str, Any]]) -> None:
-    """Account for each supported source once per width, including local files."""
-    inventory = _zvk_inventory()
-    assert len(inventory) == 27
+    """Require one CI owner per counted source and width, including fill controls."""
+    pins = _zvk_inventory()
+    assert len(pins) == 27
+    inventory = pins | ZVK_UNPINNED
+    assert len(inventory) == 32
     expected = Counter((name, vlen) for name in inventory for vlen in (128, 256, 512))
-    owners = Counter((name, vlen) for name in ZVK_LOCAL for vlen in ZVK_VLENS)
+    owners: Counter[tuple[str, int]] = Counter()
     for row in rows:
         if "zvk_vlen" in row or "zvk_shard" in row:
-            assert row["mem_config"] == "ddr"
+            assert row["mem_config"] == "ddr" and row["zvk_vlen"] in ZVK_VLENS
             owners.update(
                 (name, row["zvk_vlen"])
                 for shard in row["zvk_shard"].split()
@@ -909,8 +1027,14 @@ def test_zvk_ci_coverage() -> None:
     workflow = _arch_workflow()
     switch = workflow[True]["workflow_dispatch"]["inputs"]["arch_zvk"]
     assert switch["type"] == "boolean" and switch["default"] is False
-    job = workflow["jobs"]["test-arch-compliance"]
-    (step,) = (s for s in job["steps"] if "--zvk-shard" in s.get("run", ""))
+    ((family, step),) = (
+        (name, s)
+        for name, job in workflow["jobs"].items()
+        for s in job.get("steps", ())
+        if "--zvk-shard" in s.get("run", "")
+    )
+    assert family == "test-arch-compliance"
+    job = workflow["jobs"][family]
     assert (
         step["if"]
         == "github.event_name == 'workflow_dispatch' && inputs.arch_zvk && matrix.zvk_vlen"
@@ -929,7 +1053,7 @@ def test_zvk_ci_coverage() -> None:
     }
 
 
-@pytest.mark.parametrize("shard", ["bits", "aes"])
+@pytest.mark.parametrize("shard", ZVK_SHARDS)
 @pytest.mark.parametrize("change", ["drop", "double"])
 def test_zvk_selection_rejects_bad_roster(
     monkeypatch: pytest.MonkeyPatch, change: str, shard: str
@@ -954,30 +1078,30 @@ def test_zvk_aes_activity() -> None:
     for name in ZVK_SHARDS["aes"]:
         src = SUITE_ROOT / "rv32i_m/Zvk/src" / name
         signature = load_reference(get_reference_path(src))
-        assert check_aes_activity(128, 11, signature) == 11
-        with pytest.raises(ValueError, match="Expected 11 AES retirements, got 10"):
-            check_aes_activity(128, 10, signature)
+        assert check_zvk_blocks(128, 11, signature) == 11
+        with pytest.raises(ValueError, match="Expected 11 e32 retirements, got 10"):
+            check_zvk_blocks(128, 10, signature)
         for vlen, retired in ((256, 12), (512, 14)):
-            with pytest.raises(ValueError, match="Expected AES blocks"):
-                check_aes_activity(vlen, retired, signature)
+            with pytest.raises(ValueError, match="Expected e32 blocks"):
+                check_zvk_blocks(vlen, retired, signature)
         signature[2:6] = ["deadbeef"] * 4
-        with pytest.raises(ValueError, match="Expected AES blocks"):
-            check_aes_activity(128, 11, signature)
+        with pytest.raises(ValueError, match="Expected e32 blocks"):
+            check_zvk_blocks(128, 11, signature)
 
 
 def test_zvk_combined_dispatch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Both shards must run and a single skipped file must fail the command."""
+    """Run every shard and reject any skipped file or overlap control."""
     module = sys.modules[__name__]
     monkeypatch.setattr(module, "SUITE_ROOT", tmp_path)
     monkeypatch.setattr(os, "environ", os.environ.copy())
     monkeypatch.setattr(
         sys,
         "argv",
-        ["act", "--zvk-shard", "bits", "aes", "--vlen", "256", "--mem-config", "ddr"],
+        ["act", "--zvk-shard", *ZVK_SHARDS, "--vlen", "256", "--mem-config", "ddr"],
     )
     sources = tmp_path / "rv32i_m/Zvk/src"
     sources.mkdir(parents=True)
-    names = ZVK_SHARDS["bits"] + ZVK_SHARDS["aes"]
+    names = [name for shard in ZVK_SHARDS.values() for name in shard]
     for name in names:
         (sources / name).write_text('RVTEST_ISA("RV64IV")\n')
 
@@ -988,10 +1112,98 @@ def test_zvk_combined_dispatch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         return TestResult(source.stem, "Zvk", "SKIP" if source.name == skip else "PASS")
 
     monkeypatch.setattr(module, "run_zvk_case", run)
-    for skip in ("", names[0], names[-1]):
+    control = "zvk_sha_overlap.S"
+    monkeypatch.setattr(
+        module, "run_sha_overlap_control", lambda vlen: run(Path(control), vlen)
+    )
+    names.insert(names.index(ZVK_SHARDS["sha"][-1]) + 1, control)
+    for skip in ("", names[0], *(shard[-1] for shard in ZVK_SHARDS.values()), control):
         seen: list[str] = []
         assert main() == int(bool(skip))
-        assert seen == list(names)
+        assert seen == names
+
+
+def test_zvk_group_controls() -> None:
+    """A pin alone cannot establish activity, especially for SHA-512."""
+    for name in ZVK_SHARDS["keys"] + ZVK_SHARDS["sha"]:
+        if name in ZVK_UNPINNED:
+            continue
+        src = SUITE_ROOT / "rv32i_m/Zvk/src" / name
+        signature = load_reference(get_reference_path(src))
+        if "-e64" in name:
+            assert check_zvk_blocks(128, 0, signature, 64) == 0
+            for vlen, retired in ((256, 11), (512, 12)):
+                with pytest.raises(ValueError, match="Expected e64 blocks"):
+                    check_zvk_blocks(vlen, retired, signature, 64)
+            signature[2] = "12345678"
+            with pytest.raises(ValueError, match="Expected e64 blocks"):
+                check_zvk_blocks(128, 0, signature, 64)
+        else:
+            assert check_zvk_blocks(128, 11, signature, 32) == 11
+            signature[2:6] = ["deadbeef"] * 4
+            with pytest.raises(ValueError, match="Expected e32 blocks"):
+                check_zvk_blocks(128, 11, signature, 32)
+
+
+def test_zvk_correction_guards(tmp_path: Path) -> None:
+    """Never silently change the register patch if a source drifts."""
+    generator = _reference_generator()
+    src = tmp_path / "vandn.vx-01.S"
+    original = "#define DATA_BASE x3\n#define VLENB_CACHE x5\n"
+    src.write_text(original)
+    assert generator.source_text(src, counted_zvk=False) == original
+    assert generator.source_text(src, counted_zvk=True) == (
+        "#define DATA_BASE x8\n#define VLENB_CACHE x10\n"
+    )
+    for changed in ("#define DATA_BASE x3\n", original * 2):
+        src.write_text(changed)
+        with pytest.raises(ValueError, match="expected exactly one"):
+            generator.source_text(src, counted_zvk=True)
+
+    src = tmp_path / "vsha2ch-e64.vv-01.S"
+    src.write_text("TEST_CASE_WVV(4, 64, VINST, v16, 0*8, v17, 4*8, v16, 0*8)\n")
+    legal = "TEST_CASE_WVV(4, 64, VINST, v18, 0*8, v17, 4*8, v16, 0*8)\n"
+    assert generator.source_text(src, counted_zvk=True) == legal
+    src.write_text(legal)
+    with pytest.raises(ValueError, match="expected exactly one"):
+        generator.source_text(src, counted_zvk=True)
+
+
+def test_zvk_overlap_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Neither a missing trap nor a failed simulator satisfies the control."""
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "SIGNATURE_FILE", tmp_path / "signature")
+    monkeypatch.setattr(module, "compile_test", lambda *_: (True, ""))
+    report = tmp_path / "results.xml"
+    monkeypatch.setenv("COCOTB_RESULTS_FILE", str(report))
+
+    def simulate(**_: str) -> subprocess.CompletedProcess[str]:
+        report.write_text('<testsuite><testcase name="test_real_program"/></testsuite>')
+        SIGNATURE_FILE.write_text(" ".join(words))
+        return subprocess.CompletedProcess(["make"], status, "<<PASS>>", "")
+
+    monkeypatch.setattr(module, "run_simulation", simulate)
+    status = 0
+    words = [
+        "00000002",
+        "00000000",
+        "bb182877",
+        "0000d004",
+        "00000002",
+        "00000000",
+        "bf182877",
+        "0000d004",
+    ]
+    assert run_sha_overlap_control(128).status == "PASS"
+    for i in range(len(words)):
+        old = words[i]
+        words[i] = "00000001"
+        result = run_sha_overlap_control(128)
+        assert result.status == "FAIL" and f"word {i}:" in result.message
+        words[i] = old
+    status = 2
+    result = run_sha_overlap_control(128)
+    assert result.status == "FAIL" and "Simulation error" in result.message
 
 
 def test_zvk_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1012,6 +1224,8 @@ def test_zvk_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(module, "ARCH_TEST_APP_DIR", tmp_path)
     monkeypatch.setattr(module, "RETIRE_TRACE", tmp_path / "retire_trace.log")
     monkeypatch.setattr(module, "SIGNATURE_FILE", tmp_path / "signature")
+    report = tmp_path / "results.xml"
+    monkeypatch.setenv("COCOTB_RESULTS_FILE", str(report))
     monkeypatch.setattr(module, "get_reference_path", lambda _: pin)
     monkeypatch.setattr(module, "compile_test", lambda *_: (True, ""))
 
@@ -1028,6 +1242,8 @@ def test_zvk_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(module, "_reference_generator", lambda: generator)
 
     def simulate(**_: str) -> subprocess.CompletedProcess[str]:
+        if xml:
+            report.write_text(xml)
         SIGNATURE_FILE.write_text("12345678\n")
         if trace:
             RETIRE_TRACE.write_text(trace)
@@ -1038,7 +1254,15 @@ def test_zvk_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     expected = "12345678"
     width = "1 pc=0000000000000052 rd=x5 val=0000000000000100\n"
     trace = width + "2 pc=0000000080000010\n"
+    xml = '<testsuite><testcase name="test_real_program"/></testsuite>'
     assert run_zvk_case(src, 256).status == "PASS"
+    xml = '<testsuite><testcase name="test_real_program"><skipped/></testcase></testsuite>'
+    result = run_zvk_case(src, 256)
+    assert result.status == "FAIL" and "one passing cocotb case" in result.message
+    xml = ""
+    result = run_zvk_case(src, 256)
+    assert result.status == "FAIL" and "Invalid cocotb report" in result.message
+    xml = '<testsuite><testcase name="test_real_program"/></testsuite>'
     expected = "12345679"
     result = run_zvk_case(src, 256)
     assert (
@@ -1078,6 +1302,20 @@ def test_optional_vector_suite_matches_references() -> None:
         assert tests, f"no {extension} tests found"
         if extension == "Zvk":
             assert Counter(t.name for t in tests) == Counter(_zvk_inventory())
+            counted = discover_tests("Zvk", counted_zvk=True)
+            assert Counter(t.name for t in counted) == Counter(
+                _zvk_inventory() | ZVK_UNPINNED
+            )
+            corrected = {
+                t.name
+                for t in counted
+                if generator.source_text(t, counted_zvk=True) != t.read_text()
+            }
+            assert corrected == ZVK_UNPINNED | {
+                "vsha2ch-e64.vv-01.S",
+                "vsha2cl-e64.vv-01.S",
+                "vsha2ms-e64.vv-01.S",
+            }
         missing = [t.name for t in tests if not get_reference_path(t).exists()]
         assert not missing, f"no Spike reference for {missing}"
 

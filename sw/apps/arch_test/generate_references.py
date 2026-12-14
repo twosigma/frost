@@ -25,7 +25,8 @@ from a copy with its malformed data constants repaired (repair_constants.py),
 as the FROST build does.
 
 The Zvk DDR shards call generate_one_reference with a temporary directory
-and a specific VLEN. This keeps the checked-in VLEN 128 signatures intact.
+and a specific VLEN. They use the same local VX and SHA register corrections
+as FROST and keep the checked-in VLEN 128 signatures intact.
 
 The DDR tier performs misaligned loads and stores in hardware (the CPU's
 misaligned-access engine), which the pinned Spike cannot model. The eight
@@ -62,7 +63,7 @@ SCRIPT_DIR = Path(__file__).parent.resolve()
 # path, so make the directory importable in either case.
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
-from repair_constants import repair  # noqa: E402
+from repair_constants import source_text  # noqa: E402
 
 ARCH_TEST_DIR = SCRIPT_DIR / "riscv-arch-test"
 SUITE_ROOT = ARCH_TEST_DIR / "riscv-test-suite"
@@ -268,11 +269,10 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
 
 # Excluded by filename prefix. The C directory's Zcb tests run: FROST
 # implements Zcb.
-# Zvk: five of the 37 tests in the pinned suite trap on Spike at RV64 and then
-# loop at address 0. vandn.vx, vrol.vx and vror.vx load their scalar operand into
-# the register that holds the test's data pointer, and vsha2ch-e32 and
-# vsha2cl-e32 give the vector SHA-2 instructions overlapping operands, which are
-# illegal. Five more exercise unimplemented SM3/SM4 instructions; 27 remain.
+# For the original VLEN 128 inputs, three VX files clobber the data pointer
+# and two e32 SHA files overlap operands. The e64 SHA cases all skip at 128.
+# Only the counted DDR shards use the corrected copies, including e64 SHA.
+# Five more files exercise unimplemented SM3/SM4 instructions.
 EXTENSION_TEST_EXCLUDES: dict[str, set[str]] = {
     "Zvk": {
         "vandn.vx",
@@ -428,7 +428,7 @@ def generate_one_reference(
         elf_path = Path(tmpdir) / "test.elf"
         sig_path = Path(tmpdir) / "test.sig"
         repaired_src = Path(tmpdir) / "test.S"
-        repaired_src.write_text(repair(test_src.read_text())[0])
+        repaired_src.write_text(source_text(test_src, counted_zvk=zvk_vlen is not None))
 
         cc = f"{RISCV_PREFIX}gcc"
         # FLEN=64: FROST has the D extension (64-bit FP registers).

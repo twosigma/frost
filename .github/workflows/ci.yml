@@ -25,6 +25,7 @@ on:
   pull_request:
     branches: [main]
     types: [labeled]
+  # Only regular manual CI can add the three DDR Zvk widths with arch_zvk.
   # A manual run can collect toggles, replay a vector slice, run the complete
   # vector campaign or run regular CI with optional fresh proofs.
   workflow_dispatch:
@@ -49,7 +50,7 @@ on:
           - rotation
           - complete
       arch_zvk:
-        description: Add DDR Zvk bit operations and AES rounds at VLEN 128, 256 and 512 to regular CI
+        description: Add DDR Zvk bit operations, AES, GCM and SHA at VLEN 128, 256 and 512 to regular CI
         type: boolean
         default: false
 
@@ -745,12 +746,12 @@ jobs:
           - {extensions: F D, mem_config: bram, shard: 2/3, coverage: 0, timeout_minutes: 139}
           - {extensions: F D, mem_config: bram, shard: 3/3, coverage: 0, timeout_minutes: 136}
           - {extensions: I B C, mem_config: bram, coverage: 1, timeout_minutes: 123}
-          # On arch_zvk dispatches the two shards share one build per width.
-          - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0, zvk_shard: bits aes, zvk_vlen: 128}
+          # On arch_zvk dispatches the disjoint shards share one build per width.
+          - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 128}
           - {extensions: M A K Zicond privilege D_Zcd hints CMO Zimop, mem_config: bram, coverage: 0}
-          - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0, zvk_shard: bits aes, zvk_vlen: 256}
+          - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 256}
           - {extensions: F_Zfa D_Zfa Zfh, mem_config: bram, coverage: 0}
-          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0, zvk_shard: bits aes, zvk_vlen: 512}
+          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 512}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:
