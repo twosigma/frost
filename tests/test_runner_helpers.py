@@ -490,6 +490,7 @@ def test_seed_sweep_links_program_images_from_repository_root(
         None,
         "invalid XML",
         "<testsuites/>",
+        "<testsuites><testsuite><testcase><skipped/></testcase></testsuite></testsuites>",
         "<testsuites><testsuite><testcase><failure/></testcase></testsuite></testsuites>",
         "<testsuites><testsuite><testcase><error/></testcase></testsuite></testsuites>",
     ),
@@ -699,6 +700,44 @@ def test_ddr_model_timing_needs_a_seed_and_the_soc(
         hdl_toplevel_module="rvc_decompressor",
     )
     assert unit_bench.verilator_extra_args == ()
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "wait_ticks"),
+    [
+        ("", 89_472),
+        (
+            "-GCLK_FREQ_HZ=3686400 -GCLK_FREQ_HZ=460800000 -GSIM_TIMER_SPEEDUP=32'd3",
+            384_000,
+        ),
+    ],
+)
+def test_uart_echo_build_wait_uses_simulated_uart_and_timer(
+    monkeypatch: pytest.MonkeyPatch, extra_args: str, wait_ticks: int
+) -> None:
+    """Firmware wait follows the SoC UART and timer even with a faster CPU."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", extra_args)
+    monkeypatch.setenv("FROST_CPU_PERIOD_PS", "1500")
+    monkeypatch.setenv("FPGA_CPU_CLK_FREQ", "100000000")
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        assert os.environ["EXTRA_CFLAGS"] == (
+            f"-DUART_ECHO_RX_TEST -DUART_ECHO_RX_WAIT_TICKS={wait_ticks}ull"
+        )
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner.for_test("uart_echo")
+    try:
+        assert runner._compile_app()
+        assert "'" not in runner._verilator_extra_args_string()
+        assert os.environ["EXTRA_CFLAGS"] == "-DUART_ECHO_RX_TEST"
+    finally:
+        runner.restore_environment()
 
 
 @pytest.mark.parametrize(
@@ -1203,7 +1242,7 @@ def test_real_programs_with_the_same_build_are_collected_together() -> None:
 
 
 def test_rerun_setting_reaches_the_bench(monkeypatch: pytest.MonkeyPatch) -> None:
-    """rerun_after_reset=False runs an application once; the default keeps two."""
+    """Both the rerun flag and an explicit run count can select one run."""
     monkeypatch.delenv("COCOTB_NUM_RUNS", raising=False)
     config = test_run_cocotb.CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1220,6 +1259,17 @@ def test_rerun_setting_reaches_the_bench(monkeypatch: pytest.MonkeyPatch) -> Non
     assert dict(once.extra_env)["COCOTB_NUM_RUNS"] == "1"
     assert "COCOTB_NUM_RUNS" not in os.environ
 
+    # DDR forces one run regardless of the entry's override.
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "bram")
+    monkeypatch.setenv("COCOTB_NUM_RUNS", "3")
+    explicit = test_run_cocotb.CocotbRunner.from_config(
+        replace(config, extra_env=(("COCOTB_NUM_RUNS", "1"),))
+    )
+    try:
+        assert explicit.setup_environment()["COCOTB_NUM_RUNS"] == "1"
+    finally:
+        explicit.restore_environment()
+
 
 def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
     """The table of applications that run once matches the registry."""
@@ -1230,7 +1280,10 @@ def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
         for name, config in test_run_cocotb.TEST_REGISTRY.items()
         if config.app_name is not None
         and config.include_in_pytest
-        and not config.rerun_after_reset
+        and (
+            not config.rerun_after_reset
+            or dict(config.extra_env).get("COCOTB_NUM_RUNS") == "1"
+        )
         and not name.startswith("vec_string_")
     }
     assert set(re.findall(r"`([a-z0-9_]+)`", table)) == single
@@ -1343,7 +1396,15 @@ def test_riscv_benchmark_job_limits_exceed_simulation_limits() -> None:
     workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
     job = workflow["jobs"]["test-riscv-benchmarks"]
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
-    for entry in job["strategy"]["matrix"]["include"]:
+    entries = job["strategy"]["matrix"]["include"]
+    assert sorted(
+        (entry["mem_config"], name)
+        for entry in entries
+        for name in entry["benchmarks"].split()
+    ) == sorted(
+        (tier, name) for tier in ("bram", "ddr") for name in test_riscv_tests.BENCHMARKS
+    )
+    for entry in entries:
         names = entry["benchmarks"].split()
         longest = max(
             test_riscv_tests.BENCHMARK_TIMEOUT_SECONDS.get(
@@ -1355,3 +1416,26 @@ def test_riscv_benchmark_job_limits_exceed_simulation_limits() -> None:
         assert entry["timeout_minutes"] * 60 >= longest + 300, entry
         if len(names) > 1:
             assert "mm" not in names
+
+
+def test_failed_clean_cannot_reuse_stale_binary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A successful preceding build is no reason to proceed after a failed clean."""
+    monkeypatch.setattr(test_riscv_tests, "RISCV_TESTS_APP_DIR", tmp_path)
+    (tmp_path / "sw.elf").write_bytes(b"previous benchmark")
+    (tmp_path / "Makefile").write_text("clean:\n\tfalse\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        test_riscv_tests.compile_benchmark("multiply")
+
+
+def test_skipped_xml_cases_do_not_count_as_passes(tmp_path: Path) -> None:
+    """A mixed bench can pass only with evidence of the applicable case."""
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="active"/><testcase name="inactive">'
+        "<skipped/></testcase></testsuite>"
+    )
+    test_run_cocotb.check_simulation_report(path, ("active",))
+    with pytest.raises(RuntimeError):
+        test_run_cocotb.check_simulation_report(path, ("inactive",))
