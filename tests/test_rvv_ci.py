@@ -592,6 +592,7 @@ REGULAR_CI = VECTOR_JOBS | {
     "linux-boot-qemu-mmu",
 }
 RECURRING_CI = REGULAR_CI | {"test-testrig-vector"}
+OPTIONAL_JOBS = {"test-aplic-msi-mutations", "test-service-captures"}
 
 
 def job_condition(condition: str, context: dict[str, str]) -> bool:
@@ -637,6 +638,30 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
             {"aplic_msi_mutations": True},
             (),
             REGULAR_CI | {"test-aplic-msi-mutations"},
+        ),
+        (
+            "workflow_dispatch",
+            {"service_captures": True},
+            (),
+            REGULAR_CI | {"test-service-captures"},
+        ),
+        (
+            "workflow_dispatch",
+            {"service_captures": True, "slice": "0"},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"service_captures": True, "campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"service_captures": True, "toggle_coverage": True},
+            (),
+            TOGGLE_JOBS,
         ),
         (
             "workflow_dispatch",
@@ -687,7 +712,7 @@ def test_ci_job_scope(
     """Check which jobs the selector, guards and dependencies enable."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
-    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS | {"test-aplic-msi-mutations"}
+    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS | OPTIONAL_JOBS
     if expected == REGULAR_CI and event in ("push", "pull_request"):
         expected = RECURRING_CI
         if event == "push":

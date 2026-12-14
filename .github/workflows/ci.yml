@@ -26,7 +26,7 @@ on:
     branches: [main]
     types: [labeled]
   # A manual run can collect toggles, replay a vector slice, run the complete
-  # vector campaign or run regular CI with optional fresh proofs and MSI faults.
+  # vector campaign or run regular CI with optional proofs, MSI faults and captures.
   workflow_dispatch:
     inputs:
       reprove:
@@ -35,6 +35,10 @@ on:
         default: false
       aplic_msi_mutations:
         description: Check five isolated APLIC MSI faults alongside regular CI
+        type: boolean
+        default: false
+      service_captures:
+        description: Check the ten BRAM memory service captures alongside regular CI
         type: boolean
         default: false
       toggle_coverage:
@@ -2439,6 +2443,74 @@ jobs:
             sim_build/aplic_msi_mutations_*/**/results.xml
           if-no-files-found: error
           retention-days: 3
+
+  # Each mask has its own firmware, disassembly, verdict and wall-clock limit.
+  test-service-captures:
+    name: Service capture (${{ matrix.case }})
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate]
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.service_captures &&
+      needs.gate.outputs.full == 'true' }}
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {case: copy_pair_main_steady, timeout_minutes: 160}
+          - {case: copy_pair_main_dma_cont, timeout_minutes: 120}
+          - {case: copy_pair_main_dma_periodic, timeout_minutes: 110}
+          - {case: copy_pair_main_pairs, timeout_minutes: 75}
+          - {case: copy_pair_main_chases, timeout_minutes: 75}
+          - {case: copy_pair_main_strides, timeout_minutes: 75}
+          - {case: dram_timing_main_chases, timeout_minutes: 75}
+          - {case: dram_timing_main_rows, timeout_minutes: 75}
+          - {case: dram_timing_main_refresh, timeout_minutes: 75}
+          - {case: dram_timing_main_banks, timeout_minutes: 75}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_VERILATOR_THREADS: "1"
+      FROST_VERILATOR_EXTRA_ARGS: "-GDDR_MODEL_LATENCY=80 -GDDR_MODEL_LATENCY_JITTER=0 -GDDR_MODEL_REORDER=0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Run and validate the capture
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          set -o pipefail
+          mkdir -p capture-results
+          out="capture-results/$CASE"
+          ./scripts/frost.py --image frost-dev:latest cocotb "$CASE" 2>&1 | tee "$out.log"
+          cp tests/results.xml "$out.xml"
+          app=${CASE%%_main_*}
+          cp "sw/apps/$app/sw.S" "$out.S"
+          cp "sw/apps/$app/sw.elf" "$out.elf"
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 perf-modeling/tools/capture_results.py "$out.log" \
+              --service-case "$CASE" --check-gates --out "$out.json"
+
+      - name: Save capture evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: service-capture-${{ matrix.case }}
+          path: capture-results/
+          if-no-files-found: error
+          retention-days: 7
 
   # Run the pinned pre-commit environment in Docker.
   lint:

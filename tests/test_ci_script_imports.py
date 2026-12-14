@@ -602,6 +602,7 @@ def test_current_workflow_script_discovery() -> None:
     """Check the exact script and working directory pairs in the manifests."""
     expected = (
         "asic/orfs.py",
+        "perf-modeling/tools/capture_results.py",
         "perf-modeling/tools/run_calibration.py",
         "scripts/frost.py",
         "tests/aplic_msi_mutations.py",

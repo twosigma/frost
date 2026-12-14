@@ -241,6 +241,37 @@ UART_LINE_CHECK: dict[str, Any] = {
 # reaches every activity floor in both BRAM boots and in the DDR boot.
 FEFUZZ_SEEDS = (1, 4, 7, 11, 13, 19, 22, 23)
 
+
+def _service_capture(
+    app: str, mask: str, group: str, *, dma: bool = False
+) -> CocotbRunConfig:
+    """Keep each service mask in its own BRAM image with a single checked run."""
+    macro = app.upper()
+    return CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name=app,
+        description=f"BRAM service capture for {group} ({app} mask 0x{mask})",
+        include_in_pytest=False,
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+        required_cases=("test_real_program",),
+        verilator_extra_args=(
+            "-GPERF_COUNTERS=1",
+            "-GL1_CACHE_BYTES=16384",
+            "-GL2_CACHE_BYTES=262144",
+            "-GDDR_MODEL_BYTES=268435456",
+        ),
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "bram"),
+            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
+            ("FROST_CAPTURE_REQUIRE_DMA", str(int(dma))),
+            ("EXTRA_CFLAGS", f"-D{macro}_SHIFT=3 -D{macro}_KERNELS=0x{mask}"),
+            ("COCOTB_MAX_CYCLES", "120000000"),
+        ),
+    )
+
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -940,207 +971,33 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         include_in_pytest=False,
     ),
-    "copy_pair_main_pairs": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="copy_pair",
-        description="Opt-in memory capture: copy_pair pairs",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x007"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "copy_pair_main_pairs": _service_capture(
+        "copy_pair", "007", "clean and dirty pairs"
     ),
-    "copy_pair_main_steady": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="copy_pair",
-        description="Opt-in memory capture: copy_pair steady",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x018"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "copy_pair_main_steady": _service_capture(
+        "copy_pair", "018", "steady and offset streams"
     ),
-    "copy_pair_main_chases": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="copy_pair",
-        description="Opt-in memory capture: copy_pair chases",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x020"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "copy_pair_main_chases": _service_capture("copy_pair", "020", "L2 and DDR chases"),
+    "copy_pair_main_dma_cont": _service_capture(
+        "copy_pair", "040", "continuous DMA", dma=True
     ),
-    "copy_pair_main_dma_cont": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="copy_pair",
-        description="Opt-in memory capture: copy_pair dma_cont",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("FROST_CAPTURE_REQUIRE_DMA", "1"),
-            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x040"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "copy_pair_main_dma_periodic": _service_capture(
+        "copy_pair", "080", "timer-driven DMA", dma=True
     ),
-    "copy_pair_main_dma_periodic": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="copy_pair",
-        description="Opt-in memory capture: copy_pair dma_periodic",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("FROST_CAPTURE_REQUIRE_DMA", "1"),
-            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x080"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "copy_pair_main_strides": _service_capture(
+        "copy_pair", "100", "16- and 32-byte strides"
     ),
-    "copy_pair_main_strides": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="copy_pair",
-        description="Opt-in memory capture: copy_pair strides",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("EXTRA_CFLAGS", "-DCOPY_PAIR_SHIFT=3 -DCOPY_PAIR_KERNELS=0x100"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "dram_timing_main_chases": _service_capture(
+        "dram_timing", "003", "clean and dirty DDR chases"
     ),
-    "dram_timing_main_chases": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="dram_timing",
-        description="Opt-in memory capture: dram_timing chases",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x003"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "dram_timing_main_rows": _service_capture(
+        "dram_timing", "00c", "row hits and conflicts"
     ),
-    "dram_timing_main_rows": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="dram_timing",
-        description="Opt-in memory capture: dram_timing rows",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x00c"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "dram_timing_main_refresh": _service_capture(
+        "dram_timing", "010", "refresh samples"
     ),
-    "dram_timing_main_refresh": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="dram_timing",
-        description="Opt-in memory capture: dram_timing refresh",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x010"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
-    ),
-    "dram_timing_main_banks": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="dram_timing",
-        description="Opt-in memory capture: dram_timing banks",
-        include_in_pytest=False,
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-        verilator_extra_args=(
-            "-GPERF_COUNTERS=1",
-            "-GL1_CACHE_BYTES=16384",
-            "-GL2_CACHE_BYTES=262144",
-            "-GDDR_MODEL_BYTES=268435456",
-        ),
-        extra_env=(
-            ("FROST_CAPTURE_SERVICE_CHECK", "1"),
-            ("EXTRA_CFLAGS", "-DDRAM_TIMING_SHIFT=3 -DDRAM_TIMING_KERNELS=0x020"),
-            ("COCOTB_MAX_CYCLES", "120000000"),
-        ),
+    "dram_timing_main_banks": _service_capture(
+        "dram_timing", "020", "one and seven banks"
     ),
     "ddr_bench": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",

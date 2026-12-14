@@ -17,8 +17,10 @@
 from collections import Counter
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
+from typing import Any
 
 import pytest
 
@@ -34,12 +36,9 @@ from test_run_cocotb import TEST_REGISTRY
 # neither a new variant nor an inherited include_in_pytest=False opts itself out.
 LOCAL = {
     "Long board-scale benchmarks and stress sweeps": """
-        amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
-        copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs
-        copy_pair_main_steady copy_pair_main_strides ddr_mlp_test_full_cache
-        dram_timing_main_banks dram_timing_main_chases dram_timing_main_refresh
-        dram_timing_main_rows full_line_test_board l2_capacity_chase l2_slots_16x4
-        l2_slots_8x2 mmu_reach mmu_resident node_reuse_dup_test node_reuse_test_board
+        amo_irq_torture amo_irq_torture_jitter ddr_mlp_test_full_cache
+        full_line_test_board l2_capacity_chase l2_slots_16x4 l2_slots_8x2
+        mmu_reach mmu_resident node_reuse_dup_test node_reuse_test_board
         store_fill_bench_board tick_torture
     """.split(),
     "Performance instrumentation, parameter sweeps and debug reproducers": """
@@ -97,9 +96,8 @@ LOCAL = {
 }
 
 
-def test_registry_owners() -> None:
-    """Each registry key has a CI owner or an explicit local reason."""
-    jobs = workflow_jobs()
+def _assert_registry_owners(jobs: dict[str, Any]) -> None:
+    """Require the union of the workflow lanes and local exceptions."""
     ordinary = [
         name
         for row in expand_matrix(job_matrix(coverage_only=False))
@@ -121,16 +119,56 @@ def test_registry_owners() -> None:
     }
     assert set(ordinary) & set(boundary) == overlap
     assert "test-testrig" in jobs
+    capture_job = jobs["test-service-captures"]
+    rows = expand_matrix(capture_job["strategy"]["matrix"])
+    captures = [row["case"] for row in rows]
+    assert capture_job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
+    assert all(row["timeout_minutes"] > 0 for row in rows)
+    (capture_step,) = (
+        step
+        for step in capture_job["steps"]
+        if step.get("name") == "Run and validate the capture"
+    )
+    assert capture_step["env"]["CASE"] == "${{ matrix.case }}"
+    assert 'cocotb "$CASE"' in capture_step["run"]
+    assert '--service-case "$CASE" --check-gates' in capture_step["run"]
+    assert capture_job["strategy"]["max-parallel"] == 2
     owners = Counter(
         [
             *ordinary,
             *boundary,
+            *captures,
             "rvfi_dii",
             *NEGATIVE_PROBES,
             *(key for group in LOCAL.values() for key in group),
         ]
     )
-    assert owners == Counter(TEST_REGISTRY.keys()) + Counter(overlap)
+    expected = Counter(TEST_REGISTRY.keys()) + Counter(overlap)
+    assert owners == expected, (
+        f"missing {dict(expected - owners)}, extra {dict(owners - expected)}"
+    )
+
+
+def test_registry_owners() -> None:
+    """Each registry key has a CI owner or an explicit local reason."""
+    _assert_registry_owners(workflow_jobs())
+
+
+@pytest.mark.parametrize("change", ["drop", "double"])
+def test_capture_selection_control(change: str) -> None:
+    """Reject a missing or a double-selected capture with its specific key."""
+    jobs = workflow_jobs()
+    rows = jobs["test-service-captures"]["strategy"]["matrix"]["include"]
+    key = "copy_pair_main_steady"
+    (row,) = (row for row in rows if row["case"] == key)
+    if change == "drop":
+        rows.remove(row)
+        expected = f"missing {{{key!r}: 1}}, extra {{}}"
+    else:
+        rows.append(row)
+        expected = f"missing {{}}, extra {{{key!r}: 1}}"
+    with pytest.raises(AssertionError, match=re.escape(expected)):
+        _assert_registry_owners(jobs)
 
 
 @pytest.mark.parametrize("toggle", [False, True])
