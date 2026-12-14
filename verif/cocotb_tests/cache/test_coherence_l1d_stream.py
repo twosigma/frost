@@ -4987,6 +4987,41 @@ async def waiting_miss_continuous_alias_holds(dut: Any) -> None:
             assert x_resp_offset is not None and x_resp_offset < 512 + 512
 
 
+class AtomicDrain(ReadOrder):
+    """Sample the first miss decision and endpoint capture of load slot 0."""
+
+    def __init__(self, dut: Any, waiting: str) -> None:
+        """Track the waiting AMO or SC alongside the registered drain."""
+        super().__init__(dut)
+        self.waiting = waiting
+        self.decision: tuple[int, tuple[int, int, int]] | None = None
+        self.acquire: tuple[int, int, int, int, int] | None = None
+
+    def drain_state(self) -> tuple[int, int, int]:
+        """Return the waiting request, registered drain and effective load block."""
+        return self.get(self.waiting), self.get("drain_q"), self.get("load_block")
+
+    async def tick(self, count: int = 1) -> None:
+        """Include edges inside the grant and release helpers."""
+        for _ in range(count):
+            if not self.get("i_rst") and self.get("selected_read_q") == 0:
+                if self.decision is None and self.get("read_miss"):
+                    self.decision = self.cycles, self.drain_state()
+                if (
+                    self.decision is not None
+                    and self.acquire is None
+                    and self.get("phase_q") == 3  # Acquire
+                    and self.get("operation_q") == 0  # ReadOp
+                    and self.get("ep_accept")
+                ):
+                    self.acquire = (
+                        self.cycles,
+                        self.get("ep_accept"),
+                        *self.drain_state(),
+                    )
+            await super().tick()
+
+
 @cocotb.test(skip=_STREAM_ENDPOINTS < 2)
 async def amo_waiting_before_load_acquire(dut: Any) -> None:
     """Sweep ReadAMO allocation across an ordinary load's LookupWait miss decision."""
@@ -4997,7 +5032,7 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
     new_b_val = 0xFEDCBA9876543210
 
     for amo_delay in (2, 3, 4):
-        b = ReadOrder(dut)
+        b = AtomicDrain(dut, "amo_waiting")
         await b.reset()
         await b.set(
             i_read_ready=1,
@@ -5013,9 +5048,6 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
         # Issue ordinary cold load A on ID 0, then ReadAMO B on ID 1 at issue + amo_delay.
         issue_cycle = b.cycles
         await b.issue(0, a_addr)
-        t_decision: int | None = None
-        decision_state: tuple[int, int, int] | None = None
-        acquire_state: tuple[int, int, int, int, int] | None = None
         u_done_cycle: dict[int, int] = {}
         handled: set[int] = set()
         amo_write_sent = False
@@ -5032,38 +5064,6 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
                     i_address=b_addr,
                 )
                 amo_driven = True
-
-            phase = b.get("phase_q")
-            op = b.get("operation_q")
-            if (
-                t_decision is None
-                and phase == 2  # LookupWait
-                and op == 0  # ReadOp
-                and b.get("array_valid")
-                and b.get("selected_read_q") == 0
-                and not b.get("array_hit")
-            ):
-                t_decision = b.cycles
-                decision_state = (
-                    b.get("amo_waiting"),
-                    b.get("drain_q"),
-                    b.get("load_block"),
-                )
-            if (
-                t_decision is not None
-                and acquire_state is None
-                and phase == 3  # Acquire
-                and op == 0  # ReadOp
-                and b.get("selected_read_q") == 0
-                and b.get("ep_accept")
-            ):
-                acquire_state = (
-                    b.cycles,
-                    b.get("ep_accept"),
-                    b.get("amo_waiting"),
-                    b.get("drain_q"),
-                    b.get("load_block"),
-                )
 
             if amo_driven and b.get("i_read_valid"):
                 await b.tick()
@@ -5126,7 +5126,9 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
                 f"reqs={b.requests} resps={b.responses}"
             )
 
-        assert t_decision is not None and decision_state is not None
+        assert b.decision is not None
+        t_decision, decision_state = b.decision
+        acquire_state = b.acquire
         assert b.cycles - t_decision <= 512
         assert len(b.requests) == 2
         assert sorted(b.responses) == sorted(
@@ -5175,6 +5177,87 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
             assert decision_state[0] == 1
         else:
             assert decision_state == (0, 0, 0) and first_req[0] == 0
+
+
+@cocotb.test(skip=_STREAM_ENDPOINTS < 2)
+async def sc_waiting_before_load_acquire(dut: Any) -> None:
+    """Present SC one cycle before, on and one cycle after a cold load's miss decision."""
+    a_addr = 0x80000000
+    b_addr = 0x80000100
+    new_b_val = 0xFEDCBA9876543210
+
+    for sc_delay in (3, 4, 5):
+        b = AtomicDrain(dut, "i_sc_valid")
+        await b.reset()
+        await b.set(
+            i_read_ready=1,
+            i_w_ready=1,
+            i_reservation_valid=1,
+            i_reservation_addr=b_addr,
+            i_reservation_size=3,
+        )
+        for addr in (a_addr, b_addr):
+            pattern = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, pattern, 0xFFFFFFFF)
+            b.write(addr, pattern, 0xFFFFFFFF, home=True)
+
+        issue_cycle = b.cycles
+        await b.issue(0, a_addr)
+        await b.tick(sc_delay - 1)
+        await b.set(i_sc_valid=1, i_sc_address=b_addr, i_sc_size=3, i_sc_tag=7)
+        await b.wait("o_sc_ready")
+        await b.tick()
+        await b.set(i_sc_valid=0)
+
+        # Only an SC already visible in drain_q at LookupWait goes first.
+        sc_index = 0 if sc_delay == 3 else 1
+        for index in (0, 1):
+            await b.requests_at_least(index + 1)
+            ep, req = b.requests[index]
+            if index == sc_index:
+                assert ep == 0 and req[0] == 4 and req[2] == b_addr
+                await b.finish_atomic(index, sc=True)
+                b.write(b_addr, new_b_val, 0xFF)
+            else:
+                assert ep != 0 and req[0] == 0 and req[2] == a_addr
+                await b.send_grant(index)
+                await b.complete(index)
+            assert len(b.requests) == index + 1
+            if index == 0:
+                first_release = b.cycles
+
+        assert b.decision is not None and b.acquire is not None
+        decision, state = b.decision
+        capture, mask, sc, drain, blocked = b.acquire
+        assert decision == issue_cycle + 4
+        assert mask == 1 << b.requests[1 - sc_index][0]
+        if sc_delay == 3:
+            assert state == (1, 1, 1)
+            assert capture > first_release and (sc, drain, blocked) == (0, 0, 0)
+        else:
+            # The decision commits this load. The registered block may rise
+            # on its capture edge, but the load must drain before the SC issues.
+            assert capture == decision + 1
+            if sc_delay == 4:
+                assert state == (1, 0, 0) and (sc, drain, blocked) == (1, 1, 1)
+            else:
+                assert state == (0, 0, 0) and (sc, drain, blocked) == (1, 0, 0)
+        assert b.cycles - decision <= 512
+        assert b.responses == [(0, b.word(a_addr), 0)]
+        assert b.sc_results == [(1, 0)]
+        await b.issue(2, b_addr)
+        await b.checked()
+        await b.quiet()
+        assert b.responses[-1] == (2, new_b_val, 0)
+        dut._log.info(
+            "SC_DRAIN delay=%d t=%d dec(sc,drain,blk)=%s acq=%s order=%s first_u=%d",
+            sc_delay,
+            decision,
+            state,
+            b.acquire,
+            [req[0] for _, req in b.requests],
+            first_release,
+        )
 
 
 @cocotb.test(skip=_STREAM_ENDPOINTS < 2)
@@ -5261,16 +5344,27 @@ async def sc_at_load_miss_decision(dut: Any) -> None:
         )
 
 
-async def _hold_zero_completion(b: ReadOrder, upper_addr: int) -> int:
-    """Keep C0 pending for a fixed interval after the upper access, then return U0."""
+async def _hold_zero_completion(b: ReadOrder, upper_addr: int, op_name: str) -> int:
+    """Check upper-sector admission before each stalled C0 edge, then release C0 and U0."""
     assert b.requests[0][0] == 0 and b.requests[0][1][0] == 10
     done = b.completion(0)
     for _ in range(64):
-        assert b.get("f_zero_open_q") & 1 and b.get("o_c_valid") & 1
+        zero_open = b.get("f_zero_open_q")
+        assert zero_open & 1 and b.get("o_c_valid") & 1
         assert not b.get("i_c_ready") & 1 and b.completion(0) == done
+        # Sample before the RTL assertion on the accepting edge. The request
+        # uses the whole sector even when the lookup has a byte offset.
         req_accept = b.get("ep_request_valid") & b.get("ep_request_ready")
-        if req_accept and b.get("lookup_addr_q") == upper_addr:
-            raise ReadOrderError(f"Upper sector accepted on {req_accept:#x} before C0")
+        lookup_addr = b.get("lookup_addr_q")
+        if req_accept and lookup_addr >> 5 == upper_addr >> 5:
+            assert req_accept.bit_count() == 1 and not req_accept & 1, (
+                f"Unexpected endpoint mask {req_accept:#x} while C0 is held"
+            )
+            raise ReadOrderError(
+                f"{op_name}(X+32) accepted on ep {req_accept.bit_length() - 1} "
+                f"at cycle {b.cycles} while GetMZero(X) C0 waited: "
+                f"lookup_addr={lookup_addr:#x} f_zero_open={zero_open:#x}"
+            )
         await b.tick()
     cycle = b.cycles
     await b.release(0)
@@ -5410,6 +5504,7 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
                     handled.add(idx)
                     evictor_granted = True
                 elif upper_issued and req[2] == upper_addr and upper_req_idx is None:
+                    assert req[0] == 0 and ep != 0  # GetS
                     upper_req_idx = idx
                     upper_d_cycle = b.cycles
 
@@ -5427,7 +5522,9 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
                 await b.issue(1, upper_addr)
                 upper_issued = True
                 if hold_c0:
-                    c0_transfer_cycle = await _hold_zero_completion(b, upper_addr)
+                    c0_transfer_cycle = await _hold_zero_completion(
+                        b, upper_addr, "GetS"
+                    )
                 continue
 
             if upper_issued and upper_req_idx is not None:
@@ -5593,6 +5690,7 @@ async def upper_sector_store_before_zero_done(dut: Any) -> None:
                     handled.add(idx)
                     evictor_granted = True
                 elif upper_issued and req[2] == upper_addr and upper_req_idx is None:
+                    assert req[0] == 1  # GetM
                     upper_req_idx = idx
                     upper_d_cycle = b.cycles
 
@@ -5620,7 +5718,9 @@ async def upper_sector_store_before_zero_done(dut: Any) -> None:
                 await b.set(i_write_mask=0)
                 upper_issued = True
                 if hold_c0:
-                    c0_transfer_cycle = await _hold_zero_completion(b, upper_addr)
+                    c0_transfer_cycle = await _hold_zero_completion(
+                        b, upper_addr, "GetM"
+                    )
                 continue
 
             if upper_issued and upper_req_idx is not None:

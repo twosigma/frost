@@ -14,12 +14,11 @@
 
 """Full-line stores through the L1D and the home (see the cache README).
 
-Each test drives scalar stores the way the store queue launches them: on the
-cycle after the readiness they use, at the store queue's cadence, with
-i_write_more set while another committed store follows. A 64-byte block that
-the stores cover completely acquires with GetMZero and installs without a
-memory read; a partial block fills as before. Every test checks every byte's
-final value through the L1D and through the agent port.
+The store streams follow the store queue's cadence. They issue scalar stores
+one cycle after readiness and set i_write_more while another committed store
+follows. A fully covered 64-byte block acquires with GetMZero and installs
+without a memory read. Partial blocks still fill. The ordering tests exercise
+flushes and zero completions through the cluster harness.
 """
 
 import random
@@ -1045,15 +1044,15 @@ async def cbo_flush_two_reads_across_cut(dut: Any) -> None:
 
 
 class ZeroCArbCluster(FullCluster):
-    """Trace L1D C0 stalls, W/WA transfers, and requests through real home and C arbitration."""
+    """Trace L1D C0 stalls, arbiter contention, W/WA transfers, and requests."""
 
     def __init__(self, dut: Any) -> None:
         """Initialize per-channel cycle logs."""
         super().__init__(dut)
         self.c0_valid_cycles: list[int] = []
         self.c0_stall_cycles: list[int] = []
-        self.c0_competing_cycles: list[int] = []
         self.c0_fire_cycles: list[int] = []
+        self.comp_events: list[tuple[int, int | None, int, int]] = []
         self.puts: list[tuple[int, int]] = []
         self.was: list[tuple[int, int]] = []
         self.grants: list[tuple[int, int, int, int, int]] = []
@@ -1061,24 +1060,51 @@ class ZeroCArbCluster(FullCluster):
         self.line_resps: list[int] = []
         self.cmo_dones: list[int] = []
 
+    async def stage_agent_completion(self, address: int) -> int:
+        """Accept a DMA read grant and save its C payload for a later edge."""
+        q = pack((2, 2), (2, 3), (4, 13), (1, 0))
+        request = pack(
+            (4, 7),
+            (9, q),
+            (self.p, address),
+            (5, 0),
+            (3, 5),
+            (32, 0),
+            (1, 0),
+            (1, 0),
+            (1, 0),
+            (256, 0),
+        )
+        await self.set(i_agent_valid=1, i_agent_d=request, i_agent_g_ready=1)
+        await self.wait("o_agent_ready")
+        await self.tick()
+        await self.set(i_agent_valid=0)
+        await self.wait("o_agent_g_valid")
+        grant = unpack(self.get("o_agent_g"), (3, 9, 6, self.p, 256, 1))
+        assert grant[1] == q and grant[3] == address and not grant[5]
+        await self.tick()
+        await self.set(i_agent_g_ready=0, i_agent_u_ready=1)
+        return pack((9, q), (6, grant[2]), (self.p, address), (2, 0), (1, 0))
+
     async def tick(self, count: int = 1) -> None:
-        """Sample L1D C0, W, WA, G, read, line-client, and CMO events."""
+        """Sample L1D C0, 6-port C arbiter, W, WA, G, read, line-client, and CMO events."""
         for _ in range(count):
             if not self.get("i_rst"):
                 hart = self.dut.hart
                 c_valid = int(hart.o_c_valid.value)
                 c_ready = int(hart.i_c_ready.value)
+                comp_valid = int(self.dut.completions.i_valid.value)
+                comp_ready = int(self.dut.completions.o_ready.value)
+                if comp_valid:
+                    # With a link stage, every L1D endpoint uses home port 0.
+                    # Identify the zero completion by address at that arbiter.
+                    addr = None
+                    if comp_valid & 1:
+                        c0 = self.get("hart_c") & ((1 << (self.p + 18)) - 1)
+                        addr = unpack(c0, (9, 6, self.p, 2, 1))[2]
+                    self.comp_events.append((self.cycle, addr, comp_valid, comp_ready))
                 if c_valid & 1:
                     self.c0_valid_cycles.append(self.cycle)
-                    if c_valid >> 1 or any(
-                        self.get(name)
-                        for name in (
-                            "cmo_c_valid",
-                            "home_line_c_valid",
-                            "i_agent_c_valid",
-                        )
-                    ):
-                        self.c0_competing_cycles.append(self.cycle)
                     if c_ready & 1:
                         self.c0_fire_cycles.append(self.cycle)
                     else:
@@ -1110,7 +1136,14 @@ class ZeroCArbCluster(FullCluster):
 
 @cocotb.test(skip=not _PRESSURE_L1D)
 async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
-    """Check upper-sector eviction and reload through the cluster harness and home."""
+    """Check GetMZero completion, upper-sector eviction and reload under C contention.
+
+    The pressure harness has a 128-byte 1-way L1D, three endpoints and a
+    six-port home C arbiter. This replay cannot establish reachability on the
+    shipped 4-way hart with eight endpoints and 13-port and 4-port C arbiters.
+    At home, coherence_home_completions serializes later requests for the
+    same block behind GetMZero.
+    """
     x = 0x80000000
     upper = x + 32
     evictor = x + 160  # Same set 1 as x+32 in 128B 1-way L1D, distinct home line.
@@ -1119,16 +1152,31 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
     line_addr = 0x80001240
     agent_addr = 0x80001340
 
-    # The extra requests can complete after C0. Count simultaneous offers
-    # separately from the six-port arbiter's own selection cycle.
-    for extra_traffic in (False, True):
+    for contend_c in (False, True):
         b = ZeroCArbCluster(dut)
         await b.reset()
         await b.set(i_read_ready=1)
         for addr in (x, x + 128, load2_addr, cmo_addr, line_addr, agent_addr):
             b.preload(addr, 0x10 + ((addr >> 5) & 0xFF))
 
-        # Wait until cbo.zero(X) is accepted, then issue evictor load X+160 on ep1.
+        pending_agent_c = None
+        agent_c_done = not contend_c
+        agent_u_done = not contend_c
+        if contend_c:
+            pending_agent_c = await b.stage_agent_completion(agent_addr)
+            # Start the line-client read before cbo.zero(X) to overlap completions.
+            await b.set(
+                i_line_req_valid=1,
+                i_line_req_write=0,
+                i_line_req_addr=line_addr,
+                i_line_req_id=0,
+            )
+            await b.wait("o_line_req_ready")
+            await b.tick()
+            await b.set(i_line_req_valid=0)
+            await b.tick(2)
+
+        # Wait until cbo.zero(X) is accepted, then issue evictor load X+160.
         await b.wait("o_store_ready")
         await b.tick()
         await b.set(
@@ -1150,7 +1198,7 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
         else:
             raise AssertionError(f"No GetMZero(X) emitted: {b.requests}")
 
-        # Issue same-set evictor load X+160 on slot 0 (maps to ep1) immediately.
+        # Issue same-set evictor load X+160 on slot 0 immediately.
         await b.set(
             i_read_valid=1,
             i_read_id=0,
@@ -1161,82 +1209,45 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
         await b.tick()
         await b.set(i_read_valid=0)
 
-        agent_q = pack((2, 2), (2, 3), (4, 13), (1, 0))
-        agent_req = pack(
-            (4, 7),
-            (9, agent_q),
-            (b.p, agent_addr),
-            (5, 0),
-            (3, 5),
-            (32, 0),
-            (1, 0),
-            (1, 0),
-            (1, 0),
-            (256, 0),
-        )
-        send_load2 = extra_traffic
-        send_cmo = extra_traffic
-        send_line = extra_traffic
-        send_agent = extra_traffic
-        agent_c_done = not extra_traffic
-        agent_u_done = not extra_traffic
-        upper_issued = False
-
-        if send_load2:
-            for _ in range(32):
-                if (
-                    b.cycle
-                    >= next(c for c, _, op, a, _ in b.requests if op == 10 and a == x)
-                    + 16
-                ):
-                    break
-                await b.tick()
+        if contend_c:
+            # The second load and CMO start on the cycle after the evictor.
             await b.set(
                 i_read_valid=1,
                 i_read_id=1,
                 i_read_kind=0,
                 i_read_size=3,
                 i_address=load2_addr,
+                i_cmo_valid=1,
+                i_cmo_kind=0,
+                i_cmo_addr=cmo_addr,
             )
-            await b.tick()
-            await b.set(i_read_valid=0)
 
-        pending_agent_c = 0
+        upper_issued = False
         for _ in range(512):
-            if send_cmo:
-                await b.set(i_cmo_valid=1, i_cmo_kind=0, i_cmo_addr=cmo_addr)
-            if send_line:
-                await b.set(
-                    i_line_req_valid=1,
-                    i_line_req_write=0,
-                    i_line_req_addr=line_addr,
-                    i_line_req_id=0,
-                )
-            if send_agent:
-                await b.set(i_agent_valid=1, i_agent_d=agent_req)
-            if extra_traffic:
-                await b.set(i_agent_g_ready=1, i_agent_u_ready=1)
+            if pending_agent_c is not None:
+                # Offer the agent C one selection cycle before C0 reaches home.
+                # With one link stage C0 enters the link on that edge.
+                valid = int(dut.hart.o_c_valid.value) & 1
+                if b.get("LINK_STAGES"):
+                    due = valid and int(dut.hart.i_c_ready.value) & 1
+                else:
+                    due = int(dut.hart.done_q.value) and not valid
+                if due:
+                    await b.set(i_agent_c_valid=1, i_agent_c=pending_agent_c)
+                    pending_agent_c = None
 
-            cmo_ack = send_cmo and bool(b.get("o_cmo_ready"))
-            line_ack = send_line and bool(b.get("o_line_req_ready"))
-            agent_ack = send_agent and bool(b.get("o_agent_ready"))
-            agent_g_ack = extra_traffic and bool(b.get("o_agent_g_valid"))
+            cmo_ack = b.get("i_cmo_valid") and b.get("o_cmo_ready")
             agent_c_ack = bool(b.get("i_agent_c_valid")) and bool(
                 b.get("o_agent_c_ready")
             )
-            agent_u_ack = extra_traffic and bool(b.get("o_agent_u_valid"))
-            if agent_g_ack:
-                g_fields = unpack(b.get("o_agent_g"), (3, 9, 6, b.p, 256, 1))
-                pending_agent_c = pack(
-                    (9, g_fields[1]),
-                    (6, g_fields[2]),
-                    (b.p, agent_addr),
-                    (2, 0),
-                    (1, 0),
-                )
+            agent_u_ack = contend_c and bool(b.get("o_agent_u_valid"))
 
             # Issue load to X+32 as soon as PutM(X+32) is emitted.
-            if not upper_issued and any(addr == upper for _, addr in b.puts):
+            if (
+                not upper_issued
+                and not b.get("i_read_valid")
+                and any(addr == upper for _, addr in b.puts)
+            ):
                 await b.set(
                     i_read_valid=1,
                     i_read_id=2,
@@ -1244,34 +1255,23 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
                     i_read_size=3,
                     i_address=upper,
                 )
-                upper_read_ack = True
-            else:
-                upper_read_ack = False
+                upper_issued = True
 
             await b.tick()
 
+            if b.get("i_read_valid"):
+                await b.set(i_read_valid=0)
             if cmo_ack:
-                send_cmo = False
                 await b.set(i_cmo_valid=0)
-            if line_ack:
-                send_line = False
-                await b.set(i_line_req_valid=0)
-            if agent_ack:
-                send_agent = False
-                await b.set(i_agent_valid=0)
-            if agent_g_ack:
-                await b.set(i_agent_c_valid=1, i_agent_c=pending_agent_c)
             if agent_c_ack:
                 await b.set(i_agent_c_valid=0)
                 agent_c_done = True
             if agent_u_ack:
                 agent_u_done = True
-            if upper_read_ack:
-                await b.set(i_read_valid=0)
-                upper_issued = True
 
             if (
                 upper_issued
+                and not b.get("i_cmo_valid")
                 and agent_c_done
                 and agent_u_done
                 and any(slot == 2 for _, slot, _, _ in b.read_results)
@@ -1283,7 +1283,7 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
                 break
         else:
             raise AssertionError(
-                f"extra_traffic={extra_traffic}: did not finish: reqs={b.requests} "
+                f"contend_c={contend_c}: did not finish: reqs={b.requests} "
                 f"puts={b.puts} was={b.was} c0_fire={b.c0_fire_cycles} "
                 f"res={b.read_results}"
             )
@@ -1302,16 +1302,28 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
         assert not upper_ds or c0_fire < upper_ds[0], (
             f"X+32 D={upper_ds} preceded C0 fire={c0_fire}"
         )
+        zero_c = [(c, v, r) for c, addr, v, r in b.comp_events if addr == x]
+        assert sum(r & 1 for _, _, r in zero_c) == 1, b.comp_events
+        stalls = [(c, v, r) for c, v, r in zero_c if not r & 1]
+        other_beats = [(c, v & r) for c, v, r in stalls if v & r & ~1]
+        if contend_c:
+            # The arbiter takes one selection cycle even with C0 alone.
+            assert other_beats and len(stalls) > 1, (
+                f"GetMZero C0 did not stall behind another C transfer: {b.comp_events}"
+            )
         dut._log.info(
-            "ZERO_UPPER_REPLAY extra_traffic=%d getmzero_d=%d c0_valid=%d..%d "
-            "c0_stalls=%d c0_competing=%s c0_fire=%d putm_x32=%d wa_x32=%d upper_d=%s",
-            int(extra_traffic),
+            "ZERO_UPPER_REPLAY contend_c=%d getmzero_d=%d c0_valid=%d..%d "
+            "c0_stalls=%d c0_fire=%d home_c0_stalls=%d home_c0=%s other_beats=%s "
+            "putm_x32=%d wa_x32=%d upper_d=%s",
+            int(contend_c),
             getmzero_d,
             b.c0_valid_cycles[0],
             b.c0_valid_cycles[-1],
             len(b.c0_stall_cycles),
-            b.c0_competing_cycles,
             c0_fire,
+            len(stalls),
+            [(c, hex(v), hex(r)) for c, v, r in zero_c],
+            other_beats,
             putm_x32,
             wa_x32,
             upper_ds,
