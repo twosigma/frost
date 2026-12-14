@@ -1,0 +1,5 @@
+{
+  "local-probe-launch-smt": {
+    "description": "Wall time for each depth-12 load_queue:bmc_probe_launch negative control run individually with the word-level Boolector model in frost:toolchain-linux on 2026-12-11 at fc9fbd68d. Includes fixture staging and the step-5 counterexample trace."
+  }
+}
