@@ -222,7 +222,7 @@ class ModuleSource:
         namespace = {"__builtins__": builtins, **(constructors or {})}
         try:
             code = compile(ast.Expression(node.value), str(self.path), "eval")
-            return eval(code, namespace)  # noqa: S307
+            return eval(code, namespace)
         except Exception as error:
             raise ReuseKeyError(f"{self.path.name}: {name} is not a literal") from error
 
