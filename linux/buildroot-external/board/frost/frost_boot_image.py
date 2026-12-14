@@ -16,7 +16,7 @@
 
 """Pack OpenSBI, an S-mode payload, a DTB, and an optional initramfs for FROST.
 
-The low-BRAM shim sets a0 to hart 0 and a1 to the DTB address, then jumps to
+The low-BRAM shim consumes a fresh-load marker, sets a0 to hart 0 and a1 to the DTB address, then jumps to
 fw_jump, built to pass a1 through. DDR offsets from 0x8000_0000 are:
 
   +0          OpenSBI fw_jump.bin (FW_TEXT_START), at most FW_MAX_BYTES
@@ -27,7 +27,8 @@ fw_jump, built to pass a1 through. DDR offsets from 0x8000_0000 are:
   D = align_up(max(16 MiB, 2 MiB + footprint), 2 MiB)
 
 The footprint is the Image header's image_size (including bss), or the raw
-payload's length. With STRICT_KERNEL_RWX, Linux reserves through the next
+payload's length unless --payload-footprint specifies a larger runtime span.
+With STRICT_KERNEL_RWX, Linux reserves through the next
 2 MiB boundary and rejects an overlapping initramfs. The 16 MiB floor preserves
 the layout for payloads up to 14 MiB. The DTB slot and initramfs must fit inside
 --mem-size (default 64 MiB). One Layout supplies every output address.
@@ -233,14 +234,14 @@ def payload_footprint(payload: bytes) -> int:
     """Return the payload's size in memory.
 
     A Linux Image occupies its header's image_size (text plus bss); a raw
-    payload occupies its length.
+    payload defaults to its length. The caller can increase this bound with
+    --payload-footprint to account for non-file-backed runtime state.
     """
     image_size = linux_image_size(payload)
     if image_size is None:
         return len(payload)
-    assert image_size >= len(payload), (
-        "Linux Image header image_size below the file size"
-    )
+    if image_size < len(payload):
+        raise ValueError("Linux Image header image_size below the file size")
     return image_size
 
 
@@ -684,23 +685,100 @@ def _walk_fdt_properties(dtb: bytes):
             raise ValueError(f"unknown FDT token 0x{token:08x} in DTB")
 
 
+def dtb_memory_size(dtb: bytes, limit: int) -> int:
+    """Validate the single contiguous FROST DDR bank and return its usable size."""
+    nodes: dict[tuple[str, ...], dict[str, bytes]] = {}
+    for path, name, value in _walk_fdt_properties(dtb):
+        props = nodes.setdefault(tuple(path), {})
+        if name in props:
+            raise ValueError(f"duplicate DTB property {name}")
+        props[name] = value
+
+    # The firmware layout reserves the pinned one-hart OpenSBI defaults.
+    # An arbitrary heap override can grow past the fixed S-mode entry.
+    for props in nodes.values():
+        if "heap-size" in props and b"opensbi,config" in props.get(
+            "compatible", b""
+        ).split(b"\0"):
+            raise ValueError("unsupported OpenSBI heap-size override in DTB")
+
+    banks = [
+        props
+        for path, props in nodes.items()
+        if len(path) == 2
+        and (
+            path[1].split("@")[0] == "memory" or props.get("device_type") == b"memory\0"
+        )
+    ]
+    if (
+        len(banks) != 1
+        or banks[0].get("device_type") != b"memory\0"
+        or banks[0].get("status", b"okay\0") not in (b"ok\0", b"okay\0")
+    ):
+        raise ValueError("DTB must describe one enabled memory bank")
+    root = nodes.get(("",), {})
+    address_cells = int.from_bytes(root.get("#address-cells", b"\x02"), "big")
+    size_cells = int.from_bytes(root.get("#size-cells", b"\x01"), "big")
+    reg = banks[0].get("reg", b"")
+    if (
+        address_cells not in (1, 2)
+        or size_cells not in (1, 2)
+        or len(reg) != 4 * (address_cells + size_cells)
+    ):
+        raise ValueError("DTB memory reg must describe one address/size pair")
+    base = int.from_bytes(reg[: 4 * address_cells], "big")
+    size = int.from_bytes(reg[4 * address_cells :], "big")
+    if base != DDR_BASE or not 0 < size <= limit:
+        raise ValueError(
+            f"DTB memory {base:#x}+{size:#x} outside DDR {DDR_BASE:#x}+{limit:#x}"
+        )
+    initrd = fdt_chosen_initrd_range(dtb)
+    if initrd is not None and not base <= initrd[0] < initrd[1] <= base + size:
+        raise ValueError("DTB initrd range outside memory bank")
+    return size
+
+
+def check_prebuilt_memory(path: Path, dtb: bytes, limit: int) -> None:
+    """Check the preloaded words and initrd against the embedded memory bank."""
+    size = dtb_memory_size(dtb, limit)
+    # The JTAG .txt image is dense. Verilog .mem offsets count
+    # 32-bit words, with gaps between firmware, payload, DTB and optional initrd.
+    offset = 0
+    end = 0
+    with path.open(encoding="ascii") as stream:
+        for line in stream:
+            if line.startswith("@"):
+                offset = int(line[1:], 16) * 4
+                if offset < end:
+                    raise ValueError(f"{path}: overlapping preloaded regions")
+            elif words := line.split():
+                offset += 4 * len(words)
+                end = offset
+    if end > size:
+        raise ValueError(f"{path}: preloaded image exceeds the DTB memory bank")
+    initrd = fdt_chosen_initrd_range(dtb)
+    if initrd and ((initrd[1] - DDR_BASE + 3) & ~3) != end:
+        raise ValueError(f"{path}: preloaded image disagrees with the DTB initrd end")
+
+
 def fdt_chosen_initrd_range(dtb: bytes) -> tuple[int, int] | None:
     """Return ``(start, end)`` from ``/chosen`` initrd properties, or None.
 
     Validates the FDT header and bounds before walking the structure block.
     """
-    start_val: int | None = None
-    end_val: int | None = None
+    bounds: dict[str, int] = {}
     for path, prop_name, value in _walk_fdt_properties(dtb):
         if path == ["", "chosen"]:
-            if prop_name == "linux,initrd-start":
-                start_val = _fdt_uint(value)
-            elif prop_name == "linux,initrd-end":
-                end_val = _fdt_uint(value)
-
-    if start_val is not None and end_val is not None:
-        return start_val, end_val
-    return None
+            if prop_name in ("linux,initrd-start", "linux,initrd-end"):
+                bound = _fdt_uint(value)
+                if bound is None or prop_name in bounds:
+                    raise ValueError("invalid DTB linux,initrd range")
+                bounds[prop_name] = bound
+    if not bounds:
+        return None
+    if len(bounds) != 2:
+        raise ValueError("incomplete DTB linux,initrd range")
+    return bounds["linux,initrd-start"], bounds["linux,initrd-end"]
 
 
 def _split_isa_tokens(isa: str) -> list[str]:
@@ -770,10 +848,10 @@ def load_dtb(
     """Load and validate a supplied compiled DTB and write ``frost.dtb`` in ``out_dir``."""
     dtb = dtb_path.read_bytes()
     chosen_initrd = fdt_chosen_initrd_range(dtb)
-    if initrd_range is not None and chosen_initrd != initrd_range:
+    if chosen_initrd != initrd_range:
         raise ValueError(
             f"{dtb_path}: /chosen linux,initrd range {chosen_initrd} does not match "
-            f"packed initrd range (0x{initrd_range[0]:x}, 0x{initrd_range[1]:x})"
+            f"packed initrd range {initrd_range}"
         )
     if expected_vlen is not None:
         verify_dtb_vlen(dtb, expected_vlen, source=str(dtb_path))
@@ -801,10 +879,33 @@ def build_shim(
     src = out_dir / "frost_boot_shim.S"
     src.write_text(
         ".section .text\n.globl _start\n_start:\n"
+        # BRAM stores survive SYSRESET and ndmreset. Consume this word in
+        # data BRAM before firmware can modify its in-place DDR image.
+        "    lla  t1, fresh_load\n"
+        "    lw   t2, 0(t1)\n"
+        "    beqz t2, reload_required\n"
+        "    sw   zero, 0(t1)\n"
+        "    fence rw, rw\n"
         "    li   a0, 0\n"  # boot hart id (FROST is single-hart)
         f"    li   a1, 0x{DDR_BASE + layout.dtb_offset:08x}\n"  # a1 = DTB physical address
         f"    li   t0, 0x{DDR_BASE + FW_OFFSET:08x}\n"  # OpenSBI fw_jump entry
         "    jr   t0\n"
+        "reload_required:\n"
+        "    li   t0, 0x40000000\n"
+        "    lla  t1, message\n"
+        "1:  lbu  t2, 0(t1)\n"
+        "    beqz t2, 3f\n"
+        "2:  lw   t3, 40(t0)\n"
+        "    andi t3, t3, 1\n"
+        "    beqz t3, 2b\n"
+        "    sb   t2, 0(t0)\n"
+        "    addi t1, t1, 1\n"
+        "    j    1b\n"
+        "3:  j    3b\n"
+        "    .balign 4\n"
+        "fresh_load: .word 1\n"
+        'message: .asciz "Reload BRAM and DDR\\n"\n'
+        "    .balign 4\n"
     )
     elf = out_dir / "shim.elf"
     binf = out_dir / "shim.bin"
@@ -829,33 +930,40 @@ def check_layout(
     mem_size: int = MEM_SIZE,
     board: str = "x3",
 ) -> None:
-    """Assert every region is ordered, fits its slot and ends inside memory.
+    """Check every region is ordered, fits its slot and ends inside memory.
 
     mem_size is the memory node's size, the bound for the DTB slot and the
     initramfs.
     """
-    assert len(firmware) <= FW_MAX_BYTES, (
-        f"firmware is 0x{len(firmware):x} bytes; the slot below the payload holds "
-        f"0x{FW_MAX_BYTES:x} plus OpenSBI's runtime regions"
-    )
-    assert PAYLOAD_OFFSET + layout.footprint <= layout.dtb_offset, (
-        f"payload footprint 0x{layout.footprint:x} at +0x{PAYLOAD_OFFSET:x} overruns "
-        f"the DTB slot at +0x{layout.dtb_offset:x}"
-    )
-    assert len(dtb) + DTB_GROWTH_BYTES <= DTB_SLOT_BYTES, (
-        f"DTB is 0x{len(dtb):x} bytes; the slot holds 0x{DTB_SLOT_BYTES:x} minus "
-        f"0x{DTB_GROWTH_BYTES:x} of fixup growth"
-    )
-    assert layout.dtb_offset + DTB_SLOT_BYTES <= mem_size, (
-        f"DTB slot at +0x{layout.dtb_offset:x}, above a payload footprint of "
-        f"0x{layout.footprint:x}, overruns the 0x{mem_size:x} memory node (its "
-        "size is --mem-size)"
-    )
-    if initrd is not None:
-        assert layout.initrd_offset + len(initrd) <= mem_size, (
-            f"initramfs 0x{len(initrd):x} bytes at +0x{layout.initrd_offset:x} "
-            f"overruns the 0x{mem_size:x} memory node (its size is --mem-size)"
+    if not firmware or not layout.footprint:
+        raise ValueError("firmware and payload must be nonempty")
+    if len(firmware) > FW_MAX_BYTES:
+        raise ValueError(
+            f"firmware is 0x{len(firmware):x} bytes; the slot below the payload holds "
+            f"0x{FW_MAX_BYTES:x} plus OpenSBI's runtime regions"
         )
+    if PAYLOAD_OFFSET + layout.footprint > layout.dtb_offset:
+        raise ValueError(
+            f"payload footprint 0x{layout.footprint:x} at +0x{PAYLOAD_OFFSET:x} overruns "
+            f"the DTB slot at +0x{layout.dtb_offset:x}"
+        )
+    if len(dtb) + DTB_GROWTH_BYTES > DTB_SLOT_BYTES:
+        raise ValueError(
+            f"DTB is 0x{len(dtb):x} bytes; the slot holds 0x{DTB_SLOT_BYTES:x} minus "
+            f"0x{DTB_GROWTH_BYTES:x} of fixup growth"
+        )
+    if layout.dtb_offset + DTB_SLOT_BYTES > mem_size:
+        raise ValueError(
+            f"DTB slot at +0x{layout.dtb_offset:x}, above a payload footprint of "
+            f"0x{layout.footprint:x}, overruns the 0x{mem_size:x} memory node (its "
+            "size is --mem-size)"
+        )
+    if initrd is not None:
+        if layout.initrd_offset + len(initrd) > mem_size:
+            raise ValueError(
+                f"initramfs 0x{len(initrd):x} bytes at +0x{layout.initrd_offset:x} "
+                f"overruns the 0x{mem_size:x} memory node (its size is --mem-size)"
+            )
 
 
 def write_images(
@@ -883,7 +991,8 @@ def write_images(
 
     dense: list[str] = []
     for offset, words in regions:
-        assert offset // 4 >= len(dense), "regions must not overlap"
+        if offset // 4 < len(dense):
+            raise ValueError("regions must not overlap")
         dense.extend(["00000000"] * (offset // 4 - len(dense)))
         dense.extend(words)
     (out_dir / "sw_ddr.txt").write_text("\n".join(dense) + "\n")
@@ -897,6 +1006,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--firmware", default=env("FROST_FIRMWARE"), help="fw_jump.bin")
     parser.add_argument(
         "--payload", default=env("FROST_IMAGE"), help="Linux Image or raw S-mode binary"
+    )
+    parser.add_argument(
+        "--payload-footprint",
+        type=lambda value: int(value, 0),
+        help="live payload bytes including BSS and stack, default to Image header or raw file size",
+    )
+    parser.add_argument(
+        "--firmware-footprint",
+        type=lambda value: int(value, 0),
+        help="live firmware bytes including BSS, per-hart regions and heap",
     )
     parser.add_argument(
         "--initrd", default=env("FROST_INITRD"), help="initramfs cpio (optional)"
@@ -993,7 +1112,20 @@ def main(argv: list[str] | None = None) -> int:
     firmware = Path(args.firmware).read_bytes()
     payload = Path(args.payload).read_bytes()
     initrd = Path(args.initrd).read_bytes() if args.initrd else None
-    layout = plan_layout(payload_footprint(payload))
+    footprint = payload_footprint(payload)
+    if args.payload_footprint is not None:
+        if args.payload_footprint < footprint:
+            raise ValueError("payload footprint below image size")
+        footprint = args.payload_footprint
+    if (
+        args.firmware_footprint is not None
+        and not len(firmware) <= args.firmware_footprint <= PAYLOAD_OFFSET
+    ):
+        raise ValueError(
+            "firmware footprint must include the binary and fit below the payload"
+        )
+    layout = plan_layout(footprint)
+    mem_size = args.mem_size
     initrd_range = None
     if initrd is not None:
         initrd_range = (
@@ -1007,6 +1139,7 @@ def main(argv: list[str] | None = None) -> int:
             initrd_range,
             expected_vlen=args.explicit_vlen,
         )
+        mem_size = dtb_memory_size(dtb, args.mem_size)
     else:
         dtb = compile_dtb(
             gen_dts(
@@ -1023,7 +1156,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir,
             args.dtc,
         )
-    check_layout(layout, firmware, dtb, initrd, args.mem_size)
+    check_layout(layout, firmware, dtb, initrd, mem_size)
     shim = build_shim(out_dir, layout, args.cross, args.shim_march, args.shim_mabi)
     dense_words = write_images(out_dir, layout, shim, firmware, payload, dtb, initrd)
 
@@ -1040,7 +1173,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(
         f"sw_ddr.txt: {dense_words} dense words (~{dense_words * 4 / 1e6:.1f} MB), "
-        f"timebase/uart-clk = {args.clk} Hz, memory 0x{args.mem_size:x} B; "
+        f"timebase/uart-clk = {args.clk} Hz, memory 0x{mem_size:x} B; "
         f"outputs in {out_dir}"
     )
     return 0

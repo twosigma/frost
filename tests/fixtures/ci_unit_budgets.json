@@ -114,6 +114,7 @@
     "coherence_home_equal": 111,
     "coherence_home_fast_tag": 112,
     "coherence_home_rowread": 114,
+    "coherence_home_service_counters": 120,
     "coherence_l1d": 33,
     "coherence_l1d_store_stream": 33,
     "coherence_l1d_stream_1": 32,
@@ -348,6 +349,7 @@
     "store_queue_axi": 23,
     "tage_history": 19,
     "tage_predictor": 19,
+
     "timer_compare_steps_3": 720,
     "tomasulo_b2b_wakeup": 28,
     "tomasulo_coherence": 154,
@@ -655,8 +657,9 @@
   },
   "shard_planned_seconds": {
     "Unit Tests A": 9776,
-    "Unit Tests B": 9648,
+    "Unit Tests B": 9733,
     "Unit Tests C": 8962,
+
     "Unit Tests D": 6064,
     "Unit Tests E": 8036
   },
@@ -693,7 +696,7 @@
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (142 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {

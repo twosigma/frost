@@ -46,8 +46,8 @@ from collections.abc import Iterable, Iterator, Mapping
 from xml.etree import ElementTree
 
 import pytest
-import cocotb
 
+from coverage_report import record_run
 from irq_latency_limits import stream_limit as irq_stream_limit
 
 from ci_sim_models import (
@@ -112,6 +112,8 @@ class CocotbRunConfig:
     # fails one that accesses the NIC's register window. FROST_NIC_MAC_CLOCKS
     # overrides this default.
     nic_mac_clocks: bool = True
+    # For filtered benches, require a passing XML result for each.
+    required_cases: tuple[str, ...] = ()
 
 
 # FROST_COVERAGE=1 builds simulations with line and branch coverage and the cover
@@ -406,7 +408,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="hello_world",
         include_in_pytest=False,
-        description="Power-on reset, stopped peers and the first two resumed CPU edges",
+        description="Power-on reset, stopped peers and staged fabric and CPU release",
         extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
         verilator_extra_args=("-GENABLE_CACHED_TIER=0", "-GMISALIGNED_HW=0"),
     ),
@@ -665,7 +667,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="dma_torture",
         nic_mac_clocks=False,
-        description=("DMA coherence with CPU caches and atomics"),
+        description="DMA interrupt replacement, overlapping copies, cache coherence and atomics",
     ),
     "dma_torture_1g": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1726,6 +1728,45 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for vlen in (128, 256, 512)
     },
+    "vec_cfg_recovery_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="vec_cfg_recovery_test",
+        nic_mac_clocks=False,
+        description="Slot 5 vector configuration across ROB wrap and wrong-path vsetvl recovery",
+        verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
+        extra_env=(("COCOTB_MAX_CYCLES", "10000"),),
+        rerun_after_reset=False,
+        include_in_pytest=False,
+    ),
+    **{
+        f"vec_crypto_irq_test_v{vlen}_grant_{op}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_crypto_irq_test",
+            nic_mac_clocks=False,
+            description=f"Interrupt {op} during slot 6 contention and register writeback at VLEN {vlen}",
+            verilator_extra_args=(
+                "-GVECTOR=1",
+                f"-GVLEN={vlen}",
+                "../verif/cocotb_tests/vector/crypto_irq.vlt",
+            ),
+            extra_env=(
+                ("COCOTB_MAX_CYCLES", "30000"),
+                ("EXTRA_CFLAGS", f"-DCRYPTO_IRQ_GRANT={f6}"),
+                ("FROST_CRYPTO_IRQ_GRANT", str(f6)),
+            ),
+            rerun_after_reset=False,
+            include_in_pytest=False,
+        )
+        for op, f6 in (
+            ("vsha2ms", 0x2D),
+            ("vsha2ch", 0x2E),
+            ("vsha2cl", 0x2F),
+            ("vghsh", 0x2C),
+        )
+        for vlen in (128, 256, 512)
+    },
     **{
         f"vec_crypto_irq_test_v{vlen}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
@@ -1867,7 +1908,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Translated strided, indexed and segment runs reusing page translations at "
                 f"VLEN {vlen}: page patterns, a 2 MiB leaf, an invalid-to-valid PTE retry, a "
                 "lost write permission, NC fallback and the canonical boundary, then timing"
-                + ("" if vlen == 256 else "; CLI-only")
+                + (" and Sv39 S-mode address edges" if vlen == 256 else "; CLI-only")
             ),
             verilator_extra_args=("--assert", "-GVECTOR=1", f"-GVLEN={vlen}"),
             rerun_after_reset=False,
@@ -1901,7 +1942,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Unit-stride, whole-register and mask vector loads and stores at VLEN 256: "
-            "geometry, masking, ordering, Zicbom/Zicboz, Sv39 and timer interrupts"
+            "geometry, masking, ordering, Zicbom/Zicboz, Sv39, timer interrupts and Bare address edges"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
     ),
@@ -2715,7 +2756,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), and reset"
+            "misaligned accesses and U pointer masking), absent trigger CSRs, and reset"
         ),
     ),
     "debug_fence_test": CocotbRunConfig(
@@ -2730,7 +2771,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_progbuf_btb",
         hdl_toplevel_module="frost",
         app_name="debug_target",
-        description="A program-buffer branch rewritten as an addi does not follow its BTB entry",
+        description=(
+            "Program-buffer branch rewrites with a delayed instruction fill and "
+            "a simultaneous slice write run each replacement once"
+        ),
+        verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
+    ),
+    "debug_progbuf": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_progbuf",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        description=(
+            "Abstract register transfers and autoexec, program-buffer breaks and "
+            "exceptions, Debug Mode WFI, virtual memory, and device ordering"
+        ),
+        verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
     "debug_openocd_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_openocd",
@@ -3033,7 +3088,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Supervisor-mode traps, returns, delegation, CSR permissions, "
-            "and fence.i in S and U"
+            "absent trigger CSRs in M, S and U, and fence.i in S and U"
         ),
     ),
     "csr_rmw_test": CocotbRunConfig(
@@ -3159,8 +3214,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="mtimer_stress",
         nic_mac_clocks=False,
         description=(
-            "Machine-timer interrupts and MRET keep making progress across timer phases "
-            "through all 20,000 memory/ALU loop iterations"
+            "Machine timer interrupts in the first and last quarters of 20,000 "
+            "iterations, with matching handler returns and a checked accumulator"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
     ),
@@ -3170,7 +3225,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="mret_drain_deadlock",
         nic_mac_clocks=False,
         description=(
-            "MRET completes after cached stores drain, with a small L2 and slow DDR"
+            "Sixteen MRETs reach their target after four cached DDR stores each, "
+            "with a committed store drain wait and final readback"
         ),
         # Small L2 and slow memory keep committed stores draining as the MRET reaches the head.
         verilator_extra_args=("-GL2_CACHE_BYTES=4096", "-GDDR_MODEL_LATENCY=70"),
@@ -3305,7 +3361,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="opensbi_smoke",
         nic_mac_clocks=False,
         rerun_after_reset=False,
-        description="S-mode SBI cold reboot through syscon and the boot entry",
+        description="S-mode SBI cold reboot through syscon to the boot shim reload guard",
         extra_env=(
             ("OPENSBI_SMOKE_PAYLOAD_SRC", "reset.c"),
             ("OPENSBI_SMOKE_PACKER", "reset_pack_image.py"),
@@ -3320,7 +3376,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         rerun_after_reset=False,
         description=(
-            "S-mode SBI warm reboot through syscon and the boot entry; OpenSBI "
+            "S-mode SBI warm reboot through syscon to the boot shim reload guard. OpenSBI "
             "routes cold and warm reboot to the same SYSRESET register here, so "
             "this differs from opensbi_reset_cold only in the SBI reset type"
         ),
@@ -3639,13 +3695,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         **UART_LINE_CHECK,
     ),
     "raytrace": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
+        python_test_module="raytrace_uart",
         hdl_toplevel_module="frost",
         app_name="raytrace",
         nic_mac_clocks=False,
         description=(
-            "Fixed-point ray tracer (the demonstration image's first program): "
-            "streams a 24x12 sunset picture and checks its CRC against the host reference"
+            "Fixed-point ray tracer with host checks of the UART header, preview, "
+            "final rows and decoded RGB CRC-32 (24x12 by default)"
         ),
     ),
     "isa_test": CocotbRunConfig(
@@ -3784,7 +3840,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="uart_echo",
         nic_mac_clocks=False,
-        description="UART receive and echo with simulated serial input",
+        extra_env=(("EXTRA_CFLAGS", "-DUART_ECHO_RX_TEST"),),
+        description="UART receive, echo and RX interrupt on a valid frame and after break",
     ),
     # Fetch-latency fuzz: the same real programs with the simulation-only
     # variable-latency fetch provider (random i_instr_valid gaps), which
@@ -4734,7 +4791,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, FP CSR ownership across posted stores "
+                f"reordered line-client responses, masked reductions and viota beside memory, "
+                f"FP CSR ownership across posted stores "
                 f"and a full flush, a full retired queue across flush, and a load response "
                 f"error on the edge another load is accepted, checked-sector handoff and "
                 f"retired spans after checked-sector cancellation, at VLEN {vlen}"
@@ -5422,6 +5480,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="The hart's line client: sector reads see dirty L1D data, masked "
         "sector writes replace L1D copies, two identities in flight, mixed with L1D traffic",
     ),
+    "coherence_cluster_vector_retry": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GL1D_MISSES=8",
+            "-GHOME_FILLS=8",
+            "-GHOME_CACHE_BYTES=2097152",
+            "-GHOME_WAYS=4",
+            "-GLINE_BYTES=64",
+            "-GHOME_FAST_TAG_LAUNCH=1",
+        ),
+        python_test_module="cocotb_tests.cache.test_cluster_vector_retry",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        description="Allocating line-client write retries under sustained L1D set contention",
+        include_in_pytest=False,
+    ),
     "coherence_cluster_misses": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
         python_test_module="cocotb_tests.cache.test_coherence_cluster",
@@ -5869,16 +5942,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GLINE_BYTES=32"),
     ),
     "coherence_home_service_counters": CocotbRunConfig(
-        include_in_pytest=False,
         python_test_module="cocotb_tests.cache.test_coherence_home",
         hdl_toplevel_module="coherence_home",
-        description=(
-            "Independent completions, parallel way reads, dispatch-cycle lookup "
-            "offers, dirty recalls across hashed collisions, way pins, victim locks, "
-            "prefetches, grants forwarded from fills, CMO ordering between DMA "
-            "readers, and streaming placement"
+        description="Check write occupancy, DMA event sources and clean recall counters",
+        required_cases=(
+            "service_counter_windows",
+            "service_counter_dma_sources",
+            "service_counter_clean_recall",
         ),
-        extra_env=(("FROST_TEST_SERVICE_COUNTERS", "1"),),
+        extra_env=(
+            ("FROST_TEST_SERVICE_COUNTERS", "1"),
+            ("COCOTB_TEST_FILTER", "service_counter_"),
+        ),
         verilator_extra_args=(
             "-GPERF_COUNTERS=1",
             "--assert",
@@ -6327,7 +6402,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cdc_reset_pair": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_reset_pair",
         hdl_toplevel_module="cdc_reset_pair",
-        description="Reset release with either clock stopped",
+        description="Asynchronous reset, stopped peers and one-edge-early reset taps",
     ),
     "cdc_reset_pair_waves": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_reset_pair",
@@ -6677,6 +6752,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GENABLE_RESPONSE_ERRORS=1",
         ),
     ),
+    **{
+        f"cpu_top_vector_store_retry{suffix}": CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_vector_store_retry",
+            hdl_toplevel_module="cpu_top",
+            description=(
+                "A 480-byte vector store competing for the last sector's L2 set "
+                f"with four scalar misses, VLEN 512, {stages} memory link stages"
+            ),
+            verilator_extra_args=(
+                "--assert",
+                "-GVECTOR=1",
+                "-GVLEN=512",
+                "-GL1D_NUM_MSHR=8",
+                "-GL2_NUM_MSHR=8",
+                "-GL2_CACHE_BYTES=2097152",
+                "-GL2_WAYS=4",
+                "-GL2_LINE_BYTES=64",
+                "-GL2_PREFETCH=0",
+                f"-GMEMORY_LINK_STAGES={stages}",
+            ),
+            include_in_pytest=False,
+        )
+        for stages, suffix in enumerate(("", "_link1"))
+    },
     "cpu_top_boundary": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top,"
@@ -6695,7 +6794,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dma_errors": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_dma_errors",
         hdl_toplevel_module="dma_test_engine",
-        description="Coherent DMA read/write/status errors abort without false success",
+        description="DMA read/write/status error handling, IRQ on restart and copy order",
     ),
     "coherence_readers": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_readers",
@@ -8023,6 +8122,7 @@ for _name in MEMORY_LINK_PROGRAMS:
     )
 for _name in (
     "coherence_cluster_misses",
+    "coherence_cluster_vector_retry",
     "coherence_store_pressure",
     "coherence_line_client",
     "coherence_full_line_misses",
@@ -8131,6 +8231,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_home_array_reset_uram_fast",
         "coherence_home_array_reset_uram_sweep",
         "coherence_home_equal",
+        "coherence_home_service_counters",
         "coherence_l1d_stream_2",
         "coherence_l1d_stream_8",
         "coherence_line_client",
@@ -8397,6 +8498,34 @@ def program_memory_filenames() -> tuple[str, ...]:
     return PROGRAM_MEMORY_FILENAMES
 
 
+class SelectionError(ValueError):
+    """A requested cocotb selection conflicts with a registry requirement."""
+
+
+def check_registry_selection(
+    extra_env: tuple[tuple[str, str], ...],
+    *,
+    seed_sweep: bool = False,
+    testcase: str | None = None,
+) -> None:
+    """Reject conflicting selections before applying any registry overrides."""
+    for key, pinned in extra_env:
+        if key == "COCOTB_RANDOM_SEED":
+            if seed_sweep:
+                raise SelectionError(
+                    f"--seed-sweep is unavailable with fixed {key}={pinned}"
+                )
+            requested = os.environ.get(key)
+        elif key == "COCOTB_TEST_FILTER":
+            requested = f"{testcase}$" if testcase else os.environ.get(key)
+        else:
+            continue
+        if requested is not None and requested != pinned:
+            raise SelectionError(
+                f"requested {key}={requested!r} conflicts with registry value {pinned!r}"
+            )
+
+
 def run_in_process_group(
     command: list[str], *, env: Mapping[str, str], timeout: float
 ) -> subprocess.CompletedProcess[str]:
@@ -8431,6 +8560,27 @@ def _program_memory_target(program_memory_file: str, filename: str) -> str:
     return str(Path(program_memory_file).with_name(filename))
 
 
+def check_simulation_report(path: Path, required: tuple[str, ...] = ()) -> None:
+    """Require a clean run and account for every explicitly requested function."""
+    try:
+        report = ElementTree.parse(path)
+    except (OSError, ElementTree.ParseError) as exc:
+        raise RuntimeError(
+            f"Simulator returned success without a valid fresh report: {path}"
+        ) from exc
+    cases = report.findall(".//testcase")
+    ran = [case.get("name", "") for case in cases if case.find("skipped") is None]
+    if not ran or any(
+        case.find("failure") is not None or case.find("error") is not None
+        for case in cases
+    ):
+        raise RuntimeError(
+            f"Simulator report has no tests or contains failures: {path}"
+        )
+    if required and sorted(ran) != sorted(required):
+        raise RuntimeError(f"{path}: expected {required}, executed {ran}")
+
+
 class CocotbRunner:
     """Run one cocotb simulation, managing its app build, environment, and images."""
 
@@ -8452,11 +8602,13 @@ class CocotbRunner:
             verilator_extra_args: Extra Verilator args for this build.
             extra_env: (key, value) pairs written into os.environ.
         """
+        self.required_cases: tuple[str, ...] = ()
         self.python_test_module = python_test_module
         self.hdl_toplevel_module = hdl_toplevel_module
         self.app_name = app_name
         self.verilator_extra_args = verilator_extra_args
         # Apply overrides to both the app build and simulation.
+        check_registry_selection(extra_env)
         self.extra_env = extra_env
         # Restore overrides after each run so they cannot leak between tests.
         self._environment_before_overrides = {
@@ -8497,13 +8649,15 @@ class CocotbRunner:
             extra_env = (*extra_env, ("COCOTB_NUM_RUNS", "1"))
         if not config.nic_mac_clocks and "FROST_NIC_MAC_CLOCKS" not in os.environ:
             extra_env = (*extra_env, ("FROST_NIC_MAC_CLOCKS", "0"))
-        return cls(
+        runner = cls(
             python_test_module=config.python_test_module,
             hdl_toplevel_module=config.hdl_toplevel_module,
             app_name=config.app_name,
             verilator_extra_args=config.verilator_extra_args,
             extra_env=extra_env,
         )
+        runner.required_cases = config.required_cases
+        return runner
 
     @classmethod
     def for_test(cls, test_name: str) -> "CocotbRunner":
@@ -8552,19 +8706,22 @@ class CocotbRunner:
             )
             if part
         )
-        if self.app_name == "irq_take_latency":
-            # The program budget and the simulator must consume the same
-            # value. Canonical DDR literals also avoid passing an apostrophe
-            # from a sized Verilog constant through the command shell.
+        firmware_parameters = {
+            "irq_take_latency": {
+                "DDR_MODEL_LATENCY",
+                "DDR_MODEL_LATENCY_JITTER",
+                "DDR_MODEL_REORDER",
+            },
+            "uart_echo": {"CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"},
+        }.get(self.app_name or "")
+        if firmware_parameters:
+            # The firmware and simulator budgets use the same values. Decimal
+            # literals also avoid shell quoting for sized Verilog constants.
             normalized = []
             for argument in arguments.split():
                 name, _, value = argument.removeprefix("-G").partition("=")
-                if argument.startswith("-G") and name in {
-                    "DDR_MODEL_LATENCY",
-                    "DDR_MODEL_LATENCY_JITTER",
-                    "DDR_MODEL_REORDER",
-                }:
-                    argument = f"-G{name}={self._irq_integer_parameter(value)}"
+                if argument.startswith("-G") and name in firmware_parameters:
+                    argument = f"-G{name}={self._uint32_parameter(value)}"
                 normalized.append(argument)
             return " ".join(normalized)
         return arguments
@@ -8587,12 +8744,40 @@ class CocotbRunner:
         apps_dir = self.repository_root_directory / "sw" / "apps"
         sys.path.insert(0, str(apps_dir))
         previous_cflags = os.environ.get("EXTRA_CFLAGS")
+        memory_keys = {
+            "DDR_MODEL_BYTES": "DDR_MODEL_BYTES",
+            "MEM_SIZE_BYTES": "SIM_MEM_SIZE_BYTES",
+            "ENABLE_CACHED_TIER": "ENABLE_CACHED_TIER",
+        }
         try:
             from compile_app import compile_app
+
+            # Registry and user -G arguments override Makefile defaults and
+            # environment variables. Link against the same backing as the RTL.
+            memory = {}
+            sparse = False
+            capacity_bits = 30
+            for argument in self._verilator_extra_args_string().split():
+                name, _, value = argument.removeprefix("-G").partition("=")
+                if argument.startswith("-G") and name in memory_keys:
+                    memory[memory_keys[name]] = self._uint32_parameter(value)
+                if name in ("-DFROST_WIDE_DDR_TEST", "+define+FROST_WIDE_DDR_TEST"):
+                    sparse = True
+                if name in (
+                    "-DFROST_DDR_CAPACITY_LOG2_BYTES",
+                    "+define+FROST_DDR_CAPACITY_LOG2_BYTES",
+                ):
+                    capacity_bits = self._uint32_parameter(value)
+            if sparse:
+                memory["sparse_capacity_bits"] = capacity_bits
 
             if self.app_name in {"vec_smoke", "vec_state_test"}:
                 os.environ["EXTRA_CFLAGS"] = (
                     f"{previous_cflags or ''} -DVEC_ADVERTISE={self._expected_misa_v()}"
+                ).strip()
+            if self.app_name == "uart_echo":
+                os.environ["EXTRA_CFLAGS"] = (
+                    f"{previous_cflags or ''} -DUART_ECHO_RX_WAIT_TICKS={self._uart_echo_rx_wait_ticks()}ull"
                 ).strip()
             if self.app_name == "irq_take_latency":
                 response = self._irq_ddr_response_cycles()
@@ -8629,6 +8814,7 @@ class CocotbRunner:
                 verbose=True,
                 mem_config=self.mem_config,
                 clean_first=True,
+                simulation_memory=memory,
             )
         finally:
             if previous_cflags is None:
@@ -8638,7 +8824,7 @@ class CocotbRunner:
             sys.path.pop(0)
 
     @staticmethod
-    def _irq_integer_parameter(value: str) -> int:
+    def _uint32_parameter(value: str) -> int:
         """Read a known unsigned 32-bit decimal or based Verilog constant."""
         value = value.strip()
         literal = re.fullmatch(r"(?:(\d+))?'([sS]?)([bBoOdDhH])([0-9a-fA-F_]+)", value)
@@ -8646,13 +8832,13 @@ class CocotbRunner:
             width, signed, base, digits = literal.groups()
             bits = int(width) if width else 32
             if bits < 1:
-                raise ValueError("DDR parameter literal width must be positive")
+                raise ValueError("Parameter literal width must be positive")
             number = int(
                 digits.replace("_", ""),
                 {"b": 2, "o": 8, "d": 10, "h": 16}[base.lower()],
             )
             if number.bit_length() > bits:
-                raise ValueError("DDR parameter literal exceeds its declared width")
+                raise ValueError("Parameter literal exceeds its declared width")
             if signed and number.bit_length() == bits:
                 raise ValueError("DDR model parameters must be nonnegative")
         elif re.fullmatch(r"\+?[0-9][0-9_]*", value):
@@ -8660,7 +8846,7 @@ class CocotbRunner:
         else:
             number = int(value, 0)
         if not 0 <= number <= 0xFFFFFFFF:
-            raise ValueError("DDR model parameters must be unsigned 32-bit values")
+            raise ValueError("Parameters must be unsigned 32-bit values")
         return number
 
     @staticmethod
@@ -8683,7 +8869,7 @@ class CocotbRunner:
     def _irq_ddr_parameters(self) -> dict[str, int]:
         """Resolve effective memory service, sharing precedence with the simulator."""
         parameters = {
-            "DDR_MODEL_LATENCY": self._irq_integer_parameter(
+            "DDR_MODEL_LATENCY": self._uint32_parameter(
                 os.environ.get("DDR_MODEL_LATENCY", "").strip() or "80"
             ),
             "DDR_MODEL_LATENCY_JITTER": 0,
@@ -8694,10 +8880,24 @@ class CocotbRunner:
         for argument in self._verilator_extra_args_string().split():
             name, _, value = argument.removeprefix("-G").partition("=")
             if argument.startswith("-G") and name in parameters:
-                parameters[name] = self._irq_integer_parameter(value)
+                parameters[name] = self._uint32_parameter(value)
         if any(value < 0 for value in parameters.values()):
             raise ValueError("DDR model parameters must be nonnegative")
         return parameters
+
+    def _uart_echo_rx_wait_ticks(self) -> int:
+        """Convert 32 UART bit times to SoC timer ticks."""
+        parameters = {"CLK_FREQ_HZ": 322_265_625, "SIM_TIMER_SPEEDUP": 1}
+        for argument in self._verilator_extra_args_string().split():
+            name, _, value = argument.removeprefix("-G").partition("=")
+            if argument.startswith("-G") and name in parameters:
+                parameters[name] = self._uint32_parameter(value)
+        timer_step = parameters["SIM_TIMER_SPEEDUP"]
+        if not timer_step:
+            raise ValueError("uart_echo requires an advancing SoC timer")
+        # The UART runs on clk_div4. The break probe uses just over 25 bit times.
+        bit_cycles = max(1, parameters["CLK_FREQ_HZ"] // 4 // 115_200)
+        return 32 * bit_cycles * 4 * timer_step
 
     def _irq_ddr_response_cycles(self) -> int:
         """Maximum DDR interval for the interrupt test's instruction-fill budget."""
@@ -8794,7 +8994,7 @@ class CocotbRunner:
             and "DDR_MODEL_LATENCY" in environment_variables
         ):
             environment_variables["DDR_MODEL_LATENCY"] = str(
-                self._irq_integer_parameter(
+                self._uint32_parameter(
                     environment_variables["DDR_MODEL_LATENCY"].strip() or "80"
                 )
             )
@@ -8989,7 +9189,7 @@ class CocotbRunner:
                     env["FROST_SIM_IMPORT"] = str(cache_dir)
                     return False
                 if self._verilator_needs_rebuild(sim_build_dir):
-                    subprocess.run([*self._make_argv(), "clean"], check=False, env=env)
+                    subprocess.run([*self._make_argv(), "clean"], check=True, env=env)
                 export_env = {**self._local_build_env(env), "FROST_SIM_EXPORT": "1"}
                 with self._local_frost_build_lock(env):
                     subprocess.run(
@@ -9021,6 +9221,13 @@ class CocotbRunner:
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
+    @staticmethod
+    def _cocotb_libs_dir() -> str:
+        """Load the native cocotb module only when checking a simulation build."""
+        import cocotb
+
+        return str((Path(cocotb.__file__).resolve().parent / "libs").resolve())
+
     def _verilator_needs_rebuild(self, sim_build_dir: Path) -> bool:
         """Return True if the existing Verilator build cannot be reused.
 
@@ -9031,9 +9238,7 @@ class CocotbRunner:
         toplevel_marker = sim_build_dir / ".last_toplevel"
         cocotb_libs_marker = sim_build_dir / ".last_cocotb_libs"
         verilator_extra_args_marker = sim_build_dir / ".last_verilator_extra_args"
-        cocotb_libs_dir = str(
-            (Path(cocotb.__file__).resolve().parent / "libs").resolve()
-        )
+        cocotb_libs_dir = self._cocotb_libs_dir()
 
         # Even a failed verilation can emit Vtop.mk and C++ for the old top.
         # Make would reuse those files for the next test unless we clean them.
@@ -9063,9 +9268,7 @@ class CocotbRunner:
         cocotb_libs_marker = sim_build_dir / ".last_cocotb_libs"
         verilator_extra_args_marker = sim_build_dir / ".last_verilator_extra_args"
         toplevel_marker.write_text(self.hdl_toplevel_module)
-        cocotb_libs_marker.write_text(
-            str((Path(cocotb.__file__).resolve().parent / "libs").resolve())
-        )
+        cocotb_libs_marker.write_text(self._cocotb_libs_dir())
         verilator_extra_args_marker.write_text(self._verilator_build_signature())
         from random_start_sweep import check_built_model, startup_sweep_enabled
 
@@ -9153,8 +9356,7 @@ class CocotbRunner:
                 needs_clean = False
 
             if needs_clean:
-                # A failed clean (e.g. root-owned files) is not fatal.
-                subprocess.run([*self._make_argv(), "clean"], check=False)
+                subprocess.run([*self._make_argv(), "clean"], check=True)
 
             # Build unshared local heavy models one at a time on all runner
             # cores, then release the lock so every worker simulates in parallel.
@@ -9195,6 +9397,7 @@ class CocotbRunner:
             # Sweep workers already assign distinct result paths.
             report_path = Path(env.get("COCOTB_RESULTS_FILE", "results.xml"))
             report_path.unlink(missing_ok=True)
+            record_run(env)
 
             if capture_output:
                 result = subprocess.run(
@@ -9217,20 +9420,7 @@ class CocotbRunner:
             # Record the build markers only after a successful run, so a failed
             # compile is never recorded as built.
             if result.returncode == 0:
-                try:
-                    report = ElementTree.parse(report_path)
-                except (OSError, ElementTree.ParseError) as exc:
-                    raise RuntimeError(
-                        f"Simulator returned success without a valid fresh report: {report_path}"
-                    ) from exc
-                cases = report.findall(".//testcase")
-                if not cases or any(
-                    case.find("failure") is not None or case.find("error") is not None
-                    for case in cases
-                ):
-                    raise RuntimeError(
-                        f"Simulator report has no tests or contains failures: {report_path}"
-                    )
+                check_simulation_report(report_path, self.required_cases)
                 self._update_verilator_toplevel_marker(sim_build_dir)
 
             return result
@@ -9280,6 +9470,57 @@ def run_test(test_name: str, capsys: Any | None = None) -> None:
 # =============================================================================
 # Pytest Test Classes
 # =============================================================================
+
+
+@pytest.mark.parametrize(
+    "key,reason",
+    [("mret_drain_deadlock", "MRET fall-through"), ("mtimer_stress", "0 MTIs")],
+)
+def test_mret_programs_reject_false_pass(
+    monkeypatch: pytest.MonkeyPatch, key: str, reason: str
+) -> None:
+    """Replay a fall-through or no timer delivery alongside a UART pass."""
+    import asyncio
+    import importlib
+    from unittest.mock import MagicMock
+
+    import cocotb
+
+    monkeypatch.syspath_prepend(str(REPOSITORY_ROOT / "verif"))
+    config = TEST_REGISTRY[key]
+    bench = importlib.import_module(config.python_test_module)
+    from utils.packed_structs import pack_struct, struct_width
+
+    monkeypatch.setattr(cocotb, "log", MagicMock(), raising=False)
+    monkeypatch.setattr(bench, "RisingEdge", lambda _: asyncio.sleep(0))
+    monkeypatch.setattr(
+        bench,
+        "_load_symbol_ranges",
+        lambda names, _: {name: (0x100, 0x120) for name in names},
+    )
+    dut = MagicMock()
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    cpu.i_rst.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
+    cpu.u_tomasulo.u_rob.serial_state.value = 0
+    for packet in (cpu.rob_commit_comb, cpu.rob_commit_comb_2):
+        packet.__len__.return_value = struct_width(bench.COMMIT_FIELDS)
+        packet.value = 0
+    uart = bench.UartMonitor(dut)
+    if key == "mret_drain_deadlock":
+        cpu.rob_commit_comb.value = pack_struct(
+            bench.COMMIT_FIELDS, {"valid": 1, "pc": 0x104}
+        )
+        uart.output_buffer = "survived all MRETs: iters=0x00000010\r\n<<PASS>>"
+    else:
+        uart.output_buffer = (
+            "survived: loop=0x00004E1F irqs=0x00000000 acc=0x16F3EB0A\r\n<<PASS>>"
+        )
+    with pytest.raises(AssertionError, match=reason):
+        asyncio.run(
+            bench.run_until_complete(
+                dut, uart, bench.PASS_MARKER, None, True, 1, 1, app_name=config.app_name
+            )
+        )
 
 
 @pytest.mark.cocotb
@@ -9398,6 +9639,11 @@ def run_seed_sweep(
         max_workers: Parallel worker limit; defaults to num_seeds capped at
             the CPU count.
     """
+    if num_seeds < 1:
+        raise SelectionError("--seed-sweep requires a positive integer")
+    check_registry_selection(
+        TEST_REGISTRY[test_name].extra_env, seed_sweep=True, testcase=testcase
+    )
     seeds = [random.randint(0, 2**31 - 1) for _ in range(num_seeds)]
 
     print(f"\n{'=' * 60}")
@@ -9528,7 +9774,8 @@ Examples:
   %(prog)s isa_test                 # Run ISA checks
   %(prog)s --list-tests             # List available tests and exit
 
-Seed sweeps run simulations in parallel and report each seed's status.
+A registry entry can fix the test filter or random seed. Conflicting
+selections are errors. Fixed-seed entries do not support seed sweeps.
 
 Available tests:
 """
@@ -9585,33 +9832,30 @@ Available tests:
     if args.test is None:
         parser.error("the following arguments are required: test")
 
-    if args.seed_sweep:
-        if args.seed_sweep < 1:
-            print("Error: --seed-sweep requires a positive integer")
-            sys.exit(1)
-        if args.random_seed:
-            print("Error: --seed-sweep and --random-seed are mutually exclusive")
-            sys.exit(1)
-        results = run_seed_sweep(
-            test_name=args.test,
-            num_seeds=args.seed_sweep,
-            testcase=args.testcase,
-            max_workers=args.max_workers,
-        )
-
-        if results["failed"] > 0:
-            sys.exit(1)
-        sys.exit(0)
-
-    os.environ["SIM"] = "verilator"
+    if args.seed_sweep is not None and args.random_seed is not None:
+        parser.error("--seed-sweep and --random-seed are mutually exclusive")
+    if args.testcase == "" or args.random_seed == "":
+        parser.error("--testcase and --random-seed require nonempty values")
     if args.testcase:
-        # COCOTB_TEST_FILTER is a regex. Anchor only at the end: cocotb may
-        # prefix the name with the module path.
+        # Anchor only at the end because cocotb may prefix the module path.
         os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
     if args.random_seed:
         os.environ["COCOTB_RANDOM_SEED"] = args.random_seed
 
-    runner = CocotbRunner.for_test(args.test)
+    try:
+        if args.seed_sweep is not None:
+            results = run_seed_sweep(
+                test_name=args.test,
+                num_seeds=args.seed_sweep,
+                testcase=args.testcase,
+                max_workers=args.max_workers,
+            )
+            sys.exit(1 if results["failed"] else 0)
+
+        os.environ["SIM"] = "verilator"
+        runner = CocotbRunner.for_test(args.test)
+    except SelectionError as error:
+        parser.error(f"{args.test}: {error}")
 
     result = runner.run_simulation(check=False, capture_output=False)
 
