@@ -845,9 +845,7 @@ module tomasulo_wrapper #(
   end
 `ifndef SYNTHESIS
   // Arm diagnostic checks only after reset initializes the state.
-  /* verilator lint_off MULTIDRIVEN */
   logic sc_check_armed;
-  /* verilator lint_on MULTIDRIVEN */
 `endif
   // Dispatch and early recovery drive each copy from the same D as the
   // generic signal. Equality is assumed at the wrapper's ports in formal
@@ -2311,10 +2309,15 @@ module tomasulo_wrapper #(
   logic sc_completion_fire_q;
   logic sc_completion_flush_all_q;
   logic sc_cdb_transfer_q;
+
+  // The arm bit has a time-zero initializer, so its clocked write uses always.
   initial sc_check_armed = 1'b0;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) sc_check_armed <= 1'b1;
+  end
+
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
-      sc_check_armed            <= 1'b1;
       sc_completion_valid_q     <= 1'b0;
       sc_completion_fire_q      <= 1'b0;
       sc_completion_flush_all_q <= 1'b0;
