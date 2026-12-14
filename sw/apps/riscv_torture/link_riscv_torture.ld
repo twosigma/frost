@@ -38,7 +38,8 @@ SECTIONS
         . = ALIGN(4);
     } > RAM
 
-    .sdata : AT(LOADADDR(.data) + SIZEOF(.data)) {
+    /* Startup copies one span. Mirror any input-alignment gap in ROM. */
+    .sdata : AT(LOADADDR(.data) + (ADDR(.sdata) - ADDR(.data))) {
         *(.sdata*)
         . = ALIGN(4);
         __data_end = .;
@@ -73,3 +74,9 @@ SECTIONS
     PROVIDE(__global_pointer$ = ADDR(.sdata) + 0x800);
     PROVIDE(UART_ADDR           = 0x40000000);
 }
+
+ASSERT(LOADADDR(.sdata) - __data_load_start == ADDR(.sdata) - __data_start,
+       "startup copy requires equal .sdata offsets")
+
+ASSERT(LOADADDR(.sdata) + SIZEOF(.sdata) <= ORIGIN(ROM) + LENGTH(ROM),
+       "ROM overflow: initialized data load image exceeds 95 KiB")

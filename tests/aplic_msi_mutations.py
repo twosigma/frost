@@ -14,52 +14,79 @@
 
 """Check that both MSI verification layers reject five isolated faults.
 
-Run in the frost image with python3 tests/aplic_msi_mutations.py. Each case
-stages the proof's declared inputs and the cocotb bench under sim_build/.
-The cocotb cases run serially and always start with make clean. Logs and XML
-reports remain in the printed output directory.
+Run in the frost image with python3 tests/aplic_msi_mutations.py. Use --fault
+to select one campaign. Each starts with the unmodified bench and proof in a
+fresh copy. Runs are serial and each simulation starts with make clean.
+Private copies, logs and XML reports remain under sim_build/.
 """
 
+import argparse
 import os
+import re
 import shutil
 import subprocess
-import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
 
-from sby_config import stage_proof
+from sby_config import DEFINE_INPUTS_PATH, stage_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 RTL = Path("hw/rtl/peripherals/aplic/aplic.sv")
-PROOF = ROOT / "formal/aplic.sby"
-MUTATIONS = (
-    (
-        "supervisor_shift",
+PROOF = Path("formal/aplic.sby")
+TRANSITION = "if (f_past_valid && !f_rst_p) assert (ip_q[s] == f_pending[s]);"
+CONSERVATION = "assert (ip_q[s] || (msi_valid_q && !f_valid_p"
+
+
+@dataclass(frozen=True)
+class Mutation:
+    """One RTL edit and the directed cocotb and formal checks it must trip."""
+
+    original: str
+    changed: str
+    test: str
+    message: str
+    assertion: str
+
+
+MUTATIONS = {
+    "supervisor_shift": Mutation(
         "low_shift = dom ? smsiaddrcfgh_q[22:20] : mmsiaddrcfgh_q[22:20];",
         "low_shift = dom ? mmsiaddrcfgh_q[22:20] : mmsiaddrcfgh_q[22:20];",
+        "test_msi_targets_and_addresses",
+        "expected Msi(slot=3, domain=1,",
+        "assert ((o_msi_addr == f_offer_address_p)",
     ),
-    (
-        "retire_at_accept",
+    "retire_at_accept": Mutation(
         "msi_clear[s] = !msi_valid_q && msi_pick_valid && (msi_pick == MsiSlotBits'(s - 1));",
         "msi_clear[s] = msi_fire && (msi_slot_q == MsiSlotBits'(s - 1)) && msi_live_q;",
+        "test_msi_backpressure_and_reconfiguration",
+        "read 0x1c00: 0x2 != 0x0",
+        TRANSITION,
     ),
-    (
-        "unlocked_writes",
+    "unlocked_writes": Mutation(
         "if (MSI_ENABLE && wr_hit && !wr_dom && !mmsiaddrcfgh_q[31]) begin",
         "if (MSI_ENABLE && wr_hit && !wr_dom) begin",
+        "test_msi_configuration",
+        "read 0x1bc0: 0x1234567812345678 != 0x8000100000048000",
+        "assert (f_cfg_q[r] == f_cfg_expected_p[r])",
     ),
-    (
-        "generator_ie",
+    "generator_ie": Mutation(
         "msi_req[NUM_SOURCES+d] = MSI_ENABLE && gen_busy_q[d];",
         "msi_req[NUM_SOURCES+d] = MSI_ENABLE && gen_busy_q[d] && dom_ie_q[d];",
+        "test_msi_genmsi",
+        "valid at cycle",
+        "assert (msi_pick_valid == (|f_eligible))",
     ),
-    (
-        "fixed_priority",
+    "fixed_priority": Mutation(
         "msi_rr_q <= (msi_slot_q == MsiSlotBits'(NumMsiSlots - 1)) ? '0 : msi_slot_q + 1'b1;",
         "msi_rr_q <= '0;",
+        "test_msi_fairness",
+        "expected Msi(slot=2,",
+        "assert (msi_rr_q == ((f_valid_p && f_ready_p)",
     ),
-)
+}
 
 
 # Restore the pending-episode tracking as well as the old acceptance clear.
@@ -89,19 +116,22 @@ RETIRE_AT_ACCEPT_STATE = """
 
 
 def _copy_case(destination: Path, source: str) -> None:
-    stage_proof(PROOF, ROOT, destination)
+    stage_proof(ROOT / PROOF, ROOT, destination)
+    # Both runners import sibling helpers, including lazy imports after a
+    # successful simulation. Copy the modules without any local build outputs.
     files = (
-        "tests/Makefile",
-        "tests/ci_reuse.py",
-        "tests/sby_config.py",
-        "tests/test_run_cocotb.py",
-        "tests/test_run_formal.py",
-        "sw/apps/software_registry.py",
+        *(ROOT / "tests").glob("*.py"),
+        ROOT / "tests/Makefile",
+        ROOT / "tests/fixtures/vector_string_shards.json",
+        ROOT / "tests/fixtures/irq_take_latency_profile.json",
+        ROOT / DEFINE_INPUTS_PATH,
+        ROOT / "tests/formal_model.cc",
+        ROOT / "sw/apps/software_registry.py",
     )
-    for name in files:
-        target = destination / name
+    for path in files:
+        target = destination / path.relative_to(ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / name, target)
+        shutil.copy2(path, target)
     shutil.copytree(
         ROOT / "verif",
         destination / "verif",
@@ -110,21 +140,20 @@ def _copy_case(destination: Path, source: str) -> None:
     (destination / RTL).write_text(source, encoding="utf-8")
 
 
-def _run(command: list[str], case: Path, log: str) -> int:
-    env = os.environ.copy()
-    for key in (
-        "SIM_BUILD",
-        "COCOTB_RESULTS_FILE",
-        "COCOTB_TEST_FILTER",
-        "COCOTB_TESTCASE",
-        "FROST_VERILATOR_EXTRA_ARGS",
-    ):
-        env.pop(key, None)
+def _run(command: str, case: Path, log: str) -> int:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key
+        not in {"PYTHONPATH", "PYTHONOPTIMIZE", "SIM_BUILD", "MAKEFLAGS", "WAVES"}
+        and not key.startswith(("COCOTB_", "FROST_"))
+    }
+    env["ROOT"] = str(case)
     env.setdefault("NUMBER_OF_CPU_CORES", "8")
     with (case / log).open("w", encoding="utf-8") as output:
         return subprocess.run(
-            command,
-            cwd=case / "tests",
+            ["bash", "-c", f"cd tests && {command}"],
+            cwd=case,
             env=env,
             stdout=output,
             stderr=subprocess.STDOUT,
@@ -133,68 +162,137 @@ def _run(command: list[str], case: Path, log: str) -> int:
         ).returncode
 
 
-def _log_contains(path: Path, *messages: str) -> bool:
-    pending = set(messages)
-    with path.open(encoding="utf-8") as log:
-        for line in log:
-            pending.difference_update(
-                message for message in messages if message in line
-            )
-            if not pending:
-                return True
-    return False
+def _check_bench(case: Path, mutation: Mutation | None = None) -> set[str]:
+    log = case / "cocotb.log"
+    report = case / "tests/results.xml"
+    report.unlink(missing_ok=True)
+    status = _run("make clean && ./test_run_cocotb.py aplic_msi", case, log.name)
+    if not report.is_file():
+        raise RuntimeError(f"No fresh cocotb report. See {log}")
+    xml = ElementTree.parse(report)
+    cases = xml.findall(".//testcase")
+    names = {test.attrib["name"] for test in cases}
+    if (
+        len(names) != len(cases)
+        or not names.issuperset(m.test for m in MUTATIONS.values())
+        or any(t.get("classname") != "cocotb_tests.aplic.test_aplic_msi" for t in cases)
+        or xml.findall(".//error")
+        or xml.findall(".//skipped")
+    ):
+        raise RuntimeError(f"Incomplete or invalid aplic_msi results. See {report}")
 
-
-def _check_case(case: Path, *, mutant: bool) -> None:
-    clean = _run(["make", "clean"], case, "clean.log")
-    assert clean == 0, f"clean failed: {case}"
-    bench = _run(
-        [sys.executable, "test_run_cocotb.py", "aplic_msi"], case, "cocotb.log"
-    )
-    report_path = case / "tests/results.xml"
-    assert report_path.is_file(), (
-        f"bench failed without a test report: {case / 'cocotb.log'}"
-    )
-    report = ElementTree.parse(report_path)
-    cases = report.findall(".//testcase")
-    assert cases, f"no cocotb test cases: {case}"
-    failures = [c for c in cases if c.find("failure") is not None]
-    task = "msi_bmc" if mutant else "msi_prove"
-    formal = _run(
-        [
-            sys.executable,
-            "test_run_formal.py",
-            "--target",
-            "aplic",
-            "--task",
-            task,
-            "--verbose",
-        ],
-        case,
-        "formal.log",
-    )
-    if mutant:
-        assert (
-            bench != 0
-            and failures
-            and _log_contains(case / "cocotb.log", "AssertionError")
-        ), f"mutant escaped the bench or failed before an assertion: {case}"
-        assert formal != 0 and _log_contains(
-            case / "formal.log", "Assert failed", "DONE (FAIL"
-        ), f"mutant escaped formal or failed before a counterexample: {case}"
+    failures = {
+        test.attrib["name"]: failure
+        for test in cases
+        for failure in test.findall("failure")
+    }
+    if mutation is None:
+        if status != 0 or failures:
+            raise RuntimeError(f"Baseline aplic_msi failed. See {log}")
     else:
-        assert bench == 0 and not failures, f"baseline bench failed: {case}"
-        assert formal == 0 and _log_contains(case / "formal.log", "DONE (PASS"), (
-            f"baseline formal failed: {case}"
+        failure = failures.get(mutation.test)
+        if (
+            status != 1
+            or failure is None
+            or mutation.message not in failure.get("message", "")
+            or any(f.get("type") != "AssertionError" for f in failures.values())
+            or "Simulation FAILED!" not in log.read_text()
+        ):
+            raise RuntimeError(f"Expected an assertion in {mutation.test}. See {log}")
+        print(
+            f"{mutation.test} rejected the fault ({len(failures)}/{len(names)} failures)",
+            flush=True,
         )
-    print(
-        f"{case.name}: bench {len(failures)}/{len(cases)} failures, formal {'FAIL' if mutant else 'PASS'}",
-        flush=True,
+    return names
+
+
+def _check_formal(case: Path, assertion: str | None = None) -> None:
+    task = "msi_prove" if assertion is None else "msi_bmc"
+    log = case / "formal.log"
+    status = _run(
+        f"./test_run_formal.py --target aplic --task {task} --verbose", case, log.name
     )
+    output = log.read_text()
+    if re.search(r"\b(error|timeout|timed out|unknown|traceback)\b", output, re.I):
+        raise RuntimeError(f"aplic:{task} did not complete normally. See {log}")
+    if assertion is None:
+        if (
+            status != 0
+            or "DONE (PASS, rc=0)" not in output
+            or "aplic:msi_prove PASSED" not in output
+        ):
+            raise RuntimeError(f"Baseline aplic:msi_prove failed. See {log}")
+        return
+
+    # Resolve the assertion in the staged source. The retirement fault adds
+    # state above the formal section, shifting all its line numbers.
+    source = (case / RTL).read_text()
+    if source.count(assertion) != 1:
+        raise ValueError(f"Expected one formal assertion matching {assertion!r}")
+    line = source.count("\n", 0, source.index(assertion)) + 1
+    # The CLI wraps SBY's counterexample exit code 2 as a failed task (1).
+    if status != 1 or not all(
+        marker in output
+        for marker in (
+            f"Assert failed in aplic: aplic.sv:{line}.",
+            "summary: counterexample trace:",
+            "DONE (FAIL, rc=2)",
+            "aplic:msi_bmc FAILED",
+            "sby exited with code 2",
+        )
+    ):
+        raise RuntimeError(
+            f"Expected an msi_bmc counterexample at aplic.sv:{line}. See {log}"
+        )
+    print(f"aplic:msi_bmc counterexample at aplic.sv:{line}", flush=True)
+
+
+def _replace_once(source: str, original: str, changed: str) -> str:
+    if source.count(original) != 1:
+        raise ValueError(f"Expected one mutation anchor matching {original!r}")
+    return source.replace(original, changed, 1)
+
+
+def _campaign(directory: Path, name: str, source: str) -> None:
+    mutation = MUTATIONS[name]
+    baseline = directory / "baseline"
+    _copy_case(baseline, source)
+    tests = _check_bench(baseline)
+    _check_formal(baseline)
+    print(f"{name}: baseline passed {len(tests)} tests and aplic:msi_prove", flush=True)
+
+    mutated = _replace_once(source, mutation.original, mutation.changed)
+    if name == "retire_at_accept":
+        anchor = "  function automatic logic [MSI_ADDR_WIDTH-1:0] msi_address"
+        mutated = _replace_once(mutated, anchor, RETIRE_AT_ACCEPT_STATE + "\n" + anchor)
+    case = directory / "mutant"
+    _copy_case(case, mutated)
+    if _check_bench(case, mutation) != tests:
+        raise RuntimeError(f"{name} ran different tests from its baseline")
+    _check_formal(case, mutation.assertion)
+
+    if name == "retire_at_accept":
+        # In just this extra copy, omit the direct transition assertion.
+        # The three-source BMC loses exactly one check per source. Keep an
+        # exact count guard on the rest, including the conservation property.
+        extra = directory / "conservation"
+        _copy_case(extra, _replace_once(mutated, TRANSITION, ""))
+        proof = extra / PROOF
+        guard = "msi_bmc: select -assert-count 165 t:$check r:FLAVOR=assert %i"
+        proof.write_text(
+            _replace_once(proof.read_text(), guard, guard.replace("165", "162"))
+        )
+        _check_formal(extra, CONSERVATION)
+        print(f"{name}: independent conservation check rejected the fault", flush=True)
 
 
 def main() -> None:
-    """Run the baseline and each isolated mutant, requiring both detectors."""
+    """Require a clean baseline and both detectors for each requested fault."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--fault", choices=MUTATIONS, help="Run only this fault (default: all five)"
+    )
+    args = parser.parse_args()
     if not Path("/.dockerenv").exists():
         raise SystemExit("Run this diagnostic through the frost Docker wrapper.")
     output_root = ROOT / "sim_build"
@@ -202,48 +300,9 @@ def main() -> None:
     output = Path(tempfile.mkdtemp(prefix="aplic_msi_mutations_", dir=output_root))
     print(f"Mutation reports: {output}", flush=True)
     source = (ROOT / RTL).read_text(encoding="utf-8")
-    baseline = output / "baseline"
-    _copy_case(baseline, source)
-    _check_case(baseline, mutant=False)
-    for name, original, changed in MUTATIONS:
-        assert source.count(original) == 1, f"mutation anchor changed: {name}"
-        case = output / name
-        mutated = source.replace(original, changed, 1)
-        if name == "retire_at_accept":
-            anchor = "  function automatic logic [MSI_ADDR_WIDTH-1:0] msi_address"
-            assert mutated.count(anchor) == 1
-            mutated = mutated.replace(anchor, RETIRE_AT_ACCEPT_STATE + "\n" + anchor, 1)
-        _copy_case(case, mutated)
-        _check_case(case, mutant=True)
-        if name == "retire_at_accept":
-            # Check the spec's conservation property independently of the
-            # complete transition equation, which also detects this fault.
-            transition = (
-                "if (f_past_valid && !f_rst_p) assert (ip_q[s] == f_pending[s]);"
-            )
-            assert mutated.count(transition) == 1
-            (case / RTL).write_text(mutated.replace(transition, ""), encoding="utf-8")
-            formal = _run(
-                [
-                    sys.executable,
-                    "test_run_formal.py",
-                    "--target",
-                    "aplic",
-                    "--task",
-                    "msi_bmc",
-                    "--verbose",
-                ],
-                case,
-                "formal_conservation.log",
-            )
-            assert formal != 0 and _log_contains(
-                case / "formal_conservation.log", "Assert failed", "DONE (FAIL"
-            )
-            print(
-                "retire_at_accept: spec conservation alone rejects the mutant",
-                flush=True,
-            )
-    print("All five mutants rejected by both cocotb and formal.", flush=True)
+    for name in [args.fault] if args.fault else MUTATIONS:
+        _campaign(output / name, name, source)
+        print(f"{name}: rejected by both cocotb and formal", flush=True)
 
 
 if __name__ == "__main__":
