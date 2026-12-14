@@ -37,6 +37,8 @@ from typing import Any
 
 import pytest
 
+from coverage_report import record_run
+
 import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
 
@@ -84,6 +86,15 @@ def discover_tests() -> list[Path]:
     return sorted(tests_dir.glob("*.S"))
 
 
+def test_torture_corpus() -> None:
+    """Require all 20 checked-in source/reference pairs, including the last."""
+    expected = {f"test_{i:03d}" for i in range(1, 21)}
+    assert {p.stem for p in discover_tests()} == expected
+    assert {
+        p.stem for p in TORTURE_REFERENCES_DIR.glob("*.reference_output")
+    } == expected
+
+
 def get_reference_path(test_src: Path) -> Path:
     """Get the golden reference output path for a test source file."""
     references_dir = TORTURE_REFERENCES_DIR
@@ -101,6 +112,7 @@ def compile_test(
     env = dict(os.environ)
     subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=TORTURE_APP_DIR,
         capture_output=True,
         text=True,
@@ -158,7 +170,7 @@ def run_simulation(
             sim_build_dir
         )
         if needs_clean:
-            subprocess.run(["make", "clean"], check=False)
+            subprocess.run(["make", "clean"], check=True)
 
         for mem_name in ("sw.mem", "sw64.mem"):
             mem_path = Path(mem_name)
@@ -180,6 +192,7 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
+        record_run(env)
         result = run_in_process_group(["bash", "-c", cmd], env=env, timeout=7200)
 
         if simulator == "verilator" and result.returncode == 0:
@@ -281,7 +294,7 @@ def run_single_test(
 
     ref_path = get_reference_path(test_src)
     if not ref_path.is_file():
-        return TestResult(test_name, "FAIL", f"Missing reference: {ref_path}")
+        return TestResult(test_name, "FAIL", f"No reference output: {ref_path}")
 
     if not compile_test(test_src, mem_config, paged):
         # These tests fit both tiers; compilation failure must fail the run.

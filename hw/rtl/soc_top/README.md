@@ -24,9 +24,9 @@ between the prepared count and the held count.
 
 When an address slot is empty, an accepted AXI address can pass directly to the local port; a stalled request waits in that slot with its owner and payload. Device requests are then registered before address decoding and execution, separating AXI arbitration from peripheral side-effect controls. Completions wait until the memory access or peripheral write/read-consume pulse has executed. Narrow transfers keep their byte enables; the boundary rebuilds the register files' replicated-word write view from AXI's addressed lanes. Device response data is captured before a destructive read consumes UART/FIFO/APLIC state, and holding RVALID does not consume a second item.
 
-The NIC, DMA test engine and optional external peripheral window
-(`EXT_AXIL_WINDOW=1`, 16 KiB at `0x4002_4000`-`0x4002_7FFF`) use 64-bit
-AXI4-Lite register ports.
+The NIC, [DMA test engine](../README.md#dma-test-engine) and optional external
+peripheral window (`EXT_AXIL_WINDOW=1`, 16 KiB at `0x4002_4000`-`0x4002_7FFF`)
+use 64-bit AXI4-Lite register ports.
 The local device decoder launches registered AW/W or AR channels for their
 windows and waits for B or R. The returned status reaches the CPU response,
 and RDATA enters the MMIO read-data register once. Other device windows use
@@ -83,9 +83,13 @@ address is constant throughout reset and execution.
 The memory FIFOs reset with the fabric. CPU-only reset leaves those FIFOs
 and the SoC slave running while the CPU master drains its requests. The
 DMA FIFOs, mux, coherent bridge, NIC and engine reset with the CPU epoch.
-With independent clocks, each domain leaves reset only after both clocks
-have advanced their reset chains. The two domains can leave reset on
-different edges.
+With independent clocks, each reset pair asserts asynchronously. Each
+domain releases after three edges of the other clock followed by three of
+its own. The two domains can leave reset on different edges. The CPU-side
+fabric reset holds the core reset pair asserted until transport release.
+The CPU peer chain's second stage drives the asynchronous set pins of the
+CPU reset leaves. Its third stage drives `o_cpu_rst` and the DMA bridge.
+The leaves and the bridge therefore release on the same CPU edge.
 MSI writes that execute while `soc_cpu_rst` is asserted complete without
 posting an interrupt. Presented AXI transactions can execute after reset
 release and have device side effects, as specified by the CPU's reset-drain
@@ -121,10 +125,11 @@ When `ASYNC_CPU_CLOCK=1`, `boards/x3/constr/cpu_clock_boundary.tcl` and
 held payloads) at 0.8 of the faster clock's period. On the X3,
 `boards/x3/constr/cpu_clock_boundary.tcl` always defines `cpu_dtm_tck` on the
 debug-transport `BSCANE2` primitives and bounds CPU/TCK toggle synchronizer
-inputs at 0.8 and held DMI payloads at 1.5 of the faster clock's period
-(`asic/constraint.sdc` still bounds CPU/TCK crossings at 0.8 only when the
-asynchronous CPU boundary is enabled). Clock-group exceptions must not
-override these bounds.
+inputs at 0.8 and held DMI payloads at 1.5 of the faster clock's period.
+The ASIC flow bounds both at 0.8 in both clock modes. Its
+[TAP reset contract](../../../asic/README.md#timing-constraints) also
+requires external TRST_N release while TCK is low. Clock-group exceptions
+must not override these bounds.
 
 The NIC and the DMA test engine are AXI4 masters with 256-bit data. Each
 moves a 32-byte line per beat, except in the engine's burst mode, which uses
@@ -162,9 +167,10 @@ the failure for platform diagnostics until CPU reset.
 `FETCH_VALID_FUZZ=1` delays local instruction completion using the configured
 LFSR seed; it never changes a presented AXI response or repeats a memory access.
 
-The APLIC has five sources and one hart, with direct and MSI delivery. Both
-domains reset to direct mode. The four MSI address registers reset to locked
-machine and supervisor IMSIC page addresses derived from the decoder bases
+The APLIC has five sources and `NUM_HARTS` hart targets (one by default),
+with direct and MSI delivery. The SoC exposes hart 0's direct interrupt
+lines to the CPU. Both domains reset to direct mode. The four MSI address
+registers reset to locked machine and supervisor IMSIC page addresses derived from the decoder bases
 and `NUM_HARTS`. Its machine
 and supervisor domains occupy 32 KiB at `0x4400_0000` and `0x4400_8000`.
 Only 32-bit accesses reach its registers. Other writes are ignored and other

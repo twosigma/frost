@@ -20,6 +20,7 @@ baseline (perf-modeling/calibration/ci_baseline.json): print the model's and
 the RTL's figures and their deltas, and exit with 1 if a required event
 class is missing, the trace disagrees with --counters or --manifest, or the
 model's IPC differs from the RTL's by more than the baseline's tolerance.
+CoreMark comparisons require the capture's UART validation evidence.
 With --refresh as well, a passing check rewrites the baseline's figures.
 """
 
@@ -27,12 +28,14 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import sys
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from calibration.trace_contract import (
     check_calibration,
     compare_summary,
@@ -41,6 +44,7 @@ from calibration.trace_contract import (
     rtl_figures,
     summarize,
 )
+from sw.apps.coremark_report import parse_coremark_reports
 
 
 def parse_args() -> argparse.Namespace:
@@ -68,8 +72,8 @@ def parse_args() -> argparse.Namespace:
         help="rewrite the baseline's figures if the check passes",
     )
     args = parser.parse_args()
-    if (args.counters or args.manifest or args.refresh) and not args.baseline:
-        parser.error("--counters, --manifest, and --refresh need --baseline")
+    if (args.counters or args.refresh) and not args.baseline:
+        parser.error("--counters and --refresh need --baseline")
     return args
 
 
@@ -186,17 +190,32 @@ def main() -> int:
         raise SystemExit("trace meta rtl_commit does not match --rtl-commit")
     baseline = _read_json(args.baseline) if args.baseline else None
     manifest = _read_json(args.manifest) if args.manifest else None
+    model = _read_json(args.model_run) if args.model_run else None
+    if (
+        events[0].get("benchmark") == "coremark"
+        or (baseline and baseline["benchmark"] == "coremark")
+        or (manifest and manifest.get("benchmark") == "coremark")
+        or (model and model.get("workload") in ("coremark", "coremark_bram"))
+    ):
+        if manifest is None or not isinstance(manifest.get("coremark_uart"), str):
+            raise SystemExit(
+                "CoreMark comparison requires a manifest with validated UART output"
+            )
+        with args.trace.open("rb") as trace:
+            trace_sha256 = hashlib.file_digest(trace, "sha256").hexdigest()
+        if manifest.get("trace_sha256") != trace_sha256:
+            raise SystemExit("CoreMark UART evidence is from a different trace")
+        try:
+            parse_coremark_reports(manifest["coremark_uart"])
+        except ValueError as error:
+            raise SystemExit(f"CoreMark validation failed: {error}") from error
     if baseline and baseline["model_workload"] == "coremark_bram":
         if not args.instructions or manifest is None or args.model_run:
             raise SystemExit(
                 "CoreMark calibration requires --instructions and --manifest; --model-run cannot replace replay"
             )
-    if args.model_run:
-        model = _read_json(args.model_run)
-    elif baseline is not None:
+    if not args.model_run and baseline is not None:
         model = _model_run(baseline, args.instructions, manifest)
-    else:
-        model = None
     record = compare_summary(summarize(events), model)
     record.update(
         {

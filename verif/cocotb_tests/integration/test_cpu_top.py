@@ -58,6 +58,7 @@ class System:
         self.dut = dut
         self.boot = boot
         self.coherence = coherence
+        self.always_ready = False
         self.coherent_requests: list[tuple[int, int]] = []
         self.coherent_responses: list[tuple[int, int, int]] = []
         self.before_edge: Callable[[], None] | None = None
@@ -140,7 +141,7 @@ class System:
         self.cycle += 1
         for name, period in (("ar", 5), ("aw", 7), ("w", 3)):
             getattr(d, f"i_axi_{name}ready").value = int(
-                not reset and self.cycle % period == 0
+                not reset and (self.always_ready or self.cycle % period == 0)
             )
         if self.r is None:
             due = [r for r in self.reads if r[0] <= self.cycle]

@@ -16,8 +16,9 @@
 
 """Run and archive cycle-exact CoreMark simulations in the frost Docker image.
 
-Archive the inputs needed to reproduce each run. Reports use one iteration and
-a synthetic timer; CoreMark/MHz compares cycle counts, not benchmark scores.
+Archive the inputs needed to reproduce each run. The one-iteration runs use a
+synthetic timer. CoreMark/MHz from the sweep is a cycle diagnostic and is
+ineligible for benchmark scoring.
 """
 
 import argparse
@@ -34,47 +35,34 @@ import sys
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from sw.apps.coremark_report import CRCS, parse_coremark_simulation_reports  # noqa: E402
+
 SOURCES = ("core_list_join", "core_main", "core_matrix", "core_state", "core_util")
-CRCS = {
-    "performance": ("e9f5", "e714", "1fd7", "8e3a"),
-    "validation": ("18f2", "e3c1", "0747", "8d84"),
-}
 
 
 def parse_reports(log: str, seed_set: str, runs: int) -> list[dict]:
     """Parse one CRC-validated CoreMark report per run from the log."""
     reports = []
-    for chunk in log.split("CoreMark Size")[1:]:
-
-        def field(name: str) -> str:
-            match = re.search(rf"^{re.escape(name)}\s*:\s*([^\r\n]+)", chunk, re.M)
-            if not match:
-                raise ValueError(f"missing CoreMark field: {name}")
-            return match[1].strip()
-
-        crc = tuple(
-            field(name).lower().removeprefix("0x").zfill(4)
-            for name in ("seedcrc", "[0]crclist", "[0]crcmatrix", "[0]crcstate")
-        )
-        if crc != CRCS[seed_set] or "Correct operation validated." not in chunk:
-            raise ValueError(f"unvalidated {seed_set} report: {crc}")
-        ticks, iterations = int(field("Total ticks")), int(field("Iterations"))
-        if ticks <= 0 or iterations != 1:
-            raise ValueError("expected a positive one-iteration simulation tick count")
+    # cocotb progress messages can interrupt UART lines in the console log.
+    uart = re.sub(
+        r"[ ]*[0-9]+\.[0-9]+ns[ ]+(?:INFO|WARNING|ERROR)[ ]+test[ ]+[^\n]*\n",
+        "",
+        log,
+    )
+    for report in parse_coremark_simulation_reports(uart, seed_set=seed_set, runs=runs):
         reports.append(
             {
-                "ticks": ticks,
-                "iterations": iterations,
-                "crcs": crc,
-                "coremark_per_mhz_diagnostic": 1_000_000 * iterations / ticks,
-                "compiler": field("Compiler version"),
-                "flags": field("Compiler flags"),
-                "memory_location": field("Memory location"),
+                "ticks": report.ticks,
+                "iterations": report.iterations,
+                "crcs": report.crcs,
+                "coremark_per_mhz_diagnostic": 1_000_000 / report.ticks,
+                "compiler": report.compiler,
+                "flags": report.flags,
+                "memory_location": report.memory_location,
                 "official_length": False,
             }
         )
-    if len(reports) != runs:
-        raise ValueError(f"expected {runs} reports, found {len(reports)}")
     return reports
 
 

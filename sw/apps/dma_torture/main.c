@@ -126,6 +126,24 @@ static void check(const char *name, int ok)
     }
 }
 
+/* Bound synchronous BUSY polling even if the engine never completes. */
+static uint32_t wait_for_engine(void)
+{
+    const uint32_t poll_limit = 200000u;
+    uint32_t status = dma_engine_status();
+    for (uint32_t polls = 1; (status & DMA_ENGINE_STATUS_BUSY) && polls < poll_limit; polls++)
+        status = dma_engine_status();
+    if (status & DMA_ENGINE_STATUS_BUSY) {
+        disable_interrupts();
+        uart_printf("DMA still busy after %u polls: status=%x\n", poll_limit, status);
+        uart_puts("<<FAIL>>\n");
+        for (;;) {
+            __asm__ volatile("wfi");
+        }
+    }
+    return status;
+}
+
 static uint32_t run_engine(uint32_t src,
                            uint32_t dst,
                            uint32_t len,
@@ -136,7 +154,7 @@ static uint32_t run_engine(uint32_t src,
 {
     dma_engine_setup(src, dst, len, mode | g_mode_extra, pattern, status_addr, status_value);
     dma_engine_start();
-    return dma_engine_wait();
+    return wait_for_engine();
 }
 
 static void start_engine(uint32_t src,
@@ -149,6 +167,63 @@ static void start_engine(uint32_t src,
 {
     dma_engine_setup(src, dst, len, mode | g_mode_extra, pattern, status_addr, status_value);
     dma_engine_start();
+}
+
+/* No claim or ACK between these two zero-length fills. */
+static void test_irq_restart(void)
+{
+    disable_interrupts();
+    uint32_t first = run_engine(
+        0, DDR_SCRATCH, 0, DMA_ENGINE_MODE_FILL | DMA_ENGINE_MODE_IRQ, 0x11223344u, 0, 0);
+    dma_engine_write(DMA_ENGINE_MODE, DMA_ENGINE_MODE_FILL);
+    dma_engine_start();
+    uint32_t second = wait_for_engine();
+    uint32_t lines = dma_engine_read(DMA_ENGINE_LINES);
+    dma_engine_ack();
+    check("irq_restart",
+          first == (DMA_ENGINE_STATUS_DONE | DMA_ENGINE_STATUS_IRQ) &&
+              second == DMA_ENGINE_STATUS_DONE && lines == 0);
+}
+
+/* Use fresh cached lines on every trial, with the lower guard at DDR_SCRATCH. */
+static void test_copy_order(const char *name, uint32_t src, uint32_t dst)
+{
+    volatile uint32_t *const data = (volatile uint32_t *) DDR_SCRATCH;
+    const uint32_t copy_base = DDR_SCRATCH + LINE_BYTES;
+    uint32_t expected[] = {0xDEADBEEFu,
+                           0x11111111u,
+                           0x22222222u,
+                           0x33333333u,
+                           0x44444444u,
+                           0x55555555u,
+                           0x66666666u,
+                           0xCAFEBABEu};
+    for (uint32_t i = 0; i < 8 * LINE_WORDS; i++)
+        data[i] = expected[i / LINE_WORDS];
+    __asm__ volatile("fence w,o" ::: "memory");
+    uint32_t status = run_engine(copy_base + src * LINE_BYTES,
+                                 copy_base + dst * LINE_BYTES,
+                                 2 * LINE_BYTES,
+                                 DMA_ENGINE_MODE_COPY,
+                                 0,
+                                 0,
+                                 0);
+    uint32_t lines = dma_engine_read(DMA_ENGINE_LINES);
+    __asm__ volatile("fence i,r" ::: "memory");
+    /* Each read sees the previous write, including when dst == src + 1. */
+    expected[dst + 1] = expected[src + 1];
+    expected[dst + 2] = expected[src + 2];
+    int ok = status == DMA_ENGINE_STATUS_DONE && lines == 2;
+    for (uint32_t i = 0; i < 8 * LINE_WORDS; i++)
+        ok &= data[i] == expected[i / LINE_WORDS];
+    dma_engine_ack();
+    uart_printf("%s: dst=%x,%x status=%x lines=%u\n",
+                name,
+                data[(dst + 1) * LINE_WORDS],
+                data[(dst + 2) * LINE_WORDS],
+                status,
+                lines);
+    check(name, ok);
 }
 
 /* ---- copy: dirty CPU data into the engine, engine data over CPU copies ---- */
@@ -212,7 +287,7 @@ static void test_corr(void)
             }
             last = b;
         }
-        dma_engine_wait();
+        wait_for_engine();
         dma_engine_ack();
         if (g_line[0] != r || g_line[7] != r + 7u)
             ok = 0;
@@ -259,7 +334,7 @@ static void test_mp(int with_fence)
             if (d < s)
                 violations++;
         }
-        dma_engine_wait();
+        wait_for_engine();
         dma_engine_ack();
         if (*status != r || *data != r)
             ok = 0;
@@ -328,7 +403,7 @@ static void test_amo(void)
                 ok = 0;
             expected++;
         }
-        dma_engine_wait();
+        wait_for_engine();
         dma_engine_ack();
         for (uint32_t w = 2; w < LINE_WORDS; w++) {
             if (g_amo[w] != r + (w - 2u))
@@ -418,7 +493,7 @@ static void test_abort(void)
         g_dst[i] = 0;
     start_engine(0, pa(g_dst), BUF_WORDS * 4u, DMA_ENGINE_MODE_FILL, 0x9000u, 0, 0);
     dma_engine_write(DMA_ENGINE_CTRL, DMA_ENGINE_CTRL_ABORT);
-    uint32_t status = dma_engine_wait();
+    uint32_t status = wait_for_engine();
     uint32_t lines = dma_engine_read(DMA_ENGINE_LINES);
     int ok = (status & DMA_ENGINE_STATUS_ERROR) && !(status & DMA_ENGINE_STATUS_DONE) &&
              lines < BUF_WORDS / LINE_WORDS;
@@ -460,7 +535,7 @@ static void test_reprogram(void)
                  0x51u);
     dma_engine_setup(
         pa(g_src), pa(g_src), 0, DMA_ENGINE_MODE_STATUS, 0xBADu, pa(&g_line[1]), 0x52u);
-    uint32_t status = dma_engine_wait();
+    uint32_t status = wait_for_engine();
     dma_engine_ack();
     int ok = (status & DMA_ENGINE_STATUS_DONE) && !(status & DMA_ENGINE_STATUS_ERROR) &&
              g_line[0] == 0x51u && g_line[1] == 0;
@@ -470,7 +545,7 @@ static void test_reprogram(void)
     }
     /* The rewritten registers run as programmed. */
     dma_engine_start();
-    status = dma_engine_wait();
+    status = wait_for_engine();
     dma_engine_ack();
     ok = ok && (status & DMA_ENGINE_STATUS_DONE) && g_line[1] == 0x52u && g_line[0] == 0x51u;
     check("reprogram", ok);
@@ -501,7 +576,7 @@ static void test_abort_read(void)
                      0);
     dma_engine_start();
     dma_engine_write(DMA_ENGINE_CTRL, DMA_ENGINE_CTRL_ABORT);
-    (void) dma_engine_wait(); /* the handler's ack may already have cleared the flags */
+    (void) wait_for_engine(); /* the handler's ack may already have cleared the flags */
     uint32_t lines = dma_engine_read(DMA_ENGINE_LINES);
     uint32_t spins = 0;
     while (g_irq_count == 0 && spins < 200000u)
@@ -600,7 +675,7 @@ static void test_stress(void)
                 ok = 0;
             }
         }
-        dma_engine_wait();
+        wait_for_engine();
         dma_engine_ack();
     }
     for (uint32_t i = 0; i < BUF_WORDS; i++) {
@@ -716,7 +791,7 @@ static void test_atomics(void)
                     ok = 0;
             }
         }
-        dma_engine_wait();
+        wait_for_engine();
         dma_engine_ack();
         fill_lines[b] = lines;
         fill_round[b] = r;
@@ -765,6 +840,10 @@ int main(void)
                 pa(g_stress));
     uint32_t idle = dma_engine_status();
     check("idle", idle == 0);
+    test_irq_restart();
+    test_copy_order("forward", 0, 1);
+    test_copy_order("disjoint", 0, 4);
+    test_copy_order("reverse", 1, 0);
     test_copy();
     test_corr();
     test_mp(0);

@@ -21,6 +21,11 @@
 #include "uart.h"
 #include <stdint.h>
 
+/* Force a gap before small data. The BRAM startup copy must retain it. */
+static volatile uint32_t data_words[3] __attribute__((section(".data.startup"))) = {1, 2, 3};
+static volatile uint64_t small_word __attribute__((section(".sdata.startup"), aligned(16))) =
+    UINT64_C(0x123456789abcdef0);
+
 static uint32_t tests_passed = 0;
 static uint32_t tests_failed = 0;
 
@@ -44,10 +49,6 @@ static void test_arena_alloc(void)
     check("arena created", arena.start != 0);
     check("arena position zero", arena.pos == 0);
     check("arena capacity correct", arena.capacity == 1024);
-
-    arena_t too_large = arena_alloc(UINT32_MAX);
-    check("oversized arena rejected", too_large.start == NULL);
-    check("failed arena has zero capacity", too_large.capacity == 0);
 }
 
 static void test_arena_push(void)
@@ -367,6 +368,9 @@ static void test_realloc_exact_fit(void)
         }
     }
     check("heap exhausted", _sbrk(1) == NULL);
+    arena_t too_large = arena_alloc(UINT32_MAX);
+    check("oversized arena rejected", too_large.start == NULL);
+    check("failed arena has zero capacity", too_large.capacity == 0);
     free(hole);
 
     /* Twice the old payload (4096) fits nowhere; 2064 fits the hole exactly. */
@@ -380,6 +384,8 @@ int main(void)
     uart_printf("Memory Library Test Suite\n");
     uart_printf("=========================\n");
 
+    check("initialized data across alignment gap",
+          data_words[2] == 3 && small_word == UINT64_C(0x123456789abcdef0));
     test_arena_alloc();
     test_arena_push();
     test_arena_push_zero();
