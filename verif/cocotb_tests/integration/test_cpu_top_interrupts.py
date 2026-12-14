@@ -100,10 +100,6 @@ async def wfi_wake_before_addi(dut: Any) -> None:
     await wake_with_successor(dut, addi(5, 5, 1))
 
 
-class AtomicBeforeSoftwareInterruptError(AssertionError):
-    """An atomic retires before SSI enabled by sie during store drain."""
-
-
 async def enable_ssi(dut: Any, warm: bool = False, amo: bool = False) -> None:
     """Enable SSIE in S mode just before a queued atomic."""
     b = TrapBench(dut)
@@ -196,19 +192,11 @@ async def enable_ssi(dut: Any, warm: bool = False, amo: bool = False) -> None:
     data = await b.handler_data()
     dut._log.info("t2=%d B=%d", b.reg(7), b.reg(9))
     assert (b.reg(7), b.reg(9)) == (0, 0)
-    if (
-        not warm
-        and allocated
-        and saved == ("s", (IRQ | 1, 0, pc + 8), STVEC)
-        and b.retired == [pc, pc + 4]
-        and data == (41 if amo else 0, 42)
-    ):
-        raise AtomicBeforeSoftwareInterruptError("atomic updated A before SSI")
     assert saved == ("s", (IRQ | 1, 0, pc + 4), STVEC)
     assert data == (99, 41) and b.retired == [pc]
 
 
-@cocotb.test(expect_error=AtomicBeforeSoftwareInterruptError)
+@cocotb.test()
 async def sie_enable_before_sc(dut: Any) -> None:
     """Take SSI before SC.D with an older cold store."""
     await enable_ssi(dut)
@@ -220,7 +208,7 @@ async def sie_enable_before_sc_drained(dut: Any) -> None:
     await enable_ssi(dut, warm=True)
 
 
-@cocotb.test(expect_error=AtomicBeforeSoftwareInterruptError)
+@cocotb.test()
 async def sie_enable_before_amoadd(dut: Any) -> None:
     """Take SSI before AMOADD.D with an older cold store."""
     await enable_ssi(dut, amo=True)
@@ -414,10 +402,6 @@ async def enable_msi(b: TrapBench, successor: int) -> tuple[int, bool]:
     return pc, allocated
 
 
-class SkippedWfiError(AssertionError):
-    """An MSI enabled by mie advances past WFI and counts it before execution."""
-
-
 async def check_msi_count(dut: Any, successor: int) -> None:
     """Measure minstret at the same MSI boundary with WFI or ADDI queued."""
     b = TrapBench(dut)
@@ -432,18 +416,11 @@ async def check_msi_count(dut: Any, successor: int) -> None:
     count = await b.until_write(b.device_base + 16, 1024)
     expected = len(b.setup) + 1
     dut._log.info("handler minstret=%d expected=%d", count, expected)
-    if (
-        successor == WFI
-        and allocated
-        and saved == ("m", (IRQ | 3, 0, pc + 8), MTVEC)
-        and count == expected + 1
-    ):
-        raise SkippedWfiError("MSI skipped and counted the uncommitted WFI")
     assert saved == ("m", (IRQ | 3, 0, pc + 4), MTVEC)
     assert count == expected
 
 
-@cocotb.test(expect_error=SkippedWfiError)
+@cocotb.test()
 async def mie_enable_before_wfi(dut: Any) -> None:
     """Check the return PC and minstret when MSIE is enabled before WFI."""
     await check_msi_count(dut, WFI)
@@ -453,10 +430,6 @@ async def mie_enable_before_wfi(dut: Any) -> None:
 async def mie_enable_before_addi_counts_only_csr(dut: Any) -> None:
     """Substitute ADDI for WFI and check the same PC and retirement count."""
     await check_msi_count(dut, addi(5, 5, 1))
-
-
-class LrFaultBeforeMsiError(AssertionError):
-    """A misaligned LR.D takes its address fault ahead of the newly enabled MSI."""
 
 
 async def check_msi_with_misaligned_base(dut: Any, *, lr: bool) -> None:
@@ -470,12 +443,10 @@ async def check_msi_with_misaligned_base(dut: Any, *, lr: bool) -> None:
     saved = await b.wait_for_save()
     assert b.retired == [pc] and b.reg(6) == 99
     assert all(addr < DATA for _, _, addr, *_ in b.transactions)
-    if lr and allocated and saved == ("m", (4, DATA + 1, pc + 4), MTVEC):
-        raise LrFaultBeforeMsiError("misaligned LR.D reported cause 4 before MSI")
     assert saved == ("m", (IRQ | 3, 0, pc + 4), MTVEC)
 
 
-@cocotb.test(expect_error=LrFaultBeforeMsiError)
+@cocotb.test()
 async def mie_enable_before_misaligned_lr(dut: Any) -> None:
     """Take MSI before LR.D can report a misaligned address."""
     await check_msi_with_misaligned_base(dut, lr=True)
@@ -485,10 +456,6 @@ async def mie_enable_before_misaligned_lr(dut: Any) -> None:
 async def mie_enable_before_addi_with_misaligned_base(dut: Any) -> None:
     """Take MSI before ADDI can copy the unaligned address into t1."""
     await check_msi_with_misaligned_base(dut, lr=False)
-
-
-class SsiBeforeOverflowError(AssertionError):
-    """SSI enters S before a pending M counter overflow when STIP clears."""
 
 
 async def check_mret_priority(dut: Any, *, rollover: bool) -> None:
@@ -554,8 +521,6 @@ async def check_mret_priority(dut: Any, *, rollover: bool) -> None:
         dut.i_mtime.value = 1
     saved = await b.wait_for_save()
     assert not b.retired and b.reg(5) == 99
-    if rollover and b.cycle == sample + 2 and saved == ("s", (IRQ | 1, 0, USER), STVEC):
-        raise SsiBeforeOverflowError("SSI entered S while LCOFI targeted M")
     # LCOFI requires M before S throughout. The specific M cause follows
     # FROST's live-source recheck after the selection and arming edges above.
     cause = 13 if rollover else 5
@@ -563,7 +528,7 @@ async def check_mret_priority(dut: Any, *, rollover: bool) -> None:
     assert (int(cpu.csr_mstatus.value) >> 11) & 3 == 0
 
 
-@cocotb.test(expect_error=SsiBeforeOverflowError)
+@cocotb.test()
 async def lcofi_before_ssi_on_timer_rollover(dut: Any) -> None:
     """Keep M priority on return to U when STIP clears and LCOFIP stays set."""
     await check_mret_priority(dut, rollover=True)

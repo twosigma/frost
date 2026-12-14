@@ -14,11 +14,15 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Refresh the root README's FPGA utilization table from the latest-stage Vivado reports."""
+"""Refresh the root README's FPGA utilization table from the verified reference build."""
 
 import re
+import sys
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_reports import completed_report_stage, parse_timing, timing_met  # noqa: E402
 
 # Board metadata used in generated README tables.
 BOARD_INFO = {
@@ -40,26 +44,20 @@ README_UTIL_END = "<!-- FPGA_UTILIZATION_END -->"
 
 
 def extract_timing_summary(timing_rpt: str) -> dict[str, Any]:
-    """Extract WNS, TNS, WHS, THS from timing report."""
-    result: dict[str, Any] = {}
-
-    # The Design Timing Summary row: WNS, TNS, and the setup endpoint counts,
-    # then WHS, THS, and the hold endpoint counts.
-    pattern = r"WNS\(ns\)\s+TNS\(ns\).*?\n\s*-+\s*-+.*?\n\s*([-\d.]+)\s+([-\d.]+)\s+(\d+)\s+(\d+)\s+([-\d.]+)\s+([-\d.]+)\s+(\d+)\s+(\d+)"
-    match = re.search(pattern, timing_rpt)
-    if match:
-        result["wns_ns"] = float(match.group(1))
-        result["tns_ns"] = float(match.group(2))
-        result["tns_failing_endpoints"] = int(match.group(3))
-        result["tns_total_endpoints"] = int(match.group(4))
-        result["whs_ns"] = float(match.group(5))
-        result["ths_ns"] = float(match.group(6))
-        result["ths_failing_endpoints"] = int(match.group(7))
-        result["ths_total_endpoints"] = int(match.group(8))
-
-    # timing_met reflects setup slack only; the hold numbers are informational.
-    result["timing_met"] = result.get("wns_ns", float("-inf")) >= 0
-
+    """Report the same endpoint counts and decision as the build driver."""
+    timing = parse_timing(timing_rpt)
+    names = {
+        "failing_endpoints": "tns_failing_endpoints",
+        "total_endpoints": "tns_total_endpoints",
+        "hold_failing": "ths_failing_endpoints",
+        "hold_total": "ths_total_endpoints",
+        "pulse_failing": "tpws_failing_endpoints",
+        "pulse_total": "tpws_total_endpoints",
+    }
+    result: dict[str, Any] = {
+        names.get(key, key): value for key, value in timing.items()
+    }
+    result["timing_met"] = timing_met(timing)
     return result
 
 
@@ -244,67 +242,25 @@ def extract_utilization(util_rpt: str) -> dict[str, Any]:
 def collect_all_board_utilization(
     script_dir: Path, *, stage_overrides: dict[str, str] | None = None
 ) -> dict[str, dict[str, Any]]:
-    """Collect utilization, optionally pinning individual boards to one stage.
-
-    Unpinned boards use the most advanced available report. A pinned board
-    never falls back to another stage: missing utilization omits the board,
-    and missing matching timing leaves its clock/timing status unknown.
-    """
+    """Collect only verified reference results for the last completed stage."""
     all_util: dict[str, dict[str, Any]] = {}
-
     for board in BOARD_INFO:
-        board_dir = script_dir / board
-
-        override_stage = (stage_overrides or {}).get(board)
-        # An active build knows its last completed stage. Later-stage files
-        # may belong to an older build and must not override that selection.
-        stages = (
-            [override_stage]
-            if override_stage is not None
-            else [
-                "final",
-                "post_route",
-                "post_place_physopt",
-                "post_place",
-                "post_opt",
-                "post_synth",
-            ]
-        )
-        for stage in stages:
-            util_rpt_path = board_dir / "work" / f"{stage}_util.rpt"
-            timing_rpt_path = board_dir / "work" / f"{stage}_timing.rpt"
-
-            if util_rpt_path.exists():
-                util_rpt = util_rpt_path.read_text()
-                util = extract_utilization(util_rpt)
-
-                if timing_rpt_path.exists():
-                    timing_rpt = timing_rpt_path.read_text()
-                    clocks = extract_clock_info(timing_rpt)
-                    util["clock_freq_mhz"] = clocks.get("main_clock_freq_mhz")
-                    timing = extract_timing_summary(timing_rpt)
-                    util["timing_met"] = timing.get("timing_met", False)
-                elif override_stage is not None:
-                    print(
-                        f"Warning: Selected timing report not found: {timing_rpt_path}"
-                    )
-
-                util["stage"] = stage
-                if board == "x3" and stage == "post_place":
-                    vivado_log_path = board_dir / "work" / "post_place_vivado.log"
-                    if vivado_log_path.exists():
-                        provenance = extract_x3_place_provenance(
-                            vivado_log_path.read_text()
-                        )
-                        if provenance is not None:
-                            util["report_provenance"] = provenance
-                all_util[board] = util
-                break
-            if override_stage is not None:
-                print(
-                    f"Warning: Selected utilization report not found: {util_rpt_path}"
-                )
-
+        work = script_dir / board / "work"
+        stage = completed_report_stage(work, board, (stage_overrides or {}).get(board))
+        if stage is None:
+            continue
+        util = extract_utilization((work / f"{stage}_util.rpt").read_text())
+        timing = (work / f"{stage}_timing.rpt").read_text()
+        util["clock_freq_mhz"] = extract_clock_info(timing).get("main_clock_freq_mhz")
+        util["timing_met"] = extract_timing_summary(timing)["timing_met"]
+        util["stage"] = stage
+        if board == "x3" and stage == "post_place":
+            log = work / "post_place_vivado.log"
+            if log.is_file() and (
+                provenance := extract_x3_place_provenance(log.read_text())
+            ):
+                util["report_provenance"] = provenance
+        all_util[board] = util
     return all_util
 
 
@@ -463,10 +419,22 @@ def update_readme_utilization(
     return True
 
 
-if __name__ == "__main__":
-    script_dir = Path(__file__).parent.resolve()
+def main(script_dir: Path) -> int:
+    """Distinguish an empty build directory from unverifiable reports."""
     all_util = collect_all_board_utilization(script_dir)
     if all_util:
-        update_readme_utilization(script_dir, all_util)
-    else:
-        print("No utilization reports found")
+        return 0 if update_readme_utilization(script_dir, all_util) else 1
+    for board in BOARD_INFO:
+        work = script_dir / board / "work"
+        if (work / "completed_reports.json").exists() or any(work.glob("*_util.rpt")):
+            print(
+                f"Cannot verify utilization reports for a reference build in {work}",
+                file=sys.stderr,
+            )
+            return 1
+    print("No utilization reports found")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(Path(__file__).resolve().parent))

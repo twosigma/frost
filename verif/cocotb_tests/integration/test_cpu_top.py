@@ -76,6 +76,7 @@ class System:
         self.dut = dut
         self.boot = boot
         self.coherence = coherence
+        self.always_ready = False
         self.coherent_requests: list[tuple[int, int]] = []
         self.coherent_responses: list[tuple[int, int, int]] = []
         self.before_edge: Callable[[], None] | None = None
@@ -93,6 +94,7 @@ class System:
         self.read_latency: dict[int, int] = {}
         self.error_reads: set[int] = set()
         self.error_writes: set[int] = set()
+        self.error_status = 2  # SLVERR
         self.pops = 0
         self.held: dict[str, tuple[int, ...]] = {}
         self.allow_fatal = False
@@ -159,7 +161,7 @@ class System:
         self.cycle += 1
         for name, period in (("ar", 5), ("aw", 7), ("w", 3)):
             getattr(d, f"i_axi_{name}ready").value = int(
-                not reset and self.cycle % period == 0
+                not reset and (self.always_ready or self.cycle % period == 0)
             )
         if self.r is None:
             due = [r for r in self.reads if r[0] <= self.cycle]
@@ -230,7 +232,7 @@ class System:
                     assert size == 0 and cache == 0
                     self.pops += 1
                     value = 0xA5 << 32
-                status = 2 if addr in self.error_reads else 0
+                status = self.error_status if addr in self.error_reads else 0
                 latency = self.read_latency.get(addr, 9 + ident % 11)
                 self.reads.append((self.cycle + latency, ident, value, status))
             elif channel == "aw":
@@ -250,7 +252,7 @@ class System:
                 assert strb == expected, (hex(addr), strb, expected)
             scalar = (value >> (8 * (addr & 63))) & ((1 << (8 << size)) - 1)
             self.effects.append((self.cycle, addr, scalar))
-            status = 2 if addr in self.error_writes else 0
+            status = self.error_status if addr in self.error_writes else 0
             if status == 0 and cache != 0:
                 for n in range(64):
                     if (strb >> n) & 1:
