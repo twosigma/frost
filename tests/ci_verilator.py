@@ -196,6 +196,15 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_filter": "[debug_openocd_test]",
         },
         {
+            # Both benches reuse one model with forced handshakes. Give it
+            # its own startup sweep so it takes no samples from other models.
+            "name": "Real Programs (Debug program buffer)",
+            "workers": 2,
+            "coverage": ["bram"],
+            "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+            "pytest_filter": "[debug_progbuf] or [debug_progbuf_btb_test]",
+        },
+        {
             "name": "Real Programs (Zicboz)",
             "workers": 3,
             "coverage": [],
@@ -427,6 +436,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[smc_fencei_test_equal_lines] or [ddr_test_equal_lines] or "
                 "[ddr_exec_test_equal_lines] or [ddr_atomic_test_equal_lines] or "
                 "[debug_test] or [debug_fence_test] or [debug_openocd_test] or "
+                "[debug_progbuf] or [debug_progbuf_btb_test] or "
                 "[debug_fatal_stop] or "
                 "[debug_fatal_stop_with_engine] or "
                 "[bram_reload] or [instret_test] or [hello_world] or [uart_burst] or "

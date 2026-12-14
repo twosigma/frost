@@ -735,6 +735,19 @@ def test_the_memory_error_readback_must_be_clean(line: str, expected: str) -> No
     assert not ok and expected in note
 
 
+@pytest.mark.parametrize("before", [4294967294, 4294967295])
+def test_saturated_ecc_polls_cannot_establish_liveness(before: int) -> None:
+    """A saturated final sample cannot show continued progress or a stall."""
+    transcript = FULL_TRANSCRIPT.replace(
+        "polls=4113,5342", f"polls={before},4294967295"
+    )
+    ok, note = stage().judge(transcript)
+    assert (
+        not ok and "ECC poll counter saturated" in note and "liveness unknown" in note
+    )
+    assert "did not advance" not in note
+
+
 def test_an_unbound_memory_error_driver_prints_no_counts() -> None:
     """Without the driver's sysfs files the echoed line carries no digits."""
     unbound = (
