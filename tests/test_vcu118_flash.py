@@ -36,14 +36,33 @@ TCL_HARNESS = (
 )
 
 
+def memory_tree(directory: Path, name: str) -> bytes:
+    """Supply a real one-bank DTB for the flash image selection tests."""
+    dts = f"""/dts-v1/;
+/ {{
+    #address-cells = <2>;
+    #size-cells = <2>;
+    model = "{name}";
+    memory@80000000 {{ device_type = "memory"; reg = <0 0x80000000 0 0x80000000>; }};
+}};
+"""
+    return subprocess.run(
+        ["dtc", "-I", "dts", "-O", "dtb"],
+        input=dts.encode(),
+        capture_output=True,
+        check=True,
+        cwd=directory,
+    ).stdout
+
+
 def components(directory: Path) -> dict[str, Path]:
-    """Create distinct payloads, including a minimal DTB envelope."""
+    """Create distinct payloads, including a valid memory node."""
     paths = {}
     for index, name in enumerate(("FSBL", "OpenSBI", "DTB", "U-Boot")):
         path = directory / name
         path.write_bytes(bytes([index + 1]) * 101)
         paths[name] = path
-    paths["DTB"].write_bytes(struct.pack(">II", 0xD00DFEED, 40) + bytes(32))
+    paths["DTB"].write_bytes(memory_tree(directory, "test"))
     return paths
 
 
@@ -320,9 +339,9 @@ def test_flash_packer_vector_selects_vector_dtb(
 ) -> None:
     """--vector picks boards/vcu118/frost_vector.dtb unless --dtb overrides it."""
     fake_repo = tmp_path / "repo"
-    scalar_dtb = struct.pack(">II", 0xD00DFEED, 44) + b"SCLR" + bytes(32)
-    vector_dtb = struct.pack(">II", 0xD00DFEED, 44) + b"VECT" + bytes(32)
-    custom_dtb = struct.pack(">II", 0xD00DFEED, 44) + b"CUST" + bytes(32)
+    scalar_dtb = memory_tree(tmp_path, "SCLR")
+    vector_dtb = memory_tree(tmp_path, "VECT")
+    custom_dtb = memory_tree(tmp_path, "CUST")
     for part in packer.PARTITIONS:
         target = fake_repo / str(part["default_file"])
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -366,6 +385,8 @@ def test_flash_vlen_selection_and_mismatch_refusal(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Flash Makefile, make_flash_image.py, and program_flash.py support only default VLEN 256."""
+    # Force the dry run to show the selected recipe even after building firmware.
+    dtb_command = ["make", "-B", "-n", "-C", str(ROOT / "sw/uboot"), "dtb"]
     # 1. sw/uboot/Makefile allows VLEN=256 (or omitted) with VECTOR=1 and refuses non-256 VLENs.
     for make_vars, expected_target, expected_err in (
         (["VECTOR=1", "VLEN=256"], "frost_vector.dtb", None),
@@ -388,7 +409,7 @@ def test_flash_vlen_selection_and_mismatch_refusal(
         (["VECTOR=0", "VLEN=128"], None, "VLEN requires VECTOR=1"),
     ):
         res = subprocess.run(
-            ["make", "-n", "-C", str(ROOT / "sw/uboot"), "dtb", *make_vars],
+            [*dtb_command, *make_vars],
             capture_output=True,
             text=True,
             timeout=15,
@@ -403,7 +424,7 @@ def test_flash_vlen_selection_and_mismatch_refusal(
 
     # Ambient VLEN in the caller environment must not break scalar U-Boot builds.
     ambient_res = subprocess.run(
-        ["make", "-n", "-C", str(ROOT / "sw/uboot"), "dtb", "VECTOR=0"],
+        [*dtb_command, "VECTOR=0"],
         capture_output=True,
         text=True,
         timeout=15,

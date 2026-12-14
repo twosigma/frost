@@ -230,6 +230,7 @@ class LQInterface:
         self.dut.i_alloc.value = 0
         self.dut.i_alloc_2.value = 0
         self.dut.i_addr_update.value = 0
+        self.dut.i_addr_update_pbmt_io.value = 0
         self.dut.i_vmt.value = 0
         self.dut.i_pre_issue_rob_tag.value = 0
         self.dut.i_pre_issue_needs_lq.value = 0
@@ -356,8 +357,10 @@ class LQInterface:
         address: int,
         is_mmio: bool = False,
         amo_rs2: int = 0,
+        pbmt_io: bool = False,
     ) -> None:
-        """Drive address update."""
+        """Drive the address and the IO attribute of its translation."""
+        self.dut.i_addr_update_pbmt_io.value = int(pbmt_io)
         self.dut.i_addr_update.value = pack_lq_addr_update(
             valid=True,
             rob_tag=rob_tag,
@@ -369,6 +372,7 @@ class LQInterface:
     def clear_addr_update(self) -> None:
         """Clear address update."""
         self.dut.i_addr_update.value = 0
+        self.dut.i_addr_update_pbmt_io.value = 0
 
     # =========================================================================
     # SQ Disambiguation

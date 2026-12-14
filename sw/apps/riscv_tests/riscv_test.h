@@ -146,6 +146,23 @@
 
 #define INTERRUPT_HANDLER j other_exception /* No interrupts should occur */
 
+// The pinned DDR dirty.S leaves s0 unused. Expect traps in test 2 (SUM clear),
+// test 3 (D clear), then test 4 (misaligned superpage). Its handler checks the
+// cause and performs the PTE update and retry. Reject an early pass ECALL and
+// a second fault on the retry.
+#ifdef FROST_CHECK_RV64SI_DIRTY
+#define FROST_DIRTY_ON_TRAP                                                                        \
+    addi s0, s0, 1;                                                                                \
+    addi t5, s0, 1;                                                                                \
+    bne TESTNUM, t5, _frost_uart_fail
+#define FROST_DIRTY_ON_PASS                                                                        \
+    li t5, 3;                                                                                      \
+    bne s0, t5, _frost_uart_fail
+#else
+#define FROST_DIRTY_ON_TRAP
+#define FROST_DIRTY_ON_PASS
+#endif
+
 //-----------------------------------------------------------------------
 // RVTEST_CODE_BEGIN
 //
@@ -175,6 +192,7 @@
     li t6, CAUSE_MACHINE_ECALL;                                                                    \
     beq t5, t6, _frost_ecall_handler;                                                              \
     /* if an mtvec_handler is defined, jump to it */                                               \
+    FROST_DIRTY_ON_TRAP;                                                                           \
     la t5, mtvec_handler;                                                                          \
     beqz t5, 1f;                                                                                   \
     jr t5;                                                                                         \
@@ -193,6 +211,7 @@
     j _frost_uart_fail;                                                                            \
                                                                                                    \
     _frost_uart_pass:                                                                              \
+    FROST_DIRTY_ON_PASS;                                                                           \
     li t0, 0x40000000;                                                                             \
     li t1, '<';                                                                                    \
     sb t1, 0(t0);                                                                                  \
@@ -275,6 +294,23 @@
     addi t1, t1, 4;                                                                                \
     j _frost_copy_data;                                                                            \
     _frost_copy_done:                                                                              \
+    /* Flat loads omit both NOBITS intervals, including in DDR. */                                 \
+    la t0, __sbss_start;                                                                           \
+    la t1, __sbss_end;                                                                             \
+    _frost_clear_sbss:                                                                             \
+    beq t0, t1, _frost_clear_sbss_done;                                                            \
+    sw zero, 0(t0);                                                                                \
+    addi t0, t0, 4;                                                                                \
+    j _frost_clear_sbss;                                                                           \
+    _frost_clear_sbss_done:                                                                        \
+    la t0, __bss_start;                                                                            \
+    la t1, __bss_end;                                                                              \
+    _frost_clear_bss:                                                                              \
+    beq t0, t1, _frost_clear_bss_done;                                                             \
+    sw zero, 0(t0);                                                                                \
+    addi t0, t0, 4;                                                                                \
+    j _frost_clear_bss;                                                                            \
+    _frost_clear_bss_done:                                                                         \
     li TESTNUM, 0;                                                                                 \
     la t0, trap_vector;                                                                            \
     csrw mtvec, t0;                                                                                \
