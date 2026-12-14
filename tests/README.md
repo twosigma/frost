@@ -2318,7 +2318,12 @@ exceptions through the full core on BRAM or DDR. Sixteen cases cover integer,
 crypto and FP arithmetic, `vmv.x.s`, `vcpop.m`, `vfirst.m` and `vfmv.f.s` under
 reset `vill`, nonzero `vstart`, SEW 8 and reserved `frm=5`. Every case checks
 its setup and exactly one illegal-instruction trap, including `mcause=2`,
-`mtval`, `mepc` and entry `vstart`. The program requires all 132 checks.
+`mtval`, `mepc` and entry `vstart`. A second set queues dependent e8, m8
+divides, then produces an FP scalar with `fdiv`. It checks precise traps for
+widening, slide and compare instructions with reserved geometry, VS or FS
+Off, reserved `frm`, nonzero `vstart` or vill, including cases with `vl=0`.
+It checks the destination, restart state, flags and older divide results.
+Legal slide and compare controls use the scalar produced by `fdiv`.
 BRAM runs again after reset; DDR runs once because its memory persists across
 reset. VLEN 256 belongs to the vector-program CI shard.
 
