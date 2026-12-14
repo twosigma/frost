@@ -1286,8 +1286,10 @@ This mode checks descriptor replenishment and error reporting; its printed rates
 are not performance measurements. CI selects it in the NIC stress shard.
 `test_frost_net10g_driver.py` checks packaging and the descriptor ABI, and compiles selected
 driver helpers against C fixtures for DMA teardown, reconfiguration, GSO fallback,
-RX fragment sizes, copybreak boundaries and sync ordering. It does not replace executing
-the kernel driver or checking the kernel's page-pool reference counting.
+RX fragment sizes, copybreak boundaries and sync ordering. Its register model
+replays READY loss on both ports and descriptor layouts, including steady carrier,
+LINK changes, delayed RX configuration acknowledgement and close during retry.
+Kernel execution and page-pool reference counting need separate testing.
 
 ### Compliance and torture runners
 
@@ -3480,14 +3482,16 @@ program configurations exercise equal periods with a phase offset, a
 faster CPU, and a slower CPU. They run in both memory configurations in the
 DMA, NIC and coherence shard. `axi_cdc`, `cdc_mailbox` and `cdc_reset_pair`
 unit benches cover channel conservation, coherent snapshots, backpressure,
-reset cancellation and reset release with a stopped clock. The explicit
+reset cancellation and reset release with a stopped clock. The reset pair
+bench also steps each clock separately to check asynchronous assertion
+and the one-edge lead of each synchronized reset tap. The explicit
 `soc_axil_async_1300`, `soc_axil_async_3000` and `soc_axil_async_7000`
 targets check register mapping, subsystem reset and fabric reset across the
 CPU boundary at those CPU periods in ps, with a SoC period of 3000 ps. The
 7000 ps configuration runs in the unit-test CI job.
 `soc_async_reset` checks retained writes and interrupted debug mirrors.
 `frost_async_reset` checks paired system reset with a stopped CPU or SoC
-clock, CPU state on the first two resumed CPU edges, and power-on reset
+clock, CPU state through the fabric and core releases, and power-on reset
 with a stopped SoC clock. Both targets check that
 cold reset waits for a delayed CPU clock while programming clocks continue.
 
@@ -3505,7 +3509,8 @@ BRAM firmware with the external DDR transport active. Each interrupts a
 pending coherent read or write with a core-only reset lasting one SoC
 clock. The common-clock test also straddles a single edge with a 2 ps
 pulse. The independent-clock test pulses reset for one simulation tick
-entirely between edges. Both check the bridge and ingress reset edges, reuse the read and
+entirely between edges. Both check the bridge and ingress reset edges,
+compare all CPU reset leaves with the SoC's CPU reset, reuse the read and
 write IDs after release, and check the copied byte and the returned credits.
 The independent-clock bench also interrupts a live read or write with a
 DDR-only pulse between clock edges and checks reset in both domains.
