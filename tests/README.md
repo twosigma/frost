@@ -917,7 +917,8 @@ CI shard. Run them locally with
 `./scripts/frost.py cocotb opensbi_reset_warm`. A small supervisor payload
 checks SRST probing, rejected shutdown/type/reason requests, and a real reboot
 through OpenSBI. The bench checks the 64-cycle request, surviving debug and
-memory transport, and the first retired boot instruction. It returns directly
+memory transport, first retired boot instruction and the shim's request for a
+fresh BRAM and DDR preload before firmware can run again. It returns directly
 from its final ReadOnly phase without the ordinary application's final-edge
 wrapper.
 
@@ -929,8 +930,8 @@ has a ten-millisecond simulated-time budget.
 In this design OpenSBI routes both the cold and the warm reboot request to the
 same SYSRESET register, so the two tests exercise the same hardware reset and
 differ only in the SBI reset type the firmware must accept.
-They cover the reset call and boot entry, not the complete platform
-device tree or a second Linux boot; `opensbi_smoke` retains that full device
+They cover the reset call, boot entry and reload guard. A second Linux boot
+requires fresh images. `opensbi_smoke` retains the full device
 setup.
 
 `mmu_reach` is a manual benchmark, excluded from the pytest application
@@ -982,8 +983,8 @@ accumulator must be `0x16f3eb0a`.
 | --- | --- |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
-| `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
-| `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
+| `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | The shim refuses to re-enter mutable OpenSBI state without a fresh preload |
+| `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset, checks PC zero and waits for the reload request |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
 | `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
 | `nic_dma_stress` | The registry sets `COCOTB_NUM_RUNS=1` and an 800,000-cycle budget. |

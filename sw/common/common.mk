@@ -99,6 +99,14 @@ RISCV_FLAGS  = -march=$(FROST_XLEN_PREFIX)$(FROST_MARCH_EXTENSIONS) -mabi=$(MABI
 #                   boot stub (exercises the L1I fetch path + D-side cached tier);
 #                   a program built with the vector extension also has its stack
 #                   there (see below).
+ifeq ($(BRAM_ONLY),1)
+ifeq ($(origin MEM_CONFIG),command line)
+ifneq ($(MEM_CONFIG),bram)
+$(error $(notdir $(CURDIR)) requires MEM_CONFIG=bram)
+endif
+endif
+MEM_CONFIG := bram
+endif
 MEM_CONFIG ?= bram
 
 ifneq ($(MEM_CONFIG),bram)
@@ -125,10 +133,17 @@ endif
 # Linker flags: $(RISCV_FLAGS) plus the linker script and --gc-sections.
 EXTRA_LDFLAGS ?=
 FROST_DDR_USABLE_LOG2_BYTES ?= 30
-ifneq ($(filter $(FROST_DDR_USABLE_LOG2_BYTES),30 31 32 33 34 35 36 37),$(FROST_DDR_USABLE_LOG2_BYTES))
+ifneq ($(words $(FROST_DDR_USABLE_LOG2_BYTES)),1)
+$(error select one FROST_DDR_USABLE_LOG2_BYTES value)
+endif
+ifeq ($(filter 30 31 32 33 34 35 36 37,$(FROST_DDR_USABLE_LOG2_BYTES)),)
 $(error FROST_DDR_USABLE_LOG2_BYTES must be 30..37)
 endif
 FROST_DDR_USABLE_BYTES := $(shell printf '0x%x' $$((1 << $(FROST_DDR_USABLE_LOG2_BYTES))))
+ifneq ($(strip $(FROST_SIM_DDR_BYTES)),)
+# compile_app.py supplies a validated model size independent of the PMA aperture.
+FROST_DDR_USABLE_BYTES := $(shell printf '0x%x' $$(( $(FROST_SIM_DDR_BYTES) < $(FROST_DDR_USABLE_BYTES) ? $(FROST_SIM_DDR_BYTES) : $(FROST_DDR_USABLE_BYTES) )))
+endif
 LDFLAGS  += $(RISCV_FLAGS) -T $(LINKER_SCRIPT) -Wl,--gc-sections \
             -Wl,--defsym=__frost_ddr_usable_bytes=$(FROST_DDR_USABLE_BYTES) $(EXTRA_LDFLAGS)
 
@@ -158,8 +173,14 @@ CFLAGS += '-DCOMPILER_VERSION="$(COMPILER_VERSION)"' \
 
 # Board builds set the physical aperture independently of app-specific flags.
 ifneq ($(strip $(FROST_DDR_CAPACITY_LOG2_BYTES)),)
-ifeq ($(filter $(FROST_DDR_CAPACITY_LOG2_BYTES),30 31 32 33 34 35 36 37),)
+ifneq ($(words $(FROST_DDR_CAPACITY_LOG2_BYTES)),1)
+$(error select one FROST_DDR_CAPACITY_LOG2_BYTES value)
+endif
+ifeq ($(filter 30 31 32 33 34 35 36 37,$(FROST_DDR_CAPACITY_LOG2_BYTES)),)
 $(error FROST_DDR_CAPACITY_LOG2_BYTES must be 30..37)
+endif
+ifneq ($(shell test $(FROST_DDR_USABLE_LOG2_BYTES) -le $(FROST_DDR_CAPACITY_LOG2_BYTES) || echo overflow),)
+$(error usable DDR exceeds FROST_DDR_CAPACITY_LOG2_BYTES)
 endif
 DDR_CAPACITY_CFLAG := -DFROST_DDR_CAPACITY_LOG2_BYTES=$(FROST_DDR_CAPACITY_LOG2_BYTES)
 DDR_CAPACITY_EXTRA_CFLAGS := $(filter -DFROST_DDR_CAPACITY_LOG2_BYTES=%,$(EXTRA_CFLAGS))

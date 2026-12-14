@@ -77,7 +77,7 @@ the CPU starts when the board's image-reset timer expires (see the
 
 | Option | Behavior |
 |--------|----------|
-| `--ddr` | Build the application to run from cached DDR |
+| `--ddr` | Build an eligible application to run from cached DDR. Keep `bootrom` and `ddr_test` in BRAM so the reset entry and DDR scratch addresses stay fixed. |
 | `--debug` | Debug build (`-Og -g3` for C) |
 | `--build-only` | Build without accessing the cable. For single-ELF applications, validate the ELF, build settings and JTAG images and print their build configuration hash. |
 | `--skip-build` | Load the existing build after checking its images and build settings |

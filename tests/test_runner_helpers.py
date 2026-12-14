@@ -1416,3 +1416,40 @@ def test_skipped_xml_cases_do_not_count_as_passes(tmp_path: Path) -> None:
     test_run_cocotb.check_simulation_report(path, ("active",))
     with pytest.raises(RuntimeError):
         test_run_cocotb.check_simulation_report(path, ("inactive",))
+
+
+def test_app_uses_effective_simulator_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apply registry pins, then user overrides, for the duration of the build."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    monkeypatch.setenv("DDR_MODEL_BYTES", "67108864")
+    monkeypatch.delenv("SIM_MEM_SIZE_BYTES", raising=False)
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "-GDDR_MODEL_BYTES=268435456")
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        assert kwargs["simulation_memory"] == {
+            "DDR_MODEL_BYTES": 268435456,
+            "SIM_MEM_SIZE_BYTES": 262144,
+            "sparse_capacity_bits": 33,
+        }
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner(
+        "cocotb_tests.test_real_program",
+        "frost",
+        "hello_world",
+        (
+            "-GDDR_MODEL_BYTES=134217728",
+            "-GMEM_SIZE_BYTES=262144",
+            "-DFROST_WIDE_DDR_TEST",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=33",
+        ),
+    )
+    try:
+        assert runner._compile_app()
+        assert os.environ["DDR_MODEL_BYTES"] == "67108864"
+        assert "SIM_MEM_SIZE_BYTES" not in os.environ
+    finally:
+        runner.restore_environment()

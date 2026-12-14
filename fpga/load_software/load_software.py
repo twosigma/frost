@@ -37,6 +37,8 @@ sys.path.insert(0, str(SCRIPT_DIR.parent / "common"))
 sys.path.insert(0, str(PROJECT_ROOT / "sw" / "apps"))
 sys.path.insert(0, str(PROJECT_ROOT / "linux"))
 sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / "linux/buildroot-external/board/frost"))
+from frost_boot_image import check_prebuilt_memory  # noqa: E402
 from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
@@ -804,7 +806,7 @@ def compile_app_for_board(
     env["FPGA_CPU_CLK_FREQ"] = str(clock_freq)
     env.setdefault("L1I_TEST_BYTES", str(BOARD_CONFIG[board]["l1i_cache_bytes"]))
     env.setdefault("FROST_L2_CACHE_BYTES", str(BOARD_CONFIG[board]["l2_cache_bytes"]))
-    if app_name == "linux_boot":
+    if app_name in {"linux_boot", "opensbi_smoke"}:
         env["FROST_LINUX_BOARD"] = board
         if board == "vcu118":
             env["FROST_LINUX_VECTOR"] = "1" if vector else "0"
@@ -835,7 +837,7 @@ def compile_app_for_board(
             )
             return False
         env["FROST_DDR_CAPACITY_LOG2_BYTES"] = capacity_log2
-        if app_name == "linux_boot":
+        if app_name in {"linux_boot", "opensbi_smoke"}:
             memory_text = (make_vars or {}).get(
                 "FROST_LINUX_MEM_SIZE", env.get("FROST_LINUX_MEM_SIZE", str(ddr_bytes))
             )
@@ -853,7 +855,7 @@ def compile_app_for_board(
             env["FROST_LINUX_MEM_SIZE"] = str(memory_bytes)
     if app_name == "coremark":
         env["ITERATIONS"] = str(coremark_iterations)
-    # MEM_CONFIG relinks any app from the default BRAM into cached DDR; the
+    # MEM_CONFIG relinks eligible apps from the default BRAM into cached DDR. The
     # Makefile's ``?=`` honors this override.
     if mem_config:
         env["MEM_CONFIG"] = mem_config
@@ -1328,7 +1330,7 @@ def main() -> None:
         help=(
             "Diagnostic only: before free() returns a CoreMark-PRO heap block to "
             "the freelist, evict its dwords from the load-queue L0 (assumes the "
-            "default 128-entry L0)"
+            "default 512-entry L0, override FROST_MALLOC_EVICT_L0_DEPTH for other builds)"
         ),
     )
     parser.add_argument(
@@ -1414,6 +1416,10 @@ def main() -> None:
             else ""
         )
         parser.error(f"{args.software_app} is not supported on {args.board}{hint}")
+    if args.software_app == "ddr_test" and args.ddr:
+        parser.error(
+            "ddr_test requires BRAM execution to keep its DDR scratch area free"
+        )
     if args.software_app == "bootrom" and args.ddr:
         parser.error("bootrom requires VCU118 and BRAM execution")
     if args.expected_build_config_sha256 is not None:
@@ -1690,8 +1696,10 @@ def main() -> None:
         ):
             if prebuilt_path is prebuilt_txt or prebuilt_path.is_file():
                 try:
+                    dtb = extractor(prebuilt_path)
+                    check_prebuilt_memory(prebuilt_path, dtb, board_memory["ddr_bytes"])
                     verify_dtb_vector_config(
-                        extractor(prebuilt_path),
+                        dtb,
                         expected_vector=expected_linux_vector,
                         expected_vlen=expected_linux_vlen,
                         source=f"prebuilt {prebuilt_path}",
