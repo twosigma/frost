@@ -663,11 +663,11 @@ static void test_a_extension(void)
 {
     BEGIN_EXTENSION(EXT_A);
 
-    /* Both cells are 8-byte aligned so they sit in different reservation
-     * granules. FROST's reservation set is a dword (sc_pending_unit compares
-     * addr[XLEN-1:3], which the A spec permits), so an SC to the other word of
-     * the reserved dword would succeed, and the SC-to-different-address test
-     * below, which expects the SC to fail, would report a false failure. */
+    /* The cells have distinct 8-byte-aligned addresses for the uncached
+     * dword comparison. A successful cached SC requires the LR's exact
+     * physical address and access size. The wrong-address case checks SC
+     * failure on an address mismatch. The 32-byte granule governs which
+     * intervening writes and coherence invalidations clear the reservation. */
     volatile uint32_t atomic_mem __attribute__((aligned(8))) = 0;
     volatile uint32_t atomic_mem2 __attribute__((aligned(8))) = 0;
     uint32_t result, result2;
