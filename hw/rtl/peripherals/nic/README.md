@@ -630,7 +630,7 @@ final scan.
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
 | `nic_dma_front` | Tagged responses, fairness, aperture errors, drain, and the same-line order guard with its bound on waiting |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
-| `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
+| `nic_rx_engine`, `nic_tx_engine` | Filtering, RX buffer and status masks, ring order through wrap, preservation of posted fields in both checksum layouts, payload and completion checks for RX and TX rates, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
 | `nic_pause_gmii`, `nic_pause_10g` | Pause reception through blocked RX and MAC overflow, timer duration, generation, refresh, release, and publication of the interval with its completed-frame event |

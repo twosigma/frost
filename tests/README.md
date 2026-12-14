@@ -1170,7 +1170,11 @@ own file; the same check still validates its RTL paths and imported helpers.
 
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
-Their registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
+`nic_rx_engine` checks status write order through ring wrap. It checks buffer
+byte lanes and preserved descriptor fields in both checksum layouts. The RX and TX
+rate checks verify six 1514-byte payloads and their completions at each memory
+latency before computing bytes per cycle.
+The other registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. `nic_top_gmii_diag` checks GMII and PHY event

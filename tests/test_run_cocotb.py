@@ -6335,13 +6335,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_rx_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_rx_engine",
         hdl_toplevel_module="nic_rx_engine",
-        description=("NIC receive frames and completions reach DDR rings in order"),
+        description=(
+            "NIC RX data and status byte masks, ring order through wrap and verified payload rates"
+        ),
     ),
     "nic_tx_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_tx_engine",
         hdl_toplevel_module="nic_tx_engine",
         description=(
-            "NIC transmit frame bytes, completions and stalled offers across rejection and reset"
+            "NIC TX frame bytes, completions, verified payload rates and stalled offers across rejection and reset"
         ),
     ),
     "nic_tx_segment": CocotbRunConfig(
