@@ -35,7 +35,7 @@
 probe:
     la     t0, .Lmachine
     csrrw  a5, mtvec, t0
-    li     t0, 0x2019aa        /* TW, MPP, SPP, MPIE, SPIE, MIE, SIE */
+    li     t0, 0x6019aa        /* TSR, TW, MPP, SPP, MPIE, SPIE, MIE, SIE */
     csrc   mstatus, t0
     csrs   mstatus, a2
     li     a4, 2              /* At most SEI followed by STI. */
@@ -47,7 +47,7 @@ probe:
     capture mepc
     capture mtval
     csrr   t0, mstatus
-    li     t1, 0x219aa         /* MPRV, MPP, SPP, MPIE, SPIE, MIE, SIE */
+    li     t1, 0x6219aa        /* As above, also check MPRV. */
     and    t0, t0, t1
     record t0
     record a0
@@ -85,9 +85,12 @@ vectors:
     andi   t0, t0, 0x122
     record t0
     bltz   t2, .Linterrupt
+    li     t0, 2
+    beq    t2, t0, .Lskip
     li     t0, 3
     bne    t2, t0, fault_exit
-    csrr   t0, sepc            /* Skip the four-byte EBREAK. */
+.Lskip:
+    csrr   t0, sepc            /* Skip the four-byte EBREAK or denied WFI. */
     addi   t0, t0, 4
     csrw   sepc, t0
     sret
@@ -162,6 +165,10 @@ fault_exit:
     wfi
     addi   a0, a0, 1
     ecall
+
+    body return_from_s
+    sret
+    ecall                      /* Detect fall-through. */
 
     body timed_wait
     rdtime t0

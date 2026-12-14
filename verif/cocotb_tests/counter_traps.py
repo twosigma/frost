@@ -32,6 +32,7 @@ SYMBOLS = (
     "enables",
     "breakpoint",
     "wait_for_irq",
+    "return_from_s",
     "compare_read",
     "compare_write",
     "timed_wait",
@@ -208,8 +209,30 @@ def _privilege(pc: dict[str, int]) -> Iterator[Body]:
         yield Body(
             "Ss1p13",
             "TW" if mode else "U WFI",
-            _machine(mode, wait, 0x80, cause=2, tval=0x10500073),
+            _machine(
+                mode,
+                wait,
+                0x80,
+                cause=2,
+                tval=0x10500073,
+                status=1 << 21 if mode else 0,
+            ),
         )
+    for mode, entry, returned in ((S, 0x120, 0x200022), (U, 0, 0x20)):
+        obs = _supervisor(pc["vectors"], 2, wait, 0x10500073, entry)
+        obs.update(_machine(mode, wait + 8, 0x81, status=returned))
+        yield Body("Ss1p13", f"delegated WFI mode {mode}", obs)
+
+    # SRET takes the mode from SPP and restores SIE from SPIE. A denied
+    # SRET retains the saved SPP and SPIE instead of consuming them.
+    for mode, status in ((S, 0x22), (U, 0x20)):
+        obs = _machine(mode, pc["resume"] + 4, 0xA1, status=status)
+        yield Body("Ss1p13", f"SRET to mode {mode}", obs)
+    for mode, status in ((S, 0x400120), (U, 0x120)):
+        obs = _machine(
+            mode, pc["return_from_s"], 0xA0, cause=2, tval=0x10200073, status=status
+        )
+        yield Body("Ss1p13", "TSR" if mode else "U SRET", obs)
 
 
 def _timers(pc: dict[str, int]) -> Iterator[Body]:

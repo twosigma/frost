@@ -27,6 +27,7 @@
 #define SPIE (1ul << 5)
 #define SPP (1ul << 8)
 #define TW (1ul << 21)
+#define TSR (1ul << 22)
 #define STIP (1ul << 5)
 #define SEIP (1ul << 9)
 #define LCOFIP (1ul << 13)
@@ -38,6 +39,7 @@
 
 typedef unsigned long word;
 extern char vectors[], counted[], counters[], enables[], breakpoint[], wait_for_irq[];
+extern char return_from_s[];
 extern char compare_read[], compare_write[], timed_wait[], resume[], load_word[], store_word[];
 extern char itlb_page_a[], itlb_page_b[];
 extern volatile word *probe(word arg, const char *pc, word status, volatile word *cursor);
@@ -195,7 +197,21 @@ static void supervisor(void)
     run(S, wait_for_irq, 0x80);
     run(S | TW, wait_for_irq, 0x80);
     run(U, wait_for_irq, 0x80);
+    /* Delegate the same illegal WFIs. The S handler skips the instruction
+     * and returns to the original mode with its interrupt state restored. */
+    csr_write(medeleg, 1ul << 2);
+    run(S | TW | SIE, wait_for_irq, 0x80);
+    run(U | SPP | SPIE, wait_for_irq, 0x80);
+    csr_write(medeleg, 0ul);
     csr_clear(mip, 2ul);
+
+    /* Exercise SRET without relying on an earlier trap to set up sepc,
+     * SPP or SPIE. An ECALL at the destination identifies the new mode. */
+    csr_write(sepc, (word) resume);
+    run(S | SPP | SPIE, return_from_s, 0xa0);
+    run(S | SIE, return_from_s, 0xa0);
+    run(S | TSR | SPP | SPIE, return_from_s, 0xa0);
+    run(U | SPP | SPIE, return_from_s, 0xa0);
 }
 
 static void timer_gates(void)
