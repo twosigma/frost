@@ -402,7 +402,7 @@ configured link stages before reaching the CPU counters.
 | 122 | 16 | `L1D_HIT_UNDER_MISS` | event | Same, L1D |
 | 123 | 17 | `L2_HIT_UNDER_MISS` | event | Always 0: the L2 coherence home does not report hits under a miss |
 | 124 | 18 | `L1D_SLOT_FULL_STALL` | cycle | At a read or head-store tag miss, the selected class's endpoint, writeback or conflict check reports contention. A head store can count because endpoint 0 is busy even if it borrows a load endpoint immediately. With multiple endpoints, ordinary loads check endpoints 1 through `MISSES-1`. Counts per lookup and excludes look-ahead stores. |
-| 125 | 19 | `L2_SLOT_FULL_STALL` | cycle | A demand lookup cannot proceed and neither allocates nor joins a fill. Blocked tag hits count, and this can overlap `L2_CONFLICT_STALL` |
+| 125 | 19 | `L2_SLOT_FULL_STALL` | cycle | A home lookup retries without allocating or joining a fill. Blocked tag hits and blocked maintenance lookups can count, and the same lookup can count toward `L2_CONFLICT_STALL` |
 | 126 | 20 | `L1D_CONFLICT_STALL` | cycle | The L1D is idle with no probe, grant or atomic write to serve, and its pending store waits because the store's sector is still in a writeback slot |
 | 127 | 21 | `L2_CONFLICT_STALL` | cycle | An L2 home lookup is blocked by work already in progress |
 | 128 | 22 | `L1D_MISS_OVERLAP_CYCLES` | cycle | Two or more L1D misses were outstanding |
@@ -623,8 +623,11 @@ reserved counters (12, 13, 50, 51, 61, 62, 89, 91 and 104) read 0.
 The `perf_counter_aggregator` cocotb bench checks event counting, snapshots,
 the preceding cache bank, and out-of-range selects; `perf_csr_half` checks the
 CSR read path against a plain full-width read. `perf_off_test` and the
-`csr_file` task `bmc_perf_off` check the build without counters. Cache benches
-check hit and miss accounting, the L2's write costs, and maintenance exclusion.
+`csr_file` task `bmc_perf_off` check the build without counters. The component
+cache benches check hit and miss accounting, maintenance exclusion, and the
+L2's write-fill and write-wait events. The coherent cluster bench checks
+lookup accounting across retries, probes and L1D maintenance, as well as
+DMA-write fills.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

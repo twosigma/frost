@@ -1778,10 +1778,13 @@ Each set keeps a tree pseudo-LRU state in `frost_cache` (the L1I and component
 line-cache benches), in `coherence_home_array` (the L2), and in non-bimodal or
 one-way `coherence_array` instances: one bit per node of a binary tree over the
 ways (3 bits for four ways), in a small array read with the tags. Hits and
-allocations point the bits on their way's path away from it; probes, merges,
-and waiters leave the state alone. With `BIMODAL_INSERT`, `frost_cache` updates
-its tree PLRU state on an allocation only one time in 32, chosen by a
-free-running LFSR. The coherent L1D (`coherence_array` with
+allocations point the bits on their way's path away from it. Probes, merges
+and joining a pending fill leave the tree unchanged. A waiter that reenters
+the home as a hit after installation can update the tree again.
+
+With `BIMODAL_INSERT`, `frost_cache` updates its tree PLRU state on an
+allocation only one time in 32, chosen by a free-running LFSR. The coherent
+L1D (`coherence_array` with
 `BIMODAL_INSERT && WAYS > 1`) instead uses 1-bit per-way NRU with 1/128 bimodal
 insertion: hits set the accessed way's NRU bit to 1, an insertion sets the
 filled way's NRU bit to 1 only on an upgrade hit, `i_update_touch`, or 1 time
