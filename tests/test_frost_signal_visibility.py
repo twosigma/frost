@@ -2471,6 +2471,7 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
         "test-testrig",
         "test-testrig-vector",
         "test-native",
+        "test-required",
     )
     for job_id in expected_jobs:
         job = jobs[job_id]

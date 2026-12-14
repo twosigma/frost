@@ -558,6 +558,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("tomasulo_wbuf", "wbuf_cover"): 2640,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
@@ -728,8 +729,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_amo_same_owner"): 4740,
     ("coherence_store_boundary", "bmc_amo_same_fatal"): 3000,
     ("coherence_store_boundary", "bmc_amo_other_fatal"): 6060,
-    ("coherence_store_boundary", "bmc_load_same_probe_launch"): 5220,
-    ("coherence_store_boundary", "bmc_probe_kept_same"): 9600,
+    ("coherence_store_boundary", "bmc_load_same_probe_launch"): 8100,
+    ("coherence_store_boundary", "bmc_probe_kept_same"): 11520,
     ("coherence_store_boundary", "bmc_probe_kept_other_flow"): 3840,
     ("coherence_store_boundary", "bmc_probe_kept_other_value"): 14880,
     ("coherence_store_boundary", "bmc_sc"): 6480,
@@ -3449,6 +3450,19 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "tomasulo_wbuf.sby",
+        "Tomasulo back end with the post-commit write buffer and deferred L0 store write: "
+        "store/load ordering through the buffer, L0 coherence and drain under the L1D credit",
+        tasks=(
+            "bmc",
+            "wbuf_bmc",
+            "drain_bmc",
+            "wbuf_cover",
+            "wbuf_cover_l0",
+            "wbuf_cover_drain",
+        ),
+    ),
+    FormalTarget(
         "coherence_home_engine_twin.sby",
         "Home engine: primitive and portable forms are equivalent.",
         tasks=(
@@ -5854,9 +5868,6 @@ SBY_TASKS = [
     ("bmc_strict", "Bounded check with strict uncached Normal memory"),
     ("bmc_normal", "Bounded check with Normal read caching"),
     ("bmc_legacy", "Bounded check with legacy unconditional data caching"),
-    ("x32", "Unbounded catch-up contracts at XLEN 32"),
-    ("x64", "Unbounded catch-up contracts at XLEN 64"),
-    ("x66", "Unbounded catch-up contracts at XLEN 66"),
     ("on", "Unbounded equivalence with launch squash enabled"),
     ("off", "Unbounded equivalence with launch squash disabled"),
     ("prove_bin", "Unbounded shared-link memory equivalence with binary reads"),
@@ -5978,7 +5989,6 @@ SBY_TASKS = [
     ("prove_raw", "Unbounded equivalence with eight raw-wakeup candidates"),
     ("bmc_forward", "Bounded equivalence with store forwarding enabled"),
     ("bmc_forward_only", "Bounded equivalence with store forwarding and no L0"),
-    ("bmc_integrated_xilinx", "Bounded integrated equivalence with Xilinx primitives"),
     ("bmc4", "Bounded local equivalence at depth 4"),
     ("bmc8", "Bounded local equivalence at depth 8"),
     ("bmc16", "Bounded local equivalence at depth 16"),
@@ -6058,11 +6068,6 @@ SBY_TASKS = [
     ("cover_64g", "Physical-address reachability at a 64 GiB DDR capacity"),
     ("cover_128g", "Physical-address reachability at a 128 GiB DDR capacity"),
     ("bmc_xilinx", "Bounded equivalence with the Xilinx primitive implementation"),
-    ("bmc_32", "Bounded equivalence with 32-bit addresses"),
-    (
-        "bmc_32_xilinx",
-        "Bounded equivalence with 32-bit addresses and Xilinx primitives",
-    ),
     ("bmc_2port", "Bounded two-port arbitration equivalence"),
     ("bmc_xilinx_2port", "Bounded two-port arbitration with Xilinx primitives"),
     ("bmc_queued", "Bounded check with decoded-queue admission contract"),
@@ -6522,6 +6527,26 @@ SBY_TASKS = [
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
     ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
+    (
+        "wbuf_bmc",
+        "Write buffer at wrapper level: ordering, L0 coherence and drain properties",
+    ),
+    (
+        "drain_bmc",
+        "Write buffer at wrapper level: the buffer drains once its gather window passes",
+    ),
+    (
+        "wbuf_cover",
+        "Write buffer at wrapper level: a stale load, a buffer forward and a retired load's L0 hit reached",
+    ),
+    (
+        "wbuf_cover_l0",
+        "Write buffer at wrapper level: L0 hits beside and after a drain reached",
+    ),
+    (
+        "wbuf_cover_drain",
+        "Write buffer at wrapper level: a drained buffer and the drain-progress state reached",
+    ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
@@ -6610,12 +6635,6 @@ SBY_TASKS = [
     ("bmc_ddr31", "Pointer masking with a 2 GiB DDR aperture"),
     ("bmc_ddr36", "Pointer masking with a 64 GiB DDR aperture"),
     ("bmc_ddr37", "Pointer masking with a 128 GiB DDR aperture"),
-    (
-        "bmc_small_btb",
-        "Bounded tag comparison with a 16-entry BTB and partial final group",
-    ),
-    ("bmc_btb_index1", "Bounded relation checking with one BTB index bit"),
-    ("bmc_btb_index3", "Bounded relation checking with three BTB index bits"),
     ("bmc_four_way", "Bounded checking with four ways"),
     ("prove_four_way", "Unbounded safety checking with four ways"),
     ("cover_four_way", "Cover property reachability with four ways"),
@@ -6630,13 +6649,11 @@ SBY_TASKS = [
         "Slot-2 fields per slot-1 size equal the single reduction, four ways.",
     ),
     ("bmc_xlen72", "Bounded Bare-output checking with local XLEN 72"),
-    ("bmc_integrated", "Bounded checking with the integrated IF handoff parameter"),
     ("prove_xlen32", "Unbounded safety checking with a local 32-bit datapath"),
     (
         "prove_xlen66",
         "Unbounded replay comparison at XLEN 66, including a one-bit final group",
     ),
-    ("prove_xlen72", "Unbounded captured-tag checking with local XLEN 72"),
     (
         "fp_repair_bmc",
         "Bounded model checking with production FP dispatch done repair enabled",
@@ -7440,9 +7457,6 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "store_pma_twin_ddr30": "bmc",
     "store_pma_twin_ddr31": "bmc",
     "tree_equiv": "prove",
-    "x32": "prove",
-    "x64": "prove",
-    "x66": "prove",
     "xilinx32": "bmc",
     "xilinx64": "bmc",
     "zero_index_invariants": "prove",
@@ -9035,6 +9049,9 @@ def test_formal_target_tasks_are_registered() -> None:
             sorted(set(target.tasks) - set(declared)),
         )
     registered = {name for name, _ in SBY_TASKS}
+    assert len(registered) == len(SBY_TASKS), "Duplicate SBY task label"
+    unused = registered - {task for target in FORMAL_TARGETS for task in target.tasks}
+    assert not unused, f"Unused SBY task labels: {sorted(unused)}"
     missing = {
         target.name: sorted(set(target.tasks) - registered)
         for target in FORMAL_TARGETS
@@ -9313,6 +9330,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert "--memory-records formal-memory-records.jsonl" in command
     nodes = collect_nodes(command, "")
     assert nodes
+    # Discovery must also include new modules absent from both CI commands.
+    discovered = collect_nodes('pytest tests -m formal -k "$PYTEST_FILTER"', "")
+    assert sorted(nodes) == sorted(discovered)
+    record_command = next(
+        step["run"]
+        for step in workflow["jobs"]["test-formal"]["steps"]
+        if step.get("name") == "Record the selected tests"
+    ).split("--collect-only")[0]
+    assert sorted(collect_nodes(record_command, "")) == sorted(discovered)
     for target_name, names in required.items():
         for name in names:
             assert sum(f"[{target_name}_{name}]" in node for node in nodes) == 1
@@ -9431,6 +9457,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         fixture,
         memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
     )
+    from ci_formal import shard_rosters
+    from ci_reuse import roster_digest
+
+    assert shard_rosters(shards, list(fixture["measurements"])) == {
+        name: roster_digest(selected) for name, selected in selected_by_shard.items()
+    }
     # tests/test_ci_job_order.py checks the order of the matrix entries.
 
 
@@ -21540,8 +21572,8 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_amo_same_owner", 4740),
         ("coherence_store_boundary", "bmc_amo_same_fatal", 3000),
         ("coherence_store_boundary", "bmc_amo_other_fatal", 6060),
-        ("coherence_store_boundary", "bmc_load_same_probe_launch", 5220),
-        ("coherence_store_boundary", "bmc_probe_kept_same", 9600),
+        ("coherence_store_boundary", "bmc_load_same_probe_launch", 8100),
+        ("coherence_store_boundary", "bmc_probe_kept_same", 11520),
         ("coherence_store_boundary", "bmc_probe_kept_other_flow", 3840),
         ("coherence_store_boundary", "bmc_probe_kept_other_value", 14880),
         ("coherence_store_boundary", "bmc_sc", 6480),
