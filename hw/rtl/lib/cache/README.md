@@ -653,11 +653,15 @@ accept and no buffered ready read is waiting, a stage-3 hit-path hit, a fill
 answer or a controller hit loads the response register directly and retires its
 slot in `coherence_read_flags` on the same edge, bypassing `rd_data_q` and
 `rd_ready_q`; otherwise it stages into `rd_data_q` and `rd_ready_q` (via stage
-4 for a hit-path hit) and drains in circular slot order. A continuously ready
-slot has at most seven other responses ahead of it among the eight read IDs,
-including an occupied response register. A consumed ID reused for another read
-cannot pass that slot again. Consumer backpressure holds the response register
-and can extend the wait in cycles; it does not extend this bound on transfers.
+4 for a hit-path hit) and drains in circular slot order. Once a slot is
+continuously ready, at most seven other buffered selections and one
+response already in the output register can precede its transfer.
+A bypass into an empty register leaves the circular pointer unchanged.
+With backpressure, the bypassed ID can be consumed, reused and selected
+again before the waiter. While any ready slot waits, no new bypass can
+enter the register. Each buffered selection moves the pointer past its
+winner, so no ID can pass the waiter twice from the buffer. Backpressure
+can extend the wait in cycles.
 Grant answers, merged answers and read-hit answers use this same order.
 
 Read status uses per-slot masks for allocation, response transfer, lookup

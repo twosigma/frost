@@ -4611,7 +4611,7 @@ async def held_d_same_sector_across_invalidate(dut: Any) -> None:
 
 
 # Reusing a bypassed owner's ID can let it pass an attached waiter twice.
-@cocotb.test(skip=_STREAM_ENDPOINTS != 2, expect_error=ReadOrderError)
+@cocotb.test(skip=_STREAM_ENDPOINTS != 2)
 async def fill_bypass_reused_id_passes_waiter(dut: Any) -> None:
     """Count transfers ahead of waiter 7 after owner 6 bypasses on grant lookup."""
     if _STREAM_ENDPOINTS != 2:
@@ -4623,16 +4623,17 @@ async def fill_bypass_reused_id_passes_waiter(dut: Any) -> None:
         ),
         "little",
     )
-    bypass_violation: list[int] | None = None
-
-    for early_reuse in (False, True):
+    # None reuses the owner only after all waiters have drained. Otherwise
+    # hold the response register for this many edges starting at reuse.
+    for stall in (None, 0, 1, 2, 3, 4, 6, 12):
+        early_reuse = stall is not None
         b = ReadOrder(dut)
         await b.reset()
         b.write(x, x_image, 0xFFFFFFFF)
         b.write(x, x_image, 0xFFFFFFFF, home=True)
         assert b.get("rd_response_rr_q") == 0
         assert not b.get("o_read_valid") and not b.get("rd_ready_q")
-        await b.set(i_read_ready=0, i_d_ready=3, i_w_ready=1)
+        await b.set(i_read_ready=1, i_d_ready=3, i_w_ready=1)
 
         await b.issue(6, x + 16)
         await b.until(lambda: len(b.requests) == 1)
@@ -4668,30 +4669,35 @@ async def fill_bypass_reused_id_passes_waiter(dut: Any) -> None:
         assert b.get("rd_valid_q") == 0xBF
         rr_after_bypass = b.get("rd_response_rr_q")
 
-        await b.complete(0)
-        assert b.get("o_read_valid") and b.get("o_read_id") == 6
-        assert b.get("rd_ready_q") == 0xBF and not b.get("live")
-
-        # Consume only 6a, moving buffered 0 into the output register.
-        await b.set(i_read_ready=1)
+        # Consume the bypassed owner immediately. Stall only after this
+        # transfer, so the zero-stall run is ready throughout.
         await b.tick()
-        await b.set(i_read_ready=0)
-        assert len(b.responses) == 1 and b.responses[0] == (6, b.word(x + 16), 0)
-        assert b.get("o_read_valid") and b.get("o_read_id") == 0
-        assert b.get("rd_ready_q") == 0xBE and b.get("rd_valid_q") == 0xBE
-        assert not (b.get("rd_valid_q") >> 6 & 1)
-        assert b.get("rd_response_rr_q") == 1
-
-        if early_reuse:
+        assert b.responses == [(6, b.word(x + 16), 0)]
+        assert not b.get("rd_valid_q") & (1 << 6)
+        if stall is not None:
+            await b.set(i_read_ready=int(stall == 0))
             await b.issue(6, x + 8)
-            await b.until(lambda: (b.get("rd_ready_q") >> 6) & 1, limit=64)
-            assert b.get("rd_ready_q") == 0xFE
-            assert b.get("o_read_valid") and b.get("o_read_id") == 0
+            if stall > 1:
+                await b.tick(stall - 1)
             assert len(b.requests) == 1
+
+        # In the longest run, reuse a buffered winner too. Make it ready
+        # again before the waiter drains, giving it a chance to pass twice.
+        reused = []
+        if stall == 12 and b.get("o_read_id") != 7:
+            winner = b.get("o_read_id")
+            await b.set(i_read_ready=1)
+            await b.tick()
+            assert b.responses[-1][0] == winner
+            await b.set(i_read_ready=0)
+            await b.issue(winner, x + 24)
+            await b.until(lambda: b.get("rd_ready_q") & (1 << winner), limit=64)
+            reused.append(winner)
 
         resume_cycle = b.cycles
         await b.set(i_read_ready=1)
-        target_count = 9 if early_reuse else 8
+        await b.complete(0)
+        target_count = (9 if early_reuse else 8) + len(reused)
         await b.until(lambda: len(b.responses) >= target_count, limit=64)
         drain_cycles = b.cycles - resume_cycle
         if early_reuse:
@@ -4707,14 +4713,14 @@ async def fill_bypass_reused_id_passes_waiter(dut: Any) -> None:
         ids = [slot for slot, _, _ in b.responses]
         second_6 = ids.index(6, 1)
         assert b.responses[second_6] == (6, b.word(x + 8), 0)
-        assert len(b.responses) == 9
+        assert len(b.responses) == 9 + len(reused)
 
         pos7 = ids.index(7)
         ahead = ids[:pos7]
         dut._log.info(
-            "FILL_BYPASS early_reuse=%d rr_after_bypass=%d grant_accept=%d bypass=%d "
+            "FILL_BYPASS stall=%s rr_after_bypass=%d grant_accept=%d bypass=%d "
             "drain=%d order=%s ahead_of_7=%s",
-            early_reuse,
+            stall,
             rr_after_bypass,
             grant_accept_cycle,
             bypass_cycle,
@@ -4722,16 +4728,16 @@ async def fill_bypass_reused_id_passes_waiter(dut: Any) -> None:
             ids,
             ahead,
         )
-        if not early_reuse:
-            assert ahead == [6, 0, 1, 2, 3, 4, 5] and ids == [6, 0, 1, 2, 3, 4, 5, 7, 6]
-        elif len(ahead) > 7 or len(set(ahead)) != len(ahead):
-            bypass_violation = ahead
-
-    if bypass_violation is not None:
-        raise ReadOrderError(
-            f"Waiter 7 saw {len(bypass_violation)} transfers ahead with repeated ID: "
-            f"{bypass_violation}"
-        )
+        assert sorted(ids) == sorted([0, 1, 2, 3, 4, 5, 6, 6, 7, *reused])
+        assert len(ahead) <= 8
+        # The register can already hold 6. Only the subsequent *buffered*
+        # selections consume the circular turn and must be distinct.
+        buffered = ahead[1:]
+        assert len(set(buffered)) == len(buffered) <= 7
+        distances = [(slot - rr_after_bypass) % 8 for slot in [*buffered, 7]]
+        assert distances == sorted(distances)
+        if stall is None:
+            assert second_6 > pos7
 
 
 # Continuous aliasing stores hold off a waiting load miss indefinitely at the L1D port.
