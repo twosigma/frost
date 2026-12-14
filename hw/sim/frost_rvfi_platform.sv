@@ -2353,9 +2353,8 @@ module frost_rvfi_platform #(
     logic dma_resp_valid, dma_resp_error;
     logic [LineIdBits-1:0] dma_resp_id;
     logic [L1LineBytes*8-1:0] dma_resp_rdata;
-    /* verilator lint_off UNUSEDSIGNAL */  // the bridge's ids fill the low bits
+    // The bridge's IDs occupy the low bits.
     logic dma_resp_id_high_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     assign dma_req_id = LineIdBits'(dma_line_req_id);
     assign dma_resp_id_high_unused = |dma_resp_id[LineIdBits-1:DmaLineIdBits];
 
@@ -3430,10 +3429,9 @@ module frost_rvfi_platform #(
     // responses on consecutive launches. Return the lowest slot first when
     // the router is ready.
     logic [riscv_pkg::CachedLoadSlots-1:0] stub_read_pending_q;
-    /* verilator lint_off UNUSEDSIGNAL */  // the stub shares no line requests
+    // Each stub slot handles its own unsplit request.
     logic stub_read_no_merge_unused;
-    logic [2:0] stub_read_split_unused;  // and takes the request unsplit
-    /* verilator lint_on UNUSEDSIGNAL */
+    logic [2:0] stub_read_split_unused;
     assign stub_read_no_merge_unused = data_memory_cached_read_no_merge;
     assign stub_read_split_unused = {
       data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear
