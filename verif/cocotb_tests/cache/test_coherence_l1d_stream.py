@@ -17,10 +17,21 @@
 from typing import Any
 
 import cocotb
+import pytest
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
-from cocotb_tests.cache.test_coherence_l1d import Private, put_ack
+from cocotb_tests.cache.test_coherence_l1d import (
+    Private,
+    collect_modified,
+    put_ack,
+    store,
+)
+from cocotb_tests.cache.test_coherence_l1d_store_stream import (
+    Stream,
+    acknowledge,
+    fill_write_back_slots,
+)
 
 
 class StreamPrivate(Private):
@@ -348,6 +359,16 @@ class MergeCount(StreamPrivate):
         self.completed.clear()
         self.completion_accepted.clear()
 
+    async def sample_hits(self, cycles: int) -> list[tuple[int, int]]:
+        """Collect occupancy and hit-under-miss for each controller hit pulse."""
+        hits = []
+        for _ in range(cycles):
+            await self.tick()
+            events = self.get("o_perf_events")
+            if events >> self.PERF_HIT & 1:
+                hits.append(((events >> 3) & 31, (events >> 2) & 1))
+        return hits
+
 
 class AttachedMemory(StreamPrivate):
     """Check every response against byte memory sampled in program order."""
@@ -526,6 +547,176 @@ class AttachedMemory(StreamPrivate):
 
 
 @cocotb.test()
+async def failed_sc_miss_cycles(dut: Any) -> None:
+    """Stop counting a home SC at its failed result even when U is delayed."""
+    b = AttachedMemory(dut)
+    await b.reset()
+    address = 0x80000000
+    await b.set(
+        i_sc_valid=1,
+        i_sc_address=address,
+        i_sc_size=3,
+        i_reservation_valid=1,
+        i_reservation_addr=address,
+        i_reservation_size=3,
+    )
+    await b.wait("o_sc_ready")
+    await b.tick()
+    await b.set(i_sc_valid=0, i_sc_result_ready=1)
+    await b.requests_at_least(1)
+    ep, request = b.requests[0]
+    assert ep == 0 and request[0] == 4 and request[2] == address
+    await b.set(i_reservation_valid=0)
+    await b.probe(address, opcode=2, check_q=request[1], tid=ep, requester=0)
+    reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+    assert reply[0] == 2 and reply[12:] == (0, 0)  # CheckAck, no reservation or error
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.send_grant(0, opcode=5)  # GrantFail
+    await b.wait("o_sc_result_valid")
+    await b.tick()
+    assert b.sc_results == [(0, 0)] and not b.get("o_sc_result_valid")
+    assert b.completion(0) == (request[1], ep, address, 0, 0)
+
+    def outstanding() -> int:
+        """Read the registered miss count that feeds event 119."""
+        return (b.get("o_perf_events") >> 3) & 31
+
+    # Two registers separate the sampled cycle from o_perf_events. At C the
+    # count still describes the cycle immediately before the result.
+    before = outstanding()
+    await b.accept_completion(0)
+    result = outstanding()
+    held = []
+    for _ in range(4):
+        assert b.get("live") == 1 and not b.get("o_sc_result_valid")
+        await b.tick()
+        held.append(outstanding())
+    await b.release(0)
+    # Drain the samples through the U handshake, then check the first idle cycle.
+    for _ in range(2):
+        held.append(outstanding())
+        await b.tick()
+    dut._log.info(
+        "Failed SC outstanding before=%d result=%d through U=%s after=%d",
+        before,
+        result,
+        held,
+        outstanding(),
+    )
+    assert (before, result, outstanding()) == (1, 0, 0)
+    assert not b.get("live") and not b.get("o_fatal") and len(b.requests) == 1
+    assert held == [0] * 6
+
+
+@cocotb.test()
+async def merged_hits_under_miss(dut: Any) -> None:
+    """Attribute all six hits to the unresolved miss at their shared lookup."""
+    b = MergeCount(dut)
+    if b.endpoints < 2:
+        pytest.skip("The outstanding load needs a nonzero endpoint")
+    await b.reset()
+    miss, resident = 0x80000000, 0x80000040
+    await b.issue(0, resident)
+    await b.drain(1)
+    b.clear_counts()
+    await b.issue(0, miss)
+    await b.requests_at_least(1)
+    ep, request = b.requests[0]
+    assert ep != 0 and request[0] == 0 and request[2] == miss
+    await b.probe(0x80000080)
+    before = b.lookups
+    for slot in range(1, 7):
+        await b.issue(slot, resident)
+    assert b.get("o_r_valid") and not b.responses
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.wait("read_hit")
+    assert (1 << b.get("selected_read_q")) | b.get("merge_hit_slots") == 0x7E
+    assert b.get("rd_owned_q") == 1 and b.get("perf_outstanding") == 1
+    # Transfer G on the row's answer edge for service as the next operation.
+    await b.send_grant(0)
+    assert b.get("ep_grant_valid") & b.get("ep_grant_ready") == 1 << ep
+    hits = await b.sample_hits(12)
+    await b.release(0)
+    assert sorted(b.responses) == [(0, b.word(miss), 0)] + [
+        (slot, b.word(resident), 0) for slot in range(1, 7)
+    ]
+    assert b.lookups == before + 1 and not b.path_hits and len(b.requests) == 1
+    assert b.events == [7, 6, 1] and len(hits) == 6 and not b.get("o_fatal")
+    dut._log.info("Six hits (outstanding, hit_under_miss) = %s", hits)
+    assert sum(under for _, under in hits) == 6
+    assert (0, 1) in hits  # The miss has drained before the final hit pulse.
+
+
+@cocotb.test()
+async def merged_hits_before_miss(dut: Any) -> None:
+    """Keep a later miss from reclassifying deferred hits."""
+    b = MergeCount(dut)
+    await b.reset()
+    resident, miss = 0x80000040, 0x80000000
+    await b.issue(0, resident)
+    await b.drain(1)
+    b.clear_counts()
+    await b.probe(0x80000080)
+    for slot in range(1, 7):
+        await b.issue(slot, resident)
+    await b.issue(7, miss)
+    await b.set(i_r_ready=1)
+    await b.tick()
+    await b.wait("read_hit")
+    assert (1 << b.get("selected_read_q")) | b.get("merge_hit_slots") == 0x7E
+    assert not b.get("perf_outstanding")
+    hits = await b.sample_hits(12)
+    dut._log.info("Hits preceding miss (outstanding, hit_under_miss) = %s", hits)
+    assert len(hits) == 6 and (1, 0) in hits and not any(under for _, under in hits)
+    await b.drain(7)
+    assert sorted(b.responses) == [
+        (slot, b.word(resident), 0) for slot in range(1, 7)
+    ] + [(7, b.word(miss), 0)]
+    assert b.events == [7, 6, 1] and not b.path_hits and len(b.requests) == 1
+    assert not b.get("o_fatal")
+
+
+@cocotb.test()
+async def head_borrow_slot_full_stall(dut: Any) -> None:
+    """Count a busy endpoint zero at the tag miss even on an immediate borrow."""
+    b = AttachedMemory(dut)
+    if b.endpoints < 4:
+        pytest.skip("Head-store borrowing requires at least four endpoints")
+    await b.reset()
+    first, second = 0x80000000, 0x80000040
+    await b.store(first, 1)
+    await b.requests_at_least(1)
+    assert b.requests[0][0] == 0
+    await b.grant(0)
+    await b.accept_completion(0)
+    assert not b.get("o_pending_store") and b.installed == 1
+    await b.store(second, 2)
+    await b.wait("perf_lookup")
+    assert not b.get("array_hit") and b.get("live") == 1
+    assert b.get("ep0_wb_ok") and b.get("head_store_borrow")
+    await b.tick()
+    ep = b.get("acq_ep_q")
+    assert ep != 0 and b.get("store_acquire") and not b.get("o_perf_events") & 2
+    await b.tick()
+    assert b.get("o_d_valid") & b.get("i_d_ready") == 1 << ep
+    events = b.get("o_perf_events")
+    assert (events >> 9) & 1  # The second store's tag miss
+    await b.tick()
+    assert not b.get("o_perf_events") & 2
+    assert b.requests[1][0] == ep and b.requests[1][1][2] == second
+    await b.grant(1)
+    await b.release(1)
+    await b.release(0)
+    assert b.installed == 2 and not b.get("o_fatal")
+    dut._log.info(
+        "Head borrowed endpoint %d immediately, slot_full=%d", ep, events >> 1 & 1
+    )
+    assert (events >> 1) & 1
+
+
+@cocotb.test()
 async def same_sector_loads_share_a_lookup(dut: Any) -> None:
     """Answer a sector's waiting loads from one lookup's row or one attachment.
 
@@ -590,6 +781,105 @@ async def same_sector_loads_share_a_lookup(dut: Any) -> None:
 
 
 @cocotb.test()
+async def l1d_merge_credit_drain_misses(dut: Any) -> None:
+    """Recycle one fill's responses into fresh lookups and a second live fill."""
+    if len(dut.o_d_valid) < 3:
+        return  # Two nonzero load endpoints are needed.
+    for gap in (True, False):
+        b = AttachedMemory(dut)
+        await b.reset()
+        await b.set(i_read_ready=1)
+        base = 0x80004000
+        # Hold off the hit port and the controller until all seven peers
+        # are available to merge on the owner's Acquire edge.
+        await b.probe(base - 128)
+        for slot in range(8):
+            await b.issue(slot, base + 8 * (slot % 4))
+        await b.set(i_r_ready=1)
+        await b.requests_at_least(1)
+        assert b.get("rd_wait_q").bit_count() == 7
+        assert b.perf_peak[1] == 7
+        hits, misses = 0, 8
+        paths = reused = 0
+        mixed = False
+
+        async def reuse(start: int, following: list[int]) -> None:
+            """Send a new load for each response on the next edge or after a gap."""
+            nonlocal misses, paths, reused, mixed
+            if gap and following:
+                await b.tick(24)
+                b.check_merge_drain(hits, misses)
+            for position, address in enumerate(following, start):
+                if len(b.responses) == position:
+                    await b.wait("o_read_valid")
+                    await b.tick()
+                slot = b.responses[position][0]
+                if not gap:
+                    assert len(b.responses) == position + 1
+                    reused += int(bool(b.perf_owed[1]))
+                await b.issue(slot, address + 8 * (slot % 4))
+                if b.get("path_attach"):
+                    paths += 1
+                    if b.get("perf_access") and all(b.perf_owed):
+                        mixed = True
+                misses += 1
+
+        async def refill(line: int, following: list[int]) -> None:
+            """Only grant once every peer has attached, so all reads are misses."""
+            index = next(i for i, (_, req) in enumerate(b.requests) if req[2] == line)
+            start = len(b.responses)
+            await b.send_grant(index)
+            await reuse(start, following)
+            await b.complete(index)
+
+        # Split each full wave across two cold sectors. Grant the seven
+        # loads first, so their IDs can attach to the eighth load's fill.
+        # The stride avoids training the stream prefetcher.
+        pairs = 12
+        for pair in range(pairs):
+            first, second = base + 128, base + 256
+            await refill(base, [first] * 7 + [second])
+            await b.requests_at_least(3 + 2 * pair)
+            assert b.get("rd_wait_q").bit_count() == 6
+            owner = b.responses[-1][0]
+            await refill(first, [second] * 7)
+            await b.wait("rd_wait_q", 0xFF ^ (1 << owner))
+            base = second
+        await refill(base, [])
+        await b.checked()
+        b.check_merge_drain(hits, misses)
+
+        # Recycle a resident row's seven answers into a pending miss.
+        # Stage 1 can now capture misses while hits still await emission.
+        cold = base + 128
+        await b.issue(7, cold)
+        misses += 1
+        await b.requests_at_least(2 * pairs + 2)
+        await b.set(i_r_ready=0)
+        await b.probe(base - 128)
+        for slot in range(7):
+            await b.issue(slot, base + 8 * (slot % 4))
+        hits += 7
+        await b.set(i_r_ready=1)
+        await b.wait("merge_hit")
+        assert b.get("merge_hit_slots").bit_count() == 6
+        await reuse(len(b.responses), [cold] * 7)
+        await b.wait("rd_wait_q", 0x7F)
+        await refill(cold, [])
+        await b.checked()
+        assert len(b.responses) == hits + misses and len(b.requests) == 2 * pairs + 2
+        b.check_merge_drain(hits, misses)
+        dut._log.info(
+            f"fill bursts gap={gap} hits={b.perf_hits} misses={b.perf_misses} "
+            f"pre-debit peak={b.perf_peak} stage1={paths} reuse while owed={reused} "
+            f"direct preemptions={b.perf_preemptions} mixed={mixed}"
+        )
+        assert paths and b.perf_preemptions
+        if not gap:
+            assert reused and mixed
+
+
+@cocotb.test()
 async def reset_discards_captured_merge_credits(dut: Any) -> None:
     """Reset between event capture and accumulation, then reuse the read IDs."""
     b = MergeCount(dut)
@@ -613,6 +903,7 @@ async def reset_discards_captured_merge_credits(dut: Any) -> None:
     await b.reset()
     assert not b.get("perf_merge_hit_q") and not b.get("perf_merge_miss_q")
     assert not b.get("perf_owed_hit_q") and not b.get("perf_owed_miss_q")
+    assert not b.get("perf_owed_under_q")
     b.clear_counts()
     for slot in range(3):
         await b.issue(slot, base + 8 * slot)
@@ -1409,6 +1700,226 @@ async def empty_turn_and_probe_local_turn(dut: Any) -> None:
             await b.tick(30)
             assert b.get("o_c_valid") >> b.requests[1][0] & 1
             assert not b.get("o_fatal")
+
+
+# SC.D targets X, in set 2. The load reads a word of Y, in set 1. Y's blocking
+# sector index (address bits 22:5) differs from X's and the set-0 victims'.
+SC_X, LOAD_Y = 0x80000040, 0x80000128
+# The home's copy of each sector, which its grants carry.
+HOME_DATA = {SC_X: 42, LOAD_Y & ~31: 0x1234 << 64}
+
+
+async def _grant(b: Stream, demand: tuple[int, ...], opcode: int) -> None:
+    """Grant a request with the home's copy of its sector."""
+    await b.set(
+        i_g_valid=1,
+        i_g=pack(
+            (3, opcode),
+            (9, demand[1]),
+            (6, 0),
+            (b.p, demand[2]),
+            (256, HOME_DATA[demand[2]]),
+            (1, 0),
+        ),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+
+
+async def _home_sc_waits_for_a_write_back_slot(b: Stream, lr_miss: bool) -> list[tuple]:
+    """Leave SC.D to a Shared X waiting for the home behind two live PutM slots.
+
+    X becomes Shared through an LR.D miss, which the home grants Shared, or
+    through the downgrade of a Modified X before an LR.D hit.
+    """
+    if lr_miss:
+        await b.set(
+            i_read_valid=1, i_read_id=0, i_read_kind=1, i_read_size=3, i_address=SC_X
+        )
+        await b.tick()
+        await b.set(i_read_valid=0)
+        _, lr = await b.issued(SC_X)
+        assert lr[0] == 2, lr  # LoadReserved
+        await _grant(b, lr, 0)  # GrantS
+        await b.release(SC_X)
+        puts = await fill_write_back_slots(b)
+    else:
+        await store(b, SC_X, 42)
+        await b.grant(SC_X)
+        await b.release(SC_X)
+        puts = await fill_write_back_slots(b)
+        assert await collect_modified(b, SC_X) == 42
+        await b.set(
+            i_read_valid=1, i_read_id=0, i_read_kind=1, i_read_size=3, i_address=SC_X
+        )
+        await b.tick()
+        await b.set(i_read_valid=0)
+        await b.wait("o_read_valid")
+        await b.tick()
+    assert b.read_results == [(0, 42)], b.read_results
+    assert not b.get("live") and not b.get("o_pending_store")
+    b.demands.clear()
+    b.completions.clear()
+    await b.set(
+        i_atomic_protected=1,
+        i_reservation_valid=1,
+        i_reservation_addr=SC_X,
+        i_reservation_size=3,
+        i_sc_valid=1,
+        i_sc_address=SC_X,
+        i_sc_size=3,
+        i_sc_tag=3,
+    )
+    await b.wait("o_sc_ready")
+    await b.tick()
+    await b.set(i_sc_valid=0)
+    # The lookup finds X Shared: the SC goes to the home, which needs a free
+    # write-back slot, so Idle does not select it.
+    await b.wait("sc_home_q")
+    assert b.get("phase_q") == 0 and b.get("wb_live") == 3
+    assert not b.get("atomic_sc_selected") and not b.demands
+    return puts
+
+
+async def _offer_load_beside_ack(b: Stream, put: tuple, delay: int, kind: int) -> bool:
+    """Offer LW or LR.W at edge 0 and acknowledge one PutM on the given edge.
+
+    Report whether the slot became free during the read lookup, before the
+    miss decision and while the SC still waited to acquire endpoint 0.
+    """
+    raced = False
+    await b.set(
+        i_read_valid=1, i_read_id=1, i_read_kind=kind, i_read_size=2, i_address=LOAD_Y
+    )
+    for edge in range(40):
+        if edge == delay:
+            await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+            assert b.get("o_wa_ready")
+        miss = b.get("read_miss") and b.get("lookup_addr_q") == LOAD_Y
+        if miss:
+            assert b.get("atomic_q") and b.get("atomic_sc_q") and b.get("sc_home_q")
+            assert b.get("perf_raw") & 2, "missing slot_full_stall for the read"
+            if b.get("wb_free") and not b.get("request_live"):
+                raced = True
+        await b.tick()
+        await b.set(i_read_valid=0, i_wa_valid=0)
+        if miss:
+            assert b.get("rd_miss_q") & 2, "read slot 1 must wait for a retry"
+        if b.demands:
+            assert edge >= delay
+            return raced
+    raise AssertionError(f"no request after the acknowledgement on edge {delay}")
+
+
+async def _serve_sc_request(b: Stream, demand: tuple[int, ...]) -> None:
+    """Check the reservation, self-probe X and grant Modified to the SC."""
+    op, q, addr, offset, size, *_ = demand
+    assert (op, addr + offset, size) == (4, SC_X, 3), demand
+    for opcode, reason in ((2, 3), (0, 0)):  # CheckSC, ProbeRead
+        await b.set(
+            i_p_valid=1,
+            i_p=pack(
+                (2, opcode),
+                (6, 0),
+                (1, 0),
+                (b.p, addr),
+                (2, q >> 7),
+                (2, reason),
+                (9, q),
+                (5, offset),
+                (3, size),
+            ),
+        )
+        await b.wait("o_p_ready")
+        await b.tick()
+        await b.set(i_p_valid=0)
+        await b.wait("o_r_valid")
+        reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+        assert reply[0] == opcode and reply[4] == addr and not reply[13], reply
+        if opcode == 2:
+            assert reply[12], "CheckSC rejected the reservation"
+        await b.set(i_r_ready=1)
+        await b.tick()
+        await b.set(i_r_ready=0)
+    await _grant(b, demand, 2)  # GrantM
+    await b.wait("o_sc_result_valid")
+    assert b.get("o_sc_success") and not b.get("o_sc_error")
+    await b.set(i_sc_result_ready=1)
+    await b.tick()
+    await b.set(i_sc_result_ready=0)
+
+
+async def _write_sc(b: Stream) -> None:
+    """Commit the SC and check that its tagged SQ write finds X Modified."""
+    assert b.get("o_sc_write_pending") and b.get("o_sc_write_tag") == 3
+    await b.set(i_sc_commit=1)
+    await b.tick()
+    await b.set(
+        i_sc_commit=0,
+        i_address=SC_X,
+        i_write_atomic=1,
+        i_write_sc=1,
+        i_write_tag=3,
+        i_write_mask=255,
+        i_write_data=43,
+    )
+    await b.tick()
+    await b.set(i_write_mask=0, i_write_atomic=0, i_write_sc=0)
+    await b.wait("operation_q", 5)  # AtomicWriteOp
+    await b.wait("array_valid")
+    assert b.get("lookup_addr_q") == SC_X and b.get("array_hit")
+    assert b.get("array_state") == 3
+    await b.tick()
+    assert not b.get("o_fatal")
+    await b.wait("o_sc_write_done")
+    await b.release(SC_X)
+
+
+@cocotb.test()
+async def load_miss_waits_for_home_sc(dut: Any) -> None:
+    """Hold a load or LR miss behind SC.D while a PutM frees a slot.
+
+    The SC must acquire X first. Only after its release may the read acquire
+    Y with GetS or LoadReserved. Sweep both routes to a Shared X and require
+    a write-back slot to free during the read lookup for each route and kind.
+    """
+    b = Stream(dut)
+    for lr_miss in (False, True):
+        for kind, opcode in ((0, 0), (1, 2)):  # LW, LR.W
+            covered = []
+            for delay in range(7):
+                await b.reset()
+                puts = await _home_sc_waits_for_a_write_back_slot(b, lr_miss)
+                raced = await _offer_load_beside_ack(b, puts[0], delay, kind)
+                if raced:
+                    covered.append(delay)
+                await acknowledge(b, puts[1])
+                [(ep, demand)] = b.demands
+                assert ep == 0
+                await _serve_sc_request(b, demand)
+                await _write_sc(b)
+                assert not b.get("o_atomic_live") and len(b.demands) == 1
+                if raced and len(dut.o_d_valid) == 1:
+                    assert b.get("rd_miss_retry") & 2, (
+                        "no retry credit after SC release"
+                    )
+                b.completions.clear()
+                _, load = await b.issued(LOAD_Y & ~31)
+                assert (load[0], load[2] + load[3], load[4]) == (opcode, LOAD_Y, 2), (
+                    load
+                )
+                await _grant(b, load, 0)  # GrantS
+                await b.release(LOAD_Y & ~31)
+                assert b.read_results == [(0, 42), (1, 0x1234)], b.read_results
+                assert not b.get("live") and not b.get("o_fatal")
+            dut._log.info(
+                "Slot freed during lookup (LR miss=%s, kind=%d) on edges %s",
+                lr_miss,
+                kind,
+                covered,
+            )
+            assert covered, "no delay freed a slot during the read lookup"
 
 
 @cocotb.test()

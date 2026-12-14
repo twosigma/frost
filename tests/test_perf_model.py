@@ -30,6 +30,8 @@ from typing import Any
 
 import pytest
 
+from test_coremark_sweep import report as coremark_report
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PERF_MODELING = REPO_ROOT / "perf-modeling"
 RESULTS = PERF_MODELING / "results"
@@ -149,6 +151,18 @@ def test_the_model_reproduces_its_stored_exploration_and_sweep() -> None:
     ).read_text(encoding="utf-8")
 
 
+def _coremark_manifest(
+    trace: Path, *, tier: str = "bram"
+) -> dict[str, str | dict[str, str]]:
+    """Supply the UART evidence and trace identity used by a CoreMark comparison."""
+    return {
+        "benchmark": "coremark",
+        "memory_configuration": {"tier": tier},
+        "coremark_uart": coremark_report(),
+        "trace_sha256": hashlib.sha256(trace.read_bytes()).hexdigest(),
+    }
+
+
 def test_run_calibration_records_a_sample_trace(tmp_path: Path) -> None:
     """The calibration comparator validates a sample trace against a model run."""
     trace = PERF_MODELING / "traces" / "coremark_head5k.jsonl"
@@ -162,13 +176,17 @@ def test_run_calibration_records_a_sample_trace(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     out = tmp_path / "calibration.json"
-    subprocess.run(
+    command = (
         [sys.executable, str(PERF_MODELING / "tools" / "run_calibration.py")]
         + ["--trace", str(trace), "--out", str(out), "--rtl-commit", commit]
-        + ["--model-run", str(model_run)],
-        check=True,
-        timeout=120,
+        + ["--model-run", str(model_run)]
     )
+    missing = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert missing.returncode == 1 and "requires a manifest" in missing.stderr
+    assert not out.exists()
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(_coremark_manifest(trace)))
+    subprocess.run(command + ["--manifest", str(manifest)], check=True, timeout=120)
     record = json.loads(out.read_text(encoding="utf-8"))
     assert record["status"] == "comparison-recorded"
     assert record["observed"]["event_counts"]["dispatch"] > 0
@@ -252,16 +270,19 @@ def _check(
     *extra: str,
     cycles: int = 100,
     events: frozenset[str] = ALL_EVENTS,
+    tier: str = "bram",
 ) -> subprocess.CompletedProcess[str]:
     """Run run_calibration.py's check of a 100-uop trace against a model IPC of 1."""
     trace = tmp_path / "trace.jsonl"
     _write_trace(trace, cycles, 100, set(events))
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(_coremark_manifest(trace, tier=tier)))
     model_run = tmp_path / "model.json"
     model_run.write_text(json.dumps({"cycles": 100, "retired": 100}), encoding="utf-8")
     return subprocess.run(
         [sys.executable, str(PERF_MODELING / "tools" / "run_calibration.py")]
         + ["--trace", str(trace), "--rtl-commit", "abc", "--model-run", str(model_run)]
-        + ["--baseline", str(tmp_path / "baseline.json")]
+        + ["--baseline", str(tmp_path / "baseline.json"), "--manifest", str(manifest)]
         + ["--out", str(tmp_path / "record.json"), *extra],
         capture_output=True,
         text=True,
@@ -347,12 +368,7 @@ def test_calibration_check_compares_the_counters_and_the_manifest(
         ),
         encoding="utf-8",
     )
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(
-        json.dumps({"benchmark": "coremark", "memory_configuration": {"tier": "ddr"}}),
-        encoding="utf-8",
-    )
-    result = _check(tmp_path, "--counters", str(counters), "--manifest", str(manifest))
+    result = _check(tmp_path, "--counters", str(counters), tier="ddr")
     assert result.returncode == 1
     assert "FAIL: the trace has 100 retired_uops, its counters 99" in result.stdout
     assert "FAIL: the trace has 100 retire records, its counters 99" in result.stdout

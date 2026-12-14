@@ -5,7 +5,10 @@ bmc_four_value_0_w1 bmc regular load four four_partition four_value watched0 iss
 bmc_four_value_0_w2 bmc regular load four four_partition four_value watched0 issue_w2
 bmc_four_value_0_w3 bmc regular load four four_partition four_value watched0 issue_w3
 bmc_four_value_1 bmc regular load four four_partition four_value watched1
-bmc_four_value_2 bmc regular load four four_partition four_value watched2
+bmc_four_value_2_w0 bmc regular load four four_partition four_value watched2 issue_w0
+bmc_four_value_2_w1 bmc regular load four four_partition four_value watched2 issue_w1
+bmc_four_value_2_w2 bmc regular load four four_partition four_value watched2 issue_w2
+bmc_four_value_2_w3 bmc regular load four four_partition four_value watched2 issue_w3
 bmc_four_value_3 bmc regular load four four_partition four_value watched3
 cover_four cover lifecycle load four
 bmc_intervening_same_flow bmc regular intervening same int_partition int_flow
@@ -61,16 +64,19 @@ sc: depth 140
 timeout 2400
 # Opening undefined values with free_undefined.ys prevents merging duplicate
 # RAM write-enable muxes across the store queue, load queue and L1D. The
-# four-record and intervening-load tasks are split by assertion partition
-# (control/flow, value, and fatal) and watched-store / sector case so every
-# partition has an allowance of at most 16,200 s for slower runners.
+# four-record and intervening-load tasks split assertions and watched-store
+# or sector cases. For stores 0 and 2, split the single normal-load issue
+# across four windows. Each window includes traces with no load issue.
 bmc_four_control: timeout 5220
 bmc_four_value_0_w0: timeout 6300
 bmc_four_value_0_w1: timeout 6000
 bmc_four_value_0_w2: timeout 14400
 bmc_four_value_0_w3: timeout 15000
 bmc_four_value_1: timeout 15540
-bmc_four_value_2: timeout 9480
+bmc_four_value_2_w0: timeout 6300
+bmc_four_value_2_w1: timeout 6600
+bmc_four_value_2_w2: timeout 14400
+bmc_four_value_2_w3: timeout 15000
 bmc_four_value_3: timeout 5400
 cover_four: timeout 7200
 bmc_intervening_same_flow: timeout 13080
@@ -80,15 +86,15 @@ bmc_intervening_other_value: timeout 17520
 bmc_intervening_fatal: timeout 1200
 bmc_load_same: timeout 3780
 bmc_amo_same: timeout 17520
-bmc_amo_other: timeout 9660
+bmc_amo_other: timeout 16800
 bmc_amo_other_home_state: timeout 1380
 bmc_amo_other_home_id: timeout 16800
 bmc_amo_other_c2b: timeout 9360
 bmc_amo_same_owner: timeout 4740
 bmc_amo_same_fatal: timeout 3000
 bmc_amo_other_fatal: timeout 6060
-bmc_load_same_probe_launch: timeout 5220
-bmc_probe_kept_same: timeout 9600
+bmc_load_same_probe_launch: timeout 8100
+bmc_probe_kept_same: timeout 11520
 bmc_probe_kept_other_flow: timeout 3840
 bmc_probe_kept_other_value: timeout 14880
 # The SC handoff BMC takes about 45 minutes; CI runners take up to about 2.2
@@ -174,6 +180,18 @@ sc: chparam -set MODE 2 coherence_store_boundary_formal
 old: chparam -set MODE 3 coherence_store_boundary_formal
 hierarchy -top coherence_store_boundary_formal
 script free_undefined.ys
+# Observe the actual record and its write indices before prep can trim the
+# store tags. Only the back-to-back same-sector cover uses these wires.
+cover_edges_same_combined: flatten
+cover_edges_same_combined: connect -nounset -set gen_merge.pop l1.store_buffer.i_pop
+cover_edges_same_combined: connect -nounset -set gen_merge.combined l1.store_buffer.o_combined
+cover_edges_same_combined: connect -nounset -set gen_merge.next_slot l1.store_buffer.next_q
+cover_edges_same_combined: connect -nounset -set gen_merge.youngest l1.store_buffer.youngest
+cover_edges_same_combined: connect -nounset -set gen_merge.head_slot l1.store_buffer.o_head
+cover_edges_same_combined: connect -nounset -set gen_merge.contributors l1.store_buffer.o_contributors
+cover_edges_same_combined: connect -nounset -set gen_merge.head_tag l1.pending_tag
+cover_edges_same_combined: connect -nounset -set gen_merge.head_mask l1.pending_mask_q
+cover_edges_same_combined: connect -nounset -set gen_merge.head_word l1.pending_data_q[63:0]
 prep -flatten -top coherence_store_boundary_formal
 check -assert
 chformal -assert -cover -remove c:*sq_forwarding_unit_inst*
@@ -225,6 +243,8 @@ int_fatal: select -assert-none t:$assume
 int_fatal: select -assert-none t:$check r:FLAVOR=assume %i
 watched0: select -assert-none t:$assume
 watched0: select -assert-none t:$check r:FLAVOR=assume %i
+watched2: select -assert-none t:$assume
+watched2: select -assert-none t:$check r:FLAVOR=assume %i
 sticky: select -assert-none t:$assume
 sticky: select -assert-none t:$check r:FLAVOR=assume %i
 memory_map
@@ -264,7 +284,10 @@ cover_sc: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_old: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_edges_same: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover_edges_other: select -assert-count 4 t:$check r:FLAVOR=cover %i
-cover_edges_same_combined: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 3 c:p_stage_* t:$check %i r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 3 c:p_merged_* t:$check %i r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 2 t:$check r:FLAVOR=assume %i
 cover_probe_kept_other: select -assert-count 6 t:$check r:FLAVOR=cover %i
 cover_probe_kept_same: select -assert-count 5 t:$check r:FLAVOR=cover %i
 

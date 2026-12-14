@@ -174,15 +174,67 @@ timing_util_summary: Any = _load_timing_util_summary()
 
 def _write_stage_utilization(work_dir: Path, stage: str, luts: int) -> None:
     """Write minimal parseable utilization and matching timing fixtures."""
+    for suffix in ("_high_fanout.rpt", "_failing_paths.csv"):
+        (work_dir / f"{stage}{suffix}").write_text("fixture\n")
     (work_dir / f"{stage}_util.rpt").write_text(
         f"| CLB LUTs | {luts} | 0 | 0 | 1000 | {luts / 10:.1f} |\n"
     )
-    (work_dir / f"{stage}_timing.rpt").write_text(
+    (work_dir / f"{stage}_timing.rpt").write_text(_timing_text())
+
+
+def _timing_text(setup: str = "-0.100 -1.000 1", hold: int = 0, pulse: int = 0) -> str:
+    """Model all three groups of the whole-design summary."""
+    return (
         "WNS(ns) TNS(ns) Failing Total WHS THS Failing Total\n"
         "------- -------\n"
-        "-0.100 -1.000 1 10 0.010 0.000 0 10\n"
+        f"{setup} 10 0.010 0.000 {hold} 10 0.1 0.0 {pulse} 10\n"
         "clock_from_mmcm {0.000 1.667} 3.103 322.266\n"
     )
+
+
+def _record_stage(work: Path, stage: str) -> None:
+    """Identify a reference build and its last completed stage."""
+    (work / fpga_build.X3_NETLIST_CONFIG_NAME).write_text(
+        json.dumps(
+            {
+                "schema": "x3_netlist_config_v5",
+                "cpu_base_clock_hz": 322265625,
+                "cpu_clock_div": 1,
+                "ddr_capacity_log2_bytes": 30,
+            }
+        )
+    )
+    (work / f"{stage}.dcp").write_text("fixture")
+    fpga_build.record_reports(work, "x3", stage)
+
+
+def _qualify_chain(
+    work: Path, board: str, through: str, *, final: bool = False
+) -> None:
+    """Model a completed prefix of the production checkpoint chain."""
+    for step in fpga_build.STEPS:
+        name = (
+            "final.dcp"
+            if final and step == through
+            else fpga_build.STEP_PRODUCES_CHECKPOINT[step]
+        )
+        dcp = work / name
+        if not dcp.exists():
+            dcp.write_text(f"fixture for {name}")
+        record = fpga_build.stage_record(work, board, step, name)
+        dcp.with_suffix(".stage.json").write_text(json.dumps(record))
+        if step == through:
+            return
+
+
+def _image_reports(work: Path, *, status: str = "plain") -> None:
+    """Model a successful image worker with newly generated final reports."""
+    for name in fpga_build.FINAL_REPORTS:
+        (work / name).write_text("fixture")
+    _write_stage_utilization(work, "final", 42)
+    timing = work / "final_timing.rpt"
+    timing.write_text(timing.read_text().replace("-0.100 -1.000 1", "0.050 0.000 0"))
+    (work / "image_status.txt").write_text(status)
 
 
 @pytest.mark.parametrize("override_stage", (None, "post_opt", "post_place"))
@@ -200,6 +252,7 @@ def test_readme_stage_override_ignores_stale_later_reports(
         ("post_place", 42),
     ):
         _write_stage_utilization(work_dir, stage, luts)
+    _record_stage(work_dir, override_stage or "final")
     refinement_marker = (
         "Applied two X3 PD target physical pin maps; logical function, "
         "location and fixed flags unchanged"
@@ -249,6 +302,7 @@ def test_readme_missing_selected_report_never_falls_back(
     work_dir.mkdir(parents=True)
     _write_stage_utilization(work_dir, "final", 999)
     _write_stage_utilization(work_dir, stage, 42)
+    _record_stage(work_dir, stage)
     (work_dir / f"{stage}_{missing_report}.rpt").unlink()
 
     all_util = timing_util_summary.collect_all_board_utilization(
@@ -257,32 +311,25 @@ def test_readme_missing_selected_report_never_falls_back(
     warning = capsys.readouterr().out
     assert "Warning: Selected" in warning
     assert f"{stage}_{missing_report}.rpt" in warning
-    if missing_report == "util":
-        assert "x3" not in all_util
-    else:
-        assert all_util["x3"] == {
-            "luts_used": 42,
-            "luts_available": 1000,
-            "luts_percent": 4.2,
-            "stage": stage,
-        }
+    assert "x3" not in all_util
 
 
-def test_readme_stage_override_leaves_other_boards_on_default_selection(
+def test_readme_stage_override_omits_unverified_boards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only the active board's report stage is pinned by a partial build."""
+    """An unrelated board cannot supply unverified reports."""
     monkeypatch.setitem(timing_util_summary.BOARD_INFO, "other", {})
     for board in ("x3", "other"):
         work_dir = tmp_path / board / "work"
         work_dir.mkdir(parents=True)
         _write_stage_utilization(work_dir, "final", 999)
         _write_stage_utilization(work_dir, "post_opt", 42)
+    _record_stage(tmp_path / "x3/work", fpga_build.STEP_REPORT_PREFIX["opt"])
     all_util = timing_util_summary.collect_all_board_utilization(
         tmp_path, stage_overrides={"x3": "post_opt"}
     )
     assert all_util["x3"]["stage"] == "post_opt"
-    assert all_util["other"]["stage"] == "final"
+    assert "other" not in all_util
 
 
 @pytest.mark.parametrize(
@@ -322,6 +369,9 @@ def test_build_main_refreshes_actual_completed_report_stage(
     if step == "route":
         (work_dir / "post_place.dcp").write_text("qualified placement\n")
         _write_place_gate(work_dir, bind=True)
+    _qualify_chain(
+        work_dir, "x3", fpga_build.STEPS[min(2, fpga_build.STEPS.index(step) - 1)]
+    )
     _write_stage_utilization(work_dir, "post_route", 900)
     _write_stage_utilization(work_dir, "final", 999)
     monkeypatch.setattr(fpga_build, "__file__", str(script_dir / "build.py"))
@@ -335,6 +385,7 @@ def test_build_main_refreshes_actual_completed_report_stage(
     def complete_stage(*_args: Any, **_kwargs: Any) -> tuple[bool, float, str]:
         if report_available:
             _write_stage_utilization(work_dir, report_prefix, 42)
+            _record_stage(work_dir, report_prefix)
         return True, -0.1, report_prefix
 
     refreshed: list[dict[str, Any]] = []
@@ -372,7 +423,8 @@ Set x3 CPU setup clock uncertainty to 0.5 ns (place overconstraint)
 """
     work_dir = tmp_path / "x3/work"
     work_dir.mkdir(parents=True)
-    (work_dir / "post_place_util.rpt").write_text("synthetic report\n")
+    _write_stage_utilization(work_dir, "post_place", 42)
+    _record_stage(work_dir, "post_place")
     (work_dir / "post_place_vivado.log").write_text(vivado_log)
     monkeypatch.setattr(
         timing_util_summary,
@@ -451,6 +503,36 @@ def test_x3_place_provenance_records_manual_bloat_targets() -> None:
     )
 
 
+@pytest.mark.parametrize("app", ["hello_world", "bootrom"])
+def test_initial_firmware_build_leaves_prebuilt_application_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app: str
+) -> None:
+    """Exercise the real Make rules with separate app and synthesis outputs."""
+    monkeypatch.delenv("MEM_CONFIG", raising=False)
+    for directory in ("common", "lib"):
+        shutil.copytree(REPO_ROOT / "sw" / directory, tmp_path / "sw" / directory)
+    app_dir = tmp_path / "sw/apps" / app
+    app_dir.mkdir(parents=True)
+    for path in (REPO_ROOT / "sw/apps" / app).iterdir():
+        if path.suffix in {".c", ".h", ".ld"} or path.name == "Makefile":
+            shutil.copy2(path, app_dir / path.name)
+    subprocess.run(
+        ["make", "FPGA_CPU_CLK_FREQ=100000000"], cwd=app_dir, check=True, timeout=120
+    )
+    before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in app_dir.iterdir()}
+    output = tmp_path / "work/hello_world"
+    assert fpga_build.compile_hello_world(tmp_path, output, 200_000_000, app_name=app)
+    assert {
+        p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in app_dir.iterdir()
+    } == before
+    stamp = ".frost-build-config.bin"
+    assert "FPGA_CPU_CLK_FREQ=100000000|" in (app_dir / stamp).read_text()
+    assert "FPGA_CPU_CLK_FREQ=200000000|" in (output / stamp).read_text()
+    assert str(output / "sw.elf") in (output / ".frost-deps.o").read_text()
+    for name in ("sw.elf", "sw.txt", "sw_ddr.mem", "sw_ddr.txt", "sw_ddr.bin"):
+        assert (output / name).is_file()
+
+
 def test_hello_world_compile_replaces_obsolete_init_images(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -467,13 +549,17 @@ def test_hello_world_compile_replaces_obsolete_init_images(
         (output_dir / name).write_text("stale\n")
 
     def fake_run(command: list[str], **_kwargs: Any) -> Any:
-        for assignment in command[2:]:
+        assert "MEM_CONFIG=bram" in command
+        for assignment in command[1:]:
+            if assignment.startswith(("MEM_CONFIG=", "FPGA_CPU_CLK_FREQ=")):
+                continue
             _name, output_path = assignment.split("=", maxsplit=1)
             Path(output_path).write_text("generated\n")
         return fpga_build.subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(fpga_build.subprocess, "run", fake_run)
 
+    monkeypatch.setenv("MEM_CONFIG", "ddr")
     assert fpga_build.compile_hello_world(tmp_path, output_dir, 322_265_625)
     scalar_replicas = fpga_build.IMEM_SCALAR_REPLICA_NAMES
     assert scalar_replicas == (
@@ -771,6 +857,9 @@ def test_x3_place_worker_isolates_and_validates_bloat_environment(
     main_work = tmp_path / "x3/work"
     main_work.mkdir(parents=True)
     (main_work / "post_opt.dcp").write_text("input checkpoint\n")
+    _write_stage_utilization(main_work, fpga_build.STEP_REPORT_PREFIX["opt"], 42)
+    _record_stage(main_work, fpga_build.STEP_REPORT_PREFIX["opt"])
+    _qualify_chain(main_work, "x3", "opt")
     launches: list[tuple[Path, dict[str, str]]] = []
 
     def fake_popen(_command: list[str], **kwargs: Any) -> Any:
@@ -779,7 +868,7 @@ def test_x3_place_worker_isolates_and_validates_bloat_environment(
         launches.append((work_dir, environment))
         (work_dir / "post_place.dcp").write_text(work_dir.name)
         _write_place_gate(work_dir, -0.1 if "bloatLOW" in str(work_dir) else -0.15)
-        (work_dir / "post_place_timing.rpt").write_text("timing fixture\n")
+        _write_stage_utilization(work_dir, "post_place", 42)
         (work_dir / "vivado.log").write_text("placement fixture\n")
         if environment.get("FROST_PLACE_CELL_BLOAT") == "LOW" and bloat_match_valid:
             kwargs["stdout"].write(
@@ -791,7 +880,11 @@ def test_x3_place_worker_isolates_and_validates_bloat_environment(
     monkeypatch.setattr(
         fpga_build,
         "extract_timing_from_report",
-        lambda path: {"wns_ns": -0.1 if "bloatLOW" in str(path) else -0.15},
+        lambda path: fpga_build.parse_timing(
+            _timing_text(
+                "-0.100 -1.000 1" if "bloatLOW" in str(path) else "-0.150 -1.000 1"
+            )
+        ),
     )
     success, wns, prefix = fpga_build.run_x3_step_directive_sweep(
         tmp_path,
@@ -828,6 +921,7 @@ def test_place_gate_evidence_is_promoted(tmp_path: Path) -> None:
     main_work.mkdir()
     (seed_work / "post_place.dcp").write_bytes(b"checkpoint")
     (seed_work / "post_place_gate_cpu.rpt").write_text("CPU control\n")
+    _write_stage_utilization(seed_work, "post_place", 42)
     fpga_build.copy_results_to_main_work(
         seed_work,
         main_work,
@@ -855,6 +949,7 @@ def test_non_guided_winner_clears_stale_guidance_evidence(tmp_path: Path) -> Non
         "stale compressed timing\n"
     )
 
+    _write_stage_utilization(seed_work, "post_place", 42)
     fpga_build.copy_results_to_main_work(
         seed_work,
         main_work,
@@ -889,6 +984,7 @@ def test_post_opt_promotion_clears_stale_audits(tmp_path: Path) -> None:
     (main_work / stale_fence_diagnostic).write_text("retired exception evidence\n")
     (main_work / "audit_post_place_check_timing.rpt").write_text("unrelated audit\n")
 
+    _write_stage_utilization(step_work, fpga_build.STEP_REPORT_PREFIX["opt"], 42)
     fpga_build.copy_results_to_main_work(
         step_work,
         main_work,
@@ -1213,7 +1309,7 @@ def test_board_gty_generation_is_capability_gated() -> None:
     # The IP cores, GTY included, synthesize in their own project-mode runs after
     # generation: create_ip_run per core, then one launch per run, each with its own Tcl Store area.
     create_run = tcl.index("create_ip_run $ip_core_xci", generate)
-    launch = tcl.index("frost_launch_ip_runs_isolated $ip_synth_runs", create_run)
+    launch = tcl.index("frost_launch_ip_runs_isolated [list $run] 1", create_run)
     assert guard.end() < generate < create_run < launch
 
     gty = (REPO_ROOT / "fpga/build/x3_gty_ip.tcl").read_text()
@@ -1291,6 +1387,7 @@ def test_synth_step_clears_project_dir_and_requires_ip_runs(tmp_path: Path) -> N
 
     for mode, expected_code, expected_text in (
         ("normal", 0, "LAUNCHED axi_bram_ctrl_0_synth_1"),
+        ("serial", 0, "WAITED axi_bram_ctrl_0_synth_1"),
         ("missing", 1, "IP synthesis run axi_bram_ctrl_0_synth_1 was not created"),
         ("failed", 1, "jtag_axi_0_synth_1 did not complete: synth_design ERROR"),
         ("launch_error", 1, "simulated launch failure"),
@@ -1300,7 +1397,7 @@ def test_synth_step_clears_project_dir_and_requires_ip_runs(tmp_path: Path) -> N
         harness = mode_dir / f"ip_runs_{mode}.tcl"
         harness.write_text(
             f"""set mode {mode}
-set number_of_parallel_jobs 4
+set number_of_parallel_jobs {1 if mode == "serial" else 4}
 proc get_ips {{}} {{return {{jtag_axi_0 axi_bram_ctrl_0}}}}
 proc get_property {{prop obj}} {{
     global mode
@@ -1369,6 +1466,10 @@ if {[info exists ::env(XILINX_TCLSTORE_USERAREA)]} {
         assert result.returncode == expected_code, (mode, result.stdout, result.stderr)
         combined = result.stdout + result.stderr
         assert expected_text in combined
+        if mode == "serial":
+            assert combined.index("WAITED jtag_axi") < combined.index(
+                "LAUNCHED axi_bram"
+            )
         if mode == "normal":
             for run in ("jtag_axi_0_synth_1", "axi_bram_ctrl_0_synth_1"):
                 expected_area = str((mode_dir / "tclstore_ip" / run).resolve())
@@ -1380,6 +1481,7 @@ if {[info exists ::env(XILINX_TCLSTORE_USERAREA)]} {
             assert "WAITED axi_bram_ctrl_0_synth_1" in combined
             assert not (mode_dir / "tclstore_ip").exists()
         elif mode == "launch_error":
+            assert "WAITED jtag_axi_0_synth_1" in combined
             assert not (mode_dir / "tclstore_ip").exists()
 
 
@@ -1784,6 +1886,50 @@ def test_cpu_clock_divider_reaches_synthesis_and_the_block_design() -> None:
     assert ".CLK_FREQ_HZ(CpuClkHz)," in top
 
 
+def test_x3_ddr_ui_reset_wiring(tmp_path: Path) -> None:
+    """Trace the reset of the controller's AXI ports out to the board wrapper."""
+    harness = tmp_path / "ddr_reset.tcl"
+    harness.write_text(
+        """
+source fpga/build/x3_ddr_bd.tcl
+foreach cmd {create_bd_design create_bd_cell create_bd_intf_port
+             get_bd_intf_ports get_bd_intf_pins connect_bd_intf_net get_bd_pins
+             get_bd_addr_segs get_bd_addr_spaces assign_bd_address exclude_bd_addr_seg
+             validate_bd_design save_bd_design} {
+    proc $cmd {args} {return [lindex $args end]}
+}
+proc create_bd_port {args} {
+    set name [lindex $args end]
+    set ::ports($name) $args
+    return $name
+}
+proc set_property {args} {
+    if {[lindex $args 0] eq "CONFIG.POLARITY"} {
+        set ::polarity([lindex $args end]) [lindex $args 1]
+    }
+}
+proc get_bd_ports {name} {return [lindex $::ports($name) end]}
+proc connect_bd_net {args} {puts $args}
+create_x3_ddr_bd
+if {[lsearch -exact $ports(ui_reset) O] < 0} {error "ui_reset must be an output"}
+if {$polarity(ui_reset) ne "ACTIVE_HIGH"} {error "ui_reset must be active high"}
+"""
+    )
+    result = subprocess.run(
+        ["tclsh", str(harness)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    nets = [set(line.split()) for line in result.stdout.splitlines()]
+    assert {"ddr4_0/c0_ddr4_ui_clk_sync_rst", "rst_inv/Op1", "ui_reset"} in nets
+    assert {"rst_inv/Res", "ddr4_0/c0_ddr4_aresetn"} in nets
+    assert {"ddr4_0/c0_init_calib_complete", "mem_ok"} in nets
+    assert {"sys_reset", "ddr4_0/sys_rst"} in nets
+
+
 def test_x3_ddr_capacity_reaches_synthesis_without_board_truncation(
     tmp_path: Path,
 ) -> None:
@@ -1925,7 +2071,7 @@ proc source {path} {
                 return 1
             }
             proc candidate_is_legal {timing route skew} {
-                return [expr {$::env(MODEL_ENDPOINT_RESULT) eq "legal"}]
+                return [expr {!$::endpoint_attempts || $::env(MODEL_ENDPOINT_RESULT) eq "legal"}]
             }
         }
         return
@@ -1970,16 +2116,16 @@ proc write_timing_summary {path} {
     global tns_adjustment
     set wns [model_wns]
     if {$wns < 0.0} {
-        set tns [expr {$wns * 4.0 + $tns_adjustment}]
+        set negative [expr {[model_wns] * 4.0 + $tns_adjustment}]
         set failing 12
     } else {
-        set tns 0.0
+        set negative 0.0
         set failing 0
     }
     set fh [open $path w]
     puts $fh "| WNS(ns) | TNS(ns) | TNS Failing Endpoints | TNS Total Endpoints |"
     puts $fh "| ------- | ------- | --------------------- | ------------------- |"
-    puts $fh "| [format %.3f $wns] | [format %.3f $tns] | $failing | 264000 |"
+    puts $fh [format "| %.3f | %.3f | %d | 264000 | 0.1 0.0 0 100 0.1 0.0 0 100 |" [model_wns] $negative $failing]
     close $fh
 }
 
@@ -1989,6 +2135,7 @@ proc unknown {cmd args} {
     global true_wns progress_remaining optimizations tns_adjustment
     switch -- $cmd {
         current_design {return design}
+        current_fileset {return fileset}
         list_property {return {}}
         get_clocks {return clock_from_mmcm}
         get_ports {return {}}
@@ -2052,15 +2199,31 @@ proc unknown {cmd args} {
             record "$taken wns [format %.3f [model_wns]]"
             return {}
         }
-        report_utilization - report_high_fanout_nets - report_design_analysis - report_route_status - report_bus_skew {
+        report_route_status {
+            set f [open [lindex $args end] w]
+            puts $f "# of nets with routing errors... : 0\n# of routable nets... : 1\n# of fully routed nets... : 1"
+            close $f
+        }
+        report_bus_skew {
+            set f [open [lindex $args end] w]
+            puts $f "1 1 path\nId: 1\nSlack (MET) : 0.1ns"
+            close $f
+        }
+        get_nets {return {}}
+        report_utilization - report_high_fanout_nets - report_design_analysis {
             close [open [lindex $args end] w]
             return {}
         }
         get_timing_paths {
-            if {[lsearch -exact $args -slack_lesser_than] >= 0} {return {}}
+            if {[lsearch -exact $args -slack_lesser_than] >= 0} {
+                return [lrepeat [lindex $args [expr {[lsearch -exact $args -max_paths] + 1}]] path]
+            }
             return worst_path
         }
         get_property {
+            if {[lindex $args 0] eq "PART"} {return xcux35-vsva1365-3-e}
+            if {[lindex $args 0] eq "TOP"} {return x3_frost}
+            if {[lindex $args end] eq "path"} {return 0}
             if {[lindex $args 0] eq "SLACK"} {
                 if {[info exists ::env(MODEL_ROUND_SLACK)]} {
                     return [format %.3f [model_wns]]
@@ -2204,7 +2367,7 @@ def test_physopt_closure_requires_zero_failing_setup_endpoints(
     passes = [line for line in trace if line.startswith("phys_opt_design")]
     assert len(passes) == (1 if true_wns >= 0.0 else 2)
     if step == "post_route_physopt":
-        assert (work / "final.dcp").exists() == (true_wns >= 0.0)
+        assert not (work / "final.dcp").exists()
 
 
 def test_physopt_retains_closure_when_displayed_slack_ties(tmp_path: Path) -> None:
@@ -2219,7 +2382,9 @@ def test_physopt_retains_closure_when_displayed_slack_ties(tmp_path: Path) -> No
     assert "setup closure" in stdout
     assert "Timing met; stopping" in stdout
     assert sum(x.startswith("phys_opt_design") for x in trace) == 1
-    assert "| 0.000 | 0.000 | 0 |" in (work / "final_timing.rpt").read_text()
+    report = tmp_path / f"work_{fpga_build.STEPS[5]}_Sweep/phys_opt_timing.rpt"
+    assert "| 0.000 | 0.000 | 0 |" in report.read_text()
+    assert not (work / "final.dcp").exists()
 
 
 @pytest.mark.parametrize("endpoint_result", ("legal", "illegal", "error"))
@@ -2327,11 +2492,13 @@ def test_physopt_sweep_uncertainty_is_stage_scoped(
     assert "report phys_opt_timing.rpt at 0.000 wns 0.012" in trace
     assert "checkpoint phys_opt.dcp at 0.000" in trace
 
-    # The early exit and the final.dcp promotion follow the measured WNS.
+    # The measured result controls early exit. The driver promotes completed stages.
     timing_met = probe_uncertainty == "0.000"
     assert (f"Timing met; stopping {step} sweep early" in stdout) is timing_met
-    assert (main_work / f"{promoted}.dcp").exists()
-    assert (main_work / f"{promoted}_timing.rpt").exists()
+    worker = tmp_path / f"work_{step}_Sweep"
+    assert (worker / "phys_opt.dcp").exists()
+    assert (worker / "phys_opt_timing.rpt").exists()
+    assert not (main_work / f"{promoted}.dcp").exists()
     stale = {"post_place_physopt", "post_route_physopt", "final"} - {promoted}
     assert not any((main_work / f"{name}.dcp").exists() for name in stale)
 
@@ -2351,7 +2518,7 @@ def test_physopt_uncertainty_override_still_reaches_a_post_route_stage(
     assert "report phys_opt_initial_timing.rpt at 0.500 wns -0.488" in trace
     assert "report phys_opt_timing.rpt at 0.000 wns 0.012" in trace
     assert "Timing met" not in stdout
-    assert (main_work / "post_route_physopt.dcp").exists()
+    assert (tmp_path / f"work_{fpga_build.STEPS[5]}_Sweep/phys_opt.dcp").exists()
     assert not (main_work / "final.dcp").exists()
 
 
@@ -2645,12 +2812,14 @@ def test_vcu118_vector_length_selection(
 
     expected_synth_vlen = [expected_vlen]
 
-    def check_synthesis(*args: Any, **kwargs: Any) -> tuple[bool, float, str]:
+    def check_synthesis(command: list[str], work: Path) -> int:
         assert os.environ["FROST_VECTOR"] == "1"
         assert os.environ["FROST_VLEN"] == expected_synth_vlen[0]
-        return True, 0.0, "post_synth"
+        (work / "post_synth.dcp").write_text(expected_synth_vlen[0])
+        _write_stage_utilization(work, "post_synth", 42)
+        return 0
 
-    monkeypatch.setattr(fpga_build, "run_step", check_synthesis)
+    monkeypatch.setattr(fpga_build, "run_vivado_step", check_synthesis)
     fpga_build.main()
     stdout = capsys.readouterr().out
     assert f"Vector unit included (VLEN {expected_vlen}," in stdout
@@ -2658,11 +2827,42 @@ def test_vcu118_vector_length_selection(
     assert netlist_cfg["vector"] is True
     assert netlist_cfg["vlen"] == int(expected_vlen)
 
+    def resumed_opt(cmd: list[str], work: Path) -> int:
+        assert os.environ["FROST_VECTOR"] == "1"
+        assert os.environ["FROST_VLEN"] == expected_vlen
+        assert os.environ["FROST_JOBS"] == "1"
+        prefix = fpga_build.STEP_REPORT_PREFIX["opt"]
+        (work / f"{prefix}.dcp").write_text("optimized")
+        _write_stage_utilization(work, prefix, 42)
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", resumed_opt)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "build.py",
+            "vcu118",
+            "--build-dir",
+            str(tmp_path),
+            "--start-at",
+            "opt",
+            "--stop-after",
+            "opt",
+            "--jobs",
+            "1",
+        ],
+    )
+    fpga_build.main()
+    assert "162,500,000 Hz" in capsys.readouterr().out
+    assert not (tmp_path / "work" / fpga_build.X3_NETLIST_CONFIG_NAME).exists()
+
     # Generating a bitstream records vcu118_frost.bit.json from the synthesized VLEN,
     # even if resumed via --start-at bitstream without --vector/--vlen.
-    (tmp_path / "work/final.dcp").write_bytes(b"dcp")
+    _qualify_chain(tmp_path / "work", "vcu118", "route", final=True)
 
     def fake_bitstream(cmd: list[str], work: Path) -> int:
+        _image_reports(work)
         (work / "vcu118_frost.bit").write_bytes(b"bit-" + expected_vlen.encode())
         return 0
 
@@ -2672,10 +2872,23 @@ def test_vcu118_vector_length_selection(
         "argv",
         ["build.py", "vcu118", "--build-dir", str(tmp_path), "--start-at", "bitstream"],
     )
+    resume_args = sys.argv
     fpga_build.main()
     bit_meta = json.loads((tmp_path / "work/vcu118_frost.bit.json").read_text())
     assert bit_meta["vector"] is True
     assert bit_meta["vlen"] == int(expected_vlen)
+
+    metadata = tmp_path / "work" / fpga_build.VCU118_NETLIST_CONFIG_NAME
+    original = metadata.read_bytes()
+    metadata.unlink()
+    with pytest.raises(SystemExit) as missing:
+        fpga_build.main()
+    assert missing.value.code == 2
+    metadata.write_bytes(original)
+    (tmp_path / "work/final.dcp").write_text("unrelated")
+    with pytest.raises(SystemExit) as stale:
+        fpga_build.main()
+    assert stale.value.code == 1
 
     # Resuming with a conflicting --vlen is rejected before running Vivado.
     wrong_vlen = "512" if expected_vlen != "512" else "128"
@@ -2699,10 +2912,10 @@ def test_vcu118_vector_length_selection(
     assert stopped.value.code == 2
     assert "conflicts with synthesized VCU118 VLEN" in capsys.readouterr().err
 
-    # A subsequent --stop-after synth run at another width must preserve existing
-    # bitstream sidecars and programmed metadata for the existing .bit file.
+    # Rebuilding archives the old image separately and preserves programmed state.
+    monkeypatch.setattr(fpga_build, "run_vivado_step", check_synthesis)
     programmed = tmp_path / "work/programmed_bitstream.json"
-    programmed.write_text((tmp_path / "work/vcu118_frost.bit.json").read_text())
+    programmed.write_text(json.dumps(bit_meta))
     other_vlen = "512" if expected_vlen != "512" else "128"
     expected_synth_vlen[0] = other_vlen
     monkeypatch.setattr(
@@ -2721,8 +2934,19 @@ def test_vcu118_vector_length_selection(
         ],
     )
     fpga_build.main()
-    assert json.loads((tmp_path / "work/vcu118_frost.bit.json").read_text()) == bit_meta
+    assert not (tmp_path / "work/vcu118_frost.bit").exists()
+    saved = next((tmp_path / "work").glob("previous-*/vcu118_frost.bit.json"))
+    assert json.loads(saved.read_text()) == bit_meta
     assert json.loads(programmed.read_text()) == bit_meta
+
+    # The previous final checkpoint cannot be reused under the new VLEN.
+    monkeypatch.setattr(sys, "argv", resume_args)
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 1
+    assert not (tmp_path / "work/final.dcp").exists()
+    assert not (tmp_path / "work/final.stage.json").exists()
+    assert "final.stage.json" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -2832,6 +3056,15 @@ def test_vcu118_vector_route_directive_selection(
     work = tmp_path / "work"
     work.mkdir()
     (work / "post_place_physopt.dcp").touch()
+    vector = "--vector" in options
+    fpga_build.write_vcu118_netlist_config(
+        work,
+        vector=vector,
+        vlen=256,
+        cpu_clock_hz=162500000 if vector else 200000000,
+        misaligned_hw=True,
+    )
+    _qualify_chain(work, "vcu118", "post_place_physopt")
     monkeypatch.setattr(
         sys,
         "argv",
@@ -2899,6 +3132,17 @@ set ::margin_idx 0
 set ::physopt_calls [list]
 proc set_param {{args}} {{}}
 proc current_design {{}} {{ return d0 }}
+proc current_fileset {{}} {{return fileset}}
+proc report_route_status {{args}} {{
+    set f [open [lindex $args end] w]
+    puts $f "# of nets with routing errors... : 0\\n# of routable nets... : 1\\n# of fully routed nets... : 1"
+    close $f
+}}
+proc report_bus_skew {{args}} {{
+    set f [open [lindex $args end] w]
+    puts $f "1 1 path\\nId: 1\\nSlack (MET) : 0.1ns"
+    close $f
+}}
 proc list_property {{args}} {{ return {{}} }}
 proc get_ports {{args}} {{ return {{}} }}
 proc get_nets {{args}} {{ return {{}} }}
@@ -2929,9 +3173,14 @@ proc phys_opt_design {{args}} {{
         incr ::margin_idx
     }}
 }}
-proc get_timing_paths {{args}} {{ return [list p0] }}
+proc get_timing_paths {{args}} {{
+    if {{[lsearch -exact $args -slack_lesser_than] >= 0}} {{return [lrepeat 5 p0]}}
+    return [list p0]
+}}
 proc get_property {{args}} {{
     set prop [lindex $args end-1]
+    if {{$prop eq "PART"}} {{return xcvu9p-flga2104-2L-e}}
+    if {{$prop eq "TOP"}} {{return vcu118_frost}}
     set prop_s [format "%s%s" SL ACK]
     if {{$prop eq $prop_s}} {{
         return [lindex $::margins $::margin_idx]
@@ -2949,7 +3198,7 @@ proc report_timing_summary {{args}} {{
     set f [open $path w]
     puts $f "    ${{hdr_w}}(ns)      ${{hdr_t}}(ns)  ${{hdr_t}} Failing Endpoints"
     puts $f "    -------      -------  ---------------------"
-    puts $f [format "    %.3f        %.3f  %d" $val $total_neg $fail]
+    puts $f [format "    %.3f        %.3f  %d 100 0.1 0.0 0 100 0.1 0.0 0 100" $val $total_neg $fail]
     close $f
 }}
 rename exit _real_exit
@@ -3192,7 +3441,7 @@ def test_vcu118_default_build_inputs(
         hashlib.sha256(
             (REPO_ROOT / "boards/vcu118/dts/frost_vcu118.dts").read_bytes()
         ).hexdigest()
-        == "0288b8c7b178df0842c5d86c82fa5954664f1699ae1af7596e295fe49cf2a1df"
+        == "9b4880d14e07f7eda062c139e3039abc0442a56c5b06d56b34da17809a6117c1"
     )
     assert fpga_build.BOARD_CONFIG["vcu118"] == {
         "clock_freq": 200000000,
@@ -3422,15 +3671,6 @@ class _VivadoFleet:
         monkeypatch.setattr(fpga_build.time, "sleep", self.sleep)
         monkeypatch.setattr(fpga_build.time, "monotonic", lambda: float(self.tick))
         monkeypatch.setattr(fpga_build.os, "killpg", self.killpg)
-        original_extract = fpga_build.extract_timing_from_report
-
-        def extract(path: Path) -> Any:
-            try:
-                return {"wns_ns": float(path.read_text()), "tns_ns": -1.0}
-            except ValueError:
-                return original_extract(path)
-
-        monkeypatch.setattr(fpga_build, "extract_timing_from_report", extract)
 
     def popen(self, command: list[str], **kwargs: Any) -> _ScheduledVivado:
         assert kwargs["start_new_session"] is True
@@ -3448,12 +3688,15 @@ class _VivadoFleet:
         step = command[command.index("-tclargs") + 2]
         prefix = "quick_route" if step == "quick_route" else f"post_{step}"
         (work_dir / f"{prefix}.dcp").write_text(work_dir.name)
-        wns = round((-0.1 if step == "place" else -1.0) + index / 100.0, 3)
-        (work_dir / f"{prefix}_timing.rpt").write_text(str(wns))
+        margin = round((-0.1 if step == "place" else -1.0) + index / 100.0, 3)
+        _write_stage_utilization(work_dir, prefix, 42)
+        (work_dir / f"{prefix}_timing.rpt").write_text(
+            _timing_text(f"{margin:.3f} -1.000 1")
+        )
         if step == "place":
-            _write_place_gate(work_dir, wns)
+            _write_place_gate(work_dir, margin)
         elif step == "quick_route":
-            _write_probe_outputs(work_dir, "quick_route", wns)
+            _write_probe_outputs(work_dir, "quick_route", margin)
         (work_dir / "vivado.log").write_text("synthetic Vivado output\n")
         return process
 
@@ -3500,6 +3743,9 @@ def _sweep_input(script_dir: Path, step: str) -> Path:
             fpga_build.STEPS.index("place") + 1 : fpga_build.STEPS.index(step)
         ]:
             _write_qualified_descendant(work_dir, previous_stage)
+    _qualify_chain(
+        work_dir, "x3", fpga_build.STEPS[min(2, fpga_build.STEPS.index(step) - 1)]
+    )
     return work_dir
 
 
@@ -3955,6 +4201,7 @@ def test_new_checkpoint_promotion_cannot_retain_old_gate(
     _write_place_gate(dest, bind=True)
     (source / f"{stage}.dcp").write_bytes(b"new checkpoint")
     (source / "stale_post_place_gate.txt").write_text("not this checkpoint")
+    _write_stage_utilization(source, stage, 42)
     fpga_build.copy_results_to_main_work(source, dest, f"{stage}.dcp", stage)
     assert not (dest / "post_place_gate.txt").exists()
     assert not (dest / "post_place_gate_binding.json").exists()
@@ -4044,9 +4291,11 @@ def test_below_threshold_place_cannot_promote_or_start_physopt(
             return single_step(command, **kwargs)
         process = original_popen(command, **kwargs)
         work_dir = kwargs["cwd"]
-        wns = -0.21 if len(fleet.attempts) == 1 else -0.202
-        (work_dir / "post_place_timing.rpt").write_text(str(wns))
-        _write_place_gate(work_dir, wns)
+        margin = -0.21 if len(fleet.attempts) == 1 else -0.202
+        (work_dir / "post_place_timing.rpt").write_text(
+            _timing_text(f"{margin} -1.0 1")
+        )
+        _write_place_gate(work_dir, margin)
         return process
 
     monkeypatch.setattr(fpga_build.subprocess, "Popen", failed_place)
@@ -4057,11 +4306,12 @@ def test_below_threshold_place_cannot_promote_or_start_physopt(
         step = command[command.index("-tclargs") + 2]
         calls.append(step)
         prefix = fpga_build._TCL_REPORT_PREFIX[step]
-        wns = -0.202 if step == "place" else -0.1
+        margin = -0.202 if step == "place" else -0.1
+        _write_stage_utilization(cwd, prefix, 42)
         (cwd / f"{prefix}.dcp").write_text(cwd.name)
-        (cwd / f"{prefix}_timing.rpt").write_text(str(wns))
+        (cwd / f"{prefix}_timing.rpt").write_text(_timing_text(f"{margin} -1.0 1"))
         if step == "place":
-            _write_place_gate(cwd, wns)
+            _write_place_gate(cwd, margin)
         return SimpleNamespace(returncode=0)
 
     single_step = _run_as_popen(complete)
@@ -4415,6 +4665,7 @@ def test_replaced_placement_removes_default_recipe_records(
     )
     for name in stale_names:
         (main / name).write_text("obsolete")
+    _write_stage_utilization(source, stage, 42)
     fpga_build.copy_results_to_main_work(source, main, f"{stage}.dcp", stage)
     assert not any((main / name).exists() for name in stale_names)
     assert (main / f"{stage}.dcp").read_bytes() == b"replacement"
@@ -4446,6 +4697,7 @@ def test_cli_selects_default_place_without_explicit_sweep_controls(
         config = json.loads(path.read_text())
         config["cpu_clock_div"] = 2
         path.write_text(json.dumps(config))
+        _qualify_chain(work, "x3", "opt")
     monkeypatch.delenv("FROST_PLACE_CELL_BLOAT_CELLS", raising=False)
     monkeypatch.delenv("FROST_PLACE_CELL_BLOAT", raising=False)
     if bloat is not None:
@@ -4652,6 +4904,7 @@ def test_completed_final_producer_binds_chain_and_bitstream_checks_actual_file(
         native_step = command[command.index("-tclargs") + 2]
         calls.append(native_step)
         if native_step == "bitstream":
+            _image_reports(cwd)
             assert command[command.index("-tclargs") + 4] == str(work / "final.dcp")
             (cwd / "x3_frost.bit").write_bytes(b"bitstream fixture")
         else:
@@ -4729,7 +4982,7 @@ def test_route_sweep_does_not_promote_rounded_setup_failure(
     monkeypatch.setattr(
         fpga_build,
         "extract_timing_from_report",
-        lambda _path: {"wns_ns": 0.0, "tns_ns": 0.0, "failing_endpoints": failing},
+        lambda _path: fpga_build.parse_timing(_timing_text(f"-0.000 -0.000 {failing}")),
     )
     assert fpga_build.run_x3_step_directive_sweep(
         tmp_path, "route", ["Explore"], "router", "unused", max_jobs=1
@@ -4775,6 +5028,32 @@ def test_cli_keeps_routing_after_zero_wns_without_closure(
     assert calls == ["route", "post_route_physopt", "second_route"]
 
 
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["vcu118", "--vlen", "128"],
+        ["x3", "--num-uncertainties", "0"],
+        ["x3", "--start-at", "route", "--stop-after", "place"],
+    ],
+)
+def test_build_usage_error_preserves_programmer_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str]
+) -> None:
+    """Invalid arguments do not start a build or move the previous image."""
+    work = tmp_path / "work"
+    work.mkdir()
+    image = work / f"{options[0]}_frost.bit"
+    image.write_bytes(b"previous image")
+    monkeypatch.setattr(
+        sys, "argv", ["build.py", *options, "--build-dir", str(tmp_path)]
+    )
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 2
+    assert image.read_bytes() == b"previous image"
+    assert not list(work.glob("previous-*"))
+
+
 def test_bitstream_resume_cli_preserves_lineage_checks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4784,10 +5063,12 @@ def test_bitstream_resume_cli_preserves_lineage_checks(
     final = _write_qualified_descendant(work, stage, final=True)
     monkeypatch.setattr(fpga_build, "__file__", str(tmp_path / "build.py"))
     monkeypatch.setattr(sys, "argv", ["build.py", "x3", "--start-at", "bitstream"])
+    monkeypatch.setenv("FROST_CPU_CLK_DIV", "2")
     calls = []
 
     def bitgen(command: list[str], *, cwd: Path) -> Any:
-        assert cwd == work
+        assert cwd != work and cwd.parent == work.parent
+        _image_reports(cwd)
         assert command[command.index("-tclargs") + 2] == "bitstream"
         assert command[command.index("-tclargs") + 4] == str(final)
         calls.append(command)
@@ -4797,6 +5078,33 @@ def test_bitstream_resume_cli_preserves_lineage_checks(
     _fake_vivado_run(monkeypatch, bitgen)
     fpga_build.main()
     assert len(calls) == 1
+    assert os.environ["FROST_CPU_CLK_DIV"] == "1"
+    image = work / "x3_frost.bit"
+    completion = image.with_suffix(".complete.json")
+    record = json.loads(completion.read_text())
+    assert record[image.name] == fpga_build.file_sha256(image)
+    assert record["final.dcp"] == fpga_build.file_sha256(final)
+    image.with_suffix(".ltx").write_text("old probes")
+
+    def incomplete(cmd: list[str], cwd: Path) -> int:
+        if mode != "absent":
+            _image_reports(
+                cwd, status="probes" if mode == "missing probes" else "plain"
+            )
+            (cwd / image.name).write_text("unqualified")
+            if mode == "failed hold":
+                (cwd / "final_timing.rpt").write_text(_timing_text("0 0 0", hold=1))
+        return int(mode == "failed launch")
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", incomplete)
+    for mode in ("absent", "failed launch", "missing probes", "failed hold"):
+        with pytest.raises(SystemExit) as stopped:
+            fpga_build.main()
+        assert stopped.value.code == 1
+        assert not image.exists() and not image.with_suffix(".ltx").exists()
+        assert not completion.exists()
+    assert len(list(work.glob("previous-*/x3_frost.bit"))) == 1
+    _fake_vivado_run(monkeypatch, bitgen)
     final.write_bytes(b"changed checkpoint")
     with pytest.raises(SystemExit) as error:
         fpga_build.main()
@@ -4865,13 +5173,15 @@ def test_downstream_completion_rechecks_prelaunch_parent_and_promoted_output(
     if change == "promoted_output":
         original = fpga_build.copy_results_to_main_work
 
-        def corrupt(*args: Any, **kwargs: Any) -> None:
-            original(*args, **kwargs)
+        def corrupt(*args: Any, **kwargs: Any) -> bool:
+            assert original(*args, **kwargs)
             (work / "post_route.dcp").write_bytes(b"wrong promoted bytes")
+            return True
 
         monkeypatch.setattr(fpga_build, "copy_results_to_main_work", corrupt)
     assert not fpga_build.run_step(tmp_path, "x3", "route", "Explore", "unused")[0]
-    assert (work / "post_route.dcp").exists()
+    route = work / fpga_build.STEP_PRODUCES_CHECKPOINT["route"]
+    assert route.exists() == (change != "missing_worker_output")
     assert not (work / "post_route.lineage.json").exists()
     assert (tmp_path / "x3/work_route_Explore").exists()
 
@@ -5087,11 +5397,13 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     source.mkdir()
     dest.mkdir()
     (source / "post_synth.dcp").write_bytes(b"synthesized netlist")
+    _write_stage_utilization(source, "post_synth", 42)
     fpga_build.copy_results_to_main_work(source, dest, "post_synth.dcp", "post_synth")
     stamp = dest / fpga_build.X3_NETLIST_CONFIG_NAME
     assert json.loads(stamp.read_text()) == {
         "schema": "x3_netlist_config_v5",
         "perf_counters": int(perf_counters),
+        "debug_ila": False,
         "normal_fetch_lines": normal_fetch_lines,
         "cpu_base_clock_hz": 322265625,
         "cpu_clock_div": int(divider),
@@ -5104,6 +5416,7 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "36")
     monkeypatch.setenv("FROST_NORMAL_FETCH_LINES", "128")
     (source / "post_opt.dcp").write_bytes(b"optimized netlist")
+    _write_stage_utilization(source, fpga_build.STEP_REPORT_PREFIX["opt"], 42)
     fpga_build.copy_results_to_main_work(source, dest, "post_opt.dcp", "post_opt")
     assert json.loads(stamp.read_text())["perf_counters"] == int(perf_counters)
     assert json.loads(stamp.read_text())["cpu_base_clock_hz"] == 322265625
@@ -5116,6 +5429,73 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     assert not fpga_build.require_x3_netlist_configuration(
         dest, int(divider), 30, 768 - normal_fetch_lines
     )
+
+
+@pytest.mark.parametrize("board", ("x3", "vcu118"))
+def test_new_synthesis_removes_old_resume_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str
+) -> None:
+    """A changed fetch capacity or vector setting cannot relabel old checkpoints."""
+    work = tmp_path / board / "work"
+    work.mkdir(parents=True)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "post_synth.dcp").write_bytes(b"new synthesis")
+    _write_stage_utilization(source, "post_synth", 42)
+    (work / "unrelated.dcp").write_bytes(b"user copy")
+    old_outputs = [
+        name
+        for step in fpga_build.STEPS[1:]
+        for name in (
+            fpga_build.STEP_PRODUCES_CHECKPOINT[step],
+            fpga_build.STEP_REPORT_PREFIX[step] + ".lineage.json",
+            fpga_build.STEP_REPORT_PREFIX[step] + "_timing.rpt",
+        )
+    ]
+    for name in old_outputs:
+        (work / name).write_bytes(b"previous build")
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    monkeypatch.setenv("FROST_NORMAL_FETCH_LINES", "512")
+    monkeypatch.setenv("FROST_CPU_CLK_DIV", "1")
+    if board == "vcu118":
+        fpga_build.write_vcu118_netlist_config(
+            work, vector=False, vlen=0, cpu_clock_hz=200_000_000, misaligned_hw=True
+        )
+    assert fpga_build.copy_results_to_main_work(
+        source, work, "post_synth.dcp", "post_synth", board=board
+    )
+    assert (work / "post_synth.dcp").read_bytes() == b"new synthesis"
+    assert (work / "unrelated.dcp").read_bytes() == b"user copy"
+    assert not any((work / name).exists() for name in old_outputs)
+    monkeypatch.setattr(
+        fpga_build, "run_vivado_step", lambda *a: pytest.fail("used an old checkpoint")
+    )
+    if board == "x3":
+        assert fpga_build.require_x3_netlist_configuration(work, 1, 30, 512)
+        assert not fpga_build.run_step(tmp_path, board, "place", "Default", "unused")[0]
+    else:
+        assert fpga_build.read_vcu118_netlist_config(work) is None
+        fpga_build.write_vcu118_netlist_config(
+            work, vector=True, vlen=512, cpu_clock_hz=162_500_000, misaligned_hw=True
+        )
+        assert not (work / "final.dcp").exists()
+
+
+def test_missing_synthesis_output_cannot_reuse_a_retained_worker_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty successful worker cannot replace a previously valid build."""
+    worker = tmp_path / "vcu118/work_synth_Default"
+    worker.mkdir(parents=True)
+    work = tmp_path / "vcu118/work"
+    work.mkdir()
+    (worker / "post_synth.dcp").write_bytes(b"old synthesis")
+    (worker / "stray.dcp").write_bytes(b"other")
+    (work / "final.dcp").write_bytes(b"previous build")
+    monkeypatch.setattr(fpga_build, "run_vivado_step", lambda *a: 0)
+    assert not fpga_build.run_step(tmp_path, "vcu118", "synth", "Default", "unused")[0]
+    assert not (work / "post_synth.dcp").exists()
+    assert (work / "final.dcp").read_bytes() == b"previous build"
 
 
 def test_failed_synthesis_leaves_the_previous_netlist_stamp(tmp_path: Path) -> None:
@@ -5161,6 +5541,7 @@ def _live_physopt_fixture(tmp_path: Path) -> tuple[Path, Path]:
     config = json.loads(stamp.read_text())
     config["perf_counters"] = 0
     stamp.write_text(json.dumps(config))
+    _qualify_chain(source, "x3", "place")
     return source, worker
 
 
@@ -5423,6 +5804,9 @@ def test_physopt_launch_allows_fork_only_after_this_runs_completed_sweep(
         assert launch["placement"] == consumed.placement
         assert not (cwd / "phys_opt_iteration.json").exists()
         assert not fpga_build.snapshot_x3_physopt(source, fork)
+        assert not (cwd / "phys_opt.dcp").exists()
+        with zipfile.ZipFile(cwd / "phys_opt.dcp", "w") as archive:
+            archive.writestr("netlist", "new completed sweep")
         (cwd / "phys_opt_iteration.json").write_text(
             json.dumps(
                 {
@@ -5666,7 +6050,8 @@ def test_default_guidance_competes_under_the_shared_congestion_and_route_rules(
 
     def guidance(*_args: Any, **_kwargs: Any) -> tuple[bool, float, str]:
         (work / "post_place.dcp").write_bytes(b"guided placement")
-        (work / "post_place_timing.rpt").write_text("-0.05")
+        _write_stage_utilization(work, "post_place", 42)
+        (work / "post_place_timing.rpt").write_text(_timing_text("-0.05 -1.0 1"))
         (work / "post_place_vivado.log").write_text("guided Vivado log")
         (work / "post_place_recipe.json").write_text(
             json.dumps(
@@ -6656,6 +7041,8 @@ def test_step_timeout_signal_kills_launcher_group_and_exits_nonzero(
         ("many_req_toggle_pin", False, "req_toggle_q_reg/C"),
         ("zero_req_seen_pin", False, "req_seen_q_reg/C"),
         ("many_req_seen_pin", False, "req_seen_q_reg/C"),
+        ("partial_tck", False, "shared 100 ns"),
+        ("wrong_period", False, "shared 100 ns"),
         ("zero_bscan", False, "two BSCANE2 cells"),
         ("one_bscan", False, "two BSCANE2 cells"),
         ("many_bscan", False, "two BSCANE2 cells"),
@@ -6733,6 +7120,15 @@ if {$case_name eq "many_internal_tck"} {
 set dtm "sub/frost/soc/u_dtm"
 if {$case_name ne "zero_req_toggle_pin"} {
     add_flop "$dtm/req_toggle_q_reg" ""
+}
+if {$case_name in {partial_tck wrong_period}} {
+    set pin_clk(sub/bscan_dtmcs/INTERNAL_TCK) existing
+    set pin_clk($dtm/req_toggle_q_reg/C) existing
+    set clk_period(existing) 100.0
+    if {$case_name eq "wrong_period"} {
+        set pin_clk(sub/bscan_dmi/INTERNAL_TCK) existing
+        set clk_period(existing) 101.0
+    }
 }
 if {$case_name eq "many_req_toggle_pin"} {
     add_flop "dup/u_dtm/req_toggle_q_reg" ""
@@ -6895,3 +7291,156 @@ source $target_tcl
     else:
         assert result.returncode != 0, (case, result.stdout, result.stderr)
         assert expected_substr in (result.stdout + result.stderr)
+
+
+def test_utilization_cli_distinguishes_empty_from_rejected_reports(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reject stray files and a stale completion record without updating the README."""
+    work = tmp_path / "x3/work"
+    work.mkdir(parents=True)
+    assert timing_util_summary.main(tmp_path) == 0
+    assert "No utilization reports found" in capsys.readouterr().out
+    _write_stage_utilization(work, "post_place", 42)
+    assert timing_util_summary.main(tmp_path) == 1
+    assert "Cannot verify utilization reports" in capsys.readouterr().err
+    _record_stage(work, "post_place")
+    (work / "post_place_util.rpt").unlink()
+    assert timing_util_summary.main(tmp_path) == 1
+    assert "Cannot verify utilization reports" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("stage", fpga_build.STEP_REPORT_PREFIX.values())
+def test_standalone_utilization_uses_completed_stage(
+    tmp_path: Path, stage: str
+) -> None:
+    """Only matching products from the reference build can update the table."""
+    work = tmp_path / "x3/work"
+    work.mkdir(parents=True)
+    _write_stage_utilization(work, "final", 999)
+    _write_stage_utilization(work, stage, 42)
+    _record_stage(work, stage)
+    collect = timing_util_summary.collect_all_board_utilization
+    assert collect(tmp_path)["x3"]["luts_used"] == 42
+    (work / f"{stage}.dcp").write_text("unrelated")
+    assert not collect(tmp_path)
+    config = work / fpga_build.X3_NETLIST_CONFIG_NAME
+    config.write_text(
+        json.dumps({**json.loads(config.read_text()), "cpu_clock_div": 2})
+    )
+    fpga_build.record_reports(work, "x3", stage)
+    assert not collect(tmp_path)
+
+
+@pytest.mark.parametrize("problem", ["setup", "hold", "pulse"])
+def test_route_tie_prefers_clean_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    """Rounded equal values cannot hide a failing endpoint in any group."""
+    _VivadoFleet(monkeypatch, 2)
+    work = _sweep_input(tmp_path, "route")
+
+    def timing(path: Path) -> Any:
+        first = "Aggressive" not in str(path)
+        return fpga_build.parse_timing(
+            _timing_text(
+                f"-0.000 -0.000 {int(first and problem == 'setup')}",
+                hold=int(first and problem == "hold"),
+                pulse=int(first and problem == "pulse"),
+            )
+        )
+
+    monkeypatch.setattr(fpga_build, "extract_timing_from_report", timing)
+    assert fpga_build.run_x3_step_directive_sweep(
+        tmp_path,
+        "route",
+        ["Explore", "AggressiveExplore"],
+        "router",
+        "unused",
+        max_jobs=2,
+    ) == (True, 0.0, "final")
+    assert "AggressiveExplore" in (work / "final.dcp").read_text()
+
+
+def test_router_reaps_launcher_after_session_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dead session with a stuck launcher must release its worker slot."""
+    fleet = _VivadoFleet(monkeypatch, 2)
+    fleet.ignore_sigterm.add(0)
+    monkeypatch.setattr(fpga_build, "VIVADO_EXIT_GRACE_S", 1)
+    monkeypatch.setattr(
+        fpga_build, "_vivado_session_is_alive", lambda *_: fleet.tick == 0
+    )
+    _sweep_input(tmp_path, "route")
+    assert fpga_build.run_x3_step_directive_sweep(
+        tmp_path,
+        "route",
+        ["Explore", "AggressiveExplore"],
+        "router",
+        "unused",
+        max_jobs=2,
+    )[0]
+    assert fleet.signals == [(fleet.processes[0].pid, fpga_build.signal.SIGKILL)]
+    assert fleet.processes[0].reaped
+
+
+def test_retry_cannot_reuse_worker_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A successful launcher without fresh files cannot publish an old result."""
+    work = _sweep_input(tmp_path, "opt")
+    worker = work.parent / "work_opt_Default"
+    worker.mkdir()
+    prefix = fpga_build.STEP_REPORT_PREFIX["opt"]
+    _write_stage_utilization(worker, prefix, 42)
+    (worker / f"{prefix}.dcp").write_text("old")
+    (worker / "phys_opt_best.dcp").write_text("old")
+
+    def empty(_command: list[str], cwd: Path) -> int:
+        assert not list(cwd.iterdir())
+        return 0
+
+    monkeypatch.setattr(fpga_build, "run_vivado_step", empty)
+    assert not fpga_build.run_step(tmp_path, "x3", "opt", "Default", "unused")[0]
+    assert not (work / f"{prefix}.dcp").exists()
+
+
+@pytest.mark.parametrize("board", ["x3", "vcu118"])
+def test_replaced_synthesis_invalidates_descendants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str
+) -> None:
+    """Replacing the root must invalidate downstream products on either board."""
+    work = tmp_path / "work"
+    worker = tmp_path / "worker"
+    worker.mkdir()
+    work.mkdir()
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    name = (
+        fpga_build.X3_NETLIST_CONFIG_NAME
+        if board == "x3"
+        else fpga_build.VCU118_NETLIST_CONFIG_NAME
+    )
+    (work / name).write_text("old")
+    _qualify_chain(work, board, "route", final=True)
+    fpga_build.verify_stage(work, board, "final.dcp")
+    (work / "post_synth.dcp").write_text("changed")
+    with pytest.raises(ValueError):
+        fpga_build.verify_stage(work, board, "final.dcp")
+    (worker / "post_synth.dcp").write_text("new")
+    _write_stage_utilization(worker, "post_synth", 42)
+    assert fpga_build.copy_results_to_main_work(
+        worker, work, "post_synth.dcp", "post_synth", board=board
+    )
+    assert list(work.glob("*.dcp")) == [work / "post_synth.dcp"]
+    assert not list(work.glob("*.stage.json"))
+
+
+@pytest.mark.parametrize("failing", [0, 1])
+def test_timing_summary_matches_the_rounded_endpoint_decision(failing: int) -> None:
+    """Both consumers must honor endpoint counts when all margins display zero."""
+    report = _timing_text(f"-0.000 -0.000 {failing}")
+    assert fpga_build.timing_met(fpga_build.parse_timing(report)) == (failing == 0)
+    assert timing_util_summary.extract_timing_summary(report)["timing_met"] == (
+        failing == 0
+    )

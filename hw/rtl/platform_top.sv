@@ -25,7 +25,7 @@ module platform_top #(
     // Number of 32-byte Normal-memory instruction-cache lines.
     parameter int unsigned NORMAL_FETCH_LINES = 256,
     parameter logic [63:0] BOOT_ADDR = 64'd0,
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     // Simulation mtime multiplier; use 1 for synthesis.
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     // Cached address range; requests complete with variable latency.
@@ -117,8 +117,8 @@ module platform_top #(
     // SoC clock frequency; sets the NIC's default TICK (cycles per
     // microsecond).
     parameter int unsigned CLK_FREQ_HZ = 322265625,
-    // The NIC's raw TX-to-RX loopback (see frost.sv): 1 for one MAC clock
-    // shared by both directions, 0 for independent TX and RX clocks.
+    // Raw TX-to-RX loopback requires one clock on both 10G MAC ports.
+    parameter bit MAC_CLOCKS_SHARED = 1'b1,
     parameter int unsigned RAW_LOOPBACK = 1,
     // Optional secondary 1G SGMII NIC @ 0x4002_2000 (VCU118); 0 omits it.
     parameter int unsigned ENABLE_1G_ETH = 0,
@@ -381,6 +381,7 @@ module platform_top #(
 
   wire cpu_clk = ASYNC_CPU_CLOCK ? i_cpu_clk : i_clk;
   logic cpu_rst;
+  logic cpu_rst_next;
   logic cpu_axi_rst;
   riscv_pkg::interrupt_t cpu_interrupts;
   logic cpu_msi_valid, cpu_msi_level;
@@ -503,10 +504,13 @@ module platform_top #(
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .MISALIGNED_HW(MISALIGNED_HW),
       .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
-      .ENABLE_COHERENCE(ENABLE_CACHED_TIER != 0)
+      .ENABLE_COHERENCE(ENABLE_CACHED_TIER != 0),
+      .RESET_NEXT(1'b1),
+      .RESET_ASYNC(ASYNC_CPU_CLOCK)
   ) cpu (
       .i_clk(cpu_clk),
       .i_rst(cpu_rst),
+      .i_rst_next(cpu_rst_next),
       .i_axi_rst(cpu_axi_rst),
       .i_boot_addr(BOOT_ADDR),
       .i_interrupts(cpu_interrupts),
@@ -617,6 +621,7 @@ module platform_top #(
       .DEBUG_JTAG_TAP(DEBUG_JTAG_TAP),
       .POWER_ON_RESET_ENABLE(POWER_ON_RESET_ENABLE),
       .CLK_FREQ_HZ(CLK_FREQ_HZ),
+      .MAC_CLOCKS_SHARED(MAC_CLOCKS_SHARED),
       .RAW_LOOPBACK(RAW_LOOPBACK),
       .ENABLE_1G_ETH(ENABLE_1G_ETH),
       .EXT_DMA_PORTS(EXT_DMA_PORTS),
@@ -823,6 +828,7 @@ module platform_top #(
       .i_ext_axil_rdata(i_ext_axil_rdata),
       .i_ext_axil_rresp(i_ext_axil_rresp),
       .o_cpu_rst(cpu_rst),
+      .o_cpu_rst_next(cpu_rst_next),
       .o_cpu_axi_rst(cpu_axi_rst),
       .o_cpu_interrupts(cpu_interrupts),
       .o_cpu_seip(cpu_seip),

@@ -39,6 +39,7 @@ module tomasulo_wrapper #(
     parameter bit SPLIT_RS_DISPATCH = 1'b0,
     parameter bit ENABLE_DISPATCH_DONE_REPAIR = 1'b0,
     parameter bit MEM_RESPONSE_ERRORS = 1'b0,
+    parameter bit CACHED_TIER_EN = 1'b1,
     // Address range for tagged cached-load slots and cached-store routing.
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
@@ -338,6 +339,9 @@ module tomasulo_wrapper #(
     input logic                                        i_flush_all,
     input logic                                        i_flush_after_head_commit,
     input logic                                        i_backend_recovery_hold,
+    // Register copies of i_backend_recovery_hold for the dispatch router, one
+    // per station ([0] INT_RS, [1] MUL_RS, [2] MEM_RS, [3] FP_RS).
+    input logic [3:0]                                  i_station_backend_recovery_hold,
     // A cached store is in flight. Block LQ launches throughout its handshake
     // to avoid overwriting the router's single pending-load register.
     input logic                                        i_slow_write_inflight,
@@ -429,6 +433,12 @@ module tomasulo_wrapper #(
     input  logic                                        i_bypass_valid_6,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
     output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_6,
+    // Per-station register copies of the six requests (index
+    // riscv_pkg::RepairCopy*; element k is channel k+1), equal to the ports
+    // above on every cycle: INT_RS, MUL_RS and MEM_RS read their own copy.
+    input  logic [riscv_pkg::RepairCopies-1:0][5:0]     i_station_bypass_valid,
+    input  logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+        i_station_bypass_tag,
 
     // =========================================================================
     // RAT Source Lookups (combinational)
@@ -819,18 +829,60 @@ module tomasulo_wrapper #(
   assign done_repair_valid_6 =
       ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_6 && rob_entry_done[i_bypass_tag_6];
 
-  assign int_done_repair_valid_1 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_1 && rob_entry_done[i_bypass_tag_1];
-  assign int_done_repair_valid_2 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_2 && rob_entry_done[i_bypass_tag_2];
-  assign int_done_repair_valid_3 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_3 && rob_entry_done[i_bypass_tag_3];
-  assign int_done_repair_valid_4 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_4 && rob_entry_done[i_bypass_tag_4];
-  assign int_done_repair_valid_5 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_5 && rob_entry_done[i_bypass_tag_5];
-  assign int_done_repair_valid_6 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_6 && rob_entry_done[i_bypass_tag_6];
+  // Each station's done lookup reads its own copy of the request.
+  (* max_fanout = 32 *)logic [5:0] mul_done_repair_valid;
+  (* max_fanout = 32 *)logic [5:0] mem_done_repair_valid;
+  logic [5:0] int_done_repair_valid;
+  for (genvar ch = 0; ch < 6; ch++) begin : gen_station_done_repair
+    assign int_done_repair_valid[ch] = ENABLE_DISPATCH_DONE_REPAIR &&
+        i_station_bypass_valid[riscv_pkg::RepairCopyInt][ch] &&
+        rob_entry_done[i_station_bypass_tag[riscv_pkg::RepairCopyInt][ch]];
+    assign mul_done_repair_valid[ch] = ENABLE_DISPATCH_DONE_REPAIR &&
+        i_station_bypass_valid[riscv_pkg::RepairCopyMul][ch] &&
+        rob_entry_done[i_station_bypass_tag[riscv_pkg::RepairCopyMul][ch]];
+    assign mem_done_repair_valid[ch] = ENABLE_DISPATCH_DONE_REPAIR &&
+        i_station_bypass_valid[riscv_pkg::RepairCopyMem][ch] &&
+        rob_entry_done[i_station_bypass_tag[riscv_pkg::RepairCopyMem][ch]];
+  end
+`ifndef SYNTHESIS
+  // Arm diagnostic checks only after reset initializes the state.
+  /* verilator lint_off MULTIDRIVEN */
+  logic sc_check_armed;
+  /* verilator lint_on MULTIDRIVEN */
+`endif
+  // Dispatch and early recovery drive each copy from the same D as the
+  // generic signal. Equality is assumed at the wrapper's ports in formal
+  // and checked in simulation after reset.
+`ifdef FORMAL
+  always_comb begin
+    for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
+      assume (i_station_bypass_valid[copy] == {i_bypass_valid_6, i_bypass_valid_5,
+          i_bypass_valid_4, i_bypass_valid_3, i_bypass_valid_2, i_bypass_valid_1});
+      assume (i_station_bypass_tag[copy] == {i_bypass_tag_6, i_bypass_tag_5, i_bypass_tag_4,
+          i_bypass_tag_3, i_bypass_tag_2, i_bypass_tag_1});
+    end
+    assume (i_station_backend_recovery_hold == {4{i_backend_recovery_hold}});
+  end
+`elsif SYNTHESIS
+`else
+  always @(posedge i_clk)
+    if (sc_check_armed && i_rst_n) begin
+      for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++)
+        assert (i_station_bypass_valid[copy] == {i_bypass_valid_6, i_bypass_valid_5,
+            i_bypass_valid_4, i_bypass_valid_3, i_bypass_valid_2, i_bypass_valid_1} &&
+            i_station_bypass_tag[copy] == {i_bypass_tag_6, i_bypass_tag_5, i_bypass_tag_4,
+            i_bypass_tag_3, i_bypass_tag_2, i_bypass_tag_1})
+        else $error("tomasulo_wrapper: station repair copy %0d differs from the requests", copy);
+      assert (i_station_backend_recovery_hold == {4{i_backend_recovery_hold}})
+      else $error("tomasulo_wrapper: station hold copies differ from the hold");
+    end
+`endif
+  assign int_done_repair_valid_1 = int_done_repair_valid[0];
+  assign int_done_repair_valid_2 = int_done_repair_valid[1];
+  assign int_done_repair_valid_3 = int_done_repair_valid[2];
+  assign int_done_repair_valid_4 = int_done_repair_valid[3];
+  assign int_done_repair_valid_5 = int_done_repair_valid[4];
+  assign int_done_repair_valid_6 = int_done_repair_valid[5];
 
   // Head tag for RS partial flush
   (* max_fanout = 32 *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] head_tag;
@@ -863,10 +915,6 @@ module tomasulo_wrapper #(
   assign cdb_kill = speculative_flush_all;
 
 `ifndef SYNTHESIS
-  // Arm diagnostic checks only after reset initializes the state.
-  /* verilator lint_off MULTIDRIVEN */
-  logic sc_check_armed;
-  /* verilator lint_on MULTIDRIVEN */
 `ifndef FORMAL
   always @(posedge i_clk) begin
     if (sc_check_armed && !$isunknown(
@@ -1463,6 +1511,7 @@ module tomasulo_wrapper #(
       .i_mem_rs_dispatch_2(i_mem_rs_dispatch_2),
       .i_fp_rs_dispatch_2(i_fp_rs_dispatch_2),
       .i_backend_recovery_hold(i_backend_recovery_hold),
+      .i_station_backend_recovery_hold(i_station_backend_recovery_hold),
       .o_int_rs_dispatch_valid(int_rs_dispatch_valid),
       .o_mul_rs_dispatch_valid(mul_rs_dispatch_valid),
       .o_mem_rs_dispatch_valid(mem_rs_dispatch_valid),
@@ -1692,7 +1741,7 @@ module tomasulo_wrapper #(
   riscv_pkg::sq_forward_result_t sq_forward_sq, wbuf_forward;
 
   // The SQ's registered write port. With STORE_WBUF the write buffer takes it
-  // and drives the o_sq_mem_write_* port; otherwise they are the same.
+  // and drives the router port. The SQ's buffered flag permits L0 overlap.
   logic sq_wr_en;
   logic [riscv_pkg::XLEN-1:0] sq_wr_addr;
   logic [riscv_pkg::MemDataBits-1:0] sq_wr_data;
@@ -1736,6 +1785,13 @@ module tomasulo_wrapper #(
   // The L0 store strobes' write-through permission, registered with the
   // router port's beat: the drain's from the buffer, else the SQ's.
   logic l0_store_writethrough;
+  logic normal_write_buffered;
+
+  // Late errors follow the same physical write-through policy as store
+  // retirement. An NC or IO mapping disables L0 overlap, but the store
+  // still retired before B. SC always waits for its own response.
+  assign o_sq_mem_write_buffered = MEM_RESPONSE_ERRORS && CACHE_NORMAL_MEMORY &&
+      l0_store_writethrough && !o_coherent_write_sc;
 
   // ===========================================================================
   // Atomics Wiring (LR/SC/AMO support)
@@ -3211,22 +3267,22 @@ module tomasulo_wrapper #(
       .i_issue_cdb_2_valid(EARLY_LOAD_WAKEUP ? int_issue_wakeup_1.valid : int_rs_issue_cdb_2_valid),
       .i_issue_cdb_2_tag(int_rs_issue_cdb_2_tag),
       .i_repair_valid_1(int_done_repair_valid_1),
-      .i_repair_tag_1(i_bypass_tag_1),
+      .i_repair_tag_1(i_station_bypass_tag[riscv_pkg::RepairCopyInt][0]),
       .i_repair_value_1(bypass_value_1),
       .i_repair_valid_2(int_done_repair_valid_2),
-      .i_repair_tag_2(i_bypass_tag_2),
+      .i_repair_tag_2(i_station_bypass_tag[riscv_pkg::RepairCopyInt][1]),
       .i_repair_value_2(bypass_value_2),
       .i_repair_valid_3(int_done_repair_valid_3),
-      .i_repair_tag_3(i_bypass_tag_3),
+      .i_repair_tag_3(i_station_bypass_tag[riscv_pkg::RepairCopyInt][2]),
       .i_repair_value_3(bypass_value_3),
       .i_repair_valid_4(int_done_repair_valid_4),
-      .i_repair_tag_4(i_bypass_tag_4),
+      .i_repair_tag_4(i_station_bypass_tag[riscv_pkg::RepairCopyInt][3]),
       .i_repair_value_4(bypass_value_4),
       .i_repair_valid_5(int_done_repair_valid_5),
-      .i_repair_tag_5(i_bypass_tag_5),
+      .i_repair_tag_5(i_station_bypass_tag[riscv_pkg::RepairCopyInt][4]),
       .i_repair_value_5(bypass_value_5),
       .i_repair_valid_6(int_done_repair_valid_6),
-      .i_repair_tag_6(i_bypass_tag_6),
+      .i_repair_tag_6(i_station_bypass_tag[riscv_pkg::RepairCopyInt][5]),
       .i_repair_value_6(bypass_value_6),
 
       // Issue (to internal wire for ALU shim)
@@ -3332,23 +3388,23 @@ module tomasulo_wrapper #(
       .i_issue_cdb_tag(cdb_bus_mul_qualified.tag),
       .i_issue_cdb_2_valid(cdb_bus_2_mul_qualified.valid),
       .i_issue_cdb_2_tag(cdb_bus_2_mul_qualified.tag),
-      .i_repair_valid_1(done_repair_valid_1),
-      .i_repair_tag_1(i_bypass_tag_1),
+      .i_repair_valid_1(mul_done_repair_valid[0]),
+      .i_repair_tag_1(i_station_bypass_tag[riscv_pkg::RepairCopyMul][0]),
       .i_repair_value_1(bypass_value_1),
-      .i_repair_valid_2(done_repair_valid_2),
-      .i_repair_tag_2(i_bypass_tag_2),
+      .i_repair_valid_2(mul_done_repair_valid[1]),
+      .i_repair_tag_2(i_station_bypass_tag[riscv_pkg::RepairCopyMul][1]),
       .i_repair_value_2(bypass_value_2),
-      .i_repair_valid_3(done_repair_valid_3),
-      .i_repair_tag_3(i_bypass_tag_3),
+      .i_repair_valid_3(mul_done_repair_valid[2]),
+      .i_repair_tag_3(i_station_bypass_tag[riscv_pkg::RepairCopyMul][2]),
       .i_repair_value_3(bypass_value_3),
-      .i_repair_valid_4(done_repair_valid_4),
-      .i_repair_tag_4(i_bypass_tag_4),
+      .i_repair_valid_4(mul_done_repair_valid[3]),
+      .i_repair_tag_4(i_station_bypass_tag[riscv_pkg::RepairCopyMul][3]),
       .i_repair_value_4(bypass_value_4),
-      .i_repair_valid_5(done_repair_valid_5),
-      .i_repair_tag_5(i_bypass_tag_5),
+      .i_repair_valid_5(mul_done_repair_valid[4]),
+      .i_repair_tag_5(i_station_bypass_tag[riscv_pkg::RepairCopyMul][4]),
       .i_repair_value_5(bypass_value_5),
-      .i_repair_valid_6(done_repair_valid_6),
-      .i_repair_tag_6(i_bypass_tag_6),
+      .i_repair_valid_6(mul_done_repair_valid[5]),
+      .i_repair_tag_6(i_station_bypass_tag[riscv_pkg::RepairCopyMul][5]),
       .i_repair_value_6(bypass_value_6),
       .o_issue(mul_rs_issue_raw),
       .i_fu_ready(mul_rs_fu_ready),
@@ -3638,23 +3694,23 @@ module tomasulo_wrapper #(
       .i_issue_cdb_tag(mem_rs_cdb_0.tag),
       .i_issue_cdb_2_valid(mem_rs_cdb_1.valid),
       .i_issue_cdb_2_tag(mem_rs_cdb_1.tag),
-      .i_repair_valid_1(done_repair_valid_1),
-      .i_repair_tag_1(i_bypass_tag_1),
+      .i_repair_valid_1(mem_done_repair_valid[0]),
+      .i_repair_tag_1(i_station_bypass_tag[riscv_pkg::RepairCopyMem][0]),
       .i_repair_value_1(bypass_value_1),
-      .i_repair_valid_2(done_repair_valid_2),
-      .i_repair_tag_2(i_bypass_tag_2),
+      .i_repair_valid_2(mem_done_repair_valid[1]),
+      .i_repair_tag_2(i_station_bypass_tag[riscv_pkg::RepairCopyMem][1]),
       .i_repair_value_2(bypass_value_2),
-      .i_repair_valid_3(done_repair_valid_3),
-      .i_repair_tag_3(i_bypass_tag_3),
+      .i_repair_valid_3(mem_done_repair_valid[2]),
+      .i_repair_tag_3(i_station_bypass_tag[riscv_pkg::RepairCopyMem][2]),
       .i_repair_value_3(bypass_value_3),
-      .i_repair_valid_4(done_repair_valid_4),
-      .i_repair_tag_4(i_bypass_tag_4),
+      .i_repair_valid_4(mem_done_repair_valid[3]),
+      .i_repair_tag_4(i_station_bypass_tag[riscv_pkg::RepairCopyMem][3]),
       .i_repair_value_4(bypass_value_4),
-      .i_repair_valid_5(done_repair_valid_5),
-      .i_repair_tag_5(i_bypass_tag_5),
+      .i_repair_valid_5(mem_done_repair_valid[4]),
+      .i_repair_tag_5(i_station_bypass_tag[riscv_pkg::RepairCopyMem][4]),
       .i_repair_value_5(bypass_value_5),
-      .i_repair_valid_6(done_repair_valid_6),
-      .i_repair_tag_6(i_bypass_tag_6),
+      .i_repair_valid_6(mem_done_repair_valid[5]),
+      .i_repair_tag_6(i_station_bypass_tag[riscv_pkg::RepairCopyMem][5]),
       .i_repair_value_6(bypass_value_6),
       .o_issue(mem_rs_issue_raw),
       .i_fu_ready(mem_rs_fu_ready),
@@ -4463,6 +4519,7 @@ module tomasulo_wrapper #(
   // Active translation uses the DMMU S2 packet and the tag from a surviving
   // S1 operation or live issue. Packet valid qualifies the registered match.
   riscv_pkg::lq_addr_update_t lq_addr_update_final;
+  logic dmmu_out_pbmt_io;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] dmmu_pre_rob_tag;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] mem_rs_pre_issue_rob_tag_final;
   logic mem_rs_pre_issue_needs_lq_final;
@@ -4491,6 +4548,7 @@ module tomasulo_wrapper #(
       .L0_STORE_DEFER(L0_STORE_DEFER),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .PROBE_LAUNCH(LQ_PROBE_LAUNCH),
+      .CACHED_TIER_EN(CACHED_TIER_EN),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
       .ENABLE_SQ_FORWARD_FAST_PATH(1'b1),
@@ -4526,6 +4584,7 @@ module tomasulo_wrapper #(
       // Address update (from MEM_RS issue; under active translation it is
       // the data MMU's S2 packet: a PA, or the VA with a fault)
       .i_addr_update(lq_addr_update_final),
+      .i_addr_update_pbmt_io(i_translation_active && dmmu_out_pbmt_io),
       .i_vmt(i_vmt),
 
       // The look-ahead tag precedes each valid address-update packet by one
@@ -4582,7 +4641,7 @@ module tomasulo_wrapper #(
       // rather than the L0/uncached bus and remain in SQ disambiguation until
       // accepted.
       .i_l0_hit_allowed(CACHE_NORMAL_MEMORY &&
-          !((o_sq_mem_write_en && !o_sq_mem_write_buffered &&
+          !((o_sq_mem_write_en && !normal_write_buffered &&
              !(o_sq_mem_write_is_cached && !o_coherent_write_sc && !o_coherent_write_zero)) ||
             o_amo_mem_write_en || i_backend_recovery_hold || i_lq_mem_request_pending)),
       .i_cached_resp_held(i_cached_read_held),
@@ -4905,6 +4964,7 @@ module tomasulo_wrapper #(
       .o_iss_out_rob_tag(dmmu_out_tag),
       .o_iss_out_addr(dmmu_out_addr),
       .o_iss_out_is_mmio(dmmu_out_is_mmio),
+      .o_iss_out_pbmt_io(dmmu_out_pbmt_io),
       .o_iss_out_fault(dmmu_out_fault),
       .o_iss_out_needs_sq(dmmu_out_needs_sq),
       .o_iss_out_is_sc(dmmu_out_is_sc),
@@ -5439,7 +5499,7 @@ module tomasulo_wrapper #(
         .o_write_data         (o_sq_mem_write_data),
         .o_write_byte_en      (o_sq_mem_write_byte_en),
         .o_write_size         (o_sq_mem_write_size),
-        .o_write_buffered     (o_sq_mem_write_buffered),
+        .o_write_buffered     (normal_write_buffered),
         .o_write_is_mmio      (o_sq_mem_write_is_mmio),
         .o_write_is_cached    (o_sq_mem_write_is_cached),
         .o_write_sc           (o_coherent_write_sc),
@@ -5466,7 +5526,11 @@ module tomasulo_wrapper #(
     assign l0_inv_valid = wbuf_drain_write ||
         (sq_cache_invalidate_valid &&
          !(sq_wr_en && sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio));
-    assign l0_inv_addr = wbuf_drain_write ? o_sq_mem_write_addr : sq_cache_invalidate_addr;
+    // The port's address: a drain's, or else the SQ's write address, which
+    // is also its invalidation address (store_queue o_cache_invalidate_addr).
+    // A select on wbuf_drain_write would return this address in both cases
+    // and cost a LUT level on the drain's path into the L0 lookup.
+    assign l0_inv_addr = o_sq_mem_write_addr;
     assign l0_inv_index_lo = wbuf_drain_write ? wbuf_drain_index_lo :
         sq_cache_invalidate_index_lo;
     assign l0_inv_block = wbuf_drain_write ? o_coherent_write_zero : sq_cache_invalidate_block;
@@ -5488,7 +5552,7 @@ module tomasulo_wrapper #(
     assign o_sq_mem_write_data = sq_wr_data;
     assign o_sq_mem_write_byte_en = sq_wr_byte_en;
     assign o_sq_mem_write_size = sq_wr_size;
-    assign o_sq_mem_write_buffered = sq_wr_buffered;
+    assign normal_write_buffered = sq_wr_buffered;
     assign o_sq_mem_write_is_mmio = sq_wr_is_mmio;
     assign o_sq_mem_write_is_cached = sq_wr_is_cached;
     assign o_coherent_write_sc = sq_wr_sc;
@@ -5855,7 +5919,8 @@ module tomasulo_wrapper #(
   generate
     if (PERF_COUNTERS != 0) begin : gen_perf_counters
       tomasulo_perf_counters #(
-          .INT_RS_DEPTH(INT_RS_DEPTH)
+          .INT_RS_DEPTH(INT_RS_DEPTH),
+          .LocalResetCopy(1'b1)
       ) tomasulo_perf_counters_inst (
           .i_clk,
           .i_rst_n,
@@ -6649,6 +6714,189 @@ module tomasulo_wrapper #(
   end
 `endif
 
+`ifdef TOMASULO_WRAPPER_WBUF_PROOF
+  // -------------------------------------------------------------------------
+  // Post-commit write buffer and deferred L0 store write (STORE_WBUF=1,
+  // L0_STORE_DEFER=1; formal/tomasulo_wbuf.sby)
+  // -------------------------------------------------------------------------
+  // One symbolic byte of cached memory, f_wb_addr. f_wb_latest_q is its
+  // value as committed stores leave the SQ (absorbed into the buffer, or a
+  // pass-through write), and f_wb_mem_q its value as the router port has
+  // written it. Both start at the same unknown value. While they differ, an
+  // absorbed store of the byte has not been written yet: the buffer holds it,
+  // and the L1D and the L0 hold an older value. An AMO write of the byte's
+  // dword stops the value checks (f_wb_untracked_q).
+  //   - ordering: a load of the byte checked while it is stale matches the
+  //     store check, and a forward from the buffer carries the latest value;
+  //   - L0 coherence: no L0 hit returns the byte while it is stale, and no
+  //     L0 hit is for the dword (or zero block) of a drain beat on the port;
+  //     every drain beat drives the L0 store port with its address, block,
+  //     hashed index bits and write-through permission;
+  //   - drain: beats follow the L1D's store credit, pass-through writes find
+  //     the buffer empty with no beat outstanding, an empty buffer has
+  //     written the latest value, and a buffer with credit drains once
+  //     its gather window has passed without an absorb.
+  // The router acknowledges only outstanding writes. The program uses the
+  // memory station alone (no INT, MUL or FP dispatch).
+  if (STORE_WBUF) begin : gen_wbuf_proof
+    localparam int unsigned L0HashLsb = 3 + $clog2(L0_CACHE_DEPTH);
+    (* anyconst *) logic [riscv_pkg::XLEN-1:0] f_wb_addr;
+    (* anyconst *) logic [7:0] f_wb_init;
+
+    // Environment: the byte lies in cached memory; the router acknowledges a
+    // write only while one is outstanding; memory operations only.
+    logic [2:0] f_wb_out_q;
+    always_comb begin
+      assume (riscv_pkg::pma_cached_ok(f_wb_addr) &&
+              f_wb_addr == riscv_pkg::canonical_paddr(f_wb_addr));
+      if (i_sq_mem_write_done) assume (f_wb_out_q != 3'd0);
+      assume (!int_rs_dispatch_valid && !int_rs_dispatch_valid_2);
+      assume (!mul_rs_dispatch_valid && !mul_rs_dispatch_valid_2);
+      assume (!fp_rs_dispatch_valid && !fp_rs_dispatch_valid_2);
+      // No instruction that the ROB creates already done (JAL, FENCE,
+      // FENCE.I, WFI, MRET): every entry completes through its station, so an
+      // older load cannot retire before it runs.
+      assume (!i_alloc_req.is_jal && !i_alloc_req.is_fence && !i_alloc_req.is_fence_i &&
+              !i_alloc_req.is_wfi && !i_alloc_req.is_mret);
+      assume (!i_alloc_req_2.is_jal && !i_alloc_req_2.is_fence &&
+              !i_alloc_req_2.is_fence_i && !i_alloc_req_2.is_wfi && !i_alloc_req_2.is_mret);
+      // The core's early-recovery flush is the partial flush that is not a
+      // commit-time recovery (speculative_flush_en; checked in simulation).
+      assume (i_early_recovery_flush == (i_flush_en && !i_flush_after_head_commit));
+    end
+
+    wire wb_absorb = sq_wr_en && sq_wr_is_cached && !sq_wr_sc && !sq_wr_is_mmio;
+    wire wb_sq_pass = sq_wr_en && !wb_absorb;
+    // A write covers the byte: its dword and byte enable, or a zero write's block.
+    wire wb_sq_hits = sq_wr_zero ?
+        sq_wr_addr[riscv_pkg::XLEN-1:6] == f_wb_addr[riscv_pkg::XLEN-1:6] :
+        sq_wr_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3] &&
+        sq_wr_byte_en[f_wb_addr[2:0]];
+    wire [7:0] wb_sq_val = sq_wr_zero ? 8'd0 : sq_wr_data[f_wb_addr[2:0]*8+:8];
+    wire wb_port_hits = o_coherent_write_zero ?
+        o_sq_mem_write_addr[riscv_pkg::XLEN-1:6] == f_wb_addr[riscv_pkg::XLEN-1:6] :
+        o_sq_mem_write_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3] &&
+        o_sq_mem_write_byte_en[f_wb_addr[2:0]];
+    wire [7:0] wb_port_val = o_coherent_write_zero ? 8'd0 :
+        o_sq_mem_write_data[f_wb_addr[2:0]*8+:8];
+    wire wb_amo_hits = o_amo_mem_write_en &&
+        o_amo_mem_write_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3];
+
+    logic [7:0] f_wb_latest_q, f_wb_mem_q;
+    logic f_wb_untracked_q, f_wb_credit_q, f_wb_absorbed_q;
+    logic [1:0] f_wb_drain_out_q;
+    always_ff @(posedge i_clk) begin
+      f_wb_credit_q <= i_coherent_store_ready;
+      if (!i_rst_n) begin
+        f_wb_latest_q <= f_wb_init;
+        f_wb_mem_q <= f_wb_init;
+        f_wb_untracked_q <= 1'b0;
+        f_wb_absorbed_q <= 1'b0;
+        f_wb_out_q <= '0;
+        f_wb_drain_out_q <= '0;
+      end else begin
+        if (sq_wr_en && wb_sq_hits) f_wb_latest_q <= wb_sq_val;
+        if (wb_absorb && wb_sq_hits) f_wb_absorbed_q <= 1'b1;
+        if (o_sq_mem_write_en && wb_port_hits) f_wb_mem_q <= wb_port_val;
+        if (wb_amo_hits) f_wb_untracked_q <= 1'b1;
+        f_wb_out_q <= f_wb_out_q + 3'(o_sq_mem_write_en) - 3'(i_sq_mem_write_done);
+        f_wb_drain_out_q <= f_wb_drain_out_q + 2'(wbuf_drain_write) -
+            2'(i_sq_mem_write_done && f_wb_drain_out_q != 2'd0);
+      end
+    end
+    wire f_wb_stale = !f_wb_untracked_q && f_wb_latest_q != f_wb_mem_q;
+
+    // The LQ's store check (and its L0 lookup) for a load whose bytes
+    // include the symbolic byte.
+    wire [7:0] wb_ld_mask = riscv_pkg::mem_strobe_for(2'(sq_check_size), sq_check_addr[2:0]);
+    wire wb_ld_hits = sq_check_addr[riscv_pkg::XLEN-1:3] == f_wb_addr[riscv_pkg::XLEN-1:3] &&
+        wb_ld_mask[f_wb_addr[2:0]];
+    // The staged load's result still matters: its ROB entry is live (within
+    // head..head+count) and not done. The environment's free branch-update
+    // and CDB inputs can mark a load's entry done, and it can retire, while
+    // the LQ still holds the load; the ROB then ignores the L0 hit's result.
+    wire wb_ld_live = ({1'b0, sq_check_rob_tag - head_tag} < o_rob_count) &&
+        !rob_entry_done[sq_check_rob_tag];
+    logic f_wb_chk_q, f_wb_chk_stale_q;
+    logic [7:0] f_wb_chk_latest_q;
+    always_ff @(posedge i_clk) begin
+      f_wb_chk_q <= i_rst_n && sq_check_capture_valid && wb_ld_hits && !f_wb_untracked_q;
+      f_wb_chk_stale_q <= i_rst_n && sq_check_capture_valid && wb_ld_hits && f_wb_stale;
+      f_wb_chk_latest_q <= f_wb_latest_q;
+    end
+
+    // The dword (a zero beat: the 64-byte block) of the drain beat on the port.
+    wire wb_l0_in_beat = o_coherent_write_zero ?
+        sq_check_addr[riscv_pkg::XLEN-1:6] == o_sq_mem_write_addr[riscv_pkg::XLEN-1:6] :
+        sq_check_addr[riscv_pkg::XLEN-1:3] == o_sq_mem_write_addr[riscv_pkg::XLEN-1:3];
+
+    // Cycles since the last absorbed store, saturating at the buffer's
+    // gather window (store_wbuf's GATHER): the youngest entry stays open for
+    // merging until that many cycles pass without an absorb.
+    localparam int unsigned WbGather = 4;
+    logic [2:0] f_wb_quiet_q;
+    logic f_wb_blocked_q, f_wb_idle_q;
+    always_ff @(posedge i_clk) begin
+      if (!i_rst_n || wb_absorb) f_wb_quiet_q <= '0;
+      else if (f_wb_quiet_q != 3'(WbGather)) f_wb_quiet_q <= f_wb_quiet_q + 3'd1;
+      f_wb_blocked_q <= lq_mem_launch_blocked;
+      // Last cycle: entries held, credit, nothing outstanding or on the SQ
+      // port, no store absorbed for a full gather window, and no staged load
+      // found blocked the cycle before (the buffer yields to it).
+      f_wb_idle_q <= i_rst_n && f_past_valid && wbuf_count != 3'd0 && i_coherent_store_ready &&
+          f_wb_out_q == 3'd0 && !o_sq_mem_write_en && !sq_wr_en &&
+          f_wb_quiet_q == 3'(WbGather) && !f_wb_blocked_q;
+    end
+
+    always_comb
+      if (i_rst_n && f_past_valid) begin
+        // Ordering.
+        if (f_wb_chk_stale_q) p_wbuf_stale_load_matches : assert (sq_forward.match);
+        if (f_wb_chk_q && sq_forward.can_forward && !sq_forward_sq.match)
+          p_wbuf_forward_latest :
+          assert (sq_forward.data[f_wb_addr[2:0]*8+:8] == f_wb_chk_latest_q);
+        // L0 coherence.
+        if (lq_l0_hit && wb_ld_hits && wb_ld_live)
+          p_wbuf_l0_hit_not_stale : assert (!f_wb_stale);
+        if (lq_l0_hit && wbuf_drain_write) p_wbuf_l0_hit_not_drained : assert (!wb_l0_in_beat);
+        if (wbuf_drain_write)
+          p_wbuf_drain_l0_port :
+          assert (l0_inv_valid && l0_inv_addr == o_sq_mem_write_addr &&
+                  l0_inv_block == o_coherent_write_zero &&
+                  l0_inv_index_lo == (o_sq_mem_write_addr[5:3] ^
+                                      o_sq_mem_write_addr[L0HashLsb+:3]) &&
+                  l0_store_writethrough == riscv_pkg::pma_writethrough_ok(
+              o_sq_mem_write_addr
+          ));
+        // Drain.
+        if (wbuf_drain_write) p_wbuf_drain_after_credit : assert (f_wb_credit_q);
+        if (wb_sq_pass)
+          p_wbuf_pass_alone :
+          assert (wbuf_count == 3'd0 && !wbuf_drain_write && f_wb_drain_out_q == 2'd0);
+        if (wbuf_count == 3'd0 && !f_wb_untracked_q)
+          p_wbuf_no_loss : assert (f_wb_mem_q == f_wb_latest_q);
+        if (f_wb_idle_q) p_wbuf_drain_progress : assert (wbuf_drain_write);
+      end
+
+    // Non-vacuity.
+    always_comb
+      if (i_rst_n && f_past_valid) begin
+        cover_wbuf_stale_load : cover (f_wb_chk_stale_q);
+        cover_wbuf_forward :
+        cover (f_wb_chk_q && sq_forward.can_forward && !sq_forward_sq.match);
+        cover_wbuf_l0_hit_during_drain : cover (lq_l0_hit && wbuf_drain_write);
+        // A stale L0 hit for a load the ROB no longer waits on (unasserted).
+        cover_wbuf_l0_hit_stale_dead :
+        cover (lq_l0_hit && wb_ld_hits && !wb_ld_live && f_wb_stale);
+        cover_wbuf_l0_hit_after_drain :
+        cover (lq_l0_hit && wb_ld_hits && f_wb_absorbed_q && !f_wb_stale);
+        cover_wbuf_drained_empty :
+        cover (f_wb_absorbed_q && wbuf_count == 3'd0 && f_wb_mem_q != f_wb_init);
+        cover_wbuf_progress : cover (f_wb_idle_q);
+      end
+  end
+`endif
+
   // -------------------------------------------------------------------------
   // Cover properties
   // -------------------------------------------------------------------------
@@ -6738,6 +6986,91 @@ module tomasulo_wrapper #(
   end
 
 `endif  // FORMAL
+
+  // ===========================================================================
+  // Check both commit slots for all tags. Track a selectable tag through reuse.
+`ifdef FV089
+  localparam int FV89W = riscv_pkg::ReorderBufferTagWidth;
+  localparam int FV89MaxAge = 95;
+  (* anyseq *) logic [FV89W-1:0] fv89_pick;
+  logic [FV89W-1:0] fv89_tag;
+  logic fv89_prev, fv89_seen, fv89_retired, fv89_race;
+  logic fv89_admit_d, fv89_inval_d;
+  logic [63:5] fv89_adm_line;
+  logic [FV89W-1:0] fv89_prev_tag;
+  logic [riscv_pkg::XLEN-1:5] fv89_line;
+  logic [6:0] fv89_age;
+  wire fv89_obs = coh_observe_valid && coh_observe_rob_tag == fv89_tag;
+  wire fv89_c0 = commit_bus_q_valid && commit_q_tag == fv89_tag;
+  wire fv89_c1 = commit_bus_2_q_valid && commit_q_2_tag == fv89_tag;
+  wire fv89_alloc = (i_alloc_req.alloc_valid && o_alloc_resp.alloc_ready &&
+                     o_alloc_resp.alloc_tag == fv89_tag) ||
+                    (i_alloc_req_2.alloc_valid && o_alloc_resp_2.alloc_ready &&
+                     o_alloc_resp_2.alloc_tag == fv89_tag);
+  wire fv89_offer = i_rst_n && i_coherent_cut_hold && i_coh_admit_valid &&
+                    i_coh_admit_slot == 0 && !i_coh_inval_valid && !i_coh_release_valid &&
+                    i_coh_admit_addr[4:0] == 0;
+  wire fv89_cut = i_coherent_cut_hold && !i_coh_admit_valid && !i_coh_release_valid &&
+                  i_coh_inval_valid && i_coh_inval_slot == 0;
+  wire fv89_inv = fv89_inval_d && coh_lq_inval_valid && fv89_cut &&
+                  coh_lq_inval_addr[63:5] == fv89_line && fv89_adm_line == fv89_line;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      fv89_tag <= fv89_pick;
+      fv89_prev <= 0;
+      fv89_seen <= 0;
+      fv89_admit_d <= 0;
+      fv89_inval_d <= 0;
+      fv89_retired <= 0;
+      fv89_race <= 0;
+      fv89_age <= 0;
+    end else begin
+      fv89_admit_d <= fv89_offer && o_coh_admit_ready && !o_coh_admit_clean &&
+          $past(fv89_offer) && $past(i_rst_n && !i_coherent_cut_hold,3) &&
+          i_coh_admit_addr == $past(i_coh_cut_capture_addr,2) &&
+          $past(fv89_offer,2) && i_coh_admit_addr == $past(i_coh_admit_addr) &&
+          i_coh_admit_addr == $past(i_coh_admit_addr,2);
+      if (fv89_offer && o_coh_admit_ready) fv89_adm_line <= i_coh_admit_addr[63:5];
+      fv89_inval_d <= fv89_admit_d && fv89_cut;
+      fv89_prev <= coh_observe_valid;
+      fv89_prev_tag <= coh_observe_rob_tag;
+      if (commit_bus_q_valid)
+        assert (!(coh_observe_valid && commit_q_tag == coh_observe_rob_tag) &&
+                !(fv89_prev && commit_q_tag == fv89_prev_tag));
+      if (commit_bus_2_q_valid)
+        assert (!(coh_observe_valid && commit_q_2_tag == coh_observe_rob_tag) &&
+                !(fv89_prev && commit_q_2_tag == fv89_prev_tag));
+      if (fv89_seen && (fv89_c0 || fv89_c1)) begin
+        cover (fv89_c0);
+        cover (fv89_c1);
+        cover (fv89_inv && fv89_age <= FV89MaxAge);
+        fv89_retired <= 1;
+        fv89_race <= fv89_inv && fv89_age <= FV89MaxAge;
+        fv89_seen <= 0;
+      end
+      if (fv89_retired) begin
+        assert (!u_coherence_port.obs_valid_q[fv89_tag]);
+        assert (!(u_coherence_port.obs_pend_valid_q &&
+                  u_coherence_port.obs_pend_tag_q == fv89_tag));
+      end
+      if (fv89_seen) fv89_age <= fv89_age + 1'b1;
+      if (fv89_alloc) begin
+        cover (fv89_retired && fv89_race && !u_coherence_port.obs_valid_q[fv89_tag] &&
+               !(u_coherence_port.obs_pend_valid_q && u_coherence_port.obs_pend_tag_q == fv89_tag));
+        fv89_retired <= 0;
+        fv89_race <= 0;
+        fv89_seen <= 0;
+      end
+      if (fv89_obs) begin
+        fv89_seen <= 1;
+        fv89_age <= 1;
+        fv89_line <= coh_observe_addr[63:5];
+      end
+      if (speculative_flush_all || (speculative_flush_en &&
+          is_younger(fv89_tag,i_flush_tag,head_tag))) fv89_seen <= 0;
+    end
+  end
+`endif
 
   // ===========================================================================
   // Simulation-only: assert FRM_DYN is resolved before entering FP RS
@@ -6841,90 +7174,6 @@ module tomasulo_wrapper #(
                  u_lq.bypass_tag, u_lq.resp_bypass_fire, u_lq.cache_hit_bypass_fire,
                  u_lq.fwd_bypass_fire, u_lq.misalign_bypass_fire);
       end
-    end
-  end
-`endif
-
-  // Check both commit slots for all tags. Track a selectable tag through reuse.
-`ifdef FV089
-  localparam int FV89W = riscv_pkg::ReorderBufferTagWidth;
-  localparam int FV89MaxAge = 95;
-  (* anyseq *) logic [FV89W-1:0] fv89_pick;
-  logic [FV89W-1:0] fv89_tag;
-  logic fv89_prev, fv89_seen, fv89_retired, fv89_race;
-  logic fv89_admit_d, fv89_inval_d;
-  logic [63:5] fv89_adm_line;
-  logic [FV89W-1:0] fv89_prev_tag;
-  logic [riscv_pkg::XLEN-1:5] fv89_line;
-  logic [6:0] fv89_age;
-  wire fv89_obs = coh_observe_valid && coh_observe_rob_tag == fv89_tag;
-  wire fv89_c0 = commit_bus_q_valid && commit_q_tag == fv89_tag;
-  wire fv89_c1 = commit_bus_2_q_valid && commit_q_2_tag == fv89_tag;
-  wire fv89_alloc = (i_alloc_req.alloc_valid && o_alloc_resp.alloc_ready &&
-                     o_alloc_resp.alloc_tag == fv89_tag) ||
-                    (i_alloc_req_2.alloc_valid && o_alloc_resp_2.alloc_ready &&
-                     o_alloc_resp_2.alloc_tag == fv89_tag);
-  wire fv89_offer = i_rst_n && i_coherent_cut_hold && i_coh_admit_valid &&
-                    i_coh_admit_slot == 0 && !i_coh_inval_valid && !i_coh_release_valid &&
-                    i_coh_admit_addr[4:0] == 0;
-  wire fv89_cut = i_coherent_cut_hold && !i_coh_admit_valid && !i_coh_release_valid &&
-                  i_coh_inval_valid && i_coh_inval_slot == 0;
-  wire fv89_inv = fv89_inval_d && coh_lq_inval_valid && fv89_cut &&
-                  coh_lq_inval_addr[63:5] == fv89_line && fv89_adm_line == fv89_line;
-  always @(posedge i_clk) begin
-    if (!i_rst_n) begin
-      fv89_tag <= fv89_pick;
-      fv89_prev <= 0;
-      fv89_seen <= 0;
-      fv89_admit_d <= 0;
-      fv89_inval_d <= 0;
-      fv89_retired <= 0;
-      fv89_race <= 0;
-      fv89_age <= 0;
-    end else begin
-      fv89_admit_d <= fv89_offer && o_coh_admit_ready && !o_coh_admit_clean &&
-          $past(fv89_offer) && $past(i_rst_n && !i_coherent_cut_hold,3) &&
-          i_coh_admit_addr == $past(i_coh_cut_capture_addr,2) &&
-          $past(fv89_offer,2) && i_coh_admit_addr == $past(i_coh_admit_addr) &&
-          i_coh_admit_addr == $past(i_coh_admit_addr,2);
-      if (fv89_offer && o_coh_admit_ready) fv89_adm_line <= i_coh_admit_addr[63:5];
-      fv89_inval_d <= fv89_admit_d && fv89_cut;
-      fv89_prev <= coh_observe_valid;
-      fv89_prev_tag <= coh_observe_rob_tag;
-      if (commit_bus_q_valid)
-        assert (!(coh_observe_valid && commit_q_tag == coh_observe_rob_tag) &&
-                !(fv89_prev && commit_q_tag == fv89_prev_tag));
-      if (commit_bus_2_q_valid)
-        assert (!(coh_observe_valid && commit_q_2_tag == coh_observe_rob_tag) &&
-                !(fv89_prev && commit_q_2_tag == fv89_prev_tag));
-      if (fv89_seen && (fv89_c0 || fv89_c1)) begin
-        cover (fv89_c0);
-        cover (fv89_c1);
-        cover (fv89_inv && fv89_age <= FV89MaxAge);
-        fv89_retired <= 1;
-        fv89_race <= fv89_inv && fv89_age <= FV89MaxAge;
-        fv89_seen <= 0;
-      end
-      if (fv89_retired) begin
-        assert (!u_coherence_port.obs_valid_q[fv89_tag]);
-        assert (!(u_coherence_port.obs_pend_valid_q &&
-                  u_coherence_port.obs_pend_tag_q == fv89_tag));
-      end
-      if (fv89_seen) fv89_age <= fv89_age + 1'b1;
-      if (fv89_alloc) begin
-        cover (fv89_retired && fv89_race && !u_coherence_port.obs_valid_q[fv89_tag] &&
-               !(u_coherence_port.obs_pend_valid_q && u_coherence_port.obs_pend_tag_q == fv89_tag));
-        fv89_retired <= 0;
-        fv89_race <= 0;
-        fv89_seen <= 0;
-      end
-      if (fv89_obs) begin
-        fv89_seen <= 1;
-        fv89_age <= 1;
-        fv89_line <= coh_observe_addr[63:5];
-      end
-      if (speculative_flush_all || (speculative_flush_en &&
-          is_younger(fv89_tag,i_flush_tag,head_tag))) fv89_seen <= 0;
     end
   end
 `endif
