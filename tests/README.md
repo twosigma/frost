@@ -1115,7 +1115,9 @@ Each process drives idle external inputs, starts the CPU and NIC clocks,
 applies reset, installs the loop entry, and runs 300 system cycles across the
 SoC (`platform_top`), `FROST_RVFI_DII` (`u_rvfi_dii` with an empty injected
 stream), and `FROST_RVFI_MEMORY` (`instruction_memory` with fetch metadata)
-models. Seeds are runtime arguments; the check does not rebuild. A pass
+models. Ordinary seeds must leave core reset and retire the entry jump at PC 0
+twice within that interval. The empty DII stream must advance through compressed
+NOPs at PCs 0 and 2. Seeds are runtime arguments. A pass also
 requires assertion arming, a completion marker, and a fresh passing cocotb
 report. Per-seed logs, XML reports, executable digest, failures and elapsed
 time go to `tests/startup_sweep/` (override with `--output`). `--baseline`
