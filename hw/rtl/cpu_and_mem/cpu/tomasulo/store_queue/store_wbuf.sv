@@ -44,7 +44,9 @@
 module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
     // The youngest entry stays open for merging until it has been idle for
-    // GATHER cycles (or another entry is behind it).
+    // GATHER cycles (or another entry is behind it). 4 is measured: with 1,
+    // vec_perf_bench_v128's memcpy_256 runs slower in vector than in scalar
+    // (161 against 159 cycles), which fails the bench's ratchet.
     parameter int unsigned GATHER = 4,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
     parameter int unsigned AGE_MAX = 16,

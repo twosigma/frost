@@ -16,9 +16,9 @@
 
 # `frost_net10g`: the NIC's Linux driver
 
-`frost_net10g` is the Linux driver for FROST's 10GBASE-R NIC, the
-`frost,net10g` device-tree node. It is packaged as an out-of-tree module for
-Debian's kernel: DKMS rebuilds it for each installed kernel that has matching
+`frost_net10g` drives both the 10GBASE-R NIC and the VCU118's 1G RJ45 port.
+Both use the `frost,net10g` device-tree binding. The driver is an out-of-tree
+module for Debian. DKMS rebuilds it for each installed kernel with matching
 headers, and `debian_kernel.py` builds it for the FROST test initramfs. The
 [NIC hardware reference](../../hw/rtl/peripherals/nic/README.md) covers the
 registers, descriptors, interrupts, and reset behavior.
@@ -105,6 +105,27 @@ The driver syncs received data before reading it when `dma_dev_need_sync()`
 requires it. The pool syncs the whole allocation for the device after the
 last fragment returns. The coherent NIC's direct DMA mappings need no cache
 maintenance; descriptor ordering uses DMA barriers on every platform.
+
+## Recovery after a MAC restart
+
+Losing RX or TX READY clears that direction's enable, even if carrier stays
+up. The first NAPI poll starts a periodic check of `CTRL` on each open
+interface. Delayed work runs every 100 ms and a LINK event prompts an
+immediate check. Only LINK determines carrier.
+
+Each check makes at most one write to restore missing enables whose READY
+bits are set. RX can still refuse its enable until the MAC acknowledges
+the replayed FIFO and pause settings. The driver reads `CTRL` back and
+counts a recovery only if at least one missing enable took effect. While
+carrier is up, the rate-limited log names the directions restored by that
+write. Any remaining disabled direction gets another chance at the next
+check, even on an idle link.
+
+The NIC resumes at the retained HEAD in each ring. Posted buffers and
+their DMA mappings keep their owners. Closing, reconfiguring or removing
+the interface stops the checks synchronously before resetting the rings.
+
+## Driver files
 
 | File | Contents |
 |---|---|
