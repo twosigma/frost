@@ -15,6 +15,7 @@
 # Post-route fallback when a CPU clock group's worst paths remain tied.
 # Separate endpoint objectives let phys-opt retain improvements beyond the
 # path that defines the clock group's WNS.
+source [file join [file dirname [info script]] timing_checks.tcl]
 namespace eval frost_x3_endpoint_physopt {
     proc clock_signature {} {
         set result [dict create]
@@ -297,12 +298,9 @@ namespace eval frost_x3_endpoint_physopt {
         report_route_status -file $route_file
         report_bus_skew -max_paths 1 -nworst 1 -file $skew_file
         if {![candidate_is_legal $timing_file $route_file $skew_file]} {return {}}
-        set fh [open $timing_file]
-        set report [read $fh]
-        close $fh
-        if {![regexp {WNS\(ns\)[^\n]*\n[^\n]*\n\s*([-0-9.]+)\s+([-0-9.]+)\s+(\d+)} $report -> wns tns failing]} {
-            error "Missing setup summary for routed refinement"
-        }
+        set summary [get_setup_timing_summary $timing_file]
+        set tns [dict get $summary tns]
+        set failing [dict get $summary failing]
         # Use the same worst-path SLACK property as the enclosing sweep, and
         # keep the endpoint count to resolve a displayed zero at the boundary.
         return [list [frost_x3_local_placement::slack -delay_type max] $tns $failing]
@@ -315,7 +313,9 @@ namespace eval frost_x3_endpoint_physopt {
 
     proc score_improves {candidate baseline} {
         if {[llength $candidate] != 3 || [llength $baseline] != 3} {return 0}
-        if {[score_setup_closed $candidate] && ![score_setup_closed $baseline]} {return 1}
+        if {[score_setup_closed $candidate] != [score_setup_closed $baseline]} {
+            return [score_setup_closed $candidate]
+        }
         lassign $candidate wns tns
         lassign $baseline best_wns best_tns
         return [expr {$wns > $best_wns + 0.0005 ||
@@ -493,15 +493,7 @@ namespace eval frost_x3_endpoint_physopt {
         return $valid
     }
 
-    proc candidate_is_legal {timing_file route_file skew_file} {
-        set fh [open $timing_file]
-        set timing [string map {| " "} [read $fh]]
-        close $fh
-        # Read the whole-design row, after temporary groups and the added
-        # margin have been removed. Setup improvement is scored by the caller.
-        if {![regexp {WNS\(ns\)[^\n]*\n[^\n]*\n\s*([-0-9.]+)\s+([-0-9.]+)\s+(\d+)\s+(\d+)\s+([-0-9.]+)\s+([-0-9.]+)\s+(\d+)\s+(\d+)\s+([-0-9.]+)\s+([-0-9.]+)\s+(\d+)\s+(\d+)} $timing -> wns tns sf se whs ths hf he wpws tpws pf pe]} {
-            error "Missing whole-design setup/hold/pulse-width summary: $timing_file"
-        }
+    proc routing_is_legal {route_file skew_file} {
         set fh [open $route_file]
         set route [read $fh]
         close $fh
@@ -515,10 +507,14 @@ namespace eval frost_x3_endpoint_physopt {
             }
         }
         set skew_valid [bus_skew_is_legal $skew_file]
-        set valid [expr {$skew_valid && $whs >= 0 && $ths >= 0 && $hf == 0 &&
-            $wpws >= 0 && $tpws >= 0 && $pf == 0 &&
-            $errors == 0 && $routable > 0 && $routed == $routable}]
-        puts "FROST_ENDPOINT_PHYSOPT legal=$valid WHS=$whs THS=$ths WPWS=$wpws routing_errors=$errors fully_routed=$routed/$routable"
+        puts "FROST_ENDPOINT_PHYSOPT routing_errors=$errors fully_routed=$routed/$routable"
+        return [expr {$skew_valid && $errors == 0 && $routable > 0 && $routed == $routable}]
+    }
+
+    proc candidate_is_legal {timing_file route_file skew_file} {
+        set summary [get_setup_timing_summary $timing_file]
+        set valid [expr {[routing_is_legal $route_file $skew_file] && [hold_and_pulse_met $summary]}]
+        puts "FROST_ENDPOINT_PHYSOPT legal=$valid WHS=[dict get $summary whs] THS=[dict get $summary ths] WPWS=[dict get $summary wpws]"
         return $valid
     }
 }

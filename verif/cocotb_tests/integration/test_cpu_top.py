@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run instructions against cpu_top's AXI ports and check memory ordering and faults."""
+"""Run real instructions on cpu_top, driving only its documented external ports."""
 
 from typing import Any
 
@@ -59,6 +59,7 @@ class System:
         self.dut = dut
         self.boot = boot
         self.coherence = coherence
+        self.always_ready = False
         self.coherent_requests: list[tuple[int, int]] = []
         self.coherent_responses: list[tuple[int, int, int]] = []
         self.before_edge: Callable[[], None] | None = None
@@ -73,6 +74,7 @@ class System:
         self.transactions: list[tuple[int, str, int, int, int, int]] = []
         self.completed_writes: list[tuple[int, int]] = []
         self.effects: list[tuple[int, int, int]] = []
+        self.read_latency: dict[int, int] = {}
         self.error_reads: set[int] = set()
         self.error_writes: set[int] = set()
         self.error_status = 2  # SLVERR
@@ -142,7 +144,7 @@ class System:
         self.cycle += 1
         for name, period in (("ar", 5), ("aw", 7), ("w", 3)):
             getattr(d, f"i_axi_{name}ready").value = int(
-                not reset and self.cycle % period == 0
+                not reset and (self.always_ready or self.cycle % period == 0)
             )
         if self.r is None:
             due = [r for r in self.reads if r[0] <= self.cycle]
@@ -214,7 +216,8 @@ class System:
                     self.pops += 1
                     value = 0xA5 << 32
                 status = self.error_status if addr in self.error_reads else 0
-                self.reads.append((self.cycle + 9 + ident % 11, ident, value, status))
+                latency = self.read_latency.get(addr, 9 + ident % 11)
+                self.reads.append((self.cycle + latency, ident, value, status))
             elif channel == "aw":
                 ident, addr, length, size, cache, prot = payload
                 assert length == 0
