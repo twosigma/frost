@@ -194,8 +194,8 @@ module nic_tx_engine #(
 
   // ---- segments into FIFO beats -------------------------------------------------------
   logic last_q;  // the admitted segment ends its frame
-  // Parameter descriptors: the parameters wait for the FIRST descriptor of the frame they
-  // describe and then travel with it (f*), which the segment stage latches at the frame's first beat.
+  // The next FIRST consumes PARAM even on rejection. Only valid frames carry
+  // its fields (fseg_*) to the segment stage, which latches them on the first beat.
   logic first_q, param_q, param_pending_q;
   logic [31:0] param_w0_q, param_w1_q;  // this descriptor's words, read at S_IDLE
   logic [31:0] px_w0_q, px_w1_q;  // the pending parameter descriptor's words
@@ -520,17 +520,17 @@ module nic_tx_engine #(
               param_pending_q <= 1'b1;
               px_w0_q         <= param_w0_q;
               px_w1_q         <= param_w1_q;
+            end else if (first_q) begin
+              param_pending_q <= 1'b0;
             end
             if (desc_ok_q && first_q) begin
-              // The frame takes the pending parameter descriptor, if any.
-              fseg_en_q       <= param_pending_q;
-              param_pending_q <= 1'b0;
-              fseg_mss_q      <= px_w0_q[13:0];
-              fseg_payload_q  <= px_w0_q[31:16];
-              fseg_l4off2_q   <= px_w1_q[25:19];
-              fseg_tcphl4_q   <= px_w1_q[29:26];
-              fseg_ip6_q      <= px_w1_q[30];
-              fseg_vlan_q     <= px_w1_q[31];
+              fseg_en_q      <= param_pending_q;
+              fseg_mss_q     <= px_w0_q[13:0];
+              fseg_payload_q <= px_w0_q[31:16];
+              fseg_l4off2_q  <= px_w1_q[25:19];
+              fseg_tcphl4_q  <= px_w1_q[29:26];
+              fseg_ip6_q     <= px_w1_q[30];
+              fseg_vlan_q    <= px_w1_q[31];
             end
           end
         end

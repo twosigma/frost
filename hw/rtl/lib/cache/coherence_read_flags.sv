@@ -65,6 +65,7 @@ module coherence_read_flags (
   // A response normally takes a ready slot, which no completion meets; a
   // completion that leaves on the response register in its own cycle ends
   // the slot.
+  wire [7:0] ready_set = complete_mask & ~response_mask;
   assign ready_preserved = i_ready & ~response_mask;
   assign error_preserved = i_error & ~failure_mask;
   assign error_set = failure_mask & {8{i_failure_error}};
@@ -82,7 +83,7 @@ module coherence_read_flags (
   for (genvar allocated = 0; allocated < 2; allocated++) begin : gen_allocation_choice
     wire [7:0] mask = allocated != 0 ? selected_slot : '0;
     assign miss_choices[allocated]  = miss_mask | (i_miss & ~mask);
-    assign ready_choices[allocated] = (complete_mask & ~response_mask) | (ready_preserved & ~mask);
+    assign ready_choices[allocated] = ready_set | (ready_preserved & ~mask);
     assign error_choices[allocated] = error_set | (error_preserved & ~mask);
   end
   assign o_miss  = miss_choices[i_allocate_valid];

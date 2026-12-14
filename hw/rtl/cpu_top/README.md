@@ -58,7 +58,7 @@ Each channel uses one kind of `coherence_link`
 | G, U, WA | home to hart | always taken: the requester or put slot waits for each one |
 | line client D, C; G, U | hart to home; home to hart | credit; always taken, as for the L1D's channels |
 | fatal stop, L2 events | both | always taken |
-| coherent DMA request, response | SoC to cluster memory and back | credit (a request the ingress would refuse is refused before the link), always taken |
+| coherent DMA request, response | SoC to cluster memory and back | credit (enable and address checks precede the link), always taken |
 | memory request, response | home to `cpu_memory_fabric` and back | credit, always taken |
 
 The hart's uncached data and instruction ports are not staged: they reach
@@ -75,7 +75,9 @@ cycles later (its request, its probe of the L1D and its response), and 2 more
 when it misses the L2. A put reaches
 the home 1 cycle later and holds its slot 2 cycles longer, and the W channel
 accepts one put per 2N+1 cycles for N stages. Fatal stops and L2 events arrive
-one cycle later per stage.
+one cycle later per stage. CPU reset clears the event link's valid bits.
+The hart sees zero L2 events and write statistics until the first valid
+sample arrives after reset, even if the link is deeper than the reset duration.
 
 ## Clock, reset and boot
 
@@ -106,7 +108,7 @@ Every transaction has AxLEN=0, AxBURST=INCR, AxLOCK=0, and WLAST/RLAST=1. A wrap
 | --- | --- | --- | --- |
 | Shared writeback cache fills/writebacks | `1111` | 0 | One L2 line |
 | Uncached Normal data | `0010` | 0 | Original access size |
-| Device data | `0000` | 0 | Original access size |
+| Device data, including scalar Svpbmt IO loads over RAM | `0000` | 0 | Original access size |
 | Uncached instruction memory | `0010` | 1 | 8 bytes |
 | Optional Normal read-cache data fill | AR `1110` | 0 | Aligned 8 bytes |
 | Optional Normal write-through store | AW `0110` | 0 | Original access size |
@@ -165,7 +167,7 @@ The [memory error response tests](../../../tests/README.md#cpu-memory-error-resp
 check rejected store-conditionals, vector element faults and the physical
 sector address reported for a failed split store.
 
-External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. The optional policy allows ordinary Normal stores to retire into the store queue before B; the queue retains their ownership until the response.
+External reads and writes complete only on their R or B response. Backpressure has no fixed deadline. A request is presented once and is never retried automatically; holding a response does not repeat a device side effect. Device reads and precise uncached stores execute at the ROB head behind the interrupt/debug shield. Scalar Svpbmt IO loads have the same protection over low BRAM and the DDR alias. NC memory loads can replay on return from an interrupt or debug halt. Successful uncached store-conditionals and AMOs wait for B before retiring, including when Normal read caching is enabled. Failed store-conditionals perform no write. With write-through enabled, plain scalar stores to eligible low BRAM can retire before B, including through Svpbmt NC and IO mappings. The store queue retains ownership until the response.
 
 Misaligned loads, stores and atomics trap in the CPU before issuing an AXI
 request, including before firmware installs `mtvec`. The standalone interface
@@ -215,7 +217,7 @@ their own local copies. Retirement and data-side request suppression keep
 their direct fatal controls, so the extra frontend cycle cannot retire an
 instruction or launch a new data-side request after fatal stop.
 
-The same fatal contract applies to a failed B response for an already-retired Normal write-through store. Its adapter ownership is retained, later requests are blocked, and fences cannot complete past the failure. SC/AMO and Device writes remain precise and do not use this buffered-store error path. Retirement and new data-side requests stop on the cycle after the failure, from the latched flag. Fetch delivery, frontend admission, and provider window suppression follow their local fatal registers one cycle later, together with the internal execution hold; any intervening execution result cannot retire.
+The same fatal contract applies to a failed B response for a retired write-through store, including a store through an Svpbmt NC or IO mapping of low BRAM. Its adapter ownership is retained, later requests are blocked, and fences cannot complete past the failure. SC/AMO and writes to physical Device regions remain precise and do not use this buffered-store error path. Retirement and new data-side requests stop on the cycle after the failure, from the latched flag. Fetch delivery, frontend admission, and provider window suppression follow their local fatal registers one cycle later, together with the internal execution hold; any intervening execution result cannot retire.
 
 Fences cannot pass an uncached store waiting for B. The request router drains older committed stores before a device read. FENCE.I waits for committed-store installation, invalidates L1I and the fetch buffers, and discards old fetch responses before refetch. Instruction refills and page-table reads probe L1D through the home, including dirty resident and evicted data. `i_imem_sync_done` must be high before fence completion; it reports completion of earlier instruction-copy writes outside the home. It may lag by a cycle, because the fence samples it at least two cycles after the last older store response. It defaults high for fabrics whose store responses already guarantee instruction visibility. Ordinary FENCE orders accesses; it is not a flush of all dirty L2 data to external memory. Agents accessing cached memory must use the coherent ingress below. A noncoherent agent cannot assume that an ordinary fence makes private dirty data visible on AXI.
 
@@ -228,7 +230,10 @@ the 4 KiB pages that contain any part of the 1 KiB debug slice. Data accesses
 on those pages bypass L0 and remain precise. Reads retain their original
 address and size. The default slice ends at `0x17fff`, so `0x18000` is
 cacheable. If `FROST_CPU_DEBUG_BASE` is `0x17fe0`, both pages from `0x17000`
-through `0x18fff` bypass L0.
+through `0x18fff` bypass L0. Svpbmt NC and IO loads bypass L0 even over
+Normal memory. The scalar IO read kind selects Device AXI attributes and
+preserves the translated byte address and access size. Peripheral read
+strobes still depend on the physical address.
 
 `L0_CACHE_DEPTH` defaults to 512 entries (4 KiB) with this option and 128 entries (1 KiB) otherwise. An explicit override selects either profile's capacity. Ordinary stores remain narrow write-through transactions. They update matching L0 bytes. A full-dword store can allocate an entry, but a partial store cannot allocate unknown bytes. A read that overlaps a newer store may complete to its original load but cannot reinstall stale L0 data.
 
@@ -252,7 +257,7 @@ Data and predecode are stored in one bank per word position within a line. The t
 
 Use this option only for memory private to the CPU or externally coordinated with it. The FROST coherent ingress covers the separate writeback region, not these Normal read caches. External data writes require CPU reset before cached data is reused; executable-memory changes require FENCE.I or reset before execution. FROST's programming flow holds the CPU in reset while replacing BRAM contents.
 
-This policy creates no dirty BRAM cache lines. FENCE waits for buffered Normal stores' B responses. FROST's BRAM slave responds only after the RAM write, so a successful fence leaves those BRAM bytes updated. An external AXI fabric may acknowledge write-through traffic at an intermediate buffer; it must preserve ordering with subsequent accesses and drain those buffers before resetting or powering down that fabric. B completion alone does not prove final-memory visibility in such a fabric. Reset can still discard unissued store-buffer entries; software must drain writes whose persistence it requires before requesting CPU reset. Already presented AXI writes drain across CPU-only reset as specified above.
+This policy creates no dirty BRAM cache lines. FENCE waits for the B response of each earlier write-through store. FROST's BRAM slave responds only after the RAM write, so a successful fence leaves those BRAM bytes updated. An external AXI fabric may acknowledge write-through traffic at an intermediate buffer; it must preserve ordering with subsequent accesses and drain those buffers before resetting or powering down that fabric. B completion alone does not prove final-memory visibility in such a fabric. Reset can still discard unissued store-buffer entries; software must drain writes whose persistence it requires before requesting CPU reset. Already presented AXI writes drain across CPU-only reset as specified above.
 
 ## Static address map and PMA configuration
 
@@ -318,7 +323,15 @@ An integration without debug ties the input controls/data low and supplies ordin
 
 `ENABLE_COHERENCE=0` is the supported default for an independent CPU. All coherent inputs may be tied low. Regardless of those input values, request-ready, response-valid, response-error, response-ID and response-data remain zero; no inbound traffic enters the hierarchy.
 
-With `ENABLE_COHERENCE=1`, `i_coherent_req_*` / `o_coherent_resp_*` expose the FROST 32-byte line protocol. This is a separate **incoming** interface, not another outgoing CPU memory master and not ACE/CHI. Requests carry full physical addresses, 256-bit data, 32 byte strobes, write/read selection and a 4-bit ID. Hold a request until valid/ready acceptance. Each accepted request produces one response pulse with the same ID, data and an error flag; there is no response-ready signal, so the agent must always be able to consume responses. IDs cannot be reused while outstanding.
+With `ENABLE_COHERENCE=1`, `i_coherent_req_*` / `o_coherent_resp_*` expose
+the FROST 32-byte line protocol. This **incoming** interface is separate
+from the CPU's outgoing memory master and does not implement ACE or CHI.
+Requests carry full physical addresses, 256-bit data, 32 byte strobes,
+write/read selection and a 4-bit ID. Hold a request until valid/ready
+acceptance. In normal operation each accepted request produces one response
+pulse with the same ID, data and an error flag. There is no response-ready
+signal, so the agent must always be able to consume responses. IDs cannot
+be reused while outstanding.
 
 The ingress holds eight accepted requests with independent completion.
 It preserves all four ID bits and presents requests to the home in acceptance
@@ -326,6 +339,18 @@ order. Different sectors may complete out of order. A read responds once the hom
 responds after the home's completion release. An ID remains occupied until both its response and that release, so a
 request that reuses an ID right after its response may wait for acceptance. The queue holds payloads through
 backpressure and permits admission while another request executes.
+
+When fatal stop reaches `frost_cluster_memory`, the ingress stops accepting
+requests and starting D offers. An offer already waiting for ready stays
+valid until acceptance or reset. With link stages, the SoC can still spend
+request credits before the link fills. A request waiting in the link or
+the ingress queue can remain there until reset.
+
+Keep consuming responses during fatal stop. Once the ingress takes a
+read grant or a write release, it still returns exactly one response for
+that ID unless reset intervenes. Other requests may never reach that
+point, so the wrapper must be able to reset the cluster and DMA masters
+without waiting for all outstanding responses.
 
 CPU reset clears the ingress queue and cancels inbound requests and responses.
 The AXI bridge, mux and both connected masters reset with that ownership.
@@ -372,10 +397,17 @@ cache, probe and completion service running.
 
 `ENABLE_CACHED_TIER=1` is the default. FROST's BRAM-only simulation profile
 sets `ENABLE_CACHED_TIER=0`, which builds no L1 or L2 cache and no coherent
-agents. That profile must not execute cached memory accesses or page-table
-walks; its cached data reads return zero and its cached writes do nothing.
-External integrations should keep the cached tier enabled even if their boot
-code resides in uncached memory.
+agents. The load queue rejects scalar DDR loads, LR and AMOs before
+store forwarding, an L0 hit or a memory request. Loads and LR take a load
+access fault (cause 5). AMOs take a store/AMO access fault (cause 7).
+Vector DDR loads and stores take cause 5 and 7 respectively when the
+platform returns DECERR on the uncached port. Each fault reports the
+original address in `xtval`.
+
+Plain scalar DDR stores still discard their data. Cached instruction fetch and
+page-table walks have no provider. Keep code and data in BRAM and use
+Bare addressing in this profile. External integrations should keep the
+cached tier enabled even if their boot code resides in uncached memory.
 
 ## Verification
 

@@ -423,9 +423,8 @@ module perf_counter_aggregator #(
     perf_cache_inc[PerfCacheL1iFetchMissStall] = {
       {63{1'b0}}, i_cache_perf_events.l1i_fetch_miss_stall
     };
-    // miss_outstanding is the number of miss-status slots in use, not counting
-    // maintenance (cache_perf_pkg::MissOutstandingBits wide), so the sums
-    // integrate slot occupancy over time.
+    // Sum each cycle's unresolved L1D misses and occupied L2 fill controls
+    // independently of any deferred hit pulses.
     perf_cache_inc[PerfCacheL1dMissCyclesSum] =
         64'(i_cache_perf_events.hierarchy.l1d.miss_outstanding);
     perf_cache_inc[PerfCacheL2MissCyclesSum] =

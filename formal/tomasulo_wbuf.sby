@@ -142,6 +142,8 @@ aig: techmap
 aig: opt -fast -keepdc
 abstract: setundef -anyseq
 abstract: opt_clean
+# The 63 assumptions include valid and tag equality for each of three
+# station bypass copies, plus equality of the four recovery hold copies.
 bmc: select -assert-count 796 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i

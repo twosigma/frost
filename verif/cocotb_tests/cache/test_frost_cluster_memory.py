@@ -52,7 +52,6 @@ class ClusterMemoryBench:
         self.p = len(dut.i_coherent_req_addr)
         self.line = len(dut.i_axi_rdata) // 8
         self.cycle = 0
-        self.before_edge: Callable[[], None] | None = None
         self.axi_read_delay = 3
         self.axi_write_delay = 3
         self.probe_delay = 1
@@ -77,6 +76,7 @@ class ClusterMemoryBench:
         self.auto_complete_line = True
         self._hart_c_queue: deque[int] = deque()
         self._line_c_queue: deque[int] = deque()
+        self.before_edge: Callable[[], None] | None = None
 
     def initial_line(self, line_addr: int) -> int:
         """Return a deterministic 64-byte line image for any line address."""
@@ -416,6 +416,272 @@ class ClusterMemoryBench:
                 return
             await self.tick()
         raise AssertionError("L2 fills did not return to idle")
+
+
+async def _reuse_dma_id(dut: Any, addr: int, req_id: int, data: int) -> None:
+    """Reset, write different bytes with the same ID, then read them from a hart."""
+    fresh = ClusterMemoryBench(dut)
+    await fresh.reset()
+    dma = fresh.tier.gen_dma_ingress.ingress
+    slots = fresh.tier.home.completions
+    assert not int(slots.live.value) and not int(dma.occupied_q.value)
+    assert not int(dma.queued_q.value) and not fresh.dma_responses
+    await fresh.set(
+        i_coherent_req_valid=1,
+        i_coherent_req_write=1,
+        i_coherent_req_addr=addr,
+        i_coherent_req_wdata=data,
+        i_coherent_req_wstrb=(1 << 32) - 1,
+        i_coherent_req_id=req_id,
+    )
+    assert fresh.get("o_coherent_req_ready")
+    await fresh.tick()
+    await fresh.set(i_coherent_req_valid=0)
+    for _ in range(2048):
+        await fresh.tick()
+        if fresh.dma_responses:
+            break
+    assert len(fresh.dma_responses) == 1
+    rid, _, error = fresh.dma_responses.popleft()
+    assert rid == req_id and not error and not int(dma.occupied_q.value)
+    assert [(op, a) for _, op, a in fresh.d_admits] == [(DMA_WRITE, addr)]
+    assert (await fresh.hart_gets(addr))[4] == data
+    await fresh.tick(64)
+    assert not fresh.dma_responses and not int(slots.live.value)
+    dut._log.info("reset ID %d reused once, hart readback matched", req_id)
+
+
+async def _fatal_ingress(dut: Any, stop: str, write: bool) -> None:
+    """Stop one otherwise idle DMA transaction at the selected protocol edge."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    tier = b.tier
+    dma = tier.gen_dma_ingress.ingress
+    slots = tier.home.completions
+    assert int(tier.home.run.value) and int(slots.main_free.value)
+    assert not int(slots.live.value) and not int(tier.demands.held_ports_q.value)
+    addr, req_id = 0x80001260, 15
+    q = pack((2, 2), (2, 3), (4, req_id), (1, 0))
+    data = int.from_bytes(bytes(range(32)), "little")
+    full = (1 << 32) - 1
+    op = DMA_WRITE if write else DMA_READ
+    edges: dict[str, int] = {}
+    tid = arid = -1
+    d_widths = (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256)
+
+    def record(event: str) -> None:
+        assert event not in edges, (event, edges)
+        edges[event] = b.cycle
+
+    def sample() -> None:
+        nonlocal tid, arid
+        if b.get("i_fatal_error"):
+            assert not b.get("o_coherent_req_ready")
+            if stop != "held D" or b.cycle > edges["stop"]:
+                assert not int(dma.o_d_valid.value) and not int(tier.home_d_valid.value)
+                assert not int(tier.demands.held_ports_q.value)
+            if stop not in ("after G", "on U"):
+                assert not int(tier.home.array.update_fire.value)
+        if b.get("i_coherent_req_valid") and b.get("o_coherent_req_ready"):
+            record("request")
+        if int(dma.o_d_valid.value):
+            packet = unpack(int(dma.o_d.value), d_widths)
+            assert packet[:3] == (op, q, addr)
+            assert packet[5] == (full if write else 0)
+            assert packet[-1] == (data if write else 0)
+            if int(dma.i_d_ready.value):
+                record("DMA D")
+        if int(tier.home_d_valid.value):
+            assert unpack(int(tier.home_d.value), d_widths)[:3] == (op, q, addr)
+            if int(tier.home_d_ready.value):
+                record("home D")
+        if b.get("o_axi_arvalid") and b.get("i_axi_arready"):
+            assert b.get("o_axi_araddr") == addr & -b.line
+            arid = b.get("o_axi_arid")
+            record("AR")
+        if b.get("i_axi_rvalid") and b.get("o_axi_rready"):
+            assert b.get("i_axi_rid") == arid and not b.get("i_axi_rresp")
+            record("AXI R")
+        assert not b.get("o_axi_awvalid") and not b.get("o_axi_wvalid")
+        if b.get("o_coherent_p_valid") and b.get("i_coherent_p_ready"):
+            probe = unpack(b.get("o_coherent_p"), (2, 6, 1, b.p, 2, 2, 9, 5, 3))
+            assert probe[0] == (1 if write else 3)
+            assert probe[3] == addr and probe[6] == q
+            tid = probe[1]
+            record("P")
+        if b.get("i_coherent_r_valid") and b.get("o_coherent_r_ready"):
+            record("R")
+        if int(dma.i_g_valid.value) and int(dma.o_g_ready.value):
+            grant = unpack(int(dma.i_g.value), (3, 9, 6, b.p, 256, 1))
+            assert grant[0] == (GRANT_ACK if write else GRANT_DATA)
+            assert grant[1:4] == (q, tid, addr) and not grant[5]
+            assert write or grant[4] == b.expected_sector(addr)
+            record("G")
+        if int(dma.o_c_valid.value) and int(dma.i_c_ready.value):
+            assert unpack(int(dma.o_c.value), (9, 6, b.p, 2, 1)) == (q, tid, addr, 0, 1)
+            assert int(tier.home_c_valid.value) and int(tier.home_c_ready.value)
+            assert int(tier.home_c.value) == int(dma.o_c.value)
+            record("C")
+        if int(dma.i_u_valid.value) and int(dma.o_u_ready.value):
+            assert unpack(int(dma.i_u.value), (9, 6, b.p)) == (q, tid, addr)
+            assert int(dma.occupied_q.value) == 1 << req_id
+            record("U")
+        if b.get("o_coherent_resp_valid"):
+            assert int(dma.occupied_q.value) == 1 << req_id
+            assert b.get("o_coherent_resp_id") == req_id and not b.get(
+                "o_coherent_resp_error"
+            )
+            assert write or b.get("o_coherent_resp_rdata") == b.expected_sector(addr)
+            assert edges["U" if write else "G"] < b.cycle
+            record("response")
+
+    b.before_edge = sample
+    await b.set(
+        i_coherent_req_write=int(write),
+        i_coherent_req_addr=addr,
+        i_coherent_req_wdata=data if write else 0,
+        i_coherent_req_wstrb=full if write else 0,
+        i_coherent_req_id=req_id,
+    )
+    assert b.get("o_coherent_req_ready")
+    if stop == "before request":
+        record("stop")
+        await b.set(i_fatal_error=1)
+        await b.tick()
+        await b.set(i_coherent_req_valid=1)
+    else:
+        await b.set(i_coherent_req_valid=1)
+        await b.tick()
+        # Leave a free ID at a legal address so ready tests the stop gate.
+        await b.set(i_coherent_req_valid=0, i_coherent_req_id=0)
+        assert int(dma.queued_q.value) == 1 and int(dma.phase_q[0].value) == 1
+        assert int(dma.occupied_q.value) == 1 << req_id
+        if stop != "before selection":
+            await b.tick()
+            assert int(tier.demands.held_ports_q.value) == 2
+            assert int(tier.home_d_ready.value) and int(dma.o_d_valid.value)
+            assert not b.d_admits
+            edges["selected"] = b.cycle - 1
+        if stop in ("after D", "after G", "on U"):
+            await b.tick()
+            assert edges["DMA D"] == edges["home D"] == b.cycle - 1
+            assert int(dma.phase_q[0].value) == 2 and not int(dma.queued_q.value)
+        if stop in ("after G", "on U"):
+            for _ in range(2048):
+                if stop == "after G" and "G" in edges:
+                    break
+                if (
+                    stop == "on U"
+                    and int(dma.i_u_valid.value)
+                    and int(dma.o_u_ready.value)
+                ):
+                    break
+                await b.tick()
+            else:
+                raise AssertionError((stop, edges))
+        record("stop")
+        await b.set(i_fatal_error=1)
+
+    assert not b.get("o_coherent_req_ready")
+    assert not b.get("o_coherent_resp_valid")
+    if stop in ("after G", "on U"):
+        # Separate a previously accepted request's response from a new admission.
+        assert int(dma.occupied_q.value) == 1 << req_id
+        assert not int(dma.responded_q.value)
+        assert int(dma.early_due.value if not write else dma.release_due.value) == 1
+    held = int(tier.demands.held_ports_q.value)
+    assert held == (2 if stop == "held D" else 0)
+    if held:
+        assert edges["stop"] == edges["selected"] + 1
+        assert int(tier.home_d_valid.value) and int(tier.home_d_ready.value)
+        assert int(dma.o_d_valid.value) and int(dma.i_d_ready.value)
+        assert not int(slots.live.value)
+        source = unpack(int(dma.o_d.value), d_widths)
+        selected = unpack(int(tier.home_d.value), d_widths)
+        assert source[:3] == selected[:3] == (op, q, addr)
+        assert int(tier.demands.payload_q.value) == int(dma.o_d.value)
+        dut._log.info(
+            "stop edge %d op=%d held=%d DMA D v/r=%d/%d q=%#x home D v/r=%d/%d q=%#x",
+            b.cycle,
+            op,
+            held,
+            int(dma.o_d_valid.value),
+            int(dma.i_d_ready.value),
+            source[1],
+            int(tier.home_d_valid.value),
+            int(tier.home_d_ready.value),
+            selected[1],
+        )
+    await b.tick()
+    if held:
+        assert edges["DMA D"] == edges["home D"] == edges["stop"]
+        assert int(tier.home_accepted.value) and int(tier.home_accepted_q.value) == q
+        assert int(tier.home_accepted_addr.value) == addr
+        assert int(tier.home_accepted_opcode.value) == op
+        assert not int(tier.home.run.value)
+        assert int(slots.live.value) == 1 and int(slots.work_identity.value) & 511 == q
+        assert not int(dma.queued_q.value) and int(dma.phase_q[0].value) == 2
+        assert int(dma.occupied_q.value) == 1 << req_id
+    await b.tick(63)
+    if stop == "before request":
+        assert not int(dma.count_q.value) and not int(dma.occupied_q.value)
+        assert set(edges) == {"stop"}
+    elif stop == "before selection":
+        assert int(dma.queued_q.value) == 1 and not b.d_admits
+        assert set(edges) == {"request", "stop"}
+    elif stop == "after D":
+        assert edges["stop"] == edges["home D"] + 1
+        assert int(dma.phase_q[0].value) == 2
+    elif stop == "after G":
+        assert edges["stop"] == edges["G"] + 1
+    elif stop == "on U":
+        assert edges["stop"] == edges["U"] > edges["C"] > edges["G"]
+    if stop in ("after G", "on U"):
+        assert edges["AR"] < edges["AXI R"] < edges["G"]
+        assert edges["P"] < edges["R"] < edges["G"] < edges["C"] < edges["U"]
+        # The only live request was due on the stop edge. Its response
+        # register must pulse once on the next edge, even while stopped.
+        assert len(b.dma_responses) == 1
+        assert edges["response"] == edges["stop"] + 1
+        assert not int(dma.occupied_q.value) and not int(slots.live.value)
+    else:
+        assert not b.dma_responses and not b.axi_reads and not b.axi_writes
+        assert not {"P", "R", "G", "C", "U"}.intersection(edges)
+    dut._log.info("DMA op=%d stop=%s q=%#x tid=%d %s", op, stop, q, tid, edges)
+
+    await _reuse_dma_id(dut, addr, req_id, data ^ ((1 << 256) - 1))
+
+
+@cocotb.test()
+async def fatal_ingress_controls(dut: Any) -> None:
+    """Stop before request, one edge before the held transfer, and one after it."""
+    for write in (False, True):
+        for stop in ("before request", "before selection", "after D"):
+            await _fatal_ingress(dut, stop, write)
+
+
+@cocotb.test()
+async def cluster_fatal_ingress_overlap(dut: Any) -> None:
+    """Check that both sides transfer the selected DMA read on the first stop edge."""
+    await _fatal_ingress(dut, "held D", False)
+
+
+@cocotb.test()
+async def dma_fatal_on_held_d(dut: Any) -> None:
+    """Check that both sides transfer the selected DMA write on the first stop edge."""
+    await _fatal_ingress(dut, "held D", True)
+
+
+@cocotb.test()
+async def fatal_ingress_after_read_grant(dut: Any) -> None:
+    """Require one read response two cycles after G despite the intervening stop."""
+    await _fatal_ingress(dut, "after G", False)
+
+
+@cocotb.test()
+async def fatal_ingress_on_write_release(dut: Any) -> None:
+    """Require one write response one cycle after U coincides with fatal stop."""
+    await _fatal_ingress(dut, "on U", True)
 
 
 @cocotb.test()

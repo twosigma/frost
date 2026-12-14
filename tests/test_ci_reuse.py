@@ -263,11 +263,9 @@ def test_formal_key_ignores_everything_else(tmp_path: Path, change: str) -> None
     before = formal_key(root)
     module = root / "tests/test_run_formal.py"
     if change == "description":
-        edit(
-            module,
-            '"Trap-unit exception and interrupt',
-            '"Trap unit exception and interrupt',
-        )
+        # Python joins the prefix to the next string literal, whatever its wording.
+        file_arg = f'"{TRAP_PROOF.name}",'
+        edit(module, file_arg, f'{file_arg} "Revised "')
     elif change == "task_description":
         task_line = test_run_formal.SBY_TASKS[0][1]
         edit(module, task_line, task_line + " ")

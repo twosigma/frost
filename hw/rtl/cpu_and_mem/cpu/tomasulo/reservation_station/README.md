@@ -171,6 +171,36 @@ inputs in the final write-select LUTs. Deferred CDB delivery still takes
 priority, followed by resident CDB, resident repair and dispatch writes.
 The generic write selection and the operand capture cycle are unchanged.
 
+### Progress under low-index reuse
+
+A ready INT entry at the ROB head stops retirement until it issues and
+completes. A lower entry frees on selection into stage 2, but its ROB tag
+stays allocated. Each competing instruction can take a station slot to
+stage 2 only once. With no recovery, at most 31 other instructions can
+pass the head, counting future allocations into free ROB slots. That gives
+at most **15 lost dual-issue selections**, or **31 lost port-0 opportunities**
+if only one competitor issues at a time. The stage-2 transfer to a ready
+sink takes one further clock. Port 0 sees every row, including rows outside
+the second port's window.
+
+A partial flush prevents selection and dispatch on that edge. It can free
+younger tags, so the 31-instruction count starts afresh. Rewinds cannot
+continue forever while the same entry waits. Number younger ROB positions
+from the waiter toward the tail. The first younger position cannot be
+replaced while the waiter stays in the station. Each subsequent position
+can be replaced only by recovery from an earlier position. Each instance
+of a branch or jump can redirect early at most once, and the redirect
+retains that instruction. Induction over the finite ROB therefore bounds
+all refills. Older instructions can retire only once, and recovery that
+discards the waiter ends the wait.
+
+These bounds count competition for issue while the entry is eligible.
+They exclude operand and sink stalls. In `cpu_cdb_progress`, a multiply
+wakes all 16 rows. Dependent and independent adds refill low rows as row 15
+reaches the ROB head. The test checks the younger tags that pass it and its
+delivery to the ALU. The eight-entry unit test also recycles tags independently
+of retirement for 2,048 clocks to check the selector and drain.
+
 ## Divide gate (MUL_RS)
 
 MUL_RS feeds a pipelined multiplier and a divider that takes one operation at

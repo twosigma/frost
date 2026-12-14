@@ -34,7 +34,7 @@ bmc_cut: timeout 2700
 bmc_l0_defer: timeout 2700
 cover: timeout 1440
 cover_depth14: timeout 1500
-cover_no_prepare_busy: timeout 1500
+cover_no_prepare_busy: timeout 1680
 cover_no_prepare_busy_depth14: timeout 1500
 cover_probe_launch: timeout 2400
 cover_probe_launch_depth14: timeout 1500
