@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
+/* Copyright 2026 Two Sigma Open Source, LLC */
+
+#include <linux/cpumask.h>
+#include <linux/kthread.h>
+#include <linux/platform_device.h>
+#include <linux/vmalloc.h>
+
+static struct page *bad_page;
+static unsigned int unmaps;
+
+static void *test_vmap(struct page **pages, unsigned int count,
+		       unsigned long flags, pgprot_t prot)
+{
+	/* On QEMU virt with 512 MiB RAM, 4 GiB has no backing. A valid
+	 * writable PTE lets the AMO reach the bus and take an access fault,
+	 * the architectural result of either SLVERR or DECERR on a fill.
+	 */
+	unsigned long missing = PHYS_PFN(1ULL << 32);
+
+	if (*pages == bad_page)
+		return vmap_pfn(&missing, 1, prot);
+	return vmap(pages, count, flags, prot);
+}
+
+static void test_vunmap(void *mapping)
+{
+	vunmap(mapping);
+	unmaps++;
+}
+
+#undef module_platform_driver
+#define module_platform_driver(driver)
+#define vmap test_vmap
+#define vunmap test_vunmap
+#include "frost_memerr.c"
+#undef vmap
+#undef vunmap
+
+static DECLARE_COMPLETION(started);
+
+static int writer(void *arg)
+{
+	atomic64_t *word = arg;
+	int updates = 0;
+
+	while (!kthread_should_stop()) {
+		atomic64_inc(word);
+		if (++updates == 1)
+			complete(&started);
+		cond_resched();
+	}
+	return updates;
+}
+
+static int __init scrub_test_init(void)
+{
+	static struct frost_memerr me;
+	struct task_struct *task;
+	atomic64_t *words;
+	u64 bad, good;
+	unsigned int cpu, scrubs = 0;
+	unsigned long deadline;
+	int before, updates;
+	int ret = -EINVAL;
+
+	bad_page = alloc_pages(GFP_KERNEL | __GFP_ZERO, 1);
+	if (!bad_page)
+		return -ENOMEM;
+	me.dev = root_device_register(frost_memerr_driver.driver.name);
+	if (IS_ERR(me.dev)) {
+		ret = PTR_ERR(me.dev);
+		goto free;
+	}
+	INIT_KFIFO(me.scrub_queue);
+	spin_lock_init(&me.scrub_lock);
+	INIT_WORK(&me.scrub_work, frost_memerr_scrub_work);
+	bad = page_to_phys(bad_page);
+	good = bad + PAGE_SIZE;
+	words = page_address(bad_page + 1);
+	atomic64_set(&words[0], 1234);
+
+	/* Both entries must be present before the worker starts. */
+	kfifo_put(&me.scrub_queue, bad + 7);
+	frost_memerr_queue_scrub(&me, good);
+	flush_work(&me.scrub_work);
+	if (!kfifo_is_empty(&me.scrub_queue) || unmaps != 2 ||
+	    atomic64_read(&me.scrub_skipped) != 1 ||
+	    atomic64_read(&me.scrubbed_lines) != 1 ||
+	    atomic64_read(&words[0]) != 1234)
+		goto done;
+	/* A distinct line lets the log check count each request separately. */
+	if (memerr_scrub_set(&me, bad + MEMERR_LINE_BYTES) != -EFAULT ||
+	    unmaps != 3 || atomic64_read(&me.scrub_skipped) != 2 ||
+	    atomic64_read(&me.scrubbed_lines) != 1)
+		goto done;
+
+	/* Count all updates independently of the scrubbed last word. */
+	task = kthread_create(writer, &words[7], "scrub_writer");
+	if (IS_ERR(task))
+		goto done;
+	cpu = cpumask_any_but(cpu_online_mask, raw_smp_processor_id());
+	if (cpu < nr_cpu_ids)
+		kthread_bind(task, cpu);
+	wake_up_process(task);
+	wait_for_completion(&started);
+	before = atomic64_read(&words[7]);
+	deadline = jiffies + 2 * HZ;
+	while (scrubs < 128 ||
+	       (atomic64_read(&words[7]) == before &&
+		time_before(jiffies, deadline))) {
+		if (memerr_scrub_set(&me, good))
+			break;
+		scrubs++;
+		cond_resched();
+	}
+	updates = kthread_stop(task);
+	if (scrubs >= 128 && updates > before &&
+	    atomic64_read(&words[7]) == updates &&
+	    atomic64_read(&words[0]) == 1234 && unmaps == 3 + scrubs &&
+	    atomic64_read(&me.scrubbed_lines) == 1 + scrubs &&
+	    atomic64_read(&me.scrub_skipped) == 2) {
+		pr_info("FROST_SCRUB_PASS (%d updates, %u scrubs)\n",
+			updates, scrubs);
+		ret = 0;
+	} else {
+		pr_err("FROST_SCRUB_FAIL scrubs=%u before=%d updates=%d w7=%lld w0=%lld unmaps=%u scrubbed=%lld skipped=%lld\n",
+		       scrubs, before, updates, atomic64_read(&words[7]),
+		       atomic64_read(&words[0]), unmaps,
+		       atomic64_read(&me.scrubbed_lines),
+		       atomic64_read(&me.scrub_skipped));
+	}
+done:
+	cancel_work_sync(&me.scrub_work);
+	root_device_unregister(me.dev);
+free:
+	__free_pages(bad_page, 1);
+	return ret;
+}
+module_init(scrub_test_init);
