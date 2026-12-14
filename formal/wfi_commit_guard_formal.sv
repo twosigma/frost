@@ -206,7 +206,7 @@ endmodule
 
 bind cpu_ooo wfi_commit_guard_formal wfi_guard (
     .i_clk(i_clk),
-    .i_rst(i_rst),
+    .i_rst(rst_self),
     .i_legal_head_wfi(head_valid && rob_head_is_wfi && rob_trap_cause == '0),
     .i_head_stored_ready(u_tomasulo.u_rob.head_stored_ready),
     .i_slot1_ready(u_tomasulo.u_rob.commit_ready_early),

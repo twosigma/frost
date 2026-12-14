@@ -24,7 +24,7 @@ module soc_top #(
     parameter int unsigned NUM_HARTS = 1,
     parameter int unsigned AXI_ID_BITS = 6,
     parameter int unsigned AXI_USER_BITS = 1,
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
@@ -47,6 +47,7 @@ module soc_top #(
     parameter int unsigned DEBUG_JTAG_TAP = 1,
     parameter int unsigned POWER_ON_RESET_ENABLE = 1,
     parameter int unsigned CLK_FREQ_HZ = 322265625,
+    parameter bit MAC_CLOCKS_SHARED = 1'b1,
     parameter int unsigned RAW_LOOPBACK = 1,
     parameter int unsigned ENABLE_1G_ETH = 0,
     // External AXI4 DMA slave ports into dma_interconnect, each behind an
@@ -301,6 +302,11 @@ module soc_top #(
     input logic [63:0] i_ext_axil_rdata = '0,
     input logic [1:0] i_ext_axil_rresp = '0,
     output logic o_cpu_rst,
+    // o_cpu_rst one core-clock edge ahead: it rises with o_cpu_rst (or one
+    // edge earlier on the common clock) and falls one edge earlier. cpu_top
+    // loads it into the reset copies placed beside their loads, so each copy
+    // follows o_cpu_rst on every edge.
+    output logic o_cpu_rst_next,
     output logic o_cpu_axi_rst,
     output riscv_pkg::interrupt_t o_cpu_interrupts,
     output logic [NUM_HARTS-1:0] o_cpu_msi_valid,
@@ -398,29 +404,37 @@ module soc_top #(
   // Each domain's reset is built here from the requests that cover it.
   wire  fabric_reset_request = (USE_BEHAVIORAL_DDR != 0) ? i_rst : i_ddr_axi_rst;
   if (ASYNC_CPU_CLOCK) begin : gen_clock_resets
-    logic core_reset_cpu;
     cdc_reset_pair fabric_reset (
-        .i_arst (fabric_reset_request),
+        .i_arst(fabric_reset_request),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(soc_axi_rst),
-        .o_b_rst(o_cpu_axi_rst)
+        .o_b_rst(o_cpu_axi_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
+    // Include the fabric's paired CPU reset in the request so it holds
+    // CPU owners throughout transport reset, even if the clocks stop.
+    // One core-clock chain now drives both the DMA bridge reset and the
+    // preceding tap that asynchronously sets the distributed CPU leaves.
     cdc_reset_pair core_reset (
-        .i_arst (i_rst || dbg_ndmreset || sysreset_q || fabric_reset_request),
+        .i_arst(i_rst || dbg_ndmreset || sysreset_q || o_cpu_axi_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(reset_request_soc),
-        .o_b_rst(core_reset_cpu)
+        .o_b_rst(o_cpu_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next(o_cpu_rst_next)
     );
     cdc_reset_pair debug_reset (
-        .i_arst (i_rst),
+        .i_arst(i_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(debug_soc_rst),
-        .o_b_rst(debug_cpu_rst)
+        .o_b_rst(debug_cpu_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
-    assign o_cpu_rst = core_reset_cpu || o_cpu_axi_rst;
   end else begin : gen_common_clock_resets
     assign soc_axi_rst = fabric_reset_request;
     assign o_cpu_axi_rst = soc_axi_rst;
@@ -442,11 +456,8 @@ module soc_top #(
   // Each instruction word holds four bytes.
   localparam int unsigned MemWordAddrWidth = MemByteAddrWidth - 2;
   // The instruction copy holds only the low BRAM's code region, the part
-  // instruction fetch can reach (riscv_pkg::pma_fetch_ok): 128 KiB, or all of
-  // a smaller low BRAM.
-  localparam int unsigned ImemByteAddrWidth =
-      (MemByteAddrWidth < riscv_pkg::LowBramCodeAddrBits) ?
-      MemByteAddrWidth : riscv_pkg::LowBramCodeAddrBits;
+  // instruction fetch can reach (riscv_pkg::pma_fetch_ok).
+  localparam int unsigned ImemByteAddrWidth = riscv_pkg::LowBramCodeAddrBits;
   localparam int unsigned ImemWordAddrWidth = ImemByteAddrWidth - 2;
   // Data-memory rows are MemDataBits dwords (hw/rtl/README.md, "Data-tier bus contract").
   localparam int unsigned MemDwordAddrWidth = MemByteAddrWidth - 3;
@@ -560,6 +571,8 @@ module soc_top #(
   // unmapped page on both sides (the store-issue page split in
   // tomasulo_wrapper).
   initial begin
+    if (64'(MEM_SIZE_BYTES) < riscv_pkg::PmaUncachedBytes)
+      $fatal(1, "soc_top: MEM_SIZE_BYTES must cover the entire low data PMA window");
     if ((MmioAddr != {riscv_pkg::MmioFirstPage, 12'h000}) ||
         ((MmioAddr + MmioSizeBytes) != {riscv_pkg::MmioLastPage + 20'd1, 12'h000}) ||
         ({AplicWindowSel, 22'h00_0000} != {riscv_pkg::AplicFirstPage, 12'h000}) ||
@@ -913,7 +926,10 @@ module soc_top #(
   end else begin : gen_soc_cpu_reset_common
     // Assert with the DMA bridge and keep the ingress in reset for the
     // following edge, even when the core request lasts only one cycle.
-    always_ff @(posedge i_clk) soc_cpu_rst <= rst_core_next || rst_core;
+    // o_cpu_rst_next is this register's input; cpu_top's reset copies load it
+    // too, so the hart and the ingress enter reset with the DMA bridge.
+    assign o_cpu_rst_next = rst_core_next || rst_core;
+    always_ff @(posedge i_clk) soc_cpu_rst <= o_cpu_rst_next;
   end
   if (ASYNC_CPU_CLOCK) begin : gen_cpu_controls
     cdc_sync #(
@@ -1017,14 +1033,16 @@ module soc_top #(
         .o_sync (power_on_rst_core)
     );
     cdc_reset_sync u_power_on_div4 (
-        .i_clk (i_clk_div4),
+        .i_clk(i_clk_div4),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_div4)
+        .o_rst(power_on_rst_div4),
+        .o_rst_next()
     );
     cdc_reset_sync u_power_on_tck (
-        .i_clk (dtm_tck),
+        .i_clk(dtm_tck),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_tck)
+        .o_rst(power_on_rst_tck),
+        .o_rst_next()
     );
   end else begin : gen_no_power_on_reset
     assign power_on_rst_core = 1'b0;
@@ -1794,8 +1812,9 @@ AxilPorts
 
     if (EXTERNAL_MAC == 0) begin : gen_nic_mac_10g
       nic_mac_10g #(
-          .RX_FIFO_DEPTH(NicRxFifoDepth),
-          .RAW_LOOPBACK (RAW_LOOPBACK)
+          .RX_FIFO_DEPTH    (NicRxFifoDepth),
+          .MAC_CLOCKS_SHARED(MAC_CLOCKS_SHARED),
+          .RAW_LOOPBACK     (RAW_LOOPBACK)
       ) nic_mac (
           .i_clk(i_clk),
           .i_rst(nic_mac_rst),

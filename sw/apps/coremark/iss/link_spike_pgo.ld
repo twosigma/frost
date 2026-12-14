@@ -23,6 +23,7 @@ SECTIONS
   . = ALIGN(8);
   __global_pointer$ = . + 0x800;
   .sdata : { *(.sdata .sdata.*) }
+  . = ALIGN(4);
   .sbss : { __bss_start = .; *(.sbss .sbss.*) }
   .bss : { *(.bss .bss.*) *(COMMON) . = ALIGN(4); __bss_end = .; }
   . = ALIGN(16);

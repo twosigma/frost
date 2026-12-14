@@ -50,7 +50,7 @@ from test_yosys_equivalence import (  # noqa: E402
     flop_bits,
     match_state,
     run_yosys,
-)  # noqa: E402
+)
 from slang_frontend import top_cases, UNROLL_LIMIT  # noqa: E402
 
 

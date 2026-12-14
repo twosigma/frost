@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_amo_compute_bmc]": {
-    "seconds": 73.28,
-    "source": "ci-46807564232"
+    "seconds": 76.58,
+    "source": "ci-48847619461",
+    "observations": [
+      {
+        "seconds": 73.28,
+        "source": "ci-46807564232"
+      }
+    ]
   }
 }

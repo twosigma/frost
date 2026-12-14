@@ -73,6 +73,9 @@ ASM_FLAGS       := -march=$(ARCH) -mabi=$(ABI)
 # The boot stub compiles through $(CC) (which preprocesses).
 BOOT_CFLAGS     := -march=$(ARCH) -mabi=$(ABI) -nostdlib -nostartfiles -static -fno-pie -no-pie -fno-stack-protector
 LINK_FLAGS      := -m $(FROST_LD_EMULATION) -T $(LINKER_SCRIPT)
+ifneq ($(strip $(FROST_SIM_DDR_BYTES)),)
+LINK_FLAGS += --defsym=__frost_ddr_usable_bytes=$(FROST_SIM_DDR_BYTES)
+endif
 BUILD_MAKEFILES := $(MAKEFILE_LIST)
 
 # These programs define _start directly, so debug stops there rather than main.

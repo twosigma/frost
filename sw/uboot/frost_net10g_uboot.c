@@ -42,6 +42,9 @@
 #define NET10G_STATUS_RESET_BUSY	BIT(2)
 #define NET10G_STATUS_RX_READY		BIT(4)
 #define NET10G_STATUS_TX_READY		BIT(5)
+#define NET10G_STATUS_CFG_ERR		(BIT(6) | BIT(7))
+#define NET10G_READY			(NET10G_STATUS_RX_READY | NET10G_STATUS_TX_READY)
+#define NET10G_ENABLE			(NET10G_CTRL_RX_EN | NET10G_CTRL_TX_EN)
 #define NET10G_LINK_CARRIER		BIT(8)
 
 #define NET10G_DESC_TX_SOP		BIT(16)
@@ -72,6 +75,7 @@ struct frost_net10g_priv {
 	u32 rx_clean;
 	u32 rx_tail;
 	u32 tx_head;
+	int running;
 };
 
 static inline void frost_sync(void)
@@ -93,6 +97,46 @@ static int frost_net10g_write_hwaddr(struct udevice *dev)
 	return 0;
 }
 
+/* RESET_BUSY stays set until all DMA transactions have drained. A timeout
+ * leaves the rings owned by hardware. Only start can publish them again.
+ */
+static int frost_net10g_reset(struct udevice *dev)
+{
+	struct frost_net10g_priv *priv = dev_get_priv(dev);
+	u32 status;
+	int ret;
+
+	priv->running = 0;
+	writel(NET10G_CTRL_RESET, priv->base + NET10G_CTRL);
+	ret = readl_poll_timeout(priv->base + NET10G_STATUS, status,
+				 !(status & NET10G_STATUS_RESET_BUSY), 500000);
+	if (ret)
+		printf("%s: reset timeout, retaining DMA buffers\n", dev->name);
+	else
+		frost_sync();
+	return ret;
+}
+
+/* A MAC reset drops its direction's enable independently of carrier. Retry
+ * only after READY, and check that hardware accepted both enables.
+ */
+static int frost_net10g_enable(struct frost_net10g_priv *priv)
+{
+	u32 status = readl(priv->base + NET10G_STATUS);
+
+	if ((status & (NET10G_READY | NET10G_STATUS_RESET_BUSY)) != NET10G_READY)
+		return -EAGAIN;
+	if ((readl(priv->base + NET10G_CTRL) & NET10G_ENABLE) != NET10G_ENABLE)
+		writel(NET10G_ENABLE | NET10G_CTRL_PROMISC, priv->base + NET10G_CTRL);
+	status = readl(priv->base + NET10G_STATUS);
+	if ((status & NET10G_READY) != NET10G_READY)
+		return -EAGAIN;
+	if (status & NET10G_STATUS_CFG_ERR)
+		return -EIO;
+	return (readl(priv->base + NET10G_CTRL) & NET10G_ENABLE) == NET10G_ENABLE ?
+		0 : -EAGAIN;
+}
+
 static int frost_net10g_start(struct udevice *dev)
 {
 	struct frost_net10g_priv *priv = dev_get_priv(dev);
@@ -101,14 +145,9 @@ static int frost_net10g_start(struct udevice *dev)
 
 	/* Reset device */
 	writel(0, priv->base + NET10G_PHY_CTRL);
-	writel(NET10G_CTRL_RESET, priv->base + NET10G_CTRL);
-
-	ret = readl_poll_timeout(priv->base + NET10G_STATUS, status,
-				 !(status & NET10G_STATUS_RESET_BUSY), 500000);
-	if (ret) {
-		printf("%s: reset timeout\n", dev->name);
+	ret = frost_net10g_reset(dev);
+	if (ret)
 		return ret;
-	}
 
 	ret = readl_poll_timeout(priv->base + NET10G_STATUS, status,
 				 (status & (NET10G_STATUS_RX_READY | NET10G_STATUS_TX_READY)) ==
@@ -147,29 +186,26 @@ static int frost_net10g_start(struct udevice *dev)
 	frost_sync();
 	writel(priv->rx_tail, priv->base + NET10G_RX_TAIL);
 
-	/* Enable RX, TX, and promiscuous mode */
-	writel(NET10G_CTRL_RX_EN | NET10G_CTRL_TX_EN | NET10G_CTRL_PROMISC,
-	       priv->base + NET10G_CTRL);
-
-	/* Poll link carrier for up to 3 seconds */
+	/* Retry transient configuration refusals while the MAC is coming up. */
 	ret = readl_poll_timeout(priv->base + NET10G_LINK, status,
-				 (status & NET10G_LINK_CARRIER), 3000000);
+				 !frost_net10g_enable(priv) && (status & NET10G_LINK_CARRIER),
+				 3000000);
 	if (ret) {
-		printf("%s: link carrier down (LINK=0x%08x)\n", dev->name, status);
-		return -ENETDOWN;
+		int err = readl(priv->base + NET10G_STATUS) & NET10G_STATUS_CFG_ERR ?
+			-EIO : -ENETDOWN;
+
+		printf("%s: link or MAC enable failed (LINK=0x%08x)\n", dev->name, status);
+		ret = frost_net10g_reset(dev);
+		return ret ? ret : err;
 	}
 
+	priv->running = 1;
 	return 0;
 }
 
 static void frost_net10g_stop(struct udevice *dev)
 {
-	struct frost_net10g_priv *priv = dev_get_priv(dev);
-	u32 status;
-
-	writel(NET10G_CTRL_RESET, priv->base + NET10G_CTRL);
-	(void)readl_poll_timeout(priv->base + NET10G_STATUS, status,
-				 !(status & NET10G_STATUS_RESET_BUSY), 100000);
+	frost_net10g_reset(dev);
 }
 
 static int frost_net10g_send(struct udevice *dev, void *packet, int length)
@@ -181,6 +217,12 @@ static int frost_net10g_send(struct udevice *dev, void *packet, int length)
 
 	if (length <= 0 || length > PKT_BUF_SZ)
 		return -EINVAL;
+
+	if (!priv->running || !(readl(priv->base + NET10G_LINK) & NET10G_LINK_CARRIER))
+		return -ENETDOWN;
+	ret = frost_net10g_enable(priv);
+	if (ret)
+		return ret;
 
 	memcpy(priv->tx_buffers + slot * PKT_BUF_SZ, packet, length);
 
@@ -195,9 +237,17 @@ static int frost_net10g_send(struct udevice *dev, void *packet, int length)
 
 	/* Wait for TX descriptor completion */
 	ret = readl_poll_timeout(&priv->tx_ring[slot].word2, status,
-				 (status & NET10G_DESC_DD), 100000);
-	if (ret)
-		return -ETIMEDOUT;
+				 (status & NET10G_DESC_DD) || frost_net10g_enable(priv) == -EIO,
+				 100000);
+	if (ret || !(status & NET10G_DESC_DD)) {
+		/* One uncertain completion is enough to lose ring ownership.
+		 * Require a drained reset and fresh start before another send.
+		 */
+		int reset = frost_net10g_reset(dev);
+
+		return reset ? reset : (ret ? ret : -EIO);
+	}
+	frost_sync();
 
 	if (status & (NET10G_DESC_ERR | NET10G_DESC_ABORT))
 		return -EIO;
@@ -209,6 +259,9 @@ static int frost_net10g_free_pkt(struct udevice *dev, uchar *packet, int length)
 {
 	struct frost_net10g_priv *priv = dev_get_priv(dev);
 	u32 tail = priv->rx_tail;
+
+	if (!priv->running)
+		return -ENETDOWN;
 
 	/* Recycle descriptor */
 	priv->rx_ring[tail].word0 = (u32)(uintptr_t)packet;
@@ -228,7 +281,15 @@ static int frost_net10g_recv(struct udevice *dev, int flags, uchar **packetp)
 {
 	struct frost_net10g_priv *priv = dev_get_priv(dev);
 	u32 slot = priv->rx_clean;
-	u32 status = priv->rx_ring[slot].word2;
+	u32 status;
+	int ret;
+
+	if (!priv->running)
+		return -ENETDOWN;
+	ret = frost_net10g_enable(priv);
+	if (ret)
+		return ret;
+	status = readl(&priv->rx_ring[slot].word2);
 
 	if (!(status & NET10G_DESC_DD))
 		return -EAGAIN;
@@ -287,8 +348,10 @@ static int frost_net10g_probe(struct udevice *dev)
 static int frost_net10g_remove(struct udevice *dev)
 {
 	struct frost_net10g_priv *priv = dev_get_priv(dev);
+	int ret = frost_net10g_reset(dev);
 
-	frost_net10g_stop(dev);
+	if (ret)
+		return ret;
 	free(priv->rx_ring);
 	free(priv->tx_ring);
 	free(priv->rx_buffers);
