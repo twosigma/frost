@@ -143,6 +143,12 @@ end
 // A return is identified by its original PA, even in the borrowed engine.
 wire redirect_error = i_pa_valid && i_retarget && i_line_resp_valid && i_line_resp_error &&
                       !i_invalidate && !fill_discard_q[resp_slot];
+// Sample a continuous reference, as in the parent error proof. A function's
+// temporary in a conditional process is undefined outside that branch.
+wire returning_owned = f_error_owner(returning[0], returning);
+wire [LineAddrBits-1:0] redirect_other = (&i_pa0[OffsetBits-1:2]) ?
+    i_pa1[OffsetBits+:LineAddrBits] : demand_line + 1'b1;
+logic [LineAddrBits-1:0] redirect_line_q;
 logic retry_q;
 logic [LineAddrBits-1:0] retry_line;
 wire [1:0] leaving = slot_valid_q & slot_error_q & ~f_slot_owned;
@@ -155,23 +161,13 @@ always_ff @(posedge i_clk) begin
     c_advance_retry : cover (1'b1);
     retry_q <= 0;
   end
-  if (f_error_past_valid && !i_rst && !$past(i_rst)) begin
-    if ($past(redirect_error)) begin
-      p_redirect_owner :
-      assert ((slot_valid_q[$past(
-          returning[0]
-      )] && slot_error_q[$past(
-          returning[0]
-      )] && slot_line_q[$past(
-          returning[0]
-      )] == $past(
-          returning
-      )) == $past(
-          f_error_owner(returning[0], returning)
-      ));
-      c_redirect_self : cover ($past(demand_line == returning));
-      c_redirect_away : cover (!$past(f_error_owner(returning[0], returning)));
-    end
+  if (redirect_error) redirect_line_q <= returning;
+  if (f_error_past_valid && !i_rst && !$past(i_rst) && $past(redirect_error)) begin
+    p_redirect_owner :
+    assert ((slot_valid_q[redirect_line_q[0]] && slot_error_q[redirect_line_q[0]] &&
+        slot_line_q[redirect_line_q[0]] == redirect_line_q) == $past(returning_owned));
+    c_redirect_self : cover ($past(demand_line == returning));
+    c_redirect_away : cover ($past(demand_line != returning && redirect_other != returning));
   end
 end
 
