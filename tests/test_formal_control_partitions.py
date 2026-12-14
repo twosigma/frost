@@ -137,6 +137,92 @@ def test_control_partition_assertion_union(target: str, tmp_path: Path) -> None:
         }
 
 
+def test_vector_csr_assertion_union(tmp_path: Path) -> None:
+    """Compare the complete vector CSR model and check cells across both proofs."""
+    proof = ROOT / "formal/csr_file.sby"
+    source = sby_config.source(proof)
+    parent = source.task("vector_presat_bmc")
+    original_script = parent.sections(proof.parent)["[script]"]
+    cover = source.task("vector_cover")
+    cover_script = cover.sections(proof.parent)["[script]"]
+    assert parent.files == cover.files
+    assert original_script[: len(cover_script)] == cover_script
+    assert all(
+        line.startswith("select -assert-count ")
+        for line in original_script[len(cover_script) :]
+    )
+    for dest, relative in parent.files.items():
+        shutil.copyfile(proof.parent / relative, tmp_path / dest)
+
+    commands = [
+        *original_script,
+        "design -save original",
+        "design -load original",
+        "write_rtlil -sort original.il",
+    ]
+    groups = {
+        "vector_bmc": (188, "bmc", ["abc bmc3 -c"]),
+        "vector_rmw_prove": (2, "prove", ["abc pdr"]),
+    }
+    for task, (_, mode, engines) in groups.items():
+        child = source.task(task)
+        sections = child.sections(proof.parent)
+        assert child.files == parent.files
+        assert child.options["mode"] == mode
+        assert child.options.get("depth") == ("20" if mode == "bmc" else None)
+        assert sections["[engines]"] == engines
+        script = sections["[script]"]
+        assert script[: len(original_script)] == original_script
+        commands.extend(("design -load original", *script[len(original_script) :]))
+        commands.append(f"write_rtlil -sort {task}.il")
+
+    (tmp_path / "union.ys").write_text("\n".join(commands) + "\n")
+    subprocess.run(
+        ["yosys", "-Q", "-q", "-s", "union.ys"], cwd=tmp_path, timeout=60, check=True
+    )
+    models: dict[str, str] = {}
+    assertions: dict[str, dict[str, str]] = {}
+    other_checks: dict[str, dict[str, str]] = {}
+    check_cell = re.compile(
+        r"^(?:  attribute [^\n]*\n)*  cell \$check (\S+)\n(?:    [^\n]*\n)*  end\n",
+        re.M,
+    )
+    for name in ("original", *groups):
+        model = (tmp_path / f"{name}.il").read_text()
+        models[name] = check_cell.sub("", model)
+        assertions[name] = {}
+        other_checks[name] = {}
+        for cell in check_cell.finditer(model):
+            checks = (
+                assertions[name]
+                if '    parameter \\FLAVOR "assert"\n' in cell[0]
+                else other_checks[name]
+            )
+            checks[cell[1].removeprefix("\\")] = cell[0]
+
+    assert len(assertions["original"]) == 190
+    original_others = "".join(other_checks["original"].values())
+    assert original_others.count('    parameter \\FLAVOR "assume"\n') == 30
+    assert original_others.count('    parameter \\FLAVOR "cover"\n') == 51
+    assert len(other_checks["original"]) == 81
+    for task, (count, _, _) in groups.items():
+        assert models[task] == models["original"]
+        assert other_checks[task] == other_checks["original"]
+        assert len(assertions[task]) == count
+        assert all(
+            assertions["original"].get(name) == cell
+            for name, cell in assertions[task].items()
+        )
+    check_union(
+        set(assertions["original"]),
+        [set(assertions[task]) for task in groups],
+    )
+    assert set(assertions["vector_rmw_prove"]) == {
+        "p_csr_local_rmw_matches_generic",
+        "p_mtvec_local_rmw_matches_generic",
+    }
+
+
 @pytest.mark.parametrize(
     "fault", ["missing", "extra", "replacement", "overlap", "empty"]
 )

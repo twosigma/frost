@@ -172,12 +172,13 @@ original single-endpoint control assertions at depth 40. The
 three-endpoint control assertions run in eleven BMC tasks at depth 40: the
 hold, complement, acquire, store, atomic and path groups, the thirteen-check
 grant control task, and four endpoint cases of Modified-line preservation.
+`coh_l1d_multi_path_bmc` checks its 76 assertions with Glucose.
 `coh_l1d_full_bmc`, `coh_l1d_withdraw_full_bmc`, `coh_l1d_zero_bmc`, and
 `coh_l1d_withdraw_zero_bmc` all run at
 depth 40 on the Glucose backend. Earlier runs took 55 to 72 minutes (the
 default engine did not finish the full-line task's last frame in 180 minutes).
-`coh_l1d_zero_bmc` and the five grant BMCs optimize the combinational
-AIG with `dc2` before BMC3, using Glucose and CaDiCaL respectively. This
+`coh_l1d_zero_bmc` and `coh_l1d_withdraw_full_bmc` optimize the combinational
+AIG with `dc2` before Glucose. The five grant BMCs apply `dc2` before CaDiCaL. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
 The three grant families (`coh_l1d_control_grants_*`) and the zero-line tasks
 run across the parallel `test-formal` matrix in
@@ -1281,8 +1282,8 @@ and every per-task measurement and parallel-calibrated limit lives in
 
 Every formal matrix entry declares `workers` (`1..4`, default `1`) and
 `budget_convention: allowances` or `budget_convention: measured` in
-`.github/workflows/ci.yml`, ordered longest-first by the duration of the job in a hosted
-run (`tests/fixtures/ci_hosted_job_seconds.json`).
+`.github/workflows/ci.yml`, ordered longest-first by hosted duration or a
+documented estimate (`tests/fixtures/ci_hosted_job_seconds.json`).
 Formal jobs run independent pytest tasks via `tests/ci_parallel.py formal`,
 ordered longest-first and capped at a 12.0 GB concurrent recorded-peak memory
 budget (leaving 4 GB headroom on a 16 GB hosted runner; tasks without a
@@ -2340,11 +2341,25 @@ seconds in a loaded run.
 
 ### ROB, CSRs, traps, and recovery
 
+The vector CSR safety tasks use `PERF_COUNTERS=0`, `VECTOR=1` and `VLEN=256`.
+`csr_file:vector_rmw_prove` proves `p_csr_local_rmw_matches_generic` and
+`p_mtvec_local_rmw_matches_generic` with unbounded ABC PDR.
+`csr_file:vector_bmc` checks the other 188 assertions through frame 19 with
+ABC CaDiCaL. Both use the original 30 assumptions and 51 cover statements.
+The elaboration checks require the two assertion sets to be disjoint and to
+contain all 190 original cells, including their original enables and predicates.
+`csr_file:vector_presat_bmc` uses Boolector to generate a 20-frame witness
+satisfying the assumptions and all 190 assertions together. The runner
+requires that witness to accept the satisfiability check. All three tasks run
+in Vector 1d. The pinned-image runner measured 20.225 seconds for PDR, 227.989
+seconds for BMC and 43.609 seconds for the witness, totaling 291.823 seconds
+with model preparation and artifact validation.
+
 | Target | Checks |
 | --- | --- |
 | `csr_commit_cofactor` | Stored CSR state other than `mstatus`, `mie`, `fflags`, and `frm`, architectural counters, the registered pointer-masking mode, and the translation-invalidate request equal a reference model of reset, trap and Debug Mode entry, DRET, and CSR writes after each edge, from arbitrary state; the `mstatus`, `mie`, and privilege next state equals the reference's for the same current state. The trap unit's entry enables must match its trap inputs. Unbounded. `prove_vector` repeats the integrated, counters-off task with VECTOR=1 and VLEN 256; it checks the same selected control transitions with vector state enabled, while `csr_file:vector_bmc` checks vector CSR storage. `prove_integrated` and `prove_perf_off` use the CPU's setting, in which a CSR commit never coincides with a trap or xRET |
 | `csr_sscofpmf` | Sscofpmf, per HPM counter 3..10: OF is sticky, set on a wrap and changed only by a wrap or an `mhpmevent` write; a counter write installs the CSR result and never overflows; otherwise the counter adds its staged count and the wrap is exactly the 64-bit unsigned overflow; `mcountinhibit`, a deselected event, a counter write, or the xINH bit of the event's privilege stage zero, and an uninhibited event stages its input, with inhibition reconstructed independently from sampled xINH bits and event privilege; each counter's event input is its fixed event, or with its alternate selector its translation or cache refill event; an independent classification gives counters 3 (its fixed event), 4 and 10 the previous cycle's privilege; `mhpmevent` writes install OF, xINH and the selector; VSINH, VUINH and WPRI read zero. Each request is exactly a wrap with old OF clear, and their independently referenced OR registers once. LCOFIP equals a software write through `mip` or delegated `sip`, or its old value, with the registered hardware request taking priority. Unbounded, from arbitrary state, with no assumptions; `prove_integrated` uses the CPU's commit setting, and `prove_perf_off` also disables the profiling counters while retaining architectural HPM behavior |
-| `csr_file` | `pm_mode_bmc` checks the exact registered pointer-masking mode and both non-reserved PMM invariants to depth 20 with the standalone assumptions. AIA indirect-register legality, one-hot select storage, write-intent claims, virtual pending aliases and exact major-interrupt priority; CSR and privilege updates on traps, xRETs, and debug entry and exit, plus counters, `fflags`, and FS state (a pure FP CSR read preserves FS and a write sets it to Dirty), with the profiling counters present and absent (`bmc_perf_off`), and with the vector state present (`vector_bmc`, `vector_cover`): VS and SD, reset values, each vector CSR's write, the `vl`/`vtype`/`vstart` update of a committed `vsetvl*` (including the keep form), the `vl` a fault-only-first load installs at its retirement, a vector memory fault, interrupt, or debug halt's `vstart` write and VS Dirty on the edge after entry, with the value in place by the cycle the dispatch-side vtype tracker reads it (`p_vstart_at_tracker_reload`), the `vstart` clear of committed vector arithmetic, VS Dirty from a load's register write at the reorder buffer's head, read-only accesses that change nothing, the read value of every vector CSR, and the accrual of the vector unit's FP flags into `fflags` beside the scalar flags (`p_vec_fflags_accumulate`), with FS set Dirty. Assumes traps, xRETs, and CSR writes never coincide, FP-state updates, vector FP flags updates, `vsetvl*` commits and a head-executed load's register write never coincide with a CSR write (the core checks the vector flags' case), a trimmed `vl` (at most VLEN) arrives only with a vector load's retirement, nothing retires or writes a CSR in the cycle after a vector memory fault's trap entry, privilege and debug transitions are legal, the entry enables match the trap inputs, and trap PCs are 2-byte aligned |
+| `csr_file` | `pm_mode_bmc` checks the exact registered pointer-masking mode and both non-reserved PMM invariants to depth 20 with the standalone assumptions. AIA indirect-register legality, one-hot select storage, write-intent claims, virtual pending aliases and exact major-interrupt priority; CSR and privilege updates on traps, xRETs, and debug entry and exit, plus counters, `fflags`, and FS state (a pure FP CSR read preserves FS and a write sets it to Dirty), with the profiling counters present and absent (`bmc_perf_off`), and with the vector state present (`vector_bmc`, `vector_rmw_prove`, `vector_cover`): VS and SD, reset values, each vector CSR's write, the `vl`/`vtype`/`vstart` update of a committed `vsetvl*` (including the keep form), the `vl` a fault-only-first load installs at its retirement, a vector memory fault, interrupt, or debug halt's `vstart` write and VS Dirty on the edge after entry, with the value in place by the cycle the dispatch-side vtype tracker reads it (`p_vstart_at_tracker_reload`), the `vstart` clear of committed vector arithmetic, VS Dirty from a load's register write at the reorder buffer's head, read-only accesses that change nothing, the read value of every vector CSR, and the accrual of the vector unit's FP flags into `fflags` beside the scalar flags (`p_vec_fflags_accumulate`), with FS set Dirty. Assumes traps, xRETs, and CSR writes never coincide, FP-state updates, vector FP flags updates, `vsetvl*` commits and a head-executed load's register write never coincide with a CSR write (the core checks the vector flags' case), a trimmed `vl` (at most VLEN) arrives only with a vector load's retirement, nothing retires or writes a CSR in the cycle after a vector memory fault's trap entry, privilege and debug transitions are legal, the entry enables match the trap inputs, and trap PCs are 2-byte aligned |
 | `mispredict_capture` | The pending recovery payload matches a capture gated by a mispredicted commit. The frontend recovery copy matches the recovery pulse and the frontend flush matches the pipeline flush. The fetch flush comes from a register and matches the three independently registered causes under arbitrary inputs. Bounded and unbounded |
 | `reorder_buffer` | Occupancy and pointers, allocation into free entries, commit only of a done head, serializer control of traps, fences, CSR writes, and translation drains, and flush and reset. Assumes legal dispatch and completion traffic, including no CDB completion for an entry allocated the previous cycle or for a head the serializer holds, no branch allocation of a serializing class, and a held-result mask (`i_result_held`) that marks at most one entry and a done one only if it is an unexceptional branch (simulation checks the same contract). Depth 12 does not reach a full buffer with pointer wraparound |
 | `rob_retire_successor` | Every commit is at the architectural next PC of the commit before it (the sequential PC, or the resolved target of a taken branch or jump), and a slot-2 commit at slot 1's next PC, across commit-time misprediction recovery; a full flush or an xRET commit ends the chain. The ROB as `reorder_buffer` reads it, with that target's assumptions, and the contracts that `cpu_ooo`'s simulation next-PC block checks on the ROB's ports: each allocation is at the predicted next PC of the one before it (after a partial flush, at the resolved next PC of the flush's tag) until a barrier: an allocation may leave that order when the allocation before it has not completed without an exception, which then never completes without one while it is valid, and allocations behind it are free until a flush removes it, as behind an instruction that traps or a fetch fault in the core, every link address is the fall-through PC, a branch update reaches a conditional branch or JALR once and resolves to the predicted next PC unless it flags a misprediction, and no CDB write or store completion reaches such a branch before the cycle after its update (the head+1 CDB bypass does not exclude branches). The recovery flush follows a commit-time misprediction in the next cycle, as `misprediction_flush_controller` checks. The `reorder_buffer` assumptions that no other check covered (the private CDB match tags equal the shared ones, and a memory-order replay never flags a serializing head) are checked in the same `cpu_ooo` block. Early misprediction recovery is held off and every partial flush is a commit-time recovery, which empties the ROB, so next-PC order across early recovery, including a barrier that the early recovery of a younger branch keeps in force, rests on the simulation checks alone. `bmc` checks the two properties, and that no entry allocated behind a barrier retires, to depth 6, which includes a commit-time recovery and the checked commit after it; each further step multiplies the solver time. `cover` (depth 14) reaches a two-wide commit behind a taken branch, a checked commit after a recovery, one after an exception at the head is flushed, one after a barrier's trap flushes the allocations behind it, and a checked commit after slot 1's trap flushes a slot 2 that left slot 1's predicted next PC |
@@ -2929,11 +2944,12 @@ groups; all cases remain selected exactly once.
    and `-kmax`/`--bound-max`), ABC frame jumps (`-J`) and resource/abstraction
    limits (`-T`, `-H`, `-G`, `-C`, `-D`, `-I`). Attached and `=` values cannot
    bypass the check. smtbmc's `--final-only`, `--assume-skipped`, ranged/strided
-   `-t`, raw `-i`/`-c`/`-g`, constraint/witness inputs and dummy solver are
+   `-t`, raw `-i`/`-c`, constraint/witness inputs and dummy solver are
    refused, as are BTORMC `--stop-first` and `--kind` overrides. A prove task
    must retain both base case and induction: `--basecase` is accepted only
    for BMC, where it is redundant, and `--induction` is refused in every
-   repository mode.
+   repository mode. Downstream `-g` is pinned to
+   `csr_file:vector_presat_bmc`, which must produce a 20-frame witness.
 
    The coverage allowlists were checked against the container's installed
    SBY option readers, engine adapters and `yosys-smtbmc --help`, `yosys-abc` command help and

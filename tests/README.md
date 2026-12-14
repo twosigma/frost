@@ -4035,14 +4035,15 @@ synthesis job loads it only when it has tasks to run. Two changes cut it:
 GitHub creates the jobs of a matrix in matrix order and limits how many run at
 once with `max-parallel`; it does not promise which queued job a free runner
 takes or give a workflow priority over others. The Cocotb and formal matrices
-therefore list the longest job first, by its duration in a hosted run
+therefore list the longest job first, by hosted duration or a documented estimate
 (`tests/fixtures/ci_hosted_job_seconds.json`; `tests/test_ci_job_order.py`
 checks the order), and set `max-parallel: 20`, the runner limit. The intended
 effect is that long jobs start first. A model of the durations of main run 48467437493 on 20 runners gives
 about 10.8 h against 11.7 h for an arbitrary order; the first run with these
 settings measures the real start order and wall time.
 After a run that changes a job's duration, record the new figures in
-that file and reorder the matrix.
+that file and reorder the matrix. Label estimates for changed shards under
+`estimated` until hosted measurements are available.
 
 A job runs one random-start sweep with a fixed allocation, shared by the build
 configurations of its programs, so the grouping of programs into jobs and the

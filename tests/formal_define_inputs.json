@@ -864,6 +864,8 @@
   "csr_file:pm_mode_bmc": [],
   "csr_file:vector_bmc": [],
   "csr_file:vector_cover": [],
+  "csr_file:vector_presat_bmc": [],
+  "csr_file:vector_rmw_prove": [],
   "csr_file_twin:csr_twin": ["design 0 read 1: read -sv -DSYNTHESIS riscv_pkg.sv csr_file.sv", "design 2 read 3: read -sv -DSYNTHESIS -DFROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv"],
   "csr_file_twin:csr_twin_vector": ["design 0 read 1: read -sv -DSYNTHESIS riscv_pkg.sv csr_file.sv", "design 2 read 3: read -sv -DSYNTHESIS -DFROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv"],
   "csr_sscofpmf:prove": ["design 0 read 2: read_verilog -formal -DSYNTHESIS -DCSR_SSCOFPMF_PROOF -sv csr_file.sv"],

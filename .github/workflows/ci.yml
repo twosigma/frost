@@ -1683,7 +1683,7 @@ jobs:
   # wall time stays within the 360-minute ceiling that applies to every shard;
   # Coherence L1D shards with several tasks stay at or below 330 minutes.
   # Matrix entries are ordered
-  # longest-first by duration in a hosted run (below);
+  # longest-first by hosted duration or a documented estimate (below);
   # tests/fixtures/ci_formal_budgets/ records the planned measurements and
   # sources; the fast suite validates every selection.
   test-formal:
@@ -1694,7 +1694,7 @@ jobs:
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
-      # The shards are listed longest first by their duration in a hosted run
+      # The shards are listed longest first by hosted duration or estimate
       # (tests/fixtures/ci_hosted_job_seconds.json). The limit is the number of
       # runners of a standard account; the intent is that long jobs start first,
       # which GitHub does not guarantee.
@@ -2076,11 +2076,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 300
             pytest_filter: "(if_prediction_walk_past or fetch_parcel_queue) or (fetch_shadow_capture or (backing_btb and not _twin))"
-          - shard: Vector 1d
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 305
-            pytest_filter: "(csr_file_vector_bmc)"
           - shard: Coherence L1D 1c
             workers: 1
             budget_convention: measured
@@ -2095,7 +2090,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 330
-            pytest_filter: "test_formal[vec_vmu_ctx_v512_bmc] or test_formal[vec_vmu_ctx_route_bmc] or test_formal[vec_vmu_ctx_route_v512_bmc] or test_formal[vec_vmu_ctx_ctx_bmc] or (vec_scalar_boundary) or (vec_unit_csr_memory) or test_vec_vmu_context_rejects_planted_bug[completion] or test_vec_vmu_context_rejects_planted_bug[early_completion] or (csr_file_vector and not csr_file_vector_bmc) or test_formal[vec_vmu_ctx_err_cover]"
+            pytest_filter: "test_formal[vec_vmu_ctx_v512_bmc] or test_formal[vec_vmu_ctx_route_bmc] or test_formal[vec_vmu_ctx_route_v512_bmc] or test_formal[vec_vmu_ctx_ctx_bmc] or (vec_scalar_boundary) or (vec_unit_csr_memory) or test_vec_vmu_context_rejects_planted_bug[completion] or test_vec_vmu_context_rejects_planted_bug[early_completion] or (csr_file_vector_cover) or test_formal[vec_vmu_ctx_err_cover]"
           - shard: Vector 1b
             workers: 1
             budget_convention: measured
@@ -2146,6 +2141,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 85
             pytest_filter: "coherence_home_coh_home_ and fast_d and not coh_home_control_fast_d_bmc"
+          - shard: Vector 1d
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 305
+            pytest_filter: "(csr_file_vector_bmc or csr_file_vector_rmw_prove or csr_file_vector_presat_bmc)"
           - shard: Frontend and fetch 2
             workers: 1
             budget_convention: measured
