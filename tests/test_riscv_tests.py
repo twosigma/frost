@@ -88,6 +88,9 @@ DEFAULT_MEM_CONFIG = "bram"
 #                delegated to S, and the kernel's fault handler manages the A/D
 #                bits (Svade). DDR-only, since page tables and user frames live
 #                in cached DDR; user-level suites only.
+# The pinned ISA tree has no RVV suite. For vector length and SHA-512 use
+# the vec_arch_test_v256 and vec_arch_test_v128 cocotb keys. The generated
+# vector suite uses this app's physical build with its own test macros.
 ENVS = ("p", "v")
 DEFAULT_ENV = "p"
 V_ENV_SUITES = frozenset(

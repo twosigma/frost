@@ -156,3 +156,30 @@ def test_gate_rejects_undrained_memory(signal: str) -> None:
     getattr(watch.cpu, signal).value = 0
     with pytest.raises(AssertionError, match="did not drain older memory"):
         watch._gate_exception()
+
+
+@pytest.mark.parametrize("width", (128, 256))
+def test_sha512_requires_events_for_each_form(
+    monkeypatch: pytest.MonkeyPatch, width: int
+) -> None:
+    """A passing signature cannot cover a missing interrupt or two-beat crossing."""
+    monkeypatch.setenv("FROST_CRYPTO_IRQ_CASE_MASK", "0x038")
+    monkeypatch.delenv("FROST_CRYPTO_IRQ_GATES_ONLY", raising=False)
+    watch = make_watch()
+    watch.vlen = width
+    events = ["interrupt", "exception", "flush"]
+    if width == 128:
+        events.extend(("read_gap", "write_gap"))
+    for form in (0x2D, 0x2E, 0x2F):
+        watch.gate_hits[form, 3] = 1
+        for event in events:
+            watch.hits[form, event] = 1
+    watch.verify()
+    for form in (0x2D, 0x2E, 0x2F):
+        for event in events:
+            watch.hits[form, event] = 0
+            with pytest.raises(
+                AssertionError, match=f"funct6={form:#x} missed {event}"
+            ):
+                watch.verify()
+            watch.hits[form, event] = 1

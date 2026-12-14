@@ -75,6 +75,10 @@ expected `misa.V` bit; the simulation runner supplies it from `VECTOR` and
 and for `vec_state_test` with nonzero `VEC_VLEN`; use
 `EXTRA_CFLAGS=-DVEC_ADVERTISE=0` for an unadvertised unit.
 
+The [vector profile checks](../tests/README.md#vector-profile-checks) build
+`vec_crypto_irq_test` with `ARCH_VLEN` set to 256 or 128. The cocotb bench
+checks the BRAM length and crypto signature in addition to the UART result.
+
 ### Memory configuration
 
 | `MEM_CONFIG` | Linker script | Placement |

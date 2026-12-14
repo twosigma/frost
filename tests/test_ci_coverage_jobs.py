@@ -230,8 +230,13 @@ def test_cocotb_matrix_output(tmp_path: Path, toggle: bool) -> None:
     assert key == "matrix"
     matrix = job_matrix(coverage_only=toggle)
     assert json.loads(data) == matrix
+    assert [
+        row["mem_config"]
+        for row in matrix["include"]
+        if row["shard"]["name"] == "Real Programs (Vector profile checks)"
+    ] == ([] if toggle else ["bram"])
     assert len(matrix["include"]) == (
-        EXPECTED_TOGGLE_JOBS if toggle else 94 + len(STRING_CI_NAMES)
+        EXPECTED_TOGGLE_JOBS if toggle else 95 + len(STRING_CI_NAMES)
     )
 
 

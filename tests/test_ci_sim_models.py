@@ -181,6 +181,7 @@ def test_every_full_push_cocotb_execution_is_assigned_once() -> None:
         ("false", "true", "workflow_dispatch", "", True),
         ("false", "false", "workflow_dispatch", "slice", False),
         ("false", "false", "workflow_dispatch", "complete", True),
+        ("false", "false", "schedule", "complete", True),
     ],
 )
 def test_planner_cli_outputs_valid_github_step_outputs(
@@ -192,7 +193,13 @@ def test_planner_cli_outputs_valid_github_step_outputs(
 ) -> None:
     """The build-docker planner CLI produces valid outputs under every trigger."""
     if vectors_json is None:
-        rows = matrix("rotation", 1, "", 20 if event == "push" else 1)
+        rows = matrix(
+            "rotation",
+            1,
+            "",
+            20 if event == "push" else 1,
+            crypto=event == "pull_request",
+        )
         vectors = json.dumps({"include": rows}, separators=(",", ":"))
     elif vectors_json == "slice":
         vectors = json.dumps(
@@ -230,6 +237,11 @@ def test_planner_cli_outputs_valid_github_step_outputs(
     assert len(outputs["sim_consumers"]) < 1_000_000
     sim_matrix = json.loads(outputs["sim_matrix"])
     assert bool(sim_matrix) is expect_matrix
+    if event in ("pull_request", "schedule"):
+        # The slice and fixed PR shard share the same model at each width.
+        requests = json.loads(outputs["sim_consumers"])["test-rvv"]
+        for width in ("128", "256", "512"):
+            assert requests[width]["shared"] == [f"rvv-{width}"]
     if expect_matrix:
         assert 1 <= len(sim_matrix["include"]) <= 256
 

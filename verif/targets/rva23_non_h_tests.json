@@ -119,6 +119,49 @@
     ]
   },
   "coverage_policy": "These commands run development subsets with production architectural parameters and PMAs. Injected fetch, emulated devices and pinned ACT coverage are explicitly incomplete; no command is a full conformance gate.",
+  "vector_companions": {
+    "source": "sw/apps/vec_crypto_irq_test/arch.h",
+    "oracle": "verif/cocotb_tests/vector/arch_signature.py",
+    "selection": "Regular CI runs both cocotb keys in Vector profile checks with BRAM code and signature and cached DDR vector operands. Functional FROST evidence outside ACT and riscv-tests.",
+    "x3": {
+      "test": "vec_arch_test_v256",
+      "minima": [
+        "Zvl32b",
+        "Zvl64b",
+        "Zvl128b",
+        "Zvl256b"
+      ],
+      "crypto": [
+        "Zvknhb",
+        "Zvkn",
+        "Zvknc",
+        "Zvkng"
+      ],
+      "vlenb": 32,
+      "vlmax_m1": [
+        32,
+        16,
+        8,
+        4
+      ],
+      "sha512_lmul": 1,
+      "illegal_groups": 12,
+      "results": 16
+    },
+    "alternate": {
+      "test": "vec_arch_test_v128",
+      "vlenb": 16,
+      "vlmax_m1": [
+        16,
+        8,
+        4,
+        2
+      ],
+      "sha512_lmul": 2,
+      "illegal_groups": 15,
+      "results": 16
+    }
+  },
   "directed_profile_tests": [
     {
       "test": "rva23_priv_test",

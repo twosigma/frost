@@ -7672,6 +7672,33 @@ TEST_REGISTRY["vec_crypto_irq_gate_v256"] = replace(
     include_in_pytest=False,
 )
 
+for _vlen in (256, 128):
+    _irq = TEST_REGISTRY[f"vec_crypto_irq_test_v{_vlen}_sha512"]
+    TEST_REGISTRY[f"vec_arch_test_v{_vlen}"] = replace(
+        _irq,
+        description=(
+            f"Advertised VLEN {_vlen}, VLMAX and Zvkn/c/g functional signatures, "
+            f"SHA-512 m{256 // _vlen} traps, restart and timer sweep"
+        ),
+        verilator_extra_args=(
+            *_irq.verilator_extra_args,
+            "-GVECTOR_ADVERTISE=1",
+            "-GMISALIGNED_HW=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+            "-GDDR_MODEL_BYTES=1073741824",
+            "-DFROST_WIDE_DDR_TEST",
+        ),
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "bram"),
+            ("COCOTB_MAX_CYCLES", "5000000"),
+            ("EXTRA_CFLAGS", f"-DARCH_VLEN={_vlen} -DCRYPTO_IRQ_CASE_MASK=0x038"),
+            ("FROST_ARCH_VECTOR_VLEN", str(_vlen)),
+            ("FROST_CRYPTO_IRQ_CASE_MASK", "0x038"),
+        ),
+        include_in_pytest=True,
+    )
+
 TEST_REGISTRY["memerr_test_seeded"] = replace(
     TEST_REGISTRY["memerr_test"],
     description="Seeded fatal writeback with ordered L2 conflict reads and reset",
@@ -8324,12 +8351,13 @@ UNIT_TEST_PARAMS = [
 #   - cache_counters_openocd, hw_debug_check_openocd: their program runs from
 #     low BRAM in either tier, so a ddr-tier run would repeat the bram-tier one.
 #   - vec_perf_bench and its FP companion: all widths force cached DDR; select once.
+#   - vec_arch_test uses a fixed BRAM signature and cached DDR operands.
 DDR_TIER_EXCLUDE = {
     name
     for name in REAL_PROGRAM_TESTS
     if name.endswith("_fetch_fuzz")
     or name.startswith(("ddr_", "rvfi_memory"))
-    or name.startswith("vec_perf_bench_")
+    or name.startswith(("vec_perf_bench_", "vec_arch_test_"))
     or name.startswith("vec_string_")
     or name
     in {

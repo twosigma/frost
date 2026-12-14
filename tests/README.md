@@ -926,6 +926,7 @@ of its memory and ALU loop.
 
 | Entries that run once | Reason |
 | --- | --- |
+| `vec_arch_test_v256`, `vec_arch_test_v128` | One BRAM signature and timer sweep at each width. |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |
@@ -1366,7 +1367,10 @@ SHA-2 and GHASH. Use
 matrix excludes this directory. Five upstream tests have no signature:
 `vandn.vx`, `vrol.vx` and `vror.vx` overwrite their data pointer, and
 `vsha2ch-e32` and `vsha2cl-e32` use reserved overlapping registers. The
-suite skips cases whose AVL times SEW exceeds VLEN.
+suite skips cases whose AVL times SEW exceeds VLEN. That guard skips
+all 17 cases in each of the three e64 SHA files at VLEN 128. Each also
+has a destination overlap reachable at VLEN 256. Use the separate
+[vector profile checks](#vector-profile-checks) for SHA-512.
 
 CI skips Zifencei in BRAM, because ordinary stores cannot reach the separate
 instruction BRAM (the runner reports it as SKIP there, so `--all --mem-config
@@ -2027,12 +2031,21 @@ gate counts main pushes that start, keeps the count on a rerun and
 restarts at zero if its cached count is lost. If the gate supplies no
 count, the workflow uses its run number.
 
-Adding the `run-ci` label to a pull request runs one slice, the PR
-number modulo 20. In **Run workflow**, leaving `campaign` at
-`rotation` and `slice` empty runs regular CI with one slice, the
-workflow run number modulo 20. Both check 99 to 102 programs in three
-vector jobs. The 20 slices partition the one-per-form selection using
-source weights.
+Adding the `run-ci` label to a pull request runs the PR number modulo 20
+as its slice. Regular manual CI uses the workflow run number modulo 20
+when `campaign` is `rotation` and `slice` is empty. Each slice runs 99 to
+102 programs in three jobs. The 20 slices partition the one-per-form
+selection using source weights.
+
+Every labeled PR run also selects one fixed crypto shard per width. These
+shards run eight `.vv` forms apiece, even when a rotating slice already
+includes one. They cover AES encrypt-middle, all three SHA-256 operations,
+GHASH, GMUL, CLMUL and rotate right. Each split needs a nonzero AVL,
+unmasked target instruction and merged Spike comparison in the generated
+assembly, plus an assertion-enabled RTL pass. To replay a fixed shard, use
+`./scripts/frost.py run python3 tests/rvv_ci.py run 256 crypto all`
+with 128, 256 or 512 as the width. SHA-512 uses the dedicated profile tests.
+
 Selecting `reprove` on regular manual CI forces fresh
 formal and synthesis checks.
 
@@ -2044,21 +2057,29 @@ campaign report run. Both manual vector runs get their own concurrency
 group and skip regular CI jobs, including lint, fast Python tests,
 formal and synthesis, even with `reprove` selected. Each dispatch draws
 a DDR seed from its run ID. Rerunning failed jobs repeats that seed. A
-complete dispatch keeps the shared image, shared vector simulators and
+complete run keeps the shared image, shared vector simulators and
 shard artifacts for 14 days so the report and reruns can use the same
 image after the last shard finishes. Other runs keep the shared image
 for one day. After it expires, check out the tested commit and run the
 command in the shard summary.
 
+[The weekly workflow](../.github/workflows/rvv-weekly.yml) requests the
+same complete campaign every Saturday at 03:17 UTC. One run must cover
+all 9,051 distinct width and split pairs. The collector checks the merged
+names and profile digest against the complete wall-time profile. At each
+width it requires all 665 push cases and the 1,146 floating-point splits
+outside that selection, bringing the floating-point total to 1,243.
+
 Each shard uses a four-thread simulator. Shards at the same width share
 one build. A lone shard builds locally. Each checks the executable and
 source manifest and runs one program at a time. Before sharding, the
-selection must contain 665 programs per width for one per form or
-3,017 for the complete suite. An empty shard, missing results or a
-pass without armed assertions fails the job. Each program has a
+selection must contain 665 programs per width for one per form,
+eight for the fixed crypto selection or 3,017 for the complete suite.
+An empty shard, missing results or a pass without armed assertions
+fails the job. Each program has a
 20,000,000-cycle limit and a 7,200-second process timeout. Main and
-complete runs use the limits in their tables above. Slice replays and
-rotations have a 90-minute inner deadline, a 100-minute step and a
+complete runs use the limits in their tables above. Slice replays,
+rotations and crypto shards have a 90-minute inner deadline, a 100-minute step and a
 140-minute job limit. Each job reserves time to publish partial results.
 
 The shard summary gives the DDR seed and local command. Each failed
@@ -2429,6 +2450,42 @@ narrowing saturation, and snapshots of both rounding modes. The status
 transition check begins Clean and uses only unrelated status-bit writes.
 CI runs VLEN 256. The [ordering and writer
 audit](../docs/vector-retirement.md) explains which effects require a wait.
+
+### Vector profile checks
+
+Regular CI runs both cocotb keys in the Vector profile checks job. They
+reuse the crypto interrupt program with BRAM code and signature storage
+and vector operands in cached DDR. To replay one width locally, run
+the corresponding command.
+
+```bash
+./scripts/frost.py cocotb vec_arch_test_v256
+./scripts/frost.py cocotb vec_arch_test_v128
+```
+
+The first selects the advertised X3 parameters and 1 GiB DDR aperture.
+The second changes VLEN to 128 for cross-register groups. The program
+records `misa.V`, `vlenb` and LMUL=1 VLMAX for e8/e16/e32/e64. The X3
+checker requires 32 bytes and capacities 32/16/8/4, and checks the
+Zvl32b, Zvl64b, Zvl128b and Zvl256b lower bounds independently.
+Fast Python tests in `test_arch_compliance.py` supply smaller-width
+fixtures and corrupt individual capacities and signature words.
+
+Each run requires 16 results checked against the vector unit benches'
+Python models and scalar bit operations. Zvkn functional coverage requires
+AES, ANDN, ROR and SHA-256 and SHA-512 MS, CH and CL together. Zvknc adds
+CLMUL and CLMULH. Zvkng adds GHASH and GMUL. Whole-core Zvkt timing
+remains separate. These are FROST companions outside both pinned ISA suites.
+
+For SHA-512, the independent comparisons include the uninterrupted images
+used by the timer and younger ECALL sweeps, at 256/m1 and 128/m2.
+All three forms check a short group, unaligned restart and both destination
+overlaps with exact trap state and preserved data. At 128, e64/m1 must
+also trap with vl=0. Each form checks an empty restart and doubles LMUL
+for an active restart at element four with an untouched prefix. The
+program checks vstart, vcsr and floating-point flags. The timer monitor
+requires interrupt, ECALL and flush events per form and both beat gaps
+at 128. The ordinary interrupt entries keep their original m2 geometries.
 
 ### `test_riscv_torture.py`
 
@@ -3684,7 +3741,7 @@ and Fast Python Tests jobs locally.
 | Torture | BRAM, DDR, and paged DDR |
 | Vector programs on Spike | In the fast Python job: the bring-up programs at three vector lengths, and a sample of riscv-vector-tests at VLEN 128 and 256 |
 | TestRIG vector | Three jobs (`core`, `segment` and `ext`) at each of VLEN 128, 256, and 512 (nine jobs total) on main pushes and pull requests labelled `run-ci`. Across the three shards, each vector length compares 12 seeded vector traces, source-width and directed vector traces (state and scalar-result, fractional LMUL, base FP, `fli.h`, fused multiply-add, FP comparison, FP conversion, cached DDR load and store, misaligned DDR, unit-stride, strided, indexed, fault-only-first, nonzero-`vstart` resume, uncached region, scalar NC/IO ordering behind cached vector stores, vector PTE publication before translated loads without a fence, page translation reuse, posted-store ordering, integer comparison, carry/borrow, mask-register, integer multiply-add, integer scalar/merge, widening and narrowing integer, fixed-point, single-width FP, whole-register, widening FP, permute, reduction, and `vector_segment.S` plus five generated segment matrix traces), and all eight RVA23 vector extension traces against Sail, plus VLEN 128 result-control checks |
-| Vector RTL | [Native shards](#generated-vector-programs-in-ci) ordered longest-first (VLEN 512, 256, 128) |
+| Vector RTL | [Native shards](#generated-vector-programs-in-ci) at VLEN 512, 256 and 128. Pushes run all forms, labeled PRs run one slice plus fixed crypto shards, and the weekly campaign runs all splits. |
 | TestRIG | Four jobs at the default 1 GiB aperture compare FROST with Sail using `--tests 100`, `--atomics 200`, `--mmu 40`, `--cmo 80`, `--fp-ext 60`, and `--zcb 50`, dispatched three at a time via `tests/ci_parallel.py commands`. The first job also replays the saved counterexamples and runs `--misaligned`, `--crypto 50`, `--svinval 50`, and `--sscofpmf` through the same dispatcher, then runs `--wfi` as a separate step |
 | Ethernet | Standalone MAC/PCS simulation and portable synthesis |
 | Frontend equivalence | Both Yosys readers on changed synthesis module variants, their descendants and integration ancestors; a scheduled complete pass covers generic, PA-width, Xilinx, ASIC SRAM and vector views. Selected modules share up to 128 measured shards (up to 256 when many variants are unmeasured) with one to four workers each. Ordinary runs share six runner slots, weekly runs have two, and all phases stay within the combined eight-runner limit |
@@ -3849,6 +3906,11 @@ Vector crypto interrupts holds the SHA-256, AES and SHA-512 interrupt and
 exception sweeps, split into four slices across `VLEN=128/256` and disjoint
 case masks (`0x038` for SHA-512 and `0x1c7` for AES and SHA-256) so four
 workers run all four slices in parallel on one runner.
+Vector profile checks runs the [two profile cases](#vector-profile-checks)
+on the BRAM axis with two workers and no coverage instrumentation. Its
+9,475-second plan uses the SHA-512 sweep allowances as lower bounds and
+reserves 2,000 seconds for setup and both simulator builds. The startup
+sweep plans 29 samples per build plus the assertion controls.
 Vector programs, scalar comparisons selects all three performance widths
 (`workers: 1`, 4-thread Verilator runs, planned at 7,526 seconds using
 per-width allowances from fresh-build local container runs plus 500 seconds of
@@ -3857,7 +3919,7 @@ run their companion `vec_perf_bench_shapes_v*` width in its own single-worker
 (`workers: 1`), 240-minute BRAM-axis shard without coverage, forcing cached
 DDR. Because each pair shares its 4-thread Verilator configuration, CI builds
 the three models once in `build-sim-models` and downloads them into both jobs.
-Vector programs selects every remaining registry name that starts
+Vector programs selects every remaining pytest registry name that starts
 with `vec_`, so a vector program added later joins it without a workflow
 change; "Runtime and other" excludes the same prefix. In regular CI, multi-test
 shards run up to four independent cases concurrently via `tests/ci_parallel.py`
@@ -3869,7 +3931,7 @@ timeout, including setup and coverage uploads, unless its shard sets
 `timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
 time (with every local measurement retaining at least 2.2 times its measured
 4-CPU parallel duration), rounded up to whole minutes. The real-program ceiling
-is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts and
+is 300 minutes. CoreMark-PRO nnet, Vector crypto interrupts, Vector profile checks and
 both OpenSBI smoke variants use that ceiling. `debug_openocd_test` runs alone
 in its own 1-worker shard (`Debug and UART, OpenOCD and GDB`, 240-minute default
 timeout) so OpenOCD and GDB retain full runner headroom for the 1800-second

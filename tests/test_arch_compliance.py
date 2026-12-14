@@ -25,10 +25,12 @@ the repository root:
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
 
-Every test runs on the RV64 core, including the F and D tests that RV32 and
+Every ACT case runs on the RV64 core, including the F and D tests that RV32 and
 RV64 share, which the suite keeps under rv32i_m. The pytest entry point
 (TestArchCompliance) is marked slow and reads the memory tier from
-FROST_ARCH_MEM_CONFIG.
+FROST_ARCH_MEM_CONFIG. Fast tests also check the separate vector companions'
+profiles and their signature checker. Select the programs with cocotb keys
+vec_arch_test_v256 and vec_arch_test_v128.
 """
 
 import argparse
@@ -74,6 +76,9 @@ EXTENSION_SUITES: dict[str, tuple[str, ...]] = {
 # tests with --test and --mem-config ddr; the default scalar matrix skips Zvk.
 # Each test turns on mstatus.VS itself. VECTOR_ARCH replaces the Makefile's
 # ARCH; keep it equal to FROST_VECTOR_MARCH in generate_references.py.
+# All three e64 SHA files skip every group at this reference width. For
+# SHA-512 and the advertised length use the separate vec_arch_test_v256
+# cocotb entry and its vec_arch_test_v128 cross-register companion.
 VECTOR_EXTENSIONS = {"Zvk"}
 VECTOR_ARCH = "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvkt"
 
@@ -728,6 +733,123 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
         for extension in job["extensions"].split()
     }
     assert selected == set(SUPPORTED_EXTENSIONS) - excluded
+
+
+@pytest.fixture
+def vector_oracle(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Use the same checker as the whole-core BRAM signature path."""
+    import importlib
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    return importlib.import_module("cocotb_tests.vector.arch_signature")
+
+
+@pytest.mark.parametrize("bits", (32, 64, 128, 256))
+def test_vector_minimum(vector_oracle: Any, bits: int) -> None:
+    """Boundary fixtures include widths below the minimum RTL configuration."""
+    exact = [bits // sew for sew in (8, 16, 32, 64)]
+    small = [vl // 2 for vl in exact]
+    vector_oracle.check_minimum(bits, bits // 8, exact)
+    with pytest.raises(AssertionError, match=f"Zvl{bits}b: vlenb"):
+        vector_oracle.check_minimum(bits, bits // 16, small)
+    for index, sew in enumerate((8, 16, 32, 64)):
+        if sew <= bits:
+            damaged = exact.copy()
+            damaged[index] -= 1
+            with pytest.raises(AssertionError, match=f"Zvl{bits}b: e{sew} VLMAX"):
+                vector_oracle.check_minimum(bits, bits // 8, damaged)
+
+
+@pytest.mark.parametrize(("profile", "width"), (("x3", 256), ("alternate", 128)))
+def test_vector_profile_signature(vector_oracle: Any, profile: str, width: int) -> None:
+    """Pin the profile, enabled bodies and sensitivity to each corrupt result."""
+    import importlib
+    import json
+    import random
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    target = importlib.import_module("rva23")
+    manifest = target.load_json(REPO_ROOT / target.MANIFEST)
+    config = json.loads((REPO_ROOT / target.TEST_CONFIG).read_text())
+    assert config["arch_test"]["vector_target_usable"] is False
+    companion = config["vector_companions"]
+    case = companion[profile]
+    assert case["test"] == f"vec_arch_test_v{width}"
+    entry = TEST_REGISTRY[case["test"]]
+    assert entry.include_in_pytest and not entry.rerun_after_reset
+    assert (
+        entry.app_name == "vec_crypto_irq_test" and entry.hdl_toplevel_module == "frost"
+    )
+    wanted = set(target.simulator_args(manifest))
+    if profile == "alternate":
+        wanted.remove("-GVLEN=256")
+        wanted.add("-GVLEN=128")
+    assert wanted | {"--assert"} <= set(entry.verilator_extra_args)
+    env = dict(entry.extra_env)
+    assert env["FROST_COCOTB_MEM_CONFIG"] == "bram"
+    assert int(env["FROST_ARCH_VECTOR_VLEN"]) == width
+    assert env["EXTRA_CFLAGS"] == f"-DARCH_VLEN={width} -DCRYPTO_IRQ_CASE_MASK=0x038"
+    assert int(env["FROST_CRYPTO_IRQ_CASE_MASK"], 0) == 0x38
+    assert case["sha512_lmul"] * width == 256
+    if profile == "x3":
+        extensions = {row["name"]: row for row in manifest["extensions"]}
+        assert case["minima"] == [f"Zvl{bits}b" for bits in (32, 64, 128, 256)]
+        assert set(case["crypto"]) == {"Zvknhb", "Zvkn", "Zvknc", "Zvkng"}
+        for name in case["minima"] + case["crypto"]:
+            row = extensions[name]
+            assert row["status"] == "implemented"
+            assert name.lower() in manifest["device_tree"]["isa_extensions"]
+            assert {companion["source"], companion["oracle"]} <= set(
+                row["tests"]["existing"]
+            )
+
+    importlib.import_module("cocotb_tests.vector.test_vec_sha2_group").check_model()
+    importlib.import_module("cocotb_tests.vector.test_vec_aes_group").check_model()
+    importlib.import_module("cocotb_tests.vector.test_vec_ghash_group").check_models(
+        random.Random(2034)
+    )
+    expected = vector_oracle.expected_results()
+    common = {
+        "AES",
+        "ANDN",
+        "ROR",
+        "SHA256-CH",
+        "SHA256-CL",
+        "SHA256-MS",
+        "SHA512-CH",
+        "SHA512-CL",
+        "SHA512-MS",
+    }
+    assert vector_oracle.WITNESSES == {
+        "Zvkn": common,
+        "Zvknc": common | {"CLMUL", "CLMULH"},
+        "Zvkng": common | {"GHASH", "GMUL"},
+    }
+    assert {"restart-CH", "restart-CL", "restart-MS"} <= expected.keys()
+    assert len(set(expected.values())) == len(expected) == case["results"] == 16
+    fields = [
+        1 << 21,
+        case["vlenb"],
+        *case["vlmax_m1"],
+        case["illegal_groups"],
+        case["results"],
+    ]
+    words = [word for value in fields for word in (value, 0)]
+    for result in expected.values():
+        words.extend((result >> shift) & 0xFFFFFFFF for shift in range(0, 256, 32))
+    assert "checked 16 results" in vector_oracle.verify(words, width)
+    for index, name in enumerate(expected):
+        for word in range(8):
+            broken = words.copy()
+            broken[16 + 8 * index + word] ^= 1
+            with pytest.raises(AssertionError, match=f"{name}: got"):
+                vector_oracle.verify(broken, width)
+    for offset in (0, 2, 4, 6, 8, 10, 12, 14):
+        broken = words.copy()
+        broken[offset] = 0
+        with pytest.raises(AssertionError):
+            vector_oracle.verify(broken, width)
 
 
 @pytest.mark.cocotb

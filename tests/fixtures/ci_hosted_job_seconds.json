@@ -1,4 +1,7 @@
 {
+  "projections": {
+    "Vector profile checks": "Use the planned BRAM job allowance until a hosted measurement is available."
+  },
   "cocotb": {
     "bram": {
       "32 KiB L1I": 315,
@@ -46,6 +49,7 @@
       "Unit Tests D": 864,
       "Unit Tests E": 890,
       "Vector crypto interrupts": 5421,
+      "Vector profile checks": 9475,
       "Vector programs": 3261,
       "Vector programs, CSR ordering": 2540,
       "Vector programs, FP software shapes VLEN128": 204,

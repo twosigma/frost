@@ -36,8 +36,10 @@
  * round-key XOR as well), the same after csrw vstart, 4 (the interrupt may
  * arrive between the two), and vclmul.vv on four elements, which runs one
  * element at a time. The three SHA-512 forms use e64/m2 and vl=4, crossing
- * two registers at VLEN 128. They also run with a younger ECALL and with an
- * immediate scalar read of v17. The three SHA-256 forms use e32/m2 and vl=4,
+ * two registers at VLEN 128. The separate ARCH_VLEN builds use the minimum
+ * group (m1 at 256, m2 at 128) and export an independent-check signature.
+ * Younger ECALLs and an immediate scalar read of v17 (v16 for m1) follow
+ * each SHA-512 form. The three SHA-256 forms use e32/m2 and vl=4,
  * followed by a younger ECALL or an immediate scalar read of v16. An older
  * WFI also gates an ECALL behind each SHA form until both are in the ROB;
  * the bench wakes WFI with a globally masked software interrupt. The
@@ -151,6 +153,11 @@ extern char irq_entry[];
 #define VAESZ_VS (OPV(0x29, 1, 8, 7, 2, 16) | 0x20u) /* vaesz.vs v16, v8 */
 #define VCLMUL_VV OPV(0x0c, 1, 8, 24, 2, 16)         /* vclmul.vv v16, v8, v24 */
 #define VSHA2(f) (OPV(f, 1, 8, 24, 2, 16) | 0x20u)
+#if ARCH_VLEN == 256
+#define SHA_LMUL VT_M1
+#else
+#define SHA_LMUL VT_M2
+#endif
 
 static unsigned long setvl(unsigned long avl, unsigned long vt)
 {
@@ -225,6 +232,8 @@ static void operation(unsigned c, unsigned long mie, unsigned long spins, struct
 
 static unsigned g_words;
 
+#include "arch.h"
+
 /* The dependent scalar read has no intervening vector CSR drain. */
 #define READ_AFTER(word, reg)                                                                      \
     __asm__ volatile(".word %1\n.insn r 0x57, 2, 0x21, %0, x0, " #reg                              \
@@ -285,7 +294,7 @@ __attribute__((noinline, used)) static unsigned long gated_fault(unsigned c)
 
 #define READ_SHA(word)                                                                             \
     do {                                                                                           \
-        if (c >= 6)                                                                                \
+        if (c >= 6 || SHA_LMUL == VT_M1)                                                           \
             READ_AFTER(word, x16);                                                                 \
         else                                                                                       \
             READ_AFTER(word, x17);                                                                 \
@@ -332,7 +341,7 @@ static void probe_younger_sweep(unsigned c, unsigned long vt)
             break;
     }
     uint64_t expected = c >= 6 ? (uint64_t) (int64_t) (int32_t) IMG(IMG_REFERENCE)[0]
-                               : IMG(IMG_REFERENCE)[g_words / 2];
+                               : IMG(IMG_REFERENCE)[SHA_LMUL == VT_M1 ? 0 : g_words / 2];
     VT_EQ(value, expected, "immediate scalar read of crypto result");
     for (unsigned distance = 0; distance <= 24; distance++) {
         load_registers();
@@ -465,8 +474,8 @@ static void run_case(unsigned c)
 {
     if (CRYPTO_IRQ_GATES_ONLY && c < 3)
         return;
-    const unsigned long vt =
-        c >= 2 && c < 6 ? VT_VTYPE(VT_E64, VT_M2, 0) : VT_VTYPE(VT_E32, VT_M2, 0);
+    const unsigned long vt = c >= 2 && c < 6 ? VT_VTYPE(VT_E64, c == 2 ? VT_M2 : SHA_LMUL, 0)
+                                             : VT_VTYPE(VT_E32, VT_M2, 0);
     const unsigned long avl = c >= 2 ? 4 : 8;
     const unsigned start = c == 1 ? 4 : 0;
     struct marks m;
@@ -490,6 +499,12 @@ static void run_case(unsigned c)
     store_registers(IMG_REFERENCE);
     const uint64_t busy = t1 - t0;
     VT_EQ(VT_CSR_READ(vstart), 0, "reference run clears vstart");
+#ifdef ARCH_VLEN
+    /* The timer and ECALL checks compare against this exact image. */
+    VT_EQ(VT_CSR_READ(vtype), ARCH_E64, "SHA-512 reference vtype");
+    VT_EQ(VT_CSR_READ(vl), 4, "SHA-512 reference vl");
+    arch_record(IMG_REFERENCE);
+#endif
     if (c < 2) {
         for (unsigned e = 0; e < g_words * 2; e++) {
             uint32_t initial = element32(IMG(IMG_STATE), e);
@@ -628,11 +643,16 @@ int main(void)
 {
     vt_enable_vector();
     g_words = (unsigned) (2 * vt_vlenb() / 8); /* 64-bit words in two registers */
+#ifdef ARCH_VLEN
+    arch_cases();
+#endif
     __asm__ volatile("csrw mscratch, %0" ::"r"(irq_save));
     __asm__ volatile("csrw mtvec, %0" ::"r"(irq_entry));
+#ifndef ARCH_VLEN
     uint64_t seed = 0x9e3779b97f4a7c15ull;
     for (unsigned w = 0; w < 3 * g_words; w++)
         IMG(IMAGES_BASE)[w + (w / g_words) * (16 - g_words)] = vt_rand(&seed);
+#endif
     MTIMECMP_HI = ~0u;
     __asm__ volatile("csrs mie, %0" ::"r"(1ul << 7));
     unsigned expected_exceptions = 0;
@@ -645,6 +665,9 @@ int main(void)
     }
     __asm__ volatile("csrc mie, %0" ::"r"(1ul << 7));
     VT_EQ(g_exceptions, expected_exceptions, "only the expected younger exceptions");
+#ifdef ARCH_VLEN
+    VT_EQ(vec_arch_signature.bodies, ARCH_RECORDS, "all profile results recorded");
+#endif
     vt_puts("interrupts before ");
     vt_dec(g_before);
     vt_puts(", at ");

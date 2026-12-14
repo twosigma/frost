@@ -354,10 +354,20 @@ def test_testrig_vector_matrix_and_replay_arguments() -> None:
 
 
 def test_vector_workflow(tmp_path: Path) -> None:
-    """Run the matrix-producing workflow step with push and manual inputs."""
+    """Run the matrix-producing workflow step for every event."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     events = workflow[True]
-    assert set(events) == {"push", "pull_request", "workflow_dispatch"}
+    assert set(events) == {"push", "pull_request", "workflow_dispatch", "workflow_call"}
+    assert events["workflow_call"]["inputs"]["campaign"] == {
+        "type": "string",
+        "required": True,
+    }
+    weekly = yaml.safe_load((ROOT / ".github/workflows/rvv-weekly.yml").read_text())
+    assert weekly[True] == {"schedule": [{"cron": "17 3 * * 6"}]}
+    assert weekly["jobs"]["vectors"] == {
+        "uses": "./.github/workflows/ci.yml",
+        "with": {"campaign": "complete"},
+    }
     inputs = events["workflow_dispatch"]["inputs"]
     assert inputs["campaign"]["options"] == ["rotation", "complete"]
     assert inputs["slice"]["type"] == "string"
@@ -406,6 +416,7 @@ def test_vector_workflow(tmp_path: Path) -> None:
         ("workflow_dispatch", "rotation", "0", "", default, "slice", ["0"]),
         ("workflow_dispatch", "rotation", "19", "", default, "slice", ["19"]),
         ("workflow_dispatch", "complete", "", "", default, "complete", []),
+        ("schedule", "complete", "", "", default, "complete", []),
     ]:
         output = tmp_path / "outputs"
         output.write_text("")
@@ -428,6 +439,11 @@ def test_vector_workflow(tmp_path: Path) -> None:
         key, data = output.read_text().strip().split("=", 1)
         assert key == "matrix"
         rows = json.loads(data)["include"]
+        if event == "pull_request":
+            assert [r for r in rows if r["mode"] == "crypto"] == [
+                {"vlen": v, "mode": "crypto", "part": "all"} for v in (512, 256, 128)
+            ]
+            rows = [r for r in rows if r["mode"] != "crypto"]
         assert {r["mode"] for r in rows} == {mode}
         plans = ci.COMPLETE_PLANS if mode == "complete" else ci.FORM_PLANS
         if mode == "slice":
@@ -604,6 +620,7 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
 @pytest.mark.parametrize(
     ("event", "inputs", "labels", "expected"),
     [
+        ("schedule", {"campaign": "complete"}, (), CAMPAIGN_JOBS),
         ("workflow_dispatch", {"campaign": "complete"}, (), CAMPAIGN_JOBS),
         (
             "workflow_dispatch",
@@ -668,7 +685,7 @@ def test_ci_job_scope(
     for key, spec in workflow[True]["workflow_dispatch"]["inputs"].items():
         value = (
             inputs.get(key, spec.get("default", ""))
-            if event == "workflow_dispatch"
+            if event in ("workflow_dispatch", "schedule")
             else ""
         )
         context[f"inputs.{key}"] = (
@@ -1127,6 +1144,12 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(ci, "COMPLETE_PLANS", {128: ci.ShardPlan(2, 297, 335)})
     monkeypatch.setattr(ci, "PROGRAMS_PER_WIDTH", 2)
     names = ["vadd_vv-7", "vsub_vx-2"]
+    profile = tmp_path / "complete.csv"
+    profile.write_text("vlen,name\n" + "".join(f"128,{name}\n" for name in names))
+    monkeypatch.setattr(ci, "COMPLETE_PROFILE", profile)
+    monkeypatch.setattr(ci, "FORM_PROFILE", profile)
+    monkeypatch.setattr(ci, "FORMS_PER_WIDTH", 2)
+    monkeypatch.setattr(ci, "EXTRA_FP_PER_WIDTH", 0)
     manifest = {
         "sources": rvv_simulator.native_source_identity(os.environ.copy()),
         "settings": rvv_simulator.VectorSimulator(
@@ -1140,7 +1163,7 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         row = {
             **result(name),
             "selection_sha256": suite.selection_sha256(names, 128),
-            "profile_sha256": hashlib.sha256(b"").hexdigest(),
+            "profile_sha256": hashlib.sha256(profile.read_bytes()).hexdigest(),
         }
         (shard / "results.jsonl").write_text(json.dumps(row) + "\n")
         (shard / "selected.txt").write_text(name + "\n")
@@ -1165,3 +1188,89 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     shard.rename(tmp_path / "missing")
     assert ci.collect(tmp_path, out) == 1
     assert "expected 2 shards, found 1" in (out / "summary.md").read_text()
+
+
+def test_weekly_split_union(tmp_path: Path) -> None:
+    """One scheduled invocation covers every (VLEN, split) exactly once."""
+    profile = (ROOT / ci.COMPLETE_PROFILE).read_bytes()
+    digest = hashlib.sha256(profile).hexdigest()
+    push_digest = hashlib.sha256((ROOT / ci.FORM_PROFILE).read_bytes()).hexdigest()
+    rows = ci.matrix("complete", 0, "")
+    seen: Counter[tuple[int, str]] = Counter()
+    for vlen in (128, 256, 512):
+        names = ci.profile_names(ci.COMPLETE_PROFILE, vlen)
+        push = ci.profile_names(ci.FORM_PROFILE, vlen)
+        assert sorted(push) == suite.one_per_form(sorted(names), vlen)
+        push_rows = [{"name": n, "profile_sha256": push_digest} for n in push]
+        assert ci.check_campaign(push_rows, vlen) == 0
+        weights = suite.shard_weights(tmp_path, sorted(names), vlen, profile)
+        runs: list[dict] = []
+        for row in rows:
+            if row["vlen"] != vlen:
+                continue
+            opts = ci.shard_options(row["mode"], row["part"])
+            assert opts[:3] == ["--shard-profile", str(ci.COMPLETE_PROFILE), "--shard"]
+            batch = suite.select_shard(weights, *suite.parse_shard(opts[3]))
+            assert batch
+            runs.extend({"name": n, "profile_sha256": digest} for n in batch)
+            seen.update((vlen, n) for n in batch)
+        assert ci.check_campaign(runs, vlen) == 1146
+        assert sum(suite.instruction_class(n) == "float" for n in push) == 97
+        # Substitute one omitted FP split while keeping the count and width.
+        victim = next(
+            row
+            for row in runs
+            if row["name"] not in push
+            and suite.instruction_class(row["name"]) == "float"
+        )
+        with pytest.raises(ValueError, match="wrong complete profile"):
+            ci.check_campaign(
+                [*runs[:-1], {**runs[-1], "profile_sha256": "a" * 64}], vlen
+            )
+        victim["name"] = "vfadd_vv-99999"
+        with pytest.raises(ValueError, match="pinned complete inventory"):
+            ci.check_campaign(runs, vlen)
+    assert len(rows) == 43 and len(seen) == 9051 and set(seen.values()) == {1}
+
+
+@suite.needs_suite
+@pytest.mark.parametrize("vlen", (128, 256, 512))
+def test_pr_crypto_bodies(tmp_path: Path, vlen: int) -> None:
+    """Generate and patch the fixed cases, including on crypto-free rotations."""
+    for index in range(ci.SLICES):
+        matrix = ci.matrix("rotation", index, "", crypto=True)
+        assert matrix[:3] == ci.matrix("rotation", index, "")
+        assert matrix[3:] == [
+            {"vlen": width, "mode": "crypto", "part": "all"}
+            for width in (512, 256, 128)
+        ]
+    one, pattern, regex = ci.shard_options("crypto", "all")
+    assert (one, pattern) == ("--one-per-form", "--pattern")
+    names, failures = suite.prepare(tmp_path, vlen, regex, None, 1, rtl=True, one=True)
+    assert not failures
+    assert {n.split("-")[0] for n in names} == {
+        "vaesem_vv",
+        "vsha2ms_vv",
+        "vsha2ch_vv",
+        "vsha2cl_vv",
+        "vghsh_vv",
+        "vgmul_vv",
+        "vclmul_vv",
+        "vror_vv",
+    }
+    stage = tmp_path / "stage2"
+    counts = ci.check_crypto_bodies(stage, names, vlen)
+    assert len(counts) == 8 and min(counts.values()) > 0
+    with pytest.raises(ValueError, match="crypto selection"):
+        ci.check_crypto_bodies(stage, names[1:], vlen)
+    source = stage / "vsha2ms_vv-0.S"
+    original = source.read_text()
+    for corrupted in (
+        re.sub(r"^li t0, \d+$", "li t0, 0", original, flags=re.M),
+        original.replace("TEST_CASE(", "# TEST_CASE("),
+        re.sub(r"^vsha2ms\.vv .+$", r"\g<0>, v0.t", original, flags=re.M),
+        original.replace("vsha2ms.vv", "vsha2cl.vv"),
+    ):
+        source.write_text(corrupted)
+        with pytest.raises(ValueError, match="no checked nonzero-VL body"):
+            ci.check_crypto_bodies(stage, names, vlen)

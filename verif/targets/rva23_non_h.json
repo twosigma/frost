@@ -2438,7 +2438,7 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Implementation evidence is not a conformance result.",
+      "note": "Functional execution evidence on the advertised vector configuration.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -2471,13 +2471,17 @@
           "verif/cocotb_tests/vector/test_vec_crypto_exec.py",
           "sw/apps/vec_crypto_exec_test/main.c",
           "verif/testrig/vector_zvbc_zvkned_zvkg.S",
-          "verif/testrig/vector_zvknhb.S"
+          "verif/testrig/vector_zvknhb.S",
+          "sw/apps/vec_crypto_irq_test/arch.h",
+          "verif/cocotb_tests/vector/arch_signature.py",
+          "sw/apps/vec_crypto_irq_test/main.c",
+          "verif/cocotb_tests/vector/crypto_irq_watch.py"
         ],
         "routes": [
           "T3",
           "T10"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "vec_arch_test_v256 requires AES, both SHA-2 widths and bit operations, GHASH and GMUL in one image. Whole-core Zvkt timing remains separate."
       }
     },
     {
@@ -3829,7 +3833,7 @@
       "category": "dependency",
       "profiles": [],
       "status": "implemented",
-      "note": "Included by V.",
+      "note": "Functional execution evidence on the advertised vector configuration.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -3845,22 +3849,29 @@
         "isa_tokens": [
           "zvkn"
         ],
-        "discovery": "Implied by V."
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "derived_from": [
-          "V"
+          "Zvkned",
+          "Zvknhb",
+          "Zvbb",
+          "Zvkt"
         ],
         "note": "No independent switch in Sail 0.16."
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/vector/test_vec_engine.py"
+          "verif/cocotb_tests/vector/test_vec_engine.py",
+          "sw/apps/vec_crypto_irq_test/arch.h",
+          "verif/cocotb_tests/vector/arch_signature.py",
+          "sw/apps/vec_crypto_irq_test/main.c",
+          "verif/cocotb_tests/vector/crypto_irq_watch.py"
         ],
         "routes": [
           "T3"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "vec_arch_test_v256 requires AES, both SHA-2 widths and bit operations in one image. Whole-core Zvkt timing remains separate."
       }
     },
     {
@@ -3868,7 +3879,7 @@
       "category": "dependency",
       "profiles": [],
       "status": "implemented",
-      "note": "Included by V.",
+      "note": "Functional execution evidence on the advertised vector configuration.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -3884,22 +3895,30 @@
         "isa_tokens": [
           "zvknc"
         ],
-        "discovery": "Implied by V."
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "derived_from": [
-          "V"
+          "Zvkned",
+          "Zvknhb",
+          "Zvbc",
+          "Zvbb",
+          "Zvkt"
         ],
         "note": "No independent switch in Sail 0.16."
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/vector/test_vec_engine.py"
+          "verif/cocotb_tests/vector/test_vec_engine.py",
+          "sw/apps/vec_crypto_irq_test/arch.h",
+          "verif/cocotb_tests/vector/arch_signature.py",
+          "sw/apps/vec_crypto_irq_test/main.c",
+          "verif/cocotb_tests/vector/crypto_irq_watch.py"
         ],
         "routes": [
           "T3"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "vec_arch_test_v256 requires AES, both SHA-2 widths and bit operations, CLMUL and CLMULH in one image. Whole-core Zvkt timing remains separate."
       }
     },
     {
@@ -3981,7 +4000,7 @@
       "category": "dependency",
       "profiles": [],
       "status": "implemented",
-      "note": "Included by V.",
+      "note": "Functional execution evidence on the advertised vector configuration.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -3997,7 +4016,7 @@
         "isa_tokens": [
           "zvknhb"
         ],
-        "discovery": "Implied by V."
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "path": "extensions.Zvknhb.supported",
@@ -4005,12 +4024,16 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/vector/test_vec_engine.py"
+          "verif/cocotb_tests/vector/test_vec_engine.py",
+          "sw/apps/vec_crypto_irq_test/arch.h",
+          "verif/cocotb_tests/vector/arch_signature.py",
+          "sw/apps/vec_crypto_irq_test/main.c",
+          "verif/cocotb_tests/vector/crypto_irq_watch.py"
         ],
         "routes": [
           "T3"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "vec_arch_test_v256 checks SHA-256 and SHA-512, with SHA-512 m1 interrupt, trap and restart controls. vec_arch_test_v128 is a separate m2 companion. The pinned ACT e64 bodies all skip at VLEN 128."
       }
     },
     {
@@ -4018,7 +4041,7 @@
       "category": "dependency",
       "profiles": [],
       "status": "implemented",
-      "note": "Included by V.",
+      "note": "Minimum VLEN 128 bits on the advertised 256-bit configuration.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -4034,7 +4057,7 @@
         "isa_tokens": [
           "zvl128b"
         ],
-        "discovery": "Implied by V."
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "derived_from": [
@@ -4044,12 +4067,14 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/vector/test_vec_engine.py"
+          "verif/cocotb_tests/vector/test_vec_engine.py",
+          "sw/apps/vec_crypto_irq_test/arch.h",
+          "verif/cocotb_tests/vector/arch_signature.py"
         ],
         "routes": [
           "T3"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "vec_arch_test_v256 checks misa.V, vlenb and LMUL=1 capacities against the 128-bit minimum. Smaller-width failures are checker fixtures."
       }
     },
     {
@@ -4057,7 +4082,7 @@
       "category": "dependency",
       "profiles": [],
       "status": "implemented",
-      "note": "Included by V.",
+      "note": "Minimum VLEN 256 bits on the advertised 256-bit configuration.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -4073,7 +4098,7 @@
         "isa_tokens": [
           "zvl256b"
         ],
-        "discovery": "Implied by V."
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "derived_from": [
@@ -4083,12 +4108,14 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/vector/test_vec_engine.py"
+          "verif/cocotb_tests/vector/test_vec_engine.py",
+          "sw/apps/vec_crypto_irq_test/arch.h",
+          "verif/cocotb_tests/vector/arch_signature.py"
         ],
         "routes": [
           "T3"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "vec_arch_test_v256 checks misa.V, vlenb and LMUL=1 capacities against the 256-bit minimum. Smaller-width failures are checker fixtures."
       }
     },
     {
@@ -4096,7 +4123,7 @@
       "category": "dependency",
       "profiles": [],
       "status": "implemented",
-      "note": "Included by V.",
+      "note": "Minimum VLEN 32 bits on the advertised 256-bit configuration.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -4112,7 +4139,7 @@
         "isa_tokens": [
           "zvl32b"
         ],
-        "discovery": "Implied by V."
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "derived_from": [
@@ -4122,12 +4149,14 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/vector/test_vec_engine.py"
+          "verif/cocotb_tests/vector/test_vec_engine.py",
+          "sw/apps/vec_crypto_irq_test/arch.h",
+          "verif/cocotb_tests/vector/arch_signature.py"
         ],
         "routes": [
           "T3"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "vec_arch_test_v256 checks misa.V, vlenb and LMUL=1 capacities against the 32-bit minimum. Smaller-width failures are checker fixtures."
       }
     },
     {
@@ -4135,7 +4164,7 @@
       "category": "dependency",
       "profiles": [],
       "status": "implemented",
-      "note": "Included by V.",
+      "note": "Minimum VLEN 64 bits on the advertised 256-bit configuration.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -4151,7 +4180,7 @@
         "isa_tokens": [
           "zvl64b"
         ],
-        "discovery": "Implied by V."
+        "discovery": "riscv,isa and riscv,isa-extensions"
       },
       "sail": {
         "derived_from": [
@@ -4161,12 +4190,14 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/vector/test_vec_engine.py"
+          "verif/cocotb_tests/vector/test_vec_engine.py",
+          "sw/apps/vec_crypto_irq_test/arch.h",
+          "verif/cocotb_tests/vector/arch_signature.py"
         ],
         "routes": [
           "T3"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "vec_arch_test_v256 checks misa.V, vlenb and LMUL=1 capacities against the 64-bit minimum. Smaller-width failures are checker fixtures."
       }
     },
     {

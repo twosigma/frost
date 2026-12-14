@@ -427,10 +427,11 @@ much larger coverage artifacts. The manual run's job limits allow for the
 extra simulation and artifact handling time. See the
 [coverage guide](tests/README.md#coverage).
 
-Every started main push checks a vector program for each instruction form,
-and pull requests labeled `run-ci` and regular manual runs check a slice.
-A manual vector run can replay a chosen slice or run the complete campaign,
-as described in the [test guide](tests/README.md#generated-vector-programs-in-ci).
+Every started main push checks a vector program for each instruction form.
+Pull requests labeled `run-ci` check a slice plus fixed crypto cases at
+each width. Regular manual runs check a slice. The complete campaign runs
+weekly. A manual vector run can replay a chosen slice or run the complete
+campaign, as described in the [test guide](tests/README.md#generated-vector-programs-in-ci).
 
 ### Building Software
 
