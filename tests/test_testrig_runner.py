@@ -30,7 +30,7 @@ GENERATORS = ("atomics", "crypto", "zcb", "fp-ext", "mmu", "cmo", "vector", "svi
 def test_frost_misa_matches_sail_configuration(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, vlen: int | None
 ) -> None:
-    """The launched FROST model advertises V exactly when its Sail overlay does."""
+    """TestRIG omits profiling (X) and advertises V exactly when Sail does."""
     observed = []
 
     def from_config(config: Any) -> SimpleNamespace:
@@ -61,6 +61,7 @@ def test_frost_misa_matches_sail_configuration(
     assert runner._expected_misa_v() == int(
         sail["extensions"]["V"]["support_level"] == "Full"
     )
+    assert runner.setup_environment()["FROST_EXPECT_MISA_X"] == "0"
 
 
 @pytest.fixture

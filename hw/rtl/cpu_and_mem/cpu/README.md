@@ -678,6 +678,8 @@ On Sv39 issue the data MMU compares the address base and offset with all
 carry required at every bit. Adjacent carry checks run in parallel, with
 one shared carry into each field. The leaf level selects which fields must
 match. The lowest matching slot has the same priority as the S1 lookup.
+On Xilinx the two matches in each pair select the clean and device verdicts
+in one LUT each. The IO bit follows the PPN in parallel with these checks.
 
 A clean, uniform hit enters S2 directly if the skid is empty and S1 is
 empty or killed. Its PPN comes from the winning entry, with VPN offset
@@ -822,12 +824,15 @@ access or a PMA leaf there faults as before); an NC or IO leaf over it is a
 device page in the DTLB's per-entry checks and the walk-response checks, so
 the DMMU classifies the op MMIO, the load queue's PMA check accepts the window
 for MMIO entries. NC/IO loads over the DDR alias or low BRAM issue at the
-ROB head and bypass L0, L1D and store forwarding. The router selects
-parking, committed-store draining and interrupt shielding by the physical
-device quadrant, so these memory loads do not wait for committed stores to
-drain. An interrupt or debug halt can flush an accepted load and cause it
-to perform another read after resumption. All such targets are idempotent
-memory. Both scalar queues hold NC/IO accesses behind every older live vector memory
+ROB head and bypass L0, L1D and store forwarding. IO is non-idempotent
+even when backed by RAM. The DMMU selects the IO bit with the translated
+PPN, including on a direct DTLB hit. The LQ carries that bit in the read
+kind. The router parks IO loads until older committed stores drain and
+the [interrupt shield](tomasulo/load_queue/README.md#device-read-interrupt-shield)
+is active. An interrupt or debug halt can cancel a parked request before
+acceptance. After acceptance, the trap unit waits for the IO load to retire.
+NC memory reads can issue immediately and replay on return from a trap or
+debug halt. Both scalar queues hold NC/IO accesses behind every older live vector memory
 owner, including a cached backing range with a different PPN. Younger vector
 entries do not hold an older scalar access.
 Alias stores retire after their bus response; NC/IO low-BRAM stores
@@ -926,6 +931,11 @@ as the engine, so neither dispatch slot allocates in that terminal state.
 `hw/rtl/lib/line_align.sv` moves the access between register order and the two
 sectors.
 
+The `ma_engine` test `test_hart_stop_masks_upper_write_error` records a
+known exception to local error reporting. If the hart stops on the same
+edge as a failed upper write response, the engine stays terminal but its
+`o_fatal_error` flag remains clear.
+
 A fatal stop holds dispatch, issue, commit, the front end, interrupt entry,
 and debug halt in every configuration, with or without the misaligned-access
 engine.
@@ -965,15 +975,49 @@ including exact major-interrupt selection in `mtopi` and `stopi`, read-only
 zero major priorities and `mvien`, and `mvip` aliases of software pending
 bits. The Sscofpmf local counter-overflow interrupt (13) has the lowest
 default priority in both; `mvip` bit 13 reads zero because `mvien` bit 13
-does. Interrupt takes recheck the selected source's current pending bit,
-local enable and delegation, so a `mip` or `sip` clear already in the CSR
-commit path cancels a stale registered request. A registered post-CSR window
-also refreshes interrupt cause and vector selection before a take, so a write
-enabling a higher-priority source cannot enter under the old priority. The
-window retains the interrupt's commit hold, including when committed stores
-are already drained. It does not stall ordinary CSR retirement, exceptions,
-debug entry or xRET. The ROB samples
-indirect-access legality at allocation. Serialized
+does. The trap unit samples the locally enabled sources for each target
+and registers one source, cause and vector offset per target. On the take
+edge it rechecks that source's pending bit, enable and delegation. The
+live check can cancel the take. Only the registered choice supplies the
+cause and vector offset.
+
+If the armed choice withdraws while another sampled source survives,
+commit stays held and no head exception or xRET enters. The trap unit
+registers the highest-priority survivor for the next cycle. Each further
+withdrawal costs one cycle and removes at least one source from the same
+set. A returning level cannot starve a steady request by rejoining that
+set. If the set empties, only sources present in both the latest sample
+and the current levels can continue the retry. Debug requests retain
+priority, and the AMO and device-read shields still allow retirement.
+
+The M priority block is sampled alongside the sources. An M request
+already sampled blocks an armed S interrupt even while M arms. When the
+last M source falls, S waits one cycle for the block to clear. If MTIP
+first rises on the edge that would take an armed delegated STI over a
+head ECALL, STI enters. MTIP participates at the next interrupt decision.
+
+Progress assumes level-sensitive sources. If different M sources pulse
+on alternate cycles with no overlap, every sample blocks S but no M
+source survives to its take edge. That pattern can hold an armed S
+interrupt until one M level persists or a sample has no M request.
+
+The cycle after a CSR write refreshes that sample before any M or S
+interrupt can enter. At CSR commit the core registers a dispatch hold
+for the refresh if any source is pending. A level can first rise during
+the refresh, even after an unrelated CSR. To cover that case the core
+also reserves the cycle when a local enable is set or the CSR writes
+`mie` or `sie`, provided the hart is below M or `mstatus.MIE` is set.
+Status writes already cause a full flush. This keeps a younger atomic
+operation from acquiring its interrupt shield ahead of the interrupt.
+
+The trap unit checks the updated state during the refresh, including new
+arrivals. Only its drain request extends the hold through arming and store
+drain. Without that request the reservation costs at most one dispatch
+cycle, overlapping register writeback when the CSR has a destination.
+The refresh leaves the CSR's own retirement and the exception, debug and
+xRET take paths unchanged.
+
+The ROB samples indirect-access legality at allocation. Serialized
 select writes prevent a younger access from using stale legality. The files
 report `*topei` and their lines from their registers a cycle late. CSR commits
 never come in consecutive cycles, which a simulation assertion checks, so
@@ -2047,7 +2091,8 @@ the resolved target of a taken branch or jump. Slot 2 must sit at slot 1's
 next PC. A trap, interrupt or Debug Mode entry must save that next PC, and an
 xRET must sit at it. The trap or xRET target then becomes the next PC, and
 reset restarts the check. Two takes save a different PC: an interrupt or halt
-request taken while a legal WFI waits at the head saves the PC past the WFI,
+request taken while a legal WFI waits at the head saves the PC past the WFI
+(a second WFI held behind the woken WFI has yet to execute),
 and a fault of the misaligned-access engine saves the PC of the instruction
 its assist took. The check tracks both cases itself rather than reading the
 core's own state for them. A Debug Mode go discards its saved PC and is not
