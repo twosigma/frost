@@ -25,11 +25,11 @@
  *          loader write (the debug module's park / abstract / progbuf words).
  *   MIRROR {word address}: the data copy already holds the word (a store in
  *          Debug Mode landed it); read it back through the data copy's port
- *          A and write it into the instruction copy only. Never write the
- *          data copy from a mirror: a younger store could already have
- *          changed the word and a stale write-back would revert it. Reading
- *          the whole word also makes partial stores (a halfword c.ebreak
- *          breakpoint) exact.
+ *          A and write it into the instruction copy only. Port A samples a
+ *          64-bit row, so soc_top keeps younger stores off port B until
+ *          completion, even for writes to the sibling word. Selecting the
+ *          addressed 32 bits of that row preserves the untouched bytes of
+ *          partial stores such as a halfword c.ebreak breakpoint.
  *
  * A one-entry stage registers each accepted request before the FIFO, so the
  * FIFO's write port starts at flip-flops. Accepted requests increment the

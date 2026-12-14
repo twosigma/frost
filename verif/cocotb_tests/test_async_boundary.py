@@ -172,6 +172,21 @@ async def _soc_draining(dut: Any) -> None:
     assert writes == [(0x100, 0x1122_3344)]
     assert not int(dut.slice_all_done.value) or int(dut.mirror_hold_valid_q.value)
 
+    async def check_younger_aw() -> None:
+        # Sample the CPU-side handshake before the driver drops AWVALID.
+        while True:
+            await RisingEdge(dut.i_cpu_clk)
+            if int(dut.i_axi_awvalid.value) and int(dut.o_axi_awready.value):
+                assert int(dut.i_axi_awaddr.value) == 0x108
+                assert int(dut.i_axi_awid.value) == 34
+                assert int(dut.i_debug_mode.value)
+                assert int(dut.i_instr_mem_en.value) and not int(
+                    dut.slice_all_done.value
+                )
+                assert writes == [(0x100, 0x1122_3344)]
+                return
+
+    aw_watch = cocotb.start_soon(check_younger_aw())
     younger = cocotb.start_soon(
         _write(
             dut,
@@ -191,6 +206,8 @@ async def _soc_draining(dut: Any) -> None:
         )
         assert len(writes) == 1
     await FallingEdge(dut.i_clk)
+    assert aw_watch.done(), "0x108 was not accepted during the second-half stall"
+    await aw_watch
     dut.i_instr_mem_en.value = 0
 
     local_resp_seen: list[tuple[int, bool, bool]] = []
@@ -257,11 +274,19 @@ async def _soc_draining(dut: Any) -> None:
     await with_timeout(pending_mirror(), 5, "us")
     dut.i_rst.value = 1
     await _response(dut, 2)
-    monitor.cancel()
+    assert writes == [(0x120, 0x7654_3210)]
     dut.i_instr_mem_en.value = 0
     dut.i_debug_mode.value = 0
     dut.i_rst.value = 0
     await Timer(250, unit="ns")
+    # Keep watching through a fresh, drained mirror. The cancelled upper
+    # word at 0x124 must never reach IMEM, even after the port reopens.
+    await _write(dut, 0x128, True, data=0x89AB_CDEF, transaction_id=35)
+    await _response(dut, 0, transaction_id=35)
+    await ClockCycles(dut.i_clk_div4, 4)
+    assert int(dut.slice_all_done.value) and not int(dut.mirror_hold_valid_q.value)
+    assert writes == [(0x120, 0x7654_3210), (0x128, 0x89AB_CDEF)]
+    monitor.cancel()
 
     # A presented MSI write belongs to the reset epoch and must drain.
     await _write(dut, 0x48000000, False, data=5)

@@ -396,7 +396,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_top",
         app_name="hello_world",
         include_in_pytest=False,
-        description="CPU-only reset drains MSI and interrupted debug writes",
+        description="Reset drains MSI and cancels interrupted debug mirrors under backpressure",
         verilator_extra_args=(
             "-GASYNC_CPU_CLOCK=1",
             "-GENABLE_CACHED_TIER=1",
@@ -2726,18 +2726,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "Program-buffer BRAM and cached patches, delayed mirror and fence completion"
+            "Program-buffer BRAM and cached patches, mirror pressure, FENCE.I, "
+            "sibling stores and a core reset between AW and W acceptance"
         ),
     ),
     "debug_fence_async": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_fence",
         hdl_toplevel_module="frost",
         app_name="debug_target",
+        description=(
+            "BRAM and cached patches, mirror pressure and sibling stores across asynchronous clocks"
+        ),
         include_in_pytest=False,
         extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
-        description=(
-            "Program-buffer BRAM and cached patches across asynchronous clocks"
-        ),
     ),
     "debug_progbuf_btb_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_progbuf_btb",
@@ -6783,14 +6784,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "soc_axil": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_axil",
         hdl_toplevel_module="soc_top",
-        description="SoC register mapping, empty FIFO reads, CPU backpressure and alias recovery after an accepted-transfer reset",
+        description=(
+            "SoC register mapping, empty FIFO reads, CPU backpressure, alias recovery "
+            "after an accepted-transfer reset and Debug-Mode BRAM mirroring across AW stalls and core reset"
+        ),
         verilator_extra_args=("-GENABLE_CACHED_TIER=1", "-GUSE_BEHAVIORAL_DDR=0"),
     ),
     **{
         f"soc_axil_async_{period}": CocotbRunConfig(
             python_test_module="cocotb_tests.axi.test_soc_axil",
             hdl_toplevel_module="soc_top",
-            description="AXI4-Lite registers and accepted alias-transfer reset recovery across the asynchronous CPU memory boundary",
+            description=(
+                "AXI4-Lite registers, accepted alias-transfer reset recovery and "
+                "Debug-Mode BRAM mirroring across core reset with an asynchronous CPU clock"
+            ),
             verilator_extra_args=(
                 "-GENABLE_CACHED_TIER=1",
                 "-GUSE_BEHAVIORAL_DDR=0",

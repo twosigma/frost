@@ -315,6 +315,8 @@ module soc_axi_slave #(
     end
   end
   if (LOCAL_USER_ENABLE) begin : gen_local_user
+    // Match the address bypass and slot exactly. AW can complete while a
+    // read owns the local port, long before the matching W is accepted.
     logic [USER_BITS-1:0] aw_user_q;
     always_ff @(posedge i_clk)
       if (!i_axi_rst && i_axi_awvalid && o_axi_awready)

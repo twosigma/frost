@@ -400,12 +400,13 @@ parks again and completes the command.
 `debug_slice_writer` writes the module's words into the slice through the
 BRAM programming port. It also mirrors Debug-Mode stores to the low BRAM's
 code region into the instruction copy, so software breakpoints and debugger
-writes to BRAM code are fetched. FENCE.I waits for the mirror completion
-before invalidating fetch state. With asynchronous CPU and SoC clocks, the
-store response waits for the mirror, so the committed-store drain supplies
-that ordering. For code in DDR, OpenOCD executes `fence.i`; refills obtain
-the patch through the home probe. Debug CSRs and `dret` are illegal outside Debug
-Mode.
+writes to BRAM code are fetched. In both clock configurations, `soc_top`
+captures Debug Mode with the write address and keeps it across core reset.
+The local store response waits for the mirror to finish. This keeps younger
+stores away from the writer's BRAM read and orders the mirror before
+FENCE.I through the committed-store drain. For code in DDR, OpenOCD executes
+`fence.i` and refills obtain the patch through the home probe. Debug CSRs
+and `dret` are illegal outside Debug Mode.
 
 For OpenOCD, GDB, and VS Code use, see the
 [FPGA guide](../../fpga/README.md#vs-code-debugging).
