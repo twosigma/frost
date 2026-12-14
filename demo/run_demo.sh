@@ -32,6 +32,8 @@ Usage: docker run --rm -it -e COLORTERM frost-demo:local [options]
 Runs FROST's SystemVerilog CPU and SoC RTL in Verilator, clock cycle by clock
 cycle: a ray tracer that draws its picture as the simulated CPU computes it,
 then CoreMark, then a table of what the core did. A few minutes.
+The presenter checks the received picture even when it cannot draw it.
+The simulator must report final activity for both measured regions.
 
 Options:
   --quick                 The small picture (about a minute)

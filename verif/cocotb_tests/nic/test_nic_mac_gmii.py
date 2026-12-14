@@ -22,6 +22,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import LogicObject
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer, with_timeout
+from cocotb.utils import get_sim_time
 
 
 def _wire_frame(payload: bytes) -> bytes:
@@ -36,6 +37,7 @@ class GmiiPeer:
         """Bind the MAC boundary and initialize the packet queues."""
         self.dut = dut
         self.period = 1
+        self.rx_beats = 0
         # The PCS status_vector, driven on i_pcs_status (a level in i_rx_clk).
         self.status = 0
         self.symbols: deque[int] = deque()
@@ -50,6 +52,8 @@ class GmiiPeer:
             await FallingEdge(self.dut.i_rx_clk)
             enabled = cycle % self.period == 0
             symbol = self.symbols.popleft() if enabled and self.symbols else 0
+            if enabled:
+                self.dut.i_rx_signal_ok.value = int(not (symbol & 0x400))
             self.dut.i_gmii_rx_clk_en.value = int(enabled)
             self.dut.i_gmii_rxd.value = symbol & 0xFF
             self.dut.i_gmii_rx_dv.value = (symbol >> 8) & 1
@@ -77,6 +81,7 @@ class GmiiPeer:
             self.dut.m_axis_rx_tready.value = int(ready)
             await RisingEdge(self.dut.i_clk)
             if ready and int(self.dut.m_axis_rx_tvalid.value):
+                self.rx_beats += 1
                 nbytes = int(self.dut.m_axis_rx_tkeep.value).bit_count()
                 data = int(self.dut.m_axis_rx_tdata.value).to_bytes(8, "little")
                 frame.extend(data[:nbytes])
@@ -136,9 +141,7 @@ async def _restart_and_wait_ready(dut: Any) -> None:
     raise AssertionError("MAC domains did not reach ready after restart")
 
 
-@cocotb.test()
-async def gmii_frames_and_errors(dut: Any) -> None:
-    """Check each termination lane, jumbo frames, rate enables and error recovery."""
+async def _start_peer(dut: Any) -> GmiiPeer:
     for name, value in {
         "i_rst": 1,
         "i_soft_rst": 0,
@@ -180,6 +183,13 @@ async def gmii_frames_and_errors(dut: Any) -> None:
     cocotb.start_soon(peer.collect())
     await ClockCycles(dut.i_clk, 40)
 
+    return peer
+
+
+@cocotb.test()
+async def gmii_frames_and_errors(dut: Any) -> None:
+    """Check each termination lane, jumbo frames, rate enables and error recovery."""
+    peer = await _start_peer(dut)
     cases = [(1, length) for length in (14, *range(60, 68), 1514, 9014)]
     cases.extend([(10, 61), (100, 67)])
     for period, length in cases:
@@ -216,3 +226,74 @@ async def strict_pre_delimiter_matrix(dut: Any) -> None:
     from cocotb_tests.nic.test_nic_rx_preamble_er import _check_preamble_matrix
 
     await _check_preamble_matrix(dut, tolerant=False)
+
+
+@cocotb.test(timeout_time=1, timeout_unit="ms")
+@cocotb.parametrize(period=[1, 10, 100], case=["control", "successor", "restart"])
+async def gmii_signal_loss_mid_frame(dut: Any, period: int, case: str) -> None:
+    """Drop signal alone after three complete data words and three more bytes."""
+    peer = await _start_peer(dut)
+    peer.period = period
+    mac = dut.u_mac_rx
+    idle = int(mac.free_words.value)
+    first = bytes(range(200))
+    good = b"next" + bytes(range(60))
+    wire = _wire_frame(first)
+    cut = 8 + 3 * 8 + 3
+    if case == "control":
+        peer.inject(wire)
+        peer.symbols.extend([0] * 4)  # Match the 16 idle bytes after loss.
+    else:
+        peer.symbols.extend(0x100 | byte for byte in wire[:cut])
+        # Keep DV asserted and ER clear for the 64 missing signal samples.
+        peer.symbols.extend(0x500 | byte for byte in wire[cut : cut + 64])
+        peer.symbols.extend([0] * 16)
+    if case != "restart":
+        peer.inject(_wire_frame(good))
+
+    starts, bad = [], []
+    lost = 0
+    drained = 0
+    while peer.symbols or drained < 64:
+        await RisingEdge(dut.i_rx_clk)
+        if not peer.symbols:
+            drained += 1
+        if int(dut.i_gmii_rx_clk_en.value) and not int(dut.i_rx_signal_ok.value):
+            assert int(dut.i_gmii_rx_dv.value) and not int(dut.i_gmii_rx_er.value)
+            if not lost:
+                assert int(dut.gmii_rx_lane_q.value) == 3
+                assert int(mac.free_words.value) == idle - 3
+            lost += 1
+        if (
+            int(dut.xgmii_rx_en_q.value)
+            and int(dut.xgmii_rx_ctrl_q.value) == 1
+            and int(dut.xgmii_rx_data_q.value) & 255 == 0xFB
+        ):
+            starts.append(get_sim_time("ns"))
+        if int(dut.rx_bad_frame.value):
+            bad.append(get_sim_time("ns"))
+    assert lost == (0 if case == "control" else 64)
+    assert len(starts) == (1 if case == "restart" else 2)
+    dut._log.info(
+        "period=%d %s lost=%d /S/ ns=%s bad ns=%s", period, case, lost, starts, bad
+    )
+    if case == "restart":
+        assert not peer.rx_beats and not int(dut.m_axis_rx_tvalid.value)
+        await FallingEdge(dut.i_clk)
+        dut.i_rx_clk_ok.value = 0
+        await ClockCycles(dut.i_clk, 64)
+        assert int(dut.o_ready.value) == 1 and int(dut.rx_rst.value)
+        dut.i_rx_clk_ok.value = 1
+        await ClockCycles(dut.i_clk, 128)
+        assert int(dut.o_ready.value) == 3
+
+    expected = {"control": [first, good], "successor": [good], "restart": []}[case]
+    assert list(peer.received) == expected
+    assert peer.rx_beats == sum(len(frame) // 8 for frame in expected)
+    assert int(mac.free_words.value) == int(mac.rollback_free_words.value) == idle
+    assert int(mac.descriptor_count.value) == 0
+    totals = int(dut.o_totals.value)
+    for index in (0, 1, 2, 6, 7):  # overflow, bad frame, FCS, preamble drop, ER
+        count = (totals >> (64 * index)) & ((1 << 64) - 1)
+        assert count == (len(bad) if index == 1 else 0), (index, count)
+    assert len(bad) == int(case == "successor")
