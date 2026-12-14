@@ -180,6 +180,9 @@ default engine did not finish the full-line task's last frame in 180 minutes).
 `coh_l1d_zero_bmc` and `coh_l1d_withdraw_full_bmc` optimize the combinational
 AIG with `dc2` before Glucose. The five grant BMCs apply `dc2` before CaDiCaL. This
 preserves the transition relation, inputs, assumptions, assertions and depth.
+The full-line withdrawal check retained 242 assertions and took 6,298.649 seconds
+through the pinned-image runner. Its single-worker shard plans that time plus
+600 seconds of setup within a 255-minute allowance.
 The three grant families (`coh_l1d_control_grants_*`) and the zero-line tasks
 run across the parallel `test-formal` matrix in
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), where every job's

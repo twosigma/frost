@@ -1776,11 +1776,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 245
             pytest_filter: "(coherence_store_boundary and bmc_amo_other and not (fatal or home or c2b)) or (coherence_store_boundary_bmc_four_value_2)"
-          - shard: Coherence L1D heavy 3a
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 255
-            pytest_filter: "(coh_l1d_withdraw_full_bmc)"
           - shard: Load queue
             workers: 1
             budget_convention: measured
@@ -1791,6 +1786,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 290
             pytest_filter: "(coherence_store_boundary and bmc_amo_other_home_id)"
+          - shard: Coherence L1D heavy 3a
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 255
+            pytest_filter: "(coh_l1d_withdraw_full_bmc)"
           - shard: Store boundary 1a overflow
             workers: 1
             budget_convention: measured
