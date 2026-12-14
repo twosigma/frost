@@ -30,6 +30,8 @@
  *   - Bare PMA access faults, Sv39 translation (MPRV S/U, SUM, out-of-range
  *     PPN access fault, straddling faults, and Case-C partial Page-0 execution
  *     with demand-paging vstart resumption).
+ *   - At VLEN 256, Bare zero stride, narrow index extension and segment faults
+ *     at the end of low BRAM.
  *   - Speculative wrong-path squashes, misaligned scalar interleaving, and
  *     CLINT timer interrupts at varying phases.
  */
@@ -1584,6 +1586,88 @@ static void test_speculation_misaligned_and_irqs(void)
     g_checks++;
 }
 
+static void seed_bare_index(unsigned long sew, unsigned long index, uint64_t expected)
+{
+    setvl(1, sew << 3);
+    __asm__ volatile(".insn r 0x57, 6, 0x21, x4, %0, x0" : : "r"(index) : "memory"); /* vmv.s.x */
+    setvl(1, 3ul << 3);                                                              /* e64, m1 */
+    __asm__ volatile(".insn r 0x57, 6, 0x21, x8, %0, x0" : : "r"(~expected) : "memory");
+}
+
+static void check_bare_index(const char *what, unsigned long epc, uint64_t expected)
+{
+    check(g_cause == ~0ul, what, g_tval, g_cause, ~0ul);
+    wr_vstart(0);
+    store_v8_group(vrf_io);
+    uint64_t actual = *(const volatile uint64_t *) vrf_io;
+    check(actual == expected, what, epc, actual, expected);
+}
+
+static void check_bare_segment_fault(const char *what,
+                                     unsigned long epc,
+                                     unsigned long cause,
+                                     unsigned long tval)
+{
+    int ok = g_cause == cause && g_epc == epc && g_tval == tval && g_vstart_trap == 0;
+    if (!ok)
+        uart_printf("  trap cause=%lx epc=%lx tval=%lx vstart=%lx, expected epc=%lx tval=%lx\n",
+                    g_cause,
+                    g_epc,
+                    g_tval,
+                    g_vstart_trap,
+                    epc,
+                    tval);
+    check(ok, what, tval, g_cause, cause);
+    wr_vstart(0);
+}
+
+static void test_bare_address_edges(void)
+{
+    volatile uint32_t *const zero_stride_addr = (volatile uint32_t *) 0x3cul;
+    const uint32_t zero_stride_value = 0x376eb209u;
+    uint32_t saved_word = *zero_stride_addr;
+    *zero_stride_addr = zero_stride_value;
+    seed_v8_group(0x38);
+    setvl(4, 2ul << 3);                                                   /* e32, m1 */
+    RUN_TRAP_INSN(".insn r 0x07, 6, 0x05, x8, %1, x0", zero_stride_addr); /* vlse32 */
+    check(g_cause == ~0ul, "Bare vlse32 x0 completes", g_tval, g_cause, ~0ul);
+    wr_vstart(0);
+    store_v8_group(vrf_io);
+    for (unsigned i = 0; i < 4; i++) {
+        uint32_t actual = ((const volatile uint32_t *) vrf_io)[i];
+        check(actual == zero_stride_value, "Bare vlse32 x0 element", i, actual, zero_stride_value);
+    }
+    *zero_stride_addr = saved_word;
+
+    /* Give 0x180 a different value from the sign-extended address 0x80. */
+    volatile uint64_t *const index8_addr = (volatile uint64_t *) 0x180ul;
+    uint64_t saved_index8 = *index8_addr;
+    uint64_t expected = ~*(const volatile uint64_t *) 0x80ul;
+    *index8_addr = expected;
+    seed_bare_index(0, 0x80, expected);
+    unsigned long epc = RUN_TRAP_INSN(".insn r 0x07, 0, 0x03, x8, %1, x4", 0x100ul);
+    check_bare_index("Bare vluxei8 zero-extends 0x80", epc, expected);
+    *index8_addr = saved_index8;
+
+    expected = *(const volatile uint64_t *) 0x8100ul;
+    seed_bare_index(1, 0x8000, expected);
+    epc = RUN_TRAP_INSN(".insn r 0x07, 5, 0x03, x8, %1, x4", 0x100ul);
+    check_bare_index("Bare vluxei16 zero-extends 0x8000", epc, expected);
+
+    /* This address may be in the DDR program image. Use its scalar value. */
+    expected = *(const volatile uint64_t *) 0x80000100ul;
+    seed_bare_index(2, 0x80000000ul, expected);
+    epc = RUN_TRAP_INSN(".insn r 0x07, 6, 0x07, x8, %1, x4", 0x100ul);
+    check_bare_index("Bare vloxei32 zero-extends 0x80000000", epc, expected);
+
+    setvl(1, 2ul << 3);                                                  /* e32, m1 */
+    epc = RUN_TRAP_INSN(".insn r 0x07, 6, 0x31, x8, %1, x0", 0x3fff8ul); /* vlseg4e32 */
+    check_bare_segment_fault(
+        "Bare vlseg4e32 crosses the BRAM hole", epc, CAUSE_LOAD_ACCESS, 0x40000ul);
+    epc = RUN_TRAP_INSN(".insn r 0x07, 6, 0x31, x8, %1, x0", 0x3fffaul);
+    check_bare_segment_fault("Bare vlseg4e32 is misaligned", epc, CAUSE_LOAD_MISALIGN, 0x3fffaul);
+}
+
 int main(void)
 {
     csr_write(mscratch, 0);
@@ -1610,6 +1694,10 @@ int main(void)
     uart_printf("  [6] pma/sv39 ok\n");
     test_speculation_misaligned_and_irqs();
     uart_printf("  [7] spec/mis/irq ok\n");
+    if (g_vlen == 256ul) {
+        test_bare_address_edges();
+        uart_printf("  [8] Bare address edges checked\n");
+    }
 
     uart_printf("%d checks\n", g_checks);
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");

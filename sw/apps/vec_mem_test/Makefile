@@ -14,5 +14,6 @@
 
 # Directed test: unit-stride, whole-register and mask vector loads and stores
 # across VLEN 128/256/512, scalar-vector ordering, Zicbom/Zicboz, Sv39, and interrupts.
+# VLEN 256 also checks Bare address edges for strided, indexed and segment loads.
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk

@@ -13,4 +13,14 @@
 #    limitations under the License.
 
 SRC_C := ../../lib/src/uart.c main.c
+# Optional DDR companion runs before the unchanged profile program.
+ifeq ($(FROST_PRIV_STATE),1)
+MEM_CONFIG ?= ddr
+ifneq ($(MEM_CONFIG),ddr)
+$(error FROST_PRIV_STATE requires MEM_CONFIG=ddr)
+endif
+SRC_C += priv_state.c
+EXTRA_LDFLAGS += -Wl,--wrap=main
+endif
+
 include ../../common/common.mk

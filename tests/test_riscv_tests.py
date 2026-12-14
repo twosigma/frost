@@ -16,37 +16,49 @@
 
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
+ISA tests report the terminal TESTNUM and a UART verdict. The runner checks
+the pinned source inventory and the final case of each FP test. Makefile.bench
+stages local drivers for the warmup and result checks.
+
 The X3 DDR p Svnapot adapter checks both UART and a low RAM signature.
 Run it in the frost image with the pinned riscv-tests checkout installed.
 
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ssvnapot/napot --mem-config ddr --env p
 
-Shared ISA suites and benchmarks
---------------------------------
-
-Tests report <<PASS>> or <<FAIL>> through UART; no signature comparison is
-needed. Run in the frost image from the repository root, cleaning tests/
-before each invocation:
+Run in the frost image from the repository root, cleaning tests/ before
+each invocation:
 
     ./scripts/frost.py run make -C tests clean
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ui/add
+    ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64si/dirty --mem-config ddr --env p
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --benchmarks median qsort
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all-benchmarks
+    ./scripts/frost.py run pytest tests/test_riscv_benchmark_checks.py
     ./scripts/frost.py run pytest tests/test_riscv_tests.py -v -m slow
+
+The pinned rv64ua/lrsc case uses LR.W and SC.W. Its disabled granule
+case provides no reservation-size evidence. The AMOs, rv64mzicbo/zero
+and DDR rv64si/icache-alias also remain in their upstream suites. Run
+./scripts/frost.py cocotb rva23_cached_memory separately for the FROST
+cache-block, fetch and atomic profile tests under coherent DMA.
 """
 
 import argparse
 import os
+import re
 import subprocess
 import sys
+from collections import Counter
 from contextlib import chdir
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from coverage_report import record_run
 
 import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
@@ -76,7 +88,7 @@ ISA_TEST_SUITES = {
     "rv64uzbc": "RV64 Zbc Extension",
     "rv64mzicbo": "RV64 Zicboz (cbo.zero)",
     # rv64uzbkx: skipped, FROST does not implement Zbkx
-    # rv64uzfh: skipped, FROST does not implement Zfh
+    "rv64uzfh": "RV64 Zfhmin loads and stores (ldst.S only)",
 }
 
 # Additional DDR p selection with its own X3 build, outside the shared CI
@@ -124,6 +136,7 @@ V_ENV_SUITES = frozenset(
         "rv64ua",
         "rv64uc",
         "rv64uf",
+        "rv64uzfh",
         "rv64ud",
         "rv64uzba",
         "rv64uzbb",
@@ -142,12 +155,6 @@ ISA_SKIP_TESTS: dict[str, set[str]] = {
     "rv64mi": {
         "breakpoint",  # Requires debug trigger module
         "pmpaddr",  # PMP not implemented on FROST
-    },
-    "rv64si": {
-        # Expects the hardware to set the PTE A/D bits; FROST is Svade (A=0 /
-        # D=0 trap and software sets them), so the test's D-bit check cannot
-        # pass.
-        "dirty",
     },
 }
 
@@ -170,11 +177,11 @@ ISA_SKIP_TESTS_BRAM: dict[str, set[str]] = {
         # The walker's line port reaches only cached DDR. Low-BRAM page
         # tables are rejected; the ddr tier places the whole image in DDR.
         "icache-alias",
+        # dirty.S maps physical DRAM_BASE (0x80000000) through a superpage.
+        "dirty",
     },
 }
 
-# Benchmarks, keyed by directory name: (description, source_files,
-# needs_double_fp).
 # Wall-clock limits for one simulation, including the model build. A limit is
 # 1.8 times the slowest time seen in CI, so a slow runner still finishes. The
 # job limits in ci.yml sit above these by the setup time.
@@ -182,16 +189,30 @@ SIMULATION_TIMEOUT_SECONDS = 7200
 DEFAULT_BENCHMARK_TIMEOUT_SECONDS = 3600
 BENCHMARK_TIMEOUT_SECONDS = {"mm": 13200}
 
+# Directory -> (description, upstream sources with driver first, double FP).
+# Only Towers uses its upstream driver directly.
 BENCHMARKS = {
-    "median": ("Median filter", ["median_main.c", "median.c"], False),
-    "multiply": ("Software multiply", ["multiply_main.c", "multiply.c"], False),
-    "qsort": ("Quicksort", ["qsort_main.c"], False),
-    "rsort": ("Radix sort", ["rsort.c"], False),
+    "median": (
+        "Median filter with poisoned output",
+        ["median_main.c", "median.c"],
+        False,
+    ),
+    "multiply": (
+        "Software multiply with retirement check",
+        ["multiply_main.c", "multiply.c"],
+        False,
+    ),
+    "qsort": ("Quicksort against read-only data", ["qsort_main.c"], False),
+    "rsort": ("Radix sort against read-only data", ["rsort.c"], False),
     "towers": ("Towers of Hanoi", ["towers_main.c"], False),
-    "vvadd": ("Vector-vector add", ["vvadd_main.c"], False),
-    "dhrystone": ("Dhrystone", ["dhrystone_main.c", "dhrystone.c"], False),
-    "mm": ("Matrix multiply", ["mm_main.c", "mm.c"], True),
-    "spmv": ("Sparse matrix-vector multiply", ["spmv_main.c"], True),
+    "vvadd": ("Vector-vector add with poisoned output", ["vvadd_main.c"], False),
+    "dhrystone": ("Dhrystone final state", ["dhrystone_main.c", "dhrystone.c"], False),
+    "mm": ("Matrix multiply with precomputed bounds", ["mm_main.c", "mm.c"], True),
+    "spmv": (
+        "Sparse matrix-vector multiply with poisoned output",
+        ["spmv_main.c"],
+        True,
+    ),
 }
 
 
@@ -205,6 +226,7 @@ class TestResult:
     suite: str
     status: str  # "PASS", "FAIL", "SKIP"
     message: str = ""
+    body: str = ""
 
 
 def discover_isa_tests(
@@ -223,7 +245,9 @@ def discover_isa_tests(
             [source] if (mem_config, env) == ("ddr", "p") and source.is_file() else []
         )
 
-    tests = sorted(suite_dir.glob("*.S"))
+    # move.S requires FSGNJ.H and fcvt.S includes integer conversions.
+    # Only ldst.S uses just FLH and FSH from the scalar half subset.
+    tests = sorted(suite_dir.glob("ldst.S" if suite == "rv64uzfh" else "*.S"))
 
     skip_set = set(ISA_SKIP_TESTS.get(suite, set()))
     if mem_config == "bram":
@@ -241,8 +265,9 @@ def compile_isa_test(
 ) -> bool:
     """Compile a single ISA test, returns True on success."""
     build_env = dict(os.environ)
-    result = subprocess.run(
+    subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -251,8 +276,17 @@ def compile_isa_test(
     )
 
     rel_src = test_src.relative_to(RISCV_TESTS_APP_DIR)
+    flags = ["-DFROST_ISA_WITNESS"]
+    if test_src == ISA_DIR / "rv64mi/scall.S":
+        flags.append("-DFROST_CHECK_SCALL")
     result = subprocess.run(
-        ["make", f"TEST_SRC={rel_src}", f"MEM_CONFIG={mem_config}", f"ENV={env}"],
+        [
+            "make",
+            f"TEST_SRC={rel_src}",
+            f"MEM_CONFIG={mem_config}",
+            f"ENV={env}",
+            f"TEST_CFLAGS={' '.join(flags)}",
+        ],
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -266,8 +300,9 @@ def compile_isa_test(
 
 def compile_benchmark(bench_name: str, mem_config: str = DEFAULT_MEM_CONFIG) -> bool:
     """Compile a single benchmark, returns True on success."""
-    result = subprocess.run(
+    subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -326,7 +361,7 @@ def run_simulation(
             sim_build_dir
         )
         if needs_clean:
-            subprocess.run(["make", "clean"], check=False)
+            subprocess.run(["make", "clean"], check=True)
 
         for mem_name in ("sw.mem", "sw64.mem"):
             mem_path = Path(mem_name)
@@ -348,6 +383,7 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
+        record_run(env)
         result = run_in_process_group(["bash", "-c", cmd], env=env, timeout=timeout)
 
         if simulator == "verilator" and result.returncode == 0:
@@ -445,21 +481,40 @@ def run_single_isa_test(
             )
         return TestResult(test_name, suite, status, message)
 
+    if suite == "rv64uzfh" and test_name != "ldst":
+        return TestResult(
+            test_name, suite, "FAIL", "Outside the Zfhmin load/store subset"
+        )
+
     if not compile_isa_test(test_src, mem_config, env):
         # These tests fit both tiers; compilation failure must fail the run.
         return TestResult(test_name, suite, "FAIL", "Compilation failed")
 
     # The virtual environment demand-pages every user page through the
     # supervisor kernel (fault, copy, retry), so it needs more cycles.
+    max_cycles = "20000000" if env == "v" else "10000000"
+    if (suite, test_name, mem_config, env) == ("rv64si", "dirty", "ddr", "p"):
+        max_cycles = "10000"
     result = run_simulation(
         simulator,
-        max_cycles="20000000" if env == "v" else "10000000",
+        max_cycles=max_cycles,
         coverage_label=f"riscv_tests_{suite}_{env}_{test_name}",
     )
     if result is None:
         return TestResult(test_name, suite, "FAIL", "Simulation timed out")
 
     status, message = check_pass_fail(result)
+    if status == "PASS":
+        output = (result.stdout or "") + (result.stderr or "")
+        match = re.search(r"#([0-9a-f]{8,16}) <<PASS>>", output)
+        if not match or "<<FAIL>>" in output:
+            return TestResult(test_name, suite, "FAIL", "Missing clean TESTNUM exit")
+        number = int(match[1], 16)
+        if not suite_guard.valid_testnum(f"{suite}/{test_name}.S", number):
+            return TestResult(
+                test_name, suite, "FAIL", f"Unexpected final TESTNUM={number}"
+            )
+        return TestResult(test_name, suite, "PASS", body=f"TESTNUM={number}")
     return TestResult(test_name, suite, status, message)
 
 
@@ -494,7 +549,7 @@ def run_single_benchmark(
 def _print_result(result: TestResult) -> None:
     """Print a single test result."""
     status_str = {"PASS": "PASS", "FAIL": "FAIL", "SKIP": "SKIP"}[result.status]
-    line = f"  {result.test_name:40s} {status_str}"
+    line = f"  {result.test_name:40s} {status_str} {result.body}"
     if result.message and result.status != "PASS":
         first_line = result.message.split("\n")[0]
         line += f"  ({first_line})"
@@ -627,6 +682,34 @@ def test_napot_ddr_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(suite_guard, "missing_checkout", lambda *paths: None)
     monkeypatch.setattr(sys, "argv", [__file__, "--all", "--mem-config", "ddr"])
     assert main() == 0
+    valid_output = output
+    output = "<<PASS>>"
+    assert main() == 1
+
+    # The local case runs alongside a pinned CI suite without entering its
+    # outcome inventory or masking the adapter's independent verdict.
+    original_runner = run_suite_tests
+
+    def run_mixed(suite: str, *args: Any, **kwargs: Any) -> list[TestResult]:
+        if suite == "rv64uzfh":
+            return [TestResult("ldst", suite, "PASS", body="TESTNUM=3")]
+        return original_runner(suite, *args, **kwargs)
+
+    monkeypatch.setattr(
+        sys.modules[__name__], "ISA_TEST_SUITES", {"rv64uzfh": "Zfhmin"}
+    )
+    monkeypatch.setattr(sys.modules[__name__], "run_suite_tests", run_mixed)
+    monkeypatch.setattr(suite_guard, "check_pin", lambda *_: case["gitlink"])
+    outcomes = tmp_path / "outcomes.jsonl"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [__file__, "--all", "--mem-config", "ddr", "--outcomes", str(outcomes)],
+    )
+    output = valid_output
+    assert main() == 0
+    records = [json.loads(line) for line in outcomes.read_text().splitlines()]
+    assert [r["source"] for r in records] == ["rv64uzfh/ldst.S"]
     output = "<<PASS>>"
     assert main() == 1
 
@@ -638,6 +721,7 @@ def test_napot_ddr_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         ("ddr", "p", set(ISA_TEST_SUITES)),
         ("ddr", "v", set(V_ENV_SUITES)),
     ),
+    ids=["bram-p", "ddr-p", "ddr-v"],
 )
 def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) -> None:
     """Every shared ISA suite reaches CI in each applicable tier and env."""
@@ -653,6 +737,34 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
     ]
     assert len(selected) == len(set(selected))
     assert set(selected) == expected
+    if ISA_DIR.is_dir():
+        inventories = [discover_isa_tests(suite, mem_config, env) for suite in selected]
+        assert all(inventories)
+        suite_guard.check_pin(suite_guard.ISA, RISCV_TESTS_DIR)
+        if (mem_config, env) == ("ddr", "p"):
+            assert {
+                s.relative_to(ISA_DIR).as_posix() for s in ISA_DIR.glob("rv64*/*.S")
+            } == {c.source for c in suite_guard.inventory(suite_guard.ISA)}
+            assert discover_isa_tests("rv64uzfh", mem_config, env) == [
+                ISA_DIR / "rv64uzfh/ldst.S"
+            ]
+            assert set(suite_guard.last_testnums()) == {
+                p.relative_to(ISA_DIR).as_posix()
+                for suite in ("rv64uf", "rv64ud", "rv64uzfh")
+                for p in discover_isa_tests(suite, mem_config, env)
+            }
+        required = suite_guard.planned(suite_guard.ISA, mem_config, env, selected)
+        assert Counter(
+            src.relative_to(ISA_DIR).as_posix()
+            for files in inventories
+            for src in files
+        ) == Counter(c.source for c in required)
+        assert (
+            sum(map(len, inventories))
+            == {("bram", "p"): 177, ("ddr", "p"): 181, ("ddr", "v"): 158}[
+                mem_config, env
+            ]
+        )
 
 
 @pytest.mark.cocotb
@@ -785,7 +897,14 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
         ),
     )
 
+    parser.add_argument(
+        "--outcomes",
+        type=Path,
+        help="Write JSONL for the shared suites and require exactly their pinned CI assignment",
+    )
     args = parser.parse_args()
+    if args.outcomes and not (args.suites or args.all):
+        parser.error("--outcomes requires an ISA suite selection")
     if args.parallel != 1:
         parser.error(PARALLEL_UNSAFE_MESSAGE)
     if args.env == "v" and args.mem_config != "ddr":
@@ -819,6 +938,9 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
 
         suite, test_name = parts
         test_path = ISA_DIR / suite / f"{test_name}.S"
+        if suite == "rv64uzfh" and test_name != "ldst":
+            print("Only rv64uzfh/ldst implements the Zfhmin subset")
+            return 1
         if not test_path.exists():
             print(f"Error: Test file not found: {test_path}")
             return 1
@@ -864,13 +986,16 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
         if error:
             print(error)
             return 1
+        if sorted(r.test_name for r in all_results if r.status == "PASS") != sorted(
+            bench_names
+        ):
+            print(f"Error: expected one pass per benchmark in {bench_names}")
+            return 1
         return 1 if n_fail > 0 else 0
 
     # ISA test suite mode
-    suites = list(ISA_TEST_SUITES.keys()) if args.all else args.suites
-
-    if args.all and NAPOT_SUITE in available:
-        suites.append(NAPOT_SUITE)
+    suites = list(available) if args.all else args.suites
+    ci_suites = [suite for suite in suites if suite != NAPOT_SUITE]
 
     for suite in suites:
         if suite not in ISA_TEST_SUITES and suite != NAPOT_SUITE:
@@ -891,7 +1016,49 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
             mem_config=args.mem_config,
             env=args.env,
         )
+        if not any(r.status != "SKIP" for r in results):
+            print(f"Error: no riscv-tests test ran for suite {suite}")
+            return 1
         all_results.extend(results)
+
+    # The Svnapot adapter validates its own signature in the X3 DDR runner.
+    if ci_suites and (
+        args.outcomes or not any(r.status == "FAIL" for r in all_results)
+    ):
+        pin = suite_guard.check_pin(suite_guard.ISA, RISCV_TESTS_DIR)
+        records = [
+            suite_guard.Outcome(
+                suite_guard.ISA,
+                pin,
+                r.suite,
+                f"{r.suite}/{r.test_name}.S",
+                args.env,
+                args.mem_config,
+                64,
+                0,
+                "",
+                f"self:isa/{r.suite}/{r.test_name}.S",
+                r.status,
+                r.body,
+                r.message,
+            )
+            for r in all_results
+            if r.suite != NAPOT_SUITE
+        ]
+        if args.outcomes:
+            suite_guard.write_outcomes(args.outcomes, records)
+        try:
+            suite_guard.reconcile(
+                suite_guard.planned(
+                    suite_guard.ISA, args.mem_config, args.env, ci_suites
+                ),
+                records,
+            )
+        except ValueError as mismatch:
+            print(mismatch)
+            return 1
+    elif args.outcomes:
+        suite_guard.write_outcomes(args.outcomes, ())
 
     # Summary
     n_pass = sum(1 for r in all_results if r.status == "PASS")

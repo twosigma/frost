@@ -19,12 +19,14 @@ import argparse
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 import json
+from pathlib import Path
 
 from _pytest.mark.expression import Expression
 
 from ci_matrix import expand_matrix, workflow_jobs
 from ci_sim_models import group, settings
 from ci_verilator import job_matrix
+from suite_guard import X3_VECTOR_ARGS
 from test_run_cocotb import (
     DDR_TIER_EXCLUDE,
     REAL_PROGRAM_TEST_PARAMS,
@@ -105,7 +107,10 @@ def cocotb_jobs(
 ) -> Iterator[tuple[str, str, list[dict[str, str]]]]:
     """List the elaborations requested by each selected CI cocotb job."""
     if full or toggle:
-        for row in expand_matrix(job_matrix(coverage_only=toggle)):
+        # First use determines bundle names, model order and download lists.
+        # A scheduling refresh must leave these identical.
+        rows = expand_matrix(job_matrix(coverage_only=toggle))
+        for row in sorted(rows, key=lambda row: row["artifact_index"]):
             tier, shard = row["mem_config"], row["shard"]
             unit = shard["name"].startswith("Unit Tests")
             covered = tier in shard["coverage"]
@@ -148,6 +153,8 @@ def cocotb_jobs(
                 "FROST_RANDOM_START": "1",
                 "FROST_COVERAGE": str(row.get("coverage", 0)),
             }
+            if row.get("extensions") == "Zfa_H":
+                env["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(X3_VECTOR_ARGS)
             yield job, str(index), [config_for(default, env)]
     for row in expand_matrix(jobs["test-testrig"]["strategy"]["matrix"]):
         env = {"FROST_RANDOM_START": "1", "FROST_COVERAGE": str(row["coverage"])}
@@ -195,15 +202,24 @@ def plan(
     *,
     toggle: bool = False,
     event: str = "push",
+    image_root: Path | None = None,
 ) -> tuple[list[dict], dict]:
     """Group repeated builds into artifacts downloaded by the same jobs."""
     jobs = workflow_jobs()
+    checkout = Path(__file__).resolve().parents[1]
     configs = {}
     consumers: dict[str, dict] = defaultdict(dict)
     counts: Counter[str] = Counter()
     for job, label, cases in cocotb_jobs(jobs, full=full, toggle=toggle, event=event):
         keys = []
         for config in cases:
+            # TestRIG embeds absolute HDL paths in the Verilator arguments.
+            # Hash and export the paths seen by both builders and consumers.
+            if image_root is not None and image_root != checkout:
+                config = {
+                    key: value.replace(f"{checkout}/", f"{image_root}/")
+                    for key, value in config.items()
+                }
             key = group(config)
             configs[key] = config
             keys.append(key)
@@ -267,12 +283,16 @@ if __name__ == "__main__":
     parser.add_argument("--toggle", choices=["true", "false"], default="false")
     parser.add_argument("--event", default="push")
     parser.add_argument("--vectors", default="")
+    parser.add_argument(
+        "--image-root", type=Path, help="Checkout path in the build image"
+    )
     args = parser.parse_args()
     matrix, consumers = plan(
         args.full == "true",
         parse_vectors(args.vectors),
         toggle=args.toggle == "true",
         event=args.event,
+        image_root=args.image_root,
     )
     for name, value in (
         ("sim_matrix", {"include": matrix} if matrix else {}),

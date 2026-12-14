@@ -123,10 +123,10 @@ they can be stale or hang in OpenSBI, so reload them for a fresh boot.
 The loader writes images through two JTAG-to-AXI masters, one for low BRAM
 and one for DDR (`jtag_axi_ddr`):
 
-1. If `sw_ddr.txt` exceeds 12 bytes, a first BRAM write puts the CPU in reset.
-2. The loader writes that DDR image range. Periodic BRAM writes hold the CPU
-   in reset during the transfer. Empty and single-word DDR images skip these
-   first two steps.
+1. If `sw_ddr.txt` is nonempty, a first BRAM write puts the CPU in reset.
+2. The loader writes the DDR image, even if it contains only one word.
+   Periodic BRAM writes hold the CPU in reset during the transfer.
+   Only an empty DDR image skips the first two steps.
 3. The loader writes the BRAM image (`sw.txt`).
 
 The synchronized board reset clears a 16-bit startup timer and holds the
