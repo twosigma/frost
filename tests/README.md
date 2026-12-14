@@ -286,6 +286,10 @@ the CSR write. The tracker bench also checks allocation while architectural
 reload is pending; `vec_vtype_tracker.sby` checks the surviving clear through
 reload and checkpoint recovery, and the tracked `vtype` in every cycle.
 
+`vec_vsetvl_test_v128/v256/v512` checks that the reserved configuration
+opcode traps and preserves vector state and `rd`. Reserved immediate type
+bits retire with vill, zero `rd`, `vl` and `vstart`, and Dirty VS.
+
 `vec_source_eew` rejects v0 data operands in masked instructions and checks
 legal scalar-zero operands, unmasked v0 sources and mask destinations, on the
 four-class `vec_lmul_legality` that builds without the vector unit use.

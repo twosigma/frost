@@ -22,8 +22,9 @@
  * vlmul, vta and vma value plus reserved bits, and AVL around VLMAX; covers
  * the rs1 = x0 forms (VLMAX, and keep with rd = x0), a dependent use of rd,
  * back-to-back configuration, the Dirty setting of mstatus.VS, and the
- * illegal-instruction trap while VS is Off. Instructions are emitted with
- * .insn so the program builds without the V extension in -march.
+ * illegal-instruction trap while VS is Off. Reserved configuration opcodes
+ * trap, while reserved vtype immediate bits retire with vill. Instructions
+ * are emitted as encodings so the program builds without V in -march.
  */
 
 #include <stdint.h>
@@ -34,6 +35,7 @@
 #define MSTATUS_VS (3ul << 9)
 #define VS_OFF 0ul
 #define VS_INITIAL (1ul << 9)
+#define VS_CLEAN (2ul << 9)
 #define VS_DIRTY (3ul << 9)
 #define VILL (1ul << 63)
 
@@ -41,6 +43,8 @@ static int g_ok = 1;
 static unsigned long g_vlen;
 static volatile unsigned long g_cause;
 static volatile unsigned long g_epc;
+static volatile unsigned long g_tval;
+static volatile unsigned long g_traps;
 
 __attribute__((naked, aligned(4))) static void vsetvl_trap_handler(void)
 {
@@ -50,6 +54,13 @@ __attribute__((naked, aligned(4))) static void vsetvl_trap_handler(void)
                      "csrr t0, mepc\n"
                      "la   t1, g_epc\n"
                      "sd   t0, 0(t1)\n"
+                     "csrr t1, mtval\n"
+                     "la   t2, g_tval\n"
+                     "sd   t1, 0(t2)\n"
+                     "la   t2, g_traps\n"
+                     "ld   t1, 0(t2)\n"
+                     "addi t1, t1, 1\n"
+                     "sd   t1, 0(t2)\n"
                      "addi t0, t0, 4\n"
                      "csrw mepc, t0\n"
                      "li   t0, 0x1800\n"
@@ -143,6 +154,56 @@ check_state(const char *name, unsigned long rd, unsigned long want_vl, unsigned 
         uart_printf("  first failure: vtype %lx\n", vtype);
 }
 
+#define VSET_T4(imm, src) (((imm) << 20) | ((src) << 15) | (7u << 12) | (29u << 7) | 0x57)
+#define RUN_VSET_WORD(word)                                                                        \
+    __asm__ volatile("li t4, 0x1234\nli t5, 4\nlla %0, 1f\n1: .word %2\nmv %1, t4"                 \
+                     : "=&r"(pc), "=r"(rd)                                                         \
+                     : "i"(word)                                                                   \
+                     : "t0", "t1", "t2", "t4", "t5", "memory")
+
+static void prepare_reserved_config(void)
+{
+    do_vsetvl(4, 0);
+    write_vstart(1);
+    csr_write(vcsr, 5);
+    csr_write(mstatus, (csr_read(mstatus) & ~MSTATUS_VS) | VS_CLEAN);
+    g_traps = 0;
+}
+
+static void reserved_vset_encodings(void)
+{
+    const unsigned reserved = VSET_T4(0x820u, 30);
+    unsigned long pc, rd;
+
+    prepare_reserved_config();
+    RUN_VSET_WORD(reserved);
+    check("reserved vset opcode trap count", g_traps, 1);
+    check("reserved vset opcode cause", g_cause, 2);
+    check("reserved vset opcode mepc", g_epc, pc);
+    check("reserved vset opcode mtval", g_tval, reserved);
+    check("reserved vset opcode preserves rd", rd, 0x1234);
+    check("reserved vset opcode preserves vl", read_vl(), 4);
+    check("reserved vset opcode preserves vtype", read_vtype(), 0);
+    check("reserved vset opcode preserves vstart", read_vstart(), 1);
+    check("reserved vset opcode preserves vcsr", csr_read(vcsr), 5);
+    check("reserved vset opcode preserves vxsat", csr_read(vxsat), 1);
+    check("reserved vset opcode preserves vxrm", csr_read(vxrm), 2);
+    check("reserved vset opcode preserves vlenb", csr_read(vlenb), g_vlen / 8);
+    check("reserved vset opcode preserves Clean VS", csr_read(mstatus) & MSTATUS_VS, VS_CLEAN);
+
+    prepare_reserved_config();
+    RUN_VSET_WORD(VSET_T4(0xe00u, 4)); /* vsetivli with zimm[9] */
+    check("vsetivli reserved type does not trap", g_traps, 0);
+    check_state("vsetivli reserved type writes rd=0", rd, 0, VILL);
+    check("vsetivli reserved type dirties VS", csr_read(mstatus) & MSTATUS_VS, VS_DIRTY);
+
+    prepare_reserved_config();
+    RUN_VSET_WORD(VSET_T4(0x400u, 30)); /* vsetvli with zimm[10] */
+    check("vsetvli reserved type does not trap", g_traps, 0);
+    check_state("vsetvli reserved type writes rd=0", rd, 0, VILL);
+    check("vsetvli reserved type dirties VS", csr_read(mstatus) & MSTATUS_VS, VS_DIRTY);
+}
+
 int main(void)
 {
     unsigned long v;
@@ -151,10 +212,10 @@ int main(void)
     /* VS Off: every form is an illegal instruction. */
     csr_clear(mstatus, MSTATUS_VS);
     g_cause = ~0ul;
-    __asm__ volatile(".insn i 0x57, 7, t4, t5, 0x018" ::: "t4", "memory");
+    __asm__ volatile(".insn i 0x57, 7, t4, t5, 0x018" ::: "t0", "t1", "t2", "t4", "memory");
     check("vsetvli illegal with VS Off", g_cause, 2);
     g_cause = ~0ul;
-    __asm__ volatile(".insn r 0x57, 7, 0x40, t4, t5, t6" ::: "t4", "memory");
+    __asm__ volatile(".insn r 0x57, 7, 0x40, t4, t5, t6" ::: "t0", "t1", "t2", "t4", "memory");
     check("vsetvl illegal with VS Off", g_cause, 2);
 
     csr_set(mstatus, VS_INITIAL);
@@ -306,6 +367,7 @@ int main(void)
     }
 
     check("VS Dirty after vsetvl", csr_read(mstatus) & MSTATUS_VS, VS_DIRTY);
+    reserved_vset_encodings();
 
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {
