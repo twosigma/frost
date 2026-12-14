@@ -17,8 +17,10 @@
 """Generate FROST riscv-torture tests and Spike references.
 
 Generate random RV64 IMAFDC assembly in tests_rv64/ and save Spike signatures
-in references_rv64/. Seeds fill 64-bit registers; x30 holds AMO addresses so
-layout-dependent values stay out of the compared GPRs.
+in references_rv64/. Seeds fill 64-bit registers. The signature includes FP
+status and the final mutable data block. The AMO address register x30 keeps
+layout-dependent values out of the compared GPRs. Stage newly generated
+sources until every requested Spike reference succeeds.
 
 Usage:
     # Generate new tests and Spike references:
@@ -48,6 +50,10 @@ SPIKE_LINKER_SCRIPT = SCRIPT_DIR / "link_spike.ld"
 
 TESTS_DIR = SCRIPT_DIR / "tests_rv64"
 REFERENCES_DIR = SCRIPT_DIR / "references_rv64"
+
+# Match frost_footer.S and the fixed-length comparison in test_riscv_torture.py.
+DATA_BYTES = 1024
+SIGNATURE_WORDS = 2 * (32 + 32) + 3 + DATA_BYTES // 4
 
 # FROST ISA string for Spike
 FROST_ISA = "rv64imafdc_zicsr_zifencei_zba_zbb_zbc_zbs_zbkb_zbkc_zicond"
@@ -254,7 +260,7 @@ def _gen_amo_seq(rng: random.Random, lines: list[str], memsize: int) -> None:
     lines.append(f"    {op} {rd}, {rs2}, ({addr_reg})")
 
 
-def generate_test(seed: int, nseqs: int = 200, memsize: int = 1024) -> str:
+def generate_test(seed: int, nseqs: int = 200, memsize: int = DATA_BYTES) -> str:
     """Generate a random RV64 IMAFDC torture test."""
     rng = random.Random(seed)
     lines: list[str] = []
@@ -418,6 +424,12 @@ def generate_one_reference(
             return test_name, "ERROR", "Spike produced no signature"
 
         lines = sig_path.read_text().splitlines()
+        if len(lines) != SIGNATURE_WORDS:
+            return (
+                test_name,
+                "ERROR",
+                f"Expected {SIGNATURE_WORDS} signature words, got {len(lines)}",
+            )
         sig_path.replace(ref_path)
         return test_name, "OK", f"{len(lines)} words"
 

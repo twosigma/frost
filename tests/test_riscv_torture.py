@@ -95,8 +95,8 @@ def compile_test(
 ) -> bool:
     """Compile a single torture test, returns True on success.
 
-    ``paged`` selects the Sv39 S-mode identity-mapped environment, in which
-    the whole test runs translated. It requires the ddr config.
+    ``paged`` selects the Sv39 S-mode environment with a nonidentity DDR
+    alias probe. It requires the ddr config.
     """
     env = dict(os.environ)
     subprocess.run(
@@ -225,8 +225,11 @@ def load_reference(ref_path: Path) -> list[str]:
     return lines
 
 
-# Signature layout: 32 GPRs followed by 32 FP registers, two words each.
-_TOTAL_WORDS = 128
+# frost_footer.S emits little-endian 32-bit words. After the 32 GPRs and
+# 32 FPRs come the body's FCSR, two directed fflags samples and 1 KiB of data.
+_FCSR_WORD = 2 * (32 + 32)
+_DATA_WORD = _FCSR_WORD + 3
+_TOTAL_WORDS = _DATA_WORD + 1024 // 4
 # The generator pins layout-dependent addresses to a known register set:
 # x2/sp, x3/gp, the x30 AMO-address temporary, and the x31 memory base (see
 # COMPUTE_GPRS in generate_tests.py). Only those registers' words are
@@ -453,8 +456,8 @@ Examples:
         "--paged",
         action="store_true",
         help=(
-            "Run the tests in S-mode under an Sv39 identity map (translated "
-            "fetch and data). Requires --mem-config ddr."
+            "Run the tests in S-mode under Sv39 and verify a nonidentity "
+            "DDR alias. Requires --mem-config ddr."
         ),
     )
     args = parser.parse_args()

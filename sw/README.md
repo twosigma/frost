@@ -451,7 +451,7 @@ can be debugged and where each one first stops.
 | `ras_test/` | Return-address stack: deep nesting, overflow and underflow, coroutine swaps, compressed returns, and calls at halfword offsets |
 | `restore_window_stress/` | Timer interrupts swept across 800 Linux-style M-mode exception returns; none may be taken between `csrci` and `mret`. Simulation allows 3M cycles for cold DDR and restore latency |
 | `riscv_tests/` | Upstream riscv-tests ISA suites, built per test with `TEST_SRC`, and benchmarks, built with `Makefile.bench`; also builds the generated riscv-vector-tests for `tests/test_riscv_vector_tests.py --rtl` |
-| `riscv_torture/` | Committed riscv-torture random tests compared with Spike register signatures; built per test with `TEST_SRC` |
+| `riscv_torture/` | Random programs built with `TEST_SRC` and checked against Spike for registers, FP status and final data. Paged runs probe a nonidentity Sv39 alias |
 | `rv64_amo_test/` | Doubleword AMOs, LR.D/SC.D and word AMOs on a dword cell, including both operand orders for signed and unsigned min/max with 64-bit readback |
 | `rv64_smoke/` | The smallest RV64I program: W-form operations, 6-bit shift amounts, and 64-bit loads and stores |
 | `satp_drain_test/` | A store committed just before a `satp` or `mstatus` write must drain before that write retires and flushes the pipeline |

@@ -271,6 +271,49 @@ def _torture_generator() -> ModuleType:
     return module
 
 
+@pytest.mark.skipif(
+    not shutil.which("spike") or not shutil.which("riscv64-linux-gcc"),
+    reason="needs Spike and the RISC-V compiler",
+)
+def test_torture_footer(tmp_path: Path) -> None:
+    """Exercise the shared footer independently of the generated references."""
+    source = tmp_path / "sentinel.S"
+    source.write_text(
+        """
+        .section .text.init
+        .globl _start
+    _start:
+        li t0, 0x6000
+        csrs mstatus, t0
+        csrwi fflags, 1
+        li x5, 0x123456789abcdef0
+        j _torture_test_end
+        .data
+        .align 3
+    _torture_data:
+        .word 0x01020304
+        .space 1016
+        .word 0xfedcba98
+    #include "frost_footer.S"
+    """
+    )
+    _, status, message = _torture_generator().generate_one_reference(
+        source, output_dir=tmp_path
+    )
+    assert status == "OK", message
+    signature = test_riscv_torture.load_reference(
+        tmp_path / "sentinel.reference_output"
+    )
+    assert signature[10:12] == ["9abcdef0", "12345678"]
+    assert signature[128:132] == ["00000001", "00000000", "00000008", "01020304"]
+    assert signature[386] == "fedcba98"
+    assert test_riscv_torture.compare_signatures(signature, signature)[0]
+    for i in (10, 11, 128, 129, 130, 131, 386):
+        wrong = signature.copy()
+        wrong[i] = "aaaaaaaa"
+        assert not test_riscv_torture.compare_signatures(wrong, signature)[0]
+
+
 def test_torture_incomplete_roster(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

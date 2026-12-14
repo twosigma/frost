@@ -2352,12 +2352,18 @@ or Spike fails.
 ./scripts/frost.py run python3 tests/test_riscv_torture.py --all --mem-config ddr --paged
 ```
 
-`bram` is the default tier. `--paged` needs DDR: it runs each program and its
-register dump in S-mode through an Sv39 identity map of BRAM, the devices,
-and DDR. Translation does not change register state, so the same Spike
-references apply. FP registers must match exactly. The integer comparison
-skips `sp`, `gp`, `x30` (the AMO address register), and `x31` (the memory
-base), which hold layout-dependent addresses.
+`bram` is the default tier. `--paged` requires DDR and runs in S-mode
+under Sv39. A load at `0x18000` must read a marker at `0x80018000` despite
+zero at the physical BRAM address. The program and devices stay identity
+mapped and the probe runs before register initialization, so all tiers use
+the same Spike reference.
+
+Each UART signature contains 387 little-endian 32-bit words. Words 0–63
+hold GPRs, including the original `x5`, and 64–127 hold FPRs. Only `sp`,
+`gp`, `x30` and `x31` are excluded as layout-dependent addresses. Word 128
+holds the final FCSR. Words 129 and 130 check clean flags after exact
+division and a sticky divide-by-zero flag after a fused operation.
+Words 131–386 cover the full 1 KiB mutable data block.
 
 To regenerate the corpus and references with the pinned compiler and Spike
 (the committed corpus uses seed 20260803):
