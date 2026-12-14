@@ -721,6 +721,13 @@ seeds in commands for the image's `tests/` directory. From the repository
 root, use `./scripts/frost.py cocotb <target> --random-seed=<seed>` with the
 same options as the failing run.
 
+Some targets fix a test filter or a random seed in the registry. A supplied
+`COCOTB_TEST_FILTER` or `COCOTB_RANDOM_SEED` must match that value exactly.
+The same rule applies to `--testcase` after the runner appends `$` and to
+`--random-seed`. Omit the conflicting option or variable to use the target's
+selection. Fixed-seed targets such as `vec_perf_bench_v128` reject
+`--seed-sweep` before building the program.
+
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
@@ -4269,6 +4276,8 @@ computes a key for each one, a SHA-256 over:
   formal key also includes the task's entry in `tests/formal_define_inputs.json`
   and hashes `tests/sby_config.py`, `tests/sby_dump.sby`,
   `tests/formal_model.cc` and `tests/formal_predicates.py`.
+  The `rs_int_equiv`, `dmmu_ppn_equiv` and `l0_store_boundary_twin` keys
+  include the Python validator for the corresponding elaborated model.
   The `coh_home_cmo_cover` and `coh_home_cmo_fast_cover` keys also include
   their Python replay helper. Both
   `store_completion_cofactor` keys include their source projection helper.

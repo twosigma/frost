@@ -434,11 +434,16 @@ bitstream at half the standard clock needs
 `--timeout 4200 --linux-timeout 3600` to run every application, benchmark
 workload, and Linux check.
 
+For each UART application and CoreMark-PRO workload, the loader must exit
+successfully within the timeout. Only UART output after the loader prints
+`FROST_LOAD_COMPLETE` counts. The summary shows its `loader_exit` code.
+A negative code identifies the signal that terminated the loader.
+
 Set `FROST_CPU_CLK_HZ` to the build's CPU frequency when overriding the
 board default. The runner checks functional results and reports CoreMark
-and CoreMark-PRO scores. It applies the score thresholds to X3 with its
-standard clock configuration. Any explicit clock override skips the
-thresholds. For CoreMark, the runner requires the selected data set's
+and CoreMark-PRO scores. It applies both score thresholds at the standard
+X3 frequency, whether `FROST_CPU_CLK_HZ` is unset or set to that value.
+For CoreMark, the runner requires the selected data set's
 validation line and CRCs and checks the ten-second minimum using CPU ticks.
 It reports throughput from the performance data set. To qualify a score,
 run both data sets as described in the
@@ -468,8 +473,9 @@ runs Vivado: `synth`, `opt`, `place`, `post_place_physopt`, `route`,
 the bitstream. Each step saves a checkpoint, so `--start-at` and
 `--stop-after` can resume or stop at any step; `--start-at bitstream` writes
 a bitstream from an existing `final.dcp`. Resuming keeps the synthesized
-design, so RTL changes need a new synthesis, and a new synthesis or `opt`
-result invalidates its descendants. Copy a build directory as a whole.
+design, so RTL changes need a new synthesis. Replacing a checkpoint removes
+the later checkpoints and their reports from `work/`, including `final.dcp`.
+After a new synthesis, resume at `opt`. Copy a build directory as a whole.
 Resumes verify the saved configuration, checkpoint hashes, Tcl scripts and
 constraints back to synthesis. Rebuild from synthesis if those inputs change
 or the stage records are missing. VCU118 inherits its recorded vector mode,

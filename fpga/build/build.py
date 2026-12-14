@@ -449,7 +449,6 @@ PHYS_OPT_DIRECTIVES = [
     "ExploreWithAggressiveHoldFix",
 ]
 
-# Pipeline order.
 STEPS = [
     "synth",
     "opt",
@@ -733,7 +732,7 @@ def compile_hello_world(
         print(f"Error: Application directory not found: {app_dir}", file=sys.stderr)
         return False
 
-    # Keep board builds isolated; Vivado reads these files during synthesis.
+    output_dir = output_dir.resolve()  # Make runs in the app directory.
     output_dir.mkdir(parents=True, exist_ok=True)
 
     outputs = {
@@ -743,21 +742,21 @@ def compile_hello_world(
         "RAW_BINARY_FILE": output_dir / "sw.bin",
         "VIVADO_BRAM_FILE": output_dir / "sw.txt",
         "DISASSEMBLY_FILE": output_dir / "sw.S",
-        "IMEM_EVEN_COLD_INIT_FILE": output_dir / "sw_imem_even_cold.mem",
-        "IMEM_ODD_COLD_INIT_FILE": output_dir / "sw_imem_odd_cold.mem",
-        "IMEM_EVEN_FRONTEND_HOT_INIT_FILE": output_dir
-        / "sw_imem_even_frontend_hot.mem",
-        "IMEM_ODD_FRONTEND_HOT_INIT_FILE": output_dir / "sw_imem_odd_frontend_hot.mem",
-        "IMEM_EVEN_SIDEBAND_FILE": output_dir / "sw_imem_even_sideband.mem",
-        "IMEM_ODD_SIDEBAND_FILE": output_dir / "sw_imem_odd_sideband.mem",
-        "IMEM_EVEN_COMPRESSED_FILE": output_dir / "sw_imem_even_compressed.mem",
-        "IMEM_ODD_COMPRESSED_FILE": output_dir / "sw_imem_odd_compressed.mem",
+        "DDR_HEX_FILE": output_dir / "sw_ddr.mem",
+        "DDR_TXT_FILE": output_dir / "sw_ddr.txt",
+        "DDR_BINARY_FILE": output_dir / "sw_ddr.bin",
+        "BUILD_CONFIG_FILE": output_dir / ".frost-build-config.bin",
+        "DEPENDENCY_FILE": output_dir / ".frost-deps.o",
     }
-    # One scalar LUTRAM overlay image per sideband predicate and parity bank.
-    for replica_name in IMEM_SCALAR_REPLICA_NAMES:
-        for parity in ("even", "odd"):
-            variable = f"IMEM_{parity.upper()}_{replica_name.upper()}_FILE"
-            outputs[variable] = output_dir / f"sw_imem_{parity}_{replica_name}.mem"
+    # Redirect each instruction bank and its scalar LUTRAM overlays as well.
+    for parity in ("even", "odd"):
+        prefix = f"IMEM_{parity.upper()}"
+        for name in ("cold", "frontend_hot"):
+            variable = f"{prefix}_{name.upper()}_INIT_FILE"
+            outputs[variable] = output_dir / f"sw_imem_{parity}_{name}.mem"
+        for name in ("sideband", "compressed", *IMEM_SCALAR_REPLICA_NAMES):
+            variable = f"{prefix}_{name.upper()}_FILE"
+            outputs[variable] = output_dir / f"sw_imem_{parity}_{name}.mem"
 
     # Delete obsolete images left in reused build directories, and this build's
     # outputs so the existence check below sees only files this build wrote.
@@ -794,7 +793,7 @@ def compile_hello_world(
         for output_path in outputs.values():
             if not output_path.exists():
                 print(
-                    f"Error: {output_path.name} not created for hello_world",
+                    f"Error: {output_path.name} not created for {app_name}",
                     file=sys.stderr,
                 )
                 return False
@@ -802,10 +801,10 @@ def compile_hello_world(
         return True
 
     except subprocess.TimeoutExpired:
-        print("Error: Compilation timed out for hello_world", file=sys.stderr)
+        print(f"Error: Compilation timed out for {app_name}", file=sys.stderr)
         return False
     except Exception as e:
-        print(f"Error compiling hello_world: {e}", file=sys.stderr)
+        print(f"Error compiling {app_name}: {e}", file=sys.stderr)
         return False
 
 
@@ -1563,10 +1562,9 @@ def copy_results_to_main_work(
 ) -> bool:
     """Promote a step's checkpoint and reports into the main work directory.
 
-    Each report name is cleared before promotion, so reports about an older
-    checkpoint never remain beside a new one. A new post-opt checkpoint also
-    deletes the ad hoc ``audit_post_opt_*`` and obsolete ``post_opt_fence_*``
-    reports, which nothing ties to a checkpoint. A new post-synth checkpoint
+    Replacing a checkpoint invalidates every later checkpoint, including
+    final.dcp, before publishing any new settings. Synthesis and optimization
+    also clear ad hoc optimization audits. A new post-synth checkpoint
     records the synthesis-time netlist options (``netlist_config.json``) that
     nothing downstream can recover.
     """
@@ -1623,15 +1621,20 @@ def copy_results_to_main_work(
             f"({main_work / X3_NETLIST_CONFIG_NAME})"
         )
 
-    if report_prefix == "post_opt":
-        for stale_pattern in ("audit_post_opt_*", "post_opt_fence_*"):
+    if report_prefix in {"post_synth", "post_opt"}:
+        (main_work / "post_place_gate.txt").unlink(missing_ok=True)
+        (main_work / "post_place_gate_binding.json").unlink(missing_ok=True)
+        (main_work / "post_place_selection.json").unlink(missing_ok=True)
+        for stale_pattern in (
+            "audit_post_opt_*",
+            "post_opt_fence_*",
+            "post_place_gate_*.rpt",
+            "post_place_quick_route_*",
+        ):
             for stale_audit in main_work.glob(stale_pattern):
                 if stale_audit.is_file() or stale_audit.is_symlink():
                     stale_audit.unlink()
 
-    if report_prefix in {"post_synth", "post_opt"}:
-        (main_work / "post_place_gate.txt").unlink(missing_ok=True)
-        (main_work / "post_place_gate_binding.json").unlink(missing_ok=True)
     if report_prefix in {
         "post_synth",
         "post_opt",

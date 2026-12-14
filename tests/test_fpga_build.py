@@ -503,6 +503,36 @@ def test_x3_place_provenance_records_manual_bloat_targets() -> None:
     )
 
 
+@pytest.mark.parametrize("app", ["hello_world", "bootrom"])
+def test_initial_firmware_build_leaves_prebuilt_application_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, app: str
+) -> None:
+    """Exercise the real Make rules with separate app and synthesis outputs."""
+    monkeypatch.delenv("MEM_CONFIG", raising=False)
+    for directory in ("common", "lib"):
+        shutil.copytree(REPO_ROOT / "sw" / directory, tmp_path / "sw" / directory)
+    app_dir = tmp_path / "sw/apps" / app
+    app_dir.mkdir(parents=True)
+    for path in (REPO_ROOT / "sw/apps" / app).iterdir():
+        if path.suffix in {".c", ".h", ".ld"} or path.name == "Makefile":
+            shutil.copy2(path, app_dir / path.name)
+    subprocess.run(
+        ["make", "FPGA_CPU_CLK_FREQ=100000000"], cwd=app_dir, check=True, timeout=120
+    )
+    before = {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in app_dir.iterdir()}
+    output = tmp_path / "work/hello_world"
+    assert fpga_build.compile_hello_world(tmp_path, output, 200_000_000, app_name=app)
+    assert {
+        p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in app_dir.iterdir()
+    } == before
+    stamp = ".frost-build-config.bin"
+    assert "FPGA_CPU_CLK_FREQ=100000000|" in (app_dir / stamp).read_text()
+    assert "FPGA_CPU_CLK_FREQ=200000000|" in (output / stamp).read_text()
+    assert str(output / "sw.elf") in (output / ".frost-deps.o").read_text()
+    for name in ("sw.elf", "sw.txt", "sw_ddr.mem", "sw_ddr.txt", "sw_ddr.bin"):
+        assert (output / name).is_file()
+
+
 def test_hello_world_compile_replaces_obsolete_init_images(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2741,7 +2771,7 @@ def test_vcu118_vector_length_selection(
     def check_synthesis(command: list[str], work: Path) -> int:
         assert os.environ["FROST_VECTOR"] == "1"
         assert os.environ["FROST_VLEN"] == expected_synth_vlen[0]
-        (work / "post_synth.dcp").write_bytes(b"synthesis")
+        (work / "post_synth.dcp").write_text(expected_synth_vlen[0])
         _write_stage_utilization(work, "post_synth", 42)
         return 0
 
@@ -2798,6 +2828,7 @@ def test_vcu118_vector_length_selection(
         "argv",
         ["build.py", "vcu118", "--build-dir", str(tmp_path), "--start-at", "bitstream"],
     )
+    resume_args = sys.argv
     fpga_build.main()
     bit_meta = json.loads((tmp_path / "work/vcu118_frost.bit.json").read_text())
     assert bit_meta["vector"] is True
@@ -2863,6 +2894,15 @@ def test_vcu118_vector_length_selection(
     saved = next((tmp_path / "work").glob("previous-*/vcu118_frost.bit.json"))
     assert json.loads(saved.read_text()) == bit_meta
     assert json.loads(programmed.read_text()) == bit_meta
+
+    # The previous final checkpoint cannot be reused under the new VLEN.
+    monkeypatch.setattr(sys, "argv", resume_args)
+    with pytest.raises(SystemExit) as stopped:
+        fpga_build.main()
+    assert stopped.value.code == 1
+    assert not (tmp_path / "work/final.dcp").exists()
+    assert not (tmp_path / "work/final.stage.json").exists()
+    assert "final.stage.json" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -5345,6 +5385,73 @@ def test_post_synth_promotion_stamps_the_netlist_perf_counters(
     assert not fpga_build.require_x3_netlist_configuration(
         dest, int(divider), 30, 768 - normal_fetch_lines
     )
+
+
+@pytest.mark.parametrize("board", ("x3", "vcu118"))
+def test_new_synthesis_removes_old_resume_points(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str
+) -> None:
+    """A changed fetch capacity or vector setting cannot relabel old checkpoints."""
+    work = tmp_path / board / "work"
+    work.mkdir(parents=True)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "post_synth.dcp").write_bytes(b"new synthesis")
+    _write_stage_utilization(source, "post_synth", 42)
+    (work / "unrelated.dcp").write_bytes(b"user copy")
+    old_outputs = [
+        name
+        for step in fpga_build.STEPS[1:]
+        for name in (
+            fpga_build.STEP_PRODUCES_CHECKPOINT[step],
+            fpga_build.STEP_REPORT_PREFIX[step] + ".lineage.json",
+            fpga_build.STEP_REPORT_PREFIX[step] + "_timing.rpt",
+        )
+    ]
+    for name in old_outputs:
+        (work / name).write_bytes(b"previous build")
+    monkeypatch.setenv("FROST_DDR_CAPACITY_LOG2_BYTES", "30")
+    monkeypatch.setenv("FROST_NORMAL_FETCH_LINES", "512")
+    monkeypatch.setenv("FROST_CPU_CLK_DIV", "1")
+    if board == "vcu118":
+        fpga_build.write_vcu118_netlist_config(
+            work, vector=False, vlen=0, cpu_clock_hz=200_000_000, misaligned_hw=True
+        )
+    assert fpga_build.copy_results_to_main_work(
+        source, work, "post_synth.dcp", "post_synth", board=board
+    )
+    assert (work / "post_synth.dcp").read_bytes() == b"new synthesis"
+    assert (work / "unrelated.dcp").read_bytes() == b"user copy"
+    assert not any((work / name).exists() for name in old_outputs)
+    monkeypatch.setattr(
+        fpga_build, "run_vivado_step", lambda *a: pytest.fail("used an old checkpoint")
+    )
+    if board == "x3":
+        assert fpga_build.require_x3_netlist_configuration(work, 1, 30, 512)
+        assert not fpga_build.run_step(tmp_path, board, "place", "Default", "unused")[0]
+    else:
+        assert fpga_build.read_vcu118_netlist_config(work) is None
+        fpga_build.write_vcu118_netlist_config(
+            work, vector=True, vlen=512, cpu_clock_hz=162_500_000, misaligned_hw=True
+        )
+        assert not (work / "final.dcp").exists()
+
+
+def test_missing_synthesis_output_cannot_reuse_a_retained_worker_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty successful worker cannot replace a previously valid build."""
+    worker = tmp_path / "vcu118/work_synth_Default"
+    worker.mkdir(parents=True)
+    work = tmp_path / "vcu118/work"
+    work.mkdir()
+    (worker / "post_synth.dcp").write_bytes(b"old synthesis")
+    (worker / "stray.dcp").write_bytes(b"other")
+    (work / "final.dcp").write_bytes(b"previous build")
+    monkeypatch.setattr(fpga_build, "run_vivado_step", lambda *a: 0)
+    assert not fpga_build.run_step(tmp_path, "vcu118", "synth", "Default", "unused")[0]
+    assert not (work / "post_synth.dcp").exists()
+    assert (work / "final.dcp").read_bytes() == b"previous build"
 
 
 def test_failed_synthesis_leaves_the_previous_netlist_stamp(tmp_path: Path) -> None:

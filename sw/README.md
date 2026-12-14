@@ -104,6 +104,12 @@ such as `opensbi_smoke`, keep a fixed layout.
 
 ### Build outputs
 
+Application builds write to the application directory. For the initial BRAM
+program, `fpga/build/build.py` puts all images, the configuration stamp and
+the dependency file in the build's `work/hello_world/` directory, including
+when the program is `bootrom`. This leaves prebuilt loader images and their
+settings together in the application directory.
+
 | File | Contents |
 |------|----------|
 | `sw.elf` | Executable, with DWARF when `FROST_DEBUG=1` |
