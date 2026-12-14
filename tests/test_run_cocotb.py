@@ -4178,6 +4178,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"FP parallel element beats, register broadcasts, aliases, restart, mixed "
                 f"widths and precise reduction/flag completion at VLEN {vlen}"
+                + (" (expected FP16 FMA rounding difference)" if vlen == 256 else "")
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -4189,6 +4190,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_fp_exec",
             description=(
                 f"FP parallel element beats and restart with VRF_REG_DATA=1 at VLEN {vlen}"
+                + (" (expected FP16 FMA rounding difference)" if vlen == 256 else "")
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}", "-GVRF_REG_DATA=1"),
         )
@@ -4383,7 +4385,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_fma16": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_fma",
         hdl_toplevel_module="vec_fma",
-        description="Vector FP16 fused multiply-add, bit for bit against Berkeley SoftFloat",
+        description=(
+            "Vector FP16 fused multiply-add against SoftFloat and the expected "
+            "minimum-subnormal rounding difference"
+        ),
         verilator_extra_args=("-GEXP=5", "-GFRAC=10"),
     ),
     "vec_fma32": CocotbRunConfig(

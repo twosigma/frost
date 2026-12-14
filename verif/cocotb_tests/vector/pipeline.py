@@ -12,9 +12,13 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Schedules for fixed-latency vector pipeline checks."""
+"""Shared schedules and diagnostics for vector pipeline checks."""
 
 from collections.abc import Iterator
+
+
+class HalfFmaMinSubnormalRoundingError(AssertionError):
+    """The single observed RNE difference for 0x0001 * 0xf003 + 0x0001."""
 
 
 def issue_slots(count: int, latency: int) -> Iterator[int | None]:

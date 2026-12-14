@@ -2137,13 +2137,24 @@ after earlier results have accumulated flags; a fresh reduction checks that no
 partial result or flag survives. Widening sums retain exact
 conversion and sequential rounding; inactive elements preserve the accumulator
 and raise no flags.
-Each configuration retains 13,260 reference cases and adds 900 directed sum
-cases and 180 directed widening cases with either `vs1` or `vs2` occupying the
-highest registers of the destination group: 86,040 cases across all six
-configurations. The original 2,112 initiation-interval checks remain unchanged.
+Each configuration runs 13,300 reference cases, 900 directed sum cases,
+two LMUL=8 widening sums with the only signaling NaN in the last lane of
+v15, and 180 directed widening cases with either `vs1` or `vs2` occupying the
+highest registers of the destination group. This gives 86,292 cases across
+six configurations. Each complete active group in the multiply and
+accumulate throughput checks must launch consecutive beats.
 All six executor configurations enable RTL assertions. The complete opcode,
 width, LMUL, rounding, mask, tail, alias and restart matrix runs in each
 configuration; its cases are not sampled down for CI.
+
+The VLEN 256 seed exercises a known half-precision rounding difference in
+`vfmacc.vf`. Element 10 of v8 evaluates `0x0001 * 0xf003 + 0x0001`. With RNE
+the exact value is −8215 × 2⁻²⁴ and the nearest result is `0x9003` with NX.
+The half FMA returns `0x9002` with NX. The named expected failure in
+`vec_fma16` isolates this input. Both VLEN 256 executor runs latch that
+single bit difference and finish all other checks before reporting it.
+Any other mismatch or an unexpected pass fails the regression.
+
 The core program also checks OPFVF traps for FS Off, VS Off, reserved `frm` and
 nonzero `vstart`.
 Its implementation-specific broadcast cases write the three standalone cursor

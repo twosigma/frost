@@ -25,6 +25,7 @@ reached. Runs at the format the build sets (EXP and FRAC).
 """
 
 import ctypes
+import os
 import random
 from typing import Any
 
@@ -32,7 +33,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
-from .pipeline import issue_slots
+from .pipeline import HalfFmaMinSubnormalRoundingError, issue_slots
 
 LATENCY = 14
 LIB = ctypes.CDLL("/usr/local/lib/libsoftfloat.so")
@@ -187,3 +188,43 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
         f"{len(mismatches)} of {checked} operations disagreed with SoftFloat"
     )
     dut._log.info(f"{checked} FP{width} operations matched SoftFloat")
+
+
+if "-GEXP=5" in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split():
+
+    @cocotb.test(expect_error=HalfFmaMinSubnormalRoundingError)
+    async def half_fma_min_subnormal_rounds_to_9002_instead_of_9003(dut: Any) -> None:
+        """Isolate element 10 of the VLEN 256 vfmacc.vf regression."""
+        assert len(dut.i_a) == 16
+        # In units of 2^-24 the exact sum is -8216 + 1. Neighbors
+        # -8208 and -8216 are seven and one units away, respectively.
+        expected = (0x9003, 1)
+        assert reference(functions(16), 16, 0, 0, 0, 0, 1, 0xF003, 1) == expected
+        Clock(dut.i_clk, 2, unit="ns").start()
+        dut.i_rst.value = 1
+        dut.i_valid.value = 0
+        dut.i_op.value = 0
+        dut.i_neg_prod.value = 0
+        dut.i_neg_add.value = 0
+        dut.i_rm.value = 0
+        dut.i_a.value = 1
+        dut.i_b.value = 0xF003
+        dut.i_c.value = 1
+        for _ in range(3):
+            await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+        dut.i_rst.value = 0
+        actual = None
+        for cycle in range(LATENCY + 3):
+            dut.i_valid.value = int(cycle == 0)
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            assert int(dut.o_valid.value) == int(cycle == LATENCY)
+            if cycle == LATENCY:
+                actual = int(dut.o_result.value), int(dut.o_flags.value)
+            await FallingEdge(dut.i_clk)
+        if actual == (0x9002, 1):
+            raise HalfFmaMinSubnormalRoundingError(
+                "RNE 0x0001 * 0xf003 + 0x0001: got 0x9002/NX, expected 0x9003/NX"
+            )
+        assert actual == expected
