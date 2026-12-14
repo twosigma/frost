@@ -14482,8 +14482,7 @@ def test_opening_holds_commands_to_their_forms(command: str) -> None:
     assert undefined_opening_gaps(commands), command
 
 
-# Configurations SymbiYosys refuses, which the checkout-only reader must
-# refuse too, and well-formed ones it must read as SymbiYosys does.
+# Refusals and examples outside the checkout reader's supported dialect.
 SBY_READER_CORPUS: list[str] = [
     "[tasks]\nbmc\n[options]\n#TODO: fix\nmode bmc\n[script]\nread -formal a.sv\n",
     "[tasks]\nbmc\n[script]\nread -formal a.sv\n#note: here\n",
@@ -14504,30 +14503,42 @@ SBY_READER_CORPUS: list[str] = [
     "[tasks]\nbmc\n[stage x]\n",
     "[options]\nmode bmc\n[tasks]\nbmc\n",
     "--pycode-begin--\noutput('[options]')\n--pycode-end--\n",
-    # Well-formed: the reader must give what SymbiYosys gives.
-    "[tasks]\nbmc\nprove\n[options]\nbmc: mode bmc\nprove: mode prove\n# TODO: x\n"
-    "[script]\nread -formal a.sv\n  #note: indented\nbmc:\nprep -top a\n--\n[files]\na.sv\n",
-    "[options]\nmode bmc\n#TODO: no tasks here\n[script]\nread -formal a.sv\n",
     "[tasks]\nbmc\n[options]\nmode bmc #comment\n[engines]\nsmtbmc\n[script]\n"
     "read -formal a.sv; prep -top a\n[files]\na.sv\n",
 ]
+SBY_READER_SUPPORTED: dict[str, str] = {
+    "spaced_todo_comment": (
+        "[tasks]\nbmc\nprove\n[options]\nbmc: mode bmc\nprove: mode prove\n# TODO: x\n"
+        "[script]\nread -formal a.sv\n  #note: indented\nbmc:\nprep -top a\n--\n[files]\na.sv\n"
+    ),
+    "taskless_todo_comment": (
+        "[options]\nmode bmc\n#TODO: no tasks here\n[script]\nread -formal a.sv\n"
+    ),
+}
 
 
 def test_reader_refuses_what_sby_refuses(tmp_path: Path) -> None:
-    """Refuse each text SymbiYosys refuses, and read the others as it does."""
+    """Check SymbiYosys refusals and require parity on supported fixtures."""
     texts = {f"case{index}": text for index, text in enumerate(SBY_READER_CORPUS)}
+    texts.update(SBY_READER_SUPPORTED)
     outcomes = sby_config.sby_outcomes(texts)
     refused = 0
     for name, text in texts.items():
+        outcome = outcomes[name]
+        supported = name in SBY_READER_SUPPORTED
+        if supported:
+            assert "error" not in outcome, (name, outcome)
         try:
             source = sby_config.read_source(tmp_path / f"{name}.sby", text)
         except sby_config.ConfigError:
+            if supported:
+                raise
             source = None
-        if "error" in outcomes[name]:
+        if "error" in outcome:
             refused += 1
-            assert source is None, (name, text, outcomes[name]["error"])
+            assert source is None, (name, text, outcome["error"])
         elif source is not None:
-            tasks = outcomes[name]["tasks"]
+            tasks = outcome["tasks"]
             assert list(source.tasks) == list(tasks), name
             for task, entry in tasks.items():
                 assert source.task(task) == sby_config.TaskConfig.from_raw(**entry), (
@@ -14535,6 +14546,26 @@ def test_reader_refuses_what_sby_refuses(tmp_path: Path) -> None:
                     task,
                 )
     assert refused == 14
+
+
+@pytest.mark.parametrize("name", SBY_READER_SUPPORTED)
+def test_reader_corpus_reports_supported_fixture_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A ConfigError on either supported fixture fails the parity check."""
+    fixture = SBY_READER_SUPPORTED[name]
+    failure = sby_config.ConfigError(f"{name}: injected reader rejection")
+    read_source = sby_config.read_source
+
+    def reject_fixture(path: Path, text: str) -> sby_config.Source:
+        if text == fixture:
+            raise failure
+        return read_source(path, text)
+
+    monkeypatch.setattr(sby_config, "read_source", reject_fixture)
+    with pytest.raises(sby_config.ConfigError) as raised:
+        test_reader_refuses_what_sby_refuses(tmp_path)
+    assert raised.value is failure
 
 
 def test_generated_sby_corpus_matches_symbiyosys(tmp_path: Path) -> None:
