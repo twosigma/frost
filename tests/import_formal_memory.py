@@ -15,8 +15,8 @@
 
 """Merge CI formal memory records into tests/fixtures/ci_formal_budgets/.
 
-Every formal job uploads a ``formal-memory-<shard>`` artifact holding one JSON
-line per passed task (see ``ci_formal_memory.py``). This script reads those
+Formal jobs with new passes upload a ``formal-memory-<memory_index>`` artifact
+with one JSON line per fresh pass (see ``ci_formal_memory.py``). This script reads those
 lines from a GitHub run (``--run ID``, downloaded with ``gh``) or from a
 directory or files of them, and writes ``memory_peak_bytes`` into the task's
 measurement file:
@@ -60,8 +60,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ci_formal import FORMAL_BUDGET_DIR, _valid_peak_bytes  # noqa: E402
-from ci_formal_memory import METHOD_CGROUP, METHOD_RSS, load_records  # noqa: E402
+from ci_formal import FORMAL_BUDGET_DIR, _valid_peak_bytes
+from ci_formal_memory import METHOD_CGROUP, METHOD_RSS, load_records
 
 # Allowance over the sampled peak per method, from the paired comparison of
 # the samplers against the container's memory.peak in formal/README.md.

@@ -22,4 +22,7 @@ UNROLL_LOOPS  :=
 LINKER_SCRIPT := link.ld
 SRC_C         := ../../lib/src/uart.c bootrom.c
 GENERATE_IMEM_INIT := 1
+# Fixed low image. Inherited build settings must not move the reset code
+# or put the program on top of a fixed DDR test address.
+BRAM_ONLY := 1
 include ../../common/common.mk
