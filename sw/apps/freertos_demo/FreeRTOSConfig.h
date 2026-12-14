@@ -15,8 +15,9 @@
  */
 
 /*
- * FreeRTOS configuration for one RV64GCB hart (mhartid = 0). Tasks run in
- * M-mode; mtime/mtimecmp drives the tick using the configured CPU frequency.
+ * FreeRTOS configuration for one RV64 hart (mhartid = 0). Integer-only
+ * tasks run in M-mode. The mtime tick uses FROST_MTIME_HZ, which defaults
+ * to the CPU frequency.
  */
 
 #ifndef FREERTOS_CONFIG_H

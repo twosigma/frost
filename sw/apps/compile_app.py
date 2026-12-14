@@ -19,6 +19,7 @@
 FPGA flows compile independently through their board-specific paths.
 """
 
+from importlib import import_module
 import os
 import subprocess
 import sys
@@ -43,8 +44,8 @@ APP_SIM_SETTINGS: dict[str, dict[str, str]] = {
     },
 }
 
-# linux_boot's device-tree memory size (sw/apps/linux_boot/Makefile), which
-# load_software.py sets to a board's DDR size.
+# Linux and OpenSBI device-tree memory size. The FPGA loader sets it to the
+# board capacity. Simulation follows the backing model instead.
 LINUX_MEM_SIZE_VAR = "FROST_LINUX_MEM_SIZE"
 
 # linux_boot's first build downloads a cross toolchain and Debian's kernel and
@@ -91,6 +92,7 @@ def compile_app(
     verbose: bool = False,
     mem_config: str = "bram",
     clean_first: bool = False,
+    simulation_memory: dict[str, int] | None = None,
 ) -> bool:
     """Compile an application for simulation.
 
@@ -101,6 +103,8 @@ def compile_app(
         clean_first: Run ``make clean`` first. Cocotb and the CLI enable this.
             Direct incremental builds rely instead on the build-config stamp
             that common.mk keeps.
+        simulation_memory: Explicit simulator overrides, including the PMA
+            width when using full-width sparse DDR.
 
     Returns:
         Whether compilation succeeded.
@@ -141,7 +145,46 @@ def compile_app(
             if verbose:
                 print(f"  Setting {key}={value} for simulation")
 
-    if app_name == "linux_boot":
+    # The dense DDR model masks addresses by size - 1. Bound common
+    # linkers (including heap and stack) to the memory actually present.
+    memory = simulation_memory or {}
+    for key in ("DDR_MODEL_BYTES", "SIM_MEM_SIZE_BYTES", "ENABLE_CACHED_TIER"):
+        if key in memory:
+            env[key] = str(memory[key])
+    try:
+        model_bytes = int(env.get("DDR_MODEL_BYTES", "67108864"), 0)
+        bram_bytes = int(env.get("SIM_MEM_SIZE_BYTES", "262144"), 0)
+        if "sparse_capacity_bits" in memory:
+            bits = memory["sparse_capacity_bits"]
+            if not 30 <= bits <= 37:
+                raise ValueError("sparse DDR capacity must use 30..37 address bits")
+            model_bytes = 1 << bits
+        elif (
+            model_bytes <= 0
+            or model_bytes > 0xFFFFFFFF
+            or model_bytes & (model_bytes - 1)
+        ):
+            raise ValueError("DDR_MODEL_BYTES must be a positive 32-bit power of two")
+        if bram_bytes < 262144 and app_name != "bootrom":
+            raise ValueError("FROST application images require 256 KiB of low BRAM")
+        if env.get("ENABLE_CACHED_TIER") == "0" and (
+            mem_config == "ddr"
+            or app_name
+            in {
+                "linux_boot",
+                "opensbi_smoke",
+                "ddr_heap_test",
+                "ddr_test",
+                "ecc_scrub_test",
+            }
+        ):
+            raise ValueError("this image requires ENABLE_CACHED_TIER=1")
+    except ValueError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return False
+    env["FROST_SIM_DDR_BYTES"] = str(model_bytes)
+
+    if app_name in {"linux_boot", "opensbi_smoke"}:
         # The device tree must not advertise more memory than the simulated
         # DDR model holds: never a board's size exported for load_software.py;
         # DDR_MODEL_BYTES when it is set, else the packer's default, which is
@@ -149,8 +192,26 @@ def compile_app(
         env.pop(LINUX_MEM_SIZE_VAR, None)
         env.pop("FROST_LINUX_VECTOR", None)
         env["FROST_LINUX_BOARD"] = "x3"
-        if os.environ.get("DDR_MODEL_BYTES"):
-            env[LINUX_MEM_SIZE_VAR] = os.environ["DDR_MODEL_BYTES"]
+        if env.get("DDR_MODEL_BYTES") or "sparse_capacity_bits" in memory:
+            env[LINUX_MEM_SIZE_VAR] = str(model_bytes)
+
+    if app_name == "linux_boot" and env.get("FROST_LINUX_PREBUILT") == "1":
+        root = apps_dir.parents[1]
+        sys.path[:0] = [
+            str(root / "fpga/common"),
+            str(root / "linux/buildroot-external/board/frost"),
+        ]
+        try:
+            packer = import_module("frost_boot_image")
+            metadata = import_module("vcu118_metadata")
+            image = app_dir / "sw_ddr.mem"
+            dtb = metadata.extract_dtb_from_sw_ddr_mem(image)
+            packer.check_prebuilt_memory(image, dtb, model_bytes)
+        except (OSError, ValueError) as error:
+            print(f"Error: {error}", file=sys.stderr)
+            return False
+        finally:
+            del sys.path[:2]
 
     action = "Build"
     action_timeout = build_timeout

@@ -81,6 +81,7 @@ module gold (
     output wire [0:0] f_s1_move,
     output wire [15:0] f_match,
     output wire [31:0] f_level,
+    output wire [21:0] f_leaf,
     output wire [0:0] f_install
 );
 endmodule
@@ -115,6 +116,7 @@ module gate (
     output wire [4:0] o_iss_out_rob_tag,
     output wire [63:0] o_iss_out_addr,
     output wire [0:0] o_iss_out_is_mmio,
+    output wire [0:0] o_iss_out_pbmt_io,
     output wire [0:0] o_iss_out_needs_sq,
     output wire [0:0] o_iss_out_is_sc,
     output wire [0:0] o_iss_out_is_cmo,
@@ -147,6 +149,7 @@ module gate (
     output wire [0:0] f_s1_move,
     output wire [15:0] f_match,
     output wire [31:0] f_level,
+    output wire [21:0] f_leaf,
     output wire [0:0] f_install
 );
 endmodule
