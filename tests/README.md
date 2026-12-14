@@ -3461,12 +3461,14 @@ tests set it. Every collected case needs a measurement record, including cases i
 that sum allowances, with at least a 2.2x per-task and per-job margin under
 parallel load (direct 4-CPU parallel measurements set `"parallel_workers": 4`;
 serial-only records are scaled by the empirical 4-CPU contention factors in
-`tests/ci_formal.py`). The load-queue core-configuration BMCs, L1D control
-proofs and other-sector probe proofs use independent assertion groups at
-their original depths. `test_formal_control_partitions.py`
+`tests/ci_formal.py`). The load-queue core-configuration and busy-port-disabled
+BMCs, L1D control proofs and other-sector probe proofs use independent assertion
+groups at their original depths. `test_formal_control_partitions.py`
 checks their actual elaborated assertion unions against the original models,
 including identical assumptions and covers. See the formal guide for the
 per-group measurements and budgets.
+The busy-port-disabled AMO group runs in `Load queue overflow`, and the queue
+group runs in `Load queue`.
 
 The formal budget fixture stores one named JSON record per file so independent
 task additions merge with ordinary Git. Add a file under
@@ -4386,9 +4388,11 @@ reduce image setup time.
   reads each program's own build files and `sw/common/*.mk`, and does not follow
   makefiles they include from elsewhere.
 
-The Cocotb and formal matrices each admit up to 20 jobs, longest first.
+The Cocotb and formal matrices each admit up to 20 jobs, ordered longest
+first by measured or estimated hosted duration.
 `tests/fixtures/ci_hosted_job_seconds.json` records median successful Cocotb
 durations and formal times from a run with substantial fresh proof work.
+The `estimated` entries explain adjustments for changed formal jobs.
 The three BRAM fetch jobs use their projected durations until measured separately.
 Refresh both the file and the formal matrix order when durations change.
 The formal shard's `memory_index` stays with it. The ordinary Cocotb
