@@ -18,7 +18,7 @@
  * Translated strided, indexed and segment vector loads and stores, whose
  * element runs reuse the instruction's earlier page translations.
  *
- * Every case runs under MPRV with MPP = S on an Sv39 map and checks each
+ * The page-reuse cases run under MPRV with MPP = S on an Sv39 map and check each
  * loaded element and each stored byte through scalar accesses:
  *   1. One, two and three pages, a page per element, every index width, and
  *      two-field segments, for loads and stores.
@@ -36,6 +36,8 @@
  *      number page-faults too.
  * It then times warm same-page forms at e32, m1 and VLMAX, translated and bare,
  * five back-to-back instructions per measurement, and prints BENCH lines.
+ * At VLEN 256 it also runs masked fault-only-first, strided, indexed, whole-
+ * register and mask loads at the canonical boundary in S mode, with traps in M.
  */
 
 #include "vec_test.h"
@@ -47,17 +49,23 @@
 #define PT_L0_TOP 0x83414000ul
 #define PT_L1_HIGH 0x83415000ul /* VA 0xffff_ffc0_0000_0000.. */
 #define PT_L0_HIGH 0x83416000ul
-#define FRAMES 0x83420000ul   /* eight 4 KiB frames */
+#define FRAMES 0x83420000ul   /* nine 4 KiB frames */
 #define SUPER_PA 0x83600000ul /* a 2 MiB-aligned frame for the superpage */
 #define BRAM_PAGE_PA 0x00028000ul
 #define VA_BASE 0x00400000ul
 #define VA_SUPER 0x00800000ul
 #define VA_TOP 0x3ffffff000ul
+#define VA_BELOW_TOP (VA_TOP - 4096u)
+#define VA_NONCANONICAL (VA_TOP + 4096u)
+#define VA_EDGE_CODE (VA_TOP - 8192u)
 #define VA_HIGH 0xffffffc000000000ul
+#define PA_TOP (FRAMES + 6u * 4096u)
+#define PA_BELOW_TOP (FRAMES + 8u * 4096u)
 
 #define PTE_V (1ul << 0)
 #define PTE_R (1ul << 1)
 #define PTE_W (1ul << 2)
+#define PTE_X (1ul << 3)
 #define PTE_A (1ul << 6)
 #define PTE_D (1ul << 7)
 #define PTE_PBMT_NC (1ul << 61)
@@ -68,12 +76,28 @@
 
 #define CAUSE_LOAD_PAGE 13ul
 #define CAUSE_STORE_PAGE 15ul
+#define CAUSE_S_ECALL 9ul
 
 /* Page p of the map at VA_BASE + p * 4096: frames 0..5, page 6 unmapped at
  * first, page 7 the Svpbmt NC page in low BRAM. */
 #define NC_PAGE 7u
 
 static unsigned long g_vlmax; /* e32, m1 */
+
+extern const char edge_ff[], edge_zero_stride[], edge_index[], edge_whole[], edge_mask[],
+    edge_straddle[];
+
+/* Map this 48-byte block into a single executable S-mode page. Each successful
+ * load exits to M via ECALL, with a0 as the base and a1 as the stride. */
+__asm__(".pushsection .text.edge_loads,\"ax\"\n"
+        ".balign 64\n .option push\n .option norvc\n"
+        "edge_ff: vle64ff.v v8, (a0), v0.t\n ecall\n"
+        "edge_zero_stride: vlse32.v v8, (a0), zero\n ecall\n"
+        "edge_index: vluxei64.v v8, (a0), v4\n ecall\n"
+        "edge_whole: vl8re64.v v8, (a0)\n ecall\n"
+        "edge_mask: vlm.v v8, (a0)\n ecall\n"
+        "edge_straddle: vlse32.v v8, (a0), a1\n ecall\n"
+        ".option pop\n .popsection\n");
 
 static inline uint64_t rdcycle(void)
 {
@@ -87,13 +111,15 @@ static uint8_t pat(unsigned long pa)
     return (uint8_t) ((pa * 0x9Du) ^ (pa >> 7) ^ 0x5Au);
 }
 
-/* Physical address of a byte in the map (pages 0..7 and the superpage). */
+/* Physical address of a data byte in the map. */
 static unsigned long pa_of(unsigned long va)
 {
     if (va >= VA_SUPER && va < VA_SUPER + (2ul << 20))
         return SUPER_PA + (va - VA_SUPER);
-    if (va >= VA_TOP && va < VA_TOP + 4096u)
-        return FRAMES + 6u * 4096u + (va - VA_TOP);
+    if (va >= VA_TOP && va < VA_NONCANONICAL)
+        return PA_TOP + (va - VA_TOP);
+    if (va >= VA_BELOW_TOP && va < VA_TOP)
+        return PA_BELOW_TOP + (va - VA_BELOW_TOP);
     if (va >= VA_HIGH && va < VA_HIGH + 4096u)
         return FRAMES + 7u * 4096u + (va - VA_HIGH);
     unsigned long page = (va - VA_BASE) >> 12;
@@ -148,7 +174,7 @@ static void setup_sv39(void)
     l0[NC_PAGE] = PTE_PPN(BRAM_PAGE_PA) | PTE_PBMT_NC | PTE_RW;
     root[0xFF] = PTE_PPN(PT_L1_TOP) | PTE_V; /* VA_TOP */
     l1t[0x1FF] = PTE_PPN(PT_L0_TOP) | PTE_V;
-    l0t[0x1FF] = PTE_PPN(FRAMES + 6u * 4096u) | PTE_RW;
+    l0t[0x1FF] = PTE_PPN(PA_TOP) | PTE_RW;
     root[0x100] = PTE_PPN(PT_L1_HIGH) | PTE_V; /* VA_HIGH */
     l1h[0] = PTE_PPN(PT_L0_HIGH) | PTE_V;
     l0h[0] = PTE_PPN(FRAMES + 7u * 4096u) | PTE_RW;
@@ -562,6 +588,118 @@ static void bench(void)
     }
 }
 
+static volatile unsigned long g_edge_return __attribute__((used));
+
+/* A fault and the success ECALL both return directly to the M-mode caller. */
+__attribute__((naked, aligned(4))) static void edge_trap(void)
+{
+    __asm__ volatile("csrr t0, mcause\n la t1, vt_trap_cause\n sd t0, 0(t1)\n"
+                     "csrr t0, mepc\n la t1, vt_trap_epc\n sd t0, 0(t1)\n"
+                     "csrr t0, mtval\n la t1, vt_trap_tval\n sd t0, 0(t1)\n"
+                     "csrrw t0, vstart, zero\n la t1, vt_trap_vstart\n sd t0, 0(t1)\n"
+                     "la t1, g_edge_return\n ld t0, 0(t1)\n csrw mepc, t0\n"
+                     "li t0, 0x1800\n csrs mstatus, t0\n mret\n");
+}
+
+static unsigned long run_s_edge_load(const char *probe, unsigned long base, unsigned long stride)
+{
+    unsigned long epc = VA_EDGE_CODE + ((unsigned long) probe & 0xfffu);
+    VT_CSR_WRITE(mtvec, (unsigned long) &edge_trap);
+    __asm__ volatile("la t0, 1f\n la t1, g_edge_return\n sd t0, 0(t1)\n"
+                     "li t0, 0x1800\n csrc mstatus, t0\n"
+                     "li t0, 0x800\n csrs mstatus, t0\n"
+                     "csrw mepc, %0\n mv a0, %1\n mv a1, %2\n mret\n"
+                     "1:\n"
+                     :
+                     : "r"(epc), "r"(base), "r"(stride)
+                     : "a0", "a1", "t0", "t1", "memory");
+    VT_CSR_WRITE(mtvec, (unsigned long) vt_trap_entry);
+    return epc;
+}
+
+static void check_edge_trap(const char *what,
+                            unsigned long epc,
+                            unsigned long cause,
+                            unsigned long tval,
+                            unsigned long vstart)
+{
+    VT_EQ(vt_trap_cause, cause, what);
+    VT_EQ(vt_trap_epc, epc, what);
+    VT_EQ(vt_trap_tval, tval, what);
+    VT_EQ(vt_trap_vstart, vstart, what);
+}
+
+static void
+check_edge_bytes(const char *what, const uint8_t *data, unsigned long va, unsigned long bytes)
+{
+    for (unsigned long i = 0; i < bytes; i++)
+        VT_EQ(data[i], pat(pa_of(va + i)), what);
+}
+
+static void test_s_address_edges(void)
+{
+    volatile unsigned long *l0t = (volatile unsigned long *) PT_L0_TOP;
+    fill(PA_BELOW_TOP, 4096u);
+    l0t[0x1FE] = PTE_PPN(PA_BELOW_TOP) | PTE_RW;
+    l0t[0x1FD] = PTE_PPN(edge_ff) | PTE_V | PTE_X | PTE_A;
+    sfence();
+    VT_CSR_WRITE(medeleg, 0);
+
+    load_v8(0xb7);
+    vset(4, VT_VTYPE(VT_E64, VT_M1, 0));
+    g_image[0] = 0x0e;
+    __asm__ volatile("vlm.v v0, (%0)" : : "r"(g_image) : "memory");
+    unsigned long epc = run_s_edge_load(edge_ff, VA_NONCANONICAL - 8u, 0);
+    check_edge_trap("Sv39 masked vle64ff reaches ECALL", epc + 4u, CAUSE_S_ECALL, 0, 0);
+    VT_EQ(VT_CSR_READ(vl), 1, "Sv39 masked vle64ff trims vl to 1");
+    dump_v8(g_dump);
+    for (unsigned i = 0; i < 8; i++)
+        VT_EQ(g_dump[i], 0xb7u + 3u * i, "Sv39 masked vle64ff leaves element 0 undisturbed");
+
+    vset_e32(4);
+    epc = run_s_edge_load(edge_zero_stride, VA_NONCANONICAL, 0);
+    check_edge_trap("Sv39 vlse32 x0", epc, CAUSE_LOAD_PAGE, VA_NONCANONICAL, 0);
+
+    static const uint64_t indices[8] = {VA_BASE + 0x10u,
+                                        VA_BASE + 0x38u,
+                                        VA_BASE + 0x50u,
+                                        VA_BASE + 0x68u,
+                                        VA_BASE + 0x98u,
+                                        VA_NONCANONICAL,
+                                        VA_BASE + 0xa8u,
+                                        VA_BASE + 0xb0u};
+    load_v8(0x25);
+    vset(8, VT_VTYPE(VT_E64, VT_M2, 0));
+    __asm__ volatile("vle64.v v4, (%0)" : : "r"(indices) : "memory");
+    epc = run_s_edge_load(edge_index, 0, 0);
+    check_edge_trap("Sv39 vluxei64 index in v5", epc, CAUSE_LOAD_PAGE, VA_NONCANONICAL, 5);
+    dump_v8(g_dump);
+    for (unsigned i = 0; i < 5; i++)
+        check_edge_bytes("Sv39 vluxei64 elements before the fault", g_dump + i * 8u, indices[i], 8);
+
+    __asm__ volatile("vsetvli t0, zero, e8, m8, tu, mu\n vmv.v.i v8, 0" : : : "t0", "memory");
+    vset_e32(1); /* Whole-register loads count by their encoded EEW. */
+    epc = run_s_edge_load(edge_whole, VA_NONCANONICAL - 128u, 0);
+    check_edge_trap("Sv39 vl8re64", epc, CAUSE_LOAD_PAGE, VA_NONCANONICAL, 16);
+    __asm__ volatile("vs8r.v v8, (%0)" : : "r"(g_dump) : "memory");
+    check_edge_bytes("Sv39 vl8re64 v8 through v11", g_dump, VA_NONCANONICAL - 128u, 128);
+
+    load_v8(0x6a);
+    vset(64, VT_VTYPE(VT_E8, VT_M2, 0));
+    epc = run_s_edge_load(edge_mask, VA_NONCANONICAL - 4u, 0);
+    check_edge_trap("Sv39 vlm byte index", epc, CAUSE_LOAD_PAGE, VA_NONCANONICAL, 4);
+    dump_v8(g_dump);
+    check_edge_bytes("Sv39 vlm bytes before the fault", g_dump, VA_NONCANONICAL - 4u, 4);
+
+    load_v8(0x87);
+    vset_e32(2);
+    epc = run_s_edge_load(edge_straddle, VA_TOP - 2u, 4096u);
+    check_edge_trap("Sv39 vlse32 straddling element", epc, CAUSE_LOAD_PAGE, VA_NONCANONICAL, 1);
+    dump_v8(g_dump);
+    check_edge_bytes("Sv39 vlse32 first straddling element", g_dump, VA_TOP - 2u, 4);
+    vt_puts("Sv39 S-mode address edges checked\r\n");
+}
+
 int main(void)
 {
     vt_enable_vector();
@@ -573,6 +711,8 @@ int main(void)
     test_pte_changes();
     test_nc_and_canonical();
     bench();
+    if (vt_vlenb() == 32u)
+        test_s_address_edges();
     __asm__ volatile("csrw satp, zero\n sfence.vma" ::: "memory");
     return vt_finish("vec_page_reuse_test");
 }

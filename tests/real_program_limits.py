@@ -49,3 +49,11 @@ def real_program_cycle_limit(app_name: str | None, env: Mapping[str, str]) -> in
         else _PROGRAM_LIMITS.get(app_name or "", _DEFAULT_LIMIT)
     )
     return int(env.get(variable, default)) if variable is not None else default
+
+
+def real_program_runs(requested: int = 2, *, irq_cases: int | None = None) -> int:
+    """Each fatal-stop IRQ case gets its own boot, overriding the normal count."""
+    count = requested if irq_cases is None else irq_cases
+    if count < 1:
+        raise ValueError(f"A real program needs at least one boot, got {count}")
+    return count

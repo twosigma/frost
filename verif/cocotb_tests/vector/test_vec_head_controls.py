@@ -33,6 +33,11 @@ RUN_ARM, RUN_SETTLE, RUN_LAUNCH, RUN_WAIT = 34, 35, 36, 37
 RUN_IDX, RUN_IDX_CAP, RUN_IDX_ADD = 38, 39, 40
 RUN_TRIM, RUN_TRIM_SETTLE = 41, 42
 
+# vlse32.v v8, (x1), x2. From a sector-aligned base, stride 12 executes
+# one word at a time and stride 8 groups four words per 32-byte sector.
+VLSE32 = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
+RUN_CASES = ((12, 1), (8, 4))  # byte stride, elements per full descriptor
+
 
 class Bench:
     """Drive the head unit with an architectural head and an Sv39 walker."""
@@ -118,6 +123,7 @@ class Bench:
             i_walk_resp=0,
             i_grant=0,
             i_vmu_done=0,
+            i_vmu_run_error=0,
             i_vmu_fatal=0,
         )
         await self.tick(**values)
@@ -166,9 +172,90 @@ class Bench:
             f"did not reach state {target}, at {int(self.dut.state_q.value)}"
         )
 
+    async def reach_strided_settle(self, stride: int, *, vl: int = 3) -> None:
+        """Drive x1 and x2 until the first cached load has armed."""
+        # Keep the three-word case at e32,m1. At VLEN 128, e32,m4 fits
+        # nine elements, leaving work after two full stride-8 sectors.
+        await self.reset(insn=VLSE32, vl=vl, vtype=0x10 if vl == 3 else 0x12)
+        for _ in range(60):
+            if int(self.dut.state_q.value) == RUN_SETTLE:
+                assert int(self.dut.o_vmem_head_shield.value) == 1
+                return
+            rf_data = stride if int(self.dut.o_rf_read_addr.value) == 2 else 0x80000100
+            no_publication(await self.tick(i_rf_read_data=rf_data, i_grant=1))
+        raise AssertionError("vlse32 did not reach first RUN_SETTLE")
+
+    async def accept_strided(self, stride: int, first: int, last: int) -> None:
+        """Check the descriptor on the launch edge before supplying any response."""
+        dut = self.dut
+        assert int(dut.state_q.value) == RUN_LAUNCH
+        assert int(dut.o_vmem_head_shield.value) == 1
+        assert int(dut.o_vmem_fault_vstart_valid.value) == 0
+        assert int(dut.o_desc_first_elem.value) == first
+        assert int(dut.o_desc_last_elem.value) == last
+        assert int(dut.o_desc_page_offset.value) == 0x100 + first * stride
+        assert int(dut.o_desc_run_sector.value) == (stride == 8)
+        assert int(dut.o_desc_stride2.value) == (stride == 8)
+        assert int(dut.o_desc_free_vmt_on_done.value) == 0
+        sample = await self.tick()
+        assert sample["o_desc_valid"] == 1
+        assert sample["o_cdb_done"] == 0
+        assert int(dut.state_q.value) == RUN_WAIT
+        assert int(dut.run_started_q.value) == 1
+        assert int(dut.o_vmem_head_shield.value) == 1
+        assert int(dut.o_vmem_fault_vstart_valid.value) == 0
+
+    async def start_strided_run(self, stride: int, count: int, *, vl: int = 9) -> None:
+        """Accept the first descriptor and check its expected element count."""
+        await self.reach_strided_settle(stride, vl=vl)
+        no_publication(await self.tick())
+        await self.accept_strided(stride, 0, count - 1)
+
+    def check_boundary(self, next_elem: int) -> None:
+        """Only an unfinished run exposes a restart index between descriptors."""
+        assert int(self.dut.o_vmem_head_shield.value) == 0
+        assert int(self.dut.o_vmem_fault_vstart_valid.value) == 1
+        assert int(self.dut.o_vmem_fault_vstart.value) == next_elem
+
+    async def reach_next_arm(self, next_elem: int, *, interrupt: bool = False) -> None:
+        """Complete the accepted descriptor and check the whole restart window."""
+        no_publication(await self.tick(i_vmu_done=1))
+        assert int(self.dut.state_q.value) == RUN_SEEK
+        self.check_boundary(next_elem)
+        for _ in range(10):
+            no_publication(
+                await self.tick(i_vmu_done=0, i_int_take_armed=int(interrupt))
+            )
+            self.check_boundary(next_elem)
+            if int(self.dut.state_q.value) == RUN_ARM:
+                return
+        raise AssertionError(f"vlse32 did not reach RUN_ARM for element {next_elem}")
+
+    async def retire_run(self) -> None:
+        """Grant one completion and check that retirement releases the shield and VMT."""
+        dut = self.dut
+        assert int(dut.state_q.value) == CDB_OK
+        assert int(dut.o_vmem_head_shield.value) == 1
+        assert int(dut.o_vmem_fault_vstart_valid.value) == 0
+        sample = await self.tick(i_vmu_done=0, i_grant=1)
+        assert sample["o_cdb_done"] == 1
+        assert sample["o_desc_valid"] == 0
+        no_publication(await self.tick())
+        assert int(dut.state_q.value) == WAIT_RETIRE
+        assert int(dut.o_vmem_head_shield.value) == 1
+        assert int(dut.o_zero_vmt_done_valid.value) == 0
+        sample = await self.tick(i_commit_valid=1)
+        no_publication(sample)
+        assert sample["o_retire_vload"] == 1
+        assert sample["o_vmem_fault_vstart_valid"] == 0
+        assert int(dut.state_q.value) == IDLE
+        assert int(dut.o_vmem_head_shield.value) == 0
+        assert int(dut.run_started_q.value) == 0
+        assert int(dut.o_zero_vmt_done_valid.value) == 1
+
 
 def no_publication(sample: dict[str, int]) -> None:
-    """Check that a cancelled instruction cannot request or publish work."""
+    """Check that the head requested no walk and published no range, descriptor or completion."""
     for name in ("o_walk_req_valid", "o_vmt_range_valid", "o_desc_valid", "o_cdb_done"):
         assert sample[name] == 0, (name, sample)
 
@@ -195,11 +282,10 @@ async def test_flush_each_precommit_state(dut: Any) -> None:
         checked += 1
 
     # Strided setup and indexed run states, including HM_RUN_IDX_ADD.
-    vlse32 = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
     vluxei32 = 0x07056407
     run_targets: tuple[tuple[int, int], ...] = (
-        (STRIDE_RD, vlse32),
-        (STRIDE_CAP, vlse32),
+        (STRIDE_RD, VLSE32),
+        (STRIDE_CAP, VLSE32),
         (RUN_SEEK, vluxei32),
         (RUN_IDX, vluxei32),
         (RUN_IDX_CAP, vluxei32),
@@ -361,94 +447,51 @@ async def test_head_snapshot_keeps_tag_and_instruction_together(dut: Any) -> Non
 
 @cocotb.test()
 async def test_run_async_boundary_and_settle_flush(dut: Any) -> None:
-    """Mid-run element boundaries drop the shield, report vstart, and clear cleanly on flush."""
+    """A successful run exposes vstart between descriptors. Flush cancels launch or trim."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
-    # vlse32.v v8, (x1), x2: unmasked strided load, vl=3.
-    vlse32 = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
+
+    # Three words at offsets 0, 8 and 16 share a single checked sector.
+    # Its one completion finishes the instruction under the retirement shield.
+    await b.start_strided_run(8, 3, vl=3)
+    no_publication(await b.tick(i_vmu_done=1))
+    await b.retire_run()
+
+    for stride, count in RUN_CASES:
+        # The armed interrupt holds the next descriptor at RUN_ARM.
+        await b.start_strided_run(stride, count)
+        await b.reach_next_arm(count, interrupt=True)
+        for _ in range(3):
+            no_publication(await b.tick())
+            assert int(dut.state_q.value) == RUN_ARM
+            b.check_boundary(count)
+
+        # vstart must survive the trap-taking edge, then clear on cleanup.
+        sample = await b.tick(i_flush_all=1, i_head_safe=0, i_int_take_armed=0)
+        no_publication(sample)
+        assert sample["o_vmem_fault_vstart_valid"] == 1
+        assert sample["o_vmem_fault_vstart"] == count
+        sample = await b.tick(i_flush_all=0, i_rob_empty=1, i_head_is_vmem=0)
+        no_publication(sample)
+        assert int(dut.state_q.value) == IDLE
+        assert int(dut.run_started_q.value) == 0
+        assert sample["o_vmem_fault_vstart_valid"] == 0
+        assert int(dut.o_vmem_fault_vstart_valid.value) == 0
+
+        # A one-cycle flush on RUN_ARM -> RUN_LAUNCH cancels publication.
+        await b.start_strided_run(stride, count)
+        await b.reach_next_arm(count)
+        no_publication(await b.tick(i_flush_all=1))
+        assert int(dut.state_q.value) == RUN_LAUNCH
+        no_publication(await b.tick(i_flush_all=0, i_rob_empty=1, i_head_is_vmem=0))
+        assert int(dut.state_q.value) == IDLE
+        assert int(dut.run_started_q.value) == 0
+
+    # One-cycle flush arriving on RUN_TRIM -> CDB_OK (FoF element 1 faults).
     vle32ff = (
         (0 << 26) | (1 << 25) | (0x10 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
     )
-
-    async def start_run(
-        insn: int, *, translate: int = 0, base: int = 0x80000100
-    ) -> None:
-        await b.reset(fault=bool(translate))
-        await b.tick(
-            i_rst=1,
-            i_head_insn=insn,
-            i_vl=3,
-            i_vtype=0x10,
-            i_vstart=0,
-            i_rf_read_data=base,
-            i_translate=translate,
-        )
-        await b.tick(i_rst=0)
-
-    # 1. Complete element 0 of vlse32.v -> shield drops, vstart=1 advertised;
-    #    armed interrupt holds RUN_ARM without launching; flush returns to IDLE cleanly.
-    await start_run(vlse32)
-    for _ in range(60):
-        state = int(dut.state_q.value)
-        if state == RUN_WAIT:
-            await b.tick(i_vmu_done=1)
-            break
-        rf_data = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
-        await b.tick(i_rf_read_data=rf_data, i_vmu_done=0)
-    else:
-        raise AssertionError("vlse32 did not reach RUN_WAIT")
-
-    assert int(dut.o_vmem_head_shield.value) == 0
-    assert int(dut.o_vmem_fault_vstart_valid.value) == 1
-    assert int(dut.o_vmem_fault_vstart.value) == 1
-
-    # Reach RUN_ARM for element 1 with interrupt armed -> no launch, shield stays low.
-    for _ in range(10):
-        sample = await b.tick(i_vmu_done=0, i_int_take_armed=1)
-        assert sample["o_desc_valid"] == 0
-        if int(dut.state_q.value) == RUN_ARM:
-            break
-    assert int(dut.state_q.value) == RUN_ARM
-    assert int(dut.o_vmem_head_shield.value) == 0
-    assert int(dut.o_vmem_fault_vstart_valid.value) == 1
-    assert int(dut.o_vmem_fault_vstart.value) == 1
-
-    # Flush edge simulates interrupt taken: sideband stays available on the
-    # trap-taking edge, then clears with local state on the next edge.
-    sample = await b.tick(i_flush_all=1, i_head_safe=0, i_int_take_armed=0)
-    no_publication(sample)
-    assert sample["o_vmem_fault_vstart_valid"] == 1
-    assert sample["o_vmem_fault_vstart"] == 1
-    sample = await b.tick(i_flush_all=0, i_rob_empty=1, i_head_is_vmem=0)
-    no_publication(sample)
-    assert int(dut.state_q.value) == IDLE
-    assert int(dut.run_started_q.value) == 0
-    assert sample["o_vmem_fault_vstart_valid"] == 0
-    assert int(dut.o_vmem_fault_vstart_valid.value) == 0
-
-    # 2. One-cycle flush arriving on the RUN_ARM -> RUN_LAUNCH transition after element 0.
-    await start_run(vlse32)
-    elem0_done = False
-    for _ in range(80):
-        state = int(dut.state_q.value)
-        if state == RUN_WAIT and not elem0_done:
-            await b.tick(i_vmu_done=1)
-            elem0_done = True
-            continue
-        if elem0_done and state == RUN_ARM:
-            break
-        rf_data = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
-        await b.tick(i_rf_read_data=rf_data, i_vmu_done=0)
-    else:
-        raise AssertionError("vlse32 did not reach RUN_ARM for element 1")
-    no_publication(await b.tick(i_flush_all=1))
-    assert int(dut.state_q.value) == RUN_LAUNCH
-    no_publication(await b.tick(i_flush_all=0, i_rob_empty=1, i_head_is_vmem=0))
-    assert int(dut.state_q.value) == IDLE
-    assert int(dut.run_started_q.value) == 0
-
-    # 3. One-cycle flush arriving on RUN_TRIM -> CDB_OK (FoF element 1 faults).
-    await start_run(vle32ff, translate=1, base=0x80000FFC)
+    await b.reset(fault=True, insn=vle32ff, vl=3, vtype=0x10)
     elem0_done = False
     for _ in range(100):
         state = int(dut.state_q.value)
@@ -479,6 +522,7 @@ async def test_run_async_boundary_and_settle_flush(dut: Any) -> None:
         )
     else:
         raise AssertionError("vle32ff did not reach RUN_TRIM")
+    b.check_boundary(1)
     no_publication(
         await b.tick(i_flush_all=1, i_walk_resp_valid=0, i_vmu_done=0, i_grant=1)
     )
@@ -497,13 +541,12 @@ async def test_fault_arm_irq_pause_after_started_elem(dut: Any) -> None:
     b = Bench(dut)
     # vlse32.v v8, (x1), x2: unmasked strided load, vl=3, stride=0x1000.
     # Element 0 is on page 0x80000 (valid); element 1 is on page 0x80001 (fault).
-    vlse32 = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
 
     async def reach_elem1_fault_arm() -> None:
         await b.reset(fault=True)
         await b.tick(
             i_rst=1,
-            i_head_insn=vlse32,
+            i_head_insn=VLSE32,
             i_vl=3,
             i_vtype=0x10,
             i_vstart=0,
@@ -979,90 +1022,76 @@ async def test_preparation_walk_owner_drain_and_store_order(dut: Any) -> None:
 
 @cocotb.test()
 async def test_run_launch_head_mismatch(dut: Any) -> None:
-    """A suppressed later-element launch waits for the same head, then launches once."""
+    """A suppressed later descriptor waits for the same head, then launches once."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
-    insn = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
-    await b.reset(insn=insn, vl=3, vtype=0x10)
-    done = False
-    for _ in range(100):
-        state = int(dut.state_q.value)
-        if state == RUN_WAIT and not done:
-            await b.tick(i_vmu_done=1)
-            done = True
-            continue
-        if done and state == RUN_ARM:
-            break
-        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
-        await b.tick(i_rf_read_data=base, i_vmu_done=0)
-    else:
-        raise AssertionError("No second-element ARM state reached")
-    assert int(dut.run_started_q.value) == 1
-    await b.tick(i_head_safe=0, i_vmu_done=0)
-    assert int(dut.state_q.value) == RUN_LAUNCH
-    assert int(dut.head_matches_q.value) == 0
-    # Descriptor publication and the corresponding FSM transition must agree.
-    sample = await b.tick(i_head_safe=0)
-    assert sample["o_desc_valid"] == 0
-    assert int(dut.state_q.value) == RUN_LAUNCH, (
-        "Suppressed descriptor advanced to RUN_WAIT; no VMU operation exists to complete"
-    )
-    for _ in range(3):
-        sample = await b.tick(i_head_safe=0)
-        assert sample["o_desc_valid"] == 0
+    for stride, count in RUN_CASES:
+        await b.start_strided_run(stride, count)
+        await b.reach_next_arm(count)
+        assert int(dut.run_started_q.value) == 1
+        no_publication(await b.tick(i_head_safe=0))
         assert int(dut.state_q.value) == RUN_LAUNCH
-    await b.tick(i_head_safe=1)
-    sample = await b.tick()
-    assert sample["o_desc_valid"] == 1
-    assert int(dut.state_q.value) == RUN_WAIT
-    sample = await b.tick(i_vmu_done=1)
-    assert sample["o_desc_valid"] == 0
-    assert int(dut.state_q.value) == RUN_SEEK
-    # A suppressed first launch has no accepted element to preserve.
-    await b.reset(insn=insn, vl=3, vtype=0x10)
-    for _ in range(80):
-        if int(dut.state_q.value) == RUN_SETTLE:
-            break
-        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
-        await b.tick(i_rf_read_data=base)
-    else:
-        raise AssertionError("No first-element settle reached")
-    await b.tick(i_head_safe=0)
-    assert int(dut.state_q.value) == RUN_LAUNCH
-    assert int(dut.run_started_q.value) == 0
-    sample = await b.tick()
-    assert sample["o_desc_valid"] == 0
-    assert int(dut.state_q.value) == IDLE
-    assert int(dut.o_vmem_head_shield.value) == 0
+        assert int(dut.head_matches_q.value) == 0
+
+        # Advancing to RUN_WAIT without a descriptor would wait forever.
+        for _ in range(4):
+            no_publication(await b.tick())
+            assert int(dut.state_q.value) == RUN_LAUNCH
+        no_publication(await b.tick(i_head_safe=1))
+        await b.accept_strided(stride, count, 2 * count - 1)
+        no_publication(await b.tick(i_vmu_done=1))
+        assert int(dut.state_q.value) == RUN_SEEK
+        b.check_boundary(2 * count)
+
+        # A suppressed first launch has no accepted descriptor to preserve.
+        await b.reach_strided_settle(stride)
+        no_publication(await b.tick(i_head_safe=0))
+        assert int(dut.state_q.value) == RUN_LAUNCH
+        assert int(dut.run_started_q.value) == 0
+        no_publication(await b.tick())
+        assert int(dut.state_q.value) == IDLE
+        assert int(dut.o_vmem_head_shield.value) == 0
 
 
 @cocotb.test()
 async def test_run_wait_head_mismatch_drains_accepted_element(dut: Any) -> None:
-    """A lost head match holds new work while an accepted element can finish."""
+    """An accepted element or sector drains under mismatch. New work waits for the head."""
     Clock(dut.i_clk, 10, unit="ns").start()
     b = Bench(dut)
-    insn = (2 << 26) | (1 << 25) | (2 << 20) | (1 << 15) | (6 << 12) | (8 << 7) | 0x07
-    await b.reset(insn=insn, vl=3, vtype=0x10)
-    for _ in range(80):
-        if int(dut.state_q.value) == RUN_WAIT:
-            break
-        base = 8 if int(dut.o_rf_read_addr.value) == 2 else 0x80000100
-        await b.tick(i_rf_read_data=base)
-    else:
-        raise AssertionError("No accepted element reached")
-    await b.tick(i_head_safe=0, i_vmu_done=0)
-    assert int(dut.head_matches_q.value) == 0
-    for _ in range(3):
-        sample = await b.tick()
-        assert sample["o_desc_valid"] == 0
-        assert int(dut.state_q.value) == RUN_WAIT
-    await b.tick(i_vmu_done=1)
-    assert int(dut.state_q.value) == RUN_SEEK
-    assert int(dut.o_vmem_fault_vstart.value) == 1
-    for _ in range(3):
-        sample = await b.tick(i_vmu_done=0)
-        assert sample["o_desc_valid"] == 0
+
+    async def drain_with_mismatch() -> None:
+        no_publication(await b.tick(i_head_safe=0))
+        assert int(dut.head_matches_q.value) == 0
+        for _ in range(3):
+            no_publication(await b.tick())
+            assert int(dut.state_q.value) == RUN_WAIT
+            assert int(dut.o_vmem_head_shield.value) == 1
+            assert int(dut.o_vmem_fault_vstart_valid.value) == 0
+        no_publication(await b.tick(i_vmu_done=1))
+
+    for stride, count in RUN_CASES:
+        await b.start_strided_run(stride, count)
+        await drain_with_mismatch()
         assert int(dut.state_q.value) == RUN_SEEK
-    await b.tick(i_head_safe=1)
-    await b.tick()
-    assert int(dut.state_q.value) == RUN_ADDR
+        b.check_boundary(count)
+        for _ in range(3):
+            no_publication(await b.tick(i_vmu_done=0))
+            assert int(dut.state_q.value) == RUN_SEEK
+            b.check_boundary(count)
+        no_publication(await b.tick(i_head_safe=1))
+        assert int(dut.state_q.value) == RUN_SEEK
+        no_publication(await b.tick())
+        assert int(dut.state_q.value) == RUN_ADDR
+        b.check_boundary(count)
+
+    # With no remaining elements the hold point is CDB_OK. Even with a
+    # grant, the final sector cannot publish completion under the wrong head.
+    await b.start_strided_run(8, 3, vl=3)
+    await drain_with_mismatch()
+    for _ in range(3):
+        assert int(dut.state_q.value) == CDB_OK
+        assert int(dut.o_vmem_head_shield.value) == 1
+        assert int(dut.o_vmem_fault_vstart_valid.value) == 0
+        no_publication(await b.tick(i_vmu_done=0))
+    no_publication(await b.tick(i_head_safe=1))
+    await b.retire_run()
