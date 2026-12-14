@@ -12,13 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Keep the RVY directed lanes equal to the suite's manifest and references."""
+"""Keep the RVY directed lanes equal to the suite's manifest and references.
+
+The RVY CI job's lanes and time limits are checked here as well.
+"""
 
 import importlib.util
+import json
 import lzma
 import sys
+from math import ceil
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -275,3 +281,46 @@ def test_compare_console_rejects_a_different_run(
     log = tmp_path / "lane.log"
     log.write_text(LOG.replace(original, changed), encoding="utf-8")
     assert compare_console().main([str(expected), str(log)]) == status
+
+
+WORKFLOW = ROOT / ".github/workflows/ci.yml"
+RVY_CI_BUDGETS = ROOT / "tests/fixtures/ci_rvy_budgets.json"
+
+
+def rvy_ci_shards() -> list[dict[str, Any]]:
+    """Return the shards of the workflow's RVY build job."""
+    import yaml  # type: ignore[import-untyped]
+
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    test = jobs["test-rvy"]
+    assert test["env"]["FROST_VERILATOR_EXTRA_ARGS"] == "+define+FROST_RVY=1"
+    return list(test["strategy"]["matrix"]["shard"])
+
+
+def test_rvy_ci_job_runs_registered_benches_on_the_rvy_build() -> None:
+    """test-rvy lints once and runs registered unit benches, each once, on FROST_RVY=1."""
+    shards = rvy_ci_shards()
+    lanes = [lane for shard in shards for lane in shard["tests"].split()]
+    assert len(lanes) == len(set(lanes)), "a lane is in two shards"
+    assert set(lanes) <= set(TEST_REGISTRY), set(lanes) - set(TEST_REGISTRY)
+    # Unit benches only: no lane builds a program.
+    assert all(TEST_REGISTRY[lane].app_name is None for lane in lanes)
+    assert [shard["lint"] for shard in shards].count(True) == 1
+
+
+def test_rvy_ci_shards_fit_their_limits() -> None:
+    """Measured steps, with their allowance and setup, stay below 80% of the limit."""
+    budgets = json.loads(RVY_CI_BUDGETS.read_text(encoding="utf-8"))
+    measured = budgets["measured_seconds"]
+    multiplier = budgets["allowance_multiplier"]
+    overhead = budgets["job_overhead_seconds"]
+    assert multiplier >= 2.2 and type(overhead) is int and overhead > 0
+    assert all(type(seconds) is int and seconds > 0 for seconds in measured.values())
+    steps = []
+    for shard in rvy_ci_shards():
+        names = (["lint"] if shard["lint"] else []) + shard["tests"].split()
+        steps.extend(names)
+        planned = overhead + sum(ceil(multiplier * measured[name]) for name in names)
+        limit = shard["timeout_minutes"] * 60
+        assert planned < limit * 80 // 100, (shard["name"], planned, limit)
+    assert set(measured) == set(steps), "update fixtures/ci_rvy_budgets.json"
