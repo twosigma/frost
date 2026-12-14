@@ -122,6 +122,11 @@ half-ULP tie must use RNE even after a later RUP write.
 An e8, m8 add at VLMAX saturates only on its final element. The program
 reads and clears the sticky flag, observes it at ecall entry, and checks
 that the flag stays clear when a misprediction discards the add.
+A masked FP narrowing conversion raises NX at its last active element.
+An immediate `csrrw` returns NX together with the seeded flag and clears
+`fflags` for the next read. `vec_fp_test_v*` checks that raising NV again
+dirties Clean FS when NV is already sticky. An exact addition with the
+same seed preserves Clean FS and NV.
 
 The independent-status check first verifies FS and VS are Clean, queues FP
 work, and uses only MIE set/clear instructions until completion. It avoids

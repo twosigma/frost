@@ -2216,8 +2216,10 @@ operands, `vfmv.f.s` boxing and
 `vstart`, active-only flags and their order against `fflags` clears, VS
 dirtying, FS updates from raised vector flags and `vfmv.f.s`, FS Off, VS Off
 and a reserved `frm` trapping, and reserved widths and geometry. They also
-check that scalar FP CSR reads preserve Initial and Clean and that writes
-set Dirty even when the value is unchanged. `test_vector_reference.py` checks
+check that a vector add dirties Clean FS when it raises NV again, and that
+an exact add preserves Clean FS and sticky NV. Scalar FP CSR reads
+preserve Initial and Clean. Writes set Dirty even when the value is
+unchanged. `test_vector_reference.py` checks
 the expected images, flags and FS states on Spike at all three lengths.
 It also requires failure at VLEN 128 with one wrong expected bit.
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
@@ -2461,6 +2463,9 @@ transition check begins Clean and uses only unrelated status-bit writes.
 An e8, m8 add at VLMAX saturates only on its final element. The program checks
 the immediate CSR reads and clear, the flag at ecall entry, and the clear flag
 after a counted branch misprediction discards the add.
+A masked FP narrowing conversion raises NX at its last active element.
+An immediate `csrrw` returns the seeded flags with NX and clears `fflags`
+for the following read. A control masks every inexact input.
 CI runs VLEN 256. The [ordering and writer
 audit](../docs/vector-retirement.md) explains which effects require a wait.
 

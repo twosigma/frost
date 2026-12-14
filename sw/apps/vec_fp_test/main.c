@@ -2739,6 +2739,11 @@ static void fs_changes(unsigned long status)
     VT_EQ(VT_CSR_READ(fflags), 0, "these raise no flag");
     FS_CHECK(base, OPV(0x00, 1, 8, 8, 1, 16), 2, 3, "a raised flag dirties FS");
     VT_EQ(VT_CSR_READ(fflags), 16, "the signaling NaN raised invalid");
+    VT_CSR_WRITE(fflags, 16);
+    FS_CHECK(base, OPV(0x00, 1, 12, 12, 1, 16), 2, 2, "exact add with sticky NV leaves FS Clean");
+    VT_EQ(VT_CSR_READ(fflags), 16, "exact add preserves sticky NV");
+    FS_CHECK(base, OPV(0x00, 1, 8, 8, 1, 16), 2, 3, "raising NV again dirties FS");
+    VT_EQ(VT_CSR_READ(fflags), 16, "raising NV again preserves sticky flags");
     FS_CHECK(base, OPV(0x10, 1, 12, 0, 1, 13), 2, 3, "vfmv.f.s dirties FS");
     VT_CSR_WRITE(fflags, 0);
     VT_CSR_WRITE(mstatus, status);

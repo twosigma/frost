@@ -122,6 +122,41 @@ static void last_element_saturation(void)
     }
 }
 
+#define CFG_AVL4(vt) WORD((3 << 30) | ((vt) << 20) | (4 << 15) | (7 << 12) | 0x57)
+#define SLIDE_DOWN_FP32 WORD(OPV(0x0f, 4, 6, 6, 4))             /* vslide1down.vx v4, v4, t1 */
+#define NARROW_MASKED WORD(OPV(0x12, 4, 20, 1, 3) & ~(1 << 25)) /* vfncvt.f.f.w v3, v4, v0.t */
+
+static void last_active_narrow_flags(void)
+{
+    /* FP32 values at indices 1 and 3 are halfway between FP16 values.
+     * Index 1 is always masked, while index 3 is the last active element
+     * in the second trial. The other inputs are exactly representable. */
+    __asm__ volatile(CFG_AVL4(17) /* e32, m2 */
+                     "mv t1, %0\n"
+                     ".insn r 0x57, 4, 0x2f, x4, t1, x0\n" /* vmv.v.x v4, t1 */
+                     "mv t1, %1\n" SLIDE_DOWN_FP32 "mv t1, %0\n" SLIDE_DOWN_FP32
+                     "mv t1, %1\n" SLIDE_DOWN_FP32
+                     :
+                     : "r"(0x3f800000ul), "r"(0x3f801000ul)
+                     : "t1", "memory");
+    for (unsigned last_active = 0; last_active < 2; last_active++) {
+        unsigned long old, cleared;
+        const unsigned long mask = last_active ? 0xd : 0x5;
+        __asm__ volatile(CFG_AVL4(8) "mv t1, %2\n"
+                                     ".insn r 0x57, 6, 0x21, x0, t1, x0\n" /* vmv.s.x v0, t1 */
+                                     "csrwi frm, 0\ncsrwi fflags, 8\n" LONG_DIV CFG_AVL4(8)
+                                         NARROW_MASKED "csrrw %0, fflags, zero\ncsrr %1, fflags"
+                         : "=r"(old), "=r"(cleared)
+                         : "r"(mask)
+                         : "t0", "t1", "memory");
+        check(last_active ? "last active narrowing merges NX with seed"
+                          : "masked inexact inputs leave only the seed",
+              old,
+              last_active ? 9 : 8);
+        check("fflags reads zero after the swap", cleared, 0);
+    }
+}
+
 int main(void)
 {
     unsigned long got;
@@ -299,6 +334,7 @@ int main(void)
     if (checks != 29)
         failures++;
     last_element_saturation();
+    last_active_narrow_flags();
     uart_printf("vector CSR ordering: %u checks, %u failures\r\n%s\r\n",
                 checks,
                 failures,
