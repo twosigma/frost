@@ -97,6 +97,7 @@ def test_sweep_applies_timeout_floor_without_leaking_to_next_workload(
             "secs": None,
             "ips": None,
             "serial": "",
+            "loader_exit": 0,
             "loader_tail": [],
         }
 
@@ -129,17 +130,21 @@ def test_sweep_applies_timeout_floor_without_leaking_to_next_workload(
 
 
 def _sweep_one_capture(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], uart: str
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    uart: str,
+    *,
+    sentinel: bool = True,
 ) -> tuple[str, str]:
     """Sweep coremark_pro_sha once over a scripted load and UART capture.
 
-    The loader prints the load sentinel and exits, then the UART delivers
-    ``uart``. Returns the RESULT and SUMMARY lines for the workload.
+    Without a sentinel, deliver the UART data before loader exit to model a
+    previous program. Return the RESULT and SUMMARY lines for the workload.
     """
     loader_fd, loader_write = os.pipe()
     serial_fd, serial_write = os.pipe()
     pending = {
-        loader_fd: [f"{sweep_coremark_pro.LOAD_COMPLETE_SENTINEL}\n".encode()],
+        loader_fd: [b"FROST_LOAD_COMPLETE\n"] if sentinel else [],
         serial_fd: [uart.encode()],
     }
 
@@ -155,8 +160,7 @@ def _sweep_one_capture(
     def select(
         readable: list[int], _write: list[int], _error: list[int], _timeout: float
     ) -> tuple[list[int], list[int], list[int]]:
-        # Model UART output arriving after the loader exits.
-        if loader_fd in readable:
+        if sentinel and loader_fd in readable:
             return [], [], []
         return [fd for fd in readable if pending[fd]], [], []
 
@@ -178,11 +182,14 @@ def _sweep_one_capture(
     monkeypatch.setattr(sweep_coremark_pro, "select", SimpleNamespace(select=select))
     monkeypatch.setattr(sweep_coremark_pro.subprocess, "Popen", FinishedLoader)
     try:
-        assert sweep_coremark_pro.main() == 0
+        assert sweep_coremark_pro.main() == (0 if sentinel else 1)
     finally:
         for fd in (loader_fd, loader_write, serial_write):
             os.close(fd)
     lines = capsys.readouterr().out.splitlines()
+    if not sentinel:
+        assert "<<PASS>>" not in lines
+        assert any("FROST_LOAD_COMPLETE" in line for line in lines)
     result = next(line for line in lines if line.startswith("RESULT x3 "))
     summary = next(line for line in lines if line.startswith("x3 coremark_pro_sha "))
     return result, summary
@@ -213,6 +220,17 @@ def _mith_report(workload_time: str, workload_line: bool = True) -> str:
     return "\n".join(lines) + "\n"
 
 
+def test_sweep_rejects_stale_uart_without_load_sentinel(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A successful loader exit alone cannot validate an earlier timing report."""
+    result, summary = _sweep_one_capture(
+        monkeypatch, capsys, _mith_report(" 1.5e-05"), sentinel=False
+    )
+    assert result.endswith("LOAD_FAIL time=None")
+    assert summary.endswith("LOAD_FAIL time=None loader_exit=0")
+
+
 def test_sweep_reports_a_workload_time_printed_in_exponent_form(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -234,7 +252,7 @@ def test_sweep_never_reports_an_item_time_as_the_workload_time(
         monkeypatch, capsys, _mith_report("", workload_line=False)
     )
     assert result.endswith("PASS time=None")
-    assert summary.endswith("PASS time=None")
+    assert summary.endswith("PASS time=None loader_exit=0")
 
 
 def test_workload_perf_ignores_an_item_named_like_its_workload() -> None:

@@ -17,8 +17,8 @@
 The image uses the smoke test's fixed BRAM shim and DDR firmware layout.
 A minimal DT shortens setup; the reset driver and S-mode ecall path use the
 same guarded OpenSBI firmware build as the smoke test.
-Returning to the shim does not prove that mutable firmware or an OS image
-can be booted again without reloading it.
+After reset the shim must request a fresh preload before entering firmware.
+The BRAM marker must survive the reset even when DDR contents are stale.
 """
 
 from typing import Any
@@ -55,7 +55,7 @@ async def _wait_for_fail_marker(dut: Any, uart: UartMonitor) -> None:
 
 @cocotb.test()
 async def test_sbi_reset(dut: Any) -> None:
-    """Check the syscon driver, pulse, surviving fabric and first retired PC."""
+    """Check syscon reset, surviving fabric, boot PC and the reload guard."""
     await prepare_program_start(dut)
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
@@ -101,6 +101,17 @@ async def test_sbi_reset(dut: Any) -> None:
             pc = int(soc.i_debug_commit_pc.value)
             assert pc == 0, f"first post-reset instruction retired at {pc:#x}"
             cocotb.log.info("S-mode SRST completed; first post-reset PC = 0")
+            break
+    else:
+        raise AssertionError("no instruction retired after SYSRESET")
+
+    for _ in range(20000):
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        if int(soc.i_debug_commit_valid.value) & 1:
+            pc = int(soc.i_debug_commit_pc.value)
+            assert pc < 0x18000, f"stale firmware reached after reset at {pc:#x}"
+        if uart.contains("Reload BRAM and DDR"):
             uart.stop()
             return
-    raise AssertionError("no instruction retired after SYSRESET")
+    raise AssertionError(f"missing reload request after SYSRESET: {uart.get_output()}")
