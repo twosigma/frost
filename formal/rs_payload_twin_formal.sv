@@ -739,6 +739,23 @@ module rs_payload_twin_formal #(
       .o_bypass_value_5(o_bypass_value_5_a),
       .i_bypass_valid_6(i_bypass_valid_6),
       .i_bypass_tag_6(i_bypass_tag_6),
+      .i_station_bypass_valid({riscv_pkg::RepairCopies{{
+        i_bypass_valid_6,
+        i_bypass_valid_5,
+        i_bypass_valid_4,
+        i_bypass_valid_3,
+        i_bypass_valid_2,
+        i_bypass_valid_1
+      }}}),
+      .i_station_bypass_tag({riscv_pkg::RepairCopies{{
+        i_bypass_tag_6,
+        i_bypass_tag_5,
+        i_bypass_tag_4,
+        i_bypass_tag_3,
+        i_bypass_tag_2,
+        i_bypass_tag_1
+      }}}),
+      .i_station_backend_recovery_hold({4{i_backend_recovery_hold}}),
       .o_bypass_value_6(o_bypass_value_6_a),
       .i_int_src1_addr(i_int_src1_addr),
       .i_int_src2_addr(i_int_src2_addr),
@@ -1099,6 +1116,23 @@ module rs_payload_twin_formal #(
       .o_bypass_value_5(o_bypass_value_5_b),
       .i_bypass_valid_6(i_bypass_valid_6),
       .i_bypass_tag_6(i_bypass_tag_6),
+      .i_station_bypass_valid({riscv_pkg::RepairCopies{{
+        i_bypass_valid_6,
+        i_bypass_valid_5,
+        i_bypass_valid_4,
+        i_bypass_valid_3,
+        i_bypass_valid_2,
+        i_bypass_valid_1
+      }}}),
+      .i_station_bypass_tag({riscv_pkg::RepairCopies{{
+        i_bypass_tag_6,
+        i_bypass_tag_5,
+        i_bypass_tag_4,
+        i_bypass_tag_3,
+        i_bypass_tag_2,
+        i_bypass_tag_1
+      }}}),
+      .i_station_backend_recovery_hold({4{i_backend_recovery_hold}}),
       .o_bypass_value_6(o_bypass_value_6_b),
       .i_int_src1_addr(i_int_src1_addr),
       .i_int_src2_addr(i_int_src2_addr),

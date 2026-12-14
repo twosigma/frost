@@ -76,8 +76,8 @@ script free_undefined.ys
 setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
 prep -top tomasulo_wrapper
 # The concrete wrapper, buffer and deferred cache contribute at least
-# 792 + 17 + 25 checks before the integrated checks.
-select -assert-min 834 t:$check r:FLAVOR=assert %i
+# 792 + 23 + 25 checks before the integrated checks.
+select -assert-min 840 t:$check r:FLAVOR=assert %i
 select -assert-count 1 c:*p_fill_write_matches_fill_valid
 select -assert-count 1 c:*p_free_after_write
 select -assert-count 1 c:*p_recovery_no_wakeup

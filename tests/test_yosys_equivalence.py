@@ -60,8 +60,8 @@ CASES = {
 ELABORATION_SECONDS = 900
 LOWERING_SECONDS = 180
 PROOF_SECONDS = 420
-FRONTEND_EQUIV_SECONDS = 180
-FRONTEND_SAT_SECONDS = 600
+FRONTEND_EQUIV_SECONDS = 400
+FRONTEND_SAT_SECONDS = 1260
 # A word-level comparison that runs longer, or that the stage's allowance does
 # not reach, is proved again in the second stage (prove_observations), first
 # at word level within SECOND_STAGE_WORD_SECONDS of its whole allowance.
@@ -2045,6 +2045,16 @@ def prove(
         f"{case}: {output_bits} output bits, {state_bits} paired state bits, "
         f"{gold_free}/{gate_free} independent slang/native state bits"
     )
+
+
+def verify_logs() -> None:
+    """Validate the generic synthesis job's complete set of comparison logs."""
+    root = Path(os.environ["FROST_YOSYS_EQUIV_DIR"])
+    paths = [root / route / "elaborate.log" for route in ("slang", "native")]
+    paths.extend(root / case / "prove.log" for case in CASES)
+    for path in paths:
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing comparison log: {path}")
 
 
 @pytest.fixture(scope="module")

@@ -19,7 +19,7 @@
 // Launch history drives the reply contract independently of the DUT's
 // inflight counters. Plain cached writes return in the next cycle. The
 // second record of a zero can take arbitrarily long to become available.
-logic f_plain_q, f_zero_q, f_pass_q, f_absorbed_q;
+logic f_plain_q, f_zero_pending_q, f_pass_q, f_absorbed_q;
 logic f_zero_wait_q, f_pass_wait_q, f_pass_sc_q, f_pass_mmio_q;
 logic [IdxW-1:0] f_zero_head_q;
 logic f_drained_q, f_serial_q, f_success_q, f_error_q;
@@ -40,7 +40,7 @@ always_comb begin
   if (i_rst_n) begin
     if (f_pass_q) assume (!i_sq_write_en);
     if (f_plain_q) assume (i_write_done);
-    if (i_write_done) assume (f_plain_q || f_zero_q || f_pass_q);
+    if (i_write_done) assume (f_plain_q || f_zero_pending_q || f_pass_q);
     if (i_write_error) assume (i_write_done && f_pass_q);
   end
 end
@@ -50,7 +50,7 @@ always_ff @(posedge i_clk) begin
     f_serial_q <= 0;
     f_plain_q <= 0;
     f_pass_q <= 0;
-    f_zero_q <= 0;
+    f_zero_pending_q <= 0;
     f_absorbed_q <= 0;
     f_zero_wait_q <= 0;
     f_pass_wait_q <= 0;
@@ -62,11 +62,11 @@ always_ff @(posedge i_clk) begin
     f_plain_q <= o_drain_write && !o_write_zero;
     f_absorbed_q <= absorb;
     if (o_drain_write && o_write_zero) begin
-      f_zero_q <= 1;
+      f_zero_pending_q <= 1;
       f_zero_wait_q <= 0;
       f_zero_head_q <= head_q;
-    end else if (f_zero_q) begin
-      if (i_write_done) f_zero_q <= 0;
+    end else if (f_zero_pending_q) begin
+      if (i_write_done) f_zero_pending_q <= 0;
       else f_zero_wait_q <= 1;
     end
     if (pass) begin
@@ -81,7 +81,7 @@ always_ff @(posedge i_clk) begin
 
     // Record the last drain, the next serial transaction and the first
     // absorb after it. An intervening SQ write breaks the sequence.
-    if (i_write_done && (f_plain_q || f_zero_q) && count_q == 1 && last_fifo_q[0])
+    if (i_write_done && (f_plain_q || f_zero_pending_q) && count_q == 1 && last_fifo_q[0])
       f_drained_q <= !i_sq_write_en;
     if (i_sq_write_en) begin
       f_success_q <= 0;
@@ -94,13 +94,13 @@ always_ff @(posedge i_clk) begin
       f_error_q   <= f_drained_q && f_pass_wait_q && i_write_error;
     end
 
-    p_one_response_owner : assert ($onehot0({f_plain_q, f_zero_q, f_pass_q}));
+    p_one_response_owner : assert ($onehot0({f_plain_q, f_zero_pending_q, f_pass_q}));
     p_done_owner : assert (o_sq_write_done == (f_absorbed_q || (i_write_done && f_pass_q)));
     p_error_owner : assert (o_sq_write_error == (f_pass_q && i_write_done && i_write_error));
     p_pass_isolated : assert (!pass || (o_empty && !dr_en_q && !inflight_q));
     p_pass_accounted : assert (pt_inflight_q == 3'(f_pass_q));
     p_done_distinct : assert (!(f_absorbed_q && f_pass_q && i_write_done));
-    if (f_zero_q)
+    if (f_zero_pending_q)
       p_zero_retained :
       assert (head_q == f_zero_head_q && v_q[head_q] && zero_q[head_q] &&
                                 o_sq_store_pending && !dr_en_q);
@@ -108,7 +108,7 @@ always_ff @(posedge i_clk) begin
       p_drain_hash :
       assert (o_drain_index_lo == (o_write_addr[5:3] ^ o_write_addr[L0_HASH_LSB+:3]));
 
-    c_delayed_zero : cover (f_zero_q && f_zero_wait_q && i_write_done);
+    c_delayed_zero : cover (f_zero_pending_q && f_zero_wait_q && i_write_done);
     c_pass_ok_absorb : cover (f_success_q && absorb);
     c_pass_error_absorb : cover (f_error_q && absorb);
     c_pass_sc : cover (f_pass_q && f_pass_sc_q && f_pass_wait_q && i_write_done);

@@ -12,15 +12,15 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""AXI4-Lite register mapping, channel skew, response stalls and reset."""
+"""AXI4-Lite register mapping, channel skew, read progress, stalls and reset."""
 
-import random
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.axi.axi_models import bus_rng
 from cocotb_tests.axi.axil_model import AxilMaster
 
 
@@ -37,7 +37,7 @@ async def register_transactions(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     writes: list[tuple[int, int, int]] = []
-    rng = random.Random(814)
+    rng = bus_rng(814)
 
     async def registers() -> None:
         while True:
@@ -87,8 +87,11 @@ async def register_transactions(dut: Any) -> None:
         )
         assert writes == expected, (hex(addr), hex(strb), writes, expected)
 
+    # Each byte offset, including both aligned words, sees every delay.
+    delays = list(range(4))
+    rng.shuffle(delays)
     for addr in range(4096):
-        result = await master.read(addr, response_delay=addr % 4)
+        result = await master.read(addr, response_delay=delays[(addr >> 3) % 4])
         aligned = addr & ~7
         assert result == ((aligned + 4) << 32) | aligned
 
@@ -139,3 +142,54 @@ async def register_transactions(dut: Any) -> None:
             assert not int(dut.o_axil_rvalid.value)
         await master.write(0x24, 0x1122334455667788, 240)
     monitor.cancel()
+
+
+@cocotb.test()
+async def continuous_writes_allow_pending_read(dut: Any) -> None:
+    """Require the waiting AR between the first and second writes."""
+    AxilMaster(dut).idle()
+    dut.i_rst.value = 1
+    dut.i_rd_pair.value = 0x1234
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await RisingEdge(dut.i_clk)
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    dut.i_axil_awvalid.value = dut.i_axil_wvalid.value = 1
+    dut.i_axil_awaddr.value = 0x20
+    dut.i_axil_wstrb.value = 15
+    dut.i_axil_arvalid.value = 1
+    dut.i_axil_araddr.value = 0x28
+    dut.i_axil_bready.value = dut.i_axil_rready.value = 1
+
+    # Offer identical writes back to back. End each channel only on its
+    # last handshake and check that the whole train drains around the read.
+    writes = 1024
+    bound = 4 * writes
+    aw = w = b = r = 0
+    ar_cycle = 0
+    for cycle in range(1, bound + 1 + 8):
+        await RisingEdge(dut.i_clk)
+        if int(dut.i_axil_awvalid.value) and int(dut.o_axil_awready.value):
+            aw += 1
+            if aw == writes:
+                dut.i_axil_awvalid.value = 0
+        if int(dut.i_axil_wvalid.value) and int(dut.o_axil_wready.value):
+            w += 1
+            if w == writes:
+                dut.i_axil_wvalid.value = 0
+        b += int(dut.o_axil_bvalid.value)
+        if int(dut.i_axil_arvalid.value) and int(dut.o_axil_arready.value):
+            assert aw == w == b == 1
+            ar_cycle = cycle
+            dut.i_axil_arvalid.value = 0
+        if int(dut.o_axil_rvalid.value):
+            assert ar_cycle and int(dut.o_axil_rdata.value) == 0x1234
+            assert cycle == ar_cycle + 2
+            r += 1
+            dut._log.info("AR cycle=%d R cycle=%d", ar_cycle, cycle)
+        if cycle == bound:
+            dut._log.info(f"cycle={cycle} AW={aw} W={w} B={b} AR={int(bool(ar_cycle))}")
+    assert aw == w == b == writes and r == 1
+    assert ar_cycle == 6, (
+        f"AR accepted at cycle {ar_cycle}, expected two cycles after B"
+    )

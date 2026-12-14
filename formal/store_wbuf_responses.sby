@@ -18,8 +18,8 @@ read -formal -D WBUF_RESPONSE_PROOF -sv store_wbuf.sv
 hierarchy -top store_wbuf
 script free_undefined.ys
 prep -top store_wbuf
-select -assert-count 25 t:$check r:FLAVOR=assert %i
-select -assert-count 14 t:$check r:FLAVOR=cover %i
+select -assert-count 31 t:$check r:FLAVOR=assert %i
+select -assert-count 16 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
