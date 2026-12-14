@@ -104,10 +104,13 @@ jobs:
           outputs: type=docker,dest=/tmp/frost-dev.tar
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Check image archive
+        run: test -s /tmp/frost-dev.tar
       - name: Upload the run's image
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-frost-image
+          if-no-files-found: error
           path: /tmp/frost-dev.tar
           # Cover GitHub's 35-day workflow lifetime, including runner waits.
           # Cleanup removes this large artifact after its last consumer.
@@ -124,6 +127,7 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       selected: ${{ steps.matrix.outputs.selected }}
+      reason: ${{ steps.matrix.outputs.reason }}
       vector_selected: ${{ steps.matrix.outputs.vector_selected }}
       pa37_selected: ${{ steps.matrix.outputs.pa37_selected }}
       asic_selected: ${{ steps.matrix.outputs.asic_selected }}
@@ -169,6 +173,9 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/yosys_slang_equiv.py prepare \
               --directory tests/sim_build/frontend-equivalence "${args[@]}"
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/yosys_slang_equiv.py verify-plan \
+              --directory tests/sim_build/frontend-equivalence "${args[@]}"
       - name: Export proof matrix
         id: matrix
         run: |
@@ -182,6 +189,7 @@ jobs:
                   {key: row[key] for key in ("view", "shard", "workers")}
                   for row in matrix["include"]
               ]}), file=output)
+              print("reason=" + matrix.get("reason", ""), file=output)
               print("selected=" + str(bool(matrix["include"])).lower(), file=output)
               for view in ("generic", "pa37", "xilinx", "asic", "vector"):
                   selected = any(row["view"] == view for row in matrix["include"])
@@ -192,6 +200,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-generic
+          if-no-files-found: error
           path: tests/sim_build/frontend-equivalence/generic/
           retention-days: 7
       - name: Upload xilinx elaboration
@@ -199,6 +208,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-xilinx
+          if-no-files-found: error
           path: tests/sim_build/frontend-equivalence/xilinx/
           retention-days: 7
       - name: Upload asic elaboration
@@ -206,6 +216,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-asic
+          if-no-files-found: error
           path: tests/sim_build/frontend-equivalence/asic/
           retention-days: 7
       - name: Upload pa37 elaboration
@@ -213,6 +224,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-pa37
+          if-no-files-found: error
           path: tests/sim_build/frontend-equivalence/pa37/
           retention-days: 7
       - name: Upload vector elaboration
@@ -220,12 +232,14 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-designs-vector
+          if-no-files-found: error
           path: tests/sim_build/frontend-equivalence/vector/
           retention-days: 7
       - name: Upload the module selection
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frontend-selection
+          if-no-files-found: error
           path: tests/sim_build/frontend-equivalence/matrix.json
           retention-days: 7
       - name: Upload preparation diagnostics
@@ -262,7 +276,9 @@ jobs:
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
       needs.prepare.result == 'success' &&
       needs.cleanup.result == 'success' &&
-      (needs.compare.result == 'success' || needs.compare.result == 'skipped') }}
+      ((needs.prepare.outputs.selected == 'true' && needs.compare.result == 'success') ||
+      (needs.prepare.outputs.selected == 'false' && needs.prepare.outputs.reason == 'no-relevant-change' &&
+      needs.compare.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:

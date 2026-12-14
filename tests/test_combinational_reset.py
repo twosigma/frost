@@ -36,14 +36,17 @@ RTL = ROOT / "hw/rtl"
 ALLOWLIST = Path(__file__).with_name("combinational_reset_allowlist.txt")
 
 # i_rst, i_rst_n, i_axi_rst, i_rst_div4, rst_n, i_reset, the pipeline control
-# struct's reset field, and the SoC's distributed resets.
+# struct's reset field, the SoC's distributed resets and local reset copies.
 RESET = re.compile(
     r"(?<![\w.$])(?:i_(?:\w+_)?rst(?:_\w+)?|rst(?:_n)?|i_reset|(?:i_)?pipeline_ctrl\.reset|"
+    r"rst_(?:self|(?:leaf|hart|mem)(?:_q)?|(?:copy|perf|top|cache|counter)_q)|"
     r"rst_core|soc_cpu_rst|soc_axi_rst|cpu_cache_rst|o_cpu_rst|o_cpu_axi_rst|debug_cpu_rst|"
     r"debug_soc_rst|rx_rst|tx_rst|core_rst_dom)(?![\w])"
 )
-# Passed through whole: `i_rst`, `!i_rst_n`, `~i_rst`, `(i_rst)`.
-WHOLE_RESET = re.compile(rf"^[(\s]*[!~]?\s*(?:{RESET.pattern})[)\s]*$")
+# A single reset or a select of a reset vector, possibly inverted.
+WHOLE_RESET = re.compile(
+    rf"^[(\s]*[!~]?\s*(?:{RESET.pattern})(?:\s*\[[\w\s+:\-]+\])?[)\s]*$"
+)
 # Implementation choices with a build on each side. Every other macro is off,
 # except SYNTHESIS, which is on.
 BOTH_ARMS = {
@@ -291,6 +294,13 @@ def test_allowlist_has_no_stale_entries() -> None:
         ("wire go = i_rst_n && v;", {"go"}),
         ("assign x = i_pipeline_ctrl.reset || y;", {"x"}),
         ("assign x = !rst_core && y;", {"x"}),
+        ("assign o_valid = valid && !rst_self;", {"o_valid"}),
+        ("foo u (.i_rst(rst_leaf[Read] || !run));", {"u.i_rst"}),
+        ("assign x = rst_leaf[A] && rst_leaf[B];", {"x"}),
+        ("foo u (.i_rst(rst_leaf[Base + engine]));", set()),
+        ("wire rst_self = rst_leaf[RstLeafSelf];", set()),
+        ("assign rst_cache_q = rst_leaf_q[Base+:Count];", set()),
+        ("always_ff @(posedge clk) if (rst_counter_q[i]) q <= 0;", set()),
         ("assign rst_n = ~i_rst;", set()),
         ("wire _unused = &{1'b0, i_rst};", set()),
         (
