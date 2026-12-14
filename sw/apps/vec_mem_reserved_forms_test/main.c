@@ -176,8 +176,12 @@ static unsigned vlenb_val(void)
 {
 #ifdef VEC_VLEN
     return VEC_VLEN / 8u;
+#elif defined(VT_SPIKE)
+    /* The reference builds set -march=..._zvl<VLEN>b for the selected run. */
+    return __riscv_v_min_vlen / 8u;
 #else
-    return (unsigned) VT_CSR_READ(vlenb);
+    /* Match the standalone FROST configuration. */
+    return 256u / 8u;
 #endif
 }
 
