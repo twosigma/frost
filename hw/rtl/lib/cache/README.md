@@ -1199,6 +1199,13 @@ to a miss allocated before the cut if the sector still waits for its grant.
 For example, a GetS held on D during a DMA invalidation enters the home
 after the DMA write has taken its place in the sector order. Both reads
 use the bytes from that ordered grant.
+
+The same attachment is possible at the cache ports during a FlushBlock.
+The home finishes the flush, including the backing write response, before
+granting a GetS ordered behind it. In the issuing hart older loads have
+retired before `cbo.flush` drains and the store queue holds younger loads
+of that block until completion. A discarded read can remain in the table.
+
 The capture address marks matching response owners before
 that edge, preventing an L0 fill or LR reservation from a crossing response.
 An unrelated LR keeps its reservation eligibility.
