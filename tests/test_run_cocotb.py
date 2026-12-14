@@ -1867,7 +1867,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Translated strided, indexed and segment runs reusing page translations at "
                 f"VLEN {vlen}: page patterns, a 2 MiB leaf, an invalid-to-valid PTE retry, a "
                 "lost write permission, NC fallback and the canonical boundary, then timing"
-                + ("" if vlen == 256 else "; CLI-only")
+                + (" and Sv39 S-mode address edges" if vlen == 256 else "; CLI-only")
             ),
             verilator_extra_args=("--assert", "-GVECTOR=1", f"-GVLEN={vlen}"),
             rerun_after_reset=False,
@@ -1901,7 +1901,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Unit-stride, whole-register and mask vector loads and stores at VLEN 256: "
-            "geometry, masking, ordering, Zicbom/Zicboz, Sv39 and timer interrupts"
+            "geometry, masking, ordering, Zicbom/Zicboz, Sv39, timer interrupts and Bare address edges"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
     ),
@@ -2715,7 +2715,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), and reset"
+            "misaligned accesses and U pointer masking), absent trigger CSRs, and reset"
         ),
     ),
     "debug_fence_test": CocotbRunConfig(
@@ -3033,7 +3033,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Supervisor-mode traps, returns, delegation, CSR permissions, "
-            "and fence.i in S and U"
+            "absent trigger CSRs in M, S and U, and fence.i in S and U"
         ),
     ),
     "csr_rmw_test": CocotbRunConfig(
