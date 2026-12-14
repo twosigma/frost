@@ -3694,7 +3694,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ras_slot_bench",
         nic_mac_clocks=False,
         description=(
-            "Return prediction in both bundle slots, checked with profiling counters"
+            "Calibrate the flush counter and check return prediction in both bundle slots"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
     ),
@@ -3704,8 +3704,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ras_repair_bench",
         nic_mac_clocks=False,
         description=(
-            "Return-stack repair after wrong-path pops and pushes, checked with "
-            "profiling counters"
+            "Observe a speculative return-stack overwrite and restoration of the saved "
+            "link, slot and depth. Compare calibrated flush cycles against control"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
     ),

@@ -1486,6 +1486,74 @@ class PointerMaskingInterruptCoverage:
         )
 
 
+class RasRepairCoverage:
+    """Check the RAS entry overwritten by g_short on f_slow's wrong path."""
+
+    def __init__(self, dut: Any) -> None:
+        """Locate both return PCs and the branch that triggers recovery."""
+        self.dut = dut
+        self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        self.stage = self.cpu.if_stage_inst
+        self.slow = _load_symbol_address("repair_slow_link", "ras_repair_bench")
+        self.short = _load_symbol_address("repair_short_link", "ras_repair_bench")
+        self.branch = _load_symbol_address("slow_branch", "ras_repair_bench")
+        assert None not in (self.slow, self.short, self.branch)
+        self.clear()
+
+    def clear(self) -> None:
+        """Require a fresh overwrite and repair on each boot."""
+        self.repairs = 0
+        self.slot: int | None = None
+        self.depth = 0
+        self.overwritten = False
+
+    async def run(self) -> None:
+        """Follow one stack slot through the speculative pop, push and restore."""
+        stage = self.stage
+        clock = cpu_clock(self.dut)
+        while True:
+            await RisingEdge(clock)
+            await ReadOnly()
+            if int(self.cpu.i_rst.value):
+                continue
+            slot = int(stage.ras_tos.value)
+            depth = int(stage.ras_valid_count.value)
+            if depth:
+                top = int(stage.ras_top.value)
+                if top == self.slow:
+                    self.slot = slot
+                    self.depth = depth
+                    self.overwritten = False
+                elif top == self.short and slot == self.slot:
+                    self.overwritten = True
+            if (
+                self.overwritten
+                and int(self.cpu.early_mispredict_active.value)
+                and int(self.cpu.early_mispredict_pc.value) == self.branch
+            ):
+                assert int(self.cpu.restored_ras_top.value) == self.slow
+                assert int(self.cpu.restored_ras_tos.value) == self.slot
+                assert int(self.cpu.restored_ras_valid_count.value) == self.depth
+                # IF registers the restore before the stack applies it.
+                await RisingEdge(clock)
+                await ReadOnly()
+                assert int(stage.ras_restore_q.value)
+                await RisingEdge(clock)
+                await ReadOnly()
+                assert int(stage.ras_valid_count.value) == self.depth
+                assert int(stage.ras_tos.value) == self.slot
+                assert int(stage.ras_top.value) == self.slow
+                self.repairs += 1
+                self.overwritten = False
+
+    def verify(self, run_number: int) -> None:
+        """Reject a run in which the correct return was never at risk."""
+        assert self.repairs, (
+            f"Run {run_number}: no speculative RAS overwrite and repair"
+        )
+        self.dut._log.info("Run %d: witnessed %d RAS repairs", run_number, self.repairs)
+
+
 class FastBtbContractCoverage:
     """Assert that every case of fast_btb_contract_test actually reaches its scenario.
 
@@ -6008,6 +6076,8 @@ async def test_real_program(dut: Any) -> None:
         if app_name == "pm_test"
         else WfiRecoveryWatch(dut)
         if app_name == "wfi_seed_recovery"
+        else RasRepairCoverage(dut)
+        if app_name == "ras_repair_bench"
         else FastBtbContractCoverage(dut)
         if app_name == "fast_btb_contract_test"
         else OddHalfwordPredictionCoverage(dut)
