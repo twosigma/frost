@@ -42,6 +42,7 @@ from ci_sim_models import (
 )
 from ci_sim_plan import plan
 from ci_verilator import (
+    FETCH_BRAM,
     HOSTED_SECONDS_FILE,
     REAL_PROGRAM_PARALLEL_FACTOR,
     TOGGLE_BUDGET_FILE,
@@ -84,6 +85,7 @@ VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
 SPLIT_DEFAULT_SHARDS = frozenset(
     {
         "Fetch and branch prediction",
+        *FETCH_BRAM,
         "ISA, NAPOT and pointer masking",
         "Runtime and other",
         "Vector programs, memory and strides",
@@ -531,6 +533,26 @@ def test_registered_programs_have_one_ci_shard(
     assert not errors, (
         f"Programs must select exactly one shard per supported tier: {errors}"
     )
+
+
+def test_fetch_coverage_has_headroom_on_a_slow_runner(
+    real_program_shards: list[ProgramShard], budgets: dict[str, Any]
+) -> None:
+    """Charge even serial calls at the 6.2x slowdown of job 144488330258."""
+    calls = budgets["fetch_bram_call_seconds"]["programs"]
+    shards = [
+        s for s in real_program_shards if s.tier == "bram" and s.name in FETCH_BRAM
+    ]
+    assert len(shards) == 3
+    assert Counter(n for s in shards for n in s.cases) == Counter(calls.keys())
+    for shard in shards:
+        assert shard.coverage and shard.workers == 4 and shard.timeout_minutes == 240
+        for case in shard.cases:
+            assert budgets["case_seconds"]["bram"][case] >= ceil(2.2 * calls[case])
+        # Reserve ten minutes for setup and uploads plus the full 630s
+        # four-worker startup deadline, even if a measured call included it.
+        slow = 6.2 * sum(calls[case] for case in shard.cases) + 600 + 630
+        assert slow < 0.8 * shard.timeout_minutes * 60
 
 
 def test_opensbi_boots_have_dedicated_covered_bram_shards(

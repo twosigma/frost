@@ -97,14 +97,14 @@ a 1G NIC and flash boot registers.
 | `[0x4800_0000, +2 MiB)` | IMSIC device window. Machine files start at `0x4800_0000` and supervisor files at `0x4810_0000`, with 4 KiB per hart and 63 identities per file. |
 | `[0x8000_0000, +DDR size)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3, 2 GiB on VCU118. |
 
-SYSRESET has the same memory contract as debug `ndmreset`: it preserves
-BRAM and DDR storage while discarding dirty cache lines. On the X3 JTAG
-boot path, the BRAM shim jumps back into the existing OpenSBI image without
-reloading firmware, the kernel or the DTB. Those retained images may be stale;
-OpenSBI also keeps boot state in `.data`, so re-entry can hang in its warm-boot
-path. Reload the images to obtain a fresh X3 boot. On a VCU118 booting from
-flash, the surviving BRAM ROM reloads the FSBL, which checks and reloads
-OpenSBI, the DTB and U-Boot; U-Boot then follows its configured boot command.
+SYSRESET and debug `ndmreset` preserve BRAM and DDR while discarding dirty
+cache lines. The JTAG and simulation shim consumes a word in data BRAM before
+entering OpenSBI. A reset without a fresh preload returns to that shim,
+which prints `Reload BRAM and DDR` on the native UART and stops. This protects
+against reusing OpenSBI boot state in `.data`. Always reload both images
+together, including when using `opensbi_smoke`. For VCU118 flash boot the
+surviving BRAM ROM reloads the FSBL, which checks and reloads OpenSBI, the
+DTB and U-Boot. U-Boot then follows its configured boot command.
 Linux uses SBI SRST when it detects this firmware service. Only cold and
 warm reboot are supported; there is no shutdown device.
 Any supervisor-mode code can write SYSRESET directly: the platform has no
@@ -514,6 +514,21 @@ passes through:
 The packer copies a supplied DTB unchanged. Set bootargs, MAC addresses,
 clocks and the memory node in that tree. When packing an initramfs, set
 `linux,initrd-start` and `linux,initrd-end` in `/chosen` to its packed range.
+
+A supplied DTB must describe a single enabled memory bank starting at
+`0x80000000`, within the selected board or simulator capacity. Its usable
+size bounds the packed images. The chosen initrd range must match the packed
+initrd exactly and be absent for a boot without one. Regenerate prebuilt
+images after changing the board, memory size or payload. The packer rejects
+OpenSBI heap-size overrides.
+
+For custom raw inputs to `frost_boot_image.py`, supply
+`--payload-footprint` and `--firmware-footprint` in bytes if the live spans
+exceed their binary files. Include BSS, stacks, scratch space and heap.
+Linux Image headers provide the kernel span. A raw binary carries no such
+metadata, so its author must check any undeclared space, including for flash
+images. Firmware must fit below the payload at DDR + 2 MiB. The smoke linker
+also bounds the complete payload to its one mapped 2 MiB page.
 
 For Debian, pack the root's `/boot/vmlinux-<version>` with the matching
 `/boot/initrd.img-<version>`. The hardware regression requires the pinned
