@@ -105,6 +105,9 @@ covers: chformal -assert -remove
 wbuf_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_stale_load c:cover_wbuf_forward %u c:cover_wbuf_l0_hit_stale_dead %u %d
 wbuf_cover_l0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_l0_hit_during_drain c:cover_wbuf_l0_hit_after_drain %u %d
 wbuf_cover_drain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_drained_empty c:cover_wbuf_progress %u c:cover_wbuf_progress_repeat %u %d
+# As in tomasulo_wrapper, let cleanup discard logic that only drives
+# unobserved outputs. Keep every input and the full assertion cones.
+wbuf_bmc: delete -output tomasulo_wrapper/w:o_*
 abstract: setattr -mod -unset keep_hierarchy *
 abstract: setattr -unset keep_hierarchy */c:*
 abstract: flatten
