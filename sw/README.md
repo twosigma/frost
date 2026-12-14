@@ -171,7 +171,7 @@ these instruction-copy writes before completing.
 | UART_TX_STATUS | `0x40000028` | Bit 0: TX ready, at least 64 more bytes fit in the transmit FIFO |
 | NS16550 | `0x40001000` | 16550-compatible UART registers, `0x40001000` to `0x4000101C` |
 | CLINT | `0x40010000` | SiFive CLINT-compatible alias of MSIP, `mtimecmp`, and `mtime`, for Linux |
-| DMA test engine | `0x40020000` | Coherent DMA copy and fill engine |
+| DMA test engine | `0x40020000` | Coherent DMA copy and fill engine ([transfer behavior](../hw/rtl/README.md#dma-test-engine)) |
 | Memory error unit | `0x40021000` | DDR ECC counts and last reported addresses, AXI read and write error counts, and the direction, response and ID of the last AXI error |
 | RJ-45 NIC (VCU118) | `0x40022000` | 4 KiB page for 1G Ethernet control, descriptor rings, and counters, APLIC source 2 |
 | Flash boot (VCU118) | `0x40023000` | SPI flash, boot status and boot SRAM registers through `0x40023014` |
