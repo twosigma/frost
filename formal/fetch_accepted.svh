@@ -179,6 +179,27 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
   logic [LineAddrBits-1:0] prefetch, target;
   wire owner_fault = slot_valid_q[target[0]] && slot_error_q[target[0]] &&
                      slot_line_q[target[0]] == target;
+  // The live PC can move before a request reaches the port. Remember the
+  // reason for allocation and keep the held-window witnesses separate from
+  // the checks that allow a PC change with the same physical line.
+  logic [1:0] was_prefetch;
+  logic held;
+  logic [riscv_pkg::XLEN-1:0] held_pc;
+  wire same_window = aligned_demand && i_pc == held_pc && !retarget_now;
+  for (genvar p = 0; p < 2; p++) begin : gen_prefetch_origin
+    always_ff @(posedge i_clk) begin
+      if (i_rst || i_invalidate) was_prefetch[p] <= 0;
+      else if (!fill_busy_q[p] && want_fill[p])
+        was_prefetch[p] <= !cand_is_line0[p] && !fill_straddle && !borrow_demand;
+    end
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_invalidate) held <= 0;
+    else if (phase == 0 && accepted) held <= was_prefetch[o_line_req_id[0]];
+    else if ((phase == 2 || phase == 8) && i_retarget) held_pc <= i_pc;
+    else if ((phase >= 3 && phase <= 6) || (phase == 7 && !i_retarget) || phase >= 9)
+      held <= held && same_window;
+  end
   always_ff @(posedge i_clk) begin
     if (i_rst || i_invalidate) phase <= 0;
     else if (phase >= 3 && phase <= 6 && (i_retarget || !i_pa_valid || demand_line != target))
@@ -206,6 +227,7 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
         if (returned[engine] || accepted) phase <= 0;
         else if (borrow_demand) begin
           c_borrow : cover (1'b1);
+          c_prefetch_borrow : cover (held && same_window);
           phase <= 4;
         end
         4:
@@ -225,14 +247,20 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
           else if (returned[engine]) begin
             c_abandoned_error : cover (!fault && i_line_resp_error);
             c_held_fault : cover (fault && !i_line_resp_error);
+            c_prefetch_error : cover (held && same_window && !fault && i_line_resp_error);
             phase <= fault && !i_line_resp_error ? 7 : 0;
           end
         end
-        7:
-        if (i_retarget && i_pa_valid && demand_line != target && !f_error_owner(target[0], target))
-          phase <= 8;
-        else if (accepted || demand_line != target) phase <= 0;
-        else assert (owner_fault);
+        7: begin
+          if (held) begin
+            p_prefetch_kept_fault : assert (owner_fault);
+            c_prefetch_kept_fault : cover (owner_fault);
+          end
+          if (i_retarget && i_pa_valid && demand_line != target && !f_error_owner(target[0], target))
+            phase <= 8;
+          else if (accepted || demand_line != target) phase <= 0;
+          else assert (owner_fault);
+        end
         8:
         if (accepted && offered_line == target) phase <= 0;
         else if (i_retarget && aligned_demand && demand_line == target) phase <= 9;
@@ -249,6 +277,7 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
         if (i_retarget || !i_pa_valid || demand_line != target) phase <= 0;
         else if (returned[engine]) begin
           c_borrow_retry : cover (!i_line_resp_error);
+          c_prefetch_retry : cover (held && same_window && !i_line_resp_error);
           phase <= 0;
         end
         default: phase <= 0;
