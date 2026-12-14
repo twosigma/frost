@@ -22,6 +22,41 @@ from cocotb.triggers import Timer
 
 
 @cocotb.test()
+async def reset_copy_timing(dut: Any) -> None:
+    """Each early tap releases after two local stages, one edge before reset."""
+    dut.i_a_clk.value = 0
+    dut.i_b_clk.value = 0
+    dut.i_arst.value = 0
+    await Timer(1, unit="ns")
+
+    async def tick(clk: Any) -> None:
+        clk.value = 1
+        await Timer(1, unit="ns")
+        clk.value = 0
+        await Timer(1, unit="ns")
+
+    def check(domain: str, reset: int, tap: int) -> None:
+        assert int(getattr(dut, f"o_{domain}_rst").value) == reset
+        assert int(getattr(dut, f"o_{domain}_rst_next").value) == tap
+
+    for first, second in (("a", "b"), ("b", "a")):
+        dut.i_arst.value = 1
+        await Timer(1, unit="ns")
+        check(first, 1, 1)
+        check(second, 1, 1)
+        dut.i_arst.value = 0
+        await Timer(1, unit="ns")
+        for _ in range(3):
+            await tick(getattr(dut, f"i_{first}_clk"))
+            check(first, 1, 1)
+            check(second, 1, 1)
+        for domain in (second, first):
+            for reset, tap in ((1, 1), (1, 0), (0, 0)):
+                await tick(getattr(dut, f"i_{domain}_clk"))
+                check(domain, reset, tap)
+
+
+@cocotb.test()
 async def stopped_peer(dut: Any) -> None:
     """Both domains observe reset before either can run."""
     dut.i_arst.value = 1

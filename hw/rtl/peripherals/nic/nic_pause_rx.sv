@@ -18,11 +18,12 @@
  * nic_pause_rx: the receive half of IEEE 802.3x flow control, in the RX MAC clock domain, between
  * the receive MAC's frame stream and the ingress FIFO.
  *
- * Pause frames. A frame whose destination is 01-80-C2-00-00-01 or the station address is held
- * back for its first beat (the destination is in that beat); its second beat carries the
- * EtherType and opcode. A MAC control PAUSE frame (EtherType 0x8808, opcode 0x0001) is consumed
- * here and never reaches the FIFO. At its last beat, the filter pulses o_pause_ev, updates
- * o_pause_interval with the pause_time and flips o_pause_tog. The interval then holds until
+ * Pause frames. The RX MAC carries the wire observer's PAUSE header and destination
+ * decision from frame commit through any storage stall. A PAUSE has EtherType 0x8808,
+ * opcode 0x0001, and destination 01-80-C2-00-00-01 or the station address. Hold a
+ * matching frame's first beat until the second beat to preserve FIFO timing. A PAUSE is consumed
+ * here and never reaches the FIFO. At its last beat o_pause_ev pulses, o_pause_tog toggles
+ * and o_pause_interval reports its pause_time. The interval then holds until
  * the next completed pause frame, including while its successor's header arrives. Any other frame that
  * matched the destination is released to the FIFO unchanged, held beat first. Frames that do not
  * match pass straight through. The receive MAC publishes complete, CRC-checked frames only, each at
@@ -41,6 +42,8 @@ module nic_pause_rx #(
     input logic i_rst,
 
     input logic [47:0] i_mac,
+    input logic i_pause_header,
+    input logic i_is_pause,
 
     // The receive MAC's stream, with the beat code {last, bytes - 1}.
     input  logic [63:0] i_m_data,
@@ -73,10 +76,11 @@ module nic_pause_rx #(
   logic [1:0] idx_q;  // the beat index inside a dropped frame, saturating at 3
   logic [15:0] pause_interval_q;
 
-  logic da_match, is_pause;
-  assign da_match = (i_m_data[47:0] == 48'h0100_00C2_8001) || (i_m_data[47:0] == i_mac);
-  // Beat 1: bytes 12-13 the EtherType 0x8808 and bytes 14-15 the opcode 0x0001.
-  assign is_pause = (i_m_data[63:32] == 32'h0100_0888);
+  // A PAUSE header uses only the commit-time match, including a nonmatch.
+  // Preserve the live first-beat hold timing for all other traffic.
+  logic da_match;
+  assign da_match = i_pause_header ? i_is_pause :
+      (i_m_data[47:0] == 48'h0100_00C2_8001) || (i_m_data[47:0] == i_mac);
 
   always_comb begin
     o_m_ready = i_f_ready;
@@ -90,9 +94,9 @@ module nic_pause_rx #(
         end
       end
       S_HOLD: begin
-        o_f_valid = i_m_valid && !is_pause;
+        o_f_valid = i_m_valid && !i_is_pause;
         o_f_word  = hold_q;
-        o_m_ready = i_m_valid && is_pause;
+        o_m_ready = i_m_valid && i_is_pause;
       end
       S_DROP: begin
         o_f_valid = 1'b0;
@@ -127,7 +131,7 @@ module nic_pause_rx #(
         end
         S_HOLD: begin
           if (i_m_valid) begin
-            if (is_pause) begin
+            if (i_is_pause) begin
               state_q <= S_DROP;
               idx_q   <= 2'd2;
             end else if (i_f_ready) begin

@@ -33,7 +33,9 @@ module perf_counter_aggregator #(
     // mperfdatah) named by i_rob_commit_comb's CSR address. This is correct
     // only where that raw address is registered on the same edge as the read
     // data, as in cpu_ooo; other users read o_perf_counter_data_q.
-    parameter bit PreselectCsrHalf = 1'b0
+    parameter bit PreselectCsrHalf = 1'b0,
+    // Reset the counters through the local reset tree below (two registers: two cycles later at assertion and release).
+    parameter bit LocalResetCopy   = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -248,16 +250,46 @@ module perf_counter_aggregator #(
   (* max_fanout = 512 *) logic perf_top_snapshot_capture_bank1;
   (* max_fanout = 512 *) logic perf_top_snapshot_capture_bank2;
   (* max_fanout = 512 *) logic perf_top_snapshot_capture_bank3;
+  // Counter reset tree (LocalResetCopy). The counters sit far from the core's reset source, each beside its event
+  // source. One registered copy takes the core's reset and each counter takes its own register from that copy, so
+  // every leaf drives the registers of a single counter and can be placed beside it; one more leaf serves the
+  // selector, capture, read data and HPM registers. A single copy with max_fanout would instead let synthesis group
+  // its loads by netlist order, so one replica could drive counters placed far apart. Counting starts two cycles
+  // after the core leaves reset and the counters clear two cycles after it enters, all on the same cycle; the
+  // counters are profiling state, and the CSR half register (o_perf_counter_csr_half_q) keeps the core's own reset.
+  localparam int unsigned RstLeafCount = PerfTopCounterCount + PerfCacheCounterCount + 1;
+  logic rst_perf_q;
+  logic [PerfTopCounterCount-1:0] rst_top_q;
+  logic [PerfCacheCounterCount-1:0] rst_cache_q;
+  if (LocalResetCopy) begin : g_rst_copy
+    /* verilator lint_off PROCASSINIT */
+    (* equivalent_register_removal = "no", shreg_extract = "no" *) logic rst_copy_q = 1'b1;
+    (* equivalent_register_removal = "no", shreg_extract = "no" *)
+    logic [RstLeafCount-1:0] rst_leaf_q = '1;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge i_clk) begin
+      rst_copy_q <= i_rst;
+      rst_leaf_q <= {RstLeafCount{rst_copy_q}};
+    end
+    assign rst_top_q   = rst_leaf_q[PerfTopCounterCount-1:0];
+    assign rst_cache_q = rst_leaf_q[PerfTopCounterCount+:PerfCacheCounterCount];
+    assign rst_perf_q  = rst_leaf_q[RstLeafCount-1];
+  end else begin : g_rst_direct
+    // LocalResetCopy off: every counter takes the reset itself, as before.
+    assign rst_top_q   = {PerfTopCounterCount{i_rst}};
+    assign rst_cache_q = {PerfCacheCounterCount{i_rst}};
+    assign rst_perf_q  = i_rst;
+  end
   logic [63:0] perf_counter_data_comb;
   logic [63:0] perf_counter_data_q;
   logic [31:0] perf_counter_count;
-  logic [7:0] wrapper_perf_counter_select;
-  logic [7:0] cache_perf_counter_select;
+  logic [ 7:0] wrapper_perf_counter_select;
+  logic [ 7:0] cache_perf_counter_select;
 
   // Register the selector for fanout. CSR serialization hides this read
   // latency (README.md, "CSR interface").
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_perf_q) begin
       perf_counter_select_q        <= '0;
       perf_cache_previous_select_q <= 1'b0;
     end else begin
@@ -278,7 +310,7 @@ module perf_counter_aggregator #(
   // Four registered trigger copies capture snapshots one cycle after the
   // triggering commit. CSR serialization hides the delay; reads use deltas.
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_perf_q) begin
       perf_top_snapshot_capture_bank0 <= 1'b0;
       perf_top_snapshot_capture_bank1 <= 1'b0;
       perf_top_snapshot_capture_bank2 <= 1'b0;
@@ -391,9 +423,8 @@ module perf_counter_aggregator #(
     perf_cache_inc[PerfCacheL1iFetchMissStall] = {
       {63{1'b0}}, i_cache_perf_events.l1i_fetch_miss_stall
     };
-    // miss_outstanding is the number of miss-status slots in use, not counting
-    // maintenance (cache_perf_pkg::MissOutstandingBits wide), so the sums
-    // integrate slot occupancy over time.
+    // Sum each cycle's unresolved L1D misses and occupied L2 fill controls
+    // independently of any deferred hit pulses.
     perf_cache_inc[PerfCacheL1dMissCyclesSum] =
         64'(i_cache_perf_events.hierarchy.l1d.miss_outstanding);
     perf_cache_inc[PerfCacheL2MissCyclesSum] =
@@ -457,14 +488,12 @@ module perf_counter_aggregator #(
   end
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      for (int i = 0; i < PerfTopCounterCount; i++) begin
+    for (int i = 0; i < PerfTopCounterCount; i++) begin
+      if (rst_top_q[i]) begin
         perf_top_inc_q[i] <= '0;
         perf_top_live[i] <= '0;
         perf_top_snapshot[i] <= '0;
-      end
-    end else begin
-      for (int i = 0; i < PerfTopCounterCount; i++) begin
+      end else begin
         perf_top_inc_q[i] <= perf_top_inc[i];
         perf_top_live[i]  <= perf_top_live[i] + perf_top_inc_q[i];
         if (i < PerfTopSnapshotBankSpan) begin
@@ -489,15 +518,13 @@ module perf_counter_aggregator #(
   // Capture cache and top-level counters together. Retain the previous cache
   // snapshot so software can read both ends after a timed region.
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      for (int i = 0; i < PerfCacheCounterCount; i++) begin
+    for (int i = 0; i < PerfCacheCounterCount; i++) begin
+      if (rst_cache_q[i]) begin
         perf_cache_inc_q[i] <= '0;
         perf_cache_live[i] <= '0;
         perf_cache_snapshot[i] <= '0;
         perf_cache_previous_snapshot[i] <= '0;
-      end
-    end else begin
-      for (int i = 0; i < PerfCacheCounterCount; i++) begin
+      end else begin
         perf_cache_inc_q[i] <= perf_cache_inc[i];
         perf_cache_live[i]  <= perf_cache_live[i] + perf_cache_inc_q[i];
         if (i < PerfCacheSnapshotBankSpan) begin
@@ -539,7 +566,7 @@ module perf_counter_aggregator #(
 
   // Register the selected counter for timing; CSR serialization hides latency.
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_perf_q) begin
       perf_counter_data_q <= '0;
     end else begin
       perf_counter_data_q <= perf_counter_data_comb;
@@ -585,7 +612,7 @@ module perf_counter_aggregator #(
   end
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_perf_q) begin
       o_hpm_perf_event_q <= '0;
     end else begin
       for (int k = 0; k < int'(NumHpmPerf); k++) begin
