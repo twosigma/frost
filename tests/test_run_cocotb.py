@@ -234,6 +234,8 @@ UART_LINE_CHECK: dict[str, Any] = {
     "verilator_extra_args": ("-GCLK_FREQ_HZ=3686400",),
 }
 
+HELLO_WORLD_TEST_PERIOD_TICKS = 65536
+
 # Keep the eight original seeds as the fixed CI corpus. A qualifying seed
 # reaches every activity floor in both BRAM boots and in the DDR boot.
 FEFUZZ_SEEDS = (1, 4, 7, 11, 13, 19, 22, 23)
@@ -423,7 +425,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="c_ext_test",
         nic_mac_clocks=False,
-        description="RV64C instructions and mixed-width calls and returns",
+        description="RV64C load and store cross-checks and mixed-width call IDs and link PCs",
     ),
     "cf_ext_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -459,7 +461,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="call_stress",
         nic_mac_clocks=False,
-        description="Repeated and nested calls with compressed instructions",
+        description="Ordered visits in mixed-width calls and returns, with checked printf output",
     ),
     "coremark": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3014,7 +3016,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ns16550_irq_console_test",
         nic_mac_clocks=False,
-        description=("ns16550 console output through APLIC interrupt handlers"),
+        description="ns16550 interrupt causes, APLIC claims, IER shutdown, and exact serial output",
+        extra_env=(("FROST_UART_LINE_CHECK", "1"),),
     ),
     "ad_fault_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3225,8 +3228,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ns16550_test",
         nic_mac_clocks=False,
         description=(
-            "ns16550 register behavior, transmit status timing, and serial TX output"
+            "ns16550 registers, transmit status timing, and exact serial banner and verdict"
         ),
+        # Use the ordinary clock for the LSR.TEMT timing bound in the program.
+        extra_env=(("FROST_UART_LINE_CHECK", "1"),),
     ),
     "uart_burst": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3295,7 +3300,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Scalar OpenSBI boot, SBI services, SRST presence, unsupported shutdown and "
-            "delegated APLIC interrupts (fixed memory layout)"
+            "delegated APLIC interrupts, exact DBCN output and misaligned store guards "
+            "(fixed memory layout)"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
     ),
@@ -3341,7 +3347,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         description=(
             "Scalar OpenSBI boot, SBI services, SRST presence and unsupported shutdown, "
-            "with OpenSBI emulating misaligned accesses (no misaligned-access engine)"
+            "with checked DBCN output and OpenSBI emulating guarded misaligned accesses "
+            "(no misaligned-access engine)"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "20000000"),),
         verilator_extra_args=("-GMISALIGNED_HW=0",),
@@ -3586,7 +3593,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="freertos_demo",
         nic_mac_clocks=False,
         description=(
-            "FreeRTOS queues, mutexes, atomics, and tick-driven task switching"
+            "FreeRTOS queue order, contended UART mutex ownership, atomics, and tick-driven switching"
         ),
         # The budget covers atomic workers and timer-driven task switches.
         extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
@@ -3637,6 +3644,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description="Hello World output reaches the serial TX pin",
         **UART_LINE_CHECK,
+    ),
+    "hello_world_period": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="hello_world",
+        include_in_pytest=False,
+        nic_mac_clocks=False,
+        description="Two numbered Hello World greetings with checked timer delta and serial output",
+        extra_env=(
+            *UART_LINE_CHECK["extra_env"],
+            (
+                "EXTRA_CFLAGS",
+                f"-DHELLO_WORLD_PERIOD_TICKS={HELLO_WORLD_TEST_PERIOD_TICKS}",
+            ),
+            ("FROST_HELLO_WORLD_PERIOD_TICKS", str(HELLO_WORLD_TEST_PERIOD_TICKS)),
+        ),
+        verilator_extra_args=UART_LINE_CHECK["verilator_extra_args"],
     ),
     "raytrace": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3811,7 +3835,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="c_ext_test",
         nic_mac_clocks=False,
-        description="RV64C instructions and alignment with randomized fetch latency",
+        description="RV64C memory cross-checks and call link PCs with randomized fetch latency",
         verilator_extra_args=("-GFETCH_VALID_FUZZ=1",),
     ),
     "call_stress_fetch_fuzz": CocotbRunConfig(
@@ -3819,7 +3843,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="call_stress",
         nic_mac_clocks=False,
-        description="Calls and returns with randomized fetch latency",
+        description="Ordered call visits and printf output with randomized fetch latency",
         verilator_extra_args=("-GFETCH_VALID_FUZZ=1",),
     ),
     "itlb_test_fetch_fuzz": CocotbRunConfig(
