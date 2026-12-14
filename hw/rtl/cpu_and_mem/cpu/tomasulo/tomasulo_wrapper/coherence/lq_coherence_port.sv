@@ -306,6 +306,14 @@ module lq_coherence_port #(
       end
       cover (inval_phase_q == 2'd2 && obs_pend_valid_q && (&pending_equal_chunks));
       cover (inval_phase_q == 2'd2 && obs_valid_q[0] && (&observed_equal_chunks[0]));
+`ifdef COHERENCE_REPLAY_COVER
+      cover (i_rst_n && inval_phase_q == 2 && obs_valid_q[RobDepth-1] &&
+             (&observed_equal_chunks[RobDepth-1]));
+      cover (i_rst_n && inval_phase_q == 2 && obs_valid_q[RobDepth-1] &&
+             $onehot(~observed_equal_chunks[RobDepth-1]));
+      cover (i_rst_n && inval_phase_q == 3 && o_replay_set_mask[RobDepth-1]);
+      cover (!i_rst_n && inval_phase_q == 2 && obs_valid_q[RobDepth-1]);
+`endif
       cover (!i_rst_n);
     end
   end

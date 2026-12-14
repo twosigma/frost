@@ -150,6 +150,7 @@
     }
   },
   "estimated": {
+    "Harness reachability": "New shard without a hosted sample. Estimate uses half its 165-minute timeout.",
     "Coherence L1D 9a": "The shard is newer than the run; half its 305-minute timeout.",
     "Coherence L1D 4c": "The shard is newer than the run; half its 274-minute timeout.",
     "Coherence store and links 3": "The shard is newer than the run; half its 145-minute timeout.",
@@ -177,6 +178,7 @@
     "Coherence home overflow": "The #707 integration shard has no hosted sample; half its 181-minute timeout."
   },
   "formal": {
+    "Harness reachability": 4950,
     "CSR profiling": 7757,
     "Coherence L1D 1a": 484,
     "Coherence L1D 1b": 4016,

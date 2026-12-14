@@ -1056,6 +1056,11 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "coherence_store_byte.sby",
+        "Sealed nonzero byte from partial merge through a different-sector write to pop",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "coherence_store_buffer.sby",
         "Four combining records preserve byte order, bounded contributors, launch credit and acknowledgement.",
         tasks=("prove", "cover", "store_saturation_bmc", "store_saturation_cover"),
@@ -1129,7 +1134,7 @@ FORMAL_TARGETS = [
     FormalTarget(
         "debug_fetch_barrier.sby",
         "Debug go follows fetch invalidation, preserves its target, and handles "
-        "withdrawal and reset without replay",
+        "withdrawal, a different reoffer and reset without replay",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -2788,8 +2793,8 @@ FORMAL_TARGETS = [
         "ma_engine.sby",
         "Misaligned-access engine: unbounded equality of request controls and issue-state "
         "decodes from reset. Bounded checks cover translation before requests, lower sector "
-        "first, unique request identities, completion, faults, write-back and terminal stops",
-        tasks=("bmc", "cover", "prove"),
+        "first, refused upper requests, split load faults and terminal store errors with outstanding replies",
+        tasks=("bmc", "cover", "prove", "ma_request_cover"),
     ),
     FormalTarget(
         "alu_shift_hint.sby",
@@ -3055,7 +3060,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_replay_compare.sby",
-        "Local coherence-line comparisons preserve replay masks and timing",
+        "Coherence replay masks and timing, including last-row matches, single-chunk mismatches and reset",
         tasks=("prove", "prove_xlen32", "prove_xlen66", "cover"),
     ),
     FormalTarget(
@@ -3627,6 +3632,7 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("ma_request_cover", "Misaligned upper request held through refusal and accepted"),
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),
     (
