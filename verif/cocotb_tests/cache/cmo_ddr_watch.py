@@ -12,269 +12,400 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check Zicbom write-backs against the behavioral DDR model.
+"""Check the marked operations in svpbmt_cmo_test and cbo_zero_pages.
 
-A program opens a window by writing sscratch with
-
-    bits 63:48  0xCB0C (the window marker)
-    bits 47:40  a sequence number (a new value opens a new window)
-    bits 39:38  the expectation: 1 the window must write the line to DDR,
-                0 it must not, 2 either, 3 an eviction must write the line
-    bits 35:0   the 64-byte line's physical address
-
-and closes it by writing any value without the marker. The program fences
-before closing a window, so a CMO's write-back, which precedes its completion,
-lands inside it. The watch checks the home's request against program
-stores and pairs independent AW and W handshakes in bus order. Only a
-successful B before GrantAck (for maintenance) and window close counts.
-FROST_CMO_DDR_MIN_WINDOWS
-(default 1) is the number of windows the program must open.
-FROST_CMO_DDR_MIN_EVICTIONS (default 0) requires that many eviction windows,
-each with a write-back of its marked line. Unrelated DDR writes cannot satisfy it.
+sscratch carries 0xCB0C in bits 63:48, sequence in 47:40, expectation in
+39:38 (0 invalidate, 1 write, 3 eviction) and the block PA in 35:0. Check
+these against the program fixture. Observe the operation on the CPU clock
+and each independent AW, W and B transfer on the DDR clock. Require the
+last successful B before CMO done and before the fenced window closes.
 """
 
-from collections import defaultdict, deque
+from collections import deque
+from dataclasses import dataclass
 import os
-import re
+import shlex
 from typing import Any
 
 import cocotb
 from cocotb.triggers import RisingEdge
+from cocotb.utils import get_sim_time
 
-from .coherence_oracle import Demand, unpack
+from cocotb_tests.cache.test_coherence_home import unpack
+
+from cocotb_tests.cache.l2_index import l2_alias
 
 MARKER = 0xCB0C
 DDR_BASE = 0x80000000
-EXPECT_NAME = {0: "none", 1: "write-back", 2: "either", 3: "eviction write-back"}
+MASK64 = (1 << 64) - 1
+
+
+@dataclass(frozen=True)
+class Window:
+    """One program operation and the 64 bytes it should leave in DDR."""
+
+    line: int
+    kind: int | None  # 0 invalidate, 1 clean, 2 flush, None eviction
+    image: bytes
+    dirty: int  # bit per 32-byte sector
+
+    @property
+    def expectation(self) -> int:
+        """Return the program's marker encoding."""
+        return 3 if self.kind is None else int(self.kind != 0)
+
+    def required(self, width: int) -> set[int]:
+        """Return the home addresses that must reach DDR."""
+        return {
+            self.line + (offset // width) * width
+            for offset in (0, 32)
+            if self.dirty & (1 << (offset // 32))
+        }
+
+
+def _image(words: list[int]) -> bytes:
+    return b"".join(word.to_bytes(8, "little") for word in words)
+
+
+def svpbmt_windows(inval_flushes: bool) -> list[Window]:
+    """Predict both stores per mapping/opcode, then the nine conflict victims."""
+    operations = []
+    victims = []
+    for index in range(9):
+        line = 0x81100000 + index * 64
+        kind = index % 3
+        if kind == 0 and inval_flushes:
+            kind = 2
+        words = [0xBA5E000000000000 + (index << 8) + i for i in range(8)]
+        dirty = 0xD1D7000000000011 | (index << 8)
+        if kind:
+            words[0], words[7] = dirty, MASK64 ^ dirty
+        operations.append(Window(line, kind, _image(words), 3 if kind else 0))
+        if kind:
+            words[1] = MASK64 ^ dirty ^ 0x5A5A
+        operations.append(Window(line, kind, _image(words), 1 if kind else 0))
+        words[2] = 0xE71C000000000000 | index
+        victims.append(Window(line, None, _image(words), 1))
+    return operations + victims
+
+
+def page_windows() -> list[Window]:
+    """Predict group zero's PA and post-clear freelist pointers for both passes."""
+    flags = {}
+    for arg in shlex.split(os.environ.get("EXTRA_CFLAGS", "")):
+        if arg.startswith("-DCBO_PAGES_"):
+            name, _, value = arg[2:].partition("=")
+            flags[name] = value or "1"
+    physical = int(flags.get("CBO_PAGES_MMODE", "0"))
+    rounds = int(flags.get("CBO_PAGES_ROUNDS", "16"))
+    aliases = int(flags.get("CBO_PAGES_ALIAS", "8"))
+    size = int(flags.get("CBO_PAGES_OBJ", "256").rstrip("ulUL"), 0)
+    capacity = int(os.environ.get("FROST_L2_CACHE_BYTES", 2 << 20))
+    views = (0xFFFFFFD800000000, 0xFFFFFFC000000000, 0xFFFFFFE000000000)
+    windows = []
+    for sweep in range(int(flags.get("CBO_PAGES_PASSES", "2"))):
+        group = aliases - 1 if sweep % 2 else 0
+        for n in range(rounds):
+            page = (n + 5 * (sweep % 2)) % rounds
+            base = 0x82000000 + page * 4096
+            pa = l2_alias(base, base + (group << 20), capacity)
+            va = pa if physical else views[(n + sweep) % 3] + pa - DDR_BASE
+            words = [0] * 8
+            for offset in range(0, 64, size):
+                words[offset // 8] = va + offset + size
+            windows.append(Window(pa, None, _image(words), 3))
+    return windows
+
+
+class WritePairs:
+    """Join single-beat DDR writes in FIFO order, including W before AW."""
+
+    def __init__(self) -> None:
+        """Start with neither channel ahead."""
+        self.aw: deque[tuple[int, int, int]] = deque()
+        self.w: deque[tuple[int, int, int]] = deque()
+
+    def sample(self, ddr: Any) -> tuple[int, int, int, int, int] | None:
+        """Return ID, relative address, data, strobes and first transfer time."""
+        if int(ddr.i_rst.value):
+            self.aw.clear()
+            self.w.clear()
+            return None
+        if int(ddr.i_axi_awvalid.value) and int(ddr.o_axi_awready.value):
+            self.aw.append(
+                (int(ddr.i_axi_awid.value), int(ddr.i_axi_awaddr.value), get_sim_time())
+            )
+        if int(ddr.i_axi_wvalid.value) and int(ddr.o_axi_wready.value):
+            self.w.append(
+                (int(ddr.i_axi_wdata.value), int(ddr.i_axi_wstrb.value), get_sim_time())
+            )
+        if not self.aw or not self.w:
+            return None
+        wid, addr, aw_time = self.aw.popleft()
+        data, strobes, w_time = self.w.popleft()
+        return wid, addr, data, strobes, min(aw_time, w_time)
 
 
 class CmoDdrWatch:
-    """Attribute behavioral-DDR writes to the program's CMO windows."""
+    """Match each required line to its operation, full image and successful B."""
 
-    def __init__(self, dut: Any) -> None:
-        """Observe the CPU and DDR interfaces in their own clock domains."""
-        self.cpu_clk = (
-            dut.i_cpu_clk if os.environ.get("FROST_CPU_PERIOD_PS") else dut.i_clk
-        )
-        self.ddr_clk = dut.i_clk
-        top = dut.cpu_and_memory_subsystem
-        self.soc = top.soc
-        self.bus = self.soc.gen_behavioral_ddr.ddr_model
-        self.cluster = top.cpu.cluster_memory
-        self.home = self.cluster.gen_coherent_tier.home
-        self.scratch = top.cpu.hart.cpu_inst.csr_file_inst.sscratch
-        self.p = len(self.cluster.i_coherent_d) - 312
+    def __init__(self, dut: Any, app_name: str) -> None:
+        """Resolve the fixture from the build configuration before observing traffic."""
+        self.dut = dut
+        args = shlex.split(os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""))
+        self.width = 32 if "-GL2_LINE_BYTES=32" in args else 64
+        if app_name == "svpbmt_cmo_test":
+            self.plan = svpbmt_windows("-DFROST_CBO_INVAL_AS_FLUSH=1" in args)
+        else:
+            assert app_name == "cbo_zero_pages", f"No CMO fixture for {app_name}"
+            self.plan = page_windows()
         self.min_windows = int(os.environ.get("FROST_CMO_DDR_MIN_WINDOWS", "1"))
         self.min_evictions = int(os.environ.get("FROST_CMO_DDR_MIN_EVICTIONS", "0"))
         self.clear()
 
     def clear(self) -> None:
-        """Start a fresh program, including new AXI and CMO histories."""
-        self.windows: list[list[int]] = []
-        self.current: list[int] | None = None
-        self.marker = 0
-        self.aw: deque[tuple[int, int, list[int] | None]] = deque()
-        self.w: deque[tuple[int, int]] = deque()
-        self.pending: dict[int, deque[tuple[int, list[int] | None]]] = defaultdict(
-            deque
-        )
-        self.cmo: Demand | None = None
-        self.ack = False
-        self.issued = False
-        self.expected = 0
+        """Start a fresh run without any bus or marker history."""
+        self.pairs = WritePairs()
+        self.pending: dict[int, tuple[int, int | None]] = {}  # ID -> (PA, window)
+        self.current: Window | None = None
+        self.marker = self.count = self.evictions = self.writes = 0
+        self.started: dict[int, int] = {}
+        self.issued: set[int] = set()
+        self.completed: dict[int, int] = {}
+        self.home_lines: set[int] = set()
+        self.home_request: tuple[int, int] | None = None
+        self.home_grant = False
+        self.done = False
 
-    def mark(self, marker: int) -> None:
-        """Open and close windows on the hart's sscratch transitions."""
-        if marker == self.marker:
-            return
+    def _check_complete(self, now: int) -> None:
+        assert self.current is not None
+        required = self.current.required(self.width)
+        assert self.started, f"window {self.count}: missing CMO or eviction"
+        assert self.completed.keys() == required, (
+            f"window {self.count}: required {required}, successful B {self.completed}"
+        )
+        assert all(t < now for t in self.completed.values()), "late B"
+        assert not any(
+            ((DDR_BASE + offset) & ~63) == self.current.line
+            for _, offset, _ in self.pairs.aw
+        ), "unpaired AW for the marked block"
+
+    def mark(self, value: int, now: int) -> None:
+        """Close on the program fence and validate the next marker against the plan."""
         if self.current is not None:
-            window = self.current
-            assert self.cmo is None and (window[1] == 3 or self.ack), window
-            assert self.issued == bool(window[3]), ("unanswered write", window)
-            assert window[3] == int(window[1] in (1, 3)) or window[1] == 2, window
-        self.marker = marker
-        self.current = None
-        self.issued = self.ack = False
-        if marker >> 48 == MARKER:
-            seq, kind = (marker >> 40) & 255, (marker >> 38) & 3
-            line = marker & ((1 << 36) - 1) & ~63
-            self.expected = self.image(seq, kind, line)
-            self.current = [seq, kind, line, 0]
-            self.windows.append(self.current)
+            self._check_complete(now)
+            assert self.current.kind is None or self.done, "missing CMO done"
+            self.evictions += int(self.current.kind is None)
+            self.count += 1
+            self.current = None
+        self.marker = value
+        if value >> 48 == MARKER:
+            assert self.count < len(self.plan), "unexpected marker"
+            op = self.plan[self.count]
+            expected = (
+                (MARKER << 48)
+                | ((self.count & 255) << 40)
+                | (op.expectation << 38)
+                | op.line
+            )
+            assert value == expected, f"marker {value:#x}, expected {expected:#x}"
+            self.current = op
+            self.started.clear()
+            self.issued.clear()
+            self.completed.clear()
+            self.home_lines.clear()
+            self.home_request = None
+            self.home_grant = False
+            self.done = False
 
-    def image(self, seq: int, kind: int, line: int) -> int:
-        """Reconstruct the stores in svpbmt_cmo_test and cbo_zero_pages."""
-        if line >= 0x82000000:
-            flags = os.environ.get("EXTRA_CFLAGS", "")
-            match = re.search(r"-DCBO_PAGES_ROUNDS=(\d+)", flags)
-            rounds = int(match[1]) if match else 16
-            stride = 32 if "-DCBO_PAGES_OBJ=32" in flags else 256
-            visit, page = divmod(seq, rounds)
-            base = (0xFFFFFFD800000000, 0xFFFFFFC000000000, 0xFFFFFFE000000000)[
-                (page + visit) % 3
-            ]
-            va = base + line - DDR_BASE
-            # The freelist fills one dword per object after clearing the page.
-            return sum((va + off + stride) << (8 * off) for off in range(0, 64, stride))
-        index = (line - 0x81100000) // 64
-        assert index in range(9) and seq in (index * 2, index * 2 + 1, 18 + index)
-        base = 0xBA5E000000000000 | index << 8
-        dirty = 0xD1D7000000000011 | index << 8
-        words = [base + i for i in range(8)]
-        if kind != 3 or self.windows[2 * index][1] == 1:
-            words[0], words[7] = dirty, dirty ^ ((1 << 64) - 1)
-            if seq % 2 or kind == 3:
-                words[1] = words[7] ^ 0x5A5A
-        if kind == 3:
-            words[2] = 0xE71C000000000000 | index
-        return sum(word << (64 * i) for i, word in enumerate(words))
-
-    def writeback(self, line: int, mask: int, data: int) -> None:
-        """Classify the home request before it can enter the AXI queues."""
-        window = self.current
-        if window is None or window[2] != line:
-            return
-        assert not self.issued and not self.ack and window[1] != 0, window
-        assert (self.cmo is None) == (window[1] == 3), ("wrong cause", window)
-        assert mask == (1 << 64) - 1 and data == self.expected, (
-            window,
-            hex(mask),
-            hex(data),
-            hex(self.expected),
+    def request(self, addr: int, kind: int, now: int) -> None:
+        """Check a marked hart request, including true invalidate versus flush."""
+        op = self.current
+        assert op is not None and not self.started
+        assert (addr & ~63, kind) == (op.line, op.kind), (
+            f"CMO {kind} at {addr:#x}, expected {op.kind} at {op.line:#x}"
         )
-        self.issued = True
+        self.started = dict.fromkeys(range(op.line, op.line + 64, self.width), now)
 
-    def grant(self, packet: tuple[int, ...]) -> None:
-        """Require write visibility by the GrantAck handshake."""
-        assert self.current and self.cmo
-        self.cmo.check_grant(packet, 64)
-        if self.current[1] == 1 or self.issued:
-            assert self.current[3] == 1, ("CMO grant before B", self.current)
-        self.ack = True
-        self.cmo = None
+    def evict(self, addr: int, now: int) -> None:
+        """Observe a valid L2 victim selected by a non-maintenance fill."""
+        op = self.current
+        if op is not None and (addr & ~63) == op.line:
+            assert op.kind is None, f"eviction during CMO of {addr:#x}"
+            self.started[addr] = now
 
-    async def hart(self) -> None:
-        """Follow the request, home writeback and acknowledgement."""
-        c, h = self.cluster, self.home
-        while True:
-            await RisingEdge(self.cpu_clk)
-            if c.i_rst.value:
-                continue
-            self.mark(int(self.scratch.value))
-            if self.current is None:
-                continue
-            if c.i_coherent_d_valid.value and c.o_coherent_d_ready.value:
-                d = Demand.decode(int(c.i_coherent_d.value), self.p)
-                if d.opcode in (11, 12, 13):
-                    assert self.cmo is None and not self.ack and self.current[1] != 3
-                    assert d.address & ~63 == self.current[2]
-                    self.cmo = d
-            if (
-                h.o_mem_req_valid.value
-                and h.i_mem_req_ready.value
-                and h.o_mem_req_write.value
-            ):
-                self.writeback(
-                    int(h.o_mem_req_addr.value),
-                    int(h.o_mem_req_mask.value),
-                    int(h.o_mem_req_data.value),
-                )
-            if self.cmo and c.o_coherent_g_valid.value and c.i_coherent_g_ready.value:
-                g = unpack(int(c.o_coherent_g.value), (3, 9, 6, self.p, 256, 1))
-                if g[1] == self.cmo.q:
-                    self.grant(g)
+    def complete(self, now: int) -> None:
+        """CMO done requires every dirty home line to have received B already."""
+        assert self.current is not None and self.current.kind is not None
+        assert not self.done, "duplicate CMO done"
+        if self.dut is not None:
+            assert self.home_grant, "CMO completed without its home grant"
+        self._check_complete(now)
+        self.done = True
 
-    def address(self, ident: int, line: int, length: int, size: int) -> None:
-        """Freeze attribution at AW, independently of W timing."""
-        assert line % 64 == length == 0 and size == 6, (ident, line, length, size)
-        window = self.current if self.current and line == self.current[2] else None
-        if window:
-            assert self.issued and not self.ack and window[3] == 0, window
-        self.aw.append((ident, line, window))
-        self.pair()
+    def pair(self, wid: int, offset: int, data: int, strobes: int, first: int) -> None:
+        """Book every write by ID, checking the bytes of the marked block."""
+        addr = DDR_BASE + offset
+        assert wid not in self.pending, f"live DDR write ID {wid} reused"
+        op = self.current
+        if op is None or (addr & ~63) != op.line:
+            self.pending[wid] = (addr, None)
+            return
+        self.pending[wid] = (addr, self.count)
+        assert addr in op.required(self.width), f"unexpected write to {addr:#x}"
+        assert addr in self.started and first > self.started[addr], (
+            f"write to {addr:#x} before its CMO or eviction"
+        )
+        assert addr not in self.issued and not self.done, f"extra write to {addr:#x}"
+        if self.dut is not None:
+            assert addr in self.home_lines, (
+                f"DDR write {addr:#x} without a matching home request"
+            )
+        assert strobes == (1 << self.width) - 1, (
+            f"bad strobes {strobes:#x} at {addr:#x}"
+        )
+        pos = addr - op.line
+        want = int.from_bytes(op.image[pos : pos + self.width], "little")
+        assert data == want, f"DDR write {addr:#x}: got {data:#x}, expected {want:#x}"
+        self.issued.add(addr)
 
-    def beat(self, data: int, mask: int, last: int) -> None:
-        """Retain W even when the corresponding AW is still stalled."""
-        assert last == 1 and mask == (1 << 64) - 1, (last, hex(mask))
-        self.w.append((data, mask))
-        self.pair()
-
-    def pair(self) -> None:
-        """Match the oldest AW and W and enqueue a debt for that BID."""
-        if self.aw and self.w:
-            ident, line, window = self.aw.popleft()
-            data, _ = self.w.popleft()
-            if window:
-                assert window is self.current and data == self.expected, (
-                    window,
-                    hex(data),
-                    hex(self.expected),
-                )
-            self.pending[ident].append((line, window))
-
-    def response(self, ident: int, status: int) -> None:
-        """Only B for an earlier complete transfer counts."""
-        assert self.pending.get(ident) and status == 0, (ident, status)
-        line, window = self.pending[ident].popleft()
-        if not self.pending[ident]:
-            del self.pending[ident]
-        if window:
-            assert window is self.current and window[2] == line and not window[3]
-            window[3] += 1
+    def response(self, bid: int, resp: int, ready: bool, now: int) -> None:
+        """Check every B offer against a prior pair and credit only the handshake."""
+        assert bid in self.pending, f"B without a DDR pair for ID {bid}"
+        addr, window = self.pending[bid]
+        assert resp == 0, f"failed B for {addr:#x}: {resp}"
+        if ready:
+            del self.pending[bid]
+            if window is not None:
+                assert self.current is not None and window == self.count
+                assert addr in self.issued, f"unrelated B for {addr:#x}"
+                self.completed[addr] = now
+                self.writes += 1
 
     async def run(self) -> None:
-        """Check responses before accepting any new AW or W on this edge."""
-        cocotb.start_soon(self.hart())
-        b = self.bus
+        """Sample the DDR channels on the transport clock."""
+        ddr = self.dut.cpu_and_memory_subsystem.soc.gen_behavioral_ddr.ddr_model
+        assert len(ddr.i_axi_wstrb) == self.width
         while True:
-            await RisingEdge(self.ddr_clk)
-            if b.i_rst.value:
+            await RisingEdge(self.dut.i_clk)
+            if int(ddr.i_rst.value):
+                self.pending.clear()
+            elif int(ddr.o_axi_bvalid.value):
+                self.response(
+                    int(ddr.o_axi_bid.value),
+                    int(ddr.o_axi_bresp.value),
+                    bool(ddr.i_axi_bready.value),
+                    get_sim_time(),
+                )
+            pair = self.pairs.sample(ddr)
+            if pair is not None:
+                self.pair(*pair)
+
+    def home_write(self, addr: int, mask: int, data: int) -> None:
+        """Check the marked writeback as it leaves the coherence home."""
+        op = self.current
+        if op is None or (addr & ~63) != op.line:
+            return
+        assert addr in op.required(self.width) and addr not in self.home_lines
+        assert not self.home_grant and (self.home_request is None) == (op.kind is None)
+        assert addr in self.started, f"home write to {addr:#x} before its operation"
+        start = addr - op.line
+        want = int.from_bytes(op.image[start : start + self.width], "little")
+        assert mask == (1 << self.width) - 1 and data == want, (addr, mask, data, want)
+        self.home_lines.add(addr)
+
+    def grant(self, packet: tuple[int, ...], now: int) -> None:
+        """Check the home grant and require completed DDR writes by its offer."""
+        code, q, tid, address, payload, error = packet
+        assert self.current is not None and self.home_request == (q, address)
+        assert code == 4 and 0 <= tid < 20 and payload == error == 0, packet
+        assert self.home_lines == self.current.required(self.width)
+        self._check_complete(now)
+        self.home_request = None
+        self.home_grant = True
+
+    def sample_home(self, cluster: Any, home: Any, pa_bits: int, now: int) -> None:
+        """Bind the marked operation to its accepted home request and grant."""
+        op = self.current
+        assert op is not None
+        if cluster.i_coherent_d_valid.value and cluster.o_coherent_d_ready.value:
+            code, q, addr, *_ = unpack(
+                int(cluster.i_coherent_d.value), (4, 9, pa_bits, 5, 3, 32, 1, 1, 1, 256)
+            )
+            if code in (11, 12, 13):
+                assert op.kind is not None and (addr & ~63) == op.line
+                assert self.home_request is None and not self.home_grant
+                self.home_request = q, addr
+        if (
+            home.o_mem_req_valid.value
+            and home.i_mem_req_ready.value
+            and home.o_mem_req_write.value
+        ):
+            self.home_write(
+                int(home.o_mem_req_addr.value),
+                int(home.o_mem_req_mask.value),
+                int(home.o_mem_req_data.value),
+            )
+        if (
+            self.home_request
+            and cluster.o_coherent_g_valid.value
+            and cluster.i_coherent_g_ready.value
+        ):
+            packet = unpack(int(cluster.o_coherent_g.value), (3, 9, 6, pa_bits, 256, 1))
+            if packet[1] == self.home_request[0]:
+                self.grant(packet, now)
+
+    async def run_cpu(self, clock: Any) -> None:
+        """Observe markers, CMO acceptance, completion and replacement on CPU edges."""
+        cpu = self.dut.cpu_and_memory_subsystem.cpu
+        ss = cpu.hart.cpu_inst.csr_file_inst.sscratch
+        cache = cpu.hart.gen_coherent_tier.hart_cache
+        cluster = cpu.cluster_memory
+        home = cluster.gen_coherent_tier.home
+        pa_bits = len(cluster.i_coherent_d) - 312
+        while True:
+            await RisingEdge(clock)
+            if int(cache.i_rst.value):
                 continue
-            if b.o_axi_bvalid.value and b.i_axi_bready.value:
-                self.response(int(b.o_axi_bid.value), int(b.o_axi_bresp.value))
-            if b.i_axi_awvalid.value and b.o_axi_awready.value:
-                self.address(
-                    int(b.i_axi_awid.value),
-                    int(b.i_axi_awaddr.value) + DDR_BASE,
-                    int(b.i_axi_awlen.value),
-                    int(self.soc.axi_awsize.value),
+            mark = int(ss.value)
+            if mark != self.marker:
+                self.mark(mark, get_sim_time())
+            if self.current is None:
+                continue
+            if int(cache.i_cmo_valid.value) and int(cache.o_cmo_ready.value):
+                self.request(
+                    int(cache.i_cmo_addr.value),
+                    int(cache.i_cmo_kind.value),
+                    get_sim_time(),
                 )
-            if b.i_axi_wvalid.value and b.o_axi_wready.value:
-                self.beat(
-                    int(b.i_axi_wdata.value),
-                    int(b.i_axi_wstrb.value),
-                    int(self.soc.axi_wlast.value),
-                )
+            if (
+                int(home.array_response.value)
+                and int(home.decision_fill.value)
+                and int(home.run.value)
+                and not int(home.lookup_cmo_q.value)
+                and int(home.array_state.value)
+            ):
+                self.evict(int(home.array_addr.value), get_sim_time())
+            self.sample_home(cluster, home, pa_bits, get_sim_time())
+            if int(cache.o_cmo_done.value):
+                self.complete(get_sim_time())
 
     def verify(self) -> None:
-        """Fail any window whose DDR writes break its expectation."""
-        assert self.current is None and not (self.aw or self.w or self.pending), (
-            self.current,
-            self.aw,
-            self.w,
-            self.pending,
+        """Require every programmed window and empty AW, W and B queues."""
+        assert self.current is None, "unclosed CMO window"
+        assert not (self.pairs.aw or self.pairs.w or self.pending), (
+            f"undrained DDR writes: {self.pairs.aw}, {self.pairs.w}, {self.pending}"
         )
-        bad = []
-        for seq, expect, line, writes in self.windows:
-            if (expect in (1, 3) and writes == 0) or (expect == 0 and writes != 0):
-                bad.append(
-                    f"window {seq} line {line:#x}: expected {EXPECT_NAME[expect]}, "
-                    f"{writes} successful DDR write(s)"
-                )
+        assert self.count >= self.min_windows, (
+            f"{self.count} window(s) < {self.min_windows}"
+        )
+        assert self.evictions >= self.min_evictions, (
+            f"{self.evictions} eviction window(s) < {self.min_evictions}"
+        )
+        assert self.count == len(self.plan), (
+            f"only {self.count}/{len(self.plan)} windows"
+        )
         cocotb.log.info(
-            f"cmo_ddr_watch: {len(self.windows)} window(s), "
-            f"{sum(1 for w in self.windows if w[3])} with a write of the line"
+            f"cmo_ddr_watch: {self.count} windows, {self.evictions} evictions, "
+            f"{self.writes} checked write-backs through B"
         )
-        evictions = [w for w in self.windows if w[1] == 3]
-        cocotb.log.info(
-            f"cmo_ddr_watch: {len(evictions)} eviction window(s), "
-            f"{sum(1 for w in evictions if w[3])} with a write of the line, "
-            f"{sum(w[3] for w in evictions)} successful DDR write(s)"
-        )
-        assert len(self.windows) >= self.min_windows, (
-            f"cmo_ddr_watch: {len(self.windows)} window(s) < {self.min_windows}"
-        )
-        assert len(evictions) >= self.min_evictions, (
-            f"cmo_ddr_watch: {len(evictions)} eviction window(s) < {self.min_evictions}"
-        )
-        assert not bad, "cmo_ddr_watch: " + "; ".join(bad)

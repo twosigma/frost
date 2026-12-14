@@ -28,6 +28,7 @@ module nic_mac_10g #(
     parameter int unsigned FIFO_DEPTH = 512,
     parameter int unsigned RX_FIFO_DEPTH = 512,
     parameter int MAX_FRAME_BYTES = 9216,
+    parameter bit MAC_CLOCKS_SHARED = 1'b1,
     parameter int unsigned RAW_LOOPBACK = 1,
     localparam int unsigned LimitBits = $clog2(RX_FIFO_DEPTH) + 1
 ) (
@@ -181,6 +182,11 @@ module nic_mac_10g #(
 
   // ---- raw loopback -----------------------------------------------------------------------
   if (RAW_LOOPBACK != 0) begin : gen_raw_loopback
+    // Only the selector is synchronized. The TX word and valid go straight
+    // to the RX PCS, so equal frequencies on independent clocks are unsafe.
+    initial begin
+      if (!MAC_CLOCKS_SHARED) $fatal(1, "nic_mac_10g: RAW_LOOPBACK requires MAC_CLOCKS_SHARED");
+    end
     logic loop_sync, loop_q;
     cdc_sync u_loop_sync (
         .i_clk  (i_rx_clk),

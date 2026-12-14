@@ -1400,11 +1400,7 @@ async def test_walker_sees_dirty_l1d_lines(dut: Any) -> None:
 
 
 class _WritebackHazardMonitor:
-    """Count cycles when a writeback of the same line blocks progress.
-
-    hit_stalls counts write hits held in T by stall_wb_snapshot.
-    The probe-free fixture checks no-fetch installs separately.
-    """
+    """Count write hits that wait behind their writeback snapshots."""
 
     def __init__(self, dut: Any) -> None:
         self._dut = dut
@@ -1453,11 +1449,12 @@ async def _hold_shared_level(
 
     Interleave three early-acknowledged partial writes with two I-side reads,
     each on an L2 line of its own. A following writeback miss waits for a
-    memory response. Distinct L1 sets avoid evictions and writebacks from
-    this setup.
+    memory response. Use even L1D sets for the partial stores so they
+    cannot evict the dirty target in set 5 or 7 while the bridge is held.
     """
     l2_line = l2_line_bytes(dut)
-    lines = [base + (8 + 3 * k + n) * l2_line for n in range(3)]
+    stride = max(l2_line, 2 * LINE_BYTES)
+    lines = [base + (8 + 3 * k + n) * stride for n in range(3)]
     instr = [base + 0x800 + (2 * k + n) * l2_line for n in range(2)]
     await _line_transaction(dut, write=True, addr=lines[0], wdata=0, wstrb=1)
     model.write_line(lines[0], 0, 1)

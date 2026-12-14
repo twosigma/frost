@@ -646,7 +646,8 @@ async def line_client_write_and_hart_fast_path_interleave_and_route(dut: Any) ->
     await b.reset()
     line_addr = 0x80000800
     hart_addr = 0x80000900
-    orig_line, orig_hart = b.expected_sector(line_addr), b.expected_sector(hart_addr)
+    orig_line = b.expected_sector(line_addr)
+    orig_hart = b.expected_sector(hart_addr)
     assert (await b.hart_gets(line_addr, slot=0))[4] == orig_line
     assert (await b.hart_gets(hart_addr, slot=1))[4] == orig_hart
     await b.wait_fills_idle()

@@ -20,7 +20,17 @@ import cocotb
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.coherence_oracle import Demand, StoreQueue, unpack
-from cocotb_tests.cache.test_coherence_l1d import Private, put_ack
+from cocotb_tests.cache.test_coherence_l1d import (
+    Private,
+    collect_modified,
+    put_ack,
+    store,
+)
+from cocotb_tests.cache.test_coherence_l1d_store_stream import (
+    Stream,
+    acknowledge,
+    fill_write_back_slots,
+)
 
 
 class StreamPrivate(Private):
@@ -1577,6 +1587,226 @@ async def empty_turn_and_probe_local_turn(dut: Any) -> None:
             await b.tick(30)
             assert b.get("o_c_valid") >> b.requests[1][0] & 1
             assert not b.get("o_fatal")
+
+
+# SC.D targets X, in set 2. The load reads a word of Y, in set 1. Y's blocking
+# sector index (address bits 22:5) differs from X's and the set-0 victims'.
+SC_X, LOAD_Y = 0x80000040, 0x80000128
+# The home's copy of each sector, which its grants carry.
+HOME_DATA = {SC_X: 42, LOAD_Y & ~31: 0x1234 << 64}
+
+
+async def _grant(b: Stream, demand: tuple[int, ...], opcode: int) -> None:
+    """Grant a request with the home's copy of its sector."""
+    await b.set(
+        i_g_valid=1,
+        i_g=pack(
+            (3, opcode),
+            (9, demand[1]),
+            (6, 0),
+            (b.p, demand[2]),
+            (256, HOME_DATA[demand[2]]),
+            (1, 0),
+        ),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+
+
+async def _home_sc_waits_for_a_write_back_slot(b: Stream, lr_miss: bool) -> list[tuple]:
+    """Leave SC.D to a Shared X waiting for the home behind two live PutM slots.
+
+    X becomes Shared through an LR.D miss, which the home grants Shared, or
+    through the downgrade of a Modified X before an LR.D hit.
+    """
+    if lr_miss:
+        await b.set(
+            i_read_valid=1, i_read_id=0, i_read_kind=1, i_read_size=3, i_address=SC_X
+        )
+        await b.tick()
+        await b.set(i_read_valid=0)
+        _, lr = await b.issued(SC_X)
+        assert lr[0] == 2, lr  # LoadReserved
+        await _grant(b, lr, 0)  # GrantS
+        await b.release(SC_X)
+        puts = await fill_write_back_slots(b)
+    else:
+        await store(b, SC_X, 42)
+        await b.grant(SC_X)
+        await b.release(SC_X)
+        puts = await fill_write_back_slots(b)
+        assert await collect_modified(b, SC_X) == 42
+        await b.set(
+            i_read_valid=1, i_read_id=0, i_read_kind=1, i_read_size=3, i_address=SC_X
+        )
+        await b.tick()
+        await b.set(i_read_valid=0)
+        await b.wait("o_read_valid")
+        await b.tick()
+    assert b.read_results == [(0, 42)], b.read_results
+    assert not b.get("live") and not b.get("o_pending_store")
+    b.demands.clear()
+    b.completions.clear()
+    await b.set(
+        i_atomic_protected=1,
+        i_reservation_valid=1,
+        i_reservation_addr=SC_X,
+        i_reservation_size=3,
+        i_sc_valid=1,
+        i_sc_address=SC_X,
+        i_sc_size=3,
+        i_sc_tag=3,
+    )
+    await b.wait("o_sc_ready")
+    await b.tick()
+    await b.set(i_sc_valid=0)
+    # The lookup finds X Shared: the SC goes to the home, which needs a free
+    # write-back slot, so Idle does not select it.
+    await b.wait("sc_home_q")
+    assert b.get("phase_q") == 0 and b.get("wb_live") == 3
+    assert not b.get("atomic_sc_selected") and not b.demands
+    return puts
+
+
+async def _offer_load_beside_ack(b: Stream, put: tuple, delay: int, kind: int) -> bool:
+    """Offer LW or LR.W at edge 0 and acknowledge one PutM on the given edge.
+
+    Report whether the slot became free during the read lookup, before the
+    miss decision and while the SC still waited to acquire endpoint 0.
+    """
+    raced = False
+    await b.set(
+        i_read_valid=1, i_read_id=1, i_read_kind=kind, i_read_size=2, i_address=LOAD_Y
+    )
+    for edge in range(40):
+        if edge == delay:
+            await b.set(i_wa_valid=1, i_wa=put_ack(b, put, False))
+            assert b.get("o_wa_ready")
+        miss = b.get("read_miss") and b.get("lookup_addr_q") == LOAD_Y
+        if miss:
+            assert b.get("atomic_q") and b.get("atomic_sc_q") and b.get("sc_home_q")
+            assert b.get("perf_raw") & 2, "missing slot_full_stall for the read"
+            if b.get("wb_free") and not b.get("request_live"):
+                raced = True
+        await b.tick()
+        await b.set(i_read_valid=0, i_wa_valid=0)
+        if miss:
+            assert b.get("rd_miss_q") & 2, "read slot 1 must wait for a retry"
+        if b.demands:
+            assert edge >= delay
+            return raced
+    raise AssertionError(f"no request after the acknowledgement on edge {delay}")
+
+
+async def _serve_sc_request(b: Stream, demand: tuple[int, ...]) -> None:
+    """Check the reservation, self-probe X and grant Modified to the SC."""
+    op, q, addr, offset, size, *_ = demand
+    assert (op, addr + offset, size) == (4, SC_X, 3), demand
+    for opcode, reason in ((2, 3), (0, 0)):  # CheckSC, ProbeRead
+        await b.set(
+            i_p_valid=1,
+            i_p=pack(
+                (2, opcode),
+                (6, 0),
+                (1, 0),
+                (b.p, addr),
+                (2, q >> 7),
+                (2, reason),
+                (9, q),
+                (5, offset),
+                (3, size),
+            ),
+        )
+        await b.wait("o_p_ready")
+        await b.tick()
+        await b.set(i_p_valid=0)
+        await b.wait("o_r_valid")
+        reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
+        assert reply[0] == opcode and reply[4] == addr and not reply[13], reply
+        if opcode == 2:
+            assert reply[12], "CheckSC rejected the reservation"
+        await b.set(i_r_ready=1)
+        await b.tick()
+        await b.set(i_r_ready=0)
+    await _grant(b, demand, 2)  # GrantM
+    await b.wait("o_sc_result_valid")
+    assert b.get("o_sc_success") and not b.get("o_sc_error")
+    await b.set(i_sc_result_ready=1)
+    await b.tick()
+    await b.set(i_sc_result_ready=0)
+
+
+async def _write_sc(b: Stream) -> None:
+    """Commit the SC and check that its tagged SQ write finds X Modified."""
+    assert b.get("o_sc_write_pending") and b.get("o_sc_write_tag") == 3
+    await b.set(i_sc_commit=1)
+    await b.tick()
+    await b.set(
+        i_sc_commit=0,
+        i_address=SC_X,
+        i_write_atomic=1,
+        i_write_sc=1,
+        i_write_tag=3,
+        i_write_mask=255,
+        i_write_data=43,
+    )
+    await b.tick()
+    await b.set(i_write_mask=0, i_write_atomic=0, i_write_sc=0)
+    await b.wait("operation_q", 5)  # AtomicWriteOp
+    await b.wait("array_valid")
+    assert b.get("lookup_addr_q") == SC_X and b.get("array_hit")
+    assert b.get("array_state") == 3
+    await b.tick()
+    assert not b.get("o_fatal")
+    await b.wait("o_sc_write_done")
+    await b.release(SC_X)
+
+
+@cocotb.test()
+async def load_miss_waits_for_home_sc(dut: Any) -> None:
+    """Hold a load or LR miss behind SC.D while a PutM frees a slot.
+
+    The SC must acquire X first. Only after its release may the read acquire
+    Y with GetS or LoadReserved. Sweep both routes to a Shared X and require
+    a write-back slot to free during the read lookup for each route and kind.
+    """
+    b = Stream(dut)
+    for lr_miss in (False, True):
+        for kind, opcode in ((0, 0), (1, 2)):  # LW, LR.W
+            covered = []
+            for delay in range(7):
+                await b.reset()
+                puts = await _home_sc_waits_for_a_write_back_slot(b, lr_miss)
+                raced = await _offer_load_beside_ack(b, puts[0], delay, kind)
+                if raced:
+                    covered.append(delay)
+                await acknowledge(b, puts[1])
+                [(ep, demand)] = b.demands
+                assert ep == 0
+                await _serve_sc_request(b, demand)
+                await _write_sc(b)
+                assert not b.get("o_atomic_live") and len(b.demands) == 1
+                if raced and len(dut.o_d_valid) == 1:
+                    assert b.get("rd_miss_retry") & 2, (
+                        "no retry credit after SC release"
+                    )
+                b.completions.clear()
+                _, load = await b.issued(LOAD_Y & ~31)
+                assert (load[0], load[2] + load[3], load[4]) == (opcode, LOAD_Y, 2), (
+                    load
+                )
+                await _grant(b, load, 0)  # GrantS
+                await b.release(LOAD_Y & ~31)
+                assert b.read_results == [(0, 42), (1, 0x1234)], b.read_results
+                assert not b.get("live") and not b.get("o_fatal")
+            dut._log.info(
+                "Slot freed during lookup (LR miss=%s, kind=%d) on edges %s",
+                lr_miss,
+                kind,
+                covered,
+            )
+            assert covered, "no delay freed a slot during the read lookup"
 
 
 @cocotb.test()

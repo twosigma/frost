@@ -19,7 +19,7 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
-from cocotb.triggers import FallingEdge, RisingEdge, Timer, with_timeout
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer, with_timeout
 
 from cocotb_tests.test_real_program import generate_divided_clock, prepare_program_start
 
@@ -263,14 +263,18 @@ async def _stopped_soc(dut: Any) -> None:
     assert int(platform.cpu.i_rst.value)
     assert int(soc.soc_cpu_rst.value)
     cycles = platform.cpu.hart.cpu_inst.csr_file_inst.cycle_counter
-    for edge in (1, 2):
+    # In the behavioral DDR build system reset also resets the fabric.
+    # Let the SoC clock the core request through its three stages after
+    # the fabric releases, then step the CPU through the second release.
+    for edge in range(1, 7):
         assert int(platform.cpu.i_rst.value)
         dut.i_cpu_clk.value = 1
         await Timer(1, unit="ps")
         assert int(cycles.value) == 0
-        assert int(platform.cpu.i_rst.value) == int(edge == 1)
+        assert int(platform.cpu.i_axi_rst.value) == int(edge < 3)
+        assert int(platform.cpu.i_rst.value) == int(edge < 6)
         dut.i_cpu_clk.value = 0
-        await Timer(7, unit="ns")
+        await Timer(14 if edge == 3 else 7, unit="ns")
     Clock(dut.i_cpu_clk, 7, unit="ns").start()
     await Timer(250, unit="ns")
     assert not int(platform.cpu.i_rst.value)
@@ -327,7 +331,15 @@ async def power_on_waits_for_cpu(dut: Any) -> None:
     else:
         dut.i_rst.value = 0
         dut.i_ddr_axi_rst.value = 0
-    await Timer(610, unit="ns")
-    assert not int(soc.o_cpu_rst.value)
+    # This slow CPU leaves at least three SoC edges between CPU edges.
+    # The fabric pair releases first, then the core pair, then the SoC
+    # clocks the core release through its peer chain and rst_core.
+    for edge in range(1, 7):
+        await RisingEdge(dut.i_cpu_clk)
+        await Timer(1, unit="ps")
+        assert int(soc.o_cpu_axi_rst.value) == int(edge < 3)
+        assert int(soc.o_cpu_rst.value) == int(edge < 6)
+    await ClockCycles(dut.i_clk, 4)
+    await Timer(1, unit="ps")
     assert not int(soc.soc_cpu_rst.value)
     _check_debug_ownership(soc)

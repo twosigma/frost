@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Keep dirty ownership across stale hint eligibility and delayed writeback."""
+"""Check dirty ownership, delayed writeback and speculative grant handling."""
 
 from typing import Any
 
@@ -44,6 +44,26 @@ class DirtyStream(StreamPrivate):
             ):
                 self.checked_before_freeze = True
             await super().tick()
+
+    async def send_shared_grant(
+        self, index: int, data: int, *, error: bool = False
+    ) -> None:
+        """Send a GrantS with the specified payload and error bit."""
+        ep, request = self.requests[index]
+        await self.set(
+            i_g_valid=1,
+            i_g=pack(
+                (3, 0),
+                (9, request[1]),
+                (6, ep),
+                (self.p, request[2]),
+                (256, data),
+                (1, error),
+            ),
+        )
+        await self.wait("o_g_ready")
+        await self.tick()
+        await self.set(i_g_valid=0)
 
     async def frozen_hint_sector(self) -> None:
         """Evict a Modified hint target after its registered eligibility check."""
@@ -184,28 +204,11 @@ async def installed_hint_evicted_before_attached_retry(dut: Any) -> None:
         )
         assert b.get("rd_wait_q") & 8
 
-        async def offer_grant(index: int, data: int) -> None:
-            ep, request = b.requests[index]
-            await b.set(
-                i_g_valid=1,
-                i_g=pack(
-                    (3, 0),
-                    (9, request[1]),
-                    (6, b.tid(ep)),
-                    (b.p, request[2]),
-                    (256, data),
-                    (1, 0),
-                ),
-            )
-            await b.wait("o_g_ready")
-            await b.tick()
-            await b.set(i_g_valid=0)
-
         # An LR's retry ignores the hint's data, so its grant carries zeros.
         hint_data = (
             0 if kind else sum(b.word(target + 8 * w) << (64 * w) for w in range(4))
         )
-        await offer_grant(hint, hint_data)
+        await b.send_shared_grant(hint, hint_data)
         for _ in range(100):
             if (
                 b.get("operation_q") == 2
@@ -216,7 +219,7 @@ async def installed_hint_evicted_before_attached_retry(dut: Any) -> None:
             await b.tick()
         else:
             raise AssertionError("Speculative grant did not own the array service")
-        await offer_grant(other, b.word(target + 512))
+        await b.send_shared_grant(other, b.word(target + 512))
         for _ in range(150):
             if b.get("o_c_valid") >> b.requests[other][0] & 1:
                 break
@@ -243,6 +246,85 @@ async def installed_hint_evicted_before_attached_retry(dut: Any) -> None:
             (3, b.word(target), 0),
             (4, b.word(target + 512), 0),
         ]
+
+
+@cocotb.test()
+@cocotb.parametrize(attached_kind=[None, 0, 1], retry_error=[False, True])
+async def failed_hint_requires_a_fresh_demand_grant(
+    dut: Any, attached_kind: int | None, retry_error: bool
+) -> None:
+    """Release an errored hint and resolve any load or LR from a fresh grant."""
+    dut.eviction_stall.refuse.value = 0
+    b = DirtyStream(dut)
+    await b.reset()
+    base, target = 0x80000000, 0x80000060
+    for slot in range(3):
+        await b.issue(slot, base + 32 * slot)
+    await b.requests_at_least(5)
+    hint = next(i for i, (_, fields) in enumerate(b.requests) if fields[2] == target)
+    hint_ep, hint_request = b.requests[hint]
+    assert hint_request[0] == 0 and b.get("ld_prefetch_q") >> hint_ep & 1
+
+    await b.set(i_read_ready=1)
+    if attached_kind is not None:
+        await b.issue(3, target, kind=attached_kind)
+        for _ in range(100):
+            if b.get("rd_wait_q") & 8:
+                break
+            await b.tick()
+        else:
+            raise AssertionError("Demand did not attach to the hint")
+        assert int(dut.rd_wait_ep_q[3].value) == hint_ep
+    assert [i for i, (_, fields) in enumerate(b.requests) if fields[2] == target] == [
+        hint
+    ]
+
+    await b.send_shared_grant(hint, (1 << 256) - 1, error=True)
+    await b.wait("o_c_valid", 1 << hint_ep)
+    assert b.completion(hint) == (hint_request[1], hint_ep, target, 2, 0)
+    await b.accept_completion(hint)
+    assert b.get("live") >> hint_ep & 1, "Hint released its credit before U"
+    await b.release(hint)
+    assert not (b.get("live") >> hint_ep & 1), "U did not release the hint credit"
+
+    if attached_kind is None:
+        await b.tick(20)
+        assert sum(fields[2] == target for _, fields in b.requests) == 1
+        await b.issue(3, target)
+
+    for _ in range(250):
+        retries = [
+            i
+            for i, (_, fields) in enumerate(b.requests)
+            if i != hint and fields[2] == target
+        ]
+        if retries:
+            break
+        await b.tick()
+    else:
+        raise AssertionError("Failed hint did not lead to a fresh demand request")
+    (retry,) = retries
+    assert b.requests[retry][1][0] == (2 if attached_kind == 1 else 0)
+    await b.tick(10)
+    assert not b.responses, (
+        "Failed hint produced a CPU response before any demand grant"
+    )
+    assert not b.get("o_fatal")
+
+    await b.grant(retry, error=retry_error)
+    assert b.completion(retry)[3] == (2 if retry_error else 0)
+    await b.release(retry)
+    await b.drain(4)
+    await b.tick(10)
+    assert len(b.responses) == 4
+    assert sorted(response for response in b.responses if response[0] != 3) == [
+        (slot, b.word(base + 32 * slot), 0) for slot in range(3)
+    ]
+    ((_, data, error),) = [response for response in b.responses if response[0] == 3]
+    assert error == retry_error
+    if not retry_error:
+        assert data == b.word(target)
+    assert not b.get("o_fatal")
 
 
 @cocotb.test()

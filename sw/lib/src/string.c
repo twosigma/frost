@@ -60,18 +60,20 @@ void *memset(void *dst, int c, size_t n)
         *p++ = (unsigned char) c;
         n--;
     }
-    uintptr_t word = (unsigned char) c;
-    word |= word << 8;
-    word |= word << 16;
+    if (n >= sizeof(uintptr_t)) {
+        uintptr_t word = (unsigned char) c;
+        word |= word << 8;
+        word |= word << 16;
 #if UINTPTR_MAX > 0xffffffffU
-    word |= word << 32;
+        word |= word << 32;
 #endif
-    frost_word_t *d = (frost_word_t *) p;
-    size_t words = n / sizeof(uintptr_t);
-    while (words--)
-        *d++ = word;
-    p = (unsigned char *) d;
-    n &= sizeof(uintptr_t) - 1;
+        frost_word_t *d = (frost_word_t *) p;
+        size_t words = n / sizeof(uintptr_t);
+        while (words--)
+            *d++ = word;
+        p = (unsigned char *) d;
+        n &= sizeof(uintptr_t) - 1;
+    }
     while (n--)
         *p++ = (unsigned char) c;
     frost_memory_write_fence();
@@ -93,27 +95,29 @@ void *memcpy(void *dst, const void *src, size_t n)
             *d++ = *s++;
             n--;
         }
-        frost_word_t *dw = (frost_word_t *) d;
-        const frost_word_t *sw = (const frost_word_t *) s;
-        size_t words = n / sizeof(uintptr_t);
-        for (; words >= 8; words -= 8) {
-            uintptr_t reg[8] = {sw[0], sw[1], sw[2], sw[3], sw[4], sw[5], sw[6], sw[7]};
-            dw[0] = reg[0];
-            dw[1] = reg[1];
-            dw[2] = reg[2];
-            dw[3] = reg[3];
-            dw[4] = reg[4];
-            dw[5] = reg[5];
-            dw[6] = reg[6];
-            dw[7] = reg[7];
-            dw += 8;
-            sw += 8;
+        if (n >= sizeof(uintptr_t)) {
+            frost_word_t *dw = (frost_word_t *) d;
+            const frost_word_t *sw = (const frost_word_t *) s;
+            size_t words = n / sizeof(uintptr_t);
+            for (; words >= 8; words -= 8) {
+                uintptr_t reg[8] = {sw[0], sw[1], sw[2], sw[3], sw[4], sw[5], sw[6], sw[7]};
+                dw[0] = reg[0];
+                dw[1] = reg[1];
+                dw[2] = reg[2];
+                dw[3] = reg[3];
+                dw[4] = reg[4];
+                dw[5] = reg[5];
+                dw[6] = reg[6];
+                dw[7] = reg[7];
+                dw += 8;
+                sw += 8;
+            }
+            while (words--)
+                *dw++ = *sw++;
+            d = (unsigned char *) dw;
+            s = (const unsigned char *) sw;
+            n &= sizeof(uintptr_t) - 1;
         }
-        while (words--)
-            *dw++ = *sw++;
-        d = (unsigned char *) dw;
-        s = (const unsigned char *) sw;
-        n &= sizeof(uintptr_t) - 1;
     }
     while (n--)
         *d++ = *s++;
@@ -121,24 +125,22 @@ void *memcpy(void *dst, const void *src, size_t n)
     return dst;
 }
 
-/* Copy memory between regions that may overlap. If dst < src, copy forward;
- * if dst > src, copy backward so no source byte is overwritten before it is
- * read. */
+/* FROST has a flat address space. Compare integer addresses so unrelated
+ * objects are valid, and copy backward only for a destructive overlap. */
 void *memmove(void *dst, const void *src, size_t n)
 {
     unsigned char *d = dst;
     const unsigned char *s = src;
 
-    if (d < s) {
-        while (n--) {
-            *d++ = *s++;
-        }
-    } else if (d > s) {
+    if ((uintptr_t) d > (uintptr_t) s && (uintptr_t) d - (uintptr_t) s < n) {
         d += n;
         s += n;
         while (n--) {
             *--d = *--s;
         }
+    } else if (d != s) {
+        while (n--)
+            *d++ = *s++;
     }
     frost_memory_write_fence();
     return dst;
@@ -216,7 +218,7 @@ char *strchr(const char *s, int c)
             return (char *) s;
         s++;
     }
-    return (c == '\0') ? (char *) s : NULL;
+    return ((char) c == '\0') ? (char *) s : NULL;
 }
 
 char *strstr(const char *haystack, const char *needle)

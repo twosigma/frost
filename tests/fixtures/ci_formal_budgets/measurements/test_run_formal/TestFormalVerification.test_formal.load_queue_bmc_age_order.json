@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_age_order]": {
-    "seconds": 380.35,
-    "source": "ci-46098319719"
+    "seconds": 592.9,
+    "source": "ci-48847619461",
+    "observations": [
+      {
+        "seconds": 380.35,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

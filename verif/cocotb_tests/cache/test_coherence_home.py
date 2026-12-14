@@ -2740,11 +2740,9 @@ async def dma_write_and_cmo_skip_parallel_way_read(dut: Any) -> None:
         )
 
 
-@cocotb.test()
+@cocotb.test(skip=os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1")
 async def service_counter_windows(dut: Any) -> None:
     """Count delayed writes, recall ownership, admission and blocked prefetches."""
-    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
-        return
     b = Home(dut)
     await b.reset()
     sums = [0] * 7
@@ -2823,11 +2821,9 @@ async def service_counter_windows(dut: Any) -> None:
     assert sums[5] == 0  # Pause is observed by the cluster, outside the home.
 
 
-@cocotb.test()
+@cocotb.test(skip=os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1")
 async def service_counter_dma_sources(dut: Any) -> None:
     """Count both SoC DMA opcodes but exclude both hart line-client opcodes."""
-    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
-        return
     b = Home(dut)
     await b.reset()
     accepted = []
@@ -2843,11 +2839,9 @@ async def service_counter_dma_sources(dut: Any) -> None:
         assert sum(accepted) == total
 
 
-@cocotb.test()
+@cocotb.test(skip=os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1")
 async def service_counter_clean_recall(dut: Any) -> None:
     """Check that a delayed clean recall owns a WB slot without a frozen write."""
-    if os.environ.get("FROST_TEST_SERVICE_COUNTERS") != "1":
-        return
     b = Home(dut)
     await b.reset()
     lines = [0x80000000 + i * b.conflict_stride for i in range(5)]
