@@ -225,7 +225,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 | --- | --- |
 | [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including fused cancellation and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits. |
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar division routed to the radix-16 unit. |
-| [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench compares each result, its flags and the cycle when it becomes valid. |
+| [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags and flush handling. |
 | [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains and independent streams in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
 
@@ -2297,12 +2297,15 @@ vtype. The program reads register images through scalar moves and checks
 `fflags` after each instruction. Directed cases cover f-register scalar
 operands, `vfmv.f.s` boxing and
 `vstart`, active-only flags and their order against `fflags` clears, VS
-dirtying, FS updates from raised vector flags and `vfmv.f.s`, FS Off, VS Off
-and a reserved `frm` trapping, and reserved widths and geometry. They also
+dirtying, FS updates from raised vector flags and `vfmv.f.s`, FS Off, VS Off,
+and reserved widths and geometry. They also
 check that scalar FP CSR reads preserve Initial and Clean and that writes
 set Dirty even when the value is unchanged. `test_vector_reference.py` checks
 the expected images, flags and FS states on Spike at all three lengths.
 It also requires failure at VLEN 128 with one wrong expected bit.
+Masked `vmfne.vv` and `vmflt.vv` write into their own predicate `v0` with a
+partial final mask byte. The cases check active quiet NaNs, disabled signaling
+NaNs, unchanged masked bits and FROST's preservation of neighbouring tail bits.
 The `vec_fp_exec_v*` engine benches compare every FP form, width and rounding
 mode with SoftFloat, including registers, tails, inactive elements, flags from
 active elements only, and one flags pulse per instruction that raises a flag
@@ -2329,13 +2332,19 @@ generated set in CI. They sweep legal instruction forms, widths, LMULs and
 rounding modes. Boundary cases sample lengths, masks, register overlap and
 restarts with a seed fixed by VLEN. The bench adds directed sums and
 widening overlaps.
-The core program also checks OPFVF traps for FS Off, VS Off, reserved `frm` and
-nonzero `vstart`.
+The core program also checks OPFVF traps for FS Off, VS Off and nonzero
+`vstart`. At both zero and positive `vl`, each of `frm` 5, 6 and 7 traps on
+`vfadd.vv`, `vfcvt.rtz.x.f.v`, `vfsgnj.vv`, `vfmv.v.f` and `vmfeq.vv`.
+These cases and the reserved unary and scalar-extract encoding cases check
+one illegal-instruction trap, the instruction word in `mtval`, and preserved
+destinations and flags. The unary and scalar-extract cases also run legal
+neighbouring encodings. At `vl=2`, `vfmv.s.f` at `vstart` 0, 1 and 2 checks
+the element-zero result, the rest of the register and cleared `vstart`.
 Its implementation-specific broadcast cases write the three standalone cursor
 overflow values to `vstart`, verify truncation to `clog2(VLEN)` bits, and check
 that each nonzero stored restart traps before modifying the destination or
-flags. These cases run at VLEN 128, 256 and 512; Spike omits the CPU-specific
-CSR truncation and restart policy checks.
+flags. These cases run at VLEN 128, 256 and 512. Spike omits the FROST-specific
+reserved rounding matrix, mask tail, CSR truncation and restart checks.
 `vec_ordered_add32` and `vec_ordered_add64` compare the dedicated add pipeline
 and the standalone reference FMA add operation against SoftFloat. Directed signed special
 values, all five rounding modes, every relevant alignment distance, rounding
@@ -2361,7 +2370,8 @@ directed cases cover negated zero products, signaling NaNs in ignored operands,
 all four FP32 upper-half boundary patterns on each input, and asymmetric
 seven-to-one FP32/64 format runs. `vec_fp_lane`
 mixes arithmetic and conversion returns, including widened arithmetic reentry,
-and checks exact results, flags and consecutive launches. All nine widening
+with exclusive divide, square root and estimate returns at all three widths.
+It checks exact results, flags and consecutive launches. All nine widening
 operations draw their inputs and accumulator at the actual operand widths,
 and each launches at both source widths and every rounding mode.
 The standalone FP16 FMA test exercises retained lane arithmetic; the standalone
@@ -2403,7 +2413,10 @@ for every head value, including the negative saturation boundary. Run it with
 `./scripts/frost.py run pytest tests/test_yosys_equivalence.py -k vec_fma_normalizing_shift -v`.
 `vec_fp_estimate16`, `vec_fp_estimate32` and `vec_fp_estimate64` cover every
 reciprocal-estimate table index, normal and subnormal exponent boundaries,
-special values, flags and the fixed latency.
+special values, flags and the fixed latency. `vec_fdivsqrt16`, `vec_fdivsqrt32`
+and `vec_fdivsqrt64` compare division and square root against SoftFloat.
+Both sets of benches change inputs while busy, launch again at first readiness,
+reset on the second return edge and check a fresh result at the documented latency.
 
 The `vec_alloc_fault_test_v128/v256/v512` programs exercise vector allocation
 exceptions through the full core on BRAM or DDR. Sixteen cases cover integer,
