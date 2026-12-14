@@ -288,7 +288,7 @@ can be debugged and where each one first stops.
 
 | App | Description |
 |-----|-------------|
-| `alulat_probe/` | Cycles per operation along chains of dependent adds, subtracts, logic operations, W forms and shifts; with `-DALULAT_LIMITS` (its CI entry) each chain, shifts included, must take at most 1.1 cycles per operation and two independent chains 1.05 |
+| `alulat_probe/` | Cycles per operation along chains of dependent adds, subtracts, logic operations, W forms and shifts. Check both result registers, the retired count and minimum cycles. With `-DALULAT_LIMITS` (in CI) each chain, shifts included, must take at most 1.1 cycles per operation and two independent chains 1.05 |
 | `ad_fault_test/` | Sv39 A/D faults: after a live PTE's A or D bit is cleared and fenced, the next access that needs the bit must page-fault (the walker never sets A or D) |
 | `rva23_priv_test/` | RVA23 Sstvecd BASE patterns and Direct/Vectored dispatch, exact Sstvala trap values, Ssu64xl U-mode arithmetic, and Sscounterenw supervisor writes and counter access gates |
 | `rva23_vm_test/` | RVA23 Svade A/D matrix for S/U loads, stores and fetches, exact Sstvala page faults, and Ssccptr/Svinval ordered data/instruction remaps at all three Sv39 levels |
@@ -331,7 +331,7 @@ can be debugged and where each one first stops.
 | `fetch_lead_repro/` | A call into a cold cached line whose first bundle advances 6 bytes, followed by a 32-bit instruction split across fetch words |
 | `fetch_stall_repro/` | 32-bit instructions near cache-line boundaries, fetched cold from DDR; a PC+2 mis-step traps |
 | `fp_dyn_rm_test/` | F/D and Zfhmin/Zfa instructions with the dynamic rounding mode trap as illegal while `frm` holds a reserved value; static modes and a valid `frm` work |
-| `fplat_probe/` | FP cycles per operation: dependent FADD/FSUB, FMUL, FMA (through the addend and through the multiplicand), and FDIV chains, FSQRT/FADD pairs, and independent FADD, FMUL and FMA streams at both precisions, and FP load-to-use (`fld` + `fmv.x.d` per ring node, against `ld`); the registered `-DFPLAT_LIMITS` build checks dependent add, multiply and FMA (7.50 cycles per operation), their independent streams (1.50), dependent divide (16 single and 26 double), and double FP load-to-use (9.50 per node) |
+| `fplat_probe/` | FP cycles per operation: dependent FADD/FSUB, FMUL, FMA (through the addend and through the multiplicand), and FDIV chains, FSQRT/FADD pairs, and independent FADD, FMUL and FMA streams at both precisions, and FP load-to-use (`fld` + `fmv.x.d` per ring node, against `ld`). Every row checks the result bits or final pointer, retired instructions and minimum cycles. The registered `-DFPLAT_LIMITS` build also bounds dependent add, multiply and FMA (7.50 cycles per operation), their independent streams (1.50), dependent divide (16 single and 26 double), and double FP load-to-use (9.50 per node) |
 | `fpu_assembly_test/` | FP hazards: squashed FP loads and load-use stalls |
 | `exec_latency_probe/` | Straight-line dependent and independent MUL, MULW, FADD.D, FMUL.D and FMADD.D sequences with arithmetic checks and named ranges for cycle tracing; the explicit `exec_latency_probe` target runs finite normal inputs, and `exec_latency_short` selects zero, infinity, NaN and cancellation chains |
 | `fpu_test/` | Subnormals, fused multiply-add, rounding, and conversions |

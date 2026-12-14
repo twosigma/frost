@@ -3469,8 +3469,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="alulat_probe",
         nic_mac_clocks=False,
         description=(
-            "Dependent single-cycle ALU chains, shifts included, issue about one "
-            "operation per cycle, and two independent chains no slower"
+            "Check results, retirement and cycle bounds for dependent ALU and shift "
+            "chains and a pair of independent adds"
         ),
         extra_env=(("EXTRA_CFLAGS", "-DALULAT_LIMITS"),),
     ),
@@ -3577,8 +3577,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "Cycle limits for dependent and independent add, multiply and FMA, "
-            "dependent divide at both precisions, and double FP load-to-use"
+            "Check FP results, retirement and timing, with cycle ceilings on add, "
+            "multiply, FMA, divide and double FP load-to-use"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DFPLAT_LIMITS"),
