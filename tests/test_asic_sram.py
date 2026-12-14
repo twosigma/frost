@@ -63,7 +63,7 @@ def test_macro_names_and_ports() -> None:
     assert openram.Macro("2rw", 512, 20, None).name == "sram_2rw_512x20"
     assert openram.Macro("2rw", 512, 20, None).port_counts == (2, 0, 0)
     with pytest.raises(ValueError, match="unknown port"):
-        openram.Macro("3rw", 512, 20, None).port_counts  # noqa: B018
+        openram.Macro("3rw", 512, 20, None).port_counts
     assert len({macro.name for macro in openram.MACROS}) == len(openram.MACROS)
 
 
@@ -91,12 +91,14 @@ def test_openram_config_builds_the_macro_at_the_platform_corner(
 
 
 def test_simulation_model_is_quiet_and_fits_the_core_clock() -> None:
-    """The model edits are exact: each parameter changes once, or nothing does."""
+    """Update the parameter comments when setting simulation delays and logging."""
     model = (
         "module m(clk0);\n"
+        "  // FIXME: This delay is arbitrary.\n"
         "  parameter DELAY = 3 ;\n"
         "  parameter VERBOSE = 1 ; //Set to 0 to only display warnings\n"
-        "  parameter T_HOLD = 1 ; //Delay to hold dout value after posedge.\n"
+        "  parameter T_HOLD = 1 ;"
+        " //Delay to hold dout value after posedge. Value is arbitrary\n"
         "  always @(posedge clk1)\n"
         "  begin\n"
         "    if (!csb0 && !csb1 && (addr0 == addr1))\n"
@@ -107,9 +109,13 @@ def test_simulation_model_is_quiet_and_fits_the_core_clock() -> None:
     )
     edited = openram.simulation_model(model)
     assert "`timescale 1ns / 1ps\n" in edited
-    assert "parameter DELAY = 0.5 ;" in edited
-    assert "parameter VERBOSE = 0 ;" in edited
-    assert "parameter T_HOLD = 0.1 ;" in edited
+    assert (
+        "  // Read delay from the falling edge in simulation.\n"
+        "  // Silicon timing comes from the characterized Liberty view.\n"
+        "  parameter DELAY = 0.5 ;\n"
+        "  parameter VERBOSE = 0 ; // 0 silences access messages and collision warnings.\n"
+        "  parameter T_HOLD = 0.1 ; // Hold read data after the rising edge, then drive X.\n"
+    ) in edited
     assert "if (VERBOSE && !csb0 && !csb1 && (addr0 == addr1))" in edited
     with pytest.raises(ValueError, match="DELAY"):
         openram.simulation_model(model.replace("DELAY = 3", "DELAY = 4"))

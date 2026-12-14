@@ -767,7 +767,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc"): 1800,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2520,
+    ("load_queue", "bmc_no_prepare_busy_amo"): 1200,
+    ("load_queue", "bmc_no_prepare_busy_queue"): 2400,
     ("load_queue", "cover_no_prepare_busy"): 1320,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
@@ -3039,7 +3040,8 @@ FORMAL_TARGETS = [
             "prove_cached_slots",
             "prove_port1_amo",
             "cover_port1_amo",
-            "bmc_no_prepare_busy",
+            "bmc_no_prepare_busy_amo",
+            "bmc_no_prepare_busy_queue",
             "cover_no_prepare_busy",
             "cover_no_prepare_busy_depth14",
             "bmc_probe_launch",
@@ -4987,7 +4989,8 @@ SBY_TASKS = [
     ),
     (
         "cover_edges_same_combined",
-        "Load staging at capture, acknowledgment and drain of combined same-sector stores.",
+        "Load staging at capture, acknowledgement and drain, with three additional "
+        "covers requiring both stores to merge in one live record.",
     ),
     (
         "cover_edges_other",
@@ -6563,8 +6566,12 @@ SBY_TASKS = [
     ("ring_cover_reg", "Vector FP full destination ring with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
-        "bmc_no_prepare_busy",
-        "Load queue component with busy-port preparation disabled",
+        "bmc_no_prepare_busy_amo",
+        "Load-queue AMO assertions with busy-port preparation disabled",
+    ),
+    (
+        "bmc_no_prepare_busy_queue",
+        "Other load-queue assertions with busy-port preparation disabled",
     ),
     ("cover_no_prepare_busy", "Load queue reachability without busy-port preparation"),
     (
@@ -9170,7 +9177,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
-        "load_queue": ["bmc_core_config_amo", "bmc_core_config_queue"],
+        "load_queue": [
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
+            "bmc_no_prepare_busy_amo",
+            "bmc_no_prepare_busy_queue",
+        ],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
@@ -17140,6 +17152,49 @@ def test_zero_cover_keeps_reset_and_legal_input_profile() -> None:
         assert all(
             line not in l1d_task_config(task_name)["[script]"] for line in profile
         )
+
+
+def test_store_boundary_combined_cover() -> None:
+    """Keep the three staging goals and their witnessed counterparts at depth 80."""
+    target = "coherence_store_boundary"
+    task = "cover_edges_same_combined"
+    cfg = formal_task_config(target, task)
+    script = cfg["[script]"]
+    assert "depth 80" in cfg["[options]"]
+    assert "select -assert-count 23 t:$check r:FLAVOR=assert %i" in script
+    assert "select -assert-count 6 t:$check r:FLAVOR=cover %i" in script
+    assert "select -assert-count 2 t:$check r:FLAVOR=assume %i" in script
+    for group in ("stage", "merged"):
+        assert (
+            f"select -assert-count 3 c:p_{group}_* t:$check %i r:FLAVOR=cover %i"
+            in script
+        )
+    assert [line for line in script if line.startswith("chparam ")] == [
+        f"chparam -set {setting} coherence_store_boundary_formal"
+        for setting in ("COVER_BOUNDARIES 1", "SECTOR_CASE 0", "MODE 0")
+    ]
+    # These wires observe the production buffer. A free input or a constant
+    # in their place could manufacture a merge or hide a pop.
+    observations = {
+        "pop": "store_buffer.i_pop",
+        "combined": "store_buffer.o_combined",
+        "next_slot": "store_buffer.next_q",
+        "youngest": "store_buffer.youngest",
+        "head_slot": "store_buffer.o_head",
+        "contributors": "store_buffer.o_contributors",
+        "head_tag": "pending_tag",
+        "head_mask": "pending_mask_q",
+        "head_word": "pending_data_q[63:0]",
+    }
+    assert [line for line in script if line.startswith(("connect ", "cutpoint "))] == [
+        f"connect -nounset -set gen_merge.{probe} l1.{signal}"
+        for probe, signal in observations.items()
+    ]
+    for neighbor in ("cover_edges_same", "cover_edges_other"):
+        other = formal_task_config(target, neighbor)
+        assert "depth 80" in other["[options]"]
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in other["[script]"]
+        assert not any("gen_merge." in line for line in other["[script]"])
 
 
 def test_store_boundary_four_and_intervening_partitions_complete() -> None:

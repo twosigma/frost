@@ -657,7 +657,7 @@ def test_parallel_runs_do_not_share_or_delete_images(
                 barrier.wait(timeout=30)
                 for image in images:
                     image.unlink(missing_ok=True)
-        except BaseException as error:  # noqa: BLE001
+        except BaseException as error:
             errors.append(error)
             barrier.abort()
 
