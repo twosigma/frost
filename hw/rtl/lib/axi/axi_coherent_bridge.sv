@@ -1831,6 +1831,77 @@ module axi_coherent_bridge #(
       cover (r_fire && (o_axi_rresp == RespSlvErr) && (f_ar_code[f_ar_head] == RespOkay));
     end
   end
+
+`ifdef AXI_BRIDGE_PAIR_PROOF
+  // Observe two consecutive single-byte ARs to f_addr starting from an
+  // empty read table. Each generation starts at line acceptance. Both ids
+  // must remain outstanding until the second reply arrives first. A reset,
+  // extra read or early reply abandons the observation, never the traffic.
+  typedef enum logic [3:0] {
+    PairIdle, FirstLine, WriteLine, SecondAR, SecondLine, SecondReply,
+    FirstReply, StallR, TakeFirst, TakeSecond
+  } pair_step_t;
+  pair_step_t f_pair;
+  logic [ID_WIDTH-1:0] f_first_ar, f_second_ar;
+  logic [LINE_ID_BITS-1:0] f_first_id, f_second_id;
+  logic [7:0] f_first_byte, f_second_byte;
+  logic f_first_error, f_second_error;
+  wire f_pair_ar = i_axi_araddr == f_addr && i_axi_arlen == 0 && i_axi_arsize == 0;
+  wire f_pair_line = o_line_req_addr[LINE_ADDR_WIDTH-1:OffsetBits] == f_line;
+  wire [7:0] f_reply_byte = i_line_resp_rdata[32'(f_off)*8+:8];
+
+  always @(posedge i_clk) begin
+    if (i_rst) f_pair <= PairIdle;
+    else begin
+      case (f_pair)
+        PairIdle:
+        if (ar_fire && f_ar_count == 0 && f_pair_ar) begin
+          f_first_ar <= i_axi_arid;
+          f_pair <= FirstLine;
+        end
+        FirstLine: if (rreq_fire && f_pair_line) begin
+          f_first_id <= o_line_req_id;
+          f_pair <= WriteLine;
+        end
+        WriteLine: if (wreq_fire && f_pair_line && o_line_req_wstrb[f_off]) f_pair <= SecondAR;
+        SecondAR: if (ar_fire) begin
+          f_second_ar <= i_axi_arid;
+          f_pair <= f_pair_ar && i_axi_arid != f_first_ar ? SecondLine : PairIdle;
+        end
+        SecondLine: if (rreq_fire && f_pair_line && o_line_req_id != f_first_id) begin
+          f_second_id <= o_line_req_id;
+          f_pair <= SecondReply;
+        end
+        SecondReply: if (resp_read) begin
+          f_second_byte <= f_reply_byte;
+          f_second_error <= i_line_resp_error;
+          f_pair <= i_line_resp_id == f_second_id && f_out_q[f_first_id] &&
+              f_rline_f_q[i_line_resp_id] ? FirstReply : PairIdle;
+        end
+        FirstReply: if (resp_read) begin
+          f_first_byte <= f_reply_byte;
+          f_first_error <= i_line_resp_error;
+          f_pair <= i_line_resp_id == f_first_id && f_rline_f_q[i_line_resp_id] ?
+              StallR : PairIdle;
+        end
+        StallR: if (o_axi_rvalid) f_pair <= i_axi_rready ? PairIdle : TakeFirst;
+        TakeFirst: if (r_fire) f_pair <= o_axi_rid == f_first_ar ? TakeSecond : PairIdle;
+        TakeSecond: if (r_fire) begin
+          c_pair_order : cover (o_axi_rid == f_second_ar && f_past_valid);
+          if (o_axi_rid == f_second_ar && f_past_valid) begin
+            c_pair_data :
+            cover (!f_first_error && !f_second_error && f_first_byte != f_second_byte);
+            c_pair_error : cover (!f_first_error && f_second_error);
+          end
+          f_pair <= PairIdle;
+        end
+        default: f_pair <= PairIdle;
+      endcase
+      if (ar_fire && f_pair != PairIdle && f_pair != SecondAR) f_pair <= PairIdle;
+      if (resp_read && f_pair != SecondReply && f_pair != FirstReply) f_pair <= PairIdle;
+    end
+  end
+`endif
 `endif
 `endif
 

@@ -3775,9 +3775,13 @@ module reorder_buffer #(
   // matches a simulation assertion above.
   always_comb begin
     assume (!(i_alloc_req.alloc_valid && (i_flush_en || i_flush_all)));
+`ifndef ROB_PRESSURE_PROOF
     assume (!(i_alloc_req.alloc_valid && full));
+`endif
     assume (!(i_alloc_req_2.alloc_valid && !i_alloc_req.alloc_valid));
+`ifndef ROB_PRESSURE_PROOF
     assume (!(i_alloc_req_2.alloc_valid && full_for_2));
+`endif
     assume (!(i_alloc_req_2.alloc_valid && (i_flush_en || i_flush_all)));
     // The controller's flush-after-head qualifier is a subtype of recovery:
     // it always arrives with the partial flush, unless a simultaneous full
@@ -3816,8 +3820,81 @@ module reorder_buffer #(
     assume ((i_result_held & rob_valid & rob_done & ~(rob_f_is_branch & ~rob_exception)) == '0);
   end
 
+`ifdef ROB_FILL_PROOF
+  // Exercise the real ring from reset without a flush that could move the
+  // tail. The first 16 pairs have no completions. Complete tag zero once,
+  // then refill it after the registered dispatch status has caught up.
+  // In the pressure variant only the initial fill is scheduled. Both valid
+  // inputs are free thereafter, subject to the slot ordering rule.
+  logic [4:0] f_fill_step;
+  logic [ReorderBufferDepth-1:0] f_occupied;
+  logic f_saw_full, f_retired, f_reused;
+  riscv_pkg::reorder_buffer_alloc_req_t f_fill_first, f_fill_second;
+  always_comb begin
+    f_fill_first = '0;
+    f_fill_first.alloc_valid = i_alloc_req.alloc_valid;
+    f_fill_first.pc = XLEN'(f_fill_step) << 3;
+    f_fill_first.link_addr = f_fill_first.pc + 4;
+    f_fill_second = f_fill_first;
+    f_fill_second.alloc_valid = i_alloc_req_2.alloc_valid;
+    f_fill_second.pc = f_fill_first.link_addr;
+    f_fill_second.link_addr = f_fill_second.pc + 4;
+    if (i_rst_n) begin
+      assume (i_alloc_req == f_fill_first && i_alloc_req_2 == f_fill_second);
+      assume (!i_flush_en && !i_flush_all && !i_early_recovery_en);
+      assume (!i_branch_update.valid && !i_store_complete_valid && !i_cdb_write_2.valid);
+      assume (!i_widen_commit_ok && i_replay_set_mask == 0 && i_result_held == 0);
+      assume (i_commit_hold == (f_fill_step < 17));
+      assume (i_cdb_write.valid == (f_fill_step == 17));
+      if (i_cdb_write.valid) assume (!i_cdb_write.exception && i_cdb_write.tag == 0);
+      if (f_fill_step <= 16) assume (i_alloc_req.alloc_valid && i_alloc_req_2.alloc_valid);
+`ifndef ROB_PRESSURE_PROOF
+      if (f_fill_step > 16) begin
+        assume (i_alloc_req.alloc_valid == (f_fill_step == 20));
+        assume (!i_alloc_req_2.alloc_valid);
+      end
+`endif
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      f_fill_step <= 1;
+      f_occupied <= 0;
+      f_saw_full <= 0;
+      f_retired <= 0;
+      f_reused <= 0;
+    end else begin
+      f_fill_step <= f_fill_step + 1'b1;
+      if (alloc_en) f_occupied[tail_idx] <= 1;
+      if (alloc_en_2) f_occupied[tail_idx_2] <= 1;
+      if (o_commit_comb.valid) f_occupied[o_commit_comb.tag] <= 0;
+      if (o_commit_comb_2.valid) f_occupied[o_commit_comb_2.tag] <= 0;
+      p_fill_bitmap : assert (f_occupied == rob_valid);
+      p_fill_count : assert ($countones(f_occupied) == count);
+      p_fill_slot2 : assert (!full_for_2 || !alloc_en_2);
+      if (full && &f_occupied && tail_idx == 0) begin
+        f_saw_full <= 1;
+        if (o_commit_comb.valid && o_commit_comb.tag == 0) f_retired <= 1;
+      end
+      if (f_saw_full && f_retired && alloc_en && tail_idx == 0) f_reused <= 1;
+`ifdef ROB_PRESSURE_PROOF
+      if (i_alloc_req.alloc_valid && i_alloc_req_2.alloc_valid) begin
+        c_fill_full_pair : cover (full && &f_occupied);
+        c_fill_one_left : cover (full_for_2 && !full && $countones(f_occupied) == 31);
+      end
+`else
+      p_fill_dispatch : assert ((!full || o_full) && (!full_for_2 || o_full_for_2));
+      c_fill_refilled : cover (f_reused && full && &rob_valid && &f_occupied && tail_idx == 1);
+`endif
+    end
+  end
+`endif
+
   // Reference occupancy includes accepted allocations. Interface assumptions
-  // make raw alloc_valid equal the accepted width.
+  // make raw alloc_valid equal the accepted width in the base proof. The
+  // pressure variant checks this same predecode even on excess offers. Its
+  // separate occupancy bitmap always follows accepted requests.
   logic [ReorderBufferTagWidth:0] f_dispatch_count_next_reference;
   always_comb begin
     if (i_flush_all || i_flush_en) begin
@@ -4127,9 +4204,9 @@ module reorder_buffer #(
   // commit-time misprediction recovery. A full flush (a trap, an xRET or a
   // FENCE-class recovery in the core) and an xRET commit end the chain: the
   // next PC is then the trap unit's redirect, which cpu_ooo's simulation
-  // next-PC check follows. Early misprediction recovery is left out: the
-  // early recovery strobe is held low and every partial flush is a
-  // commit-time recovery.
+  // next-PC check follows. The base proof holds the early recovery strobe
+  // low and restricts partial flushes to commit-time recovery. The separate
+  // ROB_EARLY_PROOF schedule follows an execute-stage redirect instead.
   //
   // The assumptions are checked in simulation in cpu_ooo, on this module's
   // ports, or proved elsewhere:
@@ -4218,7 +4295,9 @@ module reorder_buffer #(
       f_rs_next_q[i_branch_update.tag];
 
   always_comb begin
+`ifndef ROB_EARLY_PROOF
     assume (!i_early_recovery_en);
+`endif
     if (alloc_en) begin
       assume (i_alloc_req.link_addr ==
               f_rs_fall_through(i_alloc_req.pc, i_alloc_req.is_compressed));
@@ -4248,7 +4327,11 @@ module reorder_buffer #(
       end
     end
     if (i_rst_n) begin
+`ifdef ROB_EARLY_PROOF
+      if (i_flush_en && i_flush_after_head_commit)
+`else
       if (i_flush_en)
+`endif
         assume (f_rs_recovery_q && i_flush_after_head_commit &&
                 (i_flush_tag == f_rs_recovery_tag_q));
       if (f_rs_recovery_q) assume (i_flush_en || i_flush_all);
@@ -4341,6 +4424,81 @@ module reorder_buffer #(
               (o_commit_comb_2.pc == f_rs_retired_next(o_commit_comb))));
     end
   end
+
+`ifdef ROB_EARLY_PROOF
+  // Directed conditional-branch recovery. Two older integer results are
+  // held up until after recovery. The branch resolves at execute, the
+  // redirect follows one edge later, and the backend flush follows that.
+  // Only drive inputs. The live ages, tag reuse and commit sequence below
+  // are observations of the ROB, never premises about its state.
+  (* anyconst *) logic [XLEN-2:0] f_redirect_half;
+  wire [XLEN-1:0] f_redirect = {f_redirect_half, 1'b0};
+  logic [3:0] f_early_step;
+  riscv_pkg::reorder_buffer_alloc_req_t f_early_first, f_early_second;
+  always_comb begin
+    f_early_first = '0;
+    f_early_second = '0;
+    f_early_first.alloc_valid = f_early_step == 1 || f_early_step == 2 ||
+        f_early_step == 3 || f_early_step == 7;
+    f_early_first.is_branch = f_early_step == 2;
+    f_early_first.pc = f_early_step == 1 ? 0 : f_early_step == 2 ? 8 :
+        f_early_step == 3 ? 12 : f_redirect;
+    f_early_first.link_addr = f_early_first.pc + 4;
+    f_early_first.branch_target = f_redirect;
+    f_early_second.alloc_valid = f_early_step == 1;
+    f_early_second.pc = 4;
+    f_early_second.link_addr = 8;
+    if (i_rst_n) begin
+      assume (i_alloc_req == f_early_first && i_alloc_req_2 == f_early_second);
+      assume (i_checkpoint_valid == (f_early_step == 2));
+      assume (!i_commit_hold && !i_widen_commit_ok && !i_store_complete_valid);
+      assume (!i_cdb_write_2.valid && i_result_held == 0 && i_replay_set_mask == 0);
+      assume (i_cdb_write.valid == (f_early_step == 7 || f_early_step == 8 || f_early_step == 10));
+      if (i_cdb_write.valid)
+        assume (!i_cdb_write.exception &&
+                i_cdb_write.tag == ReorderBufferTagWidth'(f_early_step - 7));
+      assume (i_branch_update.valid == (f_early_step == 4));
+      if (i_branch_update.valid)
+        assume (i_branch_update.tag == 2 && i_branch_update.mispredicted &&
+                i_branch_update.taken && i_branch_update.target == f_redirect);
+      assume (i_early_recovery_en == (f_early_step == 5));
+      if (i_early_recovery_en) assume (i_early_recovery_tag == 2);
+      assume (!i_flush_all && !i_flush_after_head_commit && i_flush_en == (f_early_step == 6));
+      if (i_flush_en) assume (i_flush_tag == 2);
+    end
+  end
+  logic f_early_live, f_early_flushed, f_early_reallocated;
+  logic [2:0] f_early_commits;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      f_early_step <= 1;
+      f_early_live <= 0;
+      f_early_flushed <= 0;
+      f_early_reallocated <= 0;
+      f_early_commits <= 0;
+    end else begin
+      f_early_step <= f_early_step + 1'b1;
+      if (i_early_recovery_en)
+        f_early_live <= head_idx == 0 && &rob_valid[3:0] && rob_mispredicted[2] &&
+            f_redirect != 12;
+      if (i_flush_en) f_early_flushed <= f_early_live && flush_age == 2 && &rob_valid[3:0];
+      if (f_early_flushed && alloc_en)
+        f_early_reallocated <= tail_idx == 3 && !rob_valid[3] && &rob_valid[2:0];
+      if (o_commit_comb.valid) begin
+        case (o_commit_comb.tag)
+          0: f_early_commits[0] <= f_early_flushed;
+          1: f_early_commits[1] <= f_early_commits[0];
+          2: f_early_commits[2] <= f_early_commits[1] && o_commit_comb.is_branch &&
+                 o_commit_comb.has_checkpoint && o_commit_comb.early_recovered;
+          default: ;
+        endcase
+      end
+      c_early_successor :
+      cover (f_early_reallocated && f_early_commits[2] && o_commit_comb.valid &&
+             o_commit_comb.tag == 3 && f_rs_expect_q);
+    end
+  end
+`endif
 
   // Covers: a checked two-wide retirement behind a taken branch, a checked
   // commit after commit-time recovery, and one after an exception at the

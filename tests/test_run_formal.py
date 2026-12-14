@@ -830,9 +830,102 @@ class FormalTarget:
         return Path(self.sby_file).stem
 
 
+# These opt-in companions test the limits of the CI contracts. Some covers
+# should be unreachable, and the larger geometries have no CI runtime budget.
+# Keep the ordinary registration, script audits, define declarations and
+# PASS-only checking for all of them. Select one explicitly with --target.
+LOCAL_DIAGNOSTICS = frozenset(
+    {
+        "axi_coherent_bridge_reach",
+        "axi_mux_reach",
+        "coherent_local_owners_reach",
+        "divider_reach",
+        "l2tlb_reach",
+        "mul_adapter_grant_reach",
+        "pd_history_legacy_reach",
+        "pd_history_reach",
+        "ptw_reach",
+        "reorder_buffer_reach",
+        "rob_retire_successor_reach",
+    }
+)
+
 # Registry of formal verification targets.
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
+    FormalTarget(
+        "pd_history_legacy_reach.sby",
+        "Can the PD twin candidate save the history of a decoded JAL?",
+        tasks=("cover",),
+    ),
+    FormalTarget(
+        "pd_history_reach.sby",
+        "Enabled JAL recovery with an independent reference for saved and retired history",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "axi_coherent_bridge_reach.sby",
+        "Same-byte read pair with a write, out-of-order line replies and a stalled R channel",
+        tasks=("cover",),
+    ),
+    FormalTarget(
+        "coherent_local_owners_reach.sby",
+        "Failed SC and waiting DMA probe at the L1D and home, with stable or raw observer index",
+        tasks=("bmc", "cover", "bmc_raw"),
+    ),
+    FormalTarget(
+        "reorder_buffer_reach.sby",
+        "Flush-free ring fill, full and one-free requests, commit, wrapped refill and dispatch capacity",
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_backpressure",
+            "cover_backpressure",
+            "bmc_queued_vector",
+        ),
+    ),
+    FormalTarget(
+        "rob_retire_successor_reach.sby",
+        "Two live older entries at early redirect through recovered branch and first redirected retirement",
+        tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "divider_reach.sby",
+        "64-bit radix-4 digit arithmetic, maximum recurrence, fast exits, kills and reset recovery",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "ptw_reach.sby",
+        "Changed root pointer at the same PTE address after discard and late replies from the old image",
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_replace",
+            "cover_replace",
+            "bmc_nopwc",
+            "cover_nopwc",
+        ),
+    ),
+    FormalTarget(
+        "l2tlb_reach.sby",
+        "First retry after invalidation, global survival, consecutive hits and discarded walks",
+        tasks=("cover", "bmc_geometry", "cover_geometry"),
+    ),
+    FormalTarget(
+        "mul_adapter_grant_reach.sby",
+        "Tag distances across wrap and contested grants from the two-lane CDB arbiter",
+        tasks=(
+            "prove_always_mul",
+            "cover_always_mul",
+            "prove_always_mem",
+            "cover_always_mem",
+        ),
+    ),
+    FormalTarget(
+        "axi_mux_reach.sby",
+        "AXI mux accepts new debt and simultaneous paydown at the old limit on the last port",
+        tasks=("prove", "cover", "prove_soc", "cover_soc", "prove_soc4", "cover_soc4"),
+    ),
     FormalTarget(
         "vec_unit_csr_memory.sby",
         "FP CSR ownership through posted stores, two memory contexts, retirement "
@@ -3625,8 +3718,24 @@ FORMAL_TARGETS = [
     ),
 ]
 
+
+def ci_formal_targets() -> list[FormalTarget]:
+    """Select the default CLI and pytest set without omitting any registry audits."""
+    return [t for t in FORMAL_TARGETS if t.name not in LOCAL_DIAGNOSTICS]
+
+
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("bmc_backpressure", "Check the filled ROB with free request valids"),
+    ("cover_backpressure", "Offer a pair at full and one remaining entry"),
+    ("cover_replace", "Reach a changed PTE with one-entry walk caches"),
+    ("cover_nopwc", "Reach a changed PTE without a walk cache"),
+    ("bmc_geometry", "Bounded safety at the production L2 TLB geometry"),
+    (
+        "cover_geometry",
+        "Reach invalidation and retry at the production L2 TLB geometry",
+    ),
+    ("cover_soc4", "Reach four-port AXI traffic at the former response debt limit"),
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),
     (
@@ -7763,7 +7872,7 @@ def _formal_ci_task_pairs(root: Path) -> set[tuple[str, str]]:
     ]
     registered = {name for name, _ in SBY_TASKS}
     pairs: set[tuple[str, str]] = set()
-    for target in FORMAL_TARGETS:
+    for target in ci_formal_targets():
         for task in target.tasks:
             if task not in registered:
                 continue
@@ -9000,6 +9109,9 @@ def test_formal_target_tasks_are_registered() -> None:
     assert not engine_gaps, "\n".join(engine_gaps)
     files = [target.sby_file for target in FORMAL_TARGETS]
     assert len(files) == len(set(files)), "Duplicate formal target registration"
+    assert LOCAL_DIAGNOSTICS == {
+        t.name for t in FORMAL_TARGETS if t.name.endswith("_reach")
+    }
     assert set(files) == {path.name for path in formal_dir.glob("*.sby")}
     for target in FORMAL_TARGETS:
         declared = list(sby_config.source(formal_dir / target.sby_file).tasks)
@@ -9067,6 +9179,12 @@ def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2
+
+    # A local task name alone cannot opt in to a diagnostic.
+    monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--task", "bmc_geometry"])
+    with pytest.raises(SystemExit) as local_error:
+        main()
+    assert local_error.value.code == 2
 
 
 def formal_task_timeout_s(target: str, task: str) -> int:
@@ -22264,13 +22382,13 @@ class TestFormalVerification:
         "target,task_name,task_description",
         [
             (target, task_name, task_desc)
-            for target in FORMAL_TARGETS
+            for target in ci_formal_targets()
             for task_name, task_desc in SBY_TASKS
             if task_name in target.tasks
         ],
         ids=[
             f"{target.name}_{task_name}"
-            for target in FORMAL_TARGETS
+            for target in ci_formal_targets()
             for task_name, _ in SBY_TASKS
             if task_name in target.tasks
         ],
@@ -22463,14 +22581,14 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s                           # Run every target's declared tasks
+  %(prog)s                           # Run all CI targets
   %(prog)s --target trap_unit        # Run one target
   %(prog)s --task bmc                # Run only the bmc task
   %(prog)s --verbose                 # Show full sby output
   %(prog)s --list-targets            # List targets and tasks
 
 With pytest:
-  pytest test_run_formal.py                              # Run all formal tests
+  pytest test_run_formal.py                              # Run the CI formal tests
   pytest test_run_formal.py -k bmc                       # Run only BMC tests
   pytest test_run_formal.py -k cover                     # Run only cover tests
 """,
@@ -22491,7 +22609,7 @@ With pytest:
         "-t",
         default=None,
         choices=[t.name for t in FORMAL_TARGETS],
-        help="Target to run (default: all targets)",
+        help="Target to run (default: all CI targets, select *_reach explicitly)",
     )
     parser.add_argument(
         "--task",
@@ -22526,15 +22644,16 @@ With pytest:
     if args.list_targets:
         print("Available formal targets (from FORMAL_TARGETS):")
         for target in FORMAL_TARGETS:
+            scope = " [local only]" if target.name in LOCAL_DIAGNOSTICS else ""
             print(
-                f"  {target.name:20} tasks={','.join(target.tasks):15} - {target.description}"
+                f"  {target.name:20} tasks={','.join(target.tasks):15}{scope} - {target.description}"
             )
         print("\nSupported tasks:")
         for task_name, task_desc in SBY_TASKS:
             print(f"  {task_name:8} - {task_desc}")
         return 0
 
-    targets = FORMAL_TARGETS
+    targets = ci_formal_targets()
     if args.target:
         targets = [t for t in FORMAL_TARGETS if t.name == args.target]
 

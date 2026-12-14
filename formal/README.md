@@ -7,7 +7,8 @@ units, the MMU and caches, clock-domain crossings and distributed-RAM
 structures, the NIC's clock-crossing FIFO, TX stream, DMA front end, and
 interrupt controller, the APLIC, and the IMSIC. Each `.sby` file in this
 directory is one target, registered in `FORMAL_TARGETS` in
-`tests/test_run_formal.py`, and CI runs every task of every target. A CI job
+`tests/test_run_formal.py`, and CI runs every task except the explicit
+[local reachability diagnostics](#local-reachability-diagnostics). A CI job
 skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
 Most properties live in the RTL module they check, under
@@ -148,7 +149,7 @@ Run through the pinned Docker image:
 ./scripts/frost.py formal --list-targets                            # targets, their tasks, and task descriptions
 ./scripts/frost.py formal --target trap_unit                        # every task of one target
 ./scripts/frost.py formal --target pc_tage_events --task pc_tage_events_prove  # one task of one target
-./scripts/frost.py formal --task bmc                                # one task on every target that declares it
+./scripts/frost.py formal --task bmc                                # one task on every CI target that declares it
 ./scripts/frost.py formal                                           # everything, as CI runs it
 ```
 
@@ -158,13 +159,39 @@ Run through the pinned Docker image:
 | `cover` | Every cover statement is reachable |
 | `prove` | Every assertion holds in all reachable states (k-induction or ABC PDR) |
 
+### Local reachability diagnostics
+
+Select one of the following targets explicitly, for example
+`./scripts/frost.py formal --target divider_reach --task cover`.
+The runner lists these targets as local only. They investigate the scope of
+existing proofs. Some intentionally ask for events excluded by the original
+environment. The accompanying safety runs and larger geometries have no
+calibrated CI budgets. They share the runner's script and input audits and
+require a normal PASS. For an unreachable goal, read the named cover results
+in verbose output. A timeout alone says nothing about reachability.
+
+| Target | Scope |
+| --- | --- |
+| `rob_retire_successor_reach` | A checkpointed conditional branch resolves with two older entries and one younger entry live. The delayed backend flush reclaims the younger tag. The 13-frame check follows both older retirements, the recovered branch and the first redirected successor, with a symbolic target. |
+| `reorder_buffer_reach` | Sixteen pairs fill all 32 entries without a flush. A bitmap tracks every accepted allocation and retirement. The legal trace retires and reuses tag zero. Backpressure tasks leave both request valids free after filling. A dispatch check verifies the two capacity gates on actual output packets. |
+| `mul_adapter_grant_reach` | The arbiter supplies grants in competition. Modular tag distances feed a precomputed adapter beside the internally comparing one. A second ALU adapter uses separate early and late selectors modeled on the wrapper. |
+| `l2tlb_reach` | A fill, hit, matching flush and first retry with no intervening fill, plus two hit responses and a pending walk discard. Both geometries use page + ASID invalidation. The 16-frame cover includes a full ASID-only scan at two sets. Production checks safety through the global retry at step 13 (14 frames). |
+| `ptw_reach` | Each discard can change the watched line. A pending read retains its issue-time bytes. Check a changed pointer at the same PTE address and a late old reply before a change of root, with two, one and zero entries per walk cache. |
+| `coherent_local_owners_reach` | A directed L1D and home run tracks a failed SC by tag, stalls its result until a DMA probe is pending, checks exclusion and the unchanged data, then attempts a successful SC with different data. `bmc_raw` leaves the local-image observer index as imported. `bmc` and `cover` hold that one index constant as intended by its `anyconst` declaration. |
+| `axi_mux_reach` | All three geometries allow requests at the old response limit. A saturated counter permits arbitrary further responses until reset. The witnesses exercise exact debt before saturation. |
+| `axi_coherent_bridge_reach` | A control sequence pairs two reads of one byte with a write, reversed line responses and a stalled R channel. Additional goals ask for different bytes and error codes under the original constant-image assumption. |
+| `divider_reach` | Check the radix-4 digit identity and reduced remainder at width 64 with reset free after startup. Reach maximum length, exceptional operands, negative word, remainder, kills, held completion and restart. This does not compare every 64-bit output with an end-to-end division reference. |
+| `pd_history_legacy_reach`, `pd_history_reach` | Observe JAL decode and history write in the disabled PD candidate. Separately track a JAL from either slot through the enabled history unit, early restore, retirement without training and retired restore against an independent single-entry reference. |
+
+### CI task budgets
+
 Other task names are parameter or width variants of these, such as
 `bmc_xlen32` or `bmc_xilinx`. Each target and task is a separate SymbiYosys
 run. The runner's default timeout is 40 minutes; per-task overrides live in
 each `.sby` file and `SBY_TASK_TIMEOUT_OVERRIDES_S` in
 `tests/test_run_formal.py`, calibrated from recorded measurements in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/) so
-every task retains at least 2.2 times its parallel-load duration. The
+each CI task retains at least 2.2 times its parallel-load duration. The
 `reorder_buffer:bmc` check retains every assertion at depth 12 (3,962 seconds
 in a serial container run; its cover reached all 14 statements in 229 seconds).
 The five `coherence_l1d:coh_l1d_control_*_bmc` tasks partition the
@@ -1270,7 +1297,7 @@ Fast tests pin the complete contracts, source
 specialization, registration, shard membership and allowances.
 
 Opening undefined values with `free_undefined.ys` adds per-RAM free inputs
-that lengthen the boundary tasks; all formal tasks are grouped into
+that lengthen the boundary tasks. All CI tasks are grouped into
 subsystem-balanced CI jobs in the `test-formal` matrix of
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) so every task
 executes in exactly one shard with `workers` in `1..4`. The exact shard
