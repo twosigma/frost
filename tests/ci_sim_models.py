@@ -484,7 +484,16 @@ def receive(request: dict) -> None:
         or "local" not in request
     ):
         raise ValueError(f"missing simulator selection: {request!r}")
-    STORE.mkdir(exist_ok=True)
+    if os.environ.get("GITHUB_JOB") == "test-testrig-vector":
+        shared = request["shared"]
+        if (
+            len(shared) != 1
+            or request["local"]
+            or request.get("artifacts") != [f"sim-{shared[0]}"]
+        ):
+            raise ValueError("vector TestRIG requires its selected simulator artifact")
+    # A prior checkout or partial fetch must never supply a missing bundle.
+    STORE.mkdir()
     # Bundles contain disjoint model directories, so two transfers can finish
     # independently while keeping the per-artifact retry allowance unchanged.
     with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as workers:
@@ -505,8 +514,8 @@ def receive(request: dict) -> None:
             (directory / "frost-native").chmod(0o755)
         else:
             for name in ("Vtop", "Vtop__verFiles.dat"):
-                if not (directory / name).is_file():
-                    raise FileNotFoundError(directory / name)
+                if checksum(directory / name) != record["files"][name]:
+                    raise ValueError(f"{key}: simulator checksum differs for {name}")
     (STORE / "selection.json").write_text(json.dumps(request))
 
 

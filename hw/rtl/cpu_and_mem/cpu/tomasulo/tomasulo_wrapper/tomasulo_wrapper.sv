@@ -39,6 +39,7 @@ module tomasulo_wrapper #(
     parameter bit SPLIT_RS_DISPATCH = 1'b0,
     parameter bit ENABLE_DISPATCH_DONE_REPAIR = 1'b0,
     parameter bit MEM_RESPONSE_ERRORS = 1'b0,
+    parameter bit CACHED_TIER_EN = 1'b1,
     // Address range for tagged cached-load slots and cached-store routing.
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
@@ -338,6 +339,9 @@ module tomasulo_wrapper #(
     input logic                                        i_flush_all,
     input logic                                        i_flush_after_head_commit,
     input logic                                        i_backend_recovery_hold,
+    // Register copies of i_backend_recovery_hold for the dispatch router, one
+    // per station ([0] INT_RS, [1] MUL_RS, [2] MEM_RS, [3] FP_RS).
+    input logic [3:0]                                  i_station_backend_recovery_hold,
     // A cached store is in flight. Block LQ launches throughout its handshake
     // to avoid overwriting the router's single pending-load register.
     input logic                                        i_slow_write_inflight,
@@ -429,6 +433,12 @@ module tomasulo_wrapper #(
     input  logic                                        i_bypass_valid_6,
     input  logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_bypass_tag_6,
     output logic [                 riscv_pkg::FLEN-1:0] o_bypass_value_6,
+    // Per-station register copies of the six requests (index
+    // riscv_pkg::RepairCopy*; element k is channel k+1), equal to the ports
+    // above on every cycle: INT_RS, MUL_RS and MEM_RS read their own copy.
+    input  logic [riscv_pkg::RepairCopies-1:0][5:0]     i_station_bypass_valid,
+    input  logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+        i_station_bypass_tag,
 
     // =========================================================================
     // RAT Source Lookups (combinational)
@@ -819,18 +829,60 @@ module tomasulo_wrapper #(
   assign done_repair_valid_6 =
       ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_6 && rob_entry_done[i_bypass_tag_6];
 
-  assign int_done_repair_valid_1 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_1 && rob_entry_done[i_bypass_tag_1];
-  assign int_done_repair_valid_2 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_2 && rob_entry_done[i_bypass_tag_2];
-  assign int_done_repair_valid_3 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_3 && rob_entry_done[i_bypass_tag_3];
-  assign int_done_repair_valid_4 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_4 && rob_entry_done[i_bypass_tag_4];
-  assign int_done_repair_valid_5 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_5 && rob_entry_done[i_bypass_tag_5];
-  assign int_done_repair_valid_6 =
-      ENABLE_DISPATCH_DONE_REPAIR && i_bypass_valid_6 && rob_entry_done[i_bypass_tag_6];
+  // Each station's done lookup reads its own copy of the request.
+  (* max_fanout = 32 *)logic [5:0] mul_done_repair_valid;
+  (* max_fanout = 32 *)logic [5:0] mem_done_repair_valid;
+  logic [5:0] int_done_repair_valid;
+  for (genvar ch = 0; ch < 6; ch++) begin : gen_station_done_repair
+    assign int_done_repair_valid[ch] = ENABLE_DISPATCH_DONE_REPAIR &&
+        i_station_bypass_valid[riscv_pkg::RepairCopyInt][ch] &&
+        rob_entry_done[i_station_bypass_tag[riscv_pkg::RepairCopyInt][ch]];
+    assign mul_done_repair_valid[ch] = ENABLE_DISPATCH_DONE_REPAIR &&
+        i_station_bypass_valid[riscv_pkg::RepairCopyMul][ch] &&
+        rob_entry_done[i_station_bypass_tag[riscv_pkg::RepairCopyMul][ch]];
+    assign mem_done_repair_valid[ch] = ENABLE_DISPATCH_DONE_REPAIR &&
+        i_station_bypass_valid[riscv_pkg::RepairCopyMem][ch] &&
+        rob_entry_done[i_station_bypass_tag[riscv_pkg::RepairCopyMem][ch]];
+  end
+`ifndef SYNTHESIS
+  // Arm diagnostic checks only after reset initializes the state.
+  /* verilator lint_off MULTIDRIVEN */
+  logic sc_check_armed;
+  /* verilator lint_on MULTIDRIVEN */
+`endif
+  // Dispatch and early recovery drive each copy from the same D as the
+  // generic signal. Equality is assumed at the wrapper's ports in formal
+  // and checked in simulation after reset.
+`ifdef FORMAL
+  always_comb begin
+    for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
+      assume (i_station_bypass_valid[copy] == {i_bypass_valid_6, i_bypass_valid_5,
+          i_bypass_valid_4, i_bypass_valid_3, i_bypass_valid_2, i_bypass_valid_1});
+      assume (i_station_bypass_tag[copy] == {i_bypass_tag_6, i_bypass_tag_5, i_bypass_tag_4,
+          i_bypass_tag_3, i_bypass_tag_2, i_bypass_tag_1});
+    end
+    assume (i_station_backend_recovery_hold == {4{i_backend_recovery_hold}});
+  end
+`elsif SYNTHESIS
+`else
+  always @(posedge i_clk)
+    if (sc_check_armed && i_rst_n) begin
+      for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++)
+        assert (i_station_bypass_valid[copy] == {i_bypass_valid_6, i_bypass_valid_5,
+            i_bypass_valid_4, i_bypass_valid_3, i_bypass_valid_2, i_bypass_valid_1} &&
+            i_station_bypass_tag[copy] == {i_bypass_tag_6, i_bypass_tag_5, i_bypass_tag_4,
+            i_bypass_tag_3, i_bypass_tag_2, i_bypass_tag_1})
+        else $error("tomasulo_wrapper: station repair copy %0d differs from the requests", copy);
+      assert (i_station_backend_recovery_hold == {4{i_backend_recovery_hold}})
+      else $error("tomasulo_wrapper: station hold copies differ from the hold");
+    end
+`endif
+  assign int_done_repair_valid_1 = int_done_repair_valid[0];
+  assign int_done_repair_valid_2 = int_done_repair_valid[1];
+  assign int_done_repair_valid_3 = int_done_repair_valid[2];
+  assign int_done_repair_valid_4 = int_done_repair_valid[3];
+  assign int_done_repair_valid_5 = int_done_repair_valid[4];
+  assign int_done_repair_valid_6 = int_done_repair_valid[5];
 
   // Head tag for RS partial flush
   (* max_fanout = 32 *) logic [riscv_pkg::ReorderBufferTagWidth-1:0] head_tag;
@@ -863,10 +915,6 @@ module tomasulo_wrapper #(
   assign cdb_kill = speculative_flush_all;
 
 `ifndef SYNTHESIS
-  // Arm diagnostic checks only after reset initializes the state.
-  /* verilator lint_off MULTIDRIVEN */
-  logic sc_check_armed;
-  /* verilator lint_on MULTIDRIVEN */
 `ifndef FORMAL
   always @(posedge i_clk) begin
     if (sc_check_armed && !$isunknown(
@@ -1463,6 +1511,7 @@ module tomasulo_wrapper #(
       .i_mem_rs_dispatch_2(i_mem_rs_dispatch_2),
       .i_fp_rs_dispatch_2(i_fp_rs_dispatch_2),
       .i_backend_recovery_hold(i_backend_recovery_hold),
+      .i_station_backend_recovery_hold(i_station_backend_recovery_hold),
       .o_int_rs_dispatch_valid(int_rs_dispatch_valid),
       .o_mul_rs_dispatch_valid(mul_rs_dispatch_valid),
       .o_mem_rs_dispatch_valid(mem_rs_dispatch_valid),
@@ -1692,7 +1741,7 @@ module tomasulo_wrapper #(
   riscv_pkg::sq_forward_result_t sq_forward_sq, wbuf_forward;
 
   // The SQ's registered write port. With STORE_WBUF the write buffer takes it
-  // and drives the o_sq_mem_write_* port; otherwise they are the same.
+  // and drives the router port. The SQ's buffered flag permits L0 overlap.
   logic sq_wr_en;
   logic [riscv_pkg::XLEN-1:0] sq_wr_addr;
   logic [riscv_pkg::MemDataBits-1:0] sq_wr_data;
@@ -1736,6 +1785,13 @@ module tomasulo_wrapper #(
   // The L0 store strobes' write-through permission, registered with the
   // router port's beat: the drain's from the buffer, else the SQ's.
   logic l0_store_writethrough;
+  logic normal_write_buffered;
+
+  // Late errors follow the same physical write-through policy as store
+  // retirement. An NC or IO mapping disables L0 overlap, but the store
+  // still retired before B. SC always waits for its own response.
+  assign o_sq_mem_write_buffered = MEM_RESPONSE_ERRORS && CACHE_NORMAL_MEMORY &&
+      l0_store_writethrough && !o_coherent_write_sc;
 
   // ===========================================================================
   // Atomics Wiring (LR/SC/AMO support)
@@ -3211,22 +3267,22 @@ module tomasulo_wrapper #(
       .i_issue_cdb_2_valid(EARLY_LOAD_WAKEUP ? int_issue_wakeup_1.valid : int_rs_issue_cdb_2_valid),
       .i_issue_cdb_2_tag(int_rs_issue_cdb_2_tag),
       .i_repair_valid_1(int_done_repair_valid_1),
-      .i_repair_tag_1(i_bypass_tag_1),
+      .i_repair_tag_1(i_station_bypass_tag[riscv_pkg::RepairCopyInt][0]),
       .i_repair_value_1(bypass_value_1),
       .i_repair_valid_2(int_done_repair_valid_2),
-      .i_repair_tag_2(i_bypass_tag_2),
+      .i_repair_tag_2(i_station_bypass_tag[riscv_pkg::RepairCopyInt][1]),
       .i_repair_value_2(bypass_value_2),
       .i_repair_valid_3(int_done_repair_valid_3),
-      .i_repair_tag_3(i_bypass_tag_3),
+      .i_repair_tag_3(i_station_bypass_tag[riscv_pkg::RepairCopyInt][2]),
       .i_repair_value_3(bypass_value_3),
       .i_repair_valid_4(int_done_repair_valid_4),
-      .i_repair_tag_4(i_bypass_tag_4),
+      .i_repair_tag_4(i_station_bypass_tag[riscv_pkg::RepairCopyInt][3]),
       .i_repair_value_4(bypass_value_4),
       .i_repair_valid_5(int_done_repair_valid_5),
-      .i_repair_tag_5(i_bypass_tag_5),
+      .i_repair_tag_5(i_station_bypass_tag[riscv_pkg::RepairCopyInt][4]),
       .i_repair_value_5(bypass_value_5),
       .i_repair_valid_6(int_done_repair_valid_6),
-      .i_repair_tag_6(i_bypass_tag_6),
+      .i_repair_tag_6(i_station_bypass_tag[riscv_pkg::RepairCopyInt][5]),
       .i_repair_value_6(bypass_value_6),
 
       // Issue (to internal wire for ALU shim)
@@ -3332,23 +3388,23 @@ module tomasulo_wrapper #(
       .i_issue_cdb_tag(cdb_bus_mul_qualified.tag),
       .i_issue_cdb_2_valid(cdb_bus_2_mul_qualified.valid),
       .i_issue_cdb_2_tag(cdb_bus_2_mul_qualified.tag),
-      .i_repair_valid_1(done_repair_valid_1),
-      .i_repair_tag_1(i_bypass_tag_1),
+      .i_repair_valid_1(mul_done_repair_valid[0]),
+      .i_repair_tag_1(i_station_bypass_tag[riscv_pkg::RepairCopyMul][0]),
       .i_repair_value_1(bypass_value_1),
-      .i_repair_valid_2(done_repair_valid_2),
-      .i_repair_tag_2(i_bypass_tag_2),
+      .i_repair_valid_2(mul_done_repair_valid[1]),
+      .i_repair_tag_2(i_station_bypass_tag[riscv_pkg::RepairCopyMul][1]),
       .i_repair_value_2(bypass_value_2),
-      .i_repair_valid_3(done_repair_valid_3),
-      .i_repair_tag_3(i_bypass_tag_3),
+      .i_repair_valid_3(mul_done_repair_valid[2]),
+      .i_repair_tag_3(i_station_bypass_tag[riscv_pkg::RepairCopyMul][2]),
       .i_repair_value_3(bypass_value_3),
-      .i_repair_valid_4(done_repair_valid_4),
-      .i_repair_tag_4(i_bypass_tag_4),
+      .i_repair_valid_4(mul_done_repair_valid[3]),
+      .i_repair_tag_4(i_station_bypass_tag[riscv_pkg::RepairCopyMul][3]),
       .i_repair_value_4(bypass_value_4),
-      .i_repair_valid_5(done_repair_valid_5),
-      .i_repair_tag_5(i_bypass_tag_5),
+      .i_repair_valid_5(mul_done_repair_valid[4]),
+      .i_repair_tag_5(i_station_bypass_tag[riscv_pkg::RepairCopyMul][4]),
       .i_repair_value_5(bypass_value_5),
-      .i_repair_valid_6(done_repair_valid_6),
-      .i_repair_tag_6(i_bypass_tag_6),
+      .i_repair_valid_6(mul_done_repair_valid[5]),
+      .i_repair_tag_6(i_station_bypass_tag[riscv_pkg::RepairCopyMul][5]),
       .i_repair_value_6(bypass_value_6),
       .o_issue(mul_rs_issue_raw),
       .i_fu_ready(mul_rs_fu_ready),
@@ -3638,23 +3694,23 @@ module tomasulo_wrapper #(
       .i_issue_cdb_tag(mem_rs_cdb_0.tag),
       .i_issue_cdb_2_valid(mem_rs_cdb_1.valid),
       .i_issue_cdb_2_tag(mem_rs_cdb_1.tag),
-      .i_repair_valid_1(done_repair_valid_1),
-      .i_repair_tag_1(i_bypass_tag_1),
+      .i_repair_valid_1(mem_done_repair_valid[0]),
+      .i_repair_tag_1(i_station_bypass_tag[riscv_pkg::RepairCopyMem][0]),
       .i_repair_value_1(bypass_value_1),
-      .i_repair_valid_2(done_repair_valid_2),
-      .i_repair_tag_2(i_bypass_tag_2),
+      .i_repair_valid_2(mem_done_repair_valid[1]),
+      .i_repair_tag_2(i_station_bypass_tag[riscv_pkg::RepairCopyMem][1]),
       .i_repair_value_2(bypass_value_2),
-      .i_repair_valid_3(done_repair_valid_3),
-      .i_repair_tag_3(i_bypass_tag_3),
+      .i_repair_valid_3(mem_done_repair_valid[2]),
+      .i_repair_tag_3(i_station_bypass_tag[riscv_pkg::RepairCopyMem][2]),
       .i_repair_value_3(bypass_value_3),
-      .i_repair_valid_4(done_repair_valid_4),
-      .i_repair_tag_4(i_bypass_tag_4),
+      .i_repair_valid_4(mem_done_repair_valid[3]),
+      .i_repair_tag_4(i_station_bypass_tag[riscv_pkg::RepairCopyMem][3]),
       .i_repair_value_4(bypass_value_4),
-      .i_repair_valid_5(done_repair_valid_5),
-      .i_repair_tag_5(i_bypass_tag_5),
+      .i_repair_valid_5(mem_done_repair_valid[4]),
+      .i_repair_tag_5(i_station_bypass_tag[riscv_pkg::RepairCopyMem][4]),
       .i_repair_value_5(bypass_value_5),
-      .i_repair_valid_6(done_repair_valid_6),
-      .i_repair_tag_6(i_bypass_tag_6),
+      .i_repair_valid_6(mem_done_repair_valid[5]),
+      .i_repair_tag_6(i_station_bypass_tag[riscv_pkg::RepairCopyMem][5]),
       .i_repair_value_6(bypass_value_6),
       .o_issue(mem_rs_issue_raw),
       .i_fu_ready(mem_rs_fu_ready),
@@ -4463,6 +4519,7 @@ module tomasulo_wrapper #(
   // Active translation uses the DMMU S2 packet and the tag from a surviving
   // S1 operation or live issue. Packet valid qualifies the registered match.
   riscv_pkg::lq_addr_update_t lq_addr_update_final;
+  logic dmmu_out_pbmt_io;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] dmmu_pre_rob_tag;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] mem_rs_pre_issue_rob_tag_final;
   logic mem_rs_pre_issue_needs_lq_final;
@@ -4491,6 +4548,7 @@ module tomasulo_wrapper #(
       .L0_STORE_DEFER(L0_STORE_DEFER),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .PROBE_LAUNCH(LQ_PROBE_LAUNCH),
+      .CACHED_TIER_EN(CACHED_TIER_EN),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
       .ENABLE_SQ_FORWARD_FAST_PATH(1'b1),
@@ -4526,6 +4584,7 @@ module tomasulo_wrapper #(
       // Address update (from MEM_RS issue; under active translation it is
       // the data MMU's S2 packet: a PA, or the VA with a fault)
       .i_addr_update(lq_addr_update_final),
+      .i_addr_update_pbmt_io(i_translation_active && dmmu_out_pbmt_io),
       .i_vmt(i_vmt),
 
       // The look-ahead tag precedes each valid address-update packet by one
@@ -4582,7 +4641,7 @@ module tomasulo_wrapper #(
       // rather than the L0/uncached bus and remain in SQ disambiguation until
       // accepted.
       .i_l0_hit_allowed(CACHE_NORMAL_MEMORY &&
-          !((o_sq_mem_write_en && !o_sq_mem_write_buffered &&
+          !((o_sq_mem_write_en && !normal_write_buffered &&
              !(o_sq_mem_write_is_cached && !o_coherent_write_sc && !o_coherent_write_zero)) ||
             o_amo_mem_write_en || i_backend_recovery_hold || i_lq_mem_request_pending)),
       .i_cached_resp_held(i_cached_read_held),
@@ -4905,6 +4964,7 @@ module tomasulo_wrapper #(
       .o_iss_out_rob_tag(dmmu_out_tag),
       .o_iss_out_addr(dmmu_out_addr),
       .o_iss_out_is_mmio(dmmu_out_is_mmio),
+      .o_iss_out_pbmt_io(dmmu_out_pbmt_io),
       .o_iss_out_fault(dmmu_out_fault),
       .o_iss_out_needs_sq(dmmu_out_needs_sq),
       .o_iss_out_is_sc(dmmu_out_is_sc),
@@ -5439,7 +5499,7 @@ module tomasulo_wrapper #(
         .o_write_data         (o_sq_mem_write_data),
         .o_write_byte_en      (o_sq_mem_write_byte_en),
         .o_write_size         (o_sq_mem_write_size),
-        .o_write_buffered     (o_sq_mem_write_buffered),
+        .o_write_buffered     (normal_write_buffered),
         .o_write_is_mmio      (o_sq_mem_write_is_mmio),
         .o_write_is_cached    (o_sq_mem_write_is_cached),
         .o_write_sc           (o_coherent_write_sc),
@@ -5492,7 +5552,7 @@ module tomasulo_wrapper #(
     assign o_sq_mem_write_data = sq_wr_data;
     assign o_sq_mem_write_byte_en = sq_wr_byte_en;
     assign o_sq_mem_write_size = sq_wr_size;
-    assign o_sq_mem_write_buffered = sq_wr_buffered;
+    assign normal_write_buffered = sq_wr_buffered;
     assign o_sq_mem_write_is_mmio = sq_wr_is_mmio;
     assign o_sq_mem_write_is_cached = sq_wr_is_cached;
     assign o_coherent_write_sc = sq_wr_sc;
@@ -5859,7 +5919,8 @@ module tomasulo_wrapper #(
   generate
     if (PERF_COUNTERS != 0) begin : gen_perf_counters
       tomasulo_perf_counters #(
-          .INT_RS_DEPTH(INT_RS_DEPTH)
+          .INT_RS_DEPTH(INT_RS_DEPTH),
+          .LocalResetCopy(1'b1)
       ) tomasulo_perf_counters_inst (
           .i_clk,
           .i_rst_n,

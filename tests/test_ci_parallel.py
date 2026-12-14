@@ -31,6 +31,32 @@ import ci_parallel
 import ci_parallel_worker
 
 
+PEER_CLAIM_BARRIER = """\
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+
+def wait_for_peer_claim() -> None:
+    if int(os.environ['FROST_PARALLEL_WORKERS']) < 2:
+        pytest.exit('runner planned fewer than two workers', returncode=1)
+    queue_dir = Path(os.environ['FROST_PARALLEL_QUEUE_DIR'])
+    worker = os.environ['FROST_PARALLEL_WORKER_ID']
+    claim = queue_dir / f'claimed-{worker}'
+    claim.touch()
+    deadline = time.monotonic() + 60
+    while not any(peer != claim for peer in queue_dir.glob('claimed-*')):
+        if time.monotonic() >= deadline:
+            claim.unlink()
+            pytest.exit('second worker claim timed out', returncode=1)
+        time.sleep(0.01)
+
+
+"""
+
+
 @pytest.fixture(autouse=True)
 def _bounded_slot_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make a slot that is never released fail a worker instead of hanging the suite."""
@@ -91,30 +117,23 @@ def test_order_longest_first_uses_estimates_and_stable_tiebreak() -> None:
     ]
 
 
+@pytest.mark.parametrize("fail_idx", [-1, 3], ids=["success", "failure"])
 def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
-    tmp_path: Path,
+    tmp_path: Path, fail_idx: int
 ) -> None:
-    """Every collected node runs once across workers, and any failure returns non-zero."""
-    # Workers enter the test body after claiming a node. The queue directory
-    # gives each invocation of the runner a fresh set of markers.
+    """Both runs report every node across workers and propagate the exit status."""
+    # Keep the first claimant busy until a peer claims a node. Exit the worker
+    # immediately if the runner planned only one, or after one startup deadline
+    # if it planned several and no peer claims a node.
     suite = tmp_path / "test_sample_par.py"
     suite.write_text(
-        "import os\n"
-        "import time\n"
-        "from pathlib import Path\n\n"
-        "import pytest\n\n"
-        "@pytest.mark.parametrize('idx', [0, 1, 2, 3, 4, 5])\n"
-        "def test_case(idx: int) -> None:\n"
-        "    queue_dir = Path(os.environ['FROST_PARALLEL_QUEUE_DIR'])\n"
-        "    worker = os.environ['FROST_PARALLEL_WORKER_ID']\n"
-        "    (queue_dir / f'claimed-{worker}').touch()\n"
-        "    deadline = time.monotonic() + 60\n"
-        "    while len(list(queue_dir.glob('claimed-*'))) < 2:\n"
-        "        if time.monotonic() >= deadline:\n"
-        "            pytest.fail('timed out waiting for a second worker to claim a node')\n"
-        "        time.sleep(0.01)\n"
-        "    if idx == int(os.environ.get('FAIL_IDX', '-1')):\n"
-        "        assert False, 'injected failure'\n"
+        PEER_CLAIM_BARRIER
+        + f"""\
+@pytest.mark.parametrize('idx', range(6))
+def test_case(idx: int) -> None:
+    wait_for_peer_claim()
+    assert idx != {fail_idx}, 'injected failure'
+"""
     )
     report = tmp_path / "report.json"
     rc = ci_parallel.main(
@@ -128,47 +147,23 @@ def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
             str(report),
             "--",
             "pytest",
+            "--rootdir",
+            str(tmp_path),
             str(suite),
             "-v",
         ]
     )
-    assert rc == 0
     data = json.loads(report.read_text())
+    assert len({task["worker"] for task in data["tasks"]}) >= 2
     assert data["workers"] == 3
     assert len(data["tasks"]) == 6
     assert data["missing"] == []
-    assert all(task["outcome"] == "passed" for task in data["tasks"])
-    assert len({task["worker"] for task in data["tasks"]}) >= 2
-
-    fail_report = tmp_path / "fail_report.json"
-    monkey = pytest.MonkeyPatch()
-    monkey.setenv("FAIL_IDX", "3")
-    try:
-        fail_rc = ci_parallel.main(
-            [
-                "formal",
-                "--workers",
-                "3",
-                "--memory-budget-bytes",
-                "0",
-                "--report-json",
-                str(fail_report),
-                "--",
-                "pytest",
-                str(suite),
-                "-v",
-            ]
-        )
-    finally:
-        monkey.undo()
-    assert fail_rc != 0
-    fail_data = json.loads(fail_report.read_text())
-    outcomes = {
-        task["nodeid"].rsplit("[", 1)[-1][:-1]: task["outcome"]
-        for task in fail_data["tasks"]
+    outcomes = {task["nodeid"]: task["outcome"] for task in data["tasks"]}
+    assert outcomes == {
+        f"{suite.name}::test_case[{idx}]": "failed" if idx == fail_idx else "passed"
+        for idx in range(6)
     }
-    assert outcomes["3"] == "failed"
-    assert sum(v == "passed" for v in outcomes.values()) == 5
+    assert (rc != 0) == (fail_idx >= 0)
 
 
 def test_parallel_commands_runner_isolates_workdirs_and_propagates_status(
@@ -710,26 +705,41 @@ def _peak_overlapping_memory(
     return max_mem, max_overlap
 
 
+def _write_memory_suite(
+    suite: Path, trace: Path, cases: tuple[str, ...], peers: tuple[str, str]
+) -> None:
+    """Measure timed intervals and hold the two backfill cases for each other."""
+    suite.write_text(
+        "import fcntl\nimport json\n"
+        + PEER_CLAIM_BARRIER
+        + f"""\
+@pytest.mark.parametrize('case', {cases!r})
+def test_case(case: str) -> None:
+    t0 = time.monotonic()
+    if case in {peers!r}:
+        wait_for_peer_claim()
+    time.sleep(0.15)
+    t1 = time.monotonic()
+    with open({str(trace)!r}, 'a') as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        f.write(json.dumps([t0, t1, case]) + '\\n')
+        f.flush()
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+"""
+    )
+
+
 def test_formal_memory_scheduler_prevents_heavy_overlap_and_backfills(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Heavy tasks never exceed the budget together while small tasks backfill beside them."""
     trace_file = tmp_path / "intervals.jsonl"
     suite = tmp_path / "test_mem_pack.py"
-    suite.write_text(
-        "import fcntl, json, time, pytest\n"
-        f"TRACE = {str(trace_file)!r}\n\n"
-        "@pytest.mark.parametrize('case', "
-        "['heavy_a', 'heavy_b', 'heavy_c', 'med_a', 'cover_a', 'cover_b'])\n"
-        "def test_case(case: str) -> None:\n"
-        "    t0 = time.monotonic()\n"
-        "    time.sleep(0.18)\n"
-        "    t1 = time.monotonic()\n"
-        "    with open(TRACE, 'a') as f:\n"
-        "        fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
-        "        f.write(json.dumps([t0, t1, case]) + '\\n')\n"
-        "        f.flush()\n"
-        "        fcntl.flock(f.fileno(), fcntl.LOCK_UN)\n"
+    _write_memory_suite(
+        suite,
+        trace_file,
+        ("heavy_a", "heavy_b", "heavy_c", "med_a", "cover_a", "cover_b"),
+        ("heavy_a", "cover_a"),
     )
     # Match pytest's collected node ID format regardless of tmp_path location.
     _, collected, _ = ci_parallel._collect_pytest_nodes(
@@ -793,8 +803,9 @@ def test_formal_memory_scheduler_prevents_heavy_overlap_and_backfills(
             json.loads(line) for line in trace_file.read_text().splitlines()
         )
     ]
-    max_wall_mem, _ = _peak_overlapping_memory(intervals, peaks_by_case)
+    max_wall_mem, max_overlap = _peak_overlapping_memory(intervals, peaks_by_case)
     assert max_wall_mem <= 12_000_000_000
+    assert max_overlap["heavy_a"] == 2
 
 
 def test_formal_memory_scheduler_runs_unrecorded_and_overbudget_tasks_alone(
@@ -803,20 +814,11 @@ def test_formal_memory_scheduler_runs_unrecorded_and_overbudget_tasks_alone(
     """Tasks without memory_peak_bytes or above budget run alone; small recorded tasks overlap."""
     trace_file = tmp_path / "exclusive_intervals.jsonl"
     suite = tmp_path / "test_mem_excl.py"
-    suite.write_text(
-        "import fcntl, json, time, pytest\n"
-        f"TRACE = {str(trace_file)!r}\n\n"
-        "@pytest.mark.parametrize('case', "
-        "['unknown_a', 'unknown_b', 'over_budget', 'small_a', 'small_b'])\n"
-        "def test_case(case: str) -> None:\n"
-        "    t0 = time.monotonic()\n"
-        "    time.sleep(0.15)\n"
-        "    t1 = time.monotonic()\n"
-        "    with open(TRACE, 'a') as f:\n"
-        "        fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
-        "        f.write(json.dumps([t0, t1, case]) + '\\n')\n"
-        "        f.flush()\n"
-        "        fcntl.flock(f.fileno(), fcntl.LOCK_UN)\n"
+    _write_memory_suite(
+        suite,
+        trace_file,
+        ("unknown_a", "unknown_b", "over_budget", "small_a", "small_b"),
+        ("small_a", "small_b"),
     )
     _, collected, _ = ci_parallel._collect_pytest_nodes(
         [str(suite)], dict(ci_parallel.os.environ)
@@ -927,20 +929,11 @@ def test_cocotb_memory_scheduler_prevents_heavy_overlap_and_isolates_unknowns(
     """Cocotb mode enforces --memory-budget-bytes, backfills small benches, and isolates unrecorded tops."""
     trace_file = tmp_path / "cocotb_intervals.jsonl"
     suite = tmp_path / "test_cocotb_mem.py"
-    suite.write_text(
-        "import fcntl, json, time, pytest\n"
-        f"TRACE = {str(trace_file)!r}\n\n"
-        "@pytest.mark.parametrize('case', "
-        "['plat_a', 'cpu_b', 'stale_a', 'small_a', 'unrecorded'])\n"
-        "def test_unit(case: str) -> None:\n"
-        "    t0 = time.monotonic()\n"
-        "    time.sleep(0.15)\n"
-        "    t1 = time.monotonic()\n"
-        "    with open(TRACE, 'a') as f:\n"
-        "        fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
-        "        f.write(json.dumps([t0, t1, case]) + '\\n')\n"
-        "        f.flush()\n"
-        "        fcntl.flock(f.fileno(), fcntl.LOCK_UN)\n"
+    _write_memory_suite(
+        suite,
+        trace_file,
+        ("plat_a", "cpu_b", "stale_a", "small_a", "unrecorded"),
+        ("plat_a", "stale_a"),
     )
     _, collected, _ = ci_parallel._collect_pytest_nodes(
         [str(suite)], dict(ci_parallel.os.environ)
@@ -1013,6 +1006,7 @@ def test_cocotb_memory_scheduler_prevents_heavy_overlap_and_isolates_unknowns(
     ]
     max_wall_mem, max_overlap = _peak_overlapping_memory(intervals, peaks_by_case)
     assert max_wall_mem <= 11_500_000_000
+    assert max_overlap["plat_a"] == 2
     assert max_overlap["unrecorded"] == 1
     assert by_case["plat_a"] in {t["nodeid"] for t in data["tasks"]}
 

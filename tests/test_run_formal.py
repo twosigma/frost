@@ -765,17 +765,18 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_eight_bmc"): 6000,
     ("line_client_link", "line_link1_eight_cover"): 1140,
     ("line_client_link", "line_link1_cover"): 2400,
-    ("load_queue", "bmc"): 1800,
+    ("load_queue", "bmc"): 2520,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2520,
-    ("load_queue", "cover_no_prepare_busy"): 1320,
+    ("load_queue", "bmc_no_prepare_busy_amo"): 1200,
+    ("load_queue", "bmc_no_prepare_busy_queue"): 2400,
+    ("load_queue", "cover_no_prepare_busy"): 1680,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config_amo"): 720,
-    ("load_queue", "bmc_core_config_queue"): 1200,
+    ("load_queue", "bmc_core_config_amo"): 1440,
+    ("load_queue", "bmc_core_config_queue"): 2400,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -1120,8 +1121,10 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A head WFI cannot retire during an early redirect, "
-        "commit recovery, or flush.",
+        "retirement qualification. A held WFI after WFI retirement cannot advance "
+        "the PC. A WFI behind a store can seed during drain. A waiting WFI "
+        "retains its wake across recovery and cannot retire during a redirect "
+        "or flush.",
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
     ),
     FormalTarget(
@@ -1711,8 +1714,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_dma_ingress.sby",
-        "DMA issue order, opaque identities, independent completion, and reset ownership; "
-        "the same for the hart's two- and eight-identity line client.",
+        "DMA and hart line client issue order, opaque identities, independent completion, "
+        "held demands during fatal stop and reset ownership.",
         tasks=(
             "coh_dma_ingress_prove",
             "coh_dma_ingress_cover",
@@ -2267,7 +2270,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "dmmu_ppn_equiv.sby",
-        "Data-MMU full-output induction against the original complete module, "
+        "Data-MMU induction over every original output and the selected IO attribute, "
         "with registered PPN candidates and real load/store address covers",
         tasks=("prove", "cover"),
     ),
@@ -2328,6 +2331,12 @@ FORMAL_TARGETS = [
         "Bundle, station and checkpoint admission match the encoded station types "
         "with local or registered selects, and slot 2 uses no FP source 3",
         tasks=("bmc", "bmc_queued", "bmc_queued_vector"),
+    ),
+    FormalTarget(
+        "dispatch_station_bypass_copies.sby",
+        "All three station bypass valid and tag copies equal the generic requests "
+        "after one clock edge from any initial state",
+        tasks=("prove",),
     ),
     FormalTarget(
         "instr_operand_classifier.sby",
@@ -2621,7 +2630,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "trap_unit.sby",
-        "Trap-unit exception and interrupt handling, the CSR entry enables in "
+        "Trap-unit exceptions, interrupt withdrawal and priority, CSR entry enables in "
         "every state, and the trap value with its pointer-masking transform after "
         "the register",
         tasks=("bmc", "cover", "prove"),
@@ -2721,7 +2730,7 @@ FORMAL_TARGETS = [
         "line_client_link.sby",
         "The hart's line client through its links at zero and one stage against an "
         "abstract home: legal identities, never one already live, C after G, every "
-        "always-taken G and U taken, one response per request",
+        "always-taken G and U taken, one response per request and D held across fatal stop",
         tasks=(
             "line_link0_bmc",
             "line_link0_cover",
@@ -3034,7 +3043,8 @@ FORMAL_TARGETS = [
             "prove_cached_slots",
             "prove_port1_amo",
             "cover_port1_amo",
-            "bmc_no_prepare_busy",
+            "bmc_no_prepare_busy_amo",
+            "bmc_no_prepare_busy_queue",
             "cover_no_prepare_busy",
             "cover_no_prepare_busy_depth14",
             "bmc_probe_launch",
@@ -3076,7 +3086,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "data_mem_request_router.sby",
-        "Memory-router device staging, flush cancellation, and store-drain ordering",
+        "Physical device and PBMT=IO staging, flush cancellation, and store-drain ordering",
         tasks=("bmc", "cover", "bmc_var_uncached", "cover_var_uncached"),
     ),
     FormalTarget(
@@ -4982,7 +4992,8 @@ SBY_TASKS = [
     ),
     (
         "cover_edges_same_combined",
-        "Load staging at capture, acknowledgment and drain of combined same-sector stores.",
+        "Load staging at capture, acknowledgement and drain, with three additional "
+        "covers requiring both stores to merge in one live record.",
     ),
     (
         "cover_edges_other",
@@ -6558,8 +6569,12 @@ SBY_TASKS = [
     ("ring_cover_reg", "Vector FP full destination ring with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
-        "bmc_no_prepare_busy",
-        "Load queue component with busy-port preparation disabled",
+        "bmc_no_prepare_busy_amo",
+        "Load-queue AMO assertions with busy-port preparation disabled",
+    ),
+    (
+        "bmc_no_prepare_busy_queue",
+        "Other load-queue assertions with busy-port preparation disabled",
     ),
     ("cover_no_prepare_busy", "Load queue reachability without busy-port preparation"),
     (
@@ -9165,7 +9180,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
-        "load_queue": ["bmc_core_config_amo", "bmc_core_config_queue"],
+        "load_queue": [
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
+            "bmc_no_prepare_busy_amo",
+            "bmc_no_prepare_busy_queue",
+        ],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
@@ -10992,7 +11012,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv dmmu.sv",
         ),
-        registers=465,
+        registers=466,
         clock="i_clk",
         gold_only_free=220,
         gate_only_free=220,
@@ -11064,7 +11084,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=13,
-        all_points=31826,
+        all_points=31875,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11074,11 +11094,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=306,
+        registers=307,
         clock="i_clk",
         paired_free=475,
         gold_only_free=57,
-        gate_only_free=161,
+        gate_only_free=155,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11087,7 +11107,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=16,
-        all_points=41472,
+        all_points=41523,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11097,11 +11117,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=347,
+        registers=348,
         clock="i_clk",
         paired_free=493,
         gold_only_free=52,
-        gate_only_free=180,
+        gate_only_free=150,
         equiv_free=28,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11110,7 +11130,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=18,
-        all_points=65346,
+        all_points=65397,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11120,11 +11140,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=452,
+        registers=453,
         clock="i_clk",
         paired_free=535,
         gold_only_free=56,
-        gate_only_free=184,
+        gate_only_free=154,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11133,7 +11153,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=18,
-        all_points=65323,
+        all_points=65374,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11143,11 +11163,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=446,
+        registers=447,
         clock="i_clk",
         paired_free=535,
         gold_only_free=56,
-        gate_only_free=184,
+        gate_only_free=154,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -14515,8 +14535,7 @@ def test_opening_holds_commands_to_their_forms(command: str) -> None:
     assert undefined_opening_gaps(commands), command
 
 
-# Configurations SymbiYosys refuses, which the checkout-only reader must
-# refuse too, and well-formed ones it must read as SymbiYosys does.
+# Refusals and examples outside the checkout reader's supported dialect.
 SBY_READER_CORPUS: list[str] = [
     "[tasks]\nbmc\n[options]\n#TODO: fix\nmode bmc\n[script]\nread -formal a.sv\n",
     "[tasks]\nbmc\n[script]\nread -formal a.sv\n#note: here\n",
@@ -14537,30 +14556,42 @@ SBY_READER_CORPUS: list[str] = [
     "[tasks]\nbmc\n[stage x]\n",
     "[options]\nmode bmc\n[tasks]\nbmc\n",
     "--pycode-begin--\noutput('[options]')\n--pycode-end--\n",
-    # Well-formed: the reader must give what SymbiYosys gives.
-    "[tasks]\nbmc\nprove\n[options]\nbmc: mode bmc\nprove: mode prove\n# TODO: x\n"
-    "[script]\nread -formal a.sv\n  #note: indented\nbmc:\nprep -top a\n--\n[files]\na.sv\n",
-    "[options]\nmode bmc\n#TODO: no tasks here\n[script]\nread -formal a.sv\n",
     "[tasks]\nbmc\n[options]\nmode bmc #comment\n[engines]\nsmtbmc\n[script]\n"
     "read -formal a.sv; prep -top a\n[files]\na.sv\n",
 ]
+SBY_READER_SUPPORTED: dict[str, str] = {
+    "spaced_todo_comment": (
+        "[tasks]\nbmc\nprove\n[options]\nbmc: mode bmc\nprove: mode prove\n# TODO: x\n"
+        "[script]\nread -formal a.sv\n  #note: indented\nbmc:\nprep -top a\n--\n[files]\na.sv\n"
+    ),
+    "taskless_todo_comment": (
+        "[options]\nmode bmc\n#TODO: no tasks here\n[script]\nread -formal a.sv\n"
+    ),
+}
 
 
 def test_reader_refuses_what_sby_refuses(tmp_path: Path) -> None:
-    """Refuse each text SymbiYosys refuses, and read the others as it does."""
+    """Check SymbiYosys refusals and require parity on supported fixtures."""
     texts = {f"case{index}": text for index, text in enumerate(SBY_READER_CORPUS)}
+    texts.update(SBY_READER_SUPPORTED)
     outcomes = sby_config.sby_outcomes(texts)
     refused = 0
     for name, text in texts.items():
+        outcome = outcomes[name]
+        supported = name in SBY_READER_SUPPORTED
+        if supported:
+            assert "error" not in outcome, (name, outcome)
         try:
             source = sby_config.read_source(tmp_path / f"{name}.sby", text)
         except sby_config.ConfigError:
+            if supported:
+                raise
             source = None
-        if "error" in outcomes[name]:
+        if "error" in outcome:
             refused += 1
-            assert source is None, (name, text, outcomes[name]["error"])
+            assert source is None, (name, text, outcome["error"])
         elif source is not None:
-            tasks = outcomes[name]["tasks"]
+            tasks = outcome["tasks"]
             assert list(source.tasks) == list(tasks), name
             for task, entry in tasks.items():
                 assert source.task(task) == sby_config.TaskConfig.from_raw(**entry), (
@@ -14568,6 +14599,26 @@ def test_reader_refuses_what_sby_refuses(tmp_path: Path) -> None:
                     task,
                 )
     assert refused == 14
+
+
+@pytest.mark.parametrize("name", SBY_READER_SUPPORTED)
+def test_reader_corpus_reports_supported_fixture_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A ConfigError on either supported fixture fails the parity check."""
+    fixture = SBY_READER_SUPPORTED[name]
+    failure = sby_config.ConfigError(f"{name}: injected reader rejection")
+    read_source = sby_config.read_source
+
+    def reject_fixture(path: Path, text: str) -> sby_config.Source:
+        if text == fixture:
+            raise failure
+        return read_source(path, text)
+
+    monkeypatch.setattr(sby_config, "read_source", reject_fixture)
+    with pytest.raises(sby_config.ConfigError) as raised:
+        test_reader_refuses_what_sby_refuses(tmp_path)
+    assert raised.value is failure
 
 
 def test_generated_sby_corpus_matches_symbiyosys(tmp_path: Path) -> None:
@@ -15305,6 +15356,7 @@ def test_store_home_cover_budgets() -> None:
             assert "chparam -set LINK_STAGES 1 coherence_store_home_formal" in script
         assert "peepopt" not in script
         if timeout == 2400:
+            assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
             assert not any("chformal" in line for line in script)
             assert "abc" not in script
             continue
@@ -15319,7 +15371,7 @@ def test_store_home_cover_budgets() -> None:
             "abc",
             "opt -keepdc -mux_bool -fine",
             "setundef -undriven -anyseq",
-            "select -assert-count 1 t:$check r:FLAVOR=cover %i",
+            "select -assert-count 4 t:$check r:FLAVOR=cover %i",
             "select -assert-count 1 t:$check r:FLAVOR=assume %i",
             "select -clear",
         )
@@ -15355,7 +15407,7 @@ def test_store_home_cover_budgets() -> None:
         assert (stall in script) == ("pressure" in task)
         assert "abc" not in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
-        assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
 
     bounded_tasks = (
         ("bmc_siblings", 240),
@@ -15824,7 +15876,7 @@ def test_rs_payload_twin_assertion_groups(
         "memory_map -keepdc",
         "opt_clean",
         "setundef -zero -init",
-        "select -assert-count 112 t:$check r:FLAVOR=assume %i",
+        "select -assert-count 126 t:$check r:FLAVOR=assume %i",
         "select -assert-count 175 t:$check r:FLAVOR=assert %i",
         "select -set packets c:p_twin_cdb c:p_twin_cdb_2 c:p_twin_commit_comb c:p_twin_commit_comb_2",
         "select -set operands c:p_twin_operand_*",
@@ -15892,8 +15944,8 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "e55ab5e2eff12329b835cae0b1ba3fad16c5f77b003f611d9d614c1fcf8ffe89",
-            "rs_payload_twin_formal.sv": "3dbca0066cb91a138b520d9d668e38e445dc347e7920acc7c2802b9b97ec47a8",
+            "rs_payload_twin.sby": "5e9ff01430f6d350a125d19526dad8c17764ec9affae388811f8feda7a2c2924",
+            "rs_payload_twin_formal.sv": "c0958c255ef55afb18d56a47cc144e7651050bcca4b3e14f2044233e56bcf6c3",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -17106,6 +17158,49 @@ def test_zero_cover_keeps_reset_and_legal_input_profile() -> None:
         )
 
 
+def test_store_boundary_combined_cover() -> None:
+    """Keep the three staging goals and their witnessed counterparts at depth 80."""
+    target = "coherence_store_boundary"
+    task = "cover_edges_same_combined"
+    cfg = formal_task_config(target, task)
+    script = cfg["[script]"]
+    assert "depth 80" in cfg["[options]"]
+    assert "select -assert-count 23 t:$check r:FLAVOR=assert %i" in script
+    assert "select -assert-count 6 t:$check r:FLAVOR=cover %i" in script
+    assert "select -assert-count 2 t:$check r:FLAVOR=assume %i" in script
+    for group in ("stage", "merged"):
+        assert (
+            f"select -assert-count 3 c:p_{group}_* t:$check %i r:FLAVOR=cover %i"
+            in script
+        )
+    assert [line for line in script if line.startswith("chparam ")] == [
+        f"chparam -set {setting} coherence_store_boundary_formal"
+        for setting in ("COVER_BOUNDARIES 1", "SECTOR_CASE 0", "MODE 0")
+    ]
+    # These wires observe the production buffer. A free input or a constant
+    # in their place could manufacture a merge or hide a pop.
+    observations = {
+        "pop": "store_buffer.i_pop",
+        "combined": "store_buffer.o_combined",
+        "next_slot": "store_buffer.next_q",
+        "youngest": "store_buffer.youngest",
+        "head_slot": "store_buffer.o_head",
+        "contributors": "store_buffer.o_contributors",
+        "head_tag": "pending_tag",
+        "head_mask": "pending_mask_q",
+        "head_word": "pending_data_q[63:0]",
+    }
+    assert [line for line in script if line.startswith(("connect ", "cutpoint "))] == [
+        f"connect -nounset -set gen_merge.{probe} l1.{signal}"
+        for probe, signal in observations.items()
+    ]
+    for neighbor in ("cover_edges_same", "cover_edges_other"):
+        other = formal_task_config(target, neighbor)
+        assert "depth 80" in other["[options]"]
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in other["[script]"]
+        assert not any("gen_merge." in line for line in other["[script]"])
+
+
 def test_store_boundary_four_and_intervening_partitions_complete() -> None:
     """Check every four-store issue window and both models' assertion partitions."""
     root = Path(__file__).resolve().parents[1]
@@ -18000,6 +18095,7 @@ def test_composed_grant_history_contracts() -> None:
                 assert source in read.split()
             reads.append(read.replace("-GCOVER_MODE=1", "-GCOVER_MODE=0"))
         assert reads[0] == reads[1]
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in cover["[script]"]
         assert "chformal -assert -remove" not in bounded["[script]"]
         for name in (
             "p_history_grant_keeps_modified",
@@ -18073,7 +18169,7 @@ def test_composed_grant_routes_contract() -> None:
         "select -assert-count 1 c:p_routes_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
         in bounded["[script]"]
     )
-    assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+    assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in cover["[script]"]
 
 
 def test_home_grant_contract_model() -> None:

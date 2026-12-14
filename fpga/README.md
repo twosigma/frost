@@ -15,8 +15,9 @@ These tools run natively on the Linux host, not in Docker. They need Vivado
 
 The FPGA image boots Hello World. By default, the loader rebuilds the
 application, writes its DDR image on a DDR-equipped board, then writes low
-BRAM. It writes only the image ranges and skips empty and single-word DDR
-images. The UART console runs at **115200 baud, 8N1**.
+BRAM. It writes only the image ranges. The loader skips an empty DDR image
+and transfers even a single word when present. The UART console runs at
+**115200 baud, 8N1**.
 
 The X3 block design maps 1 GiB of DDR to the CPU. The build derives
 `FROST_DDR_CAPACITY_LOG2_BYTES=30` from that map and passes it to the RTL
@@ -76,7 +77,7 @@ the CPU starts when the board's image-reset timer expires (see the
 
 | Option | Behavior |
 |--------|----------|
-| `--ddr` | Build the application to run from cached DDR |
+| `--ddr` | Build an eligible application to run from cached DDR. Keep `bootrom` and `ddr_test` in BRAM so the reset entry and DDR scratch addresses stay fixed. |
 | `--debug` | Debug build (`-Og -g3` for C) |
 | `--build-only` | Build without accessing the cable. For single-ELF applications, validate the ELF, build settings and JTAG images and print their build configuration hash. |
 | `--skip-build` | Load the existing build after checking its images and build settings |
@@ -87,10 +88,18 @@ the CPU starts when the board's image-reset timer expires (see the
 
 `--debug` and `--skip-build` apply to single-ELF applications. With
 `--build-only`, composite applications `linux_boot` and `opensbi_smoke`
-skip the single-ELF checks and omit the configuration hash. Rebuild to load
-the current sources. Keep the build files in place until the load finishes
-and debug with the ELF you loaded. The CoreMark-PRO workloads share a build
-directory, so building another one replaces those files.
+skip the single-ELF checks and omit both the configuration hash and
+`FROST_ELF`.
+
+Prebuilt applications using `common.mk` need a DDR capacity in `CFLAGS`
+matching the board. Applications using `standalone_asm.mk` record assembler
+flags instead. The loader still checks their ELF addresses against the
+board's memory map. Even a single initialized DDR word needs a nonempty
+`sw_ddr.txt` and a working DDR master. `--skip-build` does not check whether
+the sources have changed. Rebuild to load the current sources. Keep the
+build files in place until the load finishes and debug with the ELF you
+loaded. The CoreMark-PRO workloads share a build directory, so building
+another one replaces those files.
 
 The compile-time vector-width applications (`vec_crypto_exec_test`,
 `vec_fp_test`, `vec_integer_test`, `vec_source_eew_test`, `vec_state_test`,
@@ -274,7 +283,8 @@ runner reaches `linux_boot`. A mismatch stops the run there. The runner also
 builds the memory error driver (`linux/frost-memerr`) for the pinned kernel and
 installs it in that `usr/local/bin`. After login it loads the driver and
 requires zero memory error counts. On X3 it requires an active ECC reader
-with advancing polls. On VCU118 it expects zero CPU-visible ECC polls because
+with an advancing, unsaturated poll count. A saturated count leaves reader
+liveness unknown. On VCU118 it expects zero CPU-visible ECC polls because
 the controller's ECC registers are accessed through JTAG. The stage runs the
 debugfs scrub self-test and requires its pass line and counters. With
 `patrol_seconds=10`, it requires patrol progress and a full pass within 150
@@ -401,8 +411,9 @@ alias. For example, run
 `./fpga/hw_regression.py --board vcu118 --vector hello_world vec_state_test`.
 Run the CoreMark-PRO sweep directly with
 `./fpga/sweep_coremark_pro.py --board vcu118 -v0 --loader-extra=--vector`.
-The sweep rejects the separate `--loader-extra` argument and value that the
-runner emits for an explicit `--vector` or `--no-vector` on VCU118.
+When the runner starts the sweep on VCU118, it forwards an explicit
+`--vector` or `--no-vector` as a single argument, either
+`--loader-extra=--vector` or `--loader-extra=--no-vector`.
 
 Use `--vlen` to specify the vector width if the record is unavailable. The
 runner checks an explicit width against the recorded VCU118 vector image,
@@ -423,15 +434,23 @@ bitstream at half the standard clock needs
 `--timeout 4200 --linux-timeout 3600` to run every application, benchmark
 workload, and Linux check.
 
+For each UART application and CoreMark-PRO workload, the loader must exit
+successfully within the timeout. Only UART output after the loader prints
+`FROST_LOAD_COMPLETE` counts. The summary shows its `loader_exit` code.
+A negative code identifies the signal that terminated the loader.
+
 Set `FROST_CPU_CLK_HZ` to the build's CPU frequency when overriding the
 board default. The runner checks functional results and reports CoreMark
-and CoreMark-PRO scores. It applies the score thresholds to X3 with its
-standard clock configuration. Any explicit clock override skips the
-thresholds. For CoreMark, the runner requires the selected data set's
+and CoreMark-PRO scores. It applies both score thresholds at the standard
+X3 frequency, whether `FROST_CPU_CLK_HZ` is unset or set to that value.
+For CoreMark, the runner requires the selected data set's
 validation line and CRCs and checks the ten-second minimum using CPU ticks.
 It reports throughput from the performance data set. To qualify a score,
 run both data sets as described in the
 [CoreMark measurement instructions](../sw/apps/coremark/README.md#measuring).
+CoreMark must report exactly one complete positive 64-bit tick count.
+The percentage supplied to `--score-tolerance` must be finite, at least
+zero and less than 100 so the minimum accepted score stays positive.
 
 `ddr_ecc/ddr_ecc_status.py [x3|vcu118]` reads the DDR controller's ECC
 registers. It takes the DDR JTAG window from the selected board's DDR block
@@ -448,15 +467,19 @@ scalar VCU118.
 ## Building
 
 `build/build.py` compiles `hello_world` on X3 or `bootrom` on VCU118 into the
-initial BRAM contents, then
+initial BRAM contents with `MEM_CONFIG=bram` even in a DDR shell, then
 runs Vivado: `synth`, `opt`, `place`, `post_place_physopt`, `route`,
 `post_route_physopt`, `second_route`, and `post_second_route_physopt`, then
 the bitstream. Each step saves a checkpoint, so `--start-at` and
 `--stop-after` can resume or stop at any step; `--start-at bitstream` writes
 a bitstream from an existing `final.dcp`. Resuming keeps the synthesized
-design, so RTL changes need a new synthesis, and a new synthesis or `opt`
-result invalidates the placement. Resumed steps check the metadata files
-saved beside each checkpoint, so copy a build directory as a whole.
+design, so RTL changes need a new synthesis. Replacing a checkpoint removes
+the later checkpoints and their reports from `work/`, including `final.dcp`.
+After a new synthesis, resume at `opt`. Copy a build directory as a whole.
+Resumes verify the saved configuration, checkpoint hashes, Tcl scripts and
+constraints back to synthesis. Rebuild from synthesis if those inputs change
+or the stage records are missing. VCU118 inherits its recorded vector mode,
+width, clock and misalignment policy. Conflicting options stop the build.
 `build.py --help` describes every step, option, and default.
 
 ```bash
@@ -464,10 +487,30 @@ saved beside each checkpoint, so copy a build directory as a whole.
 ./fpga/build/build.py x3 --start-at post_place_physopt  # resume from post_place.dcp
 ```
 
-Setup timing counts as met only with nonnegative WNS and TNS and no failing
-setup endpoints. When `route`, `post_route_physopt`, or `second_route` meets
-it, the build skips to the bitstream. The X3 CPU datapath has no false-path or
-multicycle exceptions.
+The router prefers a design that passes setup, hold and pulse width. Each
+check requires nonnegative worst and total margins and zero failing endpoints.
+A passing route or a passing first physical optimization after routing can
+skip the remaining stages. If routing or bus skew fails after the router
+writes a checkpoint, look in `work_route_*` or `work_second_route_*` for
+diagnostics. The build does not promote that checkpoint to `work/`.
+
+Before writing the image, Vivado reopens the final checkpoint and requires
+the expected part and top module, all three timing checks, complete routing
+and passing bus skew on both boards. X3 also requires the expected clocks,
+internal timing coverage and all expected skew constraints. The X3 CPU
+datapath has no false-path or multicycle exceptions.
+
+The VCU118 constraints do not yet define the JTAG debug clock or constrain
+every endpoint. On VCU118, failures of the clock, internal coverage and
+skew coverage checks produce warnings. These checks will become mandatory
+when the VCU118 constraints define that clock and cover all endpoints.
+
+After argument validation, starting a build, including a partial run, moves
+the previous image and its companion files to `work/previous-*`. These
+directories can include a full checkpoint and remain until you remove them.
+The programmer's default path is populated
+only after fresh reports, any required debug probes, board metadata and a
+`.complete.json` file with the product hashes are ready.
 
 ### Near-critical path report
 
@@ -538,7 +581,8 @@ try four router directives (`Explore`, `AggressiveExplore`,
 `--route-directives` selects any supported router directive list; divided-clock
 X3 defaults to `RuntimeOptimized`, and VCU118 runs one directive per route step
 (`--route-directive` and `--second-route-directive`). `--jobs N` (default 12)
-limits simultaneous Vivado processes. Before optimization or routing,
+limits concurrent workers, including out-of-context IP synthesis runs.
+It does not set the thread count within a worker. Before optimization or routing,
 downstream steps release any temporary locks and one-site pblocks from guided
 placement and strip any incremental reuse history present in an input
 checkpoint.
@@ -566,14 +610,16 @@ final endpoint passes.
 | `FROST_GTY_RX_EQ` | `LPM` | NIC transceiver receive equalizer (`LPM` or `DFE`) |
 
 Promoted reports and checkpoints always use zero added uncertainty. Only
-full-rate builds in the default directory update the utilization table in
-the root README. The build can supply the just-completed stage's report to
-the summary script. When run directly,
-`./fpga/build/extract_timing_and_util_summary.py` searches for the final
-report, then the first route, placement optimization, placement, netlist
-optimization and synthesis reports, in that order. Optimization after
-routing and the second route appear in the standalone summary only if
-promoted to the final report.
+full-rate reference X3 builds in the default directory update the utilization
+table in the root README. The build passes the just-completed stage to the
+summary script. When run directly,
+`./fpga/build/extract_timing_and_util_summary.py` uses the last completed
+stage recorded in `completed_reports.json`. This includes optimization after
+routing and the second route even when the result stays at that stage.
+In both cases, the configuration, checkpoint and report hashes must match
+the record. The standalone script exits successfully if there are no reports
+or record. It exits with an error if it finds reports or a record but cannot
+verify a reference build.
 
 To route a finished phys_opt sweep while the original build keeps going, fork
 it into a new build directory:

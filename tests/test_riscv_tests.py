@@ -17,15 +17,18 @@
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
 Tests report <<PASS>> or <<FAIL>> through UART; no signature comparison is
-needed. Run in the frost image from the repository root, cleaning tests/
-before each invocation:
+needed. Makefile.bench stages local drivers for the warmup and result checks.
+Run in the frost image from the repository root, cleaning tests/ before
+each invocation:
 
     ./scripts/frost.py run make -C tests clean
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ui/add
+    ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64si/dirty --mem-config ddr --env p
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --benchmarks median qsort
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all-benchmarks
+    ./scripts/frost.py run pytest tests/test_riscv_benchmark_checks.py
     ./scripts/frost.py run pytest tests/test_riscv_tests.py -v -m slow
 """
 
@@ -118,12 +121,6 @@ ISA_SKIP_TESTS: dict[str, set[str]] = {
         "breakpoint",  # Requires debug trigger module
         "pmpaddr",  # PMP not implemented on FROST
     },
-    "rv64si": {
-        # Expects the hardware to set the PTE A/D bits; FROST is Svade (A=0 /
-        # D=0 trap and software sets them), so the test's D-bit check cannot
-        # pass.
-        "dirty",
-    },
 }
 
 # Virtual-environment exclusions. Values must be sets, including empty ones.
@@ -145,11 +142,11 @@ ISA_SKIP_TESTS_BRAM: dict[str, set[str]] = {
         # The walker's line port reaches only cached DDR. Low-BRAM page
         # tables are rejected; the ddr tier places the whole image in DDR.
         "icache-alias",
+        # dirty.S maps physical DRAM_BASE (0x80000000) through a superpage.
+        "dirty",
     },
 }
 
-# Benchmarks, keyed by directory name: (description, source_files,
-# needs_double_fp).
 # Wall-clock limits for one simulation, including the model build. A limit is
 # 1.8 times the slowest time seen in CI, so a slow runner still finishes. The
 # job limits in ci.yml sit above these by the setup time.
@@ -157,16 +154,30 @@ SIMULATION_TIMEOUT_SECONDS = 7200
 DEFAULT_BENCHMARK_TIMEOUT_SECONDS = 3600
 BENCHMARK_TIMEOUT_SECONDS = {"mm": 13200}
 
+# Directory -> (description, upstream sources with driver first, double FP).
+# Only Towers uses its upstream driver directly.
 BENCHMARKS = {
-    "median": ("Median filter", ["median_main.c", "median.c"], False),
-    "multiply": ("Software multiply", ["multiply_main.c", "multiply.c"], False),
-    "qsort": ("Quicksort", ["qsort_main.c"], False),
-    "rsort": ("Radix sort", ["rsort.c"], False),
+    "median": (
+        "Median filter with poisoned output",
+        ["median_main.c", "median.c"],
+        False,
+    ),
+    "multiply": (
+        "Software multiply with retirement check",
+        ["multiply_main.c", "multiply.c"],
+        False,
+    ),
+    "qsort": ("Quicksort against read-only data", ["qsort_main.c"], False),
+    "rsort": ("Radix sort against read-only data", ["rsort.c"], False),
     "towers": ("Towers of Hanoi", ["towers_main.c"], False),
-    "vvadd": ("Vector-vector add", ["vvadd_main.c"], False),
-    "dhrystone": ("Dhrystone", ["dhrystone_main.c", "dhrystone.c"], False),
-    "mm": ("Matrix multiply", ["mm_main.c", "mm.c"], True),
-    "spmv": ("Sparse matrix-vector multiply", ["spmv_main.c"], True),
+    "vvadd": ("Vector-vector add with poisoned output", ["vvadd_main.c"], False),
+    "dhrystone": ("Dhrystone final state", ["dhrystone_main.c", "dhrystone.c"], False),
+    "mm": ("Matrix multiply with precomputed bounds", ["mm_main.c", "mm.c"], True),
+    "spmv": (
+        "Sparse matrix-vector multiply with poisoned output",
+        ["spmv_main.c"],
+        True,
+    ),
 }
 
 
@@ -393,9 +404,12 @@ def run_single_isa_test(
 
     # The virtual environment demand-pages every user page through the
     # supervisor kernel (fault, copy, retry), so it needs more cycles.
+    max_cycles = "20000000" if env == "v" else "10000000"
+    if (suite, test_name, mem_config, env) == ("rv64si", "dirty", "ddr", "p"):
+        max_cycles = "10000"
     result = run_simulation(
         simulator,
-        max_cycles="20000000" if env == "v" else "10000000",
+        max_cycles=max_cycles,
         coverage_label=f"riscv_tests_{suite}_{env}_{test_name}",
     )
     if result is None:
@@ -524,7 +538,7 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
         assert all(inventories)
         assert (
             sum(map(len, inventories))
-            == {("bram", "p"): 176, ("ddr", "p"): 179, ("ddr", "v"): 157}[
+            == {("bram", "p"): 176, ("ddr", "p"): 180, ("ddr", "v"): 157}[
                 mem_config, env
             ]
         )

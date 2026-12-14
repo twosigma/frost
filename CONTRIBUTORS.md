@@ -150,3 +150,5 @@
 - Fixed a coherent L1D race in which a stream prefetch could request the upper sector of a `cbo.zero` block while the zero's twin waited, and added the `zero_push_during_prefetch_lookup` regression
 - Hashed the load queue's L0 index, deferred its store writes, and added a post-commit store write buffer
 - Checked the store write buffer and the deferred L0 store write inside the Tomasulo wrapper with a formal harness
+- Gave each reservation station its own registered copy of dispatch done-repair requests and backend recovery hold, with equivalence checks
+- Registered CPU and cluster memory reset copies and per-child leaf registers driven from the synchronized next reset, with formal and simulation reset coverage

@@ -128,10 +128,9 @@ abstract: connect -nomap -set i_fu_complete_6 81'b0
 abstract: connect -nomap -set i_fu_complete_7 81'b0
 abstract: setattr -unset keep */w:* */c:*
 abstract: opt_clean -purge
-# The eight write-buffer assumptions raise the count from 56 to 64.
-# Optimization merges the identical INT issue tag copies and their eight
-# initial-state assumptions, bringing the abstract tasks back to 56.
-abstract: select -assert-count 64 t:$check r:FLAVOR=assume %i
+# The eight write-buffer assumptions raise the count from 63 to 71.
+# Optimization merges eight identical initial-state INT issue tag checks.
+abstract: select -assert-count 71 t:$check r:FLAVOR=assume %i
 prep -top tomasulo_wrapper
 # Map RAMs for both engines. BTOR accepts word-level operations, so only
 # the ABC safety tasks need the gate-level expansion.
@@ -142,17 +141,19 @@ aig: opt -fast -keepdc
 # Keep unused read-mux inputs from non-power-of-two memories free.
 abstract: setundef -undriven -anyseq
 abstract: opt_clean
+# The 63 assumptions include valid and tag equality for each of three
+# station bypass copies, plus equality of the four recovery hold copies.
 bmc: select -assert-count 792 t:$check r:FLAVOR=assert %i
-bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
 wbuf_bmc: select -assert-count 11 t:$check r:FLAVOR=assert %i
-wbuf_bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+wbuf_bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 wbuf_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 drain_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
-drain_bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+drain_bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 drain_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 covers: select -assert-none t:$check r:FLAVOR=assert %i
-covers: select -assert-count 56 t:$check r:FLAVOR=assume %i
+covers: select -assert-count 63 t:$check r:FLAVOR=assume %i
 wbuf_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
 wbuf_cover_l0: select -assert-count 2 t:$check r:FLAVOR=cover %i
 wbuf_cover_drain: select -assert-count 3 t:$check r:FLAVOR=cover %i

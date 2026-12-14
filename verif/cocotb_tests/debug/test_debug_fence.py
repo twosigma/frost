@@ -42,7 +42,7 @@ from cocotb_tests.test_real_program import (
 @cocotb.test()
 @takes_last_edge
 async def test_debug_fence(dut: Any) -> None:
-    """A fence drains both mirror words and invalidates a warm Normal fetch."""
+    """Drain both mirror words in isolated port slots and invalidate a warm fetch."""
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
@@ -60,6 +60,24 @@ async def test_debug_fence(dut: Any) -> None:
     hart = dut.cpu_and_memory_subsystem.cpu.hart
     soc = dut.cpu_and_memory_subsystem.soc
     asynchronous = bool(os.environ.get("FROST_CPU_PERIOD_PS"))
+
+    async def alternate_loader() -> None:
+        # Both words have queued behind the continuous stall. Give the writer
+        # only isolated openings, changing the data RAM row in every gap.
+        await FallingEdge(dut.i_clk_div4)
+        assert not soc.slice_all_done.value
+        dut.i_instr_mem_addr.value = patch + 0x100
+        dut.i_instr_mem_wrdata.value = 0xDEADBEEF
+        dut.i_instr_mem_we.value = 0xF
+        for cycle in range(12):
+            dut.i_instr_mem_en.value = cycle % 2
+            await FallingEdge(dut.i_clk_div4)
+            if soc.slice_all_done.value:
+                dut.i_instr_mem_en.value = 0
+                dut.i_instr_mem_we.value = 0
+                dut._log.info("Both mirrors drained in %d div4 clocks", cycle + 1)
+                return
+        raise AssertionError("Two mirrors failed to drain in six isolated openings")
 
     async def hold_mirror() -> None:
         for _ in range(200000):
@@ -90,9 +108,8 @@ async def test_debug_fence(dut: Any) -> None:
                 waited |= not int(soc.debug_store_done.value)
             else:
                 waited |= bool(int(hart.fence_i_sync_req.value))
-        await FallingEdge(dut.i_clk)
-        dut.i_instr_mem_en.value = 0
         assert waited, "store drain or fence did not wait for the stalled mirror"
+        loader = cocotb.start_soon(alternate_loader())
         for _ in range(10000):
             await RisingEdge(cpu_clock(dut))
             await ReadOnly()
@@ -100,6 +117,7 @@ async def test_debug_fence(dut: Any) -> None:
                 assert int(soc.slice_all_done.value) and not int(
                     soc.slice_req_valid.value
                 )
+                await loader
                 return
         raise AssertionError("fence did not complete after mirror release")
 
