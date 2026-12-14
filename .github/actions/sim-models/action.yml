@@ -12,7 +12,9 @@ runs:
         SELECTION: ${{ inputs.selection }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$(docker image inspect frost-dev:latest --format '{{.Id}}')"
+        image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
+        [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+        export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"
         python3 tests/ci_sim_models.py receive "$SELECTION"
         echo "FROST_SIM_SCOPE=$FROST_SIM_SCOPE" >> "$GITHUB_ENV"
         if [ "$GITHUB_JOB" != test-rvv ]; then

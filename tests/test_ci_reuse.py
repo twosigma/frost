@@ -936,11 +936,14 @@ def test_synthesis_hook_marks_passes_and_skips_them(
     assert run() == "failed"
     result["returncode"] = 0
     result["complete"] = False
-    assert run() == "passed"  # no end-of-script line: no marker
+    assert run() == "failed"  # no end-of-script line
+    monkeypatch.delenv("FROST_REUSE_DIR")
+    assert run() == "failed"
+    monkeypatch.setenv("FROST_REUSE_DIR", str(tmp_path))
     result["complete"] = True
     assert run() == "passed"
     assert run() == "skipped"
-    assert calls["yosys"] == 3
+    assert calls["yosys"] == 4
     # A forced run that fails drops the marker and says so.
     monkeypatch.setenv("FROST_REUSE_FORCE", "true")
     result["returncode"] = 1
@@ -1034,6 +1037,9 @@ def test_plan_skips_the_image_only_when_every_task_is_reusable(
         + "\n2/900 tests collected (898 deselected) in 1.0s\n"
     )
 
+    expected = ci_reuse.parse_collection(collected.read_text())
+    monkeypatch.setenv("FROST_REUSE_EXPECTED_ROSTER", ci_reuse.roster_digest(expected))
+
     def record(status: int = 0) -> None:
         ci_reuse.main(
             [
@@ -1061,6 +1067,18 @@ def test_plan_skips_the_image_only_when_every_task_is_reusable(
     assert plan(root, markers) == "need_image=true"  # one marker missing
     store.record_pass(tasks[1], formal_key(root, tasks[1]), {})
     assert plan(root, markers) == "need_image=false"
+    selection = markers / ci_reuse.RECORD_NAME
+    valid = json.loads(selection.read_text())
+    for damaged in ([], expected[:1], expected * 2, ["unknown"], [None], None):
+        altered = dict(valid, nodes=damaged)
+        if isinstance(damaged, list) and all(isinstance(n, str) for n in damaged):
+            altered["roster"] = ci_reuse.roster_digest([str(node) for node in damaged])
+        selection.write_text(json.dumps(altered))
+        assert plan(root, markers) == "need_image=true"
+    selection.write_text(json.dumps(valid))
+    monkeypatch.delenv("FROST_REUSE_EXPECTED_ROSTER")
+    assert plan(root, markers) == "need_image=true"
+    monkeypatch.setenv("FROST_REUSE_EXPECTED_ROSTER", ci_reuse.roster_digest(expected))
     record(status=2)  # a failed collection removes the record
     assert plan(root, markers) == "need_image=true"
     record()
@@ -1193,3 +1211,43 @@ def test_reuse_off_when_the_count_could_not_be_kept(
     assert sorted(p.name for p in tmp_path.rglob("*")) == sorted(
         p.name for p in [markers, output, *markers.rglob("*")]
     )
+
+
+@pytest.mark.parametrize("lookup", ["return 1", "return 0", "echo nonsense"])
+def test_failed_image_identity_never_exports_a_scope(
+    tmp_path: Path, lookup: str
+) -> None:
+    """Test the workflow shell itself with a failed, empty or malformed lookup."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    steps = [step for job in jobs.values() for step in job.get("steps", [])]
+    action = yaml.safe_load(
+        (ROOT / ".github/actions/sim-models/action.yml").read_text()
+    )
+    scripts = [
+        s["run"]
+        for s in [*steps, *action["runs"]["steps"]]
+        if any(
+            needle in s.get("run", "")
+            for needle in (
+                "ci_reuse.py image-id",
+                "docker image inspect frost-dev:latest",
+            )
+        )
+    ]
+    assert len(scripts) == 6
+    for script in scripts:
+        start = re.search(r"^(?:tools|image)_id=\$\(", script, re.MULTILINE)
+        assert start
+        # Evaluate the assignment and validation, without loading a real archive.
+        lines = script[start.start() :].splitlines()
+        result = subprocess.run(
+            [
+                "bash",
+                "-eu",
+                "-c",
+                f"python3() {{ {lookup}; }}\ndocker() {{ {lookup}; }}\n"
+                + "\n".join(lines[:2]),
+            ],
+            cwd=tmp_path,
+        )
+        assert result.returncode != 0

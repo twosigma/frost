@@ -1,0 +1,5 @@
+{
+  "local-probe-launch-4f8c9daa0": {
+    "description": "Completed serial pytest calls in tests/test_probe_launch_mutations.py on 2026-12-13 in frost:toolchain-linux, merging 4f8c9daa0 with the word-level mutation checks. Durations include staging and witness generation. No result reuse."
+  }
+}

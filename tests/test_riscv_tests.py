@@ -39,6 +39,8 @@ from typing import Any
 
 import pytest
 
+from coverage_report import record_run
+
 import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
 
@@ -208,8 +210,9 @@ def compile_isa_test(
 ) -> bool:
     """Compile a single ISA test, returns True on success."""
     build_env = dict(os.environ)
-    result = subprocess.run(
+    subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -233,8 +236,9 @@ def compile_isa_test(
 
 def compile_benchmark(bench_name: str, mem_config: str = DEFAULT_MEM_CONFIG) -> bool:
     """Compile a single benchmark, returns True on success."""
-    result = subprocess.run(
+    subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -293,7 +297,7 @@ def run_simulation(
             sim_build_dir
         )
         if needs_clean:
-            subprocess.run(["make", "clean"], check=False)
+            subprocess.run(["make", "clean"], check=True)
 
         for mem_name in ("sw.mem", "sw64.mem"):
             mem_path = Path(mem_name)
@@ -315,6 +319,7 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
+        record_run(env)
         result = run_in_process_group(["bash", "-c", cmd], env=env, timeout=timeout)
 
         if simulator == "verilator" and result.returncode == 0:
@@ -498,6 +503,7 @@ def run_benchmark_tests(
         ("ddr", "p", set(ISA_TEST_SUITES)),
         ("ddr", "v", set(V_ENV_SUITES)),
     ),
+    ids=["bram-p", "ddr-p", "ddr-v"],
 )
 def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) -> None:
     """Every supported ISA suite reaches CI in each applicable tier and env."""
@@ -513,6 +519,15 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
     ]
     assert len(selected) == len(set(selected))
     assert set(selected) == expected
+    if ISA_DIR.is_dir():
+        inventories = [discover_isa_tests(suite, mem_config, env) for suite in selected]
+        assert all(inventories)
+        assert (
+            sum(map(len, inventories))
+            == {("bram", "p"): 176, ("ddr", "p"): 179, ("ddr", "v"): 157}[
+                mem_config, env
+            ]
+        )
 
 
 @pytest.mark.cocotb
@@ -722,10 +737,18 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
         if error:
             print(error)
             return 1
+        if sorted(r.test_name for r in all_results if r.status == "PASS") != sorted(
+            bench_names
+        ):
+            print(f"Error: expected one pass per benchmark in {bench_names}")
+            return 1
         return 1 if n_fail > 0 else 0
 
     # ISA test suite mode
-    suites = list(ISA_TEST_SUITES.keys()) if args.all else args.suites
+    if args.all:
+        suites = [s for s in ISA_TEST_SUITES if args.env != "v" or s in V_ENV_SUITES]
+    else:
+        suites = args.suites
 
     for suite in suites:
         if suite not in ISA_TEST_SUITES:
@@ -746,6 +769,9 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
             mem_config=args.mem_config,
             env=args.env,
         )
+        if not any(r.status != "SKIP" for r in results):
+            print(f"Error: no riscv-tests test ran for suite {suite}")
+            return 1
         all_results.extend(results)
 
     # Summary

@@ -129,8 +129,10 @@ These events take clock-OK down:
 
 The NIC then starts a new reset generation in those domains and disables
 those directions, as for any lost MAC clock. So while no link partner is
-present, RX READY drops about once a second and the NIC disables receive;
-the Linux driver enables it again when the carrier returns.
+present, RX READY drops about once a second and the NIC disables receive.
+The Linux driver [checks for disabled directions](../../../../linux/frost-net10g/README.md#recovery-after-a-mac-restart)
+periodically and on LINK events, so RX can resume once READY and configuration
+replay allow it, even without a carrier change.
 
 PHY registers on the X3:
 
