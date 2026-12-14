@@ -221,6 +221,16 @@ def test_required_jobs_and_slow_owners() -> None:
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 
 
+def test_benchmark_checks_are_required() -> None:
+    """Require every collected Spike benchmark check in the dependencies job."""
+    path = "tests/test_riscv_benchmark_checks.py"
+    status, collected, output = _collect_pytest_nodes([path], os.environ.copy())
+    assert status == 0, output
+    assert Counter(
+        node for node in GROUPS["dependencies"] if node.startswith(f"{path}::")
+    ) == Counter(collected)
+
+
 @pytest.mark.parametrize(
     "outcome", ["pass", "fail", "skipped", "cancelled", "todo", "empty"]
 )

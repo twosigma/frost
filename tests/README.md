@@ -1490,14 +1490,19 @@ no kernel and each test in the mode its RVTEST macro selects (user mode for
 supervisor in `sw/apps/riscv_tests/env_v/`. The virtual environment needs DDR,
 and it sets page-table A and D bits from page faults (Svade).
 
-`ISA_SKIP_TESTS` leaves out tests for behavior FROST does not implement:
-debug triggers (`breakpoint`), PMP (`pmpaddr`), and hardware A/D updates
-(`dirty`). In BRAM, `ISA_SKIP_TESTS_BRAM` also leaves out `fence_i` and
-`icache-alias`, which need DDR for instruction storage or page tables, and
-`ma_data`: misaligned accesses are performed in hardware only in cached DDR,
-and low BRAM raises the address-misaligned exception. In DDR, `ma_data` runs
-in both environments; under `--env v` its accesses cross demand-paged Sv39
-pages.
+`ISA_SKIP_TESTS` leaves out `breakpoint`, which needs debug triggers, and
+`pmpaddr`, which needs PMP. In BRAM, `ISA_SKIP_TESTS_BRAM` also leaves out
+`fence_i`, `icache-alias`, and `dirty`, which need DDR for instruction storage
+or page tables. It leaves out `ma_data` because low BRAM raises the
+address-misaligned exception. In DDR, `ma_data` runs in both environments.
+Under `--env v` its accesses cross demand-paged Sv39 pages.
+
+The DDR physical suite includes `rv64si/dirty`. The image links at the
+pinned test's `DRAM_BASE` of `0x80000000`. The harness requires the store
+faults with SUM clear, with D clear, and with the malformed superpage. The
+pinned handler sets D in software, executes `SFENCE.VMA`, and retries the
+second store before testing the malformed superpage. To run it individually,
+use `--test rv64si/dirty --mem-config ddr --env p`.
 
 The `vec_order_test_v128`, `vec_order_test_v256`, and `vec_order_test_v512`
 programs check vector stores before instruction fetch, page walks, and the
@@ -3346,12 +3351,26 @@ answered. Where a stage's induction base case is too short to reach the bug
 (the home stages for the first bug, which fails at step 3; every stage for the
 second, which fails at step 8), the case runs that stage's own premises and
 targets as a bounded check deep enough to reach it.
-The standalone `aplic_msi_mutations.py` diagnostic
-checks the baseline and isolated mutants with both cocotb and formal.
 Tests that relocate a checkout proof use `sby_config.stage_proof` to copy the
 proof's `[files]` inputs in checkout-relative layout before applying edits.
 This includes files read by nested Yosys scripts. Inline `[file]` sections
 travel with the proof.
+
+On a regular manual CI run, select `aplic_msi_mutations` to add one job
+per [APLIC MSI fault](../hw/rtl/peripherals/aplic/README.md#verification).
+CI runs all five faults (`supervisor_shift`, `retire_at_accept`,
+`unlocked_writes`, `generator_ie` and `fixed_priority`). Run one locally with
+`./scripts/frost.py run python3 tests/aplic_msi_mutations.py --fault supervisor_shift`
+or omit `--fault` to run all five serially.
+
+Each job stages the runners, fixtures, bench and proof under `sim_build/`.
+The unmodified `aplic_msi` bench and `aplic:msi_prove` must pass before
+the runner plants the fault in a separate copy. The directed cocotb test
+must fail its expected assertion and `aplic:msi_bmc` must report a
+counterexample at the corresponding RTL assertion. For `retire_at_accept`,
+a second bounded check omits the pending transition assertion in a fresh
+copy and requires a counterexample at the conservation assertion.
+CI saves the logs and XML reports for each fault.
 
 `formal_selection.py` lists exact pytest node IDs for the workflow's
 **Other tasks** shard. Pass one or more repository paths to select cases that
@@ -3802,11 +3821,13 @@ at each width. The `controls` group sets
 `FROST_RVV_TESTS_RTL=1` to check native parity, corrupt data and modified
 RTL. The `dependencies` group fetches CoreMark-PRO, the architecture suite
 and riscv-tests including its environment. It checks the release/debug
-rebuild, image bytes and bounds, references and source inventories. The
-Linux producer runs the `kernel` group on the actual Debian kernel. Each
-named pytest ID needs an executed pass. The `bridge` job requires every
-collected Linux serial test to pass. It also requires a nonempty Node
-suite with zero failures, skips, cancellations or TODOs.
+rebuild, image bytes and bounds, references and source inventories. It also
+runs all 17 [benchmark fault-injection cases](test_riscv_benchmark_checks.py)
+on Spike. Each case requires the original driver to pass and the driver
+with an injected fault to fail. The Linux producer runs the `kernel` group
+on the actual Debian kernel. Each named pytest ID needs an executed pass.
+The `bridge` job requires every collected Linux serial test to pass. It also
+requires a nonempty Node suite with zero failures, skips, cancellations or TODOs.
 
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
 key, including local performance experiments, intermediate apertures,

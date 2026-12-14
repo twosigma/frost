@@ -65,6 +65,28 @@ GROUPS = {
             f"tests/test_riscv_tests.py::test_riscv_tests_ci_coverage[{tier}]"
             for tier in ("bram-p", "ddr-p", "ddr-v")
         ),
+        *(
+            f"tests/test_riscv_benchmark_checks.py::test_benchmark_rejects_corruption[{case}]"
+            for case in (
+                "dhrystone-Int_Glob++;",
+                "dhrystone-Arr_1_Glob[38]++;",
+                "dhrystone-Arr_2_Glob[8][7]++;",
+                "dhrystone-Ptr_Glob->Ptr_Comp = Ptr_Glob;",
+                "dhrystone-Next_Ptr_Glob->variant.var_1.Str_Comp[29]++;",
+                "dhrystone-Str_1_Loc[30] = '!';",
+                "dhrystone-Int_2_Loc++;",
+                "qsort-qsort",
+                "rsort-rsort",
+                "median-untouched",
+                "multiply-untouched",
+                "multiply-miss first product",
+                "multiply-stuck instret",
+                "vvadd-untouched",
+                "spmv-untouched",
+                "mm-nan",
+                "mm-zero matrix",
+            )
+        ),
     ],
     "kernel": [
         "tests/test_hw_regression_linux_stage.py::test_the_banner_of_the_pinned_kernel_reads_as_the_pin",
