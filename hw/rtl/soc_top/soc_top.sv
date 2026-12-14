@@ -302,6 +302,11 @@ module soc_top #(
     input logic [63:0] i_ext_axil_rdata = '0,
     input logic [1:0] i_ext_axil_rresp = '0,
     output logic o_cpu_rst,
+    // o_cpu_rst one core-clock edge ahead: it rises with o_cpu_rst (or one
+    // edge earlier on the common clock) and falls one edge earlier. cpu_top
+    // loads it into the reset copies placed beside their loads, so each copy
+    // follows o_cpu_rst on every edge.
+    output logic o_cpu_rst_next,
     output logic o_cpu_axi_rst,
     output riscv_pkg::interrupt_t o_cpu_interrupts,
     output logic [NUM_HARTS-1:0] o_cpu_msi_valid,
@@ -399,29 +404,37 @@ module soc_top #(
   // Each domain's reset is built here from the requests that cover it.
   wire  fabric_reset_request = (USE_BEHAVIORAL_DDR != 0) ? i_rst : i_ddr_axi_rst;
   if (ASYNC_CPU_CLOCK) begin : gen_clock_resets
-    logic core_reset_cpu;
     cdc_reset_pair fabric_reset (
-        .i_arst (fabric_reset_request),
+        .i_arst(fabric_reset_request),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(soc_axi_rst),
-        .o_b_rst(o_cpu_axi_rst)
+        .o_b_rst(o_cpu_axi_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
+    // Include the fabric's paired CPU reset in the request so it holds
+    // CPU owners throughout transport reset, even if the clocks stop.
+    // One core-clock chain now drives both the DMA bridge reset and the
+    // preceding tap that asynchronously sets the distributed CPU leaves.
     cdc_reset_pair core_reset (
-        .i_arst (i_rst || dbg_ndmreset || sysreset_q || fabric_reset_request),
+        .i_arst(i_rst || dbg_ndmreset || sysreset_q || o_cpu_axi_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(reset_request_soc),
-        .o_b_rst(core_reset_cpu)
+        .o_b_rst(o_cpu_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next(o_cpu_rst_next)
     );
     cdc_reset_pair debug_reset (
-        .i_arst (i_rst),
+        .i_arst(i_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(debug_soc_rst),
-        .o_b_rst(debug_cpu_rst)
+        .o_b_rst(debug_cpu_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
-    assign o_cpu_rst = core_reset_cpu || o_cpu_axi_rst;
   end else begin : gen_common_clock_resets
     assign soc_axi_rst = fabric_reset_request;
     assign o_cpu_axi_rst = soc_axi_rst;
@@ -913,7 +926,10 @@ module soc_top #(
   end else begin : gen_soc_cpu_reset_common
     // Assert with the DMA bridge and keep the ingress in reset for the
     // following edge, even when the core request lasts only one cycle.
-    always_ff @(posedge i_clk) soc_cpu_rst <= rst_core_next || rst_core;
+    // o_cpu_rst_next is this register's input; cpu_top's reset copies load it
+    // too, so the hart and the ingress enter reset with the DMA bridge.
+    assign o_cpu_rst_next = rst_core_next || rst_core;
+    always_ff @(posedge i_clk) soc_cpu_rst <= o_cpu_rst_next;
   end
   if (ASYNC_CPU_CLOCK) begin : gen_cpu_controls
     cdc_sync #(
@@ -1017,14 +1033,16 @@ module soc_top #(
         .o_sync (power_on_rst_core)
     );
     cdc_reset_sync u_power_on_div4 (
-        .i_clk (i_clk_div4),
+        .i_clk(i_clk_div4),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_div4)
+        .o_rst(power_on_rst_div4),
+        .o_rst_next()
     );
     cdc_reset_sync u_power_on_tck (
-        .i_clk (dtm_tck),
+        .i_clk(dtm_tck),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_tck)
+        .o_rst(power_on_rst_tck),
+        .o_rst_next()
     );
   end else begin : gen_no_power_on_reset
     assign power_on_rst_core = 1'b0;
