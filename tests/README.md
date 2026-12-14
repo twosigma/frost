@@ -1286,8 +1286,10 @@ This mode checks descriptor replenishment and error reporting; its printed rates
 are not performance measurements. CI selects it in the NIC stress shard.
 `test_frost_net10g_driver.py` checks packaging and the descriptor ABI, and compiles selected
 driver helpers against C fixtures for DMA teardown, reconfiguration, GSO fallback,
-RX fragment sizes, copybreak boundaries and sync ordering. It does not replace executing
-the kernel driver or checking the kernel's page-pool reference counting.
+RX fragment sizes, copybreak boundaries and sync ordering. Its register model
+replays READY loss on both ports and descriptor layouts, including steady carrier,
+LINK changes, delayed RX configuration acknowledgement and close during retry.
+Kernel execution and page-pool reference counting need separate testing.
 
 ### Compliance and torture runners
 
