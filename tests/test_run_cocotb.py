@@ -2733,7 +2733,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_progbuf_btb",
         hdl_toplevel_module="frost",
         app_name="debug_target",
-        description="A program-buffer branch rewritten as an addi does not follow its BTB entry",
+        description=(
+            "Program-buffer branch rewrites with a delayed instruction fill and "
+            "a simultaneous slice write run each replacement once"
+        ),
+        verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
+    ),
+    "debug_progbuf": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_progbuf",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        description=(
+            "Abstract register transfers and autoexec, program-buffer breaks and "
+            "exceptions, Debug Mode WFI, virtual memory, and device ordering"
+        ),
+        verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
     "debug_openocd_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_openocd",

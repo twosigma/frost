@@ -41,8 +41,8 @@ from coverage_report import HEADER, ci_coverage_files, main, report as run_repor
 from test_rvv_ci import job_condition
 from vector_string_shards import STRING_CI_NAMES
 
-EXPECTED_COVERAGE_JOBS = 39
-EXPECTED_TOGGLE_JOBS = 40
+EXPECTED_COVERAGE_JOBS = 40
+EXPECTED_TOGGLE_JOBS = 41
 
 
 @pytest.mark.parametrize("toggle", (False, True))
@@ -236,7 +236,7 @@ def test_cocotb_matrix_output(tmp_path: Path, toggle: bool) -> None:
     matrix = job_matrix(coverage_only=toggle)
     assert json.loads(data) == matrix
     assert len(matrix["include"]) == (
-        EXPECTED_TOGGLE_JOBS if toggle else 94 + len(STRING_CI_NAMES)
+        EXPECTED_TOGGLE_JOBS if toggle else 96 + len(STRING_CI_NAMES)
     )
 
 
