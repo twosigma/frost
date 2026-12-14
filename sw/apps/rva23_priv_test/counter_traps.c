@@ -89,6 +89,17 @@ static void overflow_state(void)
     *out++ = csr_read(mip) & LCOFIP;
 }
 
+static void deliver_overflow(void)
+{
+    /* Exclude the S handler's branches from the measured loop. */
+    csr_write(mcountinhibit, 1ul << 3);
+    csr_write(mie, LCOFIP);
+    run(S | SIE, resume, 0x40);
+    csr_write(mie, 0ul);
+    overflow_state();
+    csr_write(mcountinhibit, 0ul);
+}
+
 static void overflow(void)
 {
     csr_write(mideleg, LCOFIP);
@@ -102,19 +113,22 @@ static void overflow(void)
         run(mode ? S : U, counted, 7); /* wraps on the last branch */
         overflow_state();
 
-        /* Freeze before entering the handler. The S clear must leave OF
-         * set, and another wrap cannot raise LCOFIP until OF is cleared. */
-        csr_write(mcountinhibit, 1ul << 3);
-        csr_write(mie, LCOFIP);
-        run(S | SIE, resume, 0x40);
-        csr_write(mie, 0ul);
-        overflow_state();
+        /* Clear pending first. Another wrap with OF set must stay quiet. */
+        deliver_overflow();
         csr_write(mhpmcounter3, -7ul);
-        csr_write(mcountinhibit, 0ul);
         run(mode ? S : U, counted, 7);
         overflow_state();
         csr_write(mhpmevent3, event);
         overflow_state();
+
+        /* After rearming, clear OF first. The new request must still
+         * reach S, now with scountovf already clear on entry. */
+        csr_write(mhpmcounter3, -7ul);
+        run(mode ? S : U, counted, 7);
+        overflow_state();
+        csr_write(mhpmevent3, event);
+        overflow_state();
+        deliver_overflow();
     }
     csr_write(mhpmevent3, 0ul);
     csr_write(mideleg, 0ul);

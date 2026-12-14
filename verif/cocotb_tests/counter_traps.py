@@ -78,15 +78,16 @@ def _supervisor(base: int, cause: int, pc: int, tval: int, status: int) -> Field
     return dict(entry=base, scause=cause, sepc=pc, stval=tval, sstatus=status)
 
 
-def _interrupt(base: int, vector: int, number: int, pc: int, pending: int) -> Fields:
+def _interrupt(
+    base: int, vector: int, number: int, pc: int, pending: int, *, scountovf: int = 0
+) -> Fields:
     target = base + (4 * number if vector else 0)
     # From S with SIE set, entry sets SPP and SPIE while clearing SIE.
     obs = _supervisor(target, IRQ | number, pc, 0, 0x120)
-    shadow = 8 if number == 13 else 0
-    obs.update(sip=pending, sie=0x2000 if number == 13 else 0x220, scountovf=shadow)
+    obs.update(sip=pending, sie=0x2000 if number == 13 else 0x220, scountovf=scountovf)
     if number == 9:
         obs["stopei"] = 0x000B000B
-    obs.update(sip_after=pending & ~(1 << number), scountovf_after=shadow)
+    obs.update(sip_after=pending & ~(1 << number), scountovf_after=scountovf)
     return {f"irq{number}.{key}": value for key, value in obs.items()}
 
 
@@ -124,6 +125,18 @@ def _events(pc: dict[str, int]) -> Iterator[Body]:
                 mip=0x2000 if pending else 0,
             )
 
+        def delivery(overflow: bool) -> Fields:
+            obs = _interrupt(
+                pc["vectors"],
+                0,
+                13,
+                pc["resume"],
+                0x2000,
+                scountovf=8 if overflow else 0,
+            )
+            obs.update(_machine(S, pc["resume"] + 4, 0x41, status=0x22))
+            return obs | state(0, overflow, False)
+
         prefix = "S only" if mode else "U only"
         yield Body(
             "Sscofpmf",
@@ -131,12 +144,14 @@ def _events(pc: dict[str, int]) -> Iterator[Body]:
             counted(1 - mode) | state(MAX - 6, False, False),
         )
         yield Body("Sscofpmf", prefix + " wrap", counted(mode) | state(0, True, True))
-        obs = _interrupt(pc["vectors"], 0, 13, pc["resume"], 0x2000)
-        obs.update(_machine(S, pc["resume"] + 4, 0x41, status=0x22))
-        yield Body("Sscofpmf", prefix + " S clear", obs | state(0, True, False))
+        yield Body("Sscofpmf", prefix + " S clear", delivery(True))
         obs = counted(mode) | state(0, True, False)
         obs.update({"rearm." + k: v for k, v in state(0, False, False).items()})
         yield Body("Sscofpmf", prefix + " sticky OF", obs)
+        obs = counted(mode) | state(0, True, True)
+        obs.update({"clear_of." + k: v for k, v in state(0, False, True).items()})
+        yield Body("Sscofpmf", prefix + " rearmed wrap", obs)
+        yield Body("Sscofpmf", prefix + " pending without OF", delivery(False))
 
 
 def _gates(pc: dict[str, int]) -> Iterator[Body]:

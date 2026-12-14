@@ -669,7 +669,7 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     evidence = {e["name"]: e["tests"]["existing"] for e in target["extensions"]}
     counts = {
         "Zihpm": 4,
-        "Sscofpmf": 8,
+        "Sscofpmf": 12,
         "Sscounterenw": 11 * 4 * 3,
         "Ss1p13": 8,
         "Sstvecd": 4,

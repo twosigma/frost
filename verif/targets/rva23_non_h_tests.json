@@ -191,7 +191,7 @@
     "counting": "One body per MRET into S or U ending in an M trap. A body can exercise several properties. Count each once under its primary property. The host requires the full signature, including misa.V and vlenb=32.",
     "body_counts": {
       "Zihpm": 4,
-      "Sscofpmf": 8,
+      "Sscofpmf": 12,
       "Sscounterenw": 132,
       "Ss1p13": 8,
       "Sstvecd": 4,
@@ -200,7 +200,7 @@
     },
     "expected_outcomes": {
       "Zihpm": "Seven branches and 15 retired instructions in S. The same U loop retires seven instructions with zero, three and zero branches counted when deselected, enabled and inhibited. The inhibited cycle event retains 0x99.",
-      "Sscofpmf": "S-only and U-only branch overflows set OF and LCOFIP. S clears pending with OF still set. A second wrap stays quiet until software rearms OF.",
+      "Sscofpmf": "S-only and U-only branch overflows set OF and LCOFIP. S clears pending with OF still set. A second wrap stays quiet. After software rearms the counter, a third wrap raises a fresh request that still reaches S when M clears OF first.",
       "Sscounterenw": "CY, TM, IR and HPM3 through HPM10 with both gates independently selecting the tested or adjacent bit. Compare S writes, S/U values or illegal instruction cause, PC and encoding, and restored enables.",
       "Ss1p13": "Machine breakpoint controls, masked, denied and timed WFI. Delegated peer cases check SPP, SPIE, SIE and the return privilege.",
       "Sstvecd": "The link from the actual dispatch slot must name BASE for S/U breakpoints. The simultaneous SEI and STI cases under Sstc also require BASE in Direct and BASE+36 then BASE+20 in Vectored.",
