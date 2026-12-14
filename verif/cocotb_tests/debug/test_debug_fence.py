@@ -480,9 +480,7 @@ async def _run_mirror_pressure(
             if int(soc.mirror_overflow.value):
                 overflow_addrs.append(int(soc.mirror_now_addr.value))
                 if int(soc.dbg_bram_store.value):
-                    overflow_store_addrs.append(
-                        int(soc.dbg_bram_store_addr.value) & ~7
-                    )
+                    overflow_store_addrs.append(int(soc.dbg_bram_store_addr.value) & ~7)
             if (
                 int(soc.o_imem_sync_done.value)
                 and int(hart.fence_i_sync_req.value)
@@ -529,7 +527,9 @@ async def _run_mirror_pressure(
             if _mirror_write_seen(dut, soc):
                 addr = int(soc.prog_port_addr.value)
                 if addr in (pair, pair + 4):
-                    pair_imem_writes.append((cycle, addr, int(soc.prog_port_data.value)))
+                    pair_imem_writes.append(
+                        (cycle, addr, int(soc.prog_port_data.value))
+                    )
 
     mon_soc = cocotb.start_soon(monitor_soc())
     mon_imem = cocotb.start_soon(monitor_imem())
@@ -711,7 +711,9 @@ async def test_fence_i_debug_mirror_pressure(dut: Any) -> None:
         and forced["pair_overflow_refused"]
         and not forced["pair_imem_writes"]
         and forced["sync_done_cycle"] is not None
-        and forced["sync_done_cycle"] <= forced["fence_done_cycle"] < forced["repark_cycle"]
+        and forced["sync_done_cycle"]
+        <= forced["fence_done_cycle"]
+        < forced["repark_cycle"]
         and forced["cmderr_cycle"] is not None
         and forced["cmderr_cycle"] >= forced["repark_cycle"]
     ):
