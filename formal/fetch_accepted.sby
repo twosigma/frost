@@ -1,7 +1,13 @@
 [tasks]
 fetch_accepted_fetch_error_ownership_base_cover cover error
+fetch_accepted_fetch_error_ownership_direct_cover cover error errdirect
 fetch_accepted_fetch_shadow_capture_base_cover cover shadow
+fetch_accepted_fetch_shadow_capture_victim0_cover cover shadow zero
+fetch_accepted_fetch_shadow_capture_victim1_cover cover shadow one
+fetch_accepted_fetch_shadow_capture_direct_cover cover direct
 fetch_accepted_fetch_shadow_capture_pair_cover cover pair paircached
+fetch_accepted_fetch_shadow_capture_pair_direct_cover cover pair pairdirect
+fetch_accepted_fetch_shadow_capture_pair_uncached_cover cover pair pairuncached
 
 [options]
 cover: mode cover
@@ -16,16 +22,27 @@ read -sv riscv_pkg.sv imem_predecode_line.sv
 verilog_defines -D FETCH_ACCEPTED
 error: read_verilog -formal -D SYNTHESIS -D FETCH_ERROR_OWNERSHIP_PROOF -sv fetch_provider.sv
 error: chparam -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
+errdirect: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 fetch_provider
 shadow: read_verilog -formal -D SYNTHESIS -D FETCH_SHADOW_CAPTURE_PROOF -sv fetch_provider.sv
+direct: read_verilog -formal -D SYNTHESIS -D FETCH_DIRECT_CAPTURE_PROOF -sv fetch_provider.sv
+direct: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
+zero: chparam -set VICTIM_LINES 0 fetch_provider
+one: chparam -set VICTIM_LINES 1 fetch_provider
 pair: read_verilog -formal -D SYNTHESIS -D FETCH_PAIR_PROOF -sv fetch_provider.sv
 pair: chparam -set VICTIM_LINES 2 -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
+pairdirect: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 fetch_provider
+pairuncached: chparam -set CACHED_PROVIDER 0 -set LINE_BYTES 8 -set LINE_ID_BITS 1 -set VICTIM_LINES 0 fetch_provider
 hierarchy -top fetch_provider
 ~error: setattr -unset keep
 script free_undefined.ys
 prep -top fetch_provider
 error: select -assert-min 28 t:$check r:FLAVOR=assert %i
+errdirect: select -assert-min 44 t:$check r:FLAVOR=assert %i
 shadow: select -assert-min 25 t:$check r:FLAVOR=assert %i
+direct: select -assert-min 36 t:$check r:FLAVOR=assert %i
 paircached: select -assert-min 29 t:$check r:FLAVOR=assert %i
+pairdirect: select -assert-min 35 t:$check r:FLAVOR=assert %i
+pairuncached: select -assert-min 29 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 
 [files]

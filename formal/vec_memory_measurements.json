@@ -697,8 +697,7 @@
     {
       "target": "vec_csr_ring",
       "task": "fp_ring_cover",
-      "seconds": 40,
-      "rerun_seconds": 40
+      "seconds": 40
     }
   ],
   "mutations": [

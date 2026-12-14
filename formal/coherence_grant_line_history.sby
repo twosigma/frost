@@ -1,0 +1,58 @@
+[tasks]
+line_scalar_cover line64 witness
+
+[options]
+witness: mode cover
+depth 160
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
+read -formal -sv coherence_request_endpoint.sv
+read -sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
+read -formal -sv -D STREAM_UNBOUNDED_PROOF -D LOCAL_ATOMIC_PROOF -D READ_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF -D GRANT_OWNER_PROOF -D GRANT_LINE_PROOF -D GRANT_LINE_HISTORY coherence_read_payload.sv coherence_l1d.sv
+read -sv -D GRANT_OWNER_PROOF -D SNAPSHOT_OWNER_PROOF coherence_store_buffer.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+# Stream prefetching, cbo.zero writes and full-line stores together, with
+# eight request endpoints. Every input, including i_write_zero, i_write_more
+# and i_next_same, stays free under the interface assumptions.
+line64: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d
+hierarchy -top coherence_l1d
+script free_undefined.ys
+prep -flatten -top coherence_l1d
+select -assert-min 162 t:$check r:FLAVOR=assert %i
+select -assert-count 1 c:p39_pf_image t:$check %i r:FLAVOR=assert %i
+line_scalar_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_scalar_* %d
+line_scalar_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -keepdc
+setundef -anyseq
+opt_clean -purge
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+coherence_l1d_grant_schedule.svh
+coherence_l1d_grant_properties.svh
+coherence_l1d_line_properties.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys

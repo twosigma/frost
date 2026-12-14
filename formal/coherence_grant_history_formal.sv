@@ -64,7 +64,7 @@ module coherence_grant_history_formal #(
   // Under the one-way, 512-byte home's L2 set hash (bits 9, 10, 11 XOR into
   // 8, 7, 6; bits 9-12 into 8-5 for 32-byte lines), keep Warm's sets apart
   // from Head, Spacer and Pair, keep Pair at Head + 128 in one 4 KiB page, and
-  // fold Spacer (Head ^ 0x480) onto Head's hashed set, apart from Pair's.
+  // fold Spacer onto Head's set with XOR 0x480 (0x840 for the alternate sets).
   localparam logic [31:0] Warm   = 32'h80000000;
 
 `ifdef GRANT_ALTERNATE_SETS
@@ -825,8 +825,15 @@ module coherence_grant_history_formal #(
         if ((HISTORY == 1 || HISTORY == 2 || HISTORY == 6) && (cluster.hart.operation_q == OpTwin ||
             (cluster.hart.operation_q == OpGrant && cluster.hart.selected_grant_store))) begin
 `ifdef GRANT_TIMING
+`ifdef GRANT_PENDING_FREEZE
+          // A full lower-sector replacement can write on the victim freeze
+          // edge. The original history still asks for the later Update edge.
+          c38_zero_lo_freeze: cover (last38 && !upper38 && freeze38 &&
+              cluster.hart.operation_q == OpGrant);
+`else
           c38_zero_lo: cover (last38 && upper38 == 0 && normal38 &&
               cluster.hart.operation_q == OpGrant);
+`endif
           if (ProbeRace)
             for (int skew = 0; skew < 3; skew++)
               cover (last38 && upper38 == 0 && normal38 && cluster.hart.operation_q == OpGrant &&

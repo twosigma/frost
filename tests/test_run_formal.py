@@ -834,17 +834,73 @@ class FormalTarget:
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
     FormalTarget(
+        "coherence_grant_timing.sby",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        tasks=(
+            "edges_pair_bmc",
+            "edges_pair_cover",
+            "edges_upper_zero_bmc",
+            "edges_upper_zero_cover",
+            "edges_arrival_bmc",
+            "edges_arrival_cover",
+            "edges_attached_bmc",
+            "edges_attached_cover",
+            "edges_snapshot_bmc",
+            "edges_snapshot_cover",
+            "edges_pending_bmc",
+            "edges_pending_freeze_cover",
+            "pair_busy_bmc",
+            "pair_busy_cover",
+            "gp_attached_cover",
+            "pair_alt_w1_l32_s0_cover",
+            "pair_alt_w1_l32_s2_cover",
+            "pair_alt_w4_l64_s2_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_grant_line_history.sby",
+        "Ownership and payload history for grant lines including dirty, fault and SC paths",
+        tasks=("line_scalar_cover",),
+    ),
+    FormalTarget(
+        "dma_fault.sby",
+        "Cold DMA read fault with one stalled grant and matching error completion",
+        tasks=("dma_fault_bmc",),
+    ),
+    FormalTarget(
+        "maintenance_production_cross.sby",
+        "Production cache maintenance through delayed rewrite, discard and consecutive fences",
+        tasks=("maint_cross_prod_bmc",),
+    ),
+    FormalTarget(
         "vec_csr_ring.sby",
         "CSR token wrap across vector retirement and recovery",
         tasks=("fp_ring_cover",),
     ),
     FormalTarget(
+        "vec_scalar_wrap.sby",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+        tasks=(
+            "vscalar_wrap_nc_bmc",
+            "vscalar_wrap_nc_cover",
+            "vscalar_wrap_io_bmc",
+            "vscalar_wrap_io_cover",
+            "vscalar_wrap_cached_cover",
+        ),
+    ),
+    FormalTarget(
         "fetch_accepted.sby",
-        "Fetch acceptance, redirects and physical error ownership with symbolic busy responses",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
         tasks=(
             "fetch_accepted_fetch_error_ownership_base_cover",
+            "fetch_accepted_fetch_error_ownership_direct_cover",
             "fetch_accepted_fetch_shadow_capture_base_cover",
+            "fetch_accepted_fetch_shadow_capture_victim0_cover",
+            "fetch_accepted_fetch_shadow_capture_victim1_cover",
+            "fetch_accepted_fetch_shadow_capture_direct_cover",
             "fetch_accepted_fetch_shadow_capture_pair_cover",
+            "fetch_accepted_fetch_shadow_capture_pair_direct_cover",
+            "fetch_accepted_fetch_shadow_capture_pair_uncached_cover",
         ),
     ),
     FormalTarget(
@@ -3722,18 +3778,146 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    (
+        "edges_pair_bmc",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_pair_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_upper_zero_bmc",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_upper_zero_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_arrival_bmc",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_arrival_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_attached_bmc",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_attached_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_snapshot_bmc",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_snapshot_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_pending_bmc",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "edges_pending_freeze_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "pair_busy_bmc",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "pair_busy_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "gp_attached_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "pair_alt_w1_l32_s0_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "pair_alt_w1_l32_s2_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "pair_alt_w4_l64_s2_cover",
+        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+    ),
+    (
+        "line_scalar_cover",
+        "Ownership and payload history for grant lines including dirty, fault and SC paths",
+    ),
+    (
+        "dma_fault_bmc",
+        "Cold DMA read fault with one stalled grant and matching error completion",
+    ),
+    (
+        "maint_cross_prod_bmc",
+        "Production cache maintenance through delayed rewrite, discard and consecutive fences",
+    ),
     ("fp_ring_cover", "CSR token wrap across vector retirement and recovery"),
     (
+        "vscalar_wrap_nc_bmc",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_nc_cover",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_io_bmc",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_io_cover",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_cached_cover",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
         "fetch_accepted_fetch_error_ownership_base_cover",
-        "Fetch acceptance, redirects and physical error ownership with symbolic busy responses",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_error_ownership_direct_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
     ),
     (
         "fetch_accepted_fetch_shadow_capture_base_cover",
-        "Fetch acceptance, redirects and physical error ownership with symbolic busy responses",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_victim0_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_victim1_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_direct_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
     ),
     (
         "fetch_accepted_fetch_shadow_capture_pair_cover",
-        "Fetch acceptance, redirects and physical error ownership with symbolic busy responses",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_pair_direct_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_pair_uncached_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
     ),
     (
         "fp_pipe_full_reuse_bmc",

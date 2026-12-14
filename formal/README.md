@@ -1627,8 +1627,13 @@ Grouped by area; `--list-targets` shows each target's tasks.
 
 | Target and tasks | Scope |
 | --- | --- |
+| `coherence_grant_timing` (`edges_pair_bmc`, `edges_pair_cover`, `edges_upper_zero_bmc`, `edges_upper_zero_cover`, `edges_arrival_bmc`, `edges_arrival_cover`, `edges_attached_bmc`, `edges_attached_cover`, `edges_snapshot_bmc`, `edges_snapshot_cover`, `edges_pending_bmc`, `edges_pending_freeze_cover`, `pair_busy_bmc`, `pair_busy_cover`, `gp_attached_cover`, `pair_alt_w1_l32_s0_cover`, `pair_alt_w1_l32_s2_cover`, `pair_alt_w4_l64_s2_cover`) | Grant timing, hint skew and overlapping demand histories in the connected cluster. |
+| `coherence_grant_line_history` (`line_scalar_cover`) | Ownership and payload history for grant lines including dirty, fault and SC paths. |
+| `dma_fault` (`dma_fault_bmc`) | Cold DMA read fault with one stalled grant and matching error completion. |
+| `maintenance_production_cross` (`maint_cross_prod_bmc`) | Production cache maintenance through delayed rewrite, discard and consecutive fences. |
 | `vec_csr_ring` (`fp_ring_cover`) | CSR token wrap across vector retirement and recovery. |
-| `fetch_accepted` (`fetch_accepted_fetch_error_ownership_base_cover`, `fetch_accepted_fetch_shadow_capture_base_cover`, `fetch_accepted_fetch_shadow_capture_pair_cover`) | Fetch acceptance, redirects and physical error ownership with symbolic busy responses. |
+| `vec_scalar_wrap` (`vscalar_wrap_nc_bmc`, `vscalar_wrap_nc_cover`, `vscalar_wrap_io_bmc`, `vscalar_wrap_io_cover`, `vscalar_wrap_cached_cover`) | Scalar and vector boundary behavior at tag wrap for all three memory paths. |
+| `fetch_accepted` (`fetch_accepted_fetch_error_ownership_base_cover`, `fetch_accepted_fetch_error_ownership_direct_cover`, `fetch_accepted_fetch_shadow_capture_base_cover`, `fetch_accepted_fetch_shadow_capture_victim0_cover`, `fetch_accepted_fetch_shadow_capture_victim1_cover`, `fetch_accepted_fetch_shadow_capture_direct_cover`, `fetch_accepted_fetch_shadow_capture_pair_cover`, `fetch_accepted_fetch_shadow_capture_pair_direct_cover`, `fetch_accepted_fetch_shadow_capture_pair_uncached_cover`) | Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes. |
 | `fp_pipe_full_reuse` (`fp_pipe_full_reuse_bmc`, `fp_pipe_full_reuse_cover`) | Pipelined FP credit saturation and tag reuse through a real double divide. |
 | `rs_fold_delivery` (`rs_fold_delivery_cover`) | Deferred slot-two operand delivery across partial recovery and stale dispatch. |
 | `rs_mem_history` (`mem_onehot_history_bmc`, `mem_onehot_history_cover`) | Real-RAM MEM reservation station issue at the last row, hold and reuse. |
@@ -1653,30 +1658,47 @@ example, from the repository root, run
 `ZERO_LINE=0` and `i_write_zero` is unconstrained. The scalar tasks follow
 the parent configuration and tie that input low.
 
+The fetch error BMCs keep the free translation and PC histories for review.
+In the base case two nonconsecutive physical words can map to the same line.
+In the direct case a PC change causes the provider to retarget while the
+physical line stays the same. The held prefetch cover separately follows an
+xRET borrow, the unrelated return and a fresh retry.
+
+In the pending zero-store history, `edges_pending_cover` asks for a lower
+sector write during Update. The L1D writes that sector during Freeze in
+the observed history. The separate `edges_pending_freeze_cover` checks
+this timing, the upper twin write and both readbacks at the same bound.
+The original Update goal and all the safety checks remain.
+
+The L1D forwarding tasks use a 32-bit controller or a 56-bit controller
+with a parallel 64-bit read selector. The 64-bit path accepts the same
+requests through a 74-bit payload and checks its choice against the L1D.
+The endpoint and array interfaces support up to 56 physical address bits.
+
 Each row lists only tasks outside the runner. Keep the original proofs and
 bounds in place when promoting a companion into its registered target.
 
 | Review | Configuration | Tasks outside CI |
 | --- | --- | --- |
 | F035, F049 | [`core_restore_wfi`](investigations/core_restore_wfi.sby) | `core_restore_wfi_bmc`, `core_restore_wfi_cover` |
-| F038 | [`coherence_grant_timing`](investigations/coherence_grant_timing.sby) | `edges_pair_bmc`, `edges_pair_cover`, `edges_upper_zero_bmc`, `edges_upper_zero_cover`, `edges_arrival_bmc`, `edges_arrival_cover`, `edges_attached_bmc`, `edges_attached_cover`, `edges_snapshot_bmc`, `edges_snapshot_cover`, `edges_pending_bmc`, `edges_pending_cover`, `pending_skew_bmc`, `pending_skew_cover`, `pair_busy_bmc`, `pair_busy_cover`, `gp_clean_bmc`, `gp_clean_cover`, `gp_flush_bmc`, `gp_flush_cover`, `gp_pair_bmc`, `gp_pair_cover`, `gp_zero_bmc`, `gp_zero_cover`, `gp_attached_bmc`, `gp_attached_cover`, `pair_alt_w1_l32_s0_bmc`, `pair_alt_w1_l32_s0_cover`, `pair_alt_w1_l32_s2_bmc`, `pair_alt_w1_l32_s2_cover`, `pair_alt_w1_l64_s0_bmc`, `pair_alt_w1_l64_s0_cover`, `pair_alt_w1_l64_s2_bmc`, `pair_alt_w1_l64_s2_cover`, `pair_alt_w4_l32_s0_bmc`, `pair_alt_w4_l32_s0_cover`, `pair_alt_w4_l32_s2_bmc`, `pair_alt_w4_l32_s2_cover`, `pair_alt_w4_l64_s0_bmc`, `pair_alt_w4_l64_s0_cover`, `pair_alt_w4_l64_s2_bmc`, `pair_alt_w4_l64_s2_cover` |
-| F039 | [`coherence_grant_line_history`](investigations/coherence_grant_line_history.sby) | `line_train_cover`, `line_put_cover`, `line_twin_cover`, `line_scalar_cover`, `line_sc_cover`, `line64_history_bmc`, `line32_train_cover`, `line32_put_cover`, `line32_scalar_cover`, `line32_sc_cover`, `line32_history_bmc` |
+| F038 | [`coherence_grant_timing`](investigations/coherence_grant_timing.sby) | `edges_pending_cover`, `pending_skew_bmc`, `pending_skew_cover`, `gp_clean_bmc`, `gp_clean_cover`, `gp_flush_bmc`, `gp_flush_cover`, `gp_pair_bmc`, `gp_pair_cover`, `gp_zero_bmc`, `gp_zero_cover`, `gp_attached_bmc`, `pair_alt_w1_l32_s0_bmc`, `pair_alt_w1_l32_s2_bmc`, `pair_alt_w1_l64_s0_bmc`, `pair_alt_w1_l64_s0_cover`, `pair_alt_w1_l64_s2_bmc`, `pair_alt_w1_l64_s2_cover`, `pair_alt_w4_l32_s0_bmc`, `pair_alt_w4_l32_s0_cover`, `pair_alt_w4_l32_s2_bmc`, `pair_alt_w4_l32_s2_cover`, `pair_alt_w4_l64_s0_bmc`, `pair_alt_w4_l64_s0_cover`, `pair_alt_w4_l64_s2_bmc` |
+| F039 | [`coherence_grant_line_history`](investigations/coherence_grant_line_history.sby) | `line_train_cover`, `line_put_cover`, `line_twin_cover`, `line_sc_cover`, `line64_history_bmc`, `line32_train_cover`, `line32_put_cover`, `line32_scalar_cover`, `line32_sc_cover`, `line32_history_bmc` |
 | F039 | [`coherence_grant_stall`](investigations/coherence_grant_stall.sby) | `stall_bmc`, `stall_cover` |
 | F040 | [`coherence_l1d_pressure`](investigations/coherence_l1d_pressure.sby) | `fv040_untied_bmc`, `fv040_path1_bmc`, `fv040_path1_cover`, `fv040_path6_bmc`, `fv040_path6_cover`, `fv040_single_bmc`, `fv040_single_cover`, `fv040_stream_bmc`, `fv040_stream_cover` |
 | F041 | [`coherence_store_replay`](investigations/coherence_store_replay.sby) | `fv041_old_bmc`, `fv041_old_cover`, `fv041_old_late_bmc`, `fv041_old_late_cover`, `fv041_same_bmc`, `fv041_same_cover`, `fv041_other_bmc`, `fv041_other_cover` |
 | F043 | [`snapshot_edge`](investigations/snapshot_edge.sby) | `snapshot_edge_bmc`, `snapshot_edge_cover` |
 | F043 | [`snapshot_rhold`](investigations/snapshot_rhold.sby) | `snapshot_rhold_bmc`, `snapshot_rhold_cover` |
-| F043 | [`dma_fault`](investigations/dma_fault.sby) | `dma_fault_bmc`, `dma_fault_cover` |
+| F043 | [`dma_fault`](investigations/dma_fault.sby) | `dma_fault_cover` |
 | F043 | [`store_link_history`](investigations/store_link_history.sby) | `link_conflict_first_bmc`, `link_conflict_first_cover`, `link_conflict_second_bmc`, `link_conflict_second_cover`, `link_put_first_bmc`, `link_put_first_cover`, `link_put_second_bmc`, `link_put_second_cover` |
 | F044 | [`maintenance_cross`](investigations/maintenance_cross.sby) | `coh_hart_maint_cross_cover` |
-| F044 | [`maintenance_production_cross`](investigations/maintenance_production_cross.sby) | `maint_cross_prod_bmc`, `maint_cross_prod_cover` |
+| F044 | [`maintenance_production_cross`](investigations/maintenance_production_cross.sby) | `maint_cross_prod_cover` |
 | F045 | [`vec_csr_ring`](investigations/vec_csr_ring.sby) | `fp_ring_bmc` |
 | F045 | [`vec_csr_mix`](investigations/vec_csr_mix.sby) | `csr_mix_bmc`, `csr_mix_cover` |
 | F048 | [`fp_restore`](investigations/fp_restore.sby) | `fp_restore_bmc`, `fp_restore_cover` |
 | F048 | [`fp_forward_service_live`](investigations/fp_forward_service_live.sby) | `service_live_bmc`, `service_live_cover` |
-| F050 | [`vec_scalar_wrap`](investigations/vec_scalar_wrap.sby) | `vscalar_wrap_nc_bmc`, `vscalar_wrap_nc_cover`, `vscalar_wrap_io_bmc`, `vscalar_wrap_io_cover`, `vscalar_wrap_cached_bmc`, `vscalar_wrap_cached_cover` |
+| F050 | [`vec_scalar_wrap`](investigations/vec_scalar_wrap.sby) | `vscalar_wrap_cached_bmc` |
 | F054 | [`vec_fp_stream_real`](investigations/vec_fp_stream_real.sby) | `f16_due_bmc`, `f16_due_cover`, `sum_due_bmc`, `sum_due_cover` |
-| F059 | [`fetch_accepted`](investigations/fetch_accepted.sby) | `fetch_accepted_fetch_error_ownership_base_bmc`, `fetch_accepted_fetch_error_ownership_direct_bmc`, `fetch_accepted_fetch_error_ownership_direct_cover`, `fetch_accepted_fetch_shadow_capture_base_bmc`, `fetch_accepted_fetch_shadow_capture_victim0_bmc`, `fetch_accepted_fetch_shadow_capture_victim0_cover`, `fetch_accepted_fetch_shadow_capture_victim1_bmc`, `fetch_accepted_fetch_shadow_capture_victim1_cover`, `fetch_accepted_fetch_shadow_capture_direct_bmc`, `fetch_accepted_fetch_shadow_capture_direct_cover`, `fetch_accepted_fetch_shadow_capture_pair_bmc`, `fetch_accepted_fetch_shadow_capture_pair_direct_bmc`, `fetch_accepted_fetch_shadow_capture_pair_direct_cover`, `fetch_accepted_fetch_shadow_capture_pair_uncached_bmc`, `fetch_accepted_fetch_shadow_capture_pair_uncached_cover` |
+| F059 | [`fetch_accepted`](investigations/fetch_accepted.sby) | `fetch_accepted_fetch_error_ownership_base_bmc`, `fetch_accepted_fetch_error_ownership_direct_bmc`, `fetch_accepted_fetch_shadow_capture_base_bmc`, `fetch_accepted_fetch_shadow_capture_victim0_bmc`, `fetch_accepted_fetch_shadow_capture_victim1_bmc`, `fetch_accepted_fetch_shadow_capture_direct_bmc`, `fetch_accepted_fetch_shadow_capture_pair_bmc`, `fetch_accepted_fetch_shadow_capture_pair_direct_bmc`, `fetch_accepted_fetch_shadow_capture_pair_uncached_bmc` |
 | F063 | [`fp_issue_reuse`](investigations/fp_issue_reuse.sby) | `fp_issue_reuse_bmc`, `fp_issue_reuse_cover` |
 | F064, F065 | [`rs_split`](investigations/rs_split.sby) | `rs_split_bmc`, `rs_split_cover` |
 | F064 | [`rs_fold_delivery`](investigations/rs_fold_delivery.sby) | `rs_fold_delivery_bmc` |

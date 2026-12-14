@@ -1,0 +1,48 @@
+[tasks]
+vscalar_wrap_nc_bmc bmc nc
+vscalar_wrap_nc_cover cover nc
+vscalar_wrap_io_bmc bmc io
+vscalar_wrap_io_cover cover io
+vscalar_wrap_cached_cover cover cached
+
+[options]
+bmc: mode bmc
+cover: mode cover
+depth 40
+timeout 1200
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv -D SYNTHESIS riscv_pkg.sv vec_vmt.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv sq_forwarding_unit.sv store_queue.sv
+read -formal -sv -D VSCALAR_WRAP vec_scalar_boundary_formal.sv
+io: chparam -set ACCESS 1 vec_scalar_boundary_formal
+cached: chparam -set ACCESS 2 vec_scalar_boundary_formal
+chparam -set OLDER 1 -set TWO 1 vec_scalar_boundary_formal
+hierarchy -top vec_scalar_boundary_formal
+script free_undefined.ys
+prep -top vec_scalar_boundary_formal
+cached: select -assert-count 4 t:$check r:FLAVOR=assert %i
+~cached: select -assert-count 6 t:$check r:FLAVOR=assert %i
+cached: select -assert-count 9 t:$check r:FLAVOR=cover %i
+~cached: select -assert-count 10 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_vmt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+free_undefined.ys
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+vec_scalar_boundary_formal.sv

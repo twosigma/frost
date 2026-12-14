@@ -1,14 +1,8 @@
 [tasks]
-vscalar_wrap_nc_bmc bmc nc
-vscalar_wrap_nc_cover cover nc
-vscalar_wrap_io_bmc bmc io
-vscalar_wrap_io_cover cover io
 vscalar_wrap_cached_bmc bmc cached
-vscalar_wrap_cached_cover cover cached
 
 [options]
 bmc: mode bmc
-cover: mode cover
 depth 40
 timeout 1200
 
@@ -18,7 +12,6 @@ smtbmc boolector
 [script]
 read -sv -D SYNTHESIS riscv_pkg.sv vec_vmt.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv lq_l0_cache.sv lq_issue_selector.sv load_queue.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv coherent_l0_flags.sv sq_forwarding_unit.sv store_queue.sv
 read -formal -sv -D VSCALAR_WRAP vec_scalar_boundary_formal.sv
-io: chparam -set ACCESS 1 vec_scalar_boundary_formal
 cached: chparam -set ACCESS 2 vec_scalar_boundary_formal
 chparam -set OLDER 1 -set TWO 1 vec_scalar_boundary_formal
 hierarchy -top vec_scalar_boundary_formal

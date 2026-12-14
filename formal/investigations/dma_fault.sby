@@ -1,17 +1,13 @@
 [tasks]
-dma_fault_bmc bmc
 dma_fault_cover cover
 
 [options]
-dma_fault_bmc: mode bmc
 dma_fault_cover: mode cover
-bmc: aigsmt boolector
 cover: vcd_sim on
 depth 350
 timeout 2400
 
 [engines]
-bmc: abc bmc3 -g
 cover: btor btormc
 
 [script]

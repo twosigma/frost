@@ -2,7 +2,6 @@
 line_train_cover line64 witness
 line_put_cover line64 witness
 line_twin_cover line64 witness
-line_scalar_cover line64 witness
 line_sc_cover line64 witness
 line64_history_bmc line64 safety
 line32_train_cover line32 witness
@@ -43,8 +42,6 @@ line_put_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_put_* %
 line_put_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
 line_twin_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_twin_* %d
 line_twin_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
-line_scalar_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_scalar_* %d
-line_scalar_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
 line_sc_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_sc_* %d
 line_sc_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 line32_train_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c39_train_* %d

@@ -256,7 +256,9 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
             p_prefetch_kept_fault : assert (owner_fault);
             c_prefetch_kept_fault : cover (owner_fault);
           end
-          if (i_retarget && i_pa_valid && demand_line != target && !f_error_owner(target[0], target))
+          if (i_retarget && i_pa_valid && demand_line != target && !f_error_owner(
+                  target[0], target
+              ))
             phase <= 8;
           else if (accepted || demand_line != target) phase <= 0;
           else assert (owner_fault);
