@@ -17,8 +17,8 @@
 Programs print <<PASS>> after their last check. A <<FAIL>> through the
 post-marker drain fails the run. The same drain follows hello_world's
 "Hello, world!" greeting. memerr_test and ecc_scrub_test require a fatal
-writeback stop. CoreMark runs one iteration and ends at its marker after
-validation and reference CRC checks.
+writeback stop. CoreMark runs one iteration and must validate its reference
+CRCs. Its cycle measurement ends at the marker.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
 
@@ -85,8 +85,7 @@ COMMIT_MISPREDICTION_PATH = (
 # Success/failure markers that programs print
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
-# Count program cycles through the marker. Continue sampling UART for this
-# many CPU cycles, except for CoreMark's exact native-simulator endpoint.
+# Count program cycles through the marker and continue sampling UART during the drain.
 UART_DRAIN_CYCLES = 10_000
 MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
 # Programs that end in a fatal writeback stop, and the line whose one failed
@@ -3039,7 +3038,7 @@ async def run_until_complete(
     On timeout, call on_timeout with the run number and cycle budget before
     raising the UART timeout. Raise AssertionError on failure or timeout.
     """
-    endpoint_seen = False
+    test_passed = False
     failure_reason: str | None = None
     cycle = 0
     retired_count = 0
@@ -5656,7 +5655,7 @@ async def run_until_complete(
                 cocotb.log.info(
                     f"{app_name}: observed fatal writeback stop at {fatal_line:#x}"
                 )
-                endpoint_seen = True
+                test_passed = True
                 break
             continue
 
@@ -5684,14 +5683,24 @@ async def run_until_complete(
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
                     )
-                endpoint_seen = True
+                test_passed = True
                 break
-        elif initial_text and uart_monitor.contains(initial_text):
-            endpoint_seen = True
-            break
+        else:
+            # Open-ended test: look for initial text
+            if initial_text and uart_monitor.contains(initial_text):
+                for _ in range(UART_DRAIN_CYCLES):
+                    await clock_edge
+                if uart_monitor.contains(FAIL_MARKER):
+                    failure_reason = "program printed <<FAIL>> during the drain"
+                    break
+                cocotb.log.info(
+                    f"Run {run_number}: Found expected text '{initial_text}'"
+                )
+                test_passed = True
+                break
 
-    if endpoint_seen:
-        if fatal_line is None and app_name != "coremark":
+    if test_passed:
+        if fatal_line is None and success_marker and app_name != "coremark":
             for _ in range(UART_DRAIN_CYCLES):
                 await clock_edge
         output = uart_monitor.get_output()
@@ -5708,7 +5717,7 @@ async def run_until_complete(
     print("\n")  # Newline after UART output
     cocotb.log.info(f"Run {run_number} completed after {cycle + 1} cycles")
 
-    if endpoint_seen and failure_reason is None and fefuzz_activity is not None:
+    if test_passed and failure_reason is None and fefuzz_activity is not None:
         fefuzz_activity.verify(run_number, uart_monitor.get_output())
     if failure_reason is None and os.environ.get("FROST_EXPECT_PERF_COUNTERS") == "1":
         # Profiling entries (-GPERF_COUNTERS=1) must not pass on zero data:
@@ -5769,7 +5778,7 @@ async def run_until_complete(
         suffix = f"; {case_note}" if case_note is not None else ""
         raise AssertionError(f"Run {run_number} failed: {failure_reason}{suffix}")
 
-    if not endpoint_seen:
+    if not test_passed:
         if is_coremark_like and retired_pc_hist:
             top_retired_pcs = ", ".join(
                 f"0x{pc:08x}:{count}" for pc, count in retired_pc_hist.most_common(12)

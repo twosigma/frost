@@ -1,0 +1,5 @@
+{
+  "local-load-queue-busy-partitions": {
+    "description": "Unthrottled FormalRunner wall times for the depth-12 load-queue assertion partitions, with temporary selectors applied to main 940576ec1 in the pinned frost image."
+  }
+}
