@@ -16,4 +16,7 @@
 # The DDR pattern is at the rounded +2 GiB relocation boundary from BRAM.
 override APP_TUNE_FLAGS += -mcmodel=large
 SRC_C := main.c
+# Fixed low image. Inherited build settings must not move the reset code
+# or put the program on top of a fixed DDR test address.
+BRAM_ONLY := 1
 include ../../common/common.mk

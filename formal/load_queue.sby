@@ -2,7 +2,8 @@
 bmc queue bmc_mode std_cfg
 cover queue std_cfg smt_mode
 cover_depth14 queue std_cfg d14_cover
-bmc_no_prepare_busy queue bmc_mode no_prepare_busy std_cfg
+bmc_no_prepare_busy_amo queue bmc_mode no_prepare_busy std_cfg
+bmc_no_prepare_busy_queue queue bmc_mode no_prepare_busy std_cfg
 cover_no_prepare_busy queue no_prepare_busy std_cfg smt_mode
 cover_no_prepare_busy_depth14 queue no_prepare_busy std_cfg d14_cover
 bmc_probe_launch queue bmc_mode probe_launch probe_only
@@ -23,7 +24,8 @@ bmc_l0_defer queue l0_defer smt_mode
 # The registry allowances and load-queue CI shards use recorded budget
 # measurements. See formal/README.md for the budgeting rules.
 bmc: timeout 3300
-bmc_no_prepare_busy: timeout 2520
+bmc_no_prepare_busy_amo: timeout 1200
+bmc_no_prepare_busy_queue: timeout 2400
 bmc_probe_launch: timeout 3300
 bmc_core_config_amo: timeout 1800
 bmc_core_config_queue: timeout 3600
@@ -72,11 +74,11 @@ cover_port1_amo: mode cover
 cover_port1_amo: depth 14
 
 [engines]
-# Glucose timed out on the default and probe-launch AIGs and spent much of
-# the no-prepare budget on frame 5. Use BMC3's CaDiCaL backend for these
-# three tasks with the same 12 frames, inputs and properties.
+# Use BMC3's CaDiCaL backend for the default and probe-launch checks.
+# The split busy-port checks retain Glucose and the same 12 frames.
 bmc: abc bmc3 -c
-bmc_no_prepare_busy: abc bmc3 -c
+bmc_no_prepare_busy_amo: abc bmc3 -g
+bmc_no_prepare_busy_queue: abc bmc3 -g
 bmc_probe_launch: abc bmc3 -c
 bmc_core_config_amo: abc bmc3 -g
 core_config_queue: abc bmc3 -c
@@ -155,6 +157,11 @@ core_config_amo: chformal -assert -remove t:$check r:FLAVOR=assert %i load_queue
 core_config_amo: select -assert-count 75 t:$check r:FLAVOR=assert %i
 core_config_queue: chformal -assert -remove load_queue/p_amo_*
 core_config_queue: select -assert-count 182 t:$check r:FLAVOR=assert %i
+
+bmc_no_prepare_busy_amo: chformal -assert -remove t:$check r:FLAVOR=assert %i load_queue/p_amo_* %d
+bmc_no_prepare_busy_amo: select -assert-count 75 t:$check r:FLAVOR=assert %i
+bmc_no_prepare_busy_queue: chformal -assert -remove load_queue/p_amo_*
+bmc_no_prepare_busy_queue: select -assert-count 170 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

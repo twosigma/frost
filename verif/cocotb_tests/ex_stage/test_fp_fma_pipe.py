@@ -16,7 +16,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from ..fma_cases import RANDOM_SUBNORMAL_FMAS, subnormal_fmas
 from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
@@ -177,6 +177,79 @@ def check(dut: Any, expected: int | None = None) -> None:
     assert expected is None or vectors == expected, (
         f"expected {expected}, counted {vectors}"
     )
+
+
+@cocotb.test()
+async def test_fpfma_slot_order_sd(dut: Any) -> None:
+    """Check literal results in alternating formats, including a bubble and reset."""
+    await setup(dut)
+    s_max = box(0x7F7F_FFFF)
+    d_max = 0x7FEF_FFFF_FFFF_FFFF
+    d_min_normal = 0x0010_0000_0000_0000
+    d_neg_min_subnormal = 0x8000_0000_0000_0001
+    s_inf = box(0x7F80_0000)
+    type Slot = tuple[str, int, int, int, int, int, int]
+    # Each row gives op, rm, a, b, c, result and fflags.
+    slots: tuple[Slot | None, ...] = (
+        ("FMADD_S", 0, box(1), box(sp(0.5)), box(0x8000_0001), box(0x8000_0000), 3),
+        ("FNMADD_D", 3, d_max, dp(1.0), dp(2.0**971), 0xFFEF_FFFF_FFFF_FFFF, 5),
+        None,
+        ("FNMSUB_S", 4, s_inf, box(1), s_inf, box(0x7FC0_0000), 16),
+        ("FMADD_D", 0, d_neg_min_subnormal, dp(0.25), d_min_normal, d_min_normal, 1),
+        ("FMSUB_S", 2, s_max, box(sp(2.0)), s_max, s_max, 0),
+        ("FMADD_D", 0, d_neg_min_subnormal, dp(0.375), d_min_normal, d_min_normal, 3),
+        ("FADD_S", 1, s_max, box(sp(2.0**103)), box(0), s_max, 1),
+    )
+    depth = 7
+    cycle = 0
+    pending: dict[int, tuple[str, int, int]] = {}
+
+    async def step(slot: Slot | None = None, *, reset: bool = False) -> None:
+        nonlocal cycle
+        dut.i_rst_n.value = int(not reset)
+        dut.i_ext_valid.value = int(slot is not None)
+        if reset:
+            pending.clear()
+        elif slot is not None:
+            op, rm, a, b, c, result, flags = slot
+            dut.i_ext_op.value = op_value(op)
+            dut.i_ext_rm.value = rm
+            dut.i_ext_a.value = a
+            dut.i_ext_b.value = b
+            dut.i_ext_c.value = c
+            pending[cycle + depth] = op, result, flags
+        # X0 is the drive cycle. This edge makes R1 visible in X+1.
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        cycle += 1
+        expected = pending.pop(cycle, None)
+        assert int(dut.dut_valid.value) == int(expected is not None), (
+            f"{cycle=} {reset=} unexpected valid, {expected=}"
+        )
+        if expected is not None:
+            op, result, flags = expected
+            got = int(dut.dut_result.value), int(dut.dut_flags.value)
+            assert got == (result, flags), (
+                f"{cycle=} {op}: got {got[0]:#018x}/{got[1]:#04x}, "
+                f"expected {result:#018x}/{flags:#04x}"
+            )
+        await FallingEdge(dut.i_clk)
+
+    async def run_slots() -> None:
+        for slot in slots:
+            await step(slot)
+        for _ in range(depth):
+            await step()
+        check(dut, 7)
+
+    await run_slots()
+    for slot in slots[:2]:
+        await step(slot)
+    await step(reset=True)
+    for _ in range(depth):
+        await step()
+    check(dut, 0)
+    await run_slots()
 
 
 def _corner_vectors() -> list[tuple[str, int, int, int, int]]:

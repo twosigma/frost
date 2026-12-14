@@ -40,7 +40,8 @@ SECTIONS
         . = ALIGN(4);
     } > RAM
 
-    .sdata : AT(LOADADDR(.data) + SIZEOF(.data)) {
+    /* Startup copies one span. Mirror any input-alignment gap in ROM. */
+    .sdata : AT(LOADADDR(.data) + (ADDR(.sdata) - ADDR(.data))) {
         *(.sdata*)
         . = ALIGN(4);
         __data_end = .;
@@ -86,3 +87,12 @@ SECTIONS
     PROVIDE(MTIMECMP_HI_ADDR = 0x4000001C);
     PROVIDE(MSIP_ADDR        = 0x40000020);
 }
+
+ASSERT(LOADADDR(.sdata) - __data_load_start == ADDR(.sdata) - __data_start,
+       "startup copy requires equal .sdata offsets")
+
+ASSERT(LOADADDR(.sdata) + SIZEOF(.sdata) <= ORIGIN(ROM) + LENGTH(ROM),
+       "ROM overflow: initialized data load image exceeds 95 KiB")
+
+/* Leave room for C startup and trap frames below the initial sp. */
+ASSERT(_heap_end <= _end_of_stack - 8K, "RAM overflow: less than 8 KiB of stack")

@@ -95,6 +95,13 @@ if {[llength $dtm_clocks] != 1 || [llength $dtm_bscan_clocks] != 1 || $dtm_clock
   error "Debug transport requires one shared clock on BSCANE2 INTERNAL_TCK and u_dtm/req_toggle_q_reg/C"
 }
 
+foreach pin $dtm_bscan_tck_pins {
+  if {[get_clocks -quiet -of_objects $pin] ne $dtm_clocks ||
+      [get_property PERIOD $dtm_clocks] != 100.0} {
+    error "Debug transport requires the shared 100 ns clock on $pin"
+  }
+}
+
 set dtm_req_toggle_cells [get_cells -quiet -hierarchical -filter {NAME =~ "*/u_dtm/req_toggle_q_reg"}]
 set dtm_req_sync1_pins [get_pins -quiet -hierarchical -filter {NAME =~ "*/u_dtm/req_sync1_reg/D"}]
 set dtm_ack_toggle_cells [get_cells -quiet -hierarchical -filter {NAME =~ "*/u_dtm/ack_toggle_q_reg"}]
