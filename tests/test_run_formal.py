@@ -21135,8 +21135,9 @@ def test_in_script_twin_cannot_take_a_predicate_exemption(
         FormalRunner().run_formal(target, task)
 
 
+@pytest.mark.parametrize("local", [False, True])
 def test_registered_proofs_require_empty_predicate_list(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local: bool
 ) -> None:
     """Even a valid, uniquely resolved predicate cannot enter the registered inventory."""
     target = FormalTarget("sample.sby", "named predicate", ("bmc",))
@@ -21153,7 +21154,8 @@ def test_registered_proofs_require_empty_predicate_list(
     )
     module = sys.modules[__name__]
     monkeypatch.setattr(module, "FORMAL_DIR", str(tmp_path))
-    monkeypatch.setattr(module, "FORMAL_TARGETS", [target])
+    monkeypatch.setattr(module, "FORMAL_TARGETS", [] if local else [target])
+    monkeypatch.setattr(module, "LOCAL_FORMAL_TARGETS", [target] if local else [])
     monkeypatch.setattr(module, "TWIN_COMPARISONS", {})
     monkeypatch.setattr(module, "PREDICTOR_ASSERTION_TASKS", {})
     monkeypatch.setattr(module, "HIGH_IMPEDANCE_PENDING", (entry,))
