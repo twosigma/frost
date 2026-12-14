@@ -19,7 +19,8 @@ async function isLive(pid: number): Promise<boolean> {
         const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
         return state !== 'Z';
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ESRCH') return false;
         throw error;
     }
 }

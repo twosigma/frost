@@ -78,10 +78,6 @@ warn_unreachable = true
 warn_unused_configs = true
 warn_unused_ignores = true
 
-[[tool.mypy.overrides]]
-module = ["cocotb.*"]
-ignore_missing_imports = true
-
 [tool.ruff]
 # Formatting and automatic fixes must not introduce syntax newer than Python
 # 3.12, which native hosts may run.
@@ -91,5 +87,4 @@ extend-exclude = ["sw/FreeRTOS-Kernel", "sw/apps/coremark/coremark"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "D", "N", "UP", "D212"]
-ignore = ["D203"]
 pydocstyle.convention = "pep257"

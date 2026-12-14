@@ -205,7 +205,7 @@ def main() -> None:
     print(json.dumps(versions, indent=2), flush=True)
 
     rtl = root / "hw/rtl/net10g"
-    # The MAC/PCS modules, their fault-status synchronizer and RAM wrapper.
+    # The MAC/PCS modules, the fault and startup synchronizers and the RAM wrapper.
     sources = (
         sorted(rtl.glob("*_pkg.sv"))
         + sorted(path for path in rtl.glob("*.sv") if not path.name.endswith("_pkg.sv"))
