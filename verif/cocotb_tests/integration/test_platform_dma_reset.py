@@ -109,15 +109,20 @@ async def _start_dma(
         Clock(core_clk, CPU_PERIOD_PS, unit="ps").start()
 
     memory = {0: 0x39}
+    # All platform DDR reset configurations use 64-byte L2 lines.
+    assert len(dut.o_ddr_axi_wstrb) == 64
+    assert len(dut.o_ddr_axi_wdata) == 512
+    assert len(dut.i_ddr_axi_rdata) == 512
     ram = AxiSlaveMemory(
         dut,
         dut.i_clk,
         "i_ddr_axi_",
         "o_ddr_axi_",
-        len(dut.o_ddr_axi_wstrb),
+        64,
         memory,
         random.Random(21),
         reset=platform.soc.soc_axi_rst if reset_ddr else None,
+        frost_ids=True,
     )
     for _ in range(4):
         await RisingEdge(dut.i_clk_div4)

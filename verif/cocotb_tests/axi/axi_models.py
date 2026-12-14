@@ -21,6 +21,7 @@ line-port master. Every model drives at the falling edge and samples after
 ReadOnly, before the rising edge that completes the cycle's handshakes.
 """
 
+import os
 import random
 from collections import deque
 from dataclasses import dataclass, field
@@ -529,10 +530,15 @@ class AxiSlaveMemory:
     example "i_dma_axi_" and "o_dma_axi_"). AW, W and AR take ready with
     probability `ready_bias`, with W waiting for a queued AW. Writes apply
     to `mem` in AW order once all their beats are in, and reads read `mem`
-    when their AR is accepted. B and R come back after 1 to `max_latency`
-    cycles; with `reorder`, responses of
-    different ids may pass each other. Lines (32-byte addresses) in
-    `error_lines` answer SLVERR. VALID and payload stability on the DUT's
+    when their AR is accepted. B and R become eligible after 1 to `max_latency`
+    cycles; with `reorder`, responses of different ids may pass each other.
+    Ordinary AXI allows repeated ids in order within each direction. Set
+    `frost_ids` on the board DDR port for one live owner across AW and AR.
+    FROST_DDR_MODEL_SEED selects a repeatable slave schedule when set.
+    Each 32-byte block base in `error_lines` faults every beat addressing
+    any of its bytes, regardless of WSTRB. A read reports SLVERR on those
+    beats. A fault anywhere in a write suppresses the burst and returns
+    SLVERR. VALID and payload stability on the DUT's
     channels, WLAST, and legal burst forms are checked into `violations`.
     When supplied, reset cancels handshake and response state at the
     rising edge. Bytes already written to memory survive.
@@ -551,6 +557,7 @@ class AxiSlaveMemory:
         max_latency: int = 12,
         reorder: bool = True,
         reset: Any | None = None,
+        frost_ids: bool = False,
     ) -> None:
         """Start the slave's task."""
         self._dut = dut
@@ -560,7 +567,9 @@ class AxiSlaveMemory:
         self.bus_bytes = bus_bytes
         self.mem = mem
         self._reset = reset
-        self.rng = rng
+        self._owners: set[int] | None = set() if frost_ids else None
+        seed = os.environ.get("FROST_DDR_MODEL_SEED", "").strip()
+        self.rng = random.Random(seed) if seed else rng
         self.ready_bias = ready_bias
         self.max_latency = max_latency
         self.reorder = reorder
@@ -597,6 +606,14 @@ class AxiSlaveMemory:
         """Read an address channel's id, address, length, size and burst."""
         a, b, c, d, e = (int(self._sig(prefix, name).value) for name in names)
         return a, b, c, d, e
+
+    def _claim(self, channel: str, txn_id: int) -> None:
+        if self._owners is not None:
+            if txn_id in self._owners:
+                self.violations.append(
+                    f"cycle {self.cycle}: DDR {channel} reuses live id {txn_id}"
+                )
+            self._owners.add(txn_id)
 
     def _pick(self, entries: list[Any]) -> Any:
         if self.reorder:
@@ -658,6 +675,8 @@ class AxiSlaveMemory:
                     self._r.clear()
                     self._r_cur = None
                     self._b_cur = None
+                    if self._owners is not None:
+                        self._owners.clear()
                     for channel in self._held:
                         self._held[channel] = None
                     continue
@@ -677,6 +696,7 @@ class AxiSlaveMemory:
             )
             if int(self._sig(out, "awvalid").value) and awready:
                 aw = self._fields(out, ("awid", "awaddr", "awlen", "awsize", "awburst"))
+                self._claim("AW", aw[0])
                 if not burst_is_legal(aw[1], aw[2], aw[3], aw[4], self.bus_bytes):
                     self.violations.append(f"cycle {self.cycle}: illegal AW {aw}")
                 self._aw.append(aw)
@@ -701,15 +721,21 @@ class AxiSlaveMemory:
                     self.violations.append(f"cycle {self.cycle}: W before its AW")
             if int(self._sig(out, "arvalid").value) and arready:
                 ar = self._fields(out, ("arid", "araddr", "arlen", "arsize", "arburst"))
+                self._claim("AR", ar[0])
                 if not burst_is_legal(ar[1], ar[2], ar[3], ar[4], self.bus_bytes):
                     self.violations.append(f"cycle {self.cycle}: illegal AR {ar}")
                 self.reads.append(ar)
                 self._start_read(ar)
+            # New addresses must see the owners retiring on this edge.
             if self._b_cur is not None and int(self._sig(out, "bready").value):
+                if self._owners is not None:
+                    self._owners.discard(self._b_cur[0])
                 self._b_cur = None
             if self._r_cur is not None and int(self._sig(out, "rready").value):
                 self._r_cur[1].pop(0)
                 if not self._r_cur[1]:
+                    if self._owners is not None:
+                        self._owners.discard(self._r_cur[0])
                     self._r_cur = None
 
     def _check(self, channel: str, ready: bool, names: tuple[str, ...]) -> None:
@@ -721,16 +747,22 @@ class AxiSlaveMemory:
             )
         self._held[channel] = values if (values[0] and not ready) else None
 
-    def _line_error(self, addr: int, length: int, size: int, burst: int) -> bool:
-        return any(
-            beat - beat % LINE_BYTES in self.error_lines
-            for beat in beat_addresses(addr, length, size, burst)
-        )
+    def _beat_error(self, addr: int, size: int) -> bool:
+        """Test the addressed interval, excluding skipped first-beat lanes."""
+        if not self.error_lines:
+            return False
+        width = 1 << size
+        end = addr - addr % width + width
+        first = addr - addr % LINE_BYTES
+        return any(base in self.error_lines for base in range(first, end, LINE_BYTES))
 
     def _finish_write(self, aw: tuple[int, int, int, int, int]) -> None:
         wid, addr, length, size, burst = aw
         beats, self._w = self._w, []
-        error = self._line_error(addr, length, size, burst)
+        error = any(
+            self._beat_error(beat, size)
+            for beat in beat_addresses(addr, length, size, burst)
+        )
         if not error:
             apply_write(self.mem, addr, length, size, burst, beats, self.bus_bytes)
         due = self.cycle + self.rng.randint(1, self.max_latency)
@@ -744,7 +776,7 @@ class AxiSlaveMemory:
             data = sum(
                 self.mem.get(word + b, 0) << (8 * b) for b in range(self.bus_bytes)
             )
-            error = beat - beat % LINE_BYTES in self.error_lines
+            error = self._beat_error(beat, size)
             beats.append((data, SLVERR if error else OKAY, int(n == length)))
         due = self.cycle + self.rng.randint(1, self.max_latency)
         self._r.append((due, rid, beats))
