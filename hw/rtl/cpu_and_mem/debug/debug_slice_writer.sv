@@ -68,7 +68,21 @@ module debug_slice_writer #(
 
   localparam int unsigned WordAddrBits = MEM_BYTE_ADDR_WIDTH - 2;
   localparam int unsigned ReqBits = 1 + WordAddrBits + 32;
+  // Keep the request/completion count difference below the wrap distance.
+  // Allow DEPTH FIFO entries, one staged request, two writes awaiting
+  // completion and up to two completion updates crossing the synchronizer.
   localparam int unsigned CountBits = 8;
+  localparam logic [63:0] MaxOutstanding = 64'(DEPTH) + 64'd5;
+
+  if (MaxOutstanding >= (64'd1 << CountBits)) begin : gen_invalid_depth
+    // Vivado uses an initial block for parameter diagnostics. The generate
+    // error is visible to lint and AST-only elaboration.
+`ifdef FROST_VIVADO_SYNTH
+    initial $fatal(1, "debug_slice_writer: DEPTH can make request and completion counts alias");
+`else
+    $error("debug_slice_writer: DEPTH can make request and completion counts alias");
+`endif
+  end
 
   // ---------------------------------------------------------------------------
   // Core domain: input stage, request FIFO push and request counter
@@ -232,8 +246,8 @@ module debug_slice_writer #(
   assign o_all_done = (req_count_q == done_count_core);
 
 `ifndef SYNTHESIS
-  // The counters may never run more than the stage, DEPTH and the engine
-  // depth apart.
+  // The comparison is unnecessary when the bound covers every count distance.
+  localparam logic [CountBits-1:0] CountLimit = CountBits'(MaxOutstanding);
   logic div4_reset_seen_q = 1'b0;
   logic [1:0] div4_reset_seen_core_q = '0;
   logic reset_seen_q = 1'b0;
@@ -242,8 +256,8 @@ module debug_slice_writer #(
     if (i_rst) reset_seen_q <= 1'b1;
     // Match the completion counter's synchronizer before comparing counts.
     div4_reset_seen_core_q <= {div4_reset_seen_core_q[0], div4_reset_seen_q};
-    if (reset_seen_q && div4_reset_seen_core_q[1] && !i_rst && !i_rst_div4 &&
-        ((req_count_q - done_count_core) > CountBits'(DEPTH + 5)))
+    if (CountLimit != '1 && reset_seen_q && div4_reset_seen_core_q[1] && !i_rst && !i_rst_div4 &&
+        ((req_count_q - done_count_core) > CountLimit))
 `ifdef FROST_SIM_ASSERTIONS
       assert (1'b0) else
 `endif

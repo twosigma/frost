@@ -33,9 +33,24 @@ static volatile uint32_t ulPortYieldPending = 0;
 
 /* Next mtimecmp value */
 static uint64_t ullNextTime = 0;
-/* With SIM_TIMER_SPEEDUP=1, mtime advances once per core cycle. */
-static const uint64_t ullTimerIncrementForOneTick =
-    (uint64_t) (configCPU_CLOCK_HZ / configTICK_RATE_HZ);
+static uint64_t ullTickRemainder;
+_Static_assert(FROST_MTIME_HZ >= configTICK_RATE_HZ, "mtime must advance at least once per tick");
+
+/* Schedule from the preceding deadline. For a fractional tick period,
+ * distribute the extra counts across the second without accumulating drift. */
+static void prvScheduleTick(void)
+{
+    ullNextTime += FROST_MTIME_HZ / configTICK_RATE_HZ;
+    ullTickRemainder += FROST_MTIME_HZ % configTICK_RATE_HZ;
+    if (ullTickRemainder >= configTICK_RATE_HZ) {
+        ullTickRemainder -= configTICK_RATE_HZ;
+        ++ullNextTime;
+    }
+    /* High word first prevents an early interrupt during the update. */
+    MTIMECMP_HI = UINT32_MAX;
+    MTIMECMP_LO = (uint32_t) ullNextTime;
+    MTIMECMP_HI = (uint32_t) (ullNextTime >> 32);
+}
 
 /*-----------------------------------------------------------*/
 
@@ -85,17 +100,10 @@ void vPortYieldWithinAPI(void)
 static void prvSetupTimerInterrupt(void)
 {
     /* rdmtime retries if the low word wraps between its 32-bit reads. */
-    ullNextTime = rdmtime() + ullTimerIncrementForOneTick;
-
-    /* Write all-ones to the high word first to avoid an early timer interrupt
-     * while mtime is below that intermediate compare value. */
-    MTIMECMP_HI = 0xFFFFFFFF;
-    MTIMECMP_LO = (uint32_t) (ullNextTime & 0xFFFFFFFF);
-    MTIMECMP_HI = (uint32_t) (ullNextTime >> 32);
-
-    /* Enable timer interrupt in mie (bit 7 = MTIE). */
-    uint32_t mie_val = 0x80;
-    __asm volatile("csrs mie, %0" ::"r"(mie_val));
+    ullNextTime = rdmtime();
+    ullTickRemainder = 0;
+    prvScheduleTick();
+    csr_write(mie, MIE_MTIE);
 }
 
 /*-----------------------------------------------------------*/
@@ -105,12 +113,7 @@ static void prvSetupTimerInterrupt(void)
  * switch is left pending for vPortExitCritical. */
 void vPortTimerTickHandler(UBaseType_t uxInterruptedNesting)
 {
-    ullNextTime += ullTimerIncrementForOneTick;
-
-    /* High word first, as in prvSetupTimerInterrupt */
-    MTIMECMP_HI = 0xFFFFFFFF;
-    MTIMECMP_LO = (uint32_t) (ullNextTime & 0xFFFFFFFF);
-    MTIMECMP_HI = (uint32_t) (ullNextTime >> 32);
+    prvScheduleTick();
 
     if (xTaskIncrementTick() != pdFALSE) {
         if (uxInterruptedNesting == 0U) {

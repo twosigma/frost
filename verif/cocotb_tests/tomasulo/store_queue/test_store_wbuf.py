@@ -15,8 +15,8 @@
 """Post-commit write buffer (store_wbuf) unit tests.
 
 A Python store queue presents committed stores on the buffer's SQ port under
-its credit, an L1D model gives random credit and acknowledges each router
-write on the next cycle, and a load checker probes the buffer every cycle.
+its credit, an L1D model gives random credit and returns in-order completions
+with variable latency, and a load checker probes the buffer during the stream.
 Checks:
 
 - no lost store: after the stream stops and the buffer drains, every byte the
@@ -28,11 +28,13 @@ Checks:
 - forwarding: a forwarded byte equals the latest value the SQ wrote before
   the check cycle; a check with no match has every byte of its dword (block
   for cbo.zero) already written by the router;
-- o_sq_store_pending covers every buffered store.
+- o_sq_store_pending covers every buffered store through its final completion;
+- a waiting SQ cursor overrides both gathering and yielding to loads.
 """
 
 import random
-from typing import Any
+from collections import deque
+from typing import Any, NamedTuple
 
 import cocotb
 from cocotb.clock import Clock
@@ -41,6 +43,15 @@ from cocotb.triggers import FallingEdge, RisingEdge, Timer
 BASE = 0x8000_0000
 SIZE_BYTES = [1, 2, 4, 8]
 MASK64 = (1 << 64) - 1
+
+
+class PendingWrite(NamedTuple):
+    """A router beat whose completion may be delayed behind earlier beats."""
+
+    due: int
+    addr: int
+    drain: bool
+    zero: bool
 
 
 def strobe(size: int, off: int) -> int:
@@ -119,6 +130,7 @@ async def reset(dut: Any) -> None:
         "i_sq_write_zero",
         "i_sq_write_more",
         "i_sq_write_tag",
+        "i_sq_waits_drain",
         "i_l1d_store_ready",
         "i_l1d_store_pending",
         "i_write_done",
@@ -149,23 +161,25 @@ async def run_stream(
     p_seq: float = 0.0,
     p_pause: float = 0.0,
     seq_sizes: tuple = (0, 0, 1, 2, 3),
+    max_delay: int = 9,
 ) -> dict[str, int]:
     """Drive a random SQ store stream and check the router's writes against the model."""
     rng = random.Random(seed)
-    Clock(dut.i_clk, 10, unit="ns").start()
+    delay_rng = random.Random(seed ^ 0xD0CE)
+    clock = Clock(dut.i_clk, 10, unit="ns")
+    clock.start()
     await reset(dut)
     m = Model()
     stats = {"fwd": 0, "wait": 0, "none": 0, "drains": 0, "absorbed": 0, "pass": 0}
 
     sq_out = 0  # SQ writes awaiting o_sq_write_done
-    pass_out = 0  # pass-through writes awaiting their done
     next_write: Any = None  # the write the SQ launches in the next cycle
+    waiting_pass = None  # keep the serial store at the cursor until it can launch
     pend_l1d = 0  # cycles of L1D pending left
     prev_ready = 0
-    router_last: list[str] = []  # router writes on the bus last cycle
-    pass_q: list[int] = []  # pass-through done countdowns
-    drains_out = 0
-    check_prev = None  # (addr, size, {byte: (latest, written)}) of last cycle's check
+    writes: deque[PendingWrite] = deque()
+    absorb_done = False
+    check_prev = None  # address, size, byte histories and unanswered drain match
     issued = 0
     cycle = 0
     idle_cycles = 0
@@ -213,7 +227,7 @@ async def run_stream(
         if check_prev is not None:
             fwd = int(dut.o_forward.value)
             match, canf, fdata = fwd >> 65 & 1, fwd >> 64 & 1, fwd & MASK64
-            caddr, csize, snap = check_prev
+            caddr, csize, snap, awaiting_done = check_prev
             lmask = strobe(csize, caddr & 7)
             if match and canf:
                 stats["fwd"] += 1
@@ -229,6 +243,7 @@ async def run_stream(
                 stats["wait"] += 1
             else:
                 stats["none"] += 1
+                assert not awaiting_done, f"cycle {cycle}: lost match before drain done"
                 for a, (latest, written) in snap.items():
                     assert latest == written, (
                         f"cycle {cycle}: no match for {caddr:#x} but byte {a:#x} latest "
@@ -249,7 +264,10 @@ async def run_stream(
             for b in range(8):
                 a = (caddr & ~7) + b
                 snap[a] = (m.latest.get(a), m.mem.get(a))
-            check_prev = (caddr, csize, snap)
+            awaiting_done = any(
+                w.drain and (w.addr ^ caddr) < (64 if w.zero else 8) for w in writes
+            )
+            check_prev = (caddr, csize, snap, awaiting_done)
         else:
             dut.i_check_capture_valid.value = 0
 
@@ -269,7 +287,6 @@ async def run_stream(
             sq_out += 1
             if uncached:
                 stats["pass"] += 1
-                pass_out += 1
             else:
                 stats["absorbed"] += 1
         else:
@@ -277,24 +294,9 @@ async def run_stream(
             dut.i_sq_write_zero.value = 0
 
         # ---- L1D / memory: dones in order ----
-        done = 0
-        for w in router_last:
-            if w == "drain":
-                done += 1
-            else:
-                pass_q.append(rng.randrange(0, 3))
-        router_last = []
-        if pass_q and done == 0:
-            if pass_q[0] == 0:
-                pass_q.pop(0)
-                done = 1
-                pass_out -= 1
-            else:
-                pass_q[0] -= 1
-        assert done <= 1
-        dut.i_write_done.value = done
-        if done and drains_out:
-            drains_out -= 1
+        done = writes[0] if writes and writes[0].due <= cycle else None
+        dut.i_write_done.value = int(done is not None)
+        dut.i_sq_waits_drain.value = int(waiting_pass is not None)
         ready = 1 if rng.random() < p_ready else 0
         dut.i_l1d_store_ready.value = ready
         l1dp = 1 if pend_l1d else 0
@@ -311,6 +313,8 @@ async def run_stream(
         assert pending == int(l1dp or not empty), (
             f"cycle {cycle}: pending does not cover"
         )
+        if writes and writes[0].drain:
+            assert not empty, f"cycle {cycle}: freed before drain done"
         if en:
             waddr = int(dut.o_write_addr.value)
             wdata = int(dut.o_write_data.value)
@@ -319,19 +323,28 @@ async def run_stream(
             if drain:
                 assert prev_ready, f"cycle {cycle}: drain write without L1D credit"
                 assert int(dut.o_write_is_cached.value) == 1
-                drains_out += 1
-                assert drains_out <= 2, f"cycle {cycle}: three drains outstanding"
-                if wzero:
-                    assert drains_out == 1, f"cycle {cycle}: zero write beside another"
+                # The registered launch already consumed credit before this
+                # cycle's done. Count both beats even when they overlap a pop.
+                assert len(writes) < 2, f"cycle {cycle}: three drains outstanding"
+                if writes:
+                    assert writes[0].drain and not (wzero or writes[0].zero)
                 stats["drains"] += 1
                 pend_l1d = max(pend_l1d, rng.randrange(1, 6))
             else:
+                assert empty and not writes
                 assert sq_write is not None and sq_write[5], (
                     f"cycle {cycle}: router write is neither a drain nor a pass-through"
                 )
             m.router_write(waddr, wdata, wstrb, bool(wzero))
-            router_last.append("drain" if drain else "pass")
+            due = cycle + delay_rng.randint(1, max_delay)
+            writes.append(PendingWrite(due, waddr, bool(drain), bool(wzero)))
+        if done is not None:
+            writes.popleft()
         prev_ready = ready
+        assert int(dut.o_sq_write_done.value) == int(
+            absorb_done or (done is not None and not done.drain)
+        ), f"cycle {cycle}: completion routed to the wrong owner"
+        absorb_done = sq_write is not None and not sq_write[5]
         if int(dut.o_sq_write_done.value):
             assert sq_out > 0
             sq_out -= 1
@@ -342,35 +355,104 @@ async def run_stream(
             pause[0] -= 1
         elif rng.random() < p_pause:
             pause[0] = rng.randrange(5, 40)
-        if issued < n_stores and not pause[0] and rng.random() < p_store:
+        if (
+            waiting_pass is None
+            and issued < n_stores
+            and not pause[0]
+            and rng.random() < p_store
+        ):
             st = make_store()
             if st[5]:
-                # Pass-through: only with the SQ pipeline and the stores drained.
-                if sq_out == 0 and sq_write is None and not pending:
-                    next_write = st
-                    issued += 1
-            elif credit and pass_out == 0:
+                waiting_pass = st
+            elif credit and (not writes or writes[0].drain):
                 next_write = st
                 issued += 1
+        if waiting_pass and sq_out == 0 and sq_write is None and not pending:
+            next_write = waiting_pass
+            waiting_pass = None
+            issued += 1
 
         if (
             issued >= n_stores
             and empty
             and sq_out == 0
             and next_write is None
-            and not drains_out
+            and not writes
         ):
             idle_cycles += 1
             if idle_cycles > 4:
                 break
         assert cycle < 200 * n_stores + 2000, "buffer did not drain"
 
+    clock.stop()
     for a, v in m.latest.items():
         assert m.mem.get(a) == v, (
             f"lost store: byte {a:#x} latest {v:#x}, memory {m.mem.get(a)}"
         )
     dut._log.info(f"store_wbuf seed {seed}: {stats}")
     return stats
+
+
+@cocotb.test()
+async def test_waiting_cursor_and_late_done(dut: Any) -> None:
+    """Force an open sector to drain, fill both credits and delay its last done."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await reset(dut)
+    dut.i_l1d_store_ready.value = 1
+    dut.i_lq_launch_blocked.value = 1
+    dut.i_sq_write_is_cached.value = 1
+    dut.i_sq_write_size.value = 3
+    dut.i_sq_write_byte_en.value = 0xFF
+    data = 0x1122_3344_5566_7788
+    for beat in range(3):
+        dut.i_sq_write_en.value = 1
+        dut.i_sq_write_addr.value = BASE + 8 * beat
+        dut.i_sq_write_data.value = data + beat
+        await FallingEdge(dut.i_clk)
+        assert dut.o_sq_write_done.value and not dut.o_write_en.value
+        assert int(dut.o_count.value) == 1
+
+    # A single open entry is below the pressure threshold. Only the waiting
+    # cursor can override both the gather window and the blocked load here.
+    dut.i_sq_write_en.value = 0
+    dut.i_sq_waits_drain.value = 1
+    dut.i_check_capture_valid.value = 1
+    dut.i_check_addr.value = BASE
+    dut.i_check_size.value = 3
+    await FallingEdge(dut.i_clk)
+    assert not dut.o_write_en.value
+
+    async def tick(*, done: bool = False, launch: int | None = None) -> None:
+        """Check each registered launch and the oldest dword's lifetime."""
+        dut.i_write_done.value = int(done)
+        await Timer(1, unit="ns")
+        assert not dut.o_sq_write_done.value
+        assert int(dut.o_count.value) == 1 and dut.o_sq_store_pending.value
+        await FallingEdge(dut.i_clk)
+        assert bool(dut.o_write_en.value) == (launch is not None)
+        assert bool(dut.o_drain_write.value) == (launch is not None)
+        if launch is not None:
+            assert int(dut.o_write_addr.value) == BASE + 8 * launch
+            assert int(dut.o_write_data.value) == data + launch
+            assert int(dut.o_write_byte_en.value) == 0xFF
+        assert int(dut.o_forward.value) == (3 << 64) | data
+
+    await tick(launch=0)
+    await tick(launch=1)
+    for _ in range(5):
+        await tick()
+    # The first done makes room for the third decision on that very edge.
+    await tick(done=True, launch=2)
+    await tick()
+    await tick(done=True)
+    for _ in range(12):
+        await tick()
+    await tick(done=True)
+    assert dut.o_empty.value and not dut.o_sq_store_pending.value
+    dut.i_write_done.value = 0
+    await FallingEdge(dut.i_clk)
+    assert int(dut.o_forward.value) >> 64 == 0
+    assert not dut.o_sq_write_done.value and not dut.o_write_en.value
 
 
 @cocotb.test()
@@ -388,18 +470,33 @@ async def test_wide_mixed(dut: Any) -> None:
 
 @cocotb.test()
 async def test_sequential_streams(dut: Any) -> None:
-    """Streams: a dword drains once however many stores wrote it."""
-    s = await run_stream(dut, 3, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=0.95)
+    """Measure coalescing at the L1D's normal next-cycle write latency."""
+    # Delayed completions can fill the buffer and stall absorption past the
+    # gather window. Keep the original latency for these ratio thresholds.
+    s = await run_stream(
+        dut, 3, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=0.95, max_delay=1
+    )
     assert s["drains"] * 10 < s["absorbed"] * 7, s
     s = await run_stream(
-        dut, 5, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=1.0, seq_sizes=(0,)
+        dut,
+        5,
+        4000,
+        4096,
+        0.9,
+        0.5,
+        0.4,
+        0.0,
+        0.0,
+        p_seq=1.0,
+        seq_sizes=(0,),
+        max_delay=1,
     )
     assert s["drains"] * 5 < s["absorbed"], s
 
 
 @cocotb.test()
 async def test_pass_through(dut: Any) -> None:
-    """Pauses let the buffer drain, so uncached stores pass through between bursts."""
+    """Uncached stores at the SQ cursor wait for buffered stores to drain."""
     s = await run_stream(
         dut, 4, 3000, 512, 0.8, 0.6, 0.3, 0.02, 0.2, p_seq=0.5, p_pause=0.05
     )

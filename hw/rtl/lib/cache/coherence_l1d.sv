@@ -785,10 +785,10 @@ module coherence_l1d #(
     perf_raw.slot_full_stall = active && phase_q == LookupWait && array_valid &&
           (operation_q == StoreOp || operation_q == ReadOp) && !array_hit &&
           !(shadow_q && shadow_path_hit) &&
-          (!Multi ? (request_live || !wb_free) : operation_q == StoreOp ?
-           (request_live || !ep0_wb_ok || store_same_line_q) :
-           selected_kind_q == ReadLR ?
-           (same_line || request_live || !ep0_wb_ok || load_block) :
+          (!Multi ? (request_live || !wb_free ||
+           (operation_q == ReadOp && selected_kind_q != ReadAMO && atomic_q)) :
+           operation_q == StoreOp ? (request_live || !ep0_wb_ok || store_same_line_q) :
+           selected_kind_q == ReadLR ? (same_line || request_live || !ep0_wb_ok || load_block) :
            selected_kind_q == ReadAMO ? (any_live || !wb_free) :
            (same_line || !load_ep_free || load_block));
     perf_raw.conflict_stall = active && phase_q == Idle &&
@@ -1470,6 +1470,7 @@ module coherence_l1d #(
   logic [EpSlots-1:0] ep_borrowed_next, ep_borrowed_done_next;
   logic [3:0] borrowed_count_next;
   logic borrowed_younger_next, borrowed_full_next;
+  (* keep = "true" *) logic borrowed_younger_n0, borrowed_younger_n1;
   logic borrowed_younger_q, borrowed_full_q, borrowed_any_q, borrowed_load_wait_q;
   logic ep0_store_conflict_q;
   logic rd_miss_waiting_next, rd_miss_waiting_q;
@@ -2105,6 +2106,11 @@ module coherence_l1d #(
   // it stores to it keeps its load misses ahead of its own store stream, as
   // with a single lent endpoint; store streams without load misses still lend
   // up to MaxBorrowedStores endpoints.
+  // ep_borrowed_done_next[ep] is ld_done_q[ep]'s next value without its
+  // failed-grant term, ep_failed[ep] (grant_accept && pick_onehot[ep] &&
+  // ep_fail[ep] && !ep_store[ep]). grant_accept follows the grant selection
+  // and arrives last, so the younger flag is formed for grant_accept 0 and 1
+  // (borrowed_younger_n0/n1) and grant_accept selects one in the final step.
   assign twin_install = active && phase_q == UpdateWait && update_ready && operation_q == TwinOp;
   assign twin_fill_next = TwinLine &&
       ((twin_fill_q && !twin_install) || (grant_install && grant_twin));
@@ -2112,7 +2118,8 @@ module coherence_l1d #(
   always_comb begin
     ep_borrowed_next = '0;
     ep_borrowed_done_next = '0;
-    borrowed_younger_next = 1'b0;
+    borrowed_younger_n0 = 1'b0;
+    borrowed_younger_n1 = 1'b0;
     borrowed_count_next = '0;
     if (Multi) begin
       for (int ep = 1; ep < MISSES; ep++) begin
@@ -2120,18 +2127,20 @@ module coherence_l1d #(
             (ep_accept[ep] && (operation_q == LookaheadOp || operation_q == StoreOp));
         ep_borrowed_done_next[ep] = ld_done_q[ep];
         if (ep_accept[ep]) ep_borrowed_done_next[ep] = 1'b0;
-        if (ep_failed[ep]) ep_borrowed_done_next[ep] = 1'b1;
         if (grant_install && grant_ep_q == EpBits'(ep) && !grant_twin)
           ep_borrowed_done_next[ep] = 1'b1;
         if (twin_install && twin_ep_q == EpBits'(ep))
           ep_borrowed_done_next[ep] = 1'b1;
         if (ep_borrowed_next[ep] && !ep_borrowed_done_next[ep] &&
             !store_grant_head_next[ep] &&
-            !(twin_fill_next && twin_ep_next == EpBits'(ep)))
-          borrowed_younger_next = 1'b1;
+            !(twin_fill_next && twin_ep_next == EpBits'(ep))) begin
+          borrowed_younger_n0 = 1'b1;
+          if (!(pick_onehot[ep] && ep_fail[ep] && !ep_store[ep])) borrowed_younger_n1 = 1'b1;
+        end
         borrowed_count_next = borrowed_count_next + 4'(ep_borrowed_next[ep]);
       end
     end
+    borrowed_younger_next = grant_accept ? borrowed_younger_n1 : borrowed_younger_n0;
     borrowed_full_next = (MaxBorrowedStores == 0) ||
         (borrowed_count_next >= 4'(MaxBorrowedStores));
     rd_miss_waiting_next = 1'b0;
@@ -4073,7 +4082,7 @@ module coherence_l1d #(
               if (shadow_q && shadow_path_hit) phase_base = Idle;
               else if (selected_kind_q == ReadAMO) phase_base = LocalCheck;
               else if (array_hit) phase_base = Idle;
-              else if (!Multi) phase_base = !request_live && wb_free ? Acquire : Idle;
+              else if (!Multi) phase_base = !request_live && wb_free && !atomic_q ? Acquire : Idle;
               else if (same_line) phase_base = Idle;
               else if (selected_kind_q == ReadLR)
                 phase_base = !request_live && ep0_wb_ok && !load_block ? Acquire : Idle;
@@ -4612,7 +4621,7 @@ module coherence_l1d #(
 `endif
                 end else if (!Multi) begin
 `ifndef FROST_XILINX_PRIMS
-                  phase_q <= !request_live && wb_free ? Acquire : Idle;
+                  phase_q <= !request_live && wb_free && !atomic_q ? Acquire : Idle;
 `endif
                 end else if (same_line) begin
                   // Wait for the endpoint already acquiring this line.
@@ -7668,6 +7677,15 @@ module coherence_l1d #(
 `endif
 `ifdef GRANT_LINE_PROOF
 `include "coherence_l1d_line_properties.svh"
+`endif
+`endif
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  // A home AMO acquires as ReadOp with its own atomic state already set.
+  always_ff @(posedge i_clk)
+    if (sim_reset_seen_q && !i_rst && active && phase_q == Acquire && acq_ep_q == '0 &&
+        operation_q == ReadOp && selected_kind_q != ReadAMO)
+      p_acquire_zero_read : assert (!atomic_q);
 `endif
 `endif
 endmodule

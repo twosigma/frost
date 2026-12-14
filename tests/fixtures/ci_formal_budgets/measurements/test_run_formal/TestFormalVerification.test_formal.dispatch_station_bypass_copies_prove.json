@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[dispatch_station_bypass_copies_prove]": {
+    "seconds": 6.599,
+    "source": "local-dispatch-station-bypass-copies"
+  }
+}

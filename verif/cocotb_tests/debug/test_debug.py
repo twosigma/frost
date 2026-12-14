@@ -72,6 +72,8 @@ from cocotb_tests.debug.jtag_dtm import (
     Dtm,
     JtagDriver,
     addi,
+    csrr,
+    csrw,
     load,
     store,
 )
@@ -87,6 +89,10 @@ from cocotb_tests.test_real_program import (
     wait_for_power_on_reset,
     wait_for_uart_text,
 )
+from cocotb_tests.tomasulo.dispatch.dispatch_interface import (
+    pack_instr_t,
+    unpack_rob_alloc_req,
+)
 
 BANNER_START = "debug_target: start"
 BANNER_PHASE_U = "debug_target: phase U"
@@ -96,6 +102,12 @@ MTIME_LO_ADDR = 0x4000_0010
 # The DDR build places the whole program at 0x8000_0000 and up, so a scratch
 # address near the image would corrupt it.
 DDR_SCRATCH_ADDR = 0x8010_0000
+TRIGGER_CSR_FIRST = 0x7A0
+CSR_MCAUSE = 0x342
+CSR_MTVAL = 0x343
+CSR_SEPC = 0x141
+CSR_SCAUSE = 0x142
+CSR_STVAL = 0x143
 
 
 def _expected_misa() -> int:
@@ -650,6 +662,217 @@ async def test_debug(dut: Any) -> None:
         "expected the sticky-busy protocol to be exercised at idle=0"
     )
     assert "<<FAIL>>" not in monitor.get_output()
+
+
+async def _halt_for_trigger_probe(dut: Any) -> DebugModule:
+    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+    start_cpu_clock(dut)
+    cocotb.start_soon(generate_divided_clock(dut))
+    await _reset(dut)
+    jtag = JtagDriver(dut, half_period=4)
+    await jtag.reset()
+    dm = DebugModule(Dtm(jtag, idle_cycles=1), cocotb.log)
+    await dm.activate()
+    await dm.halt()
+    return dm
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_absent_trigger_abstract_access(dut: Any) -> None:
+    """Each absent trigger CSR rejects an abstract 64-bit register transfer."""
+    dm = await _halt_for_trigger_probe(dut)
+    for csr in range(TRIGGER_CSR_FIRST, TRIGGER_CSR_FIRST + 5):
+        await dm.command(
+            dm.access_register(csr, write=False), expect=CMDERR_NOT_SUPPORTED
+        )
+        await dm.clear_cmderr()
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_absent_trigger_program_buffer(dut: Any) -> None:
+    """The illegal CSR read ends the buffer and leaves the halted hart intact."""
+    dm = await _halt_for_trigger_probe(dut)
+    trap_csrs = (CSR_MEPC, CSR_MCAUSE, CSR_MTVAL, CSR_SEPC, CSR_SCAUSE, CSR_STVAL)
+    for csr, seed in zip(trap_csrs, (0x100, 5, 0x180, 0x200, 13, 0x280), strict=True):
+        await dm.write_csr(csr, seed)
+    saved_trap = [await dm.read_csr(csr) for csr in trap_csrs]
+    dpc = await dm.read_dpc()
+    dcsr = await dm.read_dcsr()
+    await dm.write_gpr(6, 0x5A5A)
+    await dm.write_gpr(7, 0x23)
+
+    marker = addi(7, 7, 1)
+    await dm.exec_progbuf([csrr(6, TRIGGER_CSR_FIRST), marker], expect=CMDERR_EXCEPTION)
+    assert await dm.is_halted(), "program-buffer exception released the hart"
+    await dm.clear_cmderr()
+    assert (await dm.read_gpr(6), await dm.read_gpr(7)) == (0x5A5A, 0x23)
+    assert (await dm.read_dpc(), await dm.read_dcsr()) == (dpc, dcsr)
+    for csr, expected in zip(trap_csrs, saved_trap, strict=True):
+        actual = await dm.read_csr(csr)
+        assert actual == expected, (
+            f"CSR {csr:#x}: got {actual:#x}, expected {expected:#x}"
+        )
+
+    await dm.exec_progbuf([marker])
+    assert await dm.read_gpr(7) == 0x24
+    pc = 0x1E000
+    await dm.write_mem(pc, 8, marker | (INSN_EBREAK << 32))
+    await dm.write_dpc(pc)
+    await dm.set_step(False)
+    await dm.resume(wait_halted=True)
+    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+    assert (await dm.read_dpc(), await dm.read_gpr(7)) == (pc + 4, 0x25)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_absent_trigger_step(dut: Any) -> None:
+    """Step to the probe, then take its illegal-instruction trap before halting."""
+    dm = await _halt_for_trigger_probe(dut)
+    pc = 0x1E000
+    probe_pc = pc + 8
+    handler = pc + 16
+    probe = csrr(6, TRIGGER_CSR_FIRST)
+    marker = addi(7, 7, 1)
+    await dm.write_mem(pc, 8, 0x0080_006F | (marker << 32))  # jal zero, +8
+    await dm.write_mem(probe_pc, 8, probe | (marker << 32))
+    await dm.write_mem(handler, 8, marker | (INSN_EBREAK << 32))
+    await dm.write_csr(CSR_MTVEC, handler)
+    await dm.write_gpr(6, 0x5A5A)
+    await dm.write_gpr(7, 0x23)
+    await dm.write_dpc(pc)
+    await dm.set_step(True)
+    trap_csrs = (CSR_MCAUSE, CSR_MEPC, CSR_MTVAL)
+    saved_trap = [await dm.read_csr(csr) for csr in trap_csrs]
+
+    assert await dm.step() == probe_pc
+    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_STEP
+    assert [await dm.read_csr(csr) for csr in trap_csrs] == saved_trap
+    assert await dm.read_gpr(7) == 0x23
+
+    dpc = await dm.step()
+    dcsr = await dm.read_dcsr()
+    trap = [await dm.read_csr(csr) for csr in trap_csrs]
+    assert (dpc, _cause(dcsr), dcsr & DCSR_PRV_MASK, trap) == (
+        handler,
+        DCSR_CAUSE_STEP,
+        3,
+        [2, probe_pc, probe],
+    ), f"dpc={dpc:#x}, dcsr={dcsr:#x}, mcause/mepc/mtval={tuple(map(hex, trap))}"
+    assert (await dm.read_gpr(6), await dm.read_gpr(7)) == (0x5A5A, 0x23)
+
+    assert await dm.step() == handler + 4
+    assert await dm.read_gpr(7) == 0x24
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_absent_trigger_probe_order(dut: Any) -> None:
+    """A probe waits for an older store, and a wrong-path probe is discarded."""
+    dm = await _halt_for_trigger_probe(dut)
+    pc = 0x1E000
+    handler = pc + 0x40
+    marker_addr = pc + 0x200
+    data = 0x1234_5678_9ABC_DEF0
+    probe = csrr(6, TRIGGER_CSR_FIRST)
+    probe_pc = pc + 4
+    branch_pc = pc + 20
+
+    def divu(source: int) -> int:
+        return pack_instr_t(1, 21, source, 5, 19, 0x33)
+
+    program = [
+        store(6, 5, 8),  # Cold cached DDR store, followed by the illegal read.
+        probe,
+        store(6, 8, 8),
+        divu(20),
+        divu(19),
+        (22 << 20) | (19 << 15) | 0x463,  # beq x19, x22, +8
+        probe,
+        addi(9, 9, 1),  # Branch target.
+        INSN_EBREAK,
+        0x0000_0013,  # nop
+    ]
+    trap_program = [
+        load(10, 5, 8),
+        load(11, 8, 8),
+        addi(7, 7, 1),  # Count handler entries.
+        csrr(12, CSR_MEPC),
+        addi(12, 12, 4),
+        csrw(CSR_MEPC, 12),
+        0x3020_0073,  # mret
+        0x0000_0013,  # nop
+    ]
+    for address, words in ((pc, program), (handler, trap_program)):
+        for n in range(0, len(words), 2):
+            await dm.write_mem(
+                address + n * 4, 8, words[n] | (words[n + 1] << 32), fence=False
+            )
+    await dm.fence_i()
+    await dm.write_csr(CSR_MTVEC, handler)
+    await dm.write_mem(marker_addr, 8, 0)
+    dividend = 0x6000_0000_0000_0000
+    for reg, value in (
+        (5, DDR_SCRATCH_ADDR),
+        (6, data),
+        (7, 0),
+        (8, marker_addr),
+        (9, 0),
+        (20, dividend),
+        (21, 3),
+        (22, dividend // 9),
+    ):
+        await dm.write_gpr(reg, value)
+    await dm.write_dpc(pc)
+    await dm.set_step(False)
+
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+
+    async def observe_precision() -> None:
+        wait_cycles = 0
+        taken = False
+        wrong_path_allocated = False
+        for _ in range(10000):
+            await RisingEdge(cpu_clock(dut))
+            await ReadOnly()
+            if int(cpu.trap_pc_internal.value) == probe_pc:
+                if int(cpu.trap_drain_wait.value) and not int(
+                    cpu.sq_committed_empty.value
+                ):
+                    wait_cycles += 1
+                if int(cpu.trap_save_m.value):
+                    taken = True
+            for signal in (cpu.rob_alloc_req, cpu.rob_alloc_req_2):
+                req = unpack_rob_alloc_req(int(signal.value))
+                wrong_path_allocated |= bool(
+                    req["alloc_valid"] and req["pc"] == branch_pc + 4
+                )
+            if (
+                int(cpu.early_mispredict_active.value)
+                and int(cpu.early_mispredict_pc.value) == branch_pc
+            ):
+                assert taken and wait_cycles > 0, (
+                    f"probe trap={taken}, store-drain wait={wait_cycles}"
+                )
+                assert wrong_path_allocated, (
+                    "the wrong-path probe did not reach allocation"
+                )
+                return
+        raise AssertionError("the branch did not squash the probe")
+
+    observer = cocotb.start_soon(observe_precision())
+    await dm.resume(wait_halted=True)
+    await observer
+    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+    assert await dm.read_dpc() == pc + 32
+    assert await dm.read_csr(CSR_MCAUSE) == 2
+    assert await dm.read_csr(CSR_MEPC) == probe_pc + 4  # Handler advanced mepc.
+    assert await dm.read_csr(CSR_MTVAL) == probe
+    assert (await dm.read_gpr(7), await dm.read_gpr(9)) == (1, 1)
+    assert (await dm.read_gpr(10), await dm.read_gpr(11)) == (data, 0)
+    assert await dm.read_mem(marker_addr, 8) == data
 
 
 @cocotb.test()
