@@ -771,6 +771,44 @@ def test_ddr_model_timing_needs_a_seed_and_the_soc(
 
 
 @pytest.mark.parametrize(
+    ("extra_args", "wait_ticks"),
+    [
+        ("", 89_472),
+        (
+            "-GCLK_FREQ_HZ=3686400 -GCLK_FREQ_HZ=460800000 -GSIM_TIMER_SPEEDUP=32'd3",
+            384_000,
+        ),
+    ],
+)
+def test_uart_echo_build_wait_uses_simulated_uart_and_timer(
+    monkeypatch: pytest.MonkeyPatch, extra_args: str, wait_ticks: int
+) -> None:
+    """Firmware wait follows the SoC UART and timer even with a faster CPU."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", extra_args)
+    monkeypatch.setenv("FROST_CPU_PERIOD_PS", "1500")
+    monkeypatch.setenv("FPGA_CPU_CLK_FREQ", "100000000")
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        assert os.environ["EXTRA_CFLAGS"] == (
+            f"-DUART_ECHO_RX_TEST -DUART_ECHO_RX_WAIT_TICKS={wait_ticks}ull"
+        )
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner.for_test("uart_echo")
+    try:
+        assert runner._compile_app()
+        assert "'" not in runner._verilator_extra_args_string()
+        assert os.environ["EXTRA_CFLAGS"] == "-DUART_ECHO_RX_TEST"
+    finally:
+        runner.restore_environment()
+
+
+@pytest.mark.parametrize(
     ("seed", "latency", "arguments", "external", "response_cycles"),
     [
         ("", None, (), "", 80),
