@@ -597,8 +597,11 @@ verdict. With update permission, a full-dword store can allocate and a
 partial store can update a hit. Without permission a hit clears the entry.
 A simultaneous port 2 invalidation or fill of the store's own dword can
 also force a clear when the entry's state is uncertain.
-The L0 computes both outcomes in parallel, with and without the fill.
-The fill kill selects the verdict to register. The next cycle applies the verdict through the store port, so every store
+The L0 computes two verdicts in parallel. If a fill replaces the entry,
+only a full store can update it. Otherwise the old tag or the previous
+store can supply a hit. The fill selects the replacement verdict only
+when it wins the RAM port at this index and survives the late kill.
+The next cycle applies the verdict through the store port, so every store
 term at an L0 LUTRAM write port or valid bit comes from a register, and the
 store's tag hit no longer selects the write address of every LUTRAM bank. A
 lookup of the store's dword misses in both cycles. A pending update also

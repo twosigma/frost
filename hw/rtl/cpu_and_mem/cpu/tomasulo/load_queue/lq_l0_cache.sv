@@ -250,31 +250,28 @@ module lq_l0_cache #(
     // empty; a port 2 invalidation, or a fill of the store's own dword, leaves
     // it unknown (clear); another dword's fill replaces it; the previous
     // store's update leaves its own dword and a clear leaves none.
-    // The fill kill is the LQ's late response compare, so the verdict is
-    // formed with the fill written (i_fill_write) and with no fill, and the
-    // kill selects last: i_fill_valid is i_fill_write && !i_fill_kill.
+    // Precompute both verdicts before the LQ's late fill permission and kill.
+    // Only a fill that takes the RAM port at this index replaces the entry.
+    // In that case only a full store can update it, even if the old tag hit.
     wire st_launch = i_invalidate_valid && !i_invalidate_block && !i_flush_all;
     wire st_full = &i_store_strb;
-    wire st_partial = (|i_store_strb) && !st_full;
-    wire fill_now = i_fill_write && !s_update;
+    wire st_any = |i_store_strb;
     wire line_same = i_invalidate_line_valid && (line_index == inv_index[IndexWidth-1:2]);
     wire inv2_same = i_invalidate2_valid && (inv2_index == inv_index);
-    wire fill_same = fill_now && (fill_index == inv_index);
-    wire fill_same_dword = fill_same && (fill_tag == inv_tag);
+    (* keep = "true" *) logic fill_candidate;
+    assign fill_candidate = !s_update && (fill_index == inv_index);
     wire update_same = s_update && (s_index == inv_index);
     wire clear_same = s_clear && (s_index == inv_index);
     wire hit_nofill = !line_same && !inv2_same &&
         (update_same ? (s_tag == inv_tag) : (!clear_same && valid[inv_index] && inv_tag_match));
-    wire hit_fill = hit_nofill && !fill_same;
     (* keep = "true" *) logic update_nofill, update_fill, clear_nofill, clear_fill;
-    assign update_nofill = st_launch && !line_same && !inv2_same &&
-        (st_full || (st_partial && hit_nofill));
-    assign update_fill = st_launch && !line_same && !inv2_same &&
-        (st_full || (st_partial && hit_fill));
-    assign clear_nofill = st_launch && !update_nofill && (inv2_same || hit_nofill);
-    assign clear_fill = st_launch && !update_fill && (inv2_same || fill_same_dword || hit_fill);
-    wire update_d = i_fill_kill ? update_nofill : update_fill;
-    wire clear_d = i_fill_kill ? clear_nofill : clear_fill;
+    assign update_fill = st_launch && !line_same && !inv2_same && st_full;
+    assign update_nofill = update_fill || (st_launch && st_any && hit_nofill);
+    assign clear_nofill = st_launch && (inv2_same || (!st_any && hit_nofill));
+    assign clear_fill = st_launch && !update_fill && (inv2_same || (fill_tag == inv_tag));
+    wire replace_entry = fill_candidate && i_fill_write && !i_fill_kill;
+    wire update_d = replace_entry ? update_fill : update_nofill;
+    wire clear_d = replace_entry ? clear_fill : clear_nofill;
     logic update_q, clear_q;
     logic [IndexWidth-1:0] index_q;
     logic [TagWidth-1:0] tag_q;
