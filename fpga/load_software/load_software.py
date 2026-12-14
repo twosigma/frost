@@ -152,6 +152,7 @@ VALID_APPS = [
     "vec_vstart_reload_test",
     "vec_vtype_handoff_test",
     "vm_test",
+    "x3_ue_each_ddr_read",
 ]
 
 SUPPORTED_VECTOR_VLENS = (128, 256, 512)
@@ -203,6 +204,7 @@ BOARD_SPECIFIC_APPS = {
     "vec_vsetvl_test": frozenset({"x3"}),
     "vec_vstart_reload_test": frozenset({"x3"}),
     "vec_vtype_handoff_test": frozenset({"x3"}),
+    "x3_ue_each_ddr_read": frozenset({"x3"}),
 }
 
 # Clock frequency in Hz and default CoreMark iteration counts.
@@ -1383,6 +1385,8 @@ def main() -> None:
         parser.error(f"{args.software_app} is not supported on {args.board}{hint}")
     if args.software_app == "bootrom" and args.ddr:
         parser.error("bootrom requires VCU118 and BRAM execution")
+    if args.software_app == "x3_ue_each_ddr_read" and args.ddr:
+        parser.error("x3_ue_each_ddr_read requires BRAM execution")
     if args.expected_build_config_sha256 is not None:
         if not args.skip_build:
             parser.error("--expected-build-config-sha256 requires --skip-build")

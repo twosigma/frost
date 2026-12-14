@@ -19,14 +19,18 @@ from collections.abc import Sequence
 from typing import Any
 
 import cocotb
-from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
 from cocotb_tests.bram_programmer import program_bram_image
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     RESET_CYCLES,
+    UartMonitor,
+    UartRxDriver,
+    _load_symbol_ranges,
     generate_divided_clock,
     hold_nic_without_mac_clocks,
+    load_program_images,
     prepare_program_start,
     start_clocks,
     takes_last_edge,
@@ -53,7 +57,7 @@ SENTINEL = 0x5A5
 ERROR_WORD = 0x1122_3344
 RETRY_WORD = 0x8000_002A
 RETRY_X12 = 0xFFFF_FFFF_8000_002A
-OKAY, DECERR = 0, 3
+OKAY, SLVERR, DECERR = 0, 2, 3
 
 TRAP_PC = 0x100
 DEST_REGISTER = 12
@@ -163,7 +167,8 @@ class _DdrReads:
 async def _start(
     dut: Any,
     replies: Sequence[tuple[int, int, int]],
-    image: list[tuple[int, int]],
+    *,
+    image: list[tuple[int, int]] | None = None,
 ) -> _DdrReads:
     """Boot from BRAM with the external DDR bus idle through reset."""
     await prepare_program_start(dut)
@@ -176,11 +181,16 @@ async def _start(
         getattr(dut, f"i_ddr_axi_{name}").value = 0
 
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
-    cocotb.start_soon(generate_divided_clock(dut, image_loader=lambda _: None))
+    cocotb.start_soon(
+        generate_divided_clock(
+            dut, image_loader=load_program_images if image is None else lambda _: None
+        )
+    )
     for _ in range(RESET_CYCLES):
         await RisingEdge(dut.i_clk)
     await wait_for_power_on_reset(dut)
-    await program_bram_image(dut, image)
+    if image is not None:
+        await program_bram_image(dut, image)
     await FallingEdge(dut.i_clk)
     dut.i_ddr_axi_rst_n.value = 1
     dut.i_rst_n.value = 1
@@ -280,3 +290,83 @@ async def test_memerr_decerr_rd_preserved_retry(dut: Any) -> None:
         actual = writes.get(reg, [])
         dut._log.info("%s = %s", name, [hex(value) for value in actual])
         assert actual == expected, f"{name}: {actual} != {expected}"
+
+
+async def _wait_for_uart(dut: Any, uart: UartMonitor, marker: str) -> None:
+    for _ in range(2048):
+        output = uart.get_output()
+        assert "<<FAIL>>" not in output, output
+        if marker in output:
+            return
+        await ClockCycles(dut.i_clk, 128)
+    raise AssertionError(f"UART timed out waiting for {marker!r}: {uart.get_output()}")
+
+
+async def _ecc_poll(dut: Any, ue_address: int | None = None) -> None:
+    """Supply one synthetic reader poll, optionally with the first UE report."""
+    await FallingEdge(dut.i_clk)
+    dut.i_ecc_present.value = 1
+    dut.i_ecc_poll.value = 1
+    dut.i_ecc_ue_valid.value = int(ue_address is not None)
+    dut.i_ecc_ue_addr_valid.value = int(ue_address is not None)
+    dut.i_ecc_ue_addr.value = ue_address or 0
+    await FallingEdge(dut.i_clk)
+    dut.i_ecc_poll.value = 0
+    dut.i_ecc_ue_valid.value = 0
+    dut.i_ecc_ue_addr_valid.value = 0
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_x3_ue_each_ddr_read(dut: Any) -> None:
+    """Check the X3 firmware with synthetic AXI responses and reader reports."""
+    line_b, line_c = 0x8101_0000, 0x8102_0000
+    control_word = 0xA55A_A55A_A55A_A55A
+    addresses = (LINE_A, line_b, line_c)
+    ddr = await _start(
+        dut,
+        [
+            (LINE_A, SLVERR, control_word ^ 3),
+            (line_b, SLVERR, control_word ^ 3),
+            (line_c, OKAY, control_word),
+        ],
+    )
+    uart = UartMonitor(dut)
+    rx = UartRxDriver(dut)
+    await uart.start()
+
+    await _wait_for_uart(dut, uart, "READY a\r\n")
+    assert ddr.requests == 0
+    await _ecc_poll(dut)
+    await rx.send_byte(ord("a"))
+
+    await _wait_for_uart(dut, uart, "READY b\r\n")
+    assert ddr.requests == len(ddr.accepted) == 1
+    await _ecc_poll(dut, LINE_A)
+    await rx.send_byte(ord("b"))
+
+    await _wait_for_uart(dut, uart, "READY c\r\n")
+    assert ddr.requests == len(ddr.accepted) == 2
+    await rx.send_byte(ord("c"))
+
+    await _wait_for_uart(dut, uart, "<<PASS>>\r\n")
+    assert ddr.requests == len(ddr.accepted) == 3
+    output = uart.get_output().splitlines()
+    labels = ("x3_ue_load_a", "x3_ue_load_b")
+    symbols = _load_symbol_ranges(list(labels), "x3_ue_each_ddr_read")
+    assert symbols.keys() == set(labels), symbols
+    expected = ["READY a", "READY b", "READY c"]
+    for index, phase in enumerate("AB"):
+        pc = symbols[labels[index]][0]
+        expected.append(
+            f"{phase} mcause=5 mepc={pc:#x} mtval={addresses[index]:#x} "
+            f"AXI_RD_ERRS={index + 1} ID={ddr.accepted[index][1]} RRESP=2"
+        )
+    expected.extend(
+        [
+            "UE reports=1 first=0x81000000",
+            f"C data={control_word:#x} AXI_RD_ERRS=2",
+            "<<PASS>>",
+        ]
+    )
+    assert output == expected, output

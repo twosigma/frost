@@ -2955,24 +2955,43 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
         ),
     ),
-    "test_memerr_decerr_rd_preserved_retry": CocotbRunConfig(
-        python_test_module="cocotb_tests.integration.test_memerr_ddr_reads",
-        hdl_toplevel_module="frost",
-        description="DDR DECERR preserves the LW destination and MRET retries the fill",
-        verilator_extra_args=(
-            "--assert",
-            "-GUSE_BEHAVIORAL_DDR=0",
-            "-GENABLE_CACHED_TIER=1",
-            "-GSIM_FAST_MAINT=1",
-            "-GL2_PREFETCH=0",
-            "-GL1_CACHE_BYTES=4096",
-            "-GL1I_CACHE_BYTES=4096",
-            "-GL2_CACHE_BYTES=16384",
-        ),
-        extra_env=(("FROST_COCOTB_MEM_CONFIG", "bram"),),
-        rerun_after_reset=False,
-        nic_mac_clocks=False,
-    ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.integration.test_memerr_ddr_reads",
+            hdl_toplevel_module="frost",
+            app_name=app,
+            include_in_pytest=app is None,
+            description=description,
+            verilator_extra_args=(
+                "--assert",
+                "-GUSE_BEHAVIORAL_DDR=0",
+                "-GENABLE_CACHED_TIER=1",
+                "-GSIM_FAST_MAINT=1",
+                "-GL2_PREFETCH=0",
+                "-GL1_CACHE_BYTES=4096",
+                "-GL1I_CACHE_BYTES=4096",
+                "-GL2_CACHE_BYTES=16384",
+            ),
+            extra_env=(
+                ("COCOTB_TEST_FILTER", f"{name}$"),
+                ("FROST_COCOTB_MEM_CONFIG", "bram"),
+            ),
+            rerun_after_reset=False,
+            nic_mac_clocks=False,
+        )
+        for name, app, description in (
+            (
+                "test_memerr_decerr_rd_preserved_retry",
+                None,
+                "DDR DECERR preserves the LW destination and MRET retries the fill",
+            ),
+            (
+                "test_x3_ue_each_ddr_read",
+                "x3_ue_each_ddr_read",
+                "X3 demand-load firmware harness with synthetic DDR responses",
+            ),
+        )
+    },
     "ecc_scrub_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

@@ -31,9 +31,10 @@
  * the 64-byte line of the latest report of each kind that had one. On the X3
  * the controller captures one corrected-error address per poll interval and
  * one uncorrectable-error address until its UE status is cleared over JTAG,
- * and a capture that a clear overlapped leaves its error without an address;
- * every uncorrectable read the CPU makes also returns an AXI error, counted
- * in AXI_RD_ERRS. A read that ends in an AXI error still delivers its data.
+ * and a capture that a clear overlapped leaves its error without an address.
+ * The X3 DDR controller is expected to return an AXI error for each
+ * uncorrectable CPU read. AXI_RD_ERRS counts the accepted error responses.
+ * An AXI error on a demand load raises a precise load access fault.
  * ECC_POLLS stops advancing when the reader stops.
  */
 #ifndef MEMORY_ERROR_H

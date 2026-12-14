@@ -1674,7 +1674,9 @@ def test_board_loader_configuration(board: str, capacity: int, clock: int) -> No
             loader.board_clock_freq(board, {"FROST_CPU_CLK_HZ": "250000000"})
 
 
-@pytest.mark.parametrize("app", ["memerr_readback", "svpbmt_cmo_test"])
+@pytest.mark.parametrize(
+    "app", ["memerr_readback", "svpbmt_cmo_test", "x3_ue_each_ddr_read"]
+)
 def test_loader_refuses_apps_requiring_x3_memory_features(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app: str
 ) -> None:
@@ -1973,12 +1975,13 @@ def test_coremark_pro_zip_timeout_preserves_board_and_caller_budgets(
         ("vcu118", "bootrom", ["--ddr"]),
         ("x3", "fsbl", []),
         ("vcu118", "fsbl", []),
+        ("x3", "x3_ue_each_ddr_read", ["--ddr"]),
     ],
 )
-def test_flash_stage_loader_rejects_invalid_execution(
+def test_loader_rejects_invalid_execution_mode(
     monkeypatch: pytest.MonkeyPatch, board: str, app: str, options: list[str]
 ) -> None:
-    """A flash-stage address must not be relocated to the JTAG reset vector."""
+    """Check execution-region constraints before building or selecting hardware."""
     monkeypatch.setattr(sys, "argv", ["load_software.py", board, app, *options])
     monkeypatch.setattr(
         loader, "select_target", lambda *a, **kw: pytest.fail("cable touched")

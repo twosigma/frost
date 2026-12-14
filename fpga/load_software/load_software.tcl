@@ -53,7 +53,7 @@ set valid_apps [list bootrom amo_irq_torture asid_test bpred_probe bpred_trap_pa
                      tomasulo_test uart_echo umode_test vec_arith_test vec_crypto_exec_test vec_ff_test vec_fp_test \
                      vec_index_test vec_integer_test vec_mem_reserved_forms_test vec_mem_source_eew_test vec_mem_test vec_order_test vec_segment_test \
                      vec_source_eew_test vec_state_test vec_stride_test vec_vsetvl_test vec_vstart_reload_test \
-                     vec_vtype_handoff_test vm_test]
+                     vec_vtype_handoff_test vm_test x3_ue_each_ddr_read]
 
 if { [lsearch -exact $valid_apps $software_application_name] == -1 } {
     puts "Error: Invalid software app '$software_application_name'"

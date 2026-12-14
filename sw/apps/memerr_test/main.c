@@ -37,6 +37,7 @@
 #include "cache_evict.h"
 #include "csr.h"
 #include "memory_error.h"
+#include "memory_error_load_trap.h"
 #include "trap.h"
 
 /* Region offsets 16 MiB and 32 MiB, matching the registry's plusargs. */
@@ -98,13 +99,8 @@ __attribute__((noinline, used)) void memerr_irq_c(void)
 {
     unsigned long cause = csr_read(mcause);
     if (!(cause >> 63)) {
-        if (cause == 5 && g_expected_read_fault) {
-            g_expected_read_fault = 0;
-            g_read_faults++;
-            /* The deliberate faulting LD below is explicitly noncompressed. */
-            csr_write(mepc, csr_read(mepc) + 4);
+        if (memory_error_skip_faulting_ld(cause, &g_expected_read_fault, &g_read_faults, NULL))
             return;
-        }
         uart_puts("[FAIL] exception mcause=");
         uart_hex(cause);
         uart_puts(" mepc=");
