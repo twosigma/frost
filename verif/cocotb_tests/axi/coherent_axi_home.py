@@ -41,6 +41,7 @@ class HomeRequest:
     due: int = 0
     data: int = 0
     error: int = 0
+    grant_edge: int | None = None
 
 
 class CoherentHome(LineIngress):
@@ -87,6 +88,40 @@ class CoherentHome(LineIngress):
         del self.pending[rid]
         del self.released[rid]
         self.responded.discard(rid)
+
+    def _response(self) -> None:
+        """Give a U needing a pulse priority over all G+2 eligible reads."""
+        due = set(self.released)
+        early = {
+            rid
+            for rid, req in self.pending.items()
+            if req.opcode == 7
+            and req.grant_edge is not None
+            and self.cycle >= req.grant_edge + 2
+            and rid not in self.responded
+        }
+        eligible = due or early
+        dut = self._dut
+        assert bool(dut.i_line_resp_valid.value) == bool(eligible), (
+            f"cycle {self.cycle}: line response expected from {eligible}, U={due}"
+        )
+        if not eligible:
+            return
+        rid = int(dut.i_line_resp_id.value)
+        assert rid in eligible, (
+            f"cycle {self.cycle}: response {rid}, expected {eligible}"
+        )
+        req = self.pending[rid]
+        if due:
+            assert self.cycle == self.released[rid][2] + 1
+        if req.opcode == 7:
+            assert rid in early, f"read {rid} before G+2"
+        assert int(dut.i_line_resp_rdata.value) == req.data
+        assert int(dut.i_line_resp_error.value) == req.error
+        self.responded.add(rid)
+        self.completions += 1
+        if rid in self.released:
+            self._retire(rid)
 
     async def _run(self) -> None:
         dut = self._dut
@@ -151,24 +186,7 @@ class CoherentHome(LineIngress):
                 self.issue_order.clear()
                 grant_slot = release_slot = None
                 continue
-            if int(dut.i_line_resp_valid.value):
-                rid = int(dut.i_line_resp_id.value)
-                req = self.pending[rid]
-                assert rid not in self.responded, "second external response"
-                if req.opcode == 8:
-                    assert rid in self.released, "write response preceded Release"
-                else:
-                    assert req.phase in ("c", "u", "released"), (
-                        "read response preceded G"
-                    )
-                if rid in self.released:
-                    assert self.cycle > self.released[rid][2]
-                assert int(dut.i_line_resp_rdata.value) == req.data
-                assert int(dut.i_line_resp_error.value) == req.error
-                self.responded.add(rid)
-                self.completions += 1
-                if rid in self.released:
-                    self._retire(rid)
+            self._response()
             if int(dut.o_line_req_valid.value) and int(dut.i_line_req_ready.value):
                 rid = int(dut.o_line_req_id.value)
                 address = int(dut.o_line_req_addr.value)
@@ -214,9 +232,9 @@ class CoherentHome(LineIngress):
                     req.tid for req in self.pending.values() if req.phase != "released"
                 }
                 tid = next(
-                    (tid + step) % 19
-                    for step in range(1, 20)
-                    if (tid + step) % 19 not in live_tids
+                    (tid + step) % 20
+                    for step in range(1, 21)
+                    if (tid + step) % 20 not in live_tids
                 )
                 self.pending[rid] = HomeRequest(
                     op, q, tid, addr, mask, value, accepted_order
@@ -226,6 +244,7 @@ class CoherentHome(LineIngress):
                 assert grant_slot is not None
                 req = self.pending[grant_slot]
                 assert req.phase == "g"
+                req.grant_edge = self.cycle
                 req.phase = "c"
                 self.grant_order.append(req.order)
                 grant_slot = None

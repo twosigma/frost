@@ -22,6 +22,7 @@ memory the writes leave. Error bursts must send no line request and answer
 their code on B or on every R beat.
 """
 
+from collections import deque
 import random
 from typing import Any
 
@@ -29,6 +30,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.axi.coherent_axi_home import CoherentHome
 from cocotb_tests.axi.axi_models import (
     DECERR,
     FIXED,
@@ -68,8 +70,6 @@ class _Bench:
         self.ref: dict[int, int] = {}
         ingress_type = LineIngress
         if hasattr(dut, "o_d_valid"):
-            from cocotb_tests.axi.coherent_axi_home import CoherentHome
-
             ingress_type = CoherentHome
         self.ingress = ingress_type(
             dut,
@@ -82,6 +82,89 @@ class _Bench:
         self.master = AxiMaster(
             dut, dut.i_clk, "i_axi_", "o_axi_", self.bus, self.rng, master_ready
         )
+
+        self.segments: tuple[deque[tuple[int, ...]], ...] = (deque(), deque())
+        self.aw: deque[tuple[int, ...]] = deque()
+        self.w: deque[tuple[int, int]] = deque()
+        cocotb.start_soon(self._monitor_lines())
+
+    def _predict(self, write: int, header: tuple[int, ...]) -> None:
+        """Split a burst into maximal runs in the same sector, one beat at full width."""
+        addr, length, size, burst, cache = header
+        legal = _in_region(addr) and burst_is_legal(addr, length, size, burst, self.bus)
+        addresses = beat_addresses(addr, length, size, burst)
+        for n, beat in enumerate(addresses):
+            line = beat & -32
+            end = self.bus == 32 or n == length or addresses[n + 1] & -32 != line
+            non_alloc = int(not cache & (8 if write else 4))
+            if write:
+                self.aw.append((beat, size, non_alloc, int(legal), int(end)))
+            elif legal and end:
+                self.segments[0].append((line, non_alloc, 0, 0))
+
+    async def _monitor_lines(self) -> None:
+        """Reconcile every line against AXI handshakes, including W before AW."""
+        d = self.dut
+        held = None
+        mask = data = 0
+        while True:
+            await FallingEdge(d.i_clk)
+            await ReadOnly()
+            if int(d.i_rst.value):
+                mask = data = 0
+                self.aw.clear()
+                self.w.clear()
+                for queue in self.segments:
+                    queue.clear()
+                held = None
+                continue
+            for port in ("ar", "aw"):
+
+                def get(field: str) -> int:
+                    return int(getattr(d, f"i_axi_{port}{field}").value)
+
+                if get("valid") and int(getattr(d, f"o_axi_{port}ready").value):
+                    header = tuple(
+                        get(k) for k in ("addr", "len", "size", "burst", "cache")
+                    )
+                    self._predict(int(port == "aw"), header)
+            if int(d.i_axi_wvalid.value) and int(d.o_axi_wready.value):
+                self.w.append((int(d.i_axi_wdata.value), int(d.i_axi_wstrb.value)))
+            while self.aw and self.w:
+                beat, size, non_alloc, legal, end = self.aw.popleft()
+                value, strb = self.w.popleft()
+                line = beat & -32
+                for lane in beat_lanes(beat, size, self.bus):
+                    if strb >> lane & 1:
+                        offset = (beat & -self.bus) + lane - line
+                        mask |= 1 << offset
+                        data &= ~(255 << (8 * offset))
+                        data |= (value >> (8 * lane) & 255) << (8 * offset)
+                if end:
+                    if legal and mask:
+                        self.segments[1].append((line, non_alloc, mask, data))
+                    mask = data = 0
+            if not int(d.o_line_req_valid.value):
+                assert held is None, "line request withdrawn"
+                continue
+            write = int(d.o_line_req_write.value)
+            line_mask = int(d.o_line_req_wstrb.value) if write else 0
+            line_data = int(d.o_line_req_wdata.value) if write else 0
+            request = (
+                int(d.o_line_req_addr.value),
+                int(d.o_line_req_non_alloc.value),
+                line_mask,
+                line_data,
+            )
+            key = (write, int(d.o_line_req_id.value), request)
+            assert held is None or key == held, "stalled line request changed"
+            held = key
+            if int(d.i_line_req_ready.value):
+                held = None
+                assert self.segments[write], f"extra line request {key}"
+                lanes = sum(255 << (8 * b) for b in range(32) if line_mask >> b & 1)
+                expected = self.segments[write].popleft()
+                assert (*request[:3], line_data & lanes) == expected, (key, expected)
 
     def write(
         self,
@@ -167,12 +250,20 @@ class _Bench:
         A coherent home retires a read after both its response and its
         Release, which can follow the read's last beat.
         """
-        records = getattr(self.ingress, "pending", None)
+        peer = self.ingress
         for _ in range(limit):
-            if not records:
-                break
             await RisingEdge(self.dut.i_clk)
-        assert not records, f"{len(records)} home records did not retire"
+            if not peer.outstanding and not int(self.dut.o_line_req_valid.value):
+                break
+        else:
+            raise AssertionError(f"line drain timed out: {peer.outstanding}")
+        assert not self.master.busy() and not self.aw and not self.w
+        assert not any(self.segments), self.segments
+        if isinstance(peer, CoherentHome):
+            assert not (peer.issue_order or peer.pending or peer.accepted)
+            assert not (peer.responded or peer.released)
+        else:
+            assert not peer._due and peer._held is None
         assert not self.master.violations, self.master.violations[:5]
         assert not self.ingress.violations, self.ingress.violations[:5]
 
