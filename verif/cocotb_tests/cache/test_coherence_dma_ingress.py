@@ -109,11 +109,16 @@ class Ingress:
             assert ident in (due or early), (ident, due, early)
             r = self.live[ident]
             assert r.response is None
-            self.check_response(ident, r.error)
-            # Additional implementation property (coherence_dma_ingress):
-            # even an ack or error forwards the G bits through the register.
-            assert self.get("o_resp_data") == r.result, "G payload forwarding"
-            r.response = (ident, self.get("o_resp_data"), self.get("o_resp_error"))
+            data = self.get("o_resp_data")
+            error = self.get("o_resp_error")
+            assert error == r.error
+            if not r.write and not r.error:
+                assert data == r.result
+            else:
+                # Additional implementation property (coherence_dma_ingress):
+                # even an ack or error forwards the G bits through the register.
+                assert data == r.result, "G payload forwarding"
+            r.response = (ident, data, error)
             self.responses.append(r.response)
             if r.released:
                 del self.live[ident]
