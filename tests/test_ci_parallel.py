@@ -91,30 +91,33 @@ def test_order_longest_first_uses_estimates_and_stable_tiebreak() -> None:
     ]
 
 
+@pytest.mark.parametrize("fail_idx", [-1, 3], ids=["success", "failure"])
 def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
-    tmp_path: Path,
+    tmp_path: Path, fail_idx: int
 ) -> None:
-    """Every collected node runs once across workers, and any failure returns non-zero."""
-    # Workers enter the test body after claiming a node. The queue directory
-    # gives each invocation of the runner a fresh set of markers.
+    """Both runs report every node across workers and propagate the exit status."""
+    # Keep the first claimant busy until a peer claims a node. Exit the worker
+    # immediately if the runner planned only one, or after one startup deadline
+    # if it planned several and no peer claims a node.
     suite = tmp_path / "test_sample_par.py"
     suite.write_text(
         "import os\n"
         "import time\n"
         "from pathlib import Path\n\n"
         "import pytest\n\n"
-        "@pytest.mark.parametrize('idx', [0, 1, 2, 3, 4, 5])\n"
+        "@pytest.mark.parametrize('idx', range(6))\n"
         "def test_case(idx: int) -> None:\n"
+        "    if int(os.environ['FROST_PARALLEL_WORKERS']) < 2:\n"
+        "        pytest.exit('runner planned fewer than two workers', returncode=1)\n"
         "    queue_dir = Path(os.environ['FROST_PARALLEL_QUEUE_DIR'])\n"
         "    worker = os.environ['FROST_PARALLEL_WORKER_ID']\n"
         "    (queue_dir / f'claimed-{worker}').touch()\n"
         "    deadline = time.monotonic() + 60\n"
         "    while len(list(queue_dir.glob('claimed-*'))) < 2:\n"
         "        if time.monotonic() >= deadline:\n"
-        "            pytest.fail('timed out waiting for a second worker to claim a node')\n"
+        "            pytest.exit('second worker claim timed out', returncode=1)\n"
         "        time.sleep(0.01)\n"
-        "    if idx == int(os.environ.get('FAIL_IDX', '-1')):\n"
-        "        assert False, 'injected failure'\n"
+        f"    assert idx != {fail_idx}, 'injected failure'\n"
     )
     report = tmp_path / "report.json"
     rc = ci_parallel.main(
@@ -132,43 +135,19 @@ def test_parallel_formal_runner_executes_all_nodes_and_propagates_failure(
             "-v",
         ]
     )
-    assert rc == 0
     data = json.loads(report.read_text())
+    assert len({task["worker"] for task in data["tasks"]}) >= 2
     assert data["workers"] == 3
     assert len(data["tasks"]) == 6
     assert data["missing"] == []
-    assert all(task["outcome"] == "passed" for task in data["tasks"])
-    assert len({task["worker"] for task in data["tasks"]}) >= 2
-
-    fail_report = tmp_path / "fail_report.json"
-    monkey = pytest.MonkeyPatch()
-    monkey.setenv("FAIL_IDX", "3")
-    try:
-        fail_rc = ci_parallel.main(
-            [
-                "formal",
-                "--workers",
-                "3",
-                "--memory-budget-bytes",
-                "0",
-                "--report-json",
-                str(fail_report),
-                "--",
-                "pytest",
-                str(suite),
-                "-v",
-            ]
-        )
-    finally:
-        monkey.undo()
-    assert fail_rc != 0
-    fail_data = json.loads(fail_report.read_text())
     outcomes = {
         task["nodeid"].rsplit("[", 1)[-1][:-1]: task["outcome"]
-        for task in fail_data["tasks"]
+        for task in data["tasks"]
     }
-    assert outcomes["3"] == "failed"
-    assert sum(v == "passed" for v in outcomes.values()) == 5
+    assert outcomes == {
+        str(idx): "failed" if idx == fail_idx else "passed" for idx in range(6)
+    }
+    assert (rc != 0) == (fail_idx >= 0)
 
 
 def test_parallel_commands_runner_isolates_workdirs_and_propagates_status(

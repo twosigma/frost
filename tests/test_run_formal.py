@@ -558,6 +558,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("tomasulo_wbuf", "wbuf_cover"): 2640,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
@@ -2328,6 +2329,12 @@ FORMAL_TARGETS = [
         tasks=("bmc", "bmc_queued", "bmc_queued_vector"),
     ),
     FormalTarget(
+        "dispatch_station_bypass_copies.sby",
+        "All three station bypass valid and tag copies equal the generic requests "
+        "after one clock edge from any initial state",
+        tasks=("prove",),
+    ),
+    FormalTarget(
         "instr_operand_classifier.sby",
         "Direct instruction operand classes match operation decoding and fault "
         "overrides, without and with the vector floating-point decode",
@@ -3447,6 +3454,19 @@ FORMAL_TARGETS = [
         "tomasulo_wrapper_commit_bus.sby",
         "Registered commit propagation from the Tomasulo ROB through the RAT and fence flush",
         tasks=("bmc", "cover"),
+    ),
+    FormalTarget(
+        "tomasulo_wbuf.sby",
+        "Tomasulo back end with the post-commit write buffer and deferred L0 store write: "
+        "store/load ordering through the buffer, L0 coherence and drain under the L1D credit",
+        tasks=(
+            "bmc",
+            "wbuf_bmc",
+            "drain_bmc",
+            "wbuf_cover",
+            "wbuf_cover_l0",
+            "wbuf_cover_drain",
+        ),
     ),
     FormalTarget(
         "coherence_home_engine_twin.sby",
@@ -6513,6 +6533,26 @@ SBY_TASKS = [
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
     ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
+    (
+        "wbuf_bmc",
+        "Write buffer at wrapper level: ordering, L0 coherence and drain properties",
+    ),
+    (
+        "drain_bmc",
+        "Write buffer at wrapper level: the buffer drains once its gather window passes",
+    ),
+    (
+        "wbuf_cover",
+        "Write buffer at wrapper level: a stale load, a buffer forward and a retired load's L0 hit reached",
+    ),
+    (
+        "wbuf_cover_l0",
+        "Write buffer at wrapper level: L0 hits beside and after a drain reached",
+    ),
+    (
+        "wbuf_cover_drain",
+        "Write buffer at wrapper level: a drained buffer and the drain-progress state reached",
+    ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
@@ -15789,7 +15829,7 @@ def test_rs_payload_twin_assertion_groups(
         "memory_map -keepdc",
         "opt_clean",
         "setundef -zero -init",
-        "select -assert-count 112 t:$check r:FLAVOR=assume %i",
+        "select -assert-count 126 t:$check r:FLAVOR=assume %i",
         "select -assert-count 175 t:$check r:FLAVOR=assert %i",
         "select -set packets c:p_twin_cdb c:p_twin_cdb_2 c:p_twin_commit_comb c:p_twin_commit_comb_2",
         "select -set operands c:p_twin_operand_*",
@@ -15857,8 +15897,8 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "e55ab5e2eff12329b835cae0b1ba3fad16c5f77b003f611d9d614c1fcf8ffe89",
-            "rs_payload_twin_formal.sv": "3dbca0066cb91a138b520d9d668e38e445dc347e7920acc7c2802b9b97ec47a8",
+            "rs_payload_twin.sby": "5e9ff01430f6d350a125d19526dad8c17764ec9affae388811f8feda7a2c2924",
+            "rs_payload_twin_formal.sv": "c0958c255ef55afb18d56a47cc144e7651050bcca4b3e14f2044233e56bcf6c3",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (

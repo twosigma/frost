@@ -18,7 +18,9 @@ bmc_queued_vector: chparam -set SLOT2_VALID_FROM_BUNDLE 1 -set VECTOR 1 -set REG
 hierarchy -top dispatch
 script free_undefined.ys
 prep -top dispatch
-select -assert-count 11 t:$check r:FLAVOR=assert %i
+# Includes the six station-copy equality asserts: valid and tag for each of
+# the RepairCopies (3) bypass copies (dispatch.sv).
+select -assert-count 17 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
