@@ -62,6 +62,11 @@ constexpr bool kAssertionsCompiled = false;
 
 constexpr uint64_t kCompiledThreads = FROST_COMPILED_THREADS;
 constexpr uint64_t kMaxThreads = 256;
+constexpr uint64_t kResetCycles = 20;
+// Watch for an immediate failure without moving the measured PASS endpoint.
+constexpr uint64_t kVerdictCheckCycles = 32;
+// CoreMark's formatted writes take longer. Require its full CRLF as well.
+constexpr uint64_t kCoreMarkCheckCycles = 512;
 static_assert(kCompiledThreads >= 1 && kCompiledThreads <= kMaxThreads,
               "FROST_COMPILED_THREADS must be between 1 and 256");
 
@@ -119,7 +124,8 @@ void print_usage(const char *prog)
         << "  --stop <text>         Stop after UART emits <text> (default: <<PASS>>, empty "
            "disables)\n"
         << "  --drain <N>           Extra cycles to run after --stop matches (default: 0)\n"
-        << "  --uart-out <path>     Write cumulative raw UART bytes to <path>\n"
+        << "  --expect <app>        Require hello_world or coremark output at completion\n"
+        << "  --uart-out <path>     Write cumulative CPU UART writes (before the TX FIFO)\n"
         << "  --summary-json <path> Write structured run summary JSON to <path>\n"
         << "  --retire-trace <path> Keep retirement trace and write it to <path>\n"
         << "  --no-assert           Keep runtime assertions off after reset in checked builds\n"
@@ -220,6 +226,8 @@ bool write_run_outputs(const fs::path &uart_out_path,
                        bool marker_seen,
                        uint64_t marker_cycle,
                        uint64_t drain_cycles,
+                       uint64_t verdict_check_cycles,
+                       const char *stop_reason,
                        double wall_seconds,
                        uint64_t threads_u64,
                        bool assertions_compiled,
@@ -234,6 +242,11 @@ bool write_run_outputs(const fs::path &uart_out_path,
             return false;
         }
         uart_out.write(uart_output.data(), static_cast<std::streamsize>(uart_output.size()));
+        uart_out.close();
+        if (!uart_out) {
+            std::cerr << "Error: incomplete CPU UART capture " << uart_out_path << "\n";
+            return false;
+        }
     }
 
     if (!summary_json_path.empty()) {
@@ -246,6 +259,9 @@ bool write_run_outputs(const fs::path &uart_out_path,
         const double cycles_per_second =
             wall_seconds > 0.0 ? static_cast<double>(advanced_cycles) / wall_seconds : 0.0;
         json_out << "{\n"
+                 << "  \"stop_reason\": \"" << stop_reason << "\",\n"
+                 << "  \"reset_cycles\": " << kResetCycles << ",\n"
+                 << "  \"verdict_check_cycles\": " << verdict_check_cycles << ",\n"
                  << "  \"cycles\": " << cycles << ",\n"
                  << "  \"advanced_cycles\": " << advanced_cycles << ",\n"
                  << "  \"marker_cycle\": ";
@@ -274,6 +290,11 @@ bool write_run_outputs(const fs::path &uart_out_path,
                  << "  \"passed\": " << (passed ? "true" : "false") << ",\n"
                  << "  \"failed\": " << (failed ? "true" : "false") << "\n"
                  << "}\n";
+        json_out.close();
+        if (!json_out) {
+            std::cerr << "Error: incomplete summary " << summary_json_path << "\n";
+            return false;
+        }
     }
     return true;
 }
@@ -434,6 +455,7 @@ int main(int argc, char **argv)
     uint64_t threads_u64 = kCompiledThreads;
     uint64_t max_cycles = 5000000;
     std::string stop_marker = "<<PASS>>";
+    std::string expected_app;
     uint64_t drain_cycles = 0;
     fs::path uart_out_path;
     fs::path summary_json_path;
@@ -486,6 +508,12 @@ int main(int argc, char **argv)
             }
         } else if (arg == "--stop") {
             stop_marker = require_value("--stop");
+        } else if (arg == "--expect") {
+            expected_app = require_value("--expect");
+            if (expected_app != "coremark" && expected_app != "hello_world") {
+                std::cerr << "Error: --expect requires coremark or hello_world\n";
+                return 2;
+            }
         } else if (arg == "--drain") {
             if (!parse_u64(require_value("--drain"), &drain_cycles)) {
                 std::cerr << "Error: --drain must be a non-negative integer\n";
@@ -727,21 +755,61 @@ int main(int argc, char **argv)
         root->frost__DOT__cpu_and_memory_subsystem__DOT__cpu__DOT__hart__DOT__cpu_inst__DOT__u_tomasulo__DOT__u_rob__DOT__count;
 
     const uint64_t start_cycle = cycles;
-    size_t fail_search_offset = uart_output.size() > 8 ? uart_output.size() - 8 : 0;
-    bool failed = ctx->gotError() || (uart_output.find("<<FAIL>>") != std::string::npos);
-    bool passed = !failed && marker_seen && cycles >= marker_cycle + drain_cycles + 1;
+    const auto drain_complete = [&]() {
+        return marker_seen && cycles > marker_cycle && cycles - marker_cycle - 1 >= drain_cycles;
+    };
+    const bool pass_marker = stop_marker == "<<PASS>>";
+    uint64_t check_target = 0;
+    uint64_t verdict_check_cycles = 0;
+    bool uart_failed = uart_output.find("<<FAIL>>") != std::string::npos ||
+                       uart_output.find("<<TRAP>>") != std::string::npos;
+    bool failed = ctx->gotError() || uart_failed;
+    bool reached = drain_complete();
     bool saved_at_target = false;
+#ifdef FROST_NATIVE_SAVABLE
+    const auto save_now = [&]() {
+        return write_checkpoint(
+            save_path, cycles, ctx->time(), marker_seen, marker_cycle, uart_output, top.get());
+    };
+#endif
 
     const auto sim_start = SteadyClock::now();
 
-    while (!failed && !passed && (max_cycles == 0 || cycles < max_cycles) && !ctx->gotFinish() &&
-           !g_interrupted) {
-        const uint64_t n = cycles;
+    while (!failed && !ctx->gotFinish() && !g_interrupted &&
+           (max_cycles == 0 || cycles + verdict_check_cycles < max_cycles)) {
+        if (reached) {
+            if (cycles == start_cycle || verdict_check_cycles == check_target) {
+                break;
+            }
+            // Freeze counters, checkpoints and traces at the measured endpoint.
+            // Keep checking the actual RTL and collecting every CPU UART write.
+            if (verdict_check_cycles == 0) {
+#ifdef FROST_NATIVE_SAVABLE
+                if (!save_path.empty() && save_at_cycle == 0) {
+                    if (!save_now()) {
+                        return 2;
+                    }
+                    saved_at_target = true;
+                }
+#endif
+                if (retire_fd != 0) {
+                    VL_FCLOSE_I(retire_fd);
+                    retire_fd = 0;
+                }
+            }
+        }
+        const uint64_t n = cycles + verdict_check_cycles;
 
         ctx->time(1 + n * 3000);
-        if (n >= 20 && root->frost__DOT__uart_write_enable_from_cpu) {
+        if (n >= kResetCycles && root->frost__DOT__uart_write_enable_from_cpu) {
             char ch = static_cast<char>(root->frost__DOT__uart_write_data_from_cpu);
             uart_output.push_back(ch);
+            // Search across checkpoint and drain boundaries, including a
+            // failure completed on the very last observation edge.
+            if (uart_output.size() >= 8) {
+                const auto tail = std::string_view(uart_output).substr(uart_output.size() - 8);
+                uart_failed = tail == "<<FAIL>>" || tail == "<<TRAP>>";
+            }
             std::fwrite(&ch, 1, 1, stdout);
             std::fflush(stdout);
             if (!stop_marker.empty() && !marker_seen && uart_output.size() >= stop_marker.size() &&
@@ -776,7 +844,7 @@ int main(int argc, char **argv)
             top->i_power_on_rst = 0;
             edge_changed = true;
         }
-        if (n == 19) {
+        if (n == kResetCycles - 1) {
             top->i_rst_n = 1;
             edge_changed = true;
         }
@@ -803,7 +871,7 @@ int main(int argc, char **argv)
 #endif
         assertions_ever_enabled = assertions_ever_enabled || frost_sim_assertions_enabled();
 
-        if (stats_file != nullptr && n >= 20) {
+        if (!reached && stats_file != nullptr && n >= kResetCycles) {
             const unsigned retired = static_cast<unsigned>(stat_retired) & 3U;
             activity.instructions += retired;
             activity.retire_cycles[retired > 2 ? 2 : retired] += 1;
@@ -874,6 +942,11 @@ int main(int argc, char **argv)
             break;
         }
 
+        failed = uart_failed;
+        if (reached) {
+            ++verdict_check_cycles;
+            continue;
+        }
         ++cycles;
 
         if (stats_file != nullptr && cycles % stats_interval == 0) {
@@ -883,30 +956,18 @@ int main(int argc, char **argv)
 
 #ifdef FROST_NATIVE_SAVABLE
         if (!save_path.empty() && save_at_cycle != 0 && cycles == save_at_cycle) {
-            if (!write_checkpoint(save_path,
-                                  cycles,
-                                  ctx->time(),
-                                  marker_seen,
-                                  marker_cycle,
-                                  uart_output,
-                                  top.get())) {
+            if (!save_now()) {
                 return 2;
             }
             saved_at_target = true;
         }
 #endif
-
-        if (uart_output.find("<<FAIL>>", fail_search_offset) != std::string::npos) {
-            failed = true;
-            break;
-        }
-        if (uart_output.size() > 8) {
-            fail_search_offset = uart_output.size() - 8;
-        }
-
-        if (marker_seen && cycles >= marker_cycle + drain_cycles + 1) {
-            passed = true;
-            break;
+        reached = drain_complete();
+        if (reached && pass_marker) {
+            const bool coremark =
+                expected_app == "coremark" || frost_coremark::has_report(uart_output);
+            const uint64_t window = coremark ? kCoreMarkCheckCycles : kVerdictCheckCycles;
+            check_target = drain_cycles < window ? window - drain_cycles : 0;
         }
     }
 
@@ -919,13 +980,7 @@ int main(int argc, char **argv)
     bool missed_save_target = false;
 #ifdef FROST_NATIVE_SAVABLE
     if (!save_path.empty() && save_at_cycle == 0 && !saved_at_target && !failed && !g_interrupted) {
-        if (!write_checkpoint(save_path,
-                              cycles,
-                              ctx->time(),
-                              marker_seen,
-                              marker_cycle,
-                              uart_output,
-                              top.get())) {
+        if (!save_now()) {
             return 2;
         }
     } else if (!save_path.empty() && save_at_cycle != 0 && !saved_at_target && !failed &&
@@ -941,16 +996,60 @@ int main(int argc, char **argv)
     const double cycles_per_second =
         wall_seconds > 0.0 ? static_cast<double>(advanced_cycles) / wall_seconds : 0.0;
     std::optional<uint64_t> coremark_ticks;
-    if (!failed && !missed_save_target && !g_interrupted &&
-        frost_coremark::has_report(uart_output) &&
-        uart_output.find("<<PASS>>") != std::string::npos) {
-        const auto report = frost_coremark::parse_report(uart_output);
-        if (report) {
-            coremark_ticks = report->ticks;
+    const bool stopped_for_checkpoint =
+        saved_at_target && save_at_cycle != 0 && max_cycles == save_at_cycle;
+    const char *stop_reason;
+    bool passed = false;
+    if (failed) {
+        stop_reason = uart_failed ? "uart_failure" : ctx->gotError() ? "hdl_error" : "hdl_finish";
+    } else if (g_interrupted) {
+        stop_reason = "interrupted";
+        failed = true;
+    } else if (missed_save_target) {
+        stop_reason = "missed_save";
+        failed = true;
+    } else if (advanced_cycles == 0) {
+        stop_reason = "no_progress";
+        failed = !stop_marker.empty();
+    } else if (!reached || verdict_check_cycles < check_target) {
+        if (stopped_for_checkpoint) {
+            stop_reason = "checkpoint";
+        } else if (stop_marker.empty()) {
+            stop_reason = "capture";
         } else {
+            stop_reason = "timeout";
             failed = true;
-            passed = false;
-            std::cerr << "Error: CoreMark validation or reference CRC check failed\n";
+            std::cerr << "Error: stop marker '" << stop_marker
+                      << "' and required checks not reached within "
+                      << format_with_commas(cycles + verdict_check_cycles) << " cycles\n";
+        }
+    } else if (!pass_marker && stop_marker != "Hello, world!") {
+        stop_reason = "custom_marker";
+    } else {
+        stop_reason = "marker";
+        if (expected_app == "hello_world" || stop_marker == "Hello, world!") {
+            passed = expected_app != "coremark" && stop_marker == "Hello, world!" &&
+                     uart_output == "[     0 s] Frost: Hello, world!\r\n";
+        } else if (expected_app == "coremark" || frost_coremark::has_report(uart_output)) {
+            constexpr std::string_view banner =
+                "\r\nBaremetal Coremark 1 iterations, assuming 10000 Hz FPGA clock.\r\n";
+            constexpr std::string_view ending = "\r\n<<PASS>>\r\n";
+            const auto report = frost_coremark::parse_report(uart_output);
+            passed = report && report->ticks < cycles && report->iterations == 1 &&
+                     uart_output.find(banner) == 0 &&
+                     uart_output.find("Baremetal Coremark ", banner.size()) == std::string::npos &&
+                     uart_output.find(ending) == uart_output.size() - ending.size();
+            if (passed) {
+                coremark_ticks = report->ticks;
+            }
+        } else {
+            passed = frost_coremark::terminal_pass(uart_output) &&
+                     uart_output.find("ERROR!") == std::string::npos;
+        }
+        if (!passed) {
+            failed = true;
+            stop_reason = "invalid_verdict";
+            std::cerr << "Error: invalid or nonterminal workload verdict\n";
         }
     }
 
@@ -962,9 +1061,6 @@ int main(int argc, char **argv)
     const bool assertions_armed =
         kAssertionsCompiled && assertions_armed_after_reset && frost_sim_assertions_enabled();
 
-    const bool summary_passed = passed && !missed_save_target;
-    const bool summary_failed = failed || missed_save_target;
-
     if (!write_run_outputs(uart_out_path,
                            summary_json_path,
                            uart_output,
@@ -974,12 +1070,14 @@ int main(int argc, char **argv)
                            marker_seen,
                            marker_cycle,
                            drain_cycles,
+                           verdict_check_cycles,
+                           stop_reason,
                            wall_seconds,
                            threads_u64,
                            kAssertionsCompiled,
                            assertions_armed,
-                           summary_passed,
-                           summary_failed)) {
+                           passed,
+                           failed)) {
         return 2;
     }
 
@@ -1000,6 +1098,10 @@ int main(int argc, char **argv)
         std::ostringstream rate_text;
         rate_text << format_with_commas(static_cast<uint64_t>(cycles_per_second + 0.5));
         std::cerr << "--- FROST RTL simulation summary ---\n";
+        std::cerr << "Stop reason      : " << stop_reason << "\n";
+        if (verdict_check_cycles != 0) {
+            std::cerr << "Verdict check    : " << verdict_check_cycles << " extra cycles\n";
+        }
         std::cerr << "Simulated cycles : " << format_with_commas(cycles);
         if (start_cycle != 0 && passed && drain_cycles > 0) {
             std::cerr << " (" << format_with_commas(advanced_cycles) << " advanced; "
@@ -1039,21 +1141,11 @@ int main(int argc, char **argv)
     if (g_interrupted) {
         return 128 + static_cast<int>(g_interrupted);
     }
-    if (failed) {
-        return 1;
-    }
     if (missed_save_target) {
         std::cerr << "Error: --save-at cycle " << format_with_commas(save_at_cycle)
                   << " was not reached before simulation stopped at cycle "
                   << format_with_commas(cycles) << "\n";
         return 1;
     }
-    const bool stopped_for_checkpoint =
-        saved_at_target && save_at_cycle != 0 && max_cycles == save_at_cycle;
-    if (!stop_marker.empty() && !passed && !stopped_for_checkpoint) {
-        std::cerr << "Error: stop marker '" << stop_marker << "' not reached within "
-                  << format_with_commas(cycles) << " cycles\n";
-        return 1;
-    }
-    return 0;
+    return failed ? 1 : 0;
 }

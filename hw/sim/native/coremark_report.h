@@ -97,6 +97,18 @@ inline std::optional<uint64_t> crc(std::string_view uart, std::string_view label
     return number(value.substr(2), 16);
 }
 
+// A verdict is one complete final line. Only its own line ending can follow.
+inline bool terminal_pass(std::string_view uart)
+{
+    constexpr std::string_view marker = "<<PASS>>";
+    const size_t pos = uart.find(marker);
+    if (pos == uart.npos || (pos != 0 && uart[pos - 1] != '\n')) {
+        return false;
+    }
+    const auto tail = uart.substr(pos + marker.size());
+    return tail.empty() || tail == "\n" || tail == "\r\n";
+}
+
 inline std::optional<Report> parse_report(std::string_view uart)
 {
     constexpr std::string_view success =
@@ -107,7 +119,7 @@ inline std::optional<Report> parse_report(std::string_view uart)
             return std::nullopt;
         }
     }
-    if (count_line(uart, "<<PASS>>") != 1 || count_line(uart, success) != 1 ||
+    if (!terminal_pass(uart) || count_line(uart, success) != 1 ||
         number(field(uart, "CoreMark Size")) != 666) {
         return std::nullopt;
     }

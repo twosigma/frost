@@ -1939,9 +1939,14 @@ The cycle count starts at reset release and includes the final UART marker.
 Fields unavailable on a build or simulator failure are null. A failed or
 empty run exits nonzero.
 
-Both simulators stop on the first UART verdict marker. A program that prints
-`<<PASS>>` before a later failing check therefore passes in both. Generated
-programs must print the pass marker after their last check.
+Generated programs must print `<<PASS>>` after their last check. Cocotb stops
+at the first verdict for these programs. Native counts through the marker
+and observes 32 more cycles within the limit to catch an immediate failure.
+A native pass requires a fresh binary CPU UART capture containing exactly
+`<<PASS>>` and the guest's newline, a single successful marker summary with positive progress
+and armed assertions, and a clean exit. The extra observation ends before
+any checks delayed beyond that window. See the [native runner](../hw/sim/native/README.md)
+for the separate hello and CoreMark comparisons.
 
 #### Generated vector programs in CI
 

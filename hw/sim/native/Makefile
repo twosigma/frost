@@ -172,6 +172,12 @@ RUN_ARGS := \
 	--stop "$(STOP_MARKER)" \
 	--drain "$(DRAIN_CYCLES)"
 
+# A successful app run must match the requested workload, even when a
+# different image could print the same stop marker.
+ifneq ($(filter hello_world coremark,$(APP)),)
+RUN_ARGS += --expect "$(APP)"
+endif
+
 ifneq ($(strip $(MAX_CYCLES)),)
 RUN_ARGS += --max-cycles "$(MAX_CYCLES)"
 endif

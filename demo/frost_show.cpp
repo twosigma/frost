@@ -55,6 +55,7 @@
 #include <map>
 #include <poll.h>
 #include <string>
+#include <string_view>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -157,6 +158,7 @@ struct Sample {
     uint64_t region_rob_occupancy_sum = 0;
     uint64_t region_retired[3] = {0, 0, 0};
     bool valid = false;
+    bool final = false;
 };
 
 /* The sample as the closing table counts it: over the region only. The caller has
@@ -186,8 +188,12 @@ bool parse_sample(const std::string &line, Sample *s)
         }
         std::string item = line.substr(pos, end - pos);
         size_t eq = item.find('=');
-        if (eq != std::string::npos) {
-            kv[item.substr(0, eq)] = std::strtoull(item.c_str() + eq + 1, nullptr, 10);
+        if (eq == std::string::npos || eq == 0) {
+            return false;
+        }
+        const auto value = frost_coremark::number(std::string_view(item).substr(eq + 1));
+        if (!value || !kv.emplace(item.substr(0, eq), *value).second) {
+            return false;
         }
         pos = end + 1;
     }
@@ -212,6 +218,7 @@ bool parse_sample(const std::string &line, Sample *s)
     s->region_retired[0] = kv["region_retired0"];
     s->region_retired[1] = kv["region_retired1"];
     s->region_retired[2] = kv["region_retired2"];
+    s->final = kv["final"] == 1;
     s->valid = true;
     return true;
 }
@@ -225,7 +232,13 @@ struct RunResult {
     std::string uart;
     std::string errors;
     Sample last;
+    bool invalid_stats = false;
     double seconds = 0.0;
+
+    bool completed() const
+    {
+        return exit_status == 0 && !invalid_stats && last.final && last.cycle > 0;
+    }
 };
 
 void set_nonblocking(int fd)
@@ -331,7 +344,9 @@ RunResult run_program(const std::string &binary,
                         size_t nl;
                         while ((nl = stats_buf.find('\n')) != std::string::npos) {
                             Sample s;
-                            if (parse_sample(stats_buf.substr(0, nl), &s)) {
+                            if (result.last.final || !parse_sample(stats_buf.substr(0, nl), &s)) {
+                                result.invalid_stats = true;
+                            } else {
                                 result.last = s;
                                 on_sample(s);
                             }
@@ -352,13 +367,16 @@ RunResult run_program(const std::string &binary,
             on_tick();
         }
     }
+    result.invalid_stats |= !stats_buf.empty();
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
     g_child = -1;
-    if (WIFEXITED(status)) {
+    if (waited == pid && WIFEXITED(status)) {
         result.exit_status = WEXITSTATUS(status);
-    } else if (WIFSIGNALED(status)) {
+    } else if (waited == pid && WIFSIGNALED(status)) {
         result.exit_status = 128 + WTERMSIG(status);
     }
     result.seconds = std::chrono::duration<double>(Clock::now() - start).count();
@@ -1256,7 +1274,14 @@ bool Show::act_raytrace(std::string *failure)
         *failure = "The ray tracer's picture did not match its reference checksum.";
         return false;
     }
-    if (r.exit_status != 0 || r.uart.find("matches the reference") == std::string::npos) {
+    constexpr std::string_view prefix = "Frame CRC-32 0x";
+    constexpr std::string_view suffix = " matches the reference.\r\n<<PASS>>";
+    const auto start = r.uart.find(prefix);
+    if (!r.completed() || !frost_coremark::terminal_pass(r.uart) ||
+        r.uart.find("<<TRAP>>") != std::string::npos || start == std::string::npos ||
+        (start != 0 && r.uart[start - 1] != '\n') ||
+        !frost_coremark::number(std::string_view(r.uart).substr(start + prefix.size(), 8), 16) ||
+        r.uart.find(suffix) != start + prefix.size() + 8) {
         *failure = unexpected_stop("ray tracer", r);
         return false;
     }
@@ -1312,9 +1337,8 @@ bool Show::act_coremark(std::string *failure)
     }
     act_totals_[1] = r.last;
     total_cycles_ += r.last.cycle;
-    /* Success needs all of: a clean exit, no failure marker, the pass marker,
-       CoreMark's validation sentence, its counts and every CRC. */
-    if (r.exit_status != 0) {
+    /* Require completed counters and CoreMark's final verdict before scoring. */
+    if (!r.completed()) {
         *failure = unexpected_stop("CoreMark", r);
         return false;
     }

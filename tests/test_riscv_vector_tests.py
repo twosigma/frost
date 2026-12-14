@@ -1148,6 +1148,86 @@ def test_one_per_form_rotation() -> None:
         assert {int(name.rsplit("-", 1)[1]) // 4 for name in chosen} == {0, 1, 2}
 
 
+def test_native_vector_verdict_needs_fresh_guest_evidence(tmp_path: Path) -> None:
+    """A zero exit and a PASS in the process log cannot certify a vector image."""
+    for name in IMAGE_FILES:
+        (tmp_path / name).write_text("00000000\n")
+    model = VectorSimulator("native", 128, DEFAULT_DDR_BYTES, 200)
+    model.binary = tmp_path / "runner"
+    model.binary.write_text(
+        """#!/bin/bash
+set -eu
+echo 'diagnostic <<PASS>>'
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --uart-out) if [ -f "$2.input" ]; then cp "$2.input" "$2"; fi ;;
+        --summary-json) cp "$2.input" "$2" ;;
+    esac
+    shift 2
+done
+exit "$SIM_STATUS"
+"""
+    )
+    model.binary.chmod(0o755)
+    model.env["SIM_STATUS"] = "0"
+    uart = tmp_path / "native.uart.input"
+    summary = tmp_path / "native-summary.json.input"
+    valid = {
+        "cycles": 100,
+        "advanced_cycles": 100,
+        "marker_cycle": 100,
+        "reset_cycles": 20,
+        "drain_cycles": 0,
+        "verdict_check_cycles": 32,
+        "assertions_compiled": True,
+        "assertions_armed": True,
+        "passed": True,
+        "failed": False,
+        "stop_reason": "marker",
+        "uart_bytes": 9,
+        "coremark_ticks": None,
+    }
+    summary.write_text(json.dumps(valid))
+    uart.write_bytes(b"<<PASS>>\n")
+    positive = model.run(tmp_path)
+    assert positive.passed and positive.cycles == 81
+    model.max_cycles = 81  # No room left for the trailing failure check.
+    assert not model.run(tmp_path).passed
+    model.max_cycles = 200
+    uart.unlink()
+    assert not model.run(tmp_path).passed  # The previous capture must be removed.
+    for data in (
+        b"",
+        b"<<PASS>>",
+        b"x<<PASS>>",
+        b"<<PASS>>\n<<FAIL>>",
+        b"<<PASS>>\nextra",
+    ):
+        uart.write_bytes(data)
+        summary.write_text(json.dumps({**valid, "uart_bytes": len(data)}))
+        assert not model.run(tmp_path).passed
+    uart.write_bytes(b"<<PASS>>\n")
+    for key, value in (
+        ("advanced_cycles", 0),
+        ("stop_reason", "checkpoint"),
+        ("failed", True),
+        ("assertions_armed", False),
+        ("assertions_compiled", False),
+        ("marker_cycle", 99),
+        ("reset_cycles", 0),
+        ("cycles", True),
+        ("verdict_check_cycles", 0),
+        ("coremark_ticks", 1),
+    ):
+        summary.write_text(json.dumps({**valid, key: value}))
+        assert not model.run(tmp_path).passed
+    summary.write_text(json.dumps(valid) * 2)
+    assert not model.run(tmp_path).passed
+    summary.write_text(json.dumps(valid))
+    model.env["SIM_STATUS"] = "1"
+    assert not model.run(tmp_path).passed
+
+
 def test_prebuilt_simulator_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

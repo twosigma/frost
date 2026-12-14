@@ -467,7 +467,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="coremark",
         rerun_after_reset=False,
         nic_mac_clocks=False,
-        description="Validate one CoreMark iteration with profiling counters disabled",
+        description="Validate one CoreMark iteration and final PASS line with profiling counters disabled",
     ),
     "coremark_profile": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -476,7 +476,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "Validate one CoreMark iteration and its hardware profiling report"
+            "Validate one CoreMark iteration, its profiling report and final PASS line"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
         extra_env=(("FROST_EXPECT_PERF_COUNTERS", "1"),),
@@ -3635,7 +3635,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="hello_world",
         nic_mac_clocks=False,
-        description="Hello World output reaches the serial TX pin",
+        description="Check the first greeting through the drain and serial TX idle",
         **UART_LINE_CHECK,
     ),
     "raytrace": CocotbRunConfig(
