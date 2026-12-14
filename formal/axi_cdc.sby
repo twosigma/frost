@@ -11,7 +11,7 @@ multiclock on
 prf: mode prove
 prf: depth 3
 cover: mode cover
-cover: depth 60
+cover: depth 68
 
 [engines]
 smtbmc boolector
@@ -33,7 +33,7 @@ cover: chformal -assert -remove
 memory_map
 opt -full
 opt_clean -purge
-prf: select -assert-count 33 t:$check r:FLAVOR=assert %i
+prf: select -assert-count 37 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
 
 [files]

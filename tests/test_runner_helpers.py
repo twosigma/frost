@@ -490,12 +490,12 @@ def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
         '<testsuites><testsuite><testcase name="stale"/></testsuite></testsuites>'
     )
     if test_filter:
-        # A registry override must not silently replace the caller's selection.
+        # A skipped matching case cannot satisfy the requested selection.
         monkeypatch.setenv("COCOTB_TEST_FILTER", test_filter)
     runner = test_run_cocotb.CocotbRunner(
         python_test_module="cocotb_tests.test_sample",
         hdl_toplevel_module="cdb_arbiter",
-        extra_env=(("COCOTB_TEST_FILTER", "other$"),) if test_filter else (),
+        extra_env=(("COCOTB_TEST_FILTER", test_filter),) if test_filter else (),
     )
     runner.test_directory = tmp_path
     env = {"COCOTB_RESULTS_FILE": str(report_path)}
@@ -675,6 +675,44 @@ def test_ddr_model_timing_needs_a_seed_and_the_soc(
         hdl_toplevel_module="rvc_decompressor",
     )
     assert unit_bench.verilator_extra_args == ()
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "wait_ticks"),
+    [
+        ("", 89_472),
+        (
+            "-GCLK_FREQ_HZ=3686400 -GCLK_FREQ_HZ=460800000 -GSIM_TIMER_SPEEDUP=32'd3",
+            384_000,
+        ),
+    ],
+)
+def test_uart_echo_build_wait_uses_simulated_uart_and_timer(
+    monkeypatch: pytest.MonkeyPatch, extra_args: str, wait_ticks: int
+) -> None:
+    """Firmware wait follows the SoC UART and timer even with a faster CPU."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", extra_args)
+    monkeypatch.setenv("FROST_CPU_PERIOD_PS", "1500")
+    monkeypatch.setenv("FPGA_CPU_CLK_FREQ", "100000000")
+    monkeypatch.delenv("EXTRA_CFLAGS", raising=False)
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        assert os.environ["EXTRA_CFLAGS"] == (
+            f"-DUART_ECHO_RX_TEST -DUART_ECHO_RX_WAIT_TICKS={wait_ticks}ull"
+        )
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner.for_test("uart_echo")
+    try:
+        assert runner._compile_app()
+        assert "'" not in runner._verilator_extra_args_string()
+        assert os.environ["EXTRA_CFLAGS"] == "-DUART_ECHO_RX_TEST"
+    finally:
+        runner.restore_environment()
 
 
 @pytest.mark.parametrize(
@@ -993,6 +1031,85 @@ def test_run_in_process_group_kills_grandchildren_on_timeout(tmp_path: Path) -> 
     pytest.fail(f"grandchild {child} survived the timeout")
 
 
+@pytest.mark.parametrize(
+    "target,args,message",
+    [
+        ("vec_perf_bench_v128", ["--random-seed", "73"], "COCOTB_RANDOM_SEED"),
+        (
+            "vec_perf_bench_shapes_v512",
+            ["--seed-sweep", "2"],
+            "fixed COCOTB_RANDOM_SEED",
+        ),
+        (
+            "coherence_stale_line",
+            ["--testcase", "zero_push_before_prefetch_decision"],
+            "COCOTB_TEST_FILTER",
+        ),
+        (
+            "coherence_stale_line",
+            ["--testcase", "other", "--seed-sweep", "2"],
+            "COCOTB_TEST_FILTER",
+        ),
+        ("cdb_arbiter", ["--seed-sweep", "0"], "positive integer"),
+    ],
+)
+def test_cli_rejects_an_unavailable_selection_before_running(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    args: list[str],
+    message: str,
+) -> None:
+    """Reject conflicting arguments without compiling, drawing seeds or launching."""
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("selection should have failed before starting work")
+
+    monkeypatch.setattr(sys, "argv", ["runner", target, *args])
+    monkeypatch.setattr(test_run_cocotb.random, "randint", unexpected)
+    runner = test_run_cocotb.CocotbRunner
+    monkeypatch.setattr(runner, "run_simulation", unexpected)
+    monkeypatch.setattr(runner, "_compile_app", unexpected)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    with pytest.raises(SystemExit) as stopped:
+        test_run_cocotb.main()
+    assert stopped.value.code == 2
+    output = capsys.readouterr()
+    assert message in output.err
+    assert "Seed Sweep" not in output.out
+
+
+@pytest.mark.parametrize(
+    "target,key,conflict",
+    [
+        ("vec_perf_bench_v128", "COCOTB_RANDOM_SEED", "73"),
+        (
+            "coherence_stale_line",
+            "COCOTB_TEST_FILTER",
+            "zero_push_before_prefetch_decision$",
+        ),
+    ],
+)
+def test_registry_selection_is_never_substituted(
+    monkeypatch: pytest.MonkeyPatch, target: str, key: str, conflict: str
+) -> None:
+    """Reject conflicting environment values without leaking any registry changes."""
+    runner = test_run_cocotb.CocotbRunner
+    pinned = dict(test_run_cocotb.TEST_REGISTRY[target].extra_env)[key]
+    monkeypatch.setenv(key, conflict)
+    before = dict(os.environ)
+    with pytest.raises(test_run_cocotb.SelectionError, match=key):
+        runner.for_test(target)
+    assert dict(os.environ) == before
+
+    monkeypatch.setenv(key, pinned)
+    selected = runner.for_test(target)
+    try:
+        assert selected.setup_environment()[key] == pinned
+    finally:
+        selected.restore_environment()
+
+
 def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """A seed sweep undoes its registry entry's environment overrides."""
     from concurrent.futures import Future
@@ -1128,7 +1245,7 @@ def test_real_programs_with_the_same_build_are_collected_together() -> None:
 
 
 def test_rerun_setting_reaches_the_bench(monkeypatch: pytest.MonkeyPatch) -> None:
-    """rerun_after_reset=False runs an application once; the default keeps two."""
+    """Both the rerun flag and an explicit run count can select one run."""
     monkeypatch.delenv("COCOTB_NUM_RUNS", raising=False)
     config = test_run_cocotb.CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1145,6 +1262,17 @@ def test_rerun_setting_reaches_the_bench(monkeypatch: pytest.MonkeyPatch) -> Non
     assert dict(once.extra_env)["COCOTB_NUM_RUNS"] == "1"
     assert "COCOTB_NUM_RUNS" not in os.environ
 
+    # DDR forces one run regardless of the entry's override.
+    monkeypatch.setenv("FROST_COCOTB_MEM_CONFIG", "bram")
+    monkeypatch.setenv("COCOTB_NUM_RUNS", "3")
+    explicit = test_run_cocotb.CocotbRunner.from_config(
+        replace(config, extra_env=(("COCOTB_NUM_RUNS", "1"),))
+    )
+    try:
+        assert explicit.setup_environment()["COCOTB_NUM_RUNS"] == "1"
+    finally:
+        explicit.restore_environment()
+
 
 def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
     """The table of applications that run once matches the registry."""
@@ -1155,7 +1283,10 @@ def test_single_run_entries_are_the_ones_tests_readme_lists() -> None:
         for name, config in test_run_cocotb.TEST_REGISTRY.items()
         if config.app_name is not None
         and config.include_in_pytest
-        and not config.rerun_after_reset
+        and (
+            not config.rerun_after_reset
+            or dict(config.extra_env).get("COCOTB_NUM_RUNS") == "1"
+        )
         and not name.startswith("vec_string_")
     }
     assert set(re.findall(r"`([a-z0-9_]+)`", table)) == single
@@ -1268,7 +1399,15 @@ def test_riscv_benchmark_job_limits_exceed_simulation_limits() -> None:
     workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
     job = workflow["jobs"]["test-riscv-benchmarks"]
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
-    for entry in job["strategy"]["matrix"]["include"]:
+    entries = job["strategy"]["matrix"]["include"]
+    assert sorted(
+        (entry["mem_config"], name)
+        for entry in entries
+        for name in entry["benchmarks"].split()
+    ) == sorted(
+        (tier, name) for tier in ("bram", "ddr") for name in test_riscv_tests.BENCHMARKS
+    )
+    for entry in entries:
         names = entry["benchmarks"].split()
         longest = max(
             test_riscv_tests.BENCHMARK_TIMEOUT_SECONDS.get(
@@ -1280,3 +1419,63 @@ def test_riscv_benchmark_job_limits_exceed_simulation_limits() -> None:
         assert entry["timeout_minutes"] * 60 >= longest + 300, entry
         if len(names) > 1:
             assert "mm" not in names
+
+
+def test_failed_clean_cannot_reuse_stale_binary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A successful preceding build is no reason to proceed after a failed clean."""
+    monkeypatch.setattr(test_riscv_tests, "RISCV_TESTS_APP_DIR", tmp_path)
+    (tmp_path / "sw.elf").write_bytes(b"previous benchmark")
+    (tmp_path / "Makefile").write_text("clean:\n\tfalse\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        test_riscv_tests.compile_benchmark("multiply")
+
+
+def test_skipped_xml_cases_do_not_count_as_passes(tmp_path: Path) -> None:
+    """A mixed bench can pass only with evidence of the applicable case."""
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="active"/><testcase name="inactive">'
+        "<skipped/></testcase></testsuite>"
+    )
+    test_run_cocotb.check_simulation_report(path, ("active",))
+    with pytest.raises(RuntimeError):
+        test_run_cocotb.check_simulation_report(path, ("inactive",))
+
+
+def test_app_uses_effective_simulator_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apply registry pins, then user overrides, for the duration of the build."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "sw/apps"))
+    import compile_app
+
+    monkeypatch.setenv("DDR_MODEL_BYTES", "67108864")
+    monkeypatch.delenv("SIM_MEM_SIZE_BYTES", raising=False)
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", "-GDDR_MODEL_BYTES=268435456")
+
+    def compile_fixture(*args: object, **kwargs: object) -> bool:
+        assert kwargs["simulation_memory"] == {
+            "DDR_MODEL_BYTES": 268435456,
+            "SIM_MEM_SIZE_BYTES": 262144,
+            "sparse_capacity_bits": 33,
+        }
+        return True
+
+    monkeypatch.setattr(compile_app, "compile_app", compile_fixture)
+    runner = test_run_cocotb.CocotbRunner(
+        "cocotb_tests.test_real_program",
+        "frost",
+        "hello_world",
+        (
+            "-GDDR_MODEL_BYTES=134217728",
+            "-GMEM_SIZE_BYTES=262144",
+            "-DFROST_WIDE_DDR_TEST",
+            "-DFROST_DDR_CAPACITY_LOG2_BYTES=33",
+        ),
+    )
+    try:
+        assert runner._compile_app()
+        assert os.environ["DDR_MODEL_BYTES"] == "67108864"
+        assert "SIM_MEM_SIZE_BYTES" not in os.environ
+    finally:
+        runner.restore_environment()

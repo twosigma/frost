@@ -418,7 +418,9 @@ int main(void)
         msg.venue_sent_timestamp == 8541579194399345152ULL &&
         msg.venue_transx_timestamp == 8541579194398345152ULL;
 
-    end_time = read_timer();
+    end_time = (uint32_t) rdcycle64_after(message_ok);
+    message_ok = message_ok && msg.venue_sent_timestamp == UINT64_C(1753213015528000000) &&
+                 parse_timestamp("99991231-23:59:59.999") == 0;
 
     uart_printf("\n=== FROST Packet Parser - Full Parsed Message ===\n");
     uart_printf("Writing FIX message to FIFOs...\n");

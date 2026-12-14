@@ -19,7 +19,9 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 
-def check_cocotb_report(path: Path, *test_filters: str | None) -> int:
+def check_cocotb_report(
+    path: Path, *test_filters: str | None, required: tuple[str, ...] = ()
+) -> int:
     """Require a passing, executed selection and return the number of passes."""
     try:
         report = ElementTree.parse(path)
@@ -32,10 +34,16 @@ def check_cocotb_report(path: Path, *test_filters: str | None) -> int:
 
     # cocotb searches the fully qualified test name. A skipped match cannot
     # satisfy the selection, even if an unrelated test passed.
+    cases = [
+        case for case in report.findall(".//testcase") if case.find("skipped") is None
+    ]
+    if required:
+        ran = [case.get("name", "") for case in cases]
+        if sorted(ran) != sorted(required):
+            raise RuntimeError(f"{path}: expected {required}, executed {ran}")
     passed = [
         ".".join(filter(None, (case.get("classname"), case.get("name"))))
-        for case in report.findall(".//testcase")
-        if case.find("skipped") is None
+        for case in cases
     ]
     if not passed:
         raise RuntimeError(f"Simulator report has no executed tests: {path}")

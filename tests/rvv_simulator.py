@@ -31,6 +31,7 @@ IMAGE_FILES = ("sw.mem", "sw64.mem", "sw_ddr.mem")
 RESET_PREFIX = 19
 NATIVE_INPUTS = (
     "sim/native/Makefile",
+    "sim/native/coremark_report.h",
     "sim/native/frost_native.vlt",
     "sim/native/main.cpp",
     "sim/sim_assertions.cpp",
