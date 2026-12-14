@@ -7801,4 +7801,7 @@ end
       operation_q == StoreOp && update_addr_q == 32'h80000000 && update_mask_q[0];
 `endif
 
+`ifdef L1D_WIDE_READ_COVER
+`include "coherence_l1d_wide_read.svh"
+`endif
 endmodule
