@@ -195,10 +195,11 @@
 #define FROST_RING_ALIGN_MASK		31	/* BASE is 32-byte aligned */
 
 /*
- * RX ingress FIFO: 8-byte words. RX_FIFO_DEPTH reads the built depth (0 on hardware without the
- * limit register); RX_FIFO_LIMIT, which RESET returns to FROST_FIFO_LIMIT_DEFAULT, is the
- * occupancy at which the FIFO reports full to the MAC. The driver programs the built depth
- * (64 KiB in the SoC), so the MAC's store-and-forward buffer absorbs a burst before the ring does.
+ * RX_FIFO_DEPTH and RX_FIFO_LIMIT are in 8-byte words. A depth of 0 means
+ * the limit register is absent. RESET restores the limit to its default.
+ * The writer reserves two entries and reports full at RX_FIFO_LIMIT minus
+ * two words. The driver defaults to the built depth (64 KiB in the SoC),
+ * so the MAC's store-and-forward buffer absorbs a burst before the ring does.
  */
 #define FROST_FIFO_WORD_BYTES		8
 #define FROST_FIFO_LIMIT_MIN		8
@@ -211,8 +212,9 @@
 #define FROST_REFILL_MS			100
 
 /*
- * Default interrupt moderation, per direction: notify after the delay in microseconds or the
- * frame count, whichever comes first. Measured on the VCU118 at MTU 1500, these raised bulk TX
+ * Default interrupt moderation uses a delay in microseconds and a descriptor
+ * completion threshold per direction. The NIC notifies at whichever comes first.
+ * Measured on the VCU118 at MTU 1500, these raised bulk TX
  * and request/response rates over notifying on every completion; longer delays cut
  * request/response rates by a quarter.
  */
@@ -882,8 +884,8 @@ static void frost_quiesce(struct frost_priv *priv)
 }
 
 /*
- * RESET returned RX_FIFO_LIMIT and PAUSE_CTRL to their defaults. A write is ignored while a previous one is still
- * crossing to the MAC clock, so repeat it until the read-back shows the value in effect.
+ * RESET returned RX_FIFO_LIMIT and PAUSE_CTRL to their defaults. Readback
+ * confirms the core copy. RX enable waits for the MAC to acknowledge it.
  */
 static int frost_apply_fifo_limit(struct frost_priv *priv)
 {
