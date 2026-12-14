@@ -923,3 +923,27 @@ async def test_msi_clear_collisions_at_word_boundaries(dut: Any) -> None:
                     await bench.expect_topei(level, hart, identity)
                 assert await bench.claim(level, hart) == topei_value(identity)
                 assert await bench.claim(level, hart) == 0
+
+
+@cocotb.test()
+async def test_refreshed_interrupt_priority(dut: Any) -> None:
+    """AIA priority keeps ID 63 pending while each claim of ID 1 is refreshed."""
+    b = Bench(dut)
+    await b.start()
+    level, hart = FILES[0]
+    await b.enable(level, hart, [1, 63])
+    await b.deliver(level, hart)
+    await b.msi(level, hart, 1)
+    await b.msi(level, hart, 63)
+    page = b.model.page_address(level, hart)
+    claim = {(level, hart): CsrAccess(EIP0, claim=True)}
+    for _ in range(1024):
+        await b.cycle(write=(page + SETEIPNUM_LE, 1))
+        pending, top = (await b.cycle(accesses=claim))[level, hart]
+        assert pending == (1 << 63) | 2 and top == topei_value(1)
+    await b.idle()
+    assert await b.claim(level, hart) == topei_value(1)
+    assert await b.claim(level, hart) == topei_value(63)
+    assert await b.claim(level, hart) == 0
+    assert await b.read(level, hart, EIP0) == 0
+    assert not b.line(level, hart)

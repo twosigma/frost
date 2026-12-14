@@ -121,7 +121,7 @@ safety: select -assert-count 1 c:p_history_grant_keeps_modified t:$check %i r:FL
 safety: select -assert-count 1 c:p_history_response_bytes t:$check %i r:FLAVOR=assert %i
 safety: select -assert-count 1 c:p_history_complete t:$check %i r:FLAVOR=assert %i
 covers: chformal -assert -remove
-covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+covers: select -assert-count 4 t:$check r:FLAVOR=cover %i
 select -clear
 setattr -unset keep
 opt_clean -purge
@@ -140,6 +140,7 @@ opt_clean -purge
 check -assert
 
 [files]
+coherence_line_stop_cover.svh
 ../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_grant_history_formal.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv

@@ -14,13 +14,15 @@
 
 """Register and memory ordering of vec_unit's arithmetic and memory overlap.
 
-Programs of retired e32/m1 vector loads, stores and arithmetic run through the
+Programs of retired vector loads, stores and e32 arithmetic run through the
 production unit with a modelled reorder buffer, vector memory table and line
 client. The line client stalls requests and returns responses after random
 delays in random order. Every program ends by storing the registers it uses,
 and memory must equal an architectural reference that executes the program in
 order. Each test also counts the overlap it is meant to exercise. A directed FP
 case holds both memory contexts through flags and a full flush after retirement.
+Masked reductions and viota.m race individual source overwrites and stores of
+the result, with a full flush after the conflicting pair retires.
 """
 
 import ctypes
@@ -116,9 +118,18 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
     )
 
 
+# Masked forms, with vs1 selecting the seed (or the viota.m subopcode).
+MASKED = {
+    "vredsum": (0, 2),
+    "vwredsum": (0x31, 0),
+    "vfredosum": (3, 1),
+    "viota": (0x14, 2),
+}
+
+
 @dataclass(frozen=True)
 class Op:
-    """One instruction: kind in {vle, vleff, vlse, vse, vadd, vmv, vmacc, vfadd, vfmacc, vfmv}."""
+    """One instruction in an e32 program, with optional byte-width memory access."""
 
     kind: str
     vd: int = 0
@@ -126,17 +137,28 @@ class Op:
     vs2: int = 0
     addr: int = 0
     scalar: int = 0
+    e8: bool = False
 
     def insn(self) -> int:
         """Return the instruction word."""
-        if self.kind == "vle":
-            return enc_vle32(self.vd)
+        if self.kind in MASKED:
+            f6, f3 = MASKED[self.kind]
+            vs1 = 16 if self.kind == "viota" else self.vs1
+            return (
+                (f6 << 26)
+                | (self.vs2 << 20)
+                | (vs1 << 15)
+                | (f3 << 12)
+                | (self.vd << 7)
+                | 0x57
+            )
+        if self.kind in ("vle", "vse"):
+            word = (enc_vle32 if self.kind == "vle" else enc_vse32)(self.vd)
+            return word & ~(7 << 12) if self.e8 else word
         if self.kind == "vleff":
             return enc_vle32(self.vd) | (16 << 20)
         if self.kind == "vlse":
             return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
-        if self.kind == "vse":
-            return enc_vse32(self.vd)
         if self.kind == "vadd":
             return enc_vadd_vx(self.vd, self.vs2)
         if self.kind == "vmv":
@@ -182,8 +204,9 @@ class Reference:
     def run(self, op: Op) -> None:
         """Execute one instruction in program order."""
         nbytes = self.vlen // 8
+        groups = self.lmul // 4 if op.e8 else self.lmul
         if op.kind in ("vle", "vleff", "vlse"):
-            for g in range(self.lmul):
+            for g in range(groups):
                 base = op.addr + g * nbytes * (2 if op.kind == "vlse" else 1)
                 data = bytes(
                     self.mem.get(
@@ -193,11 +216,30 @@ class Reference:
                 )
                 self.regs[op.vd + g] = int.from_bytes(data, "little")
         elif op.kind == "vse":
-            for g in range(self.lmul):
+            for g in range(groups):
                 base = op.addr + g * nbytes
                 data = self.regs[op.vd + g].to_bytes(nbytes, "little")
                 for b in range(nbytes):
                     self.mem[base + b] = data[b]
+        elif op.kind == "viota":
+            bits = self.regs[op.vs2] & self.regs[0]
+            values = self.elems(op.vd)
+            for i in range(len(values)):
+                if self.regs[0] >> i & 1:
+                    values[i] = (bits & ((1 << i) - 1)).bit_count()
+            self.put(op.vd, values)
+        elif op.kind in MASKED:
+            mask = MASK64 if op.kind == "vwredsum" else 0xFFFF_FFFF
+            reduction = self.regs[op.vs1] & mask
+            for i, value in enumerate(self.elems(op.vs2)):
+                if self.regs[0] >> i & 1:
+                    if op.kind == "vfredosum":
+                        reduction = f32_to_u32(
+                            u32_to_f32(reduction) + u32_to_f32(value)
+                        )
+                    else:
+                        reduction += ctypes.c_int32(value).value
+            self.regs[op.vd] = (self.regs[op.vd] & ~mask) | (reduction & mask)
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
         elif op.kind == "vmv":
@@ -336,9 +378,13 @@ class Harness:
             and (desc_mask & arith_wr) == 0
             and fp_owners != 0,
         )
+        self.observe()
         await RisingEdge(dut.i_clk)
         self.cycle += 1
         return s
+
+    def observe(self) -> None:
+        """Sample any case-specific signals before the clock edge."""
 
     def respond(self) -> dict[str, int]:
         """Pick this cycle's response among the requests whose delay has passed."""
@@ -376,7 +422,7 @@ class Harness:
     async def run(self, program: list[Op], limit: int = 20000, lmul: int = 1) -> None:
         """Dispatch, complete and retire the program; wait until the unit drains."""
         b = self.bench
-        lmul_code = {1: 0, 2: 1}[lmul]
+        lmul_code = {1: 0, 2: 1, 4: 2}[lmul]
         vtype = make_vtype(32, lmul_code=lmul_code)
         b.set_state(i_vl=lmul * (self.vlen // 32), i_vtype=vtype, i_grant=1)
         rob: list[dict[str, Any]] = []
@@ -500,11 +546,16 @@ async def check_program(
     ref = Reference(h.vlen, init_mem, lmul=lmul)
     for op in program:
         ref.run(op)
+    check_memory(h, ref)
+    return h.events
+
+
+def check_memory(h: Harness, ref: Reference) -> None:
+    """Report the first differing byte, including registers saved to memory."""
     for addr in sorted(set(ref.mem) | set(h.mem)):
         assert h.mem.get(addr, 0) == ref.mem.get(addr, 0), (
             f"byte {addr:#x}: unit {h.mem.get(addr, 0):#x}, reference {ref.mem.get(addr, 0):#x}"
         )
-    return h.events
 
 
 def stride(vlen: int) -> int:
@@ -630,12 +681,17 @@ async def test_register_hazards_through_memory(dut: Any) -> None:
     r = stride(vlen)
     rng = random.Random(77 + vlen)
     program = [Op("vmv", vd=v, scalar=v * 11) for v in range(1, 6)]
+    program.append(Op("vmv", vd=0, scalar=0xAD79))
     for k in range(40):
-        kind = rng.choice(["vle", "vse", "vadd", "vmacc", "vmv"])
+        kind = rng.choice(
+            ["vle", "vse", "vadd", "vmacc", "vmv", "vredsum", "vwredsum", "viota"]
+        )
         vd = rng.randrange(1, 6)
         if kind in ("vle", "vleff", "vlse", "vse"):
             program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(8) * r))
-        elif kind == "vmacc":
+        elif kind == "viota":
+            program.append(Op(kind, vd=vd, vs2=vd % 5 + 1))
+        elif kind in ("vmacc", "vredsum", "vwredsum"):
             program.append(
                 Op(kind, vd=vd, vs1=rng.randrange(1, 6), vs2=rng.randrange(1, 6))
             )
@@ -643,7 +699,7 @@ async def test_register_hazards_through_memory(dut: Any) -> None:
             program.append(
                 Op(kind, vd=vd, vs2=rng.randrange(1, 6), scalar=rng.randrange(1 << 32))
             )
-    program += [Op("vse", vd=v, addr=BASE + 4096 + v * r) for v in range(1, 6)]
+    program += [Op("vse", vd=v, addr=BASE + 4096 + v * r) for v in range(6)]
     events = await check_program(dut, 0x51 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
 
@@ -768,6 +824,110 @@ def initial_fp_memory(rng: random.Random) -> dict[int, int]:
     return mem
 
 
+class MaskedHarness(Harness):
+    """Observe a single masked producer and one conflicting memory operation."""
+
+    def __init__(self, dut: Any, rng: random.Random, mem: dict[int, int]) -> None:
+        """Track enabled bytes on the arithmetic write port."""
+        super().__init__(dut, rng, mem)
+        self.writes: list[int] = []
+        self.retired = False
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Flush the empty ROB after delivery of the pair's last commit."""
+        if self.retired and not self.flushed:
+            pulses.update(i_flush_all=1, i_flush_spec=1)
+            self.flushed = True
+        if pulses.get("i_commit_valid") and self.events.get("issue"):
+            self.retired = True
+        return await super().step(pulses)
+
+    def observe(self) -> None:
+        """Count real issue, conflicting head service, blocked launch and writes."""
+        d = self.dut
+        e = d.u_engine
+        self.note("issue", bool(int(d.pop.value)))
+        self.note(
+            "overlap",
+            bool(int(d.u_head_mmu.preparing_q.value)) and not int(d.eng_idle.value),
+        )
+        if int(d.vmem_desc_valid_q.value) and int(d.desc_arith_hazard.value):
+            self.note("blocked", True)
+            self.note("blocked_flush", bool(int(d.i_flush_all.value)))
+            assert not int(d.vmu_accept.value)
+        if int(e.rf_we.value) & 1:
+            assert int(e.rf_waddr.value) & 31 == 24
+            self.writes.append(int(e.rf_wbe.value) & ((1 << (self.vlen // 8)) - 1))
+
+
+@cocotb.test()
+@cocotb.parametrize(kind=list(MASKED))
+async def test_masked_memory_order(dut: Any, kind: str) -> None:
+    """Younger source overwrites and stores of vd respect a retired producer."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    vlen = len(dut.u_engine.o_xr_data)
+    rng = random.Random(0xED + vlen)
+    # At e32/m4, vle8 has EMUL=1. Overwrite only the last of four vs2
+    # registers. viota.m reads a single mask register and has no vs1.
+    iota = kind == "viota"
+    lmul = 1 if iota else 4
+    vl = lmul * (vlen // 32)
+    for target in [0, 8, 24] if iota else [4, 0, 11, 24]:
+        mem = initial_fp_memory(rng) if kind == "vfredosum" else initial_memory(rng)
+        mask = rng.getrandbits(vl) | 1 | (1 << (vl - 1))
+        mask &= ~2
+        for i, byte in enumerate(mask.to_bytes(vlen // 8, "little")):
+            mem[BASE + i] = byte
+        if iota:
+            mem[BASE + 1024] |= 1
+        init = [
+            Op("vle", vd=reg, addr=BASE + offset)
+            for reg, offset in ((0, 0), (4, 512), (8, 1024), (24, 1536))
+        ]
+        pair = [
+            Op(kind, vd=24, vs1=4, vs2=8),
+            Op(
+                "vse" if target == 24 else "vle",
+                vd=target,
+                addr=BASE + 2048,
+                e8=not iota,
+            ),
+        ]
+        dump = [
+            Op("vse", vd=reg, addr=BASE + 4096 + 512 * i)
+            for i, reg in enumerate((0, 4, 8, 24))
+        ]
+        h = MaskedHarness(dut, rng, mem)
+        await h.bench.reset()
+        await h.run(init, lmul=lmul)
+        await h.run(pair, lmul=lmul, limit=2000)
+        await h.run(dump, lmul=lmul)
+        ref = Reference(vlen, mem, lmul=lmul)
+        for op in init + pair + dump:
+            ref.run(op)
+        dut._log.info(
+            "%s target=v%d clocks=%d events=%s writes=%s",
+            kind,
+            target,
+            h.cycle,
+            h.events,
+            h.writes,
+        )
+        assert (
+            h.events.get("blocked_flush") == 1
+            and h.events.get("issue") == 1
+            and h.events.get("overlap")
+        ), f"undecided {kind} v{target}: {h.events}"
+        # Reductions write once. viota.m writes one element at a time.
+        expected = (
+            [0xF << (4 * i) for i in range(vl) if mask >> i & 1]
+            if iota
+            else [0xFF if kind == "vwredsum" else 0xF]
+        )
+        assert h.writes == expected, (kind, target, h.writes, expected)
+        check_memory(h, ref)
+
+
 @cocotb.test()
 async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
     """Randomized overlapping FP ops and loads/stores preserve WAR, RAW and WAW order."""
@@ -786,6 +946,7 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
             )
             for i, v in enumerate(regs)
         ]
+        program.append(Op("vmv", vd=0, scalar=0xAD79AD79))
         # Seed a few back-to-back overlapping FP pairs followed by conflicting
         # and disjoint loads, then a randomized stream on the small register pool.
         span = lmul * r
@@ -799,7 +960,9 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
                 Op("vse", vd=e, addr=BASE + 4096 + (2 * k + 1) * span),
             ]
         for _ in range(45):
-            kind = rng.choice(["vle", "vse", "vfadd", "vfmacc", "vfmacc", "vfmv"])
+            kind = rng.choice(
+                ["vle", "vse", "vfadd", "vfmacc", "vfmacc", "vfmv", "vfredosum"]
+            )
             vd = rng.choice(regs)
             if kind in ("vle", "vleff", "vlse", "vse"):
                 program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(6) * span))
