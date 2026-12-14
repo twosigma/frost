@@ -1464,6 +1464,10 @@ load/store causes, `xtval`, `vstart`, and a single decision edge after a
 registered walker response on either page, including straddling elements and
 partial execution. It covers walker-rejected leaves, permissions, PPN range,
 and non-PMA PBMT faults alongside successful U/S, SUM, MXR, and D controls.
+`test_run_interrupt_boundaries` takes an interrupt in `HM_RUN_TRIM` after
+the first two elements of a fault-only-first load complete. The interrupted
+load leaves `vl=4` and reports `vstart=2` without a synchronous fault.
+Restarting at element 2 retires with `vl=2`.
 The `vec_vmu_v*` bench also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
 cycles and answering requests after random delays in random order; registers

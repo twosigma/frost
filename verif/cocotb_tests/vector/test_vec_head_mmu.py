@@ -282,6 +282,7 @@ async def _strided_case(
     ff: bool = False,
     irq_at_launch: int | None = None,
     irq_withdraw_cycles: int | None = None,
+    irq_after_fault_response: bool = False,
     leaf_of: Any = None,
     invalidate_when: Any = None,
     bus_error_elem: int | None = None,
@@ -299,6 +300,9 @@ async def _strided_case(
     With nf > 1 it is a segment form (unit selects unit-stride addressing):
     each segment of nf fields is one element, and each field gets its own
     descriptor, for register group v8 + field * EMUL.
+
+    For a FOF trim interrupt, delay arming until the faulting walk has
+    responded, so the interrupt is taken in HM_RUN_TRIM.
     """
     vlen = len(dut.i_vrf_read_data)
     eew = 1 << eew_log2
@@ -459,10 +463,15 @@ async def _strided_case(
     freed = False
     irq_boundary_seen = None
     irq_flushed = False
+    fault_response_seen = False
     completed_fields = 0
     for cycle in range(40 * (vl + 4) + 200):
         armed = 0
-        if irq_at_launch is not None and len(launches) >= irq_at_launch:
+        if (
+            irq_at_launch is not None
+            and len(launches) >= irq_at_launch
+            and (not irq_after_fault_response or fault_response_seen)
+        ):
             if irq_withdraw_cycles is None:
                 armed = 0 if irq_flushed else 1
             elif (
@@ -521,6 +530,8 @@ async def _strided_case(
             )
             if vpn != fault_vpn:
                 translated.add(vpn)
+            else:
+                fault_response_seen = True
             response = None
         if done_at == cycle:
             put(dut, vmu_done=1, vmu_run_error=int(pending_error))
@@ -592,10 +603,11 @@ async def _strided_case(
             launches.append(last)
             pending_error = elem == bus_error_elem
             done_at = cycle + 6
-        valid = int(dut.o_vhead_complete.value) >> (len(dut.o_vhead_complete) - 1)
-        if valid and completion is None:
+        pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
+        if pkt["valid"] and completion is None:
             completion = cycle
             assert consumed == len(expected), (expected, launches, consumed)
+            assert pkt["exception"] == (fault is not None)
             if fault is None:
                 assert not int(dut.o_vmem_fault_vstart_valid.value)
             else:
@@ -615,12 +627,18 @@ async def _strided_case(
                     int(dut.o_vl_trim.value),
                     trim,
                 )
+        elif irq_after_fault_response:
+            assert not int(dut.o_vl_trim_valid.value), "unretired load trimmed vl"
+            assert not int(dut.o_vmem_head_fault.value), (
+                "FOF reported a synchronous fault"
+            )
         if int(dut.o_zero_vmt_done_valid.value):
             assert commit_at is not None and cycle == commit_at + 1
             assert int(dut.o_zero_vmt_done_idx.value) == 2
             freed = True
         if (
             irq_at_launch is not None
+            and armed
             and irq_boundary_seen is None
             and len(launches) >= irq_at_launch
             and not int(dut.o_vmem_head_shield.value)
@@ -634,6 +652,21 @@ async def _strided_case(
                 int(dut.o_vmem_fault_vstart.value),
                 last_done_elem + 1,
             )
+            if irq_after_fault_response:
+                hm_run_trim = 41  # hm_state_e in vec_head_mmu.sv
+                assert int(dut.state_q.value) == hm_run_trim, (
+                    "interrupt missed HM_RUN_TRIM"
+                )
+                assert consumed == len(expected) and last_done_elem + 1 == trim
+                assert completion is None
+                dut._log.info(
+                    "Interrupt in HM_RUN_TRIM at cycle %d after writes to elements %s; "
+                    "vstart=%d, vl=%d, no synchronous fault",
+                    cycle,
+                    launches,
+                    trim,
+                    vl,
+                )
             irq_boundary_seen = cycle
         if (
             irq_flushed
@@ -1011,7 +1044,7 @@ async def test_run_interrupt_boundaries(dut: Any) -> None:
             irq_withdraw_cycles=20,
         )
     # Fault-only-first: stop after element 0 before reaching faulting element 2,
-    # and yield at HM_RUN_TRIM then withdraw to retire with vl trimmed.
+    # or withdraw an interrupt between elements so the load can trim at retirement.
     await _strided_case(
         dut,
         store=0,
@@ -1032,6 +1065,31 @@ async def test_run_interrupt_boundaries(dut: Any) -> None:
         ff=True,
         irq_at_launch=2,
         irq_withdraw_cycles=20,
+    )
+    # Element 2 straddles the failing page. Arm after the walk's fault
+    # response so the interrupt takes here, after successful writes to 0 and 1.
+    await _strided_case(
+        dut,
+        store=0,
+        eew_log2=2,
+        base=0x401FF6,
+        vl=4,
+        fault_vpn=0x402,
+        ff=True,
+        irq_at_launch=2,
+        irq_after_fault_response=True,
+    )
+    # The interrupted head never trimmed vl. Restart at the recorded vstart
+    # and retire with vl=2, without relaunching either completed element.
+    await _strided_case(
+        dut,
+        store=0,
+        eew_log2=2,
+        base=0x401FF6,
+        vl=4,
+        vstart=2,
+        fault_vpn=0x402,
+        ff=True,
     )
 
 
