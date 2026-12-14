@@ -19,7 +19,8 @@ and maximum shifts. Each form runs at e64,m1 and e8,mf8, with masked and
 unmasked operations. Narrowing clips use e32,m1 with 64-bit sources because
 128-bit source elements are outside ELEN. Expected register bytes and vxsat
 come from the riscv-vector-tests patcher and merger, never a Python result
-model. Run in the frost image; --rtl additionally executes the finished files.
+model. Heterogeneous lanes also check active-only saturation and sticky vxsat
+against literal values before the recording point. Run in the frost image; --rtl additionally executes the finished files.
 """
 
 import argparse
@@ -70,6 +71,8 @@ def source(form: str, vlen: int, fractional: bool) -> tuple[str, dict[str, objec
     ]
     data = [".balign 64", "resultdata:", f".zero {vlen // 8}"]
     count = 0
+    encoded = []
+    mixed = []
     rounds = range(4) if FIXED.match(form) else range(1)
     for rounding in rounds:
         for masked in (False, True):
@@ -106,6 +109,20 @@ def source(form: str, vlen: int, fractional: bool) -> tuple[str, dict[str, objec
                     if not form.startswith(("vssr", "vnclip")) and immediate >= 16:
                         immediate -= 32
                     operand = str(immediate)
+                if not rounding and not masked:
+                    effective = b & mask
+                    if suffix.endswith("i"):
+                        effective = int(operand) & mask
+                    encoded.append(
+                        {
+                            "vs2": a & aw_mask,
+                            "operand": operand,
+                            "value": effective,
+                            "shift": effective % aw
+                            if form.startswith(("vssr", "vnclip"))
+                            else None,
+                        }
+                    )
                 lines += [
                     f"{form} v24, v8, {operand}" + (", v0.t" if masked else ""),
                     "la a0, resultdata",
@@ -114,6 +131,63 @@ def source(form: str, vlen: int, fractional: bool) -> tuple[str, dict[str, objec
                     ".word 0x003c000b",
                 ]
                 count += 1
+    # At least two lanes even at VLEN=128, e8,mf8. Only lane 1 can
+    # saturate. For division both quotients and remainders differ by lane.
+    if form == "vsadd.vv" or DIVIDE.match(form):
+        saturating = form == "vsadd.vv"
+        lanes = [(2, 1), (mask >> 1, 1)] if saturating else [(17, 3), (10, 3)]
+        scenarios = (
+            [
+                (0x55, 2, 0, 0),
+                (0xAA, 2, 0, 1),
+                (0xFF, 1, 0, 0),
+                (0x55, 2, 1, 1),
+                (0xFF, 1, 1, 1),
+            ]
+            if saturating
+            else [(0xFF, 2, 0, 0)]
+        )
+        for bits, avl, initial, expected in scenarios:
+            label = f"case_{count}"
+            for reg, payload in (
+                (8, b"".join(a.to_bytes(sew // 8, "little") for a, _ in lanes)),
+                (16, b"".join(b.to_bytes(sew // 8, "little") for _, b in lanes)),
+                (24, bytes([0xA5]) * (vlen // 8)),
+                (0, bytes([bits])),
+            ):
+                raw = payload.ljust(vlen // 8, b"\0")
+                data += [
+                    ".balign 64",
+                    f"{label}_{reg}:",
+                    ".byte " + ",".join(map(str, raw)),
+                ]
+                lines += [f"la a0, {label}_{reg}", f"vl1re8.v v{reg}, (a0)"]
+            operand = "v16" if form.endswith("v") else "a3"
+            lines += [
+                "li a3, 3",
+                f"csrwi vxsat, {initial}",
+                f"vsetivli t0, {avl}, e{sew},{lmul},tu,mu",
+                f"{form} v24, v8, {operand}, v0.t",
+                "csrr t1, vxsat",
+                f"li t2, {expected}",
+                "beq t1, t2, 1f",
+                f"li TESTNUM, {count + 1}",
+                "j fail",
+                "1:",
+                "la a0, resultdata",
+                "vs1r.v v24, (a0)",
+                ".word 0x003c000b",
+            ]
+            mixed.append(
+                {
+                    "lanes": lanes,
+                    "mask_byte": bits,
+                    "vl": avl,
+                    "vxsat_in": initial,
+                    "vxsat_out": expected,
+                }
+            )
+            count += 1
     lines += [
         "li TESTNUM, 1",
         "TEST_PASSFAIL",
@@ -132,6 +206,8 @@ def source(form: str, vlen: int, fractional: bool) -> tuple[str, dict[str, objec
         "rounding_modes": list(rounds),
         "masked_and_unmasked": True,
         "operand_pairs": pairs,
+        "encoded_operands": encoded,
+        "mixed_cases": mixed,
     }
 
 

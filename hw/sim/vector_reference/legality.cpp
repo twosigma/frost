@@ -112,6 +112,12 @@ int main(int argc, char **argv)
     if (argc < 2)
         return 2;
     unsigned vlen = std::stoul(argv[1]);
+    Vvec_legality_reference rtl;
+    rtl.eval();
+    if (rtl.o_vlen != vlen) {
+        std::cerr << "VLEN mismatch: elaborated=" << rtl.o_vlen << " requested=" << vlen << '\n';
+        return 2;
+    }
     bool negative = argc > 2;
     std::string isa = std::string("rv64gcv") + isa_extensions + "_zvl" + std::to_string(vlen) + "b";
     ReferenceHost host;
@@ -127,7 +133,6 @@ int main(int argc, char **argv)
     // carry-less multiply from a nonzero vstart.
     const bool bounds_sweep = std::strstr(isa_extensions, "zvk") != nullptr;
     reference.VU.vstart_alu = bounds_sweep;
-    Vvec_legality_reference rtl;
     uint64_t compared = 0, mismatches = 0, accepted = 0, rejected = 0, reserved = 0;
     for (const Form &form : forms) {
         uint64_t form_cases = 0, form_mismatches = 0, form_reserved = 0;
@@ -147,10 +152,23 @@ int main(int argc, char **argv)
                 for (unsigned vm = 0; vm < 2; ++vm) {
                     uint32_t bits =
                         (fields[0] << 7) | (fields[1] << 20) | (fields[2] << 15) | (vm << 25);
-                    encodings.insert(form.match | (bits & ~form.mask));
+                    // VROR.VI carries uimm[5] above vm. Fixed opcode bits on
+                    // all other forms are protected by the instruction mask.
+                    for (unsigned hi = 0; hi < 2; ++hi)
+                        encodings.insert(form.match | ((bits | (hi << 26)) & ~form.mask));
                 }
             }
         }
+        uint32_t varied = 0;
+        for (auto bits : encodings)
+            varied |= bits ^ *encodings.begin();
+        if (varied != ~form.mask) {
+            std::cerr << "Missing variable bits for " << form.name << std::hex << " "
+                      << (~form.mask ^ varied) << '\n';
+            return 2;
+        }
+        const bool rotate = std::strcmp(form.name, "vror.vi") == 0;
+        uint64_t legal_e64_immediates = 0;
         // Requested vl and vstart. OP-VE operates on four elements, including
         // at the smallest legal capacity; the other pairs give vl and vstart
         // off and on a four-element boundary, vl = 0 and vstart >= vl.
@@ -196,7 +214,10 @@ int main(int argc, char **argv)
                         got = !got;
                     ++compared;
                     ++form_cases;
-                    illegal ? ++rejected : ++accepted;
+                    expected ? ++rejected : ++accepted;
+                    if (rotate && !expected && reference.VU.vsew == 64)
+                        legal_e64_immediates |= uint64_t{1}
+                                                << (((bits >> 15) & 31) | ((bits >> 21) & 32));
                     if (got != expected) {
                         ++mismatches;
                         ++form_mismatches;
@@ -212,12 +233,19 @@ int main(int argc, char **argv)
                 }
             }
         }
+        if (rotate && legal_e64_immediates != UINT64_MAX) {
+            std::cerr << "Incomplete e64 vror.vi coverage " << std::hex << legal_e64_immediates
+                      << '\n';
+            return 2;
+        }
         std::cout << "FORM " << form.name << " compared=" << form_cases
                   << " reserved_width=" << form_reserved << " mismatches=" << form_mismatches
                   << std::endl;
     }
     std::cout << "TOTAL vlen=" << vlen << " forms=" << std::size(forms) << " compared=" << compared
-              << " accepted=" << accepted << " rejected=" << rejected
-              << " reserved_width=" << reserved << " mismatches=" << mismatches << std::endl;
+              << " spike_accepted=" << accepted + reserved
+              << " spike_rejected=" << rejected - reserved << " accepted=" << accepted
+              << " rejected=" << rejected << " reserved_width=" << reserved
+              << " mismatches=" << mismatches << std::endl;
     return mismatches ? 1 : 0;
 }

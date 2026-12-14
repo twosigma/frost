@@ -50,6 +50,9 @@ test1a_target:
     fcvt.w.d t2, f2
     li      t3, 6
     bne     t2, t3, test1a_fail
+    fmv.x.d t0, f2
+    li      t1, 0x4018000000000000
+    bne     t0, t1, test1a_fail
     addi    t6, t6, -1
     bnez    t6, test1a_loop
 
@@ -93,6 +96,9 @@ test1b_target:
     fcvt.w.d t2, f2
     li      t3, 6
     bne     t2, t3, test1b_fail
+    fmv.x.d t0, f2
+    li      t1, 0x4018000000000000
+    bne     t0, t1, test1b_fail
     addi    t6, t6, -1
     bnez    t6, test1b_loop
 
@@ -139,6 +145,9 @@ test2a_loop:
     fcvt.w.d t4, f2
     li      t5, 2
     bne     t4, t5, test2a_fail
+    fmv.x.d t0, f2
+    li      t1, 0x4000000000000000
+    bne     t0, t1, test2a_fail
     addi    t6, t6, -1
     bnez    t6, test2a_loop
 
@@ -180,6 +189,9 @@ test2b_loop:
     fcvt.w.d t4, f9
     li      t5, 4
     bne     t4, t5, test2b_fail
+    fmv.x.d t0, f9
+    li      t1, 0x4010000000000000
+    bne     t0, t1, test2b_fail
 
     # Load-use hazard (FLD immediately followed by FADD.D)
     la      t3, data_one
@@ -190,6 +202,9 @@ test2b_loop:
     fcvt.w.d t4, f2
     li      t5, 2
     bne     t4, t5, test2b_fail
+    fmv.x.d t0, f2
+    li      t1, 0x4000000000000000
+    bne     t0, t1, test2b_fail
     addi    t6, t6, -1
     bnez    t6, test2b_loop
 
@@ -265,7 +280,7 @@ msg_fail:
 msg_all_pass:
     .asciz "\n=== All Tests Passed ===\n"
 msg_some_fail:
-    .asciz "\n=== SOME TESTS FAILED ===\n"
+    .asciz "\n=== SOME TESTS FAILED ===\n<<FAIL>>\n"
 msg_marker:
     .asciz "<<PASS>>\n"
 

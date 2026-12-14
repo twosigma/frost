@@ -166,11 +166,16 @@ VECTOR_UNIT_APPS = frozenset(
 # for expected misa.V.
 VEC_VLEN_APPS = frozenset(
     {
+        "vec_arith_test",
         "vec_crypto_exec_test",
         "vec_fp_test",
+        "vec_index_test",
         "vec_integer_test",
+        "vec_mem_reserved_forms_test",
         "vec_source_eew_test",
         "vec_state_test",
+        "vec_stride_test",
+        "vec_vsetvl_test",
         "vec_vstart_reload_test",
         "vec_vtype_handoff_test",
     }

@@ -63,6 +63,10 @@ module fp_engine_equiv_harness #(
 
     output logic        o_done,
     output logic [31:0] o_vector_target,
+    output logic [31:0] o_near_count,
+    output logic [ 7:0] o_near_bins,
+    output logic [47:0] o_half_bins,
+    output logic [15:0] o_integer_bins,
     output logic [63:0] o_vectors,
     output logic [31:0] o_mismatches,
     output logic [31:0] o_timeouts,
@@ -243,15 +247,6 @@ module fp_engine_equiv_harness #(
     op_is_half_dst = (op == riscv_pkg::FCVT_H_S) || (op == riscv_pkg::FCVT_H_D);
   endfunction
 
-  function automatic logic op_is_fma(input riscv_pkg::instr_op_e op);
-    case (op)
-      riscv_pkg::FMADD_S, riscv_pkg::FMSUB_S, riscv_pkg::FNMADD_S, riscv_pkg::FNMSUB_S,
-      riscv_pkg::FMADD_D, riscv_pkg::FMSUB_D, riscv_pkg::FNMADD_D, riscv_pkg::FNMSUB_D:
-      op_is_fma = 1'b1;
-      default: op_is_fma = 1'b0;
-    endcase
-  endfunction
-
   function automatic logic op_is_f2i(input riscv_pkg::instr_op_e op);
     case (op)
       riscv_pkg::FCVT_W_S, riscv_pkg::FCVT_WU_S, riscv_pkg::FCVT_L_S, riscv_pkg::FCVT_LU_S,
@@ -294,97 +289,7 @@ module fp_engine_equiv_harness #(
     end
   end
 
-  // Build an FP operand from raw bits and a class code. ref_exp is the biased
-  // exponent the correlated classes stay near (the first operand's, or the
-  // product's for an FMA addend). box_raw leaves a single-precision value's
-  // upper half random (an improperly boxed register).
-  function automatic logic [63:0] shape_fp(input logic [63:0] raw, input logic [3:0] class_sel,
-                                           input logic is_double, input logic [11:0] ref_exp,
-                                           input logic [51:0] ref_frac, input logic box_raw);
-    logic sign;
-    logic [11:0] exp_w;
-    logic [51:0] frac;
-    logic [10:0] exp_d;
-    logic [7:0] exp_s;
-    logic [5:0] bit_pos;
-    logic [63:0] value;
-    begin
-      sign = raw[63];
-      exp_d = raw[62:52];
-      exp_s = raw[62:55];
-      frac = raw[51:0];
-      bit_pos = raw[5:0];
-      exp_w = is_double ? {1'b0, exp_d} : {4'b0, exp_s};
-
-      case (class_sel)
-        // Exponent near the bias.
-        4'd1: exp_w = (is_double ? 12'd1023 : 12'd127) + {{7{raw[36]}}, raw[36:32]};
-        // Near the reference exponent, sharing the reference's leading
-        // fraction bits: sums and FMA results that cancel.
-        4'd2: begin
-          exp_w = ref_exp + {{10{raw[33]}}, raw[33:32]};
-          frac  = {ref_frac[51:12], raw[11:0]} ^ ({52{raw[40]}} & {40'b0, raw[23:12]});
-        end
-        4'd3: exp_w = ref_exp + {{8{raw[35]}}, raw[35:32]};
-        // Subnormal, random fraction.
-        4'd4: begin
-          exp_w = '0;
-          if (frac == '0) frac = 52'd1;
-        end
-        // Subnormal, single bit.
-        4'd5: begin
-          exp_w = '0;
-          frac  = 52'd1 << (is_double ? (bit_pos % 6'd52) : (bit_pos % 6'd23 + 6'd29));
-        end
-        4'd6: begin
-          exp_w = '0;
-          frac  = '0;
-        end
-        4'd7: begin
-          exp_w = is_double ? 12'h7FF : 12'hFF;
-          frac  = '0;
-        end
-        // Quiet and signalling NaN.
-        4'd8: begin
-          exp_w = is_double ? 12'h7FF : 12'hFF;
-          frac  = {1'b1, raw[50:0]};
-        end
-        4'd9: begin
-          exp_w = is_double ? 12'h7FF : 12'hFF;
-          frac  = {1'b0, raw[50:30], raw[29:1] | {28'b0, 1'b1}, raw[0] | !is_double};
-        end
-        // Largest finite, smallest normal, exponent extremes.
-        4'd10: begin
-          exp_w = is_double ? 12'h7FE : 12'hFE;
-          frac  = raw[33] ? '1 : frac;
-        end
-        4'd11: begin
-          exp_w = raw[34] ? 12'd1 : 12'd2;
-          frac  = raw[33] ? '0 : frac;
-        end
-        // Exact power of two, and ties.
-        4'd12: frac = '0;
-        4'd13: frac = {raw[51:30], raw[29] ? 30'h0 : 30'h3FFF_FFFF};
-        // Integer-valued exponent range (conversions to integer).
-        4'd14: exp_w = (is_double ? 12'd1023 : 12'd127) + {6'b0, raw[37:32]} - 12'd2;
-        default: ;  // classes 0 and 15 keep the raw bits
-      endcase
-
-      // Keep the exponent in range (correlated classes can wrap).
-      if (is_double) begin
-        if (exp_w[11]) exp_w = 12'd1;
-        else if (exp_w > 12'h7FF) exp_w = 12'h7FE;
-        value = {sign, exp_w[10:0], frac};
-      end else begin
-        if (exp_w[11]) exp_w = 12'd1;
-        else if (exp_w > 12'hFF) exp_w = 12'hFE;
-        value = {
-          box_raw ? raw[31:0] ^ 32'h1234_5678 : 32'hFFFF_FFFF, sign, exp_w[7:0], frac[51:29]
-        };
-      end
-      shape_fp = value;
-    end
-  endfunction
+  import fp_equiv_stimulus_pkg::*;
 
   // Half-precision operand: raw bits, or a forced zero/subnormal, inf/NaN or
   // extreme-exponent field. box_raw leaves the upper 48 bits random (an
@@ -404,26 +309,65 @@ module fp_engine_equiv_harness #(
     end
   endfunction
 
-  // Move a single or double operand near the half range: an unbiased exponent
-  // in -28..+19 (overflow, the subnormal range and below it), and with raw[41]
-  // a tie or near-tie at the half-precision guard bit (fraction bit 41 of the
-  // double layout, bit 12 of a single).
-  function automatic logic [63:0] near_half(input logic [63:0] value, input logic is_double,
-                                            input logic [63:0] raw);
-    logic [63:0] v;
-    logic signed [7:0] ue;
-    begin
-      v  = value;
-      ue = $signed({2'b0, 6'(raw[37:32] % 6'd48)}) - 8'sd28;
-      if (is_double) begin
-        v[62:52] = 11'(12'sd1023 + 12'(ue));
-        if (raw[41]) v[41:0] = {1'b1, raw[42] ? 41'b0 : {41{raw[43]}}} ^ {41'b0, raw[44]};
-      end else begin
-        v[30:23] = 8'(9'sd127 + 9'(ue));
-        if (raw[41]) v[12:0] = {1'b1, raw[42] ? 12'b0 : {12{raw[43]}}} ^ {12'b0, raw[44]};
-      end
-      near_half = v;
+  // Walk both signs, both retained parities, and the predecessor, tie
+  // and successor in normal and subnormal half intervals. The guard moves
+  // left by one place for every binade below -14. At -25 the hidden bit
+  // itself is the tie, so decrementing the packed value crosses a binade.
+  logic [4:0] half_case[2];
+  function automatic logic [63:0] near_half(input logic [63:0] value, input logic d,
+                                            input logic [63:0] raw, input logic [4:0] idx);
+    int e, cut, offset;
+    logic [63:0] v, unit_step;
+    v = value;
+    if (!raw[41]) begin
+      e = int'(raw[37:32]) % 48 - 28;
+      if (d) v[62:52] = 11'(1023 + e);
+      else v[30:23] = 8'(127 + e);
+      return v;
     end
+    offset = int'(idx) % 3;
+    if (idx >= 24) e = -25;
+    else if (idx >= 18 && raw[39]) e = -24;
+    else if (idx >= 12) e = -15 - int'(raw[37:32]) % 9;
+    else e = int'(raw[37:32]) % 30 - 14;
+    if (d) v = {idx[0], 11'(1023 + e), value[51:0]};
+    else v = {32'hffff_ffff, idx[0], 8'(127 + e), value[22:0]};
+    if (e == -25) begin
+      if (d) v[51:0] = 0;
+      else v[22:0] = 0;
+    end else begin
+      cut = (d ? 42 : 13) + (e < -14 ? -14 - e : 0);
+      unit_step = 64'd1 << cut;
+      v = (v & ~(unit_step - 1)) | (unit_step >> 1);
+      if (e != -24) v[cut] = (int'(idx) % 12) >= 6;
+    end
+    return v + 64'(offset) - 1;
+  endfunction
+
+  // Classify the final packed input independently of the generator's
+  // schedule. Exclude malformed NaN boxes and non-conversion opcodes.
+  function automatic logic [47:0] half_bin(input logic d, input logic [63:0] v);
+    int e, cut, idx;
+    logic [63:0] halfway, residue;
+    if (!d && v[63:32] != '1) return 0;
+    e = d ? int'(v[62:52]) - 1023 : int'(v[30:23]) - 127;
+    if (e < -24 || e > 15) return 0;
+    cut = (d ? 52 : 23) - (e >= -14 ? 10 : e + 24);
+    halfway = 64'd1 << (cut - 1);
+    residue = v & (2 * halfway - 1);
+    if (residue < halfway - 1 || residue > halfway + 1) return 0;
+    idx = (d ? 24 : 0) + (e < -14 ? 12 : 0) +
+        (v[d ? 63 : 31] ? 6 : 0) + ((e == -24 || v[cut]) ? 3 : 0) + int'(residue + 1 - halfway);
+    return 48'd1 << idx;
+  endfunction
+
+  function automatic logic [15:0] integer_bin(input logic d, input logic [63:0] v);
+    int e;
+    if (!d && v[63:32] != '1) return 0;
+    e = d ? int'(v[62:52]) - 1023 : int'(v[30:23]) - 127;
+    if (e >= 30 && e <= 33) return 16'd1 << ((d ? 8 : 0) + e - 30);
+    if (e >= 62 && e <= 65) return 16'd1 << ((d ? 12 : 4) + e - 62);
+    return 0;
   endfunction
 
   // Integer operand shapes for conversions to FP and the FMV moves.
@@ -515,10 +459,12 @@ module fp_engine_equiv_harness #(
         gen_d,
         gen_d ? 12'd1023 : 12'd127,
         '0,
-        rnd_e[30] && rnd_e[31] && rnd_e[32]
+        rnd_e[30] && rnd_e[31] && rnd_e[32],
+        1'b0
       );
     end
-    if (op_is_half_dst(gen_op) && rnd_e[40]) gen_a = near_half(gen_a, gen_d, rnd_d);
+    if (op_is_half_dst(gen_op) && rnd_e[40])
+      gen_a = near_half(gen_a, gen_d, rnd_d, half_case[gen_d]);
     // FCVTMOD.W.D: exponents 0..127, across the 32-bit range, the left
     // shifts (64..83) and the all-zero low bits beyond.
     if ((gen_op == riscv_pkg::FCVTMOD_W_D) && rnd_e[41])
@@ -529,7 +475,8 @@ module fp_engine_equiv_harness #(
       gen_d,
       gen_d ? {1'b0, gen_a[62:52]} : {4'b0, gen_a[30:23]},
       gen_d ? gen_a[51:0] : {gen_a[22:0], 29'b0},
-      rnd_e[33] && rnd_e[34] && rnd_e[35]
+      rnd_e[33] && rnd_e[34] && rnd_e[35],
+      1'b0
     );
     // An FMA addend correlated with the product's exponent.
     gen_prod_exp = gen_d ? ({1'b0, gen_a[62:52]} + {1'b0, gen_b[62:52]} - 12'd1023) :
@@ -540,8 +487,46 @@ module fp_engine_equiv_harness #(
       gen_d,
       gen_prod_exp,
       gen_d ? gen_a[51:0] : {gen_a[22:0], 29'b0},
-      rnd_e[36] && rnd_e[37] && rnd_e[38]
+      rnd_e[36] && rnd_e[37] && rnd_e[38],
+      1'b0
     );
+    if (cancel_class(gen_op, rnd_e))
+      {gen_a, gen_b, gen_c} = near_cancel(gen_op, gen_d, rnd_a, rnd_b, rnd_c);
+  end
+
+  logic [7:0] near_bins;
+  assign near_bins = cancel_class(
+      gen_op, rnd_e
+  ) ? cancel_bin(
+      gen_op, gen_d, gen_a, gen_b, gen_c
+  ) : 0;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      o_near_count <= 0;
+      o_near_bins  <= 0;
+    end else if (o_ext_ready && !i_ext_valid && gen_ready && |near_bins) begin
+      o_near_count <= o_near_count + 1;
+      o_near_bins  <= o_near_bins | near_bins;
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      o_integer_bins <= 0;
+      o_half_bins <= 0;
+      half_case[0] <= 0;
+      half_case[1] <= 0;
+    end else if (o_ext_ready && !i_ext_valid && gen_ready) begin
+      if (op_is_half_dst(gen_op)) begin
+        if (rnd_e[40] && rnd_d[41])
+          half_case[gen_d] <= half_case[gen_d] == 29 ? 0 : half_case[gen_d] + 1;
+        o_half_bins <= o_half_bins | half_bin(gen_d, gen_a);
+      end
+      if (gen_op inside {riscv_pkg::FCVT_W_S, riscv_pkg::FCVT_WU_S, riscv_pkg::FCVT_L_S,
+          riscv_pkg::FCVT_LU_S, riscv_pkg::FCVT_W_D, riscv_pkg::FCVT_WU_D,
+          riscv_pkg::FCVT_L_D, riscv_pkg::FCVT_LU_D})
+        o_integer_bins <= o_integer_bins | integer_bin(gen_d, gen_a);
+    end
   end
 
   // Engine and reference outputs

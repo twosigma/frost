@@ -200,7 +200,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including fused cancellation and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including boxed single and double neighbors of exact cancellation, half ties on both sides of the normal boundary, RV32/RV64 clipping and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits. |
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar division routed to the radix-16 unit. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench compares each result, its flags and the cycle when it becomes valid. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags and flush handling. |
@@ -267,8 +267,9 @@ reload and checkpoint recovery, and the tracked `vtype` in every cycle.
 legal scalar-zero operands, unmasked v0 sources and mask destinations, on the
 four-class `vec_lmul_legality` that builds without the vector unit use.
 `vec_source_eew_test_v128/v256/v512` check illegal-instruction cause and
-trap value, unchanged destination registers, `vstart` and `mstatus.VS` for
-masked instructions that use v0 as data.
+fault PC, trap value, unchanged destination registers, `vstart` and
+`mstatus.VS` for masked instructions that use v0 as data, mixed-width
+accumulator aliases and FP broadcasts with a nonzero vs2.
 `vec_mem_source_eew_test_v128/v256/v512` do the same for vector loads and
 stores that read one register at two widths. They check masked stores of v0,
 masked indexed accesses with v0 as the index, and indexed stores whose data
@@ -286,7 +287,9 @@ all 7,978 reserved encodings and execution for all 214 defined ones), enumerate
 all 256 whole-register load and store alignments across all 32 register numbers
 and defined `nf` values under `vill = 1`, and verify unchanged memory,
 destination registers, `vstart` and `mstatus.VS` for every reserved class
-beside legal data transfers. Because `instr_decoder` has no `VLEN` parameter
+beside legal data transfers. Whole-register transfers under `vill` and mask
+transfers at partial-byte lengths check the exact write extent, adjacent
+registers and guard bytes. Because `instr_decoder` has no `VLEN` parameter
 and `vec_head_mmu`'s legality predicate reads only the instruction fields and
 `vtype`, legality of these encodings cannot depend on `VLEN`; CI's vector
 real-program shard therefore runs `vec_mem_reserved_forms_test_v256` alone
@@ -1676,7 +1679,9 @@ element and with a negative stride, with `vstart`, `mtval`, the elements
 performed before the fault and resumption at `vstart`; scalar loads, stores,
 an AMO and LR/SC on element addresses on both sides; pointer masking under
 MPRV with MPP = U in Bare and Sv39; illegal forms; and timer interrupts during
-long element runs.
+long element runs. Zero stride uses both `rs2=x0` and a nonzero register
+containing zero. The head MMU bench checks each active element descriptor,
+including the accesses required in the latter case.
 
 The `vec_index_test_v128`, `vec_index_test_v256`, and `vec_index_test_v512`
 programs check indexed vector loads and stores, ordered and unordered: data
@@ -1689,6 +1694,9 @@ addresses; pointer masking; illegal forms; timer interrupts during long
 gathers; and a gather whose destination is its own index group under timer
 interrupts, verifying mid-run interruption at an element boundary with
 `vstart` set and resumption without re-reading overwritten indices.
+Every offset pattern runs in both orders. The last active writer must win
+for indexed-ordered stores. FROST also guarantees this for indexed-unordered
+and strided stores.
 
 The `vec_segment_test_v128`, `vec_segment_test_v256`, and
 `vec_segment_test_v512` programs check segment loads and stores with
@@ -4063,7 +4071,9 @@ implementations. It covers all 231 integer arithmetic forms, and with
 Zvfh), or with `--forms crypto` the 20 Zvbc and element-group forms. It tests
 all 512 vtype encodings (reserved configurations normalize to
 vill), both mask encodings where permitted, each register field and pairwise
-alias/adjacent layouts, at VLEN 128/256/512. The requested length is four elements for OP-VE and
+alias/adjacent layouts, at VLEN 128/256/512. Each binary checks its
+elaborated VLEN against the reference. The integer sweep includes all 64
+`vror.vi` immediates at SEW 64. The requested length is four elements for OP-VE and
 one otherwise, with vstart zero and a valid rounding mode; the tracker and dispatch proofs cover restart policy, and
 `vec_fp_test` the reserved rounding modes. The crypto forms are also compared at requested lengths of
 0, 6, 8 and 32 elements and at vstart values of 1, 2, 4, 8 and 12, with the ROB head's element-group
@@ -4083,7 +4093,9 @@ with Spike. Every other legality outcome must agree with the reference. Use
 and divide files with explicit boundary operands, at e64,m1 and e8,mf8. Narrowing
 clips use e32,m1 with 64-bit sources, since 128-bit elements are unsupported.
 The reference patcher records destination bytes and vxsat for every case; both
-mask modes and all four fixed-point rounding modes run. Use `--resume` to retain
+mask modes and all four fixed-point rounding modes run. Mixed-lane cases
+distinguish divide results and check active, masked, tail and sticky saturation.
+The manifest records nominal pairs and effective operands. Use `--resume` to retain
 an existing prepared corpus and completed results. Clean `tests/` before the RTL
 run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the chosen
 length), as for the main generated-suite runner.

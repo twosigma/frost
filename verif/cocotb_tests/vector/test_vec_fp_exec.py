@@ -24,7 +24,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
-from .test_vec_engine import Model, signed
+from .test_vec_engine import Model, signed, check_reads
 from .test_vec_fcvt import FLAGS, FTYPE, LIB, ROUNDING, TININESS, fp_value
 
 SPECS: list[tuple[str, int, int, int | None]] = []
@@ -163,6 +163,12 @@ def geometry(name: str, sew: int) -> tuple[int, int, bool, bool]:
     aw = sew * (2 if cvt >= 16 or name.endswith("_w") else 1)
     dw = sew * (2 if wide else 1)
     return aw, dw, wide, "red" in name
+
+
+def fits_group(name: str, sew: int, lm: float) -> bool:
+    """Count one register each for a reduction seed and result."""
+    aw, dw, _, red = geometry(name, sew)
+    return lm * aw / sew <= 8 and (red or lm * dw / sew <= 8)
 
 
 def allowed(name: str, sew: int) -> bool:
@@ -423,9 +429,7 @@ async def floating_point_families(dut: Any) -> None:
         for rm in range(5)
         for lm in (0.125, 0.25, 0.5, 1, 2, 4, 8)
         for boundary in (False, True)
-        if allowed(spec[0], w)
-        and w <= 64 * lm
-        and max(geometry(spec[0], w)[:2]) * lm <= 8 * w
+        if allowed(spec[0], w) and w <= 64 * lm and fits_group(spec[0], w, lm)
     ]
     rng.shuffle(cases)
     random_count = len(cases)
@@ -440,6 +444,11 @@ async def floating_point_families(dut: Any) -> None:
         for pattern in range(6)
     ]
     cases.extend((spec, sew, rm, 2, False) for spec, sew, rm, _, _ in directed)
+    last_start = len(cases)
+    cases.extend(
+        (spec, 16, 0, 8, False) for spec in SPECS if spec[0].startswith("wred")
+    )
+    last_lane: set[str] = set()
     overlaps: list[
         tuple[tuple[str, int, int, int | None], int, int, float | int, bool, int]
     ] = [
@@ -466,7 +475,8 @@ async def floating_point_families(dut: Any) -> None:
             vm = 0
         if name in {"add", "macc", "slide1down"} and rng.randrange(2):
             vd = vs2
-        if not red and dw > aw and lm >= 1 and rng.randrange(2):
+        accumulator = f3 in (1, 5) and f6 in (*range(0x28, 0x30), *range(0x3C, 0x40))
+        if not red and not accumulator and dw > aw and lm >= 1 and rng.randrange(2):
             # A narrow source with EMUL >= 1 may occupy the highest registers
             # of its widening destination group.
             vs2 = vd + int(lm)
@@ -479,6 +489,16 @@ async def floating_point_families(dut: Any) -> None:
             # Exercise each vector source separately, with the other disjoint.
             vs1 = vd + int(lm) if overlap == 1 else 24
             vs2 = vd + int(lm) if overlap == 2 else 8
+        reads: list[tuple[int, int, float]] = []
+        if name not in {"mv_s_f", "mv_v_f"}:
+            reads.append((vs2, aw, lm * aw / sew))
+        if red:
+            reads.append((vs1, dw, 1))
+        elif f3 == 1 and code is None:
+            reads.append((vs1, sew, lm))
+        if accumulator:
+            reads.append((vd, dw, lm * dw / sew))
+        check_reads(vm, *reads)
         for r in range(32):
             fw = max(16, sew)
             value = sum(fp_value(rng, fw) << (k * fw) for k in range(vlen // fw))
@@ -494,6 +514,12 @@ async def floating_point_families(dut: Any) -> None:
             seed = reduction_patterns(dw)[3][2] if mask == 2 else 0
             model.set_elem(vs1, 0, dw, seed)
             memory[:] = model.regs
+        last = last_start <= n < len(cases)
+        if last:
+            model.regs[8:16] = [0] * 8
+            model.regs[vs1] = 0
+            model.set_elem(vs2, vl - 1, sew, 0x7C01)  # sole sNaN in v15
+            memory[:] = model.regs
         scalar = fp_value(rng, max(16, sew))
         if sew < 64 and rng.randrange(3):
             scalar |= ((1 << (64 - sew)) - 1) << sew
@@ -501,6 +527,9 @@ async def floating_point_families(dut: Any) -> None:
         expected_flags = execute(
             model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
         )
+        if last:
+            assert expected_flags == 16 and model.elem(vd, 0, 32) == 0x7FC00000
+            last_lane.add(name)
         if os.environ.get("FROST_VECTOR_NEGATIVE_CONTROL") == "1" and n == 0:
             model.regs[vd] ^= 1
         field = vs1 if code is None else code
@@ -606,6 +635,7 @@ async def floating_point_families(dut: Any) -> None:
         len(directed),
         len(overlaps),
     )
+    assert last_lane == {"wredosum", "wredusum"}
     assert ordered_checks > 0
     dut._log.info("%d ordered-add recurrence checks", ordered_checks)
     assert masked_ordered_checks > 0

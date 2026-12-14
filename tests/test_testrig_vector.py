@@ -68,6 +68,25 @@ def test_trace_shape(vlen: int) -> None:
     assert len(readout) == 32 * (2 * elements - 1)
 
 
+def test_random_vector_fields() -> None:
+    """Inspect final words for v31 reachability and source-width conflicts."""
+    rng = random.Random(1755)
+    fields: set[int] = set()
+    for lm in (1, 2, 4, 8):
+        for word, _ in vector._random_operations(rng, lm, 2000):
+            f3 = (word >> 12) & 7
+            source = (word >> 15) & 31
+            regs = [(word >> 7) & 31, (word >> 20) & 31]
+            if f3 in (0, 2):
+                regs.append(source)
+            if f3 in (4, 6):
+                assert source == 14
+            assert all(reg % lm == 0 for reg in regs)
+            assert word >> 25 & 1 or 0 not in regs
+            fields.update(i for i, reg in enumerate(regs) if reg == 31)
+    assert fields == {0, 1, 2}
+
+
 def test_unsupported_vlen_rejected(tmp_path: Path) -> None:
     """Only the vector lengths with a Sail configuration are accepted."""
     with pytest.raises(ValueError):
@@ -251,7 +270,7 @@ def test_arguments() -> None:
 
 @pytest.mark.parametrize("vector_directed", (False, True))
 @pytest.mark.parametrize(
-    ("vlen", "instructions"), ((128, 2788), (256, 4324), (512, 7396))
+    ("vlen", "instructions"), ((128, 3466), (256, 5002), (512, 8074))
 )
 def test_vector_directed_replay(
     tmp_path: Path, vlen: int, instructions: int, vector_directed: bool

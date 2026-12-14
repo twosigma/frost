@@ -268,6 +268,7 @@ async def _strided_case(
     eew_log2: int,
     base: int,
     stride: int = 0,
+    rs2_zero: bool = False,
     vl: int,
     vstart: int = 0,
     mask: int | None = None,
@@ -316,11 +317,12 @@ async def _strided_case(
         )
         stride = nf * eew
     elif indices is None:
+        assert not rs2_zero or stride == 0
         insn = (
             ((nf - 1) << 29)
             | (2 << 26)
             | (vm << 25)
-            | (11 << 20)
+            | ((0 if rs2_zero else 11) << 20)
             | (10 << 15)
             | (width << 12)
             | (8 << 7)
@@ -337,7 +339,7 @@ async def _strided_case(
             | (8 << 7)
             | (0x27 if store else 0x07)
         )
-    regs = {10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
+    regs = {0: 0, 10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
     # The VRF as the unit reads it: v0 (the mask) and the index group v16...
     vregs = {0: ((1 << vlen) - 1) if mask is None else mask}
     if indices is not None:
@@ -699,7 +701,21 @@ async def test_strided_runs(dut: Any) -> None:
         await _strided_case(
             dut, store=store, eew_log2=3, base=0x402010, stride=-0x1008, vl=3, vlmul=1
         )
-        await _strided_case(dut, store=store, eew_log2=0, base=0x400FFF, stride=0, vl=5)
+        # A nonzero rs2 holding zero mandates one access per active
+        # element. FROST emits the same descriptors even with rs2=x0.
+        for rs2_zero in (False, True):
+            for mask, start in ((None, 0), (0b10111, 1)):
+                await _strided_case(
+                    dut,
+                    store=store,
+                    eew_log2=0,
+                    base=0x400FFF,
+                    stride=0,
+                    rs2_zero=rs2_zero,
+                    vl=5,
+                    mask=mask,
+                    vstart=start,
+                )
         await _strided_case(
             dut,
             store=store,
@@ -1044,6 +1060,7 @@ async def _uncached_case(
     eew_log2: int,
     store: int,
     stride: int = 0,
+    rs2_zero: bool = False,
     vstart: int = 0,
     vlmul: int = 0,
     vsew_log2: int | None = None,
@@ -1069,7 +1086,7 @@ async def _uncached_case(
     """
     vlen = len(dut.i_vrf_read_data)
     sew_code = eew_log2 if vsew_log2 is None else vsew_log2
-    regs = {10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
+    regs = {0: 0, 10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
     vregs: dict[int, int] = {0: ((1 << vlen) - 1) if mask is None else mask}
     if indices is not None:
         image = b"".join(v.to_bytes(1 << ieew_log2, "little") for v in indices)

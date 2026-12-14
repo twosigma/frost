@@ -548,7 +548,8 @@ for the same length:
 turns V on, makes `misa.V` read-only, and lets `mstatus.VS` take all four
 states.
 
-Each test enables FS and VS, zeroes v0..v31, `vxrm` and `vxsat`, runs random
+Each test enables FS and VS, seeds v0 with a mixed mask, fills v1..v31
+with distinct values, clears `vxrm` and `vxsat`, runs random
 integer vector operations (arithmetic, logic, shifts, saturation,
 multiplication, division and slides) under random SEW, LMUL and AVL values
 with tail- and mask-undisturbed policies, and then reads the state out.
@@ -562,9 +563,9 @@ by one, then reads `vxsat` and `vlenb`. This is
 how the comparison sees vector state: RVFI-DII carries integer destinations,
 and for a vector load or store only one element of its data, so a register
 image cannot be read back through memory. The setup and the read-out are
-`.noshrink` strands. Operands are drawn so that nearly all encodings are legal;
-a small share may still trap on some register or mask combinations, which both
-implementations must report alike.
+`.noshrink` strands. The setup also initializes a full-width `.vx`
+scalar independently of AVL. Masked arithmetic excludes v0 as data and as
+the destination. Reserved aliases are covered by the source-width probes.
 
 The `--vector-source-widths` option adds directed integer, floating-point and
 memory traces to the same replay. They check reserved source overlaps and

@@ -725,6 +725,16 @@ async def test_random_sweep(dut: Any) -> None:
 
     _check_counters(dut, target)
     dut._log.info(
+        "Packed one-ULP cancellations %d, bins %#x",
+        int(dut.o_near_count.value),
+        int(dut.o_near_bins.value),
+    )
+    if target >= 100_000:
+        assert int(dut.o_near_count.value) >= 8
+        assert int(dut.o_near_bins.value) == 0xFF
+        assert int(dut.o_half_bins.value) == (1 << 48) - 1
+        assert int(dut.o_integer_bins.value) == 0xFFFF
+    dut._log.info(
         "random sweep vectors: %d (seed 0x%X, longest latency %d cycles)",
         target,
         seed,

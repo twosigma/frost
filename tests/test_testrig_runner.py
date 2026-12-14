@@ -403,7 +403,7 @@ def test_vector_source_widths_require_complete_replies(
         session.run(["--vector", "12", "--vector-source-widths", "--seed", "42"]) == 1
     )
     output = capsys.readouterr().out
-    assert "TestRIG FAIL: expected at least 15 traces and 2788 instructions" in output
+    assert "TestRIG FAIL: expected at least 15 traces and 3466 instructions" in output
     assert diagnostic in output
 
 

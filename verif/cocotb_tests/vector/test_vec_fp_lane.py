@@ -99,23 +99,40 @@ async def mixed_returns(dut: Any) -> None:
     peak = 0
     longest = streak = 0
     widening: set[tuple[str, int, int]] = set()
-    for cycle in range(36040):
-        reset = 18000 <= cycle < 18003
+    required = {
+        (name, w, rm)
+        for name in names
+        for w in (8, 16, 32, 64)
+        if allowed(name, w)
+        for rm in ((5,) if name == "cvt21" else range(5))
+    }
+    directed = sorted(required)
+    rng.shuffle(directed)
+    accepted: set[tuple[str, int, int]] = set()
+    # A widening conversion occupies the arithmetic input nine cycles later.
+    reserved: set[int] = set()
+    cycle = 0
+    for slot in range(36040):
+        reset = 18000 <= slot < 18003
         dut.i_rst.value = reset
         if reset:
             pending.clear()
+            reserved.clear()
             last_due = -1
-        valid = not reset and cycle < 36000 and rng.randrange(8) != 0
-        if cycle < 1024:
+        valid = not reset and slot < 36000 and rng.randrange(8) != 0
+        rm = rng.randrange(5)
+        if slot < 1024:
             # A homogeneous run must sustain initiation every clock.
             name, sew, valid = "macc", 32, True
+        elif slot < 1024 + len(directed):
+            name, sew, rm = directed[slot - 1024]
+            valid = True
         else:
             name = rng.choice(names)
-            sew = rng.choice([w for w in (16, 32, 64) if allowed(name, w)])
+            sew = rng.choice([w for w in (8, 16, 32, 64) if allowed(name, w)])
         aw, dw, _, _ = geometry(name, sew)
         bw = sew
         kind, op, sign, negp, nega = 0, 0, 0, 0, 0
-        rm = rng.randrange(5)
         if name.startswith("cvt"):
             code = int(name[3:])
             sub = code & 7
@@ -132,7 +149,9 @@ async def mixed_returns(dut: Any) -> None:
             op = 2 if arithmetic in {"add", "sub"} else 1 if arithmetic == "mul" else 0
             negp = arithmetic in {"nmacc", "nmsac"}
             nega = arithmetic in {"sub", "nmacc", "msac"}
-        a, b, c = fp_value(rng, aw), fp_value(rng, bw), fp_value(rng, dw)
+        a, b, c = (
+            rng.getrandbits(8) if w == 8 else fp_value(rng, w) for w in (aw, bw, dw)
+        )
         if kind == 4:
             a = rng.getrandbits(aw)
         for pin, val in {
@@ -150,49 +169,70 @@ async def mixed_returns(dut: Any) -> None:
             "i_c": c,
         }.items():
             getattr(dut, pin).value = val
-        dut.i_valid.value = 0
-        await Timer(1, unit="ns")
-        latency = int(dut.o_latency.value)
-        ready = int(dut.o_ready.value)
-        if valid and not ready:
-            guard_waits += 1
-        valid = valid and bool(ready) and cycle + latency - 1 > last_due
-        dut.i_valid.value = valid
-        if valid:
-            result, flags = element(name, sew, a, b, c, rm)
-            last_due = cycle + latency - 1
-            pending[last_due] = (
-                result,
-                flags,
-                f"{cycle=} {name} {sew=} {rm=} {a=:x} {b=:x} {c=:x}",
-            )
-            latencies.add(latency)
-            kinds.add(kind)
-            formats.add(dw)
-            if name.startswith("w"):
-                widening.add((name, sew, rm))
-        streak = streak + 1 if valid else 0
-        longest = max(longest, streak)
-        peak = max(peak, len(pending))
-        await RisingEdge(dut.i_clk)
-        await ReadOnly()
-        expected = pending.pop(cycle, None)
-        assert int(dut.o_valid.value) == int(expected is not None), (
-            f"{cycle=} {expected=}"
+        wide = kind == 0 and (aw != dw or bw != dw)
+        direct = kind == 0 and not wide
+        latency = {1: 4, 3: 8, 4: 10, 5: 11}.get(
+            kind, 18 if wide else 17 if dw == 16 else 9
         )
-        if expected is not None:
-            result, flags, context = expected
-            actual = int(dut.o_result.value), int(dut.o_flags.value)
-            assert actual == (result, flags), (
-                f"{context}: {actual} != {(result, flags)}"
+        for attempt in range(32):
+            ready = not direct or cycle not in reserved
+            next_ready = not direct or cycle + 1 not in reserved
+            if valid and not ready:
+                guard_waits += 1
+            issue = valid and ready and cycle + latency - 1 > last_due
+            dut.i_valid.value = issue
+            await Timer(1, unit="ns")
+            assert int(dut.o_latency.value) == latency, (cycle, name, sew, latency)
+            if not reset:
+                assert int(dut.o_ready.value) == ready, (cycle, name, sew)
+                assert int(dut.o_ready_next.value) == next_ready, (cycle, name, sew)
+            if issue:
+                result, flags = element(name, sew, a, b, c, rm)
+                last_due = cycle + latency - 1
+                pending[last_due] = (
+                    result,
+                    flags,
+                    f"{cycle=} {name} {sew=} {rm=} {a=:x} {b=:x} {c=:x}",
+                )
+                accepted.add((name, sew, rm))
+                if wide:
+                    reserved.add(cycle + 9)
+                latencies.add(latency)
+                kinds.add(kind)
+                formats.add(dw)
+                if name.startswith("w"):
+                    widening.add((name, sew, rm))
+            streak = streak + 1 if issue else 0
+            longest = max(longest, streak)
+            peak = max(peak, len(pending))
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            if not reset:
+                # Geometry remains on the pins through this edge.
+                assert int(dut.o_ready.value) == next_ready, (cycle, name, sew)
+            expected = pending.pop(cycle, None)
+            assert int(dut.o_valid.value) == int(expected is not None), (
+                f"{cycle=} {expected=}"
             )
-            checked += 1
-        await FallingEdge(dut.i_clk)
+            if expected is not None:
+                result, flags, context = expected
+                actual = int(dut.o_result.value), int(dut.o_flags.value)
+                assert actual == (result, flags), (
+                    f"{context}: {actual} != {(result, flags)}"
+                )
+                checked += 1
+            await FallingEdge(dut.i_clk)
+            cycle += 1
+            if issue or not valid:
+                break
+        else:
+            raise AssertionError(f"blocked {name} {aw=} {dw=} {rm=} at {cycle}")
+    assert accepted == required, required - accepted
     assert not pending
     assert checked > 6000
     assert latencies == {4, 8, 9, 10, 11, 17, 18}
     assert kinds == {0, 1, 3, 4, 5}
-    assert formats == {16, 32, 64}
+    assert formats == {8, 16, 32, 64}
     assert peak > 7 and longest >= 1024 and guard_waits > 0
     assert widening == {
         (name, sew, rm)

@@ -14,8 +14,11 @@
 
 # Exhaustive legality check over all 8,192 unit-stride-class (mop = 00) vector
 # load and store encodings, all 256 whole-register alignments under vill = 1,
-# and state preservation for every reserved class. VLEN independent; built
-# without the vector extension.
+# and state preservation for every reserved class. VEC_VLEN fixes the expected
+# width for guarded data transfers. Raw encodings need no vector extension.
+# Leave room beside the instruction tables in the 95 KiB BRAM image.
+OPT_LEVEL ?= -Os
+UNROLL_LOOPS ?=
 SRC_C := ../../lib/src/uart.c main.c
 EXTRA_ASM_SRC := sweep_tables.S
 include ../../common/common.mk

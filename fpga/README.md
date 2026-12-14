@@ -90,8 +90,9 @@ check that the build matches the sources. Leave the build files alone until
 the load finishes and debug with that same ELF; the CoreMark-PRO workloads
 share one build directory, so building another one meanwhile replaces them.
 
-The compile-time vector-width applications (`vec_crypto_exec_test`,
-`vec_fp_test`, `vec_integer_test`, `vec_source_eew_test`, `vec_state_test`,
+The compile-time vector-width applications (`vec_arith_test`, `vec_crypto_exec_test`,
+`vec_fp_test`, `vec_index_test`, `vec_integer_test`, `vec_mem_reserved_forms_test`,
+`vec_source_eew_test`, `vec_state_test`, `vec_stride_test`, `vec_vsetvl_test`,
 `vec_vstart_reload_test`, and `vec_vtype_handoff_test`) default to the vector
 width and advertisement state declared in `boards/<board>/<board>_frost.sv`
 and `boards/xilinx_frost_subsystem.sv`. Pass `--vlen` when targeting an FPGA

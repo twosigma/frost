@@ -1315,7 +1315,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Machine counter controls, HPM storage and selectors, and pure reads "
-            "against independent time"
+            "against independent time and exact retirement counts, plus MIE readback"
         ),
     ),
     "instret_test": CocotbRunConfig(
@@ -1646,6 +1646,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "vstart against a reference model, keep forms, VS Dirty and the VS-Off trap"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
     ),
     "vec_vsetvl_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1654,6 +1655,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description="vsetvl* with the vector unit at VLEN 128; CLI-only",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
     ),
     "vec_vsetvl_test_v512": CocotbRunConfig(
@@ -1663,6 +1665,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description="vsetvl* with the vector unit at VLEN 512; CLI-only",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
     ),
     **{
@@ -1825,10 +1828,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_arith_test",
         nic_mac_clocks=False,
         description=(
-            "Vector integer arithmetic through the engine at VLEN 256, checked by identities, "
+            "Vector integer arithmetic through the engine at VLEN 256, checked by scalar images, identities, "
             "vmv.x.s, vcpop.m and vfirst.m"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
     ),
     "vec_arith_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1837,6 +1841,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description="Vector integer arithmetic at VLEN 128; CLI-only",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
     ),
     "vec_arith_test_v512": CocotbRunConfig(
@@ -1846,6 +1851,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description="Vector integer arithmetic at VLEN 512; CLI-only",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
     ),
     "vec_order_test_v128": CocotbRunConfig(
@@ -1934,7 +1940,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "8000000"),
+            ("EXTRA_CFLAGS", "-DVEC_VLEN=256"),
+        ),
     ),
     "vec_index_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -1944,7 +1953,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Indexed vector loads and stores at VLEN 128; CLI-only",
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=128"),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "8000000"),
+            ("EXTRA_CFLAGS", "-DVEC_VLEN=128"),
+        ),
         include_in_pytest=False,
     ),
     "vec_index_test_v512": CocotbRunConfig(
@@ -1955,7 +1967,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Indexed vector loads and stores at VLEN 512; CLI-only",
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=512"),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "8000000"),
+            ("EXTRA_CFLAGS", "-DVEC_VLEN=512"),
+        ),
         include_in_pytest=False,
     ),
     "vec_ff_test_v256": CocotbRunConfig(
@@ -2039,7 +2054,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "8000000"),
+            ("EXTRA_CFLAGS", "-DVEC_VLEN=256"),
+        ),
     ),
     "vec_stride_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -2049,7 +2067,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Strided vector loads and stores at VLEN 128; CLI-only",
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=128"),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "8000000"),
+            ("EXTRA_CFLAGS", "-DVEC_VLEN=128"),
+        ),
         include_in_pytest=False,
     ),
     "vec_stride_test_v512": CocotbRunConfig(
@@ -2060,7 +2081,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Strided vector loads and stores at VLEN 512; CLI-only",
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=512"),
         rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
+        extra_env=(
+            ("COCOTB_MAX_CYCLES", "8000000"),
+            ("EXTRA_CFLAGS", "-DVEC_VLEN=512"),
+        ),
         include_in_pytest=False,
     ),
     "vec_vstart_reload_test_v128": CocotbRunConfig(
@@ -2256,7 +2280,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_source_eew_test",
         nic_mac_clocks=False,
-        description="Masked v0 data-source traps preserve destination, vstart and VS; VLEN 128",
+        description="Masked v0, mixed-EEW and reserved broadcast traps preserve destination, vstart and VS; VLEN 128",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
@@ -2266,7 +2290,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_source_eew_test",
         nic_mac_clocks=False,
-        description="Masked v0 data-source traps preserve destination, vstart and VS; VLEN 256",
+        description="Masked v0, mixed-EEW and reserved broadcast traps preserve destination, vstart and VS; VLEN 256",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
         include_in_pytest=True,
@@ -2276,7 +2300,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_source_eew_test",
         nic_mac_clocks=False,
-        description="Masked v0 data-source traps preserve destination, vstart and VS; VLEN 512",
+        description="Masked v0, mixed-EEW and reserved broadcast traps preserve destination, vstart and VS; VLEN 512",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
@@ -2291,6 +2315,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
         include_in_pytest=False,
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
     ),
     "vec_mem_reserved_forms_test_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -2302,6 +2327,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
         include_in_pytest=True,
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
     ),
     "vec_mem_reserved_forms_test_v512": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -2313,6 +2339,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
         include_in_pytest=False,
+        extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
     ),
     "vec_mem_source_eew_test_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -7686,6 +7713,11 @@ VECTOR_BRING_UP_PROGRAMS = {
 }
 for _program, (_what, _budget, _cflags) in VECTOR_BRING_UP_PROGRAMS.items():
     for _vlen in (128, 256, 512):
+        _flags = (
+            f"-DVEC_VLEN={_vlen}"
+            if _program in {"vec_dot_fp", "vec_dot_int"}
+            else _cflags
+        )
         TEST_REGISTRY[f"{_program}_v{_vlen}"] = CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
@@ -7702,7 +7734,7 @@ for _program, (_what, _budget, _cflags) in VECTOR_BRING_UP_PROGRAMS.items():
             extra_env=(
                 ("VLEN", str(_vlen)),
                 ("COCOTB_MAX_CYCLES", str(_budget)),
-                *((("EXTRA_CFLAGS", _cflags),) if _cflags else ()),
+                *((("EXTRA_CFLAGS", _flags),) if _flags else ()),
             ),
         )
 for _part in STRING_SHARDS:

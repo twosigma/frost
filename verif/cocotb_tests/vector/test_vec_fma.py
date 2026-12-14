@@ -32,6 +32,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from .pipeline import issue_slots
+
 LATENCY = 14
 LIB = ctypes.CDLL("/usr/local/lib/libsoftfloat.so")
 ROUNDING = ctypes.c_uint8.in_dll(LIB, "softfloat_roundingMode")
@@ -109,7 +111,7 @@ def special(rng: random.Random, exp: int, frac: int) -> int:
 
 @cocotb.test()
 async def test_vec_fma_softfloat(dut: Any) -> None:
-    """Random operations against SoftFloat, back to back."""
+    """Random operations against SoftFloat, in bursts with bubbles."""
     width = len(dut.i_a)
     frac = {16: 10, 32: 23, 64: 52}[width]
     exp = width - 1 - frac
@@ -137,8 +139,8 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
     pending: dict[int, tuple[int, int, int, int, int, int, int, int, int, int]] = {}
     checked = 0
     mismatches = []
-    for cycle in range(count + LATENCY + 1):
-        if cycle < count:
+    for cycle, index in enumerate(issue_slots(count, LATENCY)):
+        if index is not None:
             op = rng.choice([0, 0, 0, 1, 2])
             neg_prod, neg_add, rm = (
                 rng.getrandbits(1),
@@ -165,9 +167,11 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             op, neg_prod, neg_add, rm, a, b, c, r, f, _ = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             got_r, got_f = int(dut.o_result.value), int(dut.o_flags.value)
             if got_r != r or got_f != f:
                 mismatches.append(
@@ -176,6 +180,7 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
                 )
             checked += 1
         await FallingEdge(dut.i_clk)
+    assert not pending and checked == count
     for m in mismatches[:20]:
         dut._log.error(m)
     assert not mismatches, (
