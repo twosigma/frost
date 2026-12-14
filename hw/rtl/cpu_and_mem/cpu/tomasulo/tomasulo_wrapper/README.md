@@ -64,6 +64,7 @@ adapter wiring.
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
 | `L0_STORE_DEFER` | 0 | Deferred LQ L0 store write (load queue README, L0 cache); FROST sets it with Normal read caching |
+| `CACHED_TIER_EN` | 1 | Pass the hart's cached-tier availability to the load queue for its DDR access check |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, `0x4000_0000` | Cached (DDR) region, for LQ and SQ tier tagging |
 | `PERF_COUNTERS` | 1 | 0 leaves out `tomasulo_perf_counters`; `o_perf_counter_data` then reads zero |
 | `VECTOR` | 0 | 1 enables vector CSR legality at ROB allocation while `mstatus.VS` is not Off, runs `vsetvli`/`vsetivli`/`vsetvl` in `int_muldiv_shim` through `u_vcfg_adapter` on CDB slot 5, exports `o_vcfg_commit` and `o_vcfg_in_flight`, and passes `VECTOR` to `load_queue` for vector low-BRAM store invalidations (`i_vec_inval_*`) |
@@ -372,15 +373,13 @@ The MMU virtual address and its two-cycle packet delay use the original fields.
 ## Store-conditional resolution
 
 MEM_RS issues an SC like a store: its address and data go to the SQ. The SC
-does not complete at issue. It waits in `sc_pending_unit`. Selection requires:
-
-- its ROB entry at the head,
-- an empty committed SQ,
-- a known physical address (under data translation the data MMU supplies
-  it after issue),
-- and nothing else is using or about to use the MEM CDB slot: no LQ result, no
-  pending MEM adapter, no registered store fault, and no earlier SC result
-  awaiting consumption.
+completes after `sc_pending_unit` selects it at the ROB head. Selection
+requires a known physical address, an empty committed-store drain including
+the write buffer and L1D, and a quiet VMT. The VMT check includes retired
+vector loads even to other addresses. The MEM result slot must also be free
+of an LQ result, a pending MEM adapter result, a registered store fault and
+an earlier SC result. A cached SC that matches the reservation waits for
+atomic protection before selection.
 
 Coherent atomic candidate selection compares each source tag with the ROB head
 before selection. SC has priority over AMO. A qualified candidate carries the
@@ -606,6 +605,14 @@ top-level and cache counter blocks. See the
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
+- `tomasulo_wrapper_wbuf` holds the acknowledgement of a cached store after
+  its SQ entry frees, with the external cache reporting no pending stores.
+  A word load forwards, while a doubleword load must discard a stale probe
+  response and retry. The bench checks FENCE and FENCE.I, LR, AMOADD, SC,
+  Zicbom requests and MMIO writes through release. A cached CBO.ZERO
+  can enter the buffer early but must drain alone. At the CPU boundary
+  `cpu_top_writethrough` checks a device load that parks in the router
+  while the buffer drains and then pops the device exactly once.
 - The `tomasulo_wrapper` formal target checks the combinational commit
   ports, flush composition, INT_RS's side-RAM tag rule against the real ROB,
   and the SC and CDB-copy assertions above, with translation off. Its

@@ -19,9 +19,8 @@
 Runs bounded checks, unbounded proofs and cover searches. Each .sby file in
 formal/ is one target and defines its tasks; the properties and assumptions
 live in the RTL (under `ifdef FORMAL` or a proof define) or in the harnesses
-in formal/. Local diagnostics under formal/diagnostics/ run only when named
-on the command line. They can deliberately produce counterexamples or miss
-covers and are separate from the passing regression suite.
+in formal/. Local diagnostics use the same runner and require an explicit
+--target. They may deliberately produce counterexamples or miss covers.
 """
 
 import difflib
@@ -354,10 +353,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_l1d_grant", "install_bmc"): 2880,
     ("coherence_l1d_grant", "prefetch_cover"): 300,
     ("coherence_l1d_grant_line", "owned_prove"): 780,
-    ("coherence_l1d_grant_line", "snapshot_prove"): 3120,
+    ("coherence_l1d_grant_line", "snapshot_prove"): 9000,
     ("coherence_l1d_grant_line", "prove"): 1500,
     ("coherence_l1d_grant_line", "owned_prove_32"): 960,
-    ("coherence_l1d_grant_line", "snapshot_prove_32"): 12720,
+    ("coherence_l1d_grant_line", "snapshot_prove_32"): 4114,
     ("coherence_l1d_grant_line", "prove_32"): 1200,
     ("coherence_l1d_grant_line", "cover"): 900,
     ("coherence_l1d_grant_line", "zero_cover"): 600,
@@ -560,6 +559,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("tomasulo_wbuf", "wbuf_cover"): 2640,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
@@ -710,7 +710,10 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_four_value_0_w2"): 14400,
     ("coherence_store_boundary", "bmc_four_value_0_w3"): 15000,
     ("coherence_store_boundary", "bmc_four_value_1"): 15540,
-    ("coherence_store_boundary", "bmc_four_value_2"): 9480,
+    ("coherence_store_boundary", "bmc_four_value_2_w0"): 6300,
+    ("coherence_store_boundary", "bmc_four_value_2_w1"): 6600,
+    ("coherence_store_boundary", "bmc_four_value_2_w2"): 14400,
+    ("coherence_store_boundary", "bmc_four_value_2_w3"): 15000,
     ("coherence_store_boundary", "bmc_four_value_3"): 5400,
     ("coherence_store_boundary", "cover_four"): 7200,
     ("coherence_store_boundary", "bmc_intervening_same_flow"): 13080,
@@ -720,15 +723,15 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_store_boundary", "bmc_intervening_fatal"): 1200,
     ("coherence_store_boundary", "bmc_load_same"): 3780,
     ("coherence_store_boundary", "bmc_amo_same"): 17520,
-    ("coherence_store_boundary", "bmc_amo_other"): 9660,
+    ("coherence_store_boundary", "bmc_amo_other"): 16800,
     ("coherence_store_boundary", "bmc_amo_other_home_state"): 1380,
     ("coherence_store_boundary", "bmc_amo_other_home_id"): 16800,
     ("coherence_store_boundary", "bmc_amo_other_c2b"): 9360,
     ("coherence_store_boundary", "bmc_amo_same_owner"): 4740,
     ("coherence_store_boundary", "bmc_amo_same_fatal"): 3000,
     ("coherence_store_boundary", "bmc_amo_other_fatal"): 6060,
-    ("coherence_store_boundary", "bmc_load_same_probe_launch"): 5220,
-    ("coherence_store_boundary", "bmc_probe_kept_same"): 9600,
+    ("coherence_store_boundary", "bmc_load_same_probe_launch"): 8100,
+    ("coherence_store_boundary", "bmc_probe_kept_same"): 11520,
     ("coherence_store_boundary", "bmc_probe_kept_other_flow"): 3840,
     ("coherence_store_boundary", "bmc_probe_kept_other_value"): 14880,
     ("coherence_store_boundary", "bmc_sc"): 6480,
@@ -762,16 +765,18 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_eight_bmc"): 6000,
     ("line_client_link", "line_link1_eight_cover"): 1140,
     ("line_client_link", "line_link1_cover"): 2400,
-    ("load_queue", "bmc"): 1800,
+    ("load_queue", "bmc"): 2520,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2400,
-    ("load_queue", "cover_no_prepare_busy"): 1320,
+    ("load_queue", "bmc_no_prepare_busy_amo"): 1200,
+    ("load_queue", "bmc_no_prepare_busy_queue"): 2400,
+    ("load_queue", "cover_no_prepare_busy"): 1680,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config"): 2400,
+    ("load_queue", "bmc_core_config_amo"): 1440,
+    ("load_queue", "bmc_core_config_queue"): 2400,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -816,6 +821,17 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherent_hart_cache", "coh_hart_snapshot_bmc"): 3060,
     ("tomasulo_wrapper", "bmc"): 3060,
 }
+
+
+# Diagnostics can deliberately ask for excluded histories or exceed CI shard
+# limits. Require an explicit CLI target. They use the same runner, input
+# declarations, script audits and artifact checks as the CI tasks.
+LOCAL_FORMAL_TARGETS: list["FormalTarget"] = []
+
+
+def all_formal_targets() -> list["FormalTarget"]:
+    """Return both the CI targets and the opt-in local diagnostics."""
+    return FORMAL_TARGETS + LOCAL_FORMAL_TARGETS
 
 
 @dataclass(frozen=True)
@@ -1016,7 +1032,10 @@ FORMAL_TARGETS = [
             "bmc_four_value_0_w2",
             "bmc_four_value_0_w3",
             "bmc_four_value_1",
-            "bmc_four_value_2",
+            "bmc_four_value_2_w0",
+            "bmc_four_value_2_w1",
+            "bmc_four_value_2_w2",
+            "bmc_four_value_2_w3",
             "bmc_four_value_3",
             "cover_four",
             "bmc_intervening_same_flow",
@@ -1113,8 +1132,10 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A head WFI cannot retire during an early redirect, "
-        "commit recovery, or flush.",
+        "retirement qualification. A held WFI after WFI retirement cannot advance "
+        "the PC. A WFI behind a store can seed during drain. A waiting WFI "
+        "retains its wake across recovery and cannot retire during a redirect "
+        "or flush.",
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
     ),
     FormalTarget(
@@ -1704,8 +1725,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_dma_ingress.sby",
-        "DMA issue order, opaque identities, independent completion, and reset ownership; "
-        "the same for the hart's two- and eight-identity line client.",
+        "DMA and hart line client issue order, opaque identities, independent completion, "
+        "held demands during fatal stop and reset ownership.",
         tasks=(
             "coh_dma_ingress_prove",
             "coh_dma_ingress_cover",
@@ -1983,7 +2004,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "store_wbuf.sby",
         "Post-commit write buffer: no lost store, per-byte drain order, exact forwarding, "
-        "absorption-cycle matching, pending coverage and the L1D credit contract",
+        "absorption-cycle matching, pending coverage, delayed in-order completions, "
+        "SQ cursor priority and the L1D credit contract",
         tasks=("bmc", "bmc_deep", "cover"),
     ),
     FormalTarget(
@@ -2259,7 +2281,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "dmmu_ppn_equiv.sby",
-        "Data-MMU full-output induction against the original complete module, "
+        "Data-MMU induction over every original output and the selected IO attribute, "
         "with registered PPN candidates and real load/store address covers",
         tasks=("prove", "cover"),
     ),
@@ -2320,6 +2342,12 @@ FORMAL_TARGETS = [
         "Bundle, station and checkpoint admission match the encoded station types "
         "with local or registered selects, and slot 2 uses no FP source 3",
         tasks=("bmc", "bmc_queued", "bmc_queued_vector"),
+    ),
+    FormalTarget(
+        "dispatch_station_bypass_copies.sby",
+        "All three station bypass valid and tag copies equal the generic requests "
+        "after one clock edge from any initial state",
+        tasks=("prove",),
     ),
     FormalTarget(
         "instr_operand_classifier.sby",
@@ -2613,7 +2641,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "trap_unit.sby",
-        "Trap-unit exception and interrupt handling, the CSR entry enables in "
+        "Trap-unit exceptions, interrupt withdrawal and priority, CSR entry enables in "
         "every state, and the trap value with its pointer-masking transform after "
         "the register",
         tasks=("bmc", "cover", "prove"),
@@ -2713,7 +2741,7 @@ FORMAL_TARGETS = [
         "line_client_link.sby",
         "The hart's line client through its links at zero and one stage against an "
         "abstract home: legal identities, never one already live, C after G, every "
-        "always-taken G and U taken, one response per request",
+        "always-taken G and U taken, one response per request and D held across fatal stop",
         tasks=(
             "line_link0_bmc",
             "line_link0_cover",
@@ -3026,13 +3054,15 @@ FORMAL_TARGETS = [
             "prove_cached_slots",
             "prove_port1_amo",
             "cover_port1_amo",
-            "bmc_no_prepare_busy",
+            "bmc_no_prepare_busy_amo",
+            "bmc_no_prepare_busy_queue",
             "cover_no_prepare_busy",
             "cover_no_prepare_busy_depth14",
             "bmc_probe_launch",
             "cover_probe_launch",
             "cover_probe_launch_depth14",
-            "bmc_core_config",
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
             "cover_core_config",
             "bmc_cut",
             "bmc_l0_defer",
@@ -3067,7 +3097,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "data_mem_request_router.sby",
-        "Memory-router device staging, flush cancellation, and store-drain ordering",
+        "Physical device and PBMT=IO staging, flush cancellation, and store-drain ordering",
         tasks=("bmc", "cover", "bmc_var_uncached", "cover_var_uncached"),
     ),
     FormalTarget(
@@ -3442,6 +3472,19 @@ FORMAL_TARGETS = [
         tasks=("bmc", "cover"),
     ),
     FormalTarget(
+        "tomasulo_wbuf.sby",
+        "Tomasulo back end with the post-commit write buffer and deferred L0 store write: "
+        "store/load ordering through the buffer, L0 coherence and drain under the L1D credit",
+        tasks=(
+            "bmc",
+            "wbuf_bmc",
+            "drain_bmc",
+            "wbuf_cover",
+            "wbuf_cover_l0",
+            "wbuf_cover_drain",
+        ),
+    ),
+    FormalTarget(
         "coherence_home_engine_twin.sby",
         "Home engine: primitive and portable forms are equivalent.",
         tasks=(
@@ -3627,121 +3670,84 @@ FORMAL_TARGETS = [
     ),
 ]
 
-# These diagnostics exercise boundary contracts outside the CI configurations.
-# Keep their actual solver verdicts, including FAIL. Only an explicit --target
-# selects one, never bare pytest, a task filter alone or the default CLI run.
-LOCAL_FORMAL_TARGETS = [
-    FormalTarget(
-        "diagnostics/lq_identity.sby",
-        "Preissue identity without the selected MEM station tag premise",
-        tasks=("bmc",),
-    ),
-    FormalTarget(
-        "diagnostics/lq_holders.sby",
-        "Registered sector match on holder turnover and a returning cached ID at a cut",
-        tasks=("cover",),
-    ),
-    FormalTarget(
-        "diagnostics/sector_mask.sby",
-        "Both sector programs with all four boundary mask bits free and all 85 checks",
-        tasks=("mask_ff_bmc", "mask_stride_bmc"),
-    ),
-    FormalTarget(
-        "diagnostics/store_walk_clients.sby",
-        "Individual VRF clients and contention during the certified store and walk",
-        tasks=("cover",),
-    ),
-    FormalTarget(
-        "diagnostics/head_grant.sby",
-        "Indexed mid-run mismatch and resumption with arbitrary VRF grants",
-        tasks=("cover",),
-    ),
-    FormalTarget(
-        "diagnostics/head_cancellation.sby",
-        "Coincident invalidate, cancelled reply and uncached acceptance at the prepared head",
-        tasks=("cover",),
-    ),
-    FormalTarget(
-        "diagnostics/vmu_data.sby",
-        "Live byte routing, overwrite, grant delay and store wait at and beyond the safety bounds",
-        tasks=(
-            "byte_cover",
-            "wide_byte_cover",
-            "denied_cover",
-            "overwrite_cover",
-            "overwrite_long_cover",
-            "route_long_bmc",
-            "overwrite_program_cover",
-            "overwrite_program_bmc",
-            "error_wait_cover",
+# Producer contracts and vector traffic. These checks run only with an explicit --target.
+LOCAL_FORMAL_TARGETS.extend(
+    [
+        FormalTarget(
+            "diagnostics/lq_identity.sby",
+            "Preissue identity without the selected MEM station tag premise",
+            tasks=("bmc",),
         ),
-    ),
-    FormalTarget(
-        "diagnostics/fp_owners.sby",
-        "Queued FP and memory overlap with a second segment, mask, head or error",
-        tasks=("owner_cover", "fixed_inputs_cover", "gather_cover"),
-    ),
-    FormalTarget(
-        "diagnostics/array_lane.sby",
-        "Masked writes and held same-row data comparisons with and without a watched lane",
-        tasks=("nolane_cover", "bram_cover", "uram_cover", "hit_port_cover"),
-    ),
-    FormalTarget(
-        "diagnostics/pd_operands.sby",
-        "Independent early operands in the backing and slot-two redirect checks",
-        tasks=("backing_bmc", "pd_source_bmc"),
-    ),
-    FormalTarget(
-        "diagnostics/csr_enables.sby",
-        "CSR entry controls independent of trap destination",
-        tasks=("bmc",),
-    ),
-    FormalTarget(
-        "diagnostics/bridge_address.sby",
-        "Independent early grant address, identity reuse and DMA write acceptance",
-        tasks=("bmc", "reuse_cover", "dma_write_cover"),
-    ),
-]
+        FormalTarget(
+            "diagnostics/lq_holders.sby",
+            "Registered sector match on holder turnover and a returning cached ID at a cut",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/sector_mask.sby",
+            "Both sector programs with all four boundary mask bits free and all 85 checks",
+            tasks=("mask_ff_bmc", "mask_stride_bmc"),
+        ),
+        FormalTarget(
+            "diagnostics/store_walk_clients.sby",
+            "Individual VRF clients and contention during the certified store and walk",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/head_grant.sby",
+            "Indexed mid-run mismatch and resumption with arbitrary VRF grants",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/head_cancellation.sby",
+            "Coincident invalidate, cancelled reply and uncached acceptance at the prepared head",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/vmu_data.sby",
+            "Live byte routing, overwrite, grant delay and store wait at and beyond the safety bounds",
+            tasks=(
+                "byte_cover",
+                "wide_byte_cover",
+                "denied_cover",
+                "overwrite_cover",
+                "overwrite_long_cover",
+                "route_long_bmc",
+                "overwrite_program_cover",
+                "overwrite_program_bmc",
+                "error_wait_cover",
+            ),
+        ),
+        FormalTarget(
+            "diagnostics/fp_owners.sby",
+            "Queued FP and memory overlap with a second segment, mask, head or error",
+            tasks=("owner_cover", "fixed_inputs_cover", "gather_cover"),
+        ),
+        FormalTarget(
+            "diagnostics/array_lane.sby",
+            "Masked writes and held same-row data comparisons with and without a watched lane",
+            tasks=("nolane_cover", "bram_cover", "uram_cover", "hit_port_cover"),
+        ),
+        FormalTarget(
+            "diagnostics/pd_operands.sby",
+            "Independent early operands in the backing and slot-two redirect checks",
+            tasks=("backing_bmc", "pd_source_bmc"),
+        ),
+        FormalTarget(
+            "diagnostics/csr_enables.sby",
+            "CSR entry controls independent of trap destination",
+            tasks=("bmc",),
+        ),
+        FormalTarget(
+            "diagnostics/bridge_address.sby",
+            "Independent early grant address, identity reuse and DMA write acceptance",
+            tasks=("bmc", "reuse_cover", "dma_write_cover"),
+        ),
+    ]
+)
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
-    ("mask_ff_bmc", "Fault-only-first with symbolic boundary mask bits."),
-    ("mask_stride_bmc", "Stride two with symbolic boundary mask bits."),
-    ("byte_cover", "A new nonzero byte routed through the VMU."),
-    ("wide_byte_cover", "The two-command 512-bit route with a changed byte."),
-    ("denied_cover", "A denied VMU read followed by service."),
-    ("overwrite_cover", "Two loads to the watched byte followed by a dependent store."),
-    ("route_long_bmc", "All route checks at the extended overwrite search depth."),
-    (
-        "overwrite_program_cover",
-        "Two aligned loads and a store with eager service and free data.",
-    ),
-    ("overwrite_program_bmc", "All route checks for the aligned overwrite program."),
-    (
-        "fixed_inputs_cover",
-        "Mask, head access, flush or error with the queue bindings.",
-    ),
-    (
-        "overwrite_long_cover",
-        "Search past the route bound for a dependent store after two loads.",
-    ),
-    ("error_wait_cover", "A line error while the dependent store waits."),
-    (
-        "owner_cover",
-        "Conflict beyond the first register, v0, head access or recovery during promotion.",
-    ),
-    ("gather_cover", "A promoted store gathers a register beside an FP write."),
-    ("nolane_cover", "A data comparison in the metadata-only configuration."),
-    ("bram_cover", "Held hit after a masked block RAM write."),
-    ("uram_cover", "Held hit after a masked UltraRAM write."),
-    ("hit_port_cover", "Held hit after a masked write with the extra hit port."),
-    ("backing_bmc", "Backing redirect with a free slot-one source slice."),
-    (
-        "pd_source_bmc",
-        "PD to ID redirect with an independent second source in slot two.",
-    ),
-    ("reuse_cover", "Early grant after identity reuse at a different address."),
-    ("dma_write_cover", "Accepted DMA write request."),
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),
     (
@@ -4810,8 +4816,20 @@ SBY_TASKS = [
         "Four sector records preserve the load value for watched store 1 through 114 cycles.",
     ),
     (
-        "bmc_four_value_2",
-        "Four sector records preserve the load value for watched store 2 through 114 cycles.",
+        "bmc_four_value_2_w0",
+        "Four sector records preserve the load value for watched store 2 (load issue cycles < 48) through 114 cycles.",
+    ),
+    (
+        "bmc_four_value_2_w1",
+        "Four sector records preserve the load value for watched store 2 (load issue cycles 48..72) through 114 cycles.",
+    ),
+    (
+        "bmc_four_value_2_w2",
+        "Four sector records preserve the load value for watched store 2 (load issue cycles 73..91) through 114 cycles.",
+    ),
+    (
+        "bmc_four_value_2_w3",
+        "Four sector records preserve the load value for watched store 2 (load issue cycles >= 92) through 114 cycles.",
     ),
     (
         "bmc_four_value_3",
@@ -5061,7 +5079,8 @@ SBY_TASKS = [
     ),
     (
         "cover_edges_same_combined",
-        "Load staging at capture, acknowledgment and drain of combined same-sector stores.",
+        "Load staging at capture, acknowledgement and drain, with three additional "
+        "covers requiring both stores to merge in one live record.",
     ),
     (
         "cover_edges_other",
@@ -5948,9 +5967,6 @@ SBY_TASKS = [
     ("bmc_strict", "Bounded check with strict uncached Normal memory"),
     ("bmc_normal", "Bounded check with Normal read caching"),
     ("bmc_legacy", "Bounded check with legacy unconditional data caching"),
-    ("x32", "Unbounded catch-up contracts at XLEN 32"),
-    ("x64", "Unbounded catch-up contracts at XLEN 64"),
-    ("x66", "Unbounded catch-up contracts at XLEN 66"),
     ("on", "Unbounded equivalence with launch squash enabled"),
     ("off", "Unbounded equivalence with launch squash disabled"),
     ("prove_bin", "Unbounded shared-link memory equivalence with binary reads"),
@@ -6072,7 +6088,6 @@ SBY_TASKS = [
     ("prove_raw", "Unbounded equivalence with eight raw-wakeup candidates"),
     ("bmc_forward", "Bounded equivalence with store forwarding enabled"),
     ("bmc_forward_only", "Bounded equivalence with store forwarding and no L0"),
-    ("bmc_integrated_xilinx", "Bounded integrated equivalence with Xilinx primitives"),
     ("bmc4", "Bounded local equivalence at depth 4"),
     ("bmc8", "Bounded local equivalence at depth 8"),
     ("bmc16", "Bounded local equivalence at depth 16"),
@@ -6152,11 +6167,6 @@ SBY_TASKS = [
     ("cover_64g", "Physical-address reachability at a 64 GiB DDR capacity"),
     ("cover_128g", "Physical-address reachability at a 128 GiB DDR capacity"),
     ("bmc_xilinx", "Bounded equivalence with the Xilinx primitive implementation"),
-    ("bmc_32", "Bounded equivalence with 32-bit addresses"),
-    (
-        "bmc_32_xilinx",
-        "Bounded equivalence with 32-bit addresses and Xilinx primitives",
-    ),
     ("bmc_2port", "Bounded two-port arbitration equivalence"),
     ("bmc_xilinx_2port", "Bounded two-port arbitration with Xilinx primitives"),
     ("bmc_queued", "Bounded check with decoded-queue admission contract"),
@@ -6500,6 +6510,43 @@ SBY_TASKS = [
         "Head translation reuse rules from arbitrary state: checked takes, both-page restart, "
         "matched fills and invalidation drops, depth 2.",
     ),
+    ("mask_ff_bmc", "Fault-only-first with symbolic boundary mask bits."),
+    ("mask_stride_bmc", "Stride two with symbolic boundary mask bits."),
+    ("byte_cover", "A new nonzero byte routed through the VMU."),
+    ("wide_byte_cover", "The two-command 512-bit route with a changed byte."),
+    ("denied_cover", "A denied VMU read followed by service."),
+    ("overwrite_cover", "Two loads to the watched byte followed by a dependent store."),
+    ("route_long_bmc", "All route checks at the extended overwrite search depth."),
+    (
+        "overwrite_program_cover",
+        "Two aligned loads and a store with eager service and free data.",
+    ),
+    ("overwrite_program_bmc", "All route checks for the aligned overwrite program."),
+    (
+        "fixed_inputs_cover",
+        "Mask, head access, flush or error with the queue bindings.",
+    ),
+    (
+        "overwrite_long_cover",
+        "Search past the route bound for a dependent store after two loads.",
+    ),
+    ("error_wait_cover", "A line error while the dependent store waits."),
+    (
+        "owner_cover",
+        "Conflict beyond the first register, v0, head access or recovery during promotion.",
+    ),
+    ("gather_cover", "A promoted store gathers a register beside an FP write."),
+    ("nolane_cover", "A data comparison in the metadata-only configuration."),
+    ("bram_cover", "Held hit after a masked block RAM write."),
+    ("uram_cover", "Held hit after a masked UltraRAM write."),
+    ("hit_port_cover", "Held hit after a masked write with the extra hit port."),
+    ("backing_bmc", "Backing redirect with a free slot-one source slice."),
+    (
+        "pd_source_bmc",
+        "PD to ID redirect with an independent second source in slot two.",
+    ),
+    ("reuse_cover", "Early grant after identity reuse at a different address."),
+    ("dma_write_cover", "Accepted DMA write request."),
     ("bmc", "Check assertions up to the configured depth"),
     (
         "queue_bmc",
@@ -6616,6 +6663,26 @@ SBY_TASKS = [
         "Search for reachable cover scenarios in the MUL station configuration",
     ),
     ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
+    (
+        "wbuf_bmc",
+        "Write buffer at wrapper level: ordering, L0 coherence and drain properties",
+    ),
+    (
+        "drain_bmc",
+        "Write buffer at wrapper level: the buffer drains once its gather window passes",
+    ),
+    (
+        "wbuf_cover",
+        "Write buffer at wrapper level: a stale load, a buffer forward and a retired load's L0 hit reached",
+    ),
+    (
+        "wbuf_cover_l0",
+        "Write buffer at wrapper level: L0 hits beside and after a drain reached",
+    ),
+    (
+        "wbuf_cover_drain",
+        "Write buffer at wrapper level: a drained buffer and the drain-progress state reached",
+    ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
     ("cover_reg", "Vector FP reachability with registered VRF read data"),
@@ -6626,8 +6693,12 @@ SBY_TASKS = [
     ("ring_cover_reg", "Vector FP full destination ring with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
-        "bmc_no_prepare_busy",
-        "Load queue component with busy-port preparation disabled",
+        "bmc_no_prepare_busy_amo",
+        "Load-queue AMO assertions with busy-port preparation disabled",
+    ),
+    (
+        "bmc_no_prepare_busy_queue",
+        "Other load-queue assertions with busy-port preparation disabled",
     ),
     ("cover_no_prepare_busy", "Load queue reachability without busy-port preparation"),
     (
@@ -6704,12 +6775,6 @@ SBY_TASKS = [
     ("bmc_ddr31", "Pointer masking with a 2 GiB DDR aperture"),
     ("bmc_ddr36", "Pointer masking with a 64 GiB DDR aperture"),
     ("bmc_ddr37", "Pointer masking with a 128 GiB DDR aperture"),
-    (
-        "bmc_small_btb",
-        "Bounded tag comparison with a 16-entry BTB and partial final group",
-    ),
-    ("bmc_btb_index1", "Bounded relation checking with one BTB index bit"),
-    ("bmc_btb_index3", "Bounded relation checking with three BTB index bits"),
     ("bmc_four_way", "Bounded checking with four ways"),
     ("prove_four_way", "Unbounded safety checking with four ways"),
     ("cover_four_way", "Cover property reachability with four ways"),
@@ -6724,13 +6789,11 @@ SBY_TASKS = [
         "Slot-2 fields per slot-1 size equal the single reduction, four ways.",
     ),
     ("bmc_xlen72", "Bounded Bare-output checking with local XLEN 72"),
-    ("bmc_integrated", "Bounded checking with the integrated IF handoff parameter"),
     ("prove_xlen32", "Unbounded safety checking with a local 32-bit datapath"),
     (
         "prove_xlen66",
         "Unbounded replay comparison at XLEN 66, including a one-bit final group",
     ),
-    ("prove_xlen72", "Unbounded captured-tag checking with local XLEN 72"),
     (
         "fp_repair_bmc",
         "Bounded model checking with production FP dispatch done repair enabled",
@@ -7090,8 +7153,12 @@ SBY_TASKS = [
         "Stage2 and stage2b stall, flush, back-to-back issue, and reset reachability.",
     ),
     (
-        "bmc_core_config",
-        "Bounded load-queue check in the full 16-entry core configuration.",
+        "bmc_core_config_amo",
+        "AMO assertions in the 16-entry load-queue core configuration.",
+    ),
+    (
+        "bmc_core_config_queue",
+        "Remaining queue assertions in the 16-entry load-queue core configuration.",
     ),
     (
         "bmc_free_pressure",
@@ -7530,9 +7597,6 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "store_pma_twin_ddr30": "bmc",
     "store_pma_twin_ddr31": "bmc",
     "tree_equiv": "prove",
-    "x32": "prove",
-    "x64": "prove",
-    "x66": "prove",
     "xilinx32": "bmc",
     "xilinx64": "bmc",
     "zero_index_invariants": "prove",
@@ -9116,10 +9180,16 @@ def test_formal_target_tasks_are_registered() -> None:
         }
     )
     assert not engine_gaps, "\n".join(engine_gaps)
-    files = [target.sby_file for target in FORMAL_TARGETS]
+    files = [target.sby_file for target in all_formal_targets()]
     assert len(files) == len(set(files)), "Duplicate formal target registration"
-    assert set(files) == {path.name for path in formal_dir.glob("*.sby")}
-    for target in FORMAL_TARGETS:
+    names = [target.name for target in all_formal_targets()]
+    assert len(names) == len(set(names)), "Duplicate CLI target name"
+    assert set(files) == {
+        path.relative_to(formal_dir).as_posix()
+        for pattern in ("*.sby", "diagnostics/*.sby")
+        for path in formal_dir.glob(pattern)
+    }
+    for target in all_formal_targets():
         declared = list(sby_config.source(formal_dir / target.sby_file).tasks)
         assert len(target.tasks) == len(set(target.tasks)), target.name
         assert set(declared) == set(target.tasks), (
@@ -9128,9 +9198,14 @@ def test_formal_target_tasks_are_registered() -> None:
             sorted(set(target.tasks) - set(declared)),
         )
     registered = {name for name, _ in SBY_TASKS}
+    assert len(registered) == len(SBY_TASKS), "Duplicate SBY task label"
+    unused = registered - {
+        task for target in all_formal_targets() for task in target.tasks
+    }
+    assert not unused, f"Unused SBY task labels: {sorted(unused)}"
     missing = {
         target.name: sorted(set(target.tasks) - registered)
-        for target in FORMAL_TARGETS
+        for target in all_formal_targets()
         if set(target.tasks) - registered
     }
     assert not missing, f"Formal tasks would be silently skipped: {missing}"
@@ -9147,7 +9222,7 @@ def test_formal_target_tasks_are_registered() -> None:
 
     all_pairs = {
         (target.name, task_name)
-        for target in FORMAL_TARGETS
+        for target in all_formal_targets()
         for task_name in target.tasks
     }
     assert set(SKIP_PINNED) <= all_pairs
@@ -9156,7 +9231,7 @@ def test_formal_target_tasks_are_registered() -> None:
     seen_options: set[str] = set()
     seen_engines: set[tuple[str, ...]] = set()
     config_gaps: list[str] = []
-    for target in FORMAL_TARGETS:
+    for target in all_formal_targets():
         src = sby_config.source(formal_dir / target.sby_file)
         for task_name in target.tasks:
             cfg = src.task(task_name)
@@ -9164,12 +9239,34 @@ def test_formal_target_tasks_are_registered() -> None:
             for eng in cfg.engines:
                 seen_engines.add(tuple(eng))
             for gap in registered_task_config_gaps(
-                target.name, task_name, cfg, formal_dir
+                target.name, task_name, cfg, (formal_dir / target.sby_file).parent
             ):
                 config_gaps.append(f"{target.name}:{task_name}: {gap}")
     assert not config_gaps, config_gaps
     assert seen_options == set(sby_config.OPTION_SPECS)
     assert seen_engines == set(sby_config.ENGINE_FORMS)
+
+
+def test_local_diagnostics_require_explicit_target(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """List diagnostics, but never select one on a default or task-only run."""
+    monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--list-targets"])
+    assert main() == 0
+    listing = capsys.readouterr().out.split(
+        "Local diagnostics (explicit --target only):"
+    )
+    assert len(listing) == 2
+    ci_names = {target.name for target in FORMAL_TARGETS}
+    for target in LOCAL_FORMAL_TARGETS:
+        assert target.name not in ci_names
+        assert f"  {target.name} tasks=" in listing[1]
+    monkeypatch.setattr(sys.modules[__name__], "FORMAL_TARGETS", [])
+    for flags in ([], ["--task", "cover"]):
+        monkeypatch.setattr(sys, "argv", ["test_run_formal.py", *flags])
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
 
 
 def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -9240,6 +9337,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
+        "load_queue": [
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
+            "bmc_no_prepare_busy_amo",
+            "bmc_no_prepare_busy_queue",
+        ],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
@@ -9258,6 +9361,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
+        "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
             "prove_soc",
@@ -9287,7 +9391,10 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bmc_four_value_0_w2",
             "bmc_four_value_0_w3",
             "bmc_four_value_1",
-            "bmc_four_value_2",
+            "bmc_four_value_2_w0",
+            "bmc_four_value_2_w1",
+            "bmc_four_value_2_w2",
+            "bmc_four_value_2_w3",
             "bmc_four_value_3",
             "bmc_intervening_same_flow",
             "bmc_intervening_other_flow",
@@ -9401,6 +9508,15 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert "--memory-records formal-memory-records.jsonl" in command
     nodes = collect_nodes(command, "")
     assert nodes
+    # Discovery must also include new modules absent from both CI commands.
+    discovered = collect_nodes('pytest tests -m formal -k "$PYTEST_FILTER"', "")
+    assert sorted(nodes) == sorted(discovered)
+    record_command = next(
+        step["run"]
+        for step in workflow["jobs"]["test-formal"]["steps"]
+        if step.get("name") == "Record the selected tests"
+    ).split("--collect-only")[0]
+    assert sorted(collect_nodes(record_command, "")) == sorted(discovered)
     for target_name, names in required.items():
         for name in names:
             assert sum(f"[{target_name}_{name}]" in node for node in nodes) == 1
@@ -9484,6 +9600,18 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         ):
             assert shard_name == "Vector 1b", node
         selected_by_shard[shard_name].append(node)
+    grant_line_prefix = (
+        "tests/test_run_formal.py::TestFormalVerification::"
+        "test_formal[coherence_l1d_grant_line_"
+    )
+    grant_line = {node for node in nodes if node.startswith(grant_line_prefix)}
+    grant_line_a = {
+        f"{grant_line_prefix}{task}]" for task in ("snapshot_prove", "zero_cover")
+    }
+    assert set(selected_by_shard["Coherence L1D grant line A"]) == grant_line_a
+    assert set(selected_by_shard["Coherence L1D grant line B"]) == (
+        grant_line - grant_line_a
+    )
     for task in ("prove", "cover"):
         assert any(
             node.endswith(f"[nic_tx_hold_{task}]")
@@ -9507,13 +9635,19 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
         fixture,
         memory_budget_bytes=FORMAL_MEMORY_BUDGET_BYTES,
     )
+    from ci_formal import shard_rosters
+    from ci_reuse import roster_digest
+
+    assert shard_rosters(shards, list(fixture["measurements"])) == {
+        name: roster_digest(selected) for name, selected in selected_by_shard.items()
+    }
     # tests/test_ci_job_order.py checks the order of the matrix entries.
 
 
 def test_runner_limits_cover_sby_limits() -> None:
     """Give every task at least its SBY limit, so the runner never stops a task SBY still allows."""
     root = Path(__file__).resolve().parents[1]
-    for target in FORMAL_TARGETS:
+    for target in all_formal_targets():
         limits = _sby_task_timeouts_s(root / "formal" / target.sby_file)
         for task in target.tasks:
             sby_limit = limits.get(task, limits.get(""))
@@ -9922,7 +10056,7 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
     "coherence_store_boundary": (
         "plain memory_map and opt: its BMC tasks run them before their setundef, its cover and sticky tasks have none",
         {
-            "bmc_four_control bmc_four_value_0_w0 bmc_four_value_0_w1 bmc_four_value_0_w2 bmc_four_value_0_w3 bmc_four_value_1 bmc_four_value_2 bmc_four_value_3 bmc_intervening_same_flow bmc_intervening_other_flow bmc_intervening_same_value bmc_intervening_other_value bmc_intervening_fatal bmc_load_same bmc_load_other bmc_load_same_probe_launch bmc_probe_kept_other_flow bmc_probe_kept_other_value bmc_probe_kept_same bmc_amo_same bmc_amo_same_owner bmc_amo_same_fatal bmc_amo_other bmc_amo_other_home_state bmc_amo_other_home_id bmc_amo_other_c2b bmc_amo_other_fatal bmc_sc bmc_old": [
+            "bmc_four_control bmc_four_value_0_w0 bmc_four_value_0_w1 bmc_four_value_0_w2 bmc_four_value_0_w3 bmc_four_value_1 bmc_four_value_2_w0 bmc_four_value_2_w1 bmc_four_value_2_w2 bmc_four_value_2_w3 bmc_four_value_3 bmc_intervening_same_flow bmc_intervening_other_flow bmc_intervening_same_value bmc_intervening_other_value bmc_intervening_fatal bmc_load_same bmc_load_other bmc_load_same_probe_launch bmc_probe_kept_other_flow bmc_probe_kept_other_value bmc_probe_kept_same bmc_amo_same bmc_amo_same_owner bmc_amo_same_fatal bmc_amo_other bmc_amo_other_home_state bmc_amo_other_home_id bmc_amo_other_c2b bmc_amo_other_fatal bmc_sc bmc_old": [
                 "memory_map",
                 "opt",
                 "opt -fast",
@@ -11035,7 +11169,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv dmmu.sv",
         ),
-        registers=465,
+        registers=466,
         clock="i_clk",
         gold_only_free=220,
         gate_only_free=220,
@@ -11107,7 +11241,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=13,
-        all_points=31826,
+        all_points=31875,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11117,11 +11251,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=306,
+        registers=307,
         clock="i_clk",
         paired_free=475,
         gold_only_free=57,
-        gate_only_free=161,
+        gate_only_free=155,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11130,7 +11264,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=16,
-        all_points=41472,
+        all_points=41523,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11140,11 +11274,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=347,
+        registers=348,
         clock="i_clk",
-        paired_free=491,
+        paired_free=493,
         gold_only_free=52,
-        gate_only_free=180,
+        gate_only_free=150,
         equiv_free=28,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11153,7 +11287,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=18,
-        all_points=65346,
+        all_points=65397,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11163,11 +11297,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=452,
+        registers=453,
         clock="i_clk",
-        paired_free=528,
+        paired_free=535,
         gold_only_free=56,
-        gate_only_free=184,
+        gate_only_free=154,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11176,7 +11310,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=18,
-        all_points=65323,
+        all_points=65374,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11186,11 +11320,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=446,
+        registers=447,
         clock="i_clk",
-        paired_free=528,
+        paired_free=535,
         gold_only_free=56,
-        gate_only_free=184,
+        gate_only_free=154,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11586,9 +11720,7 @@ def check_twin_forms(
 
 
 FORMAL_DEFINE_TASKS = frozenset(
-    f"{target.name}:{task}"
-    for target in FORMAL_TARGETS + LOCAL_FORMAL_TARGETS
-    for task in target.tasks
+    f"{target.name}:{task}" for target in all_formal_targets() for task in target.tasks
 )
 
 
@@ -11803,13 +11935,13 @@ def test_registered_formal_input_contracts() -> None:
     checked = set()
     assertion_tasks = set()
     pending = set()
-    for target in FORMAL_TARGETS:
+    for target in all_formal_targets():
         src = sby_config.source(formal / target.sby_file)
         for task in target.tasks:
             twin, entries = check_formal_input_contract(
                 target.name,
                 task,
-                formal,
+                (formal / target.sby_file).parent,
                 src.task(task),
                 define_declarations=define_declarations,
             )
@@ -11828,13 +11960,11 @@ def test_registered_formal_input_contracts() -> None:
 
 
 def test_local_formal_targets() -> None:
-    """Keep opt-in diagnostics disjoint from CI and check their solver scripts."""
+    """Check the extra removal and assertion-count rules for contract diagnostics."""
     directory = Path(__file__).resolve().parents[1] / FORMAL_DIR / "diagnostics"
-    targets = {target.name for target in LOCAL_FORMAL_TARGETS}
-    assert len(targets) == len(LOCAL_FORMAL_TARGETS)
-    assert targets.isdisjoint(target.name for target in FORMAL_TARGETS)
-    assert targets == {path.stem for path in directory.glob("*.sby")}
     for target in LOCAL_FORMAL_TARGETS:
+        if Path(target.sby_file).parent.name != "diagnostics":
+            continue
         source = sby_config.source(directory.parent / target.sby_file)
         assert list(source.tasks) == list(target.tasks)
         assert set(target.tasks) <= {name for name, _ in SBY_TASKS}
@@ -14608,8 +14738,7 @@ def test_opening_holds_commands_to_their_forms(command: str) -> None:
     assert undefined_opening_gaps(commands), command
 
 
-# Configurations SymbiYosys refuses, which the checkout-only reader must
-# refuse too, and well-formed ones it must read as SymbiYosys does.
+# Refusals and examples outside the checkout reader's supported dialect.
 SBY_READER_CORPUS: list[str] = [
     "[tasks]\nbmc\n[options]\n#TODO: fix\nmode bmc\n[script]\nread -formal a.sv\n",
     "[tasks]\nbmc\n[script]\nread -formal a.sv\n#note: here\n",
@@ -14630,30 +14759,42 @@ SBY_READER_CORPUS: list[str] = [
     "[tasks]\nbmc\n[stage x]\n",
     "[options]\nmode bmc\n[tasks]\nbmc\n",
     "--pycode-begin--\noutput('[options]')\n--pycode-end--\n",
-    # Well-formed: the reader must give what SymbiYosys gives.
-    "[tasks]\nbmc\nprove\n[options]\nbmc: mode bmc\nprove: mode prove\n# TODO: x\n"
-    "[script]\nread -formal a.sv\n  #note: indented\nbmc:\nprep -top a\n--\n[files]\na.sv\n",
-    "[options]\nmode bmc\n#TODO: no tasks here\n[script]\nread -formal a.sv\n",
     "[tasks]\nbmc\n[options]\nmode bmc #comment\n[engines]\nsmtbmc\n[script]\n"
     "read -formal a.sv; prep -top a\n[files]\na.sv\n",
 ]
+SBY_READER_SUPPORTED: dict[str, str] = {
+    "spaced_todo_comment": (
+        "[tasks]\nbmc\nprove\n[options]\nbmc: mode bmc\nprove: mode prove\n# TODO: x\n"
+        "[script]\nread -formal a.sv\n  #note: indented\nbmc:\nprep -top a\n--\n[files]\na.sv\n"
+    ),
+    "taskless_todo_comment": (
+        "[options]\nmode bmc\n#TODO: no tasks here\n[script]\nread -formal a.sv\n"
+    ),
+}
 
 
 def test_reader_refuses_what_sby_refuses(tmp_path: Path) -> None:
-    """Refuse each text SymbiYosys refuses, and read the others as it does."""
+    """Check SymbiYosys refusals and require parity on supported fixtures."""
     texts = {f"case{index}": text for index, text in enumerate(SBY_READER_CORPUS)}
+    texts.update(SBY_READER_SUPPORTED)
     outcomes = sby_config.sby_outcomes(texts)
     refused = 0
     for name, text in texts.items():
+        outcome = outcomes[name]
+        supported = name in SBY_READER_SUPPORTED
+        if supported:
+            assert "error" not in outcome, (name, outcome)
         try:
             source = sby_config.read_source(tmp_path / f"{name}.sby", text)
         except sby_config.ConfigError:
+            if supported:
+                raise
             source = None
-        if "error" in outcomes[name]:
+        if "error" in outcome:
             refused += 1
-            assert source is None, (name, text, outcomes[name]["error"])
+            assert source is None, (name, text, outcome["error"])
         elif source is not None:
-            tasks = outcomes[name]["tasks"]
+            tasks = outcome["tasks"]
             assert list(source.tasks) == list(tasks), name
             for task, entry in tasks.items():
                 assert source.task(task) == sby_config.TaskConfig.from_raw(**entry), (
@@ -14661,6 +14802,26 @@ def test_reader_refuses_what_sby_refuses(tmp_path: Path) -> None:
                     task,
                 )
     assert refused == 14
+
+
+@pytest.mark.parametrize("name", SBY_READER_SUPPORTED)
+def test_reader_corpus_reports_supported_fixture_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A ConfigError on either supported fixture fails the parity check."""
+    fixture = SBY_READER_SUPPORTED[name]
+    failure = sby_config.ConfigError(f"{name}: injected reader rejection")
+    read_source = sby_config.read_source
+
+    def reject_fixture(path: Path, text: str) -> sby_config.Source:
+        if text == fixture:
+            raise failure
+        return read_source(path, text)
+
+    monkeypatch.setattr(sby_config, "read_source", reject_fixture)
+    with pytest.raises(sby_config.ConfigError) as raised:
+        test_reader_refuses_what_sby_refuses(tmp_path)
+    assert raised.value is failure
 
 
 def test_generated_sby_corpus_matches_symbiyosys(tmp_path: Path) -> None:
@@ -15398,6 +15559,7 @@ def test_store_home_cover_budgets() -> None:
             assert "chparam -set LINK_STAGES 1 coherence_store_home_formal" in script
         assert "peepopt" not in script
         if timeout == 2400:
+            assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
             assert not any("chformal" in line for line in script)
             assert "abc" not in script
             continue
@@ -15412,7 +15574,7 @@ def test_store_home_cover_budgets() -> None:
             "abc",
             "opt -keepdc -mux_bool -fine",
             "setundef -undriven -anyseq",
-            "select -assert-count 1 t:$check r:FLAVOR=cover %i",
+            "select -assert-count 4 t:$check r:FLAVOR=cover %i",
             "select -assert-count 1 t:$check r:FLAVOR=assume %i",
             "select -clear",
         )
@@ -15448,7 +15610,7 @@ def test_store_home_cover_budgets() -> None:
         assert (stall in script) == ("pressure" in task)
         assert "abc" not in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
-        assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
 
     bounded_tasks = (
         ("bmc_siblings", 240),
@@ -15917,7 +16079,7 @@ def test_rs_payload_twin_assertion_groups(
         "memory_map -keepdc",
         "opt_clean",
         "setundef -zero -init",
-        "select -assert-count 112 t:$check r:FLAVOR=assume %i",
+        "select -assert-count 126 t:$check r:FLAVOR=assume %i",
         "select -assert-count 175 t:$check r:FLAVOR=assert %i",
         "select -set packets c:p_twin_cdb c:p_twin_cdb_2 c:p_twin_commit_comb c:p_twin_commit_comb_2",
         "select -set operands c:p_twin_operand_*",
@@ -15985,8 +16147,8 @@ def test_rs_payload_twin_assertion_groups(
 
     if not source:
         hashes = {
-            "rs_payload_twin.sby": "e55ab5e2eff12329b835cae0b1ba3fad16c5f77b003f611d9d614c1fcf8ffe89",
-            "rs_payload_twin_formal.sv": "3dbca0066cb91a138b520d9d668e38e445dc347e7920acc7c2802b9b97ec47a8",
+            "rs_payload_twin.sby": "5e9ff01430f6d350a125d19526dad8c17764ec9affae388811f8feda7a2c2924",
+            "rs_payload_twin_formal.sv": "c0958c255ef55afb18d56a47cc144e7651050bcca4b3e14f2044233e56bcf6c3",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -17199,8 +17361,51 @@ def test_zero_cover_keeps_reset_and_legal_input_profile() -> None:
         )
 
 
+def test_store_boundary_combined_cover() -> None:
+    """Keep the three staging goals and their witnessed counterparts at depth 80."""
+    target = "coherence_store_boundary"
+    task = "cover_edges_same_combined"
+    cfg = formal_task_config(target, task)
+    script = cfg["[script]"]
+    assert "depth 80" in cfg["[options]"]
+    assert "select -assert-count 23 t:$check r:FLAVOR=assert %i" in script
+    assert "select -assert-count 6 t:$check r:FLAVOR=cover %i" in script
+    assert "select -assert-count 2 t:$check r:FLAVOR=assume %i" in script
+    for group in ("stage", "merged"):
+        assert (
+            f"select -assert-count 3 c:p_{group}_* t:$check %i r:FLAVOR=cover %i"
+            in script
+        )
+    assert [line for line in script if line.startswith("chparam ")] == [
+        f"chparam -set {setting} coherence_store_boundary_formal"
+        for setting in ("COVER_BOUNDARIES 1", "SECTOR_CASE 0", "MODE 0")
+    ]
+    # These wires observe the production buffer. A free input or a constant
+    # in their place could manufacture a merge or hide a pop.
+    observations = {
+        "pop": "store_buffer.i_pop",
+        "combined": "store_buffer.o_combined",
+        "next_slot": "store_buffer.next_q",
+        "youngest": "store_buffer.youngest",
+        "head_slot": "store_buffer.o_head",
+        "contributors": "store_buffer.o_contributors",
+        "head_tag": "pending_tag",
+        "head_mask": "pending_mask_q",
+        "head_word": "pending_data_q[63:0]",
+    }
+    assert [line for line in script if line.startswith(("connect ", "cutpoint "))] == [
+        f"connect -nounset -set gen_merge.{probe} l1.{signal}"
+        for probe, signal in observations.items()
+    ]
+    for neighbor in ("cover_edges_same", "cover_edges_other"):
+        other = formal_task_config(target, neighbor)
+        assert "depth 80" in other["[options]"]
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in other["[script]"]
+        assert not any("gen_merge." in line for line in other["[script]"])
+
+
 def test_store_boundary_four_and_intervening_partitions_complete() -> None:
-    """Require disjoint, exhaustive assertion partitions for bmc_four and bmc_intervening."""
+    """Check every four-store issue window and both models' assertion partitions."""
     root = Path(__file__).resolve().parents[1]
     sby_path = root / FORMAL_DIR / "coherence_store_boundary.sby"
     configs = {
@@ -17245,6 +17450,10 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
         )
         assert not ctrl_specs
         assert "free_undefined.ys" in ctrl["[files]"]
+        assert "chparam -set MODE 0 coherence_store_boundary_formal" in ctrl_model
+        assert (
+            "chparam -set FOUR_STORES 1 coherence_store_boundary_formal" in ctrl_model
+        )
         assert "setundef -anyseq t:$mux t:$pmux t:$bwmux w:*" in ctrl_model
         assert not any(
             line.startswith(("cutpoint ", "connect ", "chformal -assert2assume"))
@@ -17265,14 +17474,30 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
             "assign offer_window = rst || (",
         ):
             assert snippet in sv_source, snippet
-        # Disjoint union: control keeps 23 - 1 = 22 assertions across all four
-        # watched_store values; value_0_w0..w3 partition WATCHED_STORE = 0 into
-        # four exhaustive normal-load issue-cycle windows; value_1..3 check
-        # WATCHED_STORE = 1, 2, 3 unpartitioned.
-        seen_watched: set[int] = set()
-        seen_windows: set[int] = set()
-        value_0_tasks = [f"bmc_four_value_0_w{win}" for win in range(4)]
-        for win, name in enumerate(value_0_tasks, start=1):
+        # After the first pre_issue, addressed_q prevents a second issue.
+        # A trace with no issue is possible in every window.
+        for snippet in (
+            "assign offer_window = 1'b1;",
+            "(offer_normal_load && offer_window)",
+            "step_q >= 2 && offer_load",
+            "!addressed_q && Mode != 2",
+            "if ((pre_issue && !LocalLR) || sc_issue.valid) addressed_q <= 1;",
+        ):
+            assert snippet in sv_source, snippet
+
+        # Control covers all four stores. Check the same load-value assertion
+        # in every issue window for stores 0 and 2 and without a window for
+        # stores 1 and 3.
+        value_tasks = {
+            f"bmc_four_value_{idx}_w{win}": (idx, win + 1)
+            for idx in (0, 2)
+            for win in range(4)
+        }
+        value_tasks.update({f"bmc_four_value_{idx}": (idx, 0) for idx in (1, 3)})
+        assert {name for name in tasks if name.startswith("bmc_four_value_")} == set(
+            value_tasks
+        )
+        for name, (idx, window) in value_tasks.items():
             task = tasks[name]
             assert task["[files]"] == ctrl["[files]"]
             assert task["[engines]"] == ["abc bmc3 -c"]
@@ -17280,52 +17505,37 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
                 task["[script]"], ("WATCHED_STORE", "ISSUE_WINDOW")
             )
             assert model == ctrl_model
-            assert specs == {
-                "WATCHED_STORE": "chparam -set WATCHED_STORE 0 coherence_store_boundary_formal",
-                "ISSUE_WINDOW": f"chparam -set ISSUE_WINDOW {win} coherence_store_boundary_formal",
-            }
-            seen_windows.add(win)
-            assert partition_lines(task["[script]"]) == [
-                "select -assert-count 23 t:$check r:FLAVOR=assert %i",
-                "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_load_value %d",
-                "select -assert-count 1 t:$check r:FLAVOR=assert %i",
-                "select -assert-count 1 c:p_load_value",
-                "select -assert-none t:$assume",
-                "select -assert-none t:$check r:FLAVOR=assume %i",
-            ]
-        assert seen_windows == {1, 2, 3, 4}
-        seen_watched.add(0)
-        for idx in range(1, 4):
-            name = f"bmc_four_value_{idx}"
-            task = tasks[name]
-            assert task["[files]"] == ctrl["[files]"]
-            assert task["[engines]"] == ["abc bmc3 -c"]
-            model, specs = model_without_specializations(
-                task["[script]"], ("WATCHED_STORE", "ISSUE_WINDOW")
-            )
-            assert model == ctrl_model
-            assert specs == {
+            expected_specs = {
                 "WATCHED_STORE": f"chparam -set WATCHED_STORE {idx} coherence_store_boundary_formal",
             }
-            seen_watched.add(idx)
-            assert partition_lines(task["[script]"]) == [
+            checks = [
                 "select -assert-count 23 t:$check r:FLAVOR=assert %i",
                 "chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_load_value %d",
                 "select -assert-count 1 t:$check r:FLAVOR=assert %i",
                 "select -assert-count 1 c:p_load_value",
             ]
-        assert seen_watched == {0, 1, 2, 3}
-        for name in (
-            "bmc_four_control",
-            *value_0_tasks,
-            *(f"bmc_four_value_{idx}" for idx in range(1, 4)),
-        ):
+            if window:
+                expected_specs["ISSUE_WINDOW"] = (
+                    f"chparam -set ISSUE_WINDOW {window} coherence_store_boundary_formal"
+                )
+                checks.extend(
+                    [
+                        "select -assert-none t:$assume",
+                        "select -assert-none t:$check r:FLAVOR=assume %i",
+                    ]
+                )
+            assert specs == expected_specs
+            assert partition_lines(task["[script]"]) == checks
+        for name in ("bmc_four_control", *value_tasks):
             opts = dict(line.split(maxsplit=1) for line in tasks[name]["[options]"])
-            assert opts["mode"] == "bmc"
-            assert opts["depth"] == "114"
-            assert opts["aigsmt"] == "boolector"
-            assert int(opts["timeout"]) <= 15840
-            assert formal_task_timeout_s("coherence_store_boundary", name) <= 15840
+            timeout = formal_task_timeout_s("coherence_store_boundary", name)
+            assert timeout <= 15840
+            assert opts == {
+                "mode": "bmc",
+                "depth": "114",
+                "aigsmt": "boolector",
+                "timeout": str(timeout),
+            }
 
     def validate_intervening(tasks: dict[str, dict[str, list[str]]]) -> None:
         fatal = tasks["bmc_intervening_fatal"]
@@ -17416,6 +17626,12 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
     validate_four(configs)
     validate_intervening(configs)
 
+    # Repeating a neighboring window would leave issue cycles 73–91 unchecked.
+    with pytest.raises(AssertionError):
+        validate_four(
+            {**configs, "bmc_four_value_2_w2": configs["bmc_four_value_2_w1"]}
+        )
+
     # Negative self-checks: dropping an assertion, lowering depth, or adding an
     # assumption/cutpoint must fail validation.
     for validator, target_task, section, line in (
@@ -17439,6 +17655,8 @@ def test_store_boundary_four_and_intervening_partitions_complete() -> None:
             "[script]",
             "chparam -set ISSUE_WINDOW 3 coherence_store_boundary_formal",
         ),
+        (validate_four, "bmc_four_value_2_w3", "[options]", "depth 113"),
+        (validate_four, "bmc_four_value_2_w0", "[options]", "skip 1"),
         (
             validate_intervening,
             "bmc_intervening_same_flow",
@@ -17872,12 +18090,12 @@ def test_l1d_grant_line_induction_contract() -> None:
     ):
         assert not re.search(r"\bassume\s*\(", (root / name).read_text())
     for task, measured_s in (
-        ("owned_prove", 171),
-        ("snapshot_prove", 868),
-        ("prove", 340),
-        ("owned_prove_32", 267),
+        ("owned_prove", 318),
+        ("snapshot_prove", 4068),
+        ("prove", 471),
+        ("owned_prove_32", 274),
         ("snapshot_prove_32", 1870),
-        ("prove_32", 219),
+        ("prove_32", 340),
         ("cover", 349),
         ("zero_cover", 270),
         ("hit_cover", 682),
@@ -18080,6 +18298,7 @@ def test_composed_grant_history_contracts() -> None:
                 assert source in read.split()
             reads.append(read.replace("-GCOVER_MODE=1", "-GCOVER_MODE=0"))
         assert reads[0] == reads[1]
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in cover["[script]"]
         assert "chformal -assert -remove" not in bounded["[script]"]
         for name in (
             "p_history_grant_keeps_modified",
@@ -18153,7 +18372,7 @@ def test_composed_grant_routes_contract() -> None:
         "select -assert-count 1 c:p_routes_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
         in bounded["[script]"]
     )
-    assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+    assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in cover["[script]"]
 
 
 def test_home_grant_contract_model() -> None:
@@ -21206,8 +21425,9 @@ def test_in_script_twin_cannot_take_a_predicate_exemption(
         FormalRunner().run_formal(target, task)
 
 
+@pytest.mark.parametrize("local", [False, True])
 def test_registered_proofs_require_empty_predicate_list(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local: bool
 ) -> None:
     """Even a valid, uniquely resolved predicate cannot enter the registered inventory."""
     target = FormalTarget("sample.sby", "named predicate", ("bmc",))
@@ -21224,7 +21444,8 @@ def test_registered_proofs_require_empty_predicate_list(
     )
     module = sys.modules[__name__]
     monkeypatch.setattr(module, "FORMAL_DIR", str(tmp_path))
-    monkeypatch.setattr(module, "FORMAL_TARGETS", [target])
+    monkeypatch.setattr(module, "FORMAL_TARGETS", [] if local else [target])
+    monkeypatch.setattr(module, "LOCAL_FORMAL_TARGETS", [target] if local else [])
     monkeypatch.setattr(module, "TWIN_COMPARISONS", {})
     monkeypatch.setattr(module, "PREDICTOR_ASSERTION_TASKS", {})
     monkeypatch.setattr(module, "HIGH_IMPEDANCE_PENDING", (entry,))
@@ -21634,7 +21855,10 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_four_value_0_w2", 14400),
         ("coherence_store_boundary", "bmc_four_value_0_w3", 15000),
         ("coherence_store_boundary", "bmc_four_value_1", 15540),
-        ("coherence_store_boundary", "bmc_four_value_2", 9480),
+        ("coherence_store_boundary", "bmc_four_value_2_w0", 6300),
+        ("coherence_store_boundary", "bmc_four_value_2_w1", 6600),
+        ("coherence_store_boundary", "bmc_four_value_2_w2", 14400),
+        ("coherence_store_boundary", "bmc_four_value_2_w3", 15000),
         ("coherence_store_boundary", "bmc_four_value_3", 5400),
         ("coherence_store_boundary", "bmc_intervening_same_flow", 13080),
         ("coherence_store_boundary", "bmc_intervening_other_flow", 13200),
@@ -21643,15 +21867,15 @@ def test_fatal_frame_validation(
         ("coherence_store_boundary", "bmc_intervening_fatal", 1200),
         ("coherence_store_boundary", "bmc_load_same", 3780),
         ("coherence_store_boundary", "bmc_amo_same", 17520),
-        ("coherence_store_boundary", "bmc_amo_other", 9660),
+        ("coherence_store_boundary", "bmc_amo_other", 16800),
         ("coherence_store_boundary", "bmc_amo_other_home_state", 1380),
         ("coherence_store_boundary", "bmc_amo_other_home_id", 16800),
         ("coherence_store_boundary", "bmc_amo_other_c2b", 9360),
         ("coherence_store_boundary", "bmc_amo_same_owner", 4740),
         ("coherence_store_boundary", "bmc_amo_same_fatal", 3000),
         ("coherence_store_boundary", "bmc_amo_other_fatal", 6060),
-        ("coherence_store_boundary", "bmc_load_same_probe_launch", 5220),
-        ("coherence_store_boundary", "bmc_probe_kept_same", 9600),
+        ("coherence_store_boundary", "bmc_load_same_probe_launch", 8100),
+        ("coherence_store_boundary", "bmc_probe_kept_same", 11520),
         ("coherence_store_boundary", "bmc_probe_kept_other_flow", 3840),
         ("coherence_store_boundary", "bmc_probe_kept_other_value", 14880),
         ("coherence_store_boundary", "bmc_sc", 6480),
@@ -22578,7 +22802,7 @@ def update_define_inputs(root: Path, case: str | None) -> None:
         fcntl.flock(directory_fd, fcntl.LOCK_EX)
         registered = {
             f"{target.name}:{task}": (target.sby_file, task)
-            for target in FORMAL_TARGETS + LOCAL_FORMAL_TARGETS
+            for target in all_formal_targets()
             for task in target.tasks
         }
         if case is None:
@@ -22638,7 +22862,7 @@ Examples:
   %(prog)s --list-targets            # List targets and tasks
 
 With pytest:
-  pytest test_run_formal.py                              # Run all formal tests
+  pytest test_run_formal.py                              # Run all CI formal tests
   pytest test_run_formal.py -k bmc                       # Run only BMC tests
   pytest test_run_formal.py -k cover                     # Run only cover tests
 """,
@@ -22658,8 +22882,8 @@ With pytest:
         "--target",
         "-t",
         default=None,
-        choices=[t.name for t in FORMAL_TARGETS + LOCAL_FORMAL_TARGETS],
-        help="Target to run (default: all CI targets, excluding local diagnostics)",
+        choices=[t.name for t in all_formal_targets()],
+        help="Target to run (default: all CI targets)",
     )
     parser.add_argument(
         "--task",
@@ -22700,7 +22924,7 @@ With pytest:
         print("\nLocal diagnostics (explicit --target only):")
         for target in LOCAL_FORMAL_TARGETS:
             print(
-                f"  {target.name:20} tasks={','.join(target.tasks)} - {target.description}"
+                f"  {target.name} tasks={','.join(target.tasks)} - {target.description}"
             )
         print("\nSupported tasks:")
         for task_name, task_desc in SBY_TASKS:
@@ -22709,9 +22933,7 @@ With pytest:
 
     targets = FORMAL_TARGETS
     if args.target:
-        targets = [
-            t for t in FORMAL_TARGETS + LOCAL_FORMAL_TARGETS if t.name == args.target
-        ]
+        targets = [t for t in all_formal_targets() if t.name == args.target]
 
     tasks = SBY_TASKS
     if args.task:

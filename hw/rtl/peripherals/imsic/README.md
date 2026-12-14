@@ -226,6 +226,23 @@ FROST's CSR accesses never come in consecutive cycles, which an assertion in
 add pending bits, so the identity a claim reads is always still pending and
 enabled.
 
+### Repeated claims
+
+The [RISC-V AIA 1.0 rules for interrupt priorities and top external interrupt
+CSRs](https://docs.riscv.org/reference/aia/v1.0/IMSIC.html) require the lowest
+eligible identity on every claim. There is no age override or bound on
+losing claims while software or a device keeps refreshing a lower number.
+If IDs 1 and 63 are enabled and pending with threshold zero, claiming 1
+leaves 63 pending. A new MSI for 1 before each selection can repeat this
+indefinitely. Once replenishment stops, the first properly spaced claim
+after the final 1 returns 63. More generally, with enables and threshold
+fixed and no new pending bits, eligible ID N loses at most N − 1 claims.
+
+`test_refreshed_interrupt_priority` checks 1,024 simultaneous claims and
+refreshes, then claims 1, 63 and zero. `imsic_msi_test` repeats the sequence
+with separate stores and CSR operations in the running core. It checks that
+only 63 remains pending after each of 64 claims of 1 in each file.
+
 ## Delivery
 
 A file's line is set while `eidelivery` is 1 and some identity is pending,
@@ -273,7 +290,7 @@ delayed:
 |---------------------------|--------|
 | An MSI for identity i and a claim of i | The claim reads and clears i; i is pending again after the edge |
 | An MSI for identity j and a claim of i | The claim reads and clears i; j is pending after the edge, and `*topei` reports it a cycle later if it wins |
-| An MSI for i and a `*ireg` write to i's `eip` word | The write's read returns the word without i, the write lands, and i is pending after the edge, even if the write cleared it |
+| An MSI for i and a `*ireg` write to i's `eip` word | The read returns the old word, including i if it was already pending. The write takes effect, then the MSI sets i, so it is pending after the edge. |
 | An MSI and a write to `eie`, `eithreshold` or `eidelivery` | Both take effect |
 | A claim and a `*ireg` write | The write applies to the state after the claim; the CSR file issues one CSR access at a time, so this does not arise |
 
@@ -336,12 +353,13 @@ cycle later. Reset is held in the first cycle; inputs are arbitrary
 afterwards. `bmc`, `prove` and `cover` use two harts and 63 identities with
 APLIC delivery, `prove_harts3` and `cover_harts3` three harts and 191
 identities without it, and `prove_ids511` one hart with 511 identities.
-`bmc_ids2047` checks one hart with 2047 identities to depth 3: the decode of
-11-bit identities, every register read, and single writes. No identity is both
-pending and enabled within that depth, so at 2047 identities the
-lowest-candidate search and claims rest on the unbounded proofs at the smaller
-sizes, which use the same per-word logic, and on the cocotb shape
-`imsic_limits`.
+At one hart and 2047 identities, the depth-3 `bmc_ids2047` checks decode,
+register reads and single writes. The two `prove_ids2047_prio_*` tasks
+check candidate selection and the lowest eligible identity. The other
+three `prove_ids2047_*` tasks check control and register accesses, pending
+and enable updates, and individual cases such as claim clearing. The
+depth-6 `cover_ids2047` exercises the priority pipeline and a claim.
+The `imsic_limits` simulation uses three harts at the same identity limit.
 
 The joint bench `verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py` uses
 `hw/sim/aplic_imsic_test_harness.sv` and registry shapes `aplic_imsic_h1`

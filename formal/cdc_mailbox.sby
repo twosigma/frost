@@ -5,9 +5,9 @@ cover
 [options]
 multiclock on
 bmc: mode bmc
-bmc: depth 42
+bmc: depth 50
 cover: mode cover
-cover: depth 42
+cover: depth 50
 
 [engines]
 smtbmc boolector

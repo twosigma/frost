@@ -102,9 +102,10 @@ FROST_LINUX_INITRD=/srv/nfs/debian/boot/initrd.img-<version> \
 
 Use absolute paths; under `./scripts/frost.py run` they must be inside
 `/workspace`, where the checkout is mounted. `FROST_LINUX_IP` sets the
-kernel's `ip=` (default `dhcp`) and `FROST_LINUX_MAC` the board's MAC, which
-must be unique on a shared network. The [NFS root options](../README.md#nfs-root)
-cover these variables and what an NFS boot needs from the kernel.
+kernel's `ip=` (default `dhcp`) and `FROST_LINUX_MAC` sets the primary 10G
+port's MAC address in a generated tree. Use a unique MAC for each interface
+on a shared network. The [NFS root options](../README.md#nfs-root) describe
+the derived VCU118 RJ-45 address and the kernel's NFS requirements.
 
 To load images built elsewhere, stage both image formats for BRAM and DDR
 and set `FROST_LINUX_PREBUILT=1`. The Makefile uses the `.mem` files and
@@ -128,10 +129,10 @@ adds the modules to the test initramfs. The [kernel](../README.md#kernel) and
 [module](../README.md#driver-modules) sections of the Linux reference describe
 its commands.
 
-CI builds these images and boots them under QEMU. On X3 and VCU118,
-`fpga/linux_boot_soak.py` boots the test image repeatedly, and the hardware
-regression's `linux_boot` stage boots Debian from NFS with this tree's
-OpenSBI. RTL simulation does not boot Linux.
+CI builds these images and boots them under QEMU. With the NFS and image
+overrides unset, `fpga/linux_boot_soak.py` repeatedly boots the test image on
+X3 and scalar VCU118. The `linux_boot` stage in `hw_regression.py` boots
+Debian from NFS with this tree's OpenSBI. RTL simulation does not boot Linux.
 
 ## Test programs
 
@@ -157,24 +158,23 @@ restoring MTU, flags and IPv6.
 
 On an NFS root the kernel may send frames of its own while the interface is
 looped back, typically ARP requests for the server about once a second. They
-pass through the NIC like test frames, so the test captures every frame of
-the interface on a second packet socket and judges each window (each idle
-interval and each traffic step) against that capture. The transmit and
-receive packet deltas must equal the test frames plus the kernel frames the
-capture saw sent; every kernel frame must come back exactly once with the
-bytes it was sent with, up to the MAC's padding; no frame may arrive that was
-not sent; no test frame of another window may appear; and the capture may
-drop nothing. A kernel frame is expected back only if the NIC's receive
-filter accepts it (broadcast, multicast or the interface's own address); a
-frame for another station, such as a TCP segment to the server, counts as
-sent and must not come back. In the idle interval that takes the link down,
+pass through the NIC like test frames. The test captures traffic on a second
+packet socket and checks the idle intervals and verified traffic bursts.
+The transmit and receive packet deltas must equal the test frames plus the
+kernel frames the capture saw sent. Each kernel frame expected by the receive
+filter must come back exactly once with the bytes it was sent with, up to the
+MAC's padding. The test also fails on unsolicited frames, test frames from
+other windows and capture drops. The receive filter accepts broadcast,
+multicast and the interface's own address. A frame for another station, such
+as a TCP segment to the server, counts as sent and must not come back. In
+the idle interval that takes the link down,
 a kernel frame that does not come back is accounted for only if the driver
 counted it in `tx_dropped`. Idle intervals send no test frame and must not
-move the error counters. Two cases cannot be accounted and fail with their
-own reason: a segmentation offload packet, which the capture sees once but
-the NIC sends as several frames, and a looped frame whose checksum the NIC
-inserted, whose outgoing copy holds only a partial sum. If the capture socket cannot be opened, the test says so and an
-idle interval may count no frame at all.
+move the error counters. A checked window fails on more than 16 outgoing
+kernel frames, an outgoing frame larger than the MTU plus headers allows,
+or an unmatched return when an outgoing frame has a partial checksum. If
+the capture socket cannot be opened, the test says so and an idle interval
+may count no frame at all.
 
 Before each window's verdict the test prints two `foreign frame` lines for
 each frame that is not one of its own frames of that window, up to 12 per
@@ -189,8 +189,10 @@ At MTU 1500 the test queues 600 frames before receiving them, with lengths
 of 60, 255, 256, 257, 1023, 1024, 1025 and 1514 bytes. It checks their contents
 and order across RX ring refills, including both sides of the driver's default
 copybreak threshold. It then selects MTU 9000 for short, full-size and jumbo
-frames, queued bursts, and a close with traffic outstanding. Socket drops,
-duplicate frames and increases in driver error counters fail the test.
+frames, queued bursts, and a close with traffic outstanding. The test reports
+the drain burst counts separately and skips capture accounting while loopback
+is off. Any change in the RX or TX error counter during the loopback-on
+intervals fails the test.
 
 `fpga/linux_boot_soak.py` fails a boot that passes the stress test but
 reports `counters=unavailable`; see
