@@ -2457,12 +2457,12 @@ after ROB tag reuse. A handler reads the vector CSRs and destination and
 stores the full active group. The watcher checks both images against the
 group reference, along with exactly one retirement and execution per trial.
 
-`vec_cfg_recovery_test` runs at VLEN 128. An older `vsetvli` waits for slot 5
-while both CDB lanes are busy. A mispredicted branch between the two
-configurations kills the younger `vsetvl` in the multiply-divide shim across
-ROB wrap. The watcher checks one broadcast, retirement and CSR update, then
-reuse of the discarded tag by the correct-path consumer. The program checks
-both destinations, the consumer, `vl`, `vtype`, `vstart` and VS Dirty.
+The standalone `vec_cfg_recovery_test` runs at VLEN 128. An older `vsetvli`
+waits for slot 5 while both CDB lanes are busy. A mispredicted branch between
+the two configurations kills the younger `vsetvl` in the multiply-divide shim
+across ROB wrap. The watcher checks one broadcast, retirement and CSR update,
+then reuse of the discarded tag by the correct-path consumer. The program
+checks both destinations, the consumer, `vl`, `vtype`, `vstart` and VS Dirty.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
 engine while six short divides fill the vector issue queue, then issue a
