@@ -608,9 +608,10 @@ flow; clock membership alone would not establish them for another design:
 4. Reset selection uses `all_registers -async_pins` and flattened RTL
    scopes under `soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc`
    and, in split mode, `soc.gen_clock_resets`. Each MAC direction has
-   two release chains. Each CPU boundary reset pair has four chains
-   (`reset_a`, `reset_b`, `peer_a`, `peer_b`). The SDC requires exactly
-   two pins per chain, eight NIC pins plus 24 in split mode. A partial
+   two release chains of two flops each. Each CPU boundary reset pair
+   has four three-flop chains (`reset_a`, `reset_b`, `peer_a`, `peer_b`).
+   The SDC requires exactly eight NIC pins plus 36 pins in split mode.
+   The paths from the second peer stage to CPU reset leaves stay timed. A partial
    match or hierarchy change stops synthesis. The flow preserves
    hierarchy only on `coherence_home_engine`, outside those scopes.
 

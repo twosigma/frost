@@ -25,7 +25,7 @@ import pytest
 from ci_matrix import expand_matrix, workflow_jobs
 from ci_parallel import _collect_pytest_nodes
 from ci_required import GROUPS, NEGATIVE_PROBES
-from ci_sim_plan import aperture_tests, registry_tests
+from ci_sim_plan import aperture_tests, config_for, plan, registry_tests
 from ci_verilator import job_matrix
 from test_run_cocotb import TEST_REGISTRY
 
@@ -80,6 +80,20 @@ LOCAL = {
             for width in (128, 256, 512)
         ),
     ],
+    "Directed vector result contention and recovery": [
+        "vec_cfg_recovery_test",
+        *(
+            f"vec_crypto_irq_test_v{width}_grant_{op}"
+            for width in (128, 256, 512)
+            for op in ("vsha2ms", "vsha2ch", "vsha2cl", "vghsh")
+        ),
+    ],
+    "Vector store retry with dedicated cache geometries": [
+        "coherence_cluster_vector_retry",
+        "coherence_cluster_vector_retry_link1",
+        "cpu_top_vector_store_retry",
+        "cpu_top_vector_store_retry_link1",
+    ],
 }
 
 
@@ -117,6 +131,26 @@ def test_registry_owners() -> None:
         ]
     )
     assert owners == Counter(TEST_REGISTRY.keys()) + Counter(overlap)
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
+    """Keep forced handshakes in one model per tier with its own startup sweep."""
+    shard_name = "Real Programs (Debug program buffer)"
+    rows = {
+        row["mem_config"]: row
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if row["shard"]["name"] == shard_name
+    }
+    assert rows.keys() == ({"bram"} if toggle else {"bram", "ddr"})
+    _, consumers = plan(not toggle, [], toggle=toggle)
+    for tier, row in rows.items():
+        assert set(registry_tests(row)) == {"debug_progbuf", "debug_progbuf_btb_test"}
+        selection = consumers["test-verilator"][f"{tier}/{shard_name}"]
+        assert len(selection["local"]) == 1 and not selection["shared"], selection
+    assert config_for(TEST_REGISTRY["debug_test"], {}) == config_for(
+        TEST_REGISTRY["debug_fence_test"], {}
+    )
 
 
 def test_required_jobs_and_slow_owners() -> None:
@@ -181,8 +215,20 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_native_sim.py::test_native_exactness_and_checkpoints",
         # Developer smoke subset of the generated vector campaign.
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
+        # Home lookup calibration requires FROST_LOOKUP_CALIBRATION_REV.
+        "tests/test_capture_home_lookup.py::test_home_lookup_calibration",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
+
+
+def test_benchmark_checks_are_required() -> None:
+    """Require every collected Spike benchmark check in the dependencies job."""
+    path = "tests/test_riscv_benchmark_checks.py"
+    status, collected, output = _collect_pytest_nodes([path], os.environ.copy())
+    assert status == 0, output
+    assert Counter(
+        node for node in GROUPS["dependencies"] if node.startswith(f"{path}::")
+    ) == Counter(collected)
 
 
 @pytest.mark.parametrize(

@@ -180,6 +180,18 @@ sc: chparam -set MODE 2 coherence_store_boundary_formal
 old: chparam -set MODE 3 coherence_store_boundary_formal
 hierarchy -top coherence_store_boundary_formal
 script free_undefined.ys
+# Observe the actual record and its write indices before prep can trim the
+# store tags. Only the back-to-back same-sector cover uses these wires.
+cover_edges_same_combined: flatten
+cover_edges_same_combined: connect -nounset -set gen_merge.pop l1.store_buffer.i_pop
+cover_edges_same_combined: connect -nounset -set gen_merge.combined l1.store_buffer.o_combined
+cover_edges_same_combined: connect -nounset -set gen_merge.next_slot l1.store_buffer.next_q
+cover_edges_same_combined: connect -nounset -set gen_merge.youngest l1.store_buffer.youngest
+cover_edges_same_combined: connect -nounset -set gen_merge.head_slot l1.store_buffer.o_head
+cover_edges_same_combined: connect -nounset -set gen_merge.contributors l1.store_buffer.o_contributors
+cover_edges_same_combined: connect -nounset -set gen_merge.head_tag l1.pending_tag
+cover_edges_same_combined: connect -nounset -set gen_merge.head_mask l1.pending_mask_q
+cover_edges_same_combined: connect -nounset -set gen_merge.head_word l1.pending_data_q[63:0]
 prep -flatten -top coherence_store_boundary_formal
 check -assert
 chformal -assert -cover -remove c:*sq_forwarding_unit_inst*
@@ -272,7 +284,10 @@ cover_sc: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_old: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_edges_same: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover_edges_other: select -assert-count 4 t:$check r:FLAVOR=cover %i
-cover_edges_same_combined: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 3 c:p_stage_* t:$check %i r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 3 c:p_merged_* t:$check %i r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 2 t:$check r:FLAVOR=assume %i
 cover_probe_kept_other: select -assert-count 6 t:$check r:FLAVOR=cover %i
 cover_probe_kept_same: select -assert-count 5 t:$check r:FLAVOR=cover %i
 

@@ -18,7 +18,7 @@ ROOT := $(abspath ../..)
 RTL := $(ROOT)/hw/rtl/net10g
 VERILOG_SOURCES := $(RTL)/eth10g_crc_pkg.sv $(RTL)/eth10g_pcs_pkg.sv
 VERILOG_SOURCES += $(filter-out %_pkg.sv,$(sort $(wildcard $(RTL)/*.sv)))
-# Library modules for the fault-status crossing and MAC buffers.
+# Library modules for the fault and startup crossings and MAC buffers.
 VERILOG_SOURCES += $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv
 VERILOG_SOURCES += $(ROOT)/hw/rtl/lib/ram/sdp_block_ram_dc_init.sv
 VERILOG_SOURCES += $(sort $(wildcard $(CURDIR)/*_tb.sv))

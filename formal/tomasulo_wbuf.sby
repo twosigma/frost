@@ -130,17 +130,19 @@ aig: techmap
 aig: opt -fast -keepdc
 aig: setundef -anyseq
 aig: opt_clean
+# The 63 assumptions include valid and tag equality for each of three
+# station bypass copies, plus equality of the four recovery hold copies.
 bmc: select -assert-count 792 t:$check r:FLAVOR=assert %i
-bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
 wbuf_bmc: select -assert-count 8 t:$check r:FLAVOR=assert %i
-wbuf_bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+wbuf_bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 wbuf_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 drain_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
-drain_bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+drain_bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 drain_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 covers: select -assert-none t:$check r:FLAVOR=assert %i
-covers: select -assert-count 56 t:$check r:FLAVOR=assume %i
+covers: select -assert-count 63 t:$check r:FLAVOR=assume %i
 wbuf_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
 wbuf_cover_l0: select -assert-count 2 t:$check r:FLAVOR=cover %i
 wbuf_cover_drain: select -assert-count 2 t:$check r:FLAVOR=cover %i

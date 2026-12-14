@@ -39,6 +39,7 @@ module tomasulo_wrapper #(
     parameter bit SPLIT_RS_DISPATCH = 1'b0,
     parameter bit ENABLE_DISPATCH_DONE_REPAIR = 1'b0,
     parameter bit MEM_RESPONSE_ERRORS = 1'b0,
+    parameter bit CACHED_TIER_EN = 1'b1,
     // Address range for tagged cached-load slots and cached-store routing.
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
@@ -1740,7 +1741,7 @@ module tomasulo_wrapper #(
   riscv_pkg::sq_forward_result_t sq_forward_sq, wbuf_forward;
 
   // The SQ's registered write port. With STORE_WBUF the write buffer takes it
-  // and drives the o_sq_mem_write_* port; otherwise they are the same.
+  // and drives the router port. The SQ's buffered flag permits L0 overlap.
   logic sq_wr_en;
   logic [riscv_pkg::XLEN-1:0] sq_wr_addr;
   logic [riscv_pkg::MemDataBits-1:0] sq_wr_data;
@@ -1784,6 +1785,13 @@ module tomasulo_wrapper #(
   // The L0 store strobes' write-through permission, registered with the
   // router port's beat: the drain's from the buffer, else the SQ's.
   logic l0_store_writethrough;
+  logic normal_write_buffered;
+
+  // Late errors follow the same physical write-through policy as store
+  // retirement. An NC or IO mapping disables L0 overlap, but the store
+  // still retired before B. SC always waits for its own response.
+  assign o_sq_mem_write_buffered = MEM_RESPONSE_ERRORS && CACHE_NORMAL_MEMORY &&
+      l0_store_writethrough && !o_coherent_write_sc;
 
   // ===========================================================================
   // Atomics Wiring (LR/SC/AMO support)
@@ -4511,6 +4519,7 @@ module tomasulo_wrapper #(
   // Active translation uses the DMMU S2 packet and the tag from a surviving
   // S1 operation or live issue. Packet valid qualifies the registered match.
   riscv_pkg::lq_addr_update_t lq_addr_update_final;
+  logic dmmu_out_pbmt_io;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] dmmu_pre_rob_tag;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] mem_rs_pre_issue_rob_tag_final;
   logic mem_rs_pre_issue_needs_lq_final;
@@ -4539,6 +4548,7 @@ module tomasulo_wrapper #(
       .L0_STORE_DEFER(L0_STORE_DEFER),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .PROBE_LAUNCH(LQ_PROBE_LAUNCH),
+      .CACHED_TIER_EN(CACHED_TIER_EN),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
       .ENABLE_SQ_FORWARD_FAST_PATH(1'b1),
@@ -4574,6 +4584,7 @@ module tomasulo_wrapper #(
       // Address update (from MEM_RS issue; under active translation it is
       // the data MMU's S2 packet: a PA, or the VA with a fault)
       .i_addr_update(lq_addr_update_final),
+      .i_addr_update_pbmt_io(i_translation_active && dmmu_out_pbmt_io),
       .i_vmt(i_vmt),
 
       // The look-ahead tag precedes each valid address-update packet by one
@@ -4630,7 +4641,7 @@ module tomasulo_wrapper #(
       // rather than the L0/uncached bus and remain in SQ disambiguation until
       // accepted.
       .i_l0_hit_allowed(CACHE_NORMAL_MEMORY &&
-          !((o_sq_mem_write_en && !o_sq_mem_write_buffered &&
+          !((o_sq_mem_write_en && !normal_write_buffered &&
              !(o_sq_mem_write_is_cached && !o_coherent_write_sc && !o_coherent_write_zero)) ||
             o_amo_mem_write_en || i_backend_recovery_hold || i_lq_mem_request_pending)),
       .i_cached_resp_held(i_cached_read_held),
@@ -4953,6 +4964,7 @@ module tomasulo_wrapper #(
       .o_iss_out_rob_tag(dmmu_out_tag),
       .o_iss_out_addr(dmmu_out_addr),
       .o_iss_out_is_mmio(dmmu_out_is_mmio),
+      .o_iss_out_pbmt_io(dmmu_out_pbmt_io),
       .o_iss_out_fault(dmmu_out_fault),
       .o_iss_out_needs_sq(dmmu_out_needs_sq),
       .o_iss_out_is_sc(dmmu_out_is_sc),
@@ -5487,7 +5499,7 @@ module tomasulo_wrapper #(
         .o_write_data         (o_sq_mem_write_data),
         .o_write_byte_en      (o_sq_mem_write_byte_en),
         .o_write_size         (o_sq_mem_write_size),
-        .o_write_buffered     (o_sq_mem_write_buffered),
+        .o_write_buffered     (normal_write_buffered),
         .o_write_is_mmio      (o_sq_mem_write_is_mmio),
         .o_write_is_cached    (o_sq_mem_write_is_cached),
         .o_write_sc           (o_coherent_write_sc),
@@ -5540,7 +5552,7 @@ module tomasulo_wrapper #(
     assign o_sq_mem_write_data = sq_wr_data;
     assign o_sq_mem_write_byte_en = sq_wr_byte_en;
     assign o_sq_mem_write_size = sq_wr_size;
-    assign o_sq_mem_write_buffered = sq_wr_buffered;
+    assign normal_write_buffered = sq_wr_buffered;
     assign o_sq_mem_write_is_mmio = sq_wr_is_mmio;
     assign o_sq_mem_write_is_cached = sq_wr_is_cached;
     assign o_coherent_write_sc = sq_wr_sc;
@@ -5907,7 +5919,8 @@ module tomasulo_wrapper #(
   generate
     if (PERF_COUNTERS != 0) begin : gen_perf_counters
       tomasulo_perf_counters #(
-          .INT_RS_DEPTH(INT_RS_DEPTH)
+          .INT_RS_DEPTH(INT_RS_DEPTH),
+          .LocalResetCopy(1'b1)
       ) tomasulo_perf_counters_inst (
           .i_clk,
           .i_rst_n,

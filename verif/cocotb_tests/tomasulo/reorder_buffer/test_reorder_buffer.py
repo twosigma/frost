@@ -3601,7 +3601,7 @@ async def test_fence_i_waits_for_sq(dut: Any) -> None:
             break
     assert seen_flush, "fence_i_flush should pulse after FENCE.I commit"
 
-    # Pulse should be one cycle only  # type: ignore[unreachable]
+    # Pulse should be one cycle only
     await RisingEdge(dut_if.clock)
     assert not dut_if.fence_i_flush, "fence_i_flush should deassert after one cycle"
 

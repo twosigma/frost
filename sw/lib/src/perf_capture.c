@@ -29,7 +29,7 @@ __attribute__((noipa)) void pair_window_end(void)
     __asm__ volatile("" ::: "memory");
 }
 
-void capture_init(void)
+int capture_init(void)
 {
     csr_write_imm(0x320, 0);
     csr_write_imm(0x323, 3);
@@ -39,12 +39,16 @@ void capture_init(void)
     csr_write_imm(0x327, 7);
     csr_write_imm(0x328, 8);
     capture_counter_count = csr_read_imm(CSR_MPERFCOUNT);
-    if (capture_counter_count > CAPTURE_MAX_COUNTERS) {
-        uart_printf("<<FAIL>> counter count exceeds select space\n");
-        for (;;) {
-        }
+    _Static_assert(TOMASULO_PROFILE_COUNTER_COUNT <= CAPTURE_MAX_COUNTERS,
+                   "capture buffer too small");
+    if (capture_counter_count != TOMASULO_PROFILE_COUNTER_COUNT) {
+        uart_printf("<<FAIL>> expected %u counters, got %u\n",
+                    TOMASULO_PROFILE_COUNTER_COUNT,
+                    capture_counter_count);
+        return 0;
     }
     uart_printf("CAPTURE pc_count=%u framing=2\n", capture_counter_count);
+    return 1;
 }
 
 /* The legacy block has no preceding bank. Read it before the tight
@@ -120,11 +124,6 @@ void capture_quiesce(void)
      * Require unchanged outstanding-slot integrals across a quiet interval.
      * Include fills so a delayed fill cannot allocate a WB just after exit. */
     __asm__ volatile("fence rw,rw" ::: "memory");
-    if (capture_counter_count <= TOMASULO_PERF_L2_WB_VALID_CYCLES_SUM) {
-        uart_printf("<<FAIL>> memory-service counters required\n");
-        for (;;) {
-        }
-    }
     const unsigned selectors[] = {TOMASULO_PERF_L1D_MISS_CYCLES_SUM,
                                   TOMASULO_PERF_L2_MISS_CYCLES_SUM,
                                   TOMASULO_PERF_L2_WB_VALID_CYCLES_SUM};
@@ -181,12 +180,15 @@ void capture_print(const char *name, uint32_t bytes, uint32_t moved, const captu
 __attribute__((noipa)) uint64_t capture_read(volatile uint64_t *p, uint32_t words)
 {
     uint64_t a = 0, b = 0, c = 0, d = 0;
-    for (uint32_t i = 0; i < words; i += 4) {
+    uint32_t i = 0;
+    for (; words - i >= 4; i += 4) {
         a += p[i];
         b += p[i + 1];
         c += p[i + 2];
         d += p[i + 3];
     }
+    for (; i < words; ++i)
+        a += p[i];
     return a + b + c + d;
 }
 
@@ -195,36 +197,51 @@ __attribute__((noipa)) uint64_t capture_stride(volatile uint64_t *p,
                                                uint32_t stride)
 {
     uint64_t a = 0, b = 0, c = 0, d = 0;
-    unsigned step = stride / 8;
-    for (uint32_t i = 0; i < bytes / 8; i += 4 * step) {
+    if (!stride || ((bytes | stride) & 7)) {
+        uart_printf("<<FAIL>> stride and range must use whole dwords, stride must be positive\n");
+        return 0;
+    }
+    uint64_t step = stride / 8;
+    uint64_t i = 0;
+    for (; i + 3 * step < bytes / 8; i += 4 * step) {
         a += p[i];
         b += p[i + step];
         c += p[i + 2 * step];
         d += p[i + 3 * step];
     }
+    for (; i < bytes / 8; i += step)
+        a += p[i];
     return a + b + c + d;
 }
 
 __attribute__((noipa)) void
 capture_copy(volatile uint64_t *dst, volatile uint64_t *src, uint32_t words)
 {
-    for (uint32_t i = 0; i < words; i += 4) {
+    uint32_t i = 0;
+    for (; words - i >= 4; i += 4) {
         uint64_t a = src[i], b = src[i + 1], c = src[i + 2], d = src[i + 3];
         dst[i] = a;
         dst[i + 1] = b;
         dst[i + 2] = c;
         dst[i + 3] = d;
     }
+    for (; i < words; ++i)
+        dst[i] = src[i];
 }
 
 __attribute__((noipa)) void capture_write(volatile uint64_t *p, uint32_t words)
 {
-    for (uint32_t i = 0; i < words; i += 4) {
-        p[i] = i;
-        p[i + 1] = i;
-        p[i + 2] = i;
-        p[i + 3] = i;
+    uint32_t i = 0;
+    for (; words - i >= 4; i += 4) {
+        uint64_t value = (uintptr_t) &p[i];
+        p[i] = value;
+        p[i + 1] = value;
+        p[i + 2] = value;
+        p[i + 3] = value;
     }
+    uintptr_t tail = (uintptr_t) &p[i];
+    for (; i < words; ++i)
+        p[i] = tail;
 }
 
 __attribute__((noipa)) uint32_t capture_chase(volatile uint64_t *p, uint32_t words, uint32_t hops)
@@ -240,6 +257,10 @@ __attribute__((noipa)) uint32_t capture_chase(volatile uint64_t *p, uint32_t wor
 
 void capture_pattern(uintptr_t base, uint32_t bytes)
 {
+    if (bytes & 7) {
+        uart_printf("<<FAIL>> pattern requires whole dwords\n");
+        return;
+    }
     volatile uint64_t *p = (volatile uint64_t *) base;
     for (unsigned i = 0; i < bytes / 8; ++i)
         p[i] = (base + 8 * i) ^ CAPTURE_PATTERN;
@@ -247,9 +268,11 @@ void capture_pattern(uintptr_t base, uint32_t bytes)
 
 unsigned capture_check(uintptr_t dst, uintptr_t src, uint32_t bytes, unsigned copy)
 {
+    if (bytes & 7)
+        return 1;
     volatile uint64_t *p = (volatile uint64_t *) dst;
     for (unsigned i = 0; i < bytes / 8; ++i) {
-        uint64_t expected = copy ? ((src + 8 * i) ^ CAPTURE_PATTERN) : (i & ~3u);
+        uint64_t expected = copy ? ((src + 8 * i) ^ CAPTURE_PATTERN) : dst + 8UL * (i & ~3u);
         if (p[i] != expected) {
             uart_printf("ERROR word=%u address=%lx expected=%lx actual=%lx\n",
                         i,
