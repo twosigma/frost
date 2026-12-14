@@ -208,7 +208,11 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
     await _reset(dut)
-    jtag = JtagDriver(dut, half_period=2)
+    # A short DDR profile can finish the single-field fault-only-first
+    # load in about 300 core cycles. Two 47-TCK scans at four core cycles
+    # per TCK would deliver haltreq after the following ebreak. Use the
+    # faster JTAG clock for this test, including the allhalted poll.
+    jtag = JtagDriver(dut, half_period=1)
     await jtag.reset()
     dm = DebugModule(Dtm(jtag, idle_cycles=0), cocotb.log)
     await dm.activate()
