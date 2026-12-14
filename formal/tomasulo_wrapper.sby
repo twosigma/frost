@@ -151,12 +151,12 @@ cover_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_env_
 cover_wakeup_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_w_* %d
 cover_fu_depth6: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_d6_fu_* %d
 bmc_depth6: select -assert-count 778 t:$check r:FLAVOR=assert %i
-bmc_depth6: select -assert-count 56 t:$check r:FLAVOR=assume %i
+bmc_depth6: select -assert-count 63 t:$check r:FLAVOR=assume %i
 bmc_wakeup_depth6: select -assert-count 44 t:$check r:FLAVOR=assert %i
-depth6_wakeup: select -assert-count 57 t:$check r:FLAVOR=assume %i
+depth6_wakeup: select -assert-count 64 t:$check r:FLAVOR=assume %i
 fp_repair_bmc_depth6: select -assert-count 814 t:$check r:FLAVOR=assert %i
-fp_repair_bmc_depth6: select -assert-count 62 t:$check r:FLAVOR=assume %i
-cover_depth6: select -assert-count 56 t:$check r:FLAVOR=assume %i
+fp_repair_bmc_depth6: select -assert-count 69 t:$check r:FLAVOR=assume %i
+cover_depth6: select -assert-count 63 t:$check r:FLAVOR=assume %i
 cover_depth6: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover_wakeup_depth6: select -assert-count 8 t:$check r:FLAVOR=cover %i
 cover_fu_depth6: select -assert-count 3 t:$check r:FLAVOR=cover %i
@@ -189,7 +189,7 @@ cover_common: select -assert-count 18 t:$check r:FLAVOR=cover %i
 cover_common: chformal -assert -remove
 # Remove output roots so only the unchanged goals and assumptions retain logic.
 # Flattening lets cleanup remove unused cones across module boundaries.
-cover_common: select -assert-count 56 t:$check r:FLAVOR=assume %i
+cover_common: select -assert-count 63 t:$check r:FLAVOR=assume %i
 cover_common: delete -output tomasulo_wrapper/w:o_*
 cover_common: setattr -mod -unset keep_hierarchy *
 cover_common: setattr -unset keep_hierarchy */c:*
@@ -198,7 +198,7 @@ cover_common: hierarchy -top tomasulo_wrapper
 cover_common: setattr -unset keep */w:* */c:*
 cover_common: opt_clean -purge
 cover_common: select -assert-count 18 t:$check r:FLAVOR=cover %i
-cover_common: select -assert-count 56 t:$check r:FLAVOR=assume %i
+cover_common: select -assert-count 63 t:$check r:FLAVOR=assume %i
 cover_common: select -assert-none t:$check r:FLAVOR=assert %i
 cover_common: select -assert-count 1 c:*c_b2b_admission_reopen
 cover: chformal -cover -remove c:*c_b2b_admission_reopen
@@ -206,7 +206,7 @@ cover: select -assert-count 17 t:$check r:FLAVOR=cover %i
 cover_b2b_reopen: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_b2b_admission_reopen %d
 cover_b2b_reopen: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_common: opt_clean -purge
-cover_common: select -assert-count 56 t:$check r:FLAVOR=assume %i
+cover_common: select -assert-count 63 t:$check r:FLAVOR=assume %i
 # Drop assertions before SBY formalff so the alu_issue tasks converge on the concrete wrapper; the bmc tasks prove them.
 alu_issue: chformal -assert -remove
 cover_alu_granted: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_port0_through_alu2_granted %d

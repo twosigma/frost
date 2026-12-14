@@ -44,6 +44,35 @@ always wins one of the two lanes outside a full flush, so the MEM adapter is
 never left holding a result when the next one arrives. See
 [tag reuse](../README.md#cdb-priority-and-tag-reuse) in the back-end overview.
 
+## How long can the oldest result wait?
+
+A continuously presented FP_ADD result at the ROB head can lose at most
+**15 consecutive clocks** without recovery. Each loss consumes two other
+completions. The head blocks retirement, so only the other 31 entries of the
+32-entry ROB can supply them, including instructions dispatched into initially
+free entries. Each allocation can win at most once. The core ties the test
+inputs low except for slot 6, whose vector completions also use ROB tags. The
+[wrapper's tag rule](../README.md#cdb-priority-and-tag-reuse) includes
+JALR links waiting in the ALU adapter.
+
+A younger branch can rewind the tail and recycle tags. Even with those
+rewinds, **240 lost clocks** is a conservative ceiling for a continuous
+request at the head:
+
+- Start with at most 31 other live instructions that have yet to win. Each
+  loss spends two of them. At most two can enter on that edge. On a partial
+  flush `reorder_buffer.alloc_gate` and `alloc_gate_2` admit none, so the
+  supply falls by at least two. At most 15 such flushes can occur during
+  consecutive losses.
+- Each rewind retains at least the head and the resolving younger branch.
+  It can reopen at most 30 slots. Thus there can be at most
+  `floor((31 + 15 * 30) / 2)` losses. A full flush cancels the request.
+
+This counts arbitration from presentation to grant. The registered broadcast
+follows one clock later. The unit test checks both a single ROB of distinct
+tags and a synthetic stream that reuses winning tags for 2,048 clocks.
+`cpu_cdb_progress` checks a head square root against real younger execution.
+
 ## Structure
 
 One balanced tree computes both winners at once. It merges the eight inputs in
