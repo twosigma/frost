@@ -22,10 +22,10 @@ transcripts live in tests/fixtures.
 
 Preflight tests use temporary export trees, a stub NFSv3 RPC server, and a
 stub cross compiler. The initramfs driver-version check uses stand-in
-``unmkinitramfs`` and ``modinfo`` executables on PATH (plus one integration
-test against the real tools when installed), and the debug_port stage uses
-canned OpenOCD transcripts, a stand-in OpenOCD executable, and OpenOCD Jim Tcl
-mocks. No board or NFS export is required.
+``unmkinitramfs`` and ``modinfo`` executables on PATH. The real-tool integration
+test requires both tools, and stand-ins also exercise its PATH prerequisite.
+The debug_port stage uses canned OpenOCD transcripts, a stand-in OpenOCD
+executable, and OpenOCD Jim Tcl mocks. No board or NFS export is required.
 """
 
 import dataclasses
@@ -3867,8 +3867,7 @@ def test_a_driver_source_without_a_version_is_an_env_fail(tmp_path: Path) -> Non
         hw.source_driver_version(tmp_path)
 
 
-def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -> None:
-    """Integration test using the host's real unmkinitramfs and modinfo when present."""
+def _require_real_initrd_tools() -> None:
     missing = [
         tool
         for tool in (hw.UNMKINITRAMFS_TOOL, hw.MODINFO_TOOL)
@@ -3876,6 +3875,35 @@ def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -
     ]
     if missing:
         pytest.skip(f"{', '.join(missing)} not installed on PATH")
+
+
+@pytest.mark.parametrize(
+    "missing_tool",
+    [None, "unmkinitramfs", "modinfo"],
+    ids=["both-present", "missing-unmkinitramfs", "missing-modinfo"],
+)
+def test_real_initramfs_tool_prerequisites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_tool: str | None
+) -> None:
+    """The integration test proceeds with both tools and names a missing one."""
+    _install_initrd_tools(
+        tmp_path,
+        monkeypatch,
+        unmk_present=missing_tool != "unmkinitramfs",
+        modinfo_present=missing_tool != "modinfo",
+    )
+    if missing_tool is None:
+        _require_real_initrd_tools()
+    else:
+        with pytest.raises(
+            pytest.skip.Exception, match=rf"^{missing_tool} not installed on PATH$"
+        ):
+            _require_real_initrd_tools()
+
+
+def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -> None:
+    """Check a matching, stale, and corrupt archive with the real tools on PATH."""
+    _require_real_initrd_tools()
 
     def tiny_elf(version: str, *, rodata: bytes = b"") -> bytes:
         # Minimal ELF64 relocatable object with .rodata, .modinfo, and a 64 KiB
