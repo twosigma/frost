@@ -16,8 +16,8 @@
 
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
-Tests report <<PASS>> or <<FAIL>> through UART; no signature comparison is
-needed. Makefile.bench stages local drivers for the warmup and result checks.
+ISA tests report the terminal TESTNUM and a UART verdict. The runner checks
+the pinned source inventory and the final case of each FP test. Makefile.bench stages local drivers for the warmup and result checks.
 Run in the frost image from the repository root, cleaning tests/ before
 each invocation:
 
@@ -34,8 +34,10 @@ each invocation:
 
 import argparse
 import os
+import re
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -72,7 +74,7 @@ ISA_TEST_SUITES = {
     "rv64uzbc": "RV64 Zbc Extension",
     "rv64mzicbo": "RV64 Zicboz (cbo.zero)",
     # rv64uzbkx: skipped, FROST does not implement Zbkx
-    # rv64uzfh: skipped, FROST does not implement Zfh
+    "rv64uzfh": "RV64 Zfhmin loads and stores (ldst.S only)",
 }
 
 # Memory configurations, passed to the riscv_tests Makefiles as MEM_CONFIG,
@@ -102,6 +104,7 @@ V_ENV_SUITES = frozenset(
         "rv64ua",
         "rv64uc",
         "rv64uf",
+        "rv64uzfh",
         "rv64ud",
         "rv64uzba",
         "rv64uzbb",
@@ -191,6 +194,7 @@ class TestResult:
     suite: str
     status: str  # "PASS", "FAIL", "SKIP"
     message: str = ""
+    body: str = ""
 
 
 def discover_isa_tests(
@@ -203,7 +207,9 @@ def discover_isa_tests(
     if env == "v" and suite not in V_ENV_SUITES:
         return []
 
-    tests = sorted(suite_dir.glob("*.S"))
+    # move.S requires FSGNJ.H and fcvt.S includes integer conversions.
+    # Only ldst.S uses just FLH and FSH from the scalar half subset.
+    tests = sorted(suite_dir.glob("ldst.S" if suite == "rv64uzfh" else "*.S"))
 
     skip_set = set(ISA_SKIP_TESTS.get(suite, set()))
     if mem_config == "bram":
@@ -232,8 +238,17 @@ def compile_isa_test(
     )
 
     rel_src = test_src.relative_to(RISCV_TESTS_APP_DIR)
+    flags = ["-DFROST_ISA_WITNESS"]
+    if test_src == ISA_DIR / "rv64mi/scall.S":
+        flags.append("-DFROST_CHECK_SCALL")
     result = subprocess.run(
-        ["make", f"TEST_SRC={rel_src}", f"MEM_CONFIG={mem_config}", f"ENV={env}"],
+        [
+            "make",
+            f"TEST_SRC={rel_src}",
+            f"MEM_CONFIG={mem_config}",
+            f"ENV={env}",
+            f"TEST_CFLAGS={' '.join(flags)}",
+        ],
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -398,6 +413,10 @@ def run_single_isa_test(
     """Build, simulate, and verify a single ISA test."""
     test_name = test_src.stem
 
+    if suite == "rv64uzfh" and test_name != "ldst":
+        return TestResult(
+            test_name, suite, "FAIL", "Outside the Zfhmin load/store subset"
+        )
     if not compile_isa_test(test_src, mem_config, env):
         # These tests fit both tiers; compilation failure must fail the run.
         return TestResult(test_name, suite, "FAIL", "Compilation failed")
@@ -416,6 +435,17 @@ def run_single_isa_test(
         return TestResult(test_name, suite, "FAIL", "Simulation timed out")
 
     status, message = check_pass_fail(result)
+    if status == "PASS":
+        output = (result.stdout or "") + (result.stderr or "")
+        match = re.search(r"#([0-9a-f]{8,16}) <<PASS>>", output)
+        if not match or "<<FAIL>>" in output:
+            return TestResult(test_name, suite, "FAIL", "Missing clean TESTNUM exit")
+        number = int(match[1], 16)
+        if not suite_guard.valid_testnum(f"{suite}/{test_name}.S", number):
+            return TestResult(
+                test_name, suite, "FAIL", f"Unexpected final TESTNUM={number}"
+            )
+        return TestResult(test_name, suite, "PASS", body=f"TESTNUM={number}")
     return TestResult(test_name, suite, status, message)
 
 
@@ -450,7 +480,7 @@ def run_single_benchmark(
 def _print_result(result: TestResult) -> None:
     """Print a single test result."""
     status_str = {"PASS": "PASS", "FAIL": "FAIL", "SKIP": "SKIP"}[result.status]
-    line = f"  {result.test_name:40s} {status_str}"
+    line = f"  {result.test_name:40s} {status_str} {result.body}"
     if result.message and result.status != "PASS":
         first_line = result.message.split("\n")[0]
         line += f"  ({first_line})"
@@ -536,9 +566,28 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
     if ISA_DIR.is_dir():
         inventories = [discover_isa_tests(suite, mem_config, env) for suite in selected]
         assert all(inventories)
+        suite_guard.check_pin(suite_guard.ISA, RISCV_TESTS_DIR)
+        if (mem_config, env) == ("ddr", "p"):
+            assert {
+                s.relative_to(ISA_DIR).as_posix() for s in ISA_DIR.glob("rv64*/*.S")
+            } == {c.source for c in suite_guard.inventory(suite_guard.ISA)}
+            assert discover_isa_tests("rv64uzfh", mem_config, env) == [
+                ISA_DIR / "rv64uzfh/ldst.S"
+            ]
+            assert set(suite_guard.last_testnums()) == {
+                p.relative_to(ISA_DIR).as_posix()
+                for suite in ("rv64uf", "rv64ud", "rv64uzfh")
+                for p in discover_isa_tests(suite, mem_config, env)
+            }
+        required = suite_guard.planned(suite_guard.ISA, mem_config, env, selected)
+        assert Counter(
+            src.relative_to(ISA_DIR).as_posix()
+            for files in inventories
+            for src in files
+        ) == Counter(c.source for c in required)
         assert (
             sum(map(len, inventories))
-            == {("bram", "p"): 176, ("ddr", "p"): 180, ("ddr", "v"): 157}[
+            == {("bram", "p"): 177, ("ddr", "p"): 181, ("ddr", "v"): 158}[
                 mem_config, env
             ]
         )
@@ -673,7 +722,14 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
         ),
     )
 
+    parser.add_argument(
+        "--outcomes",
+        type=Path,
+        help="Write JSONL and require exactly the pinned CI assignment",
+    )
     args = parser.parse_args()
+    if args.outcomes and not (args.suites or args.all):
+        parser.error("--outcomes requires an ISA suite selection")
     if args.parallel != 1:
         parser.error(PARALLEL_UNSAFE_MESSAGE)
     if args.env == "v" and args.mem_config != "ddr":
@@ -706,6 +762,9 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
 
         suite, test_name = parts
         test_path = ISA_DIR / suite / f"{test_name}.S"
+        if suite == "rv64uzfh" and test_name != "ldst":
+            print("Only rv64uzfh/ldst implements the Zfhmin subset")
+            return 1
         if not test_path.exists():
             print(f"Error: Test file not found: {test_path}")
             return 1
@@ -787,6 +846,37 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
             print(f"Error: no riscv-tests test ran for suite {suite}")
             return 1
         all_results.extend(results)
+
+    if args.outcomes or not any(r.status == "FAIL" for r in all_results):
+        pin = suite_guard.check_pin(suite_guard.ISA, RISCV_TESTS_DIR)
+        records = [
+            suite_guard.Outcome(
+                suite_guard.ISA,
+                pin,
+                r.suite,
+                f"{r.suite}/{r.test_name}.S",
+                args.env,
+                args.mem_config,
+                64,
+                0,
+                "",
+                f"self:isa/{r.suite}/{r.test_name}.S",
+                r.status,
+                r.body,
+                r.message,
+            )
+            for r in all_results
+        ]
+        if args.outcomes:
+            suite_guard.write_outcomes(args.outcomes, records)
+        try:
+            suite_guard.reconcile(
+                suite_guard.planned(suite_guard.ISA, args.mem_config, args.env, suites),
+                records,
+            )
+        except ValueError as mismatch:
+            print(mismatch)
+            return 1
 
     # Summary
     n_pass = sum(1 for r in all_results if r.status == "PASS")

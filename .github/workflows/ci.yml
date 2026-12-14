@@ -764,8 +764,9 @@ jobs:
       matrix:
         # Zcf is RV32-only; its C.FLW/C.FSW slots encode C.LD/C.SD on RV64.
         # Zifencei self-modifying code needs cached DDR. Low BRAM is Harvard:
-        # ordinary CPU stores update only the data copy. F and D run only in
-        # BRAM, split by --shard K/N. Only the first group collects coverage
+        # ordinary CPU stores update only the data copy. Flat F and D run in
+        # BRAM, split by --shard K/N. The b15 sample and Sv39 use DDR.
+        # Zfa_H enables Zvfh at VLEN 256. Only the first group collects coverage
         # (tests/README.md#coverage).
         # Ordered longest-first so the F/D shards start immediately.
         include:
@@ -778,6 +779,8 @@ jobs:
           - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0}
           - {extensions: F_Zfa D_Zfa Zfh, mem_config: bram, coverage: 0}
           - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0}
+          - {extensions: b15 vm_sv39, mem_config: ddr, coverage: 0}
+          - {extensions: Zfa_H, mem_config: ddr, coverage: 0}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:
@@ -821,8 +824,19 @@ jobs:
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_arch_compliance.py --extensions ${{ matrix.extensions }} \
+              --outcomes architecture.jsonl \
               --mem-config ${{ matrix.mem_config }} \
               ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
+
+      - name: Upload architecture outcomes
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: architecture-outcomes-${{ github.job }}-${{ strategy.job-index }}
+          path: architecture.jsonl
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && matrix.coverage == 1 }}
@@ -860,18 +874,18 @@ jobs:
       matrix:
         include:
           - label: all suites
-            suites: rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64uzbkb rv64mi rv64si rv64mzicbo
+            suites: rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64uzbkb rv64mi rv64si rv64mzicbo rv64uzfh
             mem_config: bram
             env: p
             coverage: 1
           - label: all suites
-            suites: rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64uzbkb rv64mi rv64si rv64mzicbo
+            suites: rv64ui rv64um rv64ua rv64uc rv64uf rv64ud rv64uzba rv64uzbb rv64uzbc rv64uzbs rv64uzbkb rv64mi rv64si rv64mzicbo rv64uzfh
             mem_config: ddr
             env: p
             coverage: 0
           - {suites: rv64ui rv64ud rv64uc, mem_config: ddr, env: v, coverage: 0}
           - {suites: rv64ua rv64uzbb, mem_config: ddr, env: v, coverage: 0}
-          - {suites: rv64uf rv64um rv64uzbc rv64uzbs rv64uzba rv64uzbkb, mem_config: ddr, env: v, coverage: 0}
+          - {suites: rv64uf rv64um rv64uzbc rv64uzbs rv64uzba rv64uzbkb rv64uzfh, mem_config: ddr, env: v, coverage: 0}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:
@@ -913,7 +927,18 @@ jobs:
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_riscv_tests.py --suites ${{ matrix.suites }} \
+              --outcomes architecture.jsonl \
               --mem-config ${{ matrix.mem_config }} --env ${{ matrix.env }}
+
+      - name: Upload architecture outcomes
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: architecture-outcomes-${{ github.job }}-${{ strategy.job-index }}
+          path: architecture.jsonl
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && matrix.coverage == 1 }}
@@ -1490,6 +1515,19 @@ jobs:
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
+
+      - name: Download architecture outcomes
+        if: needs.gate.outputs.full == 'true'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: architecture-outcomes-*
+          path: architecture-outcomes
+
+      - name: Reconcile architecture sources across all tiers
+        if: needs.gate.outputs.full == 'true'
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/suite_guard.py --reconcile architecture-outcomes
 
       # The pattern leaves out coverage-report, which a rerun of this job
       # would otherwise merge into its own inputs.

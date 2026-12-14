@@ -331,7 +331,8 @@
         "existing": [
           "verif/cocotb_tests/ex_stage/test_fp_engine.py",
           "verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py",
-          "verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py"
+          "verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py",
+          "tests/test_arch_compliance.py"
         ],
         "routes": [
           "T2"
@@ -994,7 +995,9 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/ex_stage/test_fp_engine.py"
+          "verif/cocotb_tests/ex_stage/test_fp_engine.py",
+          "tests/test_riscv_tests.py",
+          "tests/test_arch_compliance.py"
         ],
         "routes": [
           "T2"
@@ -1439,7 +1442,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/ex_stage/test_fp_engine.py",
-          "sw/apps/vec_fp_test/main.c"
+          "sw/apps/vec_fp_test/main.c",
+          "sw/apps/arch_test/local/Zfa_H/src/fli_h.S"
         ],
         "routes": [
           "T2"
@@ -1675,7 +1679,9 @@
           "sw/apps/itlb_test/main.c",
           "sw/apps/sum_toggle_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_errors.py",
-          "verif/cocotb_tests/mmu/test_l2tlb.py"
+          "verif/cocotb_tests/mmu/test_l2tlb.py",
+          "tests/test_arch_compliance.py",
+          "sw/apps/arch_test/target_reference.py"
         ],
         "routes": [
           "T7"
@@ -4389,7 +4395,7 @@
         "T9",
         "T10"
       ],
-      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, large/nested FP omissions and address-dependent Zcmop signatures. Vector references use VLEN=128, not the target VLEN=256."
+      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, limited nested FP sampling and large FP exclusions in CI. Zcmop signatures depend on link addresses. Vector references use VLEN=128, not the target VLEN=256."
     },
     {
       "id": "legal-nondeterminism",

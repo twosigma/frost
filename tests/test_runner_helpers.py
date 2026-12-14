@@ -196,6 +196,9 @@ def test_arch_checks_the_signature_the_bench_read(
     )
     monkeypatch.setattr(test_arch_compliance, "SIGNATURE_FILE", signature_file)
     monkeypatch.setattr(
+        test_arch_compliance, "initial_signature", lambda _: ["deadbeef"]
+    )
+    monkeypatch.setattr(
         test_arch_compliance, "compile_test", lambda *_, **__: (True, "")
     )
 
@@ -339,7 +342,7 @@ def test_arch_reference_paths_keep_the_suite() -> None:
         (src / "fadd_b1-01.S", refs / "fadd_b1-01.reference_output"),
         (
             src / "fmadd_b15" / "fmadd_b15-001.S",
-            refs / "fmadd_b15-001.reference_output",
+            refs / "fmadd_b15" / "fmadd_b15-001.reference_output",
         ),
     ):
         assert test_arch_compliance.get_reference_path(test) == reference

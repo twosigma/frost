@@ -134,8 +134,34 @@
     li a0, 1;                                                                                      \
     slli a0, a0, 31;                                                                               \
     bgez a0, 1f;                                                                                   \
-    RVTEST_PASS;                                                                                   \
+    j _frost_uart_fail;                                                                            \
     1:
+
+// In the M-mode scall test the first ECALL is the instruction under test.
+// Only its own handler can check the cause and EPC before branching to pass.
+#ifdef FROST_CHECK_SCALL
+#define FROST_SCALL_TRAP \
+    csrr t6, mepc; \
+    la t5, do_scall; \
+    beq t6, t5, mtvec_handler
+#else
+#define FROST_SCALL_TRAP
+#endif
+
+// The ISA runner requires the last TESTNUM before RVTEST_PASS overwrites it.
+// Other users of this header (including generated vector programs) keep
+// their original UART protocol.
+#ifdef FROST_ISA_WITNESS
+#define FROST_SAVE_TESTNUM mv a6, TESTNUM
+#define FROST_REPORT_TESTNUM \
+    li t6, 93; \
+    bne a7, t6, _frost_uart_fail; \
+    mv t2, a6; \
+    jal _frost_print_num
+#else
+#define FROST_SAVE_TESTNUM
+#define FROST_REPORT_TESTNUM
+#endif
 
 #define EXTRA_TVEC_USER
 #define EXTRA_TVEC_MACHINE
@@ -167,8 +193,8 @@
 // RVTEST_CODE_BEGIN
 //
 // Provides _start, trap vector, and reset vector.
-// The trap handler catches ecall (from RVTEST_PASS/FAIL) and routes to
-// _frost_uart_pass or _frost_uart_fail based on a0.
+// Route the tested ECALL to its own handler and result ECALLs to the UART.
+// The ISA runner also verifies a7 on success and records the saved TESTNUM.
 // For all other traps, jumps to mtvec_handler if defined, else fails.
 //-----------------------------------------------------------------------
 
@@ -206,12 +232,14 @@
     ori TESTNUM, TESTNUM, 1337;                                                                    \
     j _frost_uart_fail;                                                                            \
     _frost_ecall_handler:                                                                          \
+    FROST_SCALL_TRAP;                                                                              \
     /* ecall from RVTEST_PASS sets a0=0; RVTEST_FAIL sets a0!=0 */                                 \
     beqz a0, _frost_uart_pass;                                                                     \
     j _frost_uart_fail;                                                                            \
                                                                                                    \
     _frost_uart_pass:                                                                              \
     FROST_DIRTY_ON_PASS;                                                                           \
+    FROST_REPORT_TESTNUM;                                                                          \
     li t0, 0x40000000;                                                                             \
     li t1, '<';                                                                                    \
     sb t1, 0(t0);                                                                                  \
@@ -235,11 +263,14 @@
     j _frost_pass_halt;                                                                            \
                                                                                                    \
     _frost_uart_fail:                                                                              \
+    mv t2, gp;                                                                                     \
+    jal _frost_print_num;                                                                          \
+    j _frost_print_failure;                                                                        \
+    _frost_print_num:                                                                              \
     li t0, 0x40000000;                                                                             \
     /* Print TESTNUM (gp) in hex first: the simulation harness stops at <<FAIL>> */                \
     li t1, '#';                                                                                    \
     sb t1, 0(t0);                                                                                  \
-    mv t2, gp;                                                                                     \
     li t3, 28;                                                                                     \
     _frost_fail_pre_hex:                                                                           \
     srl t4, t2, t3;                                                                                \
@@ -256,7 +287,8 @@
     bge t3, zero, _frost_fail_pre_hex;                                                             \
     li t1, ' ';                                                                                    \
     sb t1, 0(t0);                                                                                  \
-    /* Now print <<FAIL>> marker */                                                                \
+    ret;                                                                                           \
+    _frost_print_failure:                                                                          \
     li t1, '<';                                                                                    \
     sb t1, 0(t0);                                                                                  \
     li t1, '<';                                                                                    \
@@ -327,13 +359,14 @@
 //-----------------------------------------------------------------------
 // Pass/Fail Macro
 //
-// Same as upstream: ecall with a0=0 (pass) or a0=TESTNUM (fail), after
+// Exit by ecall with a0=0 (pass) or a0=TESTNUM (fail), after
 // RVTEST_FAIL sets TESTNUM to (TESTNUM << 1) | 1. The trap handler in
 // RVTEST_CODE_BEGIN turns the ecall into UART output.
 //-----------------------------------------------------------------------
 
 #define RVTEST_PASS                                                                                \
     fence;                                                                                         \
+    FROST_SAVE_TESTNUM;                                                                            \
     li TESTNUM, 1;                                                                                 \
     li a7, 93;                                                                                     \
     li a0, 0;                                                                                      \

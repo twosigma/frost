@@ -619,6 +619,7 @@ def test_current_workflow_script_discovery() -> None:
         "tests/random_start_sweep.py",
         "tests/rvv_ci.py",
         "tests/slang_frontend.py",
+        "tests/suite_guard.py",
         "tests/test_arch_compliance.py",
         "tests/test_native_sim.py",
         "tests/test_riscv_tests.py",

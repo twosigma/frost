@@ -25,6 +25,7 @@ from _pytest.mark.expression import Expression
 from ci_matrix import expand_matrix, workflow_jobs
 from ci_sim_models import group, settings
 from ci_verilator import job_matrix
+from suite_guard import X3_VECTOR_ARGS
 from test_run_cocotb import (
     DDR_TIER_EXCLUDE,
     REAL_PROGRAM_TEST_PARAMS,
@@ -148,6 +149,8 @@ def cocotb_jobs(
                 "FROST_RANDOM_START": "1",
                 "FROST_COVERAGE": str(row.get("coverage", 0)),
             }
+            if row.get("extensions") == "Zfa_H":
+                env["FROST_VERILATOR_EXTRA_ARGS"] = " ".join(X3_VECTOR_ARGS)
             yield job, str(index), [config_for(default, env)]
     for row in expand_matrix(jobs["test-testrig"]["strategy"]["matrix"]):
         env = {"FROST_RANDOM_START": "1", "FROST_COVERAGE": str(row["coverage"])}

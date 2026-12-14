@@ -16,7 +16,7 @@ regression run [natively](../fpga/README.md#hardware-regression) instead.
 | Runner | Checks |
 |--------|--------|
 | [`test_run_cocotb.py`](#test_run_cocotbpy) | Block benches, directed CPU tests, and applications in simulation |
-| [`test_arch_compliance.py`](#test_arch_compliancepy) | riscv-arch-test signatures against Spike references |
+| [`test_arch_compliance.py`](#test_arch_compliancepy) | Architecture signatures against Spike, Sail and X3 expectations |
 | [`test_riscv_tests.py`](#test_riscv_testspy) | riscv-tests ISA suites and benchmarks |
 | [`test_riscv_vector_tests.py`](#test_riscv_vector_testspy) | Generated, self-checking vector instruction tests (riscv-vector-tests) on Spike or the simulated core |
 | [`test_vector_reference.py`](#test_vector_referencepy) | The vector bring-up programs on Spike at three vector lengths |
@@ -1353,10 +1353,11 @@ point is marked `slow`:
 
 ### `test_arch_compliance.py`
 
-Runs the implemented parts of riscv-arch-test and compares each test's
-signature with a committed Spike reference under
-`sw/apps/arch_test/references/`, which mirrors the suite's directory layout
-(eight DDR-tier exceptions, described below, compare with Sail).
+Runs the selected riscv-arch-test programs and two local companions. Most
+signatures use a committed Spike reference under
+`sw/apps/arch_test/references/`, which mirrors the suite's directory layout.
+Eight DDR misalignment tests compare with Sail. The Sv39 and FLI.H tests use
+independent X3 expectations in `sw/apps/arch_test/target_reference.py`.
 At the end of a test, `RVMODEL_HALT` (`sw/apps/arch_test/model_test.h`)
 prints `<<PASS>>` over the UART, and the bench then reads the signature from
 the data copy of low BRAM. The `bram` and `icache` tiers keep the signature
@@ -1371,11 +1372,55 @@ The extensions are I, M, A, F, D, C, B (including Zbc), K (Zbkb), Zicond,
 Zifencei, privilege, D_Zcd, hints, CMO (`cbo.zero`), F_Zfa, D_Zfa, Zfh (Zfhmin
 subset), and Zimop; Zcf exists only on RV32. Most tests come from the suite's
 `rv64i_m` directory; F and D also run the RV64-compatible tests that the suite
-keeps under `rv32i_m/F` and `rv32i_m/D` (except the `*_b15` fused multiply-add
-sets in subdirectories, which together are too large to simulate), and Zfh runs
+keeps directly under `rv32i_m/F/src` and `rv32i_m/D/src`. Zfh runs
 its RV64-compatible tests from `rv32i_m/Zfh`. Every test runs with XLEN=64 and
-FLEN=64. The filters and
-exclusions in the runner define the exact set.
+FLEN=64. Three additional DDR selectors are described below.
+
+`tests/architecture_manifest.json` lists sources relative to the pinned
+`riscv-test-suite` and `isa` directories. A `local/` path is relative to
+`sw/apps/arch_test`. The inventory covers ACT's RV64 tree, all RV64-declaring
+programs under `rv32i_m`, the two local companions, and every riscv-tests
+RV64 ISA source. It records 2,817 ACT paths in two profiles and 197 ISA
+paths in three, including an explicit reason for every exclusion. The profile
+names combine the memory tier with the M-mode ACT harness or the p/v ISA
+environment. Expand the reviewed selections and exclusion reasons with
+`python3 tests/suite_guard.py --inventory expected.jsonl`. A reviewed BRAM overflow
+must reach the linker and report that specific skip. The CI jobs pass
+`--outcomes architecture.jsonl` to compare the executed files with their
+assigned profile and shard. The Coverage Report job checks the full union
+with `python3 tests/suite_guard.py --reconcile architecture-outcomes` after
+downloading the outcome artifacts into separate subdirectories. Missing,
+extra and duplicate records, wrong tiers or references, unexpected skips
+and absent body evidence fail the check. Each passing ACT signature must
+also differ from the initial data in its linked image.
+
+Run the three DDR selections in the image with the following commands.
+Each cocotb shortcut cleans the simulator build before starting the runner.
+
+```bash
+./scripts/frost.py cocotb arch_compliance --extensions b15 vm_sv39 --mem-config ddr --outcomes scalar.jsonl
+./scripts/frost.py cocotb arch_compliance --extensions Zfa_H --mem-config ddr --outcomes half.jsonl
+./scripts/frost.py run python3 sw/apps/arch_test/generate_references.py --extensions b15 --parallel 1
+./scripts/frost.py run pytest tests/test_suite_guard.py tests/test_arch_compliance.py tests/test_riscv_tests.py -m "not slow"
+```
+
+* `b15` discovers 200 single and 532 double programs in nested directories.
+  The DDR sample runs one entire file per operation and precision, including
+  zero, subnormal and large operands. The pinned files all use dynamic RNE.
+  A local companion adds signed zero, infinity, NaN, halfway, underflow and
+  overflow cases for both precisions under all five rounding modes. Spike
+  supplies the results and FCSR words. Reference paths retain the subdirectory.
+* `vm_sv39` runs 16 of the 36 programs. The target header in
+  `sw/apps/arch_test/sv39` maps code at its link address and uses the pinned
+  PTE flags, levels, loads, stores, jumps and CSR sequences. M records every
+  trap, including the return ECALLs. The checker verifies the cause, exact
+  fault PC, trap value, return address and signature data for S and U tests
+  of canonical addresses, invalid and non-leaf PTEs, reserved RWX, MPRV and
+  MXR, plus S-mode SUM, TVM and satp access. It uses X3's nine ASID bits.
+  Even files with zero `inst_` labels cost at least one unit when sharding.
+* `Zfa_H` enables V at VLEN 256. It checks all 32 NaN-boxed FLI.H constants,
+  flags, FS updates, VS Off, execution with a reserved rounding mode and
+  illegal traps for FS Off and a reserved encoding.
 
 ```bash
 ./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions I M A
@@ -1399,7 +1444,8 @@ you pass `--no-sim-filter`. `--test` runs any one test. If a test in the
 `--mem-config ddr` in a separate run. `--shard K/N` runs part K of N of each
 selected extension, with the parts balanced by case count. A selected test with no committed reference
 fails; `sw/apps/arch_test/generate_references.py`, run in the frost image,
-generates references with the pinned Spike.
+generates the Spike references. The two X3 oracles use the linked instruction
+addresses and independently specified results and trap streams.
 
 In the `ddr` tier the misaligned-access engine performs misaligned loads and
 stores, which the pinned Spike cannot model, while low BRAM still traps them.
@@ -1426,12 +1472,13 @@ suite skips cases whose AVL times SEW exceeds VLEN.
 
 CI skips Zifencei in BRAM, because ordinary stores cannot reach the separate
 instruction BRAM (the runner reports it as SKIP there, so `--all --mem-config
-bram` passes), and F and D in DDR, to save runner time; the BRAM jobs
-cover FPU conformance. The dependency job checks the exact extension and
+bram` passes), and the flat F and D groups in DDR to save runner time.
+The nested b15 sample runs in DDR. The dependency job checks the exact extension and
 shard assignments and the selected source union. A group fails if any
 requested, supported extension runs no tests. The reviewed exceptions are
 listed in `FD_LONG` (12 files) and `FD_BRAM_OVERFLOW` (14 files) in `test_arch_compliance.py`.
-Any other F or D linker overflow fails CI.
+The seven I cases `beq`, `bge`, `bgeu`, `blt`, `bltu`, `bne` and `jal` overflow
+BRAM and must pass in DDR. Any unlisted linker overflow fails CI.
 The F and D tests that do not fit low BRAM (the larger
 `*_b8` and `*_b9` arithmetic sets) and those above 5,000 cases (the `*_b1`
 fused multiply-adds and the `*_b11` adds and subtracts) therefore run only
@@ -1458,6 +1505,19 @@ Runs the self-checking riscv-tests ISA suites and benchmarks, which print
 `<<PASS>>` or `<<FAIL>>` over the UART. `--list` prints the suites and
 benchmarks, `--all` runs every ISA suite, and `--all-benchmarks` every
 benchmark.
+
+The ISA runner captures TESTNUM at the final pass ECALL and checks the
+terminal case number for each floating-point test. The paged environment
+fails an illegal FSSR instead of treating missing FP as success. In the M-mode
+`scall` test the ECALL at `do_scall` reaches the upstream cause and EPC checks
+before the separate result ECALL. The `rv64uzfh` selection is exactly
+`ldst.S` for FLH and FSH. Other files require full scalar half operations.
+Run it physically or under the Sv39 pager with
+
+```bash
+./scripts/frost.py cocotb riscv_tests --suites rv64uzfh --mem-config ddr --env p
+./scripts/frost.py cocotb riscv_tests --suites rv64uzfh --mem-config ddr --env v
+```
 
 Each simulation has a wall-clock limit that includes the model build: two
 hours for an ISA test, one hour for a benchmark and 220 minutes for `mm`. The
@@ -3829,7 +3889,7 @@ initramfs validation logic with fixtures.
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
-| Architecture compliance | BRAM and DDR, in groups of extensions ordered longest-first, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
+| Architecture compliance | BRAM and DDR, in groups of extensions ordered longest-first, including CMO's Zicboz `cbo.zero` case in both tiers; Zifencei, b15, Sv39 and FLI.H use DDR and the flat F and D groups share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | All 20 source and golden signature pairs in BRAM, DDR, and paged DDR |
 | Vector programs on Spike | In the fast Python job: the bring-up programs at three vector lengths, and a sample of riscv-vector-tests at VLEN 128 and 256 |

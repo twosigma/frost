@@ -16,7 +16,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -155,3 +157,293 @@ def test_populated_sibling_cannot_mask_missing_suite(
         monkeypatch, capsys, test_riscv_tests, "--benchmarks", "median", "spmv"
     )
     assert status == 1 and "spmv" in out
+
+
+@pytest.mark.parametrize(
+    ("suite", "sources", "profiles"),
+    [
+        (suite_guard.ACT, 2817, {"bram/m", "ddr/m"}),
+        (suite_guard.ISA, 197, {"bram/p", "ddr/p", "ddr/v"}),
+    ],
+)
+def test_pinned_profiles(suite: str, sources: int, profiles: set[str]) -> None:
+    """Account for each path in each profile even without either checkout."""
+    records = suite_guard.inventory(suite)
+    assert len({c.source for c in records}) == sources
+    assert len(records) == sources * len(profiles)
+    assert {f"{c.tier}/{c.environment}" for c in records} == profiles
+    assert all(c.reference for c in records if c.outcome != "EXCLUDED")
+    assert all(c.reason for c in records if c.outcome != "PASS")
+
+
+def test_pinned_union(tmp_path: Path) -> None:
+    """A missing environment cannot be supplied by another copy of a passing source."""
+    expected = [
+        c
+        for suite in (suite_guard.ACT, suite_guard.ISA)
+        for c in suite_guard.inventory(suite)
+        if c.outcome != "EXCLUDED"
+    ]
+    assert len(expected) == 671 + 350 + 26 + 177 + 181 + 158
+    rows = []
+    for case in expected:
+        if case.suite == suite_guard.ISA:
+            body = f"TESTNUM={suite_guard.last_testnums().get(case.source, 1)}"
+        else:
+            body = "changed=1/2" if case.outcome == "PASS" else ""
+        rows.append(replace(case, body=body))
+    paged = [c for c in rows if c.environment == "v"]
+    other = [c for c in rows if c.environment != "v"]
+    suite_guard.write_outcomes(tmp_path / "paged.jsonl", paged)
+    suite_guard.write_outcomes(tmp_path / "remaining.jsonl", other)
+    suite_guard.reconcile_directory(tmp_path)
+    suite_guard.write_outcomes(tmp_path / "paged.jsonl", paged[:-1])
+    with pytest.raises(ValueError, match="missing"):
+        suite_guard.reconcile_directory(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing sibling",
+        "unexpected skip",
+        "duplicate basename",
+        "disabled body",
+        "wrong reference",
+        "wrong width",
+        "wrong shard",
+    ],
+)
+def test_pinned_negative_controls(damage: str) -> None:
+    """Keep one good sibling on every negative path, including equal basenames."""
+    expected = [
+        c
+        for c in suite_guard.planned(
+            suite_guard.ISA, "ddr", "v", ["rv64uf", "rv64uzfh"]
+        )
+        if c.source.endswith("/ldst.S")
+    ]
+    assert {c.source for c in expected} == {"rv64uf/ldst.S", "rv64uzfh/ldst.S"}
+    rows = [replace(case, body="TESTNUM=3") for case in expected]
+    suite_guard.reconcile(expected, rows)
+    if damage == "missing sibling":
+        rows.pop()
+    elif damage == "unexpected skip":
+        rows[-1] = replace(rows[-1], outcome="SKIP", body="", reason="unsupported FP")
+    elif damage == "duplicate basename":
+        rows[-1] = rows[0]
+    elif damage == "disabled body":
+        rows[-1] = replace(rows[-1], body="TESTNUM=0")
+    elif damage == "wrong reference":
+        rows[-1] = replace(rows[-1], reference=rows[0].reference)
+    elif damage == "wrong width":
+        rows[-1] = replace(rows[-1], width=32)
+    else:
+        rows[-1] = replace(rows[-1], shard="2/3")
+    with pytest.raises(ValueError):
+        suite_guard.reconcile(expected, rows)
+
+
+def test_absent_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unreviewed nested files cannot borrow a sibling's reference."""
+    arch = test_arch_compliance
+    root = tmp_path / "suite"
+    monkeypatch.setattr(arch, "SUITE_ROOT", root)
+    monkeypatch.setattr(arch, "REFERENCES_DIR", tmp_path / "refs")
+    one, two = [
+        root / f"rv32i_m/F/src/{path}/same.S" for path in ("first_b15", "second_b15")
+    ]
+    reference = arch.get_reference_path(one)
+    reference.parent.mkdir(parents=True)
+    reference.write_text("00000001\n")
+    assert arch.get_reference_path(two) != reference
+    monkeypatch.setattr(
+        arch, "compile_test", lambda *_: pytest.fail("built an unchecked test")
+    )
+    result = arch.run_single_test(two, "b15")
+    assert result.status == "FAIL" and "No reference" in result.message
+
+
+def test_disabled_body_matches_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even matching signature files cannot certify a wholly disabled ACT body."""
+    arch = test_arch_compliance
+    monkeypatch.setattr(arch, "SUITE_ROOT", tmp_path)
+    monkeypatch.setattr(arch, "SIGNATURE_FILE", tmp_path / "signature")
+    monkeypatch.setattr(arch, "get_reference_path", lambda *_: tmp_path / "reference")
+    monkeypatch.setattr(arch, "compile_test", lambda *_: (True, ""))
+    monkeypatch.setattr(arch, "initial_signature", lambda *_: ["deadbeef"])
+    monkeypatch.setattr(
+        arch,
+        "run_simulation",
+        lambda **_: subprocess.CompletedProcess(["make"], 0, "<<PASS>>", ""),
+    )
+    for word, status in [("00000001", "PASS"), ("deadbeef", "FAIL")]:
+        for name in ("signature", "reference"):
+            (tmp_path / name).write_text(word + "\n")
+        result = arch.run_single_test(tmp_path / "rv64i_m/I/src/add-01.S", "I")
+        assert result.status == status
+        if status == "FAIL":
+            assert "unchanged" in result.message
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "<<PASS>>",
+        "#0000000000000000 <<PASS>>",
+        "#0000000000000002 <<PASS>>",
+        "<<FAIL>> #0000000000000003 <<PASS>>",
+    ],
+)
+def test_paged_fp_rejects_early_exit(
+    monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """A compatibility exit on FSSR or a truncated half body cannot count."""
+    isa = test_riscv_tests
+    monkeypatch.setattr(isa, "compile_isa_test", lambda *_: True)
+    monkeypatch.setattr(
+        isa,
+        "run_simulation",
+        lambda *_, **kw: subprocess.CompletedProcess(["make"], 0, output, ""),
+    )
+    src = isa.ISA_DIR / "rv64uzfh/ldst.S"
+    result = isa.run_single_isa_test(src, "rv64uzfh", "verilator", "ddr", "v")
+    assert result.status == "FAIL"
+
+
+def test_vm_trap_and_fli_signatures(tmp_path: Path) -> None:
+    """Pin a complete fault sequence independently of the oracle implementation."""
+    arch = test_arch_compliance
+    listing = tmp_path / "sw.S"
+    listing.write_text(
+        " 80000500: 00c7aa23 sw\n 80000508: 0147a703 lw\n 80000520: 000780e7 jalr\n 80000538: 00000073 ecall\n"
+    )
+    syms = {
+        "main": 0x80000450,
+        "machine_trap": 0x80000540,
+        "signature_x13_1": 8,
+        "mtrap_sigptr": 520,
+        "trap_log": 1040,
+    }
+    words = arch.target_reference.vm_signature(
+        "vm_nleaf_pte_level0_S_mode.S", syms, listing
+    )
+    expected = [
+        15,
+        0x80000500,
+        0x140000418,
+        0,
+        13,
+        0x80000508,
+        0x140000418,
+        0,
+        12,
+        0x140000404,
+        0x140000404,
+        0x80000524,
+        9,
+        0x80000538,
+        0,
+        0x80000524,
+    ]
+    offset = syms["trap_log"] // 4
+    assert words[offset : offset + 32] == arch.target_reference.hex_words(expected)
+    for index in (offset, offset + 2, offset + 4):
+        broken = words.copy()
+        broken[index] = "00000000"
+        assert not arch.compare_signatures(broken, words)[0]
+    fli = arch.target_reference.fli_h_signature(
+        {"fs_off": 0x80001008, "reserved": 0x80001010}
+    )
+    assert fli[0:4] == ["ffffbc00", "ffffffff", "000060b5", "00000000"]
+    assert fli[124:128] == ["ffff7e00", "ffffffff", "000060b5", "00000000"]
+    assert fli[-12:] == [
+        "00000002",
+        "00000000",
+        "80001008",
+        "00000000",
+        "f41005d3",
+        "00000000",
+        "00000002",
+        "00000000",
+        "80001010",
+        "00000000",
+        "f41015d3",
+        "00000000",
+    ]
+    broken = fli.copy()
+    broken[2] = "000040b5"
+    assert not arch.compare_signatures(broken, fli)[0]
+
+
+def test_paged_family_requires_every_body(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Ten passing siblings cannot hide one failed, skipped or absent FP body."""
+    isa = test_riscv_tests
+    cases = suite_guard.planned(suite_guard.ISA, "ddr", "v", ["rv64uf"])
+    assert len(cases) == 11
+    rows = [
+        isa.TestResult(
+            Path(c.source).stem,
+            c.family,
+            "PASS",
+            body=f"TESTNUM={suite_guard.last_testnums()[c.source]}",
+        )
+        for c in cases
+    ]
+    monkeypatch.setattr(isa, "ISA_DIR", tmp_path)
+    monkeypatch.setattr(isa, "BENCH_DIR", tmp_path)
+    monkeypatch.setattr(isa, "RISCV_TESTS_DIR", tmp_path)
+    (tmp_path / "env").mkdir()
+    (tmp_path / "env/encoding.h").touch()
+    monkeypatch.setattr(suite_guard, "check_pin", lambda *_: cases[0].pin)
+    monkeypatch.setattr(isa, "run_suite_tests", lambda *a, **kw: rows)
+    output = tmp_path / "actual.jsonl"
+    args = (
+        "--suites",
+        "rv64uf",
+        "--env",
+        "v",
+        "--mem-config",
+        "ddr",
+        "--outcomes",
+        str(output),
+    )
+    assert _run(monkeypatch, capsys, isa, *args)[0] == 0
+    assert len(output.read_text().splitlines()) == 11
+    rows[-1].body = "TESTNUM=0"
+    status, message = _run(monkeypatch, capsys, isa, *args)
+    assert status == 1 and "body evidence" in message
+    rows[-1].status = "SKIP"
+    rows[-1].body = ""
+    status, message = _run(monkeypatch, capsys, isa, *args)
+    assert status == 1 and "Unexpected outcome" in message
+    rows.pop()
+    status, message = _run(monkeypatch, capsys, isa, *args)
+    assert status == 1 and "missing" in message
+
+
+def test_half_load_store_allowlist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep arithmetic out of both suite discovery and direct ISA execution."""
+    isa = test_riscv_tests
+    monkeypatch.setattr(isa, "ISA_DIR", tmp_path)
+    directory = tmp_path / "rv64uzfh"
+    directory.mkdir()
+    for name in ("ldst.S", "move.S", "fcvt.S"):
+        (directory / name).touch()
+    monkeypatch.setattr(
+        isa, "compile_isa_test", lambda *_: pytest.fail("built full Zfh")
+    )
+    for env in ("p", "v"):
+        assert isa.discover_isa_tests("rv64uzfh", "ddr", env) == [directory / "ldst.S"]
+        result = isa.run_single_isa_test(
+            directory / "move.S", "rv64uzfh", "verilator", "ddr", env
+        )
+        assert result.status == "FAIL" and "Zfhmin" in result.message
