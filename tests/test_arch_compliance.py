@@ -14,12 +14,14 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run riscv-arch-test cases and compare their signatures with Spike references.
+"""Check architecture signatures against Spike, Sail and X3 expectations.
 
 The ISA runners share build directories, so clean tests/ before each run. From
 the repository root:
 
     ./scripts/frost.py run make -C tests clean
+    ./scripts/frost.py cocotb arch_compliance --extensions b15 vm_sv39 --mem-config ddr
+    ./scripts/frost.py cocotb arch_compliance --extensions Zfa_H --mem-config ddr
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --extensions I M
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --all
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
@@ -29,26 +31,48 @@ Every test runs on the RV64 core, including the F and D tests that RV32 and
 RV64 share, which the suite keeps under rv32i_m. The pytest entry point
 (TestArchCompliance) is marked slow and reads the memory tier from
 FROST_ARCH_MEM_CONFIG.
+
+The pinned CMO and A suites exercise cbo.zero and AMOs. For the separate
+cached DDR profile checks run ./scripts/frost.py cocotb rva23_cached_memory
+or append --testcase zic64b, ziccif, ziccrse, ziccamoa or za64rs to select
+one. These FROST companions do not contribute to ACT signature counts.
+
+The opt-in X3 DDR privilege companion uses the rva23_priv_test cocotb
+entry point documented in sw/apps/rva23_priv_test/README.md. Its Fast
+Python checks live here, outside ACT discovery and reference selection.
+
+The independent VM signature tests below check the profile selection and
+the low RAM oracle for separate DDR programs. They add no ACT references.
 """
 
 import argparse
+import importlib
+import json
 import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from coverage_report import record_run
+
 import suite_guard
-from test_run_cocotb import CocotbRunner, run_in_process_group
+from test_run_cocotb import TEST_REGISTRY, CocotbRunner, run_in_process_group
 
 # Directory layout
 TESTS_DIR = Path(__file__).parent.resolve()
 REPO_ROOT = TESTS_DIR.parent
 ARCH_TEST_APP_DIR = REPO_ROOT / "sw" / "apps" / "arch_test"
+sys.path.insert(0, str(ARCH_TEST_APP_DIR.parent))
+try:
+    from arch_test import arch_sources, target_reference
+finally:
+    sys.path.pop(0)
 ARCH_TEST_DIR = ARCH_TEST_APP_DIR / "riscv-arch-test"
 REFERENCES_DIR = ARCH_TEST_APP_DIR / "references"
 
@@ -58,7 +82,7 @@ SIGNATURE_FILE = TESTS_DIR / "arch_signature.txt"
 
 # rv32i_m holds F and D tests shared with RV64; rv64i_m holds RV64-only
 # tests. Select only RVTEST_ISA strings naming RV64 and .S files directly in
-# src/, excluding nested *_b15 sets. Keep this mapping aligned with
+# src/ for F and D. The nested sets have a dedicated b15 selector. Keep aligned with
 # EXTENSION_SUITES in sw/apps/arch_test/generate_references.py.
 DEFAULT_SUITES = ("rv64i_m",)
 EXTENSION_SUITES: dict[str, tuple[str, ...]] = {
@@ -78,7 +102,12 @@ VECTOR_EXTENSIONS = {"Zvk"}
 VECTOR_ARCH = "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvkt"
 
 # The suite's extension directories that FROST runs.
+DDR_ONLY = {"b15", "vm_sv39", "Zfa_H"}
+TARGET_REFERENCES = {"vm_sv39", "Zfa_H"}
 SUPPORTED_EXTENSIONS = [
+    "b15",
+    "vm_sv39",
+    "Zfa_H",
     "I",
     "M",
     "A",
@@ -112,15 +141,15 @@ SUPPORTED_EXTENSIONS = [
 # run. Extensions not listed are not filtered here.
 # K supplies Zbkb tests (pack/packh/packw/brev8; zip and unzip are RV32-only).
 # B supplies Zbc/Zbkc tests. Zbkx, AES, SHA, SM3, and SM4 are unsupported.
-# privilege: FROST implements M, S, and U modes but no hypervisor. The envcfg
-# tests are left out: they declare Ssdtso, which FROST does not implement.
+# privilege: All 21 RV64 sources at this pin match these prefixes. Keep
+# future cases with new privilege or extension requirements under review.
 # CMO supplies the Zicboz cbo.zero test.
 EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
     "K": {"pack", "packh", "packw", "brev8"},
     "privilege": {"ebreak", "ecall", "misalign"},
     "CMO": {"cbo.zero"},
     # Zfh supplies the Zfhmin tests (FLH/FSH, FMV.X.H/FMV.H.X, FCVT between H and
-    # S/D); FROST has no other Zfh instruction.
+    # S/D). Zfa_H checks FLI.H separately with Zvfh enabled.
     "Zfh": {
         "flh",
         "fsh",
@@ -177,6 +206,40 @@ CBO_BLOCK_BYTES = 64
 # (API) is given.
 SIM_MAX_TEST_CASES = 5000
 
+# Flat F/D use only BRAM in CI. Review changes to these local exceptions.
+# Exceed the 5,000-label simulation budget.
+FD_LONG = {
+    "rv32i_m/D/src/fadd.d_b11-01.S",
+    "rv32i_m/D/src/fmadd.d_b1-01.S",
+    "rv32i_m/D/src/fmsub.d_b1-01.S",
+    "rv32i_m/D/src/fnmadd.d_b1-01.S",
+    "rv32i_m/D/src/fnmsub.d_b1-01.S",
+    "rv32i_m/D/src/fssub.d_b11-01.S",
+    "rv32i_m/F/src/fadd_b11-01.S",
+    "rv32i_m/F/src/fmadd_b1-01.S",
+    "rv32i_m/F/src/fmsub_b1-01.S",
+    "rv32i_m/F/src/fnmadd_b1-01.S",
+    "rv32i_m/F/src/fnmsub_b1-01.S",
+    "rv32i_m/F/src/fsub_b11-01.S",
+}
+# Overflowed low BRAM when linking the pinned sources in the CI image.
+FD_BRAM_OVERFLOW = {
+    "rv32i_m/D/src/fdiv.d_b9-01.S",
+    "rv32i_m/D/src/fmadd.d_b8-01.S",
+    "rv32i_m/D/src/fmsub.d_b8-01.S",
+    "rv32i_m/D/src/fmul.d_b9-01.S",
+    "rv32i_m/D/src/fnmadd.d_b8-01.S",
+    "rv32i_m/D/src/fnmsub.d_b8-01.S",
+    "rv32i_m/F/src/fadd_b8-01.S",
+    "rv32i_m/F/src/fdiv_b8-01.S",
+    "rv32i_m/F/src/fmadd_b8-01.S",
+    "rv32i_m/F/src/fmsub_b8-01.S",
+    "rv32i_m/F/src/fmul_b8-01.S",
+    "rv32i_m/F/src/fnmadd_b8-01.S",
+    "rv32i_m/F/src/fnmsub_b8-01.S",
+    "rv32i_m/F/src/fsub_b8-01.S",
+}
+
 # Per-test simulation timeout in seconds; FROST_ARCH_SIM_TIMEOUT_SEC overrides it.
 # This and the cycle budget in run_simulation cover the largest tests, the
 # fused multiply-add *_b1 sets that --no-sim-filter adds, in the ddr tier.
@@ -191,9 +254,9 @@ ARCH_SIM_TIMEOUT_SEC = int(os.environ.get("FROST_ARCH_SIM_TIMEOUT_SEC", "3600"))
 MEM_CONFIGS = ("bram", "icache", "ddr")
 # Low BRAM is Harvard: outside Debug Mode, CPU stores reach only its data
 # copy, never the instruction copy that fetch reads (hw/rtl/README.md), so
-# self-modifying code cannot run there. These extensions run in the icache
-# and ddr tiers, where code lives in DDR.
-BRAM_UNSUPPORTED_EXTENSIONS = frozenset({"Zifencei"})
+# self-modifying Zifencei tests need icache or DDR. The three targeted DDR
+# selections also require their data in DDR.
+BRAM_UNSUPPORTED_EXTENSIONS = frozenset({"Zifencei", *DDR_ONLY})
 DEFAULT_MEM_CONFIG = "ddr"
 PARALLEL_UNSAFE_MESSAGE = (
     "parallel execution is disabled: workers share application outputs, memory-image "
@@ -211,6 +274,8 @@ class TestResult:
     extension: str
     status: str  # "PASS", "FAIL", "SKIP"
     message: str = ""
+    body: str = ""
+    reference: str = ""
 
 
 def _count_test_cases(test_src: Path) -> int:
@@ -232,18 +297,25 @@ def declares_rv64(test_src: Path) -> bool:
 def discover_tests(extension: str, include_all: bool = False) -> list[Path]:
     """Find the RV64 .S test files for an extension.
 
-    Tests come from the extension's EXTENSION_SUITES directories. If the
+    The DDR samples use reviewed source lists. Other tests come from the
+    extension's EXTENSION_SUITES directories. If the
     extension has a filter in EXTENSION_TEST_FILTERS, only tests whose
     filename (without numeric suffix) matches a filter prefix are returned.
 
     Unless include_all is True, tests with more than SIM_MAX_TEST_CASES cases
     are left out as too slow to simulate.
     """
+    if extension == "b15":
+        return arch_sources.b15_sample(SUITE_ROOT)
+    if extension == "Zfa_H":
+        return [arch_sources.FLI_H]
     tests: list[Path] = []
     for suite in EXTENSION_SUITES.get(extension, DEFAULT_SUITES):
         src_dir = SUITE_ROOT / suite / extension / "src"
         if src_dir.is_dir():
             tests.extend(t for t in sorted(src_dir.glob("*.S")) if declares_rv64(t))
+    if extension == "vm_sv39":
+        return [t for t in tests if t.name in target_reference.VM_SOURCES]
     allowed_prefixes = EXTENSION_TEST_FILTERS.get(extension)
     if allowed_prefixes is not None:
         tests = [
@@ -272,6 +344,11 @@ def discover_tests(extension: str, include_all: bool = False) -> list[Path]:
     return tests
 
 
+def shard_cost(source: Path) -> int:
+    """Every source pays startup cost, including all 36 label-free Sv39 files."""
+    return max(1, _count_test_cases(source))
+
+
 def select_shard(tests: list[Path], shard: int, shard_count: int) -> list[Path]:
     """Return shard number `shard` (1-based) of `shard_count`, balanced by case count.
 
@@ -282,7 +359,7 @@ def select_shard(tests: list[Path], shard: int, shard_count: int) -> list[Path]:
     loads = [0] * shard_count
     members: list[list[Path]] = [[] for _ in range(shard_count)]
     sized = sorted(
-        ((_count_test_cases(t), t) for t in tests),
+        ((shard_cost(t), t) for t in tests),
         key=lambda item: (-item[0], str(item[1])),
     )
     for cases, test in sized:
@@ -295,20 +372,21 @@ def select_shard(tests: list[Path], shard: int, shard_count: int) -> list[Path]:
 def get_reference_path(test_src: Path, mem_config: str = "bram") -> Path:
     """Return the reference signature path for a test source file.
 
-    References live under references/{suite}/{extension}/{test}.reference_output
+    Spike references live under references/{suite}/{extension}/[subdir/]{test}.reference_output
     and come from generate_references.py, run with the image's pinned Spike. The
     suite name comes from the test's own path. In the ddr tier, the
     DDR_MISALIGNED_TESTS use their Sail reference under references_ddr/.
     """
     # Path shape: .../riscv-test-suite/{SUITE}/{EXT}/src/[{subdir}/]{test}.S
-    rel = test_src.relative_to(SUITE_ROOT)
-    suite_name, ext_name = rel.parts[:2]
+    rel = arch_sources.relative_source(test_src, SUITE_ROOT)
+    if rel.parts[1] in TARGET_REFERENCES:
+        return ARCH_TEST_APP_DIR / "target_reference.py"
     root = (
         DDR_REFERENCES_DIR
         if mem_config == "ddr" and rel.as_posix() in DDR_MISALIGNED_TESTS
         else REFERENCES_DIR
     )
-    return root / suite_name / ext_name / f"{test_src.stem}.reference_output"
+    return root / arch_sources.reference_name(rel)
 
 
 def compile_test(
@@ -322,6 +400,7 @@ def compile_test(
     env = dict(os.environ)
     subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=ARCH_TEST_APP_DIR,
         capture_output=True,
         text=True,
@@ -331,6 +410,8 @@ def compile_test(
 
     rel_src = test_src.relative_to(ARCH_TEST_APP_DIR)
     arch = [f"ARCH={VECTOR_ARCH}"] if extension in VECTOR_EXTENSIONS else []
+    if extension == "vm_sv39":
+        arch.append("INCLUDES=-I. -Isv39")
     result = subprocess.run(
         ["make", f"TEST_SRC={rel_src}", f"MEM_CONFIG={mem_config}", *arch],
         cwd=ARCH_TEST_APP_DIR,
@@ -375,6 +456,7 @@ def signature_location(elf: Path) -> tuple[int, int]:
 
 def run_simulation(
     coverage_label: str = "arch_test",
+    vector_half: bool = False,
 ) -> subprocess.CompletedProcess[str] | None:
     """Simulate the compiled test; return the result, or None on timeout.
 
@@ -387,6 +469,7 @@ def run_simulation(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name=None,  # compile_test builds the image before this runs
+        verilator_extra_args=suite_guard.X3_VECTOR_ARGS if vector_half else (),
     )
     runner.coverage_label = coverage_label
 
@@ -414,7 +497,7 @@ def run_simulation(
         # different toplevel, cocotb installation, or FROST_VERILATOR_EXTRA_ARGS).
         needs_clean = runner._verilator_needs_rebuild(sim_build_dir)
         if needs_clean:
-            subprocess.run(["make", "clean"], check=False, env=env)
+            subprocess.run(["make", "clean"], check=True, env=env)
 
         for mem_name in ("sw.mem", "sw64.mem", "sw_ddr.mem"):
             mem_path = Path(mem_name)
@@ -428,6 +511,7 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
+        record_run(env)
         result = run_in_process_group(
             ["bash", "-c", cmd], env=env, timeout=ARCH_SIM_TIMEOUT_SEC
         )
@@ -500,11 +584,45 @@ def compare_signatures(actual: list[str], expected: list[str]) -> tuple[bool, st
     return False, "\n".join(diff_lines)
 
 
+def initial_signature(elf: Path) -> list[str]:
+    """Read the linked initial data, before either the test or its trap handler ran."""
+    symbols = elf_symbols(elf)
+    start, end = symbols["begin_signature"], symbols["end_signature"]
+    objdump = os.environ.get("RISCV_PREFIX", "riscv64-linux-") + "objdump"
+    output = subprocess.run(
+        [objdump, "-s", f"--start-address={start}", f"--stop-address={end}", str(elf)],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    words = []
+    for line in output.splitlines():
+        fields = line.split()
+        if fields and re.fullmatch("[0-9a-f]+", fields[0]):
+            for word in fields[1:5]:
+                if re.fullmatch("[0-9a-f]{8}", word):
+                    words.append(bytes.fromhex(word)[::-1].hex())
+    if len(words) * 4 != end - start:
+        raise ValueError("Could not recover the complete linked signature")
+    return words
+
+
 def run_single_test(
     test_src: Path, extension: str, mem_config: str = DEFAULT_MEM_CONFIG
 ) -> TestResult:
     """Build, simulate, and verify a single arch test in the given mem config."""
-    test_name = test_src.stem
+    test_name = (
+        arch_sources.relative_source(test_src, SUITE_ROOT).as_posix()
+        if (
+            test_src.is_relative_to(SUITE_ROOT)
+            or test_src.is_relative_to(ARCH_TEST_APP_DIR)
+        )
+        else test_src.name
+    )
+    if extension in DDR_ONLY and mem_config != "ddr":
+        return TestResult(test_name, extension, "SKIP", "DDR-only architecture sample")
+    if extension == "vm_sv39" and test_src.name not in target_reference.VM_SOURCES:
+        return TestResult(test_name, extension, "FAIL", "No reviewed Sv39 oracle")
 
     ref_path = get_reference_path(test_src, mem_config)
     if not ref_path.exists():
@@ -535,12 +653,26 @@ def run_single_test(
         if mem_config != "ddr" and (
             "will not fit in region" in compile_out or "overflowed by" in compile_out
         ):
+            if (
+                mem_config == "bram"
+                and extension in ("F", "D")
+                and (
+                    test_src.relative_to(SUITE_ROOT).as_posix() not in FD_BRAM_OVERFLOW
+                )
+            ):
+                return TestResult(
+                    test_name,
+                    extension,
+                    "FAIL",
+                    "Unexpected overflow in the only CI tier",
+                )
             return TestResult(
                 test_name,
                 extension,
                 "SKIP",
                 f"exceeds low-BRAM capacity ({mem_config}); run with --mem-config ddr",
             )
+        print(compile_out, flush=True)
         return TestResult(test_name, extension, "FAIL", "Compilation failed")
 
     # The CMO references assume a block-aligned begin_signature (see
@@ -555,7 +687,23 @@ def run_single_test(
                 f"begin_signature 0x{begin:x} is not {CBO_BLOCK_BYTES}-byte aligned",
             )
 
-    result = run_simulation(coverage_label=f"arch_{extension}_{test_name}")
+    if extension in TARGET_REFERENCES:
+        symbols = elf_symbols(ARCH_TEST_APP_DIR / "sw.elf")
+        expected_sig = (
+            target_reference.vm_signature(
+                test_src.name, symbols, ARCH_TEST_APP_DIR / "sw.S"
+            )
+            if extension == "vm_sv39"
+            else target_reference.fli_h_signature(symbols)
+        )
+    else:
+        expected_sig = load_reference(ref_path)
+    if not expected_sig:
+        return TestResult(test_name, extension, "FAIL", "Empty reference")
+    label = test_name.replace("/", "_")
+    result = run_simulation(
+        coverage_label=f"arch_{extension}_{label}", vector_half=extension == "Zfa_H"
+    )
     if result is None:
         return TestResult(
             test_name,
@@ -577,14 +725,13 @@ def run_single_test(
             f"Simulation error (exit code {result.returncode})",
         )
 
-    if "<<PASS>>" not in combined_output:
+    if "<<PASS>>" not in combined_output or "<<FAIL>>" in combined_output:
         return TestResult(test_name, extension, "FAIL", "No <<PASS>> marker in output")
 
     actual_signatures = read_signatures(SIGNATURE_FILE)
     if not actual_signatures:
         return TestResult(test_name, extension, "FAIL", "The bench read no signature")
 
-    expected_sig = load_reference(ref_path)
     for run, actual_sig in enumerate(actual_signatures, 1):
         if not actual_sig:
             return TestResult(
@@ -598,7 +745,17 @@ def run_single_test(
                 "FAIL",
                 f"Signature mismatch in run {run}:\n{diff_msg}",
             )
-    return TestResult(test_name, extension, "PASS")
+    initial = initial_signature(ARCH_TEST_APP_DIR / "sw.elf")
+    if len(initial) != len(expected_sig):
+        return TestResult(
+            test_name, extension, "FAIL", "Linked signature length mismatch"
+        )
+    changed = sum(a != b for a, b in zip(actual_signatures[0], initial, strict=True))
+    if not changed:
+        return TestResult(test_name, extension, "FAIL", "Body left signature unchanged")
+    return TestResult(
+        test_name, extension, "PASS", body=f"changed={changed}/{len(initial)}"
+    )
 
 
 def run_extension_tests(
@@ -619,7 +776,15 @@ def run_extension_tests(
         print(f"  No tests found for extension {extension}")
         return []
 
-    suites = ", ".join(EXTENSION_SUITES.get(extension, DEFAULT_SUITES))
+    suites = ", ".join(
+        sorted(
+            {
+                arch_sources.relative_source(t, SUITE_ROOT).parts[0]
+                for t in tests
+                if t.is_relative_to(SUITE_ROOT) or t.is_relative_to(ARCH_TEST_APP_DIR)
+            }
+        )
+    )
     shard_text = f", shard {shard[0]}/{shard[1]}" if shard is not None else ""
     print(
         f"\nExtension: {extension} ({len(tests)} tests{shard_text}, "
@@ -630,6 +795,9 @@ def run_extension_tests(
 
     for test_src in tests:
         result = run_single_test(test_src, extension, mem_config)
+        reference = get_reference_path(test_src, mem_config)
+        if reference.is_file() and reference.is_relative_to(ARCH_TEST_APP_DIR):
+            result.reference = suite_guard.reference_id(reference)
         results.append(result)
         _print_result(result)
 
@@ -643,7 +811,7 @@ def _print_result(result: TestResult) -> None:
         "FAIL": "FAIL",
         "SKIP": "SKIP",
     }[result.status]
-    line = f"  {result.test_name:40s} {status_str}"
+    line = f"  {result.test_name:40s} {status_str} {result.body}"
     if result.message and result.status != "PASS":
         first_line = result.message.split("\n")[0]
         line += f"  ({first_line})"
@@ -653,6 +821,263 @@ def _print_result(result: TestResult) -> None:
 # =============================================================================
 # Pytest Integration
 # =============================================================================
+
+
+def test_privilege_state_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Select the companion on the full X3 DUT, keeping the default app intact."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    import rva23
+    from cocotb_tests import priv_state
+    from test_software_debug_profiles import scratch_app
+
+    config = rva23.load_json(REPO_ROOT / rva23.TEST_CONFIG)
+    case = config["privilege_state_companion"]
+    assert case["test"] == "rva23_priv_test"
+    assert case["environment"]["FROST_PRIV_STATE"] == "1"
+    assert case["source"] == "sw/apps/rva23_priv_test/priv_state.c"
+    assert REPO_ROOT / case["checker"] == Path(priv_state.__file__)
+    manifest = rva23.load_json(REPO_ROOT / rva23.MANIFEST)
+    assert sorted(priv_state.X3_ARGS) == sorted(rva23.simulator_args(manifest))
+    entries = {entry["name"]: entry for entry in manifest["extensions"]}
+    for name in case["body_counts"]:
+        assert name not in SUPPORTED_EXTENSIONS
+        assert entries[name]["status"] == "implemented"
+        assert {case["source"], case["checker"]} <= set(
+            entries[name]["tests"]["existing"]
+        )
+
+    for key, value in case["environment"].items():
+        monkeypatch.setenv(key, value)
+    runner = CocotbRunner.for_test(case["test"])
+    try:
+        assert runner.hdl_toplevel_module == "frost"
+        assert runner.python_test_module == "cocotb_tests.test_real_program"
+        env = runner.setup_environment()
+        priv_state.check_profile(runner.app_name, env)
+        with pytest.raises(AssertionError, match="VLEN"):
+            priv_state.check_profile(
+                runner.app_name,
+                dict(
+                    env,
+                    FROST_VERILATOR_EXTRA_ARGS=env["FROST_VERILATOR_EXTRA_ARGS"]
+                    + " -GVLEN=128",
+                ),
+            )
+        with pytest.raises(AssertionError):
+            priv_state.check_profile(
+                runner.app_name, dict(env, FROST_COCOTB_MEM_CONFIG="bram")
+            )
+    finally:
+        runner.restore_environment()
+
+    # Reuse the same scratch directory to catch a stale image when returning
+    # from the opt-in build to the ordinary CI program.
+    app = scratch_app(tmp_path, case["test"])
+    for enabled in (True, False):
+        if not enabled:
+            monkeypatch.delenv("FROST_PRIV_STATE")
+        subprocess.run(
+            ["make", "-s", "MEM_CONFIG=ddr", "sw.elf"],
+            cwd=app,
+            check=True,
+            timeout=120,
+        )
+        symbols = elf_symbols(app / "sw.elf")
+        assert symbols["main"] >= 0x8000_0000
+        assert ("__wrap_main" in symbols) == enabled
+
+
+def test_privilege_state_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Require every body and reject plausible substitutions in each extension."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    import rva23
+    from cocotb_tests import priv_state
+
+    config = rva23.load_json(REPO_ROOT / rva23.TEST_CONFIG)
+    counts = config["privilege_state_companion"]["body_counts"]
+    assert counts == {
+        "Smstateen": 61,
+        "Ssstateen": 40,
+        "Smaia": 10,
+        "Ssaia": 10,
+        "Svbare": 2,
+    }
+    # Serialize a complete fixture in the same low-word-first order as the
+    # real-program bench. This exercises the checker without any submodules.
+    words = [priv_state.DWORDS, 0]
+    offsets = {}
+    for extension, body, fields in priv_state.records():
+        for field, value in fields.items():
+            offsets[extension, body, field] = len(words)
+            words.extend((value & 0xFFFF_FFFF, value >> 32))
+    assert priv_state.check_signature(words) == counts
+    for incomplete in ([], words[:-2], [0, *words[1:]], [*words, 0, 0]):
+        with pytest.raises(AssertionError):
+            priv_state.check_signature(incomplete)
+
+    for name, body, field, wrong in (
+        ("Smstateen", "S off senvcfg", "scause", 9),
+        ("Smstateen", "S revoked stopei", "post", 0),
+        ("Smstateen", "S CSRIND+IMSIC sireg EIE", "traps", 1),
+        ("Ssstateen", "SE1 S sstateen1", "mstateen", 0),
+        ("Ssstateen", "U sstateen3", "scause", 0),
+        ("Ssstateen", "all S sstateen0", "sstateen", 1),
+        ("Smaia", "equal threshold", "topei", 0x50005),
+        ("Smaia", "local mask", "traps", 1),
+        ("Smaia", "first claim", "claim", 0x290029),
+        ("Smaia", "second claim", "cause", 11),
+        ("Ssaia", "global mask", "traps", 1),
+        ("Ssaia", "first claim", "cause", (1 << 63) | 11),
+        ("Ssaia", "second claim", "claim", 0x70007),
+        ("Ssaia", "software clear", "eip", 1 << 53),
+        ("Svbare", "transition 0", "Bare load", 0x55550000),
+        ("Svbare", "transition 1", "Bare fetch", 0x52),
+        ("Svbare", "transition 1", "other frame", 0xAAAA0001),
+    ):
+        index = offsets[name, body, field]
+        corrupted = words.copy()
+        corrupted[index : index + 2] = [wrong & 0xFFFF_FFFF, wrong >> 32]
+        with pytest.raises(AssertionError, match=re.escape(f"{name} {body} {field}")):
+            priv_state.check_signature(corrupted)
+
+
+def test_vm_signature_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind both DDR entries and their nonempty cases to the X3 target."""
+    import importlib
+    from collections import Counter
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    target = importlib.import_module("rva23")
+    oracle = importlib.import_module("cocotb_tests.vm_signature")
+    manifest = target.load_json(REPO_ROOT / target.MANIFEST)
+    selection = target.load_json(REPO_ROOT / target.TEST_CONFIG)["vm_signature_tests"]
+    assert selection["tier"] == "ddr"
+    assert oracle.__file__ is not None
+    assert REPO_ROOT / selection["oracle"] == Path(oracle.__file__)
+    inventory = {item["name"]: item for item in manifest["extensions"]}
+    programs = selection["programs"]
+    assert [item["test"] for item in programs] == ["rv64ssvnapot_ddr", "vm_retry_test"]
+    counts: Counter[str] = Counter()
+    for item in programs:
+        config = TEST_REGISTRY[item["test"]]
+        env = dict(config.extra_env)
+        assert config.hdl_toplevel_module == "frost"
+        assert config.python_test_module == "cocotb_tests.test_real_program"
+        assert config.verilator_extra_args == (
+            *target.simulator_args(manifest),
+            "--assert",
+        )
+        assert env["FROST_COCOTB_MEM_CONFIG"] == selection["tier"]
+        assert env["FROST_VM_SIGNATURE"] == item["signature"]
+        assert (REPO_ROOT / item["source"]).parent == REPO_ROOT / "sw/apps" / str(
+            config.app_name
+        )
+        cases = oracle.expected(item["signature"])
+        assert all(cases.values())
+        bodies = Counter(
+            name.split()[0] for name in cases if not name.startswith("Profile ")
+        )
+        assert dict(bodies) == item["bodies"]
+        counts.update(bodies)
+        for extension in bodies:
+            assert inventory[extension]["status"] == "implemented"
+            existing = inventory[extension]["tests"]["existing"]
+            assert item["source"] in existing and selection["oracle"] in existing
+    assert dict(counts) == {
+        "Svnapot": 2,
+        "Svade": 10,
+        "Ssccptr": 3,
+        "Svinval": 8,
+        "Svvptc": 3,
+        "Svpbmt": 6,
+        "Ssnpm": 3,
+        "Supm": 4,
+    }
+
+
+def test_vm_companion_bodies(tmp_path: Path) -> None:
+    """Count lower-mode launches and check the actual fence and mask encodings."""
+    import shutil
+
+    if not shutil.which("riscv64-linux-as"):
+        pytest.skip("requires the image's RISC-V toolchain")
+    app = tmp_path / "apps/vm_retry_test"
+    app.mkdir(parents=True)
+    for name in ("Makefile", "main.S"):
+        shutil.copyfile(REPO_ROOT / "sw/apps/vm_retry_test" / name, app / name)
+    shutil.copytree(REPO_ROOT / "sw/common", tmp_path / "common")
+    subprocess.run(["make", "MEM_CONFIG=ddr", "sw.S"], cwd=app, check=True)
+    code = (app / "sw.S").read_text()
+    # Each mret in these straight-line regions starts one S or U body.
+    # The shared trap return and the MPRV accesses lie outside this count.
+    starts = {
+        "svade": 20,
+        "ssccptr": 3,
+        "svinval": 8,
+        "svvptc": 6,
+        "svpbmt": 19,
+        "ssnpm": 21,
+        "supm": 8,
+    }
+    sections = {}
+    for name, end in zip(starts, [*list(starts)[1:], "set_pmm"], strict=True):
+        part = code.split(f"<{name}>:")[1].split(f"<{end}>:")[0]
+        assert part.count("\tmret") == starts[name], name
+        sections[name] = part
+    # No translation fence or satp change may accidentally publish V inside
+    # the measured interval. Initial invalidations precede the first sample.
+    samples = sections["svvptc"].split("mcycle")
+    assert len(samples) == 7
+    for window in samples[1::2]:
+        assert "\tsd\t" in window and "\tmret" in window
+        assert not re.search(r"sfence|sinval|satp", window)
+    retry = code.split("<retry>:")[1].split("<trap>:")[0]
+    assert "\tmret" in retry and not re.search(r"sfence|sinval|satp", retry)
+    instructions = re.findall(r"^\s*[0-9a-f]+:\s+([0-9a-f]{8})\s", code, re.M)
+    invalidations = [
+        instructions[i + 1 : i + 3]
+        for i, bits in enumerate(instructions)
+        if bits == "18000073"
+    ]
+    assert invalidations == [
+        [word, "18100073"] for word in ("16000073", "16a00073", "160c0073", "16ac0073")
+    ]
+    assert re.findall(r"\t(v\S+)\t[^\n]*v0\.t", code) == [
+        "vlse64.v",
+        "vsse64.v",
+        "vloxei64.v",
+        "vsoxei64.v",
+    ]
+
+
+@pytest.mark.parametrize("program", ["retry", "napot"])
+def test_vm_signature_controls(monkeypatch: pytest.MonkeyPatch, program: str) -> None:
+    """A missing body, a corrupted field or an out-of-bound retry must fail."""
+    import importlib
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    oracle = importlib.import_module("cocotb_tests.vm_signature")
+    cases = oracle.expected(program)
+    words: list[int] = []
+    bad = []
+    for name, fields in cases.items():
+        for label, value in fields:
+            good = value.start if isinstance(value, range) else value
+            wrong = value.stop if isinstance(value, range) else good ^ 1
+            bad.append((len(words), wrong, name, label))
+            words.extend((good & 0xFFFFFFFF, good >> 32))
+    assert len(oracle.check(program, words)) == len(cases) > 0
+    with pytest.raises(AssertionError, match="words"):
+        oracle.check(program, words[2:])
+    for index, wrong, name, label in bad:
+        corrupt = words.copy()
+        corrupt[index : index + 2] = [wrong & 0xFFFFFFFF, wrong >> 32]
+        with pytest.raises(AssertionError, match=re.escape(f"{name} {label}")):
+            oracle.check(program, corrupt)
 
 
 def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -755,6 +1180,9 @@ def test_optional_vector_suite_matches_references() -> None:
     generator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(generator)
 
+    assert generator.discover_tests("b15") == discover_tests("b15")
+    for path in discover_tests("b15"):
+        assert generator.reference_path(path) == get_reference_path(path)
     assert VECTOR_EXTENSIONS == generator.VECTOR_EXTENSIONS
     assert VECTOR_ARCH == generator.FROST_VECTOR_MARCH
     assert EXTENSION_SUITES == generator.EXTENSION_SUITES
@@ -798,9 +1226,100 @@ def test_ddr_misaligned_references() -> None:
         assert ddr.read_text() != bram.read_text(), f"{rel}: Sail and Spike agree"
 
 
+def check_source_inventory() -> None:
+    """Audit the entire pinned discovery domain, including every exclusion."""
+    cases = suite_guard.inventory(suite_guard.ACT)
+    sources = set((SUITE_ROOT / "rv64i_m").glob("*/src/**/*.S"))
+    sources.update(
+        path
+        for path in (SUITE_ROOT / "rv32i_m").glob("*/src/**/*.S")
+        if declares_rv64(path)
+    )
+    sources.update((ARCH_TEST_APP_DIR / "local").glob("*/src/*.S"))
+    assert {
+        arch_sources.relative_source(p, SUITE_ROOT).as_posix() for p in sources
+    } == {c.source for c in cases}
+    nested = arch_sources.discover_b15(SUITE_ROOT)
+    assert Counter(p.relative_to(SUITE_ROOT).parts[1] for p in nested) == {
+        "F": 200,
+        "D": 532,
+    }
+    assert len({get_reference_path(p) for p in nested}) == 732
+    assert {p.relative_to(SUITE_ROOT).as_posix() for p in nested} == {
+        c.source
+        for c in cases
+        if c.family == "b15" and not c.source.startswith("local/")
+    }
+    vm = sorted((SUITE_ROOT / "rv64i_m/vm_sv39/src").glob("*.S"))
+    assert len(vm) == 36 and all(
+        _count_test_cases(p) == 0 and shard_cost(p) > 0 for p in vm
+    )
+    shards = [select_shard(vm, i, 3) for i in (1, 2, 3)]
+    assert [len(part) for part in shards] == [12, 12, 12]
+    assert Counter(p for part in shards for p in part) == Counter(vm)
+    assert Counter(
+        c.outcome for c in cases if c.family == "vm_sv39" and c.tier == "ddr"
+    ) == {
+        "PASS": 16,
+        "EXCLUDED": 20,
+    }
+
+
+def test_reviewed_b15_references() -> None:
+    """Verify the active FCSR records and the padding of the final short file."""
+    sample = discover_tests("b15")
+    assert len(sample) == 9
+    flags: dict[str, set[int]] = {"F": set(), "D": set()}
+    for path in sample:
+        if path == arch_sources.ROUNDING:
+            continue
+        words = load_reference(get_reference_path(path))
+        assert len(words) == 3076
+        assert words[:2] == words[-2:] == ["e7d4b281", "6f5ca309"]
+        count = 629 if path.name == "fnmsub.d_b15-133.S" else 768
+        active = words[2 : 2 + 4 * count]
+        assert words[2 + 4 * count : -2] == ["deadbeef"] * (4 * (768 - count))
+        assert active[3::4] == ["00000000"] * count
+        precision = path.relative_to(SUITE_ROOT).parts[1]
+        if precision == "F":
+            assert active[1::4] == ["ffffffff"] * count
+        flags[precision].update(int(word, 16) for word in active[2::4])
+        if path.is_file():
+            assert _count_test_cases(path) == count and declares_rv64(path)
+    assert flags == {"F": {0, 1, 5}, "D": {0, 1, 5}}
+
+
+def test_directed_fused_rounding() -> None:
+    """Review all 70 Spike pairs independently using exact binary endpoints."""
+    expected: list[int] = []
+    for width, frac in ((32, 23), (64, 52)):
+        sign = 1 << (width - 1)
+        inf = sign - (1 << frac)
+        nan = inf + (1 << (frac - 1))
+        one = (inf - (1 << frac)) // 2
+        box = (1 << 64) - (1 << width)
+        for case, flag in enumerate((1, 3, 5, 16, 0, 0, 0)):
+            for mode in range(5):
+                # Halfway above an even result rounds up only for RUP and RMM.
+                increment = int(mode in (3, 4))
+                bits = (
+                    one + increment,
+                    increment,
+                    inf - int(mode in (1, 2)),
+                    nan,
+                    sign | inf,
+                    nan,
+                    sign,
+                )[case]
+                expected.extend((box | bits, (mode << 5) | flag))
+    actual = load_reference(get_reference_path(arch_sources.ROUNDING))
+    assert actual == target_reference.hex_words(expected)
+
+
 @pytest.mark.parametrize(
     ("mem_config", "excluded"),
     (("bram", BRAM_UNSUPPORTED_EXTENSIONS), ("ddr", {"F", "D"})),
+    ids=["bram", "ddr"],
 )
 def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> None:
     """Every supported extension reaches CI in each applicable memory tier."""
@@ -808,13 +1327,210 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
 
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]["test-arch-compliance"]["strategy"]["matrix"]["include"]
-    selected = {
-        extension
+    selected = [
+        (extension, job.get("shard"))
         for job in jobs
         if job["mem_config"] == mem_config
         for extension in job["extensions"].split()
+    ]
+    extensions = set(SUPPORTED_EXTENSIONS) - excluded
+    assert Counter(selected) == Counter(
+        (ext, part)
+        for ext in extensions
+        for part in (("1/3", "2/3", "3/3") if ext in ("F", "D") else (None,))
+    )
+
+    # Fast Python can run without the submodule. The required dependency job
+    # checks its presence before invoking both parameters of this test.
+    if SUITE_ROOT.is_dir():
+        files = {ext: discover_tests(ext) for ext in extensions}
+        assert all(files.values())
+        assert (
+            sum(len(src) for ext, src in files.items() if ext not in DDR_ONLY)
+            == {"bram": 671, "ddr": 350}[mem_config]
+        )
+        if mem_config == "ddr":
+            check_source_inventory()
+            assert {ext: len(files[ext]) for ext in DDR_ONLY} == {
+                "b15": 9,
+                "vm_sv39": 16,
+                "Zfa_H": 1,
+            }
+        suite_guard.check_pin(suite_guard.ACT, ARCH_TEST_DIR)
+        for ext, part in selected:
+            actual = (
+                files[ext]
+                if part is None
+                else select_shard(files[ext], *map(int, part.split("/")))
+            )
+            required = suite_guard.planned(
+                suite_guard.ACT, mem_config, "m", [ext], part or ""
+            )
+            assert Counter(
+                arch_sources.relative_source(p, SUITE_ROOT).as_posix() for p in actual
+            ) == Counter(c.source for c in required)
+        for ext in extensions:
+            eligible = files[ext]
+            assigned = []
+            for name, shard in selected:
+                if name != ext:
+                    continue
+                if shard is None:
+                    assigned.extend(eligible)
+                else:
+                    index, total = map(int, shard.split("/"))
+                    members = select_shard(eligible, index, total)
+                    assert members
+                    assigned.extend(members)
+            assert Counter(assigned) == Counter(eligible)
+        if mem_config == "bram":
+            fd = {
+                path.relative_to(SUITE_ROOT).as_posix()
+                for ext in ("F", "D")
+                for path in files[ext]
+            }
+            unfiltered = {
+                path.relative_to(SUITE_ROOT).as_posix()
+                for ext in ("F", "D")
+                for path in discover_tests(ext, include_all=True)
+            }
+            assert unfiltered - fd == FD_LONG
+            assert FD_BRAM_OVERFLOW <= fd
+            assert (len(files["F"]), len(files["D"])) == (154, 168)
+
+
+@pytest.fixture
+def cached_memory(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Load the same scenario tables and reference checks used in simulation."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    return importlib.import_module("cocotb_tests.integration.rva23_memory")
+
+
+def test_cached_memory_selection(cached_memory: Any) -> None:
+    """Keep each opt-in case selectable with the X3 build and a nonempty matrix."""
+    targets = REPO_ROOT / "verif/targets"
+    profile = json.loads((targets / "rva23_non_h.json").read_text())
+    tests = json.loads((targets / "rva23_non_h_tests.json").read_text())
+    suite = tests["cached_memory_companion"]
+    assert suite["memory_config"] == "ddr"
+    assert suite["test"] == "rva23_cached_memory"
+    entry = TEST_REGISTRY[suite["test"]]
+    assert entry.hdl_toplevel_module == "cpu_top"
+    args = entry.verilator_extra_args
+    assert "--assert" in args and "-GENABLE_COHERENCE=1" in args
+    for field, option in (("parameters", "-G"), ("defines", "-D")):
+        for key, value in profile["build"][field].items():
+            assert f"{option}{key}={value}" in args
+    ddr = profile["memory"]["cached_ddr"]
+    assert cached_memory.BASE == ddr["base"]
+    assert cached_memory.END == ddr["base"] + ddr["size"]
+    bench = importlib.import_module(entry.python_test_module)
+    assert bench.__file__ is not None
+    assert Path(bench.__file__).resolve() == REPO_ROOT / suite["source"]
+    requirements = {e["name"]: e["tests"] for e in profile["extensions"]}
+    matrices = {
+        "Zic64b": (cached_memory.CBO_CASES, 16),
+        "Ziccif": (cached_memory.FETCH_OFFSETS, 4),
+        "Ziccrse": (cached_memory.LRSC_CASES, 16),
+        "Ziccamoa": (cached_memory.AMO_CASES, 144),
+        "Za64rs": (cached_memory.RESERVATIONS, 12),
     }
-    assert selected == set(SUPPORTED_EXTENSIONS) - excluded
+    assert suite["cases"].keys() == matrices.keys()
+    for extension, (rows, count) in matrices.items():
+        assert suite["source"] in requirements[extension]["existing"]
+        test = getattr(bench, extension.lower())
+        assert test.name == extension.lower() and test.module == bench.__name__
+        assert not test.skip and not test.expect_fail and not test.expect_error
+        assert (
+            len(set(rows))
+            == len(rows)
+            == suite["cases"][extension]["scenarios"]
+            == count
+        )
+
+
+@pytest.mark.parametrize("kind", ["zero", "clean", "flush", "inval"])
+def test_cached_block_controls(cached_memory: Any, kind: str) -> None:
+    """Corrupt each side of both boundaries and the internal sector split."""
+    ref = cached_memory
+    cpu, memory = bytearray(ref.DIRTY), bytearray(ref.COLD)
+    if kind == "zero":
+        cpu[64:128] = bytes(64)
+    elif kind == "inval":
+        cpu[64:128] = memory[64:128]
+    else:
+        memory[64:128] = cpu[64:128]
+    ref.check_block(kind, cpu, memory)
+    for image in (cpu, memory):
+        for index in (63, 64, 95, 96, 127, 128):
+            image[index] ^= 1
+            with pytest.raises(AssertionError):
+                ref.check_block(kind, cpu, memory)
+            image[index] ^= 1
+
+
+def test_cached_fetch_controls(cached_memory: Any) -> None:
+    """Detect both torn halfword combinations and a stale post-fence fetch."""
+    check = cached_memory.check_fetch
+    old, new = 0x13500513, 0x6CA4C593
+    check(old, old, 10, 0x135, None)
+    check(new, new, 11, 0x3DD, new)
+    for bad in (0x1350C593, 0x6CA40513):
+        with pytest.raises(AssertionError):
+            check(bad, bad, 10, 0x135, None)
+    with pytest.raises(AssertionError):
+        check(old, old, 10, 0x135, new)
+    with pytest.raises(AssertionError):
+        check(new, old, 11, 0x3DD, None)
+    with pytest.raises(AssertionError):
+        check(new, new, 10, 0x135, None)
+
+
+def test_cached_progress_controls(cached_memory: Any) -> None:
+    """Reject an uncontended pass, permanent failure, stale retry and late success."""
+    check = cached_memory.check_progress
+    check(4, 7, 9, [7, 9], [1, 0], 100, 10)
+    for lrs, scs, cycles, value in (
+        ([9], [0], 100, 10),
+        ([7, 9], [1, 1], 100, 10),
+        ([7, 7], [1, 0], 100, 10),
+        ([7, 9], [1, 0], 2001, 10),
+        ([7, 9], [1, 0], 100, 9),
+    ):
+        with pytest.raises(AssertionError):
+            check(4, 7, 9, lrs, scs, cycles, value)
+
+
+def test_cached_amo_controls(cached_memory: Any) -> None:
+    """Catch zero extension, a lost write, torn DMA and an inconsistent order."""
+    check = cached_memory.check_amo
+    initial, old, new = 0x80000001, 0xFFFFFFFF80000001, 0xF12DA29F
+    check("amoadd", 4, initial, old, new, new, initial)
+    check("amoadd", 4, initial, old, new, 0x9155673B, None)
+    for observed, installed, final, dma in (
+        (initial, new, new, new),
+        (old, initial, 0x9155673B, None),
+        (old, new, initial, new),
+        (old, new, new, 0x8000A29F),
+        (old, new, new, None),
+    ):
+        with pytest.raises(AssertionError):
+            check("amoadd", 4, initial, observed, installed, final, dma)
+
+
+def test_cached_reservation_controls(cached_memory: Any) -> None:
+    """An invalidation signal alone and a spurious loss must both fail."""
+    check = cached_memory.check_reservation
+    check(31, [True, False], [0])
+    check(32, [True, True], [])
+    check(64, [True, True], [])
+    with pytest.raises(AssertionError):
+        check(31, [True, True], [0])
+    with pytest.raises(AssertionError):
+        check(8, [True, False], [])
+    for offset in (32, 63, 64):
+        with pytest.raises(AssertionError):
+            check(offset, [True, False, True], [])
 
 
 @pytest.mark.cocotb
@@ -854,7 +1570,7 @@ class TestArchCompliance:
 def main() -> int:
     """Run the selected arch tests and return the exit status."""
     parser = argparse.ArgumentParser(
-        description="Run riscv-arch-test cases on FROST against Spike references",
+        description="Run architecture cases against their reviewed signature oracles",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""
 Examples:
@@ -912,7 +1628,16 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
         ),
     )
 
+    parser.add_argument(
+        "--outcomes",
+        type=Path,
+        help="Write JSONL and require exactly the pinned CI assignment",
+    )
     args = parser.parse_args()
+    if args.outcomes and (
+        not args.extensions or args.no_sim_filter or args.mem_config == "icache"
+    ):
+        parser.error("--outcomes requires a CI extension selection")
     if args.parallel != 1:
         parser.error(PARALLEL_UNSAFE_MESSAGE)
     shard = None
@@ -941,6 +1666,8 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
 
         parts = Path(args.test).parts
         ext = parts[1] if len(parts) > 1 else "unknown"
+        if len(parts) > 4 and parts[3].endswith("_b15"):
+            ext = "b15"
 
         print(
             f"=== RISC-V Architecture Test: {args.test} (mem-config={args.mem_config}) ==="
@@ -951,18 +1678,18 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
 
     # Multi-extension mode
     extensions = SUPPORTED_EXTENSIONS if args.all else args.extensions
+    if args.all and args.mem_config != "ddr":
+        extensions = [ext for ext in extensions if ext not in DDR_ONLY]
 
     for ext in extensions:
         ext_suites = EXTENSION_SUITES.get(ext, DEFAULT_SUITES)
-        if not any((SUITE_ROOT / suite / ext).is_dir() for suite in ext_suites):
-            print(f"Warning: Extension '{ext}' not found in test suite, skipping")
+        if ext not in DDR_ONLY and not any(
+            (SUITE_ROOT / suite / ext).is_dir() for suite in ext_suites
+        ):
+            print(f"Warning: Extension '{ext}' not found in test suite")
 
     print("=" * 60)
     print("RISC-V Architecture Test Results")
-    suites = sorted(
-        {s for ext in extensions for s in EXTENSION_SUITES.get(ext, DEFAULT_SUITES)}
-    )
-    print(f"Suites: {', '.join(suites)}")
     print(f"Extensions: {', '.join(extensions)}")
     print(f"Memory config: {args.mem_config}")
     print("=" * 60)
@@ -976,7 +1703,57 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
             mem_config=args.mem_config,
             shard=shard,
         )
+        if not any(r.status != "SKIP" for r in results) and not (
+            args.mem_config == "bram" and ext in BRAM_UNSUPPORTED_EXTENSIONS
+        ):
+            print(f"Error: no riscv-arch-test test ran for {ext} (shard={shard})")
+            return 1
         all_results.extend(results)
+
+    # Local --all, icache, over-budget and custom shard runs also accept
+    # programs outside CI. Strict artifact mode always requires the exact job.
+    ci_selection = (
+        not args.no_sim_filter
+        and not args.all
+        and args.mem_config != "icache"
+        and not any(r.status == "FAIL" for r in all_results)
+        and all(
+            suite_guard.planned(
+                suite_guard.ACT, args.mem_config, "m", [ext], args.shard or ""
+            )
+            for ext in extensions
+        )
+    )
+    if args.outcomes or ci_selection:
+        pin = suite_guard.check_pin(suite_guard.ACT, ARCH_TEST_DIR)
+        records = [
+            suite_guard.Outcome(
+                suite_guard.ACT,
+                pin,
+                r.extension,
+                r.test_name,
+                "m",
+                args.mem_config,
+                64,
+                256 if r.extension == "Zfa_H" else 0,
+                args.shard or "",
+                r.reference,
+                r.status,
+                r.body,
+                r.message,
+            )
+            for r in all_results
+        ]
+        if args.outcomes:
+            suite_guard.write_outcomes(args.outcomes, records)
+        required = suite_guard.planned(
+            suite_guard.ACT, args.mem_config, "m", extensions, args.shard or ""
+        )
+        try:
+            suite_guard.reconcile(required, records)
+        except ValueError as mismatch:
+            print(mismatch)
+            return 1
 
     # Summary
     n_pass = sum(1 for r in all_results if r.status == "PASS")

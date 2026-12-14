@@ -35,6 +35,9 @@
     "gitlink": "9c3efe3a3c7f7856443db07746fade4814d48a15",
     "memory_config": "ddr",
     "suites": [
+      "b15",
+      "vm_sv39",
+      "Zfa_H",
       "I",
       "M",
       "A",
@@ -55,7 +58,7 @@
       "Zimop"
     ],
     "include_large": true,
-    "nested_fp": "not discovered by the pinned runner",
+    "nested_fp": "732 b15 sources inventoried, eight full programs plus a directed rounding and flags companion selected by b15",
     "vector_reference_vlen": 128,
     "vector_target_usable": false,
     "assembler_subset_reason": "Keep per-test scalar assembly and link layout equal to committed signatures; enabling V in the DUT does not require vector instructions in each scalar test.",
@@ -119,6 +122,35 @@
     ]
   },
   "coverage_policy": "These commands run development subsets with production architectural parameters and PMAs. Injected fetch, emulated devices and pinned ACT coverage are explicitly incomplete; no command is a full conformance gate.",
+  "cached_memory_companion": {
+    "test": "rva23_cached_memory",
+    "source": "verif/cocotb_tests/integration/test_rva23_memory.py",
+    "memory_config": "ddr",
+    "selection": "./scripts/frost.py cocotb rva23_cached_memory runs all five tests. Append --testcase followed by the lowercase extension name to select one.",
+    "evidence": "Opt-in FROST cpu_top tests with the X3 architectural parameters, production fetch and PMAs, sparse AXI memory and coherent DMA. Counts are directed scenarios per test. These are separate from the pinned ACT and riscv-tests suites and the CI privilege matrix.",
+    "cases": {
+      "Zic64b": {
+        "scenarios": 16,
+        "expect": "ZERO, CLEAN, FLUSH and INVAL at bytes 0, 31, 32 and 63. Compare the whole block and two guard blocks through CPU loads, coherent DMA and AXI memory. Distinguish clean and invalidate probes on both sectors."
+      },
+      "Ziccif": {
+        "scenarios": 4,
+        "expect": "At offsets 0, 28, 32 and 60 race four aligned instruction replacements with I-cache refills. Check the fill, decoded word and retirement result, then require the published word after DMA completion and FENCE.I."
+      },
+      "Ziccrse": {
+        "scenarios": 16,
+        "expect": "Constrained LR.W/SC.W and LR.D/SC.D at the first and last operands and on both sides of a page, line and sector boundary. After a DMA invalidation require a failed attempt, a successful retry within 2000 cycles and the updated value."
+      },
+      "Ziccamoa": {
+        "scenarios": 144,
+        "expect": "Nine W/D AMOs in all four aq/rl combinations at both aperture ends. Race DMA with the AMO request and its tagged read response. Check retirement, the completed sector and both Sv39 aliases after a leaf remap. Require both writer orders per operation, width and address."
+      },
+      "Za64rs": {
+        "scenarios": 12,
+        "expect": "Observe the load queue reservation before and after one-byte DMA writes at offsets 0, 8, 31, 32, 63 and 64 for both LR sizes. Require cancellation only within the first 32-byte sector and retention across the 64-byte boundary."
+      }
+    }
+  },
   "directed_profile_tests": [
     {
       "test": "rva23_priv_test",
@@ -173,6 +205,73 @@
       ]
     }
   ],
+  "privilege_state_companion": {
+    "selection": "Opt-in FROST program before the original privilege cases. Outside ACT, riscv-tests and the directed CI qualification matrix.",
+    "test": "rva23_priv_test",
+    "environment": {
+      "FROST_PRIV_STATE": "1",
+      "FROST_COCOTB_MEM_CONFIG": "ddr",
+      "FROST_VERILATOR_EXTRA_ARGS": "-DFROST_DDR_CAPACITY_LOG2_BYTES=30 -GDDR_MODEL_BYTES=1073741824 -DFROST_WIDE_DDR_TEST"
+    },
+    "source": "sw/apps/rva23_priv_test/priv_state.c",
+    "checker": "verif/cocotb_tests/priv_state.py",
+    "body_counts": {
+      "Smstateen": 61,
+      "Ssstateen": 40,
+      "Smaia": 10,
+      "Ssaia": 10,
+      "Svbare": 2
+    },
+    "expected_outcomes": [
+      "Count one body per lower-mode CSR probe. Denials enter S with scause=2, the exact sepc, stval and SPP, preserve a0 and leave target state intact. The following ECALL enters M at the next instruction with cause 8 or 9.",
+      "M WARL masks are 0xdc00000000000000 and 0x8000000000000000. Each SE bit grants only its matching zero-only S CSR. ENVCFG, CSRIND, AIA and IMSIC gate direct and selected accesses.",
+      "Count ten settled samples per file. Two external traps per level claim IDs 5 then 41 in M and 7 then 53 in S. Require interrupt causes 11 and 9, exact pending and enable bits, threshold and mask effects, and no trap during a masked indirect clear.",
+      "Count two S-mode transitions. Sv39 fetch tag 0x52 becomes 0x31 immediately in Bare. Loads and stores at the same numeric address distinguish the two physical frames on both iterations."
+    ]
+  },
+  "vm_signature_tests": {
+    "tier": "ddr",
+    "selection": "Run ./scripts/frost.py cocotb <test> for each entry. Both use the X3 simulator settings above and check low RAM through the real-program bench. These are additional CLI tests outside the directed qualification matrix.",
+    "oracle": "verif/cocotb_tests/vm_signature.py",
+    "programs": [
+      {
+        "test": "rv64ssvnapot_ddr",
+        "signature": "napot",
+        "source": "sw/apps/riscv_tests/napot_ddr.S",
+        "upstream": "sw/apps/riscv_tests/riscv-tests/isa/rv64ssvnapot/napot.S",
+        "gitlink": "f443f4486085132552c9b43527fb0be5efa3cc0c",
+        "env": "p",
+        "bodies": {
+          "Svnapot": 2
+        },
+        "evidence": "Adapted riscv-tests store of 42 at +0x1010 with a zero guard at +0x8010. FROST requires success and adds an invalid-N store page fault at the same VA with unchanged physical words."
+      },
+      {
+        "test": "vm_retry_test",
+        "signature": "retry",
+        "source": "sw/apps/vm_retry_test/main.S",
+        "bodies": {
+          "Svade": 10,
+          "Ssccptr": 3,
+          "Svinval": 8,
+          "Svvptc": 3,
+          "Svpbmt": 6,
+          "Ssnpm": 3,
+          "Supm": 4
+        },
+        "evidence": "FROST companions. Each fault checks privilege, PC, cause and fault address. The vector probes run in U mode without a guest OS.",
+        "checks": [
+          "S and U A-clear fetches and loads and A-clear, D-clear and both-clear stores preserve PTE and data until software repairs the leaf, fences and retries.",
+          "Cached leaf, middle and root edits replace both data and instruction tags after SFENCE.VMA. A warm DTLB hit and a new walk distinguish publication from readback.",
+          "Four VA/ASID scopes compare SFENCE.VMA and ordered SINVAL.VMA, including FROST retention of unrelated pages, a global entry and a second ASID.",
+          "Invalid-to-valid fetch, load and store retries without invalidation allow one additional page fault and 10000 cycles from publication through return. These are local regression bounds.",
+          "Cached, NC and IO aliases use fence/flush/fence. LR and AMO distinguish cacheability. Reserved and disabled PBMT faults preserve data and neighboring sentinels.",
+          "PMLEN 0/7/16 distinguish genuine S, MPRV S/U and U accesses. MXR disables masking.",
+          "PMLEN 16 masked strided and ordered indexed loads and stores fault at element 2. Restart preserves a changed prefix and skips the unmapped masked element."
+        ]
+      }
+    ]
+  },
   "counter_trap_companion": {
     "test": "rva23_priv_test",
     "environment": {
