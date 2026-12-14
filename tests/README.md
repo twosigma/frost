@@ -463,7 +463,11 @@ and fatal acquisition errors. Stream cases witness registered LR/AMO cancellatio
 at hint acceptance, complete atomic drain through U, and check used or empty
 read opportunities between grants. Held probe replies preserve unused credit.
 The composed stream bench checks reservation suppression when a cut overtakes
-an attached LR response. The `coherent_cut` bench delays old load responses
+an attached LR response. Both the stream and hit-path benches track each load
+through its CDB packet and both retirement lanes. A replay must trap at the
+load PC without retiring and read fresh bytes on reissue.
+The `coherent_cut` bench returns distinct beats to accepted slots in reverse
+order on consecutive edges, including killed loads. It delays old load responses
 across acceptance, acknowledgement and installation of partial stores, then
 checks that a subsequent load cannot use their stale data from L0.
 `hitpath_probe_order` sweeps an invalidating probe across a younger load's

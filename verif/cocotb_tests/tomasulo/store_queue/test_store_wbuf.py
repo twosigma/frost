@@ -420,8 +420,8 @@ async def run_stream(
             assert empty and not writes
             stats["sc" if serial.sc else "mmio" if serial.is_mmio else "uncached"] += 1
         if expected:
-            actual = Write(
-                *(int(getattr(dut, "o_write_" + k).value) for k in Write._fields)
+            actual = Write._make(
+                int(getattr(dut, "o_write_" + k).value) for k in Write._fields
             )
             active = sum(255 << (8 * i) for i in range(8) if expected.byte_en >> i & 1)
             if owner:

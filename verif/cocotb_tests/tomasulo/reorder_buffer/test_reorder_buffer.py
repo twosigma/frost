@@ -4378,7 +4378,7 @@ async def test_serializer_edge_decision(dut: Any) -> None:
 
     operands = ReorderBufferModel(sfence_operands=True)
     operands.allocate(AllocationRequest(is_fence_i=True, is_sfence_vma=True))
-    assert operands.advance() is None and not operands.sfence_window
+    assert operands.advance() is None and not bool(operands.sfence_window)
     operands.head_entry.sfence_ready = True
     assert operands.advance() is None and operands.sfence_window
     assert operands.can_commit() and operands.commit().is_sfence_vma
