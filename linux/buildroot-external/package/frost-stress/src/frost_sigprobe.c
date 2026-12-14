@@ -15,10 +15,13 @@
  */
 
 /*
- * Exercise signal returns through the vDSO sigreturn trampoline. Fork each
- * variant so crashes can be reported without ending the probe:
+ * Exercise signal returns through the vDSO sigreturn trampoline. Each
+ * variant runs in its own child process and produces one result record.
  *
- *   FROST_SIGPROBE v<n> <name>: ok | signal <k> | exit <k>
+ *   FROST_SIGPROBE v<n> <name>: ok | signal <k> | exit <k> | <error>
+ *
+ * "FROST_SIGPROBE: done" marks the end of the run. The process exits
+ * unsuccessfully if any selected variant failed.
  *
  * In v1 and v3-v5 the child can exit while the parent is still inside musl's
  * post-fork signal unblock, before any user-mode store to the parent's
@@ -43,6 +46,7 @@
  *   v10 v9 with the alternate stack touched first
  */
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,6 +89,15 @@ static int child_exec_true(void)
     _exit(127);
 }
 
+static pid_t wait_for_child(pid_t child, int *status)
+{
+    pid_t result;
+    do {
+        result = waitpid(child, status, 0);
+    } while (result < 0 && errno == EINTR);
+    return result;
+}
+
 /* Fork a child, wait for it in waitpid while SIGCHLD's handler runs. */
 static int one_round(int (*child_fn)(void))
 {
@@ -93,11 +106,10 @@ static int one_round(int (*child_fn)(void))
     if (pid < 0)
         return 10;
     if (pid == 0)
-        child_fn();
+        _exit(child_fn());
     g_got = 0;
-    while (waitpid(pid, &status, 0) < 0) {
-        /* Retry on EINTR: without SA_RESTART the handler interrupts waitpid */
-    }
+    if (wait_for_child(pid, &status) < 0)
+        return 11;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 11;
 }
 
@@ -129,8 +141,8 @@ static int blocked_fork_round(int touch_stack)
     }
     g_got = 0;
     sigprocmask(SIG_SETMASK, &old, NULL); /* SIGCHLD delivered here */
-    while (waitpid(pid, &status, 0) < 0) {
-    }
+    if (wait_for_child(pid, &status) < 0)
+        return 11;
     if (touch_stack && stack_word != 1)
         return 12;
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 11;
@@ -246,6 +258,7 @@ static const char *const g_names[] = {
 int main(int argc, char **argv)
 {
     int only = (argc > 1) ? atoi(argv[1]) : -1;
+    int result = EXIT_SUCCESS;
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("FROST_SIGPROBE: starting\n");
     for (int v = 0; v < N_VARIANTS; v++) {
@@ -254,21 +267,23 @@ int main(int argc, char **argv)
         if (only >= 0 && v != only)
             continue;
         runner = fork();
-        if (runner < 0) {
-            printf("FROST_SIGPROBE v%d %s: fork failed\n", v, g_names[v]);
-            continue;
-        }
         if (runner == 0)
             _exit(variant(v));
-        while (waitpid(runner, &status, 0) < 0) {
-        }
-        if (WIFSIGNALED(status))
+        if (runner < 0)
+            printf("FROST_SIGPROBE v%d %s: fork failed\n", v, g_names[v]);
+        else if (wait_for_child(runner, &status) < 0)
+            printf("FROST_SIGPROBE v%d %s: waitpid failed\n", v, g_names[v]);
+        else if (WIFSIGNALED(status))
             printf("FROST_SIGPROBE v%d %s: signal %d\n", v, g_names[v], WTERMSIG(status));
-        else if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        else if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
             printf("FROST_SIGPROBE v%d %s: ok\n", v, g_names[v]);
-        else
+            continue;
+        } else if (WIFEXITED(status))
             printf("FROST_SIGPROBE v%d %s: exit %d\n", v, g_names[v], WEXITSTATUS(status));
+        else
+            printf("FROST_SIGPROBE v%d %s: unexpected wait status\n", v, g_names[v]);
+        result = EXIT_FAILURE;
     }
     printf("FROST_SIGPROBE: done\n");
-    return 0;
+    return result;
 }

@@ -38,9 +38,16 @@ if { [info exists ::env(FROST_CORE_CLOCK_PERIOD)] && $::env(FROST_CORE_CLOCK_PER
 }
 create_clock -name core_clk -period $clk_period [get_ports i_clk]
 create_clock -name core_clk_div4 -period [expr { 4 * $clk_period }] [get_ports i_clk_div4]
-create_clock -name nic_tx_clk -period 6.206 [get_ports i_nic_tx_clk]
-create_clock -name nic_rx_clk -period 6.206 [get_ports i_nic_rx_clk]
+set mac_period 6.206
+create_clock -name nic_tx_clk -period $mac_period [get_ports i_nic_tx_clk]
+create_clock -name nic_rx_clk -period $mac_period [get_ports i_nic_rx_clk]
 create_clock -name jtag_tck -period 100.0 [get_ports i_jtag_tck]
+
+# A dual-clock FIFO write completes at Tw/2. The first useful read can
+# reach the array at 2.5 Tr. Check both directions, even in split CPU mode.
+if {5 * $clk_period <= $mac_period || $clk_period >= 5 * $mac_period} {
+  puts "Warning: timing experiment only. NIC SRAM FIFOs require Tmac/5 < Tsoc < 5*Tmac before margin."
+}
 
 set cpu_boundary 0
 if {[info exists ::env(FROST_CPU_CLOCK_PERIOD)] && $::env(FROST_CPU_CLOCK_PERIOD) ne ""} {
@@ -116,20 +123,8 @@ foreach {clock source port} $io_references {
 # The quarter-rate clock is derived from the core clock, as on the X3, so the
 # two are related: both rise at time 0, and paths between them are timed. The
 # crossings between them rely on that, such as dc_fifo's binary pointers in
-# the debug slice writer. The NIC's TX and RX clocks and the JTAG clock are
-# asynchronous to the core clocks and to each other; the RTL synchronizes
-# those crossings with Gray-coded FIFOs, two-flop synchronizers, and
-# handshakes. Each I/O copy goes with its master.
-set system_clock_names {core_clk core_clk_div4 core_clk_io core_clk_div4_io}
-if {$cpu_boundary} { lappend system_clock_names cpu_clk jtag_tck jtag_tck_io }
-set clock_group_arguments [list \
-  -group [get_clocks $system_clock_names] \
-  -group [get_clocks {nic_tx_clk nic_tx_clk_io}] \
-  -group [get_clocks {nic_rx_clk nic_rx_clk_io}]]
-if {!$cpu_boundary} {
-  lappend clock_group_arguments -group [get_clocks {jtag_tck jtag_tck_io}]
-}
-set_clock_groups -asynchronous {*}$clock_group_arguments
+# the debug slice writer. Leave this pair under ordinary setup/hold checks.
+# Asynchronous groups would mask the crossing limits below.
 
 # Ports take the core clock unless listed here.
 set io_fraction 0.2
@@ -140,10 +135,11 @@ set port_clocks {
   o_nic_tx_raw_* nic_tx_clk
   i_jtag_tms jtag_tck
   i_jtag_tdi jtag_tck
+  i_jtag_trst_n jtag_tck
   o_jtag_tdo jtag_tck
 }
 # Asynchronous levels, synchronized inside the design.
-set async_ports {i_power_on_rst i_jtag_trst_n i_nic_tx_clk_ok i_nic_rx_clk_ok i_nic_phy_status*}
+set async_ports {i_power_on_rst i_nic_tx_clk_ok i_nic_rx_clk_ok i_nic_phy_status*}
 
 proc port_clock { port_name } {
   foreach {pattern clock} $::port_clocks {
@@ -157,7 +153,15 @@ proc port_clock { port_name } {
 foreach port [all_inputs -no_clocks] {
   set clock [port_clock [get_full_name $port]]
   set period [get_property [get_clocks $clock] period]
-  set_input_delay [expr { $period * $io_fraction }] -clock ${clock}_io $port
+  if {[get_full_name $port] eq "i_jtag_trst_n"} {
+    # TRST_N directly resets both rising- and falling-edge TAP registers.
+    # Release 10-20 ns after TCK falls, keeping TCK low until the next rise.
+    # Keep recovery and removal checks at both edges.
+    set_input_delay 10 -clock jtag_tck_io -clock_fall -min $port
+    set_input_delay 20 -clock jtag_tck_io -clock_fall -max -add_delay $port
+  } else {
+    set_input_delay [expr { $period * $io_fraction }] -clock ${clock}_io $port
+  }
 }
 foreach port [all_outputs] {
   set clock [port_clock [get_full_name $port]]
@@ -166,32 +170,64 @@ foreach port [all_outputs] {
 }
 set_false_path -from [get_ports $async_ports]
 
-# Maximum delay bounds the skew of Gray pointers and settles held payloads
-# before their synchronized requests. CPU and SoC share a clock group so
-# an asynchronous-group exception cannot mask these paths.
+# Bound both directions between asynchronous domains, including registers
+# clocked by an I/O copy. Zero minimum and a maximum below the shorter
+# period bound inter-bit spread without assuming a clock phase. Keep the
+# first synchronizer inputs in scope. Later stages use their local clocks.
+proc bound_crossing {a b} {
+  set limit [expr {0.8 * min([get_property [get_clocks [lindex $a 0]] period],
+                           [get_property [get_clocks [lindex $b 0]] period])}]
+  foreach {src dst} [list $a $b $b $a] {
+    set_max_delay $limit -ignore_clock_latency -from [get_clocks $src] -to [get_clocks $dst]
+    set_min_delay 0 -ignore_clock_latency -from [get_clocks $src] -to [get_clocks $dst]
+  }
+}
+set soc_clocks {core_clk core_clk_io}
+set tx_clocks {nic_tx_clk nic_tx_clk_io}
+set rx_clocks {nic_rx_clk nic_rx_clk_io}
+# FIFO Gray pointers, event counts, held configuration and checksum data.
+bound_crossing $soc_clocks $tx_clocks
+bound_crossing $soc_clocks $rx_clocks
+# RX-to-TX pause mailbox and the return acknowledgement.
+bound_crossing $rx_clocks $tx_clocks
+
+set cpu_clocks $soc_clocks
 if {$cpu_boundary} {
-  set boundary_limit [expr {0.8 * min($cpu_period, $clk_period)}]
-  set soc_clocks [get_clocks {core_clk core_clk_io}]
-  set cpu_clocks [get_clocks cpu_clk]
-  set_max_delay $boundary_limit -ignore_clock_latency -from $cpu_clocks -to $soc_clocks
-  set_max_delay $boundary_limit -ignore_clock_latency -from $soc_clocks -to $cpu_clocks
-  set_min_delay 0 -ignore_clock_latency -from $cpu_clocks -to $soc_clocks
-  set_min_delay 0 -ignore_clock_latency -from $soc_clocks -to $cpu_clocks
-  # The DMI request and response payloads precede synchronized toggles.
-  set dtm_clocks [get_clocks {jtag_tck jtag_tck_io}]
-  set dtm_limit [expr {0.8 * min($cpu_period, [get_property [get_clocks jtag_tck] period])}]
-  set_max_delay $dtm_limit -ignore_clock_latency -from $dtm_clocks -to $cpu_clocks
-  set_max_delay $dtm_limit -ignore_clock_latency -from $cpu_clocks -to $dtm_clocks
-  set_min_delay 0 -ignore_clock_latency -from $dtm_clocks -to $cpu_clocks
-  set_min_delay 0 -ignore_clock_latency -from $cpu_clocks -to $dtm_clocks
-  # Select asynchronous control pins by function within the RTL's reset
-  # scope, independent of generated register names and library pin spelling.
+  set cpu_clocks cpu_clk
+  bound_crossing $cpu_clocks $soc_clocks
+}
+# The DTM sends held DMI requests and responses beside synchronized toggles.
+bound_crossing {jtag_tck jtag_tck_io} $cpu_clocks
+
+# Only the asynchronous controls of the release chains are exempt.
+# Count pins per chain so even a partial match fails at synthesis. Use the
+# RTL scopes, independent of generated register names and library pins.
+# The MAC uses two stages. Each CPU reset pair uses three so its early
+# output has two synchronization stages. Keep paths to the CPU leaves timed.
+set reset_chains {}
+set mac_cdc soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc
+foreach domain {u_tx_reset u_rx_reset} {
+  foreach chain {sync_core sync_req} {
+    lappend reset_chains $mac_cdc.$domain.$chain 2
+  }
+}
+if {$cpu_boundary} {
+  foreach pair {fabric_reset core_reset debug_reset} {
+    foreach chain {reset_a reset_b peer_a peer_b} {
+      lappend reset_chains soc.gen_clock_resets.$pair.$chain 3
+    }
+  }
+}
+set async_pins [all_registers -async_pins]
+foreach {scope stages} $reset_chains {
   set reset_pins {}
-  foreach pin [all_registers -async_pins] {
-    if {[string match {soc.gen_clock_resets.*} [get_full_name $pin]]} {
+  foreach pin $async_pins {
+    if {[string match "$scope.*" [get_full_name $pin]]} {
       lappend reset_pins $pin
     }
   }
-  if {![llength $reset_pins]} { error "CPU boundary reset pins are missing" }
+  if {[llength $reset_pins] != $stages} {
+    error "constraint.sdc: expected $stages asynchronous reset pins in $scope, found [llength $reset_pins]"
+  }
   set_false_path -to $reset_pins
 }

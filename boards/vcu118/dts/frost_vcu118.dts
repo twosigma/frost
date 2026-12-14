@@ -64,9 +64,11 @@
 	pmu {
 		compatible = "riscv,pmu";
 		/* Counter N counts its fixed event with mhpmeventN=N: 3 retired
-		 * branches, 4 branch mispredictions, 5 ITLB walks, 6 DTLB walks,
-		 * 7 L1D misses, 8 SQ-full cycles, 9 cycles, 10 retired
-		 * instructions. With Sscofpmf, OpenSBI places cycles and
+		 * branches, 4 branch mispredictions, 5 L1 ITLB misses, 6 DMMU walk
+		 * requests, 7 L1D misses, 8 SQ-full cycles, 9 cycles, 10 retired
+		 * instructions. Both translation events include L2 TLB hits. DMMU
+		 * walk requests miss both the DTLB and its S1 4 KiB cache.
+		 * With Sscofpmf, OpenSBI places cycles and
 		 * instructions on counters 9 and 10, which overflow and filter by
 		 * privilege; the fixed counters 0 and 2 do neither. Raw translation
 		 * events sit above the counter numbers: 16 = page-walker busy
