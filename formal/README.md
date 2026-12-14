@@ -2054,14 +2054,14 @@ from the full coherent `cpu_ooo` configuration in several ways.
   Early recovery follows a partial flush outside head-commit recovery.
   The router can acknowledge only outstanding writes.
 
-`wbuf_bmc` checks 11 assertions from reset through frame 11. One symbolic
-cached byte tracks the latest value leaving the SQ and the value written
-at the router port. An AMO write to its dword ends value tracking. While
-the two values differ, a load probing that byte must match the store check
-and a load still awaited by the ROB cannot hit in L0. A buffer forward
-must carry the latest byte. If the probe coincides with an absorb of that
-byte, even a fully covering older buffer entry cannot forward. An SQ match
-retains priority.
+`wbuf_bmc` checks 11 assertions from reset through frame 11. The proof
+tracks one symbolic cached byte, comparing the latest value leaving the SQ
+with the value written at the router port. An AMO write to its dword ends
+value tracking. While the two values differ, a load probing that byte must
+match the store check and a load still awaited by the ROB cannot hit in L0.
+A buffer forward must carry the latest byte. If the buffer absorbs that
+byte on the probe edge, even an older entry covering the whole load cannot
+forward. An SQ match retains priority.
 
 Each drain beat requires prior L1D credit and drives the L0 store port with
 its address, block flag, hash and write-through permission. The lookup must
@@ -2079,6 +2079,12 @@ A pass-through write requires an empty buffer with no drain outstanding.
 An empty buffer must have written the latest tracked value. `drain_bmc`
 extends to depth 16 to check progress with credit after four quiet cycles
 without an absorb, once the port is free and no blocked load takes priority.
+
+Both tasks use ABC `bmc3`. The 11 assertions took 1,199.563 seconds with
+CaDiCaL against a 2,880-second runner limit. The deeper progress
+check uses Glucose. The three BTOR cover searches keep word-level
+operations. For `wbuf_cover_l0`, Yosys propagates the existing
+translation-off assumption before the search.
 
 | Cover task | Depth | Scenarios |
 | --- | ---: | --- |

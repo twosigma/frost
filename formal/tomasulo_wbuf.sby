@@ -29,7 +29,7 @@ wbuf_cover_drain: depth 16
 [engines]
 bmc: smtbmc boolector
 wbuf_bmc: abc bmc3 -c
-drain_bmc: abc bmc3 -c
+drain_bmc: abc bmc3 -g
 covers: btor btormc
 
 [script]
@@ -111,6 +111,10 @@ abstract: delete -output tomasulo_wrapper/w:o_*
 abstract: setattr -mod -unset keep_hierarchy *
 abstract: setattr -unset keep_hierarchy */c:*
 abstract: flatten
+# The wrapper already assumes translation is off. Propagate that constant
+# through the data MMU before searching for L0 hits.
+wbuf_cover_l0: delete -input w:i_translation_active
+wbuf_cover_l0: connect -nomap -set i_translation_active 1'b0
 # A memory-only program: the FU test-injection ports are idle, as in cpu_ooo.
 # Make the tied ports internal wires so they have only the constant driver.
 abstract: delete -input w:i_fu_complete_*
