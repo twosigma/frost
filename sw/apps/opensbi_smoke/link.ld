@@ -17,15 +17,15 @@
 /* OpenSBI fw_jump enters the S-mode payload at DDR +2 MiB with a0 = hart ID
  * and a1 = DTB address. linux/buildroot-external/board/frost/frost_boot_image.py
  * places the DTB at +16 MiB or beyond the raw binary, whichever is later.
- * The packer cannot see NOLOAD sections, so LENGTH = 14M keeps the entire
- * program, including bss and stack, below +16 MiB. */
+ * main.c maps one 2 MiB leaf at the entry point. Keep the entire program,
+ * including BSS and stack, in that leaf and below the DTB. */
 
 OUTPUT_ARCH(riscv)
 ENTRY(_start)
 
 MEMORY
 {
-    DDR (rwx) : ORIGIN = 0x80200000, LENGTH = 14M
+    DDR (rwx) : ORIGIN = 0x80200000, LENGTH = 2M
 }
 
 SECTIONS

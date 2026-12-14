@@ -1916,7 +1916,10 @@ module fp_engine (
 
     unique case (state_q)
       ST_IDLE: begin
+        // Make the idle self-loop explicit so late issue readiness selects
+        // the next state without feeding the shared enable for iterative states.
         if (i_start) state_d = ST_DEC1;
+        else state_d = ST_IDLE;
       end
 
       ST_DEC1: begin

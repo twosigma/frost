@@ -250,19 +250,49 @@ module x3_frost #(
   logic [L2LineBytes-1:0] ddr_axi_wstrb;
   logic [4:0] ddr_axi_awid, ddr_axi_arid, ddr_axi_bid, ddr_axi_rid;
 
-  logic mem_ok;
-  // Synchronize DDR calibration from ui_clk before using it in CPU reset.
-  // x3.xdc cuts this crossing with asynchronous clock groups and a dedicated
-  // false path, retained in case those groups are narrowed.
-  (* ASYNC_REG = "TRUE" *) logic [1:0] mem_ok_synchronizer;
-  always_ff @(posedge main_clock) begin
-    mem_ok_synchronizer <= {mem_ok_synchronizer[0], mem_ok};
+  // Release the controller independently of its UI reset. Feeding the UI
+  // reset back to sys_reset would keep the controller in reset at startup.
+  (* ASYNC_REG = "TRUE" *) logic [15:0] controller_hold_q = '0;
+  always_ff @(posedge divided_clock_by_4 or negedge cpu_clock_locked) begin
+    if (!cpu_clock_locked) controller_hold_q <= '0;
+    else controller_hold_q <= {controller_hold_q[14:0], 1'b1};
   end
-  logic mem_ok_synced;
-  assign mem_ok_synced = mem_ok_synchronizer[1];
 
-  logic cpu_side_aresetn;
-  assign cpu_side_aresetn = cpu_clock_locked;
+  // A UI reset can discard a pending write or ECC read even with CPU lock
+  // high. These two sources drive only the asynchronous clear pins of the
+  // hold register. Overlap the masters and SmartConnect for 16 returning
+  // edges of their slowest clock (CPU/4) after both sources clear.
+  logic ddr_ui_reset;
+  wire fabric_reset_request = !controller_hold_q[15] || ddr_ui_reset;
+  (* ASYNC_REG = "TRUE" *) logic [15:0] ddr_hold_q = '0;
+  always_ff @(posedge divided_clock_by_4 or posedge fabric_reset_request) begin
+    if (fabric_reset_request) ddr_hold_q <= '0;
+    else ddr_hold_q <= {ddr_hold_q[14:0], 1'b1};
+  end
+
+  // Synchronize release on the CPU clock before distributing reset to
+  // SmartConnect, the transport, the initializer and the ECC reader.
+  (* ASYNC_REG = "TRUE" *) logic [1:0] fabric_sync_q = '0;
+  (* MAX_FANOUT = 256 *) logic cpu_side_aresetn = 1'b0;
+  always_ff @(posedge main_clock or negedge ddr_hold_q[15]) begin
+    if (!ddr_hold_q[15]) begin
+      fabric_sync_q <= '0;
+      cpu_side_aresetn <= 1'b0;
+    end else begin
+      fabric_sync_q <= {fabric_sync_q[0], 1'b1};
+      cpu_side_aresetn <= fabric_sync_q[1];
+    end
+  end
+
+  // Flush both calibration samples on reset. A stale high must not start
+  // the next sweep. x3.xdc cuts the crossing from ui_clk to the first stage.
+  logic mem_ok, mem_ok_synced;
+  (* ASYNC_REG = "TRUE" *) logic [1:0] mem_ok_synchronizer = '0;
+  always_ff @(posedge main_clock or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) mem_ok_synchronizer <= '0;
+    else mem_ok_synchronizer <= {mem_ok_synchronizer[0], mem_ok};
+  end
+  assign mem_ok_synced = mem_ok_synchronizer[1];
 
   // Initialize ECC before any read. Hold FROST and the JTAG DDR loader in
   // reset until x3_ddr_init finishes; keep SmartConnect running for its writes.
@@ -285,7 +315,7 @@ module x3_frost #(
       .BEATS_PER_BURST(1)
   ) ddr_initializer (
       .i_clk    (main_clock),
-      .i_rst_n  (cpu_clock_locked),
+      .i_rst_n  (cpu_side_aresetn),
       .i_start  (mem_ok_synced),
       .o_busy   (ddr_init_busy),
       .o_done   (ddr_init_done),
@@ -328,10 +358,23 @@ module x3_frost #(
   assign s00_wlast = ddr_init_busy ? init_wlast : ddr_axi_wlast;
   assign s00_bready = ddr_init_busy ? init_bready : ddr_axi_bready;
 
-  // Synchronize main-clock ddr_init_done into the JTAG loader's CPU/4 domain.
+  // A drop of either qualifier restarts the whole FROST reset interval,
+  // even if it lasts only one CPU clock. Twenty consecutive good samples
+  // guarantee at least five CPU/4 edges before the registered release.
+  logic [19:0] release_q = '0;
+  always_ff @(posedge main_clock or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) release_q <= '0;
+    else if (!ddr_init_done || !mem_ok_synced) release_q <= '0;
+    else release_q <= {release_q[18:0], 1'b1};
+  end
+  logic frost_rst_n;
+  assign frost_rst_n = release_q[19];
+
+  // Calibration alone leaves the initialized loader and transport running.
   (* ASYNC_REG = "TRUE" *) logic [1:0] jtag_aresetn_synchronizer = '0;
-  always_ff @(posedge divided_clock_by_4) begin
-    jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], cpu_side_aresetn & ddr_init_done};
+  always_ff @(posedge divided_clock_by_4 or negedge cpu_side_aresetn) begin
+    if (!cpu_side_aresetn) jtag_aresetn_synchronizer <= '0;
+    else jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], ddr_init_done};
   end
 
   // The ECC reader polls the controller's ECC registers through the block
@@ -348,7 +391,7 @@ module x3_frost #(
   logic [63:0] ecc_ce_addr, ecc_ue_addr;
   x3_ecc_reader ecc_reader (
       .i_clk(main_clock),
-      .i_rst(!cpu_clock_locked),
+      .i_rst(!cpu_side_aresetn),
       .i_enable(ddr_init_done),
       .o_awvalid(ecc_awvalid),
       .i_awready(ecc_awready),
@@ -382,14 +425,14 @@ module x3_frost #(
   // a SmartConnect whose S00 is the FROST bridge below (its write channels
   // through the mux above), whose S01 is the JTAG DDR-image loader and whose
   // S02 (ECC_AXI) is the ECC reader.
-  // Addresses are region-relative. The X3 has no push-button reset, so the
-  // controller is held in reset until the CPU clock is running.
+  // Its AXI reset returns on ui_reset independently of calibration.
   ddr_subsys_wrapper ddr_subsystem (
       .cpu_clk(main_clock),
       .jtag_clk(divided_clock_by_4),
       .default_300mhz_clk0_clk_p(default_300mhz_clk0_clk_p),
       .default_300mhz_clk0_clk_n(default_300mhz_clk0_clk_n),
-      .sys_reset(~cpu_clock_locked),
+      .sys_reset(!controller_hold_q[15]),
+      .ui_reset(ddr_ui_reset),
       .cpu_aresetn(cpu_side_aresetn),
       .jtag_aresetn(jtag_aresetn_synchronizer[1]),
       .mem_ok(mem_ok),
@@ -483,7 +526,7 @@ module x3_frost #(
   ) subsystem (
       .i_clk(main_clock),
       .i_clk_div4(divided_clock_by_4),
-      .i_rst_n(cpu_clock_locked & mem_ok_synced & ddr_init_done),
+      .i_rst_n(frost_rst_n),
       // The SmartConnect's CPU-side reset.
       .i_ddr_axi_rst_n(cpu_side_aresetn),
       .o_uart_tx,

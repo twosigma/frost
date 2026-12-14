@@ -1,0 +1,5 @@
+{
+  "local-wrapper-write-buffer": {
+    "description": "Wall-clock seconds of single-task runs (python3 tests/test_run_formal.py --target tomasulo_wbuf --task T) in the pinned frost image limited to 8 CPUs and 12 GB on a shared 30-core host on 2026-12-12, for the wrapper-level write-buffer tasks. No reuse markers were enabled; other formal and simulation jobs ran concurrently on the host."
+  }
+}
