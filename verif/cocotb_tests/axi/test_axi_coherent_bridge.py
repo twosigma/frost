@@ -22,13 +22,13 @@ memory the writes leave. Error bursts must send no line request and answer
 their code on B or on every R beat.
 """
 
-import random
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.axi.streams import Streams
 from cocotb_tests.axi.axi_models import (
     DECERR,
     FIXED,
@@ -60,7 +60,9 @@ class _Bench:
         self, dut: Any, seed: int, ingress_ready: float, master_ready: float
     ) -> None:
         self.dut = dut
-        self.rng = random.Random(seed)
+        self.streams = Streams(f"bridge/{seed}", seed)
+        self.rng = self.streams.rng("traffic")
+        self.master_rng = self.streams.rng("master")
         self.bus = len(dut.i_axi_wdata) // 8
         self.max_size = self.bus.bit_length() - 1
         self.ids = 1 << len(dut.i_axi_awid)
@@ -76,11 +78,11 @@ class _Bench:
             dut.i_clk,
             self.mem,
             (REGION_BASE, REGION_BYTES),
-            self.rng,
+            self.streams.rng("ingress"),
             ingress_ready,
         )
         self.master = AxiMaster(
-            dut, dut.i_clk, "i_axi_", "o_axi_", self.bus, self.rng, master_ready
+            dut, dut.i_clk, "i_axi_", "o_axi_", self.bus, self.master_rng, master_ready
         )
 
     def write(
@@ -173,6 +175,7 @@ class _Bench:
                 break
             await RisingEdge(self.dut.i_clk)
         assert not records, f"{len(records)} home records did not retire"
+        self.master.trace.report()
         assert not self.master.violations, self.master.violations[:5]
         assert not self.ingress.violations, self.ingress.violations[:5]
 
@@ -451,12 +454,15 @@ async def _reset_mid_traffic(dut: Any, reset_cycles: int) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 1
+    bench.master.trace.report()
     bench.master._task.cancel()
     for _ in range(reset_cycles):
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
-    master = AxiMaster(dut, dut.i_clk, "i_axi_", "o_axi_", bench.bus, bench.rng, 0.8)
+    master = AxiMaster(
+        dut, dut.i_clk, "i_axi_", "o_axi_", bench.bus, bench.master_rng, 0.8
+    )
     bench.master = master
     # The reference no longer predicts the region: write it whole, then read it.
     top = bench.max_size

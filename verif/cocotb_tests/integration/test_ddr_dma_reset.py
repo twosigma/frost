@@ -375,6 +375,7 @@ async def alias_reset(dut: Any, channel: str) -> None:
     else:
         raise AssertionError("Alias firmware did not report the fresh byte")
     assert requests == [(0, 0x80000000, 8), (1, 0x80000040, 0), (0, 0x80000040, 9)]
+    ram.trace.report()
     assert replies == [8, 0, 9] and not ram.violations
     assert not any(p.state()[k] for k in ("r_busy", "w_busy", "w_debt", "occupied"))
     dut._log.info(

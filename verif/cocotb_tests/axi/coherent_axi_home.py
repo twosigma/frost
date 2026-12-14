@@ -54,12 +54,12 @@ class CoherentHome(LineIngress):
         region: tuple[int, int],
         rng: random.Random,
         ready_bias: float = 0.7,
-        max_latency: int = 12,
+        max_eligibility_delay: int = 12,
     ) -> None:
         """Start independent home peers with ordered same-sector execution."""
         self._dut, self._clk = dut, clk
         self.mem, self.region, self.rng = mem, region, rng
-        self.ready_bias, self.max_latency = ready_bias, max_latency
+        self.ready_bias, self.max_eligibility_delay = ready_bias, max_eligibility_delay
         self.error_lines: set[int] = set()
         self.log: list[tuple[int, bool, int, int, int]] = []
         self.violations: list[str] = []
@@ -242,7 +242,7 @@ class CoherentHome(LineIngress):
                     1,
                 )
                 req.phase = "u"
-                req.due = self.cycle + self.rng.randint(2, self.max_latency)
+                req.due = self.cycle + self.rng.randint(2, self.max_eligibility_delay)
             if int(dut.i_u_valid.value) and int(dut.o_u_ready.value):
                 assert release_slot is not None
                 req = self.pending[release_slot]
@@ -273,7 +273,9 @@ class CoherentHome(LineIngress):
                 req.error = int(req.address in self.error_lines)
                 req.phase = "g"
                 delay = (
-                    64 if req.order % 4 == 0 else self.rng.randint(2, self.max_latency)
+                    64
+                    if req.order % 4 == 0
+                    else self.rng.randint(2, self.max_eligibility_delay)
                 )
                 req.due = max(self.cycle, 80) + delay
             phases = {req.phase for req in self.pending.values()}

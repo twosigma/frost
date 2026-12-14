@@ -29,6 +29,8 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Event, FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.axi.streams import Trace
+
 FIXED, INCR, WRAP = 0, 1, 2
 OKAY, EXOKAY, SLVERR, DECERR = 0, 1, 2, 3
 PAGE_BYTES = 4096
@@ -176,6 +178,7 @@ class AxiMaster:
         self._r_wait: dict[int, deque[AxiRead]] = {}
         self._b_held: tuple[int, int] | None = None
         self._r_held: tuple[int, int, int, int] | None = None
+        self.trace = Trace(inputs)
         self._issued = 0
         self._idle()
         self._task = cocotb.start_soon(self._run())
@@ -206,6 +209,7 @@ class AxiMaster:
     ) -> AxiWrite:
         """Queue a write burst; await its `done` event for the response."""
         assert len(beats) == length + 1
+        self.trace.request("write", id, addr, length, size, burst, beats, lock, cache)
         txn = AxiWrite(id, addr, length, size, burst, beats, lock, cache)
         self._aw_queue.append(txn)
         self._w_queue.append(txn)
@@ -222,6 +226,7 @@ class AxiMaster:
         cache: int = 0,
     ) -> AxiRead:
         """Queue a read burst; await its `done` event for the beats."""
+        self.trace.request("read", id, addr, length, size, burst, lock, cache)
         txn = AxiRead(id, addr, length, size, burst, lock, cache)
         self._ar_queue.append(txn)
         return txn
@@ -295,15 +300,24 @@ class AxiMaster:
             await ReadOnly()
             out = self._out
             if aw is not None and int(self._sig(out, "awready").value):
+                self.trace.transfer(
+                    self.cycle, "aw", aw.id, aw.addr, aw.length, aw.size, aw.burst
+                )
                 self._b_wait.setdefault(aw.id, deque()).append(aw)
                 self._aw_cur = None
             if ar is not None and int(self._sig(out, "arready").value):
+                self.trace.transfer(
+                    self.cycle, "ar", ar.id, ar.addr, ar.length, ar.size, ar.burst
+                )
                 ar.order = self._issued
                 self._issued += 1
                 self._r_wait.setdefault(ar.id, deque()).append(ar)
                 self._ar_cur = None
             if w is not None and int(self._sig(out, "wready").value):
                 txn, beat = w
+                self.trace.transfer(
+                    self.cycle, "w", txn.beats[beat], beat == txn.length
+                )
                 if beat == txn.length:
                     self._w_queue.popleft()
                     self._w_beat_next.pop(id(txn), None)
@@ -336,6 +350,7 @@ class AxiMaster:
         if not bready:
             self._b_held = (bid, bresp)
             return
+        self.trace.transfer(self.cycle, "b", bid, bresp)
         queue = self._b_wait.get(bid)
         if not queue:
             self.violations.append(
@@ -375,6 +390,7 @@ class AxiMaster:
         if not rready:
             self._r_held = (rid, rdata, rresp, rlast)
             return
+        self.trace.transfer(self.cycle, "r", rid, rdata, rresp, rlast)
         queue = self._r_wait.get(rid)
         if not queue:
             self.violations.append(
@@ -394,14 +410,45 @@ class AxiMaster:
             txn.done.set()
 
 
+@dataclass
+class ResponseTiming:
+    """Accepted request, eligibility, first VALID and each accepted beat.
+
+    A write starts on its final W handshake. A line reply is a pulse, so its
+    first offer and only transfer coincide. Reset can cancel incomplete rows.
+    """
+
+    channel: str
+    ident: int
+    accepted: int
+    eligible: int
+    first_offer: int | None = None
+    transfers: list[int] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Log the eligibility edge even if reset cancels the request."""
+        cocotb.log.debug("AXI scheduled %s", self)
+
+    def offer(self, cycle: int) -> None:
+        """Record the first VALID edge even when the sink is stalled."""
+        self.first_offer = cycle
+        cocotb.log.debug("AXI offered %s", self)
+
+    def transfer(self, cycle: int) -> None:
+        """Record one transfer independently of how long VALID was held."""
+        self.transfers.append(cycle)
+        cocotb.log.debug("AXI response timing %s", self)
+
+
 class LineIngress:
     """cpu_top's coherent ingress, seen from a line-port master.
 
     Applies a write to `mem` when it accepts it and reads `mem` then, which
-    is where the ingress orders requests; answers each accepted request once,
-    after 1 to `max_latency` cycles and in any order, with at most one
-    response per cycle; and answers with the error flag for lines in
-    `error_lines`. It checks the ingress's preconditions (line alignment,
+    is where the ingress orders requests. A reply becomes eligible after
+    1 to `max_eligibility_delay` cycles. At most one eligible reply is chosen
+    per edge, in any order. Collisions may delay service beyond the draw.
+    `timings` records actual pulse edges. Lines in `error_lines` return errors.
+    It checks the ingress's preconditions (line alignment,
     the region, a strobe on every write, ids unique among requests in flight)
     and that a presented request is held until accepted. `log` records each
     accepted request as (cycle, write, addr, strb, id).
@@ -415,7 +462,7 @@ class LineIngress:
         region: tuple[int, int],
         rng: random.Random,
         ready_bias: float = 0.7,
-        max_latency: int = 12,
+        max_eligibility_delay: int = 12,
     ) -> None:
         """Start the model's task."""
         self._dut = dut
@@ -424,13 +471,14 @@ class LineIngress:
         self.region = region
         self.rng = rng
         self.ready_bias = ready_bias
-        self.max_latency = max_latency
+        self.max_eligibility_delay = max_eligibility_delay
+        self.timings: list[ResponseTiming] = []
         self.error_lines: set[int] = set()
         self.log: list[tuple[int, bool, int, int, int]] = []
         self.violations: list[str] = []
         self.cycle = 0
         self.outstanding: dict[int, int] = {}  # id -> line address
-        self._due: list[tuple[int, int, int, int]] = []  # (cycle, id, data, error)
+        self._due: list[tuple[int, int, int, int, ResponseTiming]] = []
         self._after_reset = False
         self._held: tuple[int, ...] | None = None
         dut.i_line_req_ready.value = 0
@@ -455,7 +503,7 @@ class LineIngress:
             if due:
                 entry = self.rng.choice(due)
                 self._due.remove(entry)
-                _, rid, rdata, rerror = entry
+                _, rid, rdata, rerror, timing = entry
                 self.outstanding.pop(rid, None)
                 dut.i_line_resp_valid.value = 1
                 dut.i_line_resp_id.value = rid
@@ -475,6 +523,9 @@ class LineIngress:
                 self._due.clear()
                 self.outstanding.clear()
                 continue
+            if due:
+                timing.offer(self.cycle)
+                timing.transfer(self.cycle)
             if not valid:
                 if self._held is not None:
                     self.violations.append(
@@ -517,9 +568,10 @@ class LineIngress:
             else:
                 rdata = self.read_line(addr)
             error = int(addr in self.error_lines)
-            self._due.append(
-                (self.cycle + self.rng.randint(1, self.max_latency), rid, rdata, error)
-            )
+            eligible = self.cycle + self.rng.randint(1, self.max_eligibility_delay)
+            timing = ResponseTiming("line", rid, self.cycle, eligible)
+            self.timings.append(timing)
+            self._due.append((eligible, rid, rdata, error, timing))
 
 
 class AxiSlaveMemory:
@@ -529,9 +581,11 @@ class AxiSlaveMemory:
     example "i_dma_axi_" and "o_dma_axi_"). AW, W and AR take ready with
     probability `ready_bias`, with W waiting for a queued AW. Writes apply
     to `mem` in AW order once all their beats are in, and reads read `mem`
-    when their AR is accepted. B and R come back after 1 to `max_latency`
-    cycles; with `reorder`, responses of
-    different ids may pass each other. Lines (32-byte addresses) in
+    when their AR is accepted. B and R become eligible 1 through
+    `max_eligibility_delay` cycles after final W and AR respectively. ID
+    ordering, bursts and stalls can delay service. `timings` records the
+    draw, first offer and transfers. With `reorder`, responses of different
+    ids may pass each other. Lines (32-byte addresses) in
     `error_lines` answer SLVERR. VALID and payload stability on the DUT's
     channels, WLAST, and legal burst forms are checked into `violations`.
     When supplied, reset cancels handshake and response state at the
@@ -548,7 +602,7 @@ class AxiSlaveMemory:
         mem: dict[int, int],
         rng: random.Random,
         ready_bias: float = 0.8,
-        max_latency: int = 12,
+        max_eligibility_delay: int = 12,
         reorder: bool = True,
         reset: Any | None = None,
     ) -> None:
@@ -560,9 +614,11 @@ class AxiSlaveMemory:
         self.bus_bytes = bus_bytes
         self.mem = mem
         self._reset = reset
+        self.trace = Trace(outputs)
         self.rng = rng
         self.ready_bias = ready_bias
-        self.max_latency = max_latency
+        self.max_eligibility_delay = max_eligibility_delay
+        self.timings: list[ResponseTiming] = []
         self.reorder = reorder
         self.error_lines: set[int] = set()
         self.violations: list[str] = []
@@ -573,17 +629,17 @@ class AxiSlaveMemory:
         self.cycle = 0
         self._aw: deque[tuple[int, int, int, int, int]] = deque()
         self._w: list[tuple[int, int]] = []
-        self._b: list[tuple[int, int, int]] = []  # (due, id, resp)
-        self._r: list[
-            tuple[int, int, list[tuple[int, int, int]]]
-        ] = []  # (due, id, beats)
+        self._b: list[tuple[int, int, int, ResponseTiming]] = []
+        self._r: list[tuple[int, int, list[tuple[int, int, int]], ResponseTiming]] = []
         self._held: dict[str, tuple[int, ...] | None] = {
             "aw": None,
             "w": None,
             "ar": None,
         }
-        self._r_cur: tuple[int, list[tuple[int, int, int]]] | None = None
-        self._b_cur: tuple[int, int] | None = None
+        self._r_cur: tuple[int, list[tuple[int, int, int]], ResponseTiming] | None = (
+            None
+        )
+        self._b_cur: tuple[int, int, ResponseTiming] | None = None
         for name in ("awready", "wready", "arready", "bvalid", "rvalid"):
             self._sig(self._in, name).value = 0
         self._task = cocotb.start_soon(self._run())
@@ -621,22 +677,24 @@ class AxiSlaveMemory:
             self._sig(self._in, "awready").value = int(awready)
             self._sig(self._in, "wready").value = int(wready)
             self._sig(self._in, "arready").value = int(arready)
-            if self._b_cur is None:
+            if active and self._b_cur is None:
                 entry = self._pick(self._b)
                 if entry is not None:
                     self._b.remove(entry)
-                    self._b_cur = (entry[1], entry[2])
+                    self._b_cur = (entry[1], entry[2], entry[3])
+                    entry[3].offer(self.cycle)
             self._sig(self._in, "bvalid").value = int(
                 active and self._b_cur is not None
             )
             if self._b_cur is not None:
                 self._sig(self._in, "bid").value = self._b_cur[0]
                 self._sig(self._in, "bresp").value = self._b_cur[1]
-            if self._r_cur is None:
+            if active and self._r_cur is None:
                 entry = self._pick(self._r)
                 if entry is not None:
                     self._r.remove(entry)
-                    self._r_cur = (entry[1], list(entry[2]))
+                    self._r_cur = (entry[1], list(entry[2]), entry[3])
+                    entry[3].offer(self.cycle)
             self._sig(self._in, "rvalid").value = int(
                 active and self._r_cur is not None
             )
@@ -681,6 +739,8 @@ class AxiSlaveMemory:
                     self.violations.append(f"cycle {self.cycle}: illegal AW {aw}")
                 self._aw.append(aw)
                 self.writes.append(aw)
+                self.trace.request("aw", aw)
+                self.trace.transfer(self.cycle, "aw", aw)
             if int(self._sig(out, "wvalid").value) and wready:
                 self._w.append(
                     (
@@ -689,6 +749,8 @@ class AxiSlaveMemory:
                     )
                 )
                 wlast = int(self._sig(out, "wlast").value)
+                self.trace.request("w", self._w[-1], wlast)
+                self.trace.transfer(self.cycle, "w", self._w[-1], wlast)
                 if self._aw:
                     expected = self._aw[0][2] + 1
                     if bool(wlast) != (len(self._w) == expected):
@@ -704,10 +766,16 @@ class AxiSlaveMemory:
                 if not burst_is_legal(ar[1], ar[2], ar[3], ar[4], self.bus_bytes):
                     self.violations.append(f"cycle {self.cycle}: illegal AR {ar}")
                 self.reads.append(ar)
+                self.trace.request("ar", ar)
+                self.trace.transfer(self.cycle, "ar", ar)
                 self._start_read(ar)
             if self._b_cur is not None and int(self._sig(out, "bready").value):
+                self.trace.transfer(self.cycle, "b", *self._b_cur[:2])
+                self._b_cur[2].transfer(self.cycle)
                 self._b_cur = None
             if self._r_cur is not None and int(self._sig(out, "rready").value):
+                self.trace.transfer(self.cycle, "r", self._r_cur[0], self._r_cur[1][0])
+                self._r_cur[2].transfer(self.cycle)
                 self._r_cur[1].pop(0)
                 if not self._r_cur[1]:
                     self._r_cur = None
@@ -733,8 +801,10 @@ class AxiSlaveMemory:
         error = self._line_error(addr, length, size, burst)
         if not error:
             apply_write(self.mem, addr, length, size, burst, beats, self.bus_bytes)
-        due = self.cycle + self.rng.randint(1, self.max_latency)
-        self._b.append((due, wid, SLVERR if error else OKAY))
+        due = self.cycle + self.rng.randint(1, self.max_eligibility_delay)
+        timing = ResponseTiming("b", wid, self.cycle, due)
+        self.timings.append(timing)
+        self._b.append((due, wid, SLVERR if error else OKAY, timing))
 
     def _start_read(self, ar: tuple[int, int, int, int, int]) -> None:
         rid, addr, length, size, burst = ar
@@ -746,5 +816,7 @@ class AxiSlaveMemory:
             )
             error = beat - beat % LINE_BYTES in self.error_lines
             beats.append((data, SLVERR if error else OKAY, int(n == length)))
-        due = self.cycle + self.rng.randint(1, self.max_latency)
-        self._r.append((due, rid, beats))
+        due = self.cycle + self.rng.randint(1, self.max_eligibility_delay)
+        timing = ResponseTiming("r", rid, self.cycle, due)
+        self.timings.append(timing)
+        self._r.append((due, rid, beats, timing))

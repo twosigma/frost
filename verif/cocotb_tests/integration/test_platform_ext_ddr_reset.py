@@ -182,6 +182,7 @@ async def _fresh_read(
     assert not int(ingress.occupied_q.value)
     bridge = dut.soc.gen_cached_tier.dma_bridge
     assert not int(bridge.r_id_busy_q.value) and not int(bridge.w_id_busy_q.value)
+    ram.trace.report()
     assert not ram.violations, ram.violations
     dut._log.info("Fresh DMA port 0 RID=%d addr=%#x byte=%#x", rid, addr, data[0])
 
@@ -376,6 +377,7 @@ async def _window_reset(dut: Any, *, write: bool) -> None:
         _check_edges(edges)
         assert slave.replies == (["B", "R"] if write else ["R"])
         assert uart == (0x5A if write else 0xA5)
+        ram.trace.report()
         assert not ram.violations, ram.violations
     finally:
         task.cancel()

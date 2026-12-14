@@ -14,7 +14,6 @@
 
 """AXI channel conservation, full payloads, stalls, and reset cancellation."""
 
-import random
 from collections import deque
 
 from typing import Any
@@ -22,6 +21,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer, with_timeout
+
+from cocotb_tests.axi.streams import Streams, Trace
 
 FIELDS = {
     "aw": "id addr len size burst lock cache prot qos region user".split(),
@@ -47,7 +48,10 @@ async def _reset(dut: Any) -> None:
 
 
 async def _channel_test(dut: Any, channel: str, count: int, seed: int) -> None:
-    rng = random.Random(seed)
+    streams = Streams(f"cdc/{channel}/{count}/{seed}", seed)
+    rng = streams.rng("data")
+    stalls = streams.rng("sink")
+    trace = Trace(f"cdc/{channel}")
     src, dst = ("src", "dst") if channel in ("aw", "w", "ar") else ("dst", "src")
     src_clk, dst_clk = (getattr(dut, f"i_{side}_clk") for side in (src, dst))
     src_valid = getattr(dut, f"i_{src}_{channel}valid")
@@ -61,6 +65,7 @@ async def _channel_test(dut: Any, channel: str, count: int, seed: int) -> None:
     async def send() -> None:
         for _ in range(count):
             data = tuple(rng.getrandbits(len(signal)) for signal in src_fields)
+            trace.request(data)
             await FallingEdge(src_clk)
             src_valid.value = 1
             for signal, value in zip(src_fields, data, strict=True):
@@ -80,7 +85,7 @@ async def _channel_test(dut: Any, channel: str, count: int, seed: int) -> None:
         while received < count:
             await FallingEdge(dst_clk)
             # Long stalls fill the RAM and its output skid.
-            ready = cycles % 97 >= 31 and rng.randrange(3) != 0
+            ready = cycles % 97 >= 31 and stalls.randrange(3) != 0
             cycles += 1
             dst_ready.value = ready
             await RisingEdge(dst_clk)
@@ -91,12 +96,14 @@ async def _channel_test(dut: Any, channel: str, count: int, seed: int) -> None:
             held = data if valid and not ready else None
             if valid and ready:
                 assert expected and expected.popleft() == data, channel
+                trace.transfer(cycles, channel, data)
                 received += 1
 
     sender = cocotb.start_soon(send())
     await with_timeout(receive(), 200, "us")
     await sender
     assert not expected
+    trace.report()
 
 
 @cocotb.test()
