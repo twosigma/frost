@@ -2222,10 +2222,8 @@ module cpu_ooo #(
     assign rat_fp_src2_addr_2 = fp_src2_addr_2;
     assign rat_fp_src3_addr_2 = fp_src3_addr_2;
   end
-  /* verilator lint_off UNUSEDSIGNAL */
   riscv_pkg::rat_lookup_t int_src1_lookup_2, int_src2_lookup_2;
   riscv_pkg::rat_lookup_t fp_src1_lookup_2, fp_src2_lookup_2, fp_src3_lookup_2;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   // RAT rename - slot 2 (2-wide dispatch).  Dispatch drives these when slot-2
   // fires with a register destination.

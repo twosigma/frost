@@ -146,9 +146,7 @@ module axil_reg_bridge #(
     end
   end
 
-  /* verilator lint_off UNUSEDSIGNAL */
   wire [5:0] unused_prot = {i_axil_awprot, i_axil_arprot};
-  /* verilator lint_on UNUSEDSIGNAL */
 
   axil_checker #(
       .ADDR_BITS(ADDR_BITS)
