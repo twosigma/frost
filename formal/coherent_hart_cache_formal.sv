@@ -53,6 +53,7 @@ module coherent_hart_cache_formal #(
   always_ff @(posedge i_clk) past_valid <= 1;
   logic start_store, request_fence, imem_done, fetch, walk, discard;
   logic permit_lookup, permit_data, permit_update, permit_g, permit_c, permit_u;
+  logic update_pending_q;
   logic read_error;
   logic store_sent_q, fence_seen_q, fence_sync, fence_done, pending, store_ready;
 `ifdef COH_MAINT_FOUR
@@ -732,7 +733,7 @@ module coherent_hart_cache_formal #(
   end
   assign work_valid = !rst && service_slot < Slots && engine_idle &&
       state_q[service_slot] == Queued && predecessors_q[service_slot] == 0;
-  logic lookup, decision_q, read_valid, read_pending_q, update_valid, update_pending_q;
+  logic lookup, decision_q, read_valid, read_pending_q, update_valid;
   logic take_spec;
   logic result_valid, result_ready;
   wire updated = update_pending_q && permit_update;
