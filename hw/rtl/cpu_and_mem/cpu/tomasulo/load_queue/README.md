@@ -332,8 +332,11 @@ A dropped read's slot is drop-marked (`cs_drop`) and its response is drained:
 it never writes the LQ data, enters the CDB stage (so it wakes no
 dependent) or fills the L0. A response that arrives in the verdict cycle
 itself is drained the same way, and the load, no longer issued, is staged
-again. If an older load takes the stage on the launch edge, the read is
-dropped on that edge and the load stays unissued.
+again. If every probe-launched read returns in the verdict cycle, a load that
+still needs the cached read is staged again on every retry and never completes.
+The integrated L1D answers at least two cycles after launch, so its responses
+arrive after the verdict. If an older load takes the stage on the launch edge,
+the read is dropped on that edge and the load stays unissued.
 
 The verdict covers older stores the read might miss. The SQ and optional
 write buffer both capture on the probe edge. A store remains in the SQ

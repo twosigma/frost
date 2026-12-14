@@ -321,16 +321,18 @@ insertions when the lookup's NRU bit is already 1 so they leave the port free
 for hit-port touches); in
 tree pseudo-LRU configurations (`!(BIMODAL_INSERT && WAYS > 1)`), any
 controller replacement write in that cycle drops the hit-port touch. A
-lookup marked `i_req_no_touch` leaves replacement state unchanged on a hit; the
-L1D marks look-ahead lookups this way. `i_update_touch` makes one insertion
-promote its filled line; the L1D sets it for a fill with a read attached to its
-endpoint or another miss of its set not yet installed, which moves the fill off
-its set's next-victim position before the next installation in the set. Any
-other fill keeps bimodal insertion. The insertion sampler retains the
-production reset seed and advances once per accepted insertion, including
-upgrade and explicit-touch insertions. Idle clocks and ordinary hit updates
-leave it unchanged, so equal insertion sequences use equal samples across
-different request spacing.
+lookup marked `i_req_no_touch` leaves replacement state unchanged on a hit.
+The L1D marks stream-hint lookups and shadow lookups this way. The hit path
+updates the line's age for a shadow lookup, and a look-ahead store's
+permission lookup touches its line on a hit. `i_update_touch` makes one
+insertion promote its filled line. The L1D sets it for a fill with a read
+attached to its endpoint or another miss of its set not yet installed. This
+moves the fill off its set's next-victim position before the next installation
+in the set. Any other fill keeps bimodal insertion. The insertion sampler
+retains the production reset seed and advances once per accepted insertion,
+including upgrade and explicit-touch insertions. Idle clocks and ordinary hit
+updates leave it unchanged, so equal insertion sequences use equal samples
+across different request spacing.
 An insertion update uses the most recent lookup's set and selected way;
 the controller completes that update before issuing another lookup.
 The L1D asserts this pairing for each grant installation.
@@ -517,14 +519,14 @@ Queued demand grants use the captured answer path to preserve their service
 order; a queued store or prefetch grant does not prevent the early answer.
 Each endpoint selects its returned dword from its held request offset before
 grant arbitration. The accepted grant records that its load has answered, so
-later installation cannot answer it again. Otherwise, a demand grant answers
-its load from the captured grant in its first lookup cycle, before
-installation. The answered slot can hold a later read while the line installs;
-that read becomes selectable when installation completes. The same lookup cycle
-answers every ordinary load attached to the endpoint, each from its own dword
-of the grant; a speculative grant answers its attached loads the same way. On
-endpoint 0 the update handshake records whether a read is due. The selected
-slot captures its data when the array becomes ready after installation. A load
+later installation cannot answer it again. Otherwise, a nonzero endpoint's
+demand grant answers its load from the captured grant in its first lookup
+cycle, before installation. The answered slot can hold a later read while the
+line installs. That read becomes selectable when installation completes. For a
+nonzero endpoint, the same lookup cycle answers every attached ordinary load
+from its own dword of the grant, including on a speculative grant. On endpoint
+0 the update handshake records whether a read is due. The selected slot
+captures its data when the array becomes ready after installation. A load
 endpoint's Done, and the waits of LR and other loads on it, follow installation.
 
 With `GRANT_LAUNCH` (the default), a grant that Idle accepts while the array is
@@ -551,10 +553,11 @@ selectable, a credited read may hit or attach to a live endpoint; its miss
 waits to start an acquisition.
 
 No two live endpoints hold the same sector. A load miss on a sector held by
-an endpoint attaches to it. The endpoint's grant answers an attached ordinary
-load; an attached LR waits for installation, and a read that attaches after
-installation, when the installed sector has been replaced, waits for release;
-each then looks up again. Load and lookahead acquisitions stop
+an endpoint attaches to it. A nonzero endpoint's grant answers an attached
+ordinary load. An attached LR or a load attached to endpoint 0 waits for
+installation, and a read that attaches after installation, when the installed
+sector has been replaced, waits for release. Each waiting read then looks up
+again. Load and lookahead acquisitions stop
 while an atomic is active or an AMO, SC or maintenance operation waits for
 admission. With one endpoint, a load or LR can look up a line while an SC
 waits for a write-back slot. If a slot frees during the lookup, the SC still
@@ -614,9 +617,9 @@ see it. A merge takes no slot that the hit path holds in stages 2 to 4: the
 sampled comparison leaves out the slots it will hold on the response cycle,
 so the hit path answers those slots itself. A shadow lookup's row answers
 nothing; its attachment, when both lookups miss, attaches the merged loads as
-any lookup's does. A grant answers only attached loads, none of which are held
-by the hit path (lookup and acquire merges exclude hit-path slots, and stage-1
-early attachments suppress the hit-port offer).
+any lookup's does. The attached loads that a grant answers are outside the hit
+path (lookup and acquire merges exclude hit-path slots, and stage-1 early
+attachments suppress the hit-port offer).
 
 A fatal stop reaches the L1D controller through one flop and takes effect on
 the cycle after it rises, so no selection or capture enable starts at the
@@ -1113,8 +1116,11 @@ slot's parking updates and only that slot's group may be set. Idle group values
 are unobserved. A selection captured with a simultaneous fill park is canceled
 before allocating an engine or image credit. The tag decision carries its
 captured query address through conflict and replacement checks. Engine address
-pins exclude valid victim lines. An invalid way's stored tag does not create an
-address conflict; physical way pins and fill claims govern its reuse.
+pins exclude only valid victim lines. The write-back comparison also uses
+an invalid way's stored tag. A miss that selects the way retries while a
+write-back of the line named by that tag awaits B. A successful B releases the
+write-back, and a failed B is fatal. Physical way pins and fill claims also
+govern an invalid way's reuse.
 
 Two ordinary PutM controls have frozen payload storage and independent array
 service. Round-robin arbitration rotates tag decisions, row reads, masked
@@ -1781,7 +1787,8 @@ ways (3 bits for four ways), in a small array read with the tags. Hits and
 allocations point the bits on their way's path away from it; probes, merges,
 and waiters leave the state alone. With `BIMODAL_INSERT`, `frost_cache` updates
 its tree PLRU state on an allocation only one time in 32, chosen by a
-free-running LFSR. The coherent L1D (`coherence_array` with
+free-running LFSR. The component hierarchy enables this option on its L1D.
+The shipped L1I disables it. The coherent L1D (`coherence_array` with
 `BIMODAL_INSERT && WAYS > 1`) instead uses 1-bit per-way NRU with 1/128 bimodal
 insertion: hits set the accessed way's NRU bit to 1, an insertion sets the
 filled way's NRU bit to 1 only on an upgrade hit, `i_update_touch`, or 1 time
@@ -1799,18 +1806,26 @@ a subtree whose ways are all owned. In the coherent L1D's per-way NRU array, a
 miss replaces the lowest eligible invalid way, else the lowest eligible way
 with NRU bit 0 (falling back to the lowest eligible way when all eligible ways
 have bit 1). When every way of a set is owned, a miss in that set waits. In a
-4-way tree pseudo-LRU set (`frost_cache` or the L2), the next five accesses to
-the set after an installed line's last access evict it, whatever the set holds
-and has in flight, if they reach the cache, are to five different other lines
-that no miss is already fetching, and nothing invalidates a line of the set
-meanwhile. In the 4-way coherent L1D (1-bit per-way NRU with 1/128 bimodal
-insertion), each evicting line must also be hit once it is installed so its NRU
+4-way tree pseudo-LRU set (`frost_cache` without `BIMODAL_INSERT` or the coherent
+L2), the next five accesses to the set evict an installed line if they reach
+the cache, are to five different other lines that no miss is already fetching,
+and nothing invalidates a line of the set meanwhile. With `BIMODAL_INSERT` in
+`frost_cache`, repeated misses can keep replacing the same way. Each evicting
+line must also be hit after installation so its way is touched before the
+next access in the sequence.
+
+In the 4-way coherent L1D (1-bit per-way NRU with 1/128 bimodal insertion),
+each evicting line must also be hit once it is installed so its NRU
 bit becomes 1 (`sw/lib/include/cache_evict.h` reads a line and then hits it),
 and up to seven (`2 * WAYS - 1`, `CACHE_EVICTING_LINES`) distinct touched lines
 evict any previously installed line (at most three fills reach an all-1 set,
 the fourth clears the remaining ways to 0, and up to three more sweep the
-cleared ways). A line whose own fill is still pending cannot be evicted until
-the fill completes. The test programs that force evictions rely on this.
+cleared ways). Start counting after the line's last access and after its way
+becomes eligible for replacement. A pending fill keeps its way. In `frost_cache`,
+the miss slot still owns its way after installation, through any read responses
+and the `MS_FREE_WAIT` cycle before the slot frees. A coherent L2
+grant pins its way through the grant's U handshake. The test programs that
+force evictions rely on this.
 
 ### Requests and misses
 
@@ -2177,12 +2192,15 @@ at most `L2_PREFETCH_INFLIGHT` outstanding (4 by default).
 Admission selects the lowest free identity below this cap.
 Their responses only
 free the prefetcher's ids: the point is the L2 fill, which takes a way and
-touches the set's replacement state like a demand fill. A demand read that
-arrives while its line's prefetch is pending meets it in the L2's miss slot,
-where the prefetch is the primary request. The L1D reads both halves of the
-line, so line-cache configurations with the prefetcher set `L2_NUM_WAITERS=2`
-(from its default of 1); with one waiter seat, the second half waits in the
-decision stage, and all L2 traffic behind it, until the fill completes.
+touches the set's replacement state like a demand fill. A demand read joins
+its line's prefetch if the L2 miss slot can take a waiter at the demand's tag
+decision. The prefetch is the primary request, and a failed fill returns its
+error to seated waiters when `ENABLE_RESPONSE_ERRORS` is set. A demand decided
+after the prefetch's slot frees hits the installed line or makes its own read
+on a miss. The L1D reads both halves of the line, so line-cache configurations
+with the prefetcher set `L2_NUM_WAITERS=2` (from its default of 1). With one
+waiter seat, the second half waits in the decision stage, and all L2 traffic
+behind it, until the slot frees.
 
 [`ddr_bench`](../../../../sw/apps/ddr_bench/) times memory-bound kernels on
 cold DDR regions, among them four streams separated by 2 MiB. These share
@@ -2355,7 +2373,8 @@ In simulation, assertions check that no two miss slots own one way and that
 an allocation never takes a way a miss slot owns. In coverage builds,
 [cover points](../../../../tests/README.md#cover-points) count corner cases
 such as a read taking a miss slot's second waiter seat, a demand read
-meeting a prefetch of its line, and a writeback taking its starvation turn.
+reaching the L2 while its line's prefetch is outstanding, and a writeback
+taking its starvation turn.
 They also count merges and waiter attachments on the fill-response edge,
 fill installations that force a delayed tag lookup to retry, and failed
 read fills with attached waiters.
