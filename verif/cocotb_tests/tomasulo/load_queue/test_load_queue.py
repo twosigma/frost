@@ -58,7 +58,7 @@ def wbeat(word: int) -> int:
 # ENABLE_SQ_FORWARD_FAST_PATH=1 as the core does.
 SQ_FORWARD_FAST_PATH = os.environ.get("FROST_TEST_SQ_FORWARD_FAST_PATH", "0") == "1"
 
-# Set by the load_queue_probe_launch target, which builds the LQ with
+# Set by load_queue_probe_launch and load_queue_probe_inval, which build the LQ with
 # PROBE_LAUNCH=1: an ordinary cached load reads memory in its probe cycle,
 # one cycle before the verdict.
 PROBE_LAUNCH = os.environ.get("FROST_TEST_PROBE_LAUNCH", "0") == "1"
@@ -5272,6 +5272,51 @@ async def test_probe_launch_clean_verdict_keeps_read(dut: Any) -> None:
     await accept_fu_complete(dut_if)
     await expect_no_completion(dut_if, 6)
     assert dut_if.empty
+
+
+@cocotb.test(skip=not PROBE_LAUNCH)
+async def test_probe_invalidate_during_cached_launch(dut: Any) -> None:
+    """Invalidate an outstanding line while a different SQ probe launches."""
+    interface, _ = await setup(dut)
+    interface.drive_sq_all_older_known(True)
+    interface.drive_sq_forward(match=False, can_forward=False)
+    await stage_probed_dword_load(interface, 5)
+    first = interface.read_mem_request()
+    assert first["en"] and first["addr"] == PROBE_ADDRESS
+    await interface.step()
+    await interface.step()
+
+    await stage_probed_dword_load(interface, 6, PROBE_ADDRESS + 64)
+    dut.i_coh_inval_valid.value = 1
+    dut.i_coh_inval_addr.value = PROBE_ADDRESS
+    await Timer(1, unit="ns")
+    second = interface.read_mem_request()
+    assert second["en"] and second["addr"] == PROBE_ADDRESS + 64
+    assert first["id"] != second["id"]
+    assert int(dut.probe_launch_fire.value)
+    assert int(dut.cs_capture.value) == 1 << second["id"]
+    assert int(dut.cs_coh_inval_now.value) == 1 << first["id"]
+    await interface.step()
+    dut.i_coh_inval_valid.value = 0
+    assert int(dut.cs_inval.value) == 1 << first["id"]
+    dut._log.info(
+        "Invalidated slot %d alongside cached launch %d", first["id"], second["id"]
+    )
+    await interface.step()
+    for req, tag, value in (
+        (first, 5, 0x1122334455667788),
+        (second, 6, 0xFEEDCAFEBEEF),
+    ):
+        interface.drive_mem_response(value, dword=True, cached=True, slot=req["id"])
+        await Timer(1, unit="ns")
+        assert int(dut.o_l0_fill.value) == (req is second)
+        await interface.step()
+        interface.clear_mem_response()
+        result = interface.read_fu_complete()
+        assert result.valid and result.tag == tag and result.value == value
+        await accept_fu_complete(interface)
+    await expect_no_completion(interface, 4)
+    assert interface.empty
 
 
 @cocotb.test()

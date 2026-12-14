@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Run actual instructions against only cpu_top's documented external ports."""
+"""Run instructions through cpu_top's external ports and check write ownership."""
 
 from typing import Any
 
@@ -24,8 +24,11 @@ from collections.abc import Callable
 import cocotb
 from cocotb.triggers import Timer
 
+from encoders.instruction_encode import enc_amoadd_w
+
 
 NORMAL_CACHE = os.environ.get("FROST_TEST_NORMAL_CACHE") == "1"
+WRITE_RESPONSE_DELAY = 43
 
 
 def addi(rd: int, rs: int, imm: int) -> int:
@@ -235,7 +238,9 @@ class System:
                 for n in range(64):
                     if (strb >> n) & 1:
                         self.memory[(addr & ~63) + n] = (value >> (8 * n)) & 255
-            self.replies.append((self.cycle + 43, ident, status, addr))
+            self.replies.append(
+                (self.cycle + WRITE_RESPONSE_DELAY, ident, status, addr)
+            )
         if self.r and int(d.o_axi_rready.value):
             self.r = None
         if self.b and int(d.o_axi_bready.value):
@@ -391,6 +396,93 @@ async def device_write_error_is_precise_access_fault(dut: Any) -> None:
     assert values[0x40000018] == fault_pc
     assert 0x40000008 not in values
     assert sum(addr == 0x40000000 for _, addr, _ in s.effects) == 1
+
+
+@cocotb.test(skip=NORMAL_CACHE)
+async def uncached_amo_then_faulting_store(dut: Any) -> None:
+    """Delay AMOADD.W's OKAY with an independent SD queued, then fail the SD."""
+    s = System(dut)
+    base, old, operand = 0x5000, 0x81234567, 0x35
+    s.program([old], base)
+    body = [
+        0x00005237,  # lui x4, 5
+        addi(6, 0, operand),
+        enc_amoadd_w(5, 6, 4),
+        store(6, 4, 8, 3),
+    ]
+    fault_pc = trap_program(s, body) + 4 * (len(body) - 1)
+    # Replace the handler's final loop to report the committed AMO destination.
+    s.program([store(5, 1, 0x28, 3), 0x0000006F], s.boot + 0x100 + 6 * 4)
+    s.error_writes.add(base + 8)
+    await s.reset()
+    cpu = dut.hart.cpu_inst
+    router = cpu.data_mem_request_router_inst
+    sq = cpu.u_tomasulo.u_sq
+    launches: list[tuple[int, int]] = []
+    completions: list[tuple[int, int, int, int]] = []
+    aw: list[int] = []
+    w: list[int] = []
+    eligible: list[int] = []
+
+    def observe() -> None:
+        if int(dut.o_axi_awvalid.value) and int(dut.i_axi_awready.value):
+            aw.append(s.cycle)
+        if int(dut.o_axi_wvalid.value) and int(dut.i_axi_wready.value):
+            w.append(s.cycle)
+        if int(router.o_uncached_write_byte_en.value):
+            launches.append((s.cycle, int(router.o_data_mem_addr.value)))
+        if int(sq.precommit_shared_ready.value) and int(
+            sq.precise_launch_qualified.value
+        ):
+            eligible.append(s.cycle)
+        if s.b and s.b[3] == base:
+            assert int(sq.drain_entry_ready.value), (
+                "younger SD was not ready behind AMO"
+            )
+        pulses = (
+            int(router.o_amo_mem_write_done.value),
+            int(router.o_amo_mem_write_error.value),
+            int(router.o_sq_mem_write_done.value),
+            int(router.o_sq_mem_write_error.value),
+        )
+        if any(pulses):
+            assert len(s.completed_writes) == len(completions) + 1
+            completions.append(pulses)
+
+    s.before_edge = observe
+    returned = 0xFFFFFFFF00000000 | old
+    assert await s.until_write(0x40000028, timeout=3000) == returned
+    assert [(a, v) for _, a, v in s.effects] == [
+        (base, old + operand),
+        (base + 8, operand),
+        (0x40000010, 7),
+        (0x40000018, fault_pc),
+        (0x40000020, base + 8),
+        (0x40000028, returned),
+    ]
+    assert [
+        (a, size, cache)
+        for _, op, a, size, cache, _ in s.transactions
+        if op == "write" and a < s.device_base
+    ] == [(base, 2, 2), (base + 8, 3, 2)]
+    assert [a for _, a in launches] == [a for _, a, _ in s.effects]
+    assert len(aw) == len(w) == len(launches)
+    assert [a for _, a in s.completed_writes] == [a for _, a in launches[:-1]]
+    first_b = s.completed_writes[0][0]
+    assert max(aw[0], w[0]) + WRITE_RESPONSE_DELAY <= first_b
+    assert eligible and first_b < eligible[0]
+    # The SQ registers the precise launch before the router drives the write.
+    assert launches[1][0] == eligible[0] + 1
+    assert launches[1][0] <= min(aw[1], w[1])
+    assert completions == [(1, 0, 0, 0), (0, 0, 1, 1)] + [(0, 0, 1, 0)] * 3
+    dut._log.info(
+        "AMO/SD launch=%s AW=%s W=%s B=%s done/error=%s",
+        launches[:2],
+        aw[:2],
+        w[:2],
+        s.completed_writes[:2],
+        completions[:2],
+    )
 
 
 @cocotb.test()

@@ -263,6 +263,7 @@
     "load_queue": 35,
     "load_queue_axi_errors": 34,
     "load_queue_no_prepare_busy": 34,
+    "load_queue_probe_inval": 50,
     "load_queue_probe_launch": 34,
     "load_queue_sq_forward": 35,
     "load_queue_writethrough": 33,
@@ -308,6 +309,7 @@
     "platform_dma_reset": 532,
     "platform_dma_reset_async": 553,
     "platform_ext_ddr_reset": 509,
+    "platform_ext_ddr_reset_async": 553,
     "platform_ext_ddr_reset_link": 505,
     "ptw_errors": 16,
     "ptw_walk_cache": 17,
@@ -562,6 +564,15 @@
         "store_wbuf": 13.0
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
+      "description": "Clean container runs with build time included. Allow 50 seconds for probe invalidation and match the slowest platform reset case for split-clock DMA, both above 2.2 times the measured durations.",
+      "measured_seconds": {
+        "load_queue_probe_inval": 18.377,
+        "platform_ext_ddr_reset_async": 113.364
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -638,7 +649,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
+    "Unit Tests A": 9200,
     "Unit Tests B": 9648,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,

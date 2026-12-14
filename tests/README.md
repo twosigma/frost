@@ -668,6 +668,13 @@ runs CoreMark with the profiling counters. The `rob_link_value_ram` and
 `rob_link_value_ram_onehot` benches compare shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 
+`load_queue_probe_inval` runs with a 512-entry Normal-memory L0. It
+invalidates an outstanding load's line on the same edge that another
+cached load launches during its SQ probe. Both loads complete and only
+the second response fills the L0. The [formal guide](../formal/README.md)
+describes the complementary `lq_state_pins` comparison of the portable
+and FPGA implementations.
+
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
 flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
@@ -3360,6 +3367,14 @@ write IDs after release, and check the copied byte and the returned credits.
 The independent-clock bench also interrupts a live read or write with a
 DDR-only pulse between clock edges and checks reset in both domains.
 
+`platform_ext_ddr_reset` and `platform_ext_ddr_reset_link` interrupt
+external DMA and AXI4-Lite traffic with a DDR-only reset.
+`platform_ext_ddr_reset_async` stops the 7 ns CPU clock during a one-cycle
+DDR reset on the 10 ns SoC clock. An external DMA read reply is stalled
+and a two-beat write has sent only its first beat. The test reuses both
+IDs, checks each AXI channel on both sides of the clock crossing and
+verifies DDR contents with and without a pre-reset writeback.
+
 `ddr_dma_reset` and `ddr_dma_reset_link` interrupt a coherent read or write
 when its completion is due, or a fresh DMA request when the bridge offers it.
 They use external DDR, zero or one coherent link stage, and pulses of one,
@@ -3865,12 +3880,12 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
-E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
-three `coherence_stale_line*` cases and `directed_traps` in C, and the four
-expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 428 tests exactly once and leaving ample headroom below both the
-288-minute ceiling and the 2.2-times margin in every job.
+The five jobs contain 438 benches (227 in A, 193 in B, 14 in C, 2 in D and
+2 in E). A includes `load_queue_probe_inval` and `platform_ext_ddr_reset_async`
+with allowances of 50 and 553 seconds, respectively. C keeps the other four
+platform reset cases, the six `cpu_top_*` cases, three `coherence_stale_line*`
+cases and `directed_traps`. D and E share the four expanded VLEN 256/512
+vector FP execution benches. Every bench runs in exactly one job.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
@@ -3891,7 +3906,7 @@ pending hosted measurements. This conservative plan changes as follows:
 | Before moving the five benches | 322.9 | 172.6 | — | — | — |
 | Two-way rebalance | 239.4 | 256.1 | — | — | — |
 | Three-way split (serial) | 193.4 | 194.0 | 172.4 | — | — |
-| Current (five-way split, 3/2 workers / 11.5 GB cap) | 144.4 | 158.8 | 158.0 | 78.5 | 100.5 |
+| Current (five-way split, 3/2 workers / 11.5 GB cap) | 153.3 | 160.8 | 158.0 | 78.5 | 100.5 |
 
 Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
 and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB

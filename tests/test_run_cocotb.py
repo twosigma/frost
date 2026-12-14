@@ -361,11 +361,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     },
     **{
         f"platform_ext_ddr_reset{suffix}": CocotbRunConfig(
-            python_test_module="cocotb_tests.integration.test_platform_ext_ddr_reset",
+            python_test_module=(
+                "cocotb_tests.integration.test_platform_ext_ddr_reset"
+                + ("_async" if period_ps else "")
+            ),
             hdl_toplevel_module="platform_top",
-            extra_env=(("FROST_CPU_PERIOD_PS", "0"),),
+            extra_env=(("FROST_CPU_PERIOD_PS", str(period_ps)),),
             description=(
-                "DDR-only reset with external DMA and AXI4-Lite requests in flight "
+                "Same-ID external DMA after DDR reset with a partial write, stalled R and stopped CPU clock"
+                if period_ps
+                else "DDR-only reset with external DMA and AXI4-Lite requests in flight "
                 f"at MEMORY_LINK_STAGES={stages}"
             ),
             verilator_extra_args=(
@@ -378,7 +383,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GL1_CACHE_BYTES=4096",
                 "-GL1I_CACHE_BYTES=4096",
                 "-GL2_CACHE_BYTES=16384",
-                "-GASYNC_CPU_CLOCK=0",
+                f"-GASYNC_CPU_CLOCK={int(period_ps != 0)}",
                 f"-GMEMORY_LINK_STAGES={stages}",
                 "-GEXT_DMA_PORTS=2",
                 "-GEXT_DMA_ID_BITS=4",
@@ -386,7 +391,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GEXTERNAL_MAC=1",
             ),
         )
-        for suffix, stages in (("", 0), ("_link", 1))
+        for suffix, stages, period_ps in (
+            ("", 0, 0),
+            ("_link", 1, 0),
+            ("_async", 0, 7000),
+        )
     },
     "soc_async_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.test_async_boundary",
@@ -4057,6 +4066,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("FROST_TEST_PROBE_LAUNCH", "1"),
         ),
     ),
+    "load_queue_probe_inval": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
+        hdl_toplevel_module="load_queue",
+        description="Coherence invalidation during a cached SQ probe launch with the 512-entry Normal L0",
+        verilator_extra_args=(
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GL0_CACHE_DEPTH=512",
+            "-GL0_STORE_DEFER=1",
+            "-GCACHE_UNCACHED_DATA=0",
+            "-GMEM_RESPONSE_ERRORS=1",
+            "-GENABLE_SQ_FORWARD_FAST_PATH=1",
+            "-GPROBE_LAUNCH=1",
+        ),
+        extra_env=(
+            ("FROST_TEST_SQ_FORWARD_FAST_PATH", "1"),
+            ("FROST_TEST_PROBE_LAUNCH", "1"),
+            ("COCOTB_TEST_FILTER", "test_probe_invalidate_during_cached_launch$"),
+        ),
+    ),
     **{
         f"lq_l0_cache_{depth}": CocotbRunConfig(
             python_test_module="cocotb_tests.tomasulo.load_queue.test_lq_l0_cache",
@@ -6319,7 +6347,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_dma_front",
         hdl_toplevel_module="nic_dma_front",
         description=(
-            "NIC DMA reset history, request arbitration and response steering under backpressure"
+            "NIC DMA reset, arbitration and tagged response steering under stalls and identical reads"
         ),
     ),
     "nic_byte_pack": CocotbRunConfig(
@@ -6631,7 +6659,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_strict_map"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Standalone CPU boot, cached/narrow traffic, fences, errors, and inactive coherence",
+        description="CPU boot, cached/narrow traffic, fences, uncached AMO to SQ error handoff and inactive coherence",
         verilator_extra_args=(
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",

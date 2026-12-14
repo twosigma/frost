@@ -276,6 +276,68 @@ async def test_steering_and_data(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(stalls=[1, 2])
+async def test_identical_reads_keep_engine_tags(dut: Any, stalls: int) -> None:
+    """An identical RX/TX read pair keeps both tags through OKAY and error."""
+    await _setup(dut)
+    addr, kind = BASE + 0x420, 2
+    bus = _ReqBus(dut)
+    bus.addr = [addr, addr]
+    bus.kind = [kind, kind]
+    bus.tag = [5, 12]
+    bus.valid = [1, 1]
+    bus.push()
+    await RisingEdge(dut.i_clk)
+    assert int(dut.o_req_ready.value) == 3
+    await FallingEdge(dut.i_clk)
+    bus.valid = [0, 0]
+    bus.push()
+    # RX has initial priority. Each refusal hands the next turn to its peer.
+    for _ in range(stalls):
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_req_ready.value) == 0
+        assert int(dut.o_dma_req_valid.value) and not int(dut.o_resp_valid.value)
+    await FallingEdge(dut.i_clk)
+    dut.i_dma_req_ready.value = 1
+    owners = (stalls % 2, 1 - stalls % 2)
+    ids = []
+    for owner in owners:
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_dma_req_valid.value) and not int(dut.o_resp_valid.value)
+        assert int(dut.o_dma_req_write.value) == 0
+        assert int(dut.o_dma_req_addr.value) == addr
+        assert int(dut.o_dma_req_kind.value) == kind
+        ids.append(int(dut.o_dma_req_id.value))
+        await FallingEdge(dut.i_clk)
+        # Only the engine whose request left its register becomes ready.
+        assert int(dut.o_req_ready.value) == (1 << owner if len(ids) == 1 else 3)
+    assert ids[0] != ids[1]
+    # The response data bus is shared. Only the valid owner consumes it.
+    payload = int.from_bytes(bytes(range(LINE)), "little")
+    for error, owner in enumerate(owners):
+        dut.i_dma_resp_valid.value = 1
+        dut.i_dma_resp_id.value = ids[error]
+        dut.i_dma_resp_error.value = error
+        dut.i_dma_resp_rdata.value = 0 if error else payload
+        await RisingEdge(dut.i_clk)
+        assert not int(dut.o_idle.value) and not int(dut.o_dma_req_valid.value)
+        assert int(dut.o_resp_valid.value) == 1 << owner
+        assert int(dut.o_resp_tag.value) >> (4 * owner) & 15 == bus.tag[owner]
+        assert int(dut.o_resp_kind.value) >> (2 * owner) & 3 == kind
+        assert int(dut.o_resp_error.value) == error << owner
+        if not error:
+            assert int(dut.o_resp_rdata.value) == payload
+        await FallingEdge(dut.i_clk)
+    dut.i_dma_resp_valid.value = 0
+    # Idle means all fabric entries have been freed. Both engines can issue again.
+    for _ in range(3):
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_idle.value) and int(dut.o_req_ready.value) == 3
+        assert not int(dut.o_resp_valid.value) and not int(dut.o_dma_req_valid.value)
+    dut._log.info("Read IDs %s returned OKAY/error to engines %s", ids, owners)
+
+
+@cocotb.test()
 async def test_side_cap_leaves_an_entry(dut: Any) -> None:
     """With responses withheld, RX holds three entries and TX still gets the fourth."""
     await _setup(dut)
