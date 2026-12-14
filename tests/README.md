@@ -1288,7 +1288,8 @@ are not performance measurements. CI selects it in the NIC stress shard.
 driver helpers against C fixtures for DMA teardown, reconfiguration, GSO fallback,
 RX fragment sizes, copybreak boundaries and sync ordering. Its register model
 replays READY loss on both ports and descriptor layouts, including steady carrier,
-LINK changes, delayed RX configuration acknowledgement and close during retry.
+LINK changes, delayed RX configuration acknowledgement, silent recovery with
+carrier down, and close during retry.
 Kernel execution and page-pool reference counting need separate testing.
 
 ### Compliance and torture runners

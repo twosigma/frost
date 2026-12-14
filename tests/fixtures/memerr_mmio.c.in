@@ -52,6 +52,7 @@ static u64 ce_addr, ue_addr;
 static const char *event;
 static u64 second;
 static unsigned int clears;
+static bool in_probe;
 
 static void increment(u32 *count)
 {
@@ -121,6 +122,7 @@ static void writel(u32 bits, void *p)
         return;
     }
     assert(p == base + MEMERR_STATUS);
+    assert(!in_probe || !enabled);
     assert(++clears == 1);
     inject("before-clear");
     if (!strcmp(event, "new-kind")) {
@@ -234,7 +236,9 @@ int main(int argc, char **argv)
         clears = 0;
         if (!i && probe) {
             struct platform_device pdev = {0};
+            in_probe = true;
             assert(!frost_memerr_probe(&pdev));
+            in_probe = false;
             assert(enabled == MEMERR_ALL);
         } else {
             int expected = (enabled & status) ? IRQ_HANDLED : IRQ_NONE;
