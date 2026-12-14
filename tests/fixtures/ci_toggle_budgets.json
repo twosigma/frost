@@ -1,4 +1,5 @@
 {
+  "fetch_bram_split": "The original job took 11780 seconds. Each new observed_seconds entry combines the measured calls in that part with all 1386 seconds of the parent overhead.",
   "source_run": 44739263743,
   "bram": {
     "Real Programs (Debug and UART)": {
@@ -27,6 +28,19 @@
             "instret_test": 3834,
             "uart_burst": 66,
             "hello_world": 96
+          }
+        }
+      ]
+    },
+    "Real Programs (Debug program buffer)": {
+      "observed_seconds": 0,
+      "projection_note": "Estimate the new suite from its share of the debug simulation and allow for a local model build. The branch-rewrite case keeps its recorded allowance.",
+      "parts": [
+        {
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "debug_progbuf": 3000,
+            "debug_progbuf_btb_test": 204
           }
         }
       ]
@@ -210,8 +224,39 @@
         }
       ]
     },
-    "Real Programs (Fetch and branch prediction)": {
-      "observed_seconds": 11780,
+    "Real Programs (Fetch and branch prediction, trap pair)": {
+      "observed_seconds": 5658,
+      "old_timeout_minutes": 240,
+      "parts": [
+        {
+          "overhead_seconds": 1386,
+          "case_seconds": {
+            "fefuzz_7": 108,
+            "fefuzz_11": 135,
+            "fefuzz_19": 123,
+            "bpred_trap_pair_test": 3906
+          }
+        }
+      ]
+    },
+    "Real Programs (Fetch and branch prediction, probes)": {
+      "observed_seconds": 4912,
+      "old_timeout_minutes": 240,
+      "parts": [
+        {
+          "overhead_seconds": 1386,
+          "case_seconds": {
+            "bpred_probe": 237,
+            "mispen_probe": 2006,
+            "btb_mode_alias_test": 193,
+            "fast_btb_contract_test": 540,
+            "odd_halfword_pred_test": 550
+          }
+        }
+      ]
+    },
+    "Real Programs (Fetch and branch prediction, fuzz)": {
+      "observed_seconds": 3982,
       "old_timeout_minutes": 240,
       "parts": [
         {
@@ -219,19 +264,10 @@
           "case_seconds": {
             "fefuzz_1": 704,
             "fefuzz_4": 469,
-            "fefuzz_7": 108,
-            "fefuzz_11": 135,
             "fefuzz_13": 416,
-            "fefuzz_19": 123,
             "fefuzz_22": 273,
             "fefuzz_23": 323,
-            "pd_itt_slot2": 411,
-            "bpred_trap_pair_test": 3906,
-            "bpred_probe": 237,
-            "mispen_probe": 2006,
-            "btb_mode_alias_test": 193,
-            "fast_btb_contract_test": 540,
-            "odd_halfword_pred_test": 550
+            "pd_itt_slot2": 411
           }
         }
       ]
@@ -274,7 +310,6 @@
           "case_seconds": {
             "slot2_fault_test": 255,
             "slot2_tage_bench": 108,
-            "debug_progbuf_btb_test": 204,
             "irq_take_latency": 1497,
             "perf_off_test": 186,
             "writecount_probe": 78,
@@ -374,7 +409,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests B": {
-      "observed_seconds": 9648,
+      "observed_seconds": 9733,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
