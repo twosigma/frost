@@ -477,6 +477,19 @@ def test_vector_workflow(tmp_path: Path) -> None:
     )
     assert "failure" in summary.read_text()
     assert (tmp_path / "rvv-results/summary.md").read_text() == summary.read_text()
+    # Failure summaries are useful, but cannot satisfy a successful upload.
+    assert (
+        subprocess.run(
+            ["bash", "-eu", "-c", summarize["run"]],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "OUTCOME": "success",
+                "GITHUB_STEP_SUMMARY": str(summary),
+            },
+        ).returncode
+        != 0
+    )
     assert any(
         s.get("with", {}).get("name") == "frost-docker-image" for s in job["steps"]
     )
@@ -491,7 +504,10 @@ def test_vector_workflow(tmp_path: Path) -> None:
     assert "github.event_name == 'workflow_dispatch'" in report["if"]
     assert "!cancelled()" in report["if"]
     assert any(s.get("with", {}).get("pattern") == "rvv-v*" for s in report["steps"])
-    assert any(s.get("with", {}).get("name") == "rvv-complete" for s in report["steps"])
+    assert any(
+        "rvv-complete" in s.get("with", {}).get("name", "") for s in report["steps"]
+    )
+    assert any("--forms" in s.get("run", "") for s in report["steps"])
 
 
 def test_campaign_report_image_lifetime() -> None:
@@ -556,6 +572,7 @@ REGULAR_CI = VECTOR_JOBS | {
     "gate",
     "lint",
     "test-python",
+    "test-required",
     "test-verilator",
     "test-pa-width",
     "test-net10g",
@@ -615,6 +632,30 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
         ("workflow_dispatch", {"slice": "19"}, (), VECTOR_JOBS),
         ("workflow_dispatch", {}, (), REGULAR_CI),
         ("workflow_dispatch", {"reprove": True}, (), REGULAR_CI),
+        (
+            "workflow_dispatch",
+            {"aplic_msi_mutations": True},
+            (),
+            REGULAR_CI | {"test-aplic-msi-mutations"},
+        ),
+        (
+            "workflow_dispatch",
+            {"aplic_msi_mutations": True, "slice": "0"},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"aplic_msi_mutations": True, "campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"aplic_msi_mutations": True, "toggle_coverage": True},
+            (),
+            TOGGLE_JOBS,
+        ),
         ("workflow_dispatch", {"toggle_coverage": False}, (), REGULAR_CI),
         ("workflow_dispatch", {"toggle_coverage": True}, (), TOGGLE_JOBS),
         (
@@ -646,9 +687,11 @@ def test_ci_job_scope(
     """Check which jobs the selector, guards and dependencies enable."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
-    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS
+    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS | {"test-aplic-msi-mutations"}
     if expected == REGULAR_CI and event in ("push", "pull_request"):
         expected = RECURRING_CI
+        if event == "push":
+            expected = expected | {"rvv-campaign-report"}
     needs = {}
     for name, job in jobs.items():
         deps = job.get("needs", [])
@@ -805,6 +848,9 @@ def test_ci_profile_matches_hosted_selection(
         if int(r["vlen"]) == width and r["form_weight"]
     }
     measured = suite.calibrated_shard_weights(source, width, profile, one=True)
+    parts = [ci.rotation_names(width, str(index)) for index in range(ci.SLICES)]
+    assert all(parts)
+    assert sorted(name for part in parts for name in part) == sorted(source)
     assert len(measured) == ci.FORMS_PER_WIDTH
     assert suite.selection_sha256(list(measured), width) == selection
     assert sum(measured.values()) == cycles
@@ -1030,6 +1076,7 @@ def test_shard_requires_full_inventory(
 ) -> None:
     """All passes in a shard still require the full selection at that width."""
     selection = {"selection_count": total}
+    monkeypatch.setattr(ci, "rotation_names", lambda width, part: ["vadd_vv-0"])
     suffix = ""
     model = tmp_path / "model"
     Path(f"{model}.json").write_text("{}")
@@ -1053,6 +1100,11 @@ def test_shard_requires_full_inventory(
 
     monkeypatch.setattr(ci, "run_until", simulate)
     assert ci.run_shard(128, mode, part, tmp_path, model) == 0
+    if mode == "slice":
+        monkeypatch.setattr(
+            ci, "rotation_names", lambda width, part: ["vadd_vv-0", "missing"]
+        )
+        assert ci.run_shard(128, mode, part, tmp_path, model) == 1
     selection["selection_count"] -= 1
     assert ci.run_shard(128, mode, part, tmp_path, model) == 1
     summary = (tmp_path / "summary.md").read_text()
@@ -1147,6 +1199,11 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         (shard / "simulator.json").write_text(json.dumps(manifest))
     out = tmp_path / "out"
     assert ci.collect(tmp_path, out) == 0
+    monkeypatch.setattr(ci, "FORM_PLANS", ci.COMPLETE_PLANS)
+    monkeypatch.setattr(ci, "FORMS_PER_WIDTH", 2)
+    assert ci.collect(tmp_path, out, forms=True) == 0
+    monkeypatch.setattr(ci, "FORMS_PER_WIDTH", 3)
+    assert ci.collect(tmp_path, tmp_path / "short", forms=True) == 1
     proof = json.loads((out / "evidence.json").read_text())
     assert proof["widths"][0]["ran"] == 2 and proof["widths"][0]["passed"]
     assert (

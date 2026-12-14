@@ -29,6 +29,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import yaml  # type: ignore[import-untyped]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOC_TOP = REPO_ROOT / "hw" / "rtl" / "soc_top" / "soc_top.sv"
@@ -3106,29 +3107,27 @@ def test_qemu_ci_job_boots_the_packed_debian_pair() -> None:
     stops testing the boot the board gets.
     """
     packer = _load_module(SBI_PACKER)
-    helper = _load_module(DEBIAN_KERNEL)
     text = CI_WORKFLOW.read_text()
     assert "-kernel /img/Image-debian" in text
     assert "-initrd /img/rootfs-frost.cpio" in text
     assert f'-append "{packer.DEFAULT_BOOTARGS}"' in text
-    assert f'grep -q "{helper.MODULE_PASS_TOKEN}"' in text
-    assert f'grep -q "{helper.MEMERR.pass_token}"' in text
-    assert 'grep -q "FROST_SUPM_PROBE_PASS"' in text
+    assert "tests/ci_qemu_boot.py:/workspace/tests/ci_qemu_boot.py:ro" in text
     assert "ssnpm=true" in text
     assert "images/Image-debian" in text and "images/rootfs-frost.cpio" in text
     # The Debian packages are cached like Buildroot's downloads.
     assert "linux/debian-kernel/dl" in text
-    # frost_supm_probe is built and installed in frost-stress and run by inittab.
+    # The probes are built and installed in frost-stress and run by inittab.
     mk = (
         REPO_ROOT / "linux/buildroot-external/package/frost-stress/frost-stress.mk"
     ).read_text()
-    assert "frost_supm_probe.c" in mk
-    assert "$(TARGET_DIR)/usr/bin/frost_supm_probe" in mk
     inittab = (
         REPO_ROOT
         / "linux/buildroot-external/board/frost/rootfs-overlay-mmu/etc/inittab"
     ).read_text()
-    assert "::sysinit:/usr/bin/frost_supm_probe" in inittab
+    for program in ("frost_sigprobe", "frost_supm_probe"):
+        assert f"{program}.c" in mk
+        assert f"$(TARGET_DIR)/usr/bin/{program}" in mk
+        assert f"::sysinit:/usr/bin/{program}" in inittab
 
 
 def test_debian_kernel_refuses_a_base_that_cannot_drive_the_gates(
@@ -3455,3 +3454,198 @@ def test_crypto_selftest_keys_driver_sets_to_kernel_release() -> None:
     assert "aes-riscv64" in script
     assert "crc32-cryptoapi" in script
     assert "tcrypt mode=35" in script
+
+
+QEMU_BOOTS = ("default-256M", "fw_jump.bin-256M", "fw_jump.bin-3G")
+SIGPROBE_V4 = b"FROST_SIGPROBE v4 case-4: ok"
+SIGPROBE_V5 = b"FROST_SIGPROBE v5 case-5: ok"
+SIGPROBE_DONE = b"FROST_SIGPROBE: done"
+
+
+@pytest.fixture(scope="module")
+def qemu_boot_script() -> str:
+    """Extract the container's shell body, keeping all three workflow calls."""
+    steps = yaml.safe_load(CI_WORKFLOW.read_text())["jobs"]["linux-boot-qemu-mmu"][
+        "steps"
+    ]
+    (run,) = (step["run"] for step in steps if "Boot through userspace" in step["name"])
+    return (
+        run.split("bash -c '", 1)[1].removesuffix("'\n").replace("/tmp/qemu-", "qemu-")
+    )
+
+
+def _qemu_ci_transcript(boot: str, ending: bytes) -> bytes:
+    node = (
+        b"0x13fff33c0-0x13fff5dff" if boot.endswith("-3G") else b"0x8fff33c0-0x8fff5dff"
+    )
+    return ending.join(
+        (
+            b"[    0.000000] NODE_DATA(0) allocated [mem " + node + b"]",
+            b"FROST_NET10G_MODULE_PASS 7.3.4+deb13-riscv64",
+            b"FROST_MEMERR_MODULE_PASS 7.3.4+deb13-riscv64",
+            b"FROST_SIGPROBE: starting",
+            *(b"FROST_SIGPROBE v%d case-%d: ok" % (v, v) for v in range(11)),
+            SIGPROBE_DONE,
+            b"FROST_USERSPACE_STRESS: starting",
+            b"FROST_USERSPACE_STRESS_PASS",
+            b"FROST_SUPM_PROBE_SUMMARY id=boot passed=4 failed=0 verdict=PASS",
+            b"FROST_SUPM_PROBE_PASS",
+            b"\rbuildroot login: ",
+        )
+    )
+
+
+def _run_qemu_ci(
+    tmp_path: Path,
+    script: str,
+    *,
+    changed_boot: str = "",
+    edit: tuple[bytes, bytes] = (b"", b""),
+    status: int = 0,
+    ending: bytes = b"\r\n",
+) -> subprocess.CompletedProcess[str]:
+    (tmp_path / "tests").symlink_to(REPO_ROOT / "tests", target_is_directory=True)
+    qemu = tmp_path / "qemu-system-riscv64"
+    qemu.write_text(
+        r"""#!/bin/bash
+set -eu
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -bios) bios="$2"; shift ;;
+        -m) memory="$2"; shift ;;
+    esac
+    shift
+done
+boot="${bios##*/}-$memory"
+printf '%s\n' "$boot" >> boots
+cat "$boot.console"
+exit "$(cat "$boot.status")"
+"""
+    )
+    qemu.chmod(0o755)
+    for boot in QEMU_BOOTS:
+        transcript = _qemu_ci_transcript(boot, ending)
+        if boot == changed_boot:
+            before, after = edit
+            assert before in transcript
+            transcript = transcript.replace(before, after, 1)
+        (tmp_path / f"{boot}.console").write_bytes(transcript)
+        (tmp_path / f"{boot}.status").write_text(
+            str(status if boot == changed_boot else 124)
+        )
+    return subprocess.run(
+        ["bash", "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r\r\n"])
+def test_qemu_ci_accepts_complete_boots(
+    tmp_path: Path, qemu_boot_script: str, ending: bytes
+) -> None:
+    """All firmware and memory combinations accept ordered, complete output."""
+    result = _run_qemu_ci(tmp_path, qemu_boot_script, ending=ending)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "boots").read_text().splitlines() == list(QEMU_BOOTS)
+
+
+@pytest.mark.parametrize("boot", QEMU_BOOTS)
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(
+            (SIGPROBE_V4, SIGPROBE_V4 + b"\r\n" + SIGPROBE_V4), id="duplicate"
+        ),
+        pytest.param(
+            (SIGPROBE_V4, SIGPROBE_V4.replace(b"ok", b"exit 21")), id="child-exit"
+        ),
+        pytest.param(
+            (SIGPROBE_V4, SIGPROBE_V4.replace(b"ok", b"signal 11")), id="signal"
+        ),
+        pytest.param(
+            (SIGPROBE_V4, SIGPROBE_V4.replace(b"ok", b"fork failed")), id="fork"
+        ),
+        pytest.param(
+            (SIGPROBE_V4, SIGPROBE_V4.replace(b"ok", b"waitpid failed")), id="wait"
+        ),
+        pytest.param((SIGPROBE_V4, b""), id="missing"),
+        pytest.param((SIGPROBE_V4, SIGPROBE_V4[:-1]), id="truncated"),
+        pytest.param((SIGPROBE_V4, SIGPROBE_V4.replace(b"ok", b"OK")), id="uppercase"),
+        pytest.param((SIGPROBE_V4, b"diagnostic: " + SIGPROBE_V4), id="diagnostic"),
+        pytest.param(
+            (SIGPROBE_V4 + b"\r\n" + SIGPROBE_V5, SIGPROBE_V5 + b"\r\n" + SIGPROBE_V4),
+            id="out-of-order",
+        ),
+        pytest.param((SIGPROBE_DONE, b""), id="missing-completion"),
+        pytest.param((SIGPROBE_DONE, SIGPROBE_DONE[:-2]), id="truncated-completion"),
+        pytest.param(
+            (SIGPROBE_DONE, SIGPROBE_DONE + b"\r\n" + SIGPROBE_DONE),
+            id="duplicate-completion",
+        ),
+        pytest.param(
+            (b"buildroot login: ", b"buildroot login: \r\n" + SIGPROBE_V4 + b"\r\n"),
+            id="duplicate-after-login",
+        ),
+    ],
+)
+def test_qemu_ci_requires_signal_verdicts(
+    tmp_path: Path, qemu_boot_script: str, boot: str, edit: tuple[bytes, bytes]
+) -> None:
+    """A login and clean exit cannot cover incomplete or contradictory results."""
+    result = _run_qemu_ci(tmp_path, qemu_boot_script, changed_boot=boot, edit=edit)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert (tmp_path / "boots").read_text().splitlines() == list(
+        QEMU_BOOTS[: QEMU_BOOTS.index(boot) + 1]
+    )
+
+
+@pytest.mark.parametrize(
+    "status,extra,success",
+    [
+        (0, b"", True),
+        (124, b"", True),
+        (139, b"", False),
+        (137, b"", False),
+        (124, b"FROST_NET10G_MODULE_FAIL", False),
+        (0, b"FROST_SUPM_PROBE_FAIL", False),
+        (124, b"Kernel panic - not syncing", False),
+    ],
+)
+def test_qemu_ci_rejects_crashes_after_login(
+    tmp_path: Path, qemu_boot_script: str, status: int, extra: bytes, success: bool
+) -> None:
+    """Exit status and late failure diagnostics still count after login."""
+    prompt = b"buildroot login: "
+    result = _run_qemu_ci(
+        tmp_path,
+        qemu_boot_script,
+        changed_boot=QEMU_BOOTS[0],
+        edit=(prompt, prompt + b"\r\n" + extra) if extra else (prompt, prompt),
+        status=status,
+    )
+    assert (result.returncode == 0) == success, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        (b"FROST_NET10G_MODULE_PASS", b"expected FROST_NET10G_MODULE_PASS"),
+        (b"FROST_MEMERR_MODULE_PASS", b"FROST_MEMERR_MODULE_PASS_EXTRA"),
+        (b"FROST_USERSPACE_STRESS_PASS", b"missing FROST_USERSPACE_STRESS_PASS"),
+        (b"FROST_SUPM_PROBE_PASS", b"FROST_SUPM_PROBE_PASSED"),
+        (b"buildroot login:", b"getty waiting"),
+        (b"0x13fff", b"0x3fff"),
+    ],
+)
+def test_qemu_ci_requires_every_boot_marker(
+    tmp_path: Path, qemu_boot_script: str, edit: tuple[bytes, bytes]
+) -> None:
+    """Require each real boot marker and high-memory evidence in the 3 GiB log."""
+    result = _run_qemu_ci(
+        tmp_path, qemu_boot_script, changed_boot=QEMU_BOOTS[2], edit=edit
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
