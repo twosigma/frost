@@ -9665,7 +9665,7 @@ def test_mret_programs_reject_false_pass(
     )
     dut = MagicMock()
     cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
-    cpu.i_rst.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
+    cpu.rst_self.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
     cpu.u_tomasulo.u_rob.serial_state.value = 0
     for packet in (cpu.rob_commit_comb, cpu.rob_commit_comb_2):
         packet.__len__.return_value = struct_width(bench.COMMIT_FIELDS)
