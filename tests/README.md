@@ -619,11 +619,15 @@ mirroring. The debugger executes both words of an aligned doubleword patch.
 It steps over a misaligned `ld` and `sd` to DDR, each retiring as one
 instruction through the misaligned-access engine, and checks that the same
 load from the program buffer, in Debug Mode, reports an exception.
-`debug_fence_test` warms BRAM and cached DDR instructions, patches both
-executed words, executes FENCE.I and calls the patch in one command. The BRAM
-case stalls the mirror through programming-port backpressure and checks fence
-completion ordering. With asynchronous clocks, it checks the store response
-held before fence entry.
+`debug_fence_test` and `debug_fence_async` warm BRAM and cached DDR
+instructions, patch both executed words, execute FENCE.I, and call the patch
+in one command, synchronously and across asynchronous clocks. The BRAM case
+stalls the mirror through programming-port backpressure and checks fence
+completion ordering, or checks the store response held before fence entry when
+asynchronous. Adjacent halfword stores straddle a word boundary, and the test
+checks the preserved neighbours and the resumed `dpc` at `c.ebreak`. The cached
+DDR case checks L1I warming and refill across FENCE.I, a dirty L1D line with
+zero DDR writebacks or BRAM mirror writes, and the first resumed call.
 `debug_progbuf_btb_test` runs a program buffer whose taken branches train the
 BTB, rewrites those words as `addi`s, and checks that no old entry redirects
 them.
