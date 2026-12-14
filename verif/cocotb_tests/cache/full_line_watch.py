@@ -66,9 +66,12 @@ FULL_LINE_TEST_EVENTS = (
 )
 # Proximity is diagnostic only. It never qualifies an ordered follower.
 AFTER_WINDOW = 64
-# full_line_test.c writes 32 consecutive lines, one version per write_lines.
+# The program initializes all 32 lines, writes each three times per mixed
+# round, then sweeps the first eight starting lines in both DMA modes.
 DMA_R = 0x81300000
 DMA_END = DMA_R + 32 * 64
+MIXED_VERSION = 1 + 3 * 12
+SWEEP_LINES = 8
 
 
 @dataclass
@@ -299,6 +302,8 @@ class FullLineWatch:
                 assert t.decision < op.probe < op.reply < t.g, op
                 if pair.d < op.edge:
                     self.hits["ordered_dma"] += 1
+                    if self.versions[op.address] > MIXED_VERSION:
+                        self.hits["sweep_dma"] += 1
                     self.hits["ordered_write" if op.write else "ordered_read"] += 1
             self.finished.append(op)
             del self.dma[ident]
@@ -375,6 +380,15 @@ class FullLineWatch:
         """Log the run's counts and require the named events."""
         if self.required:
             assert not self.dma and not self.pairs, (self.dma, self.pairs)
+            for addr in range(DMA_R, DMA_END, 8):
+                version = MIXED_VERSION
+                if addr < DMA_R + SWEEP_LINES * 64:
+                    version += 3 * 2 * SWEEP_LINES
+                assert self.versions[addr] == version, (
+                    hex(addr),
+                    self.versions[addr],
+                    version,
+                )
             witnesses = [op for op in self.finished if op.pair and op.pair.d < op.edge]
             for direction in (0, 1):
                 match = next((op for op in witnesses if op.write == direction), None)
