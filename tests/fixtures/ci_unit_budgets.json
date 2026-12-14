@@ -175,6 +175,8 @@
     "decoded_bundle_queue_split_stall_depth2": 17,
     "directed_traps": 379,
     "dispatch": 18,
+    "dispatch_rs_router": 30,
+    "dispatch_rs_router_split": 30,
     "divider": 20,
     "dma_errors": 15,
     "dmmu": 26,
@@ -315,6 +317,7 @@
     "ptw_walk_cache": 17,
     "register_alias_table": 17,
     "reorder_buffer": 37,
+    "reorder_buffer_sfence": 60,
     "reservation_station": 24,
     "return_address_stack": 15,
     "rob_link_value_ram": 17,
@@ -323,6 +326,7 @@
     "rs_issue2_shamt": 26,
     "rvc_decompressor": 20,
     "rvfi_recorder": 22,
+    "sfence_operand_store": 40,
     "soc_axi_slave": 16,
     "soc_axil": 57,
     "soc_axil_async_7000": 97,
@@ -350,9 +354,11 @@
     "tomasulo_coherence": 154,
     "tomasulo_coherence_l0_256": 153,
     "tomasulo_load_wakeup": 28,
+    "tomasulo_perf_counters": 30,
     "tomasulo_wrapper": 21,
     "tomasulo_wrapper_axi": 149,
     "tomasulo_wrapper_no_early_load": 157,
+    "tomasulo_wrapper_no_perf": 145,
     "tomasulo_wrapper_probe_launch": 155,
     "tomasulo_wrapper_split_rs": 144,
     "tomasulo_wrapper_wbuf": 256,
@@ -575,6 +581,19 @@
         "cpu_top_writethrough": 380.972
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "4f8c9daa08e4ad9d887c8712026fbe3782112963",
+      "description": "Clean back-end builds in the pinned image with FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1 and FROST_VERILATOR_THREADS=1. Planned seconds allow at least 2.2 times the complete container wall time.",
+      "measured_seconds": {
+        "dispatch_rs_router": 11.39,
+        "dispatch_rs_router_split": 9.99,
+        "reorder_buffer_sfence": 24.33,
+        "sfence_operand_store": 17.19,
+        "tomasulo_perf_counters": 12.08,
+        "tomasulo_wrapper_no_perf": 60.42
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -653,7 +672,7 @@
   "shard_planned_seconds": {
     "Unit Tests A": 9776,
     "Unit Tests B": 9648,
-    "Unit Tests C": 8962,
+    "Unit Tests C": 9182,
     "Unit Tests D": 4710,
     "Unit Tests E": 8036
   },
@@ -690,7 +709,7 @@
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (141 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (144 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1069,6 +1088,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "dispatch_rs_router": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "divider": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1353,6 +1376,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "sfence_operand_store": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "soc_axi_slave": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1384,6 +1411,10 @@
     "tomasulo_coherent_cut_test_harness": {
       "bytes": 3600000000,
       "source": "measured"
+    },
+    "tomasulo_perf_counters": {
+      "bytes": 1500000000,
+      "source": "assumed"
     },
     "tomasulo_wrapper": {
       "bytes": 3000000000,

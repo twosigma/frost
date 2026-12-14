@@ -719,6 +719,17 @@ on, as the core builds it. `load_queue_probe_launch` sets
 set `LQ_PROBE_LAUNCH=1` on their top modules. `probe_zero_twin` loads the
 upper sector of a block whose `cbo.zero` waits for its second store-buffer
 record, and `coremark_profile` runs CoreMark with the profiling counters.
+
+Run these app-free back-end checks with `./scripts/frost.py cocotb <target>`.
+The direct and integrated checks use the same unit-test registry as CI.
+
+| Target | Checks |
+| --- | --- |
+| `dispatch_rs_router`, `dispatch_rs_router_split` | All 25 pairs of integer, multiply, memory, floating-point and no-station destinations, both valid bits and recovery hold. Only split routing has a second slot. Slot-one intent follows the type even with valid clear. |
+| `tomasulo_perf_counters` | Registered event pulses, per-cycle snapshot deltas, reserved indices, reset and capture timing across the four banks. |
+| `tomasulo_wrapper_no_perf`, `tomasulo_wrapper_split_rs` | The wrapper selects the decoded or split payloads, respectively. The same stalled head checks disabled outputs and live counting. |
+| `sfence_operand_store`, `reorder_buffer_sfence` | Check allocation priority and late filter capture by tag. The second target enables `SfenceOperands` in the ROB and checks the retiring filter after a full flush and reuse of either allocation slot. It also cancels FENCE.I and SFENCE.VMA on the cache acknowledgement edge. |
+
 The `rob_link_value_ram` and `rob_link_value_ram_onehot` benches compare
 shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
@@ -3985,11 +3996,12 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 439 benches, with 228 in A, 193 in B, 13 in C, two in D
+The five jobs run 445 benches, with 228 in A, 193 in B, 19 in C, two in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
-the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases
-and `directed_traps`. D and E split the four VLEN 256 and 512 vector FP
+the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases,
+`directed_traps` and six back-end checks covering routing, profiling and
+SFENCE operands. D and E split the four VLEN 256 and 512 vector FP
 executor benches, and E also runs `perf_vector_and_store_accounting`.
 The shard checks require each unit bench to appear once.
 
@@ -3998,7 +4010,8 @@ and each test's largest elapsed time across the three runs, rounded up to
 seconds. The expanded crypto transfer benches also record local clean-build
 measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases and clean coverage
-runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
+runs of `store_wbuf`, `tomasulo_wrapper_wbuf`, `cpu_top_writethrough` and the
+six back-end benches in C.
 Each job also receives ten minutes for setup and coverage uploads, more
 than the observed overhead in any of the six jobs. The new
 `fetch_parcel_queue` bench has an initial
@@ -4027,7 +4040,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (141 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (144 ceilings of
 1.5 GB or 2.0 GB). The vector and store accounting bench has its own
 `case_memory_peak_bytes` entry for its vector-enabled model with full signal
 visibility. A bench-specific estimate takes precedence over its toplevel

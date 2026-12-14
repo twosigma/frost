@@ -3982,6 +3982,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("rob_link_value_ram_onehot", 1),
         )
     },
+    "sfence_operand_store": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.reorder_buffer.test_sfence_operand_store",
+        hdl_toplevel_module="sfence_operand_store",
+        description="Per-tag SFENCE operand capture, both allocation clears and reuse",
+    ),
+    "reorder_buffer_sfence": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.reorder_buffer.test_reorder_buffer_sfence",
+        hdl_toplevel_module="reorder_buffer",
+        description="Selective SFENCE retirement after tag reuse and fence cancellation on sync",
+        verilator_extra_args=("-GSfenceOperands=1",),
+    ),
     "reorder_buffer": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.reorder_buffer.test_reorder_buffer",
         hdl_toplevel_module="reorder_buffer",
@@ -7459,6 +7470,30 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="id_stage",
         description="Instruction decoding and metadata propagation",
     ),
+    **{
+        name: CocotbRunConfig(
+            python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_dispatch_rs_router",
+            hdl_toplevel_module="dispatch_rs_router",
+            description=f"{mode} dispatch routing, station valids and intent during recovery",
+            verilator_extra_args=(f"-GSPLIT_RS_DISPATCH={split}",),
+            extra_env=(("FROST_EXPECT_SPLIT_RS", str(split)),),
+        )
+        for name, mode, split in (
+            ("dispatch_rs_router", "Decoded", 0),
+            ("dispatch_rs_router_split", "Split", 1),
+        )
+    },
+    "tomasulo_perf_counters": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_perf_counters",
+        hdl_toplevel_module="tomasulo_perf_counters",
+        description="Per-cycle event pulses and all four banks of back-end snapshot deltas",
+    ),
+    "tomasulo_wrapper_no_perf": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_no_perf",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="Decoded station payloads and disabled counter outputs with a busy ROB",
+        verilator_extra_args=("-GPERF_COUNTERS=0",),
+    ),
     "tomasulo_wrapper": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
@@ -7556,7 +7591,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_split_rs",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "Tomasulo integration with split-RS dispatch, done repair, and "
+            "Tomasulo integration with split-RS payloads, live counters, done repair, and "
             "fence/store dispatch with serialized retirement"
         ),
         verilator_extra_args=(
@@ -8278,10 +8313,16 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "cpu_top_strict_map",
         "cpu_top_writethrough_custom_map",
         "directed_traps",
+        "dispatch_rs_router",
+        "dispatch_rs_router_split",
         "platform_dma_reset",
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
+        "reorder_buffer_sfence",
+        "sfence_operand_store",
+        "tomasulo_perf_counters",
+        "tomasulo_wrapper_no_perf",
     }
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
