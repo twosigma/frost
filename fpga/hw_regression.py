@@ -99,6 +99,7 @@ from sweep_coremark_pro import (  # noqa: E402
     LOAD_COMPLETE_SENTINEL,
     configure_serial,
     drain,
+    finish_loader,
     read_available,
     serial_holders,
 )
@@ -505,14 +506,16 @@ def check_score(
 ) -> tuple[bool, str]:
     """Judge a measured score against BASELINE_SCORES[board][key].
 
-    Returns (ok, note). A clock-override image or a missing (None) baseline
-    reports the measured value and passes; a recorded baseline fails the check
-    when the measured score is more than tolerance_pct percent below it.
+    Returns (ok, note). At the rated frequency, fail a score more than
+    tolerance_pct percent below a recorded baseline. Report the measured
+    value without comparison at other frequencies or with no baseline.
     """
-    if board_clock_freq(board, vector=vector)[1]:
+    effective, _ = board_clock_freq(board, vector=vector)
+    rated, _ = board_clock_freq(board, {}, vector=vector)
+    if effective != rated:
         return True, (
-            f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override; "
-            "baseline check skipped"
+            f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override "
+            f"of {effective} Hz, baseline check skipped outside the rated frequency"
         )
     baseline = BASELINE_SCORES.get(board, {}).get(key)
     if baseline is None:
@@ -3602,7 +3605,8 @@ def run_uart_stage(
 
     A raw nonblocking loader fd avoids buffering the load sentinel. UART output
     before ``FROST_LOAD_COMPLETE`` belongs to the previous program and is
-    discarded. ``loader_env`` is added to this process's environment for the
+    discarded. The loader must exit zero before the stage deadline.
+    ``loader_env`` is added to this process's environment for the
     loader, which is how the Linux stage names the NFS root it packs.
     """
     drain(serial_fd)
@@ -3692,7 +3696,7 @@ def run_uart_stage(
                 stimuli_sent += 1
 
         if not loader_done and proc.poll() is not None:
-            loader_done = True
+            loader_done = time.monotonic() < deadline
             if loader_fd is not None:
                 while True:
                     data = read_available(loader_fd)
@@ -3701,14 +3705,8 @@ def run_uart_stage(
                     consume_loader(data.decode("utf-8", errors="replace"))
                 if loader_line_buf:
                     consume_loader("\n")
-            if proc.returncode != 0:
-                return {
-                    "stage": stage.app,
-                    "status": "LOAD_FAIL",
-                    "elapsed": time.monotonic() - start,
-                    "note": f"load_software.py exited {proc.returncode}",
-                    "loader_tail": list(loader_tail),
-                }
+            if not loader_done or proc.returncode != 0:
+                break
 
         # Require loader completion and the sentinel before judging the new image.
         if (
@@ -3736,25 +3734,21 @@ def run_uart_stage(
                     serial_buf += post_failure_output
             break
 
-    killed_loader = False
-    if not loader_done and proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        killed_loader = True
-
+    loader_failure = finish_loader(proc, loader_done)
     elapsed = time.monotonic() - start
-    if not program_started:
+    if loader_failure:
+        status = loader_failure
+        note = (
+            f"load_software.py exited {proc.returncode}"
+            if loader_failure == "LOAD_FAIL"
+            else f"loader did not finish within {timeout_s:.0f}s"
+        )
+    elif not program_started:
         status = "TIMEOUT"
         note = f"loader never reached {LOAD_COMPLETE_SENTINEL} within {timeout_s:.0f}s"
     elif success_ready() or stage.failure_done(serial_buf):
         ok, note = stage.judge(serial_buf)
         status = "PASS" if ok else "FAIL"
-        if killed_loader:
-            note = (note + "; " if note else "") + "loader hung and was killed"
     else:
         status = "TIMEOUT"
         note = f"no terminal UART output within {timeout_s:.0f}s"
@@ -3764,6 +3758,7 @@ def run_uart_stage(
         "status": status,
         "elapsed": elapsed,
         "note": note,
+        "loader_exit": proc.returncode,
         "loader_tail": list(loader_tail),
     }
     if post_failure_output is not None:
@@ -4389,8 +4384,9 @@ def _main() -> int:
     name_width = max(len(r["stage"]) for r in results) if results else 12
     for r in results:
         note = f"  {r['note']}" if r["note"] else ""
+        loader = f" loader_exit={r['loader_exit']}" if "loader_exit" in r else ""
         print(
-            f"  {r['stage']:<{name_width}} {r['status']:>9} {r['elapsed']:>8.1f}s{note}"
+            f"  {r['stage']:<{name_width}} {r['status']:>9} {r['elapsed']:>8.1f}s{loader}{note}"
         )
     if skipped:
         print(f"  skipped after failure: {', '.join(skipped)}")

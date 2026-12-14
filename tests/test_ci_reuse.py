@@ -345,6 +345,47 @@ def test_home_cmo_replay_staging_and_key(tmp_path: Path) -> None:
     assert formal_key(root, ultra_fast) == ultra_fast_key
 
 
+@pytest.mark.parametrize(
+    "target,checker,tasks",
+    [
+        ("rs_int_equiv", "rs_int_equiv_check.py", ("prove", "cover")),
+        ("dmmu_ppn_equiv", "dmmu_ppn_equiv_check.py", ("prove", "cover")),
+        ("l0_store_boundary_twin", "l0_store_boundary.py", ("boundary_twin",)),
+    ],
+)
+def test_changed_model_checker_invalidates_its_markers(
+    tmp_path: Path, target: str, checker: str, tasks: tuple[str, ...]
+) -> None:
+    """An earlier pass cannot cover a changed or missing model validator."""
+    root = formal_tree(tmp_path / "repo")
+    sby_config.stage_proof(ROOT / "formal" / f"{target}.sby", ROOT, root)
+    helper = root / "tests" / checker
+    shutil.copy(ROOT / "tests" / checker, helper)
+    store = ci_reuse.MarkerStore(tmp_path / "markers", "formal")
+    registry = ci_reuse.FormalRegistry(root)
+
+    def key(test_id: str) -> str:
+        return ci_reuse.formal_task_key(root, test_id, TOOLS, registry)
+
+    ids = [f"{target}_{task}" for task in tasks]
+    for test_id in [*ids, "trap_unit_bmc"]:
+        store.record_pass(test_id, key(test_id), {})
+
+    edit(
+        helper,
+        "def check_model(path: Path) -> None:",
+        "def check_model(path: Path) -> None:\n    raise ValueError",
+    )
+    for test_id in ids:
+        assert store.valid(test_id, key(test_id)) is None
+    assert store.valid("trap_unit_bmc", key("trap_unit_bmc")) is not None
+
+    helper.unlink()
+    for test_id in ids:
+        with pytest.raises(ci_reuse.ReuseKeyError, match="missing formal helper"):
+            key(test_id)
+
+
 def test_store_completion_projection_staging_and_keys(tmp_path: Path) -> None:
     """Both tasks consume the source projection staged with the wrapper."""
     root = formal_tree(tmp_path / "repo")

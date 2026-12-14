@@ -8470,6 +8470,34 @@ def program_memory_filenames() -> tuple[str, ...]:
     return PROGRAM_MEMORY_FILENAMES
 
 
+class SelectionError(ValueError):
+    """A requested cocotb selection conflicts with a registry requirement."""
+
+
+def check_registry_selection(
+    extra_env: tuple[tuple[str, str], ...],
+    *,
+    seed_sweep: bool = False,
+    testcase: str | None = None,
+) -> None:
+    """Reject conflicting selections before applying any registry overrides."""
+    for key, pinned in extra_env:
+        if key == "COCOTB_RANDOM_SEED":
+            if seed_sweep:
+                raise SelectionError(
+                    f"--seed-sweep is unavailable with fixed {key}={pinned}"
+                )
+            requested = os.environ.get(key)
+        elif key == "COCOTB_TEST_FILTER":
+            requested = f"{testcase}$" if testcase else os.environ.get(key)
+        else:
+            continue
+        if requested is not None and requested != pinned:
+            raise SelectionError(
+                f"requested {key}={requested!r} conflicts with registry value {pinned!r}"
+            )
+
+
 def run_in_process_group(
     command: list[str], *, env: Mapping[str, str], timeout: float
 ) -> subprocess.CompletedProcess[str]:
@@ -8552,6 +8580,7 @@ class CocotbRunner:
         self.app_name = app_name
         self.verilator_extra_args = verilator_extra_args
         # Apply overrides to both the app build and simulation.
+        check_registry_selection(extra_env)
         self.extra_env = extra_env
         # Restore overrides after each run so they cannot leak between tests.
         self._environment_before_overrides = {
@@ -9557,6 +9586,11 @@ def run_seed_sweep(
         max_workers: Parallel worker limit; defaults to num_seeds capped at
             the CPU count.
     """
+    if num_seeds < 1:
+        raise SelectionError("--seed-sweep requires a positive integer")
+    check_registry_selection(
+        TEST_REGISTRY[test_name].extra_env, seed_sweep=True, testcase=testcase
+    )
     seeds = [random.randint(0, 2**31 - 1) for _ in range(num_seeds)]
 
     print(f"\n{'=' * 60}")
@@ -9687,7 +9721,8 @@ Examples:
   %(prog)s isa_test                 # Run ISA checks
   %(prog)s --list-tests             # List available tests and exit
 
-Seed sweeps run simulations in parallel and report each seed's status.
+A registry entry can fix the test filter or random seed. Conflicting
+selections are errors. Fixed-seed entries do not support seed sweeps.
 
 Available tests:
 """
@@ -9744,33 +9779,30 @@ Available tests:
     if args.test is None:
         parser.error("the following arguments are required: test")
 
-    if args.seed_sweep:
-        if args.seed_sweep < 1:
-            print("Error: --seed-sweep requires a positive integer")
-            sys.exit(1)
-        if args.random_seed:
-            print("Error: --seed-sweep and --random-seed are mutually exclusive")
-            sys.exit(1)
-        results = run_seed_sweep(
-            test_name=args.test,
-            num_seeds=args.seed_sweep,
-            testcase=args.testcase,
-            max_workers=args.max_workers,
-        )
-
-        if results["failed"] > 0:
-            sys.exit(1)
-        sys.exit(0)
-
-    os.environ["SIM"] = "verilator"
+    if args.seed_sweep is not None and args.random_seed is not None:
+        parser.error("--seed-sweep and --random-seed are mutually exclusive")
+    if args.testcase == "" or args.random_seed == "":
+        parser.error("--testcase and --random-seed require nonempty values")
     if args.testcase:
-        # COCOTB_TEST_FILTER is a regex. Anchor only at the end: cocotb may
-        # prefix the name with the module path.
+        # Anchor only at the end because cocotb may prefix the module path.
         os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
     if args.random_seed:
         os.environ["COCOTB_RANDOM_SEED"] = args.random_seed
 
-    runner = CocotbRunner.for_test(args.test)
+    try:
+        if args.seed_sweep is not None:
+            results = run_seed_sweep(
+                test_name=args.test,
+                num_seeds=args.seed_sweep,
+                testcase=args.testcase,
+                max_workers=args.max_workers,
+            )
+            sys.exit(1 if results["failed"] else 0)
+
+        os.environ["SIM"] = "verilator"
+        runner = CocotbRunner.for_test(args.test)
+    except SelectionError as error:
+        parser.error(f"{args.test}: {error}")
 
     result = runner.run_simulation(check=False, capture_output=False)
 

@@ -1005,6 +1005,85 @@ def test_run_in_process_group_kills_grandchildren_on_timeout(tmp_path: Path) -> 
     pytest.fail(f"grandchild {child} survived the timeout")
 
 
+@pytest.mark.parametrize(
+    "target,args,message",
+    [
+        ("vec_perf_bench_v128", ["--random-seed", "73"], "COCOTB_RANDOM_SEED"),
+        (
+            "vec_perf_bench_shapes_v512",
+            ["--seed-sweep", "2"],
+            "fixed COCOTB_RANDOM_SEED",
+        ),
+        (
+            "coherence_stale_line",
+            ["--testcase", "zero_push_before_prefetch_decision"],
+            "COCOTB_TEST_FILTER",
+        ),
+        (
+            "coherence_stale_line",
+            ["--testcase", "other", "--seed-sweep", "2"],
+            "COCOTB_TEST_FILTER",
+        ),
+        ("cdb_arbiter", ["--seed-sweep", "0"], "positive integer"),
+    ],
+)
+def test_cli_rejects_an_unavailable_selection_before_running(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    args: list[str],
+    message: str,
+) -> None:
+    """Reject conflicting arguments without compiling, drawing seeds or launching."""
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("selection should have failed before starting work")
+
+    monkeypatch.setattr(sys, "argv", ["runner", target, *args])
+    monkeypatch.setattr(test_run_cocotb.random, "randint", unexpected)
+    runner = test_run_cocotb.CocotbRunner
+    monkeypatch.setattr(runner, "run_simulation", unexpected)
+    monkeypatch.setattr(runner, "_compile_app", unexpected)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    with pytest.raises(SystemExit) as stopped:
+        test_run_cocotb.main()
+    assert stopped.value.code == 2
+    output = capsys.readouterr()
+    assert message in output.err
+    assert "Seed Sweep" not in output.out
+
+
+@pytest.mark.parametrize(
+    "target,key,conflict",
+    [
+        ("vec_perf_bench_v128", "COCOTB_RANDOM_SEED", "73"),
+        (
+            "coherence_stale_line",
+            "COCOTB_TEST_FILTER",
+            "zero_push_before_prefetch_decision$",
+        ),
+    ],
+)
+def test_registry_selection_is_never_substituted(
+    monkeypatch: pytest.MonkeyPatch, target: str, key: str, conflict: str
+) -> None:
+    """Reject conflicting environment values without leaking any registry changes."""
+    runner = test_run_cocotb.CocotbRunner
+    pinned = dict(test_run_cocotb.TEST_REGISTRY[target].extra_env)[key]
+    monkeypatch.setenv(key, conflict)
+    before = dict(os.environ)
+    with pytest.raises(test_run_cocotb.SelectionError, match=key):
+        runner.for_test(target)
+    assert dict(os.environ) == before
+
+    monkeypatch.setenv(key, pinned)
+    selected = runner.for_test(target)
+    try:
+        assert selected.setup_environment()[key] == pinned
+    finally:
+        selected.restore_environment()
+
+
 def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """A seed sweep undoes its registry entry's environment overrides."""
     from concurrent.futures import Future

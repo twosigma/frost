@@ -191,6 +191,7 @@ RAW_BINARY_FILE         := sw.bin  # Raw binary (no ELF headers)
 VIVADO_BRAM_FILE        := sw.txt  # BRAM initialization format for Vivado
 DDR_HEX_FILE            := sw_ddr.mem  # Cached-region (DDR) image, region-relative
 DDR_TXT_FILE            := sw_ddr.txt  # DDR image for the JTAG loader (dense words)
+DDR_BINARY_FILE         := sw_ddr.bin
 DISASSEMBLY_FILE        := sw.S    # Human-readable disassembly
 IMEM_EVEN_COLD_INIT_FILE := sw_imem_even_cold.mem
 IMEM_ODD_COLD_INIT_FILE  := sw_imem_odd_cold.mem
@@ -322,7 +323,7 @@ $(DDR_HEX_FILE): $(EXECUTABLE_ELF_FILE)
 # preserve the previous image on failure.
 $(DDR_TXT_FILE): $(EXECUTABLE_ELF_FILE)
 	@set -e; \
-	bin_tmp='sw_ddr.bin.$$$$.tmp'; \
+	bin_tmp='$(DDR_BINARY_FILE).$$$$.tmp'; \
 	txt_tmp='$@.$$$$.tmp'; \
 	trap 'rm -f "$$bin_tmp" "$$txt_tmp"' 0 1 2 3 15; \
 	$(OBJCOPY) -O binary $(addprefix -j ,$(DDR_SPLIT_SECTIONS)) '$<' "$$bin_tmp"; \
@@ -331,7 +332,7 @@ $(DDR_TXT_FILE): $(EXECUTABLE_ELF_FILE)
 	else \
 	    : > "$$txt_tmp"; \
 	fi; \
-	mv "$$bin_tmp" sw_ddr.bin; \
+	mv "$$bin_tmp" '$(DDR_BINARY_FILE)'; \
 	mv "$$txt_tmp" '$@'
 
 # Vivado BRAM initialization file: 8 hex digits per line, zero-padded.
@@ -381,7 +382,7 @@ size: $(EXECUTABLE_ELF_FILE)
 # IMEM_OBSOLETE_INIT_IMAGE_NAMES in fpga/build/build.py.
 clean:
 	$(RM) $(EXECUTABLE_ELF_FILE) $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(RAW_BINARY_FILE) $(VIVADO_BRAM_FILE) $(DDR_HEX_FILE) \
-	      $(DDR_TXT_FILE) sw_ddr.bin $(DISASSEMBLY_FILE) $(BUILD_CONFIG_FILE) $(DEPENDENCY_FILE) \
+	      $(DDR_TXT_FILE) $(DDR_BINARY_FILE) $(DISASSEMBLY_FILE) $(BUILD_CONFIG_FILE) $(DEPENDENCY_FILE) \
 	      $(IMEM_EVEN_COLD_INIT_FILE) $(IMEM_ODD_COLD_INIT_FILE) \
 	      $(IMEM_EVEN_FRONTEND_HOT_INIT_FILE) $(IMEM_ODD_FRONTEND_HOT_INIT_FILE) \
 	      $(IMEM_EVEN_SIDEBAND_FILE) $(IMEM_ODD_SIDEBAND_FILE) \
