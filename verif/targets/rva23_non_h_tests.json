@@ -173,6 +173,30 @@
       ]
     }
   ],
+  "privilege_state_companion": {
+    "selection": "Opt-in FROST program before the original privilege cases. Outside ACT, riscv-tests and the directed CI qualification matrix.",
+    "test": "rva23_priv_test",
+    "environment": {
+      "FROST_PRIV_STATE": "1",
+      "FROST_COCOTB_MEM_CONFIG": "ddr",
+      "FROST_VERILATOR_EXTRA_ARGS": "-DFROST_DDR_CAPACITY_LOG2_BYTES=30 -GDDR_MODEL_BYTES=1073741824 -DFROST_WIDE_DDR_TEST"
+    },
+    "source": "sw/apps/rva23_priv_test/priv_state.c",
+    "checker": "verif/cocotb_tests/priv_state.py",
+    "body_counts": {
+      "Smstateen": 61,
+      "Ssstateen": 40,
+      "Smaia": 10,
+      "Ssaia": 10,
+      "Svbare": 2
+    },
+    "expected_outcomes": [
+      "Count one body per lower-mode CSR probe. Denials enter S with scause=2, the exact sepc, stval and SPP, preserve a0 and leave target state intact. The following ECALL enters M at the next instruction with cause 8 or 9.",
+      "M WARL masks are 0xdc00000000000000 and 0x8000000000000000. Each SE bit grants only its matching zero-only S CSR. ENVCFG, CSRIND, AIA and IMSIC gate direct and selected accesses.",
+      "Count ten settled samples per file. Two external traps per level claim IDs 5 then 41 in M and 7 then 53 in S. Require interrupt causes 11 and 9, exact pending and enable bits, threshold and mask effects, and no trap during a masked indirect clear.",
+      "Count two S-mode transitions. Sv39 fetch tag 0x52 becomes 0x31 immediately in Bare. Loads and stores at the same numeric address distinguish the two physical frames on both iterations."
+    ]
+  },
   "existing_complementary_tests": {
     "Sstvala": [
       "sstvala_test",
