@@ -298,8 +298,8 @@ The Zicbom programs and cluster benches run the following cases.
 
 | Registry entry | Checks |
 | --- | --- |
-| `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, dirty-line policy, translation faults, ordering with stores, atomics, DMA and timer interrupts. |
-| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. Nine hashed-set eviction windows must each write the marked line back to DDR. |
+| `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, CBIE readback of 3, dirty-line policy, translation faults, ordering with stores, atomics, DMA and timer interrupts. |
+| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks and CBIE readback of 3 in the default build and 1 in the flush-only build. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. Nine hashed-set evictions check DDR addresses, strobes, the word at offset 16, successful write responses and full-line reloads. |
 | `nic_cmo_loopback` | Eight transmitted payloads and descriptor completions while the CPU cleans packet blocks that DMA is reading, in both memory tiers. |
 | `coherence_home`, `coherence_home_equal` | An older DMA fill, a management request and a younger DMA read complete in order with 64-byte and 32-byte home lines. |
 | `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |

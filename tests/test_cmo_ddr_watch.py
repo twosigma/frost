@@ -43,6 +43,7 @@ def watcher_logger(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_eviction_requires_its_marked_writeback(writes: int) -> None:
     """Other successful windows cannot mask a missing eviction write-back."""
     watch = watch_module.CmoDdrWatch.__new__(watch_module.CmoDdrWatch)
+    watch.svpbmt = False
     watch.min_windows = 2
     watch.min_evictions = 1
     watch.windows = [[0, 1, 0x81100000, 1], [1, 3, 0x82000000, writes]]
@@ -56,6 +57,7 @@ def test_eviction_requires_its_marked_writeback(writes: int) -> None:
 def test_missing_eviction_windows_cannot_pass() -> None:
     """Ordinary CMO windows alone cannot satisfy the eviction floor."""
     watch = watch_module.CmoDdrWatch.__new__(watch_module.CmoDdrWatch)
+    watch.svpbmt = False
     watch.min_windows = 1
     watch.min_evictions = 1
     watch.windows = [[0, 1, 0x81100000, 1]]

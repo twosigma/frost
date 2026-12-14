@@ -2404,9 +2404,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "line to DDR inside the CBO's window and keep the data in every view; inval "
             "writes nothing and exposes the DDR baseline. Adjacent CMO/load pairs exercise "
             "all nine PMA, NC and IO mapping combinations; nine hashed-set eviction "
-            "windows must each write their line to DDR"
+            "windows check the DDR address, strobes, data, response and reload. CBIE must read 3"
         ),
         extra_env=(
+            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
             ("COCOTB_MAX_CYCLES", "3000000"),
             ("FROST_CMO_DDR_CHECK", "1"),
             ("FROST_CMO_DDR_MIN_WINDOWS", "27"),
@@ -2421,9 +2422,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "svpbmt_cmo_test in a CBO_INVAL_AS_FLUSH build: cbo.inval in M mode writes the "
-            "dirty line to DDR and keeps the data, as cbo.flush"
+            "dirty line to DDR and keeps the data, as cbo.flush. CBIE must read 1. "
+            "Verify nine eviction writes and reloads"
         ),
         extra_env=(
+            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=1"),
             ("COCOTB_MAX_CYCLES", "3000000"),
             ("FROST_CMO_DDR_CHECK", "1"),
             ("FROST_CMO_DDR_MIN_WINDOWS", "27"),
@@ -2438,17 +2441,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Zicbom dirty-line write-back and invalidate, CBCFE and CBIE gates in S and U, "
-            "CBIE WARL, translation faults, device access, atomic and interrupt ordering"
+            "CBIE WARL (11 reads back 11), translation faults, device access, atomic and interrupt ordering"
         ),
-        extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
+            ("COCOTB_MAX_CYCLES", "3000000"),
+        ),
     ),
     "cbo_mgmt_test_assert": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name="cbo_mgmt_test",
         nic_mac_clocks=False,
-        description="Zicbom with the cache, load-queue and store-queue assertions enabled",
-        extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
+        description="Zicbom with CBIE=3 readback and the cache, load-queue and store-queue assertions enabled",
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
+            ("COCOTB_MAX_CYCLES", "3000000"),
+        ),
         verilator_extra_args=("--assert",),
     ),
     "cbo_zero_bench": CocotbRunConfig(

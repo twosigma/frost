@@ -5975,7 +5975,7 @@ async def test_real_program(dut: Any) -> None:
     if os.environ.get("FROST_CMO_DDR_CHECK") == "1":
         from cocotb_tests.cache.cmo_ddr_watch import CmoDdrWatch
 
-        cmo_watch = CmoDdrWatch(dut)
+        cmo_watch = CmoDdrWatch(dut, svpbmt=app_name == "svpbmt_cmo_test")
         cocotb.start_soon(cmo_watch.run())
     nic_peer = NicEchoPeer(dut, uart_monitor) if app_name == "nic_echo" else None
     ecc_driver = EccReportDriver(dut) if app_name == "memerr_test" else None
