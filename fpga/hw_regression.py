@@ -382,8 +382,11 @@ LINUX_COUNTER_FAIL_RE = re.compile(
 # reload with the daily default.
 # Hardware error counts must stay zero. The self-test accounts for 64 scrubbed
 # lines and one skipped MMIO request on the pinned kernel's 4 KiB pages.
+# Collect both raw poll counts. The counter stops at its maximum even while
+# the reader remains active.
 # Digits after ``active=`` distinguish output from the echoed command.
 LINUX_MEMERR_TOKEN = "FROST_MEMERR"
+LINUX_MEMERR_POLL_MAX = (1 << 32) - 1
 # The batch and time limits stretch an accelerated pass over the X3's 1 GiB to
 # about 80 s.
 LINUX_MEMERR_PATROL_WAITS = 150
@@ -1239,7 +1242,9 @@ def memerr_problems(
     if has_ecc_reader:
         if values["active"] != 1:
             problems.append("the ECC reader is not active")
-        if values["polls_after"] <= values["polls_before"]:
+        if values["polls_after"] == LINUX_MEMERR_POLL_MAX:
+            problems.append("ECC poll counter saturated, reader liveness unknown")
+        elif values["polls_after"] <= values["polls_before"]:
             problems.append(
                 f"ECC polls did not advance ({values['polls_before']} then "
                 f"{values['polls_after']})"
