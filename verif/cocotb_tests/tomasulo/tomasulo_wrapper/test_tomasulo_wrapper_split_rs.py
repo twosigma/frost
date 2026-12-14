@@ -963,12 +963,15 @@ async def test_split_fp_pending_done_repair_survives_recovery_hold(dut: Any) -> 
 
     # Hold only after the split-routed packet is resident in the FP buffer.
     dut.i_backend_recovery_hold.value = 1
+    dut.i_station_backend_recovery_hold.value = 0xF
     dut_if.drive_dispatch_bypass(1, producer_tag)
     dut_if.set_fu_ready(RS_FP, True)
     await dut_if.step()
     dut_if.clear_dispatch_bypasses()
 
     dut.i_backend_recovery_hold.value = 0
+
+    dut.i_station_backend_recovery_hold.value = 0
     issue = None
     for _ in range(8):
         await Timer(1, unit="ps")

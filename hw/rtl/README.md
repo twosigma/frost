@@ -186,7 +186,7 @@ MMIO registers:
 | `0x4001_0000` | CLINT MSIP | SiFive CLINT alias of MSIP |
 | `0x4001_4000`/`4004` | CLINT MTIMECMP_LO/HI | SiFive CLINT alias of MTIMECMP |
 | `0x4001_BFF8`/`BFFC` | CLINT MTIME_LO/HI | SiFive CLINT alias of MTIME |
-| `0x4002_0000`–`0057` | DMA test engine | Legacy CTRL/ACK/SRC/DST/LEN/MODE/PATTERN/STATUS_ADDR/STATUS_VALUE/LINES plus versioned ABI_CTRL and SRC64/DST64/STATUS_ADDR64 (`dma_test_engine.sv`, `sw/lib/include/dma_engine.h`) |
+| `0x4002_0000`–`0057` | [DMA test engine](#dma-test-engine) | Legacy CTRL/ACK/SRC/DST/LEN/MODE/PATTERN/STATUS_ADDR/STATUS_VALUE/LINES plus versioned ABI_CTRL and SRC64/DST64/STATUS_ADDR64 (`dma_test_engine.sv`, `sw/lib/include/dma_engine.h`) |
 | `0x4002_1000`–`1038` | Memory error unit | CAPS/STATUS/IRQ_EN/CE_COUNT/UE_COUNT/AXI_RD_ERRS/AXI_WR_ERRS/CE_ADDR/UE_ADDR/AXI_ERR/ECC_POLLS (`memory_error_unit.sv`, `sw/lib/include/memory_error.h`) |
 | `0x4002_4000`–`7FFF` | External AXI4-Lite window | Optional 16 KiB board peripheral window (`EXT_AXIL_WINDOW=1`) behind an `axil_register_slice` ([AXI integration guide](lib/axi/README.md#integrating-board-level-blocks)) |
 | `0x4002_F000` | SYSRESET | Stores at this address with both low byte strobes set and low 16 bits `0x7777` reset the core domain like `ndmreset`, including doubleword stores; upper data bits are ignored and reads return zero. The CPU restarts at the boot address. BRAM and DDR storage survive, but dirty cache lines are discarded. OpenSBI uses it through `syscon-reboot` (see [reset contract](soc_top/README.md)). |
@@ -244,6 +244,25 @@ stops at time zero if the device-window pages disagree with the windows in
 check in `soc_top/soc_top.sv`). The debug slice's location is
 `riscv_pkg::DebugSliceBase`; every FROST linker script that uses low BRAM
 reserves it as the `DEBUG` region.
+
+### DMA test engine
+
+`CTRL` bit 3 reports the engine's IRQ level on APLIC source 3. An accepted
+`START` clears `DONE` and `ERROR` and retains the current IRQ level. When the
+transfer finishes, including after an abort or a coherent response error, the
+engine sets the level to `MODE` bit 2 latched at `START`. If the IRQ is already
+asserted, it stays high with that bit set and drops with it clear. A rejected
+idle `START` clears `DONE`, sets `ERROR` and retains the IRQ level. To service
+each completion by interrupt, read its status and write `ACK` while idle
+before issuing the next `START`. The acknowledgement clears `DONE`, `ERROR`
+and the IRQ level.
+
+Copy mode requires `SRC` and `DST` to have the same offset within a 32-byte
+line. The engine walks both ranges in increasing address order, completing
+each destination write before reading the next source line. Overlapping
+ranges are accepted. If `SRC < DST < SRC + LEN`, an earlier write can overwrite
+bytes before a later source read. With no concurrent writes, copying two full
+lines to a destination one line higher writes the first source line twice.
 
 ### Data-tier bus contract
 

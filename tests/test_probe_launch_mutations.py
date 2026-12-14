@@ -39,6 +39,30 @@ LQ_PROOF = ROOT / "formal/load_queue.sby"
 BOUNDARY_PROOF = ROOT / "formal/coherence_store_boundary.sby"
 
 
+def _use_word_level_smt(proof: Path) -> None:
+    """Keep the staged probe BMC's depth, parameters and properties intact."""
+    # Both bugs have step-5 witnesses. ABC can spend over 1,000 seconds on
+    # that frame alone. Give Boolector the word-level design before ABC's
+    # gate mapping, leaving the real load_queue.sby unchanged.
+    config = proof.read_text(encoding="utf-8")
+    gate_mapping = (
+        "bmc_mode: memory_map -keepdc\n"
+        "bmc_mode: opt -keepdc\n"
+        "bmc_mode: techmap\n"
+        "bmc_mode: opt -fast -keepdc\n"
+        "bmc_mode: setundef -anyseq\n"
+        "bmc_mode: opt_clean\n"
+    )
+    for old, new in (
+        ("bmc_mode: aigsmt boolector\n", ""),
+        ("bmc_mode: abc bmc3 -g\n", "bmc_mode: smtbmc boolector\n"),
+        (gate_mapping, ""),
+    ):
+        assert config.count(old) == 1, f"load_queue.sby changed: {old}"
+        config = config.replace(old, new)
+    proof.write_text(config, encoding="utf-8")
+
+
 def _run_mutation(
     tmp_path: Path,
     proof_path: Path,
@@ -55,6 +79,8 @@ def _run_mutation(
     assert source.count(original) == 1, f"mutation target changed in {rel_target}"
 
     proof = stage_proof(proof_path, ROOT, tmp_path)
+    if task == "bmc_probe_launch":
+        _use_word_level_smt(proof)
     (tmp_path / rel_target).write_text(
         source.replace(original, mutated), encoding="utf-8"
     )
@@ -72,13 +98,15 @@ def _run_mutation(
     assert result.returncode != 0, f"mutation escaped {proof_path.stem}:{task}"
     with logfile.open(encoding="utf-8") as log:
         output = "".join(deque(log, maxlen=60))
-    assert "DONE (FAIL," in output, output
+    assert result.returncode == 2 and "DONE (FAIL, rc=2)" in output, output
+    run = proof.parent / f"{proof.stem}_{task}"
+    assert (run / "engine_0/trace.yw").stat().st_size > 0
     return output
 
 
 @pytest.mark.formal
 def test_probe_zero_hold_removed_rejected(tmp_path: Path) -> None:
-    """Removing !probe_zero_hold from probe_launch_permitted fails bmc_probe_launch."""
+    """Removing !probe_zero_hold from probe_launch_pre_hold fails bmc_probe_launch."""
     output = _run_mutation(
         tmp_path,
         LQ_PROOF,
@@ -89,8 +117,8 @@ def test_probe_zero_hold_removed_rejected(tmp_path: Path) -> None:
         timeout_s=MUTATION_TIMEOUTS_S["test_probe_zero_hold_removed_rejected"],
     )
     assert (
-        "p_probe_block_inval_no_launch" in output
-        or "p_probe_zero_twin_no_launch" in output
+        "failed assertion load_queue.p_probe_block_inval_no_launch at " in output
+        or "failed assertion load_queue.p_probe_zero_twin_no_launch at " in output
     ), output
 
 
@@ -110,7 +138,9 @@ def test_probe_zero_hold_flush_clear_rejected(tmp_path: Path) -> None:
         "      else if (twin_push || i_flush_en || i_flush_all) twin_wait_q <= 1'b0;",
         timeout_s=MUTATION_TIMEOUTS_S["test_probe_zero_hold_flush_clear_rejected"],
     )
-    assert "p_probe_zero_twin_no_launch" in output, output
+    assert "failed assertion load_queue.p_probe_zero_twin_no_launch at " in output, (
+        output
+    )
 
 
 @pytest.mark.formal
