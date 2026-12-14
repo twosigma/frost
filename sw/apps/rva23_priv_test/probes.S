@@ -134,8 +134,10 @@ fault_exit:
     ecall
 
     body counters
-    .irp num, 0xc00,0xc01,0xc02,0xc03,0xc04,0xc05,0xc06,0xc07,0xc08,0xc09,0xc0a
-    csrr   a0, \num
+    /* Each shadow has a two-instruction probe at counters + 8 * bit. */
+    .irp num, 00,01,02,03,04,05,06,07,08,09,0a,0b,0c,0d,0e,0f, \
+              10,11,12,13,14,15,16,17,18,19,1a,1b,1c,1d,1e,1f
+    csrr   a0, 0xc\num
     ecall
     .endr
 

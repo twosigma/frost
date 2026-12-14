@@ -152,10 +152,11 @@ static void counter_gates(void)
     csr_write(mhpmcounter8, 0xabc8ul);
     csr_write(mhpmcounter9, 0xabc9ul);
     csr_write(mhpmcounter10, 0xabcaul);
-    for (unsigned bit = 0; bit <= 10; bit++) {
+    for (unsigned bit = 0; bit < 32; bit++) {
         word selected = 1ul << bit;
         word other = 1ul << ((bit + 1) % 11);
-        for (unsigned gates = 0; gates < 4; gates++) {
+        /* For HPM11..31, even writing both enables must leave them zero. */
+        for (unsigned gates = bit < 11 ? 0 : 3; gates < 4; gates++) {
             csr_write(mcounteren, gates & 2 ? selected : other);
             run(S, enables, gates & 1 ? selected : other);
             *out++ = csr_read(mcounteren);

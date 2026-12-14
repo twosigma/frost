@@ -155,20 +155,21 @@ def _events(pc: dict[str, int]) -> Iterator[Body]:
 
 
 def _gates(pc: dict[str, int]) -> Iterator[Body]:
-    for bit in range(11):
+    for bit in range(32):
         address = pc["counters"] + 8 * bit
         # CSRRS a0, counter, x0. Only time is free-running.
         instruction = ((0xC00 + bit) << 20) | 0x2573
-        for gates in range(4):
+        implemented = (1 << bit) & 0x7FF
+        for gates in range(4) if implemented else (3,):
             label = f"bit {bit} gates {gates:02b}"
             other = 1 << ((bit + 1) % 11)
-            m = (1 << bit) if gates & 2 else other
-            s = (1 << bit) if gates & 1 else other
+            m = implemented if gates & 2 else other
+            s = implemented if gates & 1 else other
             obs = _machine(S, pc["enables"] + 8, s)
             obs.update(mcounteren=m, scounteren=s)
             yield Body("Sscounterenw", label + " S write", obs)
             for mode in (U, S):
-                allowed = gates == 3 or (mode == S and gates == 2)
+                allowed = bit <= 10 and (gates == 3 or (mode == S and gates == 2))
                 if allowed:
                     obs = _machine(
                         mode, address + 4, None if bit == 1 else 0xABC0 + bit
@@ -177,7 +178,7 @@ def _gates(pc: dict[str, int]) -> Iterator[Body]:
                     obs = _machine(mode, address, 0x55, cause=2, tval=instruction)
                 if bit == 1:
                     obs = {"before": None, **obs, "after": None}
-                if (bit, gates, mode) == (10, 3, S):
+                if (bit, gates, mode) == (31, 3, S):
                     obs.update(restore_m=0x7FF, restore_s=0x7FF, restore_inhibit=0)
                 yield Body("Sscounterenw", label + (" S" if mode else " U"), obs)
 

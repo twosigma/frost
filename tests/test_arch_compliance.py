@@ -670,7 +670,7 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     counts = {
         "Zihpm": 4,
         "Sscofpmf": 12,
-        "Sscounterenw": 11 * 4 * 3,
+        "Sscounterenw": (11 * 4 + 21) * 3,
         "Ss1p13": 8,
         "Sstvecd": 4,
         "Sstvala": 6,
