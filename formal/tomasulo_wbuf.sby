@@ -1,0 +1,199 @@
+[tasks]
+bmc concrete
+wbuf_bmc abstract aig
+drain_bmc abstract aig
+wbuf_cover abstract aig covers
+wbuf_cover_l0 abstract aig covers
+wbuf_cover_drain abstract aig covers
+
+[options]
+bmc: mode bmc
+bmc: depth 4
+wbuf_bmc: mode bmc
+wbuf_bmc: depth 12
+wbuf_bmc: aigsmt boolector
+# Drain progress is checked deeper than the other properties: the buffer
+# drains only after a gather window of four cycles without an absorb.
+drain_bmc: mode bmc
+drain_bmc: depth 16
+drain_bmc: aigsmt boolector
+# Three cover searches, each small enough for its limit: ordering and the
+# retired-load L0 hit, L0 hits beside and after a drain, and the drained and
+# drain-progress states, which need a full gather window.
+covers: mode cover
+covers: vcd off
+wbuf_cover: depth 12
+wbuf_cover_l0: depth 14
+wbuf_cover_drain: depth 16
+
+[engines]
+bmc: smtbmc boolector
+wbuf_bmc: abc bmc3 -c
+drain_bmc: abc bmc3 -c
+covers: btor btormc
+
+[script]
+
+read -formal -sv riscv_pkg.sv vec_hold_rows.sv
+read -formal -sv sdp_dist_ram.sv
+read -formal -sv mwp_dist_ram.sv
+read -formal -sv mwp_dist_ram_ohread.sv
+read -sv rob_serializer.sv sfence_operand_store.sv
+read -sv reorder_buffer.sv
+read -sv register_alias_table.sv
+read -formal -sv rs_issue2_selector.sv
+# FORMAL_STANDALONE_ENV=0 retains station assertions without standalone
+# assumptions or covers. The real allocator exercises the branch-payload
+# RAM's rule against reusing a live ROB tag.
+read -sv coherent_rs_capacity.sv
+read -sv coherent_rs_issue2_selector.sv
+read -sv coherent_rs_payload_store.sv
+read -formal -sv reservation_station.sv
+read -sv cdb_arbiter.sv
+read -sv fu_cdb_adapter.sv
+read -sv int_alu_shim.sv
+read -sv int_muldiv_shim.sv
+read -sv load_unit.sv
+read -sv coherent_l0_flags.sv
+read -sv lq_l0_cache.sv
+read -sv lq_issue_selector.sv
+read -sv coherent_lq_issue_selector.sv
+read -sv coherent_lq_candidate_select.sv
+read -sv coherent_lq_address_store.sv
+read -sv -DFROST_YOSYS load_queue.sv
+read -sv sq_forwarding_unit.sv
+read -sv store_queue.sv
+read -sv store_wbuf.sv
+read -sv dtlb.sv
+read -sv dmmu.sv
+read -sv tomasulo_perf_counters.sv
+read -sv sq_early_addr_pipeline.sv
+read -sv commit_bus_pipeline.sv
+read -sv dispatch_rs_router.sv
+read -sv sc_pending_unit.sv
+read -sv coherent_atomic_select.sv
+read -formal -sv mem_wakeup_merge.sv
+read -sv lq_coherence_port.sv
+read -sv divider.sv
+read -sv dsp_tiled_multiplier_unsigned.sv
+read -sv multiplier.sv cl_multiplier.sv
+read -sv alu.sv
+concrete: read -sv fp_engine.sv
+# The FMA datapath's results are abstracted (fp_fma_pipe_equiv checks them).
+read -formal -D FP_FMA_PIPE_ABSTRACT -sv fp_pipe_lzc.sv fp_fma_pipe.sv
+concrete: read -sv fp_div_unit.sv
+concrete: read -sv fp_shim.sv
+abstract: read -sv -D FP_SHIM_ABSTRACT_PROOF fp_shim.sv
+concrete: read -formal -sv tomasulo_wrapper.sv
+abstract: read -formal -D TOMASULO_WRAPPER_WBUF_PROOF -sv tomasulo_wrapper.sv
+# The core's memory configuration: Normal memory with the coherent hierarchy,
+# the post-commit write buffer and the deferred L0 store write, as cpu_ooo
+# sets them. The write-buffer tasks use an eight-entry L0, which keeps the
+# hashed index (PA[5:3] ^ PA[8:6]).
+chparam -set CACHE_NORMAL_MEMORY 1 -set CMO_HOME 1 -set STORE_WBUF 1 -set L0_STORE_DEFER 1 -set REGISTERED_SECTOR_MATCH 1 -set LQ_PROBE_LAUNCH 1 tomasulo_wrapper
+abstract: chparam -set L0_CACHE_DEPTH 8 tomasulo_wrapper
+hierarchy -top tomasulo_wrapper
+script free_undefined.ys
+setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
+abstract: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier
+abstract: setundef -undriven -anyseq
+abstract: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_* %d
+wbuf_bmc: chformal -assert -remove c:p_wbuf_drain_progress
+drain_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_drain_progress %d
+wbuf_bmc: chformal -cover -remove
+drain_bmc: chformal -cover -remove
+covers: chformal -assert -remove
+wbuf_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_stale_load c:cover_wbuf_forward %u c:cover_wbuf_l0_hit_stale_dead %u %d
+wbuf_cover_l0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_l0_hit_during_drain c:cover_wbuf_l0_hit_after_drain %u %d
+wbuf_cover_drain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_drained_empty c:cover_wbuf_progress %u %d
+abstract: setattr -mod -unset keep_hierarchy *
+abstract: setattr -unset keep_hierarchy */c:*
+abstract: flatten
+# A memory-only program: the FU test-injection ports are idle, as in cpu_ooo.
+# The BTOR model checker rejects a driven input port, so the cover tasks make
+# the tied ports internal wires first.
+covers: delete -input w:i_fu_complete_*
+abstract: connect -nomap -set i_fu_complete_0 81'b0
+abstract: connect -nomap -set i_fu_complete_1 81'b0
+abstract: connect -nomap -set i_fu_complete_2 81'b0
+abstract: connect -nomap -set i_fu_complete_3 81'b0
+abstract: connect -nomap -set i_fu_complete_4 81'b0
+abstract: connect -nomap -set i_fu_complete_5 81'b0
+abstract: connect -nomap -set i_fu_complete_6 81'b0
+abstract: connect -nomap -set i_fu_complete_7 81'b0
+abstract: setattr -unset keep */w:* */c:*
+abstract: opt_clean -purge
+prep -top tomasulo_wrapper
+aig: memory_map -keepdc
+aig: opt -fast -keepdc
+aig: techmap
+aig: opt -fast -keepdc
+aig: setundef -anyseq
+aig: opt_clean
+bmc: select -assert-count 792 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
+wbuf_bmc: select -assert-count 8 t:$check r:FLAVOR=assert %i
+wbuf_bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+wbuf_bmc: select -assert-none t:$check r:FLAVOR=cover %i
+drain_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
+drain_bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
+drain_bmc: select -assert-none t:$check r:FLAVOR=cover %i
+covers: select -assert-none t:$check r:FLAVOR=assert %i
+covers: select -assert-count 56 t:$check r:FLAVOR=assume %i
+wbuf_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
+wbuf_cover_l0: select -assert-count 2 t:$check r:FLAVOR=cover %i
+wbuf_cover_drain: select -assert-count 2 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/register_alias_table/register_alias_table.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/dispatch_routing/dispatch_rs_router.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/coherence/lq_coherence_port.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+free_undefined.ys

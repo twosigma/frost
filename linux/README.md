@@ -578,6 +578,10 @@ CI boots the packaged kernel and initramfs on QEMU's `virt` machine (with
 third boot uses FROST's firmware and 3 GiB of RAM starting at `0x8000_0000`.
 It requires Linux's `NODE_DATA` allocation above 4 GiB, successful module
 loads, the userspace stress token, the `frost_supm_probe` pass token, and a
-login prompt. This checks firmware and Linux use of high physical memory on
+login prompt. CI accepts a clean exit or the expected timeout at login.
+Other exits, failure tokens and kernel panics fail the check even if the
+prompt appeared. The producer checks the extracted Debian banner and all
+six firmware, kernel, device-tree and initramfs files before upload.
+This checks firmware and Linux use of high physical memory on
 QEMU. It does not exercise FROST's RTL, DDR controller, or NIC traffic above
 4 GiB.
