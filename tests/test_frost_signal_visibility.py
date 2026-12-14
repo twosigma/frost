@@ -2454,7 +2454,9 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
                 )
 
 
-def _run_negative_probe(tmp_path: Path, test_name: str) -> tuple[int, str]:
+def _run_negative_probe(
+    tmp_path: Path, test_name: str, *, env_overrides: dict[str, str] | None = None
+) -> tuple[int, str]:
     """Execute one negative probe through test_run_cocotb.py into a log file."""
     env = os.environ.copy()
     for key in (
@@ -2466,20 +2468,19 @@ def _run_negative_probe(tmp_path: Path, test_name: str) -> tuple[int, str]:
         "COCOTB_TEST_FILTER",
     ):
         env.pop(key, None)
+    if env_overrides is not None:
+        env.update(env_overrides)
     log_path = tmp_path / f"{test_name}.log"
     with log_path.open("w", encoding="utf-8") as log_file:
-        subprocess.run(
-            ["make", "clean"],
-            cwd=ROOT / "tests",
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            timeout=60,
-            check=True,
-        )
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tests" / "test_run_cocotb.py"), test_name],
-            cwd=ROOT / "tests",
+            [
+                "bash",
+                "-c",
+                'cd tests && make clean && ./test_run_cocotb.py "$1"',
+                "bash",
+                test_name,
+            ],
+            cwd=ROOT,
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=log_file,
@@ -2548,3 +2549,112 @@ def test_completion_owner_catches_dropped_dispatch(tmp_path: Path, phase: str) -
     assert f"COMPLETION DROP {phase}:" in output, output
     assert "p_live_incomplete_has_owner" in output, output
     assert "cpu_ooo: completion owner missing tag=" in output, output
+
+
+def _require_axil_checker_assertion(returncode: int, output: str, pin: str) -> None:
+    """Require the selected pin change and exactly its fatal RTL assertion."""
+    assert returncode != 0, f"AXI-Lite violation on {pin} exited cleanly\n{output}"
+    marker = f"Injecting held AXI-Lite change on {pin}\n"
+    assert output.count(marker) == 1, output
+    assert "Traceback (most recent call last):" not in output, output
+    before, after = output.split(marker)
+    assert "%Error:" not in before, output
+    errors = re.findall(r"^(?:\[\d+\] )?%Error: .+$", after, re.MULTILINE)
+    assert errors, output
+    channel = pin.split(".")[0].upper()
+    diagnostic = f"axil_checker: {channel} withdrawn or changed before {channel}READY"
+    match = re.fullmatch(
+        r"\[\d+\] %Error: axil_checker\.sv:(\d+): Assertion failed in axil_checker: "
+        + re.escape(diagnostic),
+        errors[0],
+    )
+    assert match is not None, output
+    # Verilator can report the following $stop action at the same source line.
+    assert len(errors) == 1 or (
+        len(errors) == 2
+        and re.fullmatch(
+            rf"%Error: (?:.*/)?axil_checker\.sv:{match[1]}: Verilog \$stop", errors[1]
+        )
+    ), output
+
+
+@pytest.mark.cocotb
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "pin",
+    (
+        "aw.valid",
+        "aw.addr",
+        "aw.prot",
+        "w.valid",
+        "w.data",
+        "w.strb",
+        "b.valid",
+        "b.resp",
+        "ar.valid",
+        "ar.addr",
+        "ar.prot",
+        "r.valid",
+        "r.data",
+        "r.resp",
+    ),
+)
+def test_axil_checker_rejects_held_change(tmp_path: Path, pin: str) -> None:
+    """Each held VALID or payload change trips its channel's stability assertion."""
+    returncode, output = _run_negative_probe(
+        tmp_path,
+        "axil_checker_violation",
+        env_overrides={"FROST_AXIL_CHECKER_VIOLATION": pin},
+    )
+    _require_axil_checker_assertion(returncode, output, pin)
+
+
+_AXIL_AW_ASSERTION_LOG = (
+    "15.00ns INFO cocotb.axil_checker Injecting held AXI-Lite change on aw.addr\n"
+    "[15000] %Error: axil_checker.sv:71: Assertion failed in axil_checker: "
+    "axil_checker: AW withdrawn or changed before AWREADY\n"
+    "%Error: /rtl/axil_checker.sv:71: Verilog $stop\n"
+)
+
+
+def test_axil_checker_wrapper_accepts_assertion() -> None:
+    """Accept the selected stability diagnostic and its simulator stop action."""
+    _require_axil_checker_assertion(1, _AXIL_AW_ASSERTION_LOG, "aw.addr")
+
+
+@pytest.mark.parametrize(
+    ("returncode", "output"),
+    (
+        pytest.param(0, _AXIL_AW_ASSERTION_LOG, id="clean-exit"),
+        pytest.param(
+            1,
+            "ModuleNotFoundError: No module named 'cocotb_tests'\n",
+            id="import-error",
+        ),
+        pytest.param(
+            1, _AXIL_AW_ASSERTION_LOG.replace("aw.addr", "aw.prot"), id="wrong-pin"
+        ),
+        pytest.param(
+            1,
+            _AXIL_AW_ASSERTION_LOG.replace("before AWREADY", "before WREADY"),
+            id="wrong-rule",
+        ),
+        pytest.param(
+            1,
+            _AXIL_AW_ASSERTION_LOG.replace("axil_checker.sv", "other.sv"),
+            id="wrong-source",
+        ),
+        pytest.param(
+            1,
+            _AXIL_AW_ASSERTION_LOG
+            + "[15000] %Error: other.sv:1: Assertion failed in other: bad\n",
+            id="additional-assertion",
+        ),
+    ),
+)
+def test_axil_checker_wrapper_rejects_other_outcomes(
+    returncode: int, output: str
+) -> None:
+    """Reject outcomes that fail to demonstrate the selected stability assertion."""
+    with pytest.raises(AssertionError):
+        _require_axil_checker_assertion(returncode, output, "aw.addr")

@@ -47,6 +47,26 @@ streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
 `EXTERNAL_MAC` and `EXT_AXIL_WINDOW` on `soc_top`.
 
+The standalone `axil_checker` bench drives the AXI4-Lite checker directly.
+Its five legal traces cover independent AW and W acceptance, B and R
+backpressure after accepted requests, a stalled AR, and reset while all five
+channels are held. The matched assertion probes drop VALID while stalled or
+flip one payload field on the accepting edge. The wrapper requires the exact
+channel diagnostic from `axil_checker.sv` after the selected pin change.
+Run the legal traces and the assertion probes with their explicit selections.
+
+```bash
+./scripts/frost.py cocotb axil_checker
+./scripts/frost.py run pytest tests/test_frost_signal_visibility.py -k axil_checker -v
+```
+
+Select a single probe with a node ID such as
+`tests/test_frost_signal_visibility.py::test_axil_checker_rejects_held_change[aw.addr]`.
+The wrapper sets `FROST_AXIL_CHECKER_VIOLATION` to that `channel.field` and
+runs the `axil_checker_violation` registry entry in a fresh simulation. The
+two registry entries are selected explicitly. The fast Python suite collects
+the wrapper's diagnostic tests.
+
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
 checks the original compressed encoding in `mtval` for reserved neighbors.

@@ -516,7 +516,9 @@ else ifeq ($(TOPLEVEL),axil_register_slice)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_register_slice.sv
 else ifeq ($(TOPLEVEL),axi_checker)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_checker.sv
-
+else ifeq ($(TOPLEVEL),axil_checker)
+VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_checker.sv
+COMPILE_ARGS += --assert
 else ifeq ($(TOPLEVEL),axi_coherent_bridge)
 # AXI4 to coherent line-port bridge unit bench
 COMPILE_ARGS := \
