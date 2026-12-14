@@ -3361,7 +3361,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="opensbi_smoke",
         nic_mac_clocks=False,
         rerun_after_reset=False,
-        description="S-mode SBI cold reboot through syscon and the boot entry",
+        description="S-mode SBI cold reboot through syscon to the boot shim reload guard",
         extra_env=(
             ("OPENSBI_SMOKE_PAYLOAD_SRC", "reset.c"),
             ("OPENSBI_SMOKE_PACKER", "reset_pack_image.py"),
@@ -3376,7 +3376,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         rerun_after_reset=False,
         description=(
-            "S-mode SBI warm reboot through syscon and the boot entry; OpenSBI "
+            "S-mode SBI warm reboot through syscon to the boot shim reload guard. OpenSBI "
             "routes cold and warm reboot to the same SYSRESET register here, so "
             "this differs from opensbi_reset_cold only in the SBI reset type"
         ),
@@ -8716,8 +8716,32 @@ class CocotbRunner:
         apps_dir = self.repository_root_directory / "sw" / "apps"
         sys.path.insert(0, str(apps_dir))
         previous_cflags = os.environ.get("EXTRA_CFLAGS")
+        memory_keys = {
+            "DDR_MODEL_BYTES": "DDR_MODEL_BYTES",
+            "MEM_SIZE_BYTES": "SIM_MEM_SIZE_BYTES",
+            "ENABLE_CACHED_TIER": "ENABLE_CACHED_TIER",
+        }
         try:
             from compile_app import compile_app
+
+            # Registry and user -G arguments override Makefile defaults and
+            # environment variables. Link against the same backing as the RTL.
+            memory = {}
+            sparse = False
+            capacity_bits = 30
+            for argument in self._verilator_extra_args_string().split():
+                name, _, value = argument.removeprefix("-G").partition("=")
+                if argument.startswith("-G") and name in memory_keys:
+                    memory[memory_keys[name]] = self._uint32_parameter(value)
+                if name in ("-DFROST_WIDE_DDR_TEST", "+define+FROST_WIDE_DDR_TEST"):
+                    sparse = True
+                if name in (
+                    "-DFROST_DDR_CAPACITY_LOG2_BYTES",
+                    "+define+FROST_DDR_CAPACITY_LOG2_BYTES",
+                ):
+                    capacity_bits = self._uint32_parameter(value)
+            if sparse:
+                memory["sparse_capacity_bits"] = capacity_bits
 
             if self.app_name in {"vec_smoke", "vec_state_test"}:
                 os.environ["EXTRA_CFLAGS"] = (
@@ -8762,6 +8786,7 @@ class CocotbRunner:
                 verbose=True,
                 mem_config=self.mem_config,
                 clean_first=True,
+                simulation_memory=memory,
             )
         finally:
             if previous_cflags is None:

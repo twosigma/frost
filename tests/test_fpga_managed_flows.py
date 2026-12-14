@@ -1007,15 +1007,18 @@ source $actual_script
 
 
 @pytest.mark.parametrize("failure", [False, True])
-def test_tcl_loader_transfer_and_cleanup(tmp_path: Path, failure: bool) -> None:
+@pytest.mark.parametrize("ddr_words", [0, 1, 2])
+def test_tcl_loader_transfer_and_cleanup(
+    tmp_path: Path, failure: bool, ddr_words: int
+) -> None:
     """load_software.tcl loads BRAM and DDR and disconnects, pass or fail.
 
     Stub Vivado commands stand in for the hardware manager and AXI transactions.
     """
     app_dir = tmp_path / "sw/apps/debug_target"
     app_dir.mkdir(parents=True)
-    for name in ("sw.txt", "sw_ddr.txt"):
-        (app_dir / name).write_text("00000013\n")
+    (app_dir / "sw.txt").write_text("00000013\n")
+    (app_dir / "sw_ddr.txt").write_text("00000013\n" * ddr_words)
     harness = tmp_path / "mock-load.tcl"
     harness.write_text("""
 set actual_script [lindex $argv 0]
@@ -1077,7 +1080,9 @@ source $actual_script
     assert result.stdout.endswith("CLOSE_TARGET\nDISCONNECT_SERVER\nCLOSE_MANAGER\n")
     assert ("FROST_LOAD_COMPLETE" in result.stdout) is not failure
     if not failure:
-        assert "Loaded 1 DDR words" in result.stdout
+        assert ("words into DDR" in result.stdout) == bool(ddr_words)
+        if ddr_words:
+            assert f"Loaded {ddr_words} DDR words" in result.stdout
 
 
 # --- DDR4 ECC state ----------------------------------------------------------

@@ -770,6 +770,8 @@ def compile_hello_world(
     if "RISCV_PREFIX" not in env:
         env["RISCV_PREFIX"] = default_riscv_prefix(project_root)
     env["FPGA_CPU_CLK_FREQ"] = str(clock_freq)
+    # Synthesis initializes only BRAM, even when the board has DDR.
+    env["MEM_CONFIG"] = "bram"
 
     try:
         print(f"Compiling {app_name} with FPGA_CPU_CLK_FREQ={clock_freq}...")

@@ -134,7 +134,25 @@ Simulation and the board use the same address map. The default
 | ROM | `0x00000000` | 95 KiB | Code and read-only data |
 | DEBUG | `0x00017C00` | 1 KiB | Reserved for the debug module's execution area |
 | RAM | `0x00018000` | 160 KiB | Data, BSS, and stack |
-| DDR | `0x80000000` | 1 GiB | Cached code and data, then the heap |
+| DDR | `0x80000000` | 1 GiB by default, 64 MiB in default simulation | Cached code and data, then the heap |
+
+The common linkers take `FROST_DDR_USABLE_LOG2_BYTES` (30 through 37).
+Keep it within the hardware aperture and installed capacity.
+`compile_app.py` also caps common images and their heaps at the power-of-two
+`DDR_MODEL_BYTES` backing size. The sparse wide-DDR test model instead uses
+the selected physical aperture. Standalone compliance and torture runners
+assume at least 64 MiB unless their linker region is reduced too. For manual
+simulation builds pass `FROST_SIM_DDR_BYTES` matching the model. DDR code,
+heaps, page walks and cached data require `ENABLE_CACHED_TIER=1`. A 128 KiB
+standalone or ASIC top cannot run the standard 256 KiB low-memory images.
+Keep the low backing, PMA and stack/signature limits consistent.
+
+`bootrom`, `fsbl`, `ddr_test` and `ecc_scrub_test` require BRAM placement.
+Their Makefiles ignore an inherited DDR tier and reject an explicit
+`MEM_CONFIG=ddr`. The latter two rely on their test data at the start of DDR.
+Vector stacks in DDR must have a positive size divisible by 16 and fit before
+the region end. FreeRTOS and physical riscv-tests benchmarks reserve at least
+8 KiB of BRAM stack.
 
 ROM, DEBUG, and RAM make up the 256 KiB low BRAM. FROST caches its instruction
 reads and ordinary data loads, with narrow write-through stores. The 4 KiB
@@ -198,13 +216,20 @@ widths, ordering, and device-read side effects.
 
 ## Startup sequence
 
-`common/crt0.S` sets `sp` and `gp`, copies `.data` from its load image in ROM
-to RAM (a no-op in DDR builds, where `.data` loads in place), zeroes `.sbss`,
-`.bss`, and `.ddr_bss`, and calls `main()`, spinning if it returns.
+`common/crt0.S` sets `sp` and `gp`, copies `.data` and `.sdata` together,
+zeroes `.sbss`, `.bss`, and `.ddr_bss`, and calls `main()`, spinning if it
+returns. The BRAM linkers preserve the RAM alignment gap before `.sdata`
+in the ROM load image. A DDR build copies in place and needs a fresh preload
+to restore modified initializers.
 `.ddr_data` is loaded in place and never copied. With `MEM_CONFIG=ddr`, a
 boot stub at address 0 jumps to `_start` at `0x80000000`. Standalone assembly
 apps supply their own `_start`. The compliance suites, FreeRTOS, and OpenSBI
 use their own linker scripts on the same memory map.
+
+The FreeRTOS demo uses the integer-only ABI because its context switch
+saves integer registers. Set `FROST_MTIME_HZ` to the effective timer frequency
+when it differs from `FPGA_CPU_CLK_FREQ`. Deadlines accumulate fractional
+timer counts across ticks. The scheduler starts with only MTIE enabled.
 
 ## Libraries
 
@@ -256,6 +281,13 @@ Library limits:
 - A failed `arena_alloc` returns `start == NULL` and zero capacity. `malloc`
   returns `NULL` for zero-size, overflowing, or oversized requests without
   consuming heap.
+- `aplic_enable_machine_source()` requires direct delivery at both the
+  machine APLIC and hart. It returns zero without reconfiguring sources in
+  MSI mode. Use `aplic_select_machine_direct()` for an intentional domain
+  switch, then configure the direct targets before enabling interrupts.
+- CSR and interrupt helpers order ordinary memory accesses at compile time.
+  Use `rdcycle64_after(value)` to include a register-only result in a timed
+  interval. Device ordering still requires the appropriate hardware fences.
 - `rdcycle()`, `rdtime()`, and `rdinstret()` return the low 32 bits, and the
   `*64()` forms read the whole counter; use the 64-bit forms for long intervals
   so 32-bit wrap does not corrupt measurements. RV64 has no `cycleh`-style
@@ -357,7 +389,7 @@ can be debugged and where each one first stops.
 | `exec_latency_probe/` | Straight-line dependent and independent MUL, MULW, FADD.D, FMUL.D and FMADD.D sequences with arithmetic checks and named ranges for cycle tracing; the explicit `exec_latency_probe` target runs finite normal inputs, and `exec_latency_short` selects zero, infinity, NaN and cancellation chains |
 | `fpu_test/` | Subnormals, fused multiply-add, rounding, and conversions |
 | `fsbl/` | Stage-2 VCU118 flash bootloader: polls DDR4 calibration and ECC scrub, checks DRAM, and loads OpenSBI, U-Boot, and device-tree payloads from SPI NOR flash into DRAM |
-| `freertos_demo/` | FreeRTOS V11.3.2 tasks passing data through a queue and sharing the UART under a mutex, while worker tasks increment one counter with `amoadd.w` and the 1 ms tick time-slices them; a tick inside a critical section must defer its task switch |
+| `freertos_demo/` | FreeRTOS V11.3.2 integer-only LP64 tasks passing data through a queue and sharing the UART under a mutex, while worker tasks increment one counter with `amoadd.w` and the 1 ms tick time-slices them; a tick inside a critical section must defer its task switch |
 | `vec_state_test/` | Vector state: with `VEC_VLEN` set, `mstatus.VS` reset to Off, vector CSR and memory accesses illegal while it is Off, `vlenb`, `vl` and `vtype` reset values, `vstart` width, `vxrm`/`vxsat`/`vcsr` aliasing, VS Dirty and SD on writes but not on reads, the `sstatus.VS` view, illegal writes to `vl`, `vtype` and `vlenb`, and `vill`, low-BRAM alignment, and unmapped access-fault checks on vector memory forms; with `VEC_VLEN=0`, a core without the vector unit |
 | `vec_cfg_recovery_test/` | A surviving `vsetvli` and a squashed `vsetvl` across ROB wrap under CDB contention. Checks the result, consumer, preserved destination and vector CSRs. |
 | `vec_vsetvl_test/` | `vsetvli`, `vsetivli` and `vsetvl` across `VLEN` 128, 256 and 512: `rd`, `vl`, `vtype` and `vstart` against a reference model, `vl`-preserving forms, `VS` Dirty, and the `VS`-Off trap |
