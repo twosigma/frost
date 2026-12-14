@@ -128,8 +128,11 @@ module reservation_station #(
     // whose tag equals i_fwd_wake_tag counts as ready; an entry issued on it
     // takes i_fwd_value, which arrives the next cycle, the cycle o_issue
     // presents it (and a held stage2 packet keeps that value). A matching
-    // entry that does not issue captures i_fwd_value on the next edge and
-    // is ready one cycle later. Requires the generic station form:
+    // entry that stays resident schedules a capture when neither flush input
+    // is asserted on the wake edge. It captures i_fwd_value on the following
+    // edge even during a flush, making the source ready. If a flush blocks
+    // the wake, a surviving entry waits for the producer's CDB broadcast.
+    // Requires the generic station form:
     // PREPARE_ISSUE_CONTROLS, CAPTURE_PRIMARY_EFFECTIVE_OPERANDS,
     // ALLOC_INDEXED_REPAIR and DUAL_ISSUE off.
     parameter bit FWD_WAKE = 1'b0,

@@ -201,11 +201,13 @@ one cycle before its result is in the pipeline's tail register
 CDB bypass, and an entry issued on it records a per-source forward mask in
 stage 2. In the next cycle, when `o_issue` presents the packet, the operand
 comes from `i_fwd_value`; a packet still held after that cycle uses a copy
-captured at its end. A matching entry that does not issue captures
-`i_fwd_value` on the next edge and is ready one cycle later. The wake comes
-from registers, and its producer is never squashed unless the consumer is too
-(the consumer is younger), so a stale wake cannot reach a reused tag. Entries
-that miss a wake, such as one dispatched in the wake cycle, use the surviving
+captured at its end. A matching entry that stays resident schedules a capture
+when neither flush input is asserted on the wake edge. It captures
+`i_fwd_value` on the following edge even during a flush, making the source
+ready. The wake comes from registers, and its producer is never squashed
+unless the consumer is too (the consumer is younger), so a stale wake cannot
+reach a reused tag. Entries that miss a wake, such as survivors of a flush on
+the wake edge or entries dispatched in the wake cycle, use the surviving
 producer's CDB broadcast. The station checks that each source's forward and
 CDB selects are mutually exclusive. The wrapper checks both FP station lanes
 in the wake cycle and the next cycle. `FWD_WAKE` requires the generic station form.

@@ -1451,14 +1451,16 @@ or when an element of a strided, indexed, segment, or fault-only-first run
 targets an uncached region, `vec_head_mmu` executes each uncached beat one at a
 time at the ROB head over the shared uncached data port after draining committed
 stores and settling the head interrupt shield. Uncached device reads never
-speculate, and single-element device reads never replay (a bus error on segment
-field `k > 0` or a fault-only-first segment trim may re-read fields `0..k-1` if
-software restarts the segment instruction, as the RVV specification permits);
-low-BRAM vector stores invalidate the scalar L0 read cache and any overlapping
-LR/SC reservation. In the bare-metal DDR layout, a program built with the vector
-extension places its stack in cached DDR for cached throughput and hardware
-misaligned stack accesses; in the BRAM layout, its static data and stack are in
-low BRAM, where naturally aligned vector accesses execute (see the
+speculate, and single-element device reads never replay. After a bus error on
+segment field `k > 0`, restarting a segment load may read fields `0..k-1`
+again, and restarting a segment store to a device writes those fields again.
+A fault-only-first segment trim can also cause those reads to repeat if
+software restarts the load. Low-BRAM vector stores invalidate the scalar L0
+read cache and any overlapping LR/SC reservation. In the bare-metal DDR layout,
+a program built with the vector extension places its stack in cached DDR for
+cached throughput and hardware misaligned stack accesses. In the BRAM layout,
+its static data and stack are in low BRAM, where naturally aligned vector
+accesses execute (see the
 [software memory configuration](../../../../sw/README.md#memory-configuration)).
 
 Strided and indexed loads and stores run their active elements in order at
@@ -1504,10 +1506,13 @@ two pages are translated first, and each field then either gets its own
 head uncached data port (when uncached), for register
 group `vd + f * EMUL` (EMUL at least one register), so translation, permission,
 PMA, and alignment faults on a segment are reported before any of its fields is
-accessed (an uncached bus error on field `k > 0` occurs after fields `0..k-1`
-have completed and reports the segment's index in `vstart` with the failing
-field's address in `xtval`, or trims `vl` to the segment on a fault-only-first
-load). NF * EMUL may not exceed 8, the
+accessed. RVV leaves partial segment accesses before a trap
+implementation-defined. In FROST, an uncached bus error on field `k > 0`
+occurs after fields `0..k-1` have completed. On a trap, the core reports the
+segment index in `vstart` and the failing field's address in `xtval`. A
+fault-only-first load that suppresses the trap trims `vl` to the segment index.
+Restarting a segment load or store at the reported `vstart` starts at field
+`0`. NF * EMUL may not exceed 8, the
 last field group may not pass `v31`, and an indexed segment load's field groups
 may not overlap the index group. The first access waits for older committed
 scalar stores to drain. Before launching each element, segment, or sector group, the unit
