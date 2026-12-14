@@ -6529,7 +6529,7 @@ SBY_TASKS = [
     ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
     (
         "wbuf_bmc",
-        "Write buffer at wrapper level: ordering, L0 coherence and drain properties",
+        "Write buffer at wrapper level: ordering, deferred L0 writes, lookup suppression and drains",
     ),
     (
         "drain_bmc",
@@ -6545,7 +6545,7 @@ SBY_TASKS = [
     ),
     (
         "wbuf_cover_drain",
-        "Write buffer at wrapper level: a drained buffer and the drain-progress state reached",
+        "Write buffer at wrapper level: SQ pass-through, a drained buffer and drain progress reached",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),

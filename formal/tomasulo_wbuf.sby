@@ -2,9 +2,9 @@
 bmc concrete
 wbuf_bmc abstract aig
 drain_bmc abstract aig
-wbuf_cover abstract aig covers
-wbuf_cover_l0 abstract aig covers
-wbuf_cover_drain abstract aig covers
+wbuf_cover abstract covers
+wbuf_cover_l0 abstract covers
+wbuf_cover_drain abstract covers
 
 [options]
 bmc: mode bmc
@@ -18,8 +18,8 @@ drain_bmc: mode bmc
 drain_bmc: depth 16
 drain_bmc: aigsmt boolector
 # Three cover searches, each small enough for its limit: ordering and the
-# retired-load L0 hit, L0 hits beside and after a drain, and the drained and
-# drain-progress states, which need a full gather window.
+# retired-load L0 hit, L0 hits beside and after a drain, and SQ pass-through
+# with the drained and drain-progress states.
 covers: mode cover
 covers: vcd off
 wbuf_cover: depth 12
@@ -55,7 +55,9 @@ read -sv int_alu_shim.sv
 read -sv int_muldiv_shim.sv
 read -sv load_unit.sv
 read -sv coherent_l0_flags.sv
-read -sv lq_l0_cache.sv
+# Check the actual deferred write port without the standalone L0 assumptions.
+wbuf_bmc: read -formal -D TOMASULO_WRAPPER_WBUF_PROOF -sv lq_l0_cache.sv
+~wbuf_bmc: read -sv lq_l0_cache.sv
 read -sv lq_issue_selector.sv
 read -sv coherent_lq_issue_selector.sv
 read -sv coherent_lq_candidate_select.sv
@@ -86,10 +88,8 @@ concrete: read -sv fp_shim.sv
 abstract: read -sv -D FP_SHIM_ABSTRACT_PROOF fp_shim.sv
 concrete: read -formal -sv tomasulo_wrapper.sv
 abstract: read -formal -D TOMASULO_WRAPPER_WBUF_PROOF -sv tomasulo_wrapper.sv
-# The core's memory configuration: Normal memory with the coherent hierarchy,
-# the post-commit write buffer and the deferred L0 store write, as cpu_ooo
-# sets them. The write-buffer tasks use an eight-entry L0, which keeps the
-# hashed index (PA[5:3] ^ PA[8:6]).
+# Enable the coherent store and lookup paths used by cpu_ooo. The abstract
+# tasks use an eight-entry L0 with a hashed index (PA[5:3] ^ PA[8:6]).
 chparam -set CACHE_NORMAL_MEMORY 1 -set CMO_HOME 1 -set STORE_WBUF 1 -set L0_STORE_DEFER 1 -set REGISTERED_SECTOR_MATCH 1 -set LQ_PROBE_LAUNCH 1 tomasulo_wrapper
 abstract: chparam -set L0_CACHE_DEPTH 8 tomasulo_wrapper
 hierarchy -top tomasulo_wrapper
@@ -105,14 +105,15 @@ drain_bmc: chformal -cover -remove
 covers: chformal -assert -remove
 wbuf_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_stale_load c:cover_wbuf_forward %u c:cover_wbuf_l0_hit_stale_dead %u %d
 wbuf_cover_l0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_l0_hit_during_drain c:cover_wbuf_l0_hit_after_drain %u %d
-wbuf_cover_drain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_drained_empty c:cover_wbuf_progress %u %d
+wbuf_cover_drain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_sq_pass c:cover_wbuf_drained_empty %u c:cover_wbuf_progress %u %d
+# Only the selected properties and assumptions need to retain logic.
+abstract: delete -output tomasulo_wrapper/w:o_*
 abstract: setattr -mod -unset keep_hierarchy *
 abstract: setattr -unset keep_hierarchy */c:*
 abstract: flatten
 # A memory-only program: the FU test-injection ports are idle, as in cpu_ooo.
-# The BTOR model checker rejects a driven input port, so the cover tasks make
-# the tied ports internal wires first.
-covers: delete -input w:i_fu_complete_*
+# Make the tied ports internal wires so they have only the constant driver.
+abstract: delete -input w:i_fu_complete_*
 abstract: connect -nomap -set i_fu_complete_0 81'b0
 abstract: connect -nomap -set i_fu_complete_1 81'b0
 abstract: connect -nomap -set i_fu_complete_2 81'b0
@@ -123,17 +124,24 @@ abstract: connect -nomap -set i_fu_complete_6 81'b0
 abstract: connect -nomap -set i_fu_complete_7 81'b0
 abstract: setattr -unset keep */w:* */c:*
 abstract: opt_clean -purge
+# The eight write-buffer assumptions raise the count from 56 to 64.
+# Optimization merges the identical INT issue tag copies and their eight
+# initial-state assumptions, bringing the abstract tasks back to 56.
+abstract: select -assert-count 64 t:$check r:FLAVOR=assume %i
 prep -top tomasulo_wrapper
-aig: memory_map -keepdc
-aig: opt -fast -keepdc
+# Map RAMs for both engines. BTOR accepts word-level operations, so only
+# the ABC safety tasks need the gate-level expansion.
+abstract: memory_map -keepdc
+abstract: opt -fast -keepdc
 aig: techmap
 aig: opt -fast -keepdc
-aig: setundef -anyseq
-aig: opt_clean
+# Keep unused read-mux inputs from non-power-of-two memories free.
+abstract: setundef -undriven -anyseq
+abstract: opt_clean
 bmc: select -assert-count 792 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
 bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
-wbuf_bmc: select -assert-count 8 t:$check r:FLAVOR=assert %i
+wbuf_bmc: select -assert-count 11 t:$check r:FLAVOR=assert %i
 wbuf_bmc: select -assert-count 56 t:$check r:FLAVOR=assume %i
 wbuf_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 drain_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
@@ -143,7 +151,7 @@ covers: select -assert-none t:$check r:FLAVOR=assert %i
 covers: select -assert-count 56 t:$check r:FLAVOR=assume %i
 wbuf_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
 wbuf_cover_l0: select -assert-count 2 t:$check r:FLAVOR=cover %i
-wbuf_cover_drain: select -assert-count 2 t:$check r:FLAVOR=cover %i
+wbuf_cover_drain: select -assert-count 3 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
