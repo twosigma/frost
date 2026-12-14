@@ -66,6 +66,7 @@ def test_msi_job_selects_each_fault() -> None:
     job = workflow_jobs()["test-aplic-msi-mutations"]
     assert job["strategy"]["matrix"] == {"fault": list(runner.MUTATIONS)}
     assert job["strategy"]["fail-fast"] is False
+    assert job["strategy"]["max-parallel"] == 2
     (step,) = (s for s in job["steps"] if "aplic_msi_mutations.py" in s.get("run", ""))
     assert step["env"]["FAULT"] == "${{ matrix.fault }}"
     assert "./scripts/frost.py --image frost-dev:latest run" in step["run"]

@@ -266,6 +266,7 @@ def test_current_workflow_script_discovery() -> None:
         "asic/orfs.py",
         "perf-modeling/tools/run_calibration.py",
         "scripts/frost.py",
+        "tests/aplic_msi_mutations.py",
         "tests/ci_formal.py",
         "tests/ci_parallel.py",
         "tests/ci_required.py",
