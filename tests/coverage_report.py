@@ -423,11 +423,15 @@ def verilator_coverage(arguments: Sequence[str]) -> None:
 
 
 def merge(inputs: Sequence[Path], output: Path) -> list[Path]:
-    """Merge the coverage files that inputs name into output; return them."""
+    """Merge each distinct coverage file that inputs name; return them."""
     files = coverage_files(inputs, exclude=output)
     if not files:
         return files
     counts: dict[str, int] = defaultdict(int)
+    files_by_path: dict[Path, Path] = {}
+    for path in files:
+        files_by_path.setdefault(path.resolve(), path)
+    files = list(files_by_path.values())
     for path in files:
         with path.open("rb") as stream:
             for record in stream:

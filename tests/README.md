@@ -627,8 +627,9 @@ workload uses 256 bursts of 64 AMOs.
 
 The `cocotb` and `pytest` shortcuts clean `tests/` first. `--testcase` takes
 a regex for the cocotb test function; with pytest, `-k` and `-m` select
-registry targets. A seed sweep gives each run its own build directory and
-prints a command that reproduces each failing seed.
+registry targets. `--seed-sweep` takes a positive count and draws distinct
+seeds. Each run gets its own build directory, and the sweep prints a command
+that reproduces each failing seed.
 
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
@@ -1073,8 +1074,10 @@ The Cocotb, physical-address and scalar TestRIG CI jobs set
 `FROST_STARTUP_SWEEP=1`. After a successful simulation, the runner reuses
 each compiled system model for short startup checks. Programs sharing an
 executable, DDR timing and startup base share its completed check. The
-selected builds divide a 180-second estimated job budget; the seed count is
-fixed before the checks run.
+planner divides an estimated 180-second job budget across configurations
+using the effective build settings, including the capped Verilator thread
+count, along with runtime DDR timing and startup base. It fixes the seed
+count before the checks run.
 SRAM and large-cache models use their own per-seed cost estimates.
 The allocation reserves three starts per cached-tier model: two assertion
 controls that must fail after reset with their original diagnostics, and
@@ -2326,7 +2329,12 @@ interrupt handler to retire. A four-byte branch after the access supplies a
 stable interrupt resume PC; the handler advances past it. FIFO0 and every
 quotient element are checked. The latency monitor requires two timer traps
 in the arming cycle and first handler instruction and CSR retirement within
-256 cycles. `EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7` makes every queued divide long.
+256 cycles. This command makes every queued divide long.
+
+```bash
+EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7 ./scripts/frost.py cocotb vec_device_shield_test_v256
+```
+
 CI runs VLEN 256; VLEN 128 and 512 are also registered.
 
 `vec_csr_order_test_v*` checks 29 expected results after queued saturation,
@@ -3268,6 +3276,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `COCOTB_TEST_FILTER` | Test-function regex (set by `--testcase`) |
 | `COCOTB_RANDOM_SEED` | Random seed (set by `--random-seed`) |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
+| `EXTRA_CFLAGS` | Additional firmware compiler flags. `scripts/frost.py` forwards them to the container. |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |
 | `FROST_DDR_MODEL_SEED` | Draws the DDR model's latency (1 to 160 cycles), latency jitter, and out-of-order completion for whole-SoC simulations from this string, and prints the draw. A setting the target pins, in its registry entry, in `FROST_VERILATOR_EXTRA_ARGS`, or with `DDR_MODEL_LATENCY`, keeps its value |
 | `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
@@ -3420,7 +3429,8 @@ control signals only.
 `--annotate` also writes copies of the sources with each line's count.
 Annotation requires the source files at the paths recorded in `coverage.dat`.
 The report lists all missing source paths together and exits before annotation.
-`merge` combines files without the report:
+`merge` combines files without the report. Both commands count each resolved
+input file once, even when the supplied paths overlap.
 
 ```bash
 ./scripts/frost.py run python3 tests/coverage_report.py merge tests/coverage --output all.dat

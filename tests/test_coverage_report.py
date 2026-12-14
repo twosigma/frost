@@ -220,6 +220,21 @@ def test_coverage_files_search_directories_and_skip_empty_files(tmp_path: Path) 
     assert found == [first, second]
 
 
+def test_merge_counts_each_resolved_file_once(tmp_path: Path) -> None:
+    """Repeated paths and symlinks count once, while distinct runs still add hits."""
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    first = _write(runs / "a.dat", _record("user", "lq", "cover_a", 7))
+    second = _write(runs / "b.dat", _record("user", "lq", "cover_a", 5))
+    alias = tmp_path / "alias.dat"
+    alias.symlink_to(first)
+    merged = tmp_path / "merged.dat"
+
+    assert coverage_report.merge([runs, first, alias, runs], merged) == [first, second]
+    (point,) = coverage_report.read_points(merged)
+    assert (point.count, point.soc_count) == (12, 12)
+
+
 @pytest.mark.skipif(
     shutil.which("verilator_coverage") is None,
     reason="verilator_coverage is in the frost image",

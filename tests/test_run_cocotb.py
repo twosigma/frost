@@ -8650,8 +8650,9 @@ class CocotbRunner:
         Parallel seed workers share these links. Replacing one could leave a sibling's
         $readmemh without a file; accept a creation race if both targets match.
         A dangling link makes $readmemh fail quietly and memory read as zeros.
+        Resolve relative targets from the directory containing the link.
         """
-        if not Path(target).exists():
+        if not (link.parent / target).exists():
             raise FileNotFoundError(
                 f"program memory image '{target}' does not exist; "
                 "the app build should have produced it"
@@ -8750,48 +8751,24 @@ class CocotbRunner:
         if simulation_result.returncode != 0:
             return True
 
-        # run_simulation has already validated the fresh XML report. Without
-        # captured output there are no additional log indicators to inspect.
-        has_captured_output = (
-            simulation_result.stdout is not None
-            and simulation_result.stderr is not None
+        # run_simulation has already validated the fresh XML report. Look for
+        # diagnostics in captured output at their expected positions so echoed
+        # Verilator arguments like -GMEM_RESPONSE_ERRORS=1 are ordinary text.
+        output = f"{simulation_result.stdout or ''}\n{simulation_result.stderr or ''}"
+        output = re.sub(r"\x1b\[[0-9;]*m", "", output)
+        diagnostic = re.search(
+            r"^\s*(?:[\d.]+\s*(?:fs|ps|ns|us|ms|s)\s+)?(?:ERROR[:\s]|CRITICAL\s|%Error\b|"
+            r"AssertionError\b|Test Failed:|\*\* TEST FAILED \*\*|FAIL:|FAILED\b|failed:)",
+            output,
+            re.MULTILINE,
         )
-        if not has_captured_output:
-            return False
-
-        failure_indicator_strings = [
-            "FAILED",
-            "ERROR",
-            "Test Failed:",
-            "AssertionError",
-            "** TEST FAILED **",
-            "FAIL:",
-            "failed:",
-        ]
-
-        combined_output = (simulation_result.stdout or "") + (
-            simulation_result.stderr or ""
+        summary = re.search(
+            r"\b(?:TESTS=\d+\s+PASS=\d+\s+FAIL|passed=\d+\s+failed)=0*[1-9]\d*\b"
+            r"|^\s*failed=0*[1-9]\d*\b",
+            output,
+            re.MULTILINE,
         )
-        for failure_indicator in failure_indicator_strings:
-            if failure_indicator in combined_output:
-                # Require test/fail/error context on the same line so an
-                # indicator inside a file path does not count.
-                output_lines = combined_output.splitlines()
-                for line in output_lines:
-                    if failure_indicator in line and (
-                        "test" in line.lower()
-                        or "fail" in line.lower()
-                        or "error" in line.lower()
-                    ):
-                        return True
-
-        # cocotb summary line: failed=N with N > 0.
-        if "passed=0" in combined_output or "failed=" in combined_output:
-            match = re.search(r"failed=(\d+)", combined_output)
-            if match and int(match.group(1)) > 0:
-                return True
-
-        return False
+        return diagnostic is not None or summary is not None
 
     def _get_sim_build_dir(self, env: Mapping[str, str] | None = None) -> Path:
         """Return sim_build directory, honoring SIM_BUILD if set."""
@@ -9273,12 +9250,14 @@ def run_seed_sweep(
 
     Args:
         test_name: Entry in TEST_REGISTRY.
-        num_seeds: Number of seeds to run.
+        num_seeds: Number of distinct seeds to run.
         testcase: Optional cocotb test function.
         max_workers: Parallel worker limit; defaults to num_seeds capped at
             the CPU count.
     """
-    seeds = [random.randint(0, 2**31 - 1) for _ in range(num_seeds)]
+    if num_seeds < 1:
+        raise ValueError("seed sweep requires a positive count")
+    seeds = random.sample(range(2**31), num_seeds)
 
     print(f"\n{'=' * 60}")
     print(f"Seed Sweep: Running {num_seeds} simulations in parallel")
@@ -9327,9 +9306,13 @@ def run_seed_sweep(
                     seed = futures[future]
                     try:
                         ret_seed, passed, error_msg = future.result()
-                        results[ret_seed] = (passed, error_msg)
+                        if ret_seed != seed:
+                            raise ValueError(
+                                f"Worker returned result for seed {ret_seed}"
+                            )
+                        results[seed] = (passed, error_msg)
                         status = "PASSED" if passed else "FAILED"
-                        print(f"  Seed {ret_seed}: {status}")
+                        print(f"  Seed {seed}: {status}")
                     except Exception as e:
                         results[seed] = (False, str(e))
                         print(f"  Seed {seed}: FAILED (exception: {e})")
@@ -9344,6 +9327,9 @@ def run_seed_sweep(
         parent_runner.restore_environment()
         if not cores_set:
             del os.environ["NUMBER_OF_CPU_CORES"]
+
+    if len(results) != num_seeds:
+        raise RuntimeError(f"Got {len(results)} seed results, expected {num_seeds}")
 
     passed_seeds = [s for s, (p, _) in results.items() if p]
     failed_seeds = [s for s, (p, _) in results.items() if not p]
@@ -9444,7 +9430,7 @@ Available tests:
         type=int,
         default=None,
         metavar="N",
-        help="Run N randomly seeded simulations in parallel (default: one run)",
+        help="Run N simulations with distinct random seeds in parallel (default: one run)",
     )
     parser.add_argument(
         "--max-workers",
@@ -9465,11 +9451,11 @@ Available tests:
     if args.test is None:
         parser.error("the following arguments are required: test")
 
-    if args.seed_sweep:
+    if args.seed_sweep is not None:
         if args.seed_sweep < 1:
             print("Error: --seed-sweep requires a positive integer")
             sys.exit(1)
-        if args.random_seed:
+        if args.random_seed is not None:
             print("Error: --seed-sweep and --random-seed are mutually exclusive")
             sys.exit(1)
         results = run_seed_sweep(

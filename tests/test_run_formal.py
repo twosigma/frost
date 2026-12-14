@@ -20686,7 +20686,7 @@ class FormalRunner:
         has_error = False
         error_lines = []
 
-        output = (result.stdout or "") + (result.stderr or "")
+        output = f"{result.stdout or ''}\n{result.stderr or ''}"
 
         if "DONE (FAIL" in output:
             has_error = True
@@ -20727,23 +20727,22 @@ class FormalRunner:
     def parse_results(self, result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
         """Return passed, status, and details parsed from SymbiYosys output.
 
+        Report the final DONE status. A PASS needs a zero process exit and
+        a confirmed engine verdict, otherwise its status is UNKNOWN.
         Include elapsed only when SymbiYosys prints an elapsed-time line.
         """
-        output = (result.stdout or "") + (result.stderr or "")
+        output = f"{result.stdout or ''}\n{result.stderr or ''}"
         info: dict[str, Any] = {
-            "passed": result.returncode == 0,
+            "passed": False,
             "status": "UNKNOWN",
             "details": [],
         }
 
         for line in output.splitlines():
             line = line.strip()
-            if "DONE (PASS" in line:
-                info["status"] = "PASS"
-            elif "DONE (FAIL" in line:
-                info["status"] = "FAIL"
-            elif "DONE (ERROR" in line:
-                info["status"] = "ERROR"
+            if "DONE (" in line:
+                done = re.search(r"DONE \(([A-Z]+),", line)
+                info["status"] = done[1] if done else "UNKNOWN"
             elif "Assert failed" in line:
                 info["details"].append(line)
             elif "reached cover statement" in line:
@@ -20751,7 +20750,45 @@ class FormalRunner:
             elif "Elapsed clock time" in line:
                 info["elapsed"] = line
 
+        if info["status"] == "PASS":
+            has_error, _ = self.check_for_errors(result)
+            if has_error:
+                info["status"] = "UNKNOWN"
+            else:
+                info["passed"] = True
         return info
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "returncode", "expected_status"),
+    (
+        ("engine_0 (smtbmc) returned pass\nDONE (PASS, rc=0)", "", 0, "PASS"),
+        ("DONE (FAIL, rc=0)", "", 0, "FAIL"),
+        ("DONE (ERROR, rc=0)", "", 0, "ERROR"),
+        ("DONE (TIMEOUT, rc=0)", "", 0, "TIMEOUT"),
+        (
+            "engine_0 (smtbmc) returned pass\nDONE (PASS, rc=0)",
+            "DONE (TIMEOUT, rc=8)",
+            8,
+            "TIMEOUT",
+        ),
+        ("engine_0 (smtbmc) returned pass\nDONE (PASS, rc=0)", "", 1, "UNKNOWN"),
+        ("DONE (PASS, rc=0)", "", 0, "UNKNOWN"),
+        ("", "", 0, "UNKNOWN"),
+    ),
+)
+def test_formal_results_follow_final_engine_verdict(
+    stdout: str, stderr: str, returncode: int, expected_status: str
+) -> None:
+    """The result API and the runner agree on successful captured output."""
+    runner = FormalRunner()
+    result = subprocess.CompletedProcess(["sby"], returncode, stdout, stderr)
+
+    info = runner.parse_results(result)
+
+    assert info["status"] == expected_status
+    assert info["passed"] is (expected_status == "PASS")
+    assert runner.check_for_errors(result)[0] is not info["passed"]
 
 
 def _stage_twin(fixture: Path, name: str) -> tuple[FormalRunner, FormalTarget, Path]:
