@@ -238,6 +238,7 @@ module cluster_alias_read_tb (
       .o_local_wdata(),
       .o_local_wstrb(),
       .o_local_error,
+      .o_local_fast_bram(),
       .o_local_user(),
       .i_local_resp_valid,
       .o_local_resp_ready,
