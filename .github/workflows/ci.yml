@@ -194,6 +194,7 @@ jobs:
       needs.gate.outputs.full == 'true')) }}
     outputs:
       tools_id: ${{ steps.identity.outputs.tools_id }}
+      image_sha256: ${{ steps.compress.outputs.sha256 }}
       formal_rosters: ${{ steps.formal.outputs.rosters }}
       verilator_matrix: ${{ steps.verilator.outputs.matrix }}
       rvv_matrix: ${{ steps.rvv.outputs.matrix }}
@@ -289,10 +290,13 @@ jobs:
       # artifact stores the compressed file as it is, so a download does not
       # inflate it again.
       - name: Compress the image archive
+        id: compress
         run: |
           test -s /tmp/frost-dev.tar
           zstd -3 -T0 -q --rm /tmp/frost-dev.tar -o /tmp/frost-dev.tar.zst
           test -s /tmp/frost-dev.tar.zst
+          digest=$(sha256sum /tmp/frost-dev.tar.zst)
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Docker image artifact
         uses: actions/upload-artifact@v7.0.2
@@ -304,6 +308,9 @@ jobs:
           retention-days: ${{ inputs.campaign == 'complete' && !inputs.toggle_coverage && 14 || 1 }}
 
   build-sim-models:
+    permissions:
+      contents: read
+      actions: read
     name: Build simulator (${{ matrix.artifact }})
     needs: build-docker
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.build-docker.outputs.sim_matrix != '{}' }}
@@ -314,10 +321,12 @@ jobs:
       matrix: ${{ fromJSON(needs.build-docker.outputs.sim_matrix) }}
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/download-artifact@v8.0.2
-        with:
-          name: frost-docker-image
-          path: /tmp
+      - name: Download Docker image
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
+        run: python3 tests/ci_transfers.py image
       - name: Load Docker image
         run: |
           set -o pipefail
@@ -431,10 +440,10 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Fetch the submodules this job builds against
+        if: matrix.shard.submodules
         uses: ./.github/actions/submodules
         with:
-          paths: sw/FreeRTOS-Kernel sw/apps/coremark/coremark sw/apps/coremark_pro/coremark-pro linux/opensbi
-          recursive: sw/apps/riscv_tests/riscv-tests
+          paths: ${{ matrix.shard.submodules }}
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -609,19 +618,12 @@ jobs:
               name: Unit boundaries
               coverage: []
               tests: line_port_axi_bridge_128g dma_test_engine_wide_128g
-    # The job fetches only the submodules it builds against; the entrypoint
-    # must not fetch the rest.
+    # The aperture checks use only sources in this checkout.
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
-
-      - name: Fetch the submodules this job builds against
-        uses: ./.github/actions/submodules
-        with:
-          paths: sw/FreeRTOS-Kernel sw/apps/coremark/coremark sw/apps/coremark_pro/coremark-pro linux/opensbi
-          recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -1122,11 +1124,11 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Download Docker image
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: frost-docker-image
-          path: /tmp
-
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
+        run: python3 tests/ci_transfers.py image
       - name: Load Docker image
         run: |
           set -o pipefail
@@ -1249,11 +1251,11 @@ jobs:
         uses: actions/checkout@v7.0.1
 
       - name: Download Docker image
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: frost-docker-image
-          path: /tmp
-
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_SHA256: ${{ needs.build-docker.outputs.image_sha256 }}
+        run: python3 tests/ci_transfers.py image
       - name: Load Docker image
         run: |
           set -o pipefail
@@ -2492,6 +2494,8 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -2499,12 +2503,10 @@ jobs:
       # Fetch only submodules needed by clang-tidy includes; skip entrypoint
       # auto-init so lint does not fetch Buildroot.
       - name: Fetch the submodules clang-tidy lints against
-        run: |
-          git submodule update --init --recursive \
-            sw/FreeRTOS-Kernel \
-            sw/apps/coremark/coremark \
-            sw/apps/coremark_pro/coremark-pro \
-            sw/apps/riscv_tests/riscv-tests
+        uses: ./.github/actions/submodules
+        with:
+          paths: sw/FreeRTOS-Kernel sw/apps/coremark/coremark sw/apps/coremark_pro/coremark-pro
+          recursive: sw/apps/riscv_tests/riscv-tests
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -2633,13 +2635,16 @@ jobs:
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
     timeout-minutes: 45
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
       - name: Fetch CoreMark submodule
-        run: |
-          git submodule update --init --recursive sw/apps/coremark/coremark
+        uses: ./.github/actions/submodules
+        with:
+          paths: sw/apps/coremark/coremark
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -2660,7 +2665,6 @@ jobs:
 
       - name: Compare live cocotb hello_world and check native simulator
         env:
-          FROST_SKIP_SUBMODULE_INIT: "1"
           FROST_VERILATOR_THREADS: "1"
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
@@ -2690,9 +2694,9 @@ jobs:
         timeout-minutes: 5
       - name: Fetch the ISA test environment
         timeout-minutes: 5
-        run: |
-          git submodule update --init --recursive \
-            sw/apps/riscv_tests/riscv-tests
+        uses: ./.github/actions/submodules
+        with:
+          recursive: sw/apps/riscv_tests/riscv-tests
       - uses: actions/download-artifact@v8.0.2
         timeout-minutes: 15
         with:
@@ -2738,14 +2742,38 @@ jobs:
             printf '\nVector step outcome: %s.\n' "$OUTCOME" >> rvv-results/summary.md
           fi
           cat rvv-results/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7.0.2
+      - name: Freeze the shard results
+        id: results
         if: ${{ !cancelled() }}
+        env:
+          VLEN: ${{ matrix.vlen }}
+          MODE: ${{ matrix.mode }}
+          PART: ${{ matrix.part }}
+          OUTCOME: ${{ steps.programs.outcome }}
+          ARCHIVE: rvv-v${{ matrix.vlen }}-${{ strategy.job-index }}.zip
+        run: |
+          digest=$(python3 tests/rvv_ci.py package "$VLEN" "$MODE" "$PART" "$OUTCOME" "$ARCHIVE")
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+      - name: Upload the shard results
+        id: upload
+        if: ${{ !cancelled() && steps.results.outcome == 'success' }}
+        timeout-minutes: 5
+        uses: ./.github/actions/rvv-upload
         with:
-          name: rvv-v${{ matrix.vlen }}-${{ strategy.job-index }}
-          path: rvv-results/
-          overwrite: true
-          if-no-files-found: error
+          path: ${{ steps.results.outputs.archive }}
+          sha256: ${{ steps.results.outputs.sha256 }}
           retention-days: 14
+      - name: Require the uploaded shard and its digest
+        if: ${{ !cancelled() }}
+        env:
+          EXPECTED: ${{ steps.results.outputs.sha256 }}
+          DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$DIGEST" == "$EXPECTED" ]]
 
   rvv-campaign-report:
     name: Verify vector campaign results
@@ -2770,6 +2798,7 @@ jobs:
         with:
           pattern: rvv-v*
           path: rvv-shards
+          digest-mismatch: error
       - name: Verify and merge the complete selection
         env:
           FROST_SKIP_SUBMODULE_INIT: "1"
@@ -2805,13 +2834,16 @@ jobs:
     needs: [build-docker, gate]
     if: ${{ needs.gate.outputs.full == 'true' }}
     timeout-minutes: 40
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
       - name: Fetch CoreMark submodule
-        run: |
-          git submodule update --init --recursive sw/apps/coremark/coremark
+        uses: ./.github/actions/submodules
+        with:
+          paths: sw/apps/coremark/coremark
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -2906,13 +2938,17 @@ jobs:
     # Allow for cold toolchain and package downloads as well as compilation.
     timeout-minutes: 60
     env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
       BR2_DEFCONFIG_NAME: frost_rv64_defconfig
       BUILD_DIR: linux/build-mmu
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Fetch the Linux build dependencies
+        uses: ./.github/actions/submodules
         with:
-          submodules: recursive
+          paths: linux/buildroot linux/opensbi
 
       - name: Download Docker image
         uses: actions/download-artifact@v8.0.2
@@ -2956,7 +2992,7 @@ jobs:
 
       - name: Build initramfs + firmware + FROST boot images
         run: |
-          docker run --rm \
+          docker run --rm -e FROST_SKIP_SUBMODULE_INIT \
             -e BR2_DL_DIR=/workspace/linux/dl \
             -e BR2_CCACHE_DIR=/workspace/linux/ccache \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
