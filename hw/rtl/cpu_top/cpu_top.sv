@@ -21,6 +21,15 @@
 // master; it latches the fatal indication and assembles the cache performance
 // events for the hart's counters.
 module cpu_top #(
+    // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
+    parameter bit RESET_LEAVES = 1'b1,
+    // i_rst_next carries i_rst one clock edge ahead (soc_top's o_cpu_rst_next): the reset copies and leaves load
+    // it and follow i_rst on every edge, so the hart and the cluster memory enter and leave reset with the SoC side
+    // of their transactions (the DMA bridge). 0: the copies load i_rst and follow it one or two edges later.
+    parameter bit RESET_NEXT = 1'b0,
+    // With RESET_NEXT: i_rst asserts without a clock edge (independent CPU clock, cdc_reset_pair), so every copy
+    // and leaf also sets asynchronously while i_rst_next is high, as i_rst itself does.
+    parameter bit RESET_ASYNC = 1'b0,
     // Optional private Normal-memory read caches and buffered write-through
     // stores. Device accesses retain precise, narrow AXI completion.
     parameter bit CACHE_NORMAL_MEMORY = 1'b0,
@@ -71,6 +80,8 @@ module cpu_top #(
 ) (
     input logic i_clk,
     input logic i_rst,
+    // i_rst one edge ahead; read only with RESET_NEXT.
+    input logic i_rst_next,
     input logic i_axi_rst,
     input logic [riscv_pkg::XLEN-1:0] i_boot_addr,
     input riscv_pkg::interrupt_t i_interrupts,
@@ -160,6 +171,100 @@ module cpu_top #(
     input logic i_axi_rlast,
     input logic [AXI_USER_BITS-1:0] i_axi_ruser
 );
+  // Registered copies of the CPU-side reset, one for the hart (rst_hart_q) and one for the cluster memory
+  // (rst_mem_q), each placed beside its loads: on a multi-SLR part the reset source, the hart and the coherent home
+  // can sit in different SLRs, and one net reaching all of them in a cycle limits timing. The copies carry no
+  // dont_touch or keep, which would stop Vivado replicating them; with max_fanout each replica sits beside its
+  // loads, and equivalent_register_removal keeps the two copies apart. i_axi_rst stays unregistered because it
+  // gates VALID immediately. The copies power up in reset (INIT 1), so a reset that lasts a single cycle from the
+  // first edge is still seen.
+  // Without RESET_NEXT the copies load i_rst and delay assertion and release by the same one cycle for the hart and
+  // the cluster memory. With RESET_NEXT the copies and leaves load i_rst_next, one edge ahead, so each equals i_rst
+  // on every edge and the CPU side no longer trails the SoC side of its transactions (a DMA bridge reset with a read
+  // outstanding must not see the cluster memory answer that read). With RESET_LEAVES the leaves are the copies, one
+  // register from i_rst_next, and the children receive i_rst_next for theirs; without, rst_hart_q and rst_mem_q are
+  // the copies. RESET_ASYNC adds the asynchronous set from i_rst_next, which rises with i_rst, so a stopped CPU clock
+  // still holds every copy in reset.
+  /* verilator lint_off PROCASSINIT */
+  (* equivalent_register_removal = "no", max_fanout = 64 *)
+  logic rst_hart_q = 1'b1;
+  // With RESET_NEXT and RESET_LEAVES the leaves replace both copies, which then have no load.
+  /* verilator lint_off UNUSEDSIGNAL */
+  (* equivalent_register_removal = "no", max_fanout = 64 *)
+  logic rst_mem_q = 1'b1;
+  /* verilator lint_on UNUSEDSIGNAL */
+  /* verilator lint_on PROCASSINIT */
+  if (RESET_NEXT && RESET_ASYNC) begin : g_rst_copy_set
+    /* verilator lint_off SYNCASYNCNET */
+    always_ff @(posedge i_clk or posedge i_rst_next) begin
+      if (i_rst_next) begin
+        rst_hart_q <= 1'b1;
+        rst_mem_q  <= 1'b1;
+      end else begin
+        rst_hart_q <= 1'b0;
+        rst_mem_q  <= 1'b0;
+      end
+    end
+    /* verilator lint_on SYNCASYNCNET */
+  end else begin : g_rst_copy
+    always_ff @(posedge i_clk) begin
+      rst_hart_q <= RESET_NEXT ? i_rst_next : i_rst;
+      rst_mem_q  <= RESET_NEXT ? i_rst_next : i_rst;
+    end
+  end
+  // Reset of each child: with RESET_NEXT and RESET_LEAVES the child's own leaves are the copies and load i_rst_next.
+  logic rst_hart, rst_mem;
+  if (RESET_NEXT && RESET_LEAVES) begin : g_rst_children_next
+    assign rst_hart = i_rst_next;
+    assign rst_mem  = i_rst_next;
+  end else begin : g_rst_children_copy
+    assign rst_hart = rst_hart_q;
+    assign rst_mem  = rst_mem_q;
+  end
+  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each link below and this module's own registers take a register
+  // of their own, so every replica Vivado makes of a leaf drives loads of one child; a single copy with max_fanout
+  // lets synthesis group its loads by netlist order across children placed far apart. Without RESET_NEXT the leaves
+  // load rst_hart_q, so every consumer of the CPU reset sees the same depth, two registers after i_rst; with it they
+  // load i_rst_next and equal i_rst. A child that builds its own leaves takes rst_hart or rst_mem itself.
+  localparam int unsigned RstLeafSelf   = 0;
+  localparam int unsigned RstLeafLink0  = 1;
+  localparam int unsigned RstLeafLink1  = RstLeafLink0 + 1;
+  localparam int unsigned RstLeafLink2  = RstLeafLink1 + 1;
+  localparam int unsigned RstLeafLink3  = RstLeafLink2 + 1;
+  localparam int unsigned RstLeafLink4  = RstLeafLink3 + 1;
+  localparam int unsigned RstLeafLink5  = RstLeafLink4 + 1;
+  localparam int unsigned RstLeafLink6  = RstLeafLink5 + 1;
+  localparam int unsigned RstLeafLink7  = RstLeafLink6 + 1;
+  localparam int unsigned RstLeafLink8  = RstLeafLink7 + 1;
+  localparam int unsigned RstLeafLink9  = RstLeafLink8 + 1;
+  localparam int unsigned RstLeafLink10 = RstLeafLink9 + 1;
+  localparam int unsigned RstLeafLink11 = RstLeafLink10 + 1;
+  localparam int unsigned RstLeafLink12 = RstLeafLink11 + 1;
+  localparam int unsigned RstLeafLink13 = RstLeafLink12 + 1;
+  localparam int unsigned RstLeafLink14 = RstLeafLink13 + 1;
+  localparam int unsigned RstLeafLink15 = RstLeafLink14 + 1;
+  localparam int unsigned RstLeafLink16 = RstLeafLink15 + 1;
+  localparam int unsigned RstLeafCount  = RstLeafLink16 + 1;
+  logic [RstLeafCount-1:0] rst_leaf;
+  if (RESET_LEAVES) begin : g_rst_leaves
+    /* verilator lint_off PROCASSINIT */
+    (* equivalent_register_removal = "no", shreg_extract = "no" *)
+    logic [RstLeafCount-1:0] rst_leaf_q = '1;
+    /* verilator lint_on PROCASSINIT */
+    if (RESET_NEXT && RESET_ASYNC) begin : g_set
+      /* verilator lint_off SYNCASYNCNET */
+      always_ff @(posedge i_clk or posedge i_rst_next)
+        if (i_rst_next) rst_leaf_q <= '1;
+        else rst_leaf_q <= '0;
+      /* verilator lint_on SYNCASYNCNET */
+    end else begin : g_load
+      always_ff @(posedge i_clk) rst_leaf_q <= {RstLeafCount{RESET_NEXT ? i_rst_next : rst_hart_q}};
+    end
+    assign rst_leaf = rst_leaf_q;
+  end else begin : g_rst_direct
+    assign rst_leaf = {RstLeafCount{rst_hart_q}};
+  end
+  wire rst_self = rst_leaf[RstLeafSelf];
 `ifndef SYNTHESIS
   // Registers power up arbitrary and the reset can reach this module a few
   // cycles after the first edge, so the simulation checks begin at the first
@@ -170,7 +275,7 @@ module cpu_top #(
   wire sim_reset_seen_q = 1'b1;
 `else
   logic sim_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
+  always_ff @(posedge i_clk) if (rst_self) sim_reset_seen_q <= 1'b1;
 `endif
 `endif
   function automatic logic regions_overlap(
@@ -312,7 +417,7 @@ module cpu_top #(
   assign cache_fatal = hart_cache_fatal || cluster_cache_fatal;
   assign cache_fatal_addr = cluster_cache_fatal ? cluster_cache_fatal_addr : hart_cache_fatal_addr;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       o_fatal_error <= 1'b0;
       hart_fatal_stop_q <= 1'b0;
       o_fatal_addr <= '0;
@@ -327,8 +432,8 @@ module cpu_top #(
   // relies on the stop staying set until reset once it is set.
   logic fatal_stop_q = 1'b0;
   always_ff @(posedge i_clk) begin
-    fatal_stop_q <= !i_rst && hart_fatal_stop_q;
-    if (sim_reset_seen_q && !i_rst) begin
+    fatal_stop_q <= !rst_self && hart_fatal_stop_q;
+    if (sim_reset_seen_q && !rst_self) begin
       if (fatal_stop_q) assert (hart_fatal_stop_q);
       assert (hart_fatal_stop_q == o_fatal_error);
     end
@@ -341,11 +446,13 @@ module cpu_top #(
   cache_perf_pkg::cache_write_perf_events_t l2_write_perf_events;
   cache_perf_pkg::cache_hierarchy_perf_events_t cache_hierarchy_perf_events;
   cache_perf_pkg::cache_perf_events_t cache_perf_events;
-  logic l1i_fetch_miss_stall;
+  logic l1i_fetch_miss_stall, l2_perf_valid;
   assign cache_hierarchy_perf_events.l1d = l1d_perf_events;
   assign cache_hierarchy_perf_events.l1i = l1i_perf_events;
-  assign cache_hierarchy_perf_events.l2 = l2_perf_events;
-  assign cache_hierarchy_perf_events.l2_write = l2_write_perf_events;
+  // The link clears valid on reset while its payload keeps shifting. Ignore
+  // both L2 bundles until a new sample arrives. A zero-stage link is always valid.
+  assign cache_hierarchy_perf_events.l2 = l2_perf_valid ? l2_perf_events : '0;
+  assign cache_hierarchy_perf_events.l2_write = l2_perf_valid ? l2_write_perf_events : '0;
   assign cache_perf_events.hierarchy = cache_hierarchy_perf_events;
   assign cache_perf_events.l1i_fetch_miss_stall = l1i_fetch_miss_stall;
 
@@ -423,13 +530,13 @@ module cpu_top #(
       .KIND  (1)
   ) link_d (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink0]),
       .i_stopped(link_stop_cluster),
-      .i_valid  (coherent_d_valid),
-      .o_ready  (coherent_d_ready),
+      .i_valid(coherent_d_valid),
+      .o_ready(coherent_d_ready),
       .i_payload(coherent_d),
-      .o_valid  (cm_d_valid),
-      .i_ready  (cm_d_ready),
+      .o_valid(cm_d_valid),
+      .i_ready(cm_d_ready),
       .o_payload(cm_d)
   );
   coherence_link #(
@@ -438,13 +545,13 @@ module cpu_top #(
       .KIND  (1)
   ) link_c (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink1]),
       .i_stopped(link_stop_cluster),
-      .i_valid  (coherent_c_valid),
-      .o_ready  (coherent_c_ready),
+      .i_valid(coherent_c_valid),
+      .o_ready(coherent_c_ready),
       .i_payload(coherent_c),
-      .o_valid  (cm_c_valid),
-      .i_ready  (cm_c_ready),
+      .o_valid(cm_c_valid),
+      .i_ready(cm_c_ready),
       .o_payload(cm_c)
   );
   coherence_link #(
@@ -453,13 +560,13 @@ module cpu_top #(
       .KIND  (0)
   ) link_r (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink2]),
       .i_stopped(link_stop_cluster),
-      .i_valid  (coherent_r_valid),
-      .o_ready  (coherent_r_ready),
+      .i_valid(coherent_r_valid),
+      .o_ready(coherent_r_ready),
       .i_payload(coherent_r),
-      .o_valid  (cm_r_valid),
-      .i_ready  (cm_r_ready),
+      .o_valid(cm_r_valid),
+      .i_ready(cm_r_ready),
       .o_payload(cm_r)
   );
   coherence_link #(
@@ -468,13 +575,13 @@ module cpu_top #(
       .KIND  (2)
   ) link_w (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink3]),
       .i_stopped(link_stop_cluster),
-      .i_valid  (coherent_w_valid),
-      .o_ready  (coherent_w_ready),
+      .i_valid(coherent_w_valid),
+      .o_ready(coherent_w_ready),
       .i_payload(coherent_w),
-      .o_valid  (cm_w_valid),
-      .i_ready  (cm_w_ready),
+      .o_valid(cm_w_valid),
+      .i_ready(cm_w_ready),
       .o_payload(cm_w)
   );
   // Home to hart: probes take one credit (the L1D serves one probe at a
@@ -486,13 +593,13 @@ module cpu_top #(
       .CREDITS(1)
   ) link_p (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink4]),
       .i_stopped(link_stop_hart),
-      .i_valid  (cm_p_valid),
-      .o_ready  (cm_p_ready),
+      .i_valid(cm_p_valid),
+      .o_ready(cm_p_ready),
       .i_payload(cm_p),
-      .o_valid  (coherent_p_valid),
-      .i_ready  (coherent_p_ready),
+      .o_valid(coherent_p_valid),
+      .i_ready(coherent_p_ready),
       .o_payload(coherent_p)
   );
   coherence_link #(
@@ -501,13 +608,13 @@ module cpu_top #(
       .KIND  (0)
   ) link_g (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink5]),
       .i_stopped(link_stop_hart),
-      .i_valid  (cm_g_valid),
-      .o_ready  (cm_g_ready),
+      .i_valid(cm_g_valid),
+      .o_ready(cm_g_ready),
       .i_payload(cm_g),
-      .o_valid  (coherent_g_valid),
-      .i_ready  (coherent_g_ready),
+      .o_valid(coherent_g_valid),
+      .i_ready(coherent_g_ready),
       .o_payload(coherent_g)
   );
   coherence_link #(
@@ -516,13 +623,13 @@ module cpu_top #(
       .KIND  (0)
   ) link_u (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink6]),
       .i_stopped(link_stop_hart),
-      .i_valid  (cm_u_valid),
-      .o_ready  (cm_u_ready),
+      .i_valid(cm_u_valid),
+      .o_ready(cm_u_ready),
       .i_payload(cm_u),
-      .o_valid  (coherent_u_valid),
-      .i_ready  (coherent_u_ready),
+      .o_valid(coherent_u_valid),
+      .i_ready(coherent_u_ready),
       .o_payload(coherent_u)
   );
   // The line client's demands and completions take credits; its grants and
@@ -533,13 +640,13 @@ module cpu_top #(
       .KIND  (1)
   ) link_line_d (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink7]),
       .i_stopped(link_stop_cluster),
-      .i_valid  (line_d_valid),
-      .o_ready  (line_d_ready),
+      .i_valid(line_d_valid),
+      .o_ready(line_d_ready),
       .i_payload(line_d),
-      .o_valid  (cm_line_d_valid),
-      .i_ready  (cm_line_d_ready),
+      .o_valid(cm_line_d_valid),
+      .i_ready(cm_line_d_ready),
       .o_payload(cm_line_d)
   );
   coherence_link #(
@@ -548,13 +655,13 @@ module cpu_top #(
       .KIND  (1)
   ) link_line_c (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink8]),
       .i_stopped(link_stop_cluster),
-      .i_valid  (line_c_valid),
-      .o_ready  (line_c_ready),
+      .i_valid(line_c_valid),
+      .o_ready(line_c_ready),
       .i_payload(line_c),
-      .o_valid  (cm_line_c_valid),
-      .i_ready  (cm_line_c_ready),
+      .o_valid(cm_line_c_valid),
+      .i_ready(cm_line_c_ready),
       .o_payload(cm_line_c)
   );
   coherence_link #(
@@ -563,13 +670,13 @@ module cpu_top #(
       .KIND  (0)
   ) link_line_g (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink9]),
       .i_stopped(link_stop_hart),
-      .i_valid  (cm_line_g_valid),
-      .o_ready  (cm_line_g_ready),
+      .i_valid(cm_line_g_valid),
+      .o_ready(cm_line_g_ready),
       .i_payload(cm_line_g),
-      .o_valid  (line_g_valid),
-      .i_ready  (1'b1),
+      .o_valid(line_g_valid),
+      .i_ready(1'b1),
       .o_payload(line_g)
   );
   coherence_link #(
@@ -578,13 +685,13 @@ module cpu_top #(
       .KIND  (0)
   ) link_line_u (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink10]),
       .i_stopped(link_stop_hart),
-      .i_valid  (cm_line_u_valid),
-      .o_ready  (cm_line_u_ready),
+      .i_valid(cm_line_u_valid),
+      .o_ready(cm_line_u_ready),
       .i_payload(cm_line_u),
-      .o_valid  (line_u_valid),
-      .i_ready  (1'b1),
+      .o_valid(line_u_valid),
+      .i_ready(1'b1),
       .o_payload(line_u)
   );
   coherence_link #(
@@ -593,30 +700,30 @@ module cpu_top #(
       .KIND  (0)
   ) link_wa (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink11]),
       .i_stopped(link_stop_hart),
-      .i_valid  (cm_wa_valid),
-      .o_ready  (cm_wa_ready),
+      .i_valid(cm_wa_valid),
+      .o_ready(cm_wa_ready),
       .i_payload(cm_wa),
-      .o_valid  (coherent_wa_valid),
-      .i_ready  (coherent_wa_ready),
+      .o_valid(coherent_wa_valid),
+      .i_ready(coherent_wa_ready),
       .o_payload(coherent_wa)
   );
-  // The fatal stop both ways and the L2's events: the stop holds until reset
-  // and the events are counted, so only their arrival moves.
+  // The fatal stop holds until reset in both directions. The L2 sends one
+  // event sample per cycle, with the same link delay as the stop.
   coherence_link #(
       .WIDTH (1),
       .STAGES(LinkStages),
       .KIND  (0)
   ) link_fatal_in (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink12]),
       .i_stopped(1'b1),
-      .i_valid  (o_fatal_error),
-      .o_ready  (),
+      .i_valid(o_fatal_error),
+      .o_ready(),
       .i_payload(1'b0),
-      .o_valid  (cm_fatal_error),
-      .i_ready  (1'b1),
+      .o_valid(cm_fatal_error),
+      .i_ready(1'b1),
       .o_payload()
   );
   coherence_link #(
@@ -625,13 +732,13 @@ module cpu_top #(
       .KIND  (0)
   ) link_fatal_out (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink13]),
       .i_stopped(1'b1),
-      .i_valid  (cm_cluster_fatal),
-      .o_ready  (),
+      .i_valid(cm_cluster_fatal),
+      .o_ready(),
       .i_payload(cm_cluster_fatal_addr),
-      .o_valid  (cluster_cache_fatal),
-      .i_ready  (1'b1),
+      .o_valid(cluster_cache_fatal),
+      .i_ready(1'b1),
       .o_payload(cluster_cache_fatal_addr)
   );
   coherence_link #(
@@ -640,13 +747,13 @@ module cpu_top #(
       .KIND  (0)
   ) link_events (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink14]),
       .i_stopped(1'b1),
-      .i_valid  (1'b1),
-      .o_ready  (),
+      .i_valid(1'b1),
+      .o_ready(),
       .i_payload({cm_l2_perf_events, cm_l2_write_perf_events}),
-      .o_valid  (),
-      .i_ready  (1'b1),
+      .o_valid(l2_perf_valid),
+      .i_ready(1'b1),
       .o_payload({l2_perf_events, l2_write_perf_events})
   );
   // The SoC's coherent DMA port enters the cluster memory through the same
@@ -674,7 +781,7 @@ module cpu_top #(
       .KIND  (1)
   ) link_dma_req (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink15]),
       .i_stopped(link_stop_cluster),
       .i_valid(dma_link_valid),
       .o_ready(dma_link_ready),
@@ -703,17 +810,19 @@ module cpu_top #(
       .KIND  (0)
   ) link_dma_resp (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLink16]),
       .i_stopped(1'b1),
-      .i_valid  (cm_dma_resp_valid),
-      .o_ready  (),
+      .i_valid(cm_dma_resp_valid),
+      .o_ready(),
       .i_payload({cm_dma_resp_id, cm_dma_resp_rdata, cm_dma_resp_error}),
-      .o_valid  (o_coherent_resp_valid),
-      .i_ready  (1'b1),
+      .o_valid(o_coherent_resp_valid),
+      .i_ready(1'b1),
       .o_payload({o_coherent_resp_id, o_coherent_resp_rdata, o_coherent_resp_error})
   );
 
   frost_hart #(
+      .RESET_LEAVES(RESET_LEAVES),
+      .RESET_ASYNC_SET(RESET_NEXT && RESET_ASYNC),
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
@@ -775,7 +884,7 @@ module cpu_top #(
       .i_line_u_valid(line_u_valid),
       .i_line_u(line_u),
       .i_clk,
-      .i_rst,
+      .i_rst(rst_hart),
       .i_boot_addr,
       .i_interrupts,
       .i_seip,
@@ -836,6 +945,8 @@ module cpu_top #(
 
   frost_cluster_memory #(
       .PERF_COUNTERS(PERF_COUNTERS),
+      .RESET_LEAVES(RESET_LEAVES),
+      .RESET_ASYNC_SET(RESET_NEXT && RESET_ASYNC),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
       .ENABLE_COHERENCE(ENABLE_COHERENCE),
       .L2_CACHE_BYTES(L2_CACHE_BYTES),
@@ -890,7 +1001,7 @@ module cpu_top #(
       .o_line_u_valid(cm_line_u_valid),
       .o_line_u(cm_line_u),
       .i_clk,
-      .i_rst,
+      .i_rst(rst_mem),
       .i_axi_rst,
       .i_fatal_error(cm_fatal_error),
       .i_coherent_req_valid(cm_dma_req_valid),

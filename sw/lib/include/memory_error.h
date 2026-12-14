@@ -29,16 +29,18 @@
  *
  * Counts start at reset. CE_ADDR and UE_ADDR hold the physical address of
  * the 64-byte line of the latest report of each kind that had one. On the X3
- * the controller captures one corrected-error address per poll interval.
- * It holds the first uncorrectable-error address until its UE bit is cleared.
- * The reader reports an uncorrectable error when a poll finds the controller's
- * UE bit set after seeing it clear (assumed clear at reset). It never clears
- * the UE bit. If a poll saw it set, a JTAG clear and a new error before the
- * next poll produce no new report. A clear that overlaps a capture can
- * leave a report without an address. Every uncorrectable read the CPU makes
- * also returns an AXI error, counted in AXI_RD_ERRS. A read that ends in an
- * AXI error still delivers its data.
+ * the controller captures one corrected-error address per poll interval and
+ * one uncorrectable-error address until its UE status is cleared over JTAG,
+ * and a capture that a clear overlapped leaves its error without an address.
+ * Each accepted DDR read error response increments AXI_RD_ERRS up to its
+ * maximum value. A failed fill leaves the line out of the cache, and loads
+ * waiting for it take a load access fault.
  * ECC_POLLS stops advancing when the reader stops.
+ *
+ * The reader reports a UE when a poll finds the bit set after a clear
+ * sample (assumed clear at reset). The reader leaves the bit set. If a poll
+ * saw it set and a JTAG clear and a new UE occur before the next poll,
+ * the next poll still sees a set bit and reports no new UE.
  */
 #ifndef MEMORY_ERROR_H
 #define MEMORY_ERROR_H
