@@ -265,6 +265,20 @@ runner compiles first. A failing RTL assertion fails the simulation.
 | `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under primary BTB, backing BTB, ITTAGE and TAGE hits. |
 | `fefuzz_1`, `fefuzz_4`, `fefuzz_7`, `fefuzz_11`, `fefuzz_13`, `fefuzz_19`, `fefuzz_22`, `fefuzz_23` | Front-end fuzzer, one generated program per seed: conditional branches, direct and indirect calls, jump tables, returns and loops in mixed encodings and alignments. The UART seed and signature must match the requested program. Each boot requires at least one accepted indirect-target hit, one fetch redirect each from direction slot 1, direction slot 2, backing BTB and indirect prediction, and one early recovery inside the generated code. Reset separates the two BRAM counts. The generator does not exercise traps, interrupts or FENCE.I, or compare restored direction history or return-stack contents. |
 
+The [raytrace test](raytrace_uart.py) checks CPU UART writes on every run.
+It expects the selected dimensions (24x12 by default or 76x44 for the full
+picture), then the numbered preview and final rows in order. Each group of
+four base64 characters encodes one RGB pixel. The preview samples must match
+the top left of each 4x4 block. Only final rows contribute to the received
+CRC-32, which must match the fixed reference for that size. The guest must
+also report that checksum and pass.
+
+The [demo tests](test_demo_show.py) send host-rendered frames and damaged
+streams to both receivers. The presenter applies the same checks to a pipe,
+a live display and a terminal too narrow to draw. Its closing table requires
+final statistics with measured cycles and retired instructions for both
+rendering and CoreMark's timed loop. The loop cycles must equal CoreMark's ticks.
+
 `wfi_seed_recovery` disables branch prediction, holds the JAL's
 allocation-time recovery request (`jal_launch`) low so the jump recovers at
 commit, and holds retirement at an older WFI. The bench raises the external interrupt once the direct JAL and its

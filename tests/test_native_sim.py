@@ -3037,6 +3037,7 @@ def region_runner(
             encoding="utf-8",
         )
         stats = tmp_path / f"stats_{start:x}_{end:x}.txt"
+        stats.unlink(missing_ok=True)
         subprocess.run(
             [
                 str(mdir / "frost-native-region-test"),
@@ -3057,10 +3058,12 @@ def region_runner(
             cwd=tmp_path,
             capture_output=True,
             text=True,
-            check=False,
+            check=True,
         )
         last = stats.read_text(encoding="utf-8").splitlines()[-1]
-        return {k: int(v) for k, v in (f.split("=") for f in last.split() if "=" in f)}
+        fields = {k: int(v) for k, v in (f.split("=") for f in last.split())}
+        assert fields["final"] == 1 and fields["cycle"] == 400, last
+        return fields
 
     return counted
 

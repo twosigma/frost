@@ -3695,13 +3695,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         **UART_LINE_CHECK,
     ),
     "raytrace": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
+        python_test_module="raytrace_uart",
         hdl_toplevel_module="frost",
         app_name="raytrace",
         nic_mac_clocks=False,
         description=(
-            "Fixed-point ray tracer (the demonstration image's first program): "
-            "streams a 24x12 sunset picture and checks its CRC against the host reference"
+            "Fixed-point ray tracer with host checks of the UART header, preview, "
+            "final rows and decoded RGB CRC-32 (24x12 by default)"
         ),
     ),
     "isa_test": CocotbRunConfig(
