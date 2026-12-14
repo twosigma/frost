@@ -1,13 +1,13 @@
 [tasks]
-coh_dma_ingress_prove small eight_covers
-coh_dma_ingress_cover small eight_covers
-coh_dma_ingress_soc_prove soc eight_covers
+coh_dma_ingress_prove small general
+coh_dma_ingress_cover small general
+coh_dma_ingress_soc_prove soc general
 coh_dma_ingress_soc_cover soc
-coh_dma_ingress_soc_general_cover soc eight_covers
+coh_dma_ingress_soc_general_cover soc general
 coh_line_client_prove line small
-coh_line_client_eight_prove line eight_covers
-coh_line_client_cover line small eight_covers
-coh_line_client_eight_cover line eight_covers
+coh_line_client_eight_prove line general
+coh_line_client_cover line small general
+coh_line_client_eight_cover line general
 
 [options]
 coh_dma_ingress_prove: mode prove
@@ -58,16 +58,16 @@ prep -top coherence_dma_ingress
 ~coh_dma_ingress_soc_general_cover: opt
 coh_dma_ingress_soc_general_cover: memory_map -keepdc
 coh_dma_ingress_soc_general_cover: opt -keepdc
-coh_dma_ingress_prove: select -assert-count 181 t:$check r:FLAVOR=assert %i
-coh_dma_ingress_cover: select -assert-count 181 t:$check r:FLAVOR=assert %i
-coh_line_client_cover: select -assert-count 181 t:$check r:FLAVOR=assert %i
-eight_covers: select -assert-count 8 t:$check r:FLAVOR=cover %i
+coh_dma_ingress_prove: select -assert-count 183 t:$check r:FLAVOR=assert %i
+coh_dma_ingress_cover: select -assert-count 183 t:$check r:FLAVOR=assert %i
+coh_line_client_cover: select -assert-count 183 t:$check r:FLAVOR=assert %i
+general: select -assert-count 11 t:$check r:FLAVOR=cover %i
 # With two slots the three-slot response, request, demand and release cover
 # is not built.
-coh_line_client_prove: select -assert-count 7 t:$check r:FLAVOR=cover %i
-~small: select -assert-count 329 t:$check r:FLAVOR=assert %i
-coh_dma_ingress_soc_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
-coh_line_client_prove: select -assert-count 119 t:$check r:FLAVOR=assert %i
+coh_line_client_prove: select -assert-count 10 t:$check r:FLAVOR=cover %i
+~small: select -assert-count 331 t:$check r:FLAVOR=assert %i
+coh_dma_ingress_soc_cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
+coh_line_client_prove: select -assert-count 121 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/lib/cache/coherence_pkg.sv

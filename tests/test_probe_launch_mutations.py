@@ -55,7 +55,10 @@ def _use_word_level_smt(proof: Path) -> None:
     )
     for old, new in (
         ("bmc_mode: aigsmt boolector\n", ""),
-        ("bmc_mode: abc bmc3 -g\n", "bmc_mode: smtbmc boolector\n"),
+        (
+            "bmc_probe_launch: abc bmc3 -c\n",
+            "bmc_probe_launch: smtbmc boolector\n",
+        ),
         (gate_mapping, ""),
     ):
         assert config.count(old) == 1, f"load_queue.sby changed: {old}"
