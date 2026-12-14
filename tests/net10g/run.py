@@ -22,7 +22,13 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
-import xml.etree.ElementTree as ET
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from cocotb_report import check_cocotb_report
+finally:
+    sys.path.pop(0)
 
 
 # Target: (top, test module, NET10G_MAX_FRAME_BYTES or None for the default).
@@ -79,11 +85,11 @@ def main() -> None:
         if frame_limit is not None:
             environment["NET10G_MAX_FRAME_BYTES"] = str(frame_limit)
         subprocess.run(command, cwd=directory, env=environment, check=True)
-        tree = ET.parse(result)
-        cases = tree.findall(".//testcase")
-        if not cases or tree.findall(".//failure") or tree.findall(".//error"):
-            raise SystemExit(f"{target}: missing tests or failing cocotb result")
-        print(f"{target}: {len(cases)} tests passed", flush=True)
+        try:
+            passed = check_cocotb_report(result, environment.get("COCOTB_TEST_FILTER"))
+        except RuntimeError as exc:
+            raise SystemExit(f"{target}: {exc}") from exc
+        print(f"{target}: {passed} tests passed", flush=True)
 
 
 if __name__ == "__main__":

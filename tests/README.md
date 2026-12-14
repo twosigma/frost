@@ -40,7 +40,9 @@ and `soc_axil_no_cached_tier` check the NIC-access guard. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
-`EXTERNAL_MAC` and `EXT_AXIL_WINDOW` on `soc_top`.
+`EXTERNAL_MAC` and `EXT_AXIL_WINDOW` on `soc_top`. Both require CPU and external read
+address handshakes before reset, one OKAY response with all eight bytes zero,
+and a successful readback after reset.
 
 The `mops` bench executes every Zimop and Zcmop variant in M, S and U modes,
 checks dependent consumers and unchanged register, CSR and memory state, and
@@ -2078,6 +2080,11 @@ buffers, `vec_ldst_ddr_v128`, `vec_ldst_ddr_v256` and `vec_ldst_ddr_v512` run
 `vec_ldst` in the DDR tier, where a program built with the vector extension
 places both its static data and its stack in cached DDR.
 
+The `vec_engine_v128` and `vec_engine_v256` benches issue 600 integer
+instructions each. The engine must be idle before each offer and return
+to idle within 500 clocks. The bench then compares all 32 vector registers
+with the reference model.
+
 The `vec_integer_test_v128`, `vec_integer_test_v256` and
 `vec_integer_test_v512` entries exercise 149 integer, fixed-point, mask and
 permutation instruction forms without vector memory, reading register images
@@ -3282,7 +3289,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `COCOTB_COREMARK_MAX_CYCLES` | CoreMark and CoreMark-PRO cycle budget (default 15,000,000; the registry sets 20,000,000 for `coremark_pro_loops`) |
 | `COCOTB_AMO_TORTURE_MAX_CYCLES` | AMO interrupt workload cycle budget (default 6,000,000; the registry sets 12,000,000 for `amo_irq_torture_sim`) |
 | `COCOTB_COREMARK_PROGRESS_INTERVAL` | CoreMark progress diagnostics interval in cycles (default 500,000); `0` disables the optional per-cycle Python observer, as CI does for CoreMark-PRO |
-| `COCOTB_NUM_RUNS` | Runs per application, with a reset between them (default 2; 1 in the DDR tier and for entries with `rerun_after_reset=False`) |
+| `COCOTB_NUM_RUNS` | Positive number of runs per application, with a reset between them. All runs must complete. The default is 2, forced to 1 in the DDR tier and for entries with `rerun_after_reset=False` |
 | `FROST_CALIBRATION_TRACE_PATH` | Records a calibration trace of one run for the [performance model](../perf-modeling/README.md); the other `FROST_CALIBRATION_*` variables choose the run, the window, and more output files |
 | `FROST_CALIBRATION_TEST` | Limits the calibration capture to the runs of the registry test it names |
 | `FROST_CPU_PERIOD_PS` | Enables `ASYNC_CPU_CLOCK=1` in `frost` builds; the real-program and debug benches drive the independent CPU clock with this period in ps |
@@ -3303,9 +3310,10 @@ duplicate record keys across files. No shared index or merge driver is needed.
 
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
-exits with status 0 and writes a fresh report with at least one test and no
-failures. Before running a runner any way other than the `cocotb` and
-`pytest` shortcuts, clean `tests/` yourself
+exits with status 0 and writes a fresh report with no failures or errors.
+At least one test must run. With `COCOTB_TEST_FILTER`, at least one
+non-skipped case must match the regex. When invoking the runner outside
+the `cocotb` and `pytest` shortcuts, clean `tests/` first
 (`./scripts/frost.py run make -C tests clean`). If `doctor` reports a missing
 tool or a version that differs from the Dockerfile, rebuild the image. If a
 long program runs out of cycles, first measure a complete passing run with

@@ -1,0 +1,46 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Validate the cocotb JUnit report for a single simulator invocation."""
+
+import re
+from pathlib import Path
+from xml.etree import ElementTree
+
+
+def check_cocotb_report(path: Path, test_filter: str | None = None) -> int:
+    """Require a passing, executed selection and return the number of passes."""
+    try:
+        report = ElementTree.parse(path)
+    except (OSError, ElementTree.ParseError) as exc:
+        raise RuntimeError(
+            f"Simulator returned success without a valid fresh report: {path}"
+        ) from exc
+    if report.find(".//failure") is not None or report.find(".//error") is not None:
+        raise RuntimeError(f"Simulator report contains failures: {path}")
+
+    # cocotb searches the fully qualified test name. A skipped match cannot
+    # satisfy the selection, even if an unrelated test passed.
+    passed = [
+        ".".join(filter(None, (case.get("classname"), case.get("name"))))
+        for case in report.findall(".//testcase")
+        if case.find("skipped") is None
+    ]
+    if not passed:
+        raise RuntimeError(f"Simulator report has no executed tests: {path}")
+    if test_filter and not any(re.search(test_filter, name) for name in passed):
+        raise RuntimeError(
+            f"Simulator report has no executed tests matching {test_filter!r}: {path}"
+        )
+    return len(passed)

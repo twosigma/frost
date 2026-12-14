@@ -160,7 +160,8 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world           # th
 `TEST_REGISTRY` in `tests/test_run_cocotb.py` defines the targets. Always use
 the wrapper, which cleans `tests/` and runs the pinned image. Running `make`
 in `tests/` with no arguments runs the `directed_traps` suite. `--testcase`
-selects test functions by regex through `COCOTB_TEST_FILTER`. The
+selects test functions by regex through `COCOTB_TEST_FILTER`. At least
+one matching test must run for the report to pass. The
 [environment table](../tests/README.md#environment-and-output) lists the
 cycle budgets and run counts for applications.
 
@@ -207,8 +208,10 @@ instructions are tested by other suites. `TestConfig` in
 
 `cocotb_tests/test_real_program.py` runs every application, and the
 architecture-test, riscv-tests, and torture runners use it too. It holds
-reset, runs the program `COCOTB_NUM_RUNS` times with a reset between runs, and
-watches the UART for the program's success or failure marker. Three
+reset and requires a positive `COCOTB_NUM_RUNS`. Every planned run must
+finish its UART and application checks, with a reset between runs. For
+`print_clock_speed`, the exact frequency line for `FPGA_CPU_CLK_FREQ`
+must precede the success marker. Three
 coroutines wake on every rising edge of the core clock, always in the same
 order: the run loop, the divided-clock generator, and the UART monitor, which
 records each byte the CPU writes. Opt-in diagnostics and some applications'

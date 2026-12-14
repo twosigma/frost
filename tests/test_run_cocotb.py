@@ -43,11 +43,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from collections.abc import Iterable, Iterator, Mapping
-from xml.etree import ElementTree
 
 import pytest
 import cocotb
 
+from cocotb_report import check_cocotb_report
 from irq_latency_limits import stream_limit as irq_stream_limit
 
 from ci_sim_models import (
@@ -1314,7 +1314,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="csr_test",
         nic_mac_clocks=False,
         description=(
-            "Machine counter controls, HPM storage and selectors, and pure reads "
+            "MPP and MIE readback across both MIE transitions, machine counter "
+            "controls, HPM storage and selectors, and pure reads "
             "against independent time"
         ),
     ),
@@ -1606,7 +1607,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Sstvala: access faults from failed bus responses (loads, LR, AMOs, "
             "misaligned loads, fetches) report the virtual address in mtval/stval, "
-            "bare and Sv39, in M, S and U, delegated and not"
+            "bare and Sv39, in M, S and U, delegated and not. Check the configured "
+            "misaligned-load probe and all 34 cases (28 without the engine)"
         ),
         extra_env=(
             (
@@ -3007,9 +3009,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="pause_test",
         nic_mac_clocks=False,
         description=(
-            "PAUSE skips store draining; FENCE waits (profiling counters enabled)"
+            "Require the fence-blocked counter to show no drain for PAUSE "
+            "and a drain for all seven FENCE encodings"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
+        extra_env=(("EXTRA_CFLAGS", "-DPAUSE_REQUIRE_COUNTERS=1"),),
     ),
     "perf_off_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3608,7 +3612,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="isa_test",
         nic_mac_clocks=False,
-        description="Instruction checks for RV64GCB and supported extensions",
+        description=(
+            "RV64GCB and extension checks including machine CSR readback "
+            "and masked software interrupt assertion and clearing"
+        ),
     ),
     "memory_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3638,14 +3645,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="packet_parser",
         nic_mac_clocks=False,
-        description="FIX message parsing through MMIO FIFOs",
+        description=(
+            "FIX parsing through MMIO FIFOs, checking all 32 tags, order IDs, "
+            "both timestamps, quantity and prices"
+        ),
     ),
     "print_clock_speed": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name="print_clock_speed",
         nic_mac_clocks=False,
-        description="UART output of the configured FPGA clock frequency",
+        description="Exact UART frequency line for FPGA_CPU_CLK_FREQ before PASS",
     ),
     "spanning_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3941,7 +3951,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.reorder_buffer.test_reorder_buffer",
         hdl_toplevel_module="reorder_buffer",
         description=(
-            "Reorder-buffer allocation, completion, in-order retirement, and recovery"
+            "Reorder-buffer allocation, completion, recovery and in-order retirement "
+            "including mixed instruction results and FP flags"
         ),
     ),
     "register_alias_table": CocotbRunConfig(
@@ -4605,7 +4616,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_engine_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_engine",
         hdl_toplevel_module="vec_engine",
-        description="Vector engine at VLEN 256: integer instructions against a model of their semantics",
+        description="VLEN 256 integer model comparison with idle checks before issue and within 500 clocks",
         verilator_extra_args=("-GVLEN=256",),
     ),
     **{
@@ -4653,7 +4664,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vec_engine_v128": CocotbRunConfig(
         python_test_module="cocotb_tests.vector.test_vec_engine",
         hdl_toplevel_module="vec_engine",
-        description="Vector engine at VLEN 128: integer instructions against a model of their semantics",
+        description="VLEN 128 integer model comparison with idle checks before issue and within 500 clocks",
         verilator_extra_args=("-GVLEN=128",),
     ),
     **{
@@ -6726,7 +6737,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Two external AXI4 DMA ports (4-bit IDs) with internal DMA contention, "
             "exported external MAC AXI4-Stream/ready-bit isolation, APLIC source 2 "
-            "sharing with 1G NIC, and external 16 KiB AXI4-Lite window on soc_top"
+            "sharing with 1G NIC, and external 16 KiB AXI4-Lite window on soc_top "
+            "including full-width read cancellation after external acceptance"
         ),
         verilator_extra_args=(
             "-GENABLE_CACHED_TIER=1",
@@ -6741,7 +6753,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "soc_ext_axil_bram": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_soc_ext_plugins",
         hdl_toplevel_module="soc_top",
-        description="External 16 KiB AXI4-Lite window with the cached tier disabled",
+        description=(
+            "External 16 KiB AXI4-Lite window and full-width read cancellation "
+            "after external acceptance with the cached tier disabled"
+        ),
         verilator_extra_args=(
             "-GENABLE_CACHED_TIER=0",
             "-GUSE_BEHAVIORAL_DDR=0",
@@ -8474,6 +8489,17 @@ class CocotbRunner:
                 os.environ["EXTRA_CFLAGS"] = (
                     f"{previous_cflags or ''} -DVEC_ADVERTISE={self._expected_misa_v()}"
                 ).strip()
+            if self.app_name == "sstvala_fault_test":
+                # Match tests/Makefile, including the last -G override. The
+                # fault being tested must never select its own expectations.
+                default = "0" if os.environ.get("ENABLE_CACHED_TIER") == "0" else "1"
+                engine = os.environ.get("MISALIGNED_HW", default)
+                for arg in self._verilator_extra_args_string().split():
+                    if arg.startswith("-GMISALIGNED_HW="):
+                        engine = arg.split("=", 1)[1]
+                os.environ["EXTRA_CFLAGS"] = (
+                    f"{previous_cflags or ''} -DEXPECT_MISALIGNED_HW={int(engine, 0)}"
+                ).strip()
             if self.app_name == "irq_take_latency":
                 response = self._irq_ddr_response_cycles()
                 flags = self._irq_cflags_without_overrides(previous_cflags or "")
@@ -9097,20 +9123,7 @@ class CocotbRunner:
             # Record the build markers only after a successful run, so a failed
             # compile is never recorded as built.
             if result.returncode == 0:
-                try:
-                    report = ElementTree.parse(report_path)
-                except (OSError, ElementTree.ParseError) as exc:
-                    raise RuntimeError(
-                        f"Simulator returned success without a valid fresh report: {report_path}"
-                    ) from exc
-                cases = report.findall(".//testcase")
-                if not cases or any(
-                    case.find("failure") is not None or case.find("error") is not None
-                    for case in cases
-                ):
-                    raise RuntimeError(
-                        f"Simulator report has no tests or contains failures: {report_path}"
-                    )
+                check_cocotb_report(report_path, env.get("COCOTB_TEST_FILTER"))
                 self._update_verilator_toplevel_marker(sim_build_dir)
 
             return result

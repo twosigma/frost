@@ -5624,6 +5624,15 @@ async def run_until_complete(
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
+                if app_name == "print_clock_speed":
+                    hz = int(
+                        os.environ.get("FPGA_CPU_CLK_FREQ", UART_CLK_FREQ_HZ_DEFAULT)
+                    )
+                    expected_line = f"FPGA Clock Frequency: {hz} Hz\r\n"
+                    actual = uart_monitor.get_output().partition(success_marker)[0]
+                    assert actual == expected_line, (
+                        f"Expected {expected_line!r} before PASS, got {actual!r}"
+                    )
                 if app_name == "opensbi_smoke":
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
@@ -5848,6 +5857,7 @@ async def run_uart_echo_interaction(
 @takes_last_edge
 async def test_real_program(dut: Any) -> None:
     """Reset and run the loaded program NUM_RUNS times, checking UART each run."""
+    assert NUM_RUNS > 0, f"COCOTB_NUM_RUNS must be positive, got {NUM_RUNS}"
     await prepare_program_start(dut)
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
@@ -6030,6 +6040,7 @@ async def test_real_program(dut: Any) -> None:
 
         num_runs = len(IRQ_CASES)
 
+    completed_runs = 0
     for run_number in range(1, num_runs + 1):
         if coverage is not None:
             coverage.clear()
@@ -6148,6 +6159,7 @@ async def test_real_program(dut: Any) -> None:
             crypto_watch.verify()
         if cmo_watch is not None:
             cmo_watch.verify()
+        completed_runs += 1
 
     if latency_watch is not None:
         latency_watch.verify()
@@ -6158,4 +6170,5 @@ async def test_real_program(dut: Any) -> None:
         debug_monitor.stop()
 
     assert not fatal_stop_errors, "\n".join(fatal_stop_errors)
+    assert completed_runs == num_runs, f"Completed {completed_runs} of {num_runs} runs"
     cocotb.log.info(f"=== All {num_runs} run(s) completed successfully ===")

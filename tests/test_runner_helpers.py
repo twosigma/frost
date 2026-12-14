@@ -463,17 +463,26 @@ def test_cocotb_runner_removes_every_program_memory_symlink(
 
 
 @pytest.mark.parametrize(
-    "fresh_report",
+    ("fresh_report", "test_filter"),
     (
-        None,
-        "invalid XML",
-        "<testsuites/>",
-        "<testsuites><testsuite><testcase><failure/></testcase></testsuite></testsuites>",
-        "<testsuites><testsuite><testcase><error/></testcase></testsuite></testsuites>",
+        (None, None),
+        ("invalid XML", None),
+        ("<testsuites/>", None),
+        ("<testsuite><testcase><failure/></testcase></testsuite>", None),
+        ("<testsuite><testcase><error/></testcase></testsuite>", None),
+        ('<testsuite><testcase name="sample"><skipped/></testcase></testsuite>', None),
+        (
+            '<testsuite><testcase name="sample"><skipped/></testcase>'
+            '<testcase name="other"/></testsuite>',
+            "sample$",
+        ),
     ),
 )
 def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fresh_report: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fresh_report: str | None,
+    test_filter: str | None,
 ) -> None:
     """A stale pass and zero make exit cannot stand in for a simulator run."""
     report_path = tmp_path / "custom-results.xml"
@@ -485,9 +494,10 @@ def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
         hdl_toplevel_module="cdb_arbiter",
     )
     runner.test_directory = tmp_path
-    monkeypatch.setattr(
-        runner, "setup_environment", lambda: {"COCOTB_RESULTS_FILE": str(report_path)}
-    )
+    env = {"COCOTB_RESULTS_FILE": str(report_path)}
+    if test_filter:
+        env["COCOTB_TEST_FILTER"] = test_filter
+    monkeypatch.setattr(runner, "setup_environment", lambda: env)
     monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda _path: False)
 
     def simulation_run(
@@ -501,6 +511,19 @@ def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
     monkeypatch.setattr(subprocess, "run", simulation_run)
     with pytest.raises(RuntimeError, match="report"):
         runner.run_simulation()
+
+
+def test_cocotb_report_counts_only_executed_cases(tmp_path: Path) -> None:
+    """A skip cannot satisfy a filter or increase the number of passes."""
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="async"><skipped/></testcase>'
+        '<testcase classname="bench" name="sync"/></testsuite>'
+    )
+    assert test_run_cocotb.check_cocotb_report(path) == 1
+    assert test_run_cocotb.check_cocotb_report(path, r"^bench\.sync$") == 1
+    with pytest.raises(RuntimeError, match="matching"):
+        test_run_cocotb.check_cocotb_report(path, "async$")
 
 
 @pytest.mark.parametrize(

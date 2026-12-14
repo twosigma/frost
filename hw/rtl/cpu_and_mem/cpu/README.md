@@ -1962,8 +1962,11 @@ of adjacent L1D sectors then share one failed L2 fill, and the test checks
 the older load's access fault and its address in `mtval`. `sstvala_fault_test`
 checks the address of every bus-response access fault software can provoke
 in simulation, in each privilege mode, delegated and not, bare and through
-Sv39. Its registry entry injects the bus errors in
-the simulated DDR model.
+Sv39. Its registry entry injects the bus errors in the simulated DDR
+model. The runner supplies the configured misaligned-access setting.
+A misaligned DDR load must reach ECALL with the engine enabled and trap
+at the load with it disabled. Only the enabled build runs the six extra
+split-load fault checks.
 
 `ptw_recovery_test` sweeps the cycle in which a branch resolves while a
 load on its predicted path walks the page table for an unmapped page. Each

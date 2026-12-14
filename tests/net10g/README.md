@@ -32,7 +32,10 @@ target. Random seeds are fixed.
 
 `mac_rx_60` and `mac_rx_124` rerun the receive tests with `MAX_FRAME_BYTES`
 set to 60 and 124, which brings the MAC's storage limits within a few frames.
-Cases that cannot occur at those limits are skipped.
+Cases that cannot occur at those limits are skipped. The runner counts only
+executed tests as passes and rejects reports with failures, errors or no
+executed cases. If `COCOTB_TEST_FILTER` is set, at least one executed case
+must match it.
 
 | Target | Coverage |
 | --- | --- |
