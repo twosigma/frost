@@ -1875,7 +1875,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 340
-            pytest_filter: "((coherence_home_coh_home_ and (not fast_d or coh_home_control_fast_d_bmc)) and not (test_formal[coherence_home_coh_home_cmo_cover] or test_formal[coherence_home_coh_home_cmo_fast_cover] or test_formal[coherence_home_coh_home_control4_bmc] or test_formal[coherence_home_coh_home_control4_prove] or test_formal[coherence_home_coh_home_control4_ultra_bmc] or test_formal[coherence_home_coh_home_control4_ultra_cover] or test_formal[coherence_home_coh_home_control4_ultra_fast_bmc] or test_formal[coherence_home_coh_home_control4_ultra_fast_prove] or test_formal[coherence_home_coh_home_control64_prove] or test_formal[coherence_home_coh_home_control_partition_cover] or test_formal[coherence_home_coh_home_control_partition_fast_prove] or test_formal[coherence_home_coh_home_control_prove] or test_formal[coherence_home_coh_home_control_ultra_fast_prove] or test_formal[coherence_home_coh_home_control_ways4_cover] or test_formal[coherence_home_coh_home_control_ways4_prove] or test_formal[coherence_home_coh_home_error_cover] or test_formal[coherence_home_coh_home_fill_cover])) and not (coh_home_fill_result_cover)"
+            pytest_filter: "(coherence_home_coh_home_ and (not fast_d or coh_home_control_fast_d_bmc)) and not (test_formal[coherence_home_coh_home_cmo_cover] or test_formal[coherence_home_coh_home_cmo_fast_cover] or test_formal[coherence_home_coh_home_control4_bmc] or test_formal[coherence_home_coh_home_control4_prove] or test_formal[coherence_home_coh_home_control4_ultra_bmc] or test_formal[coherence_home_coh_home_control4_ultra_cover] or test_formal[coherence_home_coh_home_control4_ultra_fast_bmc] or test_formal[coherence_home_coh_home_control4_ultra_fast_prove] or test_formal[coherence_home_coh_home_control64_prove] or test_formal[coherence_home_coh_home_control_partition_cover] or test_formal[coherence_home_coh_home_control_partition_fast_prove] or test_formal[coherence_home_coh_home_control_prove] or test_formal[coherence_home_coh_home_control_ultra_fast_prove] or test_formal[coherence_home_coh_home_control_ways4_cover] or test_formal[coherence_home_coh_home_control_ways4_prove] or test_formal[coherence_home_coh_home_error_cover] or test_formal[coherence_home_coh_home_fill_cover])"
           - shard: Tomasulo and ROB
             workers: 1
             budget_convention: measured
@@ -2139,8 +2139,8 @@ jobs:
           - shard: Recovery and coherence covers
             workers: 1
             budget_convention: measured
-            timeout_minutes: 87
-            pytest_filter: "test_formal[coherence_control_cover_ or test_formal[coherence_completion_history_ or coh_home_fill_result_cover or test_formal[rs_b2b_admission16_"
+            timeout_minutes: 84
+            pytest_filter: "test_formal[coherence_control_cover_ or test_formal[coherence_completion_history_ or test_formal[rs_b2b_admission16_"
           - shard: Coherence grant ownership
             workers: 1
             budget_convention: measured
