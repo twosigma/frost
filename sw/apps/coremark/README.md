@@ -17,8 +17,11 @@ seeds 8/8/8) and these tuning flags:
 ```
 
 The architecture flags include Zbc and Zbkc for carry-less multiplication.
-CoreMark's report prints the complete compiler flags. [iss/README.md](iss/README.md)
-covers training the profiles.
+CoreMark's UART report lists the common RISC-V flags, including the
+architecture and ABI, along with the tuning and debug flags. The build
+command also includes `EXTRA_CFLAGS`. Retain the compiler and linker
+command lines for the run defines, any extra C flags and the linker options.
+See the [Spike guide](iss/README.md) for profile training.
 
 | Build variable | Purpose |
 | --- | --- |
@@ -31,20 +34,29 @@ covers training the profiles.
 
 ## Measuring
 
-A score comes from a run of at least ten seconds that passes every seed, list,
-matrix and state CRC, with both seed sets. Elapsed time depends on the clock
-setting; adjust `ITERATIONS` so each measured run lasts at least ten seconds.
-CoreMark/MHz is the score divided by the clock in MHz.
+Run both standard data sets for at least ten seconds each and retain both
+UART logs showing successful validation and the expected seed, list, matrix
+and state CRCs. Use the performance run's throughput for the score. Divide
+that score by the CPU clock in MHz for CoreMark/MHz. The CPU-facing code and
+data BRAM ports run at the same clock as the CPU (1:1).
 
 On the X3, with the [hardware regression environment](../../../fpga/README.md#hardware-regression)
 set up:
 
 ```bash
-./fpga/hw_regression.py --board x3 coremark
+COREMARK_SEED_SET=performance ./fpga/hw_regression.py --board x3 coremark
 COREMARK_SEED_SET=validation ./fpga/hw_regression.py --board x3 coremark
 ```
 
+Set `ITERATIONS` in the environment to adjust the duration and keep the
+other build settings the same across the two runs. The runner judges each
+data set independently. It requires the benchmark's validation line, matching
+CRCs and at least ten seconds' worth of CPU ticks. The performance stage uses
+the completed iteration count and elapsed ticks from UART to calculate its
+rate. The validation stage reports its verdict.
+
 `scripts/coremark_sweep.py` runs and archives cycle-exact simulations across
-seed sets, link orders, compressed code and memory tiers. They use one
-iteration and a synthetic timer, so they compare cycle counts and do not
-produce a score.
+seed sets, link orders, compressed code and memory tiers. Each simulation
+uses one iteration and a synthetic timer. The sweep compares the cycle
+counts of validated runs. These diagnostics are ineligible for benchmark
+scoring.

@@ -21,21 +21,322 @@ and returns to mepc.
 Usage: ``./scripts/frost.py cocotb directed_traps``.
 """
 
-import cocotb
-from cocotb.clock import Clock
-from cocotb.triggers import RisingEdge, FallingEdge
+from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
-from config import MASK32, MASK_XLEN, PIPELINE_DEPTH
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import FallingEdge, RisingEdge
+
+from config import MASK32, MASK_XLEN, NOP_INSTRUCTION, PIPELINE_DEPTH, XLEN
+from encoders.op_tables import I_ALU
 from models.memory_model import MemoryModel
-from cocotb_tests.test_helpers import DUTInterface
+from cocotb_tests.test_helpers import DUTInterface, read_port_ram_entry
 from cocotb_tests.test_state import TestState
 from cocotb_tests.test_common import (
+    EVENT_WAIT_BUDGET_CYCLES,
     TestConfig,
     execute_nop,
-    EVENT_WAIT_BUDGET_CYCLES,
     wait_for_int_reg_commit,
 )
+
+
+# cpu_tb ties i_boot_addr to zero. Retire 32-bit NOPs during reset
+# recovery, then serve fixed addresses for the test and its handlers.
+_BOOT_PC = 0
+_PROGRAM_PC = 0x480
+_MTVEC = 0x1000
+_FFLAGS = 0x001
+
+
+class _ProgramTrace:
+    """Addressed instruction source and independent in-order retirement cursor."""
+
+    def __init__(self, interface: DUTInterface) -> None:
+        """Bind both combinational retirement ports and start at the boot PC."""
+        self.interface = interface
+        self.dut = interface.dut
+        self.core = self.dut.device_under_test
+        self.trap = self.core.trap_unit_inst
+        self.csr = self.core.csr_file_inst
+        self.ports = [
+            SimpleNamespace(
+                **{
+                    field: getattr(self.core, f"{prefix}_{field}")
+                    for field in (
+                        "valid",
+                        "pc",
+                        "dest_valid",
+                        "dest_rf",
+                        "dest_reg",
+                        "value",
+                    )
+                }
+            )
+            for prefix in ("dbg_commit", "dbg_commit_2")
+        ]
+        self.words: dict[int, int] = {}
+        self.writes: dict[int, tuple[bool, int, int]] = {}
+        self.pending: dict[tuple[int, int], tuple[bool, int, int]] = {}
+        self.pc = _PROGRAM_PC  # assembly cursor
+        self.next_pc = _BOOT_PC  # next architectural instruction
+        self.accepted: set[int] = set()
+        self.request: int | None = None
+        self.ready = False
+        self.taken = False
+        self.mret = False
+        self.traps = 0
+        self.cycle = 0
+        self.entry: tuple[int, int, int] | None = None
+
+    def emit(self, word: int, rd: int = 0, value: int = 0, *, fp: bool = False) -> int:
+        """Place a word with its independently predicted retirement effect."""
+        pc = self.pc
+        assert pc not in self.words
+        self.words[pc] = word
+        if rd or fp:
+            self.writes[pc] = (fp, rd, value & MASK_XLEN)
+        self.pc += 4
+        return pc
+
+    def marker(self, rd: int, value: int) -> int:
+        """Place a signed 12-bit ADDI marker."""
+        assert -2048 <= value < 2048
+        return self.emit(I_ALU["addi"][0](rd, 0, value), rd, value)
+
+    def pad(self, count: int) -> None:
+        """Unmapped words are NOPs and must still retire in order."""
+        self.pc += 4 * count
+
+    async def reset(self, cycles: int) -> None:
+        """Observe from reset release, including the wait for o_rst_done."""
+        self.dut.i_interrupts_reg.value = 0
+        self.interface.instruction = NOP_INSTRUCTION
+        self.interface.reset = 1
+        for _ in range(cycles):
+            await RisingEdge(self.interface.clock)
+        self.interface.reset = 0
+
+    def _retire(self, slot: int, port: Any) -> None:
+        pc = int(port.pc.value)
+        assert pc == self.next_pc, (
+            f"cycle {self.cycle}: retired {pc:#x}, expected {self.next_pc:#x}"
+        )
+        assert pc in self.accepted, f"retired {pc:#x} without an accepted fetch"
+        self.accepted.remove(pc)
+        expected = self.writes.get(pc)
+        dest = None
+        if int(port.dest_valid.value):
+            fp = bool(int(port.dest_rf.value))
+            rd = int(port.dest_reg.value)
+            if fp or rd:
+                dest = (fp, rd)
+        assert dest == (expected[:2] if expected else None), (pc, dest, expected)
+        if expected is not None:
+            # The CSR commit packet carries the source operand. Its read
+            # result reaches the write port one cycle later than other data.
+            csr = (self.words[pc] & 0x7F) == 0x73
+            if not csr:
+                assert int(port.value.value) == expected[2], (pc, expected)
+            due = (self.cycle + (2 if csr else 1), slot)
+            assert due not in self.pending
+            self.pending[due] = expected
+        self.next_pc += 4
+
+    def _check_writeback(self, slot: int) -> None:
+        expected = self.pending.pop((self.cycle, slot), None)
+        actual = None
+        for bank in ("int", "fp"):
+            prefix = f"port{slot}_{bank}"
+            if int(getattr(self.core, f"{prefix}_we").value):
+                rd = int(getattr(self.core, f"{prefix}_addr").value)
+                if bank == "fp" or rd:
+                    assert actual is None
+                    actual = (
+                        bank == "fp",
+                        rd,
+                        int(getattr(self.core, f"{prefix}_data").value),
+                    )
+        assert actual == expected, (
+            f"cycle {self.cycle} port {slot}: write {actual}, expected {expected}"
+        )
+
+    async def step(self, *, raise_mtip: bool = False) -> None:
+        """One clock, even when the source is blocked. Sample before the flops update."""
+        await FallingEdge(self.interface.clock)
+        if raise_mtip:
+            self.dut.i_interrupts_reg.value = 0b010
+        self.ready = self.interface.is_ready()
+        self.request = None
+        if self.ready:
+            pc = int(self.dut.o_pc.value)
+            self.interface.instruction = self.words.get(pc, NOP_INSTRUCTION)
+            if not int(self.dut.tb_flush.value):
+                self.request = pc
+                self.accepted.add(pc)
+
+        await RisingEdge(self.interface.clock)
+        self.cycle += 1
+        assert int(self.dut.o_data_mem_per_byte_wr_en.value) == 0, "unexpected store"
+        if self.entry is not None:
+            observed = (
+                int(self.csr.mepc.value),
+                int(self.csr.mcause.value),
+                int(self.csr.mtval.value),
+            )
+            assert observed == self.entry, f"entry {observed}, expected {self.entry}"
+            self.entry = None
+        self.taken = bool(int(self.core.dbg_trap_taken_raw.value))
+        self.mret = bool(int(self.trap.o_mret_taken.value))
+        assert not (self.taken and self.mret)
+        self.traps += int(self.taken)
+        for slot, port in enumerate(self.ports):
+            self._check_writeback(slot)
+            if int(port.valid.value):
+                assert not self.taken, (
+                    f"commit on trap edge at PC {int(port.pc.value):#x}"
+                )
+                self._retire(slot, port)
+
+    def redirect(self, target: int) -> None:
+        """Discard speculative fetches, then require a new fetch and retirement at target."""
+        observed = int(self.trap.o_trap_target.value)
+        assert observed == target, f"redirect to {observed:#x}, expected {target:#x}"
+        self.accepted.clear()
+        self.next_pc = target
+
+    def check_trap(self, cause: int, tval: int, handler: int) -> None:
+        """Check the take and the saved CSR tuple on the following edge."""
+        assert self.taken
+        record = (
+            int(self.trap.o_trap_pc.value),
+            int(self.trap.o_trap_cause.value),
+            int(self.trap.o_trap_value.value),
+        )
+        self.entry = (self.next_pc, cause, tval)
+        assert record == self.entry, f"trap {record}, expected {self.entry}"
+        self.redirect(handler)
+
+
+@dataclass(frozen=True)
+class _Fault:
+    name: str
+    pc: int
+    cause: int
+    tval: int
+    handler: int
+    mret: int
+    poison: int
+
+
+async def _run_fault_program(
+    dut: Any, config: TestConfig, cases: list[tuple[str, int, int]]
+) -> None:
+    """Run synchronous faults, advancing mepc by one word in each handler."""
+    from encoders.instruction_encode import CSRAddress, enc_fmv_w_x
+    from encoders.op_tables import CSRS, TRAP_INSTRS
+
+    interface = DUTInterface(dut)
+    trace = _ProgramTrace(interface)
+    Clock(interface.clock, config.clock_period_ns, unit="ns").start()
+    await trace.reset(config.reset_cycles)
+    read, write = CSRS["csrrs"], CSRS["csrrw"]
+    illegal = all(cause == 2 for _, _, cause in cases)
+    # An sNaN makes both legal FP controls write canonical NaN and raise
+    # NV, readily distinguished from the poisoned f3 and accrued DZ.
+    fp_inputs = (0x3F800000, 0x7F800001, 0x3F800000, 0x40400000)
+    if illegal:
+        for reg, bits in enumerate(fp_inputs):
+            interface.write_register(8 + reg, bits)
+    faults = []
+    for i, (name, word, cause) in enumerate(cases):
+        handler = _MTVEC + 0x100 * i
+        trace.marker(1, handler >> 8)
+        trace.emit(I_ALU["slli"][0](1, 1, 8), 1, handler)
+        trace.emit(write(0, CSRAddress.MTVEC, 1))
+        trace.marker(5, 0x50 + i)
+        trace.emit(write(0, CSRAddress.MCAUSE, 5))
+        poison = 0x330 + i
+        trace.marker(3, poison)
+        if illegal:
+            for reg, bits in enumerate(fp_inputs):
+                trace.emit(
+                    enc_fmv_w_x(reg, 8 + reg), reg, 0xFFFFFFFF00000000 | bits, fp=True
+                )
+            trace.emit(CSRS["csrrwi"](0, _FFLAGS, 8))
+        trace.pad(8)
+        pc = trace.emit(word)
+        tval = word if cause == 2 else pc if cause == 3 else 0
+        trace.pc = handler
+        trace.marker(20, 0x100 + i)
+        trace.emit(read(2, CSRAddress.MEPC, 0), 2, pc)
+        trace.emit(read(3, CSRAddress.MCAUSE, 0), 3, cause)
+        trace.emit(read(4, CSRAddress.MTVAL, 0), 4, tval)
+        if illegal:
+            trace.emit(read(6, _FFLAGS, 0), 6, 8)
+        trace.emit(I_ALU["addi"][0](7, 2, 4), 7, pc + 4)
+        trace.emit(write(0, CSRAddress.MEPC, 7))
+        trace.pad(4)
+        mret = trace.emit(TRAP_INSTRS["mret"]())
+        faults.append(_Fault(name, pc, cause, tval, handler, mret, poison))
+        trace.pc = pc + 4
+        trace.marker(21, 0x200 + i)
+        if illegal and word & 0x7F in (0x53, 0x43):
+            # Legal RNE neighbor, preserving opcode, sources and destination.
+            trace.emit(word & ~(7 << 12), 3, 0xFFFFFFFF7FC00000, fp=True)
+            trace.emit(read(6, _FFLAGS, 0), 6, 0x18)
+        trace.pad(8)
+
+    end = trace.pc
+    returns = 0
+    for _ in range(500 + 300 * len(cases)):
+        await trace.step()
+        if trace.taken:
+            assert trace.traps == returns + 1 <= len(faults), "unexpected trap"
+            fault = faults[returns]
+            assert trace.next_pc == fault.pc, (fault.name, trace.next_pc, fault.pc)
+            assert fault.pc in trace.accepted, (
+                f"{fault.name}: fault PC was never supplied"
+            )
+            trace.check_trap(fault.cause, fault.tval, fault.handler)
+            assert int(trace.csr.mcause.value) == 0x50 + returns
+            assert interface.read_register(3) == fault.poison
+            cocotb.log.info(
+                "%s: pc=%#x cause=%d mtval=%#x handler=%#x",
+                fault.name,
+                fault.pc,
+                fault.cause,
+                fault.tval,
+                fault.handler,
+            )
+        if trace.mret:
+            assert returns < trace.traps, "MRET without fresh trap"
+            fault = faults[returns]
+            assert trace.next_pc == fault.mret and fault.mret in trace.accepted
+            assert interface.read_register(2) == fault.pc
+            assert interface.read_register(3) == fault.cause
+            assert interface.read_register(4) == fault.tval
+            assert interface.read_register(5) == 0x50 + returns
+            assert interface.read_register(20) == 0x100 + returns
+            if illegal:
+                fp = trace.core.ooo_register_files_inst.fp_regfile_inst
+                ram = fp.gen_read_port[0].gen_multi_write.read_port_ram
+                assert read_port_ram_entry(ram, 3) == 0xFFFFFFFF40400000
+                assert int(trace.csr.fflags.value) == 8
+                assert interface.read_register(6) == 8
+            trace.redirect(fault.pc + 4)
+            returns += 1
+        if returns == len(faults) and trace.next_pc >= end:
+            break
+    else:
+        raise AssertionError(
+            f"fault program stalled at {trace.next_pc:#x}, traps={trace.traps}"
+        )
+    assert int(dut.o_rst_done.value)
+    assert not trace.pending
+    assert trace.traps == returns == len(cases)
+    assert interface.read_register(21) == 0x200 + returns - 1
 
 
 async def _check_machine_traps(
@@ -57,7 +358,7 @@ async def _check_machine_traps(
     Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
     await dut_if.reset_dut(config.reset_cycles)
     # Empty expected-write queues reject stores by a faulting instruction.
-    cocotb.start_soon(MemoryModel(dut).driver_and_monitor([], []))
+    cocotb.start_soon(MemoryModel(dut).driver_and_monitor([]))
 
     async def feed(word: int) -> int:
         """Return the request PC that cpu_tb pairs with this word."""
@@ -129,7 +430,7 @@ async def _check_machine_traps(
 
         pc = await feed(encoding)
         cocotb.log.info(f"{name}: {encoding:#010x} at {pc:#x}")
-        await check_redirect(name, pc, M_VECTOR)
+        await check_redirect(name, pc, _MTVEC)
         assert int(csr.mepc.value) == pc and int(csr.mcause.value) == cause, name
         if cause == EXC_ILLEGAL_INSTR:
             assert int(csr.mtval.value) == encoding, name
@@ -154,13 +455,25 @@ async def _check_machine_traps(
         assert (status >> 11) & 3 == 0, "MRET did not clear MPP"
 
 
-async def run_directed_trap_test(dut: Any, config: TestConfig | None = None) -> None:
-    """Check ECALL and EBREAK entry, saved PC, cause and MRET recovery."""
+@cocotb.test()
+async def test_machine_trap_mie_round_trip(dut: Any) -> None:
+    """Check both saved interrupt-enable states across entry and MRET."""
     from encoders.op_tables import TRAP_INSTRS
 
     await _check_machine_traps(
         dut,
-        config,
+        None,
+        [("ECALL", TRAP_INSTRS["ecall"](), 11), ("EBREAK", TRAP_INSTRS["ebreak"](), 3)],
+    )
+
+
+async def run_directed_trap_test(dut: Any, config: TestConfig | None = None) -> None:
+    """Check ECALL and EBREAK entry, handler readback and both MRET paths."""
+    from encoders.op_tables import TRAP_INSTRS
+
+    await _run_fault_program(
+        dut,
+        config or TestConfig(),
         [("ECALL", TRAP_INSTRS["ecall"](), 11), ("EBREAK", TRAP_INSTRS["ebreak"](), 3)],
     )
 
@@ -216,12 +529,7 @@ async def run_directed_interrupt_trap_test(
     await dut_if.reset_dut(config.reset_cycles)
 
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     state.register_file_previous = state.register_file_current.copy()
 
@@ -989,12 +1297,7 @@ async def run_directed_csrsi_enable_mie_test(
     await dut_if.reset_dut(config.reset_cycles)
 
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     state.register_file_previous = state.register_file_current.copy()
 
@@ -1152,7 +1455,7 @@ async def test_directed_csrsi_enable_mie(dut: Any) -> None:
 async def run_directed_illegal_instruction_test(
     dut: Any, config: TestConfig | None = None
 ) -> None:
-    """Require a fresh illegal trap, precise mtval and MRET for each word."""
+    """Require a fresh fault and no architectural side effects per illegal word."""
     from encoders.instruction_encode import (
         RType,
         IType,
@@ -1172,441 +1475,179 @@ async def run_directed_illegal_instruction_test(
         # 011: at RV64 it is LD/SD, a legal 8-byte access that does not trap.
         ("bad funct3=111 in LOAD", IType.encode(0, 0, 0b111, 0, 0x03)),
         ("bad funct3=111 in STORE", SType.encode(0, 0, 0, 0b111, 0x23)),
+        # Retain the x0 cases and exercise a writable, poisoned rd as well.
+        ("bad OP with rd=x5", RType.encode(0b1111111, 0, 0, 0b000, 5, 0x33)),
+        ("bad LOAD with rd=x5", IType.encode(0, 0, 0b111, 5, 0x03)),
         # FP reserved rounding mode: rm=101 on FADD.S (OPC_OP_FP arithmetic)
         ("reserved rm=5 in FADD.S", FPType.encode(FPFunct7.FADD_S, 2, 1, 5, 3)),
         # FP reserved rounding mode: rm=110 on FMADD.S (FMA opcode)
         ("reserved rm=6 in FMADD.S", R4Type.encode(0, 2, 1, 6, 3, Opcode.FMADD, fmt=0)),
     ]
 
-    await _check_machine_traps(
-        dut,
-        config,
-        [(name, encoding, EXC_ILLEGAL_INSTR) for name, encoding in illegal_cases],
+    await _run_fault_program(
+        dut, config or TestConfig(), [(name, word, 2) for name, word in illegal_cases]
     )
 
 
 @cocotb.test()
 async def test_directed_illegal_instruction(dut: Any) -> None:
-    """Check each illegal encoding, its fault PC and trap return."""
+    """Check fresh illegal traps, preserved destinations and flags, and legal FP controls."""
     await run_directed_illegal_instruction_test(dut)
 
 
 # ============================================================================
 # Directed Test for Precise Interrupt Entry (mepc off-by-one detector)
 # ============================================================================
-#
-# An asynchronous timer interrupt must leave precise state: mepc (taken from
-# interrupt_resume_pc in cpu_ooo) and the set of retired instructions must
-# agree, so no instruction may commit in the o_trap_taken cycle. trap_unit
-# arms each interrupt a cycle early so the ROB's commit hold is already active
-# on the take cycle.
-#
-# Prefix invariant: at trap entry the architectural regfile reflects exactly
-# the instructions with PC < mepc. Every such instruction's destination
-# register holds its marker, and no instruction with PC >= mepc has its marker
-# visible. The test sweeps the interrupt fire cycle across a stream of
-# distinct register-writing ops in a single simulation and flags any offset
-# where the invariant breaks or no trap is taken.
-#
-# The architectural integer regfile is a multi-write distributed RAM
-# (generic_regfile -> mwp_dist_ram) with a per-address live-value table, so a
-# register's committed value is g_banks[lvt[r]].u_bank.ram[r] on read port 0.
+# The trap unit arms an interrupt one cycle early so the ROB commit hold
+# is active on the take edge. Both combinational commit ports must be quiet.
+# The older registered writes can still be reaching the architectural RAM.
 
 
 async def run_directed_interrupt_commit_race_test(
     dut: Any, config: TestConfig | None = None, mode: str = "alu"
 ) -> None:
-    """Sweep an async timer interrupt cycle-by-cycle over a register-writing stream.
+    """Inject MTIP on consecutive clock offsets, including blocked fetches.
 
-    Every offset must take the interrupt: mtip stays high from its fire cycle
-    to the end of the observation window, with mie.MTIE and mstatus.MIE set.
-    At each offset the trap-entry precise-state prefix invariant must hold.
-
-    mode="alu":  the stream is `addi xK, x0, marker`; the result comes from
-                 the ALU.
-    mode="load": the stream is `lw xK, off(x4)`; the result comes through the
-                 load queue and data memory.
+    Only instruction delivery is ready-gated. Every edge checks retirement
+    against the supplied 32-bit program, including all padding NOPs.
     """
-    from encoders.op_tables import I_ALU, CSRS, LOADS
+    from encoders.op_tables import CSRS, LOADS
     from encoders.instruction_encode import CSRAddress
+    from models.memory_model import poke_dut_memory_dword
 
-    if config is None:
-        config = TestConfig(num_loops=100)
+    config = config or TestConfig()
+    interface = DUTInterface(dut)
+    Clock(interface.clock, config.clock_period_ns, unit="ns").start()
+    mem_base = 0x400
+    marker_regs = range(5, 32)
+    timer_cause = (1 << (XLEN - 1)) | 7
+    fire_offsets = range(40)
+    obs = 56
+    blocked = []
 
-    # ---- parameters --------------------------------------------------------
-    nop = 0x00000013
-    base_reg = 5  # stream writes x5..x{4+n_stream}
-    n_stream = 27  # x5..x31
-    warmup = 6
-    gap = 4  # NOPs between serialized CSR writes
-    obs = 56  # stream + observation cycles per offset
-    post_trap = 8  # cycles to keep observing after o_trap_taken
-    fire_lo, fire_hi = 0, 40
-    mem_base = 0x400  # byte base of the load region (x4); BRAM, non-cached
+    def check_regs(expected: list[int], where: str) -> None:
+        for reg, want in enumerate(expected):
+            value = interface.read_register(reg)
+            assert value == want, f"{where} x{reg}={value:#018x}, expected {want:#018x}"
 
-    enc_addi = I_ALU["addi"][0]
-    enc_slli = I_ALU["slli"][0]
-    enc_csrrw = CSRS["csrrw"]
-    enc_lw = LOADS["lw"][0]
-
-    # Values are distinct per (stream index, generation) and nonzero, so stale
-    # RAM contents cannot pass a commit check. Neither RAM clears on reset.
-    def expected_val(i: int, gen: int) -> int:
-        if mode == "load":
-            # 32-bit memory word loaded into the dest register.
-            return (0x19990000 | ((gen & 0xFF) << 8) | (i & 0xFF)) & MASK32
-        return 0x40 + gen * 48 + i  # 12-bit signed addi immediate: keep <= 2047
-
-    def stream_instr(c: int, gen: int) -> int:
-        if mode == "load":
-            return enc_lw(base_reg + c, 4, c * 4)  # lw x{5+c}, (c*4)(x4)
-        return enc_addi(base_reg + c, 0, expected_val(c, gen))
-
-    dut_if = DUTInterface(dut)
-    clk = dut_if.clock
-    d = dut.device_under_test
-
-    def ri(handle: Any) -> int | None:
-        try:
-            return int(handle.value)
-        except Exception:
-            return None
-
-    # Read port 0 of the architectural integer regfile (multi-write banked RAM).
-    def _read_port0() -> Any:
-        return d.ooo_register_files_inst.regfile_inst.gen_read_port[
-            0
-        ].gen_multi_write.read_port_ram
-
-    def read_reg(r: int) -> int | None:
-        if r == 0:
-            return 0
-        try:
-            rp = _read_port0()
-            sel = int(rp.lvt[r].value)
-            return int(rp.g_banks[sel].u_bank.ram[r].value) & MASK32
-        except Exception as e:  # pragma: no cover - surfaced as a clear failure
-            raise AssertionError(
-                f"regfile read path failed for x{r}: {e}. "
-                f"Expected ooo_register_files_inst.regfile_inst."
-                f"gen_read_port[0].gen_multi_write.read_port_ram.{{lvt,g_banks[*].u_bank.ram}}"
-            ) from e
-
-    # Keep one clock running throughout the sweep.
-    Clock(clk, config.clock_period_ns, unit="ns").start()
-
-    async def feed(instr: int) -> None:
-        await FallingEdge(clk)
-        await dut_if.wait_ready()
-        dut_if.instruction = instr
-        await RisingEdge(clk)
-
-    gen_counter = {"g": 0}
-
-    async def setup_phase() -> int:
-        """Reset and set mtvec, mie.MTIE, and mstatus.MIE with fed instructions.
-
-        i_interrupts_reg stays 0, so nothing fires yet. Returns the new
-        generation number.
-        """
-        gen = gen_counter["g"]
-        gen_counter["g"] += 1
-        dut.i_interrupts_reg.value = 0
-        dut_if.instruction = nop
-        await dut_if.reset_dut(config.reset_cycles)
-        for _ in range(6):
-            await feed(nop)
-        # Preload the load region with this generation's expected values (the
-        # data BRAM persists across reset, so refresh it every iteration).
-        # Whole dword rows per deposit: word-granule RMW pokes to the same
-        # row within one delta would lose the first word (queued deposits).
-        if mode == "load":
-            from models.memory_model import poke_dut_memory_dword
-
-            for i in range(0, n_stream, 2):
-                low_word = expected_val(i, gen)
-                high_word = expected_val(i + 1, gen) if i + 1 < n_stream else 0
-                poke_dut_memory_dword(
-                    dut, mem_base + 4 * i, (high_word << 32) | low_word
-                )
-        # Construct CSR operands (no deposits needed): x1=mtvec(0x1000),
-        # x2=mie.MTIE(0x80), x3=mstatus.MIE(0x08), x4=load base.
-        await feed(enc_addi(1, 0, 1))  # x1 = 1
-        await feed(enc_slli(1, 1, 12))  # x1 = 0x1000
-        await feed(enc_addi(2, 0, 0x80))  # x2 = MTIE
-        await feed(enc_addi(3, 0, 0x08))  # x3 = MIE
-        await feed(enc_addi(4, 0, mem_base))  # x4 = load base address
-        for _ in range(warmup):
-            await feed(nop)
-        await feed(enc_csrrw(0, CSRAddress.MTVEC, 1))
-        for _ in range(gap):
-            await feed(nop)
-        await feed(enc_csrrw(0, CSRAddress.MIE, 2))
-        for _ in range(gap):
-            await feed(nop)
-        await feed(enc_csrrw(0, CSRAddress.MSTATUS, 3))
-        for _ in range(gap):
-            await feed(nop)
-        return gen
-
-    async def calibrate() -> list[int]:
-        """Run the stream with no interrupt to learn each stream instruction's PC.
-
-        Captures PCs from the regfile write ports, checks that they are
-        contiguous, and confirms a clean run commits every marker.
-        """
-        gen = await setup_phase()
-        reg_pc: dict[int, int] = {}
-        for c in range(obs):
-            await FallingEdge(clk)
-            await dut_if.wait_ready()
-            dut_if.instruction = stream_instr(c, gen) if c < n_stream else nop
-            await RisingEdge(clk)
-            we0, a0, pc0 = (
-                ri(d.dbg_port0_int_we),
-                ri(d.dbg_port0_int_addr),
-                ri(d.dbg_rob_commit_reg_pc),
-            )
-            we1, a1, pc1 = (
-                ri(d.dbg_port1_int_we),
-                ri(d.dbg_port1_int_addr),
-                ri(d.dbg_rob_commit_2_reg_pc),
-            )
-            if (
-                we0
-                and a0 is not None
-                and pc0 is not None
-                and base_reg <= a0 < base_reg + n_stream
-            ):
-                reg_pc.setdefault(a0, pc0)
-            if (
-                we1
-                and a1 is not None
-                and pc1 is not None
-                and base_reg <= a1 < base_reg + n_stream
-            ):
-                reg_pc.setdefault(a1, pc1)
-        missing = [
-            base_reg + i for i in range(n_stream) if (base_reg + i) not in reg_pc
-        ]
-        assert not missing, f"calibration missed regfile writes for {missing}: {reg_pc}"
-        stream_pcs = [reg_pc[base_reg + i] for i in range(n_stream)]
-        for i in range(1, n_stream):
-            assert stream_pcs[i] == stream_pcs[0] + 4 * i, (
-                f"stream PCs not contiguous: {[hex(p) for p in stream_pcs]}"
-            )
-        for i in range(n_stream):
-            v = read_reg(base_reg + i)
-            assert v == expected_val(i, gen), (
-                f"clean-run marker mismatch x{base_reg + i}: "
-                f"got {v:#x} want {expected_val(i, gen):#x}"
-            )
-        cocotb.log.info(
-            f"Calibrated stream PCs x{base_reg}..x{base_reg + n_stream - 1}: "
-            f"{stream_pcs[0]:#x}..{stream_pcs[-1]:#x} (step 4); clean run committed "
-            f"all {n_stream} markers."
-        )
-        return stream_pcs
-
-    async def run_offset(fire_offset: int, stream_pcs: list[int]) -> dict[str, Any]:
-        gen = await setup_phase()
-        trap_c: int | None = None
-        racer: dict[str, Any] | None = None
-        resume_at_trap: int | None = None
-        last_mepc: int | None = None
-        for c in range(obs):
-            await FallingEdge(clk)
-            await dut_if.wait_ready()
-            # Stop injecting new stream writes once the trap is taken so the
-            # post-trap handler (NOPs) cannot perturb the x5..x31 snapshot.
-            if c < n_stream and trap_c is None:
-                dut_if.instruction = stream_instr(c, gen)
+    # Preserve the uninterrupted stream. The second pass interleaves a
+    # serializing CSR read to exercise backpressure with markers in flight.
+    # Both passes start with a clean control and get distinct register data.
+    scenarios = [
+        (serialize, fire)
+        for serialize in (False, True)
+        for fire in (None, *fire_offsets)
+    ]
+    for generation, (serialize, fire) in enumerate(scenarios):
+        trace = _ProgramTrace(interface)
+        await trace.reset(config.reset_cycles)
+        before = [0, _MTVEC, 0x80, 0x08, mem_base]
+        markers = []
+        for reg in marker_regs:
+            before.append(0xD00D_1234_0000_0000 | (generation << 8) | reg)
+            interface.write_register(reg, before[reg])
+            i = reg - 5
+            if mode == "load":
+                magnitude = 0x19990000 | (generation << 8) | i
             else:
-                dut_if.instruction = nop
-            # Cycle-exact injection: assert mtip for the cycle ending at this edge.
-            if c == fire_offset:
-                dut.i_interrupts_reg.value = 0b010
-            await RisingEdge(clk)
-            ttr = ri(d.dbg_trap_taken_raw)
-            mepc = ri(d.csr_file_inst.mepc)
-            if mepc is not None:
-                last_mepc = mepc
-            if trap_c is None and ttr == 1:
-                trap_c = c
-                resume_at_trap = ri(d.dbg_interrupt_resume_pc)
-                racer = dict(
-                    valid=ri(d.dbg_commit_valid),
-                    pc=ri(d.dbg_commit_pc),
-                    dest_valid=ri(d.dbg_commit_dest_valid),
-                    dest_reg=ri(d.dbg_commit_dest_reg),
-                    value=ri(d.dbg_commit_value),
-                    c2_valid=ri(d.dbg_commit_2_valid),
-                    c2_pc=ri(d.dbg_commit_2_pc),
+                magnitude = 0x40 + (0 if fire is None else fire + 1) * 48 + i
+            # Include negative ADDI immediates and sign-extending LW results.
+            markers.append(-magnitude if bool(i % 2) != serialize else magnitude)
+        if mode == "load":
+            # Deposit both 32-bit words of a BRAM row together.
+            for i in range(0, len(markers), 2):
+                high = markers[i + 1] if i + 1 < len(markers) else 0
+                poke_dut_memory_dword(
+                    dut, mem_base + i * 4, (high << 32) | (markers[i] & MASK32)
                 )
-            if trap_c is not None and c >= trap_c + post_trap:
+
+        trace.pad(6)
+        trace.marker(1, 1)
+        trace.emit(I_ALU["slli"][0](1, 1, 12), 1, _MTVEC)
+        for reg in range(2, 5):
+            trace.marker(reg, before[reg])
+        trace.pad(6)
+        for reg, csr in enumerate(
+            (CSRAddress.MTVEC, CSRAddress.MIE, CSRAddress.MSTATUS), 1
+        ):
+            trace.emit(CSRS["csrrw"](0, csr, reg))
+            trace.pad(4)
+        stream = trace.pc
+        marker_pcs = []
+        for i, reg in enumerate(marker_regs):
+            if serialize and i == 6:
+                trace.emit(CSRS["csrrs"](0, CSRAddress.MSCRATCH, 0))
+            marker_pcs.append(trace.pc)
+            if mode == "load":
+                trace.emit(LOADS["lw"][0](reg, 4, 4 * i), reg, markers[i])
+            else:
+                trace.marker(reg, markers[i])
+
+        # Zero is the clock immediately after the final setup word is
+        # accepted. No wait_ready calls or instruction-count delays follow.
+        for _ in range(600):
+            await trace.step()
+            assert trace.traps == 0 and not trace.mret
+            if trace.request == stream - 4:
                 break
-        mepc_final = ri(d.csr_file_inst.mepc)
-        if mepc_final is None:
-            mepc_final = last_mepc
-        regs = {base_reg + i: read_reg(base_reg + i) for i in range(n_stream)}
+        else:
+            raise AssertionError(f"setup did not reach stream at {stream:#x}")
+        assert int(dut.o_rst_done.value)
+        label = f"{mode} serialize={serialize} fire={fire}"
+        check_regs(before, f"{label} prestream")
+
+        trap_cycle = None
+        resume = None
+        for cycle in range(obs):
+            await trace.step(raise_mtip=cycle == fire)
+            assert not trace.mret, label
+            if cycle == fire and not trace.ready:
+                blocked.append((serialize, cycle))
+            if trace.taken:
+                assert fire is not None and cycle >= fire and trace.traps == 1, label
+                trap_cycle = cycle
+                resume = trace.next_pc
+                assert int(trace.core.dbg_interrupt_resume_pc.value) == resume, label
+                trace.check_trap(timer_cause, 0, _MTVEC)
         dut.i_interrupts_reg.value = 0
-        return dict(
-            fire_offset=fire_offset,
-            gen=gen,
-            trap_c=trap_c,
-            mepc=mepc_final,
-            resume_at_trap=resume_at_trap,
-            racer=racer,
-            regs=regs,
-        )
 
-    def analyze(res: dict[str, Any], stream_pcs: list[int]) -> dict[str, Any]:
-        gen = res["gen"]
-        mepc = res["mepc"]
-        regs = res["regs"]
-        committed = [
-            regs[base_reg + i] == expected_val(i, gen) for i in range(n_stream)
-        ]
-        ncommit = sum(committed)
-        longest_prefix = 0
-        while longest_prefix < n_stream and committed[longest_prefix]:
-            longest_prefix += 1
-        lost: list[int] = []
-        leaked: list[int] = []
-        r: int | None = None
-        no_trap = res["trap_c"] is None
-        if mepc is not None and not no_trap:
-            # Exactly the stream instructions with PC < mepc must have committed.
-            r = sum(1 for pc in stream_pcs if pc < mepc)
-            for i in range(n_stream):
-                if stream_pcs[i] < mepc and not committed[i]:
-                    lost.append(i)  # mepc skipped it, but its write is missing
-                elif stream_pcs[i] >= mepc and committed[i]:
-                    leaked.append(i)  # committed though mepc resumes at/before it
-        violation = bool(lost or leaked) and not no_trap
-        return dict(
-            committed=committed,
-            ncommit=ncommit,
-            longest_prefix=longest_prefix,
-            R=r,
-            lost=lost,
-            leaked=leaked,
-            violation=violation,
-            no_trap=no_trap,
-        )
-
-    # ---- sweep -------------------------------------------------------------
-    cocotb.log.info(f"=== Precise-interrupt sweep: stream mode={mode} ===")
-    cocotb.log.info("=== Calibrating clean stream PCs (no interrupt) ===")
-    stream_pcs = await calibrate()
-
-    cocotb.log.info("=== Sweeping interrupt fire-cycle (single simulation) ===")
-    results: list[dict[str, Any]] = []
-    for fire_offset in range(fire_lo, fire_hi):
-        res = await run_offset(fire_offset, stream_pcs)
-        an = analyze(res, stream_pcs)
-        res["an"] = an
-        results.append(res)
-
-        def _h(x: int | None) -> str:
-            return "None" if x is None else f"0x{x:08x}"
-
-        racer = res["racer"] or {}
-        tag = (
-            "  <<< VIOLATION"
-            if an["violation"]
-            else ("  (no trap)" if an["no_trap"] else "")
-        )
+        if fire is None:
+            assert trace.traps == 0 and trace.next_pc >= trace.pc, (
+                "incomplete clean stream"
+            )
+            count = len(markers)
+        else:
+            assert trace.traps == 1 and trap_cycle is not None and resume is not None, (
+                f"{label}: missing MTIP in {obs} cycles"
+            )
+            assert trace.entry is None and int(trace.csr.mepc.value) == resume, label
+            assert int(trace.csr.mcause.value) == timer_cause, label
+            assert int(trace.csr.mtval.value) == 0, label
+            # resume is the independent retirement cursor, including the
+            # optional CSR and all NOPs. mepc has already matched it exactly.
+            count = sum(pc < resume for pc in marker_pcs)
+        assert not trace.pending, label
+        expected = before.copy()
+        for i in range(count):
+            expected[5 + i] = markers[i] & MASK_XLEN
+        check_regs(expected, label)
         cocotb.log.info(
-            f"offset={fire_offset:2d} trap_c={res['trap_c']} mepc={_h(res['mepc'])} "
-            f"resume@trap={_h(res['resume_at_trap'])} R={an['R']} "
-            f"committed={an['ncommit']} prefix={an['longest_prefix']} "
-            f"lost={an['lost']} leaked={an['leaked']} "
-            f"racer[pc={_h(racer.get('pc'))} x{racer.get('dest_reg')}={_h(racer.get('value'))} "
-            f"v={racer.get('valid')}]{tag}"
+            "%s trap=%s expected resume=%s committed=%d",
+            label,
+            trap_cycle,
+            hex(resume) if resume is not None else "clean",
+            count,
         )
 
-    violations = [r for r in results if r["an"]["violation"]]
-
-    # ---- violation details -------------------------------------------------
-    for r in violations[:8]:
-        an = r["an"]
-        gen = r["gen"]
-        fo = r["fire_offset"]
-        cocotb.log.error(
-            f"--- VIOLATION fire_offset={fo} mepc=0x{r['mepc']:08x} "
-            f"resume_pc@trap="
-            f"{f'0x{r["resume_at_trap"]:08x}' if r['resume_at_trap'] is not None else None} ---"
-        )
-        for i in an["lost"]:
-            reg = base_reg + i
-            cocotb.log.error(
-                f"   LOST  x{reg} (stream #{i}, pc=0x{stream_pcs[i]:08x} < mepc): "
-                f"expected marker 0x{expected_val(i, gen):08x}, regfile=0x{r['regs'][reg]:08x} "
-                f"-- mepc advanced past this instruction but its write is missing"
-            )
-        for i in an["leaked"]:
-            reg = base_reg + i
-            cocotb.log.error(
-                f"   LEAK  x{reg} (stream #{i}, pc=0x{stream_pcs[i]:08x} >= mepc): "
-                f"regfile=0x{r['regs'][reg]:08x} == marker 0x{expected_val(i, gen):08x} "
-                f"-- committed although mepc resumes at/before it (re-execution)"
-            )
-        rc = r["racer"]
-        if rc and rc.get("valid"):
-            cocotb.log.error(
-                f"   trap-cycle commit: pc=0x{rc['pc']:08x} "
-                f"x{rc['dest_reg']}<=0x{(rc['value'] or 0):08x} -- committed in the "
-                f"o_trap_taken cycle"
-            )
-
-    # ---- per-offset mepc table (every offset, passing or not) --------------
-    cocotb.log.info("=== Per-offset mepc / commit summary ===")
-    for r in results:
-        an = r["an"]
-        cocotb.log.info(
-            f"  offset={r['fire_offset']:2d} "
-            f"mepc={f'0x{r["mepc"]:08x}' if r['mepc'] is not None else None} "
-            f"committed={an['ncommit']} prefix={an['longest_prefix']} "
-            f"violation={an['violation']}"
-        )
-
-    n_trapped = sum(1 for r in results if not r["an"]["no_trap"])
-    cocotb.log.info(
-        f"Swept {len(results)} offsets ({n_trapped} took the trap); "
-        f"{len(violations)} violated the prefix invariant."
-    )
-
-    no_trap_offsets = [r["fire_offset"] for r in results if r["an"]["no_trap"]]
-    assert not no_trap_offsets, (
-        f"LOST INTERRUPT (mode={mode}): {len(no_trap_offsets)}/{len(results)} fire "
-        f"offsets took no trap within the {obs}-cycle window: {no_trap_offsets}. mtip "
-        f"stays high from the fire cycle with mie.MTIE and mstatus.MIE set, so every "
-        f"offset must trap."
-    )
-    assert not violations, (
-        f"PRECISE-INTERRUPT VIOLATION (mode={mode}): {len(violations)}/{len(results)} "
-        f"interrupt fire-offsets violate the trap-entry prefix invariant (architectural "
-        f"regfile != instructions with PC < mepc). First failing "
-        f"offset={violations[0]['fire_offset']}, mepc=0x{violations[0]['mepc']:08x}, "
-        f"lost={violations[0]['an']['lost']}, leaked={violations[0]['an']['leaked']}. "
-        f"See the log above for the lost and leaked registers (expected vs "
-        f"actual value) and any commit in the trap cycle."
-    )
-    cocotb.log.info(
-        f"=== mode={mode}: no violations across all fire offsets; "
-        f"trap-entry prefix invariant holds. ==="
+    cocotb.log.info("%s MTIP offsets with ready low: %s", mode, blocked)
+    assert any(serialized for serialized, _ in blocked), (
+        f"{mode}: no injection during backpressure"
     )
 
 
 @cocotb.test()
 async def test_directed_interrupt_commit_race(dut: Any) -> None:
-    """Sweep an async M-timer interrupt across an ALU stream.
-
-    Every fire cycle must take the interrupt, and the architectural regfile at
-    trap entry must reflect exactly the instructions with PC < mepc
-    (precise-state prefix invariant).
-    """
+    """Check exact MTIP resume PC and full-width integer state across an ALU stream."""
     await run_directed_interrupt_commit_race_test(dut, mode="alu")
 
 

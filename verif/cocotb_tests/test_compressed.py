@@ -119,7 +119,7 @@ class CompressedHarness:
         # These tests never store, so with empty expected-write queues any
         # DUT store fails the test.
         mem_model = MemoryModel(self.dut)
-        cocotb.start_soon(mem_model.driver_and_monitor([], []))
+        cocotb.start_soon(mem_model.driver_and_monitor([]))
 
         cocotb.log.info("=== Flushing pipeline ===")
         await self.flush_pipeline()
