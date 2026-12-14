@@ -521,6 +521,48 @@ def test_job_deadline_limits_controls_too(
     assert "cumulative startup budget" in output
 
 
+@pytest.mark.parametrize(
+    ("elapsed", "expected"),
+    [(2.0, True), (2.01, False)],
+    ids=["at-budget", "over-budget"],
+)
+def test_job_deadline_applies_after_successful_seed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, elapsed: float, expected: bool
+) -> None:
+    """A passing seed still has to finish within the cumulative budget."""
+    binary = tmp_path / "Vtop"
+    binary.write_bytes(b"model")
+    (tmp_path / "Vtop__verFiles.dat").write_text("FROST_RANDOM_START")
+    monkeypatch.setattr(
+        sweep.subprocess, "check_output", lambda *a, **kw: "/lib/libpython.so"
+    )
+    clock = [0.0]
+    monkeypatch.setattr(sweep.time, "monotonic", lambda: clock[0])
+
+    def simulate(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs["timeout"] == 2
+        Path(kwargs["env"]["COCOTB_RESULTS_FILE"]).write_text(
+            "<testsuite><testcase/></testsuite>"
+        )
+        clock[0] = elapsed
+        return subprocess.CompletedProcess(
+            command, 0, "Simulation assertions armed after reset\nSTARTUP_SMOKE_PASS"
+        )
+
+    monkeypatch.setattr(sweep.subprocess, "run", simulate)
+    output = tmp_path / "out"
+    assert (
+        sweep.run_startup_sweep(
+            binary, {}, output, seeds=[7], controls=False, budget_seconds=2
+        )
+        is expected
+    )
+    result = json.loads((output / "results.json").read_text())
+    (seed,) = result["results"]
+    assert seed["returncode"] == 0 and seed["passed"]
+    assert result["seconds"] == elapsed
+
+
 def test_job_deadline_can_expire_during_withheld_control(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -687,6 +729,14 @@ def test_parallel_startup_limits_scale_timeout_without_reducing_seeds(
         assert expected_regular >= 2.2 * 106.90
     if workers == 4:
         assert expected_regular >= 2.2 * 219.34
+
+
+def test_scaled_startup_timeout_rounds_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fractional timeout rounds up to the next whole second."""
+    monkeypatch.delenv("FROST_STARTUP_SEEDS", raising=False)
+    monkeypatch.setenv("FROST_STARTUP_TIMEOUT_SEC", "9")
+    _, timeout = sweep.startup_limits(parallel_workers=2)
+    assert timeout == 13  # 9 * 1.35 = 12.15 seconds.
 
 
 def test_parallel_startup_workers_validation_and_shared_plan(

@@ -42,11 +42,11 @@ Offloads, reported by `ethtool -k <interface>`:
 | RX checksum | `rx-checksumming: on` | The NIC reports the sum of the frame after the Ethernet header and the driver sets `CHECKSUM_COMPLETE` |
 | RX copybreak | `ethtool --get-tunable <interface> rx-copybreak`, `ethtool --set-tunable <interface> rx-copybreak N` | Frames of at most N bytes, including the Ethernet header, are copied into a small skb so their RX fragment can return to the pool immediately. The default is 256, the range is 0 to 1024, and 0 disables copying. Changes take effect while the interface is up |
 | TCP segmentation | `tcp-segmentation-offload: on`, `tx-tcp-segmentation: on`, `tx-tcp6-segmentation: on` | One parameter descriptor and one frame of up to 64 KB become MSS-sized segments with exact headers; the driver seeds the checksum with the pseudo-header sum without the length and sends skbs the stage cannot take (tunnels, headers over 160 bytes) to software GSO |
-| Interrupt moderation | `ethtool -c`, `ethtool -C <interface> rx-usecs N rx-frames N tx-usecs N tx-frames N` | The NIC's per-direction delay and completion count; a delay of 0 interrupts on the first completion, and a frame count of 0 disables the count threshold |
+| Interrupt moderation | `ethtool -c`, `ethtool -C <interface> rx-usecs N rx-frames N tx-usecs N tx-frames N` | The NIC uses a delay and a completion count per direction. A delay of 0 interrupts on the first completion. A count of 0 disables the count threshold. `tx-frames` counts successful descriptor status writes, including `PARAM` and each scatter-gather descriptor. With `tx-frames 2`, one packet with two descriptors can reach the threshold. |
 | 64-bit DMA | `highdma: on` | Extended descriptor layout (when the hardware offers it) |
 | Ring sizes | `ethtool -g`, `ethtool -G <interface> rx N tx N` | Power-of-two RX and TX rings from 64 to 4096 entries (default RX 4096, TX 512); other sizes round up, and a running interface is closed and reopened with the new rings |
 | Flow control | `ethtool -a`, `ethtool -A <interface> rx on tx on` | IEEE 802.3x PAUSE on both ports. With `rx on`, the transmitter stops for the pause time of a received frame. With `tx on`, the MAC sends PAUSE when RX occupancy reaches the high mark, schedules a refresh at half the advertised pause time and sends release at or below the low mark. Transmission waits for a frame boundary (see the [NIC refresh limits](../../hw/rtl/peripherals/nic/README.md#registers)). In 8-byte words, the default low mark is the limit divided by four and rounded down. The default high mark is the limit minus that quarter, capped at four words below the limit. The MAC consumes and counts incoming PAUSE frames (`rx_pause_frames`). Autoneg is off. Requires `ABI_CTRL` bit 5. |
-| RX FIFO size | `devlink dev param set platform/<dev> name rx_fifo_bytes value N cmode runtime` | The NIC's RX ingress FIFO occupancy limit in bytes (a multiple of 8, from 64 to the built depth, 64 KiB in the SoC; default the built depth). `devlink dev` lists the device name. A running interface is closed and reopened with the new limit, as for ring sizes. Absent on hardware without `RX_FIFO_LIMIT` |
+| RX FIFO size | `devlink dev param set platform/<dev> name rx_fifo_bytes value N cmode runtime` | The NIC's RX ingress FIFO limit in bytes, in multiples of 8 from 64 to the built depth. The default is the built depth (64 KiB in the SoC). The FIFO writer reports full two 8-byte words below the limit. At a limit of 64 bytes, the writer stops at six words and automatic PAUSE requests start at four words with `tx on`. `devlink dev` lists the device name. A running interface is closed and reopened with the new limit, as for ring sizes. Absent on hardware without `RX_FIFO_LIMIT` |
 | Hardware statistics | `ethtool -S` | The NIC's 64-bit counters (frames, bytes, filtered, truncated, descriptor errors, aborts, MAC overflow, bad frame, bad FCS, PCS bad blocks, TX drops, descriptor-starved overflows, GMII preamble and error diagnostics, PCS status events, and PHY management samples); see the hardware reference for names and offsets. Unsupported counters read zero. The RESET at each open clears them |
 | Loopback | `loopback: off` | MAC or PMA loopback, changed only while the interface is down |
 
@@ -84,6 +84,10 @@ on the next packet without reopening.
 The driver has no module parameters. Use `ethtool -G` for ring sizes and the
 devlink runtime parameter for FIFO bytes. Hardware without the FIFO-depth
 register keeps its hardware limit; the driver omits that devlink parameter.
+
+Accepted writes to the FIFO limit and PAUSE control are readable immediately.
+A busy mailbox defers delivery of the latest settings to the MAC. The driver
+may need to retry RX enable during open until the MAC has applied them.
 
 The default RX descriptor ring occupies 64 KiB (4096 entries of 16 bytes), with
 4095 descriptors available for posting. At MTU 1500 with 4 KiB pages, its

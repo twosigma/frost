@@ -17,8 +17,9 @@
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
 Tests report <<PASS>> or <<FAIL>> through UART; no signature comparison is
-needed. Run in the frost image from the repository root, cleaning tests/
-before each invocation:
+needed. Makefile.bench stages local drivers for the warmup and result checks.
+Run in the frost image from the repository root, cleaning tests/ before
+each invocation:
 
     ./scripts/frost.py run make -C tests clean
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
@@ -26,6 +27,7 @@ before each invocation:
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ui/add
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --benchmarks median qsort
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all-benchmarks
+    ./scripts/frost.py run pytest tests/test_riscv_benchmark_checks.py
     ./scripts/frost.py run pytest tests/test_riscv_tests.py -v -m slow
 """
 
@@ -148,8 +150,6 @@ ISA_SKIP_TESTS_BRAM: dict[str, set[str]] = {
     },
 }
 
-# Benchmarks, keyed by directory name: (description, source_files,
-# needs_double_fp).
 # Wall-clock limits for one simulation, including the model build. A limit is
 # 1.8 times the slowest time seen in CI, so a slow runner still finishes. The
 # job limits in ci.yml sit above these by the setup time.
@@ -157,16 +157,30 @@ SIMULATION_TIMEOUT_SECONDS = 7200
 DEFAULT_BENCHMARK_TIMEOUT_SECONDS = 3600
 BENCHMARK_TIMEOUT_SECONDS = {"mm": 13200}
 
+# Directory -> (description, upstream sources with driver first, double FP).
+# Only Towers uses its upstream driver directly.
 BENCHMARKS = {
-    "median": ("Median filter", ["median_main.c", "median.c"], False),
-    "multiply": ("Software multiply", ["multiply_main.c", "multiply.c"], False),
-    "qsort": ("Quicksort", ["qsort_main.c"], False),
-    "rsort": ("Radix sort", ["rsort.c"], False),
+    "median": (
+        "Median filter with poisoned output",
+        ["median_main.c", "median.c"],
+        False,
+    ),
+    "multiply": (
+        "Software multiply with retirement check",
+        ["multiply_main.c", "multiply.c"],
+        False,
+    ),
+    "qsort": ("Quicksort against read-only data", ["qsort_main.c"], False),
+    "rsort": ("Radix sort against read-only data", ["rsort.c"], False),
     "towers": ("Towers of Hanoi", ["towers_main.c"], False),
-    "vvadd": ("Vector-vector add", ["vvadd_main.c"], False),
-    "dhrystone": ("Dhrystone", ["dhrystone_main.c", "dhrystone.c"], False),
-    "mm": ("Matrix multiply", ["mm_main.c", "mm.c"], True),
-    "spmv": ("Sparse matrix-vector multiply", ["spmv_main.c"], True),
+    "vvadd": ("Vector-vector add with poisoned output", ["vvadd_main.c"], False),
+    "dhrystone": ("Dhrystone final state", ["dhrystone_main.c", "dhrystone.c"], False),
+    "mm": ("Matrix multiply with precomputed bounds", ["mm_main.c", "mm.c"], True),
+    "spmv": (
+        "Sparse matrix-vector multiply with poisoned output",
+        ["spmv_main.c"],
+        True,
+    ),
 }
 
 
