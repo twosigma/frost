@@ -1555,8 +1555,11 @@ home transactions as ordinary stores do; the older-record condition keeps a
 look-ahead `GetMZero` from holding a sector that an older record still needs.
 The endpoint keeps both sectors reserved until release, even after the twin
 installation frees the records. If the upper sector is evicted while Done
-waits for arbitration, a later store miss cannot borrow an endpoint or issue
-a look-ahead request for it. The store retries after the owner releases.
+waits for arbitration, a load miss waits on the store endpoint and looks up
+again after release. A store miss cannot borrow an endpoint or issue a
+look-ahead request for that sector, and prefetches exclude it too. A hit on
+the installed twin still uses the local copy. This exclusion does not depend
+on a bound on Done arbitration.
 
 **Home.** With 64-byte lines a `GetMZero` holds both sectors of its line: it
 waits for every earlier request to either sector, and every later request to

@@ -1060,6 +1060,7 @@ class ZeroCArbCluster(FullCluster):
         super().__init__(dut)
         self.c0_valid_cycles: list[int] = []
         self.c0_stall_cycles: list[int] = []
+        self.c0_competing_cycles: list[int] = []
         self.c0_fire_cycles: list[int] = []
         self.puts: list[tuple[int, int]] = []
         self.was: list[tuple[int, int]] = []
@@ -1077,6 +1078,15 @@ class ZeroCArbCluster(FullCluster):
                 c_ready = int(hart.i_c_ready.value)
                 if c_valid & 1:
                     self.c0_valid_cycles.append(self.cycle)
+                    if c_valid >> 1 or any(
+                        self.get(name)
+                        for name in (
+                            "cmo_c_valid",
+                            "home_line_c_valid",
+                            "i_agent_c_valid",
+                        )
+                    ):
+                        self.c0_competing_cycles.append(self.cycle)
                     if c_ready & 1:
                         self.c0_fire_cycles.append(self.cycle)
                     else:
@@ -1117,7 +1127,9 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
     line_addr = 0x80001240
     agent_addr = 0x80001340
 
-    for contend_c in (False, True):
+    # The extra requests can complete after C0. Count simultaneous offers
+    # separately from the six-port arbiter's own selection cycle.
+    for extra_traffic in (False, True):
         b = ZeroCArbCluster(dut)
         await b.reset()
         await b.set(i_read_ready=1)
@@ -1170,12 +1182,12 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
             (1, 0),
             (256, 0),
         )
-        send_load2 = contend_c
-        send_cmo = contend_c
-        send_line = contend_c
-        send_agent = contend_c
-        agent_c_done = not contend_c
-        agent_u_done = not contend_c
+        send_load2 = extra_traffic
+        send_cmo = extra_traffic
+        send_line = extra_traffic
+        send_agent = extra_traffic
+        agent_c_done = not extra_traffic
+        agent_u_done = not extra_traffic
         upper_issued = False
 
         if send_load2:
@@ -1210,17 +1222,17 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
                 )
             if send_agent:
                 await b.set(i_agent_valid=1, i_agent_d=agent_req)
-            if contend_c:
+            if extra_traffic:
                 await b.set(i_agent_g_ready=1, i_agent_u_ready=1)
 
             cmo_ack = send_cmo and bool(b.get("o_cmo_ready"))
             line_ack = send_line and bool(b.get("o_line_req_ready"))
             agent_ack = send_agent and bool(b.get("o_agent_ready"))
-            agent_g_ack = contend_c and bool(b.get("o_agent_g_valid"))
+            agent_g_ack = extra_traffic and bool(b.get("o_agent_g_valid"))
             agent_c_ack = bool(b.get("i_agent_c_valid")) and bool(
                 b.get("o_agent_c_ready")
             )
-            agent_u_ack = contend_c and bool(b.get("o_agent_u_valid"))
+            agent_u_ack = extra_traffic and bool(b.get("o_agent_u_valid"))
             if agent_g_ack:
                 g_fields = unpack(b.get("o_agent_g"), (3, 9, 6, b.p, 256, 1))
                 pending_agent_c = pack(
@@ -1279,7 +1291,7 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
                 break
         else:
             raise AssertionError(
-                f"contend_c={contend_c}: did not finish: reqs={b.requests} "
+                f"extra_traffic={extra_traffic}: did not finish: reqs={b.requests} "
                 f"puts={b.puts} was={b.was} c0_fire={b.c0_fire_cycles} "
                 f"res={b.read_results}"
             )
@@ -1299,13 +1311,14 @@ async def upper_sector_load_before_zero_done_replay(dut: Any) -> None:
             f"X+32 D={upper_ds} preceded C0 fire={c0_fire}"
         )
         dut._log.info(
-            "ZERO_UPPER_REPLAY contend_c=%d getmzero_d=%d c0_valid=%d..%d "
-            "c0_stalls=%d c0_fire=%d putm_x32=%d wa_x32=%d upper_d=%s",
-            int(contend_c),
+            "ZERO_UPPER_REPLAY extra_traffic=%d getmzero_d=%d c0_valid=%d..%d "
+            "c0_stalls=%d c0_competing=%s c0_fire=%d putm_x32=%d wa_x32=%d upper_d=%s",
+            int(extra_traffic),
             getmzero_d,
             b.c0_valid_cycles[0],
             b.c0_valid_cycles[-1],
             len(b.c0_stall_cycles),
+            b.c0_competing_cycles,
             c0_fire,
             putm_x32,
             wa_x32,

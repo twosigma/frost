@@ -5219,17 +5219,15 @@ def _is_two_set_zero_geom(dut: Any) -> bool:
         return False
 
 
-# Holding C0 lets a same-set fill evict X+32 via PutM+WA before C0 transfers, clearing upper-sector exclusion.
-@cocotb.test(expect_error=ReadOrderError)
+@cocotb.test()
 async def upper_sector_load_before_zero_done(dut: Any) -> None:
-    """Check whether GetS(X+32) is accepted after twin eviction while GetMZero(X) C0 is stalled."""
+    """Check that a load miss after twin eviction waits for Done."""
     if not _is_two_set_zero_geom(dut):
         pytest.skip("requires CACHE_BYTES=64 WAYS=1 MISSES=8 HOME_LINE_BYTES=64")
 
     x_addr = 0x80000000
     upper_addr = x_addr + 32
     evictor_addr = x_addr + 96
-    early_upper_d: str | None = None
 
     for hold_c0 in (False, True):
         b = ReadOrder(dut)
@@ -5306,11 +5304,10 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
         upper_issued = False
         upper_req_idx: int | None = None
         upper_d_cycle: int | None = None
-        c0_released = not hold_c0
 
         for _ in range(512):
             cur_mask = ((1 << b.endpoints) - 1) & (
-                ~1 if (hold_c0 and not c0_released) else ~0
+                ~1 if (hold_c0 and c0_transfer_cycle is None) else ~0
             )
             await b.set(i_c_ready=cur_mask)
             if (b.get("o_c_valid") & cur_mask & 1) and c0_transfer_cycle is None:
@@ -5358,48 +5355,15 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
                     assert c0_transfer_cycle is None and (b.get("o_c_valid") & 1)
                 await b.issue(1, upper_addr)
                 upper_issued = True
+                if hold_c0:
+                    c0_transfer_cycle = await _hold_zero_completion(b, upper_addr)
                 continue
 
             if upper_issued and upper_req_idx is not None:
-                if hold_c0 and not c0_released:
-                    # Now release C0 + U0 after observing GetS(X+32) while C0 was stalled.
-                    c0_released = True
-                    await b.set(i_c_ready=(1 << b.endpoints) - 1)
-                    for _ in range(32):
-                        if (b.get("o_c_valid") & 1) and c0_transfer_cycle is None:
-                            c0_transfer_cycle = b.cycles
-                            await b.tick()
-                            break
-                        await b.tick()
-                    await b.set(
-                        i_u_valid=1,
-                        i_u=pack((9, req0[1]), (6, 0), (b.p, req0[2])),
-                    )
-                    await b.wait("o_u_ready")
-                    await b.tick()
-                    await b.set(i_u_valid=0)
                 await b.send_grant(upper_req_idx)
                 await b.complete(upper_req_idx)
                 handled.add(upper_req_idx)
                 break
-
-            req_accept = b.get("ep_request_valid") & b.get("ep_request_ready")
-            if upper_issued and hold_c0 and not c0_released and req_accept:
-                dut._log.info(
-                    "ZERO_UPPER_LOAD hold_c0=1 getmzero_d=%d c0=held putm=%s "
-                    "accept_ep_mask=%#x lookup_addr=%#x f_zero_open=%#x at_cycle=%d",
-                    getmzero_d_cycle,
-                    [(hex(a), d) for a, d in putms],
-                    req_accept,
-                    b.get("lookup_addr_q"),
-                    b.get("f_zero_open_q"),
-                    b.cycles,
-                )
-                assert b.get("lookup_addr_q") == upper_addr
-                assert b.get("f_zero_open_q") & 1 and b.get("o_c_valid") & 1
-                raise ReadOrderError(
-                    f"Upper sector accepted on {req_accept:#x} before C0"
-                )
 
             await b.tick()
         else:
@@ -5422,16 +5386,7 @@ async def upper_sector_load_before_zero_done(dut: Any) -> None:
             upper_d_cycle,
             b.requests[upper_req_idx][0] if upper_req_idx is not None else -1,
         )
-        if not hold_c0:
-            assert c0_transfer_cycle < upper_d_cycle
-        elif upper_d_cycle < c0_transfer_cycle:
-            early_upper_d = (
-                f"GetS(X+32) accepted on ep {b.requests[upper_req_idx][0]} at cycle "
-                f"{upper_d_cycle} while GetMZero(X) C0 waited until cycle {c0_transfer_cycle}"
-            )
-
-    if early_upper_d is not None:
-        raise ReadOrderError(early_upper_d)
+        assert c0_transfer_cycle < upper_d_cycle
 
 
 @cocotb.test()
