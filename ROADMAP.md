@@ -255,16 +255,19 @@ shorten `bmc_intervening_other_value`. Restoring depth 120 needs additional
 lemmas, smaller check cones, or model refinement to keep every partition
 under 15,840 s.
 
-Open: `coherence_store_boundary:cover_edges_same_combined` reaches its three
-covers on the back-to-back schedule without itself requiring that the two
-stores share one record; gate its covers on a seen flag, as the same-sector
-AMO covers are gated.
-
-In the standalone L1D harness, check full-line pairs through completion
-when they require same-set victim write-back or borrow an acquisition
-endpoint. Check the data twin's safety properties on the borrowed full-pair
-history in `coherence_grant_history`, including retention of the acquisition
-endpoint through `TwinOp` and withholding Done until installation.
+Open: two directed L1D schedules in the standalone harness for full-line
+paths that the bounded control checks do not reach. One forms a full pair
+behind an older pending head from eight scalar writes, grants it on a
+borrowed load endpoint, and retires the head and the pair, covering the data
+twin's `TwinOp` and the endpoint's Done. In `coherence_grant_history`, check
+the data twin's safety properties on the borrowed full-pair history through
+completion, including retention of the acquisition endpoint through
+`TwinOp` and withholding Done until installation. The other installs a
+Modified upper sector through ordinary requests, then forms a different full
+pair in the same set, covering the twin's victim freeze and checking a
+watched byte through installation and write-back. No free-input trace of
+40 cycles or fewer reaches the first, and a store-only search found none
+for the second.
 
 Preserve free starting values for registers without a reset, including AMO
 operands and SC table registers, in `coherence_l1d.sby`,
