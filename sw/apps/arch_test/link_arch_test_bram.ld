@@ -3,8 +3,9 @@
  * Code, data and the signature area all live in the 256 KiB low BRAM (95 KiB
  * ROM, the 1 KiB debug slice, 160 KiB RAM), so neither cached tier is
  * involved: this is the pure ISA-conformance tier. Data and signatures share
- * the 160 KiB RAM; a test whose image exceeds the low BRAM is covered by the
- * ddr tier (link_arch_test.ld) instead. This suite runs only in simulation.
+ * the 160 KiB RAM. Use a separate run with --mem-config ddr for images that
+ * exceed low BRAM. That tier uses link_arch_test.ld. This suite runs only in
+ * simulation.
  *
  * The .data load image sits directly after .rodata and crt0 copies it into
  * RAM. A load image that does not fit in the rest of the ROM continues across
