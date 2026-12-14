@@ -546,6 +546,8 @@ selected both when the aggregator routes the pulse and when `csr_file`
 samples it one cycle later. Changing the event discards the pulse routed
 on the write edge. An increment already sampled by `csr_file` still adds
 on the next edge. Rewriting the same event preserves the route.
+After a switch out of profiling, `hpm_perf` masks the saved pulse, including
+a switch to a selector with the same low byte.
 
 The HPM count updates two cycles after the profiling counter adds that
 increment. Privilege filtering uses the mode when

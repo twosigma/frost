@@ -6428,7 +6428,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_slice_writer": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_slice_writer",
         hdl_toplevel_module="debug_slice_writer",
-        description="Mirror capture, loader collisions, isolated write slots and delayed completion",
+        description="Mirror capture, loader collisions, queued writes and delayed completion",
         verilator_extra_args=("--assert",),
     ),
     "debug_module": CocotbRunConfig(
@@ -7231,7 +7231,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ("x3_frost_reset" if div == 1 else f"x3_frost_reset_div{div}"): CocotbRunConfig(
             python_test_module="cocotb_tests.test_x3_frost_reset",
             hdl_toplevel_module="x3_frost",
-            description=f"X3 divider {div} clock restart, stalled AXI, calibration and ECC polling",
+            description=f"X3 divider {div} clock restart, repeated UI reset, stalled AXI, "
+            "calibration and ECC polling",
             verilator_extra_args=(
                 "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
                 "--assert",
@@ -7245,7 +7246,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_vcu118_ddr_init_reset",
         hdl_toplevel_module="vcu118_frost",
         description=(
-            "VCU118 split writes at reset, ECC rescrub, calibration dips "
+            "VCU118 split writes at reset, ECC rescrub, calibration bounce at the release threshold "
             "and core and JTAG release with running or stopped clocks"
         ),
         verilator_extra_args=("-DFROST_DDR_CAPACITY_LOG2_BYTES=31", "--assert"),
@@ -8561,6 +8562,7 @@ UNIT_TESTS_IN_JOB_D = frozenset(
     {
         "frost_reset_release_vcu118",
         "frost_reset_release_x3",
+        "nic_pause_gmii",
         "platform_asic_bram",
         "platform_no_cached_tier",
         "rvfi_no_cached_tier",

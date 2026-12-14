@@ -1659,6 +1659,11 @@ matching compiled initial values where present), all point floors and
 unrestricted `equiv_simple` and `equiv_status -assert`.
 `UNDEFINED_OPENING_TWINS` is empty.
 
+For `coherence_l1d_twin`, keep `!ep_borrowed_done_next[ep]` as the outer `if`
+when computing `borrowed_younger_eligible` in `coherence_l1d.sv`. Combining
+it with the inner head and twin exclusions changes the Yosys `$anyseq`
+counts checked by the twin.
+
 The `bmc`, `prove` and `cover` tasks of `backing_btb_twin`,
 `backing_btb_precompare_twin`, `pd_history_twin`,
 `tage_predictor_twin` and `ittage_predictor_twin` compare two instances
