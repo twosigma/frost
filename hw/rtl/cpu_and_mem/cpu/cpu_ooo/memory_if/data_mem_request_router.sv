@@ -629,6 +629,11 @@ module data_mem_request_router #(
       assert (1'b0) else
 `endif
       $error("data_mem_request_router: live LQ read overlapped held request");
+    if (reset_seen_q && !i_rst) begin
+      p_sq_amo_write_exclusive :
+      assert (!(sq_mem_write_en &&
+                (amo_mem_write_en || amo_cached_launch_q || amo_variable_inflight)));
+    end
   end
 `endif
 `endif

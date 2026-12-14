@@ -730,7 +730,17 @@ next-cycle acknowledgements for comparable drain counts.
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
 Zicbom, CBO.ZERO and MMIO stores.
-`cpu_top_writethrough` checks device-read acceptance at the router.
+
+`cpu_uncached_adapter` replaces a store in a full queue on the oldest
+store's response edge. It checks the next request under backpressure and
+distinguishes precise errors from a retired store's fatal error.
+`cpu_top_boundary` and `cpu_top_writethrough` check SLVERR and DECERR on
+fetches, loads and stores, including a load error accepted alongside a
+successful writeback. Both vary the first store's response cycle during
+the handoff from an SD to an AMOADD.D on the other memory tier. A strict
+uncached store waits for B before the AMO can reach the ROB head.
+`cpu_top_writethrough` also checks device-read acceptance at the router,
+suppression of L0 fills on Normal read errors and precise SC and AMO faults.
 
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
