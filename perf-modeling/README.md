@@ -191,11 +191,14 @@ CoreMark's window runs from the return of `start_time` to the entry of `stop_tim
 
 ### Step 2: Validate the Trace and Run Correlation
 
-Validate trace integrity against the schema contract and compute correlation metrics against the model:
+Validate the CoreMark trace and its UART evidence before computing correlation
+metrics against the model. The manifest from the same capture retains the UART
+report and identifies the trace by its hash.
 
 ```bash
 python3 perf-modeling/tools/run_calibration.py \
     --trace perf-modeling/results/coremark/coremark_timed.jsonl \
+    --manifest perf-modeling/results/coremark/manifest.json \
     --out perf-modeling/results/coremark/calibration.json \
     --rtl-commit $(git rev-parse HEAD) \
     --model-run perf-modeling/results/coremark/model_coremark_output.json
@@ -320,13 +323,15 @@ The Fast Python Tests job also runs `tests/test_perf_memory.py`, `tests/test_per
 
 CI's BRAM CoreMark shard records aggregate events and a separate compressed
 instruction stream during its ordinary CoreMark run. `run_calibration.py`
-validates both contracts and their common binary, run and window identity,
-requires equal retirement counts, and checks current replay IPC within 10%
-of measured RTL IPC. Required dispatch, retirement and AXI events and the
+validates the benchmark's UART success line and reference CRCs before
+comparing figures. It checks both trace contracts and their common binary,
+run and window identity, requires equal retirement counts, and checks current
+replay IPC within 10% of measured RTL IPC. Required dispatch, retirement and AXI events and the
 pipeline counter cross-check remain in place. The baseline retains its
 measured ten-cycle dependent local-BRAM load path and production 512-entry L0.
-Two cycles occupy the local port; eight account for the remaining pipeline stages. Pass or fail,
-the check prints current and stored figures and deltas. To check a local capture:
+Two cycles occupy the local port and eight account for the remaining pipeline
+stages. For a validated capture the check prints current and stored figures
+and deltas with the IPC verdict. To check a local capture:
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/run_calibration.py \
@@ -573,10 +578,11 @@ A model change that alters the stored results regenerates the corresponding JSON
 The report renderers reproduce `results/FROST_perf_model_report.md` and `results/coremark_optimization_report.md` from the corresponding sweep and exploration results. The model tests compare both documents with that output.
 
 CI captures the BRAM CoreMark timed region and its separate compressed
-instruction stream in the same simulation. The comparator verifies matching
-binary hashes, RTL commit, run, memory tier, window, and retirement count
-before accepting the replay's IPC. Missing instruction evidence fails the
-comparison. `calibration/ci_baseline.json` retains the measured figures and
+instruction stream in the same simulation. The comparator verifies UART
+validation, binary hashes, RTL commit, run, memory tier, window, and retirement
+count before accepting the replay's IPC. CoreMark comparisons require a
+manifest from a capture that retained the full UART report.
+`calibration/ci_baseline.json` retains the measured figures and
 stream identity with a 10% tolerance. `tools/refresh_baseline.py` recaptures
 and compares before updating any figures. A passing check calibrates only
 this workload and BRAM configuration.
@@ -692,10 +698,37 @@ BRAM CoreMark remains 190,556 cycles within its unchanged 10% IPC tolerance.
     --out /tmp/residual_study.json
 ./scripts/frost.py run python3 perf-modeling/tools/measured_ddr_evaluation.py \
     --out /tmp/measured_ddr_evaluation.json
-./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
-    --rtl-commit 699b7068 --expected-interval 5 --out /tmp/home_lookup.json
 ```
 
+### Home lookup calibration
+
+The standalone capture builds the selected revision's home array and RAMs in
+a fresh directory. When the array includes `coherence_l2_index.svh`, the driver
+stages it from that same revision and supplies the staged include directory to
+Verilator. A missing required header fails the capture. The driver publishes the
+JSON after checking the reported commit and all 12 lookup latencies and 11
+initiation intervals. The JSON includes SHA-256 digests for the staged inputs.
+
+The historical `699b7068` capture takes five cycles per lookup. The current
+main source set takes four cycles with the same 1 KiB UltraRAM array and
+three-cycle tag read. Supply the expected cycle count for the revision being
+measured. These commands save the JSON under `sim_build/` in the checkout.
+
+```bash
+./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
+    --rtl-commit 699b7068 --expected-interval 5 --out sim_build/home_lookup.json
+./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
+    --rtl-commit origin/main --expected-interval 4 --out sim_build/home_lookup_main.json
+```
+
+To check both source sets, set `FROST_LOOKUP_CALIBRATION_REV` to the current
+four-cycle RTL revision and run the opt-in driver test in the frost image.
+
+```bash
+FROST_LOOKUP_CALIBRATION_REV=origin/main \
+    ./scripts/frost.py run bash -c \
+    'cd tests && make clean && pytest -m cocotb test_capture_home_lookup.py'
+```
 
 ### Explained discrepancies and open items
 

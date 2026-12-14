@@ -486,6 +486,7 @@ async def exercise_fp_pending_done_repair(
         # Recovery hold suppresses dispatch routing as well as dequeue, so
         # assert it only after the packet is resident in the buffer.
         dut_if.dut.i_backend_recovery_hold.value = 1
+        dut_if.dut.i_station_backend_recovery_hold.value = 0xF
 
     # These are the registered responses produced one cycle after dispatch.
     # They arrive in E1, where the repair-window block defers the dequeue; a
@@ -522,6 +523,7 @@ async def exercise_fp_pending_done_repair(
             f"{RS_NAMES[rs_type]}: recovery hold did not retain repaired packet"
         )
         dut_if.dut.i_backend_recovery_hold.value = 0
+        dut_if.dut.i_station_backend_recovery_hold.value = 0
         await Timer(1, unit="ps")
 
     assert int(dequeue.value), f"{RS_NAMES[rs_type]}: E2 dequeue not presented"
@@ -691,6 +693,7 @@ async def exercise_fp_late_same_tag_repair_is_ignored(
     # Hold the pending packet and provide no aligned E1 query, so the
     # one-shot phase expires with both sources still unresolved.
     dut_if.dut.i_backend_recovery_hold.value = 1
+    dut_if.dut.i_station_backend_recovery_hold.value = 0xF
     await dut_if.step()
     assert not int(repair_capture.value)
 
@@ -706,6 +709,7 @@ async def exercise_fp_late_same_tag_repair_is_ignored(
     # The unresolved packet must remain blocked in the RS; accepting the
     # late repair would issue stale_value.
     dut_if.dut.i_backend_recovery_hold.value = 0
+    dut_if.dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(rs_type, True)
     await dut_if.step()
     assert not dut_if.rs_issue_valid_for(rs_type), (
@@ -2626,6 +2630,7 @@ async def test_fp_pending_captures_both_cdb_lanes_while_held(dut: Any) -> None:
     # Retain the packet beyond its one-shot done-repair phase, then put one
     # matching completion on each registered CDB lane.
     dut.i_backend_recovery_hold.value = 1
+    dut.i_station_backend_recovery_hold.value = 0xF
     dut_if.drive_fu_complete(FU_FP_DIV, tag=producer_tags[0], value=producer_values[0])
     dut_if.drive_fu_complete(FU_FP_MUL, tag=producer_tags[1], value=producer_values[1])
     await dut_if.step()
@@ -2641,6 +2646,7 @@ async def test_fp_pending_captures_both_cdb_lanes_while_held(dut: Any) -> None:
     # Registered broadcasts update pending on this edge.
     await dut_if.step()
     dut.i_backend_recovery_hold.value = 0
+    dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(RS_FP, True)
     await dut_if.step()
 
@@ -2682,6 +2688,7 @@ async def test_fp_pending_src3_ignores_late_same_tag_repair(dut: Any) -> None:
 
     # Expire E1 with no query while recovery retains the unresolved packet.
     dut.i_backend_recovery_hold.value = 1
+    dut.i_station_backend_recovery_hold.value = 0xF
     await dut_if.step()
     assert not int(dut.fp_pending_repair_capture_q.value)
 
@@ -2692,6 +2699,8 @@ async def test_fp_pending_src3_ignores_late_same_tag_repair(dut: Any) -> None:
     dut_if.clear_dispatch_bypasses()
 
     dut.i_backend_recovery_hold.value = 0
+
+    dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(RS_FP, True)
     await dut_if.step()
     await Timer(1, unit="ps")

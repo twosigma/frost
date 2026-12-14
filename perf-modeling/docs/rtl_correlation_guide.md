@@ -92,9 +92,14 @@ binary and window identity and equal retirement counts before comparing IPC.
 The `--model-run` example below is for historical or other workload evidence;
 it cannot replace the required instruction replay for `coremark_bram`.
 
+The example requires a fresh CoreMark capture and its matching manifest.
+The checked-in historical manifest predates `coremark_uart` and
+`trace_sha256`.
+
 ```bash
 python3 perf-modeling/tools/run_calibration.py \
     --trace perf-modeling/results/coremark/coremark_timed.jsonl \
+    --manifest perf-modeling/results/coremark/manifest.json \
     --out perf-modeling/results/coremark/calibration.json \
     --rtl-commit $(git rev-parse HEAD) \
     --model-run perf-modeling/results/coremark/model_coremark_output.json
@@ -117,9 +122,19 @@ baseline's figures and instruction/source identities. The tolerance stays 10%.
 
 ## 5. Directory Structure & Deliverables
 
-Every calibrated benchmark directory in `perf-modeling/results/<benchmark>/` contains:
-- `manifest.json`: Toolchain versions, binary SHA256 hashes, memory tier and DDR model settings, simulated clock, timed cycle window, and wall-clock execution time. The commit comes from `FROST_GIT_COMMIT`, or from git when it is unset; the compiler version comes from the program's ELF, the tool versions from cocotb and the simulator, and the clock from the bench's clock period.
-- `<benchmark>_timed.jsonl`: Cycle-accurate JSONL event trace captured during the timed benchmark region.
+Every calibrated benchmark directory in `perf-modeling/results/<benchmark>/`
+contains these files.
+
+- `manifest.json` records toolchain versions, binary SHA256 hashes, memory tier
+  and DDR model settings, simulated clock, timed cycle window, and wall-clock
+  execution time. The commit comes from `FROST_GIT_COMMIT` or from git when it
+  is unset. The compiler version comes from the program's ELF, the tool
+  versions from cocotb and the simulator, and the clock from the bench's
+  clock period. CoreMark manifests also record the validated UART report
+  in `coremark_uart` and the trace's SHA-256 digest in `trace_sha256`.
+- `<benchmark>_timed.jsonl` records cycle-accurate events from the timed
+  benchmark region. The first `meta` record identifies the workload in
+  `benchmark`.
 - `pipeline_counters.json`: Cycle and uop counts, IPC, dispatch/commit distributions, and AXI transaction totals directly measured from RTL.
 - `calibration.json`: Output from `run_calibration.py` comparing RTL vs. performance model.
 
