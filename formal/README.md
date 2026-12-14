@@ -5,11 +5,14 @@ as simulation. The targets cover the fetch stage, the out-of-order back end
 (ROB, rename, reservation stations, load and store queues), the execution
 units, the MMU and caches, clock-domain crossings and distributed-RAM
 structures, the NIC's clock-crossing FIFO, TX stream, DMA front end, and
-interrupt controller, the APLIC, and the IMSIC. Each `.sby` file in this
-directory is one target, registered in `FORMAL_TARGETS` in
-`tests/test_run_formal.py`, and CI runs every task of every target. A CI job
+interrupt controller, the APLIC, and the IMSIC. Each top-level `formal/*.sby`
+file is one target, registered in `FORMAL_TARGETS` in
+`tests/test_run_formal.py`, and CI runs every task of those targets. A CI job
 skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
+The [local diagnostics](diagnostics/README.md) in `formal/diagnostics/`
+require an explicit `--target`. They probe premises and cover gaps, so an
+unreached goal or a failing assertion can be the expected result.
 Most properties live in the RTL module they check, under
 `ifdef FORMAL`. The `.sv` harnesses in this directory hold the proofs that
 connect several modules or compare two instances of one. Targets elaborated
@@ -148,8 +151,8 @@ Run through the pinned Docker image:
 ./scripts/frost.py formal --list-targets                            # targets, their tasks, and task descriptions
 ./scripts/frost.py formal --target trap_unit                        # every task of one target
 ./scripts/frost.py formal --target pc_tage_events --task pc_tage_events_prove  # one task of one target
-./scripts/frost.py formal --task bmc                                # one task on every target that declares it
-./scripts/frost.py formal                                           # everything, as CI runs it
+./scripts/frost.py formal --task bmc                                # one task on every CI target that declares it
+./scripts/frost.py formal                                           # all CI targets
 ```
 
 | Task | Checks |
@@ -164,7 +167,7 @@ run. The runner's default timeout is 40 minutes; per-task overrides live in
 each `.sby` file and `SBY_TASK_TIMEOUT_OVERRIDES_S` in
 `tests/test_run_formal.py`, calibrated from recorded measurements in
 [`tests/fixtures/ci_formal_budgets/`](../tests/fixtures/ci_formal_budgets/) so
-every task retains at least 2.2 times its parallel-load duration. The
+every CI task retains at least 2.2 times its parallel-load duration. The
 `reorder_buffer:bmc` check retains every assertion at depth 12 (3,962 seconds
 in a serial container run; its cover reached all 14 statements in 229 seconds).
 The five `coherence_l1d:coh_l1d_control_*_bmc` tasks partition the
@@ -1270,7 +1273,7 @@ Fast tests pin the complete contracts, source
 specialization, registration, shard membership and allowances.
 
 Opening undefined values with `free_undefined.ys` adds per-RAM free inputs
-that lengthen the boundary tasks; all formal tasks are grouped into
+that lengthen the boundary tasks. The regression tasks are grouped into
 subsystem-balanced CI jobs in the `test-formal` matrix of
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) so every task
 executes in exactly one shard with `workers` in `1..4`. The exact shard
@@ -2639,7 +2642,7 @@ it does not expand the fixed scenario above.
 
 ### Vector memory allowance audit
 
-Every task whose source list reads `vec_head_mmu.sv`, `vec_vmu.sv` or
+Every CI task whose source list reads `vec_head_mmu.sv`, `vec_vmu.sv` or
 `vec_unit.sv` is recorded in `vec_memory_measurements.json`. The fast guard
 requires its allowance to be at least 2.2 times its recorded duration and
 agrees with the runner's backstop. Measurements retain the larger historical

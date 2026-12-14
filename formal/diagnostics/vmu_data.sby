@@ -1,0 +1,59 @@
+[tasks]
+byte_cover route normal
+wide_byte_cover route
+denied_cover control
+overwrite_cover route normal
+overwrite_long_cover route
+route_long_bmc
+error_wait_cover control
+
+[options]
+~route_long_bmc: mode cover
+route_long_bmc: mode bmc
+route_long_bmc: aigsmt boolector
+normal: depth 16
+overwrite_long_cover: depth 24
+route_long_bmc: depth 24
+wide_byte_cover: depth 15
+denied_cover: depth 18
+error_wait_cover: depth 18
+~route_long_bmc: timeout 600
+route_long_bmc: timeout 2400
+
+[engines]
+~route_long_bmc: smtbmc boolector
+route_long_bmc: abc bmc3
+
+[script]
+# Match route_bmc, route_v512_bmc, ctx_grant_bmc and err_bmc. Do not
+# activate VEC_VMU_CTX_COVER's all-zero data or eager service assumptions.
+byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+wide_byte_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_ROUTE_PROOF -GVLEN=512 -GNCMD=2 riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+denied_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_FREE_GRANT riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+overwrite_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+overwrite_long_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_OVERWRITE_WITNESS -DVEC_VMU_LONG_WITNESS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+route_long_bmc: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_ROUTE_PROOF riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+error_wait_cover: read_slang --top vec_vmu_ctx_formal --single-unit -DSYNTHESIS -DVEC_VMU_DATA_WITNESS -DVEC_VMU_CTX_ERROR riscv_pkg.sv vec_vmu.sv vec_vrf_read_arbiter.sv vec_vmu_ctx_formal.sv
+hierarchy -top vec_vmu_ctx_formal
+script free_undefined.ys
+prep -top vec_vmu_ctx_formal -flatten
+# The longer search also has a safety companion with the original ABC flow.
+route_long_bmc: memory_map -keepdc
+route_long_bmc: opt -keepdc
+route_long_bmc: techmap
+route_long_bmc: opt -keepdc
+route_long_bmc: setundef -undriven -anyseq
+route_long_bmc: select -assert-count 36 t:$check r:FLAVOR=assert %i
+route_long_bmc: select -assert-none t:$check r:FLAVOR=cover %i
+route: select -assert-count 36 t:$check r:FLAVOR=assert %i
+denied_cover: select -assert-count 31 t:$check r:FLAVOR=assert %i
+error_wait_cover: select -assert-count 35 t:$check r:FLAVOR=assert %i
+route: select -assert-count 2 t:$check r:FLAVOR=cover %i
+control: select -assert-count 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+../../hw/rtl/cpu_and_mem/cpu/vector/vec_vrf_read_arbiter.sv
+../vec_vmu_ctx_formal.sv
+../free_undefined.ys

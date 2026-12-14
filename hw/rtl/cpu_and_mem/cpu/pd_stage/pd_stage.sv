@@ -2031,6 +2031,7 @@ module pd_stage #(
               {instruction_non_nop[21], instruction_non_nop[17:16]});
       assume (i_from_if_to_pd.rs1_rest_predecoded ==
               {instruction_non_nop[19:18], instruction_non_nop[15]});
+      a_slot1_rs2 :
       assume (i_from_if_to_pd.bits24_20_predecoded == instruction_non_nop[24:20]);
     end
     if (!i_from_if_to_pd_2.sel_nop && !i_from_if_to_pd_2.fetch_fault) begin
@@ -2044,6 +2045,7 @@ module pd_stage #(
       assume (i_from_if_to_pd_2.source_hot_predecoded ==
               {instruction_non_nop_2[21], instruction_non_nop_2[17:16]});
       assume (source_reg_1_2 == instruction_non_nop_2[19:15]);
+      a_slot2_rs2 :
       assume (source_reg_2_2 == instruction_non_nop_2[24:20]);
       assume (source_reg_1_2[2:1] == i_from_if_to_pd_2.source_hot_predecoded[1:0]);
     end

@@ -53,7 +53,7 @@ class Capsys:
 
 
 def test_every_formal_task_has_a_key() -> None:
-    """Every registered task has a key, and the registry matches pytest's."""
+    """Every CI task has a key. Local diagnostics have only input declarations."""
     registry = ci_reuse.FormalRegistry(ROOT)
     expected = {
         f"{target.name}_{task}"
@@ -64,6 +64,10 @@ def test_every_formal_task_has_a_key() -> None:
     assert set(registry.tasks) == expected
     assert set(registry.define_inputs) == {
         f"{task.target}:{task.task}" for task in registry.tasks.values()
+    } | {
+        f"{target.name}:{task}"
+        for target in test_run_formal.LOCAL_FORMAL_TARGETS
+        for task in target.tasks
     }
     cache = ci_reuse.FileCache()
     keys = set()

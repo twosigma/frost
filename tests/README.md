@@ -165,7 +165,7 @@ RTL without elaborating vendor IP or board clock and transceiver wrappers.
 The same four simulation variants, without `SYNTHESIS`, check both complete
 tops and 24 independent module roots, including the load queue and L1D.
 
-Formal views are extracted from every `.sby`: task tags, independent read
+Formal views are extracted from every top-level `formal/*.sby` file. Task tags, independent read
 commands and their `FORMAL`/`SYNTHESIS` defaults, persistent defines, include
 paths, and final-top parameter overrides are preserved and deduplicated.
 Secondary-module parameter rewrites, renames, cutpoints, and solver commands
@@ -3034,15 +3034,18 @@ parallel budgets checked against `tests/fixtures/ci_formal_budgets/` (see the
 formal guide).
 
 ```bash
-./scripts/frost.py formal                          # every task of every target
+./scripts/frost.py formal                          # every task of every CI target
 ./scripts/frost.py formal --list-targets           # targets and their tasks
 ./scripts/frost.py formal --target reorder_buffer  # one target
 ./scripts/frost.py formal --target pd_backing_redirect --task prove_indirect  # both indirect slots
-./scripts/frost.py formal --task bmc               # one task on every target that declares it
+./scripts/frost.py formal --task bmc               # one task on every CI target that declares it
 ```
 
-Each target and task is a separate pytest case. Fast checks compare every SBY
-task list with the runner registration; selecting no matching task is an error.
+Each CI target and task is a separate pytest case. The
+[local diagnostics](../formal/diagnostics/README.md) are registered in
+`LOCAL_FORMAL_TARGETS` and run only with an explicit `--target`. Fast checks
+compare each SBY task list with the runner registration. Selecting no matching
+task is an error.
 Fast checks require disjoint, exhaustive placement across the `test-formal`
 matrix in `.github/workflows/ci.yml` and enforce at least 2.2 times the
 measured runtime under parallel load, as documented in the formal guide.

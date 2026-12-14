@@ -2351,6 +2351,12 @@ module load_queue #(
 `ifdef COHERENT_LQ_LOCAL_PROOF
     always_ff @(posedge i_clk) begin
       if (reset_seen_q && sector_reset_seen_q && i_rst_n && sq_check_entry_valid) begin
+`ifdef LQ_HOLDER_WITNESS
+        // An outgoing holder and a different incoming holder in one edge.
+        c_witness_turnover :
+        cover (!atomic_edge && push_prev_q && |(holder_valid_prev_q & ~i_coherent_block_valid) &&
+               |(~holder_valid_prev_q & i_coherent_block_valid));
+`endif
         c_lq_reg_sector_hold : cover (coherent_sector_hold && !atomic_edge);
         c_lq_reg_sector_atomic_edge : cover (atomic_edge);
       end
@@ -6239,6 +6245,7 @@ module load_queue #(
   if (PREISSUE_CANDIDATES) begin : gen_formal_preissue_contract
     always_comb begin
       if (i_rst_n && i_pre_issue_needs_lq) begin
+        a_preissue_candidate_tag :
         assume (i_pre_issue_rob_tag ==
             i_pre_issue_rob_tags[i_pre_issue_sel*ReorderBufferTagWidth +: ReorderBufferTagWidth]);
         // MEM_RS and DMMU S1->S2 advance a tag out of pre-issue when it
@@ -7760,6 +7767,17 @@ module load_queue #(
     end
     // Reachability witnesses for COHERENT_LQ_LOCAL_PROOF after reset.
     if (reset_seen_q && f_coherent_past[1] && i_rst_n) begin
+`ifdef LQ_HOLDER_WITNESS
+      c_witness_update_preissue :
+      cover (i_addr_update.valid && i_pre_issue_needs_lq &&
+             i_addr_update.rob_tag != i_pre_issue_rob_tag &&
+             (|addr_update_pre_match_q) && (|addr_update_pre_match));
+      c_witness_priority_change :
+      cover (i_addr_update.valid && !replace_without_update && sq_check_replace);
+      c_witness_partial_flush :
+      cover (i_flush_en && !flush_all_entries && $onehot(lq_valid_next) &&
+             $onehot(lq_valid & ~lq_valid_unflushed) && $onehot(lq_valid_unflushed));
+`endif
       c_lq_coherent_local_hold : cover (coherent_local_hold);
       c_lq_coherent_cut_slot_match :
       cover (i_coherent_cut_hold && resp_from_slot && cs_valid[resp_slot] &&

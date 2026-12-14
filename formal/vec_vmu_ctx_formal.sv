@@ -1030,6 +1030,71 @@ module vec_vmu_ctx_formal #(
   assign lc_resp_data = f_resp_data;
 `endif
 
+`ifdef VEC_VMU_DATA_WITNESS
+  // Keep the safety inputs, including arbitrary competing readers and data.
+  // Watch the last writer of the actual byte, not just a command's register.
+`ifdef VEC_VMU_ROUTE_PROOF
+  logic [7:0] old_byte_q;
+  logic last_valid_q, overwritten_q;
+  logic [1:0] last_writer_q;
+  wire watched_store = req_fire && f_ws_en && want_k == f_ws &&
+      (c_first_sec[f_ws] + 9'(want_j) == ws_sec);
+`ifdef VEC_VMU_OVERWRITE_WITNESS
+  // Watch the second load. The first precedes the watched pair, so
+  // no change to the no-intervening-writer premise is needed.
+  wire two_loads = overwritten_q && f_wk == 1 && f_ws == 2;
+`ifdef VEC_VMU_LONG_WITNESS
+  // Focus only the longer goal on three single-register spans at v8.
+  // The response data, arbitration and request timing remain symbolic.
+  wire selected_pair = two_loads && f_vd == '0 && f_wv == '0 &&
+      f_shape == '0 && f_off == '0 && (&f_span) && (&f_mask);
+`else
+  wire selected_pair = two_loads;
+`endif
+`else
+  wire selected_pair = f_ws_early_q;
+`endif
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      last_valid_q  <= 1'b0;
+      overwritten_q <= 1'b0;
+    end else begin
+      if (dut_xw_en && dut_xw_addr == w_reg && dut_xw_be[w_reg_byte]) begin
+        old_byte_q <= f_cell_q;
+        last_valid_q <= wr_found;
+        last_writer_q <= wr_l;
+        overwritten_q <= last_valid_q && last_writer_q == 0 && wr_l == 1;
+      end
+      // Retain an independent trigger even if the actual store data is
+      // wrong. Also ask for a trace showing the expected byte on the bus.
+      if (watched_store && selected_pair && last_valid_q && last_writer_q == f_wk &&
+          f_w_data_valid_q && f_w_data_q != 0 && f_w_data_q != old_byte_q) begin
+        c_witness_store : cover (1'b1);
+        c_witness_delivered :
+        cover (lc_req_mask[ws_sec_byte] && lc_req_data[8*ws_sec_byte+:8] == f_w_data_q);
+      end
+    end
+  end
+`elsif VEC_VMU_CTX_FREE_GRANT
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      c_witness_denied :
+      cover ($past(
+          !i_rst && dut_xr_req && !xr_grant && dut.g_rd_valid_q && !f_wait_now
+      ) && f_waited_q && xr_grant && dut_xr_addr == f_wait_reg_q && dut_xr_en);
+    end
+  end
+`elsif VEC_VMU_CTX_ERROR
+  always_ff @(posedge i_clk) begin
+    if (!i_rst) begin
+      c_witness_error :
+      cover (err_now && !f_err_q && !f_store[f_out_cmd_q[f_resp_slot]] &&
+             f_fwd_q[iss_k] && dut.g_rd_valid_q && f_wait_now);
+    end
+  end
+`endif
+`endif
+
 `ifdef VEC_VMU_CTX_COVER
   // Reachability of the overlaps the ordering contract allows. Commands are
   // presented as soon as they can be, no other owner uses the read port and

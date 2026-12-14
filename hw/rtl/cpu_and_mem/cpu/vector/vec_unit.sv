@@ -2084,6 +2084,23 @@ module vec_unit #(
       c_read_grant_exclusive_trigger : cover (|{vmu_xr_en, vhead_vrf_read_en, ov_xr_en});
       c_read_grant_owned_trigger : cover (|{vmu_xr_en, vhead_vrf_read_en, ov_xr_en});
       c_walk_after_vector_ack_trigger : cover (o_walk_req_valid);
+`ifdef VEC_UNIT_CLIENT_WITNESS
+      // The port arbiter registers requests. Require service of the same
+      // client, and check contention separately from the read enables.
+      if ($past(!i_rst)) begin
+        c_witness_vmu : cover ($past(vmu_xr_req) && port4_grant[2] && vmu_xr_en);
+        c_witness_head : cover ($past(vhead_vrf_read_req) && port4_grant[1] && vhead_vrf_read_en);
+        c_witness_move : cover ($past(ov_port4_req) && port4_grant[0] && ov_xr_en);
+        c_witness_contention : cover (!$onehot0({vmu_xr_req, vhead_vrf_read_req, ov_port4_req}));
+        c_witness_late_ack :
+        cover ($past(
+            f_first_retired_q && (|f_lc_pending_q) && !i_lc_resp_valid
+        ) && i_lc_resp_valid && u_head_mmu.preparing_q);
+        c_witness_scalar_delay :
+        cover (f_first_retired_q && u_head_mmu.preparing_q && !i_sq_committed_empty);
+        c_witness_invalidate : cover (f_walk_pending_q && i_tlb_invalidate);
+      end
+`endif
     end
   end
 `endif
