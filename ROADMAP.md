@@ -68,6 +68,10 @@ Widen the integer datapath, pipeline admission for auxiliary integer and
 cryptographic operations that wait for an idle engine, and serve vector
 hits from the local L1D with continuous sector delivery and the same
 ownership and invalidation checks as other coherent requests.
+Narrow LMUL-wide dependency reservations to the referenced register for
+single-register mask and selector operands. Include the `vcompress.vm`
+selector, `vs1` and `vs2` of mask-logical instructions, `vs2` of `viota.m`
+and `vmsbf.m`, and `vs1` of `OP-VE`.
 
 ## SMP
 
@@ -114,7 +118,26 @@ Include three-hart routing checks to catch assumptions about a unique peer.
 6. Run two-hart bare-metal and debug tests and check RVWMO litmus outcomes
    against a pinned model. Exercise cross-hart ordering, LR/SC and AMOs,
    remote instruction and translation fences, DMA and simultaneous vector
-   and misaligned accesses.
+   and misaligned accesses. Run the peer-atomic cases with two independently
+   retiring harts and their L1Ds on one coherent home. Track peer ownership
+   probes, reservation invalidations and each hart's completions.
+
+   - Exercise word and doubleword acquire, release and RCsc ordering. In
+     release/acquire message passing, require the published data when the
+     reader sees the flag. Forbid both reads seeing zero in the store-buffering
+     tests, using release AMOs followed by acquire AMOs in one test and stores
+     and loads around `aqrl` AMOs in the other. Exercise both word lanes and
+     cold and resident lines.
+   - Require SC failure without a write after any peer store in the
+     reservation set, even when the peer restores the byte. Confirm both
+     stores install between LR retirement and SC selection. Test the reserved
+     address and the last byte of the set, with the first byte outside the set
+     as a control. Verify unrelated bytes by coherent readback.
+   - Require a constrained LR/SC loop to succeed while its peer reads with
+     ordinary loads or LR alone. Race two constrained increment loops and
+     require at least one success. Match installed increments to retired
+     successes and require distinct original values for successful SCs.
+
 7. Build and validate the two-hart X3 at the fixed target clock. Compare
    direct and registered memory links, including their effect on latency.
    Exercise cold and warm reset, debug, DMA, the NIC and recovery on the image
@@ -179,9 +202,36 @@ Measure the extra coverage from control-signal toggles across whole-SoC
 workloads using the [coverage report](tests/README.md#coverage) before
 extending CI use.
 
+- Budget a dedicated `l2_capacity_chase` simulation with a 4 MiB L2 and
+  1, 3, 4 and 5 MiB working sets. Use the full cycle allowance of the
+  standalone workload.
+- Add a long-run lane for `amo_irq_torture`, `amo_irq_torture_jitter` and
+  `tick_torture` at their full iteration counts. Measure each workload
+  and size its watchdog accordingly.
+- Exercise live packet transfer with `frost_nettest` using a second port
+  or compatible hardware loopback.
+- Run the vector-absent and vector-present modes of `frost_isa_probe` on
+  scalar and vector targets with matching kernel support. Check the
+  reported ISA and vector length against the target.
+- Run the memory-error debugfs selftest on hardware with changing counters
+  and verify their values by explicit readback.
+- Exercise `crypto_selftest.py` against a live RISC-V guest on supported
+  kernels. Check module loading, `/proc/crypto` and the guest kernel log.
+- Add synchronized interrupt events at architectural instruction boundaries
+  to the Sail differential protocol. Replay the instruction interrupted
+  before execution.
+- Scope Verilator `UNOPTFLAT` waivers in each build to reviewed packed-signal
+  dependencies and have lint reject new combinational loops.
+- Run directed Vivado simulations of the XPM branches of `sdp_ram_byte_en`
+  and `sdp_packed_tag_uram` on a host with the XPM simulation libraries.
+
 Extend the unbounded `coherence_l1d_home` and `coherence_l1d_link`
 compositions to discharge the CPU-side contracts and cover four-way
 replacement and 32-byte home lines.
+
+Extend the `coherent_hart_cache` and `coherence_store_home` proofs to cover
+arbitrary concurrent stores, byte masks and stalls under explicit progress
+assumptions. Include page-table walk-cache effects in the coherent-hart proof.
 
 Close the remaining unbounded eight-endpoint L1D control checks. Prove that
 prefetch acquires only within its window, that failure and fill handling
@@ -193,8 +243,8 @@ Run the full-block `tomasulo_wrapper` checks with the shipped combination of
 `MEM_RESPONSE_ERRORS`, `CACHE_NORMAL_MEMORY`, `CMO_HOME`, `VECTOR`,
 `L0_CACHE_DEPTH`, `LQ_PROBE_LAUNCH`, `L0_STORE_DEFER`, `STORE_WBUF` and
 `PERF_COUNTERS`. Extend the safety checks far enough to exercise the four
-early-load-wakeup implications. Derive the store queue's precise uncached
-store contract from the ROB and `cpu_ooo`.
+early-load-wakeup implications. Prove that the ROB and `cpu_ooo` enforce the
+store queue's precise uncached store issue contract.
 
 Open: restore the four-record store-boundary partitions
 (`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
@@ -210,8 +260,10 @@ covers on the back-to-back schedule without itself requiring that the two
 stores share one record; gate its covers on a seen flag, as the same-sector
 AMO covers are gated.
 
-Check the data twin's safety properties on the borrowed full-pair history
-in `coherence_grant_history`, including retention of the acquisition
+In the standalone L1D harness, check full-line pairs through completion
+when they require same-set victim write-back or borrow an acquisition
+endpoint. Check the data twin's safety properties on the borrowed full-pair
+history in `coherence_grant_history`, including retention of the acquisition
 endpoint through `TwinOp` and withholding Done until installation.
 
 Preserve free starting values for registers without a reset, including AMO
@@ -264,7 +316,12 @@ changes with runs of at least ten seconds and passing CRCs for both official
 seed sets. Record the compiler flags, the `sw.bin` hash, and memory and cache
 settings as described in the [CoreMark README](sw/apps/coremark/README.md).
 
-1. Branch prediction. Reduce the remaining mispredictions.
+1. Branch prediction. Reduce the remaining mispredictions. On a full flush
+   with no live ROB head, restore the return-address stack to its retired
+   state by undoing speculative front-end pushes and pops and suppressing
+   restores from freed checkpoints. Check predictions after interrupt and
+   fence flushes, including an interrupt coinciding with a commit-time jump
+   miss.
 2. Lower pointer-chasing latency. Take a cycle out of load-to-use latency,
    then evaluate associativity where conflict counters show collisions in
    the hashed, direct-mapped L0 (512 entries with Normal caching and a 128-entry
@@ -327,11 +384,16 @@ and arithmetic in Linux workloads.
    performance.
 4. Branch prediction. Evaluate steering fetch from a backing-BTB hit before
    PD. Measure the redirect cycles saved and keep the fetch loop within the
-   target clock.
+   target clock. On dynamically linked Linux, first measure `JALR` targets
+   outside the predictor's 4 GiB region, including calls into shared
+   libraries. Have ITTAGE score those targets as misses and skip their
+   allocation, matching the BTBs.
 5. Floating point. Use workload traces to guide the next scalar
    floating-point changes.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
-   latency for dependent operations.
+   latency for dependent operations. Give `DIVW` and `REMW` the same early
+   exit for `MIN32 / -1` that `DIV` and `REM` use for full-width signed
+   overflow, preserving the specified results.
 7. Load queue depth. Explain the CoreMark slowdown with a deeper memory
    reservation station before revisiting it. Increase station or load queue
    depth where workload counters show capacity pressure.
@@ -461,7 +523,13 @@ Recheck the remaining control paths as the design changes.
   debugger can neither halt it nor read its registers. Inspection needs the
   debug path exempt from the commit hold, the front-end stall and the
   blocking of memory requests, while the program under debug stays stopped.
+- Provide instruction BRAM readback through the JTAG programming port.
+  Replace the loader's probe that distinguishes targets by their zero or
+  echo responses before enabling reads.
 - Synchronize the PHY management reset into the MDIO sequencer clock domain.
+- Check the VCU118 QSFP1 `MODPRSL` direction through the level shifter.
+  Once verified as an FPGA input, invert and synchronize it to drive
+  `PHY_STATUS.MODULE_PRESENT`.
 - Extend the network receive test beyond the default ring size so it checks descriptor wrap.
 - The second DDR4 interface on the VCU118 could have its own memory
   controller.
