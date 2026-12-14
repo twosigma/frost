@@ -11,6 +11,7 @@ bmc: mode bmc
 bmc: depth 4
 wbuf_bmc: mode bmc
 wbuf_bmc: depth 12
+wbuf_bmc: timeout 6000
 wbuf_bmc: aigsmt boolector
 # Check the four-cycle gather window and the fifth cycle for a repeated byte.
 drain_bmc: mode bmc
