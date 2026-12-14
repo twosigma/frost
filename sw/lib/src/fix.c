@@ -29,7 +29,14 @@ uint64_t parse_timestamp(const char *timestamp_string)
      * shorter string would be over-read below. */
     int length = 0;
     const char *ptr = timestamp_string;
-    while (*ptr && length < 21) {
+    const char *format = "YYYYMMDD-HH:MM:SS.mmm";
+    while (length < 21 && *ptr) {
+        if (format[length] == '-' || format[length] == ':' || format[length] == '.') {
+            if (*ptr != format[length])
+                return 0;
+        } else if (*ptr < '0' || *ptr > '9') {
+            return 0;
+        }
         length++;
         ptr++;
     }
@@ -52,15 +59,14 @@ uint64_t parse_timestamp(const char *timestamp_string)
     int milliseconds = (timestamp_string[9] - '0') * 100 + (timestamp_string[10] - '0') * 10 +
                        (timestamp_string[11] - '0');
 
-    /* Convert to nanoseconds (30-day months, 365-day years) */
-    uint64_t timestamp_in_nanoseconds =
-        ((uint64_t) year * 365 * 24 * 3600 + (uint64_t) month * 30 * 24 * 3600 +
-         (uint64_t) day * 24 * 3600 + (uint64_t) hour * 3600 + (uint64_t) minute * 60 +
-         (uint64_t) second) *
-            1000000000ULL +
-        (uint64_t) milliseconds * 1000000ULL;
-
-    return timestamp_in_nanoseconds;
+    if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 ||
+        second > 59)
+        return 0;
+    /* Approximate calendar relative to 1970-01-01. Scale only after
+     * checking that the complete millisecond count fits in nanoseconds. */
+    uint64_t days = (year - 1970) * 365 + (month - 1) * 30 + day - 1;
+    uint64_t ms = (((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + milliseconds;
+    return ms <= UINT64_MAX / 1000000 ? ms * 1000000 : 0;
 }
 
 /* Parse a decimal price string with an optional leading '-' to fixed point

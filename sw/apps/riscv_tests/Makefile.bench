@@ -19,8 +19,10 @@ CC      = $(RISCV_PREFIX)gcc
 OBJCOPY = $(RISCV_PREFIX)objcopy
 OBJDUMP = $(RISCV_PREFIX)objdump
 
-# Benchmark source directory
+# The upstream checkout is read-only. Stage just the driver that needs a
+# different warmup or verdict. Keep its kernels and other source files intact.
 BENCH_DIR = riscv-tests/benchmarks
+ADAPTER_DIR = sim_build/bench
 
 # Startup calls _init(cid=0, nc=1) without setting up TLS. -D__thread= makes
 # barrier()'s thread sense ordinary static storage, sufficient for one hart.
@@ -73,8 +75,24 @@ LIB_OBJ = frostlib_string.o frostlib_memory.o frostlib_stdlib.o frostlib_ctype.o
 BENCH_C_SRC = $(wildcard $(BENCH_DIR)/$(BENCH)/*.c)
 BENCH_S_SRC = $(wildcard $(BENCH_DIR)/$(BENCH)/*.S)
 
+ifneq ($(filter dhrystone median mm multiply qsort rsort spmv vvadd,$(BENCH)),)
+DRIVER = $(if $(filter rsort,$(BENCH)),rsort.c,$(BENCH)_main.c)
+UPSTREAM = $(BENCH_DIR)/$(BENCH)/$(DRIVER)
+ADAPTED = $(ADAPTER_DIR)/$(DRIVER)
+BENCH_C_SRC := $(filter-out $(UPSTREAM),$(BENCH_C_SRC)) $(ADAPTED)
+endif
+
 # Build targets
 all: $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(DDR_VERILOG_HEX_FILE) $(DISASSEMBLY_FILE)
+
+ifdef ADAPTED
+# The suite cleans shared images with the ISA Makefile. Always regenerate
+# the driver, including any dataset or reference constants it incorporates.
+.PHONY: $(ADAPTED)
+$(ADAPTED): $(UPSTREAM) bench/adapt.py
+	mkdir -p $(ADAPTER_DIR)
+	python3 bench/adapt.py $< $@
+endif
 
 frostlib_%.o: $(LIB_DIR)/src/%.c
 	$(CC) $(CFLAGS) -I$(LIB_DIR)/include -c $< -o $@
@@ -118,6 +136,7 @@ $(DISASSEMBLY_FILE): $(EXECUTABLE_ELF_FILE)
 	$(OBJDUMP) -d $< > $@
 
 clean:
+	rm -f $(ADAPTER_DIR)/*.c
 	rm -f $(EXECUTABLE_ELF_FILE) $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(DDR_VERILOG_HEX_FILE) $(RAW_BINARY_FILE) $(DISASSEMBLY_FILE) $(LIB_OBJ)
 
 .PHONY: all clean

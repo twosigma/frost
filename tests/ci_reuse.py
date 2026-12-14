@@ -101,6 +101,12 @@ FORMAL_HELPERS = (
     "tests/formal_model.cc",
     "tests/formal_predicates.py",
 )
+# Target-specific validators called by the formal runner before accepting a pass.
+FORMAL_MODEL_CHECKS = {
+    "rs_int_equiv": ("tests/rs_int_equiv_check.py",),
+    "dmmu_ppn_equiv": ("tests/dmmu_ppn_equiv_check.py",),
+    "l0_store_boundary_twin": ("tests/l0_store_boundary.py",),
+}
 # Files pytest reads for its configuration and hooks when it runs tests/*.py,
 # besides pyproject.toml; each enters keys as present or absent.
 PYTEST_CONFIGURATION = tuple(
@@ -222,7 +228,7 @@ class ModuleSource:
         namespace = {"__builtins__": builtins, **(constructors or {})}
         try:
             code = compile(ast.Expression(node.value), str(self.path), "eval")
-            return eval(code, namespace)  # noqa: S307
+            return eval(code, namespace)
         except Exception as error:
             raise ReuseKeyError(f"{self.path.name}: {name} is not a literal") from error
 
@@ -290,8 +296,8 @@ def formal_task_key(
     The key holds the .sby text (with its [files] lines in sorted order),
     the path and content of every [files] entry, and the task's declared
     define inputs. An entry must be one path to a regular file inside the
-    repository. Witness replays and projection checks also key their helpers
-    and any production sources read outside the SBY file list.
+    repository. Model checks, witness replays and projection checks also key
+    their helpers and any production sources read outside the SBY file list.
     """
     if not tools_id:
         raise ReuseKeyError("no tool image identity given")
@@ -355,7 +361,7 @@ def formal_task_key(
         )
     sections["files"] = sorted(entries)
     helpers: dict[str, str] = {}
-    for helper in FORMAL_HELPERS:
+    for helper in (*FORMAL_HELPERS, *FORMAL_MODEL_CHECKS.get(task.target, ())):
         helper_digest = cache.digest(root / helper)
         if helper_digest is None:
             raise ReuseKeyError(f"missing formal helper: {helper}")

@@ -105,8 +105,8 @@ static inline __attribute__((always_inline)) void enable_interrupts(void)
  */
 static inline __attribute__((always_inline)) unsigned long disable_interrupts(void)
 {
-    unsigned long prev = csr_read(mstatus);
-    csr_clear(mstatus, MSTATUS_MIE);
+    unsigned long prev;
+    __asm__ volatile("csrrci %0, mstatus, 8" : "=r"(prev) : : "memory");
     return prev;
 }
 
@@ -117,6 +117,8 @@ static inline __attribute__((always_inline)) void restore_interrupts(unsigned lo
 {
     if (mstatus_val & MSTATUS_MIE) {
         csr_set(mstatus, MSTATUS_MIE);
+    } else {
+        csr_clear(mstatus, MSTATUS_MIE);
     }
 }
 

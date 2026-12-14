@@ -400,4 +400,10 @@ add -output f_level 32
 connect -nomap -nounset -set f_level[31:0] \entry_level
 add -output f_install 1
 connect -nomap -nounset -set f_install[0:0] \dtlb_install_valid
+# Original S1 DTLB winner, S1 cache hits and each way's PBMT (above RWXUD).
+add -output f_leaf 22
+connect -nomap -nounset -set f_leaf[15:0] \u_dtlb.lowest_match[15:0]
+connect -nomap -nounset -set f_leaf[17:16] \s1c_way_hit
+connect -nomap -nounset -set f_leaf[19:18] \s1c_rd0[6:5]
+connect -nomap -nounset -set f_leaf[21:20] \s1c_rd1[6:5]
 cd ..
