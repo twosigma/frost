@@ -240,6 +240,13 @@ FEFUZZ_SEEDS = (1, 4, 7, 11, 13, 19, 22, 23)
 
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
+    "riscv_isa_image": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        description="Run a prebuilt riscv-tests image from the simulation directory",
+        nic_mac_clocks=False,
+        include_in_pytest=False,
+    ),
     **{
         f"fefuzz_{seed}": CocotbRunConfig(
             python_test_module="cocotb_tests.test_real_program",

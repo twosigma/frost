@@ -24,6 +24,7 @@ before each invocation:
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ui/add
+    ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64si/dirty --mem-config ddr --env p
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --benchmarks median qsort
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all-benchmarks
     ./scripts/frost.py run pytest tests/test_riscv_tests.py -v -m slow
@@ -116,12 +117,6 @@ ISA_SKIP_TESTS: dict[str, set[str]] = {
         "breakpoint",  # Requires debug trigger module
         "pmpaddr",  # PMP not implemented on FROST
     },
-    "rv64si": {
-        # Expects the hardware to set the PTE A/D bits; FROST is Svade (A=0 /
-        # D=0 trap and software sets them), so the test's D-bit check cannot
-        # pass.
-        "dirty",
-    },
 }
 
 # Virtual-environment exclusions. Values must be sets, including empty ones.
@@ -143,6 +138,8 @@ ISA_SKIP_TESTS_BRAM: dict[str, set[str]] = {
         # The walker's line port reaches only cached DDR. Low-BRAM page
         # tables are rejected; the ddr tier places the whole image in DDR.
         "icache-alias",
+        # dirty.S maps physical DRAM_BASE (0x80000000) through a superpage.
+        "dirty",
     },
 }
 
@@ -388,9 +385,12 @@ def run_single_isa_test(
 
     # The virtual environment demand-pages every user page through the
     # supervisor kernel (fault, copy, retry), so it needs more cycles.
+    max_cycles = "20000000" if env == "v" else "10000000"
+    if (suite, test_name, mem_config, env) == ("rv64si", "dirty", "ddr", "p"):
+        max_cycles = "10000"
     result = run_simulation(
         simulator,
-        max_cycles="20000000" if env == "v" else "10000000",
+        max_cycles=max_cycles,
         coverage_label=f"riscv_tests_{suite}_{env}_{test_name}",
     )
     if result is None:

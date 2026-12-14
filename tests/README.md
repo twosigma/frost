@@ -1421,14 +1421,19 @@ no kernel and each test in the mode its RVTEST macro selects (user mode for
 supervisor in `sw/apps/riscv_tests/env_v/`. The virtual environment needs DDR,
 and it sets page-table A and D bits from page faults (Svade).
 
-`ISA_SKIP_TESTS` leaves out tests for behavior FROST does not implement:
-debug triggers (`breakpoint`), PMP (`pmpaddr`), and hardware A/D updates
-(`dirty`). In BRAM, `ISA_SKIP_TESTS_BRAM` also leaves out `fence_i` and
-`icache-alias`, which need DDR for instruction storage or page tables, and
-`ma_data`: misaligned accesses are performed in hardware only in cached DDR,
-and low BRAM raises the address-misaligned exception. In DDR, `ma_data` runs
-in both environments; under `--env v` its accesses cross demand-paged Sv39
-pages.
+`ISA_SKIP_TESTS` leaves out `breakpoint`, which needs debug triggers, and
+`pmpaddr`, which needs PMP. In BRAM, `ISA_SKIP_TESTS_BRAM` also leaves out
+`fence_i`, `icache-alias`, and `dirty`, which need DDR for instruction storage
+or page tables. It leaves out `ma_data` because low BRAM raises the
+address-misaligned exception. In DDR, `ma_data` runs in both environments.
+Under `--env v` its accesses cross demand-paged Sv39 pages.
+
+The DDR physical suite includes `rv64si/dirty`. The image links at the
+pinned test's `DRAM_BASE` of `0x80000000`. The harness requires the store
+faults with SUM clear, with D clear, and with the malformed superpage. The
+pinned handler sets D in software, executes `SFENCE.VMA`, and retries the
+second store before testing the malformed superpage. To run it individually,
+use `--test rv64si/dirty --mem-config ddr --env p`.
 
 The `vec_order_test_v128`, `vec_order_test_v256`, and `vec_order_test_v512`
 programs check vector stores before instruction fetch, page walks, and the
