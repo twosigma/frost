@@ -66,6 +66,7 @@ sys.path.insert(0, str(SCRIPT_DIR / "common"))
 sys.path.insert(0, str(SCRIPT_DIR / "load_software"))
 sys.path.insert(0, str(REPO_DEFAULT / "sw" / "apps"))
 sys.path.insert(0, str(REPO_DEFAULT / "linux"))
+sys.path.insert(0, str(REPO_DEFAULT))
 from ddr_ecc.ddr_ecc_status import ECC_WINDOW_DESIGNS  # noqa: E402
 from debian_kernel import (  # noqa: E402
     INITRAMFS_COUNTER_TOKEN,
@@ -93,10 +94,12 @@ from load_software import (  # noqa: E402
     valid_apps_for_board,
 )
 from software_registry import COREMARK_PRO_APP_NAMES  # noqa: E402
+from sw.apps.coremark_report import parse_coremark_reports  # noqa: E402
 from sweep_coremark_pro import (  # noqa: E402
     LOAD_COMPLETE_SENTINEL,
     configure_serial,
     drain,
+    finish_loader,
     read_available,
     serial_holders,
 )
@@ -380,8 +383,11 @@ LINUX_COUNTER_FAIL_RE = re.compile(
 # reload with the daily default.
 # Hardware error counts must stay zero. The self-test accounts for 64 scrubbed
 # lines and one skipped MMIO request on the pinned kernel's 4 KiB pages.
+# Collect both raw poll counts. The counter stops at its maximum even while
+# the reader remains active.
 # Digits after ``active=`` distinguish output from the echoed command.
 LINUX_MEMERR_TOKEN = "FROST_MEMERR"
+LINUX_MEMERR_POLL_MAX = (1 << 32) - 1
 # The batch and time limits stretch an accelerated pass over the X3's 1 GiB to
 # about 80 s.
 LINUX_MEMERR_PATROL_WAITS = 150
@@ -487,7 +493,7 @@ DEFAULT_LINUX_TIMEOUT = 1200.0
 
 # The FROST CoreMark port prints "Total 64-bit ticks : N" and the score formula
 # iterations * CPU clock / ticks, which coremark_judge applies.
-COREMARK_TICKS_RE = re.compile(r"Total 64-bit ticks : (\d+)")
+COREMARK_TICKS_RE = re.compile(r"Total 64-bit ticks : ([0-9]{1,20})")
 
 
 def check_score(
@@ -500,14 +506,16 @@ def check_score(
 ) -> tuple[bool, str]:
     """Judge a measured score against BASELINE_SCORES[board][key].
 
-    Returns (ok, note). A clock-override image or a missing (None) baseline
-    reports the measured value and passes; a recorded baseline fails the check
-    when the measured score is more than tolerance_pct percent below it.
+    Returns (ok, note). At the rated frequency, fail a score more than
+    tolerance_pct percent below a recorded baseline. Report the measured
+    value without comparison at other frequencies or with no baseline.
     """
-    if board_clock_freq(board, vector=vector)[1]:
+    effective, _ = board_clock_freq(board, vector=vector)
+    rated, _ = board_clock_freq(board, {}, vector=vector)
+    if effective != rated:
         return True, (
-            f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override; "
-            "baseline check skipped for a divided-clock image"
+            f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override "
+            f"of {effective} Hz, baseline check skipped outside the rated frequency"
         )
     baseline = BASELINE_SCORES.get(board, {}).get(key)
     if baseline is None:
@@ -675,23 +683,36 @@ def build_stage(
         )
 
     if app == "coremark":
-        board_config = BOARD_CONFIG[board]
+        seed_set = os.environ.get("COREMARK_SEED_SET", "performance")
 
         def coremark_judge(serial_buf: str) -> tuple[bool, str]:
-            """Apply the marker rule, then gate on the 64-bit-tick score."""
+            """Validate the selected data set and time before scoring performance."""
             ok, note = marker_verdict(serial_buf)
             if not ok:
                 return False, note
-            ticks_match = COREMARK_TICKS_RE.search(serial_buf)
-            if not ticks_match:
-                return False, (
-                    "<<PASS>> but 'Total 64-bit ticks' missing from the capture"
+            try:
+                (report,) = parse_coremark_reports(serial_buf, seed_set=seed_set)
+                clock_hz, _ = board_clock_freq(board, vector=vector)
+            except ValueError as error:
+                return False, str(error)
+            tick_lines = [
+                line
+                for line in re.split(r"[\r\n]", serial_buf)
+                if line.lstrip().startswith("Total 64-bit ticks")
+                or "Total 64-bit ticks :" in line
+            ]
+            if len(tick_lines) != 1 or not COREMARK_TICKS_RE.fullmatch(tick_lines[0]):
+                return False, "Expected one complete positive 64-bit tick count"
+            if report.clock_hz != clock_hz:
+                return (
+                    False,
+                    f"CoreMark image assumes {report.clock_hz} Hz, expected {clock_hz} Hz",
                 )
-            score = (
-                board_config["coremark_iterations"]
-                * board_clock_freq(board, vector=vector)[0]
-                / int(ticks_match.group(1))
-            )
+            if report.ticks < 10 * clock_hz:
+                return False, "CoreMark must execute for at least 10 seconds"
+            if report.seed_set == "validation":
+                return True, "CoreMark validation data set passed"
+            score = report.iterations * clock_hz / report.ticks
             return check_score(board, "coremark", score, tolerance_pct, vector=vector)
 
         return UartStage(
@@ -1236,7 +1257,9 @@ def memerr_problems(
     if has_ecc_reader:
         if values["active"] != 1:
             problems.append("the ECC reader is not active")
-        if values["polls_after"] <= values["polls_before"]:
+        if values["polls_after"] == LINUX_MEMERR_POLL_MAX:
+            problems.append("ECC poll counter saturated, reader liveness unknown")
+        elif values["polls_after"] <= values["polls_before"]:
             problems.append(
                 f"ECC polls did not advance ({values['polls_before']} then "
                 f"{values['polls_after']})"
@@ -3582,7 +3605,8 @@ def run_uart_stage(
 
     A raw nonblocking loader fd avoids buffering the load sentinel. UART output
     before ``FROST_LOAD_COMPLETE`` belongs to the previous program and is
-    discarded. ``loader_env`` is added to this process's environment for the
+    discarded. The loader must exit zero before the stage deadline.
+    ``loader_env`` is added to this process's environment for the
     loader, which is how the Linux stage names the NFS root it packs.
     """
     drain(serial_fd)
@@ -3672,7 +3696,7 @@ def run_uart_stage(
                 stimuli_sent += 1
 
         if not loader_done and proc.poll() is not None:
-            loader_done = True
+            loader_done = time.monotonic() < deadline
             if loader_fd is not None:
                 while True:
                     data = read_available(loader_fd)
@@ -3681,14 +3705,8 @@ def run_uart_stage(
                     consume_loader(data.decode("utf-8", errors="replace"))
                 if loader_line_buf:
                     consume_loader("\n")
-            if proc.returncode != 0:
-                return {
-                    "stage": stage.app,
-                    "status": "LOAD_FAIL",
-                    "elapsed": time.monotonic() - start,
-                    "note": f"load_software.py exited {proc.returncode}",
-                    "loader_tail": list(loader_tail),
-                }
+            if not loader_done or proc.returncode != 0:
+                break
 
         # Require loader completion and the sentinel before judging the new image.
         if (
@@ -3716,25 +3734,21 @@ def run_uart_stage(
                     serial_buf += post_failure_output
             break
 
-    killed_loader = False
-    if not loader_done and proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        killed_loader = True
-
+    loader_failure = finish_loader(proc, loader_done)
     elapsed = time.monotonic() - start
-    if not program_started:
+    if loader_failure:
+        status = loader_failure
+        note = (
+            f"load_software.py exited {proc.returncode}"
+            if loader_failure == "LOAD_FAIL"
+            else f"loader did not finish within {timeout_s:.0f}s"
+        )
+    elif not program_started:
         status = "TIMEOUT"
         note = f"loader never reached {LOAD_COMPLETE_SENTINEL} within {timeout_s:.0f}s"
     elif success_ready() or stage.failure_done(serial_buf):
         ok, note = stage.judge(serial_buf)
         status = "PASS" if ok else "FAIL"
-        if killed_loader:
-            note = (note + "; " if note else "") + "loader hung and was killed"
     else:
         status = "TIMEOUT"
         note = f"no terminal UART output within {timeout_s:.0f}s"
@@ -3744,6 +3758,7 @@ def run_uart_stage(
         "status": status,
         "elapsed": elapsed,
         "note": note,
+        "loader_exit": proc.returncode,
         "loader_tail": list(loader_tail),
     }
     if post_failure_output is not None:
@@ -3780,7 +3795,7 @@ def run_sweep_stage(
         str(timeout_s),
     ]
     for extra in loader_extra:
-        cmd.extend(["--loader-extra", extra])
+        cmd.append(f"--loader-extra={extra}")
     start = time.monotonic()
     proc = subprocess.Popen(
         cmd,
@@ -4025,7 +4040,7 @@ def _main() -> int:
         metavar="PCT",
         help=(
             "Allowed percent drop below a recorded baseline score before the "
-            f"stage fails (default: {DEFAULT_SCORE_TOLERANCE_PCT:g}%%)"
+            f"stage fails (0 <= PCT < 100, default: {DEFAULT_SCORE_TOLERANCE_PCT:g}%%)"
         ),
     )
     parser.add_argument(
@@ -4083,6 +4098,8 @@ def _main() -> int:
         ),
     )
     args = parser.parse_args()
+    if not 0 <= args.score_tolerance < 100:
+        parser.error("--score-tolerance must be finite and in the range 0 <= PCT < 100")
 
     board = args.board
     target = args.target if args.target else DEFAULT_TARGETS[board]
@@ -4096,11 +4113,9 @@ def _main() -> int:
 
     if board == "x3" and args.vector is False:
         parser.error("--no-vector is only supported for vcu118")
-    if args.vector is not None and _loader_extra_has_option(
-        args.loader_extra, ("--vector", "--no-vector")
-    ):
+    if _loader_extra_has_option(args.loader_extra, ("--vector", "--no-vector")):
         parser.error(
-            "--vector/--no-vector cannot also be passed through --loader-extra"
+            "pass --vector/--no-vector directly so the loader and judge use the same clock"
         )
     vcu118_vector = board == "vcu118" and bool(args.vector)
 
@@ -4369,8 +4384,9 @@ def _main() -> int:
     name_width = max(len(r["stage"]) for r in results) if results else 12
     for r in results:
         note = f"  {r['note']}" if r["note"] else ""
+        loader = f" loader_exit={r['loader_exit']}" if "loader_exit" in r else ""
         print(
-            f"  {r['stage']:<{name_width}} {r['status']:>9} {r['elapsed']:>8.1f}s{note}"
+            f"  {r['stage']:<{name_width}} {r['status']:>9} {r['elapsed']:>8.1f}s{loader}{note}"
         )
     if skipped:
         print(f"  skipped after failure: {', '.join(skipped)}")
