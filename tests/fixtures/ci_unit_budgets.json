@@ -312,6 +312,7 @@
     "platform_ext_ddr_reset": 509,
     "platform_ext_ddr_reset_link": 505,
     "ptw_errors": 16,
+    "ptw_leaf_change": 625,
     "ptw_walk_cache": 17,
     "register_alias_table": 17,
     "reorder_buffer": 37,
@@ -655,7 +656,7 @@
   "shard_planned_seconds": {
     "Unit Tests A": 9792,
     "Unit Tests B": 9749,
-    "Unit Tests C": 8962,
+    "Unit Tests C": 9665,
     "Unit Tests D": 4710,
     "Unit Tests E": 8036
   },

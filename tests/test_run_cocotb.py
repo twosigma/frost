@@ -6719,6 +6719,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Overlapping IF refills, fence drain, killed fetches and early PTW errors",
         verilator_extra_args=("--assert",),
     ),
+    "ptw_leaf_change": CocotbRunConfig(
+        python_test_module="cocotb_tests.mmu.test_ptw_leaf_change",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Sv39 leaf replacement and targeted SFENCE.VMA during wrong-path "
+            "data and crossing instruction walks"
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "ptw_errors": CocotbRunConfig(
         python_test_module="cocotb_tests.mmu.test_ptw_errors",
         hdl_toplevel_module="ptw",
@@ -8314,6 +8330,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
+        "ptw_leaf_change",
     }
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter

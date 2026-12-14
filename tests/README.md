@@ -1040,6 +1040,13 @@ permissions, atomic-access faults and superpage offsets.
 Warm-buffer checks cover one-cycle load/store/SC/LR/AMO routing, successive
 tags and payloads, LQ look-ahead, permission changes, invalidation and remapping.
 A partial flush overlaps a killed S1 resolution with an older bypass.
+`ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
+Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
+invalidated by a targeted `sfence.vma va, asid` before an architectural
+reload. It sweeps memory-controller and PTW response latency so old acceptance
+and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
+superpages, and page-crossing instruction fetches whose second page changes,
+while plain branch recovery with no mapping change retains its clean fill.
 
 #### Random power-up state
 
@@ -3993,12 +4000,13 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 441 benches, with 229 in A, 194 in B, 13 in C, two in D
+The five jobs run 442 benches, with 229 in A, 194 in B, 14 in C, two in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
-the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases
-and `directed_traps`. D and E split the four VLEN 256 and 512 vector FP
-executor benches, and E also runs `perf_vector_and_store_accounting`.
+`ptw_leaf_change`, the four `platform_*_reset*` cases, the three
+`coherence_stale_line*` cases and `directed_traps`. D and E split the four VLEN
+256 and 512 vector FP executor benches, and E also runs
+`perf_vector_and_store_accounting`.
 The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -4014,7 +4022,8 @@ allowance of 60 seconds, pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The shared-link wrapper uses the 144-second
 split-RS wrapper allowance. The six-entry FP station uses the 24-second
-reservation station allowance.
+reservation station allowance. `ptw_leaf_change` uses a provisional 625-second
+allowance pending hosted measurements.
 The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also
