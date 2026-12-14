@@ -1030,6 +1030,20 @@ module vec_vmu_ctx_formal #(
   assign lc_resp_data = f_resp_data;
 `endif
 
+`ifdef VEC_VMU_OVERWRITE_PROGRAM
+  // Longer replay for the same aligned v8 goal. Issue two loads and a
+  // store to a different page, returning each request as soon as it is
+  // outstanding. Do not constrain the initial cell, response or store data.
+  always_comb begin
+    assume (f_store_in == 3'b100 && (&f_span_in) && f_page_in == 3'b100);
+    assume (f_vd_in == '0 && f_shape_in == '0 && f_off_in == '0 && (&f_mask_in));
+    assume (f_wk_in == 1 && f_ws_in == 2 && f_ws_en_in && f_wv_in == '0);
+    assume (f_present && f_req_ready && f_resp_valid);
+    assume (f_port_req == '0 && f_port_read == '0);
+    if (|f_out_q) assume (f_resp_slot < 6 && f_out_q[f_resp_slot]);
+  end
+`endif
+
 `ifdef VEC_VMU_DATA_WITNESS
   // Keep the safety inputs, including arbitrary competing readers and data.
   // Watch the last writer of the actual byte, not just a command's register.

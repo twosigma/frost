@@ -43,6 +43,14 @@ no-intervening-writer contract intact. Use `overwrite_cover` at depth 16 and
 pair `overwrite_long_cover` with `route_long_bmc` at depth 24. The longer
 cover asks for three full, aligned v8 spans and byte zero to reduce the
 search. Its safety companion keeps the full range of routing inputs.
+The separate `overwrite_program_cover` and `overwrite_program_bmc` replay
+the same v8 goal for 36 cycles with eager service, a different store page
+and no competing readers. They leave the initial byte and response data
+free and keep all 36 route checks. They test this one schedule only.
+
+For `fp_owners`, `owner_cover` checks all five conflict and recovery goals.
+`fixed_inputs_cover` isolates the four direct exclusions from the computed
+tail mask. `gather_cover` checks for service beside an FP write.
 
 `LOCAL_FORMAL_TARGETS` in [the runner](../../tests/test_run_formal.py) lists
 the local files and tasks. They share the runner's define checks and artifact

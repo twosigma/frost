@@ -3671,13 +3671,15 @@ LOCAL_FORMAL_TARGETS = [
             "overwrite_cover",
             "overwrite_long_cover",
             "route_long_bmc",
+            "overwrite_program_cover",
+            "overwrite_program_bmc",
             "error_wait_cover",
         ),
     ),
     FormalTarget(
         "diagnostics/fp_owners.sby",
         "Queued FP and memory overlap with a second segment, mask, head or error",
-        tasks=("owner_cover", "gather_cover"),
+        tasks=("owner_cover", "fixed_inputs_cover", "gather_cover"),
     ),
     FormalTarget(
         "diagnostics/array_lane.sby",
@@ -3710,6 +3712,15 @@ SBY_TASKS = [
     ("denied_cover", "A denied VMU read followed by service."),
     ("overwrite_cover", "Two loads to the watched byte followed by a dependent store."),
     ("route_long_bmc", "All route checks at the extended overwrite search depth."),
+    (
+        "overwrite_program_cover",
+        "Two aligned loads and a store with eager service and free data.",
+    ),
+    ("overwrite_program_bmc", "All route checks for the aligned overwrite program."),
+    (
+        "fixed_inputs_cover",
+        "Mask, head access, flush or error with the queue bindings.",
+    ),
     (
         "overwrite_long_cover",
         "Search past the route bound for a dependent store after two loads.",

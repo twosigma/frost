@@ -1,5 +1,6 @@
 [tasks]
 owner_cover
+fixed_inputs_cover
 gather_cover
 
 [options]
@@ -25,6 +26,9 @@ select -assert-count 6 t:$check r:FLAVOR=cover %i
 # Keep the promoted store separate from the probes for excluded clients.
 owner_cover: chformal -cover -remove c:*c_witness_gather
 owner_cover: select -assert-count 5 t:$check r:FLAVOR=cover %i
+# Isolate direct exclusions from the tail mask, which is computed in RTL.
+fixed_inputs_cover: chformal -cover -remove c:*c_witness_gather c:*c_witness_tail
+fixed_inputs_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 gather_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_gather %d
 gather_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
 
