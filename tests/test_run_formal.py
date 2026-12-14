@@ -3904,8 +3904,9 @@ FORMAL_TARGETS = [
         "rvy_csr_caps.sby",
         "RVY capability CSRs stay well formed from reset, an odd write to mepc, "
         "sepc or dpc clears the capability tag, the trap vectors hold no sealed or "
-        "unrepresentable capability, and the debug root reads the Infinite capability",
-        tasks=("bmc", "cover"),
+        "unrepresentable capability, and the debug root reads the Infinite capability; "
+        "with Zyhybrid, in Integer Pointer Mode the widened CSRs are accessed at XLEN",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
     ),
     FormalTarget(
         "rvy_pcc.sby",

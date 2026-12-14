@@ -52,6 +52,24 @@
  * Debug Mode entry writes it to dpc, with the address set to the saved pc by
  * the address-set rule.
  *
+ * Zyhybrid. In Integer Pointer Mode (which a clear Y enable implies) the
+ * CSRs RVY widens (the code-pointer and scratch CSRs) are accessed at XLEN:
+ * a read gives the address with zero metadata and no tag, and every write,
+ * CSRRW included, sets the address by the address-set rule, an odd mepc,
+ * sepc or dpc address included (the Sail's handle_csr_op and
+ * xepc_xlen_write_is_integer). The CSRs RVY adds (the thread identifiers
+ * and the debug root) stay capabilities, and so does ddata, the debug
+ * module's data registers, which is not an architectural CSR: abstract
+ * commands move a whole capability through it in either mode, and Debug
+ * Mode runs in Integer Pointer Mode. dpc, dscratch0 and dscratch1 also
+ * stay capabilities in both modes, read and written whole. This departs
+ * deliberately from the Sail's rule, which widens them like the other
+ * code-pointer and scratch CSRs: they are reachable only in Debug Mode,
+ * which runs in Integer Pointer Mode until Debug Mode takes its mode from
+ * the debug root, so the Sail's rule would leave a debugger no way to read
+ * or restore the capability state it must preserve. The mode changes only
+ * at a flush, so it is the same at the head and at commit.
+ *
  * The write arms and their priority are those of csr_file's address
  * registers: i_storage_csr_write and i_debug_csr_write are its write
  * strobes, which it raises for every committing CSR instruction, and
@@ -132,6 +150,11 @@ module rvy_csr_caps #(
     output logic [riscv_pkg::YPccW-1:0] o_mepc_cap,
     output logic [riscv_pkg::YPccW-1:0] o_sepc_cap,
     output logic [riscv_pkg::YPccW-1:0] o_dpc_cap
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode.
+    ,
+    input logic i_int_mode
+`endif
 );
 
   // The largest interrupt cause trap_unit takes: the Sscofpmf local counter
@@ -283,7 +306,13 @@ module rvy_csr_caps #(
         ({XLEN{s0_hot[KDscratch1]}} & i_dscratch1) | ({XLEN{s0_hot[KMtidc]}} & mtidc_q) |
         ({XLEN{s0_hot[KStidc]}} & stidc_q) | ({XLEN{s0_hot[KUtidc]}} & utidc_q);
 
+`ifdef FROST_RVY_HYBRID
+    c1_ylen = (s0_op == riscv_pkg::CSR_RW) &&
+        (!i_int_mode || s0_hot[KMtidc] || s0_hot[KStidc] || s0_hot[KUtidc] ||
+         s0_hot[KDpc] || s0_hot[KDscratch0] || s0_hot[KDscratch1]);
+`else
     c1_ylen = (s0_op == riscv_pkg::CSR_RW);
+`endif
     c1_vector = s0_hot[KMtvec] || s0_hot[KStvec];
     c1_epc = s0_hot[KMepc] || s0_hot[KSepc] || s0_hot[KDpc];
     c1_code = c1_vector || c1_epc;
@@ -318,7 +347,11 @@ module rvy_csr_caps #(
     s1_top <= c1_top;
     s1_rep_pre <= rep_pre(c1_from, c1_cap.drv);
     s1_vector <= c1_vector;
+`ifdef FROST_RVY_HYBRID
+    s1_odd <= c1_epc && c1_rmw[0] && (!i_int_mode || s0_hot[KDpc]);
+`else
     s1_odd <= c1_epc && c1_rmw[0];
+`endif
     // For CSRRW, to is the written address with the class's WARL bit
     // cleared, so it differs from from exactly for an odd mepc/sepc/dpc.
     s1_whole <= c1_ylen && !c1_vector && !(c1_epc && s0_yval.addr[0]);
@@ -457,6 +490,14 @@ module rvy_csr_caps #(
         riscv_pkg::CsrDdata: read_cap = ddata_cap;
         default: ;
       endcase
+`ifdef FROST_RVY_HYBRID
+      if (i_int_mode && (i_csr_address != riscv_pkg::CsrMtidc) &&
+          (i_csr_address != riscv_pkg::CsrStidc) && (i_csr_address != riscv_pkg::CsrUtidc) &&
+          (i_csr_address != riscv_pkg::CsrDrootc) && (i_csr_address != riscv_pkg::CsrDdata) &&
+          (i_csr_address != riscv_pkg::CsrDpc) && (i_csr_address != riscv_pkg::CsrDscratch0) &&
+          (i_csr_address != riscv_pkg::CsrDscratch1))
+        read_cap = riscv_pkg::YPccNull;
+`endif
     end
   end
   assign o_csr_read_value = riscv_pkg::ValW'({
@@ -496,11 +537,18 @@ module rvy_csr_caps #(
   // a write in cycle t follows the same CSR instruction at the head in t - 2
   // and a cycle t - 1 that changes no CSR state, and none happens in the two
   // cycles after reset.
+  // Integer Pointer Mode (Zyhybrid only).
+  logic f_int;
+`ifdef FROST_RVY_HYBRID
+  assign f_int = i_int_mode;
+`else
+  assign f_int = 1'b0;
+`endif
   logic [1:0] f_since_rst;
   logic [11:0] f_head_addr_q1, f_head_addr_q2;
   logic [2:0] f_head_op_q1, f_head_op_q2;
   logic [riscv_pkg::ValW-1:0] f_head_yval_q1, f_head_yval_q2;
-  logic f_event_q1, f_ta_q1;
+  logic f_event_q1, f_ta_q1, f_int_q1, f_int_q2;
   logic [9*XLEN-1:0] f_addrs, f_addrs_q1;
   assign f_addrs = {
     i_mtvec, i_stvec, i_mepc, i_sepc, i_dpc, i_mscratch, i_sscratch, i_dscratch0, i_dscratch1
@@ -516,6 +564,8 @@ module rvy_csr_caps #(
     f_event_q1 <= i_storage_csr_write || i_debug_csr_write || i_trap_save_m || i_trap_save_s ||
         i_trap_enter_d;
     f_ta_q1 <= i_fetch_translation_active;
+    f_int_q1 <= f_int;
+    f_int_q2 <= f_int_q1;
     f_addrs_q1 <= f_addrs;
   end
   always_comb begin
@@ -527,6 +577,8 @@ module rvy_csr_caps #(
       assume (!f_event_q1);
       assume (f_ta_q1 == i_fetch_translation_active);
       assume (f_addrs_q1 == f_addrs);
+      // The pointer mode changes only at a flush, never under a CSR.
+      assume ((f_int_q1 == f_int) && (f_int_q2 == f_int));
     end
   end
 
@@ -538,7 +590,11 @@ module rvy_csr_caps #(
   logic [XLEN-1:0] f_mtvec_next, f_stvec_next, f_mepc_new, f_sepc_new;
   logic [XLEN-1:0] f_dpc_new;
   assign wr_yval = riscv_pkg::yval_t'(i_csr_write_yval);
-  assign ylen_write = (i_csr_op == riscv_pkg::CSR_RW);
+  assign ylen_write = (i_csr_op == riscv_pkg::CSR_RW) &&
+      (!f_int || (i_csr_address == riscv_pkg::CsrMtidc) ||
+       (i_csr_address == riscv_pkg::CsrStidc) || (i_csr_address == riscv_pkg::CsrUtidc) ||
+       (i_csr_address == riscv_pkg::CsrDpc) || (i_csr_address == riscv_pkg::CsrDscratch0) ||
+       (i_csr_address == riscv_pkg::CsrDscratch1));
   always_comb begin
     unique case (i_csr_op[1:0])
       2'b01: begin
@@ -624,16 +680,36 @@ module rvy_csr_caps #(
     end
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
       // An odd write to mepc, sepc or dpc clears the capability tag, in both
-      // forms of the write.
-      if ($past(f_wr_s && (i_csr_address == riscv_pkg::CsrMepc) &&
+      // forms of the write, in Capability Pointer Mode (for dpc, in both
+      // modes).
+      if ($past(f_wr_s && !f_int && (i_csr_address == riscv_pkg::CsrMepc) &&
                 (ylen_write ? wr_yval.addr[0] : f_mepc_new[0])))
         p_mepc_odd_untagged : assert (!mepc_cap_q.ctag);
-      if ($past(f_wr_s && (i_csr_address == riscv_pkg::CsrSepc) &&
+      if ($past(f_wr_s && !f_int && (i_csr_address == riscv_pkg::CsrSepc) &&
                 (ylen_write ? wr_yval.addr[0] : f_sepc_new[0])))
         p_sepc_odd_untagged : assert (!sepc_cap_q.ctag);
       if ($past(f_wr_d && (i_csr_address == riscv_pkg::CsrDpc) &&
                 (ylen_write ? wr_yval.addr[0] : f_dpc_new[0])))
         p_dpc_odd_untagged : assert (!dpc_cap_q.ctag);
+`ifdef FROST_RVY_HYBRID
+      // In Integer Pointer Mode a write to a widened CSR keeps its metadata
+      // (it sets the address only), so it never adds a tag; one to mepc
+      // keeps the tag of a capability whose bounds take the new address.
+      if ($past(f_wr_s && f_int && (i_csr_address == riscv_pkg::CsrMepc)))
+        p_int_mepc_address_only :
+        assert ((mepc_cap_q.meta == $past(mepc_cap_q.meta)) &&
+                (!mepc_cap_q.ctag || $past(mepc_cap_q.ctag)));
+      if ($past(f_wr_s && f_int && (i_csr_address == riscv_pkg::CsrMscratch)))
+        p_int_mscratch_address_only :
+        assert ((mscratch_cap_q.meta == $past(mscratch_cap_q.meta)) &&
+                (!mscratch_cap_q.ctag || $past(mscratch_cap_q.ctag)));
+      // dpc stays a capability in Integer Pointer Mode: an even whole
+      // write keeps the metadata written.
+      if ($past(f_wr_d && f_int && (i_csr_address == riscv_pkg::CsrDpc) && ylen_write &&
+                !wr_yval.addr[0]))
+        p_int_dpc_whole_write :
+        assert (dpc_cap_q.meta == $past(wr_yval.meta));
+`endif
       // A whole write of an even address to mepc keeps a sentry as written,
       // its tag too unless its metadata fails integrity (cap_full_write drops
       // a malformed value's tag; a register may hold one).
@@ -679,8 +755,17 @@ module rvy_csr_caps #(
   end
 
   // drootc reads the Infinite capability at a zero address whatever was
-  // written, and drootcsel reads zero.
+  // written, and drootcsel reads zero. With Zyhybrid, in Integer Pointer
+  // Mode a widened CSR other than the debug CSRs reads its address alone.
   always_comb begin
+`ifdef FROST_RVY_HYBRID
+    if (i_int_mode && i_csr_read_enable &&
+        ((i_csr_address == riscv_pkg::CsrMtvec) || (i_csr_address == riscv_pkg::CsrStvec) ||
+         (i_csr_address == riscv_pkg::CsrMepc) || (i_csr_address == riscv_pkg::CsrSepc) ||
+         (i_csr_address == riscv_pkg::CsrMscratch) || (i_csr_address == riscv_pkg::CsrSscratch)))
+      p_int_widened_reads_xlen :
+      assert (o_csr_read_value == riscv_pkg::ValW'(i_csr_read_addr));
+`endif
     if (i_csr_read_enable && (i_csr_address == riscv_pkg::CsrDrootc)) begin
       assume (i_csr_read_addr == '0);
       p_drootc_reads_root :

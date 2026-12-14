@@ -2324,6 +2324,8 @@
   "rvy_cap_equiv:subset": ["design 0 read 1: read_slang -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv"],
   "rvy_csr_caps:bmc": ["design 0 read 1: read_slang -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_csr_caps.sv"],
   "rvy_csr_caps:cover": ["design 0 read 1: read_slang -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_csr_caps.sv"],
+  "rvy_csr_caps:hybrid_bmc": ["design 0 read 1: read_slang -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv rvy_csr_caps.sv"],
+  "rvy_csr_caps:hybrid_cover": ["design 0 read 1: read_slang -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv rvy_csr_caps.sv"],
   "rvy_fabric_drain:bmc": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL -DFROST_RVY=1 riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv"],
   "rvy_fabric_drain:cover": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL -DFROST_RVY=1 riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv"],
   "rvy_fabric_drain:mutant_cover": ["design 0 read 1: read_slang --no-synthesis-define -DFORMAL -DFROST_RVY=1 -DF_DRAIN_MUTANT riscv_pkg.sv cpu_axi_master.sv cpu_memory_fabric.sv rvy_fabric_drain.sv"],

@@ -279,8 +279,10 @@ module csr_file #(
     output logic [riscv_pkg::YPccW-1:0] o_rvy_dpc_cap,
 `ifdef FROST_RVY_HYBRID
     // Zyhybrid: the effective Y enable of the current privilege (always set
-    // in M-mode and Debug Mode).
+    // in M-mode and Debug Mode), and Integer Pointer Mode (rvy_pcc), in which
+    // the capability CSRs RVY widens are accessed at XLEN.
     output logic o_rvy_y_enabled,
+    input logic i_rvy_int_mode = 1'b0,
 `endif
 
     // Entry enables from the trap unit, at most one set, built for timing.
@@ -3063,6 +3065,10 @@ module csr_file #(
         .o_mepc_cap(o_rvy_mepc_cap),
         .o_sepc_cap(o_rvy_sepc_cap),
         .o_dpc_cap(o_rvy_dpc_cap)
+`ifdef FROST_RVY_HYBRID
+        ,
+        .i_int_mode(i_rvy_int_mode)
+`endif
     );
   end else begin : gen_no_rvy_csrs
     assign o_rvy_mtvec_cap = '0;

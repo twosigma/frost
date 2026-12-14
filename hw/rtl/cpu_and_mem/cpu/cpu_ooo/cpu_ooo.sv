@@ -6014,6 +6014,7 @@ module cpu_ooo #(
       .o_rvy_dpc_cap(rvy_dpc_cap),
 `ifdef FROST_RVY_HYBRID
       .o_rvy_y_enabled(csr_rvy_y_enabled),
+      .i_rvy_int_mode(rvy_int_mode),
 `endif
       .i_mret_taken(mret_taken),
       .i_sret_taken(sret_taken),
