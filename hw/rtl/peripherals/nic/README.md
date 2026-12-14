@@ -537,9 +537,15 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   events, so a TX restart cannot replay an expired interval.
 - *Transmit.* With PAUSE_CTRL bit 1 set, a pause request frame (pause_time PAUSE_INTERVAL, DA
   01-80-C2-00-00-01, SA the station address) goes out between frames when the FIFO occupancy
-  reaches PAUSE_HIGH_WATER; while it stays above PAUSE_LOW_WATER the pause request is repeated every PAUSE_INTERVAL / 2;
-  when it falls to PAUSE_LOW_WATER a single release frame (pause_time 0) follows. Clearing the bit after a pause frame still
-  sends the release frame. Nothing is sent otherwise.
+  reaches the effective high-water threshold. While occupancy stays above the effective
+  low-water threshold the pause request repeats every PAUSE_INTERVAL / 2. When occupancy
+  falls to that threshold a single release frame (pause_time 0) follows. Clearing the bit after
+  a pause frame still sends the release frame. Nothing is sent otherwise.
+  A threshold register of zero selects `RX_FIFO_LIMIT - floor(RX_FIFO_LIMIT / 4)` for
+  high-water or `floor(RX_FIFO_LIMIT / 4)` for low-water. High-water is capped at
+  `RX_FIFO_LIMIT - 4`. If low-water is at or above the effective high-water threshold,
+  it becomes half that high-water threshold, rounded down. With a limit of 8 and both
+  threshold registers zero, the effective thresholds are 4 and 2, respectively.
 - *Headroom.* The occupancy that counts is the FIFO's, measured against the runtime limit
   (RX_FIFO_LIMIT), but the receive MAC's 4096-word store-and-forward buffer sits behind a full
   FIFO and absorbs frames before any is lost. After high-water crosses, the link can still deliver, at

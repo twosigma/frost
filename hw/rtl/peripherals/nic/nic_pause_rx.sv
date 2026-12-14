@@ -21,14 +21,14 @@
  * Pause frames. A frame whose destination is 01-80-C2-00-00-01 or the station address is held
  * back for its first beat (the destination is in that beat); its second beat carries the
  * EtherType and opcode. A MAC control PAUSE frame (EtherType 0x8808, opcode 0x0001) is consumed
- * here and never reaches the FIFO: o_pause_ev pulses at its last beat, when o_pause_interval and
- * o_pause_tog publish its pause_time together for the transmit side. The interval then holds until
+ * here and never reaches the FIFO. At its last beat, the filter pulses o_pause_ev, updates
+ * o_pause_interval with the pause_time and flips o_pause_tog. The interval then holds until
  * the next completed pause frame, including while its successor's header arrives. Any other frame that
  * matched the destination is released to the FIFO unchanged, held beat first. Frames that do not
  * match pass straight through. The receive MAC publishes complete, CRC-checked frames only, each at
  * least 60 bytes long, so a held frame always has its second and third beats.
- * The wrapper supplies transmit-side events with nic_pause_rx_wire, allowing
- * event progress while this host-facing stream stalls.
+ * The wrapper leaves these three outputs open. It takes transmit-side events from
+ * nic_pause_rx_wire, which can detect frames while this host-facing stream stalls.
  *
  * Pause decision. o_want_pause rises when the FIFO's occupancy reaches i_high_water and falls when it
  * drops to i_low_water (hysteresis), and stays low while i_tx_en is clear. The transmit half turns
