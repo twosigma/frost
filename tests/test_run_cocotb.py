@@ -2669,8 +2669,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="slot2_tage_bench",
         nic_mac_clocks=False,
         description=(
-            "Slot-2 tagged conditional branch overrides in both directions, "
-            "checked with machine HPM counters"
+            "Calibrate the miss counter and bound slot-2 mispredictions for both "
+            "taken and not-taken overrides"
         ),
     ),
     "itlb_test": CocotbRunConfig(
