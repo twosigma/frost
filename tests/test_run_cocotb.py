@@ -3686,7 +3686,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ras_stress_test",
         nic_mac_clocks=False,
-        description="Calls and returns mixed with branches and function pointers",
+        description="Calls and returns with branches, function pointers and a checked memory sum",
     ),
     "ras_slot_bench": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",

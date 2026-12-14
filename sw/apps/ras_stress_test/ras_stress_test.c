@@ -16,9 +16,8 @@
 
 /**
  * Return-address-stack stress with CoreMark-like control flow. Interleave
- * calls and conditional branches. Check fixed results except for the
- * memory/call case, which only reports a result, and the long loop, which
- * checks repeatability.
+ * calls and conditional branches. Check fixed results for the first eight tests
+ * and repeatability for the long loop.
  */
 
 #include "uart.h"
@@ -327,8 +326,8 @@ NOINLINE uint32_t test_memory_with_calls(void)
     return sum;
 }
 
-/* Reported but not compared; the test exercises repeatable memory/call traffic. */
-#define TEST8_EXPECTED 0 /* Not used for pass/fail. */
+/* 7 * sum(0..63) plus the indices with bit 3 set in 7*i (1040). */
+#define TEST8_EXPECTED 15152
 
 /* ========================================================================== */
 /* Test 9: Long-running iteration test (like CoreMark)                        */
@@ -445,10 +444,16 @@ int main(void)
         failed++;
     }
 
-    /* Test 8 only reports its result. */
+    /* Test 8 */
     uart_puts("Test 8: Memory + calls... ");
     result = test_memory_with_calls();
-    uart_printf("result=0x%08x (no expected check)\n", result);
+    if (result == TEST8_EXPECTED) {
+        uart_puts("OK\n");
+        passed++;
+    } else {
+        uart_printf("FAIL (expected 0x%08x, got 0x%08x)\n", TEST8_EXPECTED, result);
+        failed++;
+    }
 
     uart_puts("Test 9: Long-running (50 iters)... ");
     result = long_running_test(50);
