@@ -47,14 +47,16 @@ module nic_domain_reset #(
 
   logic core_arst, req_arst;
   cdc_reset_sync sync_core (
-      .i_clk (i_clk),
+      .i_clk(i_clk),
       .i_arst(i_core_rst_async),
-      .o_rst (core_arst)
+      .o_rst(core_arst),
+      .o_rst_next()
   );
   cdc_reset_sync sync_req (
-      .i_clk (i_clk),
+      .i_clk(i_clk),
       .i_arst(i_req_async),
-      .o_rst (req_arst)
+      .o_rst(req_arst),
+      .o_rst_next()
   );
   logic gen_s;
   cdc_sync sync_gen (

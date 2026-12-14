@@ -57,9 +57,9 @@ are full. The buffer can also hold one stalled local address.
 
 Device requests are registered before address decoding and execution, separating AXI arbitration from peripheral side-effect controls. Completions wait until the memory access or peripheral write/read-consume pulse has executed. The boundary mirrors the addressed word for local registers and preserves byte enables so peripherals can identify the valid lanes. Device response data is captured before a destructive read consumes UART/FIFO/APLIC state, and holding RVALID does not consume a second item.
 
-The NIC, DMA test engine and optional external peripheral window
-(`EXT_AXIL_WINDOW=1`, 16 KiB at `0x4002_4000`-`0x4002_7FFF`) use 64-bit
-AXI4-Lite register ports.
+The NIC, [DMA test engine](../README.md#dma-test-engine) and optional external
+peripheral window (`EXT_AXIL_WINDOW=1`, 16 KiB at `0x4002_4000`-`0x4002_7FFF`)
+use 64-bit AXI4-Lite register ports.
 The local device decoder launches registered AW/W or AR channels for their
 windows and waits for B or R. The returned status reaches the CPU response,
 and RDATA enters the MMIO read-data register once. Other device windows use
@@ -118,9 +118,13 @@ address is constant throughout reset and execution.
 The memory FIFOs reset with the fabric. CPU-only reset leaves those FIFOs
 and the SoC slave running while the CPU master drains its requests. The
 DMA FIFOs, mux, coherent bridge, NIC and engine reset with the CPU epoch.
-With independent clocks, each domain leaves reset only after both clocks
-have advanced their reset chains. The two domains can leave reset on
-different edges.
+With independent clocks, each reset pair asserts asynchronously. Each
+domain releases after three edges of the other clock followed by three of
+its own. The two domains can leave reset on different edges. The CPU-side
+fabric reset holds the core reset pair asserted until transport release.
+The CPU peer chain's second stage drives the asynchronous set pins of the
+CPU reset leaves. Its third stage drives `o_cpu_rst` and the DMA bridge.
+The leaves and the bridge therefore release on the same CPU edge.
 
 An alias already waiting on the coherent bridge when the CPU resets can
 complete with an aborted reply. A read in the AR FIFO or a write in the

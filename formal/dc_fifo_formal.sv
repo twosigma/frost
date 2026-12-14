@@ -126,11 +126,13 @@ module dc_fifo_formal #(
   logic i_rst;
   logic o_rst;
   cdc_reset_pair u_reset_pair (
-      .i_arst (i_arst),
+      .i_arst(i_arst),
       .i_a_clk(i_clk),
       .i_b_clk(o_clk),
       .o_a_rst(i_rst),
-      .o_b_rst(o_rst)
+      .o_b_rst(o_rst),
+      .o_a_rst_next(),
+      .o_b_rst_next()
   );
 
   logic                  o_ready;
@@ -176,7 +178,7 @@ module dc_fifo_formal #(
   wire f_watching = (f_watch_gen != f_watch_ack);
 
   // Whenever either domain has released reset, cdc_reset_pair guarantees both
-  // domains have already clocked their synchronous resets at least twice.
+  // domains have already clocked their synchronous resets at least three times.
   wire domain_active = f_init_done && (!i_rst || !o_rst);
 
   always_ff @(posedge i_clk) begin
@@ -323,25 +325,25 @@ module dc_fifo_formal #(
 
       always_comb begin
         if (f_init_done) begin
+          // A stage can release only after its predecessor. Check both boundaries.
           p_inv_rst_a_shift :
-          assert (!u_reset_pair.reset_a.chain_q[0] || u_reset_pair.reset_a.chain_q[1]);
+          assert ((u_reset_pair.reset_a.chain_q[1:0] & ~u_reset_pair.reset_a.chain_q[2:1]) == '0);
           p_inv_rst_b_shift :
-          assert (!u_reset_pair.reset_b.chain_q[0] || u_reset_pair.reset_b.chain_q[1]);
+          assert ((u_reset_pair.reset_b.chain_q[1:0] & ~u_reset_pair.reset_b.chain_q[2:1]) == '0);
           p_inv_peer_a_shift :
-          assert (!u_reset_pair.peer_a.chain_q[0] || u_reset_pair.peer_a.chain_q[1]);
+          assert ((u_reset_pair.peer_a.chain_q[1:0] & ~u_reset_pair.peer_a.chain_q[2:1]) == '0);
           p_inv_peer_b_shift :
-          assert (!u_reset_pair.peer_b.chain_q[0] || u_reset_pair.peer_b.chain_q[1]);
+          assert ((u_reset_pair.peer_b.chain_q[1:0] & ~u_reset_pair.peer_b.chain_q[2:1]) == '0);
 
           if (i_arst) begin
             p_inv_arst_chains :
-            assert ((u_reset_pair.reset_a.chain_q == 2'b11) &&
-                    (u_reset_pair.reset_b.chain_q == 2'b11));
+            assert ((u_reset_pair.reset_a.chain_q == '1) && (u_reset_pair.reset_b.chain_q == '1));
           end
           if (u_reset_pair.a_reset) begin
-            p_inv_a_holds_peer_a : assert (u_reset_pair.peer_a.chain_q == 2'b11);
+            p_inv_a_holds_peer_a : assert (u_reset_pair.peer_a.chain_q == '1);
           end
           if (u_reset_pair.b_reset) begin
-            p_inv_b_holds_peer_b : assert (u_reset_pair.peer_b.chain_q == 2'b11);
+            p_inv_b_holds_peer_b : assert (u_reset_pair.peer_b.chain_q == '1);
           end
 
           if (!u_reset_pair.reset_a.chain_q[0] && i_rst) begin

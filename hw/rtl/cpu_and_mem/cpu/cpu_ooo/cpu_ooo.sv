@@ -32,6 +32,10 @@
 `define FROST_CBO_INVAL_AS_FLUSH 0
 `endif
 module cpu_ooo #(
+    // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
+    parameter bit RESET_LEAVES = 1'b0,
+    // With RESET_LEAVES: the leaves also set asynchronously while i_rst is high.
+    parameter bit RESET_ASYNC_SET = 1'b0,
     parameter bit CACHE_NORMAL_MEMORY = 1'b0,
     // Zicbom CMOs of cached DDR go to the hierarchy (store_queue CMO_HOME).
     parameter bit CMO_HOME = 1'b0,
@@ -345,10 +349,63 @@ module cpu_ooo #(
     output logic [31:0] o_dbg_bram_store_addr,
     output logic [ 7:0] o_dbg_bram_store_strb
 );
+  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each child below and this module's own registers take a
+  // register of their own from i_rst, so every replica Vivado makes of a leaf drives loads of one child; a single
+  // copy with max_fanout lets synthesis group its loads by netlist order across children placed far apart. With
+  // cpu_top's RESET_NEXT, i_rst here runs one edge ahead of cpu_top's i_rst and every leaf equals cpu_top's i_rst;
+  // without it, i_rst is cpu_top's registered copy and every consumer of the CPU reset sees the same depth, two
+  // registers after cpu_top's i_rst. A child that builds its own leaves takes i_rst itself.
+  localparam int unsigned RstLeafSelf = 0;
+  localparam int unsigned RstLeafTomasulo = 1;
+  localparam int unsigned RstLeafPipelineControl = RstLeafTomasulo + 1;
+  localparam int unsigned RstLeafFrontendValidity = RstLeafPipelineControl + 1;
+  localparam int unsigned RstLeafDecodedQueue = RstLeafFrontendValidity + 1;
+  localparam int unsigned RstLeafAtomicGuard = RstLeafDecodedQueue + 1;
+  localparam int unsigned RstLeafDispatch = RstLeafAtomicGuard + 1;
+  localparam int unsigned RstLeafEarlyRecovery = RstLeafDispatch + 1;
+  localparam int unsigned RstLeafCommitActions = RstLeafEarlyRecovery + 1;
+  localparam int unsigned RstLeafFlushController = RstLeafCommitActions + 1;
+  localparam int unsigned RstLeafTageHistory = RstLeafFlushController + 1;
+  localparam int unsigned RstLeafRequestRouter = RstLeafTageHistory + 1;
+  localparam int unsigned RstLeafImsic = RstLeafRequestRouter + 1;
+  localparam int unsigned RstLeafCsrFile = RstLeafImsic + 2;
+  localparam int unsigned RstLeafWalkSelect = RstLeafCsrFile + 1;
+  localparam int unsigned RstLeafL2Tlb = RstLeafWalkSelect + 1;
+  localparam int unsigned RstLeafPtw = RstLeafL2Tlb + 1;
+  localparam int unsigned RstLeafMisalignedEngine = RstLeafPtw + 1;
+  localparam int unsigned RstLeafTrapUnit = RstLeafMisalignedEngine + 1;
+  localparam int unsigned RstLeafPerfCounters = RstLeafTrapUnit + 1;
+  localparam int unsigned RstLeafVtypeTracker = RstLeafPerfCounters + 1;
+  localparam int unsigned RstLeafDispatchLegality = RstLeafVtypeTracker + 1;
+  localparam int unsigned RstLeafVectorUnit = RstLeafDispatchLegality + 1;
+  localparam int unsigned RstLeafVmt = RstLeafVectorUnit + 1;
+  localparam int unsigned RstLeafCount = RstLeafVmt + 1;
+  logic [RstLeafCount-1:0] rst_leaf;
+  if (RESET_LEAVES) begin : g_rst_leaves
+    /* verilator lint_off PROCASSINIT */
+    (* equivalent_register_removal = "no", shreg_extract = "no" *)
+    logic [RstLeafCount-1:0] rst_leaf_q = '1;
+    /* verilator lint_on PROCASSINIT */
+    if (RESET_ASYNC_SET) begin : g_set
+      // i_rst asserts without a clock edge (cpu_top RESET_ASYNC); the leaves follow it at once.
+      /* verilator lint_off SYNCASYNCNET */
+      always_ff @(posedge i_clk or posedge i_rst)
+        if (i_rst) rst_leaf_q <= '1;
+        else rst_leaf_q <= '0;
+      /* verilator lint_on SYNCASYNCNET */
+    end else begin : g_load
+      always_ff @(posedge i_clk) rst_leaf_q <= {RstLeafCount{i_rst}};
+    end
+    assign rst_leaf = rst_leaf_q;
+  end else begin : g_rst_direct
+    // RESET_LEAVES off: every leaf is the reset itself, as before.
+    assign rst_leaf = {RstLeafCount{i_rst}};
+  end
+  wire rst_self = rst_leaf[RstLeafSelf];
 
   // Active-low reset for Tomasulo modules
   logic rst_n;
-  assign rst_n = ~i_rst;
+  assign rst_n = ~rst_leaf[RstLeafTomasulo];
 
   // ===========================================================================
   // Pipeline Control
@@ -472,7 +529,7 @@ module cpu_ooo #(
   // and new data-side requests remain gated by i_fatal_stop directly.
   (* dont_touch = "true" *) logic frontend_fatal_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) frontend_fatal_q <= 1'b0;
+    if (rst_self) frontend_fatal_q <= 1'b0;
     else frontend_fatal_q <= i_fatal_stop;
   end
 
@@ -481,7 +538,7 @@ module cpu_ooo #(
       .XLEN(XLEN)
   ) ooo_pipeline_control_inst (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafPipelineControl]),
       .i_rob_alloc_req(rob_alloc_req),
       .i_rob_alloc_req_2(rob_alloc_req_2),
       .i_rob_checkpoint_valid(rob_checkpoint_valid),
@@ -783,7 +840,7 @@ module cpu_ooo #(
   assign dbg_rat_alloc_rob_tag = rat_alloc_rob_tag;
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       dbg_last_a0_alloc_pc  <= '0;
       dbg_last_a0_alloc_tag <= '0;
     end else if (rat_alloc_valid && !rat_alloc_dest_rf && (rat_alloc_dest_reg == 5'd10)) begin
@@ -837,6 +894,7 @@ module cpu_ooo #(
   logic early_recovery_en;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] early_recovery_tag;
   logic backend_recovery_hold;
+  logic [3:0] station_backend_recovery_hold;
   (* keep = "true", dont_touch = "true", max_fanout = 16 *)
   logic early_recovery_trap_taken_reg;
   (* keep = "true", dont_touch = "true", max_fanout = 16 *)
@@ -884,7 +942,7 @@ module cpu_ooo #(
   assign sfence_tlb_flush_active = tlb_invalidate && !csr_translation_flush_req;
   assign sfence_tlb_flush_start  = sfence_tlb_flush_active && !sfence_tlb_flush_active_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) sfence_tlb_flush_active_q <= 1'b0;
+    if (rst_self) sfence_tlb_flush_active_q <= 1'b0;
     else sfence_tlb_flush_active_q <= sfence_tlb_flush_active;
   end
   logic walk_req_valid, walk_req_ready, walk_hold;
@@ -1281,14 +1339,14 @@ module cpu_ooo #(
   // FS enters or leaves Off, whose full flush discards that cycle's decode.
   logic id_mstatus_fs_off_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) id_mstatus_fs_off_q <= 1'b0;
+    if (rst_self) id_mstatus_fs_off_q <= 1'b0;
     else id_mstatus_fs_off_q <= csr_mstatus_fs_off;
   end
   // VS-Off for decode, registered the same way; VS enters or leaves Off only
   // through mstatus writes, whose full flush discards that cycle's decode.
   logic id_mstatus_vs_off_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) id_mstatus_vs_off_q <= 1'b1;
+    if (rst_self) id_mstatus_vs_off_q <= 1'b1;
     else id_mstatus_vs_off_q <= csr_mstatus_vs_off;
   end
   // The Zicboz gate takes the same registered path. A legal envcfg write
@@ -1298,14 +1356,14 @@ module cpu_ooo #(
   logic csr_cbo_zero_illegal;
   logic id_cbo_zero_illegal_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) id_cbo_zero_illegal_q <= 1'b0;
+    if (rst_self) id_cbo_zero_illegal_q <= 1'b0;
     else id_cbo_zero_illegal_q <= csr_cbo_zero_illegal;
   end
   // The Zicbom gates (CBCFE, CBIE) take it too, with the same change rule.
   logic csr_cbo_cf_illegal, csr_cbo_inval_illegal, csr_cbo_inval_flush;
   logic id_cbo_cf_illegal_q, id_cbo_inval_illegal_q, id_cbo_inval_flush_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       id_cbo_cf_illegal_q    <= 1'b0;
       id_cbo_inval_illegal_q <= 1'b0;
       id_cbo_inval_flush_q   <= 1'b0;
@@ -1321,14 +1379,14 @@ module cpu_ooo #(
   logic csr_wrs_nto_illegal;
   logic id_wrs_nto_illegal_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) id_wrs_nto_illegal_q <= 1'b0;
+    if (rst_self) id_wrs_nto_illegal_q <= 1'b0;
     else id_wrs_nto_illegal_q <= csr_wrs_nto_illegal;
   end
   // Svinval: sfence.w.inval and sfence.inval.ir trap in U-mode and ignore
   // mstatus.TVM; privilege changes only on a full-flush trap or xRET.
   logic id_priv_is_u_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) id_priv_is_u_q <= 1'b0;
+    if (rst_self) id_priv_is_u_q <= 1'b0;
     else id_priv_is_u_q <= csr_priv_is_u;
   end
 
@@ -1388,7 +1446,7 @@ module cpu_ooo #(
 
   frontend_validity_tracker frontend_validity_tracker_inst (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafFrontendValidity]),
       .i_pipeline_ctrl(pipeline_ctrl),
       .i_from_if_to_pd(from_if_to_pd),
       .i_if_has_control_flow(if_slot1_has_control_flow),
@@ -1432,7 +1490,7 @@ module cpu_ooo #(
       from_pd_to_id_2.instruction.funct3 == 3'b011 &&
       from_pd_to_id_2.instruction.dest_reg != '0;
   always_ff @(posedge i_clk) begin
-    if (i_rst) copy_ld_q <= 1'b0;
+    if (rst_self) copy_ld_q <= 1'b0;
     else if (!pipeline_ctrl.stall) copy_ld_q <= copy_ld_go;
   end
 
@@ -1780,7 +1838,7 @@ module cpu_ooo #(
           .STALL_LATE_COPIES(riscv_pkg::FetchPaHoldCopies)
       ) u_queue (
           .i_clk(i_clk),
-          .i_rst(i_rst),
+          .i_rst(rst_leaf[RstLeafDecodedQueue]),
           .i_flush(flush_pipeline),
           .i_advance(!pipeline_ctrl.stall),
           .i_valid(pd_valid_q && (decoded_packet.is_real || decoded_packet_2.is_real)),
@@ -1818,7 +1876,7 @@ module cpu_ooo #(
 `else
       always @(posedge i_clk) begin
 `endif
-        if (reset_seen_q && !i_rst && !$isunknown(
+        if (reset_seen_q && !rst_self && !$isunknown(
                 {
                   frontend_stall_without_pa_hold,
                   fetch_pa_hold,
@@ -1832,7 +1890,7 @@ module cpu_ooo #(
                    pipeline_ctrl.stall) &&
                   (fetch_pa_hold_copy == {riscv_pkg::FetchPaHoldCopies{fetch_pa_hold}}));
         end
-        if (reset_seen_q && !i_rst && !$isunknown(
+        if (reset_seen_q && !rst_self && !$isunknown(
                 {pipeline_ctrl.stall, shadow_next, shadow_next_go, shadow_next_hold}
             )) begin
           p_queue_shadow_outcomes_exact :
@@ -1853,7 +1911,7 @@ module cpu_ooo #(
         assign dispatch_slot1_rs_select = select_q;
 `ifndef SYNTHESIS
         always_ff @(posedge i_clk) begin
-          if (reset_seen_q && !i_rst && queue_valid) begin
+          if (reset_seen_q && !rst_self && queue_valid) begin
             p_slot1_station_select_current : assert (select_q == (4'b0001 << queue_ctrl.rs_type));
           end
         end
@@ -1863,7 +1921,7 @@ module cpu_ooo #(
       end
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
-        if (reset_seen_q && !i_rst && queue_valid) begin
+        if (reset_seen_q && !rst_self && queue_valid) begin
           p_queue_exception_classes_exact :
           assert (queue_vec_exc == riscv_pkg::vector_restart_forbidden(queue_packet, VECTOR));
         end
@@ -1876,10 +1934,10 @@ module cpu_ooo #(
           .o_illegal(queue_vlc_check)
       );
       always_ff @(posedge i_clk) begin
-        if (reset_seen_q && !i_rst && !$isunknown(queue_ctrl.instruction)) begin
+        if (reset_seen_q && !rst_self && !$isunknown(queue_ctrl.instruction)) begin
           p_queue_vlc_matches_instruction : assert (queue_vlc == queue_vlc_check);
         end
-        if (reset_seen_q && !i_rst && !$isunknown(
+        if (reset_seen_q && !rst_self && !$isunknown(
                 {queue_ctrl_2.is_real, queue_ctrl_2.instruction}
             )) begin
           p_queue_s2_vec_matches_instruction :
@@ -1929,8 +1987,8 @@ module cpu_ooo #(
         queue_ctrl.instruction.source_reg_1
       };
       always_ff @(posedge i_clk) begin
-        if (i_rst) shadow_src_copies_armed_q <= 1'b1;
-        if (shadow_src_copies_armed_q && !i_rst) begin
+        if (rst_self) shadow_src_copies_armed_q <= 1'b1;
+        if (shadow_src_copies_armed_q && !rst_self) begin
           p_shadow_src_copies_exact :
           assert (rat_fp_src_addr_q == shadow_src_addr && rf_bypass_src_addr_q == shadow_src_addr &&
                   rat_int_src_addr_q == {shadow_src_addr[24:15], shadow_src_addr[9:0]});
@@ -2038,7 +2096,7 @@ module cpu_ooo #(
       assign id_valid_2 = id_valid_2_preflush && !dispatch_flush;
 `ifndef SYNTHESIS
       always_ff @(posedge i_clk) begin
-        if (reset_seen_q && !i_rst) begin
+        if (reset_seen_q && !rst_self) begin
           p_queue_dispatch_recovery_discards_producer : assert (!dispatch_flush || flush_pipeline);
           if (!flush_pipeline) begin
             p_queue_full_holds_id : assert (!decoded_queue_full || pipeline_ctrl.stall);
@@ -2052,7 +2110,7 @@ module cpu_ooo #(
       end
 `ifndef FORMAL
       p_queue_held_id_is_stable :
-      assert property (@(posedge i_clk) disable iff (!reset_seen_q || i_rst || flush_pipeline)
+      assert property (@(posedge i_clk) disable iff (!reset_seen_q || rst_self || flush_pipeline)
           pipeline_ctrl.stall |=> $stable(
           {decoded_packet, decoded_packet_2, pd_valid_q}
       ));
@@ -2169,7 +2227,7 @@ module cpu_ooo #(
   assign id_trap_hold_valid = (DECODED_QUEUE_DEPTH != 0) ? pd_valid_q : direct_id_valid_preflush;
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       fetch_trap_hold_q <= 1'b0;
     end else if (flush_pipeline || pipeline_ctrl.flush || trap_ctrl.trap_taken ||
                  trap_ctrl.mret_taken || fence_i_flush || pd_redirect) begin
@@ -2264,7 +2322,7 @@ module cpu_ooo #(
   assign rat_alloc_valid_2 = rat_alloc_valid_2_raw && !full_flush_side_effect_kill;
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       rob_entry_epoch <= '0;
     end else begin
       if (rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready) begin
@@ -2329,7 +2387,7 @@ module cpu_ooo #(
   logic rob_head_next_branch_taken_early;
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       dir_update_held_valid <= 1'b0;
     end else if (dir_update_valid_2_comb && !dir_slot2_pass) begin
       dir_update_held_valid <= 1'b1;
@@ -2350,13 +2408,13 @@ module cpu_ooo #(
   logic [riscv_pkg::BpDirIdxBits-1:0] dir_update_held_idx_ref;
   logic dir_update_held_taken_ref;
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && dir_update_valid_2_comb && !dir_slot2_pass) begin
+    if (reset_seen_q && !rst_self && dir_update_valid_2_comb && !dir_slot2_pass) begin
       dir_update_held_idx_ref   <= dir_update_idx_2_comb;
       dir_update_held_taken_ref <= rob_head_next_branch_taken_early;
     end
   end
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && dir_update_held_valid) begin
+    if (reset_seen_q && !rst_self && dir_update_held_valid) begin
       p_dir_update_held_payload_exact :
       assert ((dir_update_held_idx == dir_update_held_idx_ref) &&
               (dir_update_held_taken == dir_update_held_taken_ref));
@@ -2373,7 +2431,7 @@ module cpu_ooo #(
   // Register the selected update before IF, adding one cycle. Slot-1 priority
   // can delay an older held slot-2 update past newer slot-1 training.
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       dir_update_valid <= 1'b0;
       dir_update_idx   <= '0;
       dir_update_taken <= 1'b0;
@@ -2496,7 +2554,7 @@ module cpu_ooo #(
   // when the fetch translation and Debug Mode registers already hold the
   // take's result, so the take logic itself reaches no register here.
   always_ff @(posedge i_clk) begin
-    if (i_rst) btb_invalidate_q <= 1'b0;
+    if (rst_self) btb_invalidate_q <= 1'b0;
     else
       btb_invalidate_q <= fence_class_flush_event &&
           (!translation_csr_commit_shadow || (rob_commit.csr_addr == riscv_pkg::CsrSatp));
@@ -2652,6 +2710,9 @@ module cpu_ooo #(
   logic dispatch_bypass_valid_4, dispatch_bypass_valid_5, dispatch_bypass_valid_6;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0]
       dispatch_bypass_tag_4, dispatch_bypass_tag_5, dispatch_bypass_tag_6;
+  logic [riscv_pkg::RepairCopies-1:0][5:0] dispatch_station_bypass_valid;
+  logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+      dispatch_station_bypass_tag;
 
   // Checkpoint restore (from flush controller)
   logic checkpoint_restore;
@@ -2683,7 +2744,7 @@ module cpu_ooo #(
   end
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) checkpoint_in_use <= '0;
+    if (rst_self) checkpoint_in_use <= '0;
     else checkpoint_in_use <= checkpoint_in_use_next;
   end
 
@@ -2716,7 +2777,7 @@ module cpu_ooo #(
   // reallocated checkpoints.
   logic [riscv_pkg::NumCheckpoints-1:0] checkpoint_flush_pending;
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) checkpoint_flush_pending <= '0;
+    if (rst_self || flush_all) checkpoint_flush_pending <= '0;
     else if (flush_en)
       checkpoint_flush_pending <= flush_after_head ? checkpoint_in_use
                                                    : checkpoint_younger_than_flush;
@@ -2768,7 +2829,7 @@ module cpu_ooo #(
         .ENTRY_SOURCES(7)
     ) guard (
         .i_clk(i_clk),
-        .i_rst(i_rst),
+        .i_rst(rst_leaf[RstLeafAtomicGuard]),
         .i_arm_valid(coherent_arm_valid && !atomic_start_hold),
         .i_arm_tag(coherent_arm_tag),
         .i_head_valid(head_valid),
@@ -2788,16 +2849,16 @@ module cpu_ooo #(
     logic exception_pending_q, trap_taken_q;
     logic [riscv_pkg::ReorderBufferTagWidth-1:0] exception_tag_q;
     always_ff @(posedge i_clk) begin
-      trap_taken_q <= !i_rst && trap_taken;
-      if (i_rst || trap_taken || trap_taken_q) begin
+      trap_taken_q <= !rst_self && trap_taken;
+      if (rst_self || trap_taken || trap_taken_q) begin
         exception_pending_q <= 1'b0;
       end else if (coherent_exception_valid) begin
         exception_pending_q <= 1'b1;
         exception_tag_q <= head_tag;
       end
-      if (reset_seen_q && !i_rst && rob_commit_valid_raw)
+      if (reset_seen_q && !rst_self && rob_commit_valid_raw)
         p_commit_tag_is_head_tag : assert (rob_commit_comb.tag == head_tag);
-      if (reset_seen_q && !i_rst && coherent_atomic_active && !i_fatal_stop) begin
+      if (reset_seen_q && !rst_self && coherent_atomic_active && !i_fatal_stop) begin
         if (!coherent_atomic_retired) assert (head_valid && head_tag == coherent_atomic_tag);
         if (trap_taken) begin
           assert (exception_pending_q && exception_tag_q == coherent_atomic_tag);
@@ -3030,6 +3091,8 @@ module cpu_ooo #(
       .i_flush_all(flush_all),
       .i_flush_after_head_commit(commit_recovery_flush_after_head),
       .i_backend_recovery_hold(backend_recovery_hold || (step_done_q) || ma_hold_q),
+      .i_station_backend_recovery_hold(
+          station_backend_recovery_hold | {4{step_done_q || ma_hold_q}}),
       .i_slow_write_inflight(slow_write_inflight),
       // An uncached AMO has no coherent guard. While a take owns the
       // boundary, stop new LQ reads before such an AMO can start its RMW.
@@ -3107,6 +3170,8 @@ module cpu_ooo #(
       .i_bypass_valid_6(dispatch_bypass_valid_6),
       .i_bypass_tag_6(dispatch_bypass_tag_6),
       .o_bypass_value_6(),
+      .i_station_bypass_valid(dispatch_station_bypass_valid),
+      .i_station_bypass_tag(dispatch_station_bypass_tag),
 
       // RAT source lookups - slot 1 (addresses: rat_*_addr, the
       // consumer-local copies of the bundle's source fields)
@@ -3300,7 +3365,7 @@ module cpu_ooo #(
   );
 
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) trap_mret_commit_hold_causes_q <= '0;
+    if (rst_self || flush_all) trap_mret_commit_hold_causes_q <= '0;
     // A drain holds younger retirement. The protected cached SC retires
     // before its pending write can complete.
     else
@@ -3324,7 +3389,7 @@ module cpu_ooo #(
       (rob_commit_valid_raw || xret_taken || (trap_taken && !trap_to_d && !trap_no_csr) ||
        ma_done_q);
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       step_armed_q     <= 1'b0;
       step_armed_rob_q <= 1'b0;
       step_done_q      <= 1'b0;
@@ -3342,7 +3407,7 @@ module cpu_ooo #(
   end
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst) begin
+    if (reset_seen_q && !rst_self) begin
       assert (step_armed_rob_q == step_armed_q)
       else $error("step_armed_rob_q diverged from step_armed_q");
     end
@@ -3354,7 +3419,7 @@ module cpu_ooo #(
   // exception ends it); the exception flag is sticky until the next go.
   logic dbg_cmd_active_q, dbg_cmd_err_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       dbg_cmd_active_q <= 1'b0;
       dbg_cmd_err_q    <= 1'b0;
     end else begin
@@ -3385,7 +3450,7 @@ module cpu_ooo #(
   // Check the registered pair against the decoded instructions that actually
   // dispatch, including empty bypass, a held head, replay and recovery.
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && rob_alloc_req_2.alloc_valid) begin
+    if (reset_seen_q && !rst_self && rob_alloc_req_2.alloc_valid) begin
       p_copy_ld_pair_exact :
       assert (dispatch_copy_ld ==
               (from_id_to_ex.is_real && from_id_to_ex_2.is_real &&
@@ -3422,7 +3487,7 @@ module cpu_ooo #(
       .i_slot2_is_vector(dispatch_slot2_is_vector),
       .i_copy_ld(dispatch_copy_ld),
       .i_clk,
-      .i_rst_n(rst_n),
+      .i_rst_n(~rst_leaf[RstLeafDispatch]),
 
       .i_from_id_to_ex(from_id_to_ex),
       // Preflush candidate: dispatch applies the recovery kill itself,
@@ -3510,6 +3575,8 @@ module cpu_ooo #(
       .o_bypass_tag_5  (dispatch_bypass_tag_5),
       .o_bypass_valid_6(dispatch_bypass_valid_6),
       .o_bypass_tag_6  (dispatch_bypass_tag_6),
+      .o_station_bypass_valid(dispatch_station_bypass_valid),
+      .o_station_bypass_tag(dispatch_station_bypass_tag),
 
       // RS dispatch
       .o_rs_dispatch(),
@@ -3576,7 +3643,7 @@ module cpu_ooo #(
   );
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && backend_recovery_hold) begin
+    if (reset_seen_q && !rst_self && backend_recovery_hold) begin
       p_backend_hold_no_alloc :
       assert (!rob_alloc_req.alloc_valid && !rob_alloc_req_2.alloc_valid);
     end
@@ -3604,7 +3671,7 @@ module cpu_ooo #(
 `endif
 `endif
 `ifndef SYNTHESIS
-      .i_check_enable(reset_seen_q && !i_rst),
+      .i_check_enable(reset_seen_q && !rst_self),
 `endif
       .i_rs_issue_int(rs_issue_int),
       .i_branch_predicate_tag(rs_issue_int_branch_predicate_tag),
@@ -3638,12 +3705,12 @@ module cpu_ooo #(
   logic device_request_pending_q;
   logic router_flush_all_q;
   always @(posedge i_clk) begin
-    device_request_pending_q <= !i_rst && lq_device_request_pending;
-    router_flush_all_q <= !i_rst && lq_router_flush_all;
+    device_request_pending_q <= !rst_self && lq_device_request_pending;
+    router_flush_all_q <= !rst_self && lq_router_flush_all;
   end
 
   always @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst) begin
+    if (reset_seen_q && !rst_self) begin
       if (lq_mem_read_en && (sq_mem_write_en || amo_mem_write_en || slow_write_inflight))
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0)
@@ -3750,7 +3817,7 @@ module cpu_ooo #(
   int unsigned device_shield_stuck_cnt;
   int unsigned device_shield_drain_cnt;
   always @(posedge i_clk) begin
-    if (!reset_seen_q || i_rst || !device_read_shield_q || rob_commit_valid) begin
+    if (!reset_seen_q || rst_self || !device_read_shield_q || rob_commit_valid) begin
       device_shield_stuck_cnt <= 0;
     end else if (sq_committed_empty_for_trap) begin
       device_shield_stuck_cnt <= device_shield_stuck_cnt + 1;
@@ -3769,7 +3836,7 @@ module cpu_ooo #(
     end
   end
   always @(posedge i_clk) begin
-    if (!reset_seen_q || i_rst || !device_read_shield_q || rob_commit_valid) begin
+    if (!reset_seen_q || rst_self || !device_read_shield_q || rob_commit_valid) begin
       device_shield_drain_cnt <= 0;
     end else if (!sq_committed_empty_for_trap) begin
       device_shield_drain_cnt <= device_shield_drain_cnt + 1;
@@ -3823,7 +3890,7 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
   // The launch rule equals the ROB's allocation-time JAL misprediction.
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst) begin
+    if (reset_seen_q && !rst_self) begin
       if (rob_alloc_req.alloc_valid && rob_alloc_resp.alloc_ready && rob_alloc_req.is_jal)
         p_jal_launch_matches_rob_mispredict_1 :
         assert ((rob_alloc_req.predicted_taken && from_id_to_ex.btb_correct_non_jalr) ==
@@ -3841,7 +3908,7 @@ module cpu_ooo #(
 
   // Same-cycle trap and xRET copies for early-recovery kill fanout.
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       early_recovery_trap_taken_reg <= 1'b0;
       early_recovery_mret_taken_reg <= 1'b0;
     end else begin
@@ -3854,7 +3921,7 @@ module cpu_ooo #(
       .XLEN(XLEN)
   ) early_misprediction_recovery_inst (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafEarlyRecovery]),
       .i_fatal_stop,
       .i_branch_update(branch_update),
       .i_rs_issue_int(rs_issue_int),
@@ -3904,7 +3971,8 @@ module cpu_ooo #(
       .o_early_recovery_en(early_recovery_en),
       .o_early_recovery_tag(early_recovery_tag),
       .o_early_backend_recovery_hold(),
-      .o_backend_recovery_hold(backend_recovery_hold)
+      .o_backend_recovery_hold(backend_recovery_hold),
+      .o_station_backend_recovery_hold(station_backend_recovery_hold)
   );
 
   // ===========================================================================
@@ -3915,7 +3983,7 @@ module cpu_ooo #(
       .XLEN(XLEN)
   ) commit_actions_inst (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafCommitActions]),
       .i_rob_commit(rob_commit),
       .i_rob_commit_2(rob_commit_2),
       .i_rob_commit_valid(rob_commit_valid),
@@ -3958,12 +4026,12 @@ module cpu_ooo #(
   // quiet for the following cycle, so a write enabling a higher source cannot
   // enter under the old cause or vector. This adds no ordinary CSR stall.
   always_ff @(posedge i_clk) begin
-    if (i_rst) csr_irq_update_q <= 1'b0;
+    if (rst_self) csr_irq_update_q <= 1'b0;
     else csr_irq_update_q <= csr_commit_fire;
   end
 
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) begin
+    if (rst_self || flush_all) begin
       bypass_p0_int_we_q <= 1'b0;
       bypass_p1_int_we_q <= 1'b0;
       bypass_p0_fp_we_q  <= 1'b0;
@@ -3994,7 +4062,7 @@ module cpu_ooo #(
   // The bypass qualifiers must track the architectural write enables
   // cycle-for-cycle outside reset/full-flush cycles.
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && !flush_all) begin
+    if (reset_seen_q && !rst_self && !flush_all) begin
       assert (bypass_p0_int_we_q == (port0_int_we && |port0_int_addr))
       else $error("bypass_p0_int_we_q mismatch");
       assert (bypass_p0_fp_we_q == port0_fp_we)
@@ -4097,7 +4165,7 @@ module cpu_ooo #(
       .XLEN(XLEN)
   ) misprediction_flush_controller_inst (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafFlushController]),
       .i_rob_commit_misprediction_raw(rob_commit_misprediction_raw),
       .i_rob_commit_correct_branch_raw(rob_commit_correct_branch_raw),
       .i_rob_commit_comb(rob_commit_comb),
@@ -4154,12 +4222,12 @@ module cpu_ooo #(
 
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst) begin
+    if (reset_seen_q && !rst_self) begin
       p_fetch_flush_matches_recovery :
       assert (fetch_flush == frontend_state_flush && fetch_flush == flush_pipeline);
       // A full flush discards every entry. A partial flush must carry the
       // tag of the redirect accepted on the preceding edge.
-      if ($past(reset_seen_q && !i_rst && early_mispredict_active && !flush_all)) begin
+      if ($past(reset_seen_q && !rst_self && early_mispredict_active && !flush_all)) begin
         p_early_redirect_completes :
         assert (flush_all || (flush_en && flush_tag == $past(early_mispredict_tag)));
       end
@@ -4186,7 +4254,7 @@ module cpu_ooo #(
 
   // Dispatch's tags and branch types, and its allocations registered.
   always_ff @(posedge i_clk) begin
-    if (i_rst) rob_alloc_q <= '0;
+    if (rst_self) rob_alloc_q <= '0;
     else
       rob_alloc_q <= {
         rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready,
@@ -4248,7 +4316,7 @@ module cpu_ooo #(
 
   tage_history u_tage_history (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafTageHistory]),
       .i_hist_push(tage_hist_push),
       .i_hist_restore_arm(tage_hist_restore_arm),
       .i_fetch_pc_path_bits(tage_fetch_path_bits),
@@ -4317,7 +4385,7 @@ module cpu_ooo #(
           from_pd_to_id.program_counter : from_pd_to_id_2.program_counter;
   end
   always @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst) begin
+    if (reset_seen_q && !rst_self) begin
       if (early_mispredict_active)
         p_tage_entry_matches_early_branch :
         assert (tage_entry_pc[u_tage_history.early_ftq_idx] == early_mispredict_pc);
@@ -4344,14 +4412,14 @@ module cpu_ooo #(
   // candidates are low.
   logic mispredict_recovery_pending_seen_q = 1'b0;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       reset_seen_q <= 1'b1;
       mispredict_recovery_pending_seen_q <= 1'b0;
     end else mispredict_recovery_pending_seen_q <= mispredict_recovery_pending;
   end
 
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && !$isunknown(
+    if (reset_seen_q && !rst_self && !$isunknown(
             {
               mispredict_recovery_pending,
               mispredict_recovery_pending_seen_q,
@@ -4461,7 +4529,7 @@ module cpu_ooo #(
 `else
   always @(posedge i_clk) begin
 `endif
-    if (reset_seen_q && !i_rst && !$isunknown(
+    if (reset_seen_q && !rst_self && !$isunknown(
             {flush_all, commit_recovery_flush_after_head, flush_en, early_backend_recovery_pending}
         )) begin
       p_lq_partial_flush_identity_when_observable :
@@ -4518,7 +4586,7 @@ module cpu_ooo #(
       .o_coherent_next_same(o_coherent_next_same),
       .o_coherent_write_tag(o_coherent_write_tag),
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafRequestRouter]),
       .i_block_new_requests(i_fatal_stop),
       .i_flush_all(lq_router_flush_all || i_fatal_stop),
       .i_sq_mem_write_en(sq_mem_write_en),
@@ -4630,7 +4698,7 @@ module cpu_ooo #(
         vec_unc_fast_read_q || vec_unc_fast_write_done_q;
 
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
+      if (rst_self) begin
         vec_unc_read_active_q     <= 1'b0;
         vec_unc_write_active_q    <= 1'b0;
         vec_unc_fast_read_q       <= 1'b0;
@@ -4729,13 +4797,13 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
     logic vec_unc_port_grant_prev_q = 1'b0;
     always @(posedge i_clk) begin
-      if (i_rst) vec_unc_port_grant_prev_q <= 1'b0;
+      if (rst_self) vec_unc_port_grant_prev_q <= 1'b0;
       else vec_unc_port_grant_prev_q <= vec_unc_port_grant_q;
-      if (reset_seen_q && !i_rst && vec_unc_bus_hold) begin
+      if (reset_seen_q && !rst_self && vec_unc_bus_hold) begin
         assert (!lq_mem_read_en)
         else $error("cpu_ooo: scalar load launched while vec_unc_bus_hold asserted");
       end
-      if (reset_seen_q && !i_rst && vec_unc_launch) begin
+      if (reset_seen_q && !rst_self && vec_unc_launch) begin
         assert (vec_unc_port_grant_prev_q)
         else $error("cpu_ooo: vector uncached beat launched without prior registered grant");
         assert (vec_head_shield)
@@ -4933,9 +5001,9 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     msi_id_q <= i_msi_id;
     for (int level = 0; level < 2; level++) begin
-      msi_valid_q[level] <= !i_rst && i_msi_valid && (i_msi_level == 1'(level));
+      msi_valid_q[level] <= !rst_self && i_msi_valid && (i_msi_level == 1'(level));
       for (int id = 0; id < 64; id++)
-      msi_onehot_q[level][id] <= !i_rst && (id != 0) && i_msi_valid &&
+      msi_onehot_q[level][id] <= !rst_self && (id != 0) && i_msi_valid &&
             (i_msi_level == 1'(level)) && (i_msi_id == 11'(id));
     end
   end
@@ -4947,7 +5015,7 @@ module cpu_ooo #(
         .PREDECODED_MSI(1'b1)
     ) interrupt_file (
         .i_clk,
-        .i_rst,
+        .i_rst(rst_leaf[RstLeafImsic + level]),
         .i_msi_valid(msi_valid_q[level]),
         .i_msi_id(msi_id_q),
         .i_msi_onehot(msi_onehot_q[level]),
@@ -4975,9 +5043,9 @@ module cpu_ooo #(
   logic imsic_access_checks_armed = 1'b0;
   logic csr_commit_fire_q;
   always_ff @(posedge i_clk) begin
-    imsic_access_checks_armed <= !i_rst;
+    imsic_access_checks_armed <= !rst_self;
     csr_commit_fire_q <= csr_commit_fire;
-    if (reset_seen_q && !i_rst) begin
+    if (reset_seen_q && !rst_self) begin
       p_imsic_access_is_csr_commit : assert (!(|{imsic_we, imsic_claim}) || csr_commit_fire);
       p_imsic_one_strobe : assert ($onehot0({imsic_we, imsic_claim}));
       if (imsic_access_checks_armed) begin
@@ -4992,7 +5060,7 @@ module cpu_ooo #(
   // Store allocation and memory issue must use the current pointer mode.
   // RS stage 2 can present a packet during full flush; its consumers discard it.
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && !flush_all &&
+    if (reset_seen_q && !rst_self && !flush_all &&
         ((rs_issue_mem.valid && (rs_issue_mem.mem_needs_lq || rs_issue_mem.mem_needs_sq)) ||
          u_tomasulo.sq_alloc_req.valid || u_tomasulo.sq_alloc_req_2.valid)) begin
       p_memory_pointer_mode_current :
@@ -5002,7 +5070,7 @@ module cpu_ooo #(
             csr_file_inst.senvcfg_pmm : riscv_pkg::EnvcfgPmmOff));
     end
     // The trap unit's untransformed value and mode give the transformed one.
-    if (reset_seen_q && !i_rst && !$isunknown(
+    if (reset_seen_q && !rst_self && !$isunknown(
             {trap_exception_tval, trap_exception_tval_pm_mode, csr_translation_active}
         )) begin
       p_trap_tval_transform_after_register :
@@ -5051,7 +5119,7 @@ module cpu_ooo #(
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE)
   ) csr_file_inst (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafCsrFile]),
       .i_csr_read_enable(csr_commit_fire),
       .i_csr_address(rob_commit.csr_addr),
       .i_csr_op(rob_commit.csr_op),
@@ -5203,29 +5271,29 @@ module cpu_ooo #(
   // the old value. Hardware Dirty-setting never changes FS from Off.
   logic fs_off_checks_armed = 1'b0;
   always_ff @(posedge i_clk) begin
-    fs_off_checks_armed <= !i_rst;
-    if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+    fs_off_checks_armed <= !rst_self;
+    if (reset_seen_q && fs_off_checks_armed && !rst_self &&
         (csr_mstatus_fs_off != id_mstatus_fs_off_q)) begin
       p_fs_off_change_flushes_decode : assert (flush_all);
     end
-    if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+    if (reset_seen_q && fs_off_checks_armed && !rst_self &&
         (csr_mstatus_vs_off != id_mstatus_vs_off_q)) begin
       p_vs_off_change_flushes_decode : assert (flush_all);
     end
-    if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+    if (reset_seen_q && fs_off_checks_armed && !rst_self &&
         (csr_cbo_zero_illegal != id_cbo_zero_illegal_q)) begin
       p_cbo_zero_gate_change_flushes_decode : assert (flush_all);
     end
-    if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+    if (reset_seen_q && fs_off_checks_armed && !rst_self &&
         ({csr_cbo_cf_illegal, csr_cbo_inval_illegal, csr_cbo_inval_flush} !=
          {id_cbo_cf_illegal_q, id_cbo_inval_illegal_q, id_cbo_inval_flush_q})) begin
       p_cbo_mgmt_gates_change_flushes_decode : assert (flush_all);
     end
-    if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+    if (reset_seen_q && fs_off_checks_armed && !rst_self &&
         (csr_wrs_nto_illegal != id_wrs_nto_illegal_q)) begin
       p_wrs_nto_gate_change_flushes_decode : assert (flush_all);
     end
-    if (reset_seen_q && fs_off_checks_armed && !i_rst && (csr_priv_is_u != id_priv_is_u_q)) begin
+    if (reset_seen_q && fs_off_checks_armed && !rst_self && (csr_priv_is_u != id_priv_is_u_q)) begin
       p_priv_is_u_gate_change_flushes_decode : assert (flush_all);
     end
   end
@@ -5255,7 +5323,7 @@ module cpu_ooo #(
   logic core_walk_owner_i;
   walk_request_select u_walk_select (
       .i_clk(i_clk),
-      .i_rst(i_rst),
+      .i_rst(rst_leaf[RstLeafWalkSelect]),
       .i_invalidate(tlb_invalidate),
       .i_d_hold(walk_hold),
       .i_d_valid(walk_req_valid),
@@ -5282,7 +5350,7 @@ module cpu_ooo #(
 
   logic walk_owner_ma_q, walk_owner_vec_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst || tlb_invalidate) begin
+    if (rst_self || tlb_invalidate) begin
       walk_owner_ma_q  <= 1'b0;
       walk_owner_vec_q <= 1'b0;
     end else if (ptw_req_valid && ptw_req_ready) begin
@@ -5319,7 +5387,7 @@ module cpu_ooo #(
         .SETS(L2TLB_SETS)
     ) u_l2tlb (
         .i_clk(i_clk),
-        .i_rst(i_rst),
+        .i_rst(rst_leaf[RstLeafL2Tlb]),
         .i_asid(csr_mmu_asid),
         .i_flush(tlb_flush),
         .i_discard(tlb_invalidate),
@@ -5349,7 +5417,7 @@ module cpu_ooo #(
       .LINE_BYTES(WalkLineBytes)
   ) u_ptw (
       .i_clk(i_clk),
-      .i_rst(i_rst),
+      .i_rst(rst_leaf[RstLeafPtw]),
       .i_root_ppn(csr_satp_root_ppn),
       .i_pbmte(csr_menvcfg_pbmte),
       .i_req_valid(l2_ptw_req_valid),
@@ -5398,7 +5466,7 @@ module cpu_ooo #(
   end
   assign vec_csr_quiet = !VECTOR || !(|(csr_vec_effects & vec_csr_pending));
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       csr_done_q <= 1'b0;
       csr_vec_wait_q <= 1'b0;
     end else if (flush_all) begin
@@ -5445,7 +5513,7 @@ module cpu_ooo #(
         .LC_ID_BITS(1)
     ) engine (
         .i_clk(i_clk),
-        .i_rst(i_rst),
+        .i_rst(rst_leaf[RstLeafMisalignedEngine]),
         .i_start(ma_assist_start),
         // An assist uses the exact transformed address, including faults
         // whose MEM_RS sum crossed the pointer mask's sign boundary.
@@ -5506,7 +5574,7 @@ module cpu_ooo #(
     assign ma_wb_rd_arm = ma_wb_rd;
     assign ma_wb_data_arm = riscv_pkg::FpWidth'(ma_wb_data);
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
+      if (rst_self) begin
         ma_fault_pending_q <= 1'b0;
         ma_wb_valid_q <= 1'b0;
         ma_done_q <= 1'b0;
@@ -5553,13 +5621,13 @@ module cpu_ooo #(
     assign ma_shield_masked_comb = ma_misalign_candidate_comb &&
         vec_head_shield && !vec_vmem_fault_vstart_valid;
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
+      if (rst_self) begin
         ma_reset_seen_q <= 1'b1;
         ma_shield_masked_q <= 1'b0;
       end else begin
         ma_shield_masked_q <= ma_shield_masked_comb;
       end
-      if (ma_reset_seen_q && !i_rst) begin
+      if (ma_reset_seen_q && !rst_self) begin
         // The engine starts only from an idle state with an empty ROB behind
         // the flush, and its register read follows every commit write.
         if (ma_assist_start) p_ma_start_idle : assert (!ma_busy && !ma_fault_pending_q);
@@ -5632,7 +5700,7 @@ module cpu_ooo #(
   // the owner therefore settles before either lower or upper sector issues.
   logic ma_lc_owner_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) ma_lc_owner_q <= 1'b0;
+    if (rst_self) ma_lc_owner_q <= 1'b0;
     else ma_lc_owner_q <= ma_hold_q && vec_vmem_quiet;
   end
   assign o_ma_line_req_valid = ma_lc_owner_q ? ma_lc_req_valid_out : vec_lc_req_valid;
@@ -5646,7 +5714,7 @@ module cpu_ooo #(
   assign o_ma_fatal_addr     = ma_fatal_out ? ma_fatal_addr_out : vec_vmu_fatal_addr;
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst) begin
+    if (reset_seen_q && !rst_self) begin
       p_lc_ma_vec_disjoint : assert (!(ma_lc_req_valid_out && vec_lc_req_valid));
       p_lc_ma_owner : assert (!ma_lc_req_valid_out || ma_lc_owner_q);
       p_lc_vec_owner : assert (!vec_lc_req_valid || !ma_lc_owner_q);
@@ -5700,7 +5768,7 @@ module cpu_ooo #(
     // The harness resets these observations for each trace. Keep a timeout
     // asserted through retirement, even if another condition holds commit.
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
+      if (rst_self) begin
         in_wait_q <= 1'b0;
         woke_q <= 1'b0;
         wait_cycles_q <= '0;
@@ -5762,7 +5830,7 @@ module cpu_ooo #(
   logic [XLEN-1:0] resume_take_pc_q, resume_commit_2_pc_q, resume_commit_pc_q, resume_wfi_pc_q;
   logic [XLEN-1:0] interrupt_resume_prev_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       resume_take_q           <= 1'b0;
       resume_commit_2_q       <= 1'b0;
       resume_commit_q         <= 1'b0;
@@ -5815,7 +5883,7 @@ module cpu_ooo #(
   // Reference resume-PC register with the same update priority.
   logic [XLEN-1:0] resume_pc_reference_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) resume_pc_reference_q <= i_boot_addr;
+    if (rst_self) resume_pc_reference_q <= i_boot_addr;
     else if (trap_or_xret_taken)
       resume_pc_reference_q <= trap_taken ? trap_entry_target :
                                mret_start_is_dret ? csr_dpc :
@@ -5826,8 +5894,9 @@ module cpu_ooo #(
   end
   logic resume_pc_reference_armed_q = 1'b0;
   always_ff @(posedge i_clk) begin
-    if (i_rst) resume_pc_reference_armed_q <= 1'b1;
-    if (resume_pc_reference_armed_q && !i_rst && interrupt_resume_pc != resume_pc_reference_q) begin
+    if (rst_self) resume_pc_reference_armed_q <= 1'b1;
+    if (resume_pc_reference_armed_q && !rst_self &&
+        interrupt_resume_pc != resume_pc_reference_q) begin
 `ifdef FROST_SIM_ASSERTIONS
       assert (1'b0)
       else
@@ -5868,7 +5937,7 @@ module cpu_ooo #(
   // next-PC check then arms at the first retirement; WFI seeding does not
   // move it.
   logic next_pc_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) next_pc_reset_seen_q <= 1'b1;
+  always_ff @(posedge i_clk) if (rst_self) next_pc_reset_seen_q <= 1'b1;
   logic next_pc_check_armed_q;
   logic [XLEN-1:0] next_pc_expected_q;
   // The PC of the instruction the last misaligned-access assist took, valid
@@ -5899,7 +5968,7 @@ module cpu_ooo #(
     end
   endtask
   always_ff @(posedge i_clk) begin
-    if (i_rst || !next_pc_reset_seen_q) begin
+    if (rst_self || !next_pc_reset_seen_q) begin
       next_pc_check_armed_q  <= 1'b0;
       next_pc_assist_valid_q <= 1'b0;
       next_pc_wfi_waiting_q  <= 1'b0;
@@ -6148,7 +6217,7 @@ module cpu_ooo #(
     end
   end
   always_ff @(posedge i_clk) begin
-    if (i_rst || !next_pc_reset_seen_q) begin
+    if (rst_self || !next_pc_reset_seen_q) begin
       rob_chain_valid_q <= 1'b0;
       rob_last_valid_q  <= 1'b0;
       rob_broken_q      <= 1'b0;
@@ -6277,7 +6346,7 @@ module cpu_ooo #(
   // Every BTB invalidate lands in a full-flush cycle, so the flush cancels
   // the pending training that the controller's hold must outlast.
   always_ff @(posedge i_clk) begin
-    if (!i_rst && next_pc_reset_seen_q) begin
+    if (!rst_self && next_pc_reset_seen_q) begin
       p_btb_invalidate_with_full_flush : assert (!btb_invalidate || flush_all);
     end
   end
@@ -6290,7 +6359,7 @@ module cpu_ooo #(
   // Mirrors the arms above: only the seed sets the flag, and every
   // higher-priority arm clears it.
   always_ff @(posedge i_clk) begin
-    if (i_rst || xret_taken || trap_taken || rob_commit_2_valid_raw || rob_commit_valid_raw)
+    if (rst_self || xret_taken || trap_taken || rob_commit_2_valid_raw || rob_commit_valid_raw)
       resume_pc_past_wfi_q <= 1'b0;
     else if (wfi_seed_accepted) resume_pc_past_wfi_q <= 1'b1;
   end
@@ -6308,7 +6377,7 @@ module cpu_ooo #(
   //    in the same cycle would squash that commit instead, and the fence
   //    would run again after the handler.
   always_ff @(posedge i_clk) begin
-    retired_without_commit_q <= !i_rst &&
+    retired_without_commit_q <= !rst_self &&
         (xret_taken || (trap_taken && !trap_no_csr && resume_pc_past_wfi_q) ||
          (fence_class_flush_event && !translation_csr_commit_shadow && !trap_taken) || ma_done);
   end
@@ -6316,7 +6385,7 @@ module cpu_ooo #(
 `ifndef SYNTHESIS
   // A take that counts a waiting WFI saves the seeded resume PC past it.
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && trap_taken && !trap_no_csr && resume_pc_past_wfi_q) begin
+    if (reset_seen_q && !rst_self && trap_taken && !trap_no_csr && resume_pc_past_wfi_q) begin
       p_counted_wfi_take_saves_seed :
       assert (trap_pc_internal == interrupt_resume_pc)
       else
@@ -6334,7 +6403,7 @@ module cpu_ooo #(
   // commit fires, the precomputed value must match retired_next_pc() of the
   // (gated) commit payload.
   always @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst) begin
+    if (reset_seen_q && !rst_self) begin
       if (trap_or_xret_taken != (trap_taken || xret_taken)) begin
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0)
@@ -6418,7 +6487,7 @@ module cpu_ooo #(
   logic wfi_waiting_legal_q;
   logic [XLEN-1:0] wfi_waiting_pc_q;
   always_ff @(posedge i_clk) begin
-    wfi_waiting_q <= !i_rst && rob_head_is_wfi && head_valid &&
+    wfi_waiting_q <= !rst_self && rob_head_is_wfi && head_valid &&
                      !rob_commit_valid_raw && !trap_taken && !xret_taken &&
                      !flush_all && !flush_en && !mispredict_recovery_pending &&
                      !atomic_retire_hold_q;
@@ -6426,7 +6495,7 @@ module cpu_ooo #(
     wfi_waiting_pc_q <= rob_trap_pc;
   end
   always @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && wfi_waiting_q && trap_taken && !trap_to_d && !trap_no_csr &&
+    if (reset_seen_q && !rst_self && wfi_waiting_q && trap_taken && !trap_to_d && !trap_no_csr &&
         trap_cause_internal[XLEN-1] && rob_head_is_wfi && head_valid &&
         (rob_trap_pc == wfi_waiting_pc_q)) begin
       if (wfi_waiting_legal_q) begin
@@ -6468,7 +6537,7 @@ module cpu_ooo #(
   // permissions, including an SC's permission to start a precise store.
   assign atomic_start_hold = int_take_armed && !amo_at_head_shield_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) amo_at_head_shield_q <= 1'b0;
+    if (rst_self || flush_all) amo_at_head_shield_q <= 1'b0;
     else
       amo_at_head_shield_q <= head_valid && rob_head_is_amo && !rob_commit_valid_raw &&
           !atomic_start_hold;
@@ -6478,7 +6547,7 @@ module cpu_ooo #(
   // atomic's retirement edge through any remaining store/ownership
   // drain and the take itself. Do not hold the retiring atomic.
   always_ff @(posedge i_clk) begin
-    if (i_rst || flush_all) atomic_retire_hold_q <= 1'b0;
+    if (rst_self || flush_all) atomic_retire_hold_q <= 1'b0;
     else
       atomic_retire_hold_q <= int_take_armed &&
           (atomic_retire_hold_q || (rob_commit_valid_raw && rob_head_is_amo));
@@ -6503,7 +6572,7 @@ module cpu_ooo #(
   // clear. Flush before arming cancels the request; the shield prevents an
   // interrupt flush after arming.
   always_ff @(posedge i_clk) begin
-    if (i_rst || lq_router_flush_all) device_read_shield_q <= 1'b0;
+    if (rst_self || lq_router_flush_all) device_read_shield_q <= 1'b0;
     else if ((lq_device_request_pending || (uncached_store_pending && !device_start_hold)) &&
              !(step_done_q))
       device_read_shield_q <= 1'b1;
@@ -6516,7 +6585,7 @@ module cpu_ooo #(
       .XLEN(XLEN)
   ) trap_unit_inst (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafTrapUnit]),
       // A translation CSR retires at T, csr_file writes it from the registered
       // commit bus at T+1, and its full flush follows at T+2. Block every
       // trap, Debug Mode, and xRET take on both cycles, so no take coincides
@@ -6616,7 +6685,7 @@ module cpu_ooo #(
 
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst && !$isunknown(
+    if (reset_seen_q && !rst_self && !$isunknown(
             {translation_csr_commit_shadow, fence_class_quiesce, csr_commit_fire,
              rob_commit.valid, rob_commit.is_csr, rob_commit.csr_addr, trap_taken, xret_taken}
         )) begin
@@ -6663,10 +6732,11 @@ module cpu_ooo #(
   generate
     if (PERF_COUNTERS != 0) begin : gen_perf_counters
       perf_counter_aggregator #(
-          .PreselectCsrHalf(1'b1)
+          .PreselectCsrHalf(1'b1),
+          .LocalResetCopy(1'b1)
       ) perf_counter_aggregator_inst (
           .i_clk,
-          .i_rst,
+          .i_rst(rst_leaf[RstLeafPerfCounters]),
           .i_rob_alloc_req(rob_alloc_req),
           .i_dispatch_fire_2(rob_alloc_req_2.alloc_valid),
           .i_if_width_events(if_width_events),
@@ -6727,7 +6797,7 @@ module cpu_ooo #(
   // o_rst_done rises when an 8-bit counter saturates, 255 cycles after reset.
   logic [7:0] rst_counter;
   always_ff @(posedge i_clk) begin
-    if (i_rst) rst_counter <= '0;
+    if (rst_self) rst_counter <= '0;
     else if (!o_rst_done) rst_counter <= rst_counter + 8'd1;
   end
   assign o_rst_done = (rst_counter == 8'hFF);
@@ -6826,7 +6896,7 @@ module cpu_ooo #(
         .VLEN(VLEN)
     ) u_vtype_tracker (
         .i_clk                (i_clk),
-        .i_rst                (i_rst),
+        .i_rst                (rst_leaf[RstLeafVtypeTracker]),
         .i_alloc              (vec_alloc),
         .i_alloc_op           (from_id_to_ex.instruction_operation),
         .i_alloc_imm          (from_id_to_ex.csr_address),
@@ -6850,7 +6920,7 @@ module cpu_ooo #(
         .VLEN(VLEN)
     ) u_dispatch_legality (
         .i_clk        (i_clk),
-        .i_rst        (i_rst),
+        .i_rst        (rst_leaf[RstLeafDispatchLegality]),
         .i_head_valid (decoded_queue_valid),
         .i_head_insn  (32'(from_id_to_ex.instruction)),
         .i_vtype      (vec_vtype_spec),
@@ -6867,7 +6937,7 @@ module cpu_ooo #(
         .CACHED_TIER_EN(CACHED_TIER_EN)
     ) u_vec_unit (
         .i_clk(i_clk),
-        .i_rst(i_rst),
+        .i_rst(rst_leaf[RstLeafVectorUnit]),
         .i_fatal_stop(i_fatal_stop),
         .i_alloc(vec_alloc),
         .i_alloc_tag(rob_alloc_resp.alloc_tag),
@@ -6974,7 +7044,7 @@ module cpu_ooo #(
     // freed on VMU completion (or by flush if squashed or faulting).
     vec_vmt u_vmt (
         .i_clk(i_clk),
-        .i_rst(i_rst),
+        .i_rst(rst_leaf[RstLeafVmt]),
         .i_alloc_valid(vec_alloc && vec_alloc_is_vmem),
         .i_alloc_tag(rob_alloc_resp.alloc_tag),
         .o_full(vec_vmt_full),
@@ -7015,9 +7085,9 @@ module cpu_ooo #(
       end
     end
     always_ff @(posedge i_clk) begin
-      if (i_rst) vmt_head_retiring_q <= 1'b0;
+      if (rst_self) vmt_head_retiring_q <= 1'b0;
       else vmt_head_retiring_q <= vmt_head_retiring;
-      if (reset_seen_q && !i_rst) begin
+      if (reset_seen_q && !rst_self) begin
         if (rob_commit_comb.valid) p_vmt_commit_head_tag : assert (rob_commit_comb.tag == head_tag);
         if (vmt_head_retiring) begin
           p_vmem_no_trap_cancelled_retire : assert (!trap_taken && !xret_taken && !flush_all);
@@ -7097,7 +7167,7 @@ module cpu_ooo #(
     always_ff @(posedge i_clk) begin
       if (vec_alloc)
         vtype_at_alloc_q[rob_alloc_resp.alloc_tag] <= {vec_tracker_valid, vec_vtype_spec};
-      if (i_rst) begin
+      if (rst_self) begin
         vtype_check_q <= '0;
       end else begin
         if (vec_alloc)
@@ -7105,7 +7175,7 @@ module cpu_ooo #(
         if (rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready)
           vtype_check_q[rob_alloc_resp_2.alloc_tag] <= 1'b0;
       end
-      if (reset_seen_q && !i_rst) begin
+      if (reset_seen_q && !rst_self) begin
         if (rob_commit.valid && vtype_check_q[rob_commit.tag])
           p_vec_vtype_prediction_at_commit :
           assert (vtype_at_alloc_q[rob_commit.tag] == {1'b1, csr_vec_vtype});
@@ -7169,7 +7239,7 @@ module cpu_ooo #(
   // register on the next edge, and the ROB's actual completion inputs all count.
   // A partial flush excuses only the entries whose valid bits it clears.
   logic completion_owner_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) completion_owner_reset_seen_q <= 1'b1;
+  always_ff @(posedge i_clk) if (rst_self) completion_owner_reset_seen_q <= 1'b1;
 
   typedef logic [riscv_pkg::ReorderBufferDepth-1:0] completion_owner_mask_t;
   completion_owner_mask_t completion_owner_rs, completion_owner_fu;
@@ -7351,7 +7421,7 @@ module cpu_ooo #(
 
   for (genvar t = 0; t < riscv_pkg::ReorderBufferDepth; t++) begin : gen_completion_owner_check
     always @(posedge i_clk) begin
-      if (completion_owner_reset_seen_q && !i_rst) begin
+      if (completion_owner_reset_seen_q && !rst_self) begin
         p_live_incomplete_has_owner : assert (!completion_owner_missing[t])
         else
           $error("cpu_ooo: completion owner missing tag=%0d head=%0d head_pc=%016x exception=%0b",

@@ -383,6 +383,7 @@ module platform_top #(
 
   wire cpu_clk = ASYNC_CPU_CLOCK ? i_cpu_clk : i_clk;
   logic cpu_rst;
+  logic cpu_rst_next;
   logic cpu_axi_rst;
   riscv_pkg::interrupt_t cpu_interrupts;
   logic cpu_msi_valid, cpu_msi_level;
@@ -505,10 +506,13 @@ module platform_top #(
       .VECTOR_ADVERTISE(VECTOR_ADVERTISE),
       .MISALIGNED_HW(MISALIGNED_HW),
       .MEMORY_LINK_STAGES(MEMORY_LINK_STAGES),
-      .ENABLE_COHERENCE(ENABLE_CACHED_TIER != 0)
+      .ENABLE_COHERENCE(ENABLE_CACHED_TIER != 0),
+      .RESET_NEXT(1'b1),
+      .RESET_ASYNC(ASYNC_CPU_CLOCK)
   ) cpu (
       .i_clk(cpu_clk),
       .i_rst(cpu_rst),
+      .i_rst_next(cpu_rst_next),
       .i_axi_rst(cpu_axi_rst),
       .i_boot_addr(BOOT_ADDR),
       .i_interrupts(cpu_interrupts),
@@ -828,6 +832,7 @@ module platform_top #(
       .i_ext_axil_rdata(i_ext_axil_rdata),
       .i_ext_axil_rresp(i_ext_axil_rresp),
       .o_cpu_rst(cpu_rst),
+      .o_cpu_rst_next(cpu_rst_next),
       .o_cpu_axi_rst(cpu_axi_rst),
       .o_cpu_interrupts(cpu_interrupts),
       .o_cpu_seip(cpu_seip),

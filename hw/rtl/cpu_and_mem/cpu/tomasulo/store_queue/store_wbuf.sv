@@ -45,6 +45,8 @@ module store_wbuf #(
     parameter int unsigned DEPTH = riscv_pkg::StoreWbufDepth,
     // The youngest entry stays open for GATHER idle cycles, plus one for
     // a repeated byte address, or until a younger entry arrives.
+    // With GATHER=1, vec_perf_bench_v128's memcpy_256 took 161 cycles
+    // in vector code and 159 in scalar code. Keep the measured default.
     parameter int unsigned GATHER = 4,
     // A head that has waited AGE_MAX cycles drains ahead of loads.
     parameter int unsigned AGE_MAX = 16,

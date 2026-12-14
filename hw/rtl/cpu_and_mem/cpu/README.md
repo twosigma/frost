@@ -587,12 +587,23 @@ retarget on the path fetched past the xRET) clear any active refill priority
 without consuming the hint. On an `i_retarget` or `i_invalidate` cycle,
 `fetch_provider` suppresses miss fills and victim copies from its stale
 registered ask so abandoned pre-redirect lines do not occupy fill slots ahead
-of the recovery target. Once `cpu_ooo` accepts an unconditional trap, xRET, or
-fence-class instruction (`FENCE.I`, `SFENCE.VMA`, `satp`, or a write to
-`mstatus`/`sstatus`) into PD or decodes one in ID, it asserts
-`i_fetch_trap_hold` until the recovery redirect clears it, pausing F0
-fetch-ahead, parcel-queue drain, and next-line prefetch
-(`o_fetch_line_after_ok`).
+of the recovery target.
+
+`cpu_ooo` drives `i_fetch_trap_hold` from `fetch_trap_hold_q` for unconditional
+traps, xRET, and fence-class instructions (`FENCE.I`, `SFENCE.VMA`, `satp`, or
+a write to `mstatus`/`sstatus`). While the hold is asserted, IF marks both
+slots as NOPs and pauses F0 launches, parcel-queue drain, and next-line
+prefetch (`o_fetch_line_after_ok`). A recovery redirect clears the hold.
+
+In slot 1, `if_s1_trap_hold_set` detects a compressed unconditional trap such
+as `C.EBREAK` (`0x9002`) or the illegal parcel `0x0000` on IF acceptance into
+PD. The hold asserts on the next cycle, and PD suppresses the younger slot 2
+in that bundle. In slot 2, `id_slot2_uncond_trap` detects the trap after ID
+registers `decoded_packet_2`. With uninterrupted pipeline advance, the hold
+asserts two cycles later than for slot 1 (three cycles after IF acceptance),
+allowing up to two additional pairs of wrong-path parcels to drain. Recovery
+flushes all younger wrong-path work, preserving the trap save, architectural
+register state, and retirement order.
 
 Every 32-bit word carries 80 bits of predecode metadata: 12 fetch-control
 bits (instruction size, pairing, and slot-2 eligibility) and, for each
