@@ -51,6 +51,11 @@ SRC_C := $(APP_SRC) $(FROST_PORT_C) $(FREERTOS_SRC) $(FREERTOS_HEAP)
 FREERTOS_INCLUDES := -I$(FREERTOS_DIR)/include \
                      -I.
 
-EXTRA_CFLAGS := $(FREERTOS_INCLUDES)
+# The port saves integer state only and starts each task with FS=Off.
+MABI := lp64
+FROST_MARCH_EXTENSIONS := imac_zicsr_zicntr_zifencei_zba_zbb_zbs_zicond_zihintpause
+# Effective mtime counts per second, including any timer speedup.
+FROST_MTIME_HZ ?= $(FPGA_CPU_CLK_FREQ)
+EXTRA_CFLAGS = $(FREERTOS_INCLUDES) -DFROST_MTIME_HZ=$(FROST_MTIME_HZ)
 
 include ../../common/common.mk

@@ -331,7 +331,8 @@
         "existing": [
           "verif/cocotb_tests/ex_stage/test_fp_engine.py",
           "verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py",
-          "verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py"
+          "verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py",
+          "tests/test_arch_compliance.py"
         ],
         "routes": [
           "T2"
@@ -600,13 +601,14 @@
       },
       "tests": {
         "existing": [
-          "sw/apps/itlb_test/main.c"
+          "sw/apps/itlb_test/main.c",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T4",
           "T6"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "Directed aligned replacements with one coherent writer. Other agents and fetch alignments remain outside this sample."
       }
     },
     {
@@ -617,7 +619,7 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Progress under competing agents still needs qualification.",
+      "note": "Bounded progress samples under DMA interference are separate from region-wide qualification.",
       "enable": {
         "parameters": {
           "ENABLE_CACHED_TIER": 1
@@ -641,12 +643,13 @@
         "existing": [
           "verif/cocotb_tests/cache/test_local_atomics.py",
           "verif/cocotb_tests/cache/test_coherence_cluster.py",
-          "verif/cocotb_tests/integration/test_local_atomic_contention.py"
+          "verif/cocotb_tests/integration/test_local_atomic_contention.py",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T4"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The bound measures a single interfering write at sampled addresses. It does not establish eventual progress throughout the region."
       }
     },
     {
@@ -681,12 +684,13 @@
       "tests": {
         "existing": [
           "sw/apps/rv64_amo_test/rv64_amo_test.S",
-          "verif/cocotb_tests/cache/test_local_atomics.py"
+          "verif/cocotb_tests/cache/test_local_atomics.py",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T4"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The companion checks values under contention. It does not establish general acquire and release ordering across harts."
       }
     },
     {
@@ -767,12 +771,13 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/cache/test_coherence_cluster.py",
-          "verif/cocotb_tests/cache/test_local_atomics.py"
+          "verif/cocotb_tests/cache/test_local_atomics.py",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T4"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The 32-byte cancellation rule is implementation-specific. The offset 64 control samples the profile upper bound independently of SC results."
       }
     },
     {
@@ -841,12 +846,13 @@
         "existing": [
           "verif/cocotb_tests/cache/test_coherence_cbo_mgmt.py",
           "verif/cocotb_tests/cache/test_coherence_cbo_zero.py",
-          "sw/apps/cbo_mgmt_test/main.c"
+          "sw/apps/cbo_mgmt_test/main.c",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T5"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The DDR companion covers physical operands and the default dirty INVAL behavior. Alias and ordering checks remain separate."
       }
     },
     {
@@ -994,7 +1000,9 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/ex_stage/test_fp_engine.py"
+          "verif/cocotb_tests/ex_stage/test_fp_engine.py",
+          "tests/test_riscv_tests.py",
+          "tests/test_arch_compliance.py"
         ],
         "routes": [
           "T2"
@@ -1439,7 +1447,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/ex_stage/test_fp_engine.py",
-          "sw/apps/vec_fp_test/main.c"
+          "sw/apps/vec_fp_test/main.c",
+          "sw/apps/arch_test/local/Zfa_H/src/fli_h.S"
         ],
         "routes": [
           "T2"
@@ -1677,7 +1686,9 @@
           "sw/apps/itlb_test/main.c",
           "sw/apps/sum_toggle_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_errors.py",
-          "verif/cocotb_tests/mmu/test_l2tlb.py"
+          "verif/cocotb_tests/mmu/test_l2tlb.py",
+          "tests/test_arch_compliance.py",
+          "sw/apps/arch_test/target_reference.py"
         ],
         "routes": [
           "T7"
@@ -3422,13 +3433,13 @@
       },
       "tests": {
         "existing": [
-          "tests/test_arch_compliance.py"
+          "tests/test_riscv_tests.py"
         ],
         "routes": [
           "T1",
           "T6"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "The pinned riscv-tests rv64ua/lrsc.S checks LR.W and SC.W. The riscv-arch-test A suite checks AMOs only."
       }
     },
     {
@@ -4401,7 +4412,7 @@
         "T9",
         "T10"
       ],
-      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, large/nested FP omissions and address-dependent Zcmop signatures. Vector references use VLEN=128, not the target VLEN=256."
+      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, limited nested FP sampling and large FP exclusions in CI. Zcmop signatures depend on link addresses. Vector references use VLEN=128, not the target VLEN=256."
     },
     {
       "id": "legal-nondeterminism",

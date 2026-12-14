@@ -56,12 +56,8 @@ void printhex(uint64_t x)
 
 static void terminate(int code)
 {
-  // code is the user ecall's a0, 1 for an FP test on a core without an FPU
-  // (see handle_trap), or a kernel error code shifted left by one.
-  // The p environment's RVTEST_PASS uses a0 = 0 and env_v's (like upstream
-  // env/v) uses a0 = 1; RVTEST_FAIL uses (TESTNUM << 1) | 1, which is odd and
-  // >= 3. Either pass value is success.
-  if (code == 0 || code == 1) {
+  // Only the explicit user pass ECALL can succeed. FP is mandatory.
+  if (code == 1) {
     cputstring("<<PASS>>\n");
   } else {
     cputstring("#");
@@ -189,20 +185,18 @@ void handle_trap(trapframe_t* tf)
     for (long i = 1; i < MAX_TEST_PAGES; i++)
       evict(i*PGSIZE);
 
+    if (n == 1) {
+      assert(tf->gpr[17] == 93);
+      cputstring("#");
+      printhex(tf->gpr[3]);
+      cputstring(" ");
+    }
     terminate(n);
   }
   else if (tf->cause == CAUSE_ILLEGAL_INSTRUCTION)
   {
-    assert(tf->epc % 4 == 0);
-
-    int* fssr;
-    asm ("jal %0, 1f; fssr x0; 1:" : "=r"(fssr));
-
-    if (*(int*)tf->epc == *fssr)
-      terminate(1); // FP test on non-FP hardware.  "succeed."
-    else
-      assert(!"illegal instruction");
-    tf->epc += 4;
+    // The upstream non-FP compatibility exit on FSSR would skip the body.
+    assert(!"illegal instruction");
   }
   else if (tf->cause == CAUSE_FETCH_PAGE_FAULT || tf->cause == CAUSE_LOAD_PAGE_FAULT || tf->cause == CAUSE_STORE_PAGE_FAULT)
     handle_fault(tf->badvaddr, tf->cause);

@@ -174,7 +174,12 @@ puts $axi_report
 
 set bram_base_address 0x00000000
 set ddr_text_file ${project_root}/sw/apps/${firmware_application_name}/sw_ddr.txt
-if {$has_ddr && [file exists $ddr_text_file] && [file size $ddr_text_file] > 12 && $ddr_axi eq ""} {
+if {$has_ddr && (![file isfile $ddr_text_file] || ![file readable $ddr_text_file])} {
+    error "Missing or unreadable DDR image: $ddr_text_file"
+}
+# The build emits an empty file for no payload. Even one word needs a write.
+set load_ddr [expr {$has_ddr && [file size $ddr_text_file] > 0}]
+if {$load_ddr && $ddr_axi eq ""} {
     error "The software has a DDR image but the DDR-loader JTAG-AXI master is missing"
 }
 
@@ -184,7 +189,7 @@ if {$has_ddr && [file exists $ddr_text_file] && [file size $ddr_text_file] > 12 
 # it with BRAM writes and the CPU never runs a partial image. The BRAM load
 # that follows extends the reset, and reset invalidates the caches, so the new
 # program cannot hit stale lines from an earlier DDR image.
-if { $has_ddr && $ddr_axi ne "" && [file exists $ddr_text_file] && [file size $ddr_text_file] > 12 } {
+if {$load_ddr} {
     set first_word_fd [open $firmware_text_file r]
     gets $first_word_fd first_word
     close $first_word_fd

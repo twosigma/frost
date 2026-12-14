@@ -35,6 +35,9 @@
     "gitlink": "9c3efe3a3c7f7856443db07746fade4814d48a15",
     "memory_config": "ddr",
     "suites": [
+      "b15",
+      "vm_sv39",
+      "Zfa_H",
       "I",
       "M",
       "A",
@@ -55,7 +58,7 @@
       "Zimop"
     ],
     "include_large": true,
-    "nested_fp": "not discovered by the pinned runner",
+    "nested_fp": "732 b15 sources inventoried, eight full programs plus a directed rounding and flags companion selected by b15",
     "vector_reference_vlen": 128,
     "vector_target_usable": false,
     "assembler_subset_reason": "Keep per-test scalar assembly and link layout equal to committed signatures; enabling V in the DUT does not require vector instructions in each scalar test.",
@@ -119,6 +122,35 @@
     ]
   },
   "coverage_policy": "These commands run development subsets with production architectural parameters and PMAs. Injected fetch, emulated devices and pinned ACT coverage are explicitly incomplete; no command is a full conformance gate.",
+  "cached_memory_companion": {
+    "test": "rva23_cached_memory",
+    "source": "verif/cocotb_tests/integration/test_rva23_memory.py",
+    "memory_config": "ddr",
+    "selection": "./scripts/frost.py cocotb rva23_cached_memory runs all five tests. Append --testcase followed by the lowercase extension name to select one.",
+    "evidence": "Opt-in FROST cpu_top tests with the X3 architectural parameters, production fetch and PMAs, sparse AXI memory and coherent DMA. Counts are directed scenarios per test. These are separate from the pinned ACT and riscv-tests suites and the CI privilege matrix.",
+    "cases": {
+      "Zic64b": {
+        "scenarios": 16,
+        "expect": "ZERO, CLEAN, FLUSH and INVAL at bytes 0, 31, 32 and 63. Compare the whole block and two guard blocks through CPU loads, coherent DMA and AXI memory. Distinguish clean and invalidate probes on both sectors."
+      },
+      "Ziccif": {
+        "scenarios": 4,
+        "expect": "At offsets 0, 28, 32 and 60 race four aligned instruction replacements with I-cache refills. Check the fill, decoded word and retirement result, then require the published word after DMA completion and FENCE.I."
+      },
+      "Ziccrse": {
+        "scenarios": 16,
+        "expect": "Constrained LR.W/SC.W and LR.D/SC.D at the first and last operands and on both sides of a page, line and sector boundary. After a DMA invalidation require a failed attempt, a successful retry within 2000 cycles and the updated value."
+      },
+      "Ziccamoa": {
+        "scenarios": 144,
+        "expect": "Nine W/D AMOs in all four aq/rl combinations at both aperture ends. Race DMA with the AMO request and its tagged read response. Check retirement, the completed sector and both Sv39 aliases after a leaf remap. Require both writer orders per operation, width and address."
+      },
+      "Za64rs": {
+        "scenarios": 12,
+        "expect": "Observe the load queue reservation before and after one-byte DMA writes at offsets 0, 8, 31, 32, 63 and 64 for both LR sizes. Require cancellation only within the first 32-byte sector and retention across the 64-byte boundary."
+      }
+    }
+  },
   "directed_profile_tests": [
     {
       "test": "rva23_priv_test",

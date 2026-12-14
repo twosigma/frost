@@ -1,0 +1,5 @@
+{
+  "local-store-boundary-2c-parallel": {
+    "description": "Completed pytest call from Store boundary 2c with two concurrent formal workers in a four-CPU, 15 GiB frost:toolchain-linux container on 2026-12-12 at fc9fbd68d with the probe-launch mutation changes. No result reuse."
+  }
+}
