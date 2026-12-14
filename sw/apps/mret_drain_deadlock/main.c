@@ -22,8 +22,9 @@
  * only on entry would leave an MRET stuck if stores were still draining.
  *
  * Cached-DDR stores keep the drain active longer than low-BRAM stores.
- * MRET follows the youngest store and branches back to the loop top.
- * A lost MRET stops progress before <<PASS>>.
+ * MRET follows the youngest store. Count visits to its return target and
+ * check all four words. The simulator also checks the wait at the ROB head
+ * and the first instruction retired after each return.
  *
  * The registry selects a small L2 and slow DDR to lengthen the drain:
  *   ./scripts/frost.py cocotb mret_drain_deadlock
@@ -33,9 +34,10 @@
 
 #include "trap.h"
 
-/* Loaded .ddr_data leaves the first stores cold in L1D; crt0 would warm a
- * .bss buffer. A nonzero initializer emits the section. */
-__attribute__((section(".ddr_data"), aligned(64))) static volatile uint32_t g_ddr_buf[256] = {1};
+/* Keep all four lines cold in L1D and different from the final store data.
+ * Clearing a .bss buffer in crt0 would warm the lines. */
+__attribute__((section(".ddr_data"), aligned(64))) static volatile uint32_t g_ddr_buf[256] = {
+    [0] = 1, [16] = 1, [32] = 1, [48] = 1};
 /* A link-time data relocation reaches DDR where LP64 PCREL_HI20 cannot;
  * volatile prevents -O3 from folding it back. */
 static volatile uint32_t *volatile g_ddr_buf_p = &g_ddr_buf[0];
@@ -71,23 +73,29 @@ __attribute__((naked, aligned(4))) static void trap_canary(void)
 }
 
 /*
- * Store to distinct cached-DDR lines, then MRET to the loop top, `iters`
+ * Store to distinct cached-DDR lines, then MRET to the counter, `iters`
  * times. The test requires stores to remain draining when MRET reaches the
  * ROB head, so MRET waits with sq_committed_empty low.
  *
  * a0 is the DDR buffer base; a1 is the iteration count. Naked because MRET
- * controls the loop. Only caller-saved temporaries are used; ra stays intact.
+ * controls the loop. Return the number of visits in a0, or UINT32_MAX on
+ * fall-through. Only caller-saved temporaries are used and ra stays intact.
  */
-__attribute__((naked)) static void mret_drain_loop(volatile uint32_t *ddr __attribute__((unused)),
-                                                   uint32_t iters __attribute__((unused)))
+__attribute__((naked)) static uint32_t mret_drain_loop(volatile uint32_t *ddr
+                                                       __attribute__((unused)),
+                                                       uint32_t iters __attribute__((unused)))
 {
     __asm__ volatile(
-        /* Set the loop target once; MRET does not write mepc. */
-        "la   t1, 1f\n"
+        /* Set mepc once. Only MRET enters at drain_resume. */
+        "la   t1, drain_resume\n"
         "csrw mepc, t1\n"
         "li   t2, 0x1800\n" /* mstatus.MPP = M (0b11 << 11) mask */
+        "li   t0, 0\n"
+        "j    1f\n" /* Initial entry must skip the return counter. */
+        "drain_resume:\n"
+        "addi t0, t0, 1\n"
         "1:\n"
-        "beqz a1, 3f\n" /* done after `iters` MRETs */
+        "beqz a1, 2f\n"
         "addi a1, a1, -1\n"
         /* MRET resets MPP to U. Restore MPP=M before the stores so MRET can
          * immediately follow the youngest store. */
@@ -97,9 +105,13 @@ __attribute__((naked)) static void mret_drain_loop(volatile uint32_t *ddr __attr
         "sw   a1, 0(a0)\n"
         "sw   a1, 64(a0)\n"
         "sw   a1, 128(a0)\n"
-        "sw   a1, 192(a0)\n" /* youngest committed store; still draining at MRET */
+        "sw   a1, 192(a0)\n"
+        "drain_mret:\n"
         "mret\n"
-        "3:\n"
+        "li   a0, -1\n" /* Fall-through always fails, even on the last iteration. */
+        "ret\n"
+        "2:\n"
+        "mv   a0, t0\n"
         "ret\n" ::
             : "t0", "t1", "t2", "a0", "a1", "memory");
 }
@@ -114,12 +126,15 @@ int main(void)
     (void) disable_interrupts();
 
     uart_puts("running MRET/drain loop...\r\n");
-    mret_drain_loop(g_ddr_buf_p, 16u);
-
-    /* Reaching here requires every MRET to complete. */
-    uart_puts("survived all MRETs: iters=");
-    uart_hex(16u);
-    uart_puts("\r\n<<PASS>>\r\n");
+    volatile uint32_t *ddr = g_ddr_buf_p;
+    uint32_t returns = mret_drain_loop(ddr, 16u);
+    /* The countdown writes 15 through 0 to each line. */
+    uint32_t store_or = ddr[0] | ddr[16] | ddr[32] | ddr[48];
+    uart_puts("MRET returns=");
+    uart_hex(returns);
+    uart_puts(" store_or=");
+    uart_hex(store_or);
+    uart_puts(returns == 16u && store_or == 0 ? "\r\n<<PASS>>\r\n" : "\r\n<<FAIL>>\r\n");
     for (;;) {
     }
     return 0;

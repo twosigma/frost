@@ -22,10 +22,10 @@ transcripts live in tests/fixtures.
 
 Preflight tests use temporary export trees, a stub NFSv3 RPC server, and a
 stub cross compiler. The initramfs driver-version check uses stand-in
-``unmkinitramfs`` and ``modinfo`` executables on PATH (plus one integration
-test against the real tools when installed), and the debug_port stage uses
-canned OpenOCD transcripts, a stand-in OpenOCD executable, and OpenOCD Jim Tcl
-mocks. No board or NFS export is required.
+``unmkinitramfs`` and ``modinfo`` executables on PATH. The real-tool integration
+test requires both tools, and stand-ins also exercise its PATH prerequisite.
+The debug_port stage uses canned OpenOCD transcripts, a stand-in OpenOCD
+executable, and OpenOCD Jim Tcl mocks. No board or NFS export is required.
 """
 
 import dataclasses
@@ -1875,6 +1875,85 @@ def _stub_board(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
+@pytest.mark.parametrize("sweep", [False, True])
+@pytest.mark.parametrize(
+    "on_time,exit_code,status",
+    [
+        (True, 0, "PASS"),
+        (True, 3, "LOAD_FAIL"),
+        (False, 0, "TIMEOUT"),
+        (False, 3, "LOAD_FAIL"),
+        (False, None, "TIMEOUT"),
+    ],
+)
+def test_uart_pass_requires_timely_loader_success(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sweep: bool,
+    on_time: bool,
+    exit_code: int | None,
+    status: str,
+) -> None:
+    """Check both CLI summaries when UART passes before the loader exits."""
+    runner = sweep_coremark_pro if sweep else hw
+    args = ["-v0", "coremark_pro_core"] if sweep else ["isa_test"]
+    monkeypatch.setattr(
+        sys, "argv", ["runner", "--board", "x3", "--timeout", "1", *args]
+    )
+    monkeypatch.setattr(runner, "serial_holders", lambda _serial: [])
+    monkeypatch.setattr(
+        runner, "configure_serial", lambda _: os.open(os.devnull, os.O_RDONLY)
+    )
+    monkeypatch.setattr(runner, "drain", lambda _: None)
+    now = 0.0
+    frames = [
+        b"FROST_LOAD_COMPLETE\n",
+        b"-- core:iterations=1000\n-- core:time(secs)= 10\n"
+        b"-- core:secs/workload= 0.01\n<<PASS>>\n",
+    ]
+
+    class Loader:
+        returncode: int | None = None
+
+        def poll(self) -> int | None:
+            if not frames and (on_time or now >= 1.0):
+                self.returncode = exit_code
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.returncode = -signal.SIGTERM
+
+        def wait(self, timeout: float) -> int | None:
+            return self.returncode
+
+    def select(
+        readable: list[int], _write: list[int], _error: list[int], timeout: float
+    ) -> tuple[list[int], list[int], list[int]]:
+        nonlocal now
+        now += timeout if frames else 1.0
+        if not frames:
+            return [], [], []
+        return [readable[-1] if len(frames) == 2 else readable[0]], [], []
+
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(runner, "select", SimpleNamespace(select=select))
+    monkeypatch.setattr(
+        runner, "read_available", lambda _: frames.pop(0) if frames else b""
+    )
+    with open(os.devnull) as stdout:
+        loader = Loader()
+        monkeypatch.setattr(loader, "stdout", stdout, raising=False)
+        monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **k: loader)
+        assert runner.main() == (0 if status == "PASS" else 1)
+
+    summary = capsys.readouterr().out.split("SUMMARY (x3)\n")[1].splitlines()[0]
+    assert status in summary
+    expected = exit_code if exit_code is not None else -signal.SIGTERM
+    assert f"loader_exit={expected}" in summary
+    if sweep:
+        assert ("iter/s=100" in summary) == (status == "PASS")
+
+
 def test_the_stage_hands_the_root_and_its_timeout_to_the_loader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3004,7 +3083,25 @@ def test_uart_echo_stage_keeps_its_single_probe() -> None:
     )
 
 
-def test_cpu_clock_override_reaches_the_loader_and_skips_score_checks() -> None:
+@pytest.mark.parametrize("benchmark", ["coremark", "coremark_pro"])
+def test_score_threshold_applies_at_the_explicit_rated_frequency(
+    monkeypatch: pytest.MonkeyPatch, benchmark: str
+) -> None:
+    """Both benchmarks keep their thresholds when the rated clock is explicit."""
+    monkeypatch.delenv(hw.CPU_CLK_ENV, raising=False)
+    rated, _ = hw.board_clock_freq("x3")
+    baseline = hw.BASELINE_SCORES["x3"][benchmark]
+    measured = baseline / 2
+    default = hw.check_score("x3", benchmark, measured, 1.0)
+    assert not default[0]
+    monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated))
+    assert hw.check_score("x3", benchmark, measured, 1.0) == default
+    assert hw.check_score("x3", benchmark, baseline, 1.0)[0]
+    monkeypatch.setenv(hw.CPU_CLK_ENV, str(rated // 2))
+    assert hw.check_score("x3", benchmark, measured, 1.0)[0]
+
+
+def test_divided_clock_reaches_the_loader_and_skips_score_checks() -> None:
     """FROST_CPU_CLK_HZ names a functional-validation bitstream's clock.
 
     The loader builds apps for it and the regression skips the CoreMark
@@ -3880,8 +3977,7 @@ def test_a_driver_source_without_a_version_is_an_env_fail(tmp_path: Path) -> Non
         hw.source_driver_version(tmp_path)
 
 
-def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -> None:
-    """Integration test using the host's real unmkinitramfs and modinfo when present."""
+def _require_real_initrd_tools() -> None:
     missing = [
         tool
         for tool in (hw.UNMKINITRAMFS_TOOL, hw.MODINFO_TOOL)
@@ -3889,6 +3985,35 @@ def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -
     ]
     if missing:
         pytest.skip(f"{', '.join(missing)} not installed on PATH")
+
+
+@pytest.mark.parametrize(
+    "missing_tool",
+    [None, "unmkinitramfs", "modinfo"],
+    ids=["both-present", "missing-unmkinitramfs", "missing-modinfo"],
+)
+def test_real_initramfs_tool_prerequisites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_tool: str | None
+) -> None:
+    """The integration test proceeds with both tools and names a missing one."""
+    _install_initrd_tools(
+        tmp_path,
+        monkeypatch,
+        unmk_present=missing_tool != "unmkinitramfs",
+        modinfo_present=missing_tool != "modinfo",
+    )
+    if missing_tool is None:
+        _require_real_initrd_tools()
+    else:
+        with pytest.raises(
+            pytest.skip.Exception, match=rf"^{missing_tool} not installed on PATH$"
+        ):
+            _require_real_initrd_tools()
+
+
+def test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs(tmp_path: Path) -> None:
+    """Check a matching, stale, and corrupt archive with the real tools on PATH."""
+    _require_real_initrd_tools()
 
     def tiny_elf(version: str, *, rodata: bytes = b"") -> bytes:
         # Minimal ELF64 relocatable object with .rodata, .modinfo, and a 64 KiB
@@ -6670,3 +6795,54 @@ def test_vcu118_vector_vlen_forwards_to_linux_stage_and_probe(
         hw.main()
     assert stopped.value.code == 2
     assert "advertises VLEN 256, expected VLEN 128" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0",
+        "6000?00000",
+        "3500000000\nTotal 64-bit ticks : 6000000000",
+        "18446744073709551616",
+        "3.0",
+    ],
+)
+def test_coremark_rejects_corrupt_tick_lines(value: str) -> None:
+    """A malformed or ambiguous UART measurement fails inside the stage."""
+    judge = hw.build_stage("coremark", "x3", 1).judge
+    valid = coremark_report(
+        ticks=3500000000, clock_hz=hw.board_clock_freq("x3")[0], iterations=20000
+    )
+    assert judge(valid)[0]
+    line = "Total 64-bit ticks : 3500000000"
+    assert not judge(valid.replace(line, f"Total 64-bit ticks : {value}"))[0]
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "1e400", "-0.1", "100", "101"])
+def test_score_tolerance_must_be_finite_and_in_range(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject invalid percentages and a zero score floor before accessing hardware."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["hw_regression.py", "--board", "x3", f"--score-tolerance={value}", "coremark"],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        hw._main()
+    assert stopped.value.code == 2
+
+
+def test_sweep_forwards_loader_options_as_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sweep parser accepts loader switches as attached values."""
+
+    def check_command(command: list[str], **kwargs: Any) -> Any:
+        assert command[-2:] == ["--loader-extra=--vector", "--loader-extra=--ddr"]
+        return SimpleNamespace(stdout=[], wait=lambda: 1)
+
+    monkeypatch.setattr(hw.subprocess, "Popen", check_command)
+    hw.run_sweep_stage(
+        REPO_ROOT, "vcu118", "tty", "target", 1, ["--vector", "--ddr"], 1
+    )

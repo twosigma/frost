@@ -50,10 +50,8 @@ module cpu_ooo #(
     // uncached response; its zero setting retains the one-cycle test profile.
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
-    // 1 when the hart's coherence line client is present for cached DDR
-    // (frost_hart ENABLE_CACHED_TIER != 0). Standalone cpu_ooo benches leave
-    // it 0 so vector memory ops fault cleanly instead of waiting on an unwired
-    // line client.
+    // The hart has a cached DDR tier. Without it scalar DDR reads fault
+    // at the load queue and vector memory cannot use the line client.
     parameter bit CACHED_TIER_EN = 1'b0,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
@@ -282,6 +280,7 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_uncached_addr,
     output logic o_uncached_read_enable,
     output riscv_pkg::mem_size_e o_uncached_read_size,
+    output logic o_uncached_read_device,
     input logic i_uncached_read_valid = 1'b0,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data = '0,
@@ -466,6 +465,7 @@ module cpu_ooo #(
   (* max_fanout = 32 *) logic serializing_alloc_fire;
   logic csr_commit_fire;  // driven by commit_actions below
   logic csr_irq_update_q;
+  logic csr_irq_dispatch_hold_q;
   logic branch_resolved_correct;  // branch resolved correctly at execute time
   logic [riscv_pkg::CheckpointIdWidth-1:0] branch_resolved_checkpoint_id;  // its checkpoint
 
@@ -2668,6 +2668,7 @@ module cpu_ooo #(
   logic lq_mem_request_valid;
   logic cached_read_held;
   logic lq_device_request_pending;
+  logic router_data_mem_read_enable;
   logic uncached_store_pending;
 
   // AMO memory interface
@@ -2874,6 +2875,7 @@ module cpu_ooo #(
       .EARLY_LOAD_WAKEUP(EARLY_LOAD_WAKEUP),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .LQ_PROBE_LAUNCH(LQ_PROBE_LAUNCH && CACHED_TIER_EN),
+      .CACHED_TIER_EN(CACHED_TIER_EN),
       .INT_RS_DEPTH(INT_RS_DEPTH),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
@@ -3588,7 +3590,7 @@ module cpu_ooo #(
       // Dispatch shares the recovery, fatal, and misaligned-engine hold terms
       // with the RS router: the router's hold alone drops RS writes while
       // allowing ROB allocation.
-      .i_hold (backend_recovery_hold || ma_hold_q),
+      .i_hold (backend_recovery_hold || ma_hold_q || csr_irq_dispatch_hold_q),
 
       // Dispatch profiling status
       .o_status(dispatch_status),
@@ -3712,6 +3714,24 @@ module cpu_ooo #(
         else $error("cpu_ooo: drained held LQ request remained write-blocked");
 `else
         $error("cpu_ooo: drained held LQ request remained write-blocked");
+`endif
+      // The walker aliases IO over DDR or faults. Check the resulting L1D
+      // input contract here, where cached enable and kind meet. The scalar
+      // router also accepts IO over RAM without a peripheral read pulse.
+      if (o_data_mem_cached_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: device read kind reached the cached L1D port");
+`else
+        $error("cpu_ooo: device read kind reached the cached L1D port");
+`endif
+      if (router_data_mem_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice &&
+          !device_read_shield_q)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`else
+        $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
 `endif
       // Device-read interrupt shield (trap_unit.i_device_read_at_head or
       // vec_head_shield for head-executed vector device reads): a device read
@@ -3979,10 +3999,31 @@ module cpu_ooo #(
   // CSR storage consumes the registered commit bus. On that same edge the
   // trap unit still samples the old interrupt priorities. Keep its M/S take
   // quiet for the following cycle, so a write enabling a higher source cannot
-  // enter under the old cause or vector. This adds no ordinary CSR stall.
+  // enter under the old cause or vector.
   always_ff @(posedge i_clk) begin
     if (rst_self) csr_irq_update_q <= 1'b0;
     else csr_irq_update_q <= csr_commit_fire;
+  end
+
+  // Register the dispatch hold on the CSR write edge. A younger atomic
+  // could otherwise acquire its shield during the refresh, before the
+  // interrupt commit hold arrives. Keep live interrupt lines off dispatch.
+  // A pending bit can first rise during the refresh, even after an
+  // unrelated CSR. Reserve that cycle whenever delivery is possible.
+  // Only mie and sie can enable a source with all local enables clear.
+  // In M with MIE clear, enabling interrupts requires a status write,
+  // which already flushes younger work.
+  logic csr_irq_enable_write, csr_irq_possible;
+  assign csr_irq_enable_write = (|rob_commit.csr_op[1:0]) &&
+      (rob_commit.csr_addr == riscv_pkg::CsrMie || rob_commit.csr_addr == riscv_pkg::CsrSie);
+  assign csr_irq_possible = (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct) &&
+      ((|csr_mie) || csr_irq_enable_write);
+  always_ff @(posedge i_clk) begin
+    if (rst_self || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
+    else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
+    // Only the trap unit can extend the hold through arming and store drain.
+    else
+      csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;
   end
 
   always_ff @(posedge i_clk) begin
@@ -4060,6 +4101,7 @@ module cpu_ooo #(
   logic            trap_or_xret_taken;
   // A legal WFI waits at the ROB head (see the seed arm below).
   logic            wfi_resume_seed;
+  logic            wfi_wake_consumed_q;
   // The seed arm was the last to write interrupt_resume_pc, so a take now
   // saves wfi_pc+4: the WFI retires with it.
   logic            resume_pc_past_wfi_q;
@@ -4497,7 +4539,6 @@ module cpu_ooo #(
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_per_byte_wr_en;
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_bram_byte_wr_en;
   logic router_data_mem_bram_write_any;
-  logic router_data_mem_read_enable;
   logic router_cached_read_ready;
   logic router_uncached_read_enable;
   riscv_pkg::mem_size_e router_uncached_read_size;
@@ -4617,6 +4658,12 @@ module cpu_ooo #(
       .o_lq_mem_read_is_cached(lq_mem_read_is_cached),
       .o_lq_mem_read_id(lq_mem_read_id)
   );
+
+  // Scalar IO reads always park in the router before acceptance. Use the
+  // held kind with its address, so an unrelated live LQ kind cannot change
+  // the AXI attributes of a vector read on the shared port.
+  assign o_uncached_read_device = !riscv_pkg::pma_memory_ok(o_uncached_addr) ||
+      (lq_mem_request_valid && o_coherent_read_kind == riscv_pkg::LqReadDevice);
 
   // Share the uncached data port with head-executed vector uncached elements
   // when VECTOR=1. Cached-tier requests (o_data_mem_cached_* and, in
@@ -5901,6 +5948,13 @@ module cpu_ooo #(
   logic [XLEN-1:0] next_pc_assist_pc_q;
   // A legal WFI at the architectural next PC waits at the ROB head.
   logic next_pc_wfi_waiting_q;
+  // Independently remember what retired at the last open boundary.
+  logic next_pc_last_wfi_q;
+  always_ff @(posedge i_clk) begin
+    if (rst_self || flush_all) next_pc_last_wfi_q <= 1'b0;
+    else if (!trap_mret_commit_hold_q)
+      next_pc_last_wfi_q <= rob_commit_valid_raw && rob_head_is_wfi;
+  end
   // The take is an M or S interrupt or a Debug Mode halt request.
   logic next_pc_take_async;
   assign next_pc_take_async = (trap_cause_internal[XLEN-1] && !trap_to_d && !trap_no_csr) ||
@@ -6017,6 +6071,7 @@ module cpu_ooo #(
       if (trap_or_xret_taken || rob_commit_2_valid_raw || rob_commit_valid_raw) begin
         next_pc_wfi_waiting_q <= 1'b0;
       end else if (rob_head_is_wfi && head_valid && (rob_trap_cause == '0) && !flush_all &&
+                   !(trap_mret_commit_hold_q && next_pc_last_wfi_q) &&
                    !mispredict_recovery_pending && !csr_debug_mode && !step_armed_q &&
                    next_pc_check_armed_q && (rob_trap_pc == next_pc_expected_q)) begin
         next_pc_wfi_waiting_q <= 1'b1;
@@ -6307,8 +6362,20 @@ module cpu_ooo #(
 `endif
 `endif
 
+  // A wake can retire a waiting WFI on the same edge that starts an
+  // interrupt hold. Keep its successor PC for the entire hold, even if
+  // the new head is another WFI. A store retiring on that edge consumes
+  // no wake: a WFI behind it can still wait while the store drains.
+  always_ff @(posedge i_clk) begin
+    if (rst_self || flush_all) wfi_wake_consumed_q <= 1'b0;
+    else
+      wfi_wake_consumed_q <= trap_drain_wait && !coherent_head_protected &&
+          (wfi_wake_consumed_q || (rob_commit_valid_raw && rob_head_is_wfi));
+  end
+
   assign wfi_resume_seed = rob_head_is_wfi && head_valid && (rob_trap_cause == '0) &&
-      !flush_all && !mispredict_recovery_pending && !csr_debug_mode && !step_armed_q;
+      !wfi_wake_consumed_q && !flush_all && !mispredict_recovery_pending &&
+      !csr_debug_mode && !step_armed_q;
 
   // Mirrors the arms above: only the seed sets the flag, and every
   // higher-priority arm clears it.
@@ -6435,13 +6502,15 @@ module cpu_ooo #(
 
   // An interrupt at a waiting legal WFI must save PC+4. An illegal WFI must
   // remain at its own PC so it traps after return. Require the same head to
-  // have waited a cycle without retirement, trap, or flush, allowing the seed
-  // to settle. WFI has a nonzero cause only when allocation marks it illegal.
+  // have waited a cycle without retirement, trap, or flush. A successor
+  // held behind a woken WFI has not started its own wait.
+  // WFI has a nonzero cause only when allocation marks it illegal.
   logic wfi_waiting_q;
   logic wfi_waiting_legal_q;
   logic [XLEN-1:0] wfi_waiting_pc_q;
   always_ff @(posedge i_clk) begin
     wfi_waiting_q <= !rst_self && rob_head_is_wfi && head_valid &&
+                     (!wfi_wake_consumed_q || rob_trap_cause != '0) &&
                      !rob_commit_valid_raw && !trap_taken && !xret_taken &&
                      !flush_all && !flush_en && !mispredict_recovery_pending;
     wfi_waiting_legal_q <= (rob_trap_cause == '0);
@@ -6634,6 +6703,11 @@ module cpu_ooo #(
       p_fence_class_quiesce_blocks_control_take :
       assert (!fence_class_quiesce || !(trap_taken || xret_taken));
       p_csr_write_excludes_control_take : assert (!(csr_commit_fire && (trap_taken || xret_taken)));
+      // Check against the updated enables, including the CSR's own write.
+      p_csr_refresh_holds_dispatch :
+      assert (!(csr_irq_update_q && !flush_all && (|csr_mie) &&
+                (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct)) ||
+              csr_irq_dispatch_hold_q);
     end
   end
 `endif
