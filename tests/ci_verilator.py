@@ -28,7 +28,8 @@ REAL_PROGRAM_BUDGET_FILE = (
 )
 UNIT_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_unit_budgets.json"
 TOGGLE_BUDGET_FILE = Path(__file__).with_name("fixtures") / "ci_toggle_budgets.json"
-# Durations of the jobs in a hosted run, used to list the longest jobs first.
+# Keep the original artifact order independent of hosted scheduling estimates.
+ARTIFACT_ORDER_FILE = Path(__file__).with_name("fixtures") / "ci_cocotb_artifacts.json"
 HOSTED_SECONDS_FILE = (
     Path(__file__).with_name("fixtures") / "ci_hosted_job_seconds.json"
 )
@@ -826,7 +827,7 @@ def _ordinary_sort_key(
 ) -> tuple[int, str, str]:
     """Order ordinary test-verilator jobs longest-first.
 
-    The key is the job's duration in a hosted run, or the planned wall time for
+    The key is the job's median hosted duration, or the planned wall time for
     a job that has not run yet.
     """
     tier = row["mem_config"]
@@ -847,10 +848,22 @@ def job_matrix(*, coverage_only: bool) -> dict[str, list[dict[str, Any]]]:
         {"mem_config": tier, "shard": shard}
         for tier in VERILATOR_MATRIX["mem_config"]
         for shard in VERILATOR_MATRIX["shard"]
-    ] + VERILATOR_MATRIX["include"]
+    ] + [dict(row) for row in VERILATOR_MATRIX["include"]]
     if coverage_only:
         rows = _toggle_rows(rows)
+        for index, row in enumerate(rows):
+            row["artifact_index"] = index
     else:
+        # Simulator bundles and coverage names used to follow dispatch order.
+        # Keep their original indices. Allocate new ones in declaration order
+        # after all reserved slots, even when an old shard has been retired.
+        order = json.loads(ARTIFACT_ORDER_FILE.read_text())
+        positions = {label: index for index, label in enumerate(order)}
+        if len(positions) != len(order):
+            raise ValueError(f"Duplicate artifact slots in {ARTIFACT_ORDER_FILE}")
+        for row in rows:
+            label = f"{row['mem_config']}/{row['shard']['name']}"
+            row["artifact_index"] = positions.setdefault(label, len(positions))
         rp_data = json.loads(REAL_PROGRAM_BUDGET_FILE.read_text())
         rp_planned = rp_data.get("shard_planned_seconds", {})
         unit_data = json.loads(UNIT_BUDGET_FILE.read_text())

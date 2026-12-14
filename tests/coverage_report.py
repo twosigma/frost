@@ -50,7 +50,9 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
+from typing import BinaryIO
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPORT_DIR = REPO_ROOT / "tests" / "coverage_report"
@@ -207,6 +209,7 @@ def toplevel(hierarchy: str) -> str:
     return hierarchy.partition(".")[0]
 
 
+@lru_cache(maxsize=4096)
 def canonical_source(path: str, root: Path = REPO_ROOT) -> str:
     """Return the path of the file a recorded source path was built from.
 
@@ -271,7 +274,7 @@ def parse_point(record: bytes) -> CoveragePoint | None:
     return CoveragePoint(
         kind=keys.get("t", ""),
         module=module_name(keys.get("page", "")),
-        file=keys.get("f", ""),
+        file=sys.intern(keys.get("f", "")),
         line=int(keys.get("l") or 0),
         column=int(keys.get("n") or 0),
         comment=keys.get("o", ""),
@@ -281,12 +284,19 @@ def parse_point(record: bytes) -> CoveragePoint | None:
     )
 
 
-def read_points(path: Path) -> list[CoveragePoint]:
+def read_points(
+    path: Path,
+    *,
+    line_and_branch: BinaryIO | None = None,
+    record_sources: list[str | None] | None = None,
+) -> list[CoveragePoint]:
     """Return the points of a coverage file, one per source location.
 
     The points of every toplevel, instance, and parameter set of a module at
     one source location become one point, which counts as covered when any of
-    them was.
+    them was. On the same pass, optionally copy the original line and branch
+    records for LCOV and index each record by its interned source path for
+    annotation. A header has no point and belongs in every copy.
     """
     counts: dict[tuple[str, str, str, int, int, str], list[int]] = defaultdict(
         lambda: [0, 0]
@@ -295,6 +305,12 @@ def read_points(path: Path) -> list[CoveragePoint]:
     with path.open("rb") as stream:
         for record in stream:
             point = parse_point(record)
+            if line_and_branch is not None and (
+                point is None or point.kind in ("line", "branch")
+            ):
+                line_and_branch.write(record)
+            if record_sources is not None:
+                record_sources.append(point.file if point is not None else None)
             if point is not None:
                 key = (
                     point.kind,
@@ -316,6 +332,7 @@ def read_points(path: Path) -> list[CoveragePoint]:
     ]
 
 
+@lru_cache(maxsize=4096)
 def relative_path(path: str, root: Path = REPO_ROOT) -> str:
     """Return path relative to the repository root when it lies inside it.
 
@@ -537,30 +554,18 @@ def missing_source_paths(sources: Iterable[str]) -> list[str]:
     return sorted(source for source in set(sources) if not Path(source).is_file())
 
 
-def write_lcov(merged: Path, info: Path) -> set[str]:
-    """Write lcov with repository-relative paths and return every recorded source path.
+def write_lcov(line_and_branch: Path, info: Path) -> None:
+    """Write lcov with repository-relative paths from the filtered records.
 
     verilator_coverage writes toggle and cover points as lcov branches, so the
     lcov file is written from a copy that holds only line and branch points
     (its --filter-type takes a single type pattern).
     """
-    line_and_branch = info.with_suffix(".lines.dat")
-    sources: set[str] = set()
-    with merged.open("rb") as source, line_and_branch.open("wb") as copy:
-        for record in source:
-            point = parse_point(record)
-            if point is not None and point.file:
-                sources.add(point.file)
-            if point is None or point.kind in ("line", "branch"):
-                copy.write(record)
-    try:
-        # Without --annotate-min 1, --write-info counts a branch as hit only
-        # after ten hits (its default threshold).
-        verilator_coverage(
-            ["--annotate-min", "1", "--write-info", str(info), str(line_and_branch)]
-        )
-    finally:
-        line_and_branch.unlink()
+    # Without --annotate-min 1, --write-info counts a branch as hit only
+    # after ten hits (its default threshold).
+    verilator_coverage(
+        ["--annotate-min", "1", "--write-info", str(info), str(line_and_branch)]
+    )
     text = info.read_text(encoding="utf-8")
     info.write_text(
         "".join(
@@ -571,7 +576,6 @@ def write_lcov(merged: Path, info: Path) -> set[str]:
         ),
         encoding="utf-8",
     )
-    return sources
 
 
 def annotation_groups(sources: Iterable[str]) -> list[list[str]]:
@@ -593,27 +597,26 @@ def annotation_groups(sources: Iterable[str]) -> list[list[str]]:
     return groups
 
 
-def annotate_sources(merged: Path, output_dir: Path) -> None:
+def annotate_sources(
+    merged: Path,
+    output_dir: Path,
+    sources: set[str],
+    record_sources: Sequence[str | None],
+) -> None:
     """Write annotated sources of merged coverage under output_dir.
 
     Sources that share a file name go to ``output_dir/duplicate-<n>/``, so no
     annotation replaces another.
     """
-    sources = {
-        point.file
-        for point in map(parse_point, merged.read_bytes().splitlines(True))
-        if point and point.file
-    }
     for index, group in enumerate(annotation_groups(sources)):
         wanted = set(group)
         part = merged.with_name(f"{merged.stem}.annotate{index}.dat")
-        with merged.open("rb") as stream, part.open("wb") as copy:
-            for record in stream:
-                point = parse_point(record)
-                if point is None or point.file in wanted:
-                    copy.write(record)
         destination = output_dir if index == 0 else output_dir / f"duplicate-{index}"
         try:
+            with merged.open("rb") as stream, part.open("wb") as copy:
+                for record, source in zip(stream, record_sources, strict=True):
+                    if source is None or source in wanted:
+                        copy.write(record)
             expected = [destination / Path(source).name for source in group]
             for path in expected:
                 path.unlink(missing_ok=True)
@@ -643,8 +646,21 @@ def report(inputs: Sequence[Path], output_dir: Path, *, annotate: bool = False) 
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
-    sources = write_lcov(merged, output_dir / "coverage.info")
+    info = output_dir / "coverage.info"
+    filtered = info.with_suffix(".lines.dat")
+    record_sources: list[str | None] = []
+    try:
+        with filtered.open("wb") as copy:
+            points = read_points(
+                merged,
+                line_and_branch=copy,
+                record_sources=record_sources if annotate else None,
+            )
+        write_lcov(filtered, info)
+    finally:
+        filtered.unlink(missing_ok=True)
     if annotate:
+        sources = {source for source in record_sources if source}
         missing = missing_source_paths(sources)
         if missing:
             print(
@@ -653,8 +669,8 @@ def report(inputs: Sequence[Path], output_dir: Path, *, annotate: bool = False) 
                 file=sys.stderr,
             )
             return 1
-        annotate_sources(merged, output_dir / "annotated")
-    text = summary_markdown(read_points(merged), sorted(path.name for path in files))
+        annotate_sources(merged, output_dir / "annotated", sources, record_sources)
+    text = summary_markdown(points, sorted(path.name for path in files))
     (output_dir / "summary.md").write_text(text, encoding="utf-8")
     print(text, end="")
     return 0

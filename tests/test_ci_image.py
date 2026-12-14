@@ -16,13 +16,20 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import subprocess
+import sys
+import tarfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
+
+from ci_plan_python import planner_packages
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -336,6 +343,62 @@ def test_image_guard_rejects_a_load_before_its_download() -> None:
     steps[first], steps[second] = load, download
     with pytest.raises(AssertionError):
         _assert_tar_consumer(job, "frost-docker-image", "verilator", compressed=True)
+
+
+def test_planner_uses_only_python_sources_from_the_exported_pip_layers(
+    tmp_path: Path,
+) -> None:
+    """Skip large unrelated layers, metadata-only history and native extensions."""
+    job = _ci_job("build-docker")
+    steps = job["steps"]
+    planner = next(step for step in steps if step.get("id") == "models")
+    assert not any("docker load" in step.get("run", "") for step in steps)
+    assert "python3 -I -S tests/ci_plan_python.py /tmp/frost-dev.tar" in planner["run"]
+    assert "tests/ci_sim_plan.py --image-root /workspace" in planner["run"]
+    assert steps.index(planner) < steps.index(_step(job, "Compress the image archive"))
+
+    def add(archive: tarfile.TarFile, name: str, data: bytes) -> None:
+        entry = tarfile.TarInfo(name)
+        entry.size = len(data)
+        archive.addfile(entry, io.BytesIO(data))
+
+    image = tmp_path / "image.tar"
+    manifest = [{"Config": "config", "Layers": ["base", "pip1", "pip2"]}]
+    history = [
+        {"created_by": "base"},
+        {"empty_layer": True, "created_by": "ARG VERSION"},
+        {"created_by": "RUN python3 -m pip install first"},
+        {"created_by": "RUN python3 -m pip install second"},
+    ]
+    with tarfile.open(image, "w") as archive:
+        add(archive, "manifest.json", json.dumps(manifest).encode())
+        add(archive, "config", json.dumps({"history": history}).encode())
+        add(archive, "base", b"should never be opened")
+        for package in ("pip1", "pip2"):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as layer:
+                root = f"usr/local/lib/python3.14/site-packages/{package}"
+                add(layer, f"{root}/__init__.py", repr(package).encode())
+                add(layer, f"{root}/native.so", b"")
+                add(layer, "usr/bin/helper.py", b"")
+            add(archive, package, data.getvalue())
+    bundle = tmp_path / "packages.zip"
+    planner_packages(image, bundle)
+    with zipfile.ZipFile(bundle) as packages:
+        assert {name: packages.read(name) for name in packages.namelist()} == {
+            "pip1/__init__.py": b"'pip1'",
+            "pip2/__init__.py": b"'pip2'",
+        }
+    script = tmp_path / "plan.py"
+    script.write_text(
+        "import pip1, pip2, sys\nprint(pip1.__doc__, pip2.__doc__, sys.argv[1:])\n"
+    )
+    launcher = ROOT / "tests" / "ci_plan_python.py"
+    result = subprocess.check_output(
+        [sys.executable, "-I", "-S", launcher, image, script, "--full", "true"],
+        text=True,
+    )
+    assert result == "pip1 pip2 ['--full', 'true']\n"
 
 
 def test_image_guard_rejects_a_compression_before_the_build() -> None:

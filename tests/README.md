@@ -3398,10 +3398,11 @@ formal shard runs at `workers: 1` with 2.2x planned wall time at or below the
 store-buffer task runs alone. Single-task jobs follow the same cap.
 Each formal queue passes `--memory-records` to write a JSON line with the
 peak memory for each freshly passed task. The queue report determines
-whether the job must upload a `formal-memory-<job index>` artifact. A job
-that reuses every proof needs no upload. The scheduler tracks each task's
-maximum concurrency (`max_overlap`) at slot claims and releases, counting
-every occupied slot, including those held by failed and timed-out tasks.
+whether the job must upload a `formal-memory-<memory_index>` artifact.
+The matrix assigns each shard a stable index so reordering preserves upload
+names. A job that reuses every proof needs no upload. The scheduler tracks
+each task's maximum concurrency (`max_overlap`) at slot claims and releases,
+counting every occupied slot, including those held by failed and timed-out tasks.
 `tests/import_formal_memory.py --run <run id>` writes `memory_peak_bytes`
 into `fixtures/ci_formal_budgets/measurements/`. By default, it takes the
 largest adjusted peak for each task with an exact peak or bound. A larger
@@ -3804,7 +3805,7 @@ initramfs validation logic with fixtures.
 
 | Suite | Configurations |
 | --- | --- |
-| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by the duration of the job in a hosted run ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
+| Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
@@ -3832,8 +3833,17 @@ harnesses are not registered with the test runners or invoked by CI.
 The Build simulator jobs compile the Verilator configurations used more than
 once in the run. The workflow derives them from the selected shards, registry
 arguments, coverage and toggle modes, visibility, retirement-trace and thread
-settings, random-start mode, clock selection and memory geometry. Compiled
-bundles are cached across runs with `actions/cache` (`tests/ci_sim_models.py`),
+settings, random-start mode, clock selection and memory geometry. The image
+builder runs `ci_sim_plan.py` through `ci_plan_python.py` on the hosted runner.
+The launcher takes the image archive, the planner path and its arguments.
+It reads the pip layers of the exported archive into a temporary zip of Python
+sources. Isolated Python with site packages disabled imports the image's pytest
+and YAML parser from that zip. The planner maps absolute Verilator inputs to
+the image's `/workspace` before computing model keys. The registry loads native
+cocotb libraries only for simulation builds. This saves a Docker load in the
+builder and keeps the same archive and image identity for every consumer.
+
+Compiled bundles are cached across runs with `actions/cache` (`tests/ci_sim_models.py`),
 keyed by a canonical SHA-256 over the image content identity (`tools_id`),
 Verilator version, compiler flags, model configurations, `tests/Makefile`, and
 every RTL source, header, `.vlt` file, file list, SRAM macro, board source, and
@@ -3925,7 +3935,9 @@ Coverage Report checks the downloaded artifacts against the selected matrix
 after the other jobs finish, including jobs that fail. A missing artifact or
 one without a coverage payload fails the job. With all inputs present, the job
 merges them into the `coverage-report` artifact (the [report](#coverage) with
-annotated sources) and shows the summary on the job's page. The report job
+annotated sources) and shows the summary on the job's page. A single pass over
+the merged records counts points, copies line and branch records for LCOV and
+indexes the original bytes by source for annotation. The report job
 regenerates generated HDL sources into `tests/sim_build/` through
 `make -C tests coverage-sources` using the same Makefile rules used by the unit
 benches. A parallel cocotb worker records its generated sources under its
@@ -3998,7 +4010,7 @@ change; "Runtime and other" excludes the same prefix. In regular CI, multi-test
 shards run up to four independent cases concurrently via `tests/ci_parallel.py`
 in isolated worker directories with a shared local model cache and serialized
 full-SoC Verilator builds, and `tests/ci_verilator.py` orders matrix entries
-longest-first by hosted job duration, with the planned wall time for a job that
+longest-first by median hosted duration, with the planned wall time for a job that
 has none recorded. Each job runs its own random-start sweep with one fixed allocation, so shards are not merged to save setup: a merged job would run fewer startup samples per build configuration (`tests/test_ci_job_order.py` checks this). Each real-program job has a four-hour
 timeout, including setup and coverage uploads, unless its shard sets
 `timeout_minutes`. Size the timeout at 1.8 times the planned parallel wall
@@ -4308,17 +4320,27 @@ reduce image setup time.
   reads each program's own build files and `sw/common/*.mk`, and does not follow
   makefiles they include from elsewhere.
 
-GitHub creates the jobs of a matrix in matrix order and limits how many run at
-once with `max-parallel`; it does not promise which queued job a free runner
-takes or give a workflow priority over others. The Cocotb and formal matrices
-therefore list the longest job first, by its duration in a hosted run
-(`tests/fixtures/ci_hosted_job_seconds.json`; `tests/test_ci_job_order.py`
-checks the order), and set `max-parallel: 20`, the runner limit. The intended
-effect is that long jobs start first. A model of the durations of main run 48467437493 on 20 runners gives
-about 10.8 h against 11.7 h for an arbitrary order; the first run with these
-settings measures the real start order and wall time.
-After a run that changes a job's duration, record the new figures in
-that file and reorder the matrix.
+The Cocotb and formal matrices each admit up to 20 jobs, longest first.
+`tests/fixtures/ci_hosted_job_seconds.json` records median successful Cocotb
+durations and formal times from a run with substantial fresh proof work.
+Refresh both the file and the formal matrix order when durations change.
+The formal shard's `memory_index` stays with it. The original ordinary Cocotb
+indices in `fixtures/ci_cocotb_artifacts.json` determine coverage upload
+names and the order in which the simulator planner groups builds. Keep these
+slots stable when refreshing timings. New jobs receive slots after the list
+in declaration order. Toggle jobs keep their separately planned order.
+
+Matrix order alone cannot prioritize jobs across the simulator fan-out.
+In main run 48973327847 all 24 generated vector jobs started before the
+first Cocotb job. On main, the eight competing simulation matrices now
+admit at most 18 jobs between them. Generated vectors get seven concurrent
+jobs for about 15–16 runner-hours of work. Architecture, both TestRIG
+matrices and PA get two each. PA needs two to keep its 15 jobs from delaying
+the coverage report in replay. ISA, benchmarks and Torture get one each.
+Including the single native job, these families can fill at most 19 of 20 slots.
+Long Cocotb jobs can compete with the remaining formal work as slots free
+up. Other workflows can still occupy runners and GitHub does not guarantee
+start order. Manual runs and pull requests retain the full fan-out.
 
 A job runs one random-start sweep with a fixed allocation, shared by the build
 configurations of its programs, so the grouping of programs into jobs and the

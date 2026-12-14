@@ -69,6 +69,32 @@ def test_big_matrices_cap_their_concurrency_at_the_runner_limit() -> None:
         assert jobs[name]["strategy"]["max-parallel"] == RUNNER_LIMIT, name
 
 
+def test_shorter_simulation_matrices_leave_room_for_long_jobs_on_main() -> None:
+    """Bound the competing fan-out at the simulator barrier, even with full queues."""
+    jobs = workflow_jobs()
+    competing = {
+        name: job
+        for name, job in jobs.items()
+        if "build-sim-models" in job.get("needs", []) and name != "test-verilator"
+    }
+    assert {"test-rvv", "test-pa-width", "test-arch-compliance"} <= competing.keys()
+    slots = 0
+    for name, job in competing.items():
+        if "strategy" not in job:
+            slots += 1
+            continue
+        limit = job["strategy"]["max-parallel"]
+        match = re.fullmatch(
+            r"\$\{\{ github\.event_name == 'push' && ([1-9]\d*) \|\| 256 \}\}", limit
+        )
+        assert match, (name, limit)
+        slots += int(match[1])
+        # Serializing all 15 PA jobs can delay the coverage join.
+        if name == "test-pa-width":
+            assert int(match[1]) >= 2
+    assert slots < RUNNER_LIMIT
+
+
 def test_formal_shards_are_listed_longest_first_by_hosted_duration() -> None:
     """List the formal shards by how long their jobs took on a hosted runner."""
     shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
@@ -85,6 +111,58 @@ def test_formal_shards_are_listed_longest_first_by_hosted_duration() -> None:
     assert seconds == sorted(seconds, reverse=True), [
         (name, second) for name, second in zip(names, seconds, strict=True)
     ]
+
+
+def test_reordering_keeps_artifacts_attached_to_their_shards() -> None:
+    """A duration refresh must not renumber coverage or memory uploads."""
+    from ci_matrix import coverage_artifacts
+
+    jobs = workflow_jobs()
+    formal = jobs["test-formal"]
+    rows = formal["strategy"]["matrix"]["include"]
+    indices = {row["shard"]: row["memory_index"] for row in rows}
+    assert len(set(indices.values())) == len(rows)
+    assert indices["Coherence L1D 5a"] == 0
+    assert any(
+        step.get("with", {}).get("name") == "formal-memory-${{ matrix.memory_index }}"
+        for step in formal["steps"]
+    )
+    artifacts = coverage_artifacts(jobs)
+    assert (
+        artifacts["coverage-job-test-verilator-0"]
+        == "test-verilator / Unit Tests B / bram"
+    )
+    assert artifacts["coverage-job-test-verilator-13"] == (
+        "test-verilator / Real Programs (C library and RTOS) / ddr"
+    )
+
+
+def test_l1d_5a_can_run_any_pair_under_the_memory_budget() -> None:
+    """Exercise both workers with the real selection and the scheduler's peak data."""
+    from _pytest.mark.expression import Expression
+
+    import ci_formal
+
+    shards = workflow_jobs()["test-formal"]["strategy"]["matrix"]["include"]
+    row = next(s for s in shards if s["shard"] == "Coherence L1D 5a")
+    assert row["workers"] == 2
+    expression = Expression.compile(row["pytest_filter"])
+    peaks = []
+    for node, record in ci_formal.load_formal_budgets()["measurements"].items():
+
+        def matches(keyword: str, /, **kwargs: str | int | bool | None) -> bool:
+            return not kwargs and keyword.casefold() in node.casefold()
+
+        if expression.evaluate(matches):
+            peaks.append(ci_formal.recorded_memory_peak_bytes(record))
+    assert len(peaks) == 5
+    # Sum the two largest without applying the cap. Otherwise an unpairable
+    # task could be counted as a safe, exclusive run.
+    maximum, missing = ci_formal.worst_case_concurrent_memory_bytes(
+        peaks, row["workers"]
+    )
+    assert missing == 0
+    assert maximum <= ci_formal.FORMAL_MEMORY_BUDGET_BYTES
 
 
 def test_jobs_fetch_only_the_submodules_they_build_against() -> None:
