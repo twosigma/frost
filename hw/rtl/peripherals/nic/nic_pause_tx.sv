@@ -35,8 +35,8 @@
  * The MAC side is registered (a one-entry pipeline stage), so the multiplexing between FIFO and
  * pause frames stays out of the MAC's input timing.
  *
- * o_paused is high for every MAC clock the timer runs (the tx_paused_cycles counter's event);
- * o_tx_pause_ev pulses when a pause frame's last beat is accepted.
+ * o_paused is high for every MAC clock the timer runs (the tx_paused_cycles counter's event).
+ * o_tx_pause_ev pulses when a PAUSE frame's last beat enters the output stage before the MAC.
  */
 module nic_pause_tx #(
     // 1 = GMII (64 byte times per quantum), 0 = 10GBASE-R (8 words per quantum)

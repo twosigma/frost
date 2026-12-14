@@ -313,8 +313,9 @@ module nic_mac_cdc #(
   logic [1:0] cfg_ctrl;
   assign {cfg_low_water, cfg_high_water, cfg_ctrl, rx_limit_q} = rx_cfg_q;
 
-  // Effective thresholds: 0 selects three quarters / one quarter of the limit; high-water
-  // stays below the limit (the FIFO stops accepting at limit - 2) and low-water below it.
+  // Zero selects limit minus floor(limit/4) for high and floor(limit/4) for low.
+  // High is capped at limit - 4. Low at or above the effective high becomes floor(high/2).
+  // Limit 8 gives high 4 and low 2.
   logic [LimitBits-1:0]
       high_water_eff_q, low_water_eff_q, high_water_cap, high_water_next, low_water_next;
   assign high_water_cap = rx_limit_q - LimitBits'(4);
