@@ -54,7 +54,8 @@ module frost_hart #(
     parameter int unsigned DATA_BYTES = 64,
     parameter logic [2:0] DATA_PROT = 3'b011,
     // Request identities of the hart's line client: a power of two from 2 to
-    // coherence_pkg::HartLineIds (8 with the vector unit: 2 misaligned + 6 VMU).
+    // coherence_pkg::HartLineIds. VECTOR=1 requires at least 8 to cover IDs
+    // 0 and 1 for misaligned accesses and IDs 2 through 7 for the VMU.
     parameter int unsigned LINE_CLIENT_IDS = VECTOR ? coherence_pkg::HartLineIds : 2,
     // Instruction, walker and line-client requests use 32-byte lines.
     localparam int unsigned L1LineBytes = 32,
@@ -1013,6 +1014,9 @@ module frost_hart #(
           1,
           "frost_hart: LINE_CLIENT_IDS must be a power of two in [2, HartLineIds]; HartLineIds must be <= 2**LineIdBits"
       );
+  end else if (VECTOR && LINE_CLIENT_IDS < 8) begin : gen_invalid_vector_line_client
+    initial
+      $fatal(1, "frost_hart: VECTOR=1 requires LINE_CLIENT_IDS >= 8 to cover IDs 0 through 7");
   end
 `ifndef SYNTHESIS
   // G and U cross on always-taken links: the client must match every one.
