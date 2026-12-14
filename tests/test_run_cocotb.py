@@ -6307,7 +6307,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_slice_writer": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_slice_writer",
         hdl_toplevel_module="debug_slice_writer",
-        description="Loader arbitration during low and high word instruction mirroring",
+        description="Loader arbitration during instruction mirroring and reset during slice drain",
         verilator_extra_args=("--assert",),
     ),
     "hang_triage": CocotbRunConfig(

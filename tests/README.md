@@ -989,10 +989,14 @@ Its fetch-provider composition checks cached windows and old responses arriving
 on or after the invalidation edge.
 `debug_slice_writer` interrupts each mirror phase with one or four loader
 cycles. It checks that each half of a BRAM row reaches the instruction copy
-once and leaves the data copy alone.
+once and leaves the data copy alone. It resets the writer with a request
+staged, queued, in either cycle of the completion delay or crossing back in
+Gray code. Each case checks both copies of eight new program-buffer words
+and the final counts for all four release phases.
 `debug_module` checks DMI replies and registered command/resume GO requests,
-including waiting for slice completion, stable targets, acknowledgement, reset and
-module deactivation. It also drives the hart's fatal-stop input: the unavailable
+including waiting for slice completion after reactivation, stable targets,
+acknowledgement, reset and module deactivation. It also drives the hart's
+fatal-stop input to check the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
 in flight ending with busy clear, a resume in flight ending without
 acknowledge, and a `resumereq` that clears the acknowledge and starts nothing.
