@@ -7,7 +7,6 @@ fetch_accepted_fetch_shadow_capture_victim1_bmc bmc shadow one
 fetch_accepted_fetch_shadow_capture_direct_bmc bmc direct
 fetch_accepted_fetch_shadow_capture_pair_bmc bmc pair paircached
 fetch_accepted_fetch_shadow_capture_pair_direct_bmc bmc pair pairdirect
-fetch_accepted_fetch_shadow_capture_pair_uncached_bmc bmc pair pairuncached
 
 [options]
 bmc: mode bmc
@@ -31,7 +30,6 @@ one: chparam -set VICTIM_LINES 1 fetch_provider
 pair: read_verilog -formal -D SYNTHESIS -D FETCH_PAIR_PROOF -sv fetch_provider.sv
 pair: chparam -set VICTIM_LINES 2 -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
 pairdirect: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 fetch_provider
-pairuncached: chparam -set CACHED_PROVIDER 0 -set LINE_BYTES 8 -set LINE_ID_BITS 1 -set VICTIM_LINES 0 fetch_provider
 hierarchy -top fetch_provider
 ~error: setattr -unset keep
 script free_undefined.ys
@@ -42,7 +40,6 @@ shadow: select -assert-min 25 t:$check r:FLAVOR=assert %i
 direct: select -assert-min 36 t:$check r:FLAVOR=assert %i
 paircached: select -assert-min 29 t:$check r:FLAVOR=assert %i
 pairdirect: select -assert-min 35 t:$check r:FLAVOR=assert %i
-pairuncached: select -assert-min 29 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
 
 [files]

@@ -835,7 +835,7 @@ class FormalTarget:
 FORMAL_TARGETS = [
     FormalTarget(
         "coherence_grant_timing.sby",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
         tasks=(
             "edges_pair_bmc",
             "edges_pair_cover",
@@ -852,15 +852,36 @@ FORMAL_TARGETS = [
             "pair_busy_bmc",
             "pair_busy_cover",
             "gp_attached_cover",
+            "pair_alt_w1_l32_s0_bmc",
             "pair_alt_w1_l32_s0_cover",
+            "pair_alt_w1_l32_s2_bmc",
             "pair_alt_w1_l32_s2_cover",
+            "pair_alt_w1_l64_s0_bmc",
+            "pair_alt_w1_l64_s0_cover",
+            "pair_alt_w1_l64_s2_bmc",
+            "pair_alt_w1_l64_s2_cover",
+            "pair_alt_w4_l32_s0_bmc",
+            "pair_alt_w4_l32_s0_cover",
+            "pair_alt_w4_l32_s2_bmc",
+            "pair_alt_w4_l32_s2_cover",
+            "pair_alt_w4_l64_s0_bmc",
+            "pair_alt_w4_l64_s0_cover",
+            "pair_alt_w4_l64_s2_bmc",
             "pair_alt_w4_l64_s2_cover",
         ),
     ),
     FormalTarget(
         "coherence_grant_line_history.sby",
-        "Ownership and payload history for grant lines including dirty, fault and SC paths",
-        tasks=("line_scalar_cover",),
+        "L1D grant line history for scalar writes after a zero-line allocation",
+        tasks=(
+            "line_scalar_cover",
+            "line32_scalar_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_grant_stall.sby",
+        "Completion and release stalls on L1D grants",
+        tasks=("stall_cover",),
     ),
     FormalTarget(
         "dma_fault.sby",
@@ -868,9 +889,22 @@ FORMAL_TARGETS = [
         tasks=("dma_fault_bmc",),
     ),
     FormalTarget(
+        "store_link_history.sby",
+        "Linked store serialization and writeback pressure for the selected byte",
+        tasks=(
+            "link_conflict_first_bmc",
+            "link_conflict_second_bmc",
+            "link_put_first_bmc",
+            "link_put_second_bmc",
+        ),
+    ),
+    FormalTarget(
         "maintenance_production_cross.sby",
         "Production cache maintenance through delayed rewrite, discard and consecutive fences",
-        tasks=("maint_cross_prod_bmc",),
+        tasks=(
+            "maint_cross_prod_bmc",
+            "maint_cross_prod_cover",
+        ),
     ),
     FormalTarget(
         "vec_csr_ring.sby",
@@ -885,6 +919,7 @@ FORMAL_TARGETS = [
             "vscalar_wrap_nc_cover",
             "vscalar_wrap_io_bmc",
             "vscalar_wrap_io_cover",
+            "vscalar_wrap_cached_bmc",
             "vscalar_wrap_cached_cover",
         ),
     ),
@@ -900,6 +935,7 @@ FORMAL_TARGETS = [
             "fetch_accepted_fetch_shadow_capture_direct_cover",
             "fetch_accepted_fetch_shadow_capture_pair_cover",
             "fetch_accepted_fetch_shadow_capture_pair_direct_cover",
+            "fetch_accepted_fetch_shadow_capture_pair_uncached_bmc",
             "fetch_accepted_fetch_shadow_capture_pair_uncached_cover",
         ),
     ),
@@ -3780,86 +3816,163 @@ FORMAL_TARGETS = [
 SBY_TASKS = [
     (
         "edges_pair_bmc",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_pair_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_upper_zero_bmc",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_upper_zero_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_arrival_bmc",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_arrival_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_attached_bmc",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_attached_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_snapshot_bmc",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_snapshot_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_pending_bmc",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "edges_pending_freeze_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "pair_busy_bmc",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "pair_busy_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "gp_attached_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l32_s0_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "pair_alt_w1_l32_s0_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l32_s2_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "pair_alt_w1_l32_s2_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l64_s0_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l64_s0_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l64_s2_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w1_l64_s2_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l32_s0_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l32_s0_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l32_s2_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l32_s2_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l64_s0_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l64_s0_cover",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
+    ),
+    (
+        "pair_alt_w4_l64_s2_bmc",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "pair_alt_w4_l64_s2_cover",
-        "Grant timing, hint skew and overlapping demand histories in the connected cluster",
+        "L1D sector installation and readback across grant timings, requests and cache geometries",
     ),
     (
         "line_scalar_cover",
-        "Ownership and payload history for grant lines including dirty, fault and SC paths",
+        "L1D grant line history for scalar writes after a zero-line allocation",
     ),
+    (
+        "line32_scalar_cover",
+        "L1D grant line history for scalar writes after a zero-line allocation",
+    ),
+    ("stall_cover", "Completion and release stalls on L1D grants"),
     (
         "dma_fault_bmc",
         "Cold DMA read fault with one stalled grant and matching error completion",
     ),
     (
+        "link_conflict_first_bmc",
+        "Linked store serialization and writeback pressure for the selected byte",
+    ),
+    (
+        "link_conflict_second_bmc",
+        "Linked store serialization and writeback pressure for the selected byte",
+    ),
+    (
+        "link_put_first_bmc",
+        "Linked store serialization and writeback pressure for the selected byte",
+    ),
+    (
+        "link_put_second_bmc",
+        "Linked store serialization and writeback pressure for the selected byte",
+    ),
+    (
         "maint_cross_prod_bmc",
+        "Production cache maintenance through delayed rewrite, discard and consecutive fences",
+    ),
+    (
+        "maint_cross_prod_cover",
         "Production cache maintenance through delayed rewrite, discard and consecutive fences",
     ),
     ("fp_ring_cover", "CSR token wrap across vector retirement and recovery"),
@@ -3877,6 +3990,10 @@ SBY_TASKS = [
     ),
     (
         "vscalar_wrap_io_cover",
+        "Scalar and vector boundary behavior at tag wrap for all three memory paths",
+    ),
+    (
+        "vscalar_wrap_cached_bmc",
         "Scalar and vector boundary behavior at tag wrap for all three memory paths",
     ),
     (
@@ -3913,6 +4030,10 @@ SBY_TASKS = [
     ),
     (
         "fetch_accepted_fetch_shadow_capture_pair_direct_cover",
+        "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_pair_uncached_bmc",
         "Fetch acceptance, redirects and physical error ownership using line IDs tracked from port handshakes",
     ),
     (

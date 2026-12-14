@@ -271,8 +271,8 @@
     "Store boundary 1a overflow": 6840,
     "Store boundary 3b overflow": 5460,
     "Coherence home overflow": 5430,
-    "Coherence grant timing": 2636,
-    "Recovery and coherence covers": 2456
+    "Coherence grant timing": 4856,
+    "Recovery and coherence covers": 4025
   },
   "source": "Main CI run 48467437493 (commit c62e8730f): seconds from the start to the end of each job, setup included. The matrices of test-formal and test-verilator list jobs longest first by these figures."
 }

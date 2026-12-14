@@ -1,17 +1,13 @@
 [tasks]
 stall_bmc
-stall_cover
 
 [options]
 stall_bmc: mode bmc
-stall_cover: mode cover
 depth 48
 timeout 2400
-stall_cover: vcd_sim on
 
 [engines]
 stall_bmc: smtbmc --nopresat boolector
-stall_cover: btor btormc
 
 [script]
 read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
@@ -29,7 +25,6 @@ chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_go_* %d
 chformal -cover -remove c:c_go_prefetch
 select -assert-count 15 t:$check r:FLAVOR=cover %i
 stall_bmc: chformal -cover -remove
-stall_cover: delete -output w:*
 # The installation schedule omits ordinary stores, maintenance and fatal stops.
 # Atomic writes remain legal; the unrestricted induction inputs are unaffected.
 delete -input w:i_write_atomic w:i_maint_valid w:i_fatal_stop w:i_read_ready w:i_sc_result_ready w:i_d_ready w:i_c_ready w:i_r_ready w:i_w_ready w:i_cut_admit_ready w:i_cut_admit_clean w:i_cut_inval_done

@@ -1,14 +1,19 @@
 [tasks]
 maint_cross_prod_bmc bmc bits1
+maint_cross_prod_cover cover bits1
 
 [options]
 bmc: mode bmc
 bmc: aigsmt boolector
 bmc: timeout 2400
+cover: mode cover
+cover: vcd_sim on
+cover: timeout 2400
 depth 384
 
 [engines]
 bmc: abc bmc3 -g
+cover: btor btormc
 
 [script]
 verilog_defines -D COH_MAINT_CROSS_PROD
@@ -27,6 +32,7 @@ check -assert
 select -assert-none t:$check r:FLAVOR=assume %i
 select -assert-count 121 t:$check r:FLAVOR=assert %i
 chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_production_publication %d c:*c_maint_owned_* %d
+cover: select -assert-count 10 t:$check r:FLAVOR=cover %i
 memory_map -keepdc
 opt -keepdc
 bmc: techmap

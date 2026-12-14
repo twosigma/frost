@@ -1,23 +1,16 @@
 [tasks]
-link_conflict_first_bmc bmc conflict first
 link_conflict_first_cover cover conflict first
 
-link_conflict_second_bmc bmc conflict second
 link_conflict_second_cover cover conflict second
-link_put_first_bmc bmc put first
 link_put_first_cover cover put first
-link_put_second_bmc bmc put second
 link_put_second_cover cover put second
 [options]
-bmc: mode bmc
 cover: mode cover
-bmc: aigsmt boolector
 cover: vcd_sim on
 depth 420
 timeout 2400
 
 [engines]
-bmc: abc bmc3 -g
 cover: btor btormc
 
 [script]

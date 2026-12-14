@@ -1,0 +1,86 @@
+[tasks]
+link_conflict_first_bmc bmc conflict first
+
+link_conflict_second_bmc bmc conflict second
+link_put_first_bmc bmc put first
+link_put_second_bmc bmc put second
+[options]
+bmc: mode bmc
+bmc: aigsmt boolector
+depth 420
+timeout 2400
+
+[engines]
+bmc: abc bmc3 -g
+
+[script]
+verilog_defines -D STORE_LINK_HISTORY
+read -sv coherence_read_stream.sv
+read -sv cache_perf_pkg.sv coherence_pkg.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_dma_ingress.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+read -formal -sv coherence_link.sv
+read -formal -sv coherence_store_home_formal.sv
+conflict: chparam -set SECTOR_CASE 2 coherence_store_home_formal
+chparam -set LINK_STAGES 1 coherence_store_home_formal
+put: chparam -set PRESSURE 1 coherence_store_home_formal
+hierarchy -top coherence_store_home_formal
+script free_undefined.ys
+prep -flatten -top coherence_store_home_formal
+check -assert
+select -module coherence_store_home_formal
+select -assert-count 3 t:$anyconst
+select -set watch_choice w:watch_second %ci* t:$anyconst %i
+select -assert-count 1 @watch_choice
+select -assert-count 1 t:$anyconst r:WIDTH=1 %i
+delete @watch_choice
+first: connect -nomap -set watch_second 1'b0
+second: connect -nomap -set watch_second 1'b1
+select -assert-count 2 t:$anyconst r:WIDTH=8 %i
+select -assert-none t:$anyconst r:WIDTH=1 %i
+select -clear
+memory_map -keepdc
+opt -keepdc
+techmap
+opt -fast -keepdc
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-none t:$assume
+select -clear
+conflict: select -assert-count 35 t:$check r:FLAVOR=assert %i
+put: select -assert-count 33 t:$check r:FLAVOR=assert %i
+setundef -anyseq
+opt_clean
+check -assert
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+coherence_store_home_formal.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/coherence_dma_ingress.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_home_array.sv
+../hw/rtl/lib/cache/coherence_seat_select.sv
+../hw/rtl/lib/cache/coherence_work_select.sv
+../hw/rtl/lib/cache/coherence_home_completions.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherence_home.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/coherence_d_fast_path.sv
+../hw/rtl/lib/cache/coherence_link.sv
+../hw/rtl/lib/cache/coherence_cmo_agent.sv
+../hw/rtl/lib/cache/coherence_cluster_test_harness.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_types.svh
+free_undefined.ys

@@ -3,6 +3,7 @@ vscalar_wrap_nc_bmc bmc nc
 vscalar_wrap_nc_cover cover nc
 vscalar_wrap_io_bmc bmc io
 vscalar_wrap_io_cover cover io
+vscalar_wrap_cached_bmc bmc cached
 vscalar_wrap_cached_cover cover cached
 
 [options]
