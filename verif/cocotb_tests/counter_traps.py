@@ -13,11 +13,19 @@
 #    limitations under the License.
 
 
-"""Independent X3 expectations for the DDR counter and supervisor probes.
+r"""Independent X3 expectations for the DDR counter and supervisor probes.
 
 Only addresses come from the linked program. All instruction encodings, event
 totals, trap records, device responses and memory effects are specified here.
 One body starts at an MRET and ends in an M trap, possibly via multiple SRETs.
+
+Run all probes from the repository root with the environment in
+verif/targets/rva23_non_h_tests.json under counter_trap_companion.
+
+    FROST_RVA23_COUNTER_TRAPS=1 FROST_COCOTB_MEM_CONFIG=ddr \
+    DDR_MODEL_BYTES=1073741824 \
+    FROST_VERILATOR_EXTRA_ARGS="-DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_WIDE_DDR_TEST" \
+    ./scripts/frost.py cocotb rva23_priv_test
 """
 
 from collections import Counter
@@ -90,13 +98,22 @@ def _supervisor(
 
 
 def _interrupt(
-    base: int, vector: int, number: int, pc: int, pending: int, *, scountovf: int = 0
+    base: int,
+    vector: int,
+    number: int,
+    pc: int,
+    pending: int,
+    *,
+    scountovf: int = 0,
+    deadline: int | None = 0,
 ) -> Fields:
     # From S with SIE set, entry sets SPP and SPIE while clearing SIE.
     obs = _supervisor(base, IRQ | number, pc, 0, 0x120, vector=vector)
     obs.update(sip=pending, sie=0x2000 if number == 13 else 0x220, scountovf=scountovf)
     if number == 9:
         obs["stopei"] = 0x000B000B
+    elif number == 5:
+        obs.update(time=None, stimecmp=deadline, stimecmp_after=MAX)
     obs.update(sip_after=pending & ~(1 << number), scountovf_after=scountovf)
     return {f"irq{number}.{key}": value for key, value in obs.items()}
 
@@ -249,6 +266,14 @@ def _privilege(pc: dict[str, int]) -> Iterator[Body]:
 def _timers(pc: dict[str, int]) -> Iterator[Body]:
     old, new = 0x6000111122223333, 0x7000444455556666
     for gates in range(8):
+        # STIP follows an expired comparator regardless of the two
+        # access gates, provided STCE selects it.
+        settings: Fields = dict(
+            stce=1 << 63 if gates & 4 else 0,
+            mcounteren=2 if gates & 2 else 0,
+            scounteren=2 if gates & 1 else 0,
+            expired_stip=0x20 if gates & 4 else 0,
+        )
         for mode in (U, S):
             allowed = mode == S and (gates & 6) == 6
             for write in (False, True):
@@ -268,20 +293,26 @@ def _timers(pc: dict[str, int]) -> Iterator[Body]:
                     obs["stimecmp"] = new if allowed else old
                     if (gates, mode) == (7, S):
                         obs.update(restore_m=0x7FF, restore_s=0x7FF)
+                else:
+                    if mode == U:
+                        obs = settings | obs
+                    obs["future_stip"] = 0
                 yield Body("Sstc", f"{op} mode {mode} gates {gates:03b}", obs)
 
     target = pc["resume"]
-    obs = _interrupt(pc["vectors"], 0, 5, target, 0x20)
+    obs = {"before": None}
+    obs.update(_interrupt(pc["vectors"], 0, 5, target, 0x20, deadline=None))
     obs.update(_machine(S, target + 4, 1, status=0x22))
+    obs["after"] = None
     yield Body("Ss1p13", "WFI timer wake", obs)
     for vector in (0, 1):
         # Both sources are pending at MRET. SEI wins, then SRET sees STI
         # before the first resumed instruction can change a0.
-        obs = {"mip_before": 0x220}
+        obs = {"mip_before": 0x220, "before": None}
         obs.update(_interrupt(pc["vectors"], vector, 9, target, 0x220))
         obs.update(_interrupt(pc["vectors"], vector, 5, target, 0x20))
         obs.update(_machine(S, target + 4, 0x91, status=0x22))
-        obs.update(mip_after=0, stimecmp=MAX, stopei_after=0)
+        obs.update(after=None, mip_after=0, stimecmp=MAX, stopei_after=0)
         yield Body("Sstc", f"SEI + STI vector {vector}", obs)
 
 
@@ -341,6 +372,17 @@ def compare(rows: list[Body], signature: list[int]) -> Counter[str]:
                 assert actual["before"] < actual["a0"] < actual["after"], (
                     f"{label} time outside bracket"
                 )
+            if "irq5.time" in actual:
+                deadline = actual["irq5.stimecmp"]
+                if row.fields["irq5.stimecmp"] is None:
+                    assert deadline == actual["before"] + 5000, (
+                        f"{label} wrong deadline"
+                    )
+                taken = actual["irq5.time"]
+                assert actual["before"] < taken < actual["after"], (
+                    f"{label} timer sample outside bracket"
+                )
+                assert taken >= deadline, f"{label} timer before deadline"
         at += len(row.fields)
         counts[row.extension] += 1
     return counts

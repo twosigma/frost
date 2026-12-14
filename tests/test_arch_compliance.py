@@ -699,7 +699,13 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         if "irq9.entry" in row.fields
     ] == [(base, base), (base + 36, base + 20)]
     words = [len(rows), 0, 1 << 21, 32]
-    time = {"before": 100, "a0": 120, "after": 140}
+    time = {
+        "before": 100,
+        "a0": 120,
+        "after": 6000,
+        "irq5.stimecmp": 5100,
+        "irq5.time": 5200,
+    }
     mutations = []
     for row in rows:
         for key, value in row.fields.items():
@@ -728,6 +734,8 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
             # Report the instruction start for a second-half fault, or
             # the next halfword for a first-half or data fault.
             corrupted[index] += -2 if words[index] == 0x40003000 else 2
+        elif field == "irq5.time" and extension == "Ss1p13":
+            corrupted[index] = time["irq5.stimecmp"] - 1
         else:
             corrupted[index] = 0 if field == "after" else words[index] ^ (1 << 63)
         with pytest.raises(AssertionError, match=extension):

@@ -14,9 +14,9 @@
  *    limitations under the License.
  */
 
-/* Each probe enters S or U once. Only the trap handlers append to a3,
- * which is the signature cursor. Keep a0 live across any SRET so M can
- * also report a skipped, repeated or erroneously written instruction. */
+/* Each probe enters S or U once. The trap handlers and timed_wait
+ * append to the signature through a3. Keep a0 live across any SRET so M
+ * can also report a skipped, repeated or erroneously written instruction. */
     .text
     .option norvc
     .option norelax
@@ -120,8 +120,11 @@ fault_exit:
     record t0
     j      .Lack
 .Ltimer:
+    capture time
+    capture 0x14d
     li     t0, -1
     csrw   0x14d, t0
+    capture 0x14d
 .Lack:
     capture sip
     capture 0xda0
@@ -174,6 +177,7 @@ fault_exit:
 
     body timed_wait
     rdtime t0
+    record t0                  /* Host derives the deadline from this sample. */
     li     t1, 5000
     add    t0, t0, t1
     csrw   0x14d, t0

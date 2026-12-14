@@ -222,9 +222,17 @@ static void timer_gates(void)
         csr_write(0x30a, gates & 4 ? STCE : 0ul);
         csr_write(mcounteren, gates & 2 ? TM : 0ul);
         csr_write(scounteren, gates & 1 ? TM : 0ul);
+        /* STCE selects the comparator even when the TM bits prevent
+         * software access. Test an expired and a future deadline. */
+        csr_write(0x14d, 0ul);
+        *out++ = csr_read(0x30a) & STCE;
+        *out++ = csr_read(mcounteren);
+        *out++ = csr_read(scounteren);
+        *out++ = csr_read(mip) & STIP;
         for (unsigned mode = 0; mode < 2; mode++) {
             csr_write(0x14d, 0x6000111122223333ul);
             run(mode ? S : U, compare_read, 0x55);
+            *out++ = csr_read(mip) & STIP;
             run(mode ? S : U, compare_write, 0x7000444455556666ul);
             *out++ = csr_read(0x14d);
         }
@@ -246,6 +254,7 @@ static void interrupts(void)
     imsic_write(1, IMSIC_EIE0, 1ul << 11);
     imsic_write(1, IMSIC_EIDELIVERY, 1);
     run(S | SIE, timed_wait, 0x55);
+    *out++ = csr_read(time);
     for (unsigned vector = 0; vector < 2; vector++) {
         csr_write(stvec, (word) vectors | vector);
         csr_write(0x14d, 0ul);
@@ -254,7 +263,9 @@ static void interrupts(void)
             if ((csr_read(mip) & (SEIP | STIP)) == (SEIP | STIP))
                 break;
         *out++ = csr_read(mip) & (SEIP | STIP);
+        *out++ = csr_read(time);
         run(S | SIE, resume, 0x90);
+        *out++ = csr_read(time);
         *out++ = csr_read(mip) & (SEIP | STIP);
         *out++ = csr_read(0x14d);
         *out++ = imsic_top(1);
