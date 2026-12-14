@@ -1,0 +1,75 @@
+[tasks]
+fv040_path1_bmc   single conf1 f40path f40short f40b
+fv040_path1_cover single conf1 f40path f40short f40c
+fv040_path6_bmc   single f40path f40long f40b
+fv040_path6_cover single f40path f40long f40c
+fv040_single_bmc   single f40single f40short f40b
+fv040_single_cover single f40single f40short f40c
+fv040_stream_bmc   stream multi f40stream f40b
+fv040_stream_cover stream multi f40stream f40c
+[options]
+f40short: depth 80
+f40long: depth 512
+f40stream: depth 160
+f40b: mode bmc
+f40b: aigsmt boolector
+f40c: mode cover
+timeout 2400
+
+[engines]
+f40b: abc bmc3 -c
+f40c: smtbmc boolector
+[script]
+read -sv coherence_read_stream.sv
+read -sv cache_perf_pkg.sv
+read -sv coherence_pkg.sv
+read -sv coherence_request_endpoint.sv
+read -sv coherence_put_endpoint.sv coherence_miss_credit.sv coherence_grant_select.sv
+read -sv coherence_read_owners.sv coherence_read_flags.sv coherence_read_select.sv
+f40path: read -formal -sv -D FV040_PATH -D STORE_DATA_PROOF coherence_read_payload.sv coherence_l1d.sv
+f40single: read -formal -sv -D FV040_SINGLE -D STORE_DATA_PROOF -D LOCAL_ATOMIC_PROOF coherence_read_payload.sv coherence_l1d.sv
+f40stream: read -formal -sv -D FV040_STREAM -D READ_ANSWER_PROOF coherence_read_payload.sv coherence_l1d.sv
+
+read -sv coherence_store_buffer.sv
+read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+single: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
+multi: chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d
+stream: chparam -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d
+conf1: chparam -set PATH_CONF_BITS 1 coherence_l1d
+chparam -set ZERO_LINE 0 -set FULL_LINE 0 coherence_l1d
+hierarchy -top coherence_l1d
+script free_undefined.ys
+prep -flatten -top coherence_l1d
+f40path: select -assert-count 1 c:c_fv040_* t:$check %i r:FLAVOR=cover %i
+f40single: select -assert-count 9 c:c_fv040_* t:$check %i r:FLAVOR=cover %i
+f40stream: select -assert-count 3 c:c_fv040_* t:$check %i r:FLAVOR=cover %i
+f40c: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_fv040_* %d
+f40c: select -assert-min 1 t:$check r:FLAVOR=assert %i
+f40b: select -assert-min 1 t:$check r:FLAVOR=assert %i
+opt -keepdc
+f40b: techmap
+opt -fast -keepdc
+setundef -anyseq
+opt_clean
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys

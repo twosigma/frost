@@ -834,6 +834,49 @@ class FormalTarget:
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
     FormalTarget(
+        "vec_csr_ring.sby",
+        "CSR token wrap across vector retirement and recovery",
+        tasks=("fp_ring_cover",),
+    ),
+    FormalTarget(
+        "fetch_accepted.sby",
+        "Fetch acceptance, redirects and physical error ownership with symbolic busy responses",
+        tasks=(
+            "fetch_accepted_fetch_error_ownership_base_cover",
+            "fetch_accepted_fetch_shadow_capture_base_cover",
+            "fetch_accepted_fetch_shadow_capture_pair_cover",
+        ),
+    ),
+    FormalTarget(
+        "fp_pipe_full_reuse.sby",
+        "Pipelined FP credit saturation and tag reuse through a real double divide",
+        tasks=(
+            "fp_pipe_full_reuse_bmc",
+            "fp_pipe_full_reuse_cover",
+        ),
+    ),
+    FormalTarget(
+        "rs_fold_delivery.sby",
+        "Deferred slot-two operand delivery across partial recovery and stale dispatch",
+        tasks=("rs_fold_delivery_cover",),
+    ),
+    FormalTarget(
+        "rs_mem_history.sby",
+        "Real-RAM MEM reservation station issue at the last row, hold and reuse",
+        tasks=(
+            "mem_onehot_history_bmc",
+            "mem_onehot_history_cover",
+        ),
+    ),
+    FormalTarget(
+        "rs_b2b_admission16.sby",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+        tasks=(
+            "prove16",
+            "cover16",
+        ),
+    ),
+    FormalTarget(
         "coherence_control_cover.sby",
         "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
         tasks=(
@@ -880,12 +923,9 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
-        "rs_b2b_admission16.sby",
-        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
-        tasks=(
-            "prove16",
-            "cover16",
-        ),
+        "rob_replay_history.sby",
+        "ROB replay, stalled link delivery and reallocation with both CDB permutations",
+        tasks=("f071_local_cover",),
     ),
     FormalTarget(
         "vec_unit_csr_memory.sby",
@@ -3682,6 +3722,47 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    ("fp_ring_cover", "CSR token wrap across vector retirement and recovery"),
+    (
+        "fetch_accepted_fetch_error_ownership_base_cover",
+        "Fetch acceptance, redirects and physical error ownership with symbolic busy responses",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_base_cover",
+        "Fetch acceptance, redirects and physical error ownership with symbolic busy responses",
+    ),
+    (
+        "fetch_accepted_fetch_shadow_capture_pair_cover",
+        "Fetch acceptance, redirects and physical error ownership with symbolic busy responses",
+    ),
+    (
+        "fp_pipe_full_reuse_bmc",
+        "Pipelined FP credit saturation and tag reuse through a real double divide",
+    ),
+    (
+        "fp_pipe_full_reuse_cover",
+        "Pipelined FP credit saturation and tag reuse through a real double divide",
+    ),
+    (
+        "rs_fold_delivery_cover",
+        "Deferred slot-two operand delivery across partial recovery and stale dispatch",
+    ),
+    (
+        "mem_onehot_history_bmc",
+        "Real-RAM MEM reservation station issue at the last row, hold and reuse",
+    ),
+    (
+        "mem_onehot_history_cover",
+        "Real-RAM MEM reservation station issue at the last row, hold and reuse",
+    ),
+    (
+        "prove16",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+    ),
+    (
+        "cover16",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+    ),
     (
         "coh_atomic_select_cover",
         "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
@@ -3823,12 +3904,8 @@ SBY_TASKS = [
         "Concurrent engine and memory-fill results in the composed home",
     ),
     (
-        "prove16",
-        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
-    ),
-    (
-        "cover16",
-        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+        "f071_local_cover",
+        "ROB replay, stalled link delivery and reallocation with both CDB permutations",
     ),
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),

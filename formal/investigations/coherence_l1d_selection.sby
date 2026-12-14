@@ -1,0 +1,82 @@
+[tasks]
+l1d_forward_32_rtl_bmc forward slots3 rtl bmc
+l1d_forward_32_rtl_cover forward slots3 rtl cover
+l1d_forward_32_xilinx_bmc forward slots3 xilinx bmc
+l1d_forward_32_xilinx_cover forward slots3 xilinx cover
+l1d_forward_64_rtl_bmc forward slots3 wide rtl bmc
+l1d_forward_64_rtl_cover forward slots3 wide rtl cover
+l1d_forward_64_xilinx_bmc forward slots3 wide xilinx bmc
+l1d_forward_64_xilinx_cover forward slots3 wide xilinx cover
+l1d_reuse_1_bmc reuse slots1 rtl bmc
+l1d_reuse_1_cover reuse slots1 rtl cover
+l1d_reuse_3_bmc reuse slots3 rtl bmc
+l1d_reuse_3_cover reuse slots3 rtl cover
+l1d_reuse_4_bmc reuse slots4 rtl bmc
+l1d_reuse_4_cover reuse slots4 rtl cover
+l1d_reuse_8_bmc reuse slots8 rtl bmc
+l1d_reuse_8_cover reuse slots8 rtl cover
+
+[options]
+bmc: mode bmc
+cover: mode cover
+forward: depth 40
+reuse: depth 160
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv coherence_read_stream.sv
+read -sv cache_perf_pkg.sv
+read -sv coherence_pkg.sv
+read -sv coherence_request_endpoint.sv
+read -sv coherence_put_endpoint.sv coherence_miss_credit.sv coherence_grant_select.sv
+read -formal -sv coherence_read_flags.sv coherence_read_owners.sv
+xilinx: read_verilog -formal +/xilinx/cells_sim.v
+forward: verilog_defines -D L1D_FORWARD_COVER
+rtl: read -formal -sv -D COHERENCE_HELPER_COVER coherence_read_select.sv
+xilinx: read -formal -sv -D COHERENCE_HELPER_COVER -D FROST_XILINX_PRIMS coherence_read_select.sv
+forward: read -formal -sv coherence_read_payload.sv coherence_l1d.sv
+reuse: read -formal -sv -D L1D_REUSE_COVER coherence_read_payload.sv coherence_l1d.sv
+read -sv coherence_store_buffer.sv
+read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+chparam -set CACHE_BYTES 64 -set WAYS 1 -set ZERO_LINE 0 -set FULL_LINE 0 -set STREAM_PREFETCH 0 coherence_l1d
+forward: chparam -set TAG_BITS 5 coherence_l1d
+reuse: chparam -set TAG_BITS 2 coherence_l1d
+wide: chparam -set ADDR_WIDTH 64 coherence_l1d
+slots1: chparam -set MISSES 1 coherence_l1d
+slots3: chparam -set MISSES 3 coherence_l1d
+slots4: chparam -set MISSES 4 coherence_l1d
+slots8: chparam -set MISSES 8 coherence_l1d
+hierarchy -top coherence_l1d
+script free_undefined.ys
+select -assert-count 12 *coherence_read_select/t:$check r:FLAVOR=assert %i
+prep -flatten -top coherence_l1d
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+forward: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_forward_wins c:*c_load_retry %u %d
+reuse: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_owner_reuse %d
+forward: select -assert-count 2 t:$check r:FLAVOR=cover %i
+reuse: select -assert-count 1 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys

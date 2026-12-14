@@ -7297,4 +7297,21 @@ module cpu_ooo #(
   end
 `endif
 
+
+`ifdef FVTRI_035
+  logic core_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (!core_past_valid) assume (i_rst);
+    core_past_valid <= 1'b1;
+  end
+`endif
+
+
+`ifdef CONNECTED_HISTORY
+  `include "connected_inputs.svh"
+`ifdef FP_RESTORE
+  `include "fp_restore.svh"
+`endif
+`endif
+
 endmodule : cpu_ooo

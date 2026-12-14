@@ -265,7 +265,6 @@ covers: select -assert-count 293 t:$check r:FLAVOR=assert %i
 covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 pfcover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 dispatch_covers: select -assert-count 2 t:$check r:FLAVOR=cover %i
-
 coh_home_fill_result_cover: select -assert-count 704 t:$check r:FLAVOR=assert %i
 coh_home_fill_result_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 

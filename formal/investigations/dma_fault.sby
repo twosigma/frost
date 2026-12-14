@@ -1,0 +1,73 @@
+[tasks]
+dma_fault_bmc bmc
+dma_fault_cover cover
+
+[options]
+dma_fault_bmc: mode bmc
+dma_fault_cover: mode cover
+bmc: aigsmt boolector
+cover: vcd_sim on
+depth 350
+timeout 2400
+
+[engines]
+bmc: abc bmc3 -g
+cover: btor btormc
+
+[script]
+verilog_defines -D DMA_FAULT
+verilog_defines -D COHERENCE_SNAPSHOT_PROOF
+read -sv coherence_read_stream.sv
+read -sv cache_perf_pkg.sv coherence_pkg.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_dma_ingress.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+read -formal -sv coherence_link.sv
+read -formal -sv coherence_snapshot_formal.sv
+hierarchy -check -top coherence_snapshot_free_cover_wrapper
+script free_undefined.ys
+prep -flatten -top coherence_snapshot_free_cover_wrapper
+check -assert
+select -assert-count 22 t:$check r:FLAVOR=assert %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -keepdc
+techmap
+opt -fast -keepdc
+select -assert-none t:$check r:FLAVOR=assume %i
+setundef -anyseq
+opt_clean
+check -assert
+[files]
+dma_fault.svh
+../hw/rtl/lib/cache/coherence_l2_index.svh
+coherence_snapshot_formal.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/coherence_dma_ingress.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_home_array.sv
+../hw/rtl/lib/cache/coherence_seat_select.sv
+../hw/rtl/lib/cache/coherence_work_select.sv
+../hw/rtl/lib/cache/coherence_home_completions.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherence_home.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/coherence_d_fast_path.sv
+../hw/rtl/lib/cache/coherence_link.sv
+../hw/rtl/lib/cache/coherence_cmo_agent.sv
+../hw/rtl/lib/cache/coherence_cluster_test_harness.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_types.svh
+free_undefined.ys

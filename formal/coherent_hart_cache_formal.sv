@@ -110,7 +110,32 @@ module coherent_hart_cache_formal #(
 `endif
   // Cover schedules select acceptance/error discard, publication without a
   // fence, competing traffic, or a post-fence walk.
-  (* anyconst *)logic [3:0] cover_scenario;
+  (* anyconst *) logic [3:0] cover_scenario;
+
+`ifdef COH_MAINT_CROSS_PROD
+  typedef enum logic [3:0] {
+    Old,
+    Upper,
+    FailWalk,
+    Drain,
+    Dma,
+    FirstFence,
+    Drop,
+    Gap,
+    SecondFence,
+    Retire,
+    NewIf,
+    NewWalk,
+    Complete
+  } cross_phase_t;
+  cross_phase_t cross_phase;
+  (* anyconst *) logic discard_late;
+  logic final_write, sweep_start, early_if;
+  logic [7:0] store_byte;
+  logic got_m, dma_first, failed_line, upper_c;
+  logic [2:0] if_sent, if_received, if_released;
+  logic [1:0] walk_sent, walk_released, dma_released;
+`endif
   logic [6:0] cover_cycle_q = 0;
   always_ff @(posedge i_clk) if (cover_cycle_q != 127) cover_cycle_q <= cover_cycle_q + 1;
 `ifdef COH_MAINT_FREE_COVER
@@ -171,6 +196,22 @@ module coherent_hart_cache_formal #(
       finish_put = 1;
       permit_lookup = 1;
       permit_data = 1;
+`ifdef COH_MAINT_CROSS_PROD
+      permit_g = four_records_seen_q;
+      permit_update = cross_phase != Old || (store_sent_q && !pending);
+      permit_c = (cross_phase < Dma && (!upper_c || cross_phase == Drain)) || cross_phase >= Retire;
+      permit_u = cross_phase == Old || cross_phase >= Drain || (failed_line && walk_ready);
+      start_store = cover_cycle_q >= 3 &&
+          (stores_launched_q != 96 || !four_records_seen_q || update_pending_q);
+      request_fence = cross_phase == FirstFence || cross_phase == SecondFence;
+      fetch_sector = cross_phase == Upper;
+      fetch = (cross_phase == Old && got_m && !if_sent[0]) ||
+          (cross_phase == Upper && !if_sent[1]) || (cross_phase == NewIf && !if_sent[2]);
+      walk = (cross_phase == FailWalk && !walk_sent[0]) ||
+          (cross_phase == NewWalk && !walk_sent[1]);
+      read_error = cross_phase == FailWalk;
+      discard = read_error && (discard_late ? line_resp && line_error : line_valid && line_ready);
+`else
       permit_update = 1;
       permit_c = 1;
 `ifdef COH_MAINT_PRODUCTION
@@ -187,6 +228,7 @@ module coherent_hart_cache_formal #(
       walk = fence_seen_q && !walked_q;
       read_error = 0;
       discard = 0;
+`endif
 `endif
 `else
       imem_done = (cover_cycle_q > 60);
@@ -336,6 +378,13 @@ module coherent_hart_cache_formal #(
       .L1I_CACHE_BYTES(64),
       .L1I_WAYS(1)
   ) dut (
+`ifdef COH_MAINT_CROSS_PROD
+      .o_final_write(final_write),
+      .o_store_byte(store_byte),
+      .o_sweep_start(sweep_start),
+      .o_early_if(early_if),
+`endif
+
       .i_clk(i_clk),
       .i_rst(rst),
       .i_cmo_valid(1'b0),
@@ -493,7 +542,12 @@ module coherent_hart_cache_formal #(
 `ifdef COH_MAINT_RETAINED
       assign request = 0;
 `elsif COH_MAINT_PRODUCTION
+`ifdef COH_MAINT_CROSS_PROD
+      assign request = COMPETING_DMA && !rst && cross_phase == Dma &&
+          !sent_q && (source == 1 || dma_first);
+`else
       assign request = COMPETING_DMA && !sent_q;
+`endif
 `else
       assign request = cover_scenario == 3 && !sent_q;
 `endif
@@ -1742,5 +1796,77 @@ module coherent_hart_cache_formal #(
       end
     end
 `endif
+
+`ifdef COH_MAINT_CROSS
+  wire  tail0 = if_tail[0] && complete_q[0] && request_address[0] == 32'h80000020;
+  wire  failed = tail0 && !permit_u && ptw_tail && line_live_q && line_resp && line_error;
+  logic killed;
+  always_ff @(posedge i_clk) begin
+    if (rst) killed <= 0;
+    else begin
+      if (released[0] || walk_ready) killed <= 0;
+      else if (failed && !poisoned_q && discard) killed <= 1;
+      c_maint_owned_kill_now : cover (failed && !poisoned_q && discard);
+      c_maint_owned_kill_prior : cover (failed && poisoned_q && !discard);
+      c_maint_owned_drain_u :
+      cover (killed && drain_pending_q && walk_ready && tail0 && released[0]);
+    end
+  end
+
+  wire old_wait = store_goal == 2 && stored_bits == 1 && f_dirty &&
+                update_pending_q && !permit_update && f_cache_current &&
+                f_sample_version == 2'b01 && result.q[8:5] == 1;
+  wire local_pop = f_cache_flags[7] && f_cache_flags[3] && !f_cache_flags[5];
+  wire new_if = f_lower_reply && result.q[8:5] == 1 && after_q[2'(engine_tid)] &&
+              f_seq_final && reply.state == coherence_pkg::Modified &&
+              reply.data_valid && !reply.absorbed;
+  logic [2:0] pub;
+  always_ff @(posedge i_clk) begin
+    if (rst) pub <= 0;
+    else begin
+      case (pub)
+        0: if (old_wait && local_pop) pub <= 1;
+        1: if (updated) pub <= 2;
+        2: if (result_valid && result_ready) pub <= 3;
+        3: if (f_lower_reply) pub <= new_if ? 4 : 0;
+        4: if (updated) pub <= 5;
+        5: if (if_resp && if_response_id == 0) pub <= 0;
+        default: pub <= 0;
+      endcase
+      c_maint_owned_delayed : cover (old_wait);
+      c_maint_owned_rewrite : cover (old_wait && local_pop);
+      c_maint_owned_republish :
+      cover (pub == 5 && home_published_q &&
+        fence_seen_q && if_resp && if_response_id == 0 && if_after_q[0] &&
+        !if_error && if_data == {4{stored_pte}});
+    end
+  end
+
+  wire held = home_c_valid && !home_c_ready && completion.q == 9'h162 &&
+            home_d_valid && !home_d_ready && demand.q == 9'h164;
+  logic was_done;
+  logic [1:0] turn;
+  wire rise = fence_done && !was_done;
+  always_ff @(posedge i_clk) begin
+    if (rst) begin
+      was_done <= 0;
+      turn <= 0;
+    end else begin
+      was_done <= fence_done;
+      if (!held || rise) turn <= (held && rise && !fence_seen_q) ? 1 : 0;
+      else if (turn == 1 && !fence_done && !fence_sync) turn <= 2;
+      else if (turn == 2 && fence_sync) turn <= 3;
+      else if (turn == 3 && !fence_sync) turn <= 0;
+      c_maint_owned_second_req : cover (turn == 2 && held && fence_sync && !fence_done);
+      c_maint_owned_second_done : cover (turn == 3 && held && fence_sync && rise);
+    end
+  end
+`endif
+
+
+`ifdef COH_MAINT_CROSS_PROD
+  `include "maintenance_cross.svh"
+`endif
+
 endmodule
 `undef FROST_MAINT_IMAGE

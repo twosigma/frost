@@ -1623,6 +1623,63 @@ table-copy proof (`tage_copy_convergence`), `rs_payload_twin`, and
 
 Grouped by area; `--list-targets` shows each target's tasks.
 
+### Recovery, control and coherence companions
+
+| Target and tasks | Scope |
+| --- | --- |
+| `vec_csr_ring` (`fp_ring_cover`) | CSR token wrap across vector retirement and recovery. |
+| `fetch_accepted` (`fetch_accepted_fetch_error_ownership_base_cover`, `fetch_accepted_fetch_shadow_capture_base_cover`, `fetch_accepted_fetch_shadow_capture_pair_cover`) | Fetch acceptance, redirects and physical error ownership with symbolic busy responses. |
+| `fp_pipe_full_reuse` (`fp_pipe_full_reuse_bmc`, `fp_pipe_full_reuse_cover`) | Pipelined FP credit saturation and tag reuse through a real double divide. |
+| `rs_fold_delivery` (`rs_fold_delivery_cover`) | Deferred slot-two operand delivery across partial recovery and stale dispatch. |
+| `rs_mem_history` (`mem_onehot_history_bmc`, `mem_onehot_history_cover`) | Real-RAM MEM reservation station issue at the last row, hold and reuse. |
+| `rs_b2b_admission16` (`prove16`, `cover16`) | Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall. |
+| `coherence_control_cover` (`coh_atomic_select_cover`, `coh_atomic_select_wide_cover`, `coh_atomic_pair_cover`, `coh_atomic_pair_wide_cover`, `coh_c_payload_cover`, `coh_c_payload_wide_cover`, `coh_arbiter_result_cover`, `coh_atomic_guard_cover`, `coh_atomic_guard_sources_cover`, `coh_read_flags_cover`, `coh_read_select_cover`, `coh_read_select64_cover`, `coh_read_select_xilinx_cover`, `coh_read_select64_xilinx_cover`, `coh_grant_select2_cover`, `coh_grant_select4_cover`, `coh_grant_select8_cover`, `coh_read_owners1_cover`, `coh_read_owners3_cover`, `coh_read_owners4_cover`, `coh_read_owners8_cover`, `coh_miss_credit1_cover`, `coh_miss_credit3_cover`, `coh_miss_credit4_cover`, `coh_miss_credit8_cover`) | Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results. |
+| `coherence_completion_history` (`coh_completions_pairs_cover`, `coh_completions_fast_partition_cover`, `coh_completions_history_plain_cover`, `coh_completions_history_pairs_cover`, `coh_completions_history_partition_cover`, `coh_completions_history_partition2_cover`, `coh_completions_history_fast_cover`, `coh_completions_history_fast_late_cover`, `coh_completions_history_fast_partition_cover`) | Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse. |
+| `coherence_home` (`coh_home_fill_result_cover`) | Concurrent engine and memory-fill results in the composed home. |
+| `rob_replay_history` (`f071_local_cover`) | ROB replay, stalled link delivery and reallocation with both CDB permutations. |
+
+### Additional investigations outside CI
+
+The files under [investigations](investigations/) contain companion tasks
+that still need a completed run and a measured CI budget, or a review of a
+failing trace. Run them from `formal/` so that source paths resolve. For
+example, from the repository root, run
+
+```sh
+./scripts/frost.py run bash -c 'cd formal && sby -f -d /tmp/restore investigations/core_restore_wfi.sby core_restore_wfi_cover'
+```
+
+Each row lists only tasks outside the runner. Keep the original proofs and
+bounds in place when promoting a companion into its registered target.
+
+| Review | Configuration | Tasks outside CI |
+| --- | --- | --- |
+| F035, F049 | [`core_restore_wfi`](investigations/core_restore_wfi.sby) | `core_restore_wfi_bmc`, `core_restore_wfi_cover` |
+| F038 | [`coherence_grant_timing`](investigations/coherence_grant_timing.sby) | `edges_pair_bmc`, `edges_pair_cover`, `edges_upper_zero_bmc`, `edges_upper_zero_cover`, `edges_arrival_bmc`, `edges_arrival_cover`, `edges_attached_bmc`, `edges_attached_cover`, `edges_snapshot_bmc`, `edges_snapshot_cover`, `edges_pending_bmc`, `edges_pending_cover`, `pending_skew_bmc`, `pending_skew_cover`, `pair_busy_bmc`, `pair_busy_cover`, `gp_clean_bmc`, `gp_clean_cover`, `gp_flush_bmc`, `gp_flush_cover`, `gp_pair_bmc`, `gp_pair_cover`, `gp_zero_bmc`, `gp_zero_cover`, `gp_attached_bmc`, `gp_attached_cover`, `pair_alt_w1_l32_s0_bmc`, `pair_alt_w1_l32_s0_cover`, `pair_alt_w1_l32_s2_bmc`, `pair_alt_w1_l32_s2_cover`, `pair_alt_w1_l64_s0_bmc`, `pair_alt_w1_l64_s0_cover`, `pair_alt_w1_l64_s2_bmc`, `pair_alt_w1_l64_s2_cover`, `pair_alt_w4_l32_s0_bmc`, `pair_alt_w4_l32_s0_cover`, `pair_alt_w4_l32_s2_bmc`, `pair_alt_w4_l32_s2_cover`, `pair_alt_w4_l64_s0_bmc`, `pair_alt_w4_l64_s0_cover`, `pair_alt_w4_l64_s2_bmc`, `pair_alt_w4_l64_s2_cover` |
+| F039 | [`coherence_grant_line_history`](investigations/coherence_grant_line_history.sby) | `line_train_cover`, `line_put_cover`, `line_twin_cover`, `line_scalar_cover`, `line_sc_cover`, `line64_history_bmc`, `line32_train_cover`, `line32_put_cover`, `line32_scalar_cover`, `line32_sc_cover`, `line32_history_bmc` |
+| F039 | [`coherence_grant_stall`](investigations/coherence_grant_stall.sby) | `stall_bmc`, `stall_cover` |
+| F040 | [`coherence_l1d_pressure`](investigations/coherence_l1d_pressure.sby) | `fv040_path1_bmc`, `fv040_path1_cover`, `fv040_path6_bmc`, `fv040_path6_cover`, `fv040_single_bmc`, `fv040_single_cover`, `fv040_stream_bmc`, `fv040_stream_cover` |
+| F041 | [`coherence_store_replay`](investigations/coherence_store_replay.sby) | `fv041_old_bmc`, `fv041_old_cover`, `fv041_old_late_bmc`, `fv041_old_late_cover`, `fv041_same_bmc`, `fv041_same_cover`, `fv041_other_bmc`, `fv041_other_cover` |
+| F043 | [`snapshot_edge`](investigations/snapshot_edge.sby) | `snapshot_edge_bmc`, `snapshot_edge_cover` |
+| F043 | [`snapshot_rhold`](investigations/snapshot_rhold.sby) | `snapshot_rhold_bmc`, `snapshot_rhold_cover` |
+| F043 | [`dma_fault`](investigations/dma_fault.sby) | `dma_fault_bmc`, `dma_fault_cover` |
+| F043 | [`store_link_history`](investigations/store_link_history.sby) | `link_conflict_first_bmc`, `link_conflict_first_cover`, `link_conflict_second_bmc`, `link_conflict_second_cover`, `link_put_first_bmc`, `link_put_first_cover`, `link_put_second_bmc`, `link_put_second_cover` |
+| F044 | [`maintenance_cross`](investigations/maintenance_cross.sby) | `coh_hart_maint_cross_cover` |
+| F044 | [`maintenance_production_cross`](investigations/maintenance_production_cross.sby) | `maint_cross_prod_bmc`, `maint_cross_prod_cover` |
+| F045 | [`vec_csr_ring`](investigations/vec_csr_ring.sby) | `fp_ring_bmc` |
+| F045 | [`vec_csr_mix`](investigations/vec_csr_mix.sby) | `csr_mix_bmc`, `csr_mix_cover` |
+| F048 | [`fp_restore`](investigations/fp_restore.sby) | `fp_restore_bmc`, `fp_restore_cover` |
+| F048 | [`fp_forward_service_live`](investigations/fp_forward_service_live.sby) | `service_live_bmc`, `service_live_cover` |
+| F050 | [`vec_scalar_wrap`](investigations/vec_scalar_wrap.sby) | `vscalar_wrap_nc_bmc`, `vscalar_wrap_nc_cover`, `vscalar_wrap_io_bmc`, `vscalar_wrap_io_cover`, `vscalar_wrap_cached_bmc`, `vscalar_wrap_cached_cover` |
+| F054 | [`vec_fp_stream_real`](investigations/vec_fp_stream_real.sby) | `f16_due_bmc`, `f16_due_cover`, `sum_due_bmc`, `sum_due_cover` |
+| F059 | [`fetch_accepted`](investigations/fetch_accepted.sby) | `fetch_accepted_fetch_error_ownership_base_bmc`, `fetch_accepted_fetch_error_ownership_direct_bmc`, `fetch_accepted_fetch_error_ownership_direct_cover`, `fetch_accepted_fetch_shadow_capture_base_bmc`, `fetch_accepted_fetch_shadow_capture_victim0_bmc`, `fetch_accepted_fetch_shadow_capture_victim0_cover`, `fetch_accepted_fetch_shadow_capture_victim1_bmc`, `fetch_accepted_fetch_shadow_capture_victim1_cover`, `fetch_accepted_fetch_shadow_capture_direct_bmc`, `fetch_accepted_fetch_shadow_capture_direct_cover`, `fetch_accepted_fetch_shadow_capture_pair_bmc`, `fetch_accepted_fetch_shadow_capture_pair_direct_bmc`, `fetch_accepted_fetch_shadow_capture_pair_direct_cover`, `fetch_accepted_fetch_shadow_capture_pair_uncached_bmc`, `fetch_accepted_fetch_shadow_capture_pair_uncached_cover` |
+| F063 | [`fp_issue_reuse`](investigations/fp_issue_reuse.sby) | `fp_issue_reuse_bmc`, `fp_issue_reuse_cover` |
+| F064, F065 | [`rs_split`](investigations/rs_split.sby) | `rs_split_bmc`, `rs_split_cover` |
+| F064 | [`rs_fold_delivery`](investigations/rs_fold_delivery.sby) | `rs_fold_delivery_bmc` |
+| F068 | [`coherence_l1d_selection`](investigations/coherence_l1d_selection.sby) | `l1d_forward_32_rtl_bmc`, `l1d_forward_32_rtl_cover`, `l1d_forward_32_xilinx_bmc`, `l1d_forward_32_xilinx_cover`, `l1d_forward_64_rtl_bmc`, `l1d_forward_64_rtl_cover`, `l1d_forward_64_xilinx_bmc`, `l1d_forward_64_xilinx_cover`, `l1d_reuse_1_bmc`, `l1d_reuse_1_cover`, `l1d_reuse_3_bmc`, `l1d_reuse_3_cover`, `l1d_reuse_4_bmc`, `l1d_reuse_4_cover`, `l1d_reuse_8_bmc`, `l1d_reuse_8_cover` |
+| F071 | [`rob_replay_history`](investigations/rob_replay_history.sby) | `f071_local_bmc` |
+| F071 | [`rob_replay_source`](investigations/rob_replay_source.sby) | `f071_source_bmc`, `f071_source_cover` |
+
 ### Fetch and branch prediction
 
 The composed PD/ID payload transition check runs with
@@ -2487,10 +2544,6 @@ the least populated ordinary partition, and keeps B-channel stability alone.
 | `coherence_control` (`coh_miss_credit*_prove`) | Shared writeback permission and retry credits equal the per-kind reference for one, three, four and eight endpoints. Arbitrary binary inputs; unbounded. Caller wiring and X/Z semantics are outside this helper proof |
 | `coherence_control` (`coh_read_select*_prove`) | Circular read selection, selected address and eligible load-miss reduction equal a direct reference at 32-bit and 64-bit addresses, for portable and Xilinx-primitive (`*_xilinx_prove`) builds. Availability also equals the OR of qualified physical entries. The reference assumes each forwarded address matches the slot mask and stored or buffered-write address; binary inputs |
 | `coherence_control` (`coh_atomic_guard_prove`, `coh_atomic_guard_sources_prove`) | Unbounded induction (`depth 12`) over `coherent_atomic_guard`, with one or seven independent entry causes: active state, retirement, tag retention, and release after retirement or own-fault once `i_home_live` drops match the next-state reference, and any `i_entry_wins` cause blocks arming from idle. Assumes initial reset |
-| `coherence_control_cover` (`coh_atomic_select_cover`, `coh_atomic_select_wide_cover`, `coh_atomic_pair_cover`, `coh_atomic_pair_wide_cover`, `coh_c_payload_cover`, `coh_c_payload_wide_cover`, `coh_arbiter_result_cover`, `coh_atomic_guard_cover`, `coh_atomic_guard_sources_cover`, `coh_read_flags_cover`, `coh_read_select_cover`, `coh_read_select64_cover`, `coh_read_select_xilinx_cover`, `coh_read_select64_xilinx_cover`, `coh_grant_select2_cover`, `coh_grant_select4_cover`, `coh_grant_select8_cover`, `coh_read_owners1_cover`, `coh_read_owners3_cover`, `coh_read_owners4_cover`, `coh_read_owners8_cover`, `coh_miss_credit1_cover`, `coh_miss_credit3_cover`, `coh_miss_credit4_cover`, `coh_miss_credit8_cover`) | Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results. |
-| `coherence_completion_history` (`coh_completions_pairs_cover`, `coh_completions_fast_partition_cover`, `coh_completions_history_plain_cover`, `coh_completions_history_pairs_cover`, `coh_completions_history_partition_cover`, `coh_completions_history_partition2_cover`, `coh_completions_history_fast_cover`, `coh_completions_history_fast_late_cover`, `coh_completions_history_fast_partition_cover`) | Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse. |
-| `coherence_home` (`coh_home_fill_result_cover`) | Concurrent engine and memory-fill results in the composed home. |
-| `rs_b2b_admission16` (`prove16`, `cover16`) | Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall. |
 | `coherence_control` (`coh_read_flags_prove`) | Combinational equivalence (`depth 12` prove) of `coherence_read_flags` next-state `o_valid`, `o_miss`, `o_ready`, and `o_error` masks against the procedural reference for all eight read slots under arbitrary inputs and no assumptions |
 | `coherence_read_capture` | The eight read-data registers' next values equal the controller's procedural source priority for arbitrary binary register state and inputs, with one or eight endpoints and the registered endpoint-zero install class equal to the controller decode. Under the same conditions, `grant_attached_service` completes at least one valid, unready ordinary load slot through `coherence_read_flags` with its grant dword captured and leaves `read_fill` clear on a speculative grant. A separate induction proves that class after reset with all inputs free. The capture check takes the registered array response indication and the per-slot read kinds as inputs; the two inductions at the end of this row tie them to the allocation fields and to the phase and early-reply decode. The operation register's next value, reset included, and the phase that an active Idle cycle takes equal a reference in the controller's procedural assignment order, under the same conditions, and the controller's last phase assignment for a found read or a ready store head applies on no other cycle. After each active Idle cycle without reset the phase register holds that cycle's reference phase, by three-step induction from any binary state with all inputs free, so a wrong phase fails in the base case with a trace from the initial state. Per-slot read kinds equal their buffered allocation fields after reset by unbounded induction. The registered array response indication equals the phase and early-reply decode after a reset, by unbounded induction with one or four ways at block-RAM and UltraRAM latencies. Reset and request inputs are arbitrary. These checks cover capture, Idle selection and response control, not the surrounding coherence protocol or unknown-state semantics |
 | `coherence_read_payload` | Unbounded equality of every read-slot payload and all buffered-write exports with independent reference storage, using eight slots with 42-bit and 74-bit payload vectors. The harness assumes first-edge reset. Later resets, allocation inputs and payloads are arbitrary, including consecutive same-slot writes and payload changes without allocation. Stored slots use the reference buffer's prior mask and payload. Field packing is outside this check |

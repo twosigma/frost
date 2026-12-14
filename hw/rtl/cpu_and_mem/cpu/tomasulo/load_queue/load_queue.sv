@@ -361,6 +361,10 @@ module load_queue #(
     // Staging catch-all sub-decomposition (partitions o_head_load_bb_staging):
     output logic o_head_load_bbs_other_in_staging,  // sq_check busy with a DIFFERENT load
     output logic o_head_load_bbs_launch_gated,  // head staged, phase2 armed, not complete
+`ifdef FV041
+    output logic fv_pre, fv_launch, fv_verdict, fv_keep, fv_hold, fv_new_match,
+    output logic [riscv_pkg::CachedLoadSlots-1:0] fv_live,
+`endif
     output logic o_head_load_bbs_capture_gap  // staging free; head not captured yet
 );
 
@@ -3320,6 +3324,10 @@ module load_queue #(
         !coh_launch_hold_q && !probe_zero_hold;
     assign probe_launch_permitted = probe_launch_pre_hold &&
         !i_coherent_cut_hold && !coherent_sector_hold;
+`ifdef FV041
+    assign fv_pre = probe_launch_pre_hold && !i_mem_bus_busy && !i_coherent_cut_hold &&
+        !(cache_lookup_hit && launch_hit_blocks);
+`endif
     assign o_mem_read_en = !i_mem_bus_busy && (launch_permitted || probe_launch_permitted) &&
         !(cache_lookup_hit && launch_hit_blocks);
   end
@@ -7783,6 +7791,21 @@ module load_queue #(
         c_lq_probe_verdict_keep : cover (probe_launched_q && probe_keep);
       end
     end
+  end
+`endif
+
+
+`ifdef FV041
+  assign fv_launch = probe_launch_kept;
+  assign fv_verdict = probe_launched_q;
+  assign fv_keep = probe_keep;
+  assign fv_hold = coherent_sector_hold;
+  assign fv_new_match = push_prev_q && staged_push_match_q &&
+      (|(i_coherent_block_valid & ~holder_valid_prev_q));
+  for (genvar sl = 0; sl < CachedSlots; sl++) begin : g_fv041_slot
+    assign fv_live[sl] = cs_valid[sl] && !cs_drop[sl] && !cs_spec[sl] &&
+        cs_addr[sl] == 64'h8000_0000 && cs_rob_tag[sl] == 2 &&
+        lq_valid[cs_idx[sl]] && lq_issued[cs_idx[sl]] && lq_rob_tag[cs_idx[sl]] == 2;
   end
 `endif
 

@@ -166,6 +166,10 @@ module frost_cache #(
     // the hardware sweep. Keep 0 for synthesis.
     parameter int unsigned SIM_FAST_MAINT = 0
 ) (
+
+`ifdef COH_MAINT_CROSS_PROD
+    output logic o_sweep_start,
+`endif
     input logic i_clk,
     input logic i_rst,
 
@@ -2894,6 +2898,11 @@ module frost_cache #(
         decide && t_probe_q && !same_line && t_wb_pending);
   end
 `endif
+`endif
+
+
+`ifdef COH_MAINT_CROSS_PROD
+  assign o_sweep_start = mstate_q == M_IDLE && i_invalidate_all && pipeline_idle;
 `endif
 
 endmodule : frost_cache

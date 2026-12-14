@@ -1889,6 +1889,12 @@ module reservation_station #(
         end
       end
 `ifndef SYNTHESIS
+`define FROST_CHECK_ADMISSION
+`elsif RS_SPLIT_HISTORY
+`define FROST_CHECK_ADMISSION
+`endif
+`ifdef FROST_CHECK_ADMISSION
+`undef FROST_CHECK_ADMISSION
       logic allow_reference_q;
       logic admission_initialized = 1'b0;
       always_ff @(posedge i_clk) begin
@@ -5750,6 +5756,26 @@ module reservation_station #(
   endgenerate
 
 `ifdef RS_B2B_WAKEUP_PROOF
+`define FROST_CHECK_WAKE
+`endif
+`endif  // RS_STAGE2_PAYLOAD_EQUIV_LOCAL_PROOF
+`endif  // RS_PRETAG_LOCAL_PROOF
+`endif  // FORMAL
+
+`ifdef RS_SPLIT_HISTORY
+`define FROST_CHECK_WAKE
+  logic f_past_valid = 0;
+  always_ff @(posedge i_clk) f_past_valid <= 1;
+  if (DUAL_ISSUE && B2B_WAKEUP) begin : gen_split_history
+    `include "rs_fold_delivery.svh"
+    `include "rs_split.svh"
+  end
+`define FROST_WAKE_CONTRACT(pred) assert (pred)
+`else
+`define FROST_WAKE_CONTRACT(pred) assume (pred)
+`endif
+`ifdef FROST_CHECK_WAKE
+`undef FROST_CHECK_WAKE
   // Back-to-back wakeup, with i_b2b_value and i_b2b_value_2 driven by the ALU
   // shims of both ports (formal/rs_b2b_wakeup_formal.sv). The environment
   // keeps live stage-2 tags off the CDB lanes and out of allocation, as the
@@ -5762,18 +5788,24 @@ module reservation_station #(
   if (B2B_WAKEUP && DUAL_ISSUE) begin : gen_b2b_proof
     wire [ReorderBufferTagWidth-1:0] stage2b_tag = o_issue_2.rob_tag;
     always_comb begin
+`ifdef RS_SPLIT_HISTORY
+      if (i_rst_n) begin
+`endif
       if (i_cdb.valid) begin
-        assume (!(stage2_valid && i_cdb.tag == stage2_rob_tag));
-        assume (!(stage2b_valid && i_cdb.tag == stage2b_tag));
+        `FROST_WAKE_CONTRACT(!(stage2_valid && i_cdb.tag == stage2_rob_tag));
+        `FROST_WAKE_CONTRACT(!(stage2b_valid && i_cdb.tag == stage2b_tag));
       end
       if (i_cdb_2.valid) begin
-        assume (!(stage2_valid && i_cdb_2.tag == stage2_rob_tag));
-        assume (!(stage2b_valid && i_cdb_2.tag == stage2b_tag));
+        `FROST_WAKE_CONTRACT(!(stage2_valid && i_cdb_2.tag == stage2_rob_tag));
+        `FROST_WAKE_CONTRACT(!(stage2b_valid && i_cdb_2.tag == stage2b_tag));
       end
       if (dispatch_fire && !i_flush_all && !i_flush_en)
-        assume (!(stage2b_valid && dispatch_rob_tag == stage2b_tag));
+        `FROST_WAKE_CONTRACT(!(stage2b_valid && dispatch_rob_tag == stage2b_tag));
       if (dispatch_fire_2 && !i_flush_all && !i_flush_en)
-        assume (!(stage2b_valid && dispatch_rob_tag_2 == stage2b_tag));
+        `FROST_WAKE_CONTRACT(!(stage2b_valid && dispatch_rob_tag_2 == stage2b_tag));
+`ifdef RS_SPLIT_HISTORY
+      end
+`endif
     end
 
     // A source a lane wakes matches no other lane, stage 2 or CDB.
@@ -5900,12 +5932,20 @@ module reservation_station #(
   // that lane's word of the issue cycle as its operand.
   if (B2B_WAKEUP && B2B_EXTERNAL_LANES) begin : gen_b2b_external_proof
     always_comb begin
+`ifdef RS_SPLIT_HISTORY
+      if (i_rst_n) begin
+`endif
       if (i_b2b_lane_valid[0] && i_b2b_lane_valid[1])
-        assume (i_b2b_lane_tag[0] != i_b2b_lane_tag[1]);
+        `FROST_WAKE_CONTRACT(i_b2b_lane_tag[0] != i_b2b_lane_tag[1]);
       for (int k = 0; k < 2; k++) begin
-        if (i_b2b_lane_valid[k] && i_cdb.valid) assume (i_cdb.tag != i_b2b_lane_tag[k]);
-        if (i_b2b_lane_valid[k] && i_cdb_2.valid) assume (i_cdb_2.tag != i_b2b_lane_tag[k]);
+        if (i_b2b_lane_valid[k] && i_cdb.valid) `FROST_WAKE_CONTRACT(i_cdb.tag !=
+            i_b2b_lane_tag[k]);
+        if (i_b2b_lane_valid[k] && i_cdb_2.valid) `FROST_WAKE_CONTRACT(i_cdb_2.tag !=
+            i_b2b_lane_tag[k]);
       end
+`ifdef RS_SPLIT_HISTORY
+      end
+`endif
     end
     function automatic logic one_wake(
         input logic [DEPTH-1:0] lane_0, input logic [DEPTH-1:0] lane_1,
@@ -5940,9 +5980,7 @@ module reservation_station #(
   end
 `endif
 
-`endif  // RS_STAGE2_PAYLOAD_EQUIV_LOCAL_PROOF
-`endif  // RS_PRETAG_LOCAL_PROOF
-`endif  // FORMAL
+`undef FROST_WAKE_CONTRACT
 
 `ifdef RS_DISPATCH_DEFER_LOCAL_PROOF
   // Reference equations, with the ready qualification inside both CDB matches.
@@ -6103,7 +6141,15 @@ module reservation_station #(
     if (full && !i_flush_all && !i_flush_en) assume (!dispatch_valid);
     if (dispatch_valid && full_for_2 && !i_flush_all && !i_flush_en) assume (!dispatch_valid_2);
     if (!dispatch_valid && full && !i_flush_all && !i_flush_en) assume (!dispatch_valid_2);
+
+`ifdef RS_FOLD_DELIVERY
+    if (!i_flush_all && !i_flush_en) begin
+      if (dispatch_fire) assume (i_intent_1);
+      if (dispatch_fire_2) assume (i_intent_1 == dispatch_fire);
+    end
+`else
     assume (i_intent_1 == dispatch_valid);
+`endif
     if (i_rst_n) begin
       assert ($onehot0(repair_slot1_target_q));
       assert ($onehot0(repair_slot2_target_q));
@@ -6392,6 +6438,15 @@ module reservation_station #(
     end
   end
 `endif
+`endif
+
+
+`ifdef RS_FOLD_DELIVERY
+`include "rs_fold_delivery.svh"
+`endif
+
+`ifdef RS_MEM_HISTORY
+`include "rs_mem_history.svh"
 `endif
 
 endmodule

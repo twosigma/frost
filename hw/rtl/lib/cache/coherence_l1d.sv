@@ -61,6 +61,15 @@ module coherence_l1d #(
     localparam int unsigned Sets = CACHE_BYTES / (32 * WAYS),
     localparam int unsigned SetBits = $clog2(Sets)
 ) (
+
+`ifdef COH_MAINT_CROSS_PROD
+    output logic o_final_write,
+    output logic [7:0] o_store_byte,
+`endif
+
+`ifdef SNAPSHOT_EDGE
+    output logic o_store_write,
+`endif
     input logic i_clk,
     input logic i_rst,
     input logic i_fatal_stop,
@@ -2569,10 +2578,17 @@ module coherence_l1d #(
         rd_stored_payload_flat[read_slot*ReadPayloadWidth+ReadPayloadWidth-ADDR_WIDTH+:ADDR_WIDTH];
     assign rd_kind_flat[read_slot*2+:2] = rd_kind_q[read_slot];
   end
+
+`ifdef L1D_FORWARD_COVER
+  wire sample68;
+`endif
   coherence_read_select #(
       .ADDR_WIDTH(ADDR_WIDTH),
       .FORMAL_STANDALONE_ENV(1'b0)
   ) read_select (
+`ifdef L1D_FORWARD_COVER
+      .sample68,
+`endif
       .i_clk(i_clk),
       .i_valid(rd_valid_q),
       .i_ready(rd_ready_q),
@@ -3794,6 +3810,10 @@ module coherence_l1d #(
   assign idle_read_found = rd_candidate &&
       (idle_read_credit || (idle_read_open && !store_head_ready));
   assign idle_store_taken = idle_store_turn && store_head_ready;
+
+`ifdef L1D_FORWARD_COVER
+  assign sample68 = f_past_valid && !i_rst && idle_read_found;
+`endif
   assign idle_late_lookup = idle_read_found || idle_store_taken;
   wire [3:0] operation_next;
   for (genvar bit_index = 0; bit_index < 4; bit_index++) begin : gen_operation_select
@@ -7663,6 +7683,76 @@ module coherence_l1d #(
   end
 `endif
 `endif
+`ifdef FV040_PATH
+  wire fv_rearm = active && pending_miss_q && !path_hit_conf_q[PathConfMsb] &&
+      operation_q == ReadOp && (phase_q == Lookup || phase_q == LookupWait) &&
+      (shadow_now || shadow_q) && s3_valid_q && path_hit &&
+      s3_slot_q == selected_read_q && o_read_valid && !i_read_ready;
+  always_ff @(posedge i_clk) if (f_past_valid && !i_rst && !$past(i_rst)) begin
+    c_fv040_rearm: cover (fv_rearm);
+    if ($past(fv_rearm))
+      p_fv040_buffer: assert ((&path_hit_conf_q) && s4_valid_q &&
+          s4_slot_q == $past(s3_slot_q) && o_read_valid &&
+          $stable({o_read_id,o_read_data,o_read_error}));
+  end
+`endif
+
+`ifdef FV040_STREAM
+  wire [EpSlots-1:0] fv_head = live & ep_store & store_grant_head_q;
+  always_ff @(posedge i_clk) if (f_past_valid && !i_rst && !$past(i_rst) && active) begin
+    c_fv040_borrow: cover (operation_q == StoreOp && store_acquire &&
+        acq_ep_q != 0 && ep_request_valid[acq_ep_q] && ep_request_ready[acq_ep_q] &&
+        (|wb_live));
+    c_fv040_debt: cover ((&wb_live) && (|fv_head[EpSlots-1:1]) &&
+        read_owed_q && read_demand_candidate && phase_q == Lookup);
+    c_fv040_attach: cover (grant_attached_service && grant_prefetch_q &&
+        o_read_valid && !i_read_ready);
+  end
+`endif
+
+`ifdef FV040_SINGLE
+  wire fv_fail = active && atomic_local_q && phase_q == LocalFail;
+  wire fv_pop = store_pop && operation_q == StoreOp && tail_q && tail_checked_q &&
+      !tail_wb_blocked_q && !(store_read_turn_q && read_waiting_q) &&
+      !(store_twin_pending && store_count == 2) && !probe_valid_q && !o_r_valid &&
+      !grant_valid && !store_acquired[store_next_index] && !gather_hold_next;
+  wire fv_veto = fv_pop && i_p_valid && probe_in.opcode == coherence_pkg::ProbeInvalidate &&
+      probe_in.addr[ADDR_WIDTH-1:5] == tail_addr[ADDR_WIDTH-1:5];
+  wire fv_stop = fv_pop && !i_p_valid && i_fatal_stop && !o_fatal;
+  wire fv_err = active && tail_q && grant_valid && grant_accept &&
+      grant_is_store && grant_failure && !o_fatal;
+  always_ff @(posedge i_clk) if (f_past_valid && !i_rst && !$past(i_rst)) begin
+    c_fv040_fail: cover (fv_fail && o_sc_result_valid && !i_sc_result_ready);
+    if (fv_fail) p_fv040_result: assert (o_sc_result_valid && !o_sc_success && !o_sc_error);
+    if ($past(fv_fail && !i_sc_result_ready)) begin
+      p_fv040_fail_hold: assert (atomic_local_q && phase_q == LocalFail &&
+          o_sc_result_valid && !o_sc_success && !o_sc_error && !o_sc_write_pending);
+      c_fv040_accept: cover (active && o_sc_result_valid && i_sc_result_ready);
+    end
+    if ($past(fv_fail && o_sc_result_valid && i_sc_result_ready))
+      p_fv040_release: assert (phase_q == LocalRelease && !o_sc_result_valid);
+    c_fv040_release: cover (active && phase_q == LocalRelease &&
+        $past(fv_fail && o_sc_result_valid && i_sc_result_ready) &&
+        $past(!i_rst && fv_fail && !i_sc_result_ready, 2));
+    c_fv040_veto: cover (fv_veto);
+    if (fv_veto) p_fv040_veto: assert (!store_continue);
+    c_fv040_capture: cover ($past(fv_veto) && i_p == $past(i_p) && probe_capture);
+    c_fv040_stop: cover (fv_stop);
+    if (fv_stop) p_fv040_last: assert (store_continue);
+    if ($past(fv_stop))
+      p_fv040_stopped: assert (!active && phase_q == Lookup && operation_q == StoreOp &&
+          !store_pop && !store_acquire);
+    c_fv040_error: cover (fv_err);
+    if ($past(fv_err))
+      p_fv040_fatal: assert (o_fatal && o_fatal_addr == $past(grant.addr));
+    c_fv040_snapshot: cover (active && o_r_valid && probe_snapshot &&
+        reply_q.data_valid && !i_r_ready);
+    c_fv040_cut: cover (active && cut_phase_q == CutAdmit &&
+        $past(active && cut_phase_q == CutAdmit && !i_cut_admit_ready) &&
+        i_cut_admit_ready && i_cut_admit_clean);
+  end
+`endif
+
 `ifdef WINDOW_Q_PROOF
   always_ff @(posedge i_clk) p_window_q_reset : assume (f_past_valid || i_rst);
 `endif
@@ -7670,4 +7760,45 @@ module coherence_l1d #(
 `include "coherence_l1d_line_properties.svh"
 `endif
 `endif
+
+`ifdef L1D_REUSE_COVER
+logic [2:0] owner_step68, id68;
+always @(posedge i_clk) begin
+  if (i_rst || !active) owner_step68 <= 0;
+  else case (owner_step68)
+    0: if ((&live[MISSES-1:0]) && $countones(rd_ep_owned) == MISSES &&
+           rd_owned_q == rd_ep_owned && !ep_release[0]) begin
+         id68 <= acquisition_read_q;
+         owner_step68 <= 1;
+       end
+    1: if (ep_release[0] && acquisition_read_q == id68 && rd_owner_clear[id68])
+         owner_step68 <= 2;
+    2: if (!rd_owned_q[id68] && !rd_ep_owned[id68] &&
+           i_read_valid && i_read_id == id68 && !rd_valid_q[id68])
+         owner_step68 <= 3;
+    3: if (rd_owner_set[id68] && acq_ep_q == 0) owner_step68 <= 4;
+       else if (!rd_valid_q[id68] || rd_owner_set[id68]) owner_step68 <= 0;
+    4: begin
+         c_owner_reuse: cover (live[0] && acquisition_read_q == id68 &&
+             rd_owned_q[id68] && rd_ep_owned[id68]);
+         owner_step68 <= 0;
+       end
+    default: owner_step68 <= 0;
+  endcase
+end
+`endif
+
+
+`ifdef COH_MAINT_CROSS_PROD
+  assign o_final_write = active && array_update_phase && update_ready &&
+      operation_q == StoreOp && update_addr_q == 32'h80000000 && update_mask_q[1];
+  assign o_store_byte = image_q[15:8];
+`endif
+
+
+`ifdef SNAPSHOT_EDGE
+  assign o_store_write = active && array_update_phase && update_ready &&
+      operation_q == StoreOp && update_addr_q == 32'h80000000 && update_mask_q[0];
+`endif
+
 endmodule

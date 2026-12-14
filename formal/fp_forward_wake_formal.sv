@@ -29,7 +29,9 @@ module fp_forward_wake_formal (
 `ifdef FP_FORWARD_WITNESS
   `define FP_FORWARD_PROGRAM_PROOF
 `elsif FP_FORWARD_DELIVERY
+`ifndef FP_ISSUE_REUSE
   `define FP_FORWARD_PROGRAM_PROOF
+`endif
 `elsif FP_FORWARD_SLOT2_PROGRAM
   `define FP_FORWARD_PROGRAM_PROOF
 `endif
@@ -679,4 +681,67 @@ module fp_forward_wake_formal (
     end
   end
 `endif
+
+`ifdef FP_ISSUE_REUSE
+  // The two unconstrained issue classes use the real interlock. Reuse
+  // follows an accepted younger generation across a resident branch kill.
+  wire piped = dut.u_fp_shim.g_pipe.pipe_in;
+  wire [TagWidth-1:0] tag = dut.gen_forward_contract.gen_tag[0].tag;
+  wire pipe_issue = piped && dut.fp_rs_issue_w.rob_tag == tag;
+  wire kill = dut.gen_forward_contract.gen_tag[0].killed;
+  wire allocation = dut.gen_forward_contract.gen_tag[0].allocated;
+  wire broadcast = dut.gen_forward_contract.gen_tag[0].bus0 ||
+      dut.gen_forward_contract.gen_tag[0].bus1;
+  logic live;
+  logic [2:0] phase;
+  logic [TagWidth-1:0] branch;
+  logic branch_live;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      live <= 0;
+      phase <= 0;
+      branch_live <= 0;
+    end else begin
+      if (piped) p_issue_credit : assert (!dut.fp_pipe_busy && !dut.u_fp_shim.g_pipe.f_tag_live);
+      if (dut.u_fp_shim.eng_issue) p_engine_idle : assert (dut.u_fp_shim.eng_idle);
+      if (live) p_generation : assert (!allocation && !pipe_issue);
+      if (kill || broadcast) live <= 0;
+      else if (pipe_issue) live <= 1;
+      if (slot2_br_fire) begin
+        branch_live <= 1;
+        branch <= resp2.alloc_tag;
+      end else if (any_full_flush || !resident(
+              branch
+          ) || (flush && tag_t'(branch - head) > tag_t'(target - head)))
+        branch_live <= 0;
+      if (any_full_flush) phase <= 0;
+      else
+        case (phase)
+          0: if (pipe_issue && !kill) phase <= 1;
+          1:
+          if (kill || broadcast) phase <= 0;
+          else if (dut.u_fp_shim.o_pipe_complete.valid &&
+                    dut.u_fp_shim.o_pipe_complete.tag == tag && !dut.u_fp_shim.i_pipe_accepted)
+            phase <= 2;
+          2:
+          if (kill) phase <= flush && branch_live && target == branch ? 3 : 0;
+          else if (broadcast) phase <= 0;
+          3:
+          if (allocation) phase <= fire && !load_op && !engine_op && resp.alloc_tag == tag ? 4 : 0;
+          4:
+          if (kill || allocation) phase <= 0;
+          else if (pipe_issue) phase <= 5;
+          5: if (kill || broadcast) phase <= 0;
+          default: phase <= 0;
+        endcase
+      c_reuse_issue : cover (phase == 1);
+      c_reuse_stall : cover (phase == 2);
+      c_reuse_kill : cover (phase == 3);
+      c_reuse_alloc : cover (phase == 4);
+      c_reuse_reissue : cover (phase == 5);
+      c_reuse_delivery : cover (phase == 5 && !kill && broadcast);
+    end
+  end
+`endif
+
 endmodule

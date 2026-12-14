@@ -6845,6 +6845,72 @@ module tomasulo_wrapper #(
   end
 `endif
 
+
+`ifdef RS_SPLIT_HISTORY
+  `include "rs_producer.svh"
+`endif
+
+
+`ifdef F071_SOURCE
+logic f71_lost_q, f71_grant_q, f71_delivered, f71_retired;
+logic f71_wait_q = 0, f71_reset_q = 0;
+wire f71_lost = i_branch_update.valid && !i_branch_update.mispredicted &&
+    i_branch_update.tag == 2 && alu_adapter_to_arbiter.valid &&
+    alu_adapter_to_arbiter.tag == 2 && !alu_adapter_result_pending &&
+    mul_adapter_to_arbiter.valid && mul_adapter_to_arbiter.tag == 1 &&
+    mem_adapter_to_arbiter.valid && mem_adapter_to_arbiter.tag == 0 &&
+    o_cdb_grant[riscv_pkg::FU_MUL] && o_cdb_grant[riscv_pkg::FU_MEM] &&
+    !o_cdb_grant[riscv_pkg::FU_ALU];
+wire f71_held = u_rob.rob_valid[2] && u_rob.rob_done[2] &&
+    u_rob.rob_f_is_branch[2] && !u_rob.rob_exception[2] &&
+    alu_adapter_result_pending && alu_adapter_to_arbiter.tag == 2 &&
+    u_rob.i_result_held[2];
+wire f71_wfi = u_rob.rob_valid[3] && u_rob.rob_f_is_wfi[3] &&
+    u_rob.rob_done[3] && !u_rob.rob_exception[3] && !u_rob.i_result_held[3];
+wire f71_overlap = f71_lost_q && f71_held && f71_wfi &&
+    u_rob.i_cdb_write.valid && u_rob.i_cdb_write.tag == 1 &&
+    u_rob.i_cdb_write_2.valid && u_rob.i_cdb_write_2.tag == 0;
+wire f71_link = u_rob.i_cdb_write.valid && u_rob.i_cdb_write.tag == 2 &&
+    !u_rob.i_cdb_write.exception && u_rob.i_cdb_write.value[63:0] == 64'h800c &&
+    !alu_adapter_result_pending && !u_rob.i_result_held[2];
+wire f71_retire = (commit_bus.valid && commit_bus.tag == 2 && commit_bus.is_jalr) ||
+    (commit_bus_2.valid && commit_bus_2.tag == 2 && commit_bus_2.is_jalr);
+wire f71_wait = u_rob.serial_state == riscv_pkg::SERIAL_WFI_WAIT;
+wire f71_clear = u_rob.serial_state == riscv_pkg::SERIAL_IDLE && u_rob.empty &&
+    u_rob.rob_valid == '0 && !alu_adapter_result_pending && u_rob.i_result_held == '0 &&
+    !u_rob.i_cdb_write.valid && !u_rob.i_cdb_write_2.valid &&
+    !commit_bus.valid && !commit_bus_2.valid;
+always @(posedge i_clk) begin
+  f71_reset_q <= !i_rst_n && f71_wait_q && f71_wait;
+  if (!i_rst_n) begin
+    f71_lost_q <= 0;
+    f71_grant_q <= 0;
+    f71_delivered <= 0;
+    f71_retired <= 0;
+    f71_wait_q <= 0;
+  end else begin
+    p_f71_mask: assert (u_rob.i_result_held == (alu_adapter_result_pending ?
+        (riscv_pkg::ReorderBufferDepth'(1) << alu_adapter_to_arbiter.tag) : '0));
+    if (alu_adapter_result_pending) begin
+      p_f71_slot1: assert (!commit_bus.valid || commit_bus.tag != alu_adapter_to_arbiter.tag);
+      p_f71_slot2: assert (!commit_bus_2.valid || commit_bus_2.tag != alu_adapter_to_arbiter.tag);
+    end
+    f71_lost_q <= f71_lost;
+    if (f71_lost_q) p_f71_hold: assert (f71_held);
+    c_f71_source_overlap: cover (f71_overlap);
+    f71_grant_q <= f71_overlap && o_cdb_grant[riscv_pkg::FU_ALU];
+    if (f71_grant_q) p_f71_link: assert (f71_link);
+    if (f71_grant_q && f71_link) f71_delivered <= 1;
+    if ((f71_delivered || (f71_grant_q && f71_link)) && f71_retire)
+      f71_retired <= 1;
+    f71_wait_q <= f71_retired && f71_wait && f71_wfi && u_rob.head_idx == 3 &&
+        u_rob.head_stored_ready && !i_interrupt_pending && !commit_bus.valid;
+    if (f71_reset_q) p_f71_clear: assert (f71_clear);
+    c_f71_source_reset: cover (f71_reset_q && f71_clear);
+  end
+end
+`endif
+
 endmodule
 
 
@@ -7217,5 +7283,6 @@ module coherent_store_pm_select #(
           (i_effective_addr < XLEN'(CACHED_BASE) + XLEN'(CACHED_SIZE_BYTES))));
   end
   assign o_complete = complete_without_pma && o_pma_ok;
+
 endmodule
 `endif
