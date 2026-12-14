@@ -251,6 +251,12 @@ class TomasuloInterface:
         self.read_history: list[ReadOwner] = []
         self.read_operands: dict[int, tuple[int | None, int, int]] = {}
         self._pulse: ReadOwner | None = None
+        # Generic done-repair requests, mirrored into the per-station copies.
+        self._bypass_valid = [0] * 6
+        self._bypass_tag = [0] * 6
+        # Tier/slot of the most recent LQ memory launch, for response tagging.
+        self.last_lq_launch_cached = False
+        self.last_lq_launch_slot = 0
         self.model_coherent_cache = False
         self._reset_coherent_cache()
 
@@ -685,6 +691,7 @@ class TomasuloInterface:
         self.dut.i_flush_all.value = 0
         self.dut.i_flush_after_head_commit.value = 0
         self.dut.i_backend_recovery_hold.value = 0
+        self.dut.i_station_backend_recovery_hold.value = 0
         self.dut.i_early_recovery_flush.value = 0
         self.dut.i_early_recovery_en.value = 0
         self.dut.i_early_recovery_tag.value = 0
@@ -704,6 +711,10 @@ class TomasuloInterface:
         self.dut.i_bypass_tag_5.value = 0
         self.dut.i_bypass_valid_6.value = 0
         self.dut.i_bypass_tag_6.value = 0
+        # Per-station copies of the requests (dispatch drives them equal).
+        self._bypass_valid = [0] * 6
+        self._bypass_tag = [0] * 6
+        self._drive_station_bypass_copies()
 
         # RAT source lookup addresses - slot 1
         self.dut.i_int_src1_addr.value = 0
@@ -1088,22 +1099,57 @@ class TomasuloInterface:
         Call away from a rising edge with i_bypass_valid_6 low. This helper
         changes only the tag; it must not overlap a channel-6 repair query.
         """
-        self.dut.i_bypass_tag_6.value = tag
+        self._set_dispatch_bypass(6, self._bypass_valid[5], tag)
         await Timer(1, unit="ps")
         return int(self.dut.o_bypass_value_6.value)
+
+    def _drive_station_bypass_copies(self) -> None:
+        """Drive every per-station copy equal to the six generic requests.
+
+        Dispatch registers i_station_bypass_valid/tag from the same D as
+        i_bypass_valid_N/tag_N, and the wrapper checks equality on every cycle,
+        so the bench mirrors each generic write into all copies.
+        """
+        tag_width = len(self.dut.i_bypass_tag_1)
+        copies = len(self.dut.i_station_bypass_valid) // 6
+        valid_row = 0
+        tag_row = 0
+        for ch in range(6):
+            valid_row |= (self._bypass_valid[ch] & 1) << ch
+            tag_row |= (self._bypass_tag[ch] & ((1 << tag_width) - 1)) << (
+                ch * tag_width
+            )
+        valid_all = 0
+        tag_all = 0
+        for copy in range(copies):
+            valid_all |= valid_row << (copy * 6)
+            tag_all |= tag_row << (copy * 6 * tag_width)
+        self.dut.i_station_bypass_valid.value = valid_all
+        self.dut.i_station_bypass_tag.value = tag_all
+
+    def _set_dispatch_bypass(self, channel: int, valid: int, tag: int) -> None:
+        """Drive one generic request channel and its per-station copies."""
+        getattr(self.dut, f"i_bypass_valid_{channel}").value = valid
+        getattr(self.dut, f"i_bypass_tag_{channel}").value = tag
+        self._bypass_valid[channel - 1] = valid
+        self._bypass_tag[channel - 1] = tag
+        self._drive_station_bypass_copies()
 
     def drive_dispatch_bypass(self, channel: int, tag: int) -> None:
         """Drive one registered dispatch done-repair query channel."""
         if channel not in range(1, 7):
             raise ValueError(f"Dispatch bypass channel must be 1..6, got {channel}")
-        getattr(self.dut, f"i_bypass_valid_{channel}").value = 1
-        getattr(self.dut, f"i_bypass_tag_{channel}").value = tag
+        self._set_dispatch_bypass(channel, 1, tag)
 
     def clear_dispatch_bypasses(self) -> None:
         """Clear all registered dispatch done-repair query channels."""
         for channel in range(1, 7):
-            getattr(self.dut, f"i_bypass_valid_{channel}").value = 0
-            getattr(self.dut, f"i_bypass_tag_{channel}").value = 0
+            self._set_dispatch_bypass(channel, 0, 0)
+
+    def set_backend_recovery_hold(self, hold: bool) -> None:
+        """Drive the backend recovery hold and its four per-station copies."""
+        self.dut.i_backend_recovery_hold.value = int(hold)
+        self.dut.i_station_backend_recovery_hold.value = 0xF if hold else 0
 
     def set_rob_entry_epoch_mask(self, epoch_mask: int) -> None:
         """Drive synthetic ROB entry epochs for direct wrapper tests."""

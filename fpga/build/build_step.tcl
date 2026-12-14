@@ -16,6 +16,37 @@
 # route candidates in separate processes, bounded by --jobs.
 
 # Utilities
+source [file join [file dirname [info script]] timing_checks.tcl]
+
+proc frost_open_checkpoint {path} {
+    global fpga_part_number top_level_module_name
+    open_checkpoint $path
+    set part [get_property PART [current_design]]
+    if {[catch {set top [get_property TOP [current_fileset]]}] || $top eq ""} {
+        # A non-project checkpoint need not have an active source fileset.
+        if {![regexp -line {^\| Design +: (\S+)} [report_utilization -return_string] -> top]} {
+            error "Cannot determine the top of $path"
+        }
+    }
+    if {![string equal -nocase $part $fpga_part_number] || $top ne $top_level_module_name} {
+        error "Checkpoint $path has $part/$top, expected $fpga_part_number/$top_level_module_name"
+    }
+}
+
+proc check_vector_floorplan {} {
+    set units [get_cells -quiet -hierarchical -filter {NAME =~ "u_frost_subsystem/*gen_vector_unit.u_vec_unit" && !IS_PRIMITIVE}]
+    if {[vcu118_vector_enabled]} {
+        if {![llength $units]} {error "Missing vector hierarchy"}
+        foreach unit $units {
+            set blocks [get_property NAME [get_pblocks -quiet -of_objects $unit]]
+            if {"pblock_vec_slr1" ni $blocks || "pblock_slr2" in $blocks} {
+                error "Incorrect vector floorplan for $unit: $blocks"
+            }
+        }
+    } elseif {[llength $units]} {
+        error "Scalar configuration has a vector hierarchy"
+    }
+}
 
 # Incremental placement carries its reference's negative WNS target into saved
 # checkpoints. Remove that history before later optimization, without changing
@@ -45,7 +76,7 @@ proc current_setup_hold_slacks {} {
 
 proc open_timing_checkpoint {checkpoint_path work_directory} {
     global script_directory
-    open_checkpoint $checkpoint_path
+    frost_open_checkpoint $checkpoint_path
     source [file join $script_directory x3_local_placement.tcl]
     frost_x3_local_placement::recover_unfixed_ports $checkpoint_path
     if {[frost_x3_local_placement::saved_constraints] ne ""} {
@@ -71,7 +102,7 @@ proc open_timing_checkpoint {checkpoint_path work_directory} {
         set_param checkpoint.writeIncrFile $write_incremental
     }
     close_design
-    open_checkpoint $clean_checkpoint
+    frost_open_checkpoint $clean_checkpoint
 
     if {[string trim [report_incremental_reuse -return_string]] ne ""} {
         error "Incremental timing target survived checkpoint conversion"
@@ -82,99 +113,16 @@ proc open_timing_checkpoint {checkpoint_path work_directory} {
     puts "FROST_TIMING_FLOW incremental=off preserved_cells=[llength $placement] setup_hold_slacks=$slacks"
 }
 
-# Parse timing report to get number of failing setup endpoints
-proc get_failing_endpoint_count {timing_report_file} {
-    set setup_count 0
-
-    set fh [open $timing_report_file r]
-    set content [read $fh]
-    close $fh
-
-    set lines [split $content "\n"]
-    set in_summary_table 0
-    foreach line $lines {
-        if {[string match "*TNS Failing Endpoints*" $line]} {
-            set in_summary_table 1
-            continue
-        }
-        if {$in_summary_table && [string match "*-------*" $line]} {
-            continue
-        }
-        if {$in_summary_table && [string trim $line] ne ""} {
-            set fields [regexp -all -inline -- {-?[0-9.]+} $line]
-            if {[llength $fields] >= 3} {
-                set setup_count [lindex $fields 2]
-            }
-            break
-        }
-    }
-
-    return [expr {int($setup_count)}]
-}
-
-# Parse slack and the failing endpoint count from the setup summary row.
-proc get_setup_timing_summary {timing_report_file} {
-    set result [dict create wns "" tns "" failing ""]
-
-    if {![file exists $timing_report_file]} {
-        return $result
-    }
-
-    set fh [open $timing_report_file r]
-    set content [read $fh]
-    close $fh
-
-    set in_summary_table 0
-    foreach line [split $content "\n"] {
-        if {[string match "*WNS(ns)*TNS(ns)*" $line]} {
-            set in_summary_table 1
-            continue
-        }
-
-        if {!$in_summary_table} {
-            continue
-        }
-
-        set trimmed [string trim $line]
-        if {$trimmed eq "" || [string match "*---*" $trimmed]} {
-            continue
-        }
-
-        set fields [regexp -all -inline -- {-?[0-9]+[.][0-9]+|-?[0-9]+} $trimmed]
-        if {[llength $fields] >= 2} {
-            dict set result wns [lindex $fields 0]
-            dict set result tns [lindex $fields 1]
-        }
-        if {[llength $fields] >= 3} {
-            dict set result failing [lindex $fields 2]
-        }
-        break
-    }
-
-    return $result
-}
-
-proc setup_timing_met {summary {wns ""}} {
-    if {$wns eq ""} {set wns [dict get $summary wns]}
-    set tns [dict get $summary tns]
-    set failing [dict get $summary failing]
-    return [expr {$wns ne "" && $wns >= 0.0 && $tns ne "" && $tns >= 0.0 &&
-        [string is integer -strict $failing] && $failing == 0}]
-}
-
-# Generate CSV report of failing setup timing paths
-proc write_failing_paths_csv {output_file {timing_report_file ""}} {
-    if {$timing_report_file ne "" && [file exists $timing_report_file]} {
-        set max_paths [get_failing_endpoint_count $timing_report_file]
-        puts "Detected $max_paths failing setup endpoints from timing report"
-    } else {
-        set max_paths 1000
-    }
-
+# Generate CSV only when the summary and the path query agree.
+proc write_failing_paths_csv {output_file timing_report_file} {
+    set max_paths [dict get [get_setup_timing_summary $timing_report_file] failing]
+    puts "Detected $max_paths failing setup endpoints from timing report"
+    set paths {}
     if {$max_paths > 0} {
-        set paths [get_timing_paths -max_paths $max_paths -slack_lesser_than 0 -delay_type max]
-    } else {
-        set paths {}
+        set paths [get_timing_paths -max_paths $max_paths -nworst 1 -slack_lesser_than 0 -delay_type max]
+    }
+    if {[llength $paths] != $max_paths} {
+        error "Expected $max_paths failing endpoints, got [llength $paths] paths"
     }
 
     set fh [open $output_file w]
@@ -328,7 +276,7 @@ proc set_x3_setup_uncertainty {board_name uncertainty reason} {
     puts "Set x3 CPU setup clock uncertainty to $uncertainty ns ($reason)"
 }
 
-proc write_physopt_iteration_outputs {work_directory step board_name physopt_uncertainty best_wns continue_sweeps {sweep_num 0}} {
+proc write_physopt_iteration_outputs {work_directory step board_name physopt_uncertainty continue_sweeps {sweep_num 0}} {
     if {$physopt_uncertainty ne ""} {
         set_x3_setup_uncertainty $board_name 0.0 "$step report"
     }
@@ -345,25 +293,8 @@ proc write_physopt_iteration_outputs {work_directory step board_name physopt_unc
     report_high_fanout_nets -timing -load_types -max_nets 50 -file $high_fanout_file
     write_failing_paths_csv $failing_paths_file $timing_file
 
-    set main_work_directory [file join [file dirname $work_directory] work]
-    file mkdir $main_work_directory
-
-    set main_checkpoint_name ${step}.dcp
-    set main_report_prefix $step
-    set timing_met [expr {$best_wns ne "" && $best_wns >= 0.0 &&
-        [setup_timing_met [get_setup_timing_summary $timing_file]]}]
-    if {$step eq "post_second_route_physopt" || ($step eq "post_route_physopt" && $timing_met)} {
-        set main_checkpoint_name final.dcp
-        set main_report_prefix final
-    }
-
-    set published_checkpoint [file join $main_work_directory $main_checkpoint_name]
-    file copy -force $checkpoint_file ${published_checkpoint}.tmp
-    file rename -force ${published_checkpoint}.tmp $published_checkpoint
-    foreach suffix [list _timing.rpt _util.rpt _high_fanout.rpt _failing_paths.csv] {
-        file copy -force [file join $work_directory "phys_opt$suffix"] [file join $main_work_directory "$main_report_prefix$suffix"]
-    }
-
+    # The worker owns every iteration. Only the driver publishes a completed
+    # stage and its matching reports after the launcher exits successfully.
     # --snapshot-physopt-from needs the hash after all sweep reports are written.
     # The launch token rejects stale iteration records in reused directories.
     # build.py writes the stage's sidecar only after the whole stage succeeds.
@@ -386,11 +317,19 @@ proc write_physopt_iteration_outputs {work_directory step board_name physopt_unc
     puts ""
     puts "  Wrote completed $step iteration output:"
     puts "    $checkpoint_file"
-    puts "    [file join $main_work_directory $main_checkpoint_name]"
 
     if {$continue_sweeps && $physopt_uncertainty ne ""} {
         set_x3_setup_uncertainty $board_name $physopt_uncertainty "$step sweep"
     }
+}
+
+proc routed_candidate_legal {timing_file {route_only 0}} {
+    set route_file [file rootname $timing_file]_route.rpt
+    set skew_file [file rootname $timing_file]_bus_skew.rpt
+    report_route_status -file $route_file
+    report_bus_skew -max_paths 1 -nworst 1 -file $skew_file
+    if {$route_only} {return [frost_x3_endpoint_physopt::routing_is_legal $route_file $skew_file]}
+    return [frost_x3_endpoint_physopt::candidate_is_legal $timing_file $route_file $skew_file]
 }
 
 # Arguments
@@ -438,7 +377,10 @@ set board_has_ddr [dict get $board_build_config has_ddr]
 set board_has_gty [dict get $board_build_config has_gty]
 set top_level_module_name ${board_name}_frost
 
-set number_of_parallel_jobs 32
+set number_of_parallel_jobs [getenv_default FROST_JOBS 12]
+if {![string is integer -strict $number_of_parallel_jobs] || $number_of_parallel_jobs < 1} {
+    error "FROST_JOBS must be a positive integer"
+}
 
 # frost_launch_ip_runs_isolated RUNS JOBS: launch each IP out-of-context run with its own launch_runs call and its own
 # Tcl Store user area. One launch_runs call over all the runs starts the child Vivado sessions in the same second, and
@@ -510,7 +452,7 @@ puts "=========================================="
 
 if {$step eq "synth"} {
     # Synthesis
-    set_param general.maxThreads $number_of_parallel_jobs
+    set_param general.maxThreads 32
     # Remove any project directory and temporary IP Tcl Store areas left by an
     # interrupted or preserved synthesis step so create_ip_run starts clean.
     file delete -force $work_directory/vivado_proj
@@ -563,20 +505,30 @@ if {$step eq "synth"} {
     if {[llength $ip_synth_runs]} {
         set ip_synth_error ""
         try {
-            frost_launch_ip_runs_isolated $ip_synth_runs $number_of_parallel_jobs
-            foreach ip_synth_run $ip_synth_runs {
-                wait_on_run $ip_synth_run
-                if {$ip_synth_error eq "" &&
-                    ([get_property PROGRESS [get_runs $ip_synth_run]] ne "100%" ||
-                     [get_property STATUS [get_runs $ip_synth_run]] ne "synth_design Complete!")} {
-                    set ip_synth_error "IP synthesis run $ip_synth_run did not complete: [get_property STATUS [get_runs $ip_synth_run]]"
+            for {set first 0} {$first < [llength $ip_synth_runs]} {incr first $number_of_parallel_jobs} {
+                set launched {}
+                try {
+                    foreach run [lrange $ip_synth_runs $first [expr {$first + $number_of_parallel_jobs - 1}]] {
+                        frost_launch_ip_runs_isolated [list $run] 1
+                        lappend launched $run
+                    }
+                } finally {
+                    foreach ip_synth_run $launched {
+                        if {[catch {
+                            wait_on_run $ip_synth_run
+                            if {[get_property PROGRESS [get_runs $ip_synth_run]] ne "100%" ||
+                                [get_property STATUS [get_runs $ip_synth_run]] ne "synth_design Complete!"} {
+                                error "IP synthesis run $ip_synth_run did not complete: [get_property STATUS [get_runs $ip_synth_run]]"
+                            }
+                        } reason] && $ip_synth_error eq ""} {
+                            set ip_synth_error $reason
+                        }
+                    }
                 }
+                if {$ip_synth_error ne ""} {error $ip_synth_error}
             }
         } finally {
             file delete -force [file join [pwd] tclstore_ip]
-        }
-        if {$ip_synth_error ne ""} {
-            error $ip_synth_error
         }
     }
 
@@ -749,12 +701,13 @@ if {$step eq "synth"} {
         puts "Error: opt step requires checkpoint_path"
         exit 1
     }
-    open_checkpoint $checkpoint_path
-    if {$board_name eq "vcu118" && [file exists $constraints_file]} {
+    frost_open_checkpoint $checkpoint_path
+    if {$board_name eq "vcu118"} {
         read_xdc $constraints_file
         if {[vcu118_vector_enabled] eq "1"} {
             read_xdc $vector_constraints_file
         }
+        check_vector_floorplan
     }
 
     # build.py --debug-ila: the synthesis step defined the fetch ILA;
@@ -788,12 +741,13 @@ if {$step eq "synth"} {
     # helpers; the production place step never runs those helpers.
     file delete $work_directory/post_place_pin_swap_audit.txt
     file delete $work_directory/post_place_flush_guidance_audit.tcldict
-    open_checkpoint $checkpoint_path
-    if {$board_name eq "vcu118" && [file exists $constraints_file]} {
+    frost_open_checkpoint $checkpoint_path
+    if {$board_name eq "vcu118"} {
         read_xdc $constraints_file
         if {[vcu118_vector_enabled] eq "1"} {
             read_xdc $vector_constraints_file
         }
+        check_vector_floorplan
     }
 
     # Optional UG904 CELL_BLOAT_FACTOR for wire-dense hierarchies. Enable with
@@ -864,7 +818,7 @@ if {$step eq "synth"} {
     if {$reopen_x3_place_seed} {
         write_checkpoint -force $work_directory/post_place.dcp
         close_design
-        open_checkpoint $work_directory/post_place.dcp
+        frost_open_checkpoint $work_directory/post_place.dcp
         set_x3_setup_uncertainty $board_name $x3_place_baseline_uncertainty "clean-reopen place scoring"
     }
     write_checkpoint -force $work_directory/post_place.dcp
@@ -888,7 +842,7 @@ if {$step eq "synth"} {
     if {$board_name ne "x3" || $checkpoint_path eq ""} {
         error "verify_place requires an X3 placement checkpoint"
     }
-    open_checkpoint $checkpoint_path
+    frost_open_checkpoint $checkpoint_path
     source [file join $script_directory x3_place.tcl]
     frost_x3_place::verify $work_directory
     source [file join $script_directory x3_post_place_gate.tcl]
@@ -921,7 +875,7 @@ if {$step eq "synth"} {
 } elseif {[string match "post_place_physopt*" $step] || [string match "post_route_physopt*" $step] || [string match "post_second_route_physopt*" $step]} {
     # Phys-opt sweep: run every directive from AggressiveExplore, then retime.
     # Ignore the caller's directive. Repeat until a full sweep has no meaningful
-    # WNS/TNS gain, retaining each improvement and publishing the current best
+    # WNS/TNS gain, retaining each improvement in the private worker
     # after every sweep.
     if {$checkpoint_path eq ""} {
         puts "Error: $step step requires checkpoint_path"
@@ -994,13 +948,15 @@ if {$step eq "synth"} {
     set total_passes_run 0
     set sweep_num 1
     set early_exit 0
-    set best_wns -999999.0
-    set best_tns -999999999.0
-    set best_setup_closed 0
     set best_pass 0
     set best_sweep 0
     set best_directive ""
     set best_checkpoint [file join $work_directory phys_opt_best.dcp]
+    file delete -force $best_checkpoint
+    set routed [expr {$step ne "post_place_physopt"}]
+    if {$routed} {
+        source [file join $script_directory x3_endpoint_physopt.tcl]
+    }
     set wns_tie_epsilon [getenv_default FROST_PHYSOPT_WNS_TIE_EPSILON 0.0005]
     set tns_keep_epsilon [getenv_default FROST_PHYSOPT_TNS_KEEP_EPSILON 0.0]
     set tns_repeat_epsilon [getenv_default FROST_PHYSOPT_TNS_REPEAT_EPSILON [getenv_default FROST_PHYSOPT_TNS_TIE_EPSILON 0.0]]
@@ -1043,21 +999,14 @@ if {$step eq "synth"} {
         set initial_wns $initial_report_wns
     }
 
-    if {$initial_wns ne ""} {
-        set best_wns $initial_wns
-        set best_setup_closed [setup_timing_met $initial_timing_summary $initial_wns]
-        if {$initial_tns ne ""} {
-            set best_tns $initial_tns
-        }
-        set best_directive "input_checkpoint"
-        write_checkpoint -force $best_checkpoint
-        puts ""
-        if {$initial_tns ne ""} {
-            puts "  Initial $step WNS/TNS: $best_wns ns / $best_tns ns"
-        } else {
-            puts "  Initial $step WNS: $best_wns ns"
-        }
-    }
+    if {![regexp {^-?[0-9]+([.][0-9]+)?$} $initial_wns]} {error "Missing initial timing score"}
+    set best_wns $initial_wns
+    set best_tns $initial_tns
+    set best_legal [expr {!$routed || [routed_candidate_legal $initial_report]}]
+    set best_closed [expr {$best_legal && [setup_timing_met $initial_timing_summary $initial_wns]}]
+    set best_directive "input_checkpoint"
+    write_checkpoint -force $best_checkpoint
+    puts "  Initial $step WNS/TNS: $best_wns ns / $best_tns ns"
 
     while {1} {
         set sweep_kept_improvement 0
@@ -1119,7 +1068,7 @@ if {$step eq "synth"} {
                         error "Cannot restore a best checkpoint after failed $pass_display"
                     }
                     catch {close_design}
-                    open_checkpoint $best_checkpoint
+                    frost_open_checkpoint $best_checkpoint
                     incr total_passes_run
                     incr pass_num
                     continue
@@ -1139,15 +1088,7 @@ if {$step eq "synth"} {
             set timing_summary [get_setup_timing_summary $pass_report]
             set report_wns [dict get $timing_summary wns]
             set tns [dict get $timing_summary tns]
-            set candidate_valid 1
-            if {$endpoint_pass} {
-                set route_report [file rootname $pass_report]_route.rpt
-                set skew_report [file rootname $pass_report]_bus_skew.rpt
-                report_route_status -file $route_report
-                report_bus_skew -max_paths 1 -nworst 1 -file $skew_report
-                set candidate_valid [frost_x3_endpoint_physopt::candidate_is_legal \
-                    $pass_report $route_report $skew_report]
-            }
+            set candidate_valid [expr {!$routed || [routed_candidate_legal $pass_report]}]
 
             set worst_path [lindex [get_timing_paths -delay_type max -nworst 1 -max_paths 1] 0]
             set wns ""
@@ -1157,9 +1098,10 @@ if {$step eq "synth"} {
                 set wns $report_wns
             }
 
-            if {$wns ne "" && $candidate_valid} {
+            if {![regexp {^-?[0-9]+([.][0-9]+)?$} $wns]} {error "Missing pass timing score"}
+            if {$candidate_valid} {
                 set setup_closed [setup_timing_met $timing_summary $wns]
-                set newly_closed [expr {$setup_closed && !$best_setup_closed}]
+                set newly_closed [expr {$setup_closed && !$best_closed}]
                 set better_wns [expr {$wns > ($best_wns + $wns_tie_epsilon)}]
                 set same_wns [expr {abs($wns - $best_wns) <= $wns_tie_epsilon}]
                 set better_tns [expr {$tns ne "" && $tns > ($best_tns + $tns_keep_epsilon)}]
@@ -1170,7 +1112,8 @@ if {$step eq "synth"} {
                     puts "  WNS after $pass_display: $wns ns"
                 }
 
-                if {$newly_closed || $better_wns || ($same_wns && $better_tns)} {
+                if {!$best_legal || $newly_closed ||
+                    (($setup_closed || !$best_closed) && ($better_wns || ($same_wns && $better_tns)))} {
                     if {$newly_closed} {
                         set improvement_reason "setup closure"
                     } elseif {$better_wns} {
@@ -1179,7 +1122,8 @@ if {$step eq "synth"} {
                         set improvement_reason "TNS tie-break"
                     }
                     set best_wns $wns
-                    set best_setup_closed $setup_closed
+                    set best_closed $setup_closed
+                    set best_legal 1
                     if {$tns ne ""} {
                         set best_tns $tns
                     }
@@ -1213,7 +1157,8 @@ if {$step eq "synth"} {
                 # Closure is retained even when rounded slack ties the old
                 # failing checkpoint; only then can the sweep stop early.
                 if {$setup_closed} {
-                    puts "  ** Timing met; stopping $step sweep early after $total_passes_run total phys_opt passes"
+                    set scope [expr {$routed ? "routed design" : "placement setup only"}]
+                    puts "  ** Timing met; stopping $step sweep early after $total_passes_run total phys_opt passes ($scope)"
                     set early_exit 1
                     break
                 }
@@ -1223,7 +1168,7 @@ if {$step eq "synth"} {
                 puts ""
                 puts "  Reverting non-improving $step pass; restoring best WNS=$best_wns ns, TNS=$best_tns ns"
                 close_design
-                open_checkpoint $best_checkpoint
+                frost_open_checkpoint $best_checkpoint
             }
 
             incr pass_num
@@ -1272,18 +1217,17 @@ if {$step eq "synth"} {
             }
         }
 
-        if {[file exists $best_checkpoint]} {
-            puts ""
-            if {$best_pass == 0} {
-                puts "  Restoring best $step checkpoint: input checkpoint (WNS=$best_wns ns, TNS=$best_tns ns)"
-            } else {
-                puts "  Restoring best $step pass: $best_directive (sweep $best_sweep, pass $best_pass/$total_physopt_passes, WNS=$best_wns ns, TNS=$best_tns ns)"
-            }
-            close_design
-            open_checkpoint $best_checkpoint
+        if {![file exists $best_checkpoint]} {error "Missing best checkpoint"}
+        puts ""
+        if {$best_pass == 0} {
+            puts "  Restoring best $step checkpoint: input checkpoint (WNS=$best_wns ns, TNS=$best_tns ns)"
+        } else {
+            puts "  Restoring best $step pass: $best_directive (sweep $best_sweep, pass $best_pass/$total_physopt_passes, WNS=$best_wns ns, TNS=$best_tns ns)"
         }
+        close_design
+        frost_open_checkpoint $best_checkpoint
 
-        write_physopt_iteration_outputs $work_directory $step $board_name $physopt_uncertainty $best_wns $continue_sweeps $sweep_num
+        write_physopt_iteration_outputs $work_directory $step $board_name $physopt_uncertainty $continue_sweeps $sweep_num
 
         if {!$continue_sweeps} {
             break
@@ -1317,6 +1261,10 @@ if {$step eq "synth"} {
     report_utilization -file $work_directory/post_route_util.rpt
     report_high_fanout_nets -timing -load_types -max_nets 50 -file $work_directory/post_route_high_fanout.rpt
     write_failing_paths_csv $work_directory/post_route_failing_paths.csv $work_directory/post_route_timing.rpt
+    source [file join $script_directory x3_endpoint_physopt.tcl]
+    if {![routed_candidate_legal $work_directory/post_route_timing.rpt 1]} {
+        error "Incomplete routing or bus-skew violation"
+    }
 
     puts "** DONE — route_design complete with directive: $directive"
 
@@ -1336,6 +1284,10 @@ if {$step eq "synth"} {
     report_utilization -file $work_directory/post_second_route_util.rpt
     report_high_fanout_nets -timing -load_types -max_nets 50 -file $work_directory/post_second_route_high_fanout.rpt
     write_failing_paths_csv $work_directory/post_second_route_failing_paths.csv $work_directory/post_second_route_timing.rpt
+    source [file join $script_directory x3_endpoint_physopt.tcl]
+    if {![routed_candidate_legal $work_directory/post_second_route_timing.rpt 1]} {
+        error "Incomplete routing or bus-skew violation"
+    }
 
     puts "** DONE — second route_design complete with directive: $directive"
 
@@ -1345,7 +1297,7 @@ if {$step eq "synth"} {
         puts "Error: bitstream step requires checkpoint_path"
         exit 1
     }
-    open_checkpoint $checkpoint_path
+    frost_open_checkpoint $checkpoint_path
     source [file join $script_directory x3_local_placement.tcl]
     frost_x3_local_placement::recover_unfixed_ports $checkpoint_path
 
@@ -1357,18 +1309,29 @@ if {$step eq "synth"} {
     report_bus_skew -max_paths 1 -nworst 1 -file $work_directory/final_bus_skew.rpt
     write_failing_paths_csv $work_directory/final_failing_paths.csv $work_directory/final_timing.rpt
     source [file join $script_directory x3_endpoint_physopt.tcl]
-    if {![frost_x3_endpoint_physopt::bus_skew_is_legal $work_directory/final_bus_skew.rpt]} {
-        error "Bus-skew constraints are not met; refusing bitstream generation. See $work_directory/final_bus_skew.rpt"
+    report_route_status -file $work_directory/final_route_status.rpt
+    set summary [get_setup_timing_summary $work_directory/final_timing.rpt]
+    if {![setup_timing_met $summary] || ![frost_x3_endpoint_physopt::candidate_is_legal \
+            $work_directory/final_timing.rpt $work_directory/final_route_status.rpt $work_directory/final_bus_skew.rpt]} {
+        error "Final setup, hold, pulse width, routing or bus skew failed"
     }
+    check_final_coverage $board_name $work_directory/final_timing.rpt $work_directory/final_bus_skew.rpt
 
     set bitstream_name ${board_name}_frost.bit
-    write_bitstream -force $work_directory/$bitstream_name
+    set image_status plain
     if {[llength [get_debug_cores -quiet]] > 0} {
+        set image_status probes
         # The Hardware Manager needs the probes file to see the ILA.
         write_debug_probes -force $work_directory/${board_name}_frost.ltx
         puts "** Debug probes: $work_directory/${board_name}_frost.ltx"
+    } elseif {[getenv_default FROST_DEBUG_ILA 0] eq "1"} {
+        error "Expected debug cores in the final checkpoint"
     }
 
+    write_bitstream -force $work_directory/$bitstream_name
+    set status_file [open $work_directory/image_status.txt w]
+    puts $status_file $image_status
+    close $status_file
     puts "** DONE — bitstream generated: $work_directory/$bitstream_name"
 
 } else {

@@ -1,9 +1,13 @@
 # Reset terms outside always_ff blocks, as `path: key`; the key is the signal, port or
 # condition holding the term. A term with no reason beside it in the RTL may move to its flop.
+hw/rtl/cpu_and_mem/cpu/cpu_ooo/cpu_ooo.sv: rst_leaf
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/decoded_bundle_queue.sv: nonempty_next
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv: o_mmio_load_valid
 hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv: o_mmio_read_pulse
+hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv: rst_cache_q
+hw/rtl/cpu_and_mem/cpu/cpu_ooo/perf/perf_counter_aggregator.sv: rst_top_q
 hw/rtl/cpu_and_mem/cpu/id_stage/id_stage.sv: if (i_pipeline_ctrl.reset)
+hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv: rst_counter_q
 hw/rtl/cpu_and_mem/debug/debug_module.sv: dm_rst
 hw/rtl/cpu_and_mem/debug/debug_module.sv: dmi_req_valid
 hw/rtl/cpu_and_mem/debug/debug_slice_writer.sv: o_req_ready
@@ -18,6 +22,9 @@ hw/rtl/cpu_top/cpu_axi_master.sv: o_axi_bready
 hw/rtl/cpu_top/cpu_axi_master.sv: o_axi_rready
 hw/rtl/cpu_top/cpu_axi_master.sv: o_axi_wvalid
 hw/rtl/cpu_top/cpu_axi_master.sv: o_req_ready
+hw/rtl/cpu_top/cpu_top.sv: rst_leaf
+hw/rtl/cpu_top/frost_cluster_memory.sv: rst_leaf
+hw/rtl/cpu_top/frost_hart.sv: rst_leaf
 hw/rtl/lib/axi/axi_cdc.sv: ar_fifo.i_ready
 hw/rtl/lib/axi/axi_cdc.sv: aw_fifo.i_ready
 hw/rtl/lib/axi/axi_cdc.sv: b_fifo.i_ready
@@ -38,6 +45,7 @@ hw/rtl/lib/cache/coherence_array.sv: tag_we[way]
 hw/rtl/lib/cache/coherence_dma_ingress.sv: o_req_ready
 hw/rtl/lib/cache/coherence_home.sv: o_mem_req_valid
 hw/rtl/lib/cache/coherence_home.sv: read_arbiter.i_rst
+hw/rtl/lib/cache/coherence_home.sv: rst_leaf
 hw/rtl/lib/cache/coherence_home_array.sv: plru_we
 hw/rtl/lib/cache/coherence_home_array.sv: tag_we[way]
 hw/rtl/lib/cache/line_port_axi_bridge.sv: if (i_axi_rst)
@@ -89,7 +97,7 @@ hw/rtl/soc_top/soc_top.sv: local_axil
 hw/rtl/soc_top/soc_top.sv: local_fire
 hw/rtl/soc_top/soc_top.sv: local_ready
 hw/rtl/soc_top/soc_top.sv: mmio_response_data
-hw/rtl/soc_top/soc_top.sv: o_cpu_rst
+hw/rtl/soc_top/soc_top.sv: o_cpu_rst_next
 hw/rtl/soc_top/soc_top.sv: reg_axil_bready
 hw/rtl/soc_top/soc_top.sv: reg_axil_done
 hw/rtl/soc_top/soc_top.sv: reg_axil_rready

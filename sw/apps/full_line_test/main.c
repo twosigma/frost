@@ -28,11 +28,11 @@
  * order     two cached plain stores, then at once a younger load of the same
  *           dword (forwarding), fence, fence.i, cbo.clean, cbo.flush,
  *           cbo.inval, cbo.zero, or LR/SC to the same line.
- * dma       the DMA engine reads and writes lines that the CPU writes whole,
- *           so its snoops reach blocks between their acquisition without a
- *           fill and their second sector's install; the DMA's copies and the
- *           final memory are checked per dword, then a quiet copy must match
- *           the CPU's view exactly.
+ * dma       the DMA engine reads and writes lines that the CPU writes whole.
+ *           DMA requests reach the ingress between a block's acquisition
+ *           without a fill and its second sector's install. The DMA's copies
+ *           and final memory are checked per dword, then a quiet copy must
+ *           match the CPU's view exactly.
  *
  * The cocotb watch (cocotb_tests/cache/full_line_watch.py) requires the
  * store-queue and L1D events that each part exists to reach.
@@ -434,6 +434,42 @@ static void write_lines(uint32_t first, uint32_t version, int gaps)
     }
 }
 
+static void write_during_fill(uint32_t version)
+{
+    const uint32_t first = DMA_LINES / 2;
+    volatile uint64_t *prev = (volatile uint64_t *) (DMA_R + 64ul * (first - 1));
+    /* A partial store to the preceding cold line needs a fill. The L1D
+     * can acquire the next pair by lookahead, but must install it behind
+     * that older miss. Finish the partial line after wrapping around R. */
+    prev[7] = tagged(first - 1, 7, version);
+    for (uint32_t n = 0; n < DMA_LINES - 1; n++) {
+        uint32_t line = (first + n) % DMA_LINES;
+        uint64_t v = tagged(line, 0, version);
+        /* Keep both sectors together regardless of loop unrolling. */
+        __asm__ volatile("sd %1, 0(%0)\n"
+                         "sd %2, 8(%0)\n"
+                         "sd %3, 16(%0)\n"
+                         "sd %4, 24(%0)\n"
+                         "sd %5, 32(%0)\n"
+                         "sd %6, 40(%0)\n"
+                         "sd %7, 48(%0)\n"
+                         "sd %8, 56(%0)\n"
+                         :
+                         : "r"(DMA_R + 64ul * line),
+                           "r"(v),
+                           "r"(v | 1),
+                           "r"(v | 2),
+                           "r"(v | 3),
+                           "r"(v | 4),
+                           "r"(v | 5),
+                           "r"(v | 6),
+                           "r"(v | 7)
+                         : "memory");
+    }
+    for (uint32_t dw = 0; dw < 7; dw++)
+        prev[dw] = tagged(first - 1, dw, version);
+}
+
 static void flush_dma_region(void)
 {
     flush_range(DMA_R, DMA_BYTES);
@@ -486,8 +522,15 @@ static void test_dma(void)
         flush_dma_region();
         version++;
         uint32_t pattern = 0xD0000000u + (round << 16);
+        /* Warm the first DMA block so its second transfer can arrive
+         * during the older CPU miss, even when DMA crosses clock domains. */
+        if (!(round & 2))
+            (void) *(volatile uint64_t *) (DMA_R + DMA_BYTES / 2);
         dma_run(0, DMA_R + DMA_BYTES / 2, DMA_ENGINE_MODE_FILL | burst, pattern);
-        write_lines(first, version, round & 2);
+        if (round & 2)
+            write_lines(first, version, 1);
+        else
+            write_during_fill(version);
         if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
             fail("dma_fill_error", round, 0, 0);
         for (uint32_t line = 0; line < DMA_LINES; line++)

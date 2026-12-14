@@ -36,7 +36,8 @@ typedef struct {
 
 extern volatile uint64_t capture_sink;
 extern uint32_t capture_counter_count;
-void capture_init(void);
+/* Return zero and report failure unless the complete counter bank is present. */
+int capture_init(void);
 void capture_prepare(capture_result_t *result);
 void capture_begin(capture_result_t *result);
 void capture_end(capture_result_t *result);
@@ -45,6 +46,9 @@ void capture_end_read(capture_result_t *result);
 void capture_print(const char *name, uint32_t bytes, uint32_t moved, const capture_result_t *r);
 void pair_window_begin(void);
 void pair_window_end(void);
+/* Aligned dword buffers. Word counts may include a short final group.
+ * Byte lengths and positive strides must be multiples of eight.
+ * Writes store each group's first address in up to four consecutive words. */
 uint64_t capture_read(volatile uint64_t *p, uint32_t words);
 uint64_t capture_stride(volatile uint64_t *p, uint32_t bytes, uint32_t stride);
 void capture_copy(volatile uint64_t *dst, volatile uint64_t *src, uint32_t words);

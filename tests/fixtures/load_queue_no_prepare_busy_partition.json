@@ -1,0 +1,75 @@
+{
+  "source_commit": "940576ec1d94b1a6171a0d9e71b96eecb303cbba",
+  "original_task": "bmc_no_prepare_busy",
+  "original_config": {
+    "[options]": [
+      "mode bmc",
+      "aigsmt boolector",
+      "depth 12"
+    ],
+    "[engines]": [
+      "abc bmc3 -g"
+    ],
+    "[script]": [
+      "read -formal -sv riscv_pkg.sv vec_hold_rows.sv",
+      "read -sv sdp_dist_ram.sv",
+      "read -sv mwp_dist_ram.sv",
+      "read -sv load_unit.sv",
+      "read -sv coherent_l0_flags.sv",
+      "read -sv lq_l0_cache.sv",
+      "read -sv lq_issue_selector.sv",
+      "read -sv coherent_lq_issue_selector.sv",
+      "read -sv coherent_lq_candidate_select.sv",
+      "read -formal -sv coherent_lq_address_store.sv",
+      "read -formal -sv load_queue.sv",
+      "chparam -set PREPARE_LOAD_WHILE_BUSY 0 load_queue",
+      "hierarchy -top load_queue",
+      "select -clear",
+      "proc_clean",
+      "proc_rmdead",
+      "proc_prune",
+      "proc_init",
+      "proc_arst",
+      "proc_mux",
+      "setundef -anyseq t:$mux t:$pmux t:$bwmux w:*",
+      "proc_dlatch",
+      "opt_expr -keepdc t:$meminit*",
+      "setundef -anyseq",
+      "proc_dff",
+      "proc_memwr",
+      "proc_clean",
+      "opt_expr -keepdc",
+      "prep -top load_queue",
+      "select -assert-count 245 t:$check r:FLAVOR=assert %i",
+      "select -assert-count 24 t:$check r:FLAVOR=cover %i",
+      "memory_map -keepdc",
+      "opt -keepdc",
+      "techmap",
+      "opt -fast -keepdc",
+      "setundef -anyseq",
+      "opt_clean"
+    ],
+    "[files]": [
+      "../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv",
+      "../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv",
+      "../hw/rtl/lib/ram/sdp_dist_ram.sv",
+      "../hw/rtl/lib/ram/mwp_dist_ram.sv",
+      "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv",
+      "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv",
+      "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv",
+      "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv",
+      "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv",
+      "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv",
+      "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv",
+      "../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv",
+      "free_undefined.ys"
+    ]
+  },
+  "groups": {
+    "bmc_no_prepare_busy_amo": 75,
+    "bmc_no_prepare_busy_queue": 170
+  },
+  "assertions": 245,
+  "assumptions": 40,
+  "covers": 24
+}

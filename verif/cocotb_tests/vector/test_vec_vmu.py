@@ -592,6 +592,13 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
     vlen = len(dut.i_active_mask)
     regbytes = vlen // 8
     ppnbits = len(dut.i_seg0) - 15
+    # Overwrite a partial sector and cross a page with a short first
+    # fragment. A final-image check alone can miss a bad first store.
+    directed = [
+        command(regbytes, ppnbits, 1, vd, 1, offset, 0)
+        for vd, offset in ((8, 8), (10, 4093), (12, 8))
+    ]
+    await run_program(dut, random.Random(vlen), directed, [1] * len(directed))
     rng = random.Random(0xC7 + vlen)
     totals = {
         "overlapped": 0,
