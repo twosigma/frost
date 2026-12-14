@@ -18,6 +18,7 @@ import importlib.util
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -259,6 +260,62 @@ def test_arch_missing_reference_fails_the_run(
     monkeypatch.setattr(sys, "argv", ["test_arch_compliance.py", "--extensions", "F"])
 
     assert test_arch_compliance.main() == 1
+
+
+def _torture_generator() -> ModuleType:
+    path = test_riscv_torture.TORTURE_APP_DIR / "generate_tests.py"
+    spec = importlib.util.spec_from_file_location("generate_tests", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_torture_incomplete_roster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing source or reference must fail the batch before simulation."""
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_TESTS_DIR", tmp_path)
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_REFERENCES_DIR", tmp_path)
+    (tmp_path / "paired.S").touch()
+    (tmp_path / "paired.reference_output").touch()
+    missing = tmp_path / "missing.S"
+    missing.touch()
+    (tmp_path / "orphan.reference_output").touch()
+    assert test_riscv_torture.run_single_test(missing, "verilator").status == "FAIL"
+    results = test_riscv_torture.run_all_tests("verilator")
+    assert [(r.test_name, r.status) for r in results] == [
+        ("missing", "FAIL"),
+        ("orphan", "FAIL"),
+    ]
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_torture_generation_failure_preserves_pair(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, timeout: bool
+) -> None:
+    """A compiler failure or a Spike timeout must leave the old pair intact."""
+    generator = _torture_generator()
+    for name in ("SCRIPT_DIR", "TESTS_DIR", "REFERENCES_DIR"):
+        monkeypatch.setattr(generator, name, tmp_path)
+    src = tmp_path / "test_001.S"
+    ref = tmp_path / "test_001.reference_output"
+    src.write_text("old source")
+    ref.write_text("old reference")
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "spike":
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return subprocess.CompletedProcess(cmd, 0 if timeout else 1, "", "bad input")
+
+    monkeypatch.setattr(shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(
+        sys, "argv", ["generate_tests.py", "--generate", "--count", "1"]
+    )
+    assert generator.main() == 1
+    assert src.read_text() == "old source"
+    assert ref.read_text() == "old reference"
 
 
 def test_torture_timeout_is_a_failure(

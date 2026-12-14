@@ -2341,8 +2341,10 @@ audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### `test_riscv_torture.py`
 
-Runs a committed corpus of random RV64IMAFDC programs and compares each
-program's register dump with a Spike reference.
+Runs a committed corpus of random RV64IMAFDC programs. A full run requires
+one Spike reference per source and rejects orphan references. A selected
+case with no reference fails. Generation keeps the old pairs if compilation
+or Spike fails.
 
 ```bash
 ./scripts/frost.py run python3 tests/test_riscv_torture.py --all

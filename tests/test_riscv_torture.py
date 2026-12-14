@@ -72,7 +72,7 @@ class TestResult:
     __test__ = False
 
     test_name: str
-    status: str  # "PASS", "FAIL", "SKIP"
+    status: str  # "PASS" or "FAIL"
     message: str = ""
 
 
@@ -277,8 +277,8 @@ def run_single_test(
     test_name = test_src.stem
 
     ref_path = get_reference_path(test_src)
-    if not ref_path.exists():
-        return TestResult(test_name, "SKIP", "No reference output")
+    if not ref_path.is_file():
+        return TestResult(test_name, "FAIL", f"Missing reference: {ref_path}")
 
     if not compile_test(test_src, mem_config, paged):
         # These tests fit both tiers; compilation failure must fail the run.
@@ -324,8 +324,7 @@ def run_single_test(
 
 def _print_result(result: TestResult) -> None:
     """Print a single test result."""
-    status_str = {"PASS": "PASS", "FAIL": "FAIL", "SKIP": "SKIP"}[result.status]
-    line = f"  {result.test_name:40s} {status_str}"
+    line = f"  {result.test_name:40s} {result.status}"
     if result.message and result.status != "PASS":
         first_line = result.message.split("\n")[0]
         line += f"  ({first_line})"
@@ -351,8 +350,23 @@ def run_all_tests(
         f"\nriscv-torture ({len(tests)} tests, mem-config={mem_config}, paged={paged})"
     )
 
-    results = []
+    sources = {src.stem for src in tests}
+    references = {
+        ref.stem
+        for ref in TORTURE_REFERENCES_DIR.glob("*.reference_output")
+        if ref.is_file()
+    }
+    if sources != references:
+        return [
+            TestResult(
+                name,
+                "FAIL",
+                "Missing reference" if name in sources else "Missing source",
+            )
+            for name in sorted(sources ^ references)
+        ]
 
+    results = []
     for test_src in tests:
         result = run_single_test(test_src, simulator, mem_config, paged)
         results.append(result)
@@ -373,16 +387,14 @@ class TestRiscvTorture:
 
     def test_riscv_torture(self, capsys: Any) -> None:
         """Run all riscv-torture tests."""
-        tests = discover_tests()
-        if not tests:
-            pytest.skip("No torture tests found (generate with generate_tests.py)")
-
         os.environ["SIM"] = "verilator"
         with capsys.disabled():
             print("\nRunning riscv-torture tests...")
             results = run_all_tests("verilator")
 
-        failed = [r for r in results if r.status == "FAIL"]
+        if not results:
+            pytest.fail("No torture tests found (generate with generate_tests.py)")
+        failed = [r for r in results if r.status != "PASS"]
         if failed:
             msg = "\n".join(f"  {r.test_name}: {r.message}" for r in failed)
             pytest.fail(f"{len(failed)} torture test(s) failed:\n{msg}")
@@ -504,11 +516,10 @@ Examples:
 
     n_pass = sum(1 for r in all_results if r.status == "PASS")
     n_fail = sum(1 for r in all_results if r.status == "FAIL")
-    n_skip = sum(1 for r in all_results if r.status == "SKIP")
 
     print()
     print("=" * 60)
-    print(f"Summary: {n_pass} PASS, {n_fail} FAIL, {n_skip} SKIP")
+    print(f"Summary: {n_pass} PASS, {n_fail} FAIL")
     print("=" * 60)
 
     failed = [r for r in all_results if r.status == "FAIL"]

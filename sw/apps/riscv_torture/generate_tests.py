@@ -39,7 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -344,17 +344,17 @@ def discover_tests() -> list[Path]:
 
 
 def generate_one_reference(
-    test_src: Path, verbose: bool = False
+    test_src: Path, verbose: bool = False, output_dir: Path = REFERENCES_DIR
 ) -> tuple[str, str, str]:
     """Compile a torture test for Spike, run it, and extract signature.
 
     Returns (test_name, status, message).
     """
     test_name = test_src.stem
-    REFERENCES_DIR.mkdir(parents=True, exist_ok=True)
-    ref_path = REFERENCES_DIR / f"{test_name}.reference_output"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    ref_path = output_dir / f"{test_name}.reference_output"
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory(dir=output_dir) as tmpdir:
         elf_path = Path(tmpdir) / "test.elf"
         sig_path = Path(tmpdir) / "test.sig"
 
@@ -383,10 +383,13 @@ def generate_one_reference(
             str(test_src),
         ]
 
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            return test_name, "ERROR", "Compile timed out"
         if result.returncode != 0:
             msg = result.stderr.strip().split("\n")[-1] if result.stderr else "unknown"
-            return test_name, "SKIP", f"Compile failed: {msg}"
+            return test_name, "ERROR", f"Compile failed: {msg}"
 
         spike_cmd = [
             "spike",
@@ -405,7 +408,7 @@ def generate_one_reference(
                 spike_cmd, capture_output=True, text=True, timeout=120
             )
         except subprocess.TimeoutExpired:
-            return test_name, "SKIP", "Spike timed out"
+            return test_name, "ERROR", "Spike timed out"
 
         if result.returncode != 0:
             msg = result.stderr.strip().split("\n")[-1] if result.stderr else "unknown"
@@ -414,15 +417,33 @@ def generate_one_reference(
         if not sig_path.exists() or sig_path.stat().st_size == 0:
             return test_name, "ERROR", "Spike produced no signature"
 
-        shutil.copy2(sig_path, ref_path)
-        lines = ref_path.read_text().strip().split("\n")
+        lines = sig_path.read_text().splitlines()
+        sig_path.replace(ref_path)
         return test_name, "OK", f"{len(lines)} words"
 
 
-def _worker(args: tuple[str, bool]) -> tuple[str, str, str]:
-    """Worker for parallel reference generation."""
-    test_src_str, verbose = args
-    return generate_one_reference(Path(test_src_str), verbose)
+def _generate_references(
+    tests: list[Path], output_dir: Path, args: argparse.Namespace
+) -> int:
+    """Generate all selected references, failing on any unavailable result."""
+    if args.parallel > 1 and len(tests) > 1:
+        with ProcessPoolExecutor(max_workers=args.parallel) as executor:
+            jobs = [
+                executor.submit(generate_one_reference, t, args.verbose, output_dir)
+                for t in tests
+            ]
+            results = [job.result() for job in jobs]
+    else:
+        results = [generate_one_reference(t, args.verbose, output_dir) for t in tests]
+
+    errors = 0
+    for name, status, msg in results:
+        if status != "OK":
+            errors += 1
+        if status != "OK" or args.verbose:
+            print(f"  {name:40s} {status}  ({msg})")
+    print(f"\nTotal: {len(results) - errors} OK, {errors} ERROR")
+    return int(errors != 0)
 
 
 def main() -> int:
@@ -480,11 +501,13 @@ def main() -> int:
         )
         return 1
 
-    if args.generate:
-        if not shutil.which("spike"):
-            print("Error: spike not found in PATH. Install riscv-isa-sim.")
-            return 1
+    if not shutil.which("spike"):
+        print("Error: spike not found in PATH. Install riscv-isa-sim.")
+        return 1
 
+    if args.generate:
+        if args.count < 1:
+            parser.error("--count must be positive")
         TESTS_DIR.mkdir(parents=True, exist_ok=True)
         REFERENCES_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -495,55 +518,25 @@ def main() -> int:
         )
         print(f"Output: {TESTS_DIR}/")
 
-        for i in range(args.count):
-            test_name = f"test_{i + 1:03d}"
-            test_path = TESTS_DIR / f"{test_name}.S"
-            seed = base_seed + i
-            test_code = generate_test(seed, nseqs=args.nseqs)
-            test_path.write_text(test_code)
-            if args.verbose:
-                print(f"  Generated {test_name} (seed={seed})")
-
-        print(f"Generated {args.count} tests")
-        print()
-
-        print("Generating Spike references...")
-        tests = discover_tests()
-        work_items = [(str(t), args.verbose) for t in tests]
-        results = []
-
-        if args.parallel > 1 and len(tests) > 1:
-            with ProcessPoolExecutor(max_workers=args.parallel) as executor:
-                futures = {executor.submit(_worker, item): item for item in work_items}
-                for future in as_completed(futures):
-                    results.append(future.result())
-        else:
-            for item in work_items:
-                results.append(_worker(item))
-
-        results.sort(key=lambda r: r[0])
-
-        n_ok = n_skip = n_err = 0
-        for name, status, msg in results:
-            if status == "OK":
-                n_ok += 1
-                if args.verbose:
-                    print(f"  {name:40s} OK  ({msg})")
-            elif status == "SKIP":
-                n_skip += 1
-                print(f"  {name:40s} SKIP  ({msg})")
-            else:
-                n_err += 1
-                print(f"  {name:40s} ERROR  ({msg})")
-
-        print(f"\nTotal: {n_ok} OK, {n_skip} SKIP, {n_err} ERROR")
-        return 1 if n_err > 0 else 0
+        # Keep the old corpus intact until every new source has compiled
+        # and Spike has produced its complete signature.
+        with tempfile.TemporaryDirectory(dir=SCRIPT_DIR) as tmpdir:
+            stage = Path(tmpdir)
+            tests = {src.name: src for src in discover_tests()}
+            for i in range(args.count):
+                src = stage / f"test_{i + 1:03d}.S"
+                src.write_text(generate_test(base_seed + i, nseqs=args.nseqs))
+                tests[src.name] = src
+            if _generate_references(list(tests.values()), stage, args):
+                return 1
+            for src in tests.values():
+                ref = stage / f"{src.stem}.reference_output"
+                ref.replace(REFERENCES_DIR / ref.name)
+                if src.parent == stage:
+                    src.replace(TESTS_DIR / src.name)
+        return 0
 
     # References-only mode
-    if not shutil.which("spike"):
-        print("Error: spike not found in PATH. Install riscv-isa-sim.")
-        return 1
-
     if args.test:
         test_path = Path(args.test)
         if not test_path.exists():
@@ -567,36 +560,7 @@ def main() -> int:
     print(f"Output: {REFERENCES_DIR}/")
     print()
 
-    work_items = [(str(t), args.verbose) for t in tests]
-    results = []
-
-    if args.parallel > 1 and len(tests) > 1:
-        with ProcessPoolExecutor(max_workers=args.parallel) as executor:
-            futures = {executor.submit(_worker, item): item for item in work_items}
-            for future in as_completed(futures):
-                results.append(future.result())
-    else:
-        for item in work_items:
-            results.append(_worker(item))
-
-    results.sort(key=lambda r: r[0])
-
-    n_ok = n_skip = n_err = 0
-    for name, status, msg in results:
-        if status == "OK":
-            n_ok += 1
-            if args.verbose:
-                print(f"  {name:40s} OK  ({msg})")
-        elif status == "SKIP":
-            n_skip += 1
-            print(f"  {name:40s} SKIP  ({msg})")
-        else:
-            n_err += 1
-            print(f"  {name:40s} ERROR  ({msg})")
-
-    print(f"\nTotal: {n_ok} OK, {n_skip} SKIP, {n_err} ERROR")
-    print(f"References stored in: {REFERENCES_DIR}/")
-    return 1 if n_err > 0 else 0
+    return _generate_references(tests, REFERENCES_DIR, args)
 
 
 if __name__ == "__main__":
