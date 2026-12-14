@@ -521,6 +521,61 @@ def test_job_deadline_limits_controls_too(
     assert "cumulative startup budget" in output
 
 
+def test_job_deadline_can_expire_during_withheld_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An in-flight control times out using the remaining job allowance."""
+    binary = tmp_path / "Vtop"
+    binary.write_bytes(b"model")
+    (tmp_path / "Vtop__verFiles.dat").write_text("FROST_RANDOM_START")
+    monkeypatch.setattr(
+        sweep.subprocess, "check_output", lambda *a, **kw: "/lib/libpython.so"
+    )
+    clock = [0.0]
+    monkeypatch.setattr(sweep.time, "monotonic", lambda: clock[0])
+
+    def simulate(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        env = kwargs["env"]
+        if env.get("FROST_STARTUP_WITHHOLD_ASSERTIONS") == "1":
+            assert kwargs["timeout"] == 0.5
+            clock[0] += kwargs["timeout"]
+            raise subprocess.TimeoutExpired(
+                command,
+                kwargs["timeout"],
+                output=(
+                    b"Simulation assertions deliberately withheld after reset\n"
+                    b"STARTUP_ASSERTION_CONTROL bridge\n"
+                ),
+            )
+        clock[0] += 0.5
+        armed = "Simulation assertions armed after reset\n"
+        control = env.get("FROST_STARTUP_ASSERTION_CONTROL")
+        if control:
+            return subprocess.CompletedProcess(
+                command,
+                -6,
+                armed
+                + f"STARTUP_ASSERTION_CONTROL {control}\n%Error: "
+                + sweep.ASSERTION_CONTROLS[control],
+            )
+        Path(env["COCOTB_RESULTS_FILE"]).write_text(
+            "<testsuite><testcase/></testsuite>"
+        )
+        return subprocess.CompletedProcess(command, 0, armed + "STARTUP_SMOKE_PASS")
+
+    monkeypatch.setattr(sweep.subprocess, "run", simulate)
+    output = tmp_path / "out"
+    assert not sweep.run_startup_sweep(binary, {}, output, seeds=[7], budget_seconds=2)
+    result = json.loads((output / "results.json").read_text())
+    assert all(row["passed"] for row in result["results"] + result["controls"])
+    (withheld,) = result["withheld_controls"]
+    assert withheld["returncode"] == 124
+    assert withheld["passed"] is False
+    assert withheld["errors"] == [
+        "AssertionError: cumulative startup budget exhausted (0.500s left at launch)"
+    ]
+
+
 @pytest.mark.parametrize(
     "transcript, code, expected",
     [
@@ -585,18 +640,26 @@ def test_withheld_control_requires_a_real_completed_violation(
 
 
 @pytest.mark.parametrize(
-    ("workers", "expected_regular", "expected_full", "expected_toggle"),
+    (
+        "workers",
+        "expected_regular",
+        "expected_override",
+        "expected_full",
+        "expected_toggle",
+    ),
     [
-        (1, 300, 1800, 2400),
-        (2, 600, 2430, 3240),
-        (3, 900, 3150, 4200),
-        (4, 1200, 3780, 5040),
+        (1, 300, 300, 1800, 2400),
+        (2, 600, 405, 2430, 3240),
+        (3, 900, 525, 3150, 4200),
+        (4, 1200, 630, 3780, 5040),
+        (5, 1200, 630, 3780, 5040),
     ],
 )
 def test_parallel_startup_limits_scale_timeout_without_reducing_seeds(
     monkeypatch: pytest.MonkeyPatch,
     workers: int,
     expected_regular: int,
+    expected_override: int,
     expected_full: int,
     expected_toggle: int,
 ) -> None:
@@ -611,6 +674,8 @@ def test_parallel_startup_limits_scale_timeout_without_reducing_seeds(
     monkeypatch.setenv("FROST_STARTUP_SEEDS", "201")
     assert sweep.startup_limits() == (1800, expected_full)
     monkeypatch.delenv("FROST_STARTUP_SEEDS")
+    monkeypatch.setenv("FROST_STARTUP_TIMEOUT_SEC", "300")
+    assert sweep.startup_limits() == (180, expected_override)
     monkeypatch.setenv("FROST_STARTUP_TIMEOUT_SEC", "2400")
     assert sweep.startup_limits() == (180, expected_toggle)
     # Per-worker wall share stays below the 45-minute minimum toggle job timeout.
@@ -667,7 +732,7 @@ def test_parallel_startup_workers_validation_and_shared_plan(
     seen: list[tuple[int, float]] = []
     # Rounded elapsed times for four hosted builds including report generation.
     # The last sweep needs about 62 s before the 3.6 s withheld control.
-    durations = iter([188, 171, 207, 66, plan["limit_seconds"]])
+    durations = iter([188, 171, 207, 66, 568.125])
 
     def simulate(
         _binary: Path, _env: dict[str, str], output: Path, **kwargs: Any
@@ -685,8 +750,12 @@ def test_parallel_startup_workers_validation_and_shared_plan(
     assert seen == [(15, 1200 - used) for used in (0, 188, 359, 566)]
 
     binary.write_bytes(b"over budget")
-    with pytest.raises(RuntimeError, match="startup check failed"):
+    with pytest.raises(
+        RuntimeError,
+        match=r"startup check failed, cumulative time 1200\.125s of 1200s, logs in ",
+    ):
         sweep.check_built_model(binary, env)
+    assert seen[-1] == (15, 568)
 
 
 class _FakeEntry:
