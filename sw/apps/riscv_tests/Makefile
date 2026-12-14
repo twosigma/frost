@@ -84,6 +84,10 @@ else ifeq ($(MEM_CONFIG),ddr)
 LINKER_SCRIPT = link_riscv_tests_ddr.ld
 BOOT_STUB     = crt0_riscv_tests_ddr.S
 DDR_SECTIONS  = .text.init .text .rodata .data .sdata .tohost
+# Require the pinned dirty.S trap sequence before accepting its pass ECALL.
+ifeq ($(abspath $(TEST_SRC)),$(abspath riscv-tests/isa/rv64si/dirty.S))
+ENV_CFLAGS   += -DFROST_CHECK_RV64SI_DIRTY
+endif
 else
 $(error MEM_CONFIG must be one of: bram, ddr (got '$(MEM_CONFIG)'))
 endif
