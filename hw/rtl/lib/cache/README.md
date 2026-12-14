@@ -1553,6 +1553,10 @@ its own. With 64-byte L2 lines a twin never acquires through look-ahead. A lower
 through look-ahead under the same conditions, so cold blocks overlap their
 home transactions as ordinary stores do; the older-record condition keeps a
 look-ahead `GetMZero` from holding a sector that an older record still needs.
+The endpoint keeps both sectors reserved until release, even after the twin
+installation frees the records. If the upper sector is evicted while Done
+waits for arbitration, a later store miss cannot borrow an endpoint or issue
+a look-ahead request for it. The store retries after the owner releases.
 
 **Home.** With 64-byte lines a `GetMZero` holds both sectors of its line: it
 waits for every earlier request to either sector, and every later request to
