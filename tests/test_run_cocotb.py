@@ -409,7 +409,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="hello_world",
         include_in_pytest=False,
-        description="Power-on reset, stopped peers and the first two resumed CPU edges",
+        description="Power-on reset, stopped peers and staged fabric and CPU release",
         extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
         verilator_extra_args=("-GENABLE_CACHED_TIER=0", "-GMISALIGNED_HW=0"),
     ),
@@ -6347,7 +6347,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cdc_reset_pair": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_reset_pair",
         hdl_toplevel_module="cdc_reset_pair",
-        description="Reset release with either clock stopped",
+        description="Asynchronous reset, stopped peers and one-edge-early reset taps",
     ),
     "cdc_reset_pair_waves": CocotbRunConfig(
         python_test_module="cocotb_tests.lib.test_cdc_reset_pair",
@@ -8569,19 +8569,22 @@ class CocotbRunner:
             )
             if part
         )
-        if self.app_name == "irq_take_latency":
-            # The program budget and the simulator must consume the same
-            # value. Canonical DDR literals also avoid passing an apostrophe
-            # from a sized Verilog constant through the command shell.
+        firmware_parameters = {
+            "irq_take_latency": {
+                "DDR_MODEL_LATENCY",
+                "DDR_MODEL_LATENCY_JITTER",
+                "DDR_MODEL_REORDER",
+            },
+            "uart_echo": {"CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"},
+        }.get(self.app_name or "")
+        if firmware_parameters:
+            # The firmware and simulator budgets use the same values. Decimal
+            # literals also avoid shell quoting for sized Verilog constants.
             normalized = []
             for argument in arguments.split():
                 name, _, value = argument.removeprefix("-G").partition("=")
-                if argument.startswith("-G") and name in {
-                    "DDR_MODEL_LATENCY",
-                    "DDR_MODEL_LATENCY_JITTER",
-                    "DDR_MODEL_REORDER",
-                }:
-                    argument = f"-G{name}={self._irq_integer_parameter(value)}"
+                if argument.startswith("-G") and name in firmware_parameters:
+                    argument = f"-G{name}={self._uint32_parameter(value)}"
                 normalized.append(argument)
             return " ".join(normalized)
         return arguments
@@ -8610,6 +8613,10 @@ class CocotbRunner:
             if self.app_name in {"vec_smoke", "vec_state_test"}:
                 os.environ["EXTRA_CFLAGS"] = (
                     f"{previous_cflags or ''} -DVEC_ADVERTISE={self._expected_misa_v()}"
+                ).strip()
+            if self.app_name == "uart_echo":
+                os.environ["EXTRA_CFLAGS"] = (
+                    f"{previous_cflags or ''} -DUART_ECHO_RX_WAIT_TICKS={self._uart_echo_rx_wait_ticks()}ull"
                 ).strip()
             if self.app_name == "irq_take_latency":
                 response = self._irq_ddr_response_cycles()
@@ -8655,7 +8662,7 @@ class CocotbRunner:
             sys.path.pop(0)
 
     @staticmethod
-    def _irq_integer_parameter(value: str) -> int:
+    def _uint32_parameter(value: str) -> int:
         """Read a known unsigned 32-bit decimal or based Verilog constant."""
         value = value.strip()
         literal = re.fullmatch(r"(?:(\d+))?'([sS]?)([bBoOdDhH])([0-9a-fA-F_]+)", value)
@@ -8663,13 +8670,13 @@ class CocotbRunner:
             width, signed, base, digits = literal.groups()
             bits = int(width) if width else 32
             if bits < 1:
-                raise ValueError("DDR parameter literal width must be positive")
+                raise ValueError("Parameter literal width must be positive")
             number = int(
                 digits.replace("_", ""),
                 {"b": 2, "o": 8, "d": 10, "h": 16}[base.lower()],
             )
             if number.bit_length() > bits:
-                raise ValueError("DDR parameter literal exceeds its declared width")
+                raise ValueError("Parameter literal exceeds its declared width")
             if signed and number.bit_length() == bits:
                 raise ValueError("DDR model parameters must be nonnegative")
         elif re.fullmatch(r"\+?[0-9][0-9_]*", value):
@@ -8677,7 +8684,7 @@ class CocotbRunner:
         else:
             number = int(value, 0)
         if not 0 <= number <= 0xFFFFFFFF:
-            raise ValueError("DDR model parameters must be unsigned 32-bit values")
+            raise ValueError("Parameters must be unsigned 32-bit values")
         return number
 
     @staticmethod
@@ -8700,7 +8707,7 @@ class CocotbRunner:
     def _irq_ddr_parameters(self) -> dict[str, int]:
         """Resolve effective memory service, sharing precedence with the simulator."""
         parameters = {
-            "DDR_MODEL_LATENCY": self._irq_integer_parameter(
+            "DDR_MODEL_LATENCY": self._uint32_parameter(
                 os.environ.get("DDR_MODEL_LATENCY", "").strip() or "80"
             ),
             "DDR_MODEL_LATENCY_JITTER": 0,
@@ -8711,10 +8718,24 @@ class CocotbRunner:
         for argument in self._verilator_extra_args_string().split():
             name, _, value = argument.removeprefix("-G").partition("=")
             if argument.startswith("-G") and name in parameters:
-                parameters[name] = self._irq_integer_parameter(value)
+                parameters[name] = self._uint32_parameter(value)
         if any(value < 0 for value in parameters.values()):
             raise ValueError("DDR model parameters must be nonnegative")
         return parameters
+
+    def _uart_echo_rx_wait_ticks(self) -> int:
+        """Convert 32 UART bit times to SoC timer ticks."""
+        parameters = {"CLK_FREQ_HZ": 322_265_625, "SIM_TIMER_SPEEDUP": 1}
+        for argument in self._verilator_extra_args_string().split():
+            name, _, value = argument.removeprefix("-G").partition("=")
+            if argument.startswith("-G") and name in parameters:
+                parameters[name] = self._uint32_parameter(value)
+        timer_step = parameters["SIM_TIMER_SPEEDUP"]
+        if not timer_step:
+            raise ValueError("uart_echo requires an advancing SoC timer")
+        # The UART runs on clk_div4. The break probe uses just over 25 bit times.
+        bit_cycles = max(1, parameters["CLK_FREQ_HZ"] // 4 // 115_200)
+        return 32 * bit_cycles * 4 * timer_step
 
     def _irq_ddr_response_cycles(self) -> int:
         """Maximum DDR interval for the interrupt test's instruction-fill budget."""
@@ -8811,7 +8832,7 @@ class CocotbRunner:
             and "DDR_MODEL_LATENCY" in environment_variables
         ):
             environment_variables["DDR_MODEL_LATENCY"] = str(
-                self._irq_integer_parameter(
+                self._uint32_parameter(
                     environment_variables["DDR_MODEL_LATENCY"].strip() or "80"
                 )
             )
