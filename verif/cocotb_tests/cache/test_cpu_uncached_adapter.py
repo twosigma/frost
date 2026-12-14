@@ -49,6 +49,8 @@ class Bench:
             "write_done",
             "write_status",
             "write_inflight",
+            "fatal_error",
+            "fatal_addr",
             "idle",
             "req_valid",
             "req_write",
@@ -90,6 +92,7 @@ class Bench:
             write_addr=0,
             write_size=0,
             write_device=0,
+            write_buffered=0,
             write_data=0,
             write_strb=0,
             req_ready=0,
@@ -227,6 +230,91 @@ async def two_stores_wait_for_real_completion_and_propagate_errors(dut: Any) -> 
     assert s["write_done"] and s["write_status"] == 3
     assert not s["write_inflight"]
     assert (await b.step())["idle"]
+
+
+@cocotb.test()
+async def full_queue_write_turnover(dut: Any) -> None:
+    """Replace W0 with W2 as W1 takes the port, then attribute W1's reply."""
+    for ready in (0, 1):
+        for buffered in (0, 1):
+            for status in (0, 2, 3):
+                await _write_turnover(dut, ready, buffered, status)
+
+
+async def _write_turnover(dut: Any, ready: int, buffered: int, status: int) -> None:
+    b = Bench(dut)
+    await b.reset()
+    # Address, size, AxCACHE, data, byte strobes within the CPU dword.
+    w0 = (0x4000_0000, 2, 0, 0x1234_5678, 0x0F)
+    w1 = (0x10008, 3, 2, 0xA1B2_C3D4_E5F6_0718, 0xFF)
+    w2 = (0x10010, 1, 2, 0x9ABC, 0x03)
+
+    async def edge(
+        request: tuple[int, ...] | None = None,
+        *,
+        push: tuple[int, ...] | None = None,
+        done: int | None = None,
+        fatal: bool = False,
+        **inputs: int,
+    ) -> dict[str, int]:
+        if push is not None:
+            addr, size, cache, data, strb = push
+            inputs.update(
+                write_addr=addr,
+                write_size=size,
+                write_device=int(cache == 0),
+                write_data=data,
+                write_strb=strb,
+            )
+        s = await b.step(write_enable=int(push is not None), **inputs)
+        if push is not None:
+            assert s["write_ready"]
+        assert s["req_valid"] == (request is not None)
+        if request is not None:
+            addr, size, cache, data, strb = request
+            assert s["req_write"]
+            assert (s["req_addr"], s["req_size"], s["req_cache"]) == (addr, size, cache)
+            assert s["req_wstrb"] == strb << (addr & 63)
+            assert (s["req_wdata"] >> (8 * (addr & 63))) & ((1 << 64) - 1) == data
+        assert s["write_done"] == (done is not None)
+        if done is not None:
+            assert s["write_status"] == done
+        assert s["fatal_error"] == fatal
+        if fatal:
+            assert s["fatal_addr"] == w1[0]
+            assert not s["write_ready"] and not s["read_ready"]
+        return s
+
+    await edge(push=w0, write_buffered=0)
+    await edge(w0, push=w1, write_buffered=buffered)
+    assert not (await edge(w0, req_ready=1))["write_ready"]
+    assert not (await edge(req_ready=ready))["write_ready"]
+
+    # W0 is still counted until this edge. Only its OKAY frees room for W2.
+    s = await edge(w1, push=w2, write_buffered=0, resp_valid=1, resp_status=0)
+    assert s["write_inflight"] and dut.i_write_enable.value and dut.i_resp_valid.value
+    assert int(dut.i_req_ready.value) == ready
+    s = await edge(None if ready else w1, done=0, resp_valid=0)
+    assert not s["write_ready"]
+    if not ready:
+        assert not (await edge(w1))["write_ready"]
+        assert not (await edge(w1, req_ready=1))["write_ready"]
+    assert not (await edge(req_ready=0))["write_ready"]
+
+    # An error cannot turn over the request on the response edge.
+    s = await edge(None if status else w2, resp_valid=1, resp_status=status)
+    assert s["write_ready"] == (not (buffered and status))
+    if buffered and status:
+        for _ in range(12):
+            await edge(fatal=True, resp_valid=0, req_ready=1)
+        await b.reset()
+    else:
+        await edge(w2, done=status, resp_valid=0, req_ready=1)
+        await edge()
+        await edge(resp_valid=1, resp_status=0)
+        await edge(done=0, resp_valid=0)
+    s = await edge()
+    assert s["idle"] and s["write_ready"] and not s["write_inflight"]
 
 
 @cocotb.test()
