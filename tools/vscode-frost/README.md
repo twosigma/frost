@@ -9,6 +9,10 @@ It needs official VS Code 1.106 or newer, a trusted FROST workspace, the
 Microsoft C/C++ extension, and native Vivado, OpenOCD, Python, and RISC-V GDB
 on the FPGA host.
 
+Regular CI runs `npm ci` and `npm test` alongside the Linux serial bridge
+tests. Run the bridge checks from the repository root with
+`./scripts/frost.py run python3 tests/ci_required.py bridge`.
+
 ## Build and install locally
 
 From the repository root, build with the pinned Docker image and install:

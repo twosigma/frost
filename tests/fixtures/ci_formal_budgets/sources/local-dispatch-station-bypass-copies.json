@@ -1,0 +1,5 @@
+{
+  "local-dispatch-station-bypass-copies": {
+    "description": "Successful pinned-container formal runner invocation on 2026-12-13, including startup, elaboration, proof and artifact checks. The budget uses the slower of two successful invocations."
+  }
+}
