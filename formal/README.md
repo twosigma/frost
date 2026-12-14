@@ -2356,7 +2356,8 @@ satisfying the assumptions and all 190 assertions together. The runner
 requires that witness to accept the satisfiability check. All three tasks run
 in Vector 1d. The pinned-image runner measured 20.225 seconds for PDR, 227.989
 seconds for BMC and 43.609 seconds for the witness, totaling 291.823 seconds
-with model preparation and artifact validation.
+with model preparation and artifact validation. A repeat witness check took
+76.124 seconds, so the shard plans 324.338 seconds of task time plus setup.
 
 | Target | Checks |
 | --- | --- |
