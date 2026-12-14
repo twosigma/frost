@@ -26,7 +26,8 @@ on:
     branches: [main]
     types: [labeled]
   # A manual run can collect toggles, replay a vector slice, run the complete
-  # vector campaign or run regular CI with optional fresh proofs and MSI faults.
+  # vector campaign or run regular CI with optional fresh proofs, MSI faults
+  # and the intermediate DDR aperture sweep.
   workflow_dispatch:
     inputs:
       reprove:
@@ -35,6 +36,10 @@ on:
         default: false
       aplic_msi_mutations:
         description: Check five isolated APLIC MSI faults alongside regular CI
+        type: boolean
+        default: false
+      pa_width_sweep:
+        description: Check CPU access, Sv39 fetch, DMA and NIC at 2, 4, 8, 16 and 32 GiB alongside regular CI
         type: boolean
         default: false
       toggle_coverage:
@@ -66,7 +71,7 @@ permissions:
 # label other than run-ci starts a run in a group of its own, so it does not
 # cancel the pull request's run. Each manual vector replay or complete
 # campaign has its own group so it can finish alongside a main run. Toggle
-# coverage runs have a separate group per ref.
+# coverage and manual aperture sweeps have separate groups per ref.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
@@ -75,7 +80,10 @@ concurrency:
     github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && '-toggle' || '' }}${{
     github.event_name == 'workflow_dispatch' && !inputs.toggle_coverage &&
     (inputs.campaign == 'complete' || inputs.slice != '')
-    && format('-rvv-{0}', github.run_id) || '' }}
+    && format('-rvv-{0}', github.run_id) || '' }}${{
+    github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep &&
+    !inputs.toggle_coverage && inputs.campaign != 'complete' && inputs.slice == ''
+    && '-pa-sweep' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -201,6 +209,7 @@ jobs:
       formal_rosters: ${{ steps.formal.outputs.rosters }}
       verilator_matrix: ${{ steps.verilator.outputs.matrix }}
       rvv_matrix: ${{ steps.rvv.outputs.matrix }}
+      pa_width_matrix: ${{ steps.models.outputs.pa_width_matrix }}
       sim_matrix: ${{ steps.models.outputs.sim_matrix }}
       sim_consumers: ${{ steps.models.outputs.sim_consumers }}
     steps:
@@ -272,6 +281,7 @@ jobs:
         env:
           FULL: ${{ needs.gate.outputs.full || 'false' }}
           TOGGLE: ${{ github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && 'true' || 'false' }}
+          PA_WIDTH_SWEEP: ${{ github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep && needs.gate.outputs.full == 'true' }}
           EVENT: ${{ github.event_name }}
           VECTORS: ${{ steps.rvv.outputs.matrix }}
           FROST_SKIP_SUBMODULE_INIT: "1"
@@ -279,7 +289,8 @@ jobs:
           docker load --input /tmp/frost-dev.tar
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_sim_plan.py --full "$FULL" --toggle "$TOGGLE" \
-              --event "$EVENT" --vectors "$VECTORS" > sim-plan.txt
+              --event "$EVENT" --vectors "$VECTORS" \
+              --pa-width-sweep "$PA_WIDTH_SWEEP" > sim-plan.txt
           cat sim-plan.txt >> "$GITHUB_OUTPUT"
 
       - name: Compute expected formal selections from the budget inventory
@@ -564,7 +575,8 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Exercise configured DDR apertures at their software-visible edges.
+  # Regular CI runs the boundary rows. Manual aperture sweeps add two shards
+  # per intermediate capacity, each pairing a CPU check with an I/O check.
   test-pa-width:
     name: Physical address aperture (${{ matrix.capacity_gib }} GiB / ${{ matrix.shard.name }})
     permissions:
@@ -573,43 +585,11 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
+    timeout-minutes: ${{ matrix.shard.timeout_minutes || 360 }}
     strategy:
       fail-fast: false
-      matrix:
-        capacity_gib: [1, 64, 128]
-        shard:
-          # A shard's coverage field lists the capacities at which it collects
-          # coverage (tests/README.md#coverage).
-          - name: Bare access
-            programs: pa_width_test pma_fault_test
-            coverage: [1]
-          - name: Translation and fetch
-            programs: pa_vm_fetch_test vm_test itlb_test
-            coverage: []
-          - name: DMA
-            programs: pa_dma_test dma_torture
-            coverage: [128]
-          - name: NIC
-            programs: pa_nic_mmio_test pa_nic_packet_test nic_loopback
-            coverage: [128]
-        include:
-          - capacity_gib: 1
-            shard:
-              name: Unit boundaries
-              coverage: [1]
-              tests: >-
-                line_port_axi_bridge_1g data_mem_request_router_1g dmmu_1g immu_1g
-                tomasulo_wrapper_1g frost_cache frost_cache_dma dma_test_engine_wide_1g
-          - capacity_gib: 64
-            shard:
-              name: Unit boundaries
-              coverage: []
-              tests: line_port_axi_bridge_wide frost_cache_wide_addr dma_test_engine_wide_64g
-          - capacity_gib: 128
-            shard:
-              name: Unit boundaries
-              coverage: []
-              tests: line_port_axi_bridge_128g dma_test_engine_wide_128g
+      max-parallel: ${{ github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep && 2 || 15 }}
+      matrix: ${{ fromJSON(needs.build-docker.outputs.pa_width_matrix) }}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:
@@ -643,9 +623,9 @@ jobs:
 
       - name: Run aperture checks
         env:
-          PA_CAPACITY_GIB: ${{ matrix.capacity_gib }}
-          PA_PROGRAMS: ${{ matrix.shard.programs }}
-          PA_TESTS: ${{ matrix.shard.tests }}
+          PA_TESTS: ${{ join(matrix.tests, ' ') }}
+          PA_WORKERS: ${{ matrix.shard.workers || 4 }}
+          FROST_COCOTB_MEM_CONFIG: bram
           # Cover the hardware reset sweep with the job's randomized start.
           SIM_FAST_MAINT: ${{ matrix.capacity_gib == 1 && matrix.shard.name == 'Bare access' && '0' || '1' }}
           FROST_COVERAGE: ${{ contains(matrix.shard.coverage, matrix.capacity_gib) && '1' || '0' }}
@@ -655,19 +635,9 @@ jobs:
           FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
           FROST_RANDOM_START_SEED: ${{ matrix.shard.name != 'Unit boundaries' && format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) || '' }}
         run: |
-          tests="$PA_TESTS"
-          for program in $PA_PROGRAMS; do
-            case "${program}_${PA_CAPACITY_GIB}g" in
-              # At the default 1 GiB aperture these are the programs that the
-              # Real Programs jobs already run.
-              pma_fault_test_1g|vm_test_1g|nic_loopback_1g) continue ;;
-            esac
-            tests="$tests ${program}_${PA_CAPACITY_GIB}g"
-          done
-          # Run independent aperture checks concurrently across the runner's cores;
-          # shared and job-local simulator builds are reused across workers.
+          read -r -a tests <<< "$PA_TESTS"
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/ci_parallel.py cocotb-names --workers 4 -- $tests
+            python3 tests/ci_parallel.py cocotb-names --workers "$PA_WORKERS" -- "${tests[@]}"
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}

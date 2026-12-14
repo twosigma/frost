@@ -3807,15 +3807,43 @@ The `bridge` job requires every collected Linux serial test to pass. It also
 requires a nonempty Node suite with zero failures, skips, cancellations or TODOs.
 
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
-key, including local performance experiments, intermediate apertures,
-additional widths and debug configurations. It audits slow and Cocotb
-pytest discovery against these jobs and standalone runners. Three developer
-checks stay local. `test_rtl_sample` exercises a small subset of the generated
-vector campaign. `test_home_lookup_calibration` checks lookup latency and
-initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
+key, including local performance experiments, intermediate aperture cases
+outside the manual sweep, additional widths and debug configurations. It
+audits slow and Cocotb pytest discovery against these jobs and standalone
+runners. Three developer checks stay local. `test_rtl_sample` exercises a small
+subset of the generated vector campaign. `test_home_lookup_calibration` checks
+lookup latency and initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
 to select the current revision. `test_native_exactness_and_checkpoints`
 requires a separate savable build and an extra live CoreMark run. The native
 CI job checks the portable runner with `--ci`.
+
+The Physical address aperture jobs in regular CI exercise 1, 64 and
+128 GiB. Enable `pa_width_sweep` when dispatching regular CI to add ten
+45-minute shards, two at each of 2, 4, 8, 16 and 32 GiB. The aperture matrix
+runs two jobs at a time in that mode. One shard pairs bare CPU access with
+DMA and the other pairs Sv39 fetch with NIC register MMIO. Within each shard,
+two named programs run serially with BRAM firmware and require a fresh passing
+`test_real_program` result each. The two shards at a given capacity use one
+shared sparse DDR model. Firmware and the model use the same aperture exponent.
+
+The bare program checks data and atomics in the final cache line, a distinct
+low DDR word, and a load access fault with the full address at the exclusive
+end. The Sv39 program uses one virtual address with two physical mappings and
+requires distinct markers from the low page and the final physical page. The
+DMA program checks every word in the last cache line and verifies rejection at
+the exclusive end and at an invalid address that aliases a low address. The
+NIC program checks both halves of the RX and TX ring bases, verifies rejection
+of out-of-width writes, and changes RX while checking that TX retains its base.
+
+For 2 GiB starting at `0x80000000`, the exclusive end is `0x100000000`.
+Use the exact registry keys to run the 2 GiB cases locally.
+
+```bash
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb pa_width_test_2g
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb pa_vm_fetch_test_2g
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb pa_dma_test_2g
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb pa_nic_mmio_test_2g
+```
 
 The initramfs integration test
 `test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs` stays local
@@ -3828,7 +3856,7 @@ initramfs validation logic with fixtures.
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by the duration of the job in a hosted run ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
-| Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
+| Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`). The manual `pa_width_sweep` adds the four directed programs at five intermediate capacities. Generic synthesis covers 128 GiB, and the Yosys jobs cover the 1 GiB default. |
 | Architecture compliance | BRAM and DDR, in groups of extensions ordered longest-first, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | All 20 source and golden signature pairs in BRAM, DDR, and paged DDR |

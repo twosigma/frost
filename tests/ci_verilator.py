@@ -46,6 +46,82 @@ UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
 
 
+# Keep the ordinary aperture rows in coverage-artifact index order. The manual
+# sweep appends disjoint program rows with no coverage collection.
+PA_BOUNDARY_PROGRAMS: tuple[tuple[str, str, list[int]], ...] = (
+    ("Bare access", "pa_width_test pma_fault_test", [1]),
+    ("Translation and fetch", "pa_vm_fetch_test vm_test itlb_test", []),
+    ("DMA", "pa_dma_test dma_torture", [128]),
+    ("NIC", "pa_nic_mmio_test pa_nic_packet_test nic_loopback", [128]),
+)
+PA_BOUNDARY_UNITS: tuple[tuple[int, str, list[int]], ...] = (
+    (
+        1,
+        "line_port_axi_bridge_1g data_mem_request_router_1g dmmu_1g immu_1g "
+        "tomasulo_wrapper_1g frost_cache frost_cache_dma dma_test_engine_wide_1g",
+        [1],
+    ),
+    (
+        64,
+        "line_port_axi_bridge_wide frost_cache_wide_addr dma_test_engine_wide_64g",
+        [],
+    ),
+    (128, "line_port_axi_bridge_128g dma_test_engine_wide_128g", []),
+)
+PA_SWEEP_PROGRAMS = (
+    # Pair each longer CPU or fetch check with an address-port check. Both
+    # shards at a given capacity can use the same sparse DDR model.
+    ("Bare access and DMA", ("pa_width_test", "pa_dma_test")),
+    ("Translated fetch and NIC", ("pa_vm_fetch_test", "pa_nic_mmio_test")),
+)
+
+
+def aperture_matrix(*, sweep: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """Select exact registry names for each physical address aperture job."""
+    boundary_programs = [
+        {
+            "capacity_gib": capacity,
+            "shard": {"name": name, "coverage": coverage},
+            "tests": [
+                f"{program}_{capacity}g"
+                for program in programs.split()
+                # These default-aperture programs already run in test-verilator.
+                if capacity != 1
+                or program not in ("pma_fault_test", "vm_test", "nic_loopback")
+            ],
+        }
+        for capacity in (1, 64, 128)
+        for name, programs, coverage in PA_BOUNDARY_PROGRAMS
+    ]
+    boundary_units = [
+        {
+            "capacity_gib": capacity,
+            "shard": {"name": "Unit boundaries", "coverage": coverage},
+            "tests": tests.split(),
+        }
+        for capacity, tests, coverage in PA_BOUNDARY_UNITS
+    ]
+    sweep_rows = (
+        [
+            {
+                "capacity_gib": capacity,
+                "shard": {
+                    "name": name,
+                    "coverage": [],
+                    "timeout_minutes": 45,
+                    "workers": 1,
+                },
+                "tests": [f"{program}_{capacity}g" for program in programs],
+            }
+            for capacity in (2, 4, 8, 16, 32)
+            for name, programs in PA_SWEEP_PROGRAMS
+        ]
+        if sweep
+        else []
+    )
+    return {"include": boundary_programs + boundary_units + sweep_rows}
+
+
 # Shards on the two memory axes use the shared RTL defaults. The include
 # entries select a single axis for fixed-layout programs and unit benches.
 VERILATOR_MATRIX: dict[str, Any] = {

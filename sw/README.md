@@ -433,11 +433,11 @@ can be debugged and where each one first stops.
 | `ns16550_test/` | The 16550 UART registers: Linux 8250 initialization, register file, LSR.THRE and LSR.TEMT around a write, and transmit |
 | `odd_halfword_pred_test/` | Pinned-alignment odd-halfword 32-bit loop branches and `jal ra` calls predicted by slot 1, even jumps to 32-bit odd targets, cache-line- and Sv39-page-spanning calls (with the second page unmapped for an `xtval = P + 2` fault and RAS check, then mapped and retried), and overlapping 32-bit instructions across odd BTB entries |
 | `opensbi_smoke/` | OpenSBI boots a bare S-mode payload that tests SBI calls, SRST presence with shutdown unsupported, APLIC delegation and supervisor interrupt delivery; scalar VCU118 device tree, fixed layout, ignores `MEM_CONFIG` |
-| `pa_dma_test/` | Full-top 64-bit MMIO and coherent DMA to high DDR using the sparse wide-DDR simulation model (`FROST_WIDE_DDR_TEST`) |
-| `pa_nic_mmio_test/` | Wide NIC register MMIO ABI publication through the full FROST top |
+| `pa_dma_test/` | Full-top 64-bit MMIO and coherent DMA to high DDR using `FROST_WIDE_DDR_TEST`. Checks rejection of the exclusive end and an out-of-width alias, and checks all words in the final cache line at 2 through 32 GiB. |
+| `pa_nic_mmio_test/` | Full-top wide NIC ring-base MMIO readback. At 2 through 32 GiB, checks rejection of out-of-width writes and updates the RX base with the TX base held fixed. |
 | `pa_nic_packet_test/` | Full-top high-DDR NIC descriptors, coherent NIC DMA, and MAC loopback using `FROST_WIDE_DDR_TEST` |
-| `pa_vm_fetch_test/` | Sv39 4 KiB instruction fetch backed by the final physical DDR page under `FROST_WIDE_DDR_TEST` |
-| `pa_width_test/` | CPU data-path access checks across configured DDR apertures from 1 GiB to 128 GiB (`FROST_DDR_CAPACITY_LOG2_BYTES`) |
+| `pa_vm_fetch_test/` | Sv39 4 KiB instruction fetch with distinct results from the low and final physical DDR pages under `FROST_WIDE_DDR_TEST` |
+| `pa_width_test/` | Bare CPU data, atomics and fetch across 1 GiB to 128 GiB DDR apertures. The intermediate CI sweep also requires a load access fault at the first excluded address (`FROST_PA_CHECK_BOUNDARY`). |
 | `packet_parser/` | FIX message parser demo fed through the MMIO FIFOs; reports parse time in cycles |
 | `pause_test/` | `pause` (`0x0100000F`) retires without draining committed stores, while `fence r,0` and the other FENCE encodings next to it wait for the drain |
 | `pde_return_hazard/` | A return value computed from `s1` just before the epilogue restores `s1` (Linux `pde_subdir_find` shape) |
