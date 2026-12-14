@@ -201,6 +201,11 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_native_sim.py::test_native_exactness_and_checkpoints",
         # Developer smoke subset of the generated vector campaign.
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
+        # One-hart QEMU guests boot from a locally built Buildroot image.
+        "tests/test_linux_stress.py::test_stress_counter_window",
+        "tests/test_linux_stress.py::test_stress_counters_exec",
+        "tests/test_linux_stress.py::test_unavailable_counters",
+        "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 

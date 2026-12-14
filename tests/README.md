@@ -3732,11 +3732,13 @@ suite with zero failures, skips, cancellations or TODOs.
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
 key, including local performance experiments, intermediate apertures,
 additional widths and debug configurations. It audits slow and Cocotb
-pytest discovery against these jobs and standalone runners. Two slow
+pytest discovery against these jobs and standalone runners. Some slow
 developer checks stay local. `test_rtl_sample` exercises a small subset
 of the generated vector campaign. `test_native_exactness_and_checkpoints`
 requires a separate savable build and an extra live CoreMark run. The
-native CI job checks the portable runner with `--ci`.
+native CI job checks the portable runner with `--ci`. The
+[Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
+a locally built Buildroot image to check perf counters and vector context.
 
 The initramfs integration test
 `test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs` stays local
