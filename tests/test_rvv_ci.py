@@ -632,6 +632,30 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
         ("workflow_dispatch", {"slice": "19"}, (), VECTOR_JOBS),
         ("workflow_dispatch", {}, (), REGULAR_CI),
         ("workflow_dispatch", {"reprove": True}, (), REGULAR_CI),
+        (
+            "workflow_dispatch",
+            {"aplic_msi_mutations": True},
+            (),
+            REGULAR_CI | {"test-aplic-msi-mutations"},
+        ),
+        (
+            "workflow_dispatch",
+            {"aplic_msi_mutations": True, "slice": "0"},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"aplic_msi_mutations": True, "campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"aplic_msi_mutations": True, "toggle_coverage": True},
+            (),
+            TOGGLE_JOBS,
+        ),
         ("workflow_dispatch", {"toggle_coverage": False}, (), REGULAR_CI),
         ("workflow_dispatch", {"toggle_coverage": True}, (), TOGGLE_JOBS),
         (
@@ -663,7 +687,7 @@ def test_ci_job_scope(
     """Check which jobs the selector, guards and dependencies enable."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
-    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS
+    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS | {"test-aplic-msi-mutations"}
     if expected == REGULAR_CI and event in ("push", "pull_request"):
         expected = RECURRING_CI
         if event == "push":

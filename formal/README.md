@@ -1441,6 +1441,20 @@ conjunction measurements are context and are not borrowed for successor groups.
 | `bmc_probe_kept_other_flow` | 1,571.843 |
 | `bmc_probe_kept_other_value` | 6,126.652 |
 
+At depth 80, `coherence_store_boundary:cover_edges_same_combined` keeps
+the three load-staging covers for capture, acknowledgement and drain.
+Three additional covers require a merge. After reset, store tags 0 and 1
+write the same eight bytes at `0x80000000` on consecutive cycles. The
+first store allocates a record containing eight `0x11` bytes. The second
+must combine into that live slot, keep its tag and mask, raise its
+contributor count from one to two and replace all eight bytes with `0x22`.
+The monitor follows the sole record through its pop. The three covers
+stage load tag 2 at the second store's capture, its acknowledgement and
+the first empty cycle, respectively. Each requires the load to return
+`0x2222222222222222` without an exception after drain. The delayed
+`cover_edges_same` and different-sector `cover_edges_other` each retain
+four covers, including promotion from two records to one.
+
 The four-record `coherence_store_boundary` BMC checks frames 0–113 with
 the L1D hit path. `bmc_four_control` checks the 22 control assertions with
 all four choices of `WATCHED_STORE`. The ten value tasks each check

@@ -641,6 +641,7 @@ def test_ready_recovery(tmp_path: Path, port: int, wide: bool, bounce: bool) -> 
     Start with the first NAPI poll requested by open. Only real LINK changes
     request another poll. Time advances by dispatching pending work, so a
     missing retry leaves the direction disabled even after READY returns.
+    Ring recovery stays silent while carrier is down.
     """
     source = DRIVER_SOURCE.read_text()
     registers = "\n".join(
@@ -680,7 +681,8 @@ typedef u32 __le32;
 #define net_ratelimit() true
 #define netdev_info(dev, fmt, rx, tx, count) do { \
     reported = (!!*(rx) * NET10G_CTRL_RX_EN) | (!!*(tx) * NET10G_CTRL_TX_EN); \
-    assert((count) == ++logs); \
+    assert((count) == (dev)->priv->reenables); \
+    logs++; \
 } while (0)
 #define msecs_to_jiffies(ms) (ms)
 #define mod_timer(...) assert(0)
@@ -895,6 +897,7 @@ int main(void)
     replay = false;
     tick();
     assert(ctrl == (both | NET10G_CTRL_PROMISC) && dev.reenables == 4 && logs == 4);
+    assert(reported == rx);
     for (int i = 0; i < 2; i++) {
         transfer(&rings[i], BIT(i));
         assert(rings[i].head == 1);
@@ -904,11 +907,21 @@ int main(void)
     tick();
     assert(writes == previous && carrier_calls == (BOUNCE ? 5 : 1));
 
+    /* RX replay finishes while carrier stays down. */
+    ctrl &= ~rx;
+    replay = true;
+    carrier(0);
+    assert(ctrl == (tx | NET10G_CTRL_PROMISC) && dev.reenables == 4 && logs == 4);
+    replay = false;
+    tick();
+    assert(!ndev.carrier && ctrl == (both | NET10G_CTRL_PROMISC));
+    assert(dev.reenables == 5 && logs == 4);
+
     /* Stop with a retry pending or just leaving the queue. */
     ctrl &= ~rx;
     replay = true;
     tick();
-    assert(dev.enable_work.pending && dev.reenables == 4);
+    assert(dev.enable_work.pending && dev.reenables == 5);
     race = BOUNCE;
     replay = false;
     previous = writes;
