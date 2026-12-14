@@ -255,6 +255,8 @@ module decoded_bundle_queue_tb #(
       .o_bypass_tag_5(),
       .o_bypass_valid_6(),
       .o_bypass_tag_6(),
+      .o_station_bypass_valid(),
+      .o_station_bypass_tag(),
       .o_rs_dispatch(),
       .o_int_rs_dispatch(),
       .o_mul_rs_dispatch(),
