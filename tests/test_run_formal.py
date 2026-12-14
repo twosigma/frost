@@ -834,6 +834,60 @@ class FormalTarget:
 # Each entry maps to an .sby file in the formal/ directory.
 FORMAL_TARGETS = [
     FormalTarget(
+        "coherence_control_cover.sby",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+        tasks=(
+            "coh_atomic_select_cover",
+            "coh_atomic_select_wide_cover",
+            "coh_atomic_pair_cover",
+            "coh_atomic_pair_wide_cover",
+            "coh_c_payload_cover",
+            "coh_c_payload_wide_cover",
+            "coh_arbiter_result_cover",
+            "coh_atomic_guard_cover",
+            "coh_atomic_guard_sources_cover",
+            "coh_read_flags_cover",
+            "coh_read_select_cover",
+            "coh_read_select64_cover",
+            "coh_read_select_xilinx_cover",
+            "coh_read_select64_xilinx_cover",
+            "coh_grant_select2_cover",
+            "coh_grant_select4_cover",
+            "coh_grant_select8_cover",
+            "coh_read_owners1_cover",
+            "coh_read_owners3_cover",
+            "coh_read_owners4_cover",
+            "coh_read_owners8_cover",
+            "coh_miss_credit1_cover",
+            "coh_miss_credit3_cover",
+            "coh_miss_credit4_cover",
+            "coh_miss_credit8_cover",
+        ),
+    ),
+    FormalTarget(
+        "coherence_completion_history.sby",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+        tasks=(
+            "coh_completions_pairs_cover",
+            "coh_completions_fast_partition_cover",
+            "coh_completions_history_plain_cover",
+            "coh_completions_history_pairs_cover",
+            "coh_completions_history_partition_cover",
+            "coh_completions_history_partition2_cover",
+            "coh_completions_history_fast_cover",
+            "coh_completions_history_fast_late_cover",
+            "coh_completions_history_fast_partition_cover",
+        ),
+    ),
+    FormalTarget(
+        "rs_b2b_admission16.sby",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+        tasks=(
+            "prove16",
+            "cover16",
+        ),
+    ),
+    FormalTarget(
         "vec_unit_csr_memory.sby",
         "FP CSR ownership through posted stores, two memory contexts, retirement "
         "and full flush, including the idle-cycle flag publication",
@@ -1668,6 +1722,7 @@ FORMAL_TARGETS = [
             "coh_home_control_partition_fast_d_bmc",
             "coh_home_control_partition_fast_d_cover",
             "coh_home_fill_cover",
+            "coh_home_fill_result_cover",
             "coh_home_cmo_cover",
             "coh_home_cmo_fast_cover",
             "coh_home_wb_prove",
@@ -3627,6 +3682,154 @@ FORMAL_TARGETS = [
 
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
+    (
+        "coh_atomic_select_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_select_wide_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_pair_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_pair_wide_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_c_payload_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_c_payload_wide_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_arbiter_result_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_guard_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_atomic_guard_sources_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_flags_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_select_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_select64_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_select_xilinx_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_select64_xilinx_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_grant_select2_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_grant_select4_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_grant_select8_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_owners1_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_owners3_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_owners4_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_read_owners8_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_miss_credit1_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_miss_credit3_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_miss_credit4_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_miss_credit8_cover",
+        "Coherence helper covers for selector priority, missed credits, release timing, atomic data and arbiter results",
+    ),
+    (
+        "coh_completions_pairs_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_fast_partition_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_plain_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_pairs_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_partition_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_partition2_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_fast_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_fast_late_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_completions_history_fast_partition_cover",
+        "Home completion slot occupancy, simultaneous transitions, fast grants and partition reuse",
+    ),
+    (
+        "coh_home_fill_result_cover",
+        "Concurrent engine and memory-fill results in the composed home",
+    ),
+    (
+        "prove16",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+    ),
+    (
+        "cover16",
+        "Registered admission on the 16-row INT reservation station, including lane 1 and reopening after a stall",
+    ),
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),
     (
