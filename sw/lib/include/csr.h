@@ -31,7 +31,11 @@
  *   - mcycle/minstret: the M-mode aliases, writable from M-mode (the SBI
  *     PMU programs counter start values through them)
  *   - mcountinhibit: CY (bit 0) and IR (bit 2) stop cycle/instret while set;
- *     TM reads 0 and the HPM bits are WARL-0
+ *     TM reads 0 and bits 3-10 inhibit the corresponding HPM counters
+ *
+ * CSR accesses include compiler memory barriers. Register-only work needs
+ * explicit dependencies too. Use rdcycle64_after(result) to close a sample
+ * after computing a value. These helpers do not issue hardware fences.
  *
  * Usage:
  *   uint64_t start = rdcycle64();
@@ -51,7 +55,7 @@
 #define CSR_INSTRET 0xC02
 #define CSR_MCYCLE 0xB00        /* M-mode alias of cycle, writable */
 #define CSR_MINSTRET 0xB02      /* M-mode alias of instret, writable */
-#define CSR_MCOUNTINHIBIT 0x320 /* CY (bit 0) / IR (bit 2) stop cycle / instret */
+#define CSR_MCOUNTINHIBIT 0x320 /* CY, IR and HPM3-10 are writable (0x7fd) */
 
 /* ========================================================================== */
 /* Machine-mode CSR addresses                                                 */
@@ -60,7 +64,7 @@
 #define CSR_MISA 0x301       /* ISA and extensions (read-only) */
 #define CSR_MIE 0x304        /* Machine interrupt enable */
 #define CSR_MTVEC 0x305      /* Machine trap vector base */
-#define CSR_MCOUNTEREN 0x306 /* S/U-mode counter enable (CY/TM/IR; resets to 0x7) */
+#define CSR_MCOUNTEREN 0x306 /* S/U-mode counter enable (CY/TM/IR/HPM3-10, resets to 0x7ff) */
 #define CSR_MSCRATCH 0x340   /* Machine scratch register */
 #define CSR_MEPC 0x341       /* Machine exception program counter */
 #define CSR_MCAUSE 0x342     /* Machine trap cause */
@@ -91,7 +95,7 @@
 #define MSTATUS_FS_INITIAL (1U << 13)
 #define MSTATUS_FS_CLEAN (2U << 13)
 #define MSTATUS_FS_DIRTY (3U << 13)
-/* SD (top bit) mirrors FS==Dirty */
+/* SD (top bit) is set when FS or VS is Dirty. Inspect each field separately. */
 #define MSTATUS_SD (1UL << (__riscv_xlen - 1))
 
 /* ========================================================================== */
@@ -142,7 +146,7 @@
 #define csr_read(csr)                                                                              \
     ({                                                                                             \
         unsigned long __val; /* XLEN-wide (64-bit at lp64) */                                      \
-        __asm__ volatile("csrr %0, " #csr : "=r"(__val) : :);                                      \
+        __asm__ volatile("csrr %0, " #csr : "=r"(__val) : : "memory");                             \
         __val;                                                                                     \
     })
 
@@ -153,7 +157,7 @@
  */
 #define csr_write(csr, val)                                                                        \
     do {                                                                                           \
-        __asm__ volatile("csrw " #csr ", %0" : : "r"(val) :);                                      \
+        __asm__ volatile("csrw " #csr ", %0" : : "r"((unsigned long) (val)) : "memory");           \
     } while (0)
 
 /**
@@ -161,7 +165,7 @@
  */
 #define csr_set(csr, val)                                                                          \
     do {                                                                                           \
-        __asm__ volatile("csrs " #csr ", %0" : : "r"(val) :);                                      \
+        __asm__ volatile("csrs " #csr ", %0" : : "r"((unsigned long) (val)) : "memory");           \
     } while (0)
 
 /**
@@ -169,7 +173,7 @@
  */
 #define csr_clear(csr, val)                                                                        \
     do {                                                                                           \
-        __asm__ volatile("csrc " #csr ", %0" : : "r"(val) :);                                      \
+        __asm__ volatile("csrc " #csr ", %0" : : "r"((unsigned long) (val)) : "memory");           \
     } while (0)
 
 /**
@@ -178,7 +182,7 @@
 #define csr_swap(csr, val)                                                                         \
     ({                                                                                             \
         unsigned long __val = (val);                                                               \
-        __asm__ volatile("csrrw %0, " #csr ", %1" : "=r"(__val) : "r"(__val) :);                   \
+        __asm__ volatile("csrrw %0, " #csr ", %1" : "=r"(__val) : "r"(__val) : "memory");          \
         __val;                                                                                     \
     })
 
@@ -188,7 +192,7 @@
 #define csr_read_imm(csr_num)                                                                      \
     ({                                                                                             \
         unsigned long __val;                                                                       \
-        __asm__ volatile("csrr %0, %1" : "=r"(__val) : "i"(csr_num) :);                            \
+        __asm__ volatile("csrr %0, %1" : "=r"(__val) : "i"(csr_num) : "memory");                   \
         __val;                                                                                     \
     })
 
@@ -198,7 +202,7 @@
 #define csr_write_imm(csr_num, val)                                                                \
     do {                                                                                           \
         unsigned long __val = (unsigned long) (val);                                               \
-        __asm__ volatile("csrw %0, %1" : : "i"(csr_num), "r"(__val) :);                            \
+        __asm__ volatile("csrw %0, %1" : : "i"(csr_num), "r"(__val) : "memory");                   \
     } while (0)
 
 /**
@@ -219,6 +223,14 @@ static inline __attribute__((always_inline)) uint32_t rdcycle(void)
 static inline __attribute__((always_inline)) uint64_t rdcycle64(void)
 {
     return csr_read(cycle);
+}
+
+/* Make the closing sample depend on a register result as well as memory. */
+static inline __attribute__((always_inline)) uint64_t rdcycle64_after(uint64_t result)
+{
+    uint64_t cycles;
+    __asm__ volatile("rdcycle %0" : "=r"(cycles) : "r"(result) : "memory");
+    return cycles;
 }
 
 /**

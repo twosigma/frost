@@ -14,13 +14,14 @@
 
 # Setup timing of one stage's database, for asic/orfs.py paths. ORFS's
 # `make run` runs this with FROST_PATHS_STAGE set to the database's name:
-# 3_place, 4_cts, 5_1_grt, or 6_final. The parasitics and clocks match the
-# stage's own report: placement estimates and ideal clocks after placement,
+# 2_floorplan, 3_place, 4_cts, 5_1_grt, or 6_final. The parasitics and clocks
+# match the stage's report. Ideal clocks and no wires at floorplan,
+# placement estimates and ideal clocks after placement,
 # propagated clocks after clock tree synthesis, global routes after global
 # routing, and the extracted SPEF at the end.
 #
 # REPORTS_DIR receives:
-#   <stage>_paths.tsv           the worst path to every constrained endpoint
+#   <stage>_paths.tsv           one path per endpoint per path group
 #   <stage>_register_paths.tsv  the worst path between registers for each
 #                               pair of core clocks and launching edge
 #   <stage>_worst_paths.json    the worst core clock paths, every pin with
@@ -33,12 +34,16 @@
 # startpoint and how many of them are buffers or inverters, and the
 # startpoint and endpoint (a register's instance, or a port). The register
 # table also includes the launch and capture edge times, without latency.
+# Both tables include the full endpoint pin for grouping across path groups.
 
 source $::env(SCRIPTS_DIR)/load.tcl
 
 set frost_stage $::env(FROST_PATHS_STAGE)
 load_design $frost_stage.odb $frost_stage.sdc
 switch -- $frost_stage {
+  2_floorplan {
+    # Standard cells are still unplaced.
+  }
   3_place {
     estimate_parasitics -placement
   }
@@ -55,7 +60,7 @@ switch -- $frost_stage {
     read_spef $::env(RESULTS_DIR)/6_final.spef
   }
   default {
-    error "FROST_PATHS_STAGE must be 3_place, 4_cts, 5_1_grt, or 6_final"
+    error "FROST_PATHS_STAGE must be 2_floorplan, 3_place, 4_cts, 5_1_grt, or 6_final"
   }
 }
 
@@ -86,7 +91,7 @@ proc frost_point { pin } {
 
 proc frost_columns { } {
   return [join {capture launch slack launched arrival required skew cells \
-    buffers startpoint endpoint launch_edge capture_edge} "\t"]
+    buffers startpoint endpoint launch_edge capture_edge endpoint_pin} "\t"]
 }
 
 # OpenSTA's full report includes the cycle offsets for paths between clocks.
@@ -140,7 +145,7 @@ proc frost_row { path_end {edges {- -}} } {
     [frost_ns [$path_end slack]] [frost_ns $launched] [frost_ns $arrival] \
     [frost_ns [$path_end data_required_time]] [frost_ns [$path_end clk_skew]] \
     $cells $buffers [frost_point $start_pin] [frost_point [$path_end pin]] \
-    {*}$edges] "\t"]
+    {*}$edges [get_full_name [$path_end pin]]] "\t"]
 }
 
 set frost_out [open $::env(REPORTS_DIR)/${frost_stage}_paths.tsv w]
@@ -158,37 +163,67 @@ close $frost_out
 # with better slack can limit the frequency if it has only half a cycle.
 # The registers and SRAM inputs capture on rising edges. A clock's I/O copy
 # (constraint.sdc) counts as the clock, and its register as one of the clock's.
-# The search names the launching clocks, since the data memory's macros have
-# a clock pin on each core clock; it skips the paths from ports, which the
-# copies also launch, and the endpoints that the other clock captures.
+# Filter before ranking. Clock objects also launch input paths, which can
+# take every slot, even the only slot of a shared register endpoint.
+# all_registers -clock can return both clock pins of a dual-clock SRAM.
+# Classify the pins themselves, keeping the register on each I/O copy.
 proc frost_master_clock { clock } {
   return [regsub {_io$} $clock {}]
 }
-set frost_out [open $::env(REPORTS_DIR)/${frost_stage}_register_paths.tsv w]
-puts $frost_out [frost_columns]
-foreach launch {core_clk core_clk_div4} {
+
+proc frost_register_paths { channel } {
+  set launches [dict create core_clk {} core_clk_div4 {}]
+  foreach pin [all_registers -clock_pins] {
+    foreach clock [get_property $pin clocks] {
+      set master [frost_master_clock [get_name $clock]]
+      if { [dict exists $launches $master] } {
+        dict lappend launches $master $pin
+      }
+    }
+  }
   foreach capture {core_clk core_clk_div4} {
-    foreach edge {rise fall} {
-      foreach path_end [find_timing_paths -path_delay max \
-        -${edge}_from [get_clocks -quiet [list $launch ${launch}_io]] \
-        -to [all_registers -clock [get_clocks -quiet [list $capture ${capture}_io]] \
-          -data_pins] \
-        -group_path_count 100 -endpoint_path_count 1 -sort_by_slack] {
-        set target [$path_end target_clk]
-        if { $target ne "NULL" && \
-             ![[[[$path_end path] start_path] pin] is_top_level_port] && \
-             [frost_master_clock [get_name $target]] eq $capture } {
-          puts $frost_out [frost_row $path_end [frost_clock_edges $path_end]]
-          break
+    set groups [list $capture ${capture}_io]
+    set data [all_registers -clock [get_clocks $groups] -data_pins]
+    if { ![llength $data] } {
+      error "no register endpoints for $capture"
+    }
+    dict for {launch pins} $launches {
+      if { ![llength $pins] } {
+        error "no register clock pins for $launch"
+      }
+      foreach edge {rise fall} {
+        set paths [find_timing_paths -path_delay max -${edge}_from $pins \
+          -to $data -path_group $groups -group_path_count 1 \
+          -endpoint_path_count 1 -sort_by_slack]
+        if { ![llength $paths] } {
+          puts stderr "No register path from $launch ($edge) to $capture"
+          continue
         }
+        set path_end [lindex $paths 0]
+        set path [$path_end path]
+        set target [$path_end target_clk]
+        if { $target eq "NULL" || [[[$path start_path] pin] is_top_level_port] ||
+             [frost_master_clock [frost_launch_clock $path]] ne $launch ||
+             [frost_master_clock [get_name $target]] ne $capture } {
+          error "unexpected register path for $launch to $capture"
+        }
+        puts $channel [frost_row $path_end [frost_clock_edges $path_end]]
       }
     }
   }
 }
+set frost_out [open $::env(REPORTS_DIR)/${frost_stage}_register_paths.tsv w]
+puts $frost_out [frost_columns]
+frost_register_paths $frost_out
 close $frost_out
 
-report_checks -path_delay max -path_group core_clk -group_path_count 100 \
-  -endpoint_path_count 1 -format json > $::env(REPORTS_DIR)/${frost_stage}_worst_paths.json
+# The count is per group. Merge and truncate before OpenSTA writes JSON.
+set frost_worst [find_timing_paths -path_delay max -path_group {core_clk core_clk_io} \
+  -group_path_count 100 -endpoint_path_count 1 -sort_by_slack]
+set frost_options {-format json}
+sta::parse_report_path_options "report_checks" frost_options full 0
+tee -quiet -file $::env(REPORTS_DIR)/${frost_stage}_worst_paths.json \
+  [list sta::report_path_ends [lrange $frost_worst 0 99]]
 report_checks -path_delay max -group_path_count 5 -endpoint_path_count 1 \
   -fields {fanout capacitance slew} -digits 3 \
   > $::env(REPORTS_DIR)/${frost_stage}_worst_paths.rpt

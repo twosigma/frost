@@ -29,7 +29,7 @@ occupied. It resumes after 16 consecutive cycles without that overlap. Reset sta
 Dispatch allocates ROB, RS, and LQ/SQ entries before issue. Arithmetic results
 reach the CDB through per-unit adapters. Memory operations translate their
 addresses and go through the load and store queues. A non-faulting cached
-store, buffered Normal write-through store, or Zicbom operation (and any
+store, buffered write-through store, or Zicbom operation (and any
 uncached store when `MEM_RESPONSE_ERRORS=0`) marks its ROB entry done directly
 and never uses the CDB; loads, atomics, SC results, precise uncached-store
 completions, and store faults complete through the MEM slot. The diagram shows
@@ -65,24 +65,30 @@ submodules (`branch_recovery/`, `memory_if/`, and others). See the
 
 ### Conservative memory disambiguation
 
-Loads can execute out of order with respect to each other, but a load waits
-until the address of every older store is known. If the newest older store
-that overlaps the load covers all of its bytes and has its data, the SQ
-forwards the data. If that store covers only some of the bytes, has no data
-yet, or is an MMIO store or store-conditional (which never forward), the load
-waits and checks again. With no overlapping older store, the load reads the
-L0 cache or memory. See the
-[store queue](store_queue/README.md#store-to-load-forwarding) for the rules.
+Loads can execute out of order with respect to other loads. With probe
+launch enabled, an eligible cached load can start a memory read while
+checking older stores. The next cycle's verdict keeps the read only if
+the older store addresses are known and neither the SQ nor the write buffer
+reports a conflict. It discards a conflicting read and uses forwarded data
+or checks again. If the SQ reports a match, the SQ result takes precedence.
+Otherwise the youngest buffered match can forward if it is a plain write
+that covers every byte. A partial or disjoint same-dword match, a buffered
+zero of the block or an overlapping store entering the buffer can require
+a retry. See the [store queue](store_queue/README.md#store-to-load-forwarding)
+for the forwarding rules and the
+[load queue](load_queue/README.md#launch-during-the-probe) for the verdict.
 
-Cached stores and optional Normal write-through stores write memory after
-they commit, retaining queue ownership through completion. In `cpu_top`, Device and strict uncached stores
-execute at the ROB head behind the interrupt/debug shield and retire only
-after their AXI B response, allowing precise access faults. An MMIO load
-also issues only at the ROB head, and its device read also waits for committed stores to drain, so no
-device access is speculative. There is no memory-dependence prediction, so
-no load is replayed for a store conflict (loads are replayed only for DMA
-coherence; see the [load queue](load_queue/README.md#dma-coherence)). The
-conservative gate costs some IPC on memory-heavy code.
+Cached stores and buffered write-through stores drain after commit.
+With the post-commit write buffer, the SQ frees a cached plain store or
+cached `cbo.zero` on the buffer's acknowledgement. The buffer drains to
+the L1D separately. Write-through stores keep the SQ entry until the AXI B
+response, including stores through Svpbmt NC and IO mappings of eligible
+low BRAM. Device and other precise uncached stores in `cpu_top`
+execute at the ROB head behind the interrupt and debug shield and retire
+after B, allowing precise access faults. Loads classified as MMIO issue
+at the ROB head. The router waits for the shield and the committed-store
+drain before accepting a read from a physical device or a PBMT=IO
+mapping over memory. NC memory reads retain live acceptance.
 
 ### Two-tier branch recovery
 
@@ -121,7 +127,7 @@ side effects are safe. The LQ and SQ order atomics instead (last row).
 | CSR | Runs its read/update handshake at the head. The value read reaches the register file through a delayed writeback at commit, and the front end holds younger instructions until then, because the CDB carries the CSR's write operand, not the value it reads. Translation CSRs also wait for committed stores to drain. |
 | FENCE / FENCE.I / SFENCE.VMA | Wait for committed stores to drain. FENCE.I and SFENCE.VMA then wait for instruction-copy writes and L1I invalidation, and flush fetch; SFENCE.VMA also invalidates the TLBs and the page-table walker. |
 | xRET | Handshakes with the trap unit and returns to `mepc`, `sepc`, or `dpc`. |
-| AMO / LR / SC | AMO and LR leave the LQ only at the ROB head, once committed SQ work and accepted coherent stores have drained. An SC issues from MEM_RS like a store but resolves only at the ROB head, after the committed stores drain (see the [wrapper](tomasulo_wrapper/README.md)). Atomics have no serializer state. |
+| AMO / LR / SC | LR and AMO issue from the LQ at the ROB head after the committed-store drain and older vector memory operations, including loads. SC issues from MEM_RS like a store and is selected at the head with the committed-store drain empty and the VMT quiet. Atomics use these issue checks directly. See the [wrapper](tomasulo_wrapper/README.md#store-conditional-resolution). |
 
 The ROB marks a CSR instruction as a translation CSR at allocation: any
 `satp` access, or an `mstatus` or `sstatus` access that writes. Like FENCE.I
@@ -141,12 +147,14 @@ it also flushes all TLB entries on an MPRV (or MPP-under-MPRV) change or on a
 TLB entries intact on other `satp` accesses. SUM and MXR are
 applied at lookup, so their changes need only the full flush.
 
-Interrupts are held off until an AMO, MMIO read, or precise uncached store commits: for an AMO from one
-cycle after it reaches the ROB head, which is before its write can launch, and
-for an MMIO read or precise uncached store from before its request is accepted. Once
-an access has touched memory or a device, an interrupt cannot squash it and
-make it run twice. Synchronous exceptions stay enabled, including precise
-AXI response faults; a failed device transaction is never automatically retried. See the [load queue](load_queue/README.md) for the details.
+The trap unit holds off interrupts for an AMO from one cycle after it
+reaches the ROB head. Device reads and precise uncached stores arm the
+interrupt shield before request acceptance. Svpbmt NC and IO reads of low
+BRAM or the DDR alias bypass the caches. IO reads use the shield, so
+interrupts and debug halts wait for an accepted IO load to retire. NC
+memory reads can replay on return. Synchronous exceptions stay enabled,
+so a failed transaction can report a precise access fault. See the
+[load queue](load_queue/README.md) for details.
 
 ### CDB priority and tag reuse
 
@@ -289,11 +297,12 @@ same register.
 
 ### Same-cycle bypasses
 
-When either CDB lane completes the ROB head or head+1, commit uses the
-broadcast in the same cycle instead of waiting for `rob_done` to update, which
-removes a cycle from the common completion path. Exceptions, branches, CSRs,
-fences, WFI, and xRETs do not take this bypass; they retire through the
-serializer, branch-update, or trap paths.
+A matching CDB result can feed retirement in the same cycle. At the ROB
+head the bypass handles ordinary non-exceptional completions. Branches
+and jumps, CSRs, fences, WFI and xRETs use their usual completion paths.
+At head+1 either lane's non-exceptional match feeds done and result data.
+The two-wide hazard gate and slot-2 permission determine whether that
+entry can retire.
 
 The LQ has bypasses of its own. MEM_RS signals its next issue one cycle
 early, so the LQ registers the address-update match in advance and the entry

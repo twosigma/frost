@@ -458,7 +458,9 @@ set nic_pause_capture [get_cells -hierarchical -filter {NAME =~ "*/u_pause_ev_mb
 set_max_delay -datapath_only 3.0 -from $nic_pause_payload -to $nic_pause_capture
 
 # Bound single-bit status, reset-handshake, and PHY-control crossings to the
-# first cdc_sync stage, from each launch clock. RXRESETDONE uses RX USRCLK2;
+# first cdc_sync stage, from each launch clock. This includes the 10G
+# startup_request (TX to RX), startup_reply and fault_sync (RX to TX).
+# RXRESETDONE uses RX USRCLK2;
 # PLL lock and power good have no launch clock. No bus-skew bound is needed.
 # CPU boundary synchronizers use cpu_clock_boundary.tcl.
 set nic_sync_d [get_pins -hierarchical -filter {NAME =~ "*/stage_q_reg[0]*/D" &&

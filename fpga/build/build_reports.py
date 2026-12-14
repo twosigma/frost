@@ -1,0 +1,193 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Shared whole-design timing and completed utilization report checks."""
+
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+from typing import TypedDict
+
+X3_NETLIST_CONFIG_NAME = "netlist_config.json"
+X3_BASE_CLOCK = 322265625
+
+# Report prefix in the main work directory.
+STEP_REPORT_PREFIX = {
+    "synth": "post_synth",
+    "opt": "post_opt",
+    "place": "post_place",
+    "post_place_physopt": "post_place_physopt",
+    "route": "post_route",
+    "post_route_physopt": "post_route_physopt",
+    "second_route": "post_second_route",
+    "post_second_route_physopt": "final",
+}
+
+
+class TimingSummary(TypedDict, total=False):
+    """Parsed setup, hold and pulse-width fields from a Vivado timing report."""
+
+    wns_ns: float
+    tns_ns: float
+    failing_endpoints: int
+    total_endpoints: int
+    whs_ns: float
+    ths_ns: float
+    hold_failing: int
+    hold_total: int
+    wpws_ns: float
+    tpws_ns: float
+    pulse_failing: int
+    pulse_total: int
+
+
+def parse_timing(report: str) -> TimingSummary:
+    """Parse one design row, excluding per-clock tables and nonfinite fields."""
+    header = re.search(
+        r"(?m)^[ \t]*WNS\(ns\)[ \t]+TNS\(ns\)[^\n]*\n[ \t-]+\n[ \t]*([^\n]+)", report
+    )
+    if not header:
+        return {}
+    fields = header[1].split()
+    if len(fields) not in (8, 12):
+        return {}
+    groups = []
+    for index in range(0, len(fields), 4):
+        worst, total, failures, endpoints = fields[index : index + 4]
+        if (
+            not all(
+                re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", n) and math.isfinite(float(n))
+                for n in (worst, total)
+            )
+            or not all(re.fullmatch(r"[0-9]{1,12}", n) for n in (failures, endpoints))
+            or not 0 <= int(failures) <= int(endpoints)
+            or not int(endpoints)
+        ):
+            return {}
+        groups.append((float(worst), float(total), int(failures), int(endpoints)))
+    result: TimingSummary = {}
+    (
+        result["wns_ns"],
+        result["tns_ns"],
+        result["failing_endpoints"],
+        result["total_endpoints"],
+    ) = groups[0]
+    result["whs_ns"], result["ths_ns"], result["hold_failing"], result["hold_total"] = (
+        groups[1]
+    )
+    # Earlier reports with no pulse-width columns are informational only.
+    if len(groups) == 3:
+        (
+            result["wpws_ns"],
+            result["tpws_ns"],
+            result["pulse_failing"],
+            result["pulse_total"],
+        ) = groups[2]
+    return result
+
+
+def timing_group_passes(
+    wns: float | None, tns: float | None, failing_endpoints: int | None
+) -> bool:
+    """Require zero failed endpoints as well as nonnegative worst and total margins."""
+    return (
+        wns is not None
+        and wns >= 0
+        and tns is not None
+        and tns >= 0
+        and failing_endpoints == 0
+    )
+
+
+def timing_met(summary: TimingSummary) -> bool:
+    """All three sets of endpoints must be present and clean."""
+    return (
+        summary.get("total_endpoints", 0) > 0
+        and timing_group_passes(
+            summary.get("wns_ns"),
+            summary.get("tns_ns"),
+            summary.get("failing_endpoints"),
+        )
+        and summary.get("hold_total", 0) > 0
+        and timing_group_passes(
+            summary.get("whs_ns"), summary.get("ths_ns"), summary.get("hold_failing")
+        )
+        and summary.get("pulse_total", 0) > 0
+        and timing_group_passes(
+            summary.get("wpws_ns"), summary.get("tpws_ns"), summary.get("pulse_failing")
+        )
+    )
+
+
+def is_reference_x3_netlist(main_work: Path) -> bool:
+    """Return whether the options recorded at synthesis describe a full-rate X3 build.
+
+    Resumed runs rely on this record rather than on their own default options.
+    """
+    try:
+        config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(config, dict)
+        and config.get("schema") == "x3_netlist_config_v5"
+        and config.get("cpu_base_clock_hz") == X3_BASE_CLOCK
+        and config.get("cpu_clock_div") == 1
+        and config.get("ddr_capacity_log2_bytes") == 30
+        and config.get("normal_fetch_lines", 256) == 256
+    )
+
+
+def report_identity(work: Path, board: str, stage: str) -> dict[str, str]:
+    """Tie the selected reports to the exact producing checkpoint and configuration."""
+    if stage not in STEP_REPORT_PREFIX.values():
+        raise ValueError("Unknown report stage")
+    record = {"board": board, "stage": stage}
+    for name in (
+        X3_NETLIST_CONFIG_NAME,
+        f"{stage}.dcp",
+        f"{stage}_util.rpt",
+        f"{stage}_timing.rpt",
+    ):
+        with (work / name).open("rb") as handle:
+            record[name] = hashlib.file_digest(handle, "sha256").hexdigest()
+    return record
+
+
+def record_reports(work: Path, board: str, stage: str) -> None:
+    """Publish only after completing and qualifying the stage."""
+    if board == "x3":
+        data = report_identity(work, board, stage)
+        (work / "completed_reports.json").write_text(json.dumps(data, indent=2) + "\n")
+
+
+def completed_report_stage(work: Path, board: str, requested: str | None) -> str | None:
+    """Ignore stray later files, stale records and non-reference configurations."""
+    if board != "x3" or not is_reference_x3_netlist(work):
+        return None
+    try:
+        data = json.loads((work / "completed_reports.json").read_text())
+        if not isinstance(data, dict) or not isinstance(
+            stage := data.get("stage"), str
+        ):
+            return None
+        if requested is not None and requested != stage:
+            return None
+        if data == report_identity(work, board, stage):
+            return stage
+    except (OSError, ValueError) as error:
+        print(f"Warning: Selected reports could not be verified: {error}")
+    return None

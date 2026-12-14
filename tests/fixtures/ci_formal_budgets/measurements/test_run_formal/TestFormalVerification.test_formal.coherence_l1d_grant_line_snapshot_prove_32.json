@@ -3,6 +3,20 @@
     "seconds": 1870,
     "source": "local-grant-line-32-borrowed-store-flags",
     "memory_peak_bytes": 746028237,
-    "memory_source": "ci-48579603996"
+    "memory_source": "ci-48579603996",
+    "observations": [
+      {
+        "seconds": 369.02,
+        "source": "ci-48847619461"
+      },
+      {
+        "seconds": 641,
+        "source": "local-grant-line-shared-host"
+      },
+      {
+        "seconds": 600,
+        "source": "local-grant-line-32-snapshot-rerun"
+      }
+    ]
   }
 }

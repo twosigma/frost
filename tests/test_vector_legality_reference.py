@@ -83,7 +83,6 @@ def build(build_dir: Path, form_set: str = "integer", vlen: int = 256) -> Path:
         "--build",
         "-j",
         str(min(16, int(os.environ.get("NUMBER_OF_CPU_CORES", "4")))),
-        "-Wno-fatal",
         "--top-module",
         "vec_legality_reference",
         f"-GVLEN={vlen}",

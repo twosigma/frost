@@ -89,8 +89,17 @@ async def mixed_returns(dut: Any) -> None:
         "cvt20",
         "cvt21",
     ]
+    iterative_cases = [
+        (name, sew)
+        for sew in (16, 32, 64)
+        for name in ("div", "sqrt", "rec7", "rsqrt7")
+    ]
+    mixed_end = 36040
+    # Allow the longest divide to return, followed by a FMA in the same format.
+    iterative_spacing = 80
     pending: dict[int, tuple[int, int, str]] = {}
     last_due = -1
+    iterative_due = -1
     checked = 0
     latencies: set[int] = set()
     kinds: set[int] = set()
@@ -109,16 +118,18 @@ async def mixed_returns(dut: Any) -> None:
     directed = sorted(required)
     rng.shuffle(directed)
     accepted: set[tuple[str, int, int]] = set()
+    iterative_forms: set[tuple[str, int]] = set()
     # A widening conversion occupies the arithmetic input nine cycles later.
     reserved: set[int] = set()
     cycle = 0
-    for slot in range(36040):
+    for slot in range(mixed_end + iterative_spacing * len(iterative_cases)):
         reset = 18000 <= slot < 18003
         dut.i_rst.value = reset
         if reset:
             pending.clear()
             reserved.clear()
             last_due = -1
+            iterative_due = -1
         valid = not reset and slot < 36000 and rng.randrange(8) != 0
         rm = rng.randrange(5)
         if slot < 1024:
@@ -127,6 +138,13 @@ async def mixed_returns(dut: Any) -> None:
         elif slot < 1024 + len(directed):
             name, sew, rm = directed[slot - 1024]
             valid = True
+        elif slot >= mixed_end:
+            # Iterative operations need an empty lane. Launch each at a known
+            # gap, then resume pipelined arithmetic as soon as it returns.
+            index, offset = divmod(slot - mixed_end, iterative_spacing)
+            operation, sew = iterative_cases[index]
+            name = operation if offset == 0 else "macc"
+            valid = offset == 0 or cycle == iterative_due + 1
         else:
             name = rng.choice(names)
             sew = rng.choice([w for w in (8, 16, 32, 64) if allowed(name, w)])
@@ -144,6 +162,10 @@ async def mixed_returns(dut: Any) -> None:
             op = {"min": 3, "max": 4, "sgnj": 5, "sgnjn": 6, "sgnjx": 7, "class": 8}[
                 name
             ]
+        elif name in {"div", "sqrt"}:
+            kind, op = 2, int(name == "sqrt")
+        elif name in {"rec7", "rsqrt7"}:
+            kind, op = 6, int(name == "rsqrt7")
         else:
             arithmetic = name.removeprefix("w").removesuffix("_w")
             op = 2 if arithmetic in {"add", "sub"} else 1 if arithmetic == "mul" else 0
@@ -171,15 +193,29 @@ async def mixed_returns(dut: Any) -> None:
             getattr(dut, pin).value = val
         wide = kind == 0 and (aw != dw or bw != dw)
         direct = kind == 0 and not wide
-        latency = {1: 4, 3: 8, 4: 10, 5: 11}.get(
-            kind, 18 if wide else 17 if dw == 16 else 9
-        )
-        for attempt in range(32):
+        iterative = kind in {2, 6}
+        if iterative:
+            assert not pending, f"{name}: iterative launch requires an empty lane"
+            latency = 0
+            frac = {16: 10, 32: 23, 64: 52}[sew]
+            unit_latency = frac + (11 if kind == 2 else 3)
+            # The lane registers the request and the return around the unit.
+            return_delay = unit_latency + 2
+        else:
+            latency = {1: 4, 3: 8, 4: 10, 5: 11}.get(
+                kind, 18 if wide else 17 if dw == 16 else 9
+            )
+            return_delay = latency - 1
+        for _ in range(32):
             ready = not direct or cycle not in reserved
-            next_ready = not direct or cycle + 1 not in reserved
             if valid and not ready:
                 guard_waits += 1
-            issue = valid and ready and cycle + latency - 1 > last_due
+            due = cycle + return_delay
+            issue = valid and ready and due > last_due
+            # An accepted iterative request reserves the input stage immediately.
+            next_ready = (
+                not issue if iterative else not direct or cycle + 1 not in reserved
+            )
             dut.i_valid.value = issue
             await Timer(1, unit="ns")
             assert int(dut.o_latency.value) == latency, (cycle, name, sew, latency)
@@ -188,13 +224,17 @@ async def mixed_returns(dut: Any) -> None:
                 assert int(dut.o_ready_next.value) == next_ready, (cycle, name, sew)
             if issue:
                 result, flags = element(name, sew, a, b, c, rm)
-                last_due = cycle + latency - 1
+                last_due = due
                 pending[last_due] = (
                     result,
                     flags,
                     f"{cycle=} {name} {sew=} {rm=} {a=:x} {b=:x} {c=:x}",
                 )
-                accepted.add((name, sew, rm))
+                if iterative:
+                    iterative_due = due
+                    iterative_forms.add((name, sew))
+                else:
+                    accepted.add((name, sew, rm))
                 if wide:
                     reserved.add(cycle + 9)
                 latencies.add(latency)
@@ -230,9 +270,10 @@ async def mixed_returns(dut: Any) -> None:
     assert accepted == required, required - accepted
     assert not pending
     assert checked > 6000
-    assert latencies == {4, 8, 9, 10, 11, 17, 18}
-    assert kinds == {0, 1, 3, 4, 5}
+    assert latencies == {0, 4, 8, 9, 10, 11, 17, 18}
+    assert kinds == set(range(7))
     assert formats == {8, 16, 32, 64}
+    assert iterative_forms == set(iterative_cases)
     assert peak > 7 and longest >= 1024 and guard_waits > 0
     assert widening == {
         (name, sew, rm)
@@ -244,9 +285,11 @@ async def mixed_returns(dut: Any) -> None:
         "each widening operation must launch at both source widths and every rounding mode"
     )
     dut._log.info(
-        "Mixed lane: %d exact returns; latencies %s; peak %d; reentry waits %d",
+        "Mixed lane: %d exact returns; latencies %s; peak %d; reentry waits %d; "
+        "%d iterative forms",
         checked,
         sorted(latencies),
         peak,
         guard_waits,
+        len(iterative_forms),
     )

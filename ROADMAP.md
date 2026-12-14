@@ -24,8 +24,6 @@ The remaining RVA23 optional choices are
 `Zicfiss`, `Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`, `Sv48`, `Sv57`, `Zkr`,
 `Svadu`, `Sdtrig`, and `Sspm`.
 
-Svpbmt: a platform with devices that have read side effects outside the physical device quadrant would need the page type to control request parking, committed-store draining and interrupt shielding.
-
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
 Vector memory path: plan faster sector issue in `vec_vmu`, paired 64-byte
@@ -191,16 +189,12 @@ checked in simulation only, not proved of the ROB and cpu_ooo.
 
 Open: restore the four-record store-boundary partitions
 (`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
-`bmc_four_value_0_w3`, and `bmc_four_value_1` through `bmc_four_value_3`,
+`bmc_four_value_0_w3`, `bmc_four_value_1`, `bmc_four_value_2_w0` through
+`bmc_four_value_2_w3`, and `bmc_four_value_3`,
 currently at depth 114 with the L1D hit path) to depth 120, and further
 shorten `bmc_intervening_other_value`. Restoring depth 120 needs additional
 lemmas, smaller check cones, or model refinement to keep every partition
 under 15,840 s.
-
-Open: `coherence_store_boundary:cover_edges_same_combined` reaches its three
-covers on the back-to-back schedule without itself requiring that the two
-stores share one record; gate its covers on a seen flag, as the same-sector
-AMO covers are gated.
 
 Open: two directed L1D schedules for full-line paths that the bounded control
 checks do not reach. One forms a full pair behind an older pending head from
@@ -271,9 +265,10 @@ To be ready for an ASIC, the RTL still needs:
    FreePDK45 is not a manufacturable process, so a foundry flow is still needed.
 4. Clock domains. An independent CPU clock adds crossing latency to cache
    misses.
-   Open: align `asic/constraint.sdc`'s JTAG debug-transport bounds with the X3
-   constraints (`0.8` on toggle synchronizer inputs and `1.5` on held DMI
-   payloads across `jtag_tck` and `core_clk` in both clock modes).
+   The [ASIC flow](asic/README.md#timing-constraints) bounds JTAG toggles
+   and held DMI payloads at `0.8` of the faster clock period in both CPU
+   clock modes. Matching the X3's separate `1.5` allowance for held
+   payloads would require distinguishing them from the toggles.
 
 ## Single-core performance
 
