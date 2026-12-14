@@ -31,6 +31,8 @@ import cocotb
 from cocotb.triggers import RisingEdge
 from cocotb.utils import get_sim_time
 
+from cocotb_tests.cache.test_coherence_home import unpack
+
 from cocotb_tests.cache.l2_index import l2_alias
 
 MARKER = 0xCB0C
@@ -170,6 +172,9 @@ class CmoDdrWatch:
         self.started: dict[int, int] = {}
         self.issued: set[int] = set()
         self.completed: dict[int, int] = {}
+        self.home_lines: set[int] = set()
+        self.home_request: tuple[int, int] | None = None
+        self.home_grant = False
         self.done = False
 
     def _check_complete(self, now: int) -> None:
@@ -208,6 +213,9 @@ class CmoDdrWatch:
             self.started.clear()
             self.issued.clear()
             self.completed.clear()
+            self.home_lines.clear()
+            self.home_request = None
+            self.home_grant = False
             self.done = False
 
     def request(self, addr: int, kind: int, now: int) -> None:
@@ -230,6 +238,8 @@ class CmoDdrWatch:
         """CMO done requires every dirty home line to have received B already."""
         assert self.current is not None and self.current.kind is not None
         assert not self.done, "duplicate CMO done"
+        if self.dut is not None:
+            assert self.home_grant, "CMO completed without its home grant"
         self._check_complete(now)
         self.done = True
 
@@ -247,6 +257,10 @@ class CmoDdrWatch:
             f"write to {addr:#x} before its CMO or eviction"
         )
         assert addr not in self.issued and not self.done, f"extra write to {addr:#x}"
+        if self.dut is not None:
+            assert addr in self.home_lines, (
+                f"DDR write {addr:#x} without a matching home request"
+            )
         assert strobes == (1 << self.width) - 1, (
             f"bad strobes {strobes:#x} at {addr:#x}"
         )
@@ -287,12 +301,68 @@ class CmoDdrWatch:
             if pair is not None:
                 self.pair(*pair)
 
+    def home_write(self, addr: int, mask: int, data: int) -> None:
+        """Check the marked writeback as it leaves the coherence home."""
+        op = self.current
+        if op is None or (addr & ~63) != op.line:
+            return
+        assert addr in op.required(self.width) and addr not in self.home_lines
+        assert not self.home_grant and (self.home_request is None) == (op.kind is None)
+        assert addr in self.started, f"home write to {addr:#x} before its operation"
+        start = addr - op.line
+        want = int.from_bytes(op.image[start : start + self.width], "little")
+        assert mask == (1 << self.width) - 1 and data == want, (addr, mask, data, want)
+        self.home_lines.add(addr)
+
+    def grant(self, packet: tuple[int, ...], now: int) -> None:
+        """Check the home grant and require completed DDR writes by its offer."""
+        code, q, tid, address, payload, error = packet
+        assert self.current is not None and self.home_request == (q, address)
+        assert code == 4 and 0 <= tid < 20 and payload == error == 0, packet
+        assert self.home_lines == self.current.required(self.width)
+        self._check_complete(now)
+        self.home_request = None
+        self.home_grant = True
+
+    def sample_home(self, cluster: Any, home: Any, pa_bits: int, now: int) -> None:
+        """Bind the marked operation to its accepted home request and grant."""
+        op = self.current
+        assert op is not None
+        if cluster.i_coherent_d_valid.value and cluster.o_coherent_d_ready.value:
+            code, q, addr, *_ = unpack(
+                int(cluster.i_coherent_d.value), (4, 9, pa_bits, 5, 3, 32, 1, 1, 1, 256)
+            )
+            if code in (11, 12, 13):
+                assert op.kind is not None and (addr & ~63) == op.line
+                assert self.home_request is None and not self.home_grant
+                self.home_request = q, addr
+        if (
+            home.o_mem_req_valid.value
+            and home.i_mem_req_ready.value
+            and home.o_mem_req_write.value
+        ):
+            self.home_write(
+                int(home.o_mem_req_addr.value),
+                int(home.o_mem_req_mask.value),
+                int(home.o_mem_req_data.value),
+            )
+        if (
+            self.home_request
+            and cluster.o_coherent_g_valid.value
+            and cluster.i_coherent_g_ready.value
+        ):
+            packet = unpack(int(cluster.o_coherent_g.value), (3, 9, 6, pa_bits, 256, 1))
+            if packet[1] == self.home_request[0]:
+                self.grant(packet, now)
+
     async def run_cpu(self, clock: Any) -> None:
         """Observe markers, CMO acceptance, completion and replacement on CPU edges."""
         cpu = self.dut.cpu_and_memory_subsystem.cpu
         ss = cpu.hart.cpu_inst.csr_file_inst.sscratch
         cache = cpu.hart.gen_coherent_tier.hart_cache
-        home = cpu.cluster_memory.gen_coherent_tier.home
+        cluster = cpu.cluster_memory
+        home = cluster.gen_coherent_tier.home
+        pa_bits = len(cluster.i_coherent_d) - 312
         while True:
             await RisingEdge(clock)
             if int(cache.i_rst.value):
@@ -308,8 +378,6 @@ class CmoDdrWatch:
                     int(cache.i_cmo_kind.value),
                     get_sim_time(),
                 )
-            if int(cache.o_cmo_done.value):
-                self.complete(get_sim_time())
             if (
                 int(home.array_response.value)
                 and int(home.decision_fill.value)
@@ -318,6 +386,9 @@ class CmoDdrWatch:
                 and int(home.array_state.value)
             ):
                 self.evict(int(home.array_addr.value), get_sim_time())
+            self.sample_home(cluster, home, pa_bits, get_sim_time())
+            if int(cache.o_cmo_done.value):
+                self.complete(get_sim_time())
 
     def verify(self) -> None:
         """Require every programmed window and empty AW, W and B queues."""

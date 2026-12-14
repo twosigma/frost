@@ -12,274 +12,321 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Independent AXI-to-line scoreboard for FROST's coherent bridge.
-
-Predict segments from the master's transfers. Keep the bridge's ID ownership
-separate from the ingress credit, which may outlive the final AXI read beat
-or be released while that beat is still stalled.
-"""
+"""Predict both ordered line streams and AXI results from incoming handshakes."""
 
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from cocotb.triggers import FallingEdge, ReadOnly
+
+from cocotb_tests.axi.axi_models import (
+    DECERR,
+    LINE_BYTES,
+    OKAY,
+    SLVERR,
+    FIXED,
+    INCR,
+    WRAP,
+    PAGE_BYTES,
+)
+
 
 @dataclass
-class Burst:
-    """One AXI address transfer and the byte ranges covered by its beats."""
-
+class _Burst:
     ident: int
-    ranges: list[range]
-    hint: int
-    resp: int
-    consumed: int = 0
-    debt: int = 0
-    failed: bool = False
-    assembly: dict[int, int] = field(default_factory=dict)
+    addresses: list[int]
+    size: int
+    non_alloc: int
+    code: int
+    cursor: int = 0
+    unanswered: int = 0
+    write_error: bool = False
+    merged: dict[int, int] = field(default_factory=dict)
+    # A read beat becomes eligible only after its segment's response.
+    results: dict[int, tuple[int, dict[int, int]]] = field(default_factory=dict)
+    read_release: dict[int, int] = field(default_factory=dict)
+
+    def extent(self, index: int) -> range:
+        start = self.addresses[index]
+        return range(start, (start | ((1 << self.size) - 1)) + 1)
 
 
 @dataclass
-class Segment:
-    """A predicted nonempty write or one line serving one or more R beats."""
-
-    burst: Burst
-    line: int
-    stores: dict[int, int] = field(default_factory=dict)
-    lid: int | None = None
-    data: int = 0
+class _Segment:
+    owner: _Burst
+    address: int
+    indices: range
+    data: dict[int, int] = field(default_factory=dict)
+    error: bool = False
     answered: bool = False
 
 
+def check_offer(
+    held: dict[str, tuple[int, ...]],
+    channel: str,
+    valid: int,
+    ready: int,
+    packet: tuple[int, ...],
+) -> None:
+    """Keep the first stalled offer stable through the accepting edge."""
+    if channel in held:
+        assert valid, f"{channel} withdrawn before READY"
+        assert held[channel] == packet, f"{channel} changed before READY"
+    if valid and not ready:
+        held[channel] = packet
+    else:
+        held.pop(channel, None)
+
+
 class BridgeScoreboard:
-    """Check offers and accepted transfers against pre-edge obligations."""
+    """Track AXI inputs, the line IDs bound at issue, and replies in both directions."""
 
     def __init__(
-        self, bus: int, ids: int, region: tuple[int, int], errors: set[int]
+        self,
+        dut: Any,
+        bus: int,
+        region: tuple[int, int],
+        error_lines: set[int],
+        ids: int,
     ) -> None:
-        """Use the configured number of line IDs per direction."""
-        self.bus, self.ids = bus, ids
-        self.region, self.errors = region, errors
-        self.memory: dict[int, int] = {}
-        self.reset()
+        """Start an independent byte image, seeded by the fixture before traffic."""
+        self.dut = dut
+        self.bus = bus
+        self.ids = ids
+        self.region = region
+        self.error_lines = error_lines
+        self.image: dict[int, int] = {}
+        self._reset()
 
-    def reset(self) -> None:
-        """Cancel traffic, retaining the history of ordered byte effects."""
-        self.held: dict[str, tuple[int, ...]] = {}
-        self.aw: deque[Burst] = deque()
+    def _reset(self) -> None:
+        self.aw: deque[_Burst] = deque()
         self.w: deque[tuple[int, int, int]] = deque()
-        self.b: deque[Burst] = deque()
-        self.r: deque[Segment] = deque()
-        self.reads: deque[Segment] = deque()
-        self.writes: deque[Segment] = deque()
-        self.owned: dict[int, Segment] = {}
+        self.b: deque[_Burst] = deque()
+        self.r: deque[_Burst] = deque()
+        self.lines: dict[bool, deque[_Segment]] = {True: deque(), False: deque()}
+        self.live: dict[int, _Segment] = {}
+        self.held: dict[str, tuple[int, ...]] = {}
 
-    def idle(self) -> bool:
-        """Include unpaired traffic, held offers, responses and unissued segments."""
-        return not (
-            self.held
-            or self.aw
+    def busy(self) -> bool:
+        """Include both halves of a split write and work yet to leave the bridge."""
+        return bool(
+            self.aw
             or self.w
             or self.b
             or self.r
-            or self.reads
-            or self.writes
-            or self.owned
+            or any(self.lines.values())
+            or self.live
+            or self.held
         )
 
-    def hold(self, name: str, valid: int, ready: int, packet: tuple[int, ...]) -> None:
-        """Preserve the first stalled offer up to and including its acceptance."""
-        if name in self.held:
-            assert valid, f"{name} withdrawn before READY"
-            assert packet == self.held[name], f"{name} changed before READY"
-        if valid and not ready:
-            self.held[name] = packet
-        else:
-            self.held.pop(name, None)
-
-    def _address(self, dut: Any, channel: str) -> Burst:
-        # Compute exclusive byte limits directly, independently of the
-        # stimulus generator and the slave's byte-lane helpers.
-        ident, addr, length, size, kind, cache = (
-            int(getattr(dut, f"i_axi_{channel}{name}").value)
-            for name in ("id", "addr", "len", "size", "burst", "cache")
+    def _address(self, ch: str) -> _Burst:
+        addr, length, size, kind, ident, cache = (
+            int(getattr(self.dut, f"i_axi_{ch}{name}").value)
+            for name in ("addr", "len", "size", "burst", "id", "cache")
         )
+        code = OKAY
+        # Derive alignment and wrapping independently of the stimulus peer.
         count, step = length + 1, 1 << size
         span = count * step
-        valid = step <= self.bus and kind != 3
-        if kind == 0:
+        valid = step <= self.bus and kind in (FIXED, INCR, WRAP)
+        if kind == FIXED:
             valid &= count <= 16
-        elif kind == 1:
-            valid &= (addr // step * step) % 4096 + span <= 4096
-        elif kind == 2:
+        elif kind == INCR:
+            valid &= (addr // step * step) % PAGE_BYTES + span <= PAGE_BYTES
+        elif kind == WRAP:
             valid &= count in (2, 4, 8, 16) and addr % step == 0
-        base, size_bytes = self.region
-        resp = 0 if base <= addr < base + size_bytes else 3
-        ranges = []
+        if not valid:
+            code = SLVERR
+        elif not self.region[0] <= addr < sum(self.region):
+            code = DECERR
+        addresses = []
         start = addr
         for _ in range(count):
+            addresses.append(start)
             end = (start // step + 1) * step
-            ranges.append(range(start, end))
-            if kind == 1:
+            if kind == INCR:
                 start = end
-            elif kind == 2:
+            elif kind == WRAP:
                 start = addr // span * span + end % span
-        return Burst(
+        return _Burst(
             ident,
-            ranges,
-            int(not cache & (8 if channel == "aw" else 4)),
-            resp if valid else 2,
+            addresses,
+            size,
+            int(not (cache & (8 if ch == "aw" else 4))),
+            code,
         )
 
-    def _segment_end(self, burst: Burst, index: int) -> bool:
-        # A line-wide bus issues every beat separately, even for FIXED.
+    def _ends_run(self, txn: _Burst, n: int) -> bool:
         return (
-            self.bus == 32
-            or index + 1 == len(burst.ranges)
-            or burst.ranges[index].start // 32 != burst.ranges[index + 1].start // 32
+            self.bus == LINE_BYTES
+            or n + 1 == len(txn.addresses)
+            or txn.addresses[n] // LINE_BYTES != txn.addresses[n + 1] // LINE_BYTES
         )
 
-    def _accept_write_data(self) -> None:
-        while self.aw and self.w:
-            burst = self.aw[0]
-            data, strb, last = self.w.popleft()
-            index = burst.consumed
-            assert last == (index + 1 == len(burst.ranges)), "bad master WLAST"
-            if not burst.resp:
-                for addr in burst.ranges[index]:
-                    lane = addr % self.bus
-                    if (strb >> lane) & 1:
-                        burst.assembly[addr] = (data >> (8 * lane)) & 255
-                if self._segment_end(burst, index) and burst.assembly:
-                    line = burst.ranges[index].start & ~31
-                    self.writes.append(Segment(burst, line, burst.assembly))
-                    burst.assembly = {}
-                    burst.debt += 1
-            burst.consumed += 1
-            if last:
-                self.aw.popleft()
-
-    def _accept_read(self, burst: Burst) -> None:
-        if burst.resp:
-            # One local error segment covers this entire burst, without a line ID.
-            self.r.append(Segment(burst, -1, answered=True))
-            return
-        for i, lanes in enumerate(burst.ranges):
-            if not i or self._segment_end(burst, i - 1):
-                seg = Segment(burst, lanes.start & ~31)
-                self.r.append(seg)
-                self.reads.append(seg)
-
-    def _line(self, dut: Any) -> tuple[int, Segment] | None:
-        valid = int(dut.o_line_req_valid.value)
-        ready = int(dut.i_line_req_ready.value)
-        write = int(dut.o_line_req_write.value)
-        addr = int(dut.o_line_req_addr.value)
-        lid = int(dut.o_line_req_id.value)
-        hint = int(dut.o_line_req_non_alloc.value)
-        # On reads the bus carries the independent write register's contents.
-        mask = int(dut.o_line_req_wstrb.value) if write else 0
-        data = int(dut.o_line_req_wdata.value) if write else 0
-        self.hold("line", valid, ready, (write, addr, lid, hint, mask, data))
-        if not valid:
-            return None
-        assert (lid // self.ids) == 1 - write, f"wrong direction for line ID {lid}"
-        assert lid not in self.owned, f"line ID {lid} reused before retirement"
-        queue = self.writes if write else self.reads
-        assert queue, f"unexpected line request write={write} addr={addr:#x}"
-        seg = queue[0]
-        assert (addr, hint) == (seg.line, seg.burst.hint), (
-            f"line address/hint {addr:#x}/{hint}, want {seg.line:#x}/{seg.burst.hint}"
-        )
-        if write:
-            want = sum(1 << (a - addr) for a in seg.stores)
-            assert mask == want, f"line {addr:#x} strobes {mask:#x}, want {want:#x}"
-            for a, byte in seg.stores.items():
-                assert (data >> (8 * (a - addr))) & 255 == byte, f"wrong byte at {a:#x}"
-        return (lid, queue.popleft()) if ready else None
-
-    def _response(self, dut: Any) -> None:
-        lid = int(dut.i_line_resp_id.value)
-        assert lid in self.owned, f"unexpected line response ID {lid}"
-        seg = self.owned[lid]
-        assert not seg.answered, f"duplicate line response ID {lid}"
-        seg.answered = True
-        error = seg.line in self.errors
-        assert int(dut.i_line_resp_error.value) == error
-        if seg.stores:
-            seg.burst.debt -= 1
-            if error:
-                seg.burst.failed = True
-            del self.owned[lid]
-        elif not error:
-            assert int(dut.i_line_resp_rdata.value) == seg.data, f"bad read ID {lid}"
-
-    def _check_axi(self, dut: Any) -> None:
-        if int(dut.o_axi_bvalid.value):
-            assert self.b, "B before AW"
-            burst = self.b[0]
-            assert burst.consumed == len(burst.ranges), "B before final W"
-            assert not burst.debt, f"B with {burst.debt} unanswered segments"
-            assert int(dut.o_axi_bid.value) == burst.ident
-            assert int(dut.o_axi_bresp.value) == (2 if burst.failed else burst.resp)
-            if int(dut.i_axi_bready.value):
-                self.b.popleft()
-        if int(dut.o_axi_rvalid.value):
-            assert self.r, "R before AR"
-            seg = self.r[0]
-            assert seg.answered, "R before line response"
-            burst = seg.burst
-            index = burst.consumed
-            last = index + 1 == len(burst.ranges)
-            assert int(dut.o_axi_rid.value) == burst.ident
-            assert int(dut.o_axi_rlast.value) == last
-            code = burst.resp or (2 if seg.line in self.errors else 0)
-            assert int(dut.o_axi_rresp.value) == code
-            data = int(dut.o_axi_rdata.value)
-            if burst.resp:
-                assert not data, "local error carried data"
-            elif not code:
-                for addr in burst.ranges[index]:
-                    got = (data >> (8 * (addr % self.bus))) & 255
-                    assert got == (seg.data >> (8 * (addr % 32))) & 255, (
-                        f"R byte {addr:#x}"
-                    )
-            if int(dut.i_axi_rready.value):
-                burst.consumed += 1
-                if seg.lid is None:
-                    if last:
-                        self.r.popleft()
-                elif self._segment_end(burst, index):
-                    self.r.popleft()
-                    del self.owned[seg.lid]
-
-    def sample(self, dut: Any) -> None:
-        """Check all offers before returning IDs or adding this edge's transfers."""
-        accepted = self._line(dut)
-        self._check_axi(dut)
-        if int(dut.i_line_resp_valid.value):
-            self._response(dut)
-        if accepted is not None:
-            lid, seg = accepted
-            self.owned[lid] = seg
-            seg.lid = lid
-            if seg.stores:
-                self.memory.update(seg.stores)
-            else:
-                seg.data = int.from_bytes(
-                    bytes(self.memory.get(seg.line + n, 0) for n in range(32)), "little"
-                )
-        if int(dut.i_axi_awvalid.value) and int(dut.o_axi_awready.value):
-            burst = self._address(dut, "aw")
-            self.aw.append(burst)
-            self.b.append(burst)
-        if int(dut.i_axi_wvalid.value) and int(dut.o_axi_wready.value):
+    def _requests(self) -> None:
+        d = self.dut
+        if int(d.i_axi_arvalid.value) and int(d.o_axi_arready.value):
+            txn = self._address("ar")
+            self.r.append(txn)
+            if txn.code == OKAY:
+                start = 0
+                for n, addr in enumerate(txn.addresses):
+                    if self._ends_run(txn, n):
+                        self.lines[False].append(
+                            _Segment(txn, addr & -LINE_BYTES, range(start, n + 1))
+                        )
+                        start = n + 1
+        if int(d.i_axi_awvalid.value) and int(d.o_axi_awready.value):
+            txn = self._address("aw")
+            self.aw.append(txn)
+            self.b.append(txn)
+        if int(d.i_axi_wvalid.value) and int(d.o_axi_wready.value):
             self.w.append(
                 (
-                    int(dut.i_axi_wdata.value),
-                    int(dut.i_axi_wstrb.value),
-                    int(dut.i_axi_wlast.value),
+                    int(d.i_axi_wdata.value),
+                    int(d.i_axi_wstrb.value),
+                    int(d.i_axi_wlast.value),
                 )
             )
-        self._accept_write_data()
-        if int(dut.i_axi_arvalid.value) and int(dut.o_axi_arready.value):
-            self._accept_read(self._address(dut, "ar"))
+        while self.aw and self.w:
+            data, strb, last = self.w.popleft()
+            txn = self.aw[0]
+            n = txn.cursor
+            txn.cursor += 1
+            assert last == (txn.cursor == len(txn.addresses))
+            if last:
+                self.aw.popleft()
+            if txn.code != OKAY:
+                continue
+            # Byte addresses, including repeats, determine last-writer wins.
+            # Discard stray lanes only for the bridge's robustness contract.
+            for a in txn.extent(n):
+                lane = a % self.bus
+                if strb & (1 << lane):
+                    txn.merged[a] = (data >> (8 * lane)) & 255
+            if self._ends_run(txn, n) and txn.merged:
+                self.lines[True].append(
+                    _Segment(txn, txn.addresses[n] & -LINE_BYTES, range(0), txn.merged)
+                )
+                txn.unanswered += 1
+                txn.merged = {}
+
+    def _line(self, reserved: set[int]) -> None:
+        d = self.dut
+        valid = int(d.o_line_req_valid.value)
+        ready = int(d.i_line_req_ready.value)
+        if not valid:
+            check_offer(self.held, "line", valid, ready, ())
+            return
+        write = bool(d.o_line_req_write.value)
+        ident = int(d.o_line_req_id.value)
+        address = int(d.o_line_req_addr.value)
+        non_alloc = int(d.o_line_req_non_alloc.value)
+        mask = int(d.o_line_req_wstrb.value) if write else 0
+        data = int(d.o_line_req_wdata.value) if write else 0
+        payload = (write, ident, address, non_alloc, mask, data)
+        check_offer(self.held, "line", valid, ready, payload)
+        assert self.lines[write], f"extra line write={write} at {address:#x}"
+        seg = self.lines[write][0]
+        assert (address, non_alloc) == (seg.address, seg.owner.non_alloc), (
+            f"line write={write} got {address:#x}, expected {seg.address:#x}"
+        )
+        assert ident not in reserved, f"line ID {ident} reused"
+        assert 0 <= ident < 2 * self.ids and ident // self.ids == int(not write), (
+            f"line ID {ident} has the wrong direction"
+        )
+        if write:
+            expected = sum(1 << (a - seg.address) for a in seg.data)
+            assert mask == expected, (
+                f"line {address:#x} mask {mask:#x} != {expected:#x}"
+            )
+            for a, byte in seg.data.items():
+                assert (data >> (8 * (a - seg.address))) & 255 == byte, hex(a)
+        if not ready:
+            return
+        self.live[ident] = self.lines[write].popleft()
+        seg.error = seg.address in self.error_lines
+        if write:
+            self.image.update(seg.data)
+        else:
+            # Same-sector effects serialize in line acceptance order, even
+            # when the home subsequently grants other sectors first.
+            seg.data = {
+                a: self.image.get(a, 0)
+                for n in seg.indices
+                for a in seg.owner.extent(n)
+            }
+
+    def _line_reply(self) -> None:
+        d = self.dut
+        if not int(d.i_line_resp_valid.value):
+            return
+        ident = int(d.i_line_resp_id.value)
+        assert ident in self.live, f"unsolicited line reply {ident}"
+        seg = self.live[ident]
+        assert not seg.answered, f"duplicate line reply {ident}"
+        seg.answered = True
+        assert int(d.i_line_resp_error.value) == seg.error
+        if seg.indices:
+            seg.owner.read_release[seg.indices[-1]] = ident
+            for n in seg.indices:
+                seg.owner.results[n] = (SLVERR if seg.error else OKAY, seg.data)
+        else:
+            del self.live[ident]
+            seg.owner.unanswered -= 1
+            seg.owner.write_error |= seg.error
+
+    def _responses(self) -> None:
+        d = self.dut
+        if int(d.o_axi_bvalid.value):
+            assert self.b, "B without AW"
+            txn = self.b[0]
+            assert txn.cursor == len(txn.addresses), "B before final W"
+            assert txn.unanswered == 0, f"B before {txn.unanswered} line replies"
+            assert int(d.o_axi_bid.value) == txn.ident, "B outside AW order"
+            assert int(d.o_axi_bresp.value) == (SLVERR if txn.write_error else txn.code)
+            if int(d.i_axi_bready.value):
+                self.b.popleft()
+        if int(d.o_axi_rvalid.value):
+            assert self.r, "R without AR"
+            txn = self.r[0]
+            n = txn.cursor
+            last = n + 1 == len(txn.addresses)
+            assert int(d.o_axi_rid.value) == txn.ident, "R outside AR order"
+            assert int(d.o_axi_rlast.value) == last, f"wrong RLAST at beat {n}"
+            data = int(d.o_axi_rdata.value)
+            code = txn.code
+            if code == OKAY:
+                assert n in txn.results, f"R beat {n} before its line reply"
+                code, image = txn.results[n]
+                if code == OKAY:
+                    for a in txn.extent(n):
+                        assert (data >> (8 * (a % self.bus))) & 255 == image[a], hex(a)
+            else:
+                assert data == 0, "nonzero data on local error"
+            assert int(d.o_axi_rresp.value) == code, f"wrong RRESP at beat {n}"
+            if int(d.i_axi_rready.value):
+                if n in txn.read_release:
+                    del self.live[txn.read_release.pop(n)]
+                txn.cursor += 1
+                if last:
+                    self.r.popleft()
+
+    def sample(self) -> None:
+        """Sample pre-edge obligations before admitting more work."""
+        reserved = set(self.live)
+        self._responses()
+        self._line_reply()
+        self._line(reserved)
+        self._requests()
+
+    async def run(self) -> None:
+        """Drive the scoreboard on settled pins and clear state at reset."""
+        while True:
+            await FallingEdge(self.dut.i_clk)
+            await ReadOnly()
+            if int(self.dut.i_rst.value):
+                self._reset()
+            else:
+                self.sample()

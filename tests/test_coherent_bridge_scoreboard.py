@@ -38,42 +38,40 @@ def _pins(**values: int) -> Any:
 @pytest.mark.parametrize("channel", ["line", "D", "C"])
 def test_stalled_offer(channel: str) -> None:
     """A missing VALID or changed last bit is a failure even on the ready edge."""
-    bridge = scoreboard.BridgeScoreboard(32, 4, (0, 4096), set())
-    bridge.hold(channel, 1, 0, (0, 1))
+    bridge = scoreboard.BridgeScoreboard(_pins(), 32, (0, 4096), set(), 4)
+    scoreboard.check_offer(bridge.held, channel, 1, 0, (0, 1))
     with pytest.raises(AssertionError, match="withdrawn"):
-        bridge.hold(channel, 0, 0, (0, 1))
+        scoreboard.check_offer(bridge.held, channel, 0, 0, (0, 1))
     with pytest.raises(AssertionError, match="changed"):
-        bridge.hold(channel, 1, 1, (0, 0))
-    assert not bridge.idle()
-    bridge.reset()
-    assert bridge.idle()
+        scoreboard.check_offer(bridge.held, channel, 1, 1, (0, 0))
+    assert bridge.busy()
+    bridge._reset()
+    assert not bridge.busy()
 
 
 def test_early_b_with_ready_low() -> None:
     """Reject B both before WLAST and while a required segment is unanswered."""
-    bridge = scoreboard.BridgeScoreboard(8, 4, (0, 4096), set())
     pins = _pins(
         o_axi_bvalid=1, i_axi_bready=0, o_axi_bid=0, o_axi_bresp=0, o_axi_rvalid=0
     )
-    burst = scoreboard.Burst(0, [range(0, 8), range(8, 16)], 0, 0)
+    bridge = scoreboard.BridgeScoreboard(pins, 8, (0, 4096), set(), 4)
+    burst = scoreboard._Burst(0, [0, 8], 3, 0, 0)
+    for name in ("i_axi_arvalid", "i_axi_awvalid", "i_axi_wvalid"):
+        setattr(pins, name, SimpleNamespace(value=0))
     bridge.aw.append(burst)
     bridge.b.append(burst)
     bridge.w.append((1, 1, 0))
-    bridge._accept_write_data()
+    bridge._requests()
     with pytest.raises(AssertionError, match="before final W"):
-        bridge._check_axi(pins)
+        bridge._responses()
     bridge.w.append((0, 0, 1))
-    bridge._accept_write_data()
-    with pytest.raises(AssertionError, match="unanswered"):
-        bridge._check_axi(pins)
+    bridge._requests()
+    with pytest.raises(AssertionError, match="before 1 line replies"):
+        bridge._responses()
 
 
 def test_read_owner_lasts_through_segment() -> None:
     """The last R handshake still owns the ID, even after a line reply."""
-    bridge = scoreboard.BridgeScoreboard(8, 4, (0, 4096), set())
-    bridge._accept_read(
-        scoreboard.Burst(1, [range(0, 8), range(8, 16), range(32, 40)], 1, 0)
-    )
     pins = _pins(
         o_line_req_valid=1,
         i_line_req_ready=1,
@@ -96,25 +94,33 @@ def test_read_owner_lasts_through_segment() -> None:
         o_axi_rdata=0,
         i_axi_rready=1,
     )
+    bridge = scoreboard.BridgeScoreboard(pins, 8, (0, 4096), set(), 4)
+    burst = scoreboard._Burst(1, [0, 8, 32], 3, 1, 0)
+    bridge.r.append(burst)
+    bridge.lines[False].extend(
+        (
+            scoreboard._Segment(burst, 0, range(2)),
+            scoreboard._Segment(burst, 32, range(2, 3)),
+        )
+    )
     with pytest.raises(AssertionError, match="direction"):
-        bridge.sample(pins)
+        bridge.sample()
     pins.o_line_req_id.value = 4
-    bridge.sample(pins)
+    bridge.sample()
     pins.o_line_req_addr.value = 32
-    pins.i_line_resp_valid.value = 1
     with pytest.raises(AssertionError, match="reused"):
-        bridge.sample(pins)
+        bridge.sample()
+    pins.i_line_resp_valid.value = 1
     pins.o_line_req_valid.value = 0
-    bridge.sample(pins)
+    bridge.sample()
     pins.i_line_resp_valid.value = 0
     pins.o_axi_rvalid.value = 1
-    bridge.sample(pins)
+    bridge.sample()
     pins.o_line_req_valid.value = 1
     with pytest.raises(AssertionError, match="reused"):
-        bridge.sample(pins)
-    pins.o_line_req_valid.value = 0
-    bridge.sample(pins)
-    assert not bridge.owned and not bridge.idle()
+        bridge.sample()
+    # The just-accepted last beat releases the ID for the following edge.
+    assert not bridge.live and bridge.busy()
 
 
 def _peer(write: bool) -> Any:

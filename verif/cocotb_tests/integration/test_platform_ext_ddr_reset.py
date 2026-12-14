@@ -45,7 +45,6 @@ async def _boot(dut: Any, words: list[int], initial: dict[int, int]) -> AxiSlave
             getattr(dut, f"i_ext_{port}_{pin}").value = Immediate(0)
     image = [(4 * pc, word) for pc, word in enumerate(words)]
     ram = await _start_dma(dut, dut.i_cpu_clk, image=image, reset_ddr=True)
-    ram.early_w = True
     ram.mem.clear()
     ram.mem.update(initial)
     await ClockCycles(dut.i_clk, 8)
@@ -193,7 +192,7 @@ async def _fill_edge(
         await FallingEdge(dut.i_clk)
         if accepted:
             assert ram.reads == [(rid, offset, 0, 6, 1)]
-            assert [(ident, beats) for _, ident, beats in ram._r] == [
+            assert [(ident, beats) for _, ident, beats, _ in ram._r] == [
                 (rid, [(old, 0, 1)])
             ]
         else:
@@ -241,10 +240,10 @@ async def _writeback_edge(dut: Any, ram: AxiSlaveMemory, stage: str) -> None:
         await FallingEdge(dut.i_clk)
         assert ram._b_cur is None
         if stage == "pair":
-            assert [(ident, resp) for _, ident, resp in ram._b] == [(wid, 0)]
+            assert [(ident, resp) for _, ident, resp, _ in ram._b] == [(wid, 0)]
         else:
             assert not ram._b
-            assert bool(ram._aw) == aw and bool(ram._w_fifo) == w
+            assert bool(ram._aw) == aw and bool(ram._w) == w
         dut._log.info(
             "DDR victim offset=0x40 ID=%d AW=%d W=%d queued=%s", wid, aw, w, ram._b
         )
@@ -253,7 +252,7 @@ async def _writeback_edge(dut: Any, ram: AxiSlaveMemory, stage: str) -> None:
 
 
 def _resume(dut: Any, ram: AxiSlaveMemory) -> None:
-    assert ram.idle(), "DDR reset left an old request or response queued"
+    assert not ram.busy(), "DDR reset left an old request or response queued"
     assert not int(dut.o_ext_dma_rvalid.value) and not int(dut.o_ext_dma_bvalid.value)
     ram.stall.clear()
 

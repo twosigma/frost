@@ -275,3 +275,23 @@ def test_cbo_zero_pages_l1d_evict_region_disjoint_from_l2_data_sets(
                     (pa + sector) & (l1d_way_bytes - 1)
                 )
                 assert l2_index.l2_set(evict_addr, cache_bytes) not in data_sets
+
+
+def test_home_grant_requires_completed_ddr_write() -> None:
+    """Reject a CMO grant before B and a mismatched writeback image."""
+    watch = _watch()
+    watch.request(LINE, 1, 2)
+    watch.home_request = (4, LINE)
+    data = int.from_bytes(IMAGE, "little")
+    with pytest.raises(AssertionError):
+        watch.home_write(LINE, ALL - 1, data)
+    watch.home_write(LINE, ALL, data)
+    watch.pair(7, OFFSET, data, ALL, 3)
+    packet = (4, 4, 1, LINE, 0, 0)
+    with pytest.raises(AssertionError, match="successful B"):
+        watch.grant(packet, 4)
+    watch.response(7, 0, True, 5)
+    watch.grant(packet, 6)
+    watch.complete(7)
+    watch.mark(0, 8)
+    watch.verify()

@@ -48,7 +48,7 @@ walker (`mmu/ptw`), and these glue submodules from [`cpu_ooo/`](cpu_ooo/):
 | `ooo_register_files` | `register_files/` | INT and FP architectural register files, two write ports each for two-wide commit, and a bypass that forwards a same-cycle commit to dispatch; with `EXTRA_READ_PORT` (set when `MISALIGNED_HW` or `VECTOR` is enabled), one more read port on each file for the misaligned-access engine and head-executed vector memory base reads |
 | `commit_actions` | `commit/` | Register writes at commit, the delayed CSR writeback, the misaligned-access engine's load result on port 0, the retire valid, and the instret increment |
 | `branch_resolution` | `branch_recovery/` | Resolves conditional branches and JALRs from INT_RS with `branch_jump_unit` and reports them to the ROB, ignoring a branch whose checkpoint was reused. A JAL resolves when the ROB allocates it |
-| `early_misprediction_recovery` | `branch_recovery/` | Redirects fetch and restores the RAT one cycle after a checkpointed conditional branch or enabled JALR resolves as mispredicted, or after a staged mispredicted JAL launches once older branches and JALRs resolve |
+| `early_misprediction_recovery` | `branch_recovery/` | Redirects fetch and restores the RAT one cycle after a checkpointed conditional branch or enabled JALR resolves as mispredicted. A staged mispredicted JAL can also launch recovery while behind the ROB head. |
 | `misprediction_flush_controller` | `branch_recovery/` | Commit-time mispredictions, full and partial flush priority, checkpoint restore and free. Fetch samples the combined flush on the same edge as the individual recovery pulses |
 | `tage_history` | `branch_recovery/` | Path and direction history recovery, conditional-branch and JALR lookup snapshots, JAL history snapshots when `EarlyJalRecovery` is set, and training at commit |
 | `ex_comb_synthesizer` | `recovery/` | Builds IF's redirect, BTB-update, and RAS-restore bus from early recovery, commit-time recovery, and correct-branch commits, in that priority |
@@ -79,8 +79,9 @@ in `frost_hart.sv`.
   [translation-changing CSR writes](#csr-writes), and the interrupt resume PC
   (the PC an interrupt saves, which trap entry and xRET preset to their target
   because an interrupt can arrive before the first instruction there retires);
-- the page-table walker's request select (`walk_request_select.sv` and the
-  misaligned-access engine's turn);
+- the page-table walker arbitration (`walk_request_select.sv` arbitrates
+  the instruction and data MMUs, and the top-level mux adds the
+  misaligned-access engine and vector head translator).
 - the Debug Mode single-step engine and the status bits the debug module
   reads;
 - a reset-done counter, and the `dbg_*` signals that cocotb tests read.
@@ -237,9 +238,10 @@ branch in any position of the 64-bit window steers `o_pc` on the F0 launch edge
 with zero fetch bubble, and F1 truncates parcels after the predicted branch.
 A JAL that misses both the fast BTB and the backing BTB mispredicts once;
 recovery trains both tables so its next execution hits. With `EarlyJalRecovery`
-set, a mispredicted JAL stages at allocation and launches early recovery once
-older branches and JALRs resolve and no checkpointed branch or JALR issues;
-otherwise it recovers at commit.
+set, a mispredicted JAL stages at allocation. It can launch early recovery
+while behind the ROB head, after older branches and JALRs resolve and the
+recovery payload is free. A mispredicted JAL that reaches the head before
+launch recovers at commit.
 
 BTB tags are fetch PCs, with no ASID or translation mode. F1 validates every
 taken fast-BTB hit against the fetched window's real instruction boundaries,
@@ -409,10 +411,14 @@ the alternate direction, and the history; for a JALR that is not a return the
 indirect target lookup; for a JAL only the history) goes to a 64-entry circular
 buffer. Dispatch sees them in the same order, so it gives each entry the same
 index from a pointer of its own and records it by ROB tag; every flush that
-drops entries in between rewinds both pointers to the same entry. Commit trains
-conditional branches and JALRs from that entry, one per cycle with the same
-slot-2 hold, and frees JAL entries without training. The provider's direction counter moves toward the outcome. When
-the provider and alternate disagree, the two-bit usefulness counter moves up
+drops entries in between rewinds both pointers to the same entry. When a
+commit-time full flush retires the owner at the commit pointer, both speculative
+pointers rewind to the retiring row while the commit pointer advances to the
+next row. The first new lookup reuses that row after any training read on the
+recovery edge. Commit trains conditional branches and JALRs from their saved
+entries, one per cycle with the same slot-2 hold, and frees JAL entries without
+training. The provider's direction counter moves toward the outcome. When the
+provider and alternate disagree, the two-bit usefulness counter moves up
 for a correct provider and down for an incorrect one, saturating at either
 end. A misprediction allocates a weak entry in the shortest eligible table
 above the provider whose row is free. If allocation fails, each candidate’s
@@ -509,8 +515,11 @@ CSR's result is written back. A slot-2 partner would slip past that hold. The
 predecode puts CSR accesses in one serializing class with the other native
 SYSTEM instructions (all but the may-be-operations), MISC-MEM, and AMO
 instructions, and that class never leads a pair.
-These instructions also retire alone at the ROB head, which keeps them out of
-slot 2. FP-compute instructions stay out of slot 2 to keep FP
+Retirement checks the two oldest ROB entries even if they came from separate
+fetch bundles. PAUSE, legal WRS hints and completed cache-block operations
+can retire with their neighbor. Atomics and the serialized operations that
+use the ROB's head-only machinery retire alone. FP-compute instructions stay
+out of slot 2 to keep FP
 reservation-station back-pressure off the slot-1 dispatch path, and vector
 instructions so that at most one reaches the ROB per cycle; the next bundle
 takes them as slot 1.
@@ -577,12 +586,32 @@ retarget on the path fetched past the xRET) clear any active refill priority
 without consuming the hint. On an `i_retarget` or `i_invalidate` cycle,
 `fetch_provider` suppresses miss fills and victim copies from its stale
 registered ask so abandoned pre-redirect lines do not occupy fill slots ahead
-of the recovery target. Once `cpu_ooo` accepts an unconditional trap, xRET, or
-fence-class instruction (`FENCE.I`, `SFENCE.VMA`, `satp`, or a write to
-`mstatus`/`sstatus`) into PD or decodes one in ID, it asserts
-`i_fetch_trap_hold` until the recovery redirect clears it, pausing F0
-fetch-ahead, parcel-queue drain, and next-line prefetch
-(`o_fetch_line_after_ok`).
+of the recovery target.
+
+`cpu_ooo` drives `i_fetch_trap_hold` from `fetch_trap_hold_q` for unconditional
+traps, xRET, and selected fence and CSR instructions. While the hold is
+asserted, IF marks both slots as NOPs and pauses F0 launches, parcel-queue
+drain, and next-line prefetch (`o_fetch_line_after_ok`). A recovery redirect,
+a PD redirect, or reset clears the hold.
+
+On IF acceptance into PD, `if_s1_trap_hold_set` detects a slot-1 fetch fault,
+a compressed trap such as `C.EBREAK` (`0x9002`) or the illegal parcel `0x0000`,
+and the 32-bit encodings for `ECALL`, `EBREAK`, `MRET`, `SRET`, `DRET`,
+`FENCE.I`, `SFENCE.VMA`, `SINVAL.VMA`, `satp` accesses, and write-intent
+`mstatus`/`sstatus` accesses. The hold asserts on the next cycle. IF leaves
+slot 2 empty for a slot-1 fetch fault or one of these serializing 32-bit
+instructions. PD suppresses slot 2 for the compressed traps.
+
+Slot-1 32-bit instructions first found illegal in ID can arrive in a pair.
+After ID registers the decoded packets, `id_slot1_uncond_trap` covers these
+slot-1 traps and `id_slot2_uncond_trap` covers slot-2 traps. With
+uninterrupted pipeline advance, the hold asserts three cycles after IF
+acceptance. IF can deliver up to two more wrong-path bundles in the two
+intervening drain cycles. Each instruction pair consumes two to four 16-bit
+parcels, for a maximum of eight parcels total. A PD redirect from younger
+work can clear the hold before the trap reaches the ROB head. Recovery
+flushes all younger wrong-path work, preserving the trap save, architectural
+register state, and retirement order.
 
 Every 32-bit word carries 80 bits of predecode metadata: 12 fetch-control
 bits (instruction size, pairing, and slot-2 eligibility) and, for each
@@ -705,18 +734,21 @@ registered state: the data side while its S1 holds an op without a walk, the
 instruction side otherwise. An instruction request that the data side turned
 away, in a cycle where the port was ready and the data op did not ask, goes
 first in the next cycle.
-The misaligned-access engine, which runs at the ROB head with the data MMU
-empty, takes the port while it asks. The walker
-never writes PTEs (Svade): a leaf with A=0, or a store to a leaf with D=0,
-raises a page fault for software to handle. SFENCE.VMA, `satp` accesses, and
-`mstatus` writes that change MPRV (or MPP under MPRV) discard any walk in
-flight and clear the walker's pointer cache; which TLB entries they remove
-is described under "Address-space IDs and SFENCE.VMA" below.
+The misaligned-access engine (`MISALIGNED_HW=1`) and vector head translator
+(`VECTOR=1`) run at the ROB head and each have their own input to the shared
+L2 TLB and walker. When `walk_hold` is clear, `cpu_ooo` gives priority to a
+misaligned-access request, then to a vector head request, then to the output
+of `walk_request_select`. The walker leaves PTE writes to software (Svade).
+A leaf with A=0, or a store to a leaf with D=0, raises a page fault. SFENCE.VMA,
+`satp` accesses, and `mstatus` writes that change MPRV (or MPP under MPRV)
+discard any walk in flight and clear the walker's pointer cache. The
+"Address-space IDs and SFENCE.VMA" section below describes which TLB entries
+they remove.
 
 A 4-way, 512-set second-level TLB (`l2tlb.sv`, 2,048 entries, 8 MiB of 4 KiB
-pages, block RAM) sits between the two MMUs and the walker. While idle with no
-real walk request, `cpu_ooo` drives a speculative pre-read from the registered
-fetch PC. When the following cycle's walk request matches that
+pages, block RAM) sits between the shared request port and the walker. While
+idle with no real walk request, `cpu_ooo` drives a speculative pre-read from
+the registered fetch PC. When the following cycle's walk request matches that
 pre-read's VPN and ASID, a hit answers one cycle after the request fires and a
 miss reaches the walker on the request cycle itself; otherwise a hit answers
 two cycles after the request fires and a miss reaches the walker one cycle
@@ -1168,15 +1200,13 @@ extra cycles to mask, count or scan and combine the 64-bit blocks.
 An early partial flush pauses off-head scalar writeback for its cycle. The
 vector unit removes younger work at the edge and retains an older result for
 the next grant, keeping the circular age comparison outside CDB selection.
-Allocation faults retain the completion path for the `RS_NONE` vector classes
-that can fault at allocation: FP scalar-operand arithmetic (`VARITH_F`), crypto
-element groups (`VARITH_C`), integer scalar results (`VTOX`) and FP scalar
-results (`VTOF`). The ROB records the allocation exception but waits for CDB
-completion before taking it. The vector unit's operand read or head service
-supplies that completion; the recorded exception prevents architectural
-retirement and VIQ insertion. `VARITH` and `VARITH_X` (including vector-vector
-FP) complete through the integer reservation station even when allocation has
-already recorded a fault.
+The ROB records an allocation fault and waits for completion before taking
+the exception. The fault clears the VIQ consumer flag. FP scalar-operand
+arithmetic (`VARITH_F`) captures its scalar through FP_RS and completes on
+CDB slot 4. Crypto element groups (`VARITH_C`) use the vector unit's head
+service, and `VTOX` and `VTOF` use off-head service. `VARITH` and
+`VARITH_X`, including vector-vector FP, complete through the integer
+reservation station even when allocation has recorded a fault.
 Scalar integer programs, including CoreMark, do not enter these states.
 Retiring these scalar-result instructions clears
 `vstart`, dirtying VS only if that changes it. Saturation from active,
@@ -1336,13 +1366,13 @@ parts, and a balanced reduction joins the ROB groups with backend and VL
 checks. Uncached admission remains serialized behind the whole backend. On indexed stores, data
 and index groups may overlap only at equal element widths. Both checks cover
 every data field of a segment. The unit then computes the active byte span
-from `vl`, `vstart` and `v0`, translates
-the one or two touched pages on the DMMU's walk-request port, and records
-the physical page segments in `vec_vmt`, and completes on CDB slot 6 to retire
-alone in slot 1 (`vstart` cleared; VS set Dirty on loads and when `vstart` was
-nonzero). Translated walk admission first waits for a registered verdict
-that all older committed scalar stores and vector stores have drained. The
-vector summary covers retirement handoff, both descriptor entries and active
+from `vl`, `vstart` and `v0`. It uses its own input to the shared L2 TLB and
+page-table walker to translate the one or two touched pages, then records the
+physical page segments in `vec_vmt`. It completes on CDB slot 6 to retire
+alone in slot 1, clearing `vstart` and setting VS Dirty on loads and when
+`vstart` was nonzero. Translated walk admission first waits for a registered
+verdict that all older committed scalar stores and vector stores have drained.
+The vector summary covers retirement handoff, both descriptor entries and active
 stores through final acknowledgement; unpublished preparation does not count
 as its own predecessor. The final arm also requires committed scalar stores
 to be empty. These checks preserve invalid-to-valid PTE visibility without an
@@ -2039,8 +2069,9 @@ the one before it until a barrier, each branch entry gets one branch update whos
 misprediction flag matches the prediction the entry was allocated with, and
 the other port rules listed in the [formal guide](../../../../formal/README.md).
 The proof is bounded: it checks six cycles from reset, and it holds early
-misprediction recovery off. CI allows 60 minutes for the bounded check and
-5 minutes for cover, with 10 minutes for setup in the 75-minute job.
+misprediction recovery off. The bounded check has a 60-minute timeout and
+cover has a 5-minute timeout. Both share the 240-minute
+`Payload twin and retire` CI job with `rs_payload_twin_bmc_commit_2`.
 Retirement order across early recovery, and across longer sequences, rests
 on the simulation check alone.
 

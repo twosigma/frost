@@ -730,7 +730,6 @@ module if_prediction_walk_past_formal (
   `undef FETCH_QUEUE_SOURCE_CHECKS
 endmodule : if_prediction_walk_past_formal
 
-// verilog_lint: waive module-filename
 module fetch_btb_2w #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned BTB_INDEX_BITS = 8,
@@ -835,7 +834,6 @@ module fetch_btb_2w #(
   assign o_w1_link_hw          = f_pos[0] ^ f_comp;
 endmodule : fetch_btb_2w
 
-// verilog_lint: waive module-filename
 module fetch_dir_4b #(
     parameter int unsigned XLEN     = riscv_pkg::XLEN,
     parameter int unsigned BIM_BITS = riscv_pkg::BpDirIdxBits
@@ -853,7 +851,6 @@ module fetch_dir_4b #(
   assign o_taken = f_taken;
 endmodule : fetch_dir_4b
 
-// verilog_lint: waive module-filename
 module return_address_stack #(
     parameter int unsigned RAS_DEPTH = 8,
     parameter int unsigned RAS_PTR_BITS = $clog2(RAS_DEPTH)
@@ -886,7 +883,6 @@ module return_address_stack #(
 endmodule : return_address_stack
 
 `ifndef PREDICTOR_FETCH_CONTRACT
-// verilog_lint: waive module-filename
 module backing_btb #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned ENTRIES = riscv_pkg::BackingBtbEntries,
@@ -939,7 +935,6 @@ module backing_btb #(
 endmodule : backing_btb
 `endif
 
-// verilog_lint: waive module-filename
 module tage_predictor #(
     parameter int unsigned HIST_BITS = riscv_pkg::TageDirHistBits,
     parameter int unsigned TABLES = riscv_pkg::TageTables,
@@ -975,7 +970,6 @@ module tage_predictor #(
   assign o_bank1 = f_b1;
 endmodule : tage_predictor
 
-// verilog_lint: waive module-filename
 module ittage_predictor #(
     parameter int unsigned HIST_BITS = riscv_pkg::TageHistBits,
     parameter int unsigned HIST1 = riscv_pkg::IttHist1Bits,
@@ -1014,7 +1008,6 @@ module ittage_predictor #(
   assign o_target = f_target;
 endmodule : ittage_predictor
 
-// verilog_lint: waive module-filename
 module immu #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned NUM_ENTRIES = 16,
