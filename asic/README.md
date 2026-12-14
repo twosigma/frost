@@ -60,9 +60,10 @@ swap are exhausted, the kernel stops the flow, and `run` reports that the
 flow ran out of memory. The container's processes have the highest
 out-of-memory score, so that when the host runs out of memory, the kernel's
 choice of a process to stop favors them over every process with a lower
-score. While the flow runs, `run` logs a line every minute with the RAM and
-swap in use, the container's share and limit, and the share of the last
-minute that tasks waited for memory. The [CI job](#ci) sets the limit.
+score. With readable host memory counters, `run` logs host RAM and swap use
+every minute. It adds the container's RAM use, limit, swap use, and memory
+pressure when the corresponding cgroup counters are available. The
+[CI job](#ci) sets the limit.
 
 Every container that `orfs.py` starts for the flow, its summary, and `paths`
 carries the label `org.frost.asic-flow`, and the flow's and the summary's
@@ -148,14 +149,15 @@ do. Under it, the RAM wrappers in
 port, for `sdp_block_ram`, `sdp_block_ram_dc`, `sdp_block_ram_dc_init`,
 `sdp_ram_byte_en`, and `sdp_packed_tag_uram`; and
 [`frost_sram_2rw`](sram/frost_sram_2rw.sv), with two read and write ports on
-their own clocks, for `tdp_bram_dc_byte_en`. A memory of more than 4,096
-bits whose depth and width are multiples of a macro's, with write-mask lanes
-that the macro can build, becomes a grid of that macro: its high address
-bits select a row of macros, and each column holds a slice of the word.
-Other memories stay behavioral arrays, which synthesis builds from
-flip-flops, or mocks above 4,096 bits. Without the define, the wrappers'
-code is unchanged, and the FPGA build and the other simulations never read
-these modules.
+their own clocks, for `tdp_bram_dc_byte_en`. The 1W1R wrapper tiles memories
+larger than 4,096 bits when the depth, width, and write-mask lanes fit a
+macro. High address bits select a row of macros, and each column holds a
+slice of the word. Other 1W1R shapes stay behavioral arrays, which synthesis
+builds from flip-flops or mocks above 4,096 bits. The 2RW wrapper stacks
+4,096 × 64 macros by depth, with one 64-bit word and byte enables per port.
+It requires a depth of at least 4,096 words and rejects unsupported shapes.
+The FPGA build and other simulations use the original RAM wrappers without
+the define.
 
 | Macro | Words x bits | Write mask | Size (um) | Read (ns) | Minimum period (ns) | Instances | Memories |
 | --- | --- | --- | --- | ---: | ---: | ---: | --- |
@@ -241,17 +243,18 @@ differ from the block RAMs they replace in these cases:
   simulation's fast maintenance (`SIM_FAST_MAINT`) clears those macros'
   models directly.
 
-The registry's `sram_macros_*` benches build each wrapper with the
-parameters of one of the design's memories and the macros' Verilog models,
-check the grid of macros, and compare random reads and writes with a model
-of the wrapper, including reads of the word being written where the macros
-hold writes; the instruction memory's banks take writes on a clock a
-quarter of the read clock's rate, as on the X3. The `*_sram_macros`
+The registry's `sram_macros_*` benches use the macros' Verilog models and
+check the grid and random reads and writes against a wrapper model. They
+cover current design geometries and a standalone 256 × 36 BTB payload case.
+The current backing BTB uses three 512-row behavioral arrays. The benches
+check reads of the word being written where the macros hold writes. The
+instruction memory's banks take writes on a clock a quarter of the read
+clock's rate, as on the X3. The `*_sram_macros`
 programs run `isa_test`, `ddr_test`, `ddr_exec_test`, and `nic_loopback` on
-the SoC built from the macros. In
-both, the X that a model drives for undefined read data becomes a random
-value, as does a macro's read of the word that it writes in the same cycle,
-so a user that depended on one would fail.
+the SoC built from the macros. The benches randomize explicit X values to
+help expose dependence on undefined data. Common-clock 1W1R macros inject
+X on a colliding read unless the held write supplies the data.
+Independent-clock 1W1R and 2RW paths use the model's read data on collisions.
 
 The standalone [Ethernet benches](../tests/net10g/README.md) also run their
 TX, RX, and MAC/PCS integration cases with `FROST_SRAM_MACROS`, including
@@ -634,7 +637,7 @@ with the parasitics and clocks of the stage's own report, logs OpenROAD to
 | Table | Contents |
 | --- | --- |
 | Worst slack by capture clock | Endpoints, failing endpoints, WNS, and TNS of each clock |
-| Paths between core clock registers | The worst path between registers for each pair of core clocks and launching edge, and the fmax it allows |
+| Paths between core clock registers | The first qualifying register path from a bounded search for each core clock pair and launch edge, and its estimated fmax |
 | Core clock endpoints by block | The blocks whose registers have the worst core clock slack |
 | Core clock paths by start and end block | Each endpoint's worst path, grouped by the blocks of its startpoint and endpoint, with its cells and notes on ports, the quarter-rate clock, and mocked memories |
 
@@ -647,10 +650,14 @@ counts only paths between registers: the I/O delays are a fifth of the period
 on each side of a port, so a port's slack shrinks faster than the period. The
 tables behind the report are in `reports/nangate45/frost/base/`:
 `<database>_paths.tsv` has the worst path to every endpoint,
-`<database>_register_paths.tsv` the worst path for each pair of core clocks
-and launching edge, including its launch and capture edge times without
-clock latency, `<database>_worst_paths.json` the worst 100 core clock paths
-pin by pin, and `<database>_worst_paths.rpt` the worst five paths of each clock.
+`<database>_register_paths.tsv` records the paths in the register table and
+their launch and capture edge times before clock latency. For each clock
+pair and launch edge, the search considers up to 100 candidates per group,
+one per endpoint, starting with the smallest setup margin. A row appears only
+when a candidate starts at a register or macro and uses the requested
+capture clock. `<database>_worst_paths.json` gives pin-by-pin paths for up to
+100 distinct endpoints in the `core_clk` group. `<database>_worst_paths.rpt`
+lists up to five distinct endpoints per group.
 
 Synthesis does not depend on the period. ORFS hands the period to ABC as a
 delay target, but the ABC script it runs maps for delay without reading the

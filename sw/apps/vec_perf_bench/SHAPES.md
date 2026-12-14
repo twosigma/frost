@@ -29,20 +29,20 @@ Both companion methods (`gemm_f32_8x8x8_tile4` and
 `softmax_poly6_f32_n64_group16`) strictly beat their same-run scalar
 references at VLEN 128, 256, and 512 with zero exceptions.
 
-All three widths pass 1,025 numerical checks (`<<PASS>>` printed):
-`gemm_f32_tile4` matches `gemm_s` bit-exactly across all five rounding modes and
-subnormal/exceptional inputs; `softmax_f32_group16` and
-`softmax_f32_group16_n64` stay within `1e-5 * (1 + abs(ref))` across all five
-rounding modes, NaN/infinity inputs, lengths `0/1/3/17/63/64/65`, and
-leading/tail destination guards.
+At all three widths, `gemm_f32_tile4` matches `gemm_s` bit for bit with
+subnormal inputs in all five rounding modes, with a separate NaN and infinity
+case at round-to-nearest-even. `softmax_f32_group16_n64` checks length 64 in
+all five modes. `softmax_f32_group16` checks lengths 0, 1, 3, 17, 63, and 65
+at round-to-nearest-even, with a NaN case at length 17 and subnormals at 65.
+Every softmax case checks the leading and trailing destination guards.
+Finite results must be within `1e-5 * (1 + abs(ref))` of the reference, and
+a NaN reference requires a NaN.
 
 ## Existing `vec_perf_bench` (updated `gemm_v` and `softmax_v`)
 
 Both `gemm_f32_8x8x8` and `softmax_poly6_f32_n64` strictly beat scalar at VLEN
-128, 256, and 512. All three widths of `vec_perf_bench` pass all 81 `PAIR`
-and 79 `VARIANT` checks, with `known_slower.json` holding 71 entries (`27`,
-`24`, and `20` at VLEN 128, 256, and 512) and no entry for `gemm_f32_8x8x8` or
-`softmax_poly6_f32_n64`.
+128, 256, and 512. The scalar comparison checks each width against
+[`known_slower.json`](known_slower.json) for the allowed losses.
 
 Container elapsed durations come from fresh-build local runs, and each case
 allowance reserves at least 2.2 times the measured duration. Each job adds

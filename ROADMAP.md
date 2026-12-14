@@ -22,7 +22,8 @@ Next, improve the vector memory path before adding the second hart.
 The remaining RVA23 optional choices are
 `Zvksg`, `Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zfh`, `Zicfilp`,
 `Zicfiss`, `Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`, `Sv48`, `Sv57`, `Zkr`,
-`Svadu`, `Sdtrig`, and `Sspm`.
+`Svadu`, `Sdtrig`, `Ssstrict`, and `Sspm`. Claiming `Ssstrict` needs
+reserved-encoding and contained-trap qualification.
 
 Svpbmt: a platform with devices that have read side effects outside the physical device quadrant would need the page type to control request parking, committed-store draining and interrupt shielding.
 
@@ -181,9 +182,10 @@ window checks, need more endpoint protocol lemmas, such as that a failing or
 filled read is owned and unanswered and that endpoint 0 completes only after
 its installation.
 
-Open: shipped parameter values for the full-block proofs:
-`data_mem_request_router` with `VARIABLE_UNCACHED=1`, and `tomasulo_wrapper`
-with the core's `SPLIT_RS_DISPATCH`, `ROB_SHARED_LINK_BANK`,
+`data_mem_request_router` has depth-16 bounded model and cover checks
+(`bmc_var_uncached` and `cover_var_uncached`) for `VARIABLE_UNCACHED=1`.
+Full-block checks for `tomasulo_wrapper` still need the core's
+`SPLIT_RS_DISPATCH`, `ROB_SHARED_LINK_BANK`,
 `REGISTERED_SECTOR_MATCH`, `MEM_RESPONSE_ERRORS`, `CACHE_NORMAL_MEMORY`,
 `CMO_HOME`, `VECTOR` and `L0_CACHE_DEPTH`. The wrapper's depth also misses its
 four early-load-wakeup checks. The store queue's precise uncached rule is
@@ -256,15 +258,14 @@ To be ready for an ASIC, the RTL still needs:
    one needs a reset or a documented reason its starting value does not
    matter, checked by simulations that start registers and memories at
    random values, across several seeds.
-2. Memory wrappers. The arrays that read without a clock, such as the
-   PC-metadata overlays and the BTB tags, still need flip-flop or latch forms
-   (item 3); see the ASIC flow's
+2. Memory wrappers. Asynchronous reads, such as reads of BTB tags, still
+   need flip-flop or latch arrays. The ASIC top uses data-only instruction
+   memory with the PC-metadata overlays disabled. See the ASIC flow's
    [SRAM-instance list](asic/README.md#instances-built-from-sram-macros).
 3. The remaining memories in the [ASIC flow](asic/README.md). The flow
-   still mocks the remaining memories larger than 4,096 bits as a single row of
-   flip-flops: the arrays read without a clock, such as the BTB tags, the TAGE
-   tables, and the instruction memory's PC-metadata overlays, which need
-   flip-flop or latch arrays rather than SRAM macros.
+   still mocks memories larger than 4,096 bits without a matching macro as a
+   single row of flip-flops. These include asynchronous arrays such as the
+   TAGE tables and the synchronous payload and update RAMs in the backing BTB.
    The final GDS leaves the macros' cells empty, since their layouts are not
    in the repository
    ([results](asic/README.md#results-with-the-sram-macros)).
@@ -287,32 +288,35 @@ the `sw.bin` hash, and memory and cache settings recorded; see the
 Priorities, guided by the performance counters and timing reports:
 
 1. Branch prediction. Reduce the remaining mispredictions.
-2. Pairing across fetch windows. The front end pairs two instructions only
-   when both fit in one 64-bit fetch window, and after a redirect the fetch
-   address advances four and eight bytes in turn, so straight-line code
-   alternates two-instruction and one-instruction packets. A three-word
-   fetch window (returning a third 32-bit word alongside the 64-bit window
-   to pair across the boundary) is parked because qualifying the third word
-   and its predictions lengthens the next-PC and fetch-control paths at the
-   target clock, so the front end stays at a two-word window. Any future
-   fetch-width change should be measured on compressed code across
-   different code layouts: CoreMark runs without compressed instructions,
+2. Pairing across fetch windows. Fetch normally reads two words and feeds a
+   16-halfword parcel queue. The queue can supply a pair from successive
+   windows when the required parcels and slot controls allow it. Sequential
+   fetch normally steps eight bytes. It can step four bytes at the last word
+   of a line to realign the next window once the protected entry line has
+   passed. A three-word fetch window is parked because qualifying the third
+   word and its predictions lengthens the next-PC and fetch-control paths at
+   the target clock. Measure future fetch-width changes on compressed code
+   across different layouts. CoreMark runs without compressed instructions
    and should use them once throughput is stable across link orders.
 3. Lower pointer-chasing latency. Take a cycle out of load-to-use latency,
    try associativity in the load queue's L0 cache if its conflict counters
    justify it, then prefetching for dependent loads. The L0 holds 512
    entries because its misses to BRAM cross the AXI boundary. The L0 has
-   one write port, and a committed store update takes it ahead of a
-   load-response fill, which is then dropped, so the next load of that line
-   misses the L0 again.
+   one write port. A committed store update displaces a simultaneous
+   load-response fill. A later access to that doubleword can miss unless
+   the store or another fill supplied it. Other doublewords in the sector
+   have their own entries.
 4. Back-to-back integer issue. Let INT_RS port 1 issue ALU operations woken
    from the stage-2 ALU results, fitting its selection and operand capture to
-   the target clock. Evaluate earlier wakeup for FP_RS, which wakes from the
-   registered CDB. Integer issue falls back to CDB wakeup while
-   floating-point work overlaps two or more resident memory operations,
-   because earlier integer operands can reorder memory issue around FP
-   stores. A back-to-back path that keeps that memory order would retire
-   this guard; its current form leaves the scalar strided, one-word copy and
+   the target clock. FP_RS uses the registered CDB, an eligible staged load
+   on a free lane, and early tags from the pipelined FP unit. Measure which
+   dependencies still wait for a registered broadcast. The integer station
+   closes back-to-back ALU wakeup when FP work or pending results overlap two
+   or more resident MEM_RS entries, because earlier integer operands can
+   reorder memory issue around FP stores. It reopens after 16 consecutive
+   cycles without the overlap. Early load wakeup has a separate enable.
+   A back-to-back path that keeps that memory order would retire
+   this guard. Its current form leaves the scalar strided, one-word copy and
    half-precision dot-product loops a few cycles slower than its earlier,
    broader form did.
 5. Fewer front-end bubbles. Compare a tagged predecode cache with a stream
@@ -396,24 +400,21 @@ and arithmetic in Linux workloads.
    of its input registers would remove a cycle on hits, at the risk of
    crossing the core-to-cache boundary into the cache arrays in one cycle
    at the target clock. The hit path retries a bank refusal during a non-read
-   controller lookup when no new load arrives, while an offer refused during
-   a controller read lookup or same-set array update, or blocked by an active
-   probe or a holder of its sector, still falls back to the controller;
-   retrying those refused offers, and refusing only for probes to the load's
-   sector, would answer more of them. The L1D controller still shadows a load
+   controller lookup when no new read arrives. A new load replaces the
+   retained offer and an LR or AMO drops it. An offer refused during a
+   controller read lookup or same-set array update, or blocked by an active
+   probe or a holder of its sector, still falls back to the controller.
+   Retrying those refused offers and qualifying probes by the load's sector
+   would answer more of them. The L1D controller still shadows a load
    that it selects while the hit path holds it, which starting misses from the
    hit path's tag result would avoid.
 10. Compressed code. Improve fetch and dispatch width on mixed 16-bit and
-    32-bit code: a 32-bit instruction starting at an odd halfword spans both
-    words of the 64-bit fetch window, leaving only one 16-bit parcel for slot 2
-    so a following 32-bit instruction cannot pair. A three-word fetch window is
-    parked because it lengthens the next-PC and fetch-control paths at the
-    target clock (see Single-core performance, item 2); adding a parcel queue
-    between fetch and pre-decode is open. Two further options are open: a
-    staged target-buffer lookahead for a 16-bit instruction at
-    the start of a fetch word that does not pair with the next one, and
-    alignment flags (`-falign-loops`, `-falign-jumps`) for self-built
-    software.
+    32-bit code. The parcel queue can pair two 32-bit instructions starting
+    at an odd halfword when all four parcels are ready and the pair passes
+    the slot checks. Options include a staged target-buffer lookahead for a
+    16-bit instruction at the start of a fetch word that does not pair with
+    the next one, and alignment flags (`-falign-loops`, `-falign-jumps`)
+    for self-built software.
 11. Cached load launch. An optional filter to skip early launch on matching
     older store addresses if forwarding discards too many reads remains
     open. A combinational store-queue probe at load staging is an
@@ -493,14 +494,12 @@ and the two ALUs.
     rare-event latency does not affect throughput, to shorten paths that
     limit the clock. It waits for work toward the target clock to determine
     which of those cones need separation.
-  - Compute the load queue's L0 store tag hit a cycle early from the store
-    queue's next drain address, registering the entry hit and prior-cycle
-    write and invalidation corrections so L0 write selects and enables depend
-    on registered state rather than a same-cycle tag lookup, shortening
-    store-to-L0 paths that limit the clock with cycle-identical behavior. It
-    waits for work toward the target clock because it changes the
-    store-queue, load-queue, and L0 interfaces and their verification
-    harnesses solely to shorten those paths.
+  - The Normal-memory L0 resolves the store tag at drain launch, accounts
+    for competing writes and invalidations, and registers the result for
+    the next cycle's RAM write. Moving that decision before launch using
+    the store queue's next drain address remains an option if the lookup
+    limits the clock. It would change the store-queue, load-queue, and L0
+    interfaces and their verification harnesses.
   - Enable the one-stage register link (`MEMORY_LINK_STAGES=1`) in the X3 top
     so every coherent channel between `frost_hart` and `frost_cluster_memory`
     crosses a register stage, shortening cross-boundary paths that limit the

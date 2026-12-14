@@ -101,7 +101,8 @@ another operation can start.
 
 **FROST Serial** is a raw two-way UART terminal at 8N1, with no flow control
 or local echo, so typed characters appear only if the program echoes them.
-Output pauses while the CPU is halted. Close it with
+Halting the CPU stops the application from writing new characters. The UART
+continues transmitting bytes already queued. Close the console with
 **FROST: Close Serial Console**, the terminal's close button, or **Ctrl+]**.
 Detaching the debugger leaves it open.
 
@@ -131,7 +132,9 @@ back the saved User settings but keeps any you changed since.
 Attach halts the loaded program at its current PC. The debug load commands
 build with `--debug`, load the image, and give the debugger a private copy of
 the ELF for the session. Avoid concurrent builds of apps that share a build
-directory: a load stops if the image changes under it.
+directory. A debug load checks the ELF, image files, and build configuration
+before and after the loader runs. A mismatch stops debugger startup. If the
+loader has already written the image, load it again before debugging.
 
 `linux_boot` and `opensbi_smoke` are composite images that can be loaded but
 not debugged. FreeRTOS programs support CPU and source debugging, without
