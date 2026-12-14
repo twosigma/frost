@@ -136,11 +136,9 @@ module x3_cpu_clock_gty #(
 
   // ---- the wizard core -------------------------------------------------------------------------
   logic reset_all_q = 1'b0;
-  /* verilator lint_off UNUSEDSIGNAL */
   logic [19:0] rx_word_unused;
   logic rx_done_unused, rx_cdr_stable_unused, rxoutclk_unused, rx_pma_done_unused;
   logic tx_pma_done_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   x3_cpu_clock_gty_wiz u_wiz (
       .gtwiz_userclk_tx_reset_in         (userclk_clear_q),
       .gtwiz_userclk_tx_active_in        (!userclk_inactive),
