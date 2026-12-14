@@ -615,11 +615,16 @@ module trap_unit #(
   assign s_pick_live = |(s_int_sel[6:3] & s_sources);
   logic irq_window;
   assign irq_window = !i_amo_at_head && !i_device_read_at_head && !i_csr_irq_update;
-  logic m_take_ready_raw, s_take_ready_raw;
-  assign m_take_ready_raw = m_int_pending && m_pick_live && m_int_globally_enabled &&
+  // Prepare the class gates in parallel with the live source checks.
+  // Neither gate depends on the interrupt lines or the registered pick.
+  (* keep = "true" *) logic m_window_raw, s_window_raw;
+  assign m_window_raw = m_int_pending && m_int_globally_enabled &&
       !mret_interrupt_inhibit && m_take_armed_q && irq_window;
-  assign s_take_ready_raw = s_int_pending && s_pick_live && s_int_globally_enabled &&
-      !mret_interrupt_inhibit && s_take_armed_q && !m_preempts_s && irq_window;
+  assign s_window_raw = s_int_pending && s_int_globally_enabled &&
+      !mret_interrupt_inhibit && s_take_armed_q && irq_window;
+  logic m_take_ready_raw, s_take_ready_raw;
+  assign m_take_ready_raw = m_window_raw && m_pick_live;
+  assign s_take_ready_raw = s_window_raw && s_pick_live && !m_preempts_s;
   logic m_int_take_ready, s_int_take_ready;
   assign m_int_take_ready = m_take_ready_raw && !trap_taken_prev;
   assign s_int_take_ready = s_take_ready_raw && !trap_taken_prev;
@@ -628,13 +633,23 @@ module trap_unit #(
   // M request is waiting for a new pick. S can also be waiting for the
   // sampled M block to clear. Only a withdrawn pick narrows the retry set.
   logic m_due_raw, s_due_raw, irq_wait_raw;
-  assign m_due_raw = m_take_armed_q && m_eligible_raw && irq_window;
-  assign s_due_raw = s_take_armed_q && s_eligible_raw && irq_window;
+  assign m_due_raw = m_window_raw && m_latched_source_enabled;
+  assign s_due_raw = s_window_raw && s_latched_source_enabled;
   assign m_retry = m_due_raw && !m_pick_live && !trap_taken_prev;
   assign s_retry = s_due_raw && !s_pick_live && !trap_taken_prev;
   assign irq_wait_raw = !d_take_ready_raw && !m_take_ready_raw &&
       (m_due_raw || (s_due_raw && !s_take_ready_raw));
   assign irq_wait = irq_wait_raw && !trap_taken_prev;
+
+  // A ready pick or a due sample blocks lower priorities. Combine their
+  // registered masks before checking the live lines so this decision runs
+  // alongside the take and retry logic. M priority suppresses an S pick,
+  // but a due S sample still holds the boundary while it waits.
+  logic m_blocks_raw, s_blocks_raw, no_irq_raw;
+  assign m_blocks_raw = m_window_raw && |(m_sources & (m_sources_q | m_int_sel));
+  assign s_blocks_raw = s_window_raw &&
+      |(s_sources & (s_sources_q | (s_int_sel[6:3] & {4{!m_preempts_s}})));
+  assign no_irq_raw = !d_take_ready_raw && !m_blocks_raw && !s_blocks_raw;
 
   // Exception delegation: decided from the registered exception cause (the
   // exception waits at the head with commit held, so priv and medeleg are
@@ -675,7 +690,7 @@ module trap_unit #(
   // decision back through the pending latches' same-cycle take masks.
   logic m_wins_raw, s_wins_raw;
   assign m_wins_raw  = !d_take_ready_raw && m_take_ready_raw;
-  assign s_wins_raw  = !d_take_ready_raw && !m_take_ready_raw && !m_due_raw && s_take_ready_raw;
+  assign s_wins_raw  = !d_take_ready_raw && !m_blocks_raw && s_take_ready_raw;
   assign take_trap_d = base_take_gate && d_int_take_ready;
   assign take_trap_m = base_take_gate && !trap_taken_prev && m_wins_raw;
   assign take_trap_s = base_take_gate && !trap_taken_prev && s_wins_raw;
@@ -702,29 +717,21 @@ module trap_unit #(
       !exception_in_debug && !exception_replay && !exception_assist;
   assign exception_saves_s = exception_pending && exception_to_s && !exception_in_debug;
   assign exception_enters_d = exception_ebreak_to_d && !exception_replay && !exception_assist;
-  // Keep trap_taken_prev out of both inputs to the final select for the
-  // high-fanout CSR entry enables and assist start. The raw path checks
-  // take readiness and the retry hold before the re-entry inhibit. During
-  // the inhibit no interrupt can take or wait, so an exception needs only
-  // the pipeline and store-drain gate. FORMAL checks the plain forms.
-  // If any request is ready or due, an interrupt wins or the core waits
-  // for a retry. Both outcomes block exceptions and returns.
-  (* keep = "true" *) logic no_irq_raw;
-  assign no_irq_raw = !d_take_ready_raw && !m_take_ready_raw && !s_take_ready_raw &&
-      !m_due_raw && !s_due_raw;
-  (* keep = "true" *) logic trap_save_m_raw, trap_save_s_raw, trap_enter_d_raw, assist_start_raw;
-  assign trap_save_m_raw = base_take_gate && (m_wins_raw || (no_irq_raw && exception_saves_m));
-  assign trap_save_s_raw = base_take_gate && (s_wins_raw || (no_irq_raw && exception_saves_s));
-  assign trap_enter_d_raw = base_take_gate &&
-      ((d_take_ready_raw && !i_debug_mode) ||
-       (no_irq_raw && exception_enters_d));
-  assign assist_start_raw = base_take_gate && exception_assist && no_irq_raw;
+  // Apply stall and store drain to each exception route in parallel with
+  // interrupt selection. During the re-entry inhibit no interrupt can take
+  // or wait, so the same exception terms also serve the final select.
   (* keep = "true" *) logic save_m_on_exception, save_s_on_exception;
   (* keep = "true" *) logic enter_d_on_exception, assist_on_exception;
-  assign save_m_on_exception = base_take_gate && exception_saves_m;
-  assign save_s_on_exception = base_take_gate && exception_saves_s;
+  assign save_m_on_exception  = base_take_gate && exception_saves_m;
+  assign save_s_on_exception  = base_take_gate && exception_saves_s;
   assign enter_d_on_exception = base_take_gate && exception_enters_d;
-  assign assist_on_exception = base_take_gate && exception_assist;
+  assign assist_on_exception  = base_take_gate && exception_assist;
+  logic trap_save_m_raw, trap_save_s_raw, trap_enter_d_raw, assist_start_raw;
+  assign trap_save_m_raw = (base_take_gate && m_wins_raw) || (no_irq_raw && save_m_on_exception);
+  assign trap_save_s_raw = (base_take_gate && s_wins_raw) || (no_irq_raw && save_s_on_exception);
+  assign trap_enter_d_raw = (base_take_gate && d_take_ready_raw && !i_debug_mode) ||
+      (no_irq_raw && enter_d_on_exception);
+  assign assist_start_raw = no_irq_raw && assist_on_exception;
   assign o_trap_save_m = trap_taken_prev ? save_m_on_exception : trap_save_m_raw;
   assign o_trap_save_s = trap_taken_prev ? save_s_on_exception : trap_save_s_raw;
   assign o_trap_enter_d = trap_taken_prev ? enter_d_on_exception : trap_enter_d_raw;
