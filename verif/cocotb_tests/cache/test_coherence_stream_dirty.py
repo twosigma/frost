@@ -191,7 +191,7 @@ async def installed_hint_evicted_before_attached_retry(dut: Any) -> None:
                 i_g=pack(
                     (3, 0),
                     (9, request[1]),
-                    (6, ep),
+                    (6, b.tid(ep)),
                     (b.p, request[2]),
                     (256, data),
                     (1, 0),
@@ -284,7 +284,12 @@ async def full_store_overlaps_both_dirty_victims(
     await b.set(
         i_g_valid=1,
         i_g=pack(
-            (3, 6), (9, request[1]), (6, ep), (b.p, replacement), (256, 0), (1, 0)
+            (3, 6),
+            (9, request[1]),
+            (6, b.tid(ep)),
+            (b.p, replacement),
+            (256, 0),
+            (1, 0),
         ),
     )
     await b.wait("o_g_ready")

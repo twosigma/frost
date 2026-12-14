@@ -43,6 +43,7 @@ def watcher_logger(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_eviction_requires_its_marked_writeback(writes: int) -> None:
     """Other successful windows cannot mask a missing eviction write-back."""
     watch = watch_module.CmoDdrWatch.__new__(watch_module.CmoDdrWatch)
+    watch.clear()
     watch.min_windows = 2
     watch.min_evictions = 1
     watch.windows = [[0, 1, 0x81100000, 1], [1, 3, 0x82000000, writes]]
@@ -56,6 +57,7 @@ def test_eviction_requires_its_marked_writeback(writes: int) -> None:
 def test_missing_eviction_windows_cannot_pass() -> None:
     """Ordinary CMO windows alone cannot satisfy the eviction floor."""
     watch = watch_module.CmoDdrWatch.__new__(watch_module.CmoDdrWatch)
+    watch.clear()
     watch.min_windows = 1
     watch.min_evictions = 1
     watch.windows = [[0, 1, 0x81100000, 1]]
@@ -151,3 +153,59 @@ def test_cbo_zero_pages_l1d_evict_region_disjoint_from_l2_data_sets(
                     (pa + sector) & (l1d_way_bytes - 1)
                 )
                 assert l2_index.l2_set(evict_addr, cache_bytes) not in data_sets
+
+
+def test_independent_axi_channels_and_cmo_deadline() -> None:
+    """W first, interleaved IDs and a grant before B exercise separate debts."""
+    watch = watch_module.CmoDdrWatch.__new__(watch_module.CmoDdrWatch)
+    watch.clear()
+    line = 0x81100000
+    mask = (1 << 64) - 1
+    watch.mark((0xCB0C << 48) | (1 << 38) | line)
+    watch.cmo = watch_module.Demand(11, 112, line, 0, 0, 0, 0)
+    watch.writeback(line, mask, watch.expected)
+    watch.beat(watch.expected, mask, 1)
+    watch.address(7, line, 0, 6)
+    watch.address(8, line + 64, 0, 6)
+    watch.beat(0, mask, 1)
+    watch.response(8, 0)
+    grant = (4, 112, 1, line, 0, 0)
+    with pytest.raises(AssertionError, match="before B"):
+        watch.grant(grant)
+    with pytest.raises(AssertionError):
+        watch.response(7, 2)
+    watch.response(7, 0)
+    watch.grant(grant)
+    watch.mark(0)
+    watch.min_windows, watch.min_evictions = 1, 0
+    watch.verify()
+    with pytest.raises(AssertionError):
+        watch.response(7, 0)
+    watch.beat(0, mask, 1)
+    with pytest.raises(AssertionError):
+        watch.verify()
+
+
+def test_eviction_requires_full_correct_transfer() -> None:
+    """Wrong shape, lost bytes, unrelated causes and a late B all fail."""
+    watch = watch_module.CmoDdrWatch.__new__(watch_module.CmoDdrWatch)
+    watch.clear()
+    line = 0x82000000
+    mask = (1 << 64) - 1
+    watch.mark((0xCB0C << 48) | (3 << 38) | line)
+    with pytest.raises(AssertionError):
+        watch.address(2, line, 1, 6)
+    with pytest.raises(AssertionError):
+        watch.beat(0, 0, 1)
+    with pytest.raises(AssertionError):
+        watch.writeback(line, mask, watch.expected ^ 1)
+    watch.cmo = watch_module.Demand(12, 112, line, 0, 0, 0, 0)
+    with pytest.raises(AssertionError):
+        watch.writeback(line, mask, watch.expected)
+    watch.cmo = None
+    watch.writeback(line, mask, watch.expected)
+    watch.address(2, line, 0, 6)
+    with pytest.raises(AssertionError):
+        watch.beat(watch.expected ^ 1, mask, 1)
+    with pytest.raises(AssertionError):
+        watch.mark(0)

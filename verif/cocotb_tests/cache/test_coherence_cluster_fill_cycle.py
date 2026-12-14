@@ -44,14 +44,12 @@ class FillCycle(ClusterStress):
                 response
                 for response in self.responses
                 if response[0] <= self.cycle
-                and (response[1] & 16 or not self.hold_reads)
+                and (self.mem.live[response[1]].write or not self.hold_reads)
             ),
             None,
         )
         if response is not None:
             self.responses.remove(response)
-            if response[1] & 16:
-                self.complete_memory_write(response)
         self.cut_age = self.cut_age + 1 if self.get("o_cut_inval_valid") else 0
         if self.get("o_mem_req_valid") and not self.get("o_mem_req_write"):
             self.read_addresses.add(self.get("o_mem_req_addr"))
