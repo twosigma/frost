@@ -226,3 +226,61 @@ def test_selected_macros_by_name() -> None:
     assert openram.selected_macros([name]) == [openram.MACROS[0]]
     with pytest.raises(ValueError, match="unknown macros: sram_x"):
         openram.selected_macros(["sram_x"])
+
+
+@pytest.mark.parametrize(
+    ("codes", "expected"), [([0, 0], 0), ([-9, 0], 137), ([0, -9, 2], 137), ([0, 7], 7)]
+)
+def test_openram_propagates_worker_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codes: list[int], expected: int
+) -> None:
+    """A killed compiler fails the command even when its siblings succeed."""
+    outcomes = dict(zip(openram.MACROS, codes, strict=False))
+    monkeypatch.setattr(openram, "BUILD_DIRECTORY", tmp_path)
+    monkeypatch.setattr(openram, "prepare_environment", lambda path: (path, path))
+    monkeypatch.setattr(openram, "build_macro", lambda macro, *args: outcomes[macro])
+    assert openram.build([macro.name for macro in outcomes], 2) == expected
+
+
+def test_duplicate_macro_requests_fail_before_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Workers must never share a macro's output or temporary directory."""
+    name = openram.MACROS[0].name
+    monkeypatch.setattr(openram, "prepare_environment", pytest.fail)
+    assert openram.main(["build", name, name]) == 2
+    assert openram.main(["generate", name, name]) == 2
+
+
+def test_install_views_commits_only_a_valid_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An invalid final file leaves all the old views byte-identical."""
+    macro = openram.MACROS[0]
+    name = macro.name
+    committed = openram.view_paths(macro)
+    directory = tmp_path / "macros"
+    monkeypatch.setattr(openram, "MACRO_DIRECTORY", directory)
+    views = openram.view_paths(macro, directory)
+    (directory / name).mkdir(parents=True)
+    for path in views.values():
+        path.write_text("previous")
+    (tmp_path / f"{name}.lef").write_bytes(committed["lef"].read_bytes())
+    (tmp_path / f"{name}_{openram.LIBERTY_SUFFIX}.lib").write_bytes(
+        committed["lib"].read_bytes()
+    )
+    model = tmp_path / f"{name}.v"
+    model.write_text("changed format")
+    with pytest.raises(ValueError, match="DELAY"):
+        openram.install_views(macro, tmp_path)
+    assert all(path.read_text() == "previous" for path in views.values())
+    original = committed["v"].read_text().split("`timescale 1ns / 1ps\n", 1)[1]
+    model.write_text(
+        original.replace("DELAY = 0.5", "DELAY = 3")
+        .replace("T_HOLD = 0.1", "T_HOLD = 1")
+        .replace("VERBOSE = 0", "VERBOSE = 1")
+        .replace("if (VERBOSE && ", "if (")
+    )
+    openram.install_views(macro, tmp_path)
+    for extension, path in views.items():
+        assert path.read_bytes() == committed[extension].read_bytes()

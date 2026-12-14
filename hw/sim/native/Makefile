@@ -210,7 +210,7 @@ ifneq ($(THREADS),1)
 	python3 "$(MTASK_ID_FIXER)" "$(MODEL_DIR)"
 endif
 
-$(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/sim_assertions.cpp
+$(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/native/coremark_report.h $(ROOT)/hw/sim/sim_assertions.cpp
 	$(MAKE) -C "$(MODEL_DIR)" -f Vtop.mk -j"$(NUMBER_OF_CPU_CORES)" \
 		OPT_FAST="$(CXX_OPT_FAST)" \
 		OPT_SLOW="$(CXX_OPT_SLOW)" \

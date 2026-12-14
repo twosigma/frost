@@ -60,6 +60,8 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../hw/sim/native/coremark_report.h"
+
 namespace
 {
 
@@ -1279,75 +1281,6 @@ bool Show::act_raytrace(std::string *failure)
     return true;
 }
 
-bool find_number(const std::string &text, const std::string &label, uint64_t *value)
-{
-    size_t pos = text.find(label);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos = text.find(':', pos);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    ++pos;
-    while (pos < text.size() && text[pos] == ' ') {
-        ++pos;
-    }
-    if (pos >= text.size() || text[pos] < '0' || text[pos] > '9') {
-        return false;
-    }
-    *value = std::strtoull(text.c_str() + pos, nullptr, 10);
-    return true;
-}
-
-/* The hexadecimal value after "label" and a colon, or false. */
-bool find_hex(const std::string &text, const std::string &label, uint64_t *value)
-{
-    size_t pos = text.find(label);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    pos = text.find(':', pos);
-    if (pos == std::string::npos) {
-        return false;
-    }
-    ++pos;
-    while (pos < text.size() && text[pos] == ' ') {
-        ++pos;
-    }
-    if (text.compare(pos, 2, "0x") != 0) {
-        return false;
-    }
-    char *end = nullptr;
-    *value = std::strtoull(text.c_str() + pos + 2, &end, 16);
-    return end != text.c_str() + pos + 2;
-}
-
-/*
- * CoreMark's own CRCs for the one-iteration 2K run the demonstration builds
- * (the values CI checks in the unfiltered output). CoreMark compares them
- * itself and prints "Correct operation validated."; they are checked here as
- * well so that a run is never shown as passed on the strength of a sentence.
- */
-bool coremark_crcs_correct(const std::string &uart)
-{
-    static const struct {
-        const char *label;
-        uint64_t expected;
-    } crcs[] = {{"seedcrc", 0xe9f5},
-                {"crclist", 0xe714},
-                {"crcmatrix", 0x1fd7},
-                {"crcstate", 0x8e3a},
-                {"crcfinal", 0xe714}};
-    for (const auto &c : crcs) {
-        uint64_t got = 0;
-        if (!find_hex(uart, c.label, &got) || got != c.expected) {
-            return false;
-        }
-    }
-    return true;
-}
-
 bool Show::act_coremark(std::string *failure)
 {
     const std::string app = opt_.apps_dir + "/coremark_bram";
@@ -1385,19 +1318,13 @@ bool Show::act_coremark(std::string *failure)
         *failure = unexpected_stop("CoreMark", r);
         return false;
     }
-    uint64_t iterations = 0, ticks = 0;
-    const bool parsed = find_number(r.uart, "Iterations       :", &iterations) &&
-                        find_number(r.uart, "Total ticks", &ticks) && iterations > 0 && ticks > 0;
-    const bool failed = r.uart.find("<<FAIL>>") != std::string::npos ||
-                        r.uart.find("ERROR") != std::string::npos ||
-                        r.uart.find("Errors detected") != std::string::npos ||
-                        r.uart.find("Cannot validate operation") != std::string::npos;
-    const bool validated = r.uart.find("Correct operation validated.") != std::string::npos &&
-                           r.uart.find("<<PASS>>") != std::string::npos;
-    if (failed || !validated || !parsed || !coremark_crcs_correct(r.uart)) {
+    const auto report = frost_coremark::parse_report(r.uart);
+    if (!report || !report->performance) {
         *failure = "The CoreMark run failed: its own validation of its results did not pass.";
         return false;
     }
+    const uint64_t ticks = report->ticks;
+    const uint64_t iterations = report->iterations;
     /* The closing table counts CoreMark's timed loop; its cycles are the ticks
        CoreMark reports, or the table would contradict the line above it. Without
        region counters (a program staged without its regions file) the table cannot

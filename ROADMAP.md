@@ -198,7 +198,8 @@ store contract from the ROB and `cpu_ooo`.
 
 Open: restore the four-record store-boundary partitions
 (`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
-`bmc_four_value_0_w3`, and `bmc_four_value_1` through `bmc_four_value_3`,
+`bmc_four_value_0_w3`, `bmc_four_value_1`, `bmc_four_value_2_w0` through
+`bmc_four_value_2_w3`, and `bmc_four_value_3`,
 currently at depth 114 with the L1D hit path) to depth 120, and further
 shorten `bmc_intervening_other_value`. Restoring depth 120 needs additional
 lemmas, smaller check cones, or model refinement to keep every partition
@@ -248,10 +249,12 @@ yet; `NOT_COVERED` in `tests/test_prim_twins.py` gives the reason for each.
    tables and history copies, ROB and integer reservation station banks, and
    the MAC's registered packet-length memory. Supply the macro layouts for
    GDS and move to a manufacturable foundry flow.
-4. Clock domains. Match the X3 JTAG debug-transport constraints in
-   `asic/constraint.sdc`. Use 0.8 times the shorter clock period for toggle
-   synchronizer inputs and 1.5 times for held DMI payloads between `jtag_tck`
-   and the CPU clock (`cpu_clk` in split mode, `core_clk` in common mode).
+4. Clock domains. The JTAG debug transport crosses between `jtag_tck` and
+   the CPU clock (`cpu_clk` in split mode, `core_clk` in common mode).
+   The [ASIC flow](asic/README.md#timing-constraints) bounds JTAG toggles
+   and held DMI payloads at `0.8` of the faster clock period in both CPU
+   clock modes. Matching the X3's separate `1.5` allowance for held
+   payloads would require distinguishing them from the toggles.
 
 ## Single-core performance
 

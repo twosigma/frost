@@ -35,6 +35,12 @@ import pytest
 import yaml  # type: ignore[import-untyped]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# Direct script execution needs the repository root to import the CoreMark parser.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from sw.apps.coremark_report import START, parse_coremark_reports  # noqa: E402
+
 ROOT_README = REPO_ROOT / "README.md"
 NATIVE_DIR = REPO_ROOT / "hw" / "sim" / "native"
 NATIVE_README = NATIVE_DIR / "README.md"
@@ -419,8 +425,10 @@ def parse_cocotb_program_log(raw_log: bytes) -> ParsedRunResult:
     )
     sim_time_ns = float(end_match.group(2).decode("ascii"))
     cycles = round(sim_time_ns / 3.0)
-    ticks_match = re.search(rb"Total 64-bit ticks\s*:\s*(\d+)", uart)
-    coremark_ticks = int(ticks_match.group(1)) if ticks_match is not None else None
+    text = uart.decode("ascii", errors="replace")
+    coremark_ticks = (
+        parse_coremark_reports(text)[0].ticks if START.search(text) else None
+    )
     return ParsedRunResult(
         cycles=cycles,
         coremark_ticks=coremark_ticks,
@@ -2443,13 +2451,8 @@ def test_parse_cocotb_program_log_extracts_cycles_ticks_and_uart() -> None:
 
     cm_cycles = 333130
     cm_ticks = 223556
-    cm_ticks_bytes = str(cm_ticks).encode("ascii")
     cm_ns = f"{cm_cycles * 3:.2f}".encode("ascii")
-    cm_uart = (
-        b"CoreMark Size : 666\r\nTotal 64-bit ticks : "
-        + cm_ticks_bytes
-        + b"\r\n<<PASS>>"
-    )
+    cm_uart = _sample_coremark_uart(cm_ticks)
     cm_log = (
         b"    57.00ns INFO     test   === Starting run 1 of 1 ===\n"
         + cm_uart
@@ -2466,6 +2469,10 @@ def test_parse_cocotb_program_log_extracts_cycles_ticks_and_uart() -> None:
     assert parsed_cm.coremark_ticks == cm_ticks
     assert parsed_cm.uart_bytes == len(cm_uart)
     assert parsed_cm.uart_sha256 == hashlib.sha256(cm_uart).hexdigest()
+    with pytest.raises(ValueError, match="validation success"):
+        parse_cocotb_program_log(
+            cm_log.replace(b"reporting rules.", b"reporting rulez.")
+        )
 
 
 def test_demo_dockerfile_uses_checked_portable_baseline_build() -> None:
