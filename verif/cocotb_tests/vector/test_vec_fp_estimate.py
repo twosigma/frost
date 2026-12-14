@@ -21,6 +21,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from .test_vec_fdivsqrt import check_busy_then_reset
 from .test_vec_fp_exec import FLAGS, ROUNDING, fp_call
 
 
@@ -94,3 +95,24 @@ async def estimates_against_softfloat(dut: Any) -> None:
                     count += 1
                     await FallingEdge(dut.i_clk)
     dut._log.info("%d estimate result/flag/latency cases matched", count)
+
+
+@cocotb.test()
+async def test_vec_fp_estimate_busy_then_reset(dut: Any) -> None:
+    """Keep the captured estimate selector, operand and rounding mode."""
+    width = len(dut.i_a)
+    frac = {16: 10, 32: 23, 64: 52}[width]
+    infinity = ((1 << (width - frac - 1)) - 1) << frac
+    sign = 1 << (width - 1)
+
+    # The reciprocal of the minimum subnormal overflows to max finite at RTZ.
+    # Interrupt a reciprocal square root of -0, then take the reciprocal of -inf.
+    await check_busy_then_reset(
+        dut,
+        frac + 3,
+        first={"i_a": 1, "i_rm": 1, "i_rsqrt": 0},
+        second={"i_a": sign, "i_rm": 3, "i_rsqrt": 1},
+        fresh={"i_a": sign | infinity, "i_rm": 0, "i_rsqrt": 0},
+        first_result=(infinity - 1, 0x05),
+        fresh_result=(sign, 0),
+    )

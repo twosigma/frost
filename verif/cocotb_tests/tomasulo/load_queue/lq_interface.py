@@ -14,7 +14,7 @@
 
 """Load queue DUT access and packed request/response helpers."""
 
-from typing import Any
+from typing import Any, Literal
 
 from cocotb.triggers import FallingEdge, RisingEdge
 
@@ -398,15 +398,18 @@ class LQInterface:
         self,
         data: int,
         *,
+        dword: Literal[True] = True,
         cached: bool = False,
         slot: int = 0,
         error: bool = False,
     ) -> None:
         """Drive an aligned 64-bit response (hw/rtl/README.md, "Data-tier bus contract").
 
+        The probe fixtures may explicitly pass dword=True for this same beat.
         Responses default to the single fast tracker. Cached requests use
         the slot predicted by the stimulus and checked at request acceptance.
         """
+        assert dword is True
         self.dut.i_mem_read_data.value = data & MASK64
         self.dut.i_mem_read_is_cached.value = int(cached)
         self.dut.i_mem_read_id.value = slot
