@@ -1454,11 +1454,13 @@ mismatch through 80. Ordinary buffers stay in BRAM; page-crossing and page-end
 buffers stay in cached memory. Setup initializes every source byte and
 destination guard that its checks read.
 
-The CLI-only dot-product sweeps have watchdog planning ceilings of at least
-ten times their largest matched-ISA reference instruction count at
-VLEN 128/256/512, rounded up to ten million cycles:
+The CLI-only dot-product sweeps retain the original watchdog limits. The
+planning runs used ten times the largest matched-ISA instruction count at
+VLEN 128/256/512, rounded up to ten million cycles. Those counts predate
+the full-width integer inputs, independent strip checks and fused half
+reference.
 
-| Program | Largest reference instruction count | Cycle ceiling |
+| Program | Original maximum reference instruction count | Cycle ceiling |
 |---|---:|---:|
 | vec_dot_int | 8,604,058 | 90,000,000 |
 | vec_dot_fp | 5,229,393 | 60,000,000 |

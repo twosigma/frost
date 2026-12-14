@@ -7684,9 +7684,9 @@ TEST_REGISTRY["debug_fatal_stop_with_engine"] = replace(
 # `./scripts/frost.py cocotb vec_smoke_v128`, and to include them, drop
 # include_in_pytest=False below. COCOTB_MAX_CYCLES bounds each correctness
 # sweep. String correctness has separate bounded CI entries below. The
-# remaining expanded CLI sweep watchdogs reserve
-# ten cycles per reference instruction at the largest of the three widths,
-# rounded up to ten million cycles. These are planning ceilings.
+# dot sweeps retain their original planning ceilings. The original programs
+# used ten cycles per reference instruction at the largest of the three
+# widths, rounded up to ten million cycles. See tests/README.md.
 VECTOR_BRING_UP_PROGRAMS = {
     "vec_smoke": (
         "vsetvl and CSR configuration, VS states and advertised misa.V",
