@@ -16,9 +16,10 @@
 
 A Python model plays the register file, the page-table walker and the line
 client, each with random delays and response order. Every access is checked
-against a reference: the exception and trap value, or the register written
-and the memory bytes changed. A faulting access must leave memory untouched,
-and the lower sector's request must be issued before the upper one.
+against a reference for exceptions, trap values, written registers and memory
+bytes. A store response error records the first failed sector's physical base.
+A preflight fault must leave memory untouched, and the lower sector's request
+must be issued before the upper one.
 """
 
 import random
@@ -117,6 +118,7 @@ class Env:
         self.requests: list[
             tuple[int, int, int, int, int]
         ] = []  # id, write, addr, data, mask
+        self.responses: list[tuple[int, bool]] = []  # id, error
         self.walks: list[int] = []
         self.fatal_stop = False
         # Line-client readiness: stop accepting after the first request.
@@ -180,6 +182,7 @@ class Env:
                 _, rid, write, addr, data, mask = p
                 assert self.access is not None
                 error = rid in self.access.error_ids
+                self.responses.append((rid, error))
                 if write and not error:
                     for i in range(SECTOR):
                         if (mask >> i) & 1:
@@ -316,8 +319,8 @@ def expected_load(env: Env, a: Access, parts: list[tuple[int, int]]) -> int:
     return raw
 
 
-async def setup(dut: Any, seed: int) -> Env:
-    """Start the clock and models, and reset the engine."""
+async def setup(dut: Any, seed: int, *, model_line_client: bool = True) -> Env:
+    """Reset the engine and start the models, with optional manual line responses."""
     assert_port_width(dut.i_walk_resp, PTW_RESP_FIELDS)
     rng = random.Random(seed)
     Clock(dut.i_clk, 10, unit="ns").start()
@@ -356,15 +359,17 @@ async def setup(dut: Any, seed: int) -> Env:
     dut.i_rst.value = 0
     cocotb.start_soon(env.regfile())
     cocotb.start_soon(env.walker())
-    cocotb.start_soon(env.line_client())
+    if model_line_client:
+        cocotb.start_soon(env.line_client())
     return env
 
 
-async def run_access(env: Env, a: Access, max_cycles: int = 400) -> dict[str, int]:
-    """Start one access and return what the engine reported."""
+async def start_access(env: Env, a: Access) -> None:
+    """Clear the per-access trace and pulse the engine's start input."""
     dut = env.dut
     env.access = a
     env.requests.clear()
+    env.responses.clear()
     env.walks.clear()
     await FallingEdge(dut.i_clk)
     dut.i_start.value = 1
@@ -382,6 +387,12 @@ async def run_access(env: Env, a: Access, max_cycles: int = 400) -> dict[str, in
     dut.i_mxr.value = int(a.mxr)
     await FallingEdge(dut.i_clk)
     dut.i_start.value = 0
+
+
+async def run_access(env: Env, a: Access, max_cycles: int = 400) -> dict[str, int]:
+    """Start one access and return what the engine reported."""
+    dut = env.dut
+    await start_access(env, a)
     result: dict[str, int] = {}
     for _ in range(max_cycles):
         await ReadOnly()
@@ -397,6 +408,7 @@ async def run_access(env: Env, a: Access, max_cycles: int = 400) -> dict[str, in
             result["done"] = 1
         if int(dut.o_fatal_error.value):
             result["fatal"] = 1
+            result["fatal_addr"] = int(dut.o_fatal_addr.value)
         if (
             ("fault" in result or "done" in result or "fatal" in result)
             and not int(dut.o_busy.value)
@@ -439,6 +451,13 @@ def check(env: Env, a: Access, before: dict[int, int], result: dict[str, int]) -
         if a.store:
             assert result.get("fatal") == 1, (a, result)
             assert "done" not in result and "fault" not in result, (a, result)
+            failed_ids = [rid for rid, error in env.responses if error]
+            assert failed_ids and set(failed_ids) == set(a.error_ids), (
+                a,
+                env.responses,
+            )
+            want_addr = parts[failed_ids[0]][1] & ~(SECTOR - 1)
+            assert result["fatal_addr"] == want_addr, (a, result, hex(want_addr))
         else:
             # The trap value is the first byte of the lowest failed part.
             want_tval = a.va if 0 in a.error_ids else parts[1][0]
@@ -565,15 +584,15 @@ async def random_accesses(dut: Any, seed: int, count: int, translate: bool) -> N
         result = await run_access(env, a)
         requested = {r[0] for r in env.requests}
         a.error_ids = tuple(set(a.error_ids) & requested)
+        check(env, a, before, result)
         if a.error_ids and a.store:
-            # A failed write is terminal: check it, then reset the engine.
-            check(env, a, before, result)
+            seen["store error"] = seen.get("store error", 0) + 1
+            # A failed write is terminal. Reset before starting another access.
             dut.i_rst.value = 1
             await FallingEdge(dut.i_clk)
             await FallingEdge(dut.i_clk)
             dut.i_rst.value = 0
             continue
-        check(env, a, before, result)
         kind, cause, tval, parts = reference(a)
         if a.error_ids:
             key = "error"
@@ -594,6 +613,7 @@ async def random_accesses(dut: Any, seed: int, count: int, translate: bool) -> N
         "lower fault",
     ):
         assert seen.get(key, 0) >= 10, (key, seen)
+    assert seen.get("store error", 0) > 0, seen
     if translate:
         assert seen.get("upper fault", 0) >= 5, seen
 
@@ -655,30 +675,77 @@ async def test_load_error_trap_value(dut: Any) -> None:
         )
 
 
+async def issue_split_store(dut: Any) -> tuple[int, int]:
+    """Accept both sector writes before driving any responses."""
+    env = await setup(dut, seed=4, model_line_client=False)
+    sectors = (DDR_BASE + SECTOR, DDR_BASE + 2 * SECTOR)
+    await start_access(env, Access(va=sectors[1] - 4, nbytes=8, store=True))
+    dut.i_lc_req_ready.value = 1
+    for rid, addr in enumerate(sectors):
+        for _ in range(40):
+            await ReadOnly()
+            if int(dut.o_lc_req_valid.value):
+                assert int(dut.o_lc_req_id.value) == rid
+                assert int(dut.o_lc_req_addr.value) == addr
+                assert int(dut.o_lc_req_write.value)
+                await FallingEdge(dut.i_clk)
+                break
+            await FallingEdge(dut.i_clk)
+        else:
+            raise AssertionError(f"no sector write {rid} to {addr:#x}")
+    return sectors
+
+
+async def fail_sector(dut: Any, rid: int) -> None:
+    """Drive one failed write response and wait for the engine to sample it."""
+    dut.i_lc_resp_id.value = rid
+    dut.i_lc_resp_valid.value = 1
+    dut.i_lc_resp_error.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_lc_resp_valid.value = 0
+    dut.i_lc_resp_error.value = 0
+    await ReadOnly()
+
+
+def check_stopped(dut: Any, fatal_addr: int | None) -> None:
+    """Check the terminal state and the engine's local fatal record."""
+    assert int(dut.o_busy.value)
+    assert not int(dut.o_done.value) and not int(dut.o_fault.value)
+    assert not int(dut.o_lc_req_valid.value) and not int(dut.o_wb_valid.value)
+    assert int(dut.o_fatal_error.value) == int(fatal_addr is not None)
+    assert int(dut.o_fatal_addr.value) == (0 if fatal_addr is None else fatal_addr)
+
+
+@cocotb.test()
+@cocotb.parametrize(first_id=[0, 1])
+async def test_split_store_records_first_failed_sector(dut: Any, first_id: int) -> None:
+    """Fail both writes and preserve the first sector recorded in either order."""
+    sectors = await issue_split_store(dut)
+    await fail_sector(dut, first_id)
+    check_stopped(dut, sectors[first_id])
+    await FallingEdge(dut.i_clk)
+    await fail_sector(dut, 1 - first_id)
+    check_stopped(dut, sectors[first_id])
+
+
 @cocotb.test()
 async def test_fatal_stop_is_terminal(dut: Any) -> None:
-    """A hart stop while the engine waits on memory ends it with no completion."""
-    env = await setup(dut, seed=4)
-    a = Access(va=DDR_BASE + 0x1F, nbytes=8, store=True)
-    env.access = a
-    await FallingEdge(dut.i_clk)
-    dut.i_start.value = 1
-    dut.i_va.value = a.va
-    dut.i_size.value = SIZE_CODE[8]
-    dut.i_store.value = 1
-    await FallingEdge(dut.i_clk)
-    dut.i_start.value = 0
-    for _ in range(4):
-        await FallingEdge(dut.i_clk)
+    """A hart stop precedes both failed writes and prevents a local fatal record."""
+    await issue_split_store(dut)
     dut.i_fatal_stop.value = 1
     await FallingEdge(dut.i_clk)
+    await ReadOnly()
+    check_stopped(dut, None)
+    await FallingEdge(dut.i_clk)
+    await fail_sector(dut, 1)
+    check_stopped(dut, None)
+    await FallingEdge(dut.i_clk)
     dut.i_fatal_stop.value = 0
+    await fail_sector(dut, 0)
     for _ in range(60):
-        await ReadOnly()
-        assert int(dut.o_busy.value) == 1
-        assert not int(dut.o_done.value) and not int(dut.o_fault.value)
-        assert not int(dut.o_lc_req_valid.value) and not int(dut.o_wb_valid.value)
+        check_stopped(dut, None)
         await FallingEdge(dut.i_clk)
+        await ReadOnly()
 
 
 @cocotb.test()

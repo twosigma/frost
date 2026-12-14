@@ -135,19 +135,21 @@ async def rejected_normal_sc_visible_in_handler_ld(dut: Any, width: int) -> None
 class CachedAccess(System):
     """Correlate 64-byte AXI fills and the hart's independently tagged 32-byte sectors."""
 
-    def __init__(self, dut: Any, bad_line: int | None) -> None:
-        """Start with cold caches and at most one failing line."""
+    def __init__(self, dut: Any, bad_lines: tuple[int, ...]) -> None:
+        """Start with cold caches and select which line fills fail."""
         super().__init__(dut)
-        if bad_line is not None:
-            self.error_reads.add(bad_line)
-        self.allow_fatal = bad_line is not None
+        self.error_reads.update(bad_lines)
+        self.allow_fatal = bool(bad_lines)
         self.fatal: int | None = None
+        self.fatal_cycle: int | None = None
         self.retired: list[int] = []
-        self.fills: dict[int, int] = {}
-        self.writes: list[tuple[int, int]] = []
-        self.responses: list[tuple[int, int]] = []
+        self.fills: dict[int, int] = {}  # line address -> AXI R handshake cycle
+        self.writes: list[tuple[int, int, int]] = []  # cycle, tag, address
+        self.responses: list[tuple[int, int, int]] = []  # cycle, tag, error
 
-    async def run(self, pc: int, *, upper_first: bool = False) -> dict[int, int]:
+    async def run(
+        self, *pcs: int, delay_fill: tuple[int, int] | None = None
+    ) -> dict[int, int]:
         """Run to the fall-through marker, the end of the handler or a sticky stop."""
         await self.reset()
         d = self.dut
@@ -158,21 +160,24 @@ class CachedAccess(System):
 
         def observe() -> None:
             valid = int(d.o_debug_commit_valid.value)
-            if (valid & 1 and int(d.o_debug_commit_pc.value) == pc) or (
-                valid & 2 and int(d.o_debug_commit_2_pc.value) == pc
-            ):
-                self.retired.append(self.cycle)
+            if valid & 1 and (pc := int(d.o_debug_commit_pc.value)) in pcs:
+                self.retired.append(pc)
+            if valid & 2 and (pc := int(d.o_debug_commit_2_pc.value)) in pcs:
+                self.retired.append(pc)
+            # A scalar misaligned assist retires on ma_done with its saved PC.
+            if int(cpu.ma_done.value) and (pc := int(cpu.ma_fault_pc_q.value)) in pcs:
+                self.retired.append(pc)
+                d._log.info("%d misaligned access retired at %#x", self.cycle, pc)
             if int(cpu.trap_taken.value) and not int(cpu.trap_no_csr.value):
                 traps.append(self.cycle)
             if int(h.line_req_valid.value) and int(h.line_req_ready.value):
                 tag, addr = int(h.line_req_id.value), int(h.line_req_addr.value)
                 if int(h.line_req_write.value):
-                    assert (addr & ~63) not in self.fills
-                    self.writes.append((tag, addr))
+                    self.writes.append((self.cycle, tag, addr))
                 d._log.info("%d sector id=%d addr=%#x", self.cycle, tag, addr)
             if int(h.line_resp_valid.value):
                 tag, err = int(h.line_resp_id.value), int(h.line_resp_error.value)
-                self.responses.append((tag, err))
+                self.responses.append((self.cycle, tag, err))
                 d._log.info("%d sector response id=%d error=%d", self.cycle, tag, err)
             if int(d.o_axi_arvalid.value) and int(d.i_axi_arready.value):
                 addr = int(d.o_axi_araddr.value)
@@ -182,11 +187,9 @@ class CachedAccess(System):
             if self.r and int(d.o_axi_rready.value) and self.r[1] in pending:
                 _, ident, _, status = self.r
                 addr = pending.pop(ident)
-                if self.writes:
-                    assert len(self.writes) == 2  # Both accepted before either refill.
                 assert addr not in self.fills
                 assert status == (SLVERR if addr in self.error_reads else 0)
-                self.fills[addr] = status
+                self.fills[addr] = self.cycle
                 d._log.info(
                     "%d AXI R id=%d line=%#x resp=%d", self.cycle, ident, addr, status
                 )
@@ -194,13 +197,15 @@ class CachedAccess(System):
         self.before_edge = observe
         for _ in range(2000):
             await self.step()
-            if upper_first and self.reads and self.reads[-1][3] == SLVERR:
-                # Delay just the lower refill so ID 1 can finish first.
+            if delay_fill is not None and self.reads:
                 due, ident, data, status = self.reads[-1]
-                self.reads[-1] = (due + 80, ident, data, status)
-                upper_first = False
+                line, cycles = delay_fill
+                if pending.get(ident) == line:
+                    self.reads[-1] = (due + cycles, ident, data, status)
+                    delay_fill = None
             if int(d.o_fatal_error.value):
                 self.fatal = int(d.o_fatal_addr.value)
+                self.fatal_cycle = self.cycle
                 d._log.info("%d fatal=%#x", self.cycle, self.fatal)
                 for _ in range(50):
                     await self.step()
@@ -213,13 +218,13 @@ class CachedAccess(System):
                 break
         else:
             raise AssertionError(
-                f"No outcome at {pc:#x}, last transfers {self.transactions[-6:]}"
+                f"No outcome at {pcs[-1]:#x}, last transfers {self.transactions[-6:]}"
             )
 
         assert self.error_reads <= self.fills.keys()
         values = {a: data for _, a, data in self.effects}
         report = {hex(a): hex(data) for a, data in values.items()}
-        d._log.info(f"pc={pc:#x} commit={self.retired} trap={traps} MMIO={report}")
+        d._log.info(f"pc={pcs[-1]:#x} commit={self.retired} trap={traps} MMIO={report}")
         return values
 
 
@@ -230,7 +235,7 @@ INDEXED = 0x06A26407  # vluxei32.v v8, (x4), v10
 
 async def vector_load(dut: Any, op: int, offset: int, bad_line: int | None) -> None:
     """Load two elements with a cold line boundary at or within element one."""
-    s = CachedAccess(dut, bad_line)
+    s = CachedAccess(dut, () if bad_line is None else (bad_line,))
     base = DDR + offset
     s.memory[base] = 0x55
     s.memory[base + (8 if op == SEGMENT_FF else 4)] = 0x77
@@ -261,7 +266,8 @@ async def vector_load(dut: Any, op: int, offset: int, bad_line: int | None) -> N
         assert int(cpu.vec_vmu_fatal.value) and not s.retired
         assert int(cpu.head_valid.value) and int(cpu.rob_trap_pc.value) == pc
         assert s.fatal == (DDR + 32 if bad_line == DDR else DDR + 64)
-        assert s.responses[-1][0] >= 2 and s.responses[-1][1] == 1 and not s.writes
+        _, tag, error = s.responses[-1]
+        assert tag >= 2 and error == 1 and not s.writes
         raise VectorStopError(f"fatal {s.fatal:#x} with load {pc:#x} still at the head")
     if bad_line == DDR or (bad_line is not None and op == INDEXED):
         assert not s.retired and DONE not in values
@@ -315,13 +321,18 @@ async def unaligned_ff_stops_before_vl_trim(dut: Any) -> None:
 
 
 async def split_store(
-    dut: Any, failed_id: int | None, translated: bool = False, upper_first: bool = False
-) -> None:
-    """Split SD across two cold lines and fail at most one allocation read."""
+    dut: Any,
+    failed_ids: tuple[int, ...],
+    *,
+    translated: bool = False,
+    delay: tuple[int, int] | None = None,
+    back_to_back: bool = False,
+) -> CachedAccess:
+    """Split SD across cold lines and check the failed sectors in response order."""
     addr = 0x200FFC if translated else DDR + 60
     sectors = (DDR + 0xFE0, DDR + 0x5000) if translated else (DDR + 32, DDR + 64)
-    lines = [a & ~63 for a in sectors]
-    s = CachedAccess(dut, None if failed_id is None else lines[failed_id])
+    lines = tuple(a & ~63 for a in sectors)
+    s = CachedAccess(dut, tuple(lines[rid] for rid in failed_ids))
     data = 0x1122334455667788
     body = literal(4, addr) + literal(6, data)
     if translated:
@@ -336,32 +347,58 @@ async def split_store(
             s.memory.update(enumerate(pte.to_bytes(8, "little"), address))
         body += literal(11, (8 << 60) | 0x80002) + [csr(0, 11, 0x180), 0x12000073]
         body += literal(11, 0x20800) + [csr(0, 11, 0x300)]
+    stores = [sectors]
+    if back_to_back:
+        # Use different physical sectors and reuse IDs 0 and 1 on the next SD.
+        prior_addr = 0x20003C if translated else DDR + 0x103C
+        prior_base = DDR if translated else DDR + 0x1000
+        body += literal(5, prior_addr) + [store(6, 5, 0, 3)]
+        stores.insert(0, (prior_base + 32, prior_base + 64))
     pc = trap_program(
         s, body + [store(6, 4, 0, 3), load(7, 4, 0, 3), store(7, 1, 0x28, 3)]
     ) + 4 * len(body)
-    values = await s.run(pc, upper_first=upper_first)
-    assert s.writes == list(enumerate(sectors))
-    assert [a for a in s.fills if a in lines] == (lines[::-1] if upper_first else lines)
-    if failed_id is None:
+    pcs = (pc - 4, pc) if back_to_back else (pc,)
+    delay_fill = (lines[delay[0]], delay[1]) if delay is not None else None
+    values = await s.run(*pcs, delay_fill=delay_fill)
+    assert [(tag, addr) for _, tag, addr in s.writes] == [
+        (tag, addr) for pair in stores for tag, addr in enumerate(pair)
+    ]
+    for i, pair in enumerate(stores):
+        # Both writes must have been accepted before either fill returns.
+        assert s.writes[2 * i + 1][0] < min(s.fills[a & ~63] for a in pair)
+    if back_to_back:
+        assert sorted(response[1:] for response in s.responses[:2]) == [(0, 0), (1, 0)]
+        assert s.responses[1][0] < s.writes[2][0]
+    assert tuple(s.retired) == (pcs[:-1] if failed_ids else pcs)
+    if failed_ids:
+        assert tuple(tag for _, tag, err in s.responses if err) == failed_ids
+        expected_fatal = sectors[failed_ids[0]]
+        assert s.fatal == expected_fatal, f"expected fatal address {expected_fatal:#x}"
+    else:
         assert s.fatal is None and values[MMIO + 0x28] == data
-        return
-    assert [tag for tag, err in s.responses if err] == [failed_id]
-    if upper_first:
-        assert s.responses[0] == (1, 0)
-    assert s.fatal == sectors[failed_id]
+    return s
 
 
 @cocotb.test()
 @cocotb.parametrize(translated=[False, True])
 async def split_store_succeeds_on_okay(dut: Any, translated: bool) -> None:
     """Reload the stored dword across the sector boundary."""
-    await split_store(dut, None, translated)
+    await split_store(dut, (), translated=translated)
 
 
 @cocotb.test()
-async def upper_store_error_names_upper_sector(dut: Any) -> None:
-    """Check that an error on the upper line names the upper sector."""
-    await split_store(dut, 1)
+@cocotb.parametrize(translated=[False, True], lower_first=[False, True])
+async def upper_store_error_names_upper_sector(
+    dut: Any, translated: bool, lower_first: bool
+) -> None:
+    """Name the upper physical sector even after the lower write succeeds."""
+    s = await split_store(
+        dut, (1,), translated=translated, delay=(1, 80) if lower_first else None
+    )
+    if lower_first:
+        assert [response[1:] for response in s.responses] == [(0, 0), (1, 1)]
+    else:
+        assert s.responses[0][1:] == (1, 1)
 
 
 @cocotb.test()
@@ -370,4 +407,31 @@ async def lower_store_error_names_lower_sector(
     dut: Any, upper_first: bool, translated: bool
 ) -> None:
     """Expect the lower write sector on a lower line failure in either order."""
-    await split_store(dut, 0, translated, upper_first)
+    s = await split_store(
+        dut, (0,), translated=translated, delay=(0, 80) if upper_first else None
+    )
+    if upper_first:
+        assert [response[1:] for response in s.responses] == [(1, 0), (0, 1)]
+    else:
+        assert s.responses[0][1:] == (0, 1)
+
+
+@cocotb.test()
+@cocotb.parametrize(first_id=[0, 1])
+async def both_store_errors_preserve_first_sector(dut: Any, first_id: int) -> None:
+    """Deliver both write errors and hold the address after the second arrives."""
+    s = await split_store(
+        dut, (first_id, 1 - first_id), delay=(0, 12) if first_id else None
+    )
+    assert len(s.responses) == 2
+    assert s.fatal_cycle is not None
+    assert s.responses[0][0] < s.fatal_cycle < s.responses[1][0]
+
+
+@cocotb.test()
+@cocotb.parametrize(failed_id=[0, 1])
+async def back_to_back_split_store_error_names_current_sector(
+    dut: Any, failed_id: int
+) -> None:
+    """Retire one split SD before the next faults on its own translated sector."""
+    await split_store(dut, (failed_id,), translated=True, back_to_back=True)

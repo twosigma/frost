@@ -924,9 +924,10 @@ Its simulation budget is three million cycles.
 The `mtimer_stress` budget is two million cycles for all 20,000 iterations
 of its memory and ALU loop.
 
-The table covers applications collected by pytest with `rerun_after_reset=False`.
-Standalone benches such as [`cpu_top_memory_errors`](#cpu-memory-error-responses)
-reset the CPU themselves for each case.
+The table covers applications collected by pytest that run once through
+`rerun_after_reset=False` or `COCOTB_NUM_RUNS=1`. Standalone benches such as
+[`cpu_top_memory_errors`](#cpu-memory-error-responses) reset the CPU themselves
+for each case.
 
 | Entries that run once | Reason |
 | --- | --- |
@@ -936,6 +937,7 @@ reset the CPU themselves for each case.
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
 | `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
+| `nic_dma_stress` | The registry sets `COCOTB_NUM_RUNS=1` and an 800,000-cycle budget. |
 | `sysreset_test` | Its harness reloads the same memories over all three stale markers and checks both reset widths on each load. |
 
 Entries with `nic_mac_clocks=False` run as on a board with no NIC link
@@ -1042,7 +1044,7 @@ Run the [standalone AXI bench](../verif/cocotb_tests/integration/test_cpu_top_me
 with `./scripts/frost.py cocotb cpu_top_memory_errors --random-seed 1`.
 This explicit target adds `VECTOR=1` and `MISALIGNED_HW=1` to the
 `cpu_top_writethrough` configuration. It runs outside pytest collection.
-The AXI slave returns SLVERR for one selected address. It leaves rejected
+The AXI slave returns SLVERR for selected addresses. It leaves rejected
 writes out of RAM. Cached accesses use 64-byte line fills for 32-byte sectors.
 
 The following traces show cycles counted from the start of each reset.
@@ -1061,12 +1063,21 @@ The bench checks the events and data independently of the cycle numbers.
 
 The vector stops leave the load at the reorder-buffer head without a trap
 or retirement. The split-store address is a `cpu_top` output. Software has
-no fatal-address CSR. The bench also checks successful transfers, an
-upper-sector failure and the precise trap and VL reduction of aligned
-`vle32ff.v`. The split-store cases check the failed sector's physical base
-address with Bare and Sv39 addressing. The SC and vector cases for the
-remaining known failures use specific cocotb `expect_error` types. An
-unexpected pass, a timeout or a different mismatch fails those tests.
+no fatal-address CSR. The bench also checks successful transfers and the
+precise trap and VL reduction of aligned `vle32ff.v`.
+
+The split-store cases check the failed sector's physical base with Bare
+and Sv39 addressing. The cross-page Sv39 upper failure names `0x80005000`,
+including when the lower write has already succeeded. When both writes fail,
+the first address stays latched through the second error. Adjacent Sv39
+split stores reuse both sector IDs after the first store retires, and the
+fatal address identifies the second store's failing sector. The `ma_engine`
+bench checks physical sector bases against its reference model and drives
+late failures after both a local fatal error and a hart stop.
+
+The SC and vector cases for the remaining known failures use specific cocotb
+`expect_error` types. An unexpected pass, a timeout or a different mismatch
+fails those tests.
 
 #### Random power-up state
 
