@@ -612,8 +612,11 @@ The Tomasulo coherence fixture models CPU atomic protection and home SC
 results through tagged write completion. Admission races cover both probe-first
 and atomic-first ordering. The CPU and cache benches exercise the guard and
 home hardware that implement those fixture handshakes.
-The FENCE.I program checks dirty-code visibility through home probes. The AMO interrupt
-workload uses 256 bursts of 64 AMOs.
+The FENCE.I program checks dirty-code visibility through home probes.
+`amo_irq_torture_sim` runs 256 bursts of 64 AMOs. Each of 2,048 counters
+must reach eight with its padding intact. Cocotb checks the old value at
+each AMO retirement and requires an armed interrupt to overlap an unfinished
+AMO at the ROB head and remain armed through a machine timer trap.
 
 ```bash
 ./scripts/frost.py cocotb --list-tests                                        # every target, with a description
@@ -854,7 +857,11 @@ and startup code reinitialize the kernel, heap, and application state.
 Its simulation budget is three million cycles.
 
 The `mtimer_stress` budget is two million cycles for all 20,000 iterations
-of its memory and ALU loop.
+of its memory and ALU loop. `irq_mie_window` requires one pending timer
+trap at the clear of a single MIE pulse with MPIE set. `tick_torture_sim`
+checks for a timer trap returning past WFI after the first DDR sweep,
+even if that sweep reached the tick target. It recomputes the expected
+reduction from the completed sweep count.
 
 | Entries that run once | Reason |
 | --- | --- |

@@ -1537,7 +1537,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Vector state with the vector unit at VLEN 256: mstatus.VS, the vector CSRs "
-            "and their legality, with misa.V advertised"
+            "and their legality, whole-register data and guards, with misa.V advertised"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256", "-GVECTOR_ADVERTISE=1"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
@@ -1547,7 +1547,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_state_test",
         nic_mac_clocks=False,
-        description="Vector state with the vector unit at VLEN 128; CLI-only",
+        description="Vector state and whole-register data and guards at VLEN 128 (CLI only)",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
@@ -1631,7 +1631,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_state_test",
         nic_mac_clocks=False,
-        description="Vector state with the vector unit at VLEN 512; CLI-only",
+        description="Vector state and whole-register data and guards at VLEN 512 (CLI only)",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
@@ -3144,8 +3144,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="irq_mie_window",
         nic_mac_clocks=False,
-        description="A pending timer interrupt is taken in a one-instruction MIE "
-        "window",
+        description=(
+            "One MIE pulse takes exactly one pending timer trap at the clear with MPIE set"
+        ),
     ),
     "irq_take_hold_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3315,7 +3316,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="amo_irq_torture",
         nic_mac_clocks=False,
         description=(
-            "Timer interrupts preserve DDR atomic effects (hardware-scale; simulate "
+            "DDR AMO returns, counters, padding and overlapping timer traps (hardware-scale; simulate "
             "amo_irq_torture_sim)"
         ),
         include_in_pytest=False,
@@ -3326,7 +3327,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="tick_torture",
         nic_mac_clocks=False,
         description=(
-            "CLINT timer re-arming under DDR traffic (hardware-scale; simulate "
+            "CLINT re-arming, timer wake past WFI and DDR reduction (hardware-scale; simulate "
             "tick_torture_sim)"
         ),
         include_in_pytest=False,
@@ -3337,7 +3338,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="amo_irq_torture",
         nic_mac_clocks=False,
         description=(
-            "Timer interrupts preserve DDR atomic effects with latency jitter "
+            "DDR AMO returns, counters, padding and overlapping timer traps with latency jitter "
             "(hardware-scale workload)"
         ),
         include_in_pytest=False,
@@ -3353,7 +3354,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "Timer interrupts preserve DDR atomic effects (simulation-scale workload)"
+            "DDR AMO returns, counters, padding and overlapping timer traps (simulation-scale workload)"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DAMO_TORTURE_ITERS=256"),
@@ -3367,7 +3368,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "CLINT timer re-arming under DDR traffic (simulation-scale workload)"
+            "CLINT re-arming, timer wake past WFI and DDR reduction (simulation-scale workload)"
         ),
         extra_env=(("EXTRA_CFLAGS", "-DTARGET_TICKS=64 -DWORKSET_WORDS=65536u"),),
     ),

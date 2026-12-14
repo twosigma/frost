@@ -1438,6 +1438,88 @@ class FefuzzActivity:
         )
 
 
+class AmoInterruptCoverage:
+    """Check AMO returns and timer overlap without adding work to the burst."""
+
+    def __init__(self, dut: Any, uart: UartMonitor) -> None:
+        """Find all copies of AMOADD.W in the compiler's unrolled burst."""
+        self.dut = dut
+        self.uart = uart
+        code = _load_symbol_machine_code("main_on_ddr_stack", "amo_irq_torture")
+        self.amo_pcs = {
+            pc
+            for pc, (insn, bits) in code.items()
+            if bits == 32 and insn & 0xF800707F == 0x202F  # AMOADD.W
+        }
+        assert self.amo_pcs, "No AMOADD.W in main_on_ddr_stack"
+        self.values: list[int] = []
+        self.clear()
+
+    def clear(self) -> None:
+        """Start a new boot with no pending timing evidence."""
+        self.values.clear()
+        self.deferred = False
+        self.overlaps = 0
+
+    async def run(self) -> None:
+        """Collect both retirement lanes and follow deferred interrupts."""
+        cpu = self.dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        while True:
+            await RisingEdge(cpu_clock(self.dut))
+            await ReadOnly()
+            if not int(self.dut.i_rst_n.value):
+                continue
+            if (
+                int(cpu.dbg_commit_valid.value)
+                and int(cpu.dbg_commit_pc.value) in self.amo_pcs
+            ):
+                self.values.append(int(cpu.dbg_commit_value.value))
+            if (
+                int(cpu.dbg_commit_2_valid.value)
+                and int(cpu.dbg_commit_2_pc.value) in self.amo_pcs
+            ):
+                self.values.append(int(cpu.dbg_commit_2_value.value))
+
+            # The AMO shield prevents a simultaneous take. Follow one
+            # continuously armed request from the unfinished AMO to its trap.
+            if not int(cpu.int_take_armed.value):
+                self.deferred = False
+            elif int(cpu.trap_taken.value):
+                if (
+                    self.deferred
+                    and int(cpu.trap_cause_internal.value) == (1 << 63) | 7
+                ):
+                    self.overlaps += 1
+                self.deferred = False
+            elif (
+                int(cpu.head_valid.value)
+                and not int(cpu.head_done.value)
+                and int(cpu.rob_trap_pc.value) in self.amo_pcs
+            ):
+                self.deferred = True
+
+    def verify(self, run_number: int) -> None:
+        """Check the round-robin sequence and require a deferred timer trap."""
+        header = re.search(
+            r"iters=(\d+) burst=(\d+) counters=(\d+)", self.uart.get_output()
+        )
+        assert header, "Missing AMO workload dimensions"
+        iters, burst, counters = map(int, header.groups())
+        assert len(self.values) == iters * burst, f"Retired {len(self.values)} AMOs"
+        for index, old in enumerate(self.values):
+            assert old == index // counters, (
+                f"AMO {index} returned {old:#x}, expected {index // counters}"
+            )
+        assert self.overlaps, (
+            f"run {run_number}: no timer trap deferred by an unfinished AMO"
+        )
+        cocotb.log.info(
+            "Checked %d AMOs, %d overlapping timer traps",
+            len(self.values),
+            self.overlaps,
+        )
+
+
 class PointerMaskingInterruptCoverage:
     """Observe an IRQ pending in actual U mode while tagged stores are queued.
 
@@ -5986,6 +6068,8 @@ async def test_real_program(dut: Any) -> None:
         if app_name == "served_window_resteer"
         else CmoTimerCoverage(dut)
         if app_name == "cbo_mgmt_test"
+        else AmoInterruptCoverage(dut, uart_monitor)
+        if app_name == "amo_irq_torture"
         else PointerMaskingInterruptCoverage(dut)
         if app_name == "pm_test"
         else WfiRecoveryWatch(dut)
