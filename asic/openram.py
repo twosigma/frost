@@ -204,6 +204,24 @@ def simulation_model(model: str) -> str:
     delays of 3 and 1 time units do not fit a 3 ns clock. Set the timescale
     explicitly so delays are in ns regardless of simulator defaults.
     """
+    model = (
+        model.replace(
+            "  // FIXME: This delay is arbitrary.\n  parameter DELAY = 3 ;\n",
+            "  // Read delay from the falling edge in simulation.\n"
+            "  // Silicon timing comes from the characterized Liberty view.\n"
+            "  parameter DELAY = 3 ;\n",
+        )
+        .replace(
+            "  parameter VERBOSE = 1 ; //Set to 0 to only display warnings\n",
+            "  parameter VERBOSE = 1 ; // 0 silences access messages and collision warnings.\n",
+        )
+        .replace(
+            "  parameter T_HOLD = 1 ;"
+            " //Delay to hold dout value after posedge. Value is arbitrary\n",
+            "  parameter T_HOLD = 1 ;"
+            " // Hold read data after the rising edge, then drive X.\n",
+        )
+    )
     replacements = (
         ("  parameter DELAY = 3 ;\n", f"  parameter DELAY = {MODEL_DELAY_NS} ;\n"),
         ("  parameter VERBOSE = 1 ;", "  parameter VERBOSE = 0 ;"),

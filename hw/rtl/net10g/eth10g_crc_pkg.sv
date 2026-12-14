@@ -22,7 +22,7 @@ package eth10g_crc_pkg;
     for (int bit_index = 0; bit_index < 8; bit_index++) begin
       value = (value >> 1) ^ ((value[0] ^ data[bit_index]) ? 32'hedb88320 : 32'b0);
     end
-    return value;
+    crc32_byte = value;
   endfunction
 
   function automatic logic [31:0] crc32_update(input logic [31:0] crc, input logic [63:0] data,
@@ -32,6 +32,6 @@ package eth10g_crc_pkg;
     for (int lane = 0; lane < 8; lane++) begin
       if (keep[lane]) value = crc32_byte(value, data[lane*8+:8]);
     end
-    return value;
+    crc32_update = value;
   endfunction
 endpackage

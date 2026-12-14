@@ -109,10 +109,12 @@ def test_local_retirement_uses_production_gate() -> None:
     assert tokens(source[begin : end + 1]) in proof
     start = source.index(
         "  always_ff @(posedge i_clk) begin\n"
-        "    if (i_rst || flush_all) trap_mret_commit_hold_causes_q"
+        "    if (rst_self || flush_all) trap_mret_commit_hold_causes_q"
     )
     excerpt = source[start : source.index("\n\n", start)]
-    assert tokens(excerpt) in proof
+    # The model clears this register on i_rst; cpu_ooo clears it on its own
+    # reset leaf rst_self, which is i_rst itself with RESET_LEAVES off.
+    assert tokens(re.sub(r"\brst_self\b", "i_rst", excerpt)) in proof
     begin = source.index("  assign coherent_head_protected =")
     assert tokens(source[begin : source.index(";", begin) + 1]) in proof
     begin = source.index("  assign coherent_retire_hold =")

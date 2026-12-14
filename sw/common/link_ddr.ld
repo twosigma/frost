@@ -144,6 +144,9 @@ SECTIONS
      * after the stack of a program built with the vector extension. */
     .ddr_heap (NOLOAD) : {
         . = ALIGN(16);
+        /* vec_perf_bench places code at the bottom of the reservation.
+         * Check the size before adding it, without advancing past that code. */
+        __stack_base = .;
         _heap_start = . + (DEFINED(__frost_ddr_stack_bytes) ? __frost_ddr_stack_bytes : 0);
     } > DDR
     _heap_end = ORIGIN(DDR) + LENGTH(DDR);
@@ -177,3 +180,8 @@ SECTIONS
 /* crt0_ddr_boot.S jumps to the constant 0x8000_0000 because RV64 PCREL cannot
  * reach DDR from ROM. Keep _start at that address. */
 ASSERT(_start == ORIGIN(DDR), "link_ddr.ld: _start must sit at ORIGIN(DDR) (the rv64 boot stub jumps to the constant 0x80000000)")
+
+ASSERT(DEFINED(__frost_ddr_stack_bytes) ?
+       (__frost_ddr_stack_bytes > 0 && __frost_ddr_stack_bytes % 16 == 0 &&
+        __frost_ddr_stack_bytes <= _heap_end - __stack_base) : 1,
+       "DDR stack must be positive, 16-byte aligned and fit below the heap")

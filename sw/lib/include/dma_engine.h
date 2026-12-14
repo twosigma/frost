@@ -92,6 +92,8 @@ static inline volatile mmio_u32_t *dma_engine_reg(uint32_t offset)
     return (volatile mmio_u32_t *) (DMA_ENGINE_BASE + offset);
 }
 
+/* Raw MMIO for ordering tests. Callers must order buffer accesses when
+ * bypassing dma_engine_start() and dma_engine_wait(). */
 static inline void dma_engine_write(uint32_t offset, uint32_t value)
 {
     *dma_engine_reg(offset) = value;
@@ -151,6 +153,7 @@ static inline void dma_engine_setup(uint32_t src,
 
 static inline void dma_engine_start(void)
 {
+    __asm__ volatile("fence w, o" ::: "memory");
     dma_engine_write(DMA_ENGINE_CTRL, DMA_ENGINE_CTRL_START);
 }
 
@@ -166,6 +169,7 @@ static inline uint32_t dma_engine_wait(void)
     do {
         status = dma_engine_status();
     } while (status & DMA_ENGINE_STATUS_BUSY);
+    __asm__ volatile("fence i, rw" ::: "memory");
     return status;
 }
 

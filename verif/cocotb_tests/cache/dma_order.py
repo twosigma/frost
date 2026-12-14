@@ -25,7 +25,7 @@ async def check_dma_order(dut: Any) -> None:
     soc = dut.cpu_and_memory_subsystem.soc
     axi = soc.gen_cached_tier.dma_engine
     engine = axi.engine
-    base = 0x81000000
+    scratch = 0x81000000
     # CTRL before START, while BUSY and at completion, then SRC/DST offsets.
     trials = (
         ("irq fill", 0, 1, 0xA, None, 0),
@@ -58,6 +58,8 @@ async def check_dma_order(dut: Any) -> None:
                 if offset == 4:
                     assert name != "restart", "ACK before second START"
                 registers[offset] = data
+        # Copy offsets start past the lower guard at DDR_SCRATCH.
+        base = scratch if src is None else scratch + 32
         assert registers[0xC] == base + dst
         if src is None:
             assert registers[0x10] == 0 and registers[0x18] == 0x11223344
