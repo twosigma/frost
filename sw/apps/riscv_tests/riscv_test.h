@@ -154,6 +154,23 @@
 
 #define INTERRUPT_HANDLER j other_exception /* No interrupts should occur */
 
+// The pinned DDR dirty.S leaves s0 unused. Expect traps in test 2 (SUM clear),
+// test 3 (D clear), then test 4 (misaligned superpage). Its handler checks the
+// cause and performs the PTE update and retry. Reject an early pass ECALL and
+// a second fault on the retry.
+#ifdef FROST_CHECK_RV64SI_DIRTY
+#define FROST_DIRTY_ON_TRAP                                                                        \
+    addi s0, s0, 1;                                                                                \
+    addi t5, s0, 1;                                                                                \
+    bne TESTNUM, t5, _frost_uart_fail
+#define FROST_DIRTY_ON_PASS                                                                        \
+    li t5, 3;                                                                                      \
+    bne s0, t5, _frost_uart_fail
+#else
+#define FROST_DIRTY_ON_TRAP
+#define FROST_DIRTY_ON_PASS
+#endif
+
 //-----------------------------------------------------------------------
 // RVTEST_CODE_BEGIN
 //
@@ -249,6 +266,7 @@
     beq t5, t6, FROST_BODY_ECALL;                                                                  \
     _frost_test_trap:                                                                              \
     /* if an mtvec_handler is defined, jump to it */                                               \
+    FROST_DIRTY_ON_TRAP;                                                                           \
     la t5, mtvec_handler;                                                                          \
     beqz t5, 1f;                                                                                   \
     jr t5;                                                                                         \
@@ -272,6 +290,7 @@
     FROST_CHECK_EXIT_REGS;                                                                         \
                                                                                                    \
     _frost_uart_pass:                                                                              \
+    FROST_DIRTY_ON_PASS;                                                                           \
     li t0, 0x40000000;                                                                             \
     li t1, '<';                                                                                    \
     sb t1, 0(t0);                                                                                  \

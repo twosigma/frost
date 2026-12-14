@@ -20,6 +20,10 @@
 `include "coherence_types.svh"
 
 module frost_cluster_memory #(
+    // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
+    parameter bit RESET_LEAVES = 1'b0,
+    // With RESET_LEAVES: the leaves also set asynchronously while i_rst is high.
+    parameter bit RESET_ASYNC_SET = 1'b0,
     parameter int unsigned ENABLE_CACHED_TIER = 1,
     parameter bit PERF_COUNTERS = 1'b0,
     parameter bit ENABLE_COHERENCE = 1'b0,
@@ -188,6 +192,44 @@ module frost_cluster_memory #(
     input logic i_axi_rlast,
     input logic [AXI_USER_BITS-1:0] i_axi_ruser
 );
+  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each child below and this module's own registers take a
+  // register of their own from i_rst, so every replica Vivado makes of a leaf drives loads of one child; a single
+  // copy with max_fanout lets synthesis group its loads by netlist order across children placed far apart. With
+  // cpu_top's RESET_NEXT, i_rst here runs one edge ahead of cpu_top's i_rst and every leaf equals cpu_top's i_rst;
+  // without it, i_rst is cpu_top's registered copy and every consumer of the CPU reset sees the same depth, two
+  // registers after cpu_top's i_rst. A child that builds its own leaves takes i_rst itself.
+  localparam int unsigned RstLeafSelf = 0;
+  localparam int unsigned RstLeafIngress = 1;
+  localparam int unsigned RstLeafDmaPause = RstLeafIngress + 1;
+  localparam int unsigned RstLeafPrefetch = RstLeafDmaPause + 1;
+  localparam int unsigned RstLeafDemands = RstLeafPrefetch + 1;
+  localparam int unsigned RstLeafCompletions = RstLeafDemands + 1;
+  localparam int unsigned RstLeafLinkDownReq = RstLeafCompletions + 1;
+  localparam int unsigned RstLeafLinkDownResp = RstLeafLinkDownReq + 1;
+  localparam int unsigned RstLeafFabric = RstLeafLinkDownResp + 1;
+  localparam int unsigned RstLeafCount = RstLeafFabric + 1;
+  logic [RstLeafCount-1:0] rst_leaf;
+  if (RESET_LEAVES) begin : g_rst_leaves
+    /* verilator lint_off PROCASSINIT */
+    (* equivalent_register_removal = "no", shreg_extract = "no" *)
+    logic [RstLeafCount-1:0] rst_leaf_q = '1;
+    /* verilator lint_on PROCASSINIT */
+    if (RESET_ASYNC_SET) begin : g_set
+      // i_rst asserts without a clock edge (cpu_top RESET_ASYNC); the leaves follow it at once.
+      /* verilator lint_off SYNCASYNCNET */
+      always_ff @(posedge i_clk or posedge i_rst)
+        if (i_rst) rst_leaf_q <= '1;
+        else rst_leaf_q <= '0;
+      /* verilator lint_on SYNCASYNCNET */
+    end else begin : g_load
+      always_ff @(posedge i_clk) rst_leaf_q <= {RstLeafCount{i_rst}};
+    end
+    assign rst_leaf = rst_leaf_q;
+  end else begin : g_rst_direct
+    // RESET_LEAVES off: every leaf is the reset itself, as before.
+    assign rst_leaf = {RstLeafCount{i_rst}};
+  end
+  wire rst_self = rst_leaf[RstLeafSelf];
 `ifndef SYNTHESIS
   // Registers power up arbitrary and the reset can reach this module a few
   // cycles after the first edge, so the simulation checks begin at the first
@@ -198,7 +240,7 @@ module frost_cluster_memory #(
   wire sim_reset_seen_q = 1'b1;
 `else
   logic sim_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
+  always_ff @(posedge i_clk) if (rst_self) sim_reset_seen_q <= 1'b1;
 `endif
 `endif
   localparam int unsigned DdrAxiIdBits = 5;
@@ -246,7 +288,7 @@ module frost_cluster_memory #(
           .SLOTS(8)
       ) ingress (
           .i_clk(i_clk),
-          .i_rst(i_rst),
+          .i_rst(rst_leaf[RstLeafIngress]),
           .i_fatal_stop(i_fatal_error),
           .i_req_valid(dma_req_valid),
           .o_req_ready(dma_req_ready),
@@ -292,7 +334,7 @@ module frost_cluster_memory #(
     logic pf_pause;
     coherence_prefetch_pause dma_pause (
         .i_clk,
-        .i_rst,
+        .i_rst(rst_leaf[RstLeafDmaPause]),
         .i_dma_valid(dma_req_valid),
         .i_dma_accept(dma_req_valid && dma_req_ready),
         .i_dma_response(dma_resp_valid),
@@ -306,7 +348,7 @@ module frost_cluster_memory #(
           .MAX_INFLIGHT(L2_PREFETCH_INFLIGHT)
       ) agent (
           .i_clk(i_clk),
-          .i_rst(i_rst),
+          .i_rst(rst_leaf[RstLeafPrefetch]),
           .i_fatal_stop(i_fatal_error),
           .i_pause(pf_pause),
           .i_room(home_prefetch_room),
@@ -352,7 +394,7 @@ module frost_cluster_memory #(
         .OTHERS(3)
     ) demands (
         .i_clk(i_clk),
-        .i_rst(i_rst),
+        .i_rst(rst_leaf[RstLeafDemands]),
         .i_hart_valid(i_coherent_d_valid),
         .o_hart_ready(o_coherent_d_ready),
         .i_hart(i_coherent_d),
@@ -395,7 +437,7 @@ module frost_cluster_memory #(
         .HOLD_VALID(1)
     ) completions (
         .i_clk,
-        .i_rst,
+        .i_rst(rst_leaf[RstLeafCompletions]),
         .i_valid({i_line_c_valid, pf_c_valid, dma_c_valid, i_coherent_c_valid}),
         .o_ready({o_line_c_ready, pf_c_ready, dma_c_ready, o_coherent_c_ready}),
         .i_payload({i_line_c, pf_c, dma_c, i_coherent_c}),
@@ -407,10 +449,10 @@ module frost_cluster_memory #(
 `ifndef SYNTHESIS
     logic [3:0] c_stalled_q;
     always_ff @(posedge i_clk) begin
-      c_stalled_q <= i_rst ? 4'b0000 :
+      c_stalled_q <= rst_self ? 4'b0000 :
           {i_line_c_valid, pf_c_valid, dma_c_valid, i_coherent_c_valid} &
           ~{o_line_c_ready, pf_c_ready, dma_c_ready, o_coherent_c_ready};
-      if (sim_reset_seen_q && !i_rst)
+      if (sim_reset_seen_q && !rst_self)
         assert ((c_stalled_q & ~{i_line_c_valid, pf_c_valid, dma_c_valid, i_coherent_c_valid}) ==
                 0);
     end
@@ -423,12 +465,14 @@ module frost_cluster_memory #(
       if (PERF_COUNTERS) o_l2_write_perf_events.prefetch_pause = pf_pause_q;
     end
     if (PERF_COUNTERS) begin : gen_pause_perf
-      always_ff @(posedge i_clk) pf_pause_q <= !i_rst && pf_pause;
+      always_ff @(posedge i_clk) pf_pause_q <= !rst_self && pf_pause;
     end else begin : gen_no_pause_perf
       assign pf_pause_q = 1'b0;
     end
     coherence_home #(
         .PERF_COUNTERS(PERF_COUNTERS),
+        .RESET_LEAVES(RESET_LEAVES),
+        .RESET_ASYNC_SET(RESET_ASYNC_SET),
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .LINE_BYTES(L2_LINE_BYTES),
         .CACHE_BYTES(L2_CACHE_BYTES),
@@ -545,13 +589,13 @@ module frost_cluster_memory #(
       .KIND  (1)
   ) link_down_req (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLinkDownReq]),
       .i_stopped(1'b0),
-      .i_valid  (down_req_valid),
-      .o_ready  (down_req_ready),
+      .i_valid(down_req_valid),
+      .o_ready(down_req_ready),
       .i_payload({down_req_write, down_req_addr, down_req_wdata, down_req_wstrb, down_req_id}),
-      .o_valid  (f_req_valid),
-      .i_ready  (f_req_ready),
+      .o_valid(f_req_valid),
+      .i_ready(f_req_ready),
       .o_payload({f_req_write, f_req_addr, f_req_wdata, f_req_wstrb, f_req_id})
   );
   coherence_link #(
@@ -560,13 +604,13 @@ module frost_cluster_memory #(
       .KIND  (0)
   ) link_down_resp (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafLinkDownResp]),
       .i_stopped(1'b0),
-      .i_valid  (f_resp_valid),
-      .o_ready  (),
+      .i_valid(f_resp_valid),
+      .o_ready(),
       .i_payload({f_resp_id, f_resp_rdata, f_resp_error}),
-      .o_valid  (down_resp_valid),
-      .i_ready  (1'b1),
+      .o_valid(down_resp_valid),
+      .i_ready(1'b1),
       .o_payload({down_resp_id, down_resp_rdata, down_resp_error})
   );
 
@@ -579,7 +623,7 @@ module frost_cluster_memory #(
       .MEMORY_PROT(AXI_MEMORY_PROT)
   ) memory_fabric (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafFabric]),
       .i_axi_rst,
       .i_cache_valid(f_req_valid),
       .o_cache_ready(f_req_ready),
@@ -662,8 +706,8 @@ module frost_cluster_memory #(
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
   always @(posedge i_clk) begin
-    if (i_rst) reset_seen_q <= 1'b1;
-    if (reset_seen_q && !i_rst && ENABLE_COHERENCE && i_coherent_req_valid)
+    if (rst_self) reset_seen_q <= 1'b1;
+    if (reset_seen_q && !rst_self && ENABLE_COHERENCE && i_coherent_req_valid)
       assert (coherent_address_ok)
       else $error("frost_cluster_memory: coherent request outside cached memory");
   end

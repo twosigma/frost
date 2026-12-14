@@ -698,10 +698,37 @@ BRAM CoreMark remains 190,556 cycles within its unchanged 10% IPC tolerance.
     --out /tmp/residual_study.json
 ./scripts/frost.py run python3 perf-modeling/tools/measured_ddr_evaluation.py \
     --out /tmp/measured_ddr_evaluation.json
-./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
-    --rtl-commit 699b7068 --expected-interval 5 --out /tmp/home_lookup.json
 ```
 
+### Home lookup calibration
+
+The standalone capture builds the selected revision's home array and RAMs in
+a fresh directory. When the array includes `coherence_l2_index.svh`, the driver
+stages it from that same revision and supplies the staged include directory to
+Verilator. A missing required header fails the capture. The driver publishes the
+JSON after checking the reported commit and all 12 lookup latencies and 11
+initiation intervals. The JSON includes SHA-256 digests for the staged inputs.
+
+The historical `699b7068` capture takes five cycles per lookup. The current
+main source set takes four cycles with the same 1 KiB UltraRAM array and
+three-cycle tag read. Supply the expected cycle count for the revision being
+measured. These commands save the JSON under `sim_build/` in the checkout.
+
+```bash
+./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
+    --rtl-commit 699b7068 --expected-interval 5 --out sim_build/home_lookup.json
+./scripts/frost.py run python3 perf-modeling/tools/capture_home_lookup.py \
+    --rtl-commit origin/main --expected-interval 4 --out sim_build/home_lookup_main.json
+```
+
+To check both source sets, set `FROST_LOOKUP_CALIBRATION_REV` to the current
+four-cycle RTL revision and run the opt-in driver test in the frost image.
+
+```bash
+FROST_LOOKUP_CALIBRATION_REV=origin/main \
+    ./scripts/frost.py run bash -c \
+    'cd tests && make clean && pytest -m cocotb test_capture_home_lookup.py'
+```
 
 ### Explained discrepancies and open items
 

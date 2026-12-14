@@ -26,11 +26,15 @@ on:
     branches: [main]
     types: [labeled]
   # A manual run can collect toggles, replay a vector slice, run the complete
-  # vector campaign or run regular CI with optional fresh proofs.
+  # vector campaign or run regular CI with optional fresh proofs and MSI faults.
   workflow_dispatch:
     inputs:
       reprove:
         description: Reprove formal and synthesis targets in regular CI
+        type: boolean
+        default: false
+      aplic_msi_mutations:
+        description: Check five isolated APLIC MSI faults alongside regular CI
         type: boolean
         default: false
       toggle_coverage:
@@ -194,6 +198,7 @@ jobs:
       needs.gate.outputs.full == 'true')) }}
     outputs:
       tools_id: ${{ steps.identity.outputs.tools_id }}
+      formal_rosters: ${{ steps.formal.outputs.rosters }}
       verilator_matrix: ${{ steps.verilator.outputs.matrix }}
       rvv_matrix: ${{ steps.rvv.outputs.matrix }}
       sim_matrix: ${{ steps.models.outputs.sim_matrix }}
@@ -209,6 +214,10 @@ jobs:
           TOGGLE_COVERAGE: ${{ inputs.toggle_coverage }}
         run: |
           matrix=$(python3 tests/ci_verilator.py)
+          python3 -c 'import json, sys
+          rows = json.load(sys.stdin)["include"]
+          if not isinstance(rows, list) or not rows:
+              sys.exit("Missing Cocotb matrix")' <<< "$matrix"
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
       - name: Select generated vector shards
@@ -254,8 +263,9 @@ jobs:
       - name: Compute the image identity
         id: identity
         run: |
-          echo "tools_id=$(python3 tests/ci_reuse.py image-id --archive /tmp/frost-dev.tar)" \
-            >> "$GITHUB_OUTPUT"
+          tools_id=$(python3 tests/ci_reuse.py image-id --archive /tmp/frost-dev.tar)
+          [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
+          echo "tools_id=$tools_id" >> "$GITHUB_OUTPUT"
 
       - name: Group the selected simulations by build configuration
         id: models
@@ -272,17 +282,30 @@ jobs:
               --event "$EVENT" --vectors "$VECTORS" > sim-plan.txt
           cat sim-plan.txt >> "$GITHUB_OUTPUT"
 
+      - name: Compute expected formal selections from the budget inventory
+        id: formal
+        if: needs.gate.outputs.full == 'true'
+        env:
+          FROST_SKIP_SUBMODULE_INIT: "1"
+        run: |
+          rosters=$(./scripts/frost.py --image frost-dev:latest run python3 tests/ci_formal.py)
+          printf 'rosters=%s\n' "$rosters" >> "$GITHUB_OUTPUT"
+
       # The jobs unpack the archive with zstd while docker load reads it. The
       # artifact stores the compressed file as it is, so a download does not
       # inflate it again.
       - name: Compress the image archive
-        run: zstd -3 -T0 -q --rm /tmp/frost-dev.tar -o /tmp/frost-dev.tar.zst
+        run: |
+          test -s /tmp/frost-dev.tar
+          zstd -3 -T0 -q --rm /tmp/frost-dev.tar -o /tmp/frost-dev.tar.zst
+          test -s /tmp/frost-dev.tar.zst
 
       - name: Upload Docker image artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frost-docker-image
           path: /tmp/frost-dev.tar.zst
+          if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.campaign == 'complete' && !inputs.toggle_coverage && 14 || 1 }}
 
@@ -338,7 +361,9 @@ jobs:
           FROST_SKIP_SUBMODULE_INIT: "1"
           FROST_VERILATOR_THREADS: "1"
         run: |
-          export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$(docker image inspect frost-dev:latest --format '{{.Id}}')"
+          image_id=$(docker image inspect frost-dev:latest --format '{{.Id}}')
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          export FROST_SIM_SCOPE="$GITHUB_RUN_ID:$image_id"
           restored=false
           if [ "$CACHE_HIT" = "true" ] && [ -d sim-model-cache ]; then
             if ./scripts/frost.py --image frost-dev:latest run \
@@ -381,10 +406,10 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-26.04
-    needs: [build-docker, build-sim-models]
+    needs: [build-docker, build-sim-models, gate]
     if: >-
       ${{ !cancelled() && needs.build-docker.result == 'success' &&
-      needs.build-docker.outputs.verilator_matrix != '' }}
+      (needs.gate.outputs.full == 'true' || inputs.toggle_coverage) }}
     # Real-program jobs allow four hours, including setup and coverage uploads,
     # unless the shard sets timeout_minutes. Allow 1.8 times the planned
     # wall time, rounded up within the applicable ceiling.
@@ -501,6 +526,10 @@ jobs:
             --rtl-commit "$GITHUB_SHA" \
             --out "tests/calibration/${CALIBRATION_TEST}_calibration.json"
 
+          for suffix in .jsonl _counters.json _manifest.json _instructions.jsonl.gz _calibration.json; do
+            test -s "tests/calibration/$CALIBRATION_TEST$suffix"
+          done
+
       - name: Upload calibration evidence
         if: ${{ !cancelled() && matrix.mem_config == 'bram' && matrix.shard.calibration_test }}
         uses: actions/upload-artifact@v7.0.2
@@ -514,7 +543,7 @@ jobs:
             tests/calibration/${{ matrix.shard.calibration_test }}_instructions.jsonl.gz
             tests/calibration/${{ matrix.shard.calibration_test }}_calibration.json
           retention-days: 3
-          if-no-files-found: warn
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.mem_config) }}
@@ -523,7 +552,7 @@ jobs:
         run: |
           name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/coverage_report.py merge tests/coverage --output "coverage-job/$name.dat"
+            python3 tests/coverage_report.py merge tests/coverage --require-runs --output "coverage-job/$name.dat"
 
       - name: Upload the job's coverage
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.mem_config) }}
@@ -644,7 +673,7 @@ jobs:
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/coverage_report.py merge tests/coverage \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs \
             --output coverage-job/pa-${{ strategy.job-index }}.dat
 
       - name: Upload the job's coverage
@@ -698,13 +727,16 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run python3 tests/net10g/synthesize.py \
             2>&1 | tee tests/net10g/sim_build/synthesis.log
 
+          ./scripts/frost.py --image frost-dev:latest run python3 tests/net10g/run.py all --verify-results
+          test -s tests/net10g/sim_build/synthesis/summary.json
+
       - name: Upload Ethernet results and diagnostics
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: net10g-results
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
           path: |
             tests/net10g/sim_build/*.log
             tests/net10g/sim_build/*/results.xml
@@ -799,7 +831,7 @@ jobs:
         run: |
           name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -v ${{ github.workspace }}:/workspace frost-dev:latest \
-            python3 tests/coverage_report.py merge tests/coverage \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs \
               --output "coverage-job/$name.dat"
 
       - name: Upload the job's coverage
@@ -890,7 +922,7 @@ jobs:
         run: |
           name=$(printf '%s' "$COVERAGE_NAME" | tr -cs 'A-Za-z0-9' '_')
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -v ${{ github.workspace }}:/workspace frost-dev:latest \
-            python3 tests/coverage_report.py merge tests/coverage \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs \
               --output "coverage-job/$name.dat"
 
       - name: Upload the job's coverage
@@ -1030,7 +1062,7 @@ jobs:
         if: ${{ !cancelled() && matrix.coverage == 1 }}
         run: |
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -v ${{ github.workspace }}:/workspace frost-dev:latest \
-            python3 tests/coverage_report.py merge tests/coverage \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs \
               --output coverage-job/riscv_torture_${{ matrix.mem_config }}${{ matrix.paged && '_paged' || '' }}.dat
 
       - name: Upload the job's coverage
@@ -1144,13 +1176,25 @@ jobs:
           cat tests/startup_sweep/control_summary.txt >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
+      - name: Verify scalar TestRIG logs
+        run: |
+          suites=(tests atomics mmu cmo fp-ext zcb)
+          if [ "${{ matrix.shard }}" = 1 ]; then
+            suites+=(traces misaligned crypto svinval sscofpmf wfi-run)
+          fi
+          for suite in "${suites[@]}"; do
+            for file in engine.log frost.log frost.xml sail.log; do
+              test -s "tests/testrig_logs/$suite/$file"
+            done
+          done
+
       - name: Upload TestRIG counterexamples and logs
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: testrig-results-${{ matrix.shard }}
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
           path: |
             tests/testrig_failures/
             tests/testrig_logs/
@@ -1159,7 +1203,7 @@ jobs:
         if: ${{ !cancelled() && matrix.coverage == 1 }}
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/coverage_report.py merge tests/coverage \
+            python3 tests/coverage_report.py merge tests/coverage --require-runs \
               --output coverage-job/testrig_${{ matrix.shard }}.dat
 
       - name: Upload the job's coverage
@@ -1262,6 +1306,8 @@ jobs:
                 --no-shrink --verbosity 2 --log-dir "$logs" \
                 --save-dir "tests/testrig_failures/vector-result-control/$trace" || status=$?
             test "$status" -eq 1
+            test -s "$logs/sail.log"
+            test -s "$logs/frost.xml"
             test "$(grep -Fc 'Vector result control: ' "$logs/frost.log")" -eq 1
             grep -Fq "Vector result control: $record" "$logs/frost.log"
             grep -Fq 'TESTS=1 PASS=1 FAIL=0' "$logs/frost.log"
@@ -1332,6 +1378,8 @@ jobs:
                 --no-shrink --verbosity 2 --log-dir "$logs" \
                 --save-dir "tests/testrig_failures/vector-result-control/$name" || status=$?
             test "$status" -eq 1
+            test -s "$logs/sail.log"
+            test -s "$logs/frost.xml"
             test "$(grep -Fc 'Vector result control: ' "$logs/frost.log")" -eq 1
             grep -Fq "Vector result control: $record" "$logs/frost.log"
             grep -Fq 'TESTS=1 PASS=1 FAIL=0' "$logs/frost.log"
@@ -1361,6 +1409,8 @@ jobs:
                 --no-shrink --verbosity 2 --log-dir "$logs" \
                 --save-dir "tests/testrig_failures/vector-result-control/$trace" || status=$?
             test "$status" -eq 1
+            test -s "$logs/sail.log"
+            test -s "$logs/frost.xml"
             test "$(grep -Fc 'Vector result control: ' "$logs/frost.log")" -eq 1
             grep -Fq "Vector result control: $record" "$logs/frost.log"
             grep -Fq 'TESTS=1 PASS=1 FAIL=0' "$logs/frost.log"
@@ -1385,13 +1435,19 @@ jobs:
           check_ext_result zvfh-cvt vector_zvfh_cvt \
             'order=27 insn=0x42802557 rd=x10' '0x3c01 != 0x3c00'
 
+      - name: Verify vector TestRIG logs
+        run: |
+          for file in engine.log frost.log frost.xml sail.log; do
+            test -s "tests/testrig_logs/$file"
+          done
+
       - name: Upload TestRIG counterexamples and logs
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: testrig-vector-results-${{ matrix.vlen }}-${{ matrix.shard }}
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
           path: |
             tests/testrig_failures/
             tests/testrig_logs/
@@ -1405,6 +1461,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs:
       - build-docker
+      - gate
       - test-verilator
       - test-pa-width
       - test-arch-compliance
@@ -1414,7 +1471,7 @@ jobs:
     # Check every coverage input even when some of the simulating jobs fail.
     if: >-
       ${{ !cancelled() && needs.build-docker.result == 'success' &&
-      needs.build-docker.outputs.verilator_matrix != '' }}
+      (needs.gate.outputs.full == 'true' || inputs.toggle_coverage) }}
     timeout-minutes: 30
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
@@ -1451,6 +1508,13 @@ jobs:
               --output-dir coverage-report --annotate --require-ci-artifacts \
               ${{ inputs.toggle_coverage && '--toggle-coverage' || '' }}
 
+      - name: Check coverage evidence
+        run: |
+          test "${{ needs.test-verilator.result }}" = success
+          for file in coverage.dat coverage.info summary.md; do
+            test -s "coverage-report/$file"
+          done
+
       - name: Publish the summary
         if: ${{ !cancelled() }}
         run: |
@@ -1465,7 +1529,7 @@ jobs:
           name: coverage-report
           path: coverage-report/
           retention-days: 14
-          if-no-files-found: ignore
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
           overwrite: true
 
   # Yosys synthesis. The Xilinx target runs in partitions
@@ -1542,13 +1606,20 @@ jobs:
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
-          test "$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)" = \
-            "$FROST_REUSE_TOOLS_ID"
+          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)
+          [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
+          test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
       - name: Run synthesis tests
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
             pytest tests/ -m synthesis -k "$PYTEST_FILTER" -v --durations=0
+
+      - name: Verify generic frontend logs
+        if: matrix.shard == 'Generic and checks'
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 -c 'import sys; sys.path.insert(0, "tests"); from test_yosys_equivalence import verify_logs; verify_logs()'
 
       - name: Upload frontend equivalence logs
         if: ${{ always() && matrix.shard == 'Generic and checks' }}
@@ -1556,7 +1627,7 @@ jobs:
         with:
           name: yosys-frontend-equivalence
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
           path: |
             tests/sim_build/yosys-equiv/**/*.log
             tests/sim_build/yosys-equiv/**/*.ys
@@ -1652,8 +1723,9 @@ jobs:
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
-          test "$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)" = \
-            "$FROST_REUSE_TOOLS_ID"
+          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)
+          [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
+          test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
       - name: Synthesize the selected PA-width endpoint
         env:
@@ -1911,11 +1983,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 187
             pytest_filter: "test_formal[ptw_bmc] or test_formal[ptw_bmc_wide] or test_formal[ptw_bmc_replace] or test_formal[ptw_bmc_2g] or test_formal[l2tlb_bmc] or test_formal[imsic_prove_harts3] or test_formal[imsic_prove_ids2047_ctl] or test_formal[imsic_prove_ids2047_cases] or test_formal[imsic_cover_ids2047] or test_formal[imsic_bmc] or test_formal[aplic_prove_wide] or test_formal[tlb_bmc] or test_formal[tlb_prove_itlb] or test_formal[aplic_bmc] or test_formal[ptw_cover_wide] or test_formal[ptw_cover_external] or test_formal[ptw_cover_2g] or test_formal[imsic_cover] or test_formal[imsic_prove] or test_formal[dtlb_entry_verdict_cover_256m] or test_formal[ptw_cover] or test_formal[dmmu_bypass_cover] or test_formal[immu_capture_next_bmc_xilinx] or test_formal[ptw_bmc_nopwc] or test_formal[immu_memo_cover] or test_formal[aplic_msi_prove] or test_formal[dmmu_capture_prove] or test_formal[immu_successor_bmc] or test_formal[immu_bare_bmc_64g] or test_formal[immu_bare_bmc_128g] or test_formal[immu_bare_bmc_1g] or test_formal[immu_bare_bmc_xlen32] or test_formal[aplic_prove_three_harts] or test_formal[dmmu_capture_cover] or test_formal[aplic_cover] or test_formal[ptw_pbmt_alias_bmc_1g] or test_formal[aplic_prove_one_hart] or test_formal[immu_memo_prove] or test_formal[immu_memo_bmc] or test_formal[l2tlb_walk_select_prove] or test_formal[ptw_pbmt_alias_bmc_8g] or test_formal[ptw_pbmt_alias_bmc_16g] or test_formal[ptw_pbmt_alias_bmc_32g] or test_formal[ptw_pbmt_alias_bmc_128g]"
-          - shard: Store boundary 2c
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 220
-            pytest_filter: "((coherence_store_boundary and probe and same) or test_probe_launch_mutations)"
           - shard: Store boundary 3b overflow
             workers: 1
             budget_convention: measured
@@ -1945,7 +2012,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 329
-            pytest_filter: "(not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_sector or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)) and not (test_formal[store_wbuf_bmc_deep])"
+            pytest_filter: "(not (rs_int_equiv or zkt_ or zvkt_ or csr_file_bmc or reorder_buffer_bmc or axi_coherent_bridge or coherence_ or coherent_ or _twin or csr_file_vector or vec_lmul_legality or vec_sector or vec_vmu or vec_vtype_tracker or vec_int_exec_mask or vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or line_client_link or ptw or tlb or imsic or aplic or immu or dmmu or load_queue or lq_ or rs_issue_tag_ or if_prediction_walk_past or fetch_parcel_queue or fetch_shadow_capture or fetch_error_ownership or backing_btb or predictor_fetch_contract or test_predictor_mutations or cache_flash_valid or vec_vmt or tomasulo_wrapper or tomasulo_wbuf or reservation_station_bmc or reservation_station_cover or rs_mem_broadcast or rat_checkpoint_restore or home_seat_next_equiv or fp_forward_wake or test_fp_forward_wake_mutations or fp_launch_squash or fp_shim or fp_engine_op_class or vec_head_mmu or vec_hold_rows or vec_scalar_boundary or vec_vrf_read_arbiter or vec_head_prepare or vec_unit_prepare or test_vec_store_walk_mutations or vec_unit_csr_memory or tage_copy_convergence or rob_retire_successor or test_probe_launch_mutations or test_lq_port1_amo_mutations)) and not (test_formal[store_wbuf_bmc_deep])"
           - shard: Coherence L1D 1d
             workers: 1
             budget_convention: measured
@@ -1971,6 +2038,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 315
             pytest_filter: "((coherence_ or coherent_) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or coh_array4_port_bmc or coherence_home_coh_home_ or coherence_home_fast_d_order or _twin or (coh_read_select and xilinx) or coherent_hart_cache or coherent_cpu or coherence_dma_ingress)) or (coherent_local_atomic and amo_cover)"
+          - shard: Write buffer wrapper
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 170
+            pytest_filter: "(tomasulo_wbuf)"
           - shard: Coherence L1D 8b
             workers: 1
             budget_convention: measured
@@ -2071,6 +2143,11 @@ jobs:
             budget_convention: measured
             timeout_minutes: 315
             pytest_filter: "vec_fp_contexts or vec_fp_forward or vec_fp_mem_overlap or vec_fp_stream or vec_ordered_add or fp_forward_wake_delivery_"
+          - shard: Store boundary 2c
+            workers: 2
+            budget_convention: measured
+            timeout_minutes: 220
+            pytest_filter: "((coherence_store_boundary and probe and same) or test_probe_launch_mutations)"
           - shard: Store boundary heavy 2a
             workers: 1
             budget_convention: measured
@@ -2208,29 +2285,32 @@ jobs:
       # every selected task has a pass marker for its key.
       - name: Plan which tasks run
         id: plan
+        env:
+          FROST_REUSE_EXPECTED_ROSTER: ${{ fromJSON(needs.build-docker.outputs.formal_rosters || '{}')[matrix.shard] }}
         run: |
           python3 tests/ci_reuse.py formal-plan --dir "$FROST_REUSE_DIR" \
             --expression "$PYTEST_FILTER" --report "$FROST_REUSE_REPORT" \
             --host-keys "$FROST_REUSE_HOST_KEYS"
 
       - name: Download Docker image
-        if: steps.plan.outputs.need_image == 'true'
+        if: steps.plan.outputs.need_image != 'false'
         uses: actions/download-artifact@v8.0.2
         with:
           name: frost-docker-image
           path: /tmp
 
       - name: Load Docker image
-        if: steps.plan.outputs.need_image == 'true'
+        if: steps.plan.outputs.need_image != 'false'
         run: |
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
-          test "$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)" = \
-            "$FROST_REUSE_TOOLS_ID"
+          tools_id=$(python3 tests/ci_reuse.py image-id --image frost-dev:latest)
+          [[ "$tools_id" =~ ^image-[0-9a-f]{64}$ ]]
+          test "$tools_id" = "$FROST_REUSE_TOOLS_ID"
 
       - name: Record the selected tests
-        if: steps.plan.outputs.need_image == 'true'
+        if: steps.plan.outputs.need_image != 'false'
         run: |
           ./scripts/frost.py --image frost-dev:latest run pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
@@ -2249,11 +2329,11 @@ jobs:
             --collected ci-reuse-collected.txt --collect-status "$status"
 
       - name: Run formal verification
-        if: steps.plan.outputs.need_image == 'true'
+        if: steps.plan.outputs.need_image != 'false'
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py formal --workers "$FORMAL_WORKERS" \
-            --memory-records formal-memory-records.jsonl -- \
+            --report-json formal-queue.json --memory-records formal-memory-records.jsonl -- \
             pytest tests/test_run_formal.py \
             tests/test_pa_bridge_mutation.py tests/test_predictor_mutations.py tests/test_fp_forward_wake_mutations.py \
             tests/test_probe_launch_mutations.py tests/test_lq_port1_amo_mutations.py \
@@ -2267,8 +2347,22 @@ jobs:
             -m formal -k "$PYTEST_FILTER" -v --durations=0
 
       - name: Summarize proved and reused tasks
+        id: proof-summary
         if: always()
+        env:
+          CHECK_QUEUE: ${{ job.status == 'success' && steps.plan.outputs.need_image != 'false' }}
         run: |
+          if [ "$CHECK_QUEUE" = true ]; then
+            python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          from pathlib import Path
+          tasks = json.loads(Path("formal-queue.json").read_text())["tasks"]
+          if not tasks or any(task["outcome"] not in ("passed", "skipped") for task in tasks):
+              raise SystemExit("Missing or unsuccessful formal queue results")
+          fresh = any(task["outcome"] == "passed" for task in tasks)
+          print("fresh=" + str(fresh).lower())
+          PY
+          fi
           python3 tests/ci_reuse.py summary --report "$FROST_REUSE_REPORT" \
             --title "Formal tasks ($SHARD)" >> "$GITHUB_STEP_SUMMARY"
 
@@ -2281,15 +2375,70 @@ jobs:
         with:
           name: formal-memory-${{ strategy.job-index }}
           path: formal-memory-records.jsonl
-          if-no-files-found: ignore
+          # The queue has already checked the exact IDs for all fresh runs.
+          if-no-files-found: ${{ steps.proof-summary.outputs.fresh == 'true' && 'error' || 'ignore' }}
           retention-days: 14
 
       - name: Save the pass markers
-        if: always() && env.FROST_REUSE_DIR != '' && steps.plan.outputs.need_image == 'true'
+        if: always() && env.FROST_REUSE_DIR != '' && steps.plan.outputs.need_image != 'false'
         uses: actions/cache/save@v6.1.0
         with:
           path: .ci-reuse
           key: ${{ steps.cache-name.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
+  # Each fault starts with fresh simulation and proof runs on unmodified RTL.
+  test-aplic-msi-mutations:
+    name: APLIC MSI mutation (${{ matrix.fault }})
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate]
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.aplic_msi_mutations &&
+      needs.gate.outputs.full == 'true' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        fault:
+          - supervisor_shift
+          - retire_at_accept
+          - unlocked_writes
+          - generator_ie
+          - fixed_priority
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Check the baseline and both fault detectors
+        env:
+          FROST_SKIP_SUBMODULE_INIT: "1"
+          FAULT: ${{ matrix.fault }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/aplic_msi_mutations.py --fault "$FAULT"
+
+      - name: Save APLIC MSI reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: aplic-msi-${{ matrix.fault }}
+          path: |
+            sim_build/aplic_msi_mutations_*/**/*.log
+            sim_build/aplic_msi_mutations_*/**/results.xml
+          if-no-files-found: error
+          retention-days: 3
 
   # Run the pinned pre-commit environment in Docker.
   lint:
@@ -2368,6 +2517,63 @@ jobs:
             frost-dev:latest \
             pytest tests \
               -m "not cocotb and not synthesis and not formal and not slow" -v
+
+  # Keep expected failures outside the positive registry. Each group verifies
+  # the node IDs that passed, including opt-in tests and submodule checks.
+  test-required:
+    name: Required checks (${{ matrix.group }})
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate]
+    if: ${{ needs.gate.outputs.full == 'true' }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [negative, reference, controls, dependencies, bridge]
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_RVV_TESTS_RTL: "1"
+      FROST_VERILATOR_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Fetch vector image headers
+        if: matrix.group == 'dependencies' || matrix.group == 'controls'
+        uses: ./.github/actions/submodules
+        with:
+          recursive: sw/apps/riscv_tests/riscv-tests
+      - name: Fetch the profile and architecture suites
+        if: matrix.group == 'dependencies'
+        uses: ./.github/actions/submodules
+        with:
+          paths: sw/apps/coremark_pro/coremark-pro sw/apps/arch_test/riscv-arch-test
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+      - name: Run required pytest checks
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run bash -ec '
+            make -C tests clean
+            python3 tests/ci_required.py "${{ matrix.group }}"
+          '
+      - name: Run extension Node tests
+        if: matrix.group == 'bridge'
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run bash -ec '
+            set -o pipefail
+            cd tools/vscode-frost
+            npm ci --cache /tmp/npm-cache
+            npm test | tee /tmp/node-tests.log
+            grep -Eq "^# pass [1-9][0-9]*$" /tmp/node-tests.log
+            for outcome in fail skipped cancelled todo; do
+              grep -Fxq "# $outcome 0" /tmp/node-tests.log
+            done
+          '
 
   # Compare live unseeded cocotb runs of BRAM and DDR hello_world and BRAM
   # CoreMark with the checked 4-thread portable static native runner on cycles,
@@ -2477,7 +2683,11 @@ jobs:
           OUTCOME: ${{ steps.programs.outcome }}
         run: |
           mkdir -p rvv-results
-          if [ "$OUTCOME" != success ]; then
+          if [ "$OUTCOME" = success ]; then
+            for file in selected.txt results.jsonl simulator.json shard.log summary.md; do
+              test -s "rvv-results/$file"
+            done
+          else
             printf '\nVector step outcome: %s.\n' "$OUTCOME" >> rvv-results/summary.md
           fi
           cat rvv-results/summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -2491,13 +2701,13 @@ jobs:
           retention-days: 14
 
   rvv-campaign-report:
-    name: Complete vector campaign results
+    name: Verify vector campaign results
     runs-on: ubuntu-26.04
     needs: [build-docker, test-rvv]
     if: >-
       ${{ !cancelled() && needs.build-docker.result == 'success' &&
-      github.event_name == 'workflow_dispatch' &&
-      !inputs.toggle_coverage && inputs.campaign == 'complete' }}
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' &&
+      !inputs.toggle_coverage && inputs.campaign == 'complete')) }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/download-artifact@v8.0.2
@@ -2523,14 +2733,17 @@ jobs:
         run: |
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/rvv_ci.py collect rvv-shards rvv-campaign \
-              --shard-status "$SHARD_STATUS"
+              --shard-status "$SHARD_STATUS" ${{ github.event_name == 'push' && '--forms' || '' }}
+          for file in evidence.json summary.md v128.jsonl v256.jsonl v512.jsonl; do
+            test -s "rvv-campaign/$file"
+          done
       - name: Summarize the campaign
         if: ${{ !cancelled() }}
         run: cat rvv-campaign/summary.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: rvv-complete
+          name: ${{ github.event_name == 'push' && 'rvv-forms' || 'rvv-complete' }}
           path: rvv-campaign/
           overwrite: true
           if-no-files-found: error
@@ -2709,7 +2922,14 @@ jobs:
               make -C linux/buildroot O=/workspace/${{ env.BUILD_DIR }} olddefconfig
               make -C linux/buildroot O=/workspace/${{ env.BUILD_DIR }}
               ls -l ${{ env.BUILD_DIR }}/images/
+              python3 tests/ci_required.py kernel
             '
+
+      - name: Check all Linux boot components
+        run: |
+          for file in Image-debian rootfs.cpio rootfs-frost.cpio fw_jump.bin fw_jump.elf frost.dtb; do
+            test -s "$BUILD_DIR/images/$file"
+          done
 
       # QEMU must boot the same kernel and initramfs that the post-image hook packed.
       - name: Upload FROST MMU Linux boot images
@@ -2726,9 +2946,9 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Boot with QEMU's bundled OpenSBI and FROST's fw_jump. Require login and both
-  # module-load and stress tokens. The module loader checks the running kernel
-  # against the pinned release before printing its token.
+  # Check each boot through login, including module loads, every signal
+  # result, userspace stress, and SUPM. The module loaders verify the pinned
+  # kernel release before printing their pass tokens.
   linux-boot-qemu-mmu:
     name: QEMU MMU Linux Boot (bundled and FROST OpenSBI)
     runs-on: ubuntu-26.04
@@ -2759,7 +2979,9 @@ jobs:
 
       - name: Boot through userspace under QEMU with both firmwares
         run: |
-          docker run --rm -v /tmp/frost-linux-images:/img frost-dev:latest \
+          docker run --rm -v /tmp/frost-linux-images:/img:ro \
+            -v "$GITHUB_WORKSPACE/tests/ci_qemu_boot.py:/workspace/tests/ci_qemu_boot.py:ro" \
+            frost-dev:latest \
             bash -c '
               set -euo pipefail
               # Report image contents if the binary checked by Dockerfile is missing.
@@ -2771,26 +2993,26 @@ jobs:
               fi
               # Keep -append equal to DEFAULT_BOOTARGS in frost_boot_image.py.
               boot() {
-                local bios="$1" log="$2" memory="$3"
+                local bios="$1" log="$2" memory="$3" status=0
                 timeout -k5 180 qemu-system-riscv64 -M virt -m "$memory" -nographic \
                   -cpu rv64,sv57=off,sv48=off,zicbom=false,zicboz=true,cboz_blocksize=64,ssnpm=true,v=false,h=false \
                   -bios "$bios" -kernel /img/Image-debian \
                   -initrd /img/rootfs-frost.cpio \
                   -append "earlycon console=ttyS0 rdinit=/sbin/init ipv6.disable=1" \
-                  </dev/null >"$log" 2>&1 || true
+                  </dev/null >"$log" 2>&1 || status=$?
                 echo "===== QEMU boot log ($bios, $memory, tail) ====="
                 tail -n 20 "$log"
-                grep -q "FROST_NET10G_MODULE_PASS" "$log"
-                grep -q "FROST_MEMERR_MODULE_PASS" "$log"
-                grep -q "FROST_USERSPACE_STRESS_PASS" "$log"
-                grep -q "FROST_SUPM_PROBE_PASS" "$log"
-                grep -q "buildroot login:" "$log"
+                # GNU timeout returns 124 for a guest left at the login prompt.
+                # Accept a clean exit too, with the same complete boot evidence.
+                if [ "$status" != 0 ] && [ "$status" != 124 ]; then
+                  echo "Unexpected QEMU exit $status"
+                  return 1
+                fi
+                python3 tests/ci_qemu_boot.py "$log" "${@:4}"
               }
               boot default /tmp/qemu-bundled.log 256M
               boot /img/fw_jump.bin /tmp/qemu-frost-fw.log 256M
               # With 3 GiB from 0x80000000, the Linux Normal zone crosses 4 GiB.
               # NODE_DATA above that boundary proves the kernel used high PA.
-              boot /img/fw_jump.bin /tmp/qemu-frost-fw-highmem.log 3G
-              grep -Eq "NODE_DATA\\(0\\) allocated \\[mem 0x1[[:xdigit:]]{8,}-0x1[[:xdigit:]]{8,}\\]" \
-                /tmp/qemu-frost-fw-highmem.log
+              boot /img/fw_jump.bin /tmp/qemu-frost-fw-highmem.log 3G --high-memory
             '

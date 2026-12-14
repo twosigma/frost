@@ -16,12 +16,15 @@
 
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
-Tests report <<PASS>> or <<FAIL>> through UART. Physical ISA tests use a
-labeled exit ECALL with a7=93. In rv64mi/scall the preceding U-mode ECALL
-must reach the test's M-mode handler. In rv64si/csr the supervisor checks
-the user exit before relaying it. Paged tests pass with a0=1 at the user
-pass site, and F/D tests must reach their expected final case. Only the
-rv64ui/simple boot test and the rv64si/wfi progress test are unnumbered.
+Tests report <<PASS>> or <<FAIL>> through UART. The UART marker supplies the
+verdict without a signature comparison. Physical ISA tests use a labeled
+exit ECALL with a7=93. In rv64mi/scall the preceding U-mode ECALL must reach
+the test's M-mode handler. In rv64si/csr the supervisor checks the user exit
+before relaying it. Paged tests pass with a0=1 at the user pass site, and F/D
+tests must reach their expected final case. Only the rv64ui/simple boot test
+and the rv64si/wfi progress test are unnumbered.
+
+Makefile.bench stages local drivers for the warmup and result checks.
 
 Run these commands in the frost image from the repository root. Clean
 tests/ before each cocotb invocation.
@@ -31,8 +34,10 @@ tests/ before each cocotb invocation.
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ui/add
+    ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64si/dirty --mem-config ddr --env p
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --benchmarks median qsort
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all-benchmarks
+    ./scripts/frost.py run pytest tests/test_riscv_benchmark_checks.py
     ./scripts/frost.py run pytest tests/test_riscv_tests.py -v -m slow
 """
 
@@ -45,6 +50,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from coverage_report import record_run
 
 import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
@@ -123,12 +130,6 @@ ISA_SKIP_TESTS: dict[str, set[str]] = {
         "breakpoint",  # Requires debug trigger module
         "pmpaddr",  # PMP not implemented on FROST
     },
-    "rv64si": {
-        # Expects the hardware to set the PTE A/D bits; FROST is Svade (A=0 /
-        # D=0 trap and software sets them), so the test's D-bit check cannot
-        # pass.
-        "dirty",
-    },
 }
 
 # Virtual-environment exclusions. Values must be sets, including empty ones.
@@ -150,11 +151,11 @@ ISA_SKIP_TESTS_BRAM: dict[str, set[str]] = {
         # The walker's line port reaches only cached DDR. Low-BRAM page
         # tables are rejected; the ddr tier places the whole image in DDR.
         "icache-alias",
+        # dirty.S maps physical DRAM_BASE (0x80000000) through a superpage.
+        "dirty",
     },
 }
 
-# Benchmarks, keyed by directory name: (description, source_files,
-# needs_double_fp).
 # Wall-clock limits for one simulation, including the model build. A limit is
 # 1.8 times the slowest time seen in CI, so a slow runner still finishes. The
 # job limits in ci.yml sit above these by the setup time.
@@ -162,16 +163,30 @@ SIMULATION_TIMEOUT_SECONDS = 7200
 DEFAULT_BENCHMARK_TIMEOUT_SECONDS = 3600
 BENCHMARK_TIMEOUT_SECONDS = {"mm": 13200}
 
+# Directory -> (description, upstream sources with driver first, double FP).
+# Only Towers uses its upstream driver directly.
 BENCHMARKS = {
-    "median": ("Median filter", ["median_main.c", "median.c"], False),
-    "multiply": ("Software multiply", ["multiply_main.c", "multiply.c"], False),
-    "qsort": ("Quicksort", ["qsort_main.c"], False),
-    "rsort": ("Radix sort", ["rsort.c"], False),
+    "median": (
+        "Median filter with poisoned output",
+        ["median_main.c", "median.c"],
+        False,
+    ),
+    "multiply": (
+        "Software multiply with retirement check",
+        ["multiply_main.c", "multiply.c"],
+        False,
+    ),
+    "qsort": ("Quicksort against read-only data", ["qsort_main.c"], False),
+    "rsort": ("Radix sort against read-only data", ["rsort.c"], False),
     "towers": ("Towers of Hanoi", ["towers_main.c"], False),
-    "vvadd": ("Vector-vector add", ["vvadd_main.c"], False),
-    "dhrystone": ("Dhrystone", ["dhrystone_main.c", "dhrystone.c"], False),
-    "mm": ("Matrix multiply", ["mm_main.c", "mm.c"], True),
-    "spmv": ("Sparse matrix-vector multiply", ["spmv_main.c"], True),
+    "vvadd": ("Vector-vector add with poisoned output", ["vvadd_main.c"], False),
+    "dhrystone": ("Dhrystone final state", ["dhrystone_main.c", "dhrystone.c"], False),
+    "mm": ("Matrix multiply with precomputed bounds", ["mm_main.c", "mm.c"], True),
+    "spmv": (
+        "Sparse matrix-vector multiply with poisoned output",
+        ["spmv_main.c"],
+        True,
+    ),
 }
 
 
@@ -215,8 +230,9 @@ def compile_isa_test(
 ) -> bool:
     """Compile a single ISA test, returns True on success."""
     build_env = dict(os.environ)
-    result = subprocess.run(
+    subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -240,8 +256,9 @@ def compile_isa_test(
 
 def compile_benchmark(bench_name: str, mem_config: str = DEFAULT_MEM_CONFIG) -> bool:
     """Compile a single benchmark, returns True on success."""
-    result = subprocess.run(
+    subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,
         text=True,
@@ -300,7 +317,7 @@ def run_simulation(
             sim_build_dir
         )
         if needs_clean:
-            subprocess.run(["make", "clean"], check=False)
+            subprocess.run(["make", "clean"], check=True)
 
         for mem_name in ("sw.mem", "sw64.mem"):
             mem_path = Path(mem_name)
@@ -322,6 +339,7 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
+        record_run(env)
         result = run_in_process_group(["bash", "-c", cmd], env=env, timeout=timeout)
 
         if simulator == "verilator" and result.returncode == 0:
@@ -395,9 +413,12 @@ def run_single_isa_test(
 
     # The virtual environment demand-pages every user page through the
     # supervisor kernel (fault, copy, retry), so it needs more cycles.
+    max_cycles = "20000000" if env == "v" else "10000000"
+    if (suite, test_name, mem_config, env) == ("rv64si", "dirty", "ddr", "p"):
+        max_cycles = "10000"
     result = run_simulation(
         simulator,
-        max_cycles="20000000" if env == "v" else "10000000",
+        max_cycles=max_cycles,
         coverage_label=f"riscv_tests_{suite}_{env}_{test_name}",
     )
     if result is None:
@@ -505,6 +526,7 @@ def run_benchmark_tests(
         ("ddr", "p", set(ISA_TEST_SUITES)),
         ("ddr", "v", set(V_ENV_SUITES)),
     ),
+    ids=["bram-p", "ddr-p", "ddr-v"],
 )
 def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) -> None:
     """Every supported ISA suite reaches CI in each applicable tier and env."""
@@ -520,6 +542,15 @@ def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) 
     ]
     assert len(selected) == len(set(selected))
     assert set(selected) == expected
+    if ISA_DIR.is_dir():
+        inventories = [discover_isa_tests(suite, mem_config, env) for suite in selected]
+        assert all(inventories)
+        assert (
+            sum(map(len, inventories))
+            == {("bram", "p"): 176, ("ddr", "p"): 180, ("ddr", "v"): 157}[
+                mem_config, env
+            ]
+        )
 
 
 @pytest.mark.cocotb
@@ -729,10 +760,18 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
         if error:
             print(error)
             return 1
+        if sorted(r.test_name for r in all_results if r.status == "PASS") != sorted(
+            bench_names
+        ):
+            print(f"Error: expected one pass per benchmark in {bench_names}")
+            return 1
         return 1 if n_fail > 0 else 0
 
     # ISA test suite mode
-    suites = list(ISA_TEST_SUITES.keys()) if args.all else args.suites
+    if args.all:
+        suites = [s for s in ISA_TEST_SUITES if args.env != "v" or s in V_ENV_SUITES]
+    else:
+        suites = args.suites
 
     for suite in suites:
         if suite not in ISA_TEST_SUITES:
@@ -753,6 +792,9 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
             mem_config=args.mem_config,
             env=args.env,
         )
+        if not any(r.status != "SKIP" for r in results):
+            print(f"Error: no riscv-tests test ran for suite {suite}")
+            return 1
         all_results.extend(results)
 
     # Summary
