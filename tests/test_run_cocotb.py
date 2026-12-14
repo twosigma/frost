@@ -813,8 +813,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="bpred_probe",
         nic_mac_clocks=False,
         description=(
-            "Mispredictions for first-packet returns and jumps, slot-2 branches, "
-            "jump tables and history-correlated branches"
+            "Check retired instructions and miss limits for first-packet returns and "
+            "jumps. Measure slot-2, jump-table and correlated branches"
         ),
     ),
     "mispen_probe": CocotbRunConfig(
@@ -823,8 +823,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="mispen_probe",
         nic_mac_clocks=False,
         description=(
-            "Misprediction penalty per class: conditional branch, indirect jump, "
-            "indirect call, return and BTB-missing jump"
+            "Check complete misprediction penalty rows, cycle and instruction "
+            "progress and a positive conditional miss difference"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "1500000"),),
     ),

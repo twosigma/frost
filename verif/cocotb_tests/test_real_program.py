@@ -2988,6 +2988,24 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
     return (PASS_MARKER, None, True, None)
 
 
+def _check_mispen(output: str) -> None:
+    """Validate the full measurement table and the conditional penalty divisor."""
+    names = "COND JR CALL RET CONDL JRL CALLL RETL BTB BTBL".split()
+    expected = [(name, phase) for name in names for phase in "WPR"]
+    rows = re.findall(
+        r"^MISPEN (\w+) ([WPR]) mispredicts=(\d+) cycles=(\d+) instret=(\d+)\r?$",
+        output,
+        re.MULTILINE,
+    )
+    assert [(name, phase) for name, phase, *_ in rows] == expected, rows
+    for name, phase, _, cycles, retired in rows:
+        assert int(cycles) > 0 and int(retired) > 0, (name, phase, cycles, retired)
+    predictable, varying = int(rows[1][2]), int(rows[2][2])
+    assert varying > predictable, (
+        f"Invalid COND miss contrast: P={predictable} R={varying}"
+    )
+
+
 async def run_until_complete(
     dut: Any,
     uart_monitor: UartMonitor,
@@ -6122,7 +6140,9 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
-        if app_name == "vec_perf_bench":
+        if app_name == "mispen_probe":
+            _check_mispen(uart_monitor.get_output())
+        elif app_name == "vec_perf_bench":
             from vector_perf import check_output
 
             rows = check_output(uart_monitor.get_output(), int(os.environ["VLEN"]))
