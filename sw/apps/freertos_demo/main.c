@@ -333,6 +333,10 @@ static void prvSetupTrapHandler(void)
 
 int main(void)
 {
+    /* Critical sections can re-enable MIE before the scheduler starts.
+     * Keep all interrupt sources masked until the first task is ready. */
+    csr_clear(mstatus, MSTATUS_MIE);
+    csr_write(mie, 0);
     uart_puts("\r\n");
     uart_puts("========================================\r\n");
     uart_puts("  FreeRTOS Demo for FROST RISC-V CPU\r\n");

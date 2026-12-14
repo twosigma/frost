@@ -63,6 +63,17 @@ always_ff @(posedge i_clk) begin
 end
 
 `ifdef FETCH_ERROR_OWNERSHIP_PROOF
+`ifdef FETCH_WINDOW_CONTRACT
+// frost_hart connects both provider addresses to the IMMU. These are the
+// same wiring constraints as FETCH_PAIR_PROOF. Keep PC movement free.
+always_ff @(posedge i_clk) begin
+  assume (i_pa0[11:0] == i_pc[11:0]);
+  assume (i_pa1[11:2] == 10'(i_pa0[11:2] + 1'b1));
+  if (!(&i_pa0[11:2]))
+    assume (i_pa1[riscv_pkg::PhysAddrBits-1:12] == i_pa0[riscv_pkg::PhysAddrBits-1:12]);
+end
+`endif
+
 // Both IDs in flight, fence, B returns, C reuses B's engine, then late A.
 logic [3:0] order_q;
 logic a_id;
@@ -185,6 +196,21 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
   logic [1:0] was_prefetch;
   logic held;
   logic [riscv_pkg::XLEN-1:0] held_pc;
+`ifdef FETCH_WINDOW_CONTRACT
+  // A second redirect expires the borrowed fault even at the same PA.
+  // It can precede the clean prefetch reply or coincide with it.
+  wire abandon = phase == 6 && fault && !accepted && i_pa_valid && demand_line == target &&
+                 retarget_now && (!i_line_resp_valid || (returned[engine] && !i_line_resp_error));
+  wire moved_pc = !i_retarget && !accepted_prev_q && !i_fetch_replay_consume &&
+                  i_pc != pc_prev_q;
+  always_ff @(posedge i_clk) begin
+    if (f_error_past_valid && !i_rst && $past(!i_rst && !i_invalidate && abandon)) begin
+      p_retarget_expires : assert (!owner_fault);
+      c_moved_pc_expires :
+      cover ($past(moved_pc && owner_fault && returned[engine]) && !owner_fault);
+    end
+  end
+`endif
   wire same_window = aligned_demand && i_pc == held_pc && !retarget_now;
   for (genvar p = 0; p < 2; p++) begin : gen_prefetch_origin
     always_ff @(posedge i_clk) begin
@@ -244,11 +270,18 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
         6: begin
           if (fault) p_borrow_fault : assert (owner_fault);
           if (accepted) phase <= 0;
+`ifdef FETCH_WINDOW_CONTRACT
+          else if (retarget_now && !returned[engine]) phase <= 0;
+`endif
           else if (returned[engine]) begin
             c_abandoned_error : cover (!fault && i_line_resp_error);
             c_held_fault : cover (fault && !i_line_resp_error);
             c_prefetch_error : cover (held && same_window && !fault && i_line_resp_error);
+`ifdef FETCH_WINDOW_CONTRACT
+            phase <= fault && !i_line_resp_error && !retarget_now ? 7 : 0;
+`else
             phase <= fault && !i_line_resp_error ? 7 : 0;
+`endif
           end
         end
         7: begin
@@ -260,6 +293,9 @@ if (DIRECT_LOOKUP) begin : gen_borrow_history
                   target[0], target
               ))
             phase <= 8;
+`ifdef FETCH_WINDOW_CONTRACT
+          else if (retarget_now || (ask_load && !f_error_owner(target[0], target))) phase <= 0;
+`endif
           else if (accepted || demand_line != target) phase <= 0;
           else assert (owner_fault);
         end

@@ -1,4 +1,8 @@
 [tasks]
+# Keep the original free-input BMCs below as negative controls.
+fetch_window_base_bmc bmc error window
+fetch_window_direct_bmc bmc error errdirect window
+fetch_window_direct_cover cover error errdirect window
 fetch_accepted_fetch_error_ownership_base_bmc bmc error
 fetch_accepted_fetch_error_ownership_direct_bmc bmc error errdirect
 fetch_accepted_fetch_shadow_capture_base_bmc bmc shadow
@@ -10,6 +14,7 @@ fetch_accepted_fetch_shadow_capture_pair_direct_bmc bmc pair pairdirect
 
 [options]
 bmc: mode bmc
+cover: mode cover
 depth 40
 timeout 2400
 
@@ -19,6 +24,7 @@ smtbmc boolector
 [script]
 read -sv riscv_pkg.sv imem_predecode_line.sv
 verilog_defines -D FETCH_ACCEPTED
+window: verilog_defines -D FETCH_WINDOW_CONTRACT
 error: read_verilog -formal -D SYNTHESIS -D FETCH_ERROR_OWNERSHIP_PROOF -sv fetch_provider.sv
 error: chparam -set ENABLE_RESPONSE_ERRORS 1 fetch_provider
 errdirect: chparam -set DIRECT_LOOKUP 1 -set VICTIM_LINES 4 fetch_provider
@@ -41,6 +47,9 @@ direct: select -assert-min 36 t:$check r:FLAVOR=assert %i
 paircached: select -assert-min 29 t:$check r:FLAVOR=assert %i
 pairdirect: select -assert-min 35 t:$check r:FLAVOR=assert %i
 select -assert-min 1 t:$check r:FLAVOR=cover %i
+cover: select -assert-count 1 c:*p_retarget_expires t:$check %i r:FLAVOR=assert %i
+cover: select -assert-count 1 c:*c_moved_pc_expires t:$check %i r:FLAVOR=cover %i
+cover: select -assert-count 1 c:*c_prefetch_retry t:$check %i r:FLAVOR=cover %i
 
 [files]
 fetch_accepted.svh

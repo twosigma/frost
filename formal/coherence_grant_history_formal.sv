@@ -1106,7 +1106,13 @@ module coherence_grant_history_formal #(
       end
     end
   end
-  coherence_cluster_test_harness #(
+
+  localparam bit CoverLineStop = COVER_MODE;
+  wire start_line_stop = reads_received_q == ReadCount &&
+      (HISTORY == 3 ? installed_q[1] : &installed_q);
+  `include "coherence_line_stop_cover.svh"
+
+coherence_cluster_test_harness #(
       .LINE_BYTES(LINE_BYTES),
       .TAG_BITS(2),
       .L1D_MISSES(8),
@@ -1142,7 +1148,7 @@ module coherence_grant_history_formal #(
       .i_cmo_addr(Pair),
       .o_cmo_ready(cmo_ready),
       .o_cmo_done(cmo_done),
-      .i_fatal_stop('0),
+      .i_fatal_stop(line_stop),
 
 `ifdef GRANT_TIMING
       .i_read_valid(read_valid || issue_aux),
@@ -1261,14 +1267,16 @@ module coherence_grant_history_formal #(
       .i_line_req_mask(LineRace ? '1 : '0),
 
 `else
-      .i_line_req_valid(line_valid),
+      .i_line_req_valid(line_valid || stop_req_valid),
       .o_line_req_ready(line_ready),
       .i_line_req_write(1'b0),
       .i_line_req_addr(Pair),
       .i_line_req_data('0),
       .i_line_req_mask('0),
 `endif
-      .i_line_req_id('0),
+      .i_line_req_id(stop_req_valid ? stop_req_id : 4'd0),
+      .o_line_d_valid(line_d_valid),
+      .o_line_d_ready(line_d_ready),
       .o_line_resp_valid(line_response),
       .o_line_resp_id(),
       .o_line_resp_data(line_data),

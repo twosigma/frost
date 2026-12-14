@@ -24,17 +24,20 @@ DDR, for lines no cache holds. The L2's write-cost events are checked against
 those transfers and against the L2's tag-stage decisions on a line's writes.
 """
 
+from collections import deque
 from collections.abc import Iterable
 from typing import Any
 
 import cocotb
-from cocotb.triggers import FallingEdge, ReadOnly
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.cache.test_frost_cache import (
     BASE_ADDR,
+    CLOCK_PERIOD_NS,
     LINE_BYTES,
     ReferenceModel,
     _copy_perf_counts,
+    _l2_ways_state,
     _monitor_perf_events,
     _new_perf_counts,
     _perf_field,
@@ -75,6 +78,7 @@ RESET_BASE = BASE_ADDR + 0xD00000
 SLOTS_BASE = BASE_ADDR + 0xD40000
 WRITE_FILL_BASE = BASE_ADDR + 0xE40000
 WRITE_WAIT_BASE = BASE_ADDR + 0xE80000
+VICTIM_BASE = BASE_ADDR + 0xEC0000
 
 
 async def _setup(dut: Any) -> None:
@@ -125,7 +129,8 @@ class AxiMonitor:
 
     Every AR and AW must be one beat (AxLEN 0) of a whole L2 line (AxSIZE 6,
     INCR, aligned); every W must be the last beat with all 64 strobes set,
-    since the L2 writes back only whole lines.
+    since the L2 writes back only whole lines. IDs stay reserved through
+    the final response. Neither channel may report errors in this fixture.
     """
 
     def __init__(self, dut: Any) -> None:
@@ -138,6 +143,10 @@ class AxiMonitor:
         self.read_done: list[tuple[int, int]] = []  # (cycle, id)
         self.write_done: list[tuple[int, int]] = []  # (cycle, id)
         self.outstanding_reads: dict[int, int] = {}  # id -> region offset
+        self._aw: deque[int] = deque()
+        self._w_count = 0
+        self._b: set[int] = set()
+        self._held: dict[str, tuple[int, ...]] = {}
         self.max_outstanding_reads = 0
         self.out_of_order_reads = 0
         self._read_order: list[int] = []  # ids in AR order
@@ -148,47 +157,100 @@ class AxiMonitor:
         if not ok:
             self.violations.append(f"cycle {self.cycle}: {what}")
 
+    def _fire(self, channel: str, fields: tuple[str, ...]) -> bool:
+        d = self._dut
+
+        def sample(field: str) -> int:
+            return int(getattr(d, f"axi_{channel}{field}").value)
+
+        valid = sample("valid")
+        payload = tuple(map(sample, fields)) if valid else ()
+        if channel in self._held:
+            self._check(
+                payload == self._held.pop(channel), f"{channel} dropped or changed"
+            )
+        if not valid:
+            return False
+        if not sample("ready"):
+            self._held[channel] = payload
+            return False
+        return True
+
     async def _run(self) -> None:
         dut = self._dut
+        address_fields = ("id", "addr", "len", "size", "burst")
         while True:
             await FallingEdge(dut.i_clk)
             self.cycle += 1
             await ReadOnly()
-            if int(dut.axi_arvalid.value) and int(dut.axi_arready.value):
-                rid = int(dut.axi_arid.value)
-                addr = int(dut.axi_araddr.value)
-                self._check(int(dut.axi_arlen.value) == 0, "multi-beat read")
-                self._check(int(dut.axi_arsize.value) == AXI_SIZE_L2_LINE, "read size")
-                self._check(addr % L2_LINE_BYTES == 0, f"unaligned read 0x{addr:x}")
-                self.reads.append((self.cycle, rid, addr))
-                self.outstanding_reads[rid] = addr
-                self._read_order.append(rid)
-                self.max_outstanding_reads = max(
-                    self.max_outstanding_reads, len(self.outstanding_reads)
+            if int(dut.i_rst.value):
+                self._read_order.clear()
+                self.outstanding_reads.clear()
+                self._aw.clear()
+                self._w_count = 0
+                self._b.clear()
+                self._held.clear()
+                continue
+
+            # Check offers against prior handshakes. The bridge reserves a
+            # line ID at address acceptance, even when W is still missing.
+            reserved = set(self.outstanding_reads) | set(self._aw) | self._b
+            r_fire = self._fire("r", ("id", "resp", "data", "last"))
+            if int(dut.axi_rvalid.value):
+                rid = int(dut.axi_rid.value)
+                self._check(rid in self.outstanding_reads, f"unexpected RID {rid}")
+                self._check(int(dut.axi_rlast.value) == 1, "missing RLAST")
+                self._check(int(dut.axi_rresp.value) == 0, "non-OKAY RRESP")
+                if r_fire and rid in self.outstanding_reads:
+                    if self._read_order[0] != rid:
+                        self.out_of_order_reads += 1
+                    self._read_order.remove(rid)
+                    del self.outstanding_reads[rid]
+                    self.read_done.append((self.cycle, rid))
+            b_fire = self._fire("b", ("id", "resp"))
+            if int(dut.axi_bvalid.value):
+                bid = int(dut.axi_bid.value)
+                self._check(bid in self._b, f"BID {bid} without AW/W")
+                self._check(int(dut.axi_bresp.value) == 0, "non-OKAY BRESP")
+                if b_fire and bid in self._b:
+                    self._b.remove(bid)
+                    self.write_done.append((self.cycle, bid))
+
+            for ch in ("ar", "aw"):
+                if not self._fire(ch, address_fields):
+                    continue
+                ident, addr, length, size, burst = (
+                    int(getattr(dut, f"axi_{ch}{f}").value) for f in address_fields
                 )
-            if int(dut.axi_awvalid.value) and int(dut.axi_awready.value):
-                addr = int(dut.axi_awaddr.value)
-                self._check(int(dut.axi_awlen.value) == 0, "multi-beat write")
-                self._check(int(dut.axi_awsize.value) == AXI_SIZE_L2_LINE, "write size")
-                self._check(addr % L2_LINE_BYTES == 0, f"unaligned write 0x{addr:x}")
-                self.writes.append((self.cycle, int(dut.axi_awid.value), addr))
-            if int(dut.axi_wvalid.value) and int(dut.axi_wready.value):
+                self._check(length == 0, f"multi-beat {ch}")
+                self._check(size == AXI_SIZE_L2_LINE, f"{ch} size")
+                self._check(burst == 1, f"{ch} burst {burst} is not INCR")
+                self._check(addr % L2_LINE_BYTES == 0, f"unaligned {ch} 0x{addr:x}")
+                if ident in reserved:
+                    self._check(False, f"{ch} reused live ID {ident}")
+                    continue
+                reserved.add(ident)
+                if ch == "ar":
+                    self.reads.append((self.cycle, ident, addr))
+                    self.outstanding_reads[ident] = addr
+                    self._read_order.append(ident)
+                    self.max_outstanding_reads = max(
+                        self.max_outstanding_reads, len(self.outstanding_reads)
+                    )
+                else:
+                    self.writes.append((self.cycle, ident, addr))
+                    self._aw.append(ident)
+            if self._fire("w", ("data", "strb", "last")):
                 self._check(int(dut.axi_wlast.value) == 1, "write beat without WLAST")
                 strb = int(dut.axi_wstrb.value)
                 self._check(
                     strb == (1 << L2_LINE_BYTES) - 1, f"partial writeback 0x{strb:x}"
                 )
                 self.write_data.append((self.cycle, int(dut.axi_wdata.value)))
-            if int(dut.axi_rvalid.value) and int(dut.axi_rready.value):
-                rid = int(dut.axi_rid.value)
-                if self._read_order and self._read_order[0] != rid:
-                    self.out_of_order_reads += 1
-                if rid in self._read_order:
-                    self._read_order.remove(rid)
-                self.outstanding_reads.pop(rid, None)
-                self.read_done.append((self.cycle, rid))
-            if int(dut.axi_bvalid.value) and int(dut.axi_bready.value):
-                self.write_done.append((self.cycle, int(dut.axi_bid.value)))
+                self._w_count += 1
+            while self._aw and self._w_count:
+                self._b.add(self._aw.popleft())
+                self._w_count -= 1
 
     def reads_of(self, addr: int, since: int = 0) -> list[int]:
         """Return the cycles of the reads of addr's L2 line after cycle since."""
@@ -200,9 +262,28 @@ class AxiMonitor:
         offset = (addr & ~(L2_LINE_BYTES - 1)) - BASE_ADDR
         return [c for c, _, a in self.writes if a == offset and c > since]
 
-    def assert_clean(self) -> None:
-        """Fail on any malformed transfer seen so far."""
-        assert not self.violations, "; ".join(self.violations[:8])
+    async def assert_clean(self) -> None:
+        """Allow outstanding writebacks to finish and require a quiet bus."""
+        quiet = 0
+        for _ in range(1000):
+            await RisingEdge(self._dut.i_clk)
+            assert not self.violations, "; ".join(self.violations[:8])
+            if (
+                self.outstanding_reads
+                or self._aw
+                or self._w_count
+                or self._b
+                or self._held
+            ):
+                quiet = 0
+            else:
+                quiet += 1
+                if quiet == 8:
+                    return
+        raise AssertionError(
+            f"undrained AXI: reads={self.outstanding_reads}, AW={self._aw}, "
+            f"W={self._w_count}, B={self._b}, held={self._held}"
+        )
 
     def stop(self) -> None:
         """Stop monitoring."""
@@ -417,7 +498,7 @@ async def test_halves_share_one_fill_and_a_reader_past_the_seats_waits(
     # The request that waited is a read, so no write-cost event counts it.
     assert set(counts["l2_write"].values()) == {0}, counts["l2_write"]
     stop[0] = True
-    mon.assert_clean()
+    await mon.assert_clean()
     for col in cols.values():
         col.stop()
     mon.stop()
@@ -467,7 +548,7 @@ async def test_dirty_writeback_missing_in_l2_fills_then_merges(dut: Any) -> None
         expected = model.read_line(a) | (model.read_line(b) << (8 * LINE_BYTES))
         assert mon.write_data[-1][1] == expected, "the eviction wrote the wrong line"
         assert _ddr_get_line(dut, a) == expected
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
 
 
@@ -526,7 +607,7 @@ async def test_writeback_waits_behind_the_lines_read_fill(dut: Any) -> None:
         assert len(mon.writes_of(a, since=mark)) == 1
         assert mon.write_data[-1][1] == expected, "the writeback did not merge"
     stop[0] = True
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
 
 
@@ -586,7 +667,7 @@ async def test_both_halves_written_back_separately_combine(dut: Any) -> None:
         expected = new_lo | (new_hi << (8 * LINE_BYTES))
         assert mon.write_data[-1][1] == expected, "the halves did not combine"
         assert _ddr_get_line(dut, a) == expected
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
 
 
@@ -745,7 +826,7 @@ async def test_dma_writes_change_only_their_half(dut: Any) -> None:
             assert _ddr_get_line(dut, a) == expected, (
                 f"case {case} strobe {s}: DDR line"
             )
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
     lq.stop()
 
@@ -794,7 +875,7 @@ async def test_l2_orders_both_halves_in_acceptance_order(dut: Any) -> None:
         for port in ("wup", "dma", "iup"):
             await _check(dut, model, port, a)
             await _check(dut, model, port, b)
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
     lq.stop()
 
@@ -844,7 +925,7 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
         assert mon.out_of_order_reads > 0, "no read completed out of order"
     for col in cols.values():
         col.stop()
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
     lq.stop()
 
@@ -897,7 +978,222 @@ async def test_fence_writes_back_into_lines_the_l2_lacks(dut: Any) -> None:
         got = (await iup.wait_for(req_id))[1]
         assert got == model.read_line(target), f"stale fetch @0x{target:08x}"
     iup.stop()
-    mon.assert_clean()
+    await mon.assert_clean()
+    mon.stop()
+
+
+async def _prepare_dirty_victim(dut: Any, model: ReferenceModel, a: int) -> None:
+    """Leave a modified low half and the original high half in the next L2 victim."""
+    _, _, whole = _two_halves(130)
+    _ddr_put_line(dut, model, a, whole)
+    new = _pattern(131)
+    model.write_line(a, new, FULL)
+    await _port_transaction(dut, "up", write=True, addr=a, wdata=new, wstrb=FULL)
+    await _evict_from_l1d(dut, [a])  # the L2 now holds the line dirty
+    # Read new lines of its L2 set until the set's next miss would evict it.
+    await make_l2_next_victim(dut, a)
+
+
+@cocotb.test()
+async def component_install_before_victim_acceptance(dut: Any) -> None:
+    """Check both halves at victim capture, physical row reuse and downstream acceptance."""
+    budget = 2048 * CLOCK_PERIOD_NS
+    await cocotb.triggers.with_timeout(_setup(dut), budget, "ns")
+    mon = AxiMonitor(dut)
+    model = ReferenceModel()
+    geom = cache_geometry(dut)
+    x = VICTIM_BASE + 3 * L2_LINE_BYTES
+    y = x + geom.l2_way_bytes
+    await cocotb.triggers.with_timeout(
+        _prepare_dirty_victim(dut, model, x), budget, "ns"
+    )
+    image = model.read_line(x) | (model.read_line(x + LINE_BYTES) << 256)
+    replacement = _two_halves(170)[2]
+    _ddr_put_line(dut, model, y, replacement)
+    # The cache model already includes the store. Commit it to the backing
+    # image only at B, even if the behavioral DDR updates its words earlier.
+    backing = {x: _two_halves(130)[2], y: replacement}
+    assert _ddr_get_line(dut, x) == backing[x] != image
+    way = _l2_ways_state(dut, x).index((True, True, x // geom.l2_way_bytes))
+    index = geom.l2_set(x)
+    row = way * (geom.l2_way_bytes // L2_LINE_BYTES) + index
+    l2 = _l2(dut)
+    l1d = dut.cache_hierarchy.hart_cache.l1_cache
+    ram = l2.gen_data_array.data_array.gen_ultra_storage.memory[row]
+    assert int(ram.value) == image
+    assert not int(l2.wb_valid.value) and not int(l2.mshr_valid.value)
+    latency = int(dut.L2_DATA_WRITE_LATENCY.value)
+    full = (1 << L2_LINE_BYTES) - 1
+    edges: dict[str, int] = {}
+    pending: dict[int, tuple[str, int]] = {}
+    wb = -1
+
+    def record(event: str) -> None:
+        assert event not in edges, (event, edges)
+        edges[event] = mon.cycle
+        dut._log.info("L2 edge %d %s", mon.cycle, event)
+
+    async def observe() -> None:
+        nonlocal wb
+        while True:
+            await FallingEdge(dut.i_clk)
+            await ReadOnly()
+            assert not int(dut.o_fatal_error.value)
+            if (
+                int(l1d.i_up_req_valid.value)
+                and int(l1d.i_up_req_probe.value)
+                and int(l1d.o_up_req_ready.value)
+            ):
+                probe = int(l1d.i_up_req_addr.value)
+                if probe & -L2_LINE_BYTES == x:
+                    assert edges["B"] < mon.cycle
+                record(f"probe {probe:#x}")
+            if int(l2.w_allocs_wb.value):
+                assert int(l2.w_victim_line.value) == x >> 6
+                assert int(l2.w_line_q.value) == y >> 6
+                assert (int(l2.w_set_q.value), int(l2.w_way_q.value)) == (index, way)
+                wb = int(l2.w_wb_q.value)
+                record("displace X")
+            if int(l2.rp_out_valid.value) and int(l2.rp_out_victim.value):
+                assert (
+                    int(l2.rp_out_wb.value) == wb and int(l2.data_rdata.value) == image
+                )
+                record("capture")
+            if int(l2.mshr_write_fire.value):
+                slot = int(l2.fw_sel_q.value)
+                if int(l2.mshr_line_q[slot].value) == y >> 6:
+                    assert (int(l2.fw_set_q.value), int(l2.fw_way_q.value)) == (
+                        index,
+                        way,
+                    )
+                    assert int(l2.data_row_we.value) and int(l2.data_waddr.value) == row
+                    assert (
+                        int(l2.data_wbyte_en.value) == full
+                        and int(l2.data_wdata.value) == replacement
+                    )
+                    assert edges["capture"] < mon.cycle and edges["held"] <= mon.cycle
+                    record("row write")
+
+            valid = int(dut.stack_down_req_valid.value)
+            ready = int(dut.stack_down_req_ready.value)
+            write = valid and int(dut.stack_down_req_write.value)
+            addr = int(dut.stack_down_req_addr.value)
+            ident = int(dut.stack_down_req_id.value)
+            if "held" in edges and "write" not in edges:
+                assert write, "victim write withdrawn"
+            if write:
+                assert (
+                    addr == x and ident == (1 << (len(dut.stack_down_req_id) - 1)) | wb
+                )
+                assert int(dut.stack_down_req_wstrb.value) == full
+                assert int(dut.stack_down_req_wdata.value) == image
+                if not ready and "held" not in edges:
+                    record("held")
+            if valid and ready:
+                assert ident not in pending and addr in (x, y)
+                event = "write" if write else "refetch" if addr == x else "read Y"
+                if event == "refetch":
+                    assert edges["B"] < mon.cycle
+                record(event)
+                pending[ident] = event, addr
+                dut._log.info("L2 request id=%d addr=%#x", ident, addr)
+            if int(dut.stack_down_resp_valid.value):
+                assert not int(dut.i_down_response_error.value)
+                event, line = pending.pop(int(dut.stack_down_resp_id.value))
+                if event == "write":
+                    assert int(l2.resp_is_wb.value)
+                    backing[line] = image
+                    record("B")
+                else:
+                    assert int(dut.stack_down_resp_rdata.value) == backing[line]
+                    record(event + " return")
+            if int(dut.axi_bvalid.value):
+                assert not int(dut.axi_bresp.value)
+                if int(dut.axi_bready.value):
+                    record("AXI B")
+            for port in ("wup", "iup"):
+                if int(getattr(dut, f"o_{port}_resp_valid").value):
+                    assert not int(getattr(dut, f"o_{port}_resp_error").value)
+                    record(
+                        f"{port} response {int(getattr(dut, f'o_{port}_resp_id').value)}"
+                    )
+
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            if "capture" in edges and "B" not in edges:
+                assert int(l2.wb_valid.value) == 1 << wb
+                assert int(l2.wb_line_q[wb].value) == x >> 6
+                assert int(l2.wb_data_q[wb].value) == image
+            if "visible" not in edges:
+                if (
+                    "row write" in edges
+                    and mon.cycle == edges["row write"] + latency - 1
+                ):
+                    assert int(ram.value) == replacement
+                    record("visible")
+                else:
+                    assert int(ram.value) == image
+
+    wup, iup = _Collector(dut, "wup"), _Collector(dut, "iup")
+    monitor = cocotb.start_soon(observe())
+    mark = mon.cycle
+
+    async def install() -> None:
+        await _hold(dut, 1)
+        await _fire(dut, "wup", write=False, addr=y, req_id=1)
+        while not int(dut.stack_down_req_valid.value):
+            await FallingEdge(dut.i_clk)
+        assert await _release_downstream_once(dut) == (True, False, y)
+        assert (await wup.wait_for(1))[1] == model.read_line(y)
+        while "visible" not in edges:
+            await FallingEdge(dut.i_clk)
+        # A fresh hit on the other half checks the installed row independently of the fill.
+        await _fire(dut, "wup", write=False, addr=y + LINE_BYTES, req_id=2)
+        assert (await wup.wait_for(2))[1] == model.read_line(y + LINE_BYTES)
+        await _fire(dut, "iup", write=False, addr=x + LINE_BYTES, req_id=1)
+        while not (slots := _l2_slots_for(dut, x)):
+            await FallingEdge(dut.i_clk)
+        assert len(slots) == 1 and int(l2.mshr_wb_wait_q[slots[0][0]].value) == 1 << wb
+        assert "write" not in edges and _ddr_get_line(dut, x) == backing[x]
+
+    async def drain() -> None:
+        assert (await iup.wait_for(1))[1] == model.read_line(x + LINE_BYTES)
+        await _fire(dut, "wup", write=False, addr=x, req_id=3)
+        assert (await wup.wait_for(3))[1] == model.read_line(x)
+        while int(l2.wb_valid.value) or int(l2.mshr_valid.value):
+            await FallingEdge(dut.i_clk)
+
+    try:
+        await cocotb.triggers.with_timeout(install(), 1024 * CLOCK_PERIOD_NS, "ns")
+    finally:
+        await _hold(dut, 0)
+    await cocotb.triggers.with_timeout(drain(), budget, "ns")
+    await _settle(dut, 64)
+    assert (
+        edges["visible"]
+        < edges["write"]
+        < edges["AXI B"]
+        < edges["B"]
+        < edges["refetch"]
+        < edges["refetch return"]
+        < edges["iup response 1"]
+    )
+    assert (
+        not pending and not any(wup.pending.values()) and not any(iup.pending.values())
+    )
+    assert len(mon.writes_of(x, mark)) == len(mon.reads_of(x, mark)) == 1
+    [(aw, ident, offset)] = [entry for entry in mon.writes if entry[0] > mark]
+    assert offset == x - BASE_ADDR and aw < edges["AXI B"]
+    assert [data for c, data in mon.write_data if c > mark] == [image]
+    assert [entry for entry in mon.write_done if entry[0] > mark] == [
+        (edges["AXI B"], ident)
+    ]
+    assert not mon.violations and not mon.outstanding_reads
+    assert _ddr_get_line(dut, x) == backing[x] == image
+    dut._log.info("L2 X=%#x Y=%#x set=%d way=%d wb=%d %s", x, y, index, way, wb, edges)
+    monitor.cancel()
+    wup.stop()
+    iup.stop()
     mon.stop()
 
 
@@ -907,22 +1203,14 @@ async def test_refill_waits_for_the_lines_writeback(dut: Any) -> None:
 
     With the bridge held, a read of a new line of its L2 set evicts a dirty
     L2 line into a writeback slot, and a read of the line's other half then
-    misses. That
-    miss must not read DDR until the writeback has been acknowledged, and
-    the line must not be written back twice.
+    misses. That miss must not read DDR until the writeback has been
+    acknowledged, and the line must not be written back twice.
     """
     await _setup(dut)
     mon = AxiMonitor(dut)
     model = ReferenceModel()
-    _, _, whole = _two_halves(130)
     a, b = _half(REFILL_BASE + 3 * L2_LINE_BYTES)
-    _ddr_put_line(dut, model, a, whole)
-    new = _pattern(131)
-    model.write_line(a, new, FULL)
-    await _port_transaction(dut, "up", write=True, addr=a, wdata=new, wstrb=FULL)
-    await _evict_from_l1d(dut, [a])  # the L2 now holds the line dirty
-    # Read new lines of its L2 set until the set's next miss would evict it.
-    await make_l2_next_victim(dut, a)
+    await _prepare_dirty_victim(dut, model, a)
     evictor = fresh_aliases(a, cache_geometry(dut).l2_way_bytes, 1)[0]
     mark = mon.cycle
     wup, iup = _Collector(dut, "wup"), _Collector(dut, "iup")
@@ -957,7 +1245,7 @@ async def test_refill_waits_for_the_lines_writeback(dut: Any) -> None:
     await _check(dut, model, "wup", a)
     wup.stop()
     iup.stop()
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
 
 
@@ -997,7 +1285,7 @@ async def test_reset_with_misses_in_flight(dut: Any) -> None:
         for half in _half(line):
             for port in ("up", "iup", "wup"):
                 await _check(dut, model, port, half)
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
 
 
@@ -1076,7 +1364,7 @@ async def test_many_misses_reach_the_high_miss_slots(dut: Any) -> None:
             await _check(dut, model, "wup", half)
     for col in cols.values():
         col.stop()
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
     lq.stop()
 
@@ -1245,7 +1533,7 @@ async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> N
     assert set(d["l2_write"].values()) == {0}, d
 
     stop[0] = True
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
     lq.stop()
 
@@ -1400,6 +1688,6 @@ async def test_write_read_wait_counts_writes_held_behind_a_read(dut: Any) -> Non
     await _check(dut, model, "wup", b)
 
     stop[0] = True
-    mon.assert_clean()
+    await mon.assert_clean()
     mon.stop()
     lq.stop()

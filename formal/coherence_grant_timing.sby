@@ -94,6 +94,7 @@ check -assert
 [files]
 grant_timing.svh
 ../hw/rtl/lib/cache/coherence_l2_index.svh
+coherence_line_stop_cover.svh
 coherence_grant_history_formal.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
 ../hw/rtl/lib/cache/coherence_array.sv

@@ -3829,12 +3829,18 @@ module reorder_buffer #(
   always_comb begin
 `ifdef F071_SOURCE
     if (f_past_valid && i_rst_n) begin
+    assert (!(i_alloc_req.alloc_valid && (i_flush_en || i_flush_all)));
+    assert (!(i_alloc_req.alloc_valid && full));
+    assert (!(i_alloc_req_2.alloc_valid && !i_alloc_req.alloc_valid));
+    assert (!(i_alloc_req_2.alloc_valid && full_for_2));
+    assert (!(i_alloc_req_2.alloc_valid && (i_flush_en || i_flush_all)));
+`else
+    assume (!(i_alloc_req.alloc_valid && (i_flush_en || i_flush_all)));
+    assume (!(i_alloc_req.alloc_valid && full));
+    assume (!(i_alloc_req_2.alloc_valid && !i_alloc_req.alloc_valid));
+    assume (!(i_alloc_req_2.alloc_valid && full_for_2));
+    assume (!(i_alloc_req_2.alloc_valid && (i_flush_en || i_flush_all)));
 `endif
-    `FROST_SOURCE_CHECK (!(i_alloc_req.alloc_valid && (i_flush_en || i_flush_all)));
-    `FROST_SOURCE_CHECK (!(i_alloc_req.alloc_valid && full));
-    `FROST_SOURCE_CHECK (!(i_alloc_req_2.alloc_valid && !i_alloc_req.alloc_valid));
-    `FROST_SOURCE_CHECK (!(i_alloc_req_2.alloc_valid && full_for_2));
-    `FROST_SOURCE_CHECK (!(i_alloc_req_2.alloc_valid && (i_flush_en || i_flush_all)));
     // The controller's flush-after-head qualifier is a subtype of recovery:
     // it always arrives with the partial flush, unless a simultaneous full
     // flush suppresses that lower-priority output.

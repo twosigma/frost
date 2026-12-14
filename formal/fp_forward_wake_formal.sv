@@ -547,6 +547,18 @@ module fp_forward_wake_formal (
       .i_bypass_tag_5('0),
       .i_bypass_valid_6('0),
       .i_bypass_tag_6('0),
+      .i_station_bypass_valid({riscv_pkg::RepairCopies{{
+        1'b0, 1'b0, 1'b0, bypass_valid_3_q, bypass_valid_2_q, bypass_valid_1_q
+      }}}),
+      .i_station_bypass_tag({riscv_pkg::RepairCopies{{
+        riscv_pkg::ReorderBufferTagWidth'(0),
+        riscv_pkg::ReorderBufferTagWidth'(0),
+        riscv_pkg::ReorderBufferTagWidth'(0),
+        bypass_tag_3_q,
+        bypass_tag_2_q,
+        bypass_tag_1_q
+      }}}),
+      .i_station_backend_recovery_hold({4{recovery_hold}}),
       .i_int_src1_addr('0),
       .i_int_src2_addr('0),
       .i_fp_src1_addr('0),

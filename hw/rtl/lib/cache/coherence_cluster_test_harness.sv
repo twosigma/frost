@@ -169,7 +169,10 @@ module coherence_cluster_test_harness #(
     output logic o_line_resp_valid,
     output logic [3:0] o_line_resp_id,
     output logic [255:0] o_line_resp_data,
-    output logic o_line_resp_error
+    output logic o_line_resp_error,
+    // Client side of the D link, before any register stages.
+    output logic o_line_d_valid,
+    output logic o_line_d_ready
 );
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
   coh_d_t home_d;
@@ -212,7 +215,7 @@ module coherence_cluster_test_harness #(
   coh_c_t line_c, home_line_c;
   coh_g_t line_g;
   coh_u_t line_u;
-  logic line_d_valid, line_d_ready, home_line_d_valid, home_line_d_ready;
+  logic home_line_d_valid, home_line_d_ready;
   logic line_c_valid, line_c_ready, home_line_c_valid, home_line_c_ready;
   logic line_g_valid, line_g_ready, line_u_valid, line_u_ready;
   // Hart class 3: the line client's IDs, then the Zicbom requester's.
@@ -620,8 +623,8 @@ module coherence_cluster_test_harness #(
       .o_resp_data(o_line_resp_data),
       .o_resp_id(o_line_resp_id),
       .o_resp_error(o_line_resp_error),
-      .o_d_valid(line_d_valid),
-      .i_d_ready(line_d_ready),
+      .o_d_valid(o_line_d_valid),
+      .i_d_ready(o_line_d_ready),
       .o_d(line_d),
       .i_g_valid(line_g_valid),
       .o_g_ready(line_g_ready),
@@ -641,8 +644,8 @@ module coherence_cluster_test_harness #(
       .i_clk,
       .i_rst,
       .i_stopped(o_fatal),
-      .i_valid  (line_d_valid),
-      .o_ready  (line_d_ready),
+      .i_valid  (o_line_d_valid),
+      .o_ready  (o_line_d_ready),
       .i_payload(line_d),
       .o_valid  (home_line_d_valid),
       .i_ready  (home_line_d_ready),
