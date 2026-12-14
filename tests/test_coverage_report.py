@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import ci_parallel
 import coverage_report
 
 ROOT = coverage_report.REPO_ROOT
@@ -208,8 +209,10 @@ def test_line_only_soc_does_not_claim_toggle_instrumentation(tmp_path: Path) -> 
     assert "0.0% (0/1) | - |" in text
 
 
-def test_coverage_files_search_directories_and_skip_empty_files(tmp_path: Path) -> None:
-    """Directories are searched, empty files skipped, and the merge output left out."""
+def test_coverage_files_search_directories_and_retain_empty_files(
+    tmp_path: Path,
+) -> None:
+    """Directories are searched, empty files accounted for, and the merge output left out."""
     nested = tmp_path / "job" / "nested"
     nested.mkdir(parents=True)
     first = _write(tmp_path / "job" / "a.dat", _record("line", "m", "block", 1))
@@ -217,7 +220,7 @@ def test_coverage_files_search_directories_and_skip_empty_files(tmp_path: Path) 
     (tmp_path / "job" / "empty.dat").touch()
     output = _write(tmp_path / "job" / "merged.dat", _record("line", "m", "block", 1))
     found = coverage_report.coverage_files([tmp_path / "job"], exclude=output)
-    assert found == [first, second]
+    assert found == [first, tmp_path / "job/empty.dat", second]
 
 
 @pytest.mark.skipif(
@@ -398,7 +401,7 @@ def test_annotation_groups_separate_sources_with_one_name() -> None:
 def test_annotation_keeps_sources_that_share_a_name(tmp_path: Path) -> None:
     """Two different sources with one base name each keep their annotation.
 
-    verilator_coverage annotates only files with an uncovered point.
+    Require annotations even for a fully covered source.
     """
     first = tmp_path / "a" / "pkg.sv"
     second = tmp_path / "b" / "pkg.sv"
@@ -411,7 +414,7 @@ def test_annotation_keeps_sources_that_share_a_name(tmp_path: Path) -> None:
     data = _write(
         tmp_path / "run.dat",
         _record("line", "m", "x", 0, recorded=str(first), line=1),
-        _record("line", "m", "y", 0, recorded=str(second), line=1),
+        _record("line", "m", "y", 1, recorded=str(second), line=1),
     )
     output = tmp_path / "report"
     assert coverage_report.report([data], output, annotate=True) == 0
@@ -420,7 +423,129 @@ def test_annotation_keeps_sources_that_share_a_name(tmp_path: Path) -> None:
     assert "two" in (annotated / "duplicate-1" / "pkg.sv").read_text(encoding="utf-8")
 
 
+@pytest.mark.skipif(
+    shutil.which("verilator_coverage") is None,
+    reason="verilator_coverage is in the frost image",
+)
+def test_full_report_reuses_parsed_records_without_changing_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compare all report bytes to separate LCOV, annotation and summary passes."""
+    first, second = (tmp_path / directory / "m.sv" for directory in ("a", "b"))
+    for path in (first, second):
+        path.parent.mkdir()
+        path.write_text(
+            f"module m; // {path.parent.name}\nendmodule\n", encoding="utf-8"
+        )
+    data = _write(
+        tmp_path / "run.dat",
+        _record("line", "m", "block", 3, recorded=str(first), line=1),
+        _record("line", "m", "block", 2, recorded=str(first), line=1, top="bench"),
+        _record("line", "m", "other", 0, recorded=str(first), line=2),
+        _record("branch", "m", "if", 1, recorded=str(second), line=1),
+        _record("line", "m", "miss", 0, recorded=str(second), line=2),
+        _record("user", "m", "cover_a", 0, recorded=str(first), line=1),
+        _record("toggle", "m", "q:0->1", 1, recorded=str(second), line=1, top="bench"),
+    )
+    reference = tmp_path / "reference"
+    merged = reference / "coverage.dat"
+    coverage_report.merge([data], merged)
+    records = merged.read_bytes().splitlines(keepends=True)
+    parse = coverage_report.parse_point
+    part = tmp_path / "part.dat"
+    with part.open("wb") as copy:
+        for record in records:
+            point = parse(record)
+            if point is None or point.kind in ("line", "branch"):
+                copy.write(record)
+    coverage_report.write_lcov(part, reference / "coverage.info")
+    annotated = reference / "annotated"
+    for path, destination in ((first, annotated), (second, annotated / "duplicate-1")):
+        with part.open("wb") as copy:
+            for record in records:
+                point = parse(record)
+                if point is None or point.file == str(path):
+                    copy.write(record)
+        coverage_report.verilator_coverage(
+            ["--annotate", str(destination), "--annotate-min", "1", str(part)]
+        )
+        assert (destination / path.name).is_file()
+    summary = coverage_report.summary_markdown(
+        coverage_report.read_points(merged), [data.name]
+    )
+    (reference / "summary.md").write_text(summary, encoding="utf-8")
+
+    parsed: list[bytes] = []
+
+    def track(record: bytes) -> coverage_report.CoveragePoint | None:
+        parsed.append(record)
+        return parse(record)
+
+    def contents(directory: Path) -> dict[Path, bytes]:
+        return {
+            path.relative_to(directory): path.read_bytes()
+            for path in directory.rglob("*")
+            if path.is_file()
+        }
+
+    monkeypatch.setattr(coverage_report, "parse_point", track)
+    output = tmp_path / "out"
+    assert coverage_report.report([data], output, annotate=True) == 0
+    assert parsed == records
+    assert contents(output) == contents(reference)
+
+
 def test_report_without_coverage_files_fails(tmp_path: Path) -> None:
     """A report with nothing to merge is an error, not an empty success."""
     (tmp_path / "runs").mkdir()
     assert coverage_report.report([tmp_path / "runs"], tmp_path / "report") == 1
+
+
+@pytest.mark.parametrize("second", [None, "", coverage_report.HEADER, "C 'bad' 1\n"])
+def test_missing_run_in_populated_job(tmp_path: Path, second: str | None) -> None:
+    """One valid file must not hide a missing or corrupt sibling."""
+    first, other = tmp_path / "a.dat", tmp_path / "b.dat"
+    output = tmp_path / "merged.dat"
+    command = ["merge", str(tmp_path), "--output", str(output), "--require-runs"]
+    output.write_text("stale")
+    assert coverage_report.main(command) == 1
+    assert not output.exists()
+    for path in (first, other):
+        coverage_report.record_run(
+            {"FROST_COVERAGE": "1", "FROST_COVERAGE_FILE": str(path)}
+        )
+    _write(first, _record("line", "m", "block", 1))
+    if second is not None:
+        other.write_text(second)
+    assert coverage_report.main(command) == 1
+    assert not output.exists()
+    _write(other, _record("line", "n", "block", 0))
+    assert coverage_report.main(command) == 0
+    with pytest.raises(ValueError, match="Stale"):
+        coverage_report.record_run(
+            {"FROST_COVERAGE": "1", "FROST_COVERAGE_FILE": str(first)}
+        )
+
+
+@pytest.mark.parametrize("relative", [True, False])
+def test_parallel_coverage_uses_one_custom_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: bool
+) -> None:
+    """A strict merge finds every worker beneath the requested coverage directory."""
+    monkeypatch.setattr(ci_parallel, "ROOT", tmp_path)
+    root = tmp_path / "custom"
+    for index in range(2):
+        env = {
+            "FROST_COVERAGE": "1",
+            "FROST_COVERAGE_DIR": "custom" if relative else str(root),
+        }
+        ci_parallel._worker_coverage(env, index)
+        path = Path(env["FROST_COVERAGE_DIR"]) / "run.dat"
+        coverage_report.record_run({**env, "FROST_COVERAGE_FILE": str(path)})
+        _write(path, _record("line", "m", "block", 1))
+    assert (root / "runs.txt").read_text().splitlines() == ["w0/run.dat", "w1/run.dat"]
+    output = tmp_path / "merged.dat"
+    assert len(coverage_report.merge([root], output, require_runs=True)) == 2
+    (root / "w1/run.dat").unlink()
+    with pytest.raises(ValueError, match="missing"):
+        coverage_report.merge([root], output, require_runs=True)

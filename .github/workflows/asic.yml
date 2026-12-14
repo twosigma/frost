@@ -125,11 +125,14 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Check image archive
+        run: test -s /tmp/frost-dev.tar
       - name: Upload Docker image artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: frost-docker-image
           path: /tmp/frost-dev.tar
+          if-no-files-found: error
           retention-days: 1
 
   # Synthesis and floorplanning in OpenROAD-flow-scripts on Nangate45, with
@@ -243,6 +246,13 @@ jobs:
         if: always()
         timeout-minutes: 2
         run: |
+          if [ "${{ job.status }}" = success ]; then
+            for file in orfs.log elapsed.txt summary.md reports/nangate45/frost/base/synth_stat.txt; do
+              test -s "asic/build/$file" || { echo "Missing floorplan evidence: $file"; exit 1; }
+            done
+            jq -e 'type == "object" and length > 0' asic/build/logs/nangate45/frost/base/1_synth.json
+            jq -e 'type == "object" and length > 0' asic/build/logs/nangate45/frost/base/2_1_floorplan.json
+          fi
           if [ -f asic/build/summary.md ]; then
             cat asic/build/summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -254,7 +264,7 @@ jobs:
         with:
           name: asic-flow-results
           retention-days: 7
-          if-no-files-found: ignore
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
           path: |
             asic/build/orfs.log
             asic/build/elapsed.txt

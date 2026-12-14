@@ -71,6 +71,11 @@ stores MAC_LOOPBACK but it selects nothing. Software chooses MAC_LOOPBACK
 from PHY_STATUS's CLK_SHARED, so that build reads CLK_SHARED as 0 whatever
 the board drives; the other PHY_STATUS bits follow the board.
 
+The ASIC sets `MAC_CLOCKS_SHARED=0` and `RAW_LOOPBACK=0` at
+`platform_top`. The first parameter declares the clock wiring independently
+of the loopback option. `nic_mac_10g` rejects raw loopback when the clocks
+are declared separate, even when their nominal periods match.
+
 Constrain the clock crossings one by one, as the
 [X3 constraints](../../../../boards/x3/constr/x3.xdc) do: Gray-bus delay and
 skew, single-bit synchronizers, and reset assertion. Cutting the whole clock
@@ -124,8 +129,10 @@ These events take clock-OK down:
 
 The NIC then starts a new reset generation in those domains and disables
 those directions, as for any lost MAC clock. So while no link partner is
-present, RX READY drops about once a second and the NIC disables receive;
-the Linux driver enables it again when the carrier returns.
+present, RX READY drops about once a second and the NIC disables receive.
+The Linux driver [checks for disabled directions](../../../../linux/frost-net10g/README.md#recovery-after-a-mac-restart)
+periodically and on LINK events, so RX can resume once READY and configuration
+replay allow it, even without a carrier change.
 
 PHY registers on the X3:
 
@@ -375,11 +382,13 @@ payload differs from the declared length is padded with zeros or has the excess 
 Either raises DESC_ERR. A segmented frame is the one place where a frame's status (DONE, the buffers
 were read) is written before every segment has left; the segments follow in order.
 
-**Receive integrity assist / checksum.** With ABI_CTRL bit 2 set, each RX status write is 8 bytes (descriptor
-words 2 and 3 together, so DONE never shows before the checksum) and carries the ones-complement
-sum of the frame from byte 14 to its end, with the status bit 20 (SUM_VALID) set for a frame
-that completed without error or truncation and reached byte 14. This is Linux
-`CHECKSUM_COMPLETE`: the kernel adds the pseudo-header and checks for zero, so it works for
+**Receive integrity assist / checksum.** With ABI_CTRL bit 2 set, each RX
+status write carries descriptor words 2 and 3 together, including the
+ones-complement sum from byte offset 14 to the end of the frame. It sets
+status bit 20 (`SUM_VALID`) for a frame of at least 14 bytes without an
+error, bad descriptor, abort or truncation. A 14-byte frame has a valid sum
+of zero. For Linux `CHECKSUM_COMPLETE` the kernel adds the pseudo-header
+and checks for zero, so it works for
 IPv4, IPv6 and any L4 protocol, VLAN tags and short-frame padding included. The checksum is
 the bytes in the order they sit in memory, so a little-endian CPU reads the kernel's folded
 sum: in word 3 `[15:0]` in the legacy layout, in word 2 `[31:16]` (the buffer length stays in
