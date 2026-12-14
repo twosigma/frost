@@ -321,6 +321,7 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb cpu_top_boundary
 ./scripts/frost.py cocotb cpu_top_custom_map
 ./scripts/frost.py cocotb cpu_top_strict_map
+./scripts/frost.py cocotb cpu_top_vec_ff_irq
 ./scripts/frost.py cocotb cpu_top_writethrough
 ./scripts/frost.py cocotb cpu_top_writethrough_custom_map
 ./scripts/frost.py cocotb cpu_writethrough_adapter
@@ -348,6 +349,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | AXI errors | `cpu_top_boundary` checks precise instruction/data/device faults and a fatal buffered-store failure; `ptw_errors` checks walker failures |
 | Ordering and fences | `cpu_top_boundary`, `data_mem_request_router_axi`, and `tomasulo_wrapper_axi` check store draining, delayed B responses, and store-conditional completion |
 | Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access |
+| Checked vector load error | `cpu_top_vec_ff_irq` holds a timer interrupt pending across a masked fault-only-first DDR read error and checks retirement, the saved PC, vector CSRs and destination bytes |
 | Reset and boot address | `cpu_top_boundary`, `cpu_axi_master`, and `cpu_memory_fabric` distinguish queued cancellation from draining presented transactions, check retained external RAM, and boot at a new address |
 | Disabled DMA ingress | `cpu_top_boundary` checks that the disabled ingress remains inactive while outgoing traffic runs |
 | Configurable PMA | `cpu_top_custom_map` checks relocated regions. `cpu_top_boundary` and `cpu_top_strict_map` check rejection outside the device windows with both address decoders |

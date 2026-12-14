@@ -155,6 +155,7 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
+    "cpu_top_vec_ff_irq": 1440,
     "cpu_top_writethrough": 518,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
@@ -638,7 +639,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
+    "Unit Tests A": 9780,
     "Unit Tests B": 9648,
     "Unit Tests C": 9480,
     "Unit Tests D": 4710,
@@ -871,6 +872,9 @@
         "planned_peak_bytes": 800000000
       }
     }
+  },
+  "case_memory_peak_bytes": {
+    "cpu_top_vec_ff_irq": 9000000000
   },
   "toplevel_memory_peak_bytes": {
     "aplic": {

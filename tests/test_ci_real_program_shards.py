@@ -901,6 +901,15 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         else:
             assert top not in measured_tops, (top, "measured toplevel marked assumed")
         peak_bytes_by_top[top] = pk
+    # Match ci_parallel's per-case override for builds such as vector cpu_top.
+    peak_bytes_by_case = {
+        name: peak_bytes_by_top[TEST_REGISTRY[name].hdl_toplevel_module]
+        for name in UNIT_TESTS
+    }
+    for name, entry in budgets.get("case_memory_peak_bytes", {}).items():
+        pk = entry["bytes"] if isinstance(entry, dict) else entry
+        assert name in peak_bytes_by_case and type(pk) is int and pk > 0, (name, entry)
+        peak_bytes_by_case[name] = pk
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
     toggle_unit_rows = {
         row["shard"]["name"]: row["shard"]
@@ -928,9 +937,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
             toggle_unit_rows[job["name"]]["memory_budget_bytes"]
             == UNIT_MEMORY_BUDGET_BYTES
         )
-        peaks = [
-            peak_bytes_by_top[TEST_REGISTRY[name].hdl_toplevel_module] for name in cases
-        ]
+        peaks = [peak_bytes_by_case[name] for name in cases]
         worst_mem, unrecorded = worst_case_concurrent_memory_bytes(
             peaks, workers, memory_budget
         )
@@ -943,7 +950,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
         # than compile-bound UNIT_PARALLEL_FACTOR.
         mem_tasks = []
         for name in cases:
-            pk = peak_bytes_by_top[TEST_REGISTRY[name].hdl_toplevel_module]
+            pk = peak_bytes_by_case[name]
             if name in measured:
                 hosted = Decimal(
                     ceil(Decimal(str(scale)) * Decimal(str(measured[name])))

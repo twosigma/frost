@@ -21,6 +21,8 @@ delays in random order. Every program ends by storing the registers it uses,
 and memory must equal an architectural reference that executes the program in
 order. Each test also counts the overlap it is meant to exercise. A directed FP
 case holds both memory contexts through flags and a full flush after retirement.
+Cancellation cases hold a checked sector's reply across a flush and a new
+allocation, including reuse of both the ROB tag and the VMT index.
 """
 
 import ctypes
@@ -1040,58 +1042,172 @@ async def test_checked_sector_cancellation(dut: Any) -> None:
                 raise AssertionError(f"cancel did not drain: {kind=} {phase=}")
 
 
+async def _cancel_pending_sector(
+    dut: Any, kind: str, *, vl: int | None = None
+) -> Harness:
+    """Cancel v8 at tag and VMT index zero, retaining its accepted line reply."""
+    rng = random.Random(0x3A3)
+    h = Harness(dut, rng, initial_memory(rng))
+    b = h.bench
+    await b.reset()
+    vtype = make_vtype(32)
+    b.set_state(
+        i_vl=h.vlen // 32 if vl is None else vl,
+        i_vtype=vtype,
+        i_grant=1,
+        i_rob_empty=0,
+        i_head_tag=0,
+        i_rf_read_data=BASE,
+        i_lc_req_ready=1,
+    )
+    await h.step(
+        dict(
+            i_alloc=1,
+            i_alloc_tag=0,
+            i_alloc_is_vmem=1,
+            i_alloc_is_vload=1,
+            i_alloc_vmt_idx=0,
+            i_alloc_vtype=vtype,
+            i_alloc_insn=Op(kind, vd=8).insn(),
+        )
+    )
+    for _ in range(200):
+        b.set_state(
+            i_rf_read_data=8
+            if kind == "vlse" and int(dut.o_rf_read_addr.value) == 11
+            else BASE
+        )
+        s = await h.step({})
+        if s["cmd_accept"]:
+            assert s["cmd_sector"] and not s["cmd_free_vmt"]
+        h.accept(s["req"])
+        assert not s["comp"]["valid"] and not s["done_mask"]
+        if h.pending:
+            break
+    else:
+        raise AssertionError(f"checked sector never issued: {kind=}")
+    assert len(h.pending) == 1 and s["sector_busy"]
+    assert s["req"][1:3] == (BASE, 0)
+    b.set_state(i_rob_empty=1, i_head_tag=1)
+    s = await h.step(dict(i_flush_all=1, i_flush_spec=1))
+    assert not s["req_valid"] and not s["xw"]
+    assert not s["comp"]["valid"] and not s["done_mask"]
+    for _ in range(3):
+        s = await h.step({})
+        assert not s["comp"]["valid"] and not s["done_mask"]
+        assert not s["req_valid"] and not s["xw"]
+    return h
+
+
+@cocotb.test()
+async def test_checked_sector_reuses_cancelled_slot(dut: Any) -> None:
+    """Drain an old error while a new checked load owns the same ROB and VMT slot."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    h = await _cancel_pending_sector(dut, "vleff", vl=4)
+    b = h.bench
+    address = BASE + 0x404  # Gather the four odd words of a different sector.
+    insn = Op("vlse", vd=4).insn()
+    b.set_state(i_rob_empty=0, i_head_tag=0, i_rf_read_data=address)
+    alloc = dict(
+        i_alloc=1,
+        i_alloc_tag=0,
+        i_alloc_is_vmem=1,
+        i_alloc_is_vload=1,
+        i_alloc_vmt_idx=0,
+        i_alloc_vtype=make_vtype(32),
+        i_alloc_insn=insn,
+    )
+    # The strided instruction waits at the head until the VMU is idle.
+    for cycle in range(8):
+        s = await h.step(alloc if cycle == 0 else {})
+        assert s["sector_busy"] and not s["desc_launch"] and not s["cmd_accept"]
+        assert not s["req_valid"] and not s["xw"] and not s["done_mask"]
+        assert not s["comp"]["valid"] and not int(dut.o_vmu_fatal.value)
+        assert not int(dut.o_vmem_vs_dirty.value)
+    head = dut.u_head_mmu
+    assert int(head.head_vmem_q.value) and int(head.head_insn_q.value) == insn
+    assert int(head.head_tag_q.value) == int(head.head_vmt_idx_q.value) == 0
+    assert not int(head.i_vec_idle.value)
+
+    old = h.pending.pop()
+    h.response_delay = 5
+    events = []
+    commit_at = None
+    for cycle in range(200):
+        b.set_state(
+            i_rf_read_data=8 if int(dut.o_rf_read_addr.value) == 11 else address
+        )
+        if cycle == 0:
+            pulses = dict(
+                i_lc_resp_valid=1,
+                i_lc_resp_id=old["id"],
+                i_lc_resp_data=old["data"],
+                i_lc_resp_error=1,
+            )
+        else:
+            pulses = h.respond()
+            if pulses:
+                events.append("good")
+        if cycle == commit_at:
+            pulses.update(i_commit_valid=1, i_commit_tag=0)
+            b.set_state(i_rob_empty=1, i_head_tag=1)
+            events.append("commit")
+        s = await h.step(pulses)
+        assert not int(dut.o_vmu_fatal.value) and not int(dut.vmu_run_error.value)
+        assert not int(dut.o_vl_trim_valid.value) and not int(
+            dut.o_vmem_head_fault.value
+        )
+        if "good" not in events:
+            assert not int(dut.o_vmem_vs_dirty.value)
+        if s["sector_busy"] and "accept" not in events:
+            assert not s["desc_launch"] and not s["cmd_accept"]
+        if s["cmd_accept"]:
+            assert s["cmd_sector"] and not s["cmd_free_vmt"]
+            assert int(dut.vmem_desc_stride2_q.value)
+            events.append("accept")
+        if s["req"] is not None:
+            assert s["req"][1:3] == (address & ~31, 0)
+            h.accept(s["req"])
+            events.append("read")
+        if s["xw"]:
+            assert s["xw_addr"] == 4 and s["xw_be"] == 0xFFFF
+            expected = bytes(
+                h.mem[address + 8 * i + j] for i in range(4) for j in range(4)
+            )
+            assert s["xw_data"].to_bytes(h.vlen // 8, "little")[:16] == expected
+            events.append("write")
+        if s["comp"]["valid"]:
+            assert s["comp"]["tag"] == 0 and not s["comp"]["exception"]
+            commit_at = cycle + 2
+            events.append("complete")
+        if s["done_mask"]:
+            assert s["done_mask"] == 1
+            events.append("release")
+        if commit_at is not None and cycle >= commit_at + 5 and s["idle"]:
+            break
+    else:
+        raise AssertionError(f"Replacement load did not drain: {events}")
+    assert events == [
+        "accept",
+        "read",
+        "good",
+        "write",
+        "complete",
+        "commit",
+        "release",
+    ]
+    assert not h.pending
+
+
 @cocotb.test()
 async def test_retired_span_after_sector_cancel(dut: Any) -> None:
     """A retired span waits for a cancelled sector's response before entering the VMU."""
     Clock(dut.i_clk, 10, unit="ns").start()
     for kind in ("vleff", "vlse"):
         for old_error in (0, 1):
-            rng = random.Random(0x3A3)
-            h = Harness(dut, rng, initial_memory(rng))
+            h = await _cancel_pending_sector(dut, kind)
             b = h.bench
-            await b.reset()
             vtype = make_vtype(32)
-            b.set_state(
-                i_vl=h.vlen // 32,
-                i_vtype=vtype,
-                i_grant=1,
-                i_rob_empty=0,
-                i_head_tag=0,
-                i_rf_read_data=BASE,
-                i_lc_req_ready=1,
-            )
-            await h.step(
-                dict(
-                    i_alloc=1,
-                    i_alloc_tag=0,
-                    i_alloc_is_vmem=1,
-                    i_alloc_is_vload=1,
-                    i_alloc_vmt_idx=0,
-                    i_alloc_vtype=vtype,
-                    i_alloc_insn=Op(kind, vd=8).insn(),
-                )
-            )
-            for _ in range(200):
-                b.set_state(
-                    i_rf_read_data=8
-                    if kind == "vlse" and int(dut.o_rf_read_addr.value) == 11
-                    else BASE
-                )
-                s = await h.step({})
-                h.accept(s["req"])
-                assert not s["comp"]["valid"] and not s["done_mask"]
-                if h.pending:
-                    break
-            else:
-                raise AssertionError(f"checked sector never issued: {kind=}")
-            assert len(h.pending) == 1
-            b.set_state(i_rob_empty=1, i_head_tag=1)
-            s = await h.step(dict(i_flush_all=1, i_flush_spec=1))
-            assert not s["req_valid"] and not s["xw"]
-            for _ in range(3):
-                s = await h.step({})
-                assert not s["comp"]["valid"] and not s["done_mask"]
-                assert not s["req_valid"] and not s["xw"]
 
             # Distinct registers and sectors leave only the checked-sector
             # isolation rule holding this otherwise independent retired load.

@@ -1363,19 +1363,25 @@ The VLEN 256 memory and ordering programs run in the Vector programs, memory and
 for negative tests; the program still checks all three architectural results.
 The `vec_vmu_v*` and `vec_head_mmu_v*` unit benches check sector byte masks,
 response reordering, backpressure, stalled VRF read grants, optional mask-read
-suppression, fatal errors, two-page translation, and
-partial-fault descriptors, including an enabled suffix whose first element
-straddles the faulting page, strided, indexed and segment element runs (one
-descriptor per cached element or segment field in order, index reads, precise
-faults with the faulting element's `vstart` and address, pointer masking and
-the VS-dirty report), and uncached element runs
-(`test_uncached_all_forms_and_widths` and
-`test_uncached_faults_svpbmt_and_irq`: unit-stride, whole-register, mask,
-strided, indexed and mixed cached/uncached segment beats across widths,
-requiring `i_unc_port_ready` in the cycle before every beat, alignment/PMA/Svpbmt
-NC/IO and bus-error faults with exact `xtval` and `vstart`, fault-only-first
-trimming, pending head-fault flag behavior (`o_vmem_head_fault`), and mid-run interrupt boundaries checking `vstart == last_beat_elem +
-1`). `test_walk_fault_cause_and_latency` checks page/access fault priority,
+suppression, fatal errors, two-page translation and partial-fault descriptors,
+including an enabled suffix whose first element straddles the faulting page.
+For strided, indexed and segment runs, they check descriptor order (one per
+checked sector, individual cached element or segment field), index reads,
+precise faults with the faulting element's `vstart` and address, pointer
+masking and the VS-dirty report.
+
+`test_uncached_all_forms_and_widths` and `test_uncached_faults_svpbmt_and_irq`
+cover unit-stride, whole-register, mask, strided, indexed and mixed
+cached/uncached segment beats across widths. They require `i_unc_port_ready`
+in the cycle before every beat and check alignment, PMA, Svpbmt NC/IO and
+bus-error faults with exact `xtval` and `vstart`, fault-only-first trimming,
+the pending head-fault flag (`o_vmem_head_fault`) and mid-run interrupt
+boundaries (`vstart == last_beat_elem + 1`).
+`test_checked_stride_to_svpbmt_io` follows a masked stride-eight load
+from the last cached sector of one page to a Svpbmt IO page. It stalls the
+uncached grant and checks the two active IO words' addresses, widths, register
+bytes and order through a single completion and retirement.
+`test_walk_fault_cause_and_latency` checks page/access fault priority,
 load/store causes, `xtval`, `vstart`, and a single decision edge after a
 registered walker response on either page, including straddling elements and
 partial execution. It covers walker-rejected leaves, permissions, PPN range,
@@ -1425,8 +1431,18 @@ request counts at four offsets. Cancellation covers descriptor handoff,
 queued requests, pending responses and the first write. A retired span after
 cancellation waits for the checked response to drain, including an error on
 that discarded response, then publishes every expected byte and one VMT
-release. The VMU and head benches cover sector mapping, masks, restart,
-odd-word gathers, permission boundaries and uncached fallbacks at every VLEN.
+release. In a separate case a checked stride-eight load reuses the cancelled
+load's ROB tag and VMT index while the old response is pending. The bench
+returns the old error, then checks the new data, one completion and one VMT
+release at retirement. The VMU and head benches cover sector mapping, masks,
+restart, odd-word gathers, permission boundaries and uncached fallbacks at
+every VLEN.
+
+`cpu_top_vec_ff_irq` runs a masked `vle32ff.v` at VLEN 256. The second
+cached DDR sector receives an AXI read error with a machine timer interrupt
+pending under the shield. The test checks that the trim retires first, the
+handler reads the successor PC, `vl=10` and `vstart=0`, and all 16 destination
+words retain the expected values, including the entire failed sector.
 
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
@@ -3865,12 +3881,11 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
-E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
-three `coherence_stale_line*` cases and `directed_traps` in C, and the four
-expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 428 tests exactly once and leaving ample headroom below both the
-288-minute ceiling and the 2.2-times margin in every job.
+The five jobs contain 437 benches (226 in A, 193 in B, 14 in C, 2 in D and 2
+in E). Job A includes `cpu_top_vec_ff_irq`. Job C runs the other six
+`cpu_top_*` cases, the four `platform_*_reset*` cases, the three
+`coherence_stale_line*` cases and `directed_traps`. Jobs D and E split the
+four expanded VLEN 256/512 vector FP execution benches.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
@@ -3878,8 +3893,10 @@ seconds. The expanded crypto transfer benches also record local clean-build
 measurements, with a 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
-any of the six jobs. The new `fetch_parcel_queue` bench has an initial
-allowance of 60 seconds, pending hosted measurements. The memory-order
+any of the six jobs. Pending hosted measurements, `fetch_parcel_queue` has a
+60-second allowance and `cpu_top_vec_ff_irq` has 1,440 seconds. The latter
+took 646.75 seconds for a clean local build and run with four compile jobs
+and toggle coverage. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
 of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
@@ -3891,7 +3908,7 @@ pending hosted measurements. This conservative plan changes as follows:
 | Before moving the five benches | 322.9 | 172.6 | — | — | — |
 | Two-way rebalance | 239.4 | 256.1 | — | — | — |
 | Three-way split (serial) | 193.4 | 194.0 | 172.4 | — | — |
-| Current (five-way split, 3/2 workers / 11.5 GB cap) | 144.4 | 158.8 | 158.0 | 78.5 | 100.5 |
+| Current (five-way split, 3/2 workers / 11.5 GB cap) | 163.0 | 160.8 | 158.0 | 78.5 | 100.5 |
 
 Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
 and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB
@@ -3904,7 +3921,11 @@ headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
 under toggle coverage in a 4-CPU/16 GB container) or `assumed` (141 ceilings of
-1.5 GB or 2.0 GB); any unrecorded toplevel runs alone. `tests/ci_parallel_worker.py`
+1.5 GB or 2.0 GB). The scheduler and the shard check use a bench's
+`case_memory_peak_bytes` when supplied. The vector-enabled
+`cpu_top_vec_ff_irq` peaked at 8.34 GB and reserves 9.0 GB. Unrecorded
+builds run alone.
+`tests/ci_parallel_worker.py`
 samples and prints each test's cgroup and process-tree RSS peak so CI runs log
 live per-bench peaks. [ci_verilator.py](ci_verilator.py) scales concurrent
 compile-bound unit-case budgets by `UNIT_PARALLEL_FACTOR = 2.08` (measured across
