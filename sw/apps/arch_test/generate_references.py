@@ -24,6 +24,9 @@ references/<suite>/<extension>/<test>.reference_output. Each test is built
 from a copy with its malformed data constants repaired (repair_constants.py),
 as the FROST build does.
 
+The Zvk DDR shards call generate_one_reference with a temporary directory
+and a specific VLEN. This keeps the checked-in VLEN 128 signatures intact.
+
 The DDR tier performs misaligned loads and stores in hardware (the CPU's
 misaligned-access engine), which the pinned Spike cannot model. The eight
 privilege tests of the load and store address-misaligned trap therefore have
@@ -162,11 +165,10 @@ NO_COMPRESS_TESTS = {
 
 
 # The default scalar matrix excludes vector extensions. Generate their references with
-# --extensions Zvk. Each test turns on mstatus.VS itself. The references are
-# made at VLEN 128, and so are for a core at VLEN 128: the suite's macros skip a
-# case when AVL * SEW exceeds VLEN, so selected SHA-2 tests at SEW 64 or large
-# AVL check little at 128. Another length needs references
-# made with its own zvl<N>b. Keep FROST_VECTOR_MARCH equal to VECTOR_ARCH in
+# --extensions Zvk. Each test turns on mstatus.VS itself. The committed
+# references are for VLEN 128. The suite skips a case when AVL * SEW exceeds
+# VLEN, so each DDR shard requests its own zvl<N>b for both GCC and Spike.
+# Keep FROST_VECTOR_MARCH equal to VECTOR_ARCH in
 # tests/test_arch_compliance.py.
 VECTOR_EXTENSIONS = {"Zvk"}
 FROST_VECTOR_MARCH = "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvkt"
@@ -390,16 +392,27 @@ def generate_one_reference(
     env_dir: Path,
     verbose: bool = False,
     model: str = "spike",
+    *,
+    zvk_vlen: int | None = None,
+    output_dir: Path | None = None,
 ) -> tuple[str, str, str]:
     """Compile a test, run it on Spike (or Sail), and save the signature.
 
     model "sail" writes the DDR-tier reference of a DDR_MISALIGNED_TESTS test.
+    A Zvk shard must supply a separate output directory for its VLEN.
     Returns (test_name, status, message) where status is
     "OK", "SKIP", or "ERROR".
     """
     test_name = test_src.stem
     extension = test_src.relative_to(SUITE_ROOT).parts[1]
     ref_path = reference_path(test_src)
+    march = test_march(test_name, extension)
+    vector_isa = SPIKE_VECTOR_ISA
+    if zvk_vlen is not None:
+        if extension != "Zvk" or model != "spike" or output_dir is None:
+            raise ValueError("Zvk needs Spike and a separate reference directory")
+        march = vector_isa = f"{FROST_VECTOR_MARCH}_zvl{zvk_vlen}b"
+        ref_path = output_dir / ref_path.name
     if model == "sail":
         ref_path = DDR_REFERENCES_DIR / ref_path.relative_to(REFERENCES_DIR)
     ref_path.parent.mkdir(parents=True, exist_ok=True)
@@ -421,7 +434,7 @@ def generate_one_reference(
         # FLEN=64: FROST has the D extension (64-bit FP registers).
         cmd = [
             cc,
-            f"-march={test_march(test_name, extension)}",
+            f"-march={march}",
             f"-mabi={FROST_ABI}",
             "-static",
             "-fno-pie",
@@ -469,7 +482,7 @@ def generate_one_reference(
         else:
             label = "Spike"
             spike_isa = (
-                SPIKE_VECTOR_ISA
+                vector_isa
                 if extension in VECTOR_EXTENSIONS
                 else f"{SPIKE_ISA}{ZC_MOP_EXTENSIONS if is_zc_mop_test(test_name) else ''}"
             )

@@ -106,6 +106,13 @@ all: $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(DDR_VERILOG_HEX_FILE) $(DISASSEMBLY
 TEST_DEFINES = $(shell grep -ohE 'def +[A-Za-z_0-9]+ *= *True' $(TEST_SRC) \
 	| sed -E 's/def +([A-Za-z_0-9]+) *= *True/-D\1=True/' | sort -u)
 
+# Only the counted DDR shards request the vector startup and a width-specific
+# ISA. The runner supplies the base vector ARCH for both local and CI tests.
+ifneq ($(ZVK_VLEN),)
+override ARCH := $(ARCH)_zvl$(ZVK_VLEN)b
+TEST_DEFINES += -DFROST_COUNT_ZVK
+endif
+
 # Many pinned F and D sources carry malformed data constants.
 # repair_constants.py writes a fixed copy (unchanged for the other tests), and
 # the build compiles that; generate_references.py does the same for Spike.

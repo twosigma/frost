@@ -48,6 +48,10 @@ on:
         options:
           - rotation
           - complete
+      arch_zvk:
+        description: Add DDR Zvk bit operations at VLEN 128, 256 and 512 to regular CI
+        type: boolean
+        default: false
 
 # The workflow only reads source and publishes its own artifacts.
 permissions:
@@ -724,7 +728,7 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ matrix.timeout_minutes || 120 }}
+    timeout-minutes: ${{ matrix.timeout_minutes || (inputs.arch_zvk && matrix.zvk_vlen && 165) || 120 }}
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
     strategy:
@@ -741,11 +745,12 @@ jobs:
           - {extensions: F D, mem_config: bram, shard: 2/3, coverage: 0, timeout_minutes: 139}
           - {extensions: F D, mem_config: bram, shard: 3/3, coverage: 0, timeout_minutes: 136}
           - {extensions: I B C, mem_config: bram, coverage: 1, timeout_minutes: 123}
-          - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0}
+          # The three DDR rows also own disjoint widths on arch_zvk dispatches.
+          - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0, zvk_shard: bits, zvk_vlen: 128}
           - {extensions: M A K Zicond privilege D_Zcd hints CMO Zimop, mem_config: bram, coverage: 0}
-          - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0}
+          - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0, zvk_shard: bits, zvk_vlen: 256}
           - {extensions: F_Zfa D_Zfa Zfh, mem_config: bram, coverage: 0}
-          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0}
+          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0, zvk_shard: bits, zvk_vlen: 512}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:
@@ -770,6 +775,22 @@ jobs:
           set -o pipefail
           zstd -dc /tmp/frost-dev.tar.zst | docker load
           rm -f /tmp/frost-dev.tar.zst
+
+      # Build one traced vector simulator locally before selecting the shared
+      # scalar simulator. The normal extension lists and coverage stay intact.
+      - name: Check Zvk ${{ matrix.zvk_shard }} in DDR at VLEN ${{ matrix.zvk_vlen }}
+        if: github.event_name == 'workflow_dispatch' && inputs.arch_zvk && matrix.zvk_vlen
+        timeout-minutes: 45
+        env:
+          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-zvk-${{ matrix.zvk_vlen }}
+          FROST_RANDOM_START_SEED: ${{ github.run_id }}-zvk-${{ matrix.zvk_vlen }}
+          FROST_VERILATOR_THREADS: "1"
+          FROST_ARCH_SIM_TIMEOUT_SEC: "1200"
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run bash -c '
+            cd tests && make clean &&
+            python3 test_arch_compliance.py --zvk-shard ${{ matrix.zvk_shard }} \
+              --vlen ${{ matrix.zvk_vlen }} --mem-config ${{ matrix.mem_config }}'
 
       - name: Fetch the simulators selected for this job
         uses: ./.github/actions/sim-models

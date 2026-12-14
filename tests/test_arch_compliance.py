@@ -24,6 +24,13 @@ the repository root:
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --all
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
+    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard bits --mem-config ddr --vlen 256
+
+For the counted Zvk checks, enable arch_zvk on a regular manual CI run.
+Three DDR jobs each run the bit operations at one of 128, 256 and 512 bits.
+The shard selects VECTOR=1, the requested VLEN and retirement tracing. Each
+case must retire its active operations and match Spike at that width. At
+128 bits the Spike output must also reproduce the committed signature.
 
 Every test runs on the RV64 core, including the F and D tests that RV32 and
 RV64 share, which the suite keeps under rv32i_m. The pytest entry point
@@ -32,12 +39,17 @@ FROST_ARCH_MEM_CONFIG.
 """
 
 import argparse
+import importlib.util
 import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -70,12 +82,51 @@ EXTENSION_SUITES: dict[str, tuple[str, ...]] = {
 }
 
 # The Zvk directory includes ShangMi as well as AES, SHA-2, GHASH and bit
-# operations. Its references require VECTOR=1 and VLEN=128. Select individual
-# tests with --test and --mem-config ddr; the default scalar matrix skips Zvk.
+# operations. The committed references require VECTOR=1 and VLEN=128. The
+# opt-in DDR shards build a separate Spike reference per width. The default
+# scalar matrix skips Zvk.
 # Each test turns on mstatus.VS itself. VECTOR_ARCH replaces the Makefile's
 # ARCH; keep it equal to FROST_VECTOR_MARCH in generate_references.py.
 VECTOR_EXTENSIONS = {"Zvk"}
 VECTOR_ARCH = "rv64imafdcv_zicsr_zifencei_zvbb_zvbc_zvkg_zvkned_zvknhb_zvkt"
+RETIRE_TRACE = TESTS_DIR / "retire_trace.log"
+ZVK_VLENS = (128, 256, 512)
+ZVK_SHARDS = {
+    "bits": (
+        "vandn.vv-01.S",
+        "vbrev8.v-01.S",
+        "vclmul.vv-01.S",
+        "vclmul.vx-01.S",
+        "vclmulh.vv-01.S",
+        "vclmulh.vx-01.S",
+        "vrev8.v-01.S",
+        "vrol.vv-01.S",
+        "vror.vi-01.S",
+        "vror.vv-01.S",
+    ),
+}
+
+# The other supported Zvk files remain available through --test. Keep
+# these separate from the unsupported or broken sources excluded below.
+ZVK_LOCAL = (
+    "vaesdf.vs-01.S",
+    "vaesdf.vv-01.S",
+    "vaesdm.vs-01.S",
+    "vaesdm.vv-01.S",
+    "vaesef.vs-01.S",
+    "vaesef.vv-01.S",
+    "vaesem.vs-01.S",
+    "vaesem.vv-01.S",
+    "vaeskf1.vi-01.S",
+    "vaeskf2.vi-01.S",
+    "vaesz.vs-01.S",
+    "vghsh.vv-01.S",
+    "vgmul.vv-01.S",
+    "vsha2ch-e64.vv-01.S",
+    "vsha2cl-e64.vv-01.S",
+    "vsha2ms-e32.vv-01.S",
+    "vsha2ms-e64.vv-01.S",
+)
 
 # The suite's extension directories that FROST runs.
 SUPPORTED_EXTENSIONS = [
@@ -312,7 +363,10 @@ def get_reference_path(test_src: Path, mem_config: str = "bram") -> Path:
 
 
 def compile_test(
-    test_src: Path, mem_config: str = DEFAULT_MEM_CONFIG, extension: str = ""
+    test_src: Path,
+    mem_config: str = DEFAULT_MEM_CONFIG,
+    extension: str = "",
+    zvk_vlen: int | None = None,
 ) -> tuple[bool, str]:
     """Compile an arch test; return (success, combined_make_output).
 
@@ -331,6 +385,8 @@ def compile_test(
 
     rel_src = test_src.relative_to(ARCH_TEST_APP_DIR)
     arch = [f"ARCH={VECTOR_ARCH}"] if extension in VECTOR_EXTENSIONS else []
+    if zvk_vlen is not None:
+        arch.append(f"ZVK_VLEN={zvk_vlen}")
     result = subprocess.run(
         ["make", f"TEST_SRC={rel_src}", f"MEM_CONFIG={mem_config}", *arch],
         cwd=ARCH_TEST_APP_DIR,
@@ -500,13 +556,74 @@ def compare_signatures(actual: list[str], expected: list[str]) -> tuple[bool, st
     return False, "\n".join(diff_lines)
 
 
+def _reference_generator() -> ModuleType:
+    """Load the reference builder for both the live checks and inventory tests."""
+    path = ARCH_TEST_APP_DIR / "generate_references.py"
+    spec = importlib.util.spec_from_file_location("generate_references", path)
+    assert spec is not None and spec.loader is not None
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    return generator
+
+
+def check_zvk_retirements(
+    test_src: Path, vlen: int, disassembly: str, trace: str
+) -> int:
+    """Require exactly one retirement of each active operation, in source order."""
+    # The retire log contains PCs but no opcodes. Match the instruction in
+    # each TEST_CASE macro to its own DDR PC, excluding setup and stores.
+    op = test_src.name.removesuffix("-01.S")
+    groups = re.findall(
+        r"^TEST_CASE_\w+\((\d+),\s*(\d+),\s*VINST,", test_src.read_text(), re.M
+    )
+    pcs = [
+        int(pc, 16)
+        for pc in re.findall(
+            rf"^\s*([0-9a-f]+):\s+\w+\s+{re.escape(op)}\s", disassembly, re.M
+        )
+    ]
+    if len(pcs) != len(groups) or not all(pc >= 0x80000000 for pc in pcs):
+        raise ValueError(f"Expected {len(groups)} DDR sites for {op}, found {pcs}")
+    # The pinned LMUL=1 macros jump over groups larger than vlenb bytes.
+    expected = [
+        pc
+        for pc, (avl, sew) in zip(pcs, groups, strict=True)
+        if 0 < int(avl) * int(sew) <= vlen
+    ]
+    if not expected:
+        raise ValueError(f"No active {op} groups at VLEN {vlen}")
+
+    # Several tests run the same groups at 256 and 512. Check the width
+    # measured in crt0 even if the expected signatures happen to agree.
+    marker = re.search(r"^([0-9a-f]+) <frost_zvk_vlen>:", disassembly, re.M)
+    if not marker or not trace:
+        raise ValueError("Missing Zvk startup marker or retirement trace")
+    widths = re.findall(rf"\bpc={marker[1]} rd=x5 val=([0-9a-f]+)", trace)
+    if [int(w, 16) for w in widths] != [vlen]:
+        raise ValueError(f"Expected VLEN {vlen}, traced {widths}")
+    sites = set(pcs)
+    retired = [int(pc, 16) for pc in re.findall(r"\bpc=([0-9a-f]+)", trace)]
+    actual = [pc for pc in retired if pc in sites]
+    if actual != expected:
+        raise ValueError(
+            f"{op} retired {len(actual)}/{len(expected)} active groups, "
+            f"got {list(map(hex, actual))}, expected {list(map(hex, expected))}"
+        )
+    return len(actual)
+
+
 def run_single_test(
-    test_src: Path, extension: str, mem_config: str = DEFAULT_MEM_CONFIG
+    test_src: Path,
+    extension: str,
+    mem_config: str = DEFAULT_MEM_CONFIG,
+    *,
+    reference: Path | None = None,
+    zvk_vlen: int | None = None,
 ) -> TestResult:
     """Build, simulate, and verify a single arch test in the given mem config."""
     test_name = test_src.stem
 
-    ref_path = get_reference_path(test_src, mem_config)
+    ref_path = reference or get_reference_path(test_src, mem_config)
     if not ref_path.exists():
         # A FAIL, so tests that a suite update adds cannot pass unchecked.
         return TestResult(
@@ -526,7 +643,7 @@ def run_single_test(
             "run with --mem-config ddr",
         )
 
-    compiled, compile_out = compile_test(test_src, mem_config, extension)
+    compiled, compile_out = compile_test(test_src, mem_config, extension, zvk_vlen)
     if not compiled:
         # In the bram and icache tiers, a linker region overflow means the test
         # does not fit in low BRAM (95 KiB of code, 1 KiB reserved for debug,
@@ -584,6 +701,8 @@ def run_single_test(
     if not actual_signatures:
         return TestResult(test_name, extension, "FAIL", "The bench read no signature")
 
+    if zvk_vlen is not None and len(actual_signatures) != 1:
+        return TestResult(test_name, extension, "FAIL", "Expected one Zvk signature")
     expected_sig = load_reference(ref_path)
     for run, actual_sig in enumerate(actual_signatures, 1):
         if not actual_sig:
@@ -599,6 +718,70 @@ def run_single_test(
                 f"Signature mismatch in run {run}:\n{diff_msg}",
             )
     return TestResult(test_name, extension, "PASS")
+
+
+def run_zvk_case(test_src: Path, vlen: int) -> TestResult:
+    """Run one DDR case against a fresh width-matched Spike signature."""
+    generator = _reference_generator()
+    pinned = get_reference_path(test_src)
+    with TemporaryDirectory() as tmp:
+        _, status, detail = generator.generate_one_reference(
+            test_src, generator.spike_env(), zvk_vlen=vlen, output_dir=Path(tmp)
+        )
+        if status != "OK":
+            return TestResult(test_src.stem, "Zvk", "FAIL", f"Spike {status}: {detail}")
+        reference = Path(tmp) / pinned.name
+        if vlen == 128:
+            match, diff = compare_signatures(
+                load_reference(reference), load_reference(pinned)
+            )
+            if not match:
+                return TestResult(
+                    test_src.stem, "Zvk", "FAIL", f"Spike disagrees with pin:\n{diff}"
+                )
+            reference = pinned
+
+        RETIRE_TRACE.unlink(missing_ok=True)
+        result = run_single_test(
+            test_src, "Zvk", "ddr", reference=reference, zvk_vlen=vlen
+        )
+        if result.status != "PASS":
+            return result
+        try:
+            count = check_zvk_retirements(
+                test_src,
+                vlen,
+                (ARCH_TEST_APP_DIR / "sw.S").read_text(),
+                RETIRE_TRACE.read_text(),
+            )
+        except (OSError, ValueError) as exc:
+            return TestResult(test_src.stem, "Zvk", "FAIL", str(exc))
+        result.message = f"{count} active groups retired, {detail} matched"
+        return result
+
+
+def run_zvk_shard(shard: str, vlen: int) -> int:
+    """Run exactly the selected DDR files and fail on any missing or skipped case."""
+    names = ZVK_SHARDS[shard]
+    sources = {p.name: p for p in discover_tests("Zvk")}
+    if not names or len(set(names)) != len(names) or not set(names) <= sources.keys():
+        raise ValueError(f"Empty, duplicate or unavailable Zvk selection: {names}")
+    os.environ["FROST_VERILATOR_EXTRA_ARGS"] = f"-GVECTOR=1 -GVLEN={vlen}"
+    os.environ["FROST_RETIRE_TRACE"] = "1"
+    print(f"Zvk {shard}, DDR, VECTOR=1, VLEN={vlen}, {len(names)} cases", flush=True)
+    passed = []
+    for name in names:
+        start = monotonic()
+        result = run_zvk_case(sources[name], vlen)
+        print(
+            f"{name} VLEN={vlen} {result.status} {monotonic() - start:.2f}s "
+            f"{result.message}",
+            flush=True,
+        )
+        if result.status == "PASS":
+            passed.append(result.test_name + ".S")
+    print(f"Zvk {shard} VLEN={vlen}: {len(passed)}/{len(names)} passed")
+    return int(passed != list(names))
 
 
 def run_extension_tests(
@@ -655,18 +838,145 @@ def _print_result(result: TestResult) -> None:
 # =============================================================================
 
 
+def _zvk_inventory() -> set[str]:
+    """Read the supported 128-bit inventory even on a checkout without ACT."""
+    return {
+        path.with_suffix(".S").name
+        for path in (REFERENCES_DIR / "rv32i_m/Zvk").glob("*.reference_output")
+        if not path.name.startswith(tuple(EXTENSION_TEST_EXCLUDES["Zvk"]))
+    }
+
+
+def _check_zvk_selection(rows: list[dict[str, Any]]) -> None:
+    """Account for each supported source once per width, including local files."""
+    inventory = _zvk_inventory()
+    assert len(inventory) == 27
+    expected = Counter((name, vlen) for name in inventory for vlen in (128, 256, 512))
+    owners = Counter((name, vlen) for name in ZVK_LOCAL for vlen in ZVK_VLENS)
+    for row in rows:
+        if "zvk_vlen" in row or "zvk_shard" in row:
+            assert row["mem_config"] == "ddr"
+            owners.update(
+                (name, row["zvk_vlen"]) for name in ZVK_SHARDS[row["zvk_shard"]]
+            )
+    assert not expected - owners, f"missing Zvk cases: {expected - owners}"
+    assert not owners - expected, f"extra Zvk cases: {owners - expected}"
+
+
+def _arch_workflow() -> dict[Any, Any]:
+    """Read the CI workflow including its manual inputs."""
+    import yaml  # type: ignore[import-untyped]
+
+    return yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+
+
+def test_zvk_ci_coverage() -> None:
+    """The bounded manual DDR step dispatches exactly the reviewed Zvk union."""
+    workflow = _arch_workflow()
+    switch = workflow[True]["workflow_dispatch"]["inputs"]["arch_zvk"]
+    assert switch["type"] == "boolean" and switch["default"] is False
+    job = workflow["jobs"]["test-arch-compliance"]
+    (step,) = (s for s in job["steps"] if "--zvk-shard" in s.get("run", ""))
+    assert (
+        step["if"]
+        == "github.event_name == 'workflow_dispatch' && inputs.arch_zvk && matrix.zvk_vlen"
+    )
+    assert 0 < step["timeout-minutes"] <= 45
+    assert "test_arch_compliance.py --zvk-shard ${{ matrix.zvk_shard }}" in step["run"]
+    assert (
+        "--vlen ${{ matrix.zvk_vlen }} --mem-config ${{ matrix.mem_config }}"
+        in step["run"]
+    )
+    _check_zvk_selection(job["strategy"]["matrix"]["include"])
+
+
+@pytest.mark.parametrize("change", ["drop", "double"])
+def test_zvk_selection_rejects_bad_roster(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """A missing or duplicated case must fail the inventory check."""
+    job = _arch_workflow()["jobs"]["test-arch-compliance"]
+    rows = job["strategy"]["matrix"]["include"]
+    _check_zvk_selection(rows)
+    names = ZVK_SHARDS["bits"]
+    monkeypatch.setitem(
+        ZVK_SHARDS, "bits", names[1:] if change == "drop" else names + names[:1]
+    )
+    with pytest.raises(
+        AssertionError, match="missing" if change == "drop" else "extra"
+    ):
+        _check_zvk_selection(rows)
+
+
+def test_zvk_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A good signature needs a fresh trace, and a good trace needs every word."""
+    module = sys.modules[__name__]
+    src = tmp_path / "vclmul.vv-01.S"
+    src.write_text(
+        "TEST_CASE_VVV(4, 64, VINST, v1, v2, 0, v3, 8)\n"
+        "TEST_CASE_VVV(8, 64, VINST, v4, v5, 0, v6, 8)\n"
+    )
+    (tmp_path / "sw.S").write_text(
+        "0000000000000052 <frost_zvk_vlen>:\n"
+        "80000010:  3221a0d7  vclmul.vv v1,v2,v3\n"
+        "80000030:  32532257  vclmul.vv v4,v5,v6\n"
+    )
+    pin = tmp_path / "vclmul.vv-01.reference_output"
+    pin.write_text("deadbeef\n")
+    monkeypatch.setattr(module, "ARCH_TEST_APP_DIR", tmp_path)
+    monkeypatch.setattr(module, "RETIRE_TRACE", tmp_path / "retire_trace.log")
+    monkeypatch.setattr(module, "SIGNATURE_FILE", tmp_path / "signature")
+    monkeypatch.setattr(module, "get_reference_path", lambda _: pin)
+    monkeypatch.setattr(module, "compile_test", lambda *_: (True, ""))
+
+    def generate(
+        source: Path, env: Path, *, zvk_vlen: int, output_dir: Path
+    ) -> tuple[str, str, str]:
+        assert source == src and zvk_vlen == 256
+        (output_dir / pin.name).write_text(expected + "\n")
+        return source.stem, "OK", "1 word"
+
+    generator = SimpleNamespace(
+        spike_env=lambda: tmp_path, generate_one_reference=generate
+    )
+    monkeypatch.setattr(module, "_reference_generator", lambda: generator)
+
+    def simulate(**_: str) -> subprocess.CompletedProcess[str]:
+        SIGNATURE_FILE.write_text("12345678\n")
+        if trace:
+            RETIRE_TRACE.write_text(trace)
+        return subprocess.CompletedProcess(["make"], status, "<<PASS>>", "")
+
+    monkeypatch.setattr(module, "run_simulation", simulate)
+    status = 0
+    expected = "12345678"
+    width = "1 pc=0000000000000052 rd=x5 val=0000000000000100\n"
+    trace = width + "2 pc=0000000080000010\n"
+    assert run_zvk_case(src, 256).status == "PASS"
+    expected = "12345679"
+    result = run_zvk_case(src, 256)
+    assert (
+        result.status == "FAIL"
+        and "word 0: got 12345678, expected 12345679" in result.message
+    )
+    expected = "12345678"
+    trace = width
+    result = run_zvk_case(src, 256)
+    assert result.status == "FAIL" and "retired 0/1 active groups" in result.message
+    trace = ""
+    result = run_zvk_case(src, 256)
+    assert result.status == "FAIL" and "retire_trace.log" in result.message
+    status = 2
+    result = run_zvk_case(src, 256)
+    assert result.status == "FAIL" and "Simulation error" in result.message
+
+
 def test_optional_vector_suite_matches_references() -> None:
     """The vector crypto tests have references and a matching reference build.
 
     The default scalar matrix skips the vector directory, which includes ShangMi.
     """
-    import importlib.util
-
-    path = ARCH_TEST_APP_DIR / "generate_references.py"
-    spec = importlib.util.spec_from_file_location("generate_references", path)
-    assert spec is not None and spec.loader is not None
-    generator = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(generator)
+    generator = _reference_generator()
 
     assert VECTOR_EXTENSIONS == generator.VECTOR_EXTENSIONS
     assert VECTOR_ARCH == generator.FROST_VECTOR_MARCH
@@ -680,19 +990,15 @@ def test_optional_vector_suite_matches_references() -> None:
     for extension in VECTOR_EXTENSIONS:
         tests = discover_tests(extension, include_all=True)
         assert tests, f"no {extension} tests found"
+        if extension == "Zvk":
+            assert Counter(t.name for t in tests) == Counter(_zvk_inventory())
         missing = [t.name for t in tests if not get_reference_path(t).exists()]
         assert not missing, f"no Spike reference for {missing}"
 
 
 def test_ddr_misaligned_references() -> None:
     """The DDR-tier misalign tests have Sail references that differ from Spike's."""
-    import importlib.util
-
-    path = ARCH_TEST_APP_DIR / "generate_references.py"
-    spec = importlib.util.spec_from_file_location("generate_references", path)
-    assert spec is not None and spec.loader is not None
-    generator = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(generator)
+    generator = _reference_generator()
 
     assert DDR_MISALIGNED_TESTS == generator.DDR_MISALIGNED_TESTS
     assert DDR_REFERENCES_DIR == generator.DDR_REFERENCES_DIR
@@ -717,9 +1023,7 @@ def test_ddr_misaligned_references() -> None:
 )
 def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> None:
     """Every supported extension reaches CI in each applicable memory tier."""
-    import yaml  # type: ignore[import-untyped]
-
-    workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
+    workflow = _arch_workflow()
     jobs = workflow["jobs"]["test-arch-compliance"]["strategy"]["matrix"]["include"]
     selected = {
         extension
@@ -775,11 +1079,20 @@ Examples:
   %(prog)s --all
   %(prog)s --test rv64i_m/I/src/addw-01.S
   %(prog)s --test rv32i_m/F/src/fadd_b1-01.S
+  %(prog)s --zvk-shard bits --vlen 128 --mem-config ddr
 
 Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
 """,
     )
     group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--zvk-shard",
+        choices=ZVK_SHARDS,
+        help="Run a counted Zvk DDR shard against Spike at --vlen",
+    )
+    parser.add_argument(
+        "--vlen", type=int, choices=ZVK_VLENS, help="Zvk vector length in bits"
+    )
     group.add_argument(
         "--extensions",
         nargs="+",
@@ -828,6 +1141,16 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
     args = parser.parse_args()
     if args.parallel != 1:
         parser.error(PARALLEL_UNSAFE_MESSAGE)
+    if args.zvk_shard:
+        if (
+            not args.vlen
+            or args.mem_config != "ddr"
+            or args.shard
+            or args.no_sim_filter
+        ):
+            parser.error("--zvk-shard needs --vlen, DDR and no other shard or filter")
+    elif args.vlen is not None:
+        parser.error("--vlen requires --zvk-shard")
     shard = None
     if args.shard is not None:
         match = re.fullmatch(r"(\d+)/(\d+)", args.shard)
@@ -841,6 +1164,9 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
     if error:
         print(error)
         return 1
+
+    if args.vlen is not None:
+        return run_zvk_shard(args.zvk_shard, args.vlen)
 
     # Single test mode
     if args.test:
