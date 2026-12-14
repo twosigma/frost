@@ -348,6 +348,12 @@ module xilinx_frost_subsystem #(
       .TDO(bscan_dmi_tdo)
   );
 
+  // The CPU and SoC share i_clk here, so the DMA bridge resets with
+  // soc_top's registered rst_core. With separate CPU and SoC clocks,
+  // dma_cdc uses rst_core on the SoC side and o_cpu_rst from the core
+  // pair's synchronized CPU peer chain on the CPU side. The fabric's
+  // o_cpu_axi_rst holds the core pair asserted, and the preceding peer
+  // tap sets the CPU reset leaves asynchronously.
   frost #(
       .CLK_FREQ_HZ(CLK_FREQ_HZ),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),

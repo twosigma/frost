@@ -334,9 +334,10 @@ module axi_cdc_formal #(
   localparam int unsigned RWidth = ID_WIDTH + DATA_WIDTH + 2 + 1 + USER_WIDTH;
 
   // The symbolic selector chooses pair_a_rst or its copy registered on
-  // i_src_clk. The harness destination always takes pair_b_rst. In soc_top,
-  // dma_cdc takes rst_core at the source and o_cpu_rst at the destination.
-  // There, o_cpu_rst combines core_reset_cpu and o_cpu_axi_rst from separate pairs.
+  // i_src_clk. The destination takes pair_b_rst. In soc_top, dma_cdc takes
+  // rst_core (the registered SoC-side core reset) and o_cpu_rst (the CPU
+  // peer-chain output of the core reset pair). The fabric pair can hold
+  // the SoC core reset request asserted through o_cpu_axi_rst.
   wire use_dma_src_skew = i_use_dma_src_skew;
 
   logic f_init_done = 1'b0;
@@ -418,12 +419,15 @@ module axi_cdc_formal #(
 
   logic pair_a_rst;
   logic pair_b_rst;
+  logic pair_a_rst_next, pair_b_rst_next;
   cdc_reset_pair u_reset_pair (
-      .i_arst (i_arst),
+      .i_arst(i_arst),
       .i_a_clk(i_src_clk),
       .i_b_clk(i_dst_clk),
       .o_a_rst(pair_a_rst),
-      .o_b_rst(pair_b_rst)
+      .o_b_rst(pair_b_rst),
+      .o_a_rst_next(pair_a_rst_next),
+      .o_b_rst_next(pair_b_rst_next)
   );
 
   logic rst_core_q = 1'b1;
@@ -442,7 +446,8 @@ module axi_cdc_formal #(
   end
 
   wire domain_active = f_init_done && (!pair_a_rst || !pair_b_rst);
-  wire src_cleared_phase = (use_dma_src_skew ? !u_reset_pair.a_reset :
+  // The delayed DMA reset clears state on the second source edge.
+  wire src_cleared_phase = (use_dma_src_skew ? !u_reset_pair.reset_a.chain_q[1] :
                             !u_reset_pair.reset_a.chain_q[0]) && src_rst;
   wire dst_cleared_phase = !u_reset_pair.reset_b.chain_q[0] && dst_rst;
 
@@ -654,30 +659,48 @@ module axi_cdc_formal #(
 
   generate
     if (!COVER_MODE) begin : g_safety
+      // A reset copy sets immediately on assertion. Otherwise it holds
+      // between edges and samples the early tap on each local edge.
+      always_ff @(posedge gclk) begin
+        if (f_init_done && !i_arst) begin
+          p_a_copy_lockstep :
+          assert (pair_a_rst == (src_clk_rose ? $past(pair_a_rst_next) : $past(pair_a_rst)));
+          p_b_copy_lockstep :
+          assert (pair_b_rst == (dst_clk_rose ? $past(pair_b_rst_next) : $past(pair_b_rst)));
+        end
+      end
       always_comb begin
         if (f_init_done) begin
           if (i_arst) begin
-            p_reset_pair_async_assert : assert (pair_a_rst && pair_b_rst);
+            p_reset_pair_async_assert :
+            assert (pair_a_rst && pair_b_rst && pair_a_rst_next && pair_b_rst_next);
           end
+          // A stage can release only after its predecessor. Check both boundaries.
           p_inv_rst_a_shift :
-          assert (!u_reset_pair.reset_a.chain_q[0] || u_reset_pair.reset_a.chain_q[1]);
+          assert ((u_reset_pair.reset_a.chain_q[1:0] & ~u_reset_pair.reset_a.chain_q[2:1]) == '0);
           p_inv_rst_b_shift :
-          assert (!u_reset_pair.reset_b.chain_q[0] || u_reset_pair.reset_b.chain_q[1]);
+          assert ((u_reset_pair.reset_b.chain_q[1:0] & ~u_reset_pair.reset_b.chain_q[2:1]) == '0);
           p_inv_peer_a_shift :
-          assert (!u_reset_pair.peer_a.chain_q[0] || u_reset_pair.peer_a.chain_q[1]);
+          assert ((u_reset_pair.peer_a.chain_q[1:0] & ~u_reset_pair.peer_a.chain_q[2:1]) == '0);
           p_inv_peer_b_shift :
-          assert (!u_reset_pair.peer_b.chain_q[0] || u_reset_pair.peer_b.chain_q[1]);
+          assert ((u_reset_pair.peer_b.chain_q[1:0] & ~u_reset_pair.peer_b.chain_q[2:1]) == '0);
+
+          // The peer chain starts no earlier than the local one and
+          // shifts on the same edges. Its output covers both resets.
+          p_inv_peer_b_covers_a :
+          assert ((u_reset_pair.reset_a.chain_q & ~u_reset_pair.peer_b.chain_q) == '0);
+          p_inv_peer_a_covers_b :
+          assert ((u_reset_pair.reset_b.chain_q & ~u_reset_pair.peer_a.chain_q) == '0);
 
           if (i_arst) begin
             p_inv_arst_chains :
-            assert ((u_reset_pair.reset_a.chain_q == 2'b11) &&
-                    (u_reset_pair.reset_b.chain_q == 2'b11));
+            assert ((u_reset_pair.reset_a.chain_q == '1) && (u_reset_pair.reset_b.chain_q == '1));
           end
           if (u_reset_pair.a_reset) begin
-            p_inv_a_holds_peer_a : assert (u_reset_pair.peer_a.chain_q == 2'b11);
+            p_inv_a_holds_peer_a : assert (u_reset_pair.peer_a.chain_q == '1);
           end
           if (u_reset_pair.b_reset) begin
-            p_inv_b_holds_peer_b : assert (u_reset_pair.peer_b.chain_q == 2'b11);
+            p_inv_b_holds_peer_b : assert (u_reset_pair.peer_b.chain_q == '1);
           end
           if (!u_reset_pair.reset_a.chain_q[0] && pair_a_rst) begin
             p_inv_dma_skew_caught_up : assert (rst_core_q);

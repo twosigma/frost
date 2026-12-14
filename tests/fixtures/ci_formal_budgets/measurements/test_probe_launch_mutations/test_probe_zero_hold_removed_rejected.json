@@ -1,8 +1,18 @@
 {
   "tests/test_probe_launch_mutations.py::test_probe_zero_hold_removed_rejected": {
-    "seconds": 44.1,
-    "source": "ci-46749865194",
+    "seconds": 83.236,
+    "source": "local-probe-launch-smt",
     "memory_peak_bytes": 1611270144,
-    "memory_source": "ci-48579603996"
+    "memory_source": "ci-48579603996",
+    "observations": [
+      {
+        "seconds": 44.1,
+        "source": "ci-46749865194"
+      },
+      {
+        "seconds": 58.918,
+        "source": "local-store-boundary-2c"
+      }
+    ]
   }
 }
