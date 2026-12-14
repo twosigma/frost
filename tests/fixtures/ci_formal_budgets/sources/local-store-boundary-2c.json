@@ -1,0 +1,5 @@
+{
+  "local-store-boundary-2c": {
+    "description": "Completed Store boundary 2c calls from the one-worker ci_parallel.py formal run in frost:toolchain-linux on 2026-12-11/12 at fc9fbd68d with the word-level probe-launch mutation checks. No result reuse. The three unmutated tasks set exact container memory peaks, imported with a 10% margin. The four mutations retain their existing hosted memory budgets."
+  }
+}

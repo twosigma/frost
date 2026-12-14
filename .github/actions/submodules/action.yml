@@ -16,15 +16,4 @@ runs:
       env:
         PATHS: ${{ inputs.paths }}
         RECURSIVE: ${{ inputs.recursive }}
-      run: |
-        set -euo pipefail
-        # actions/checkout fetches submodules one after another, all of them.
-        # This fetches only the ones the job builds against, eight at a time.
-        if [ -n "$PATHS" ]; then
-          # shellcheck disable=SC2086
-          git -c protocol.version=2 submodule update --init --force --depth 1 --jobs 8 -- $PATHS
-        fi
-        if [ -n "$RECURSIVE" ]; then
-          # shellcheck disable=SC2086
-          git -c protocol.version=2 submodule update --init --force --depth 1 --jobs 8 --recursive -- $RECURSIVE
-        fi
+      run: python3 tests/ci_transfers.py submodules
