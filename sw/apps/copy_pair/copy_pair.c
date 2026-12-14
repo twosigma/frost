@@ -94,8 +94,9 @@ __attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void
              * The final (possibly partial) burst is read from LINES at exit. */
             completed_lines += PERIODIC_LINES;
         periodic_started = 1;
-        /* START clears DONE and IRQ itself. Check ERROR above before START
-         * can clear it; the end-of-window drain still explicitly acknowledges. */
+        /* START clears DONE and ERROR. IRQ retains its level until ACK or
+         * completion. Check ERROR above before START clears it, then ACK
+         * explicitly when draining the final burst. */
         dma_engine_start();
     }
     isr_cycles += rdcycle64() - start;
