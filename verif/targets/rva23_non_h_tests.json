@@ -190,7 +190,7 @@
     "selection": "Opt-in FROST companion. Use this environment with ./scripts/frost.py cocotb rva23_priv_test. The default program and its CI qualification remain separate. Neither pinned upstream suite has direct checks for this matrix.",
     "counting": "One body per MRET into S or U ending in an M trap. A body can exercise several properties. Count each once under its primary property. The host requires the full signature, including misa.V and vlenb=32.",
     "body_counts": {
-      "Zihpm": 2,
+      "Zihpm": 4,
       "Sscofpmf": 8,
       "Sscounterenw": 132,
       "Ss1p13": 8,
@@ -199,7 +199,7 @@
       "Sstc": 34
     },
     "expected_outcomes": {
-      "Zihpm": "Seven branches and 15 retired instructions in S, deselected branch event and seven retired instructions in U. The inhibited cycle event retains 0x99.",
+      "Zihpm": "Seven branches and 15 retired instructions in S. The same U loop retires seven instructions with zero, three and zero branches counted when deselected, enabled and inhibited. The inhibited cycle event retains 0x99.",
       "Sscofpmf": "S-only and U-only branch overflows set OF and LCOFIP. S clears pending with OF still set. A second wrap stays quiet until software rearms OF.",
       "Sscounterenw": "CY, TM, IR and HPM3 through HPM10 with both gates independently selecting the tested or adjacent bit. Compare S writes, S/U values or illegal instruction cause, PC and encoding, and restored enables.",
       "Ss1p13": "Machine breakpoint controls, masked, denied and timed WFI. Delegated peer cases check SPP, SPIE, SIE and the return privilege.",

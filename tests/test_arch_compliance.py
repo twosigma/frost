@@ -668,7 +668,7 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
     target = json.loads((verif / "targets/rva23_non_h.json").read_text())
     evidence = {e["name"]: e["tests"]["existing"] for e in target["extensions"]}
     counts = {
-        "Zihpm": 2,
+        "Zihpm": 4,
         "Sscofpmf": 8,
         "Sscounterenw": 11 * 4 * 3,
         "Ss1p13": 8,

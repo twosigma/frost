@@ -96,18 +96,23 @@ def _events(pc: dict[str, int]) -> Iterator[Body]:
 
     # Each iteration retires a decrement and a branch, including the last
     # not-taken branch. One marker retires after the loop. ECALL does not.
-    for mode, n in ((S, 7), (U, 3)):
+    for name, mode, n, selected, inhibited in (
+        ("S counting", S, 7, True, False),
+        ("U deselected", U, 3, False, False),
+        ("U counting", U, 3, True, False),
+        ("U inhibited", U, 3, True, True),
+    ):
         obs = counted(mode)
         obs.update(
-            event3=0x4000000000000003 if mode == S else 0,
+            event3=0x4000000000000003 if selected else 0,
             event9=9,
             event10=0x400000000000000A,
-            inhibit=0x200,
-            branches=n if mode == S else 0,
+            inhibit=0x208 if inhibited else 0x200,
+            branches=n if selected and not inhibited else 0,
             cycles=0x99,
             retired=2 * n + 1,
         )
-        yield Body("Zihpm", f"{n} iterations", obs)
+        yield Body("Zihpm", name, obs)
 
     for mode, selector in ((U, 0x6000000000000003), (S, 0x5000000000000003)):
 

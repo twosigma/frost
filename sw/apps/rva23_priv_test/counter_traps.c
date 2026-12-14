@@ -54,17 +54,19 @@ static void run(word status, const char *pc, word arg)
 
 static void events(void)
 {
-    /* Keep the M driver out of both windows. An enabled cycle event is
-     * held by mcountinhibit, and the second run deselects the branch event. */
+    /* Exclude the M driver. Repeat the same U loop with the branch event
+     * deselected, counting, and selected but stopped by mcountinhibit. */
     csr_write(mcountinhibit, 1ul << 9);
     csr_write(mhpmevent9, 9ul);
     csr_write(mhpmcounter9, 0x99ul);
     csr_write(mhpmevent10, MINH | 10);
-    for (unsigned disabled = 0; disabled < 2; disabled++) {
-        csr_write(mhpmevent3, disabled ? 0ul : MINH | 3);
+    for (unsigned trial = 0; trial < 4; trial++) {
+        if (trial == 3)
+            csr_set(mcountinhibit, 1ul << 3);
+        csr_write(mhpmevent3, trial == 1 ? 0ul : MINH | 3);
         csr_write(mhpmcounter3, 0ul);
         csr_write(mhpmcounter10, 0ul);
-        run(disabled ? U : S, counted, disabled ? 3 : 7);
+        run(trial ? U : S, counted, trial ? 3 : 7);
         *out++ = csr_read(mhpmevent3);
         *out++ = csr_read(mhpmevent9);
         *out++ = csr_read(mhpmevent10);
@@ -73,6 +75,7 @@ static void events(void)
         *out++ = csr_read(mhpmcounter9);
         *out++ = csr_read(mhpmcounter10);
     }
+    csr_write(mhpmevent3, 0ul);
     csr_write(mhpmevent9, 0ul);
     csr_write(mhpmevent10, 0ul);
     csr_write(mcountinhibit, 0ul);
