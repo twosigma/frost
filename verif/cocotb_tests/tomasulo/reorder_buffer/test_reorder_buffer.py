@@ -4322,3 +4322,164 @@ async def test_fence_uses_committed_empty(dut: Any) -> None:
     assert dut_if.empty, "FENCE should commit when committed_empty=true"
 
     cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
+async def test_serializer_edge_decision(dut: Any) -> None:
+    """Repeated queries cannot start or finish sync, or lose a one-edge CSR done."""
+    b, m = await setup_test(dut)
+    for i, req in enumerate(
+        (
+            AllocationRequest(pc=0x1000, is_fence_i=True),
+            AllocationRequest(pc=0x1004, is_fence_i=True, is_sfence_vma=True),
+            AllocationRequest(pc=0x1008, is_csr=True, csr_addr=CSR_SATP),
+        )
+    ):
+        b.set_sq_committed_empty(False)
+        b.set_fence_i_sync_done(False)
+        tag = m.allocate(req)
+        assert tag is not None and await drive_single_alloc(b, req) == tag
+        if req.is_csr:
+            cdb = CDBWrite(tag=tag, value=0)
+            b.drive_cdb_write(cdb)
+            await b.step()
+            b.clear_cdb_write()
+            m.cdb_write(cdb)
+        for cycle in range(6):
+            m.sq_committed_empty = cycle >= 3
+            m.fence_i_sync_done = cycle >= 4
+            m.csr_done = cycle == 1
+            m.commit_hold = cycle in (3, 4)
+            b.set_csr_done(m.csr_done)
+            b.set_sq_committed_empty(m.sq_committed_empty)
+            b.set_fence_i_sync_done(m.fence_i_sync_done)
+            dut.i_commit_hold.value = int(m.commit_hold)
+            await b.wait_rising()
+            state = m.serial_state
+            for _ in range(2):
+                assert m.can_commit() == (cycle == 5), (i, cycle, state)
+                assert m.serial_state == state
+            assert b.fence_i_sync_req == (req.is_fence_i and cycle >= 4)
+            assert (
+                b.sfence_window == m.sfence_window == (req.is_sfence_vma and cycle >= 4)
+            )
+            packet = b.read_commit()
+            assert packet["valid"] == m.can_commit()
+            if cycle == 5:
+                retired = m.commit()
+                assert (packet["pc"], packet["tag"]) == (req.pc, tag)
+                assert retired.is_sfence_vma == req.is_sfence_vma
+            else:
+                assert m.advance() is None
+            await b.wait_falling()
+        assert b.empty and m.empty
+        await b.step()
+        await b.step()
+
+    operands = ReorderBufferModel(sfence_operands=True)
+    operands.allocate(AllocationRequest(is_fence_i=True, is_sfence_vma=True))
+    assert operands.advance() is None and not operands.sfence_window
+    operands.head_entry.sfence_ready = True
+    assert operands.advance() is None and operands.sfence_window
+    assert operands.can_commit() and operands.commit().is_sfence_vma
+
+
+@cocotb.test()
+async def test_replay_generations(dut: Any) -> None:
+    """Hit observed sectors across CDB, faults, flush, reuse and both commit lanes."""
+    b, m = await setup_test(dut)
+    sector = 0x8000_0480
+    for i, case in enumerate(
+        ("same", "before", "prior_fault", "fault", "partial", "full", "other", "retire")
+    ):
+        pc = 0x2000 + 16 * i
+        a = make_simple_alloc_request(pc, 5)
+        load = AllocationRequest(pc=pc + 4, rs_type=RS_MEM, dest_reg=6, dest_valid=True)
+        head, tag = m.allocate(a), m.allocate(load)
+        assert head is not None and tag is not None
+        (r1, t1, _), (r2, t2, _) = await drive_dual_alloc(b, a, load)
+        assert r1 and r2 and (t1, t2) == (head, tag)
+        m.observe_load(tag, sector + 24)
+        fault = case in ("fault", "prior_fault")
+        wb = CDBWrite(
+            tag=tag, value=0xABCD + i, exception=fault, exc_cause=5 if fault else 0
+        )
+        if case not in ("same", "fault"):
+            b.drive_cdb_write(wb)
+            await b.step()
+            b.clear_cdb_write()
+            m.cdb_write(wb)
+        cut = m.cut(sector + (32 if case == "other" else 0))
+        assert set(cut) == (set() if case in ("other", "prior_fault") else {tag})
+        if case == "prior_fault":
+            # A late mark against an already faulted load cannot replace its cause.
+            b.drive_replay([tag])
+        elif case != "retire":
+            b.drive_replay(cut)
+        if case in ("same", "fault"):
+            b.drive_cdb_write(wb)
+        if case == "partial":
+            b.drive_partial_flush(head)
+        if case == "full":
+            b.drive_full_flush()
+        await b.wait_rising()
+        assert not b.commit_valid and not b.read_commit_2()["valid"]
+        await b.wait_falling()
+        b.drive_replay()
+        b.clear_cdb_write()
+        b.clear_partial_flush()
+        b.clear_full_flush()
+        if case in ("same", "fault"):
+            m.cdb_write(wb)
+        if case == "partial":
+            m.flush_partial(head)
+        elif case == "full":
+            m.flush_all()
+        if case != "retire":
+            m.apply_cut(cut)
+        if case in ("partial", "full"):
+            if case == "full":
+                assert await drive_single_alloc(b, a) == m.allocate(a) == head
+            load.pc += 4
+            load.link_addr += 4
+            assert await drive_single_alloc(b, load) == m.allocate(load) == tag
+            m.apply_cut(cut)
+            assert not m.entries[tag].exception
+            wb = CDBWrite(tag=tag, value=0xBEEF + i)
+            b.drive_cdb_write(wb)
+            await b.step()
+            b.clear_cdb_write()
+            m.cdb_write(wb)
+        # The cut is registered. Retirement on its own edge precedes the mark.
+        if case == "retire":
+            b.drive_replay(cut)
+        first = CDBWrite(tag=head, value=0x777 + i)
+        b.drive_cdb_write(first)
+        m.cdb_write(first)
+        await b.wait_rising()
+        for packet in (b.read_commit(), b.read_commit_2()):
+            assert packet["valid"] == m.can_commit(), (case, packet)
+            if packet["valid"]:
+                exp = m.commit()
+                for key in ("pc", "tag", "dest_reg", "dest_valid", "value"):
+                    assert packet[key] == getattr(exp, key), (case, packet, exp)
+        await b.wait_falling()
+        b.clear_cdb_write()
+        b.drive_replay()
+        if case == "retire":
+            m.apply_cut(cut)
+        assert b.empty == m.empty
+        assert bool(m.trap) == (case in ("same", "before", "prior_fault", "fault"))
+        if m.trap:
+            assert m.trap == (load.pc, 5 if fault else 24)
+            for _ in range(2):
+                await b.wait_rising()
+                assert b.trap_pending and (b.trap_pc, b.trap_cause) == m.trap
+                assert not b.commit_valid and not b.read_commit_2()["valid"]
+                assert m.advance() is None
+                await b.wait_falling()
+            b.drive_full_flush()
+            await b.step()
+            b.clear_full_flush()
+            m.flush_all()
+        assert b.empty and not b.trap_pending

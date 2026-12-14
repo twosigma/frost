@@ -15,32 +15,77 @@
 """Post-commit write buffer (store_wbuf) unit tests.
 
 A Python store queue presents committed stores on the buffer's SQ port under
-its credit, an L1D model gives random credit and acknowledges each router
-write on the next cycle, and a load checker probes the buffer every cycle.
-Checks:
-
-- no lost store: after the stream stops and the buffer drains, every byte the
-  router wrote equals the last value the SQ wrote to it;
-- per-byte order: the values the router writes to a byte follow the order in
-  which the SQ wrote them (an older value never follows a newer one);
-- L1D contract: a drain write follows a cycle with L1D credit; at most two
-  drains outstanding; a zero write alone; pass-through only when empty;
-- forwarding: a forwarded byte equals the latest value the SQ wrote before
-  the check cycle; a check with no match has every byte of its dword (block
-  for cbo.zero) already written by the router;
-- o_sq_store_pending covers every buffered store.
+its credit, an L1D model gives random credit and returns in-order completions
+with variable latency, and a load checker probes the buffer during the stream.
+The reference gathers only into the open tail and predicts each registered
+drain, including byte masks, last beats, credits and completion ownership.
+It checks the youngest conflicting entry and capture-edge hazards, the full
+serial pass-through tuple and error, and both final byte images. A separate
+test forces a waiting SQ cursor to override gathering and load priority.
 """
 
 import random
-from typing import Any
+from collections import Counter, deque
+from dataclasses import dataclass, field
+from typing import Any, NamedTuple
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 BASE = 0x8000_0000
-SIZE_BYTES = [1, 2, 4, 8]
-MASK64 = (1 << 64) - 1
+
+
+class Write(NamedTuple):
+    """SQ and router write packet in port order."""
+
+    addr: int
+    data: int
+    byte_en: int
+    size: int
+    zero: bool = False
+    sc: bool = False
+    is_mmio: bool = False
+    is_cached: bool = True
+    buffered: bool = False
+    more: bool = False
+    tag: int = 0
+
+    @property
+    def serial(self) -> bool:
+        """Only plain cached writes and cached zero blocks gather."""
+        return self.sc or self.is_mmio or not self.is_cached
+
+    def apply(self, image: dict[int, int]) -> None:
+        """Install the enabled bytes only."""
+        if self.zero:
+            image.update(dict.fromkeys(range(self.addr, self.addr + 64), 0))
+        else:
+            for lane in range(8):
+                if self.byte_en >> lane & 1:
+                    image[(self.addr & ~7) + lane] = self.data >> (8 * lane) & 255
+
+
+@dataclass
+class Entry:
+    """Keep the entire sector available for forwarding until final ack."""
+
+    sector: int
+    zero: bool
+    buffered: bool
+    image: dict[int, int] = field(default_factory=dict)
+    unsent: set[int] = field(default_factory=set)
+    sealed: bool = False
+
+
+class PendingWrite(NamedTuple):
+    """A drain frees its owner on the last beat's ack. Serial writes have no entry."""
+
+    due: int
+    packet: Write
+    owner: Entry | None
+    last: bool
+    error: bool
 
 
 def strobe(size: int, off: int) -> int:
@@ -55,53 +100,111 @@ def strobe(size: int, off: int) -> int:
 
 
 class Model:
-    """Byte histories of the SQ's writes and the router's writes."""
+    """Ordered gather list, pending drain port and load-check pipeline."""
 
     def __init__(self) -> None:
         """Start with empty histories and images."""
-        self.hist: dict[int, list[int]] = {}  # byte addr -> values in SQ write order
-        self.pos: dict[int, int] = {}  # byte addr -> index of the last router write
-        self.mem: dict[int, int] = {}  # router-written image
-        self.latest: dict[int, int] = {}  # SQ-written image
+        self.mem: dict[int, int] = {}
+        self.latest: dict[int, int] = {}
+        self.entries: list[Entry] = []
+        self.launch: tuple[Write, Entry, bool] | None = None
+        self.idle = self.age = 0
+        self.blocked = self.force = False
 
-    def sq_write(self, addr: int, data: int, strb: int, zero: bool) -> None:
-        """Record one SQ write, a zeroed 64-byte block when zero is set."""
-        if zero:
-            base = addr & ~63
-            for i in range(64):
-                self._sq_byte(base + i, 0)
-            return
-        for b in range(8):
-            if strb >> b & 1:
-                self._sq_byte((addr & ~7) + b, (data >> (8 * b)) & 0xFF)
-
-    def _sq_byte(self, a: int, v: int) -> None:
-        self.hist.setdefault(a, []).append(v)
-        self.latest[a] = v
-
-    def router_write(self, addr: int, data: int, strb: int, zero: bool) -> None:
-        """Check one router write against the SQ's byte histories."""
-        if zero:
-            base = addr & ~63
-            for i in range(64):
-                self._router_byte(base + i, 0)
-            return
-        for b in range(8):
-            if strb >> b & 1:
-                self._router_byte((addr & ~7) + b, (data >> (8 * b)) & 0xFF)
-
-    def _router_byte(self, a: int, v: int) -> None:
-        h = self.hist.get(a, [])
-        start = self.pos.get(a, 0)
-        for i in range(start, len(h)):
-            if h[i] == v:
-                self.pos[a] = i
-                self.mem[a] = v
-                return
-        raise AssertionError(
-            f"byte {a:#x}: router wrote {v:#x}, not a value at or after SQ write #{start} "
-            f"(history {h})"
+    def probe(
+        self, addr: int, size: int, absorb: Write | None, stats: Counter[str]
+    ) -> tuple[int, int, int, bool]:
+        """Predict match, can_forward, requested bytes and a registered drain request."""
+        word = addr & ~7
+        mask = strobe(size, addr & 7)
+        current = absorb is not None and (
+            (addr & ~63) == absorb.addr
+            if absorb.zero
+            else (absorb.addr & ~7) == word and bool(mask & absorb.byte_en)
         )
+        if current:
+            stats["overlap"] += 1
+        for e in reversed(self.entries):
+            if not any(word + i in e.image for i in range(8)):
+                continue
+            if e.zero or any(a not in e.image for a in range(addr, addr + (1 << size))):
+                stats["zero_wait" if e.zero else "partial"] += 1
+                return 1, 0, 0, True
+            data = int.from_bytes(
+                bytes(e.image[a] for a in range(addr, addr + (1 << size))), "little"
+            )
+            return 1, int(not current), data, False
+        return int(current), 0, 0, False
+
+    def step(
+        self,
+        absorb: Write | None,
+        ready: bool,
+        blocked: bool,
+        force: bool,
+        writes: deque[PendingWrite],
+        done: PendingWrite | None,
+    ) -> None:
+        """Reserve next cycle's port before merging the incoming write."""
+        self.launch = None
+        head = next((e for e in self.entries if e.unsent), None)
+        urgent = self.force or self.age >= 16
+        tail = self.entries[-1] if self.entries else None
+        gather = (
+            head is not None
+            and head is tail
+            and not urgent
+            and (
+                absorb is not None
+                or (not head.zero and not head.sealed and self.idle < 4)
+            )
+        )
+        yielding = self.blocked and len(self.entries) < 3 and not urgent
+        room = len(writes) - int(done is not None) < 2
+        if (
+            head is not None
+            and not gather
+            and not yielding
+            and ready
+            and room
+            and not (head.zero and writes)
+            and not any(w.packet.zero for w in writes)
+        ):
+            head.sealed = True
+            addr = min(head.unsent)
+            head.unsent.remove(addr)
+            mask = sum(1 << i for i in range(8) if addr + i in head.image)
+            data = sum(head.image.get(addr + i, 0) << (8 * i) for i in range(8))
+            behind = next((e for e in self.entries if e is not head and e.unsent), None)
+            more = not head.zero and (
+                bool(head.unsent) or (behind is not None and not behind.zero)
+            )
+            self.launch = (
+                Write(
+                    addr, data, mask, 3, head.zero, buffered=head.buffered, more=more
+                ),
+                head,
+                not head.unsent,
+            )
+        if absorb:
+            sector = absorb.addr & ~31
+            if (
+                tail is None
+                or tail.sealed
+                or tail.zero
+                or absorb.zero
+                or tail.sector != sector
+                or (tail is head and urgent)
+            ):
+                tail = Entry(sector, absorb.zero, absorb.buffered)
+                self.entries.append(tail)
+            absorb.apply(tail.image)
+            tail.unsent.add(absorb.addr & ~7)
+        if done is not None and done.last:
+            assert self.entries.pop(0) is done.owner
+        self.age = self.age + 1 if head is not None and self.launch is None else 0
+        self.idle = 0 if absorb else self.idle + 1
+        self.blocked, self.force = blocked, force
 
 
 async def reset(dut: Any) -> None:
@@ -119,6 +222,7 @@ async def reset(dut: Any) -> None:
         "i_sq_write_zero",
         "i_sq_write_more",
         "i_sq_write_tag",
+        "i_sq_waits_drain",
         "i_l1d_store_ready",
         "i_l1d_store_pending",
         "i_write_done",
@@ -149,228 +253,300 @@ async def run_stream(
     p_seq: float = 0.0,
     p_pause: float = 0.0,
     seq_sizes: tuple = (0, 0, 1, 2, 3),
+    max_delay: int = 9,
 ) -> dict[str, int]:
     """Drive a random SQ store stream and check the router's writes against the model."""
     rng = random.Random(seed)
-    Clock(dut.i_clk, 10, unit="ns").start()
+    delay_rng = random.Random(seed ^ 0xD0CE)
+    clock = Clock(dut.i_clk, 10, unit="ns")
+    clock.start()
     await reset(dut)
     m = Model()
-    stats = {"fwd": 0, "wait": 0, "none": 0, "drains": 0, "absorbed": 0, "pass": 0}
+    stats: Counter[str] = Counter()
+    traffic = random.Random(seed ^ 0x5CA1)
 
     sq_out = 0  # SQ writes awaiting o_sq_write_done
-    pass_out = 0  # pass-through writes awaiting their done
-    next_write: Any = None  # the write the SQ launches in the next cycle
+    next_write: Write | None = None  # the write the SQ launches in the next cycle
+    waiting_pass = None  # keep the serial store at the cursor until it can launch
     pend_l1d = 0  # cycles of L1D pending left
     prev_ready = 0
-    router_last: list[str] = []  # router writes on the bus last cycle
-    pass_q: list[int] = []  # pass-through done countdowns
-    drains_out = 0
-    check_prev = None  # (addr, size, {byte: (latest, written)}) of last cycle's check
+    writes: deque[PendingWrite] = deque()
+    absorb_done = False
+    check_prev = None
     issued = 0
     cycle = 0
     idle_cycles = 0
     seq_addr = [BASE]
     pause = [0]
 
-    def make_store() -> tuple:
+    def make_store() -> Write:
         kind = rng.random()
+        serial = False
+        sc = mmio = False
         if rng.random() < p_seq:
-            # A sequential stream: the next naturally aligned element.
             size = rng.choice(seq_sizes)
-            a = (seq_addr[0] + (1 << size) - 1) & ~((1 << size) - 1)
-            if a >= BASE + span:
-                a = BASE
-            seq_addr[0] = a + (1 << size)
-            nbytes = 1 << size
-            value = rng.getrandbits(8 * nbytes)
-            data = 0
-            for rep in range(8 // nbytes):
-                data |= value << (8 * nbytes * rep)
-            return (a, data, strobe(size, a & 7), size, False, False)
-        if kind < p_zero:
-            addr = BASE + (rng.randrange(span) & ~63)
-            return (addr, 0, 0xFF, 3, True, False)
-        if kind < p_zero + p_pass:
-            # A pass-through (uncached) store, outside the cached window.
-            size = rng.randrange(4)
+            addr = (seq_addr[0] + (1 << size) - 1) & ~((1 << size) - 1)
+            if addr >= BASE + span:
+                addr = BASE
+            seq_addr[0] = addr + (1 << size)
+        elif kind < p_zero:
+            return Write(BASE + (rng.randrange(span) & ~63), 0, 255, 3, True)
+        else:
+            serial = kind < p_zero + p_pass
+            if serial:
+                sc, mmio = traffic.choice(
+                    ((True, False), (False, True), (False, False))
+                )
+            size = rng.randrange(2 if sc else 0, 4)
             off = rng.randrange(8) & ~((1 << size) - 1)
-            addr = 0x1000 + (rng.randrange(64) & ~7) + off
-            return (addr, rng.getrandbits(64), strobe(size, off), size, False, True)
-        size = rng.randrange(4)
-        off = rng.randrange(8) & ~((1 << size) - 1)
-        addr = BASE + (rng.randrange(span) & ~7) + off
-        nbytes = 1 << size
-        value = rng.getrandbits(8 * nbytes)
-        data = 0
-        for r in range(8 // nbytes):
-            data |= value << (8 * nbytes * r)
-        return (addr, data, strobe(size, off), size, False, False)
+            base = BASE if sc or not serial else (0x40000000 if mmio else 0x1000)
+            addr = base + (rng.randrange(64 if serial else span) & ~7) + off
+        n = 1 << size
+        data = int.from_bytes(
+            rng.getrandbits(8 * n).to_bytes(n, "little") * (8 // n), "little"
+        )
+        return Write(
+            addr,
+            data,
+            strobe(size, addr & 7),
+            size,
+            sc=sc,
+            is_mmio=mmio,
+            is_cached=sc or not serial,
+            buffered=not serial,
+            tag=issued % 32,
+        )
 
     while True:
         await FallingEdge(dut.i_clk)
         cycle += 1
-        # ---- last cycle's check result (registered on the edge) ----
+        fwd = int(dut.o_forward.value)
         if check_prev is not None:
-            fwd = int(dut.o_forward.value)
-            match, canf, fdata = fwd >> 65 & 1, fwd >> 64 & 1, fwd & MASK64
-            caddr, csize, snap = check_prev
-            lmask = strobe(csize, caddr & 7)
-            if match and canf:
+            addr, size, match, can, data = check_prev
+            assert fwd >> 64 == 2 * match + can, (
+                cycle,
+                hex(addr),
+                size,
+                match,
+                can,
+                hex(fwd),
+            )
+            if can:
                 stats["fwd"] += 1
-                for b in range(8):
-                    if lmask >> b & 1:
-                        a = (caddr & ~7) + b
-                        exp = snap[a][0]
-                        got = (fdata >> (8 * b)) & 0xFF
-                        assert exp is not None and got == exp, (
-                            f"cycle {cycle}: forward byte {a:#x} = {got:#x}, expected {exp}"
-                        )
-            elif match:
-                stats["wait"] += 1
+                assert fwd >> (8 * (addr & 7)) & ((1 << (8 << size)) - 1) == data
             else:
-                stats["none"] += 1
-                for a, (latest, written) in snap.items():
-                    assert latest == written, (
-                        f"cycle {cycle}: no match for {caddr:#x} but byte {a:#x} latest "
-                        f"{latest} is not written ({written})"
-                    )
-            check_prev = None
-
-        # ---- this cycle's check: the buffer holds the SQ writes before now ----
+                stats["wait" if match else "none"] += 1
+        else:
+            assert fwd >> 64 == 0
+        check_prev = None
+        sq_write, next_write = next_write, None
+        absorb = sq_write if sq_write and not sq_write.serial else None
+        serial = sq_write if sq_write and sq_write.serial else None
+        probe_wait = False
         do_check = rng.random() < 0.7
+        dut.i_check_capture_valid.value = int(do_check)
         if do_check:
-            csize = rng.randrange(4)
-            coff = rng.randrange(8) & ~((1 << csize) - 1)
-            caddr = BASE + (rng.randrange(span) & ~7) + coff
-            dut.i_check_capture_valid.value = 1
-            dut.i_check_addr.value = caddr
-            dut.i_check_size.value = csize
-            snap = {}
-            for b in range(8):
-                a = (caddr & ~7) + b
-                snap[a] = (m.latest.get(a), m.mem.get(a))
-            check_prev = (caddr, csize, snap)
-        else:
-            dut.i_check_capture_valid.value = 0
+            size = rng.randrange(4)
+            off = rng.randrange(8) & ~((1 << size) - 1)
+            addr = BASE + (rng.randrange(span) & ~7) + off
+            # Keep the coalescing benchmark's uniform load distribution.
+            if max_delay > 1 and absorb and traffic.randrange(4) == 0:
+                addr, size = (
+                    (absorb.addr + 56 if absorb.zero else absorb.addr),
+                    absorb.size,
+                )
+            dut.i_check_addr.value = addr
+            dut.i_check_size.value = size
+            match, can, data, probe_wait = m.probe(addr, size, absorb, stats)
+            if not match:
+                for a in range(addr & ~7, (addr & ~7) + 8):
+                    assert m.latest.get(a) == m.mem.get(a)
+                assert not any(
+                    w.owner and (w.packet.addr ^ addr) < (64 if w.packet.zero else 8)
+                    for w in writes
+                )
+            check_prev = (addr, size, match, can, data)
 
-        # ---- the SQ's write this cycle ----
-        sq_write = next_write
-        next_write = None
-        if sq_write is not None:
-            addr, data, strb, size, zero, uncached = sq_write
-            dut.i_sq_write_en.value = 1
-            dut.i_sq_write_addr.value = addr
-            dut.i_sq_write_data.value = data
-            dut.i_sq_write_byte_en.value = strb
-            dut.i_sq_write_size.value = size
-            dut.i_sq_write_is_cached.value = 0 if uncached else 1
-            dut.i_sq_write_zero.value = 1 if zero else 0
-            m.sq_write(addr, data, strb, zero)
+        dut.i_sq_write_en.value = int(sq_write is not None)
+        if sq_write:
+            for key, val in sq_write._asdict().items():
+                getattr(dut, "i_sq_write_" + key).value = int(val)
             sq_out += 1
-            if uncached:
-                stats["pass"] += 1
-                pass_out += 1
-            else:
-                stats["absorbed"] += 1
-        else:
-            dut.i_sq_write_en.value = 0
-            dut.i_sq_write_zero.value = 0
-
-        # ---- L1D / memory: dones in order ----
-        done = 0
-        for w in router_last:
-            if w == "drain":
-                done += 1
-            else:
-                pass_q.append(rng.randrange(0, 3))
-        router_last = []
-        if pass_q and done == 0:
-            if pass_q[0] == 0:
-                pass_q.pop(0)
-                done = 1
-                pass_out -= 1
-            else:
-                pass_q[0] -= 1
-        assert done <= 1
-        dut.i_write_done.value = done
-        if done and drains_out:
-            drains_out -= 1
-        ready = 1 if rng.random() < p_ready else 0
-        dut.i_l1d_store_ready.value = ready
-        l1dp = 1 if pend_l1d else 0
-        dut.i_l1d_store_pending.value = l1dp
+            stats["pass" if serial else "absorbed"] += 1
+        done = writes[0] if writes and writes[0].due <= cycle else None
+        error = bool(done and done.error)
+        dut.i_write_done.value = int(done is not None)
+        dut.i_write_error.value = int(error)
+        dut.i_sq_waits_drain.value = int(waiting_pass is not None)
+        ready = rng.random() < p_ready
+        dut.i_l1d_store_ready.value = int(ready)
+        l1dp = bool(pend_l1d)
+        dut.i_l1d_store_pending.value = int(l1dp)
         pend_l1d = max(0, pend_l1d - 1)
-        dut.i_lq_launch_blocked.value = 1 if rng.random() < p_blocked else 0
+        blocked = rng.random() < p_blocked
+        dut.i_lq_launch_blocked.value = int(blocked)
         await Timer(1, unit="ns")
 
-        # ---- combinational outputs this cycle ----
-        en = int(dut.o_write_en.value)
-        drain = int(dut.o_drain_write.value)
-        empty = int(dut.o_empty.value)
-        pending = int(dut.o_sq_store_pending.value)
-        assert pending == int(l1dp or not empty), (
-            f"cycle {cycle}: pending does not cover"
+        empty = not m.entries
+        pending = l1dp or not empty
+        credit = len(m.entries) + int(absorb is not None) < 4
+        assert int(dut.o_count.value) == len(m.entries), cycle
+        assert int(dut.o_empty.value) == empty
+        assert int(dut.o_sq_store_pending.value) == pending
+        assert int(dut.o_sq_store_ready.value) == credit
+        assert int(dut.o_sq_write_done.value) == (
+            absorb_done or bool(done and done.owner is None)
         )
-        if en:
-            waddr = int(dut.o_write_addr.value)
-            wdata = int(dut.o_write_data.value)
-            wstrb = int(dut.o_write_byte_en.value)
-            wzero = int(dut.o_write_zero.value)
-            if drain:
-                assert prev_ready, f"cycle {cycle}: drain write without L1D credit"
-                assert int(dut.o_write_is_cached.value) == 1
-                drains_out += 1
-                assert drains_out <= 2, f"cycle {cycle}: three drains outstanding"
-                if wzero:
-                    assert drains_out == 1, f"cycle {cycle}: zero write beside another"
-                stats["drains"] += 1
-                pend_l1d = max(pend_l1d, rng.randrange(1, 6))
-            else:
-                assert sq_write is not None and sq_write[5], (
-                    f"cycle {cycle}: router write is neither a drain nor a pass-through"
-                )
-            m.router_write(waddr, wdata, wstrb, bool(wzero))
-            router_last.append("drain" if drain else "pass")
-        prev_ready = ready
-        if int(dut.o_sq_write_done.value):
+        assert int(dut.o_sq_write_error.value) == error
+        if absorb_done or (done and done.owner is None):
             assert sq_out > 0
             sq_out -= 1
+        absorb_done = absorb is not None
+        assert int(dut.o_drain_write.value) == (m.launch is not None)
+        assert int(dut.o_write_en.value) == bool(m.launch or serial)
+        owner = None
+        last = False
+        expected = serial
+        if m.launch:
+            assert prev_ready and not serial and len(writes) < 2
+            expected, owner, last = m.launch
+            assert int(dut.o_next_same.value) == (not last)
+            if writes:
+                assert writes[0].owner and not (expected.zero or writes[0].packet.zero)
+                stats["two"] += 1
+            stats["drains"] += 1
+            pend_l1d = max(pend_l1d, rng.randrange(1, 6))
+        elif serial:
+            assert empty and not writes
+            stats["sc" if serial.sc else "mmio" if serial.is_mmio else "uncached"] += 1
+        if expected:
+            actual = Write(
+                *(int(getattr(dut, "o_write_" + k).value) for k in Write._fields)
+            )
+            active = sum(255 << (8 * i) for i in range(8) if expected.byte_en >> i & 1)
+            if owner:
+                actual = actual._replace(data=actual.data & active)
+            assert actual == expected, (cycle, actual, expected)
+            fail = bool(serial and not serial.sc and traffic.randrange(4) == 0)
+            stats["errors"] += int(fail)
+            due = cycle + delay_rng.randint(1, max_delay)
+            writes.append(PendingWrite(due, actual, owner, last, fail))
+            if not fail:
+                actual.apply(m.mem)
+        if absorb or (serial and not writes[-1].error):
+            assert sq_write
+            sq_write.apply(m.latest)
+        m.step(
+            absorb, ready, blocked, probe_wait or waiting_pass is not None, writes, done
+        )
+        if done:
+            writes.popleft()
+        prev_ready = int(ready)
 
         # ---- the SQ's launch decision for the next cycle ----
-        credit = int(dut.o_sq_store_ready.value)
         if pause[0]:
             pause[0] -= 1
         elif rng.random() < p_pause:
             pause[0] = rng.randrange(5, 40)
-        if issued < n_stores and not pause[0] and rng.random() < p_store:
+        if (
+            waiting_pass is None
+            and issued < n_stores
+            and not pause[0]
+            and rng.random() < p_store
+        ):
             st = make_store()
-            if st[5]:
-                # Pass-through: only with the SQ pipeline and the stores drained.
-                if sq_out == 0 and sq_write is None and not pending:
-                    next_write = st
-                    issued += 1
-            elif credit and pass_out == 0:
+            if st.serial:
+                waiting_pass = st
+            elif credit and (not writes or writes[0].owner is not None):
                 next_write = st
                 issued += 1
+        if waiting_pass and sq_out == 0 and sq_write is None and not pending:
+            next_write = waiting_pass
+            waiting_pass = None
+            issued += 1
 
         if (
             issued >= n_stores
             and empty
             and sq_out == 0
             and next_write is None
-            and not drains_out
+            and not writes
         ):
             idle_cycles += 1
             if idle_cycles > 4:
                 break
         assert cycle < 200 * n_stores + 2000, "buffer did not drain"
 
+    clock.stop()
+    assert m.mem == m.latest and not m.launch
     for a, v in m.latest.items():
         assert m.mem.get(a) == v, (
             f"lost store: byte {a:#x} latest {v:#x}, memory {m.mem.get(a)}"
         )
     dut._log.info(f"store_wbuf seed {seed}: {stats}")
     return stats
+
+
+@cocotb.test()
+async def test_waiting_cursor_and_late_done(dut: Any) -> None:
+    """Force an open sector to drain, fill both credits and delay its last done."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    await reset(dut)
+    dut.i_l1d_store_ready.value = 1
+    dut.i_lq_launch_blocked.value = 1
+    dut.i_sq_write_is_cached.value = 1
+    dut.i_sq_write_size.value = 3
+    dut.i_sq_write_byte_en.value = 0xFF
+    data = 0x1122_3344_5566_7788
+    for beat in range(3):
+        dut.i_sq_write_en.value = 1
+        dut.i_sq_write_addr.value = BASE + 8 * beat
+        dut.i_sq_write_data.value = data + beat
+        await FallingEdge(dut.i_clk)
+        assert dut.o_sq_write_done.value and not dut.o_write_en.value
+        assert int(dut.o_count.value) == 1
+
+    # A single open entry is below the pressure threshold. Only the waiting
+    # cursor can override both the gather window and the blocked load here.
+    dut.i_sq_write_en.value = 0
+    dut.i_sq_waits_drain.value = 1
+    dut.i_check_capture_valid.value = 1
+    dut.i_check_addr.value = BASE
+    dut.i_check_size.value = 3
+    await FallingEdge(dut.i_clk)
+    assert not dut.o_write_en.value
+
+    async def tick(*, done: bool = False, launch: int | None = None) -> None:
+        """Check each registered launch and the oldest dword's lifetime."""
+        dut.i_write_done.value = int(done)
+        await Timer(1, unit="ns")
+        assert not dut.o_sq_write_done.value
+        assert int(dut.o_count.value) == 1 and dut.o_sq_store_pending.value
+        await FallingEdge(dut.i_clk)
+        assert bool(dut.o_write_en.value) == (launch is not None)
+        assert bool(dut.o_drain_write.value) == (launch is not None)
+        if launch is not None:
+            assert int(dut.o_write_addr.value) == BASE + 8 * launch
+            assert int(dut.o_write_data.value) == data + launch
+            assert int(dut.o_write_byte_en.value) == 0xFF
+        assert int(dut.o_forward.value) == (3 << 64) | data
+
+    await tick(launch=0)
+    await tick(launch=1)
+    for _ in range(5):
+        await tick()
+    # The first done makes room for the third decision on that very edge.
+    await tick(done=True, launch=2)
+    await tick()
+    await tick(done=True)
+    for _ in range(12):
+        await tick()
+    await tick(done=True)
+    assert dut.o_empty.value and not dut.o_sq_store_pending.value
+    dut.i_write_done.value = 0
+    await FallingEdge(dut.i_clk)
+    assert int(dut.o_forward.value) >> 64 == 0
+    assert not dut.o_sq_write_done.value and not dut.o_write_en.value
 
 
 @cocotb.test()
@@ -388,22 +564,48 @@ async def test_wide_mixed(dut: Any) -> None:
 
 @cocotb.test()
 async def test_sequential_streams(dut: Any) -> None:
-    """Streams: a dword drains once however many stores wrote it."""
-    s = await run_stream(dut, 3, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=0.95)
+    """Measure coalescing at the L1D's normal next-cycle write latency."""
+    # Delayed completions can fill the buffer and stall absorption past the
+    # gather window. Keep the original latency for these ratio thresholds.
+    s = await run_stream(
+        dut, 3, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=0.95, max_delay=1
+    )
     assert s["drains"] * 10 < s["absorbed"] * 7, s
     s = await run_stream(
-        dut, 5, 4000, 4096, 0.9, 0.5, 0.4, 0.0, 0.0, p_seq=1.0, seq_sizes=(0,)
+        dut,
+        5,
+        4000,
+        4096,
+        0.9,
+        0.5,
+        0.4,
+        0.0,
+        0.0,
+        p_seq=1.0,
+        seq_sizes=(0,),
+        max_delay=1,
     )
     assert s["drains"] * 5 < s["absorbed"], s
 
 
 @cocotb.test()
 async def test_pass_through(dut: Any) -> None:
-    """Pauses let the buffer drain, so uncached stores pass through between bursts."""
+    """Exercise delayed SC, uncached and device stores after drain."""
     s = await run_stream(
         dut, 4, 3000, 512, 0.8, 0.6, 0.3, 0.02, 0.2, p_seq=0.5, p_pause=0.05
     )
     assert s["pass"] > 10, s
+    for name in (
+        "mmio",
+        "uncached",
+        "sc",
+        "errors",
+        "two",
+        "zero_wait",
+        "partial",
+        "overlap",
+    ):
+        assert s[name], s
 
 
 @cocotb.test()
