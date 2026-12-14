@@ -34,9 +34,10 @@ default. The native C++ harness can run several processes sharing one model:
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --rtl \
         --simulator native --rtl-jobs 2 --vlen 128 --class float --shard 1/20
 
-The pytest entry points run a small Spike sample, which guards the generator
-and this wiring. The simulation entry points are skipped unless
-FROST_RVV_TESTS_RTL=1 is set.
+The pytest entry points run a small Spike sample and check the integer
+corner selection and Spike comparisons (pytest -k integer_corner). Dispatch
+integer_corners to run those separate boundary programs on RTL. The pytest
+simulation entry points are skipped unless FROST_RVV_TESTS_RTL=1 is set.
 """
 
 import argparse
@@ -925,6 +926,170 @@ class TestHelpers:
             parse_shard("0/4")
         with pytest.raises(argparse.ArgumentTypeError):
             parse_shard("5/4")
+
+
+SIGNED_CLIPS = {
+    f"vnclip_{operand}_{geometry}"
+    for operand in ("wi", "wv", "wx")
+    for geometry in ("wide", "fractional")
+}
+
+
+def test_integer_corner_dispatch(tmp_path: Path) -> None:
+    """Exercise the dispatch selector and audit every (VLEN, stem) exactly once."""
+    import yaml  # type: ignore[import-untyped]
+
+    from ci_matrix import WORKFLOW
+    import test_rvv_ci
+
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    option = workflow[True]["workflow_dispatch"]["inputs"]["integer_corners"]
+    assert option["type"] == "boolean" and option["default"] is False
+    test_rvv_ci.test_ci_job_scope(
+        tmp_path,
+        "workflow_dispatch",
+        {"integer_corners": True},
+        (),
+        test_rvv_ci.VECTOR_JOBS,
+    )
+    jobs = workflow["jobs"]
+    select = next(s for s in jobs["build-docker"]["steps"] if s.get("id") == "rvv")
+    assert select["env"]["INTEGER_CORNERS"] == "${{ inputs.integer_corners }}"
+    output = tmp_path / "matrix"
+    subprocess.run(
+        ["bash", "-eu", "-c", select["run"]],
+        env={
+            **os.environ,
+            "INTEGER_CORNERS": "true",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_NUMBER": "1",
+            "CAMPAIGN": "rotation",
+            "SLICE": "",
+            "GITHUB_OUTPUT": str(output),
+        },
+        cwd=REPO_ROOT,
+        check=True,
+    )
+    key, data = output.read_text().split("=", 1)
+    assert key == "matrix"
+    rows = json.loads(data)["include"]
+    assert all(
+        r["mode"] == "slice" and r["part"] == "signed-clip" and r["tests"] for r in rows
+    )
+    assert all(0 < r["step_minutes"] < r["job_minutes"] <= 140 for r in rows)
+    selected = [(r["vlen"], name) for r in rows for name in r["tests"].split()]
+
+    def check_union(actual: list[tuple[int, str]]) -> None:
+        expected = Counter(
+            (width, name) for width in (128, 256, 512) for name in SIGNED_CLIPS
+        )
+        assert Counter(actual) == expected, "missing or repeated integer corner"
+
+    check_union(selected)
+    for broken in (selected[1:], selected + selected[:1]):
+        with pytest.raises(AssertionError, match="missing or repeated integer corner"):
+            check_union(broken)
+    job = jobs["test-rvv"]
+    assert job["env"]["CORNER_TESTS"] == "${{ matrix.tests }}"
+    checkout = "sw/apps/riscv_tests/riscv-tests"
+    assert any(
+        f"git submodule update --init --recursive {checkout}"
+        in " ".join(s.get("run", "").replace("\\\n", "").split())
+        or (
+            s.get("uses") == "./.github/actions/submodules"
+            and checkout in s["with"].get("recursive", "").split()
+        )
+        for s in job["steps"]
+    )
+    run = next(s["run"] for s in job["steps"] if s.get("id") == "programs")
+    assert 'if [[ -n "${CORNER_TESTS:-}" ]]' in run
+    assert 'FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=$VLEN"' in run
+    assert "FROST_COCOTB_MEM_CONFIG=ddr" in run
+    assert run.index("make -C tests clean") < run.index(
+        'python3 tests/test_vector_integer_corners.py --rtl --vlen "$VLEN"'
+    )
+    assert '--test "${names[@]}"' in run and "--resume --negative-control" in run
+    assert DEFAULT_RTL_MAX_CYCLES == "20000000"
+
+
+def test_integer_corner_filter() -> None:
+    """The complete corpus remains available and the filter accepts only exact stems."""
+    import test_vector_integer_corners as corners
+
+    assert len(corners.programs()) == 80
+    assert set(corners.programs(sorted(SIGNED_CLIPS))) == SIGNED_CLIPS
+    with pytest.raises(ValueError, match="unknown"):
+        corners.programs(["vnclip_wi"])
+    with pytest.raises(ValueError, match="duplicate"):
+        corners.programs(["vnclip_wi_wide"] * 2)
+
+
+@needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+@pytest.mark.parametrize("name", sorted(SIGNED_CLIPS))
+def test_integer_corner_signed_clip(tmp_path: Path, vlen: int, name: str) -> None:
+    """Check all 96 Spike results against the signed limits and rounding ties."""
+    import test_vector_integer_corners as corners
+
+    assert corners.prepare(tmp_path, vlen, [name]) == [name]
+    (path,) = (tmp_path / "stage2").glob("*.S")
+    assert path.stem == name
+    (row,) = json.loads((tmp_path / "manifest.json").read_text())
+    fractional = name.endswith("_fractional")
+    sew = 8 if fractional else 32
+    size = sew // 8
+    lanes = vlen // (64 if fractional else sew)
+    assert row["form"] == name.rsplit("_", 1)[0].replace("_", ".")
+    assert (row["sew"], row["source_eew"]) == (sew, 2 * sew)
+    assert row["vlen"] == vlen and f"_zvl{vlen}b_" in row["spike_isa"]
+    text = path.read_text()
+    assert text.count(f"vl{1 if fractional else 2}re8.v v8, (a0)") == 96
+    cases = text.split("vs1r.v v24, (a0)\n")[1:]
+    assert len(cases) == row["cases"] == 96
+
+    # The second pair shifts the minimum by 63 in .wv/.wx at e32.
+    # The five-bit immediate instead shifts by 31 and still saturates.
+    minimum = -(1 << (sew - 1))
+    maximum = -minimum - 1
+    for mode in range(4):
+        up = mode in (0, 1)  # RNU and RNE round 1.5 to 2.
+        # (signed lane, vxsat) in operand-pair order. The last two
+        # pairs distinguish rounding into saturation from clipping.
+        expected = [
+            (minimum, 1),
+            (minimum, 1) if name == "vnclip_wi_wide" else (-1, 0),
+            (-1, 0),
+            (0 if up else -1, 0),
+            (2 if up else 1, 0),
+            (int(mode in (0, 3)), 0),
+            (0, 0),
+            ((maximum >> 1) + int(up), 0),
+            (0, 0),
+            (minimum, 1),
+            (maximum, int(up)),
+            (maximum, 1),
+        ]
+        for masked in (False, True):
+            for pair, (lane, sat) in enumerate(expected):
+                index = mode * 24 + int(masked) * 12 + pair
+                case = cases[index]
+                # Tail and odd masked lanes must retain the preloaded bytes.
+                dest = bytearray([0xA5] * (vlen // 8))
+                for i in range(0, lanes, 2 if masked else 1):
+                    dest[i * size : (i + 1) * size] = lane.to_bytes(
+                        size, "little", signed=True
+                    )
+                words = re.findall(r"t0, (0x[0-9a-f]+), ld t0,", case)
+                actual = b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+                assert actual == dest, f"v24 case {index}"
+                assert f"t0, {sat:#x}, csrr t0, vxsat)" in case, f"vxsat case {index}"
+    result = run_on_spike(tmp_path, name, vlen)
+    assert result.passed, result.message
+    # Dropping either comparison must fail before the program can reach RTL.
+    for check in ("ld t0, 0(a0)", "csrr t0, vxsat"):
+        path.write_text(text.replace(check, "nop", 1))
+        with pytest.raises(ValueError, match="incomplete Spike checks"):
+            corners.check_signed_clips(path, row["form"], fractional, vlen)
 
 
 @needs_suite

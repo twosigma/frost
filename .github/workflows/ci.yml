@@ -28,6 +28,8 @@ on:
   # A manual run can collect toggles, replay a vector slice, run the complete
   # vector campaign or run regular CI with optional fresh proofs.
   workflow_dispatch:
+    # The integer corner option runs just the Spike comparisons with a
+    # fresh Verilator build for each width.
     inputs:
       reprove:
         description: Reprove formal and synthesis targets in regular CI
@@ -35,6 +37,10 @@ on:
         default: false
       toggle_coverage:
         description: Run only the toggle coverage shards, the image build and the coverage report
+        type: boolean
+        default: false
+      integer_corners:
+        description: Run only the Spike integer corner shards at VLEN 128, 256 and 512
         type: boolean
         default: false
       slice:
@@ -60,9 +66,9 @@ permissions:
 # request keeps one run: adding run-ci again cancels the run an earlier
 # labelling started. The ASIC flow in asic.yml follows the same rule. Adding a
 # label other than run-ci starts a run in a group of its own, so it does not
-# cancel the pull request's run. Each manual vector replay or complete
-# campaign has its own group so it can finish alongside a main run. Toggle
-# coverage runs have a separate group per ref.
+# cancel the pull request's run. Each manual vector replay, integer corner run
+# or complete campaign has its own group so it can finish alongside a main
+# run. Toggle coverage runs have a separate group per ref.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
@@ -70,7 +76,7 @@ concurrency:
     github.event.label.name != 'run-ci' && '-label' || '' }}${{
     github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && '-toggle' || '' }}${{
     github.event_name == 'workflow_dispatch' && !inputs.toggle_coverage &&
-    (inputs.campaign == 'complete' || inputs.slice != '')
+    (inputs.campaign == 'complete' || inputs.slice != '' || inputs.integer_corners)
     && format('-rvv-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -95,7 +101,8 @@ jobs:
     name: Select jobs
     if: >-
       ${{ github.event_name != 'workflow_dispatch' ||
-      (!inputs.toggle_coverage && inputs.campaign != 'complete' && inputs.slice == '') }}
+      (!inputs.toggle_coverage && !inputs.integer_corners &&
+      inputs.campaign != 'complete' && inputs.slice == '') }}
     runs-on: ubuntu-26.04
     outputs:
       full: ${{ steps.select.outputs.full }}
@@ -216,6 +223,7 @@ jobs:
         if: ${{ !inputs.toggle_coverage }}
         env:
           CAMPAIGN: ${{ inputs.campaign || 'rotation' }}
+          INTEGER_CORNERS: ${{ inputs.integer_corners }}
           SLICE: ${{ inputs.slice }}
           MAIN_RUN: ${{ needs.gate.outputs.main_run }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -227,9 +235,17 @@ jobs:
             push) slices=$SLICES_PER_MAIN_RUN ;;
             pull_request) number=$PR_NUMBER ;;
           esac
-          matrix=$(python3 tests/rvv_ci.py matrix \
-            --run-number "$number" --slices-per-run "$slices" \
-            --campaign "$CAMPAIGN" --slice "$SLICE")
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "${INTEGER_CORNERS:-}" == true ]]; then
+            if [[ "$CAMPAIGN" != rotation || -n "$SLICE" ]]; then
+              echo "Choose integer corners, a slice or the complete campaign." >&2
+              exit 1
+            fi
+            matrix=$(python3 tests/test_vector_integer_corners.py --ci-matrix)
+          else
+            matrix=$(python3 tests/rvv_ci.py matrix \
+              --run-number "$number" --slices-per-run "$slices" \
+              --campaign "$CAMPAIGN" --slice "$SLICE")
+          fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
@@ -2431,6 +2447,7 @@ jobs:
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
       FROST_DDR_MODEL_SEED: rvv-${{ github.run_id }}
+      CORNER_TESTS: ${{ matrix.tests }}
       NUMBER_OF_CPU_CORES: "4"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -2465,6 +2482,45 @@ jobs:
           PART: ${{ matrix.part }}
         run: |
           test -f .ci-sim-models/selection.json
+          if [[ -n "${CORNER_TESTS:-}" ]]; then
+            set -o pipefail
+            test "$MODE" = slice
+            export FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=$VLEN"
+            export FROST_COCOTB_MEM_CONFIG=ddr
+            read -r -a names <<< "$CORNER_TESTS"
+            work=".pytest_cache/vector_corners/v$VLEN-$PART"
+            mkdir -p "$work" rvv-results
+            printf '%s\n' "${names[@]}" > rvv-results/selected.txt
+            frost=(./scripts/frost.py --image frost-dev:latest run)
+            "${frost[@]}" make -C tests clean
+            corners=(python3 tests/test_vector_integer_corners.py --rtl --vlen "$VLEN"
+                     --work-dir "$work" --test "${names[@]}")
+            "${frost[@]}" "${corners[@]}" | tee rvv-results/shard.log
+            jq -e --argjson width "$VLEN" --arg names "$CORNER_TESTS" '
+              map(.name) == ($names | split(" ")) and length > 0 and
+              all(.[]; .vlen == $width and .status == "PASS" and .cycles > 0)
+            ' "$work/results.json"
+            "${frost[@]}" "${corners[@]}" --resume --negative-control | tee -a rvv-results/shard.log
+            test -s "$work/negative.xml"
+            grep -Fq "Negative control detected the corrupted expectation in ${names[0]} check " rvv-results/shard.log
+            jq -c '.[]' "$work/results.json" > rvv-results/results.jsonl
+            jq -n --arg args "$FROST_VERILATOR_EXTRA_ARGS" --arg seed "$FROST_DDR_MODEL_SEED" \
+              '{simulator:"verilator", args:$args, ddr_seed:$seed}' > rvv-results/simulator.json
+            jq -r '.[] | "- \(.name) at VLEN \(.vlen) passed in \(.wall_seconds)s"' \
+              "$work/results.json" > rvv-results/summary.md
+            echo "- Detected the flipped Spike expectation in ${names[0]}" >> rvv-results/summary.md
+            # Bind the same five files as a numbered slice. Keep build
+            # products out of the archive and include the per-run evidence.
+            cat "$work"/manifest.json "$work"/*.log "$work"/*.xml >> rvv-results/shard.log
+            (
+              cd rvv-results
+              sha256sum selected.txt results.jsonl simulator.json shard.log summary.md |
+                jq -Rn --argjson vlen "$VLEN" --arg mode "$MODE" --arg part "$PART" '
+                  {$vlen, $mode, $part, files: ([inputs | split("  ") | {(.[1]): .[0]}] | add)}
+                ' > manifest.json
+            )
+            exit 0
+          fi
           args=()
           if jq -e '.shared | length > 0' .ci-sim-models/selection.json >/dev/null; then
             args+=(--prebuilt-sim ".ci-sim-models/rvv-$VLEN/frost-native")
