@@ -7618,7 +7618,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GROB_SHARED_LINK_BANK=1",
         ),
     ),
-    # Directed machine-mode trap/interrupt tests on the cpu_tb harness, which
+    # Directed M/S-mode trap and interrupt tests on the cpu_tb harness, which
     # feeds one instruction per ready cycle into the cpu_ooo core. Pytest
     # collects this entry so CI notices when the cpu_tb harness breaks.
     # Filter to a single function with --testcase when running by hand.

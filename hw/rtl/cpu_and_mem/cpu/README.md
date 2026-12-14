@@ -956,13 +956,16 @@ bits. The Sscofpmf local counter-overflow interrupt (13) has the lowest
 default priority in both; `mvip` bit 13 reads zero because `mvien` bit 13
 does. Interrupt takes recheck the selected source's current pending bit,
 local enable and delegation, so a `mip` or `sip` clear already in the CSR
-commit path cancels a stale registered request. A registered post-CSR window
-also refreshes interrupt cause and vector selection before a take, so a write
-enabling a higher-priority source cannot enter under the old priority. The
-window retains the interrupt's commit hold, including when committed stores
-are already drained. It does not stall ordinary CSR retirement, exceptions,
-debug entry or xRET. The ROB samples
-indirect-access legality at allocation. Serialized
+commit path cancels a stale registered request. After CSR commit the trap unit
+waits one cycle to refresh the interrupt cause and vector before taking an
+M or S interrupt. A write to `mireg` or `sireg`, or a claim through `mtopei`
+or `stopei`, extends this window by one cycle because the IMSIC registers
+its line from the updated file. This lets a newly enabled external interrupt
+outrank an already armed timer at the same level. The window retains the
+interrupt's commit hold even when committed stores have drained. It does
+not stall ordinary CSR retirement, exceptions, debug entry or xRET.
+
+The ROB samples indirect-access legality at allocation. Serialized
 select writes prevent a younger access from using stale legality. The files
 report `*topei` and their lines from their registers a cycle late. CSR commits
 never come in consecutive cycles, which a simulation assertion checks, so
