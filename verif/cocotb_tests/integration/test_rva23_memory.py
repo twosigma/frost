@@ -456,6 +456,7 @@ def remapped_amo(
 @cocotb.test()
 async def ziccamoa(dut: Any) -> None:
     """Score W and D AMOs racing DMA at both ends after ordered Sv39 remaps."""
+    writer_orders: set[tuple[str, int, int, bool]] = set()
     for op, width, pa, order in ref.AMO_CASES:
         s = Machine(dut)
         sector, lane = pa & -32, pa % 32
@@ -469,6 +470,7 @@ async def ziccamoa(dut: Any) -> None:
         cache = s.cache
         reads = []
         writes = []
+        completions = []
         mask = (1 << (8 * width)) - 1
 
         def amo_read() -> bool:
@@ -484,14 +486,28 @@ async def ziccamoa(dut: Any) -> None:
                 assert int(cache.i_write_mask.value) == ((1 << width) - 1) << (pa % 8)
                 data = int(cache.i_write_data.value) >> (8 * (pa % 8))
                 writes.append((s.cycle, data & mask))
+            if int(cache.l1d.atomic_done_q.value):
+                # Check the merged sector on completion even when DMA will
+                # overwrite the AMO before either checking load can read it.
+                assert int(cache.o_write_done.value)
+                image = int(cache.l1d.image_q.value).to_bytes(32, "little")
+                completions.append((s.cycle, image))
 
         s.watch = watch
         await s.start(body)
         await s.wait_for(amo_read)
-        # Race the read request, then give the AMO a head start. The
-        # scoreboard accepts either serial order on each individual race.
-        for _ in range(5 if order & 2 else 0):
+        # Race either the request or its tagged response. In the latter
+        # case the AMO owns the sector but has yet to supply the new value.
+        if order & 2:
+            ident = int(cache.i_read_id.value)
             await s.step()
+            await s.wait_for(
+                lambda: (
+                    bool(cache.o_read_valid.value)
+                    and int(cache.o_read_id.value) == ident
+                )
+            )
+            assert int(cache.o_atomic_live.value)
         dma_read = None
         if order & 1:
             await s.dma(
@@ -511,8 +527,13 @@ async def ziccamoa(dut: Any) -> None:
         await s.finish()
         s.watch = None
         [(write_cycle, installed)] = writes
+        [(done_cycle, merged)] = completions
         [accepted] = s.dma_accepts
-        assert len(reads) == 1 and reads[0] <= accepted < write_cycle
+        assert len(reads) == 1 and reads[0] <= accepted < write_cycle < done_cycle
+        assert (
+            merged
+            == seed[:lane] + installed.to_bytes(width, "little") + seed[lane + width :]
+        )
         prior_value = int.from_bytes(ref.COLD[:width], "little")
         assert s.result(warm_pc, 13) == ref.extend(prior_value, width)
         assert s.result(warm_pc + 4, 14) == ref.extend(initial, width)
@@ -520,6 +541,8 @@ async def ziccamoa(dut: Any) -> None:
         data = await s.readback(sector, 32)
         final = int.from_bytes(data[lane : lane + width], "little")
         ref.check_amo(op, width, initial, old, installed, final, dma_read)
+        if dma_read is None:
+            writer_orders.add((op, width, pa, old == ref.extend(initial, width)))
         seed[lane : lane + width] = final.to_bytes(width, "little")
         assert data == seed
         prior_frame = await s.readback(previous & -32, 32)
@@ -538,3 +561,12 @@ async def ziccamoa(dut: Any) -> None:
             installed,
             final,
         )
+
+    # Either serial order is legal on a given race. Require the pair of
+    # writer phases to exercise both orders for each operation and address.
+    expected = {
+        (op, width, pa, amo_first)
+        for op, width, pa, _ in ref.AMO_CASES
+        for amo_first in (False, True)
+    }
+    assert writer_orders == expected, expected - writer_orders

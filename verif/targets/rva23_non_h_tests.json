@@ -140,7 +140,7 @@
       },
       "Ziccamoa": {
         "scenarios": 144,
-        "expect": "Nine W/D AMOs in all four aq/rl combinations at both aperture ends. Check retirement, the installed value and both Sv39 aliases after a leaf remap against the possible serial orders with a competing coherent DMA read or write."
+        "expect": "Nine W/D AMOs in all four aq/rl combinations at both aperture ends. Race DMA with the AMO request and its tagged read response. Check retirement, the completed sector and both Sv39 aliases after a leaf remap. Require both writer orders per operation, width and address."
       },
       "Za64rs": {
         "scenarios": 12,
