@@ -4987,8 +4987,7 @@ async def waiting_miss_continuous_alias_holds(dut: Any) -> None:
             assert x_resp_offset is not None and x_resp_offset < 512 + 512
 
 
-# A waiting AMO sets amo_waiting one cycle before drain_q, so an already-missed load acquires.
-@cocotb.test(skip=_STREAM_ENDPOINTS < 2, expect_error=ReadOrderError)
+@cocotb.test(skip=_STREAM_ENDPOINTS < 2)
 async def amo_waiting_before_load_acquire(dut: Any) -> None:
     """Sweep ReadAMO allocation across an ordinary load's LookupWait miss decision."""
     if _STREAM_ENDPOINTS < 2:
@@ -4996,7 +4995,6 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
     a_addr = 0x80000000
     b_addr = 0x80000100
     new_b_val = 0xFEDCBA9876543210
-    late_drain_capture: str | None = None
 
     for amo_delay in (2, 3, 4):
         b = ReadOrder(dut)
@@ -5159,31 +5157,108 @@ async def amo_waiting_before_load_acquire(dut: Any) -> None:
             {hex(k): v for k, v in u_done_cycle.items()},
         )
 
-        if amo_delay == 2:
-            assert decision_state == (1, 1, 1)
-            assert acquire_state is not None
-            assert acquire_state[0] > u_done_cycle[b_addr] and acquire_state[3] == 0
-            assert first_req[0] == 3 and first_ep == 0
-            assert second_req[0] == 0 and second_ep != 0
-        elif amo_delay == 3:
-            assert decision_state == (1, 0, 0)
-            assert acquire_state is not None
-            _, acq_ep, acq_amo, acq_drain, acq_blk = acquire_state
-            assert first_req[0] == 0 and first_ep != 0
-            assert second_req[0] == 3 and second_ep == 0
-            if acq_drain and acq_blk and acq_ep != 1:
-                late_drain_capture = (
-                    f"delay=3 (t-1) captured ep_mask={acq_ep:#x} under "
-                    f"amo_waiting={acq_amo} drain_q={acq_drain} load_block={acq_blk} "
-                    f"with GetS(A) before Atomic(B)"
-                )
+        assert acquire_state is not None
+        assert sorted((first_req[0], second_req[0])) == [0, 3]
+        assert (first_ep == 0) == (first_req[0] == 3)
+        assert (second_ep == 0) == (second_req[0] == 3)
+        if first_req[0] == 0:
+            # A miss committed before the registered block takes effect
+            # may finish. No further demand may enter behind it.
+            assert not decision_state[2]
+            assert acquire_state[0] == t_decision + 1
+            assert u_done_cycle[a_addr] < u_done_cycle[b_addr]
         else:
-            assert decision_state == (0, 0, 0)
-            assert acquire_state is not None and acquire_state[3] == 0
-            assert first_req[0] == 0 and second_req[0] == 3
+            assert acquire_state[0] > u_done_cycle[b_addr] and not acquire_state[3]
+        if amo_delay == 2:
+            assert decision_state == (1, 1, 1) and first_req[0] == 3
+        elif amo_delay == 3:
+            assert decision_state[0] == 1
+        else:
+            assert decision_state == (0, 0, 0) and first_req[0] == 0
 
-    if late_drain_capture is not None:
-        raise ReadOrderError(late_drain_capture)
+
+@cocotb.test(skip=_STREAM_ENDPOINTS < 2)
+async def sc_at_load_miss_decision(dut: Any) -> None:
+    """Present SC at an ordinary miss decision and check ordering and both values."""
+    if _STREAM_ENDPOINTS < 2:
+        pytest.skip("requires multiple endpoints")
+    base = 0x80000000
+    new = 0xFEDCBA9876543210
+    # The raw port also admits an overlapping read. In the hart the older
+    # SC's SQ entry holds that load until the SC resolves.
+    for offset in (0, 8, 32, 256):
+        b = ReadOrder(dut)
+        await b.reset()
+        await b.set(
+            i_read_ready=1,
+            i_w_ready=1,
+            i_reservation_valid=1,
+            i_reservation_addr=base,
+            i_reservation_size=3,
+        )
+        address = base + offset
+        for addr in {base, address & ~31}:
+            row = sum(b.word(addr + 8 * d) << (64 * d) for d in range(4))
+            b.write(addr, row, 0xFFFFFFFF)
+            b.write(addr, row, 0xFFFFFFFF, home=True)
+        old = b.image(address, 8)
+        await b.issue(0, address)
+        await b.until(lambda: b.get("read_miss"), limit=32)
+        assert b.get("selected_read_q") == 0
+        await b.set(i_sc_valid=1, i_sc_address=base, i_sc_size=3, i_sc_tag=7)
+        decision = b.cycles
+        assert not b.get("load_block") and not b.get("o_sc_ready")
+        await b.tick()
+        assert b.get("drain_q") and b.get("load_block")
+        capture = b.get("ep_accept")
+        await b.wait("o_sc_ready")
+        await b.tick()
+        await b.set(i_sc_valid=0)
+
+        await b.requests_at_least(1)
+        if capture:
+            assert capture.bit_count() == 1 and not capture & 1
+            ep, req = b.requests[0]
+            assert capture == 1 << ep and req[0] == 0 and req[2] == address & ~31
+            await b.send_grant(0)
+            await b.wait("o_c_valid", capture)
+            await b.tick(8)
+            assert len(b.requests) == 1 and b.responses == [(0, old, 0)]
+            await b.complete(0)
+            await b.requests_at_least(2)
+        index = int(bool(capture))
+        ep, req = b.requests[index]
+        assert ep == 0 and req[0] == 4 and req[2] == base
+        assert b.get("live") == 1
+        # A deferred lookup may hit the new Modified row after SC.
+        # Only the overlapping dword changes.
+        if not capture and not offset:
+            b.expected[0] = new
+        await b.finish_atomic(index, sc=True)
+        assert b.sc_results == [(1, 0)]
+        b.write(base, new, 0xFF)
+        if not capture and offset >= 32:
+            await b.requests_at_least(2)
+            assert b.requests[1][1][0] == 0 and b.requests[1][1][2] == address & ~31
+            await b.send_grant(1)
+            await b.complete(1)
+        await b.until(lambda: len(b.responses) == 1, limit=128)
+        await b.issue(1, base)
+        await b.until(lambda: len(b.responses) == 2, limit=128)
+        assert b.responses[-1] == (1, new, 0)
+        if offset:
+            await b.issue(2, address)
+            await b.until(lambda: len(b.responses) == 3, limit=128)
+            assert b.responses[-1] == (2, old, 0)
+        await b.quiet()
+        dut._log.info(
+            "SC_DRAIN offset=%d decision=%d capture=%#x order=%s results=%s",
+            offset,
+            decision,
+            capture,
+            [req[0] for _, req in b.requests],
+            [(slot, hex(value)) for slot, value, _ in b.responses],
+        )
 
 
 async def _hold_zero_completion(b: ReadOrder, upper_addr: int) -> int:

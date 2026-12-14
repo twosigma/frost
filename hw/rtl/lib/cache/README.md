@@ -559,9 +559,18 @@ No two live endpoints hold the same sector. A load miss on a sector held by
 an endpoint attaches to it. The endpoint's grant answers an attached ordinary
 load; an attached LR waits for installation, and a read that attaches after
 installation, when the installed sector has been replaced, waits for release;
-each then looks up again. Load and lookahead acquisitions stop
-while an atomic is active or an AMO, SC or maintenance operation waits for
-admission. With one endpoint, a load or LR can look up a line while an SC
+each then looks up again.
+
+With multiple endpoints, an active atomic blocks new load and lookahead
+acquisitions. Waiting AMO, SC and maintenance requests reach the miss
+decision through the registered drain flag. A miss selected as the request
+appears can still acquire on the next edge. Its endpoint drains before the
+home atomic issues. In the hart an AMO issues at the ROB head after older
+loads finish and holds younger loads from allocation. A discarded read can
+still occupy a slot. A pending SC can overlap a younger disjoint load,
+including one in its cache line. For overlapping bytes the store queue
+blocks the load and never forwards the conditional data.
+With one endpoint, a load or LR can look up a line while an SC
 waits for a write-back slot. If a slot frees during the lookup, the SC still
 gets endpoint 0 first. A read that misses retries after the SC's release.
 Contending eligible load misses and lookahead acquisitions alternate
