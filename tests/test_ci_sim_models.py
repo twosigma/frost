@@ -209,6 +209,8 @@ def test_planner_cli_outputs_valid_github_step_outputs(
         [
             sys.executable,
             str(models.TESTS / "ci_sim_plan.py"),
+            "--image-root",
+            "/ci-planner-test",
             "--full",
             full,
             "--toggle",
@@ -230,6 +232,13 @@ def test_planner_cli_outputs_valid_github_step_outputs(
     assert len(outputs["sim_consumers"]) < 1_000_000
     sim_matrix = json.loads(outputs["sim_matrix"])
     assert bool(sim_matrix) is expect_matrix
+    if full == "true":
+        assert "/ci-planner-test/hw/sim/frost_rvfi_dii.sv" in outputs["sim_matrix"]
+        assert str(models.ROOT) + "/" not in outputs["sim_matrix"]
+        for bundle in sim_matrix["include"]:
+            for model in bundle["models"]:
+                if "config" in model:
+                    assert model["key"] == models.group(model["config"])
     if expect_matrix:
         assert 1 <= len(sim_matrix["include"]) <= 256
 

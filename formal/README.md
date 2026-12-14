@@ -1291,8 +1291,8 @@ and every per-task measurement and parallel-calibrated limit lives in
 
 Every formal matrix entry declares `workers` (`1..4`, default `1`) and
 `budget_convention: allowances` or `budget_convention: measured` in
-`.github/workflows/ci.yml`, ordered longest-first by the duration of the job in a hosted
-run (`tests/fixtures/ci_hosted_job_seconds.json`).
+`.github/workflows/ci.yml`, ordered longest-first by estimated hosted
+duration (`tests/fixtures/ci_hosted_job_seconds.json`).
 Formal jobs run independent pytest tasks via `tests/ci_parallel.py formal`,
 ordered longest-first and capped at a 12.0 GB concurrent recorded-peak memory
 budget (leaving 4 GB headroom on a 16 GB hosted runner; tasks without a
@@ -1321,11 +1321,14 @@ even when an inner SBY timeout is shorter. The margin check uses the smaller of
 the runner and SBY limits. A timed-out measurement is a lower bound and cannot
 certify a completed plan.
 
-Every formal job passes `--memory-records formal-memory-records.jsonl` to
-`tests/ci_parallel.py formal`, which appends one JSON line for each passed task
+Each formal queue passes `--memory-records formal-memory-records.jsonl` to
+`tests/ci_parallel.py formal`, which appends one JSON line per fresh pass
 (`task`, `peak_bytes`, `seconds`, `method`, `exact`, `upper_bound_bytes`, the
-sample count and `max_overlap`). CI uploads the file as the
-`formal-memory-<job index>` artifact. The scheduler tracks `max_overlap` at
+sample count and `max_overlap`). CI requires a `formal-memory-<memory_index>`
+upload when the job records a new pass. Each matrix row keeps its original
+index when reordered. Coherence L1D 5a runs two workers. The five solo
+measurements of main run 48847619461 give a combined upper bound of 2.64 GB
+for the largest pair after the import margin. The scheduler tracks `max_overlap` at
 slot claims and releases, so it records the highest number of tasks running at
 once during each task, including itself. Failed, timed-out and skipped tasks
 count while their slots are held. A single-worker job keeps pytest's collection
@@ -2257,8 +2260,8 @@ SMT checks the same bound model and depth and must fail
 conversion. Vector 1a runs all ten store-to-walk tasks and the three mutation
 cases serially. Measurements and historical samples live in
 `tests/fixtures/ci_formal_budgets/`. The shard plans 1,920.25 seconds of tasks
-plus 600 seconds of setup within a 100-minute job limit. Its hosted-duration
-estimate is recorded separately in `tests/fixtures/ci_hosted_job_seconds.json`
+plus 600 seconds of setup within a 100-minute job limit. Its hosted duration
+is recorded separately in `tests/fixtures/ci_hosted_job_seconds.json`
 and determines its order in the CI matrix.
 
 The admission tasks of `vec_unit_prepare` use four one-byte cached commands

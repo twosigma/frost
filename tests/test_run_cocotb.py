@@ -46,7 +46,6 @@ from collections.abc import Iterable, Iterator, Mapping
 from xml.etree import ElementTree
 
 import pytest
-import cocotb
 
 from coverage_report import record_run
 from irq_latency_limits import stream_limit as irq_stream_limit
@@ -9140,6 +9139,13 @@ class CocotbRunner:
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
+    @staticmethod
+    def _cocotb_libs_dir() -> str:
+        """Load the native cocotb module only when checking a simulation build."""
+        import cocotb
+
+        return str((Path(cocotb.__file__).resolve().parent / "libs").resolve())
+
     def _verilator_needs_rebuild(self, sim_build_dir: Path) -> bool:
         """Return True if the existing Verilator build cannot be reused.
 
@@ -9150,9 +9156,7 @@ class CocotbRunner:
         toplevel_marker = sim_build_dir / ".last_toplevel"
         cocotb_libs_marker = sim_build_dir / ".last_cocotb_libs"
         verilator_extra_args_marker = sim_build_dir / ".last_verilator_extra_args"
-        cocotb_libs_dir = str(
-            (Path(cocotb.__file__).resolve().parent / "libs").resolve()
-        )
+        cocotb_libs_dir = self._cocotb_libs_dir()
 
         # Even a failed verilation can emit Vtop.mk and C++ for the old top.
         # Make would reuse those files for the next test unless we clean them.
@@ -9182,9 +9186,7 @@ class CocotbRunner:
         cocotb_libs_marker = sim_build_dir / ".last_cocotb_libs"
         verilator_extra_args_marker = sim_build_dir / ".last_verilator_extra_args"
         toplevel_marker.write_text(self.hdl_toplevel_module)
-        cocotb_libs_marker.write_text(
-            str((Path(cocotb.__file__).resolve().parent / "libs").resolve())
-        )
+        cocotb_libs_marker.write_text(self._cocotb_libs_dir())
         verilator_extra_args_marker.write_text(self._verilator_build_signature())
         from random_start_sweep import check_built_model, startup_sweep_enabled
 
@@ -9399,6 +9401,8 @@ def test_mret_programs_reject_false_pass(
     import asyncio
     import importlib
     from unittest.mock import MagicMock
+
+    import cocotb
 
     monkeypatch.syspath_prepend(str(REPOSITORY_ROOT / "verif"))
     config = TEST_REGISTRY[key]

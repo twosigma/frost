@@ -368,7 +368,12 @@ def test_vector_workflow(tmp_path: Path) -> None:
         "${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}"
     )
     assert job["strategy"]["fail-fast"] is False
-    assert "max-parallel" not in job["strategy"]
+    # Only the main rotation gets a smaller share of the simulator fan-out.
+    # Leave all slots available to an explicit replay or complete campaign.
+    assert (
+        job["strategy"]["max-parallel"]
+        == "${{ github.event_name == 'push' && 7 || 256 }}"
+    )
     assert "needs.build-docker.outputs.rvv_matrix" in job["strategy"]["matrix"]
     assert (
         jobs["build-docker"]["outputs"]["rvv_matrix"]
