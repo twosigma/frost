@@ -1,0 +1,24 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc_no_prepare_busy_queue]": {
+    "seconds": 904.02,
+    "source": "local-load-queue-busy-review",
+    "observations": [
+      {
+        "seconds": 833.6,
+        "source": "local-load-queue-busy-review"
+      },
+      {
+        "seconds": 783.96,
+        "source": "local-load-queue-busy-committed"
+      },
+      {
+        "seconds": 776.039,
+        "source": "local-load-queue-busy-partitions"
+      },
+      {
+        "seconds": 658.45,
+        "source": "local-load-queue-busy-recheck"
+      }
+    ]
+  }
+}
