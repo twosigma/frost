@@ -1,0 +1,5 @@
+{
+  "local-load-queue-busy-committed": {
+    "description": "Unthrottled pytest call wall times for the registered depth-12 busy-port load-queue tasks at d08effea7 in the pinned frost image. Both tasks ran serially with the 900 s AMO and 2400 s queue watchdogs."
+  }
+}
