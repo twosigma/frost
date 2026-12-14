@@ -1826,6 +1826,65 @@ class CmoTimerCoverage:
         cocotb.log.info(f"run {run_number}: {self.hits} timer arrivals during a flush")
 
 
+class FpuSquashCoverage:
+    """Count actual wrong-path FLDs discarded by branch and JAL recovery."""
+
+    def __init__(self, dut: Any) -> None:
+        """Locate the two fall-through instructions and both decode slots."""
+        self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        self.clock = cpu_clock(dut)
+        labels = ["test1a_wrong_fld", "test1b_wrong_fld"]
+        ranges = _load_symbol_ranges(labels, "fpu_assembly_test")
+        self.sites = {ranges[label][0]: label for label in labels}
+        self.slots = [
+            _PackedStruct(self.cpu.decoded_packet, ID_TO_EX_FIELDS, "decoded_packet"),
+            _PackedStruct(
+                self.cpu.decoded_packet_2, ID_TO_EX_FIELDS, "decoded_packet_2"
+            ),
+        ]
+        self.clear()
+
+    def clear(self) -> None:
+        """Require fresh coverage on every boot."""
+        self.pending: set[int] = set()
+        self.hits: Counter[int] = Counter()
+
+    async def run(self) -> None:
+        """Count a held decoded load once, and reject retirement on either lane."""
+        cpu = self.cpu
+        while True:
+            await FallingEdge(self.clock)
+            if int(cpu.i_rst.value):
+                continue
+            if int(cpu.dbg_pd_valid_q.value):
+                for slot in self.slots:
+                    packet = int(slot.handle.value)
+                    pc = slot.field(packet, "program_counter")
+                    if pc in self.sites and slot.field(packet, "is_real"):
+                        assert (
+                            slot.field(packet, "is_fp_load")
+                            and slot.field(packet, "instruction") & 0x707F == 0x3007
+                        ), self.sites[pc]
+                        self.pending.add(pc)
+            if int(cpu.flush_pipeline.value):
+                self.hits.update(self.pending)
+                self.pending.clear()
+            for valid, retired in (
+                (cpu.dbg_commit_valid, cpu.dbg_commit_pc),
+                (cpu.dbg_commit_2_valid, cpu.dbg_commit_2_pc),
+            ):
+                if int(valid.value):
+                    assert int(retired.value) not in self.sites, (
+                        "wrong-path FLD retired"
+                    )
+
+    def verify(self, run_number: int) -> None:
+        """Predicted transfers may bypass the fall-through entirely."""
+        counts = {label: self.hits[pc] for pc, label in self.sites.items()}
+        cocotb.log.info("Run %d squashed FLDs: %s", run_number, counts)
+        assert all(counts.values()), f"missing FLD squash: {counts}"
+
+
 class WfiRecoveryWatch:
     """Wake the older WFI when the JAL and its fall-through WFI are in the ROB."""
 
@@ -5986,6 +6045,8 @@ async def test_real_program(dut: Any) -> None:
         if app_name == "served_window_resteer"
         else CmoTimerCoverage(dut)
         if app_name == "cbo_mgmt_test"
+        else FpuSquashCoverage(dut)
+        if app_name == "fpu_assembly_test"
         else PointerMaskingInterruptCoverage(dut)
         if app_name == "pm_test"
         else WfiRecoveryWatch(dut)

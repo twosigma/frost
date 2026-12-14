@@ -3198,8 +3198,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="clint_test",
         nic_mac_clocks=False,
-        description="CLINT aliases share native timer registers and deliver timer "
-        "interrupts",
+        description=(
+            "CLINT msip and mtimecmp aliases, advancing mtime bracketed by "
+            "native reads, and timer interrupt deadline"
+        ),
     ),
     "jal_target_seam": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3558,7 +3560,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="fpu_assembly_test",
         nic_mac_clocks=False,
-        description="Floating-point load-use and wrong-path hazards",
+        description=(
+            "Bit-exact FSGNJ.D and FADD.D results across load-use hazards "
+            "and branch/JAL FLD squashes"
+        ),
     ),
     "fp_dyn_rm_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",

@@ -307,7 +307,7 @@ can be debugged and where each one first stops.
 | `cbo_zero_pages/` | S-mode Sv39 Linux-style `clear_page` loops using 64-byte `cbo.zero` blocks from cached DDR across 1 GiB linear and 4 KiB page-table mappings; each round uses at least eight pages in colliding hashed L2 sets and must write the first page's marked block back to DDR |
 | `cbo_zero_test/` | Zicboz `cbo.zero`: the 64-byte block containing an unaligned `rs1` in cached DDR and low BRAM, neighbours untouched, younger loads and stores in program order, LR/SC reservation invalidation in both cached sectors with successful no-zero controls, the CBZE gate across adjacent environment-CSR writes and privilege returns, forbidden lower-privilege CSR accesses with exact fault PCs, and store access and page faults with `mtval` = `rs1` |
 | `cf_ext_test/` | Compressed double-precision FP loads and stores (Zcd) |
-| `clint_test/` | SiFive CLINT alias: writes reach the native timer registers, and a timer interrupt armed through the alias fires |
+| `clint_test/` | CLINT writes reach the native timer, advancing mtime reads fall between native samples, and the timer interrupt respects the programmed deadline |
 | `coremark/` | EEMBC CoreMark, built without the C extension by default; see its [README](apps/coremark/README.md) and [Spike tools](apps/coremark/iss/README.md) |
 | `coremark_pro/` | All nine EEMBC CoreMark-PRO workloads, loaded as `coremark_pro_<workload>`; the heap and large datasets live in DDR. `COREMARK_PRO_CACHE_COUNTERS=1` prints the cache counters' deltas over the timed region as one `FROST_CACHE_COUNTERS` line |
 | `csr_rmw_test/` | Old and new values for `csrrw`/`csrrs`/`csrrc`, including the same-register `mscratch` swap that OpenSBI's trap entry uses |
@@ -332,7 +332,7 @@ can be debugged and where each one first stops.
 | `fetch_stall_repro/` | 32-bit instructions near cache-line boundaries, fetched cold from DDR; a PC+2 mis-step traps |
 | `fp_dyn_rm_test/` | F/D and Zfhmin/Zfa instructions with the dynamic rounding mode trap as illegal while `frm` holds a reserved value; static modes and a valid `frm` work |
 | `fplat_probe/` | FP cycles per operation: dependent FADD/FSUB, FMUL, FMA (through the addend and through the multiplicand), and FDIV chains, FSQRT/FADD pairs, and independent FADD, FMUL and FMA streams at both precisions, and FP load-to-use (`fld` + `fmv.x.d` per ring node, against `ld`); the registered `-DFPLAT_LIMITS` build checks dependent add, multiply and FMA (7.50 cycles per operation), their independent streams (1.50), dependent divide (16 single and 26 double), and double FP load-to-use (9.50 per node) |
-| `fpu_assembly_test/` | FP hazards: squashed FP loads and load-use stalls |
+| `fpu_assembly_test/` | Checks exact FADD.D and FSGNJ.D bits and the surviving load across four load-use and wrong-path cases. The bench counts squashed FLDs |
 | `exec_latency_probe/` | Straight-line dependent and independent MUL, MULW, FADD.D, FMUL.D and FMADD.D sequences with arithmetic checks and named ranges for cycle tracing; the explicit `exec_latency_probe` target runs finite normal inputs, and `exec_latency_short` selects zero, infinity, NaN and cancellation chains |
 | `fpu_test/` | Subnormals, fused multiply-add, rounding, and conversions |
 | `fsbl/` | Stage-2 VCU118 flash bootloader: polls DDR4 calibration and ECC scrub, checks DRAM, and loads OpenSBI, U-Boot, and device-tree payloads from SPI NOR flash into DRAM |
