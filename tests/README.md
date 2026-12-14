@@ -4101,6 +4101,26 @@ The pytest markers:
 The `pytest` shortcut collects only `tests/test_run_cocotb.py`; select the
 other markers with `./scripts/frost.py run pytest tests -m <marker>`.
 
+### Extended Cocotb cache checks
+
+Enable `extended_cocotb` on a regular manual CI dispatch to run these BRAM
+benches. The [selector](ci_verilator.py) lists disjoint shards with at most
+two jobs running at once and a 60-minute limit per job. The ownership audit
+counts this selection alongside the regular and physical-address jobs.
+
+| Registry keys | Checks |
+| --- | --- |
+| `coherence_stale_line_misses8`, `coherence_stale_line_stages`, `coherence_stale_line_prefetch` | Replay all three node reuse, copy and zero-twin programs with the selected endpoint, link or prefetch setting. |
+| `coherence_full_line_perf_on`, `coherence_full_line_perf_off` | Pair hinted and unhinted stores with full-line stores and home service events enabled or disabled. Both builds check the written data and the DMA acceptance pulses. The enabled build also runs the full-line functional cases. |
+| `fence_speed_slow`, `fence_speed_fast` | At full cache sizes, check writeback and invalidation intervals, tagged instruction refetches and idle state after maintenance. |
+| `l2_slots_8x2`, `l2_slots_16x4` | Hold the downstream port while cold misses accumulate, then check data, IDs, the 1,000-cycle wait bound and quiescence. |
+
+Run a case locally with
+`FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb <key>`. The runner
+requires an executed, passing XML result for each expected Cocotb test.
+The job uploads the XML, cycle-count logs and slot reports. Compare the
+`FULL_LINE_PERF` and `FENCE_I_MAINT_CYCLES` rows across the paired builds.
+
 ### Unit-bench shard budgets
 
 Unit Tests A through E each run once on the BRAM axis with line, branch,

@@ -5651,7 +5651,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             verilator_extra_args=("--assert", *params),
             python_test_module="cocotb_tests.cache.test_coherence_stale_line",
             hdl_toplevel_module="coherence_cluster_test_harness",
-            description=f"Slab-like node reuse with full-line stores{text}",
+            description=f"Node reuse, stream-adjacent copy and cbo.zero twins{text}",
             # Upstream's stream-prefetch timing tests in the same module run in
             # coherence_stale_line_prefetch_l2.
             extra_env=(
@@ -5662,6 +5662,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 ),
             ),
             include_in_pytest=suffix in ("", "_pressure"),
+            required_cases=(
+                (
+                    "node_reuse_random",
+                    "node_copy_beside_stream",
+                    "zero_twin_beside_stream",
+                )
+                if suffix in ("_misses8", "_stages", "_prefetch")
+                else ()
+            ),
         )
         for suffix, params, env, text in (
             ("", ("-GL1D_MISSES=3",), (), ""),
@@ -5689,17 +5698,44 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "-GL1D_CACHE_BYTES=16384",
                 "-GHOME_CACHE_BYTES=262144",
                 f"-GL1D_FULL_LINE={1 if flag == 'on' else 0}",
+                f"-GHOME_PERF_COUNTERS={1 if flag == 'on' else 0}",
             ),
             python_test_module="cocotb_tests.cache.test_coherence_full_line",
             hdl_toplevel_module="coherence_cluster_test_harness",
-            description=f"Full-line stores {flag} with eight L1D endpoints and a 256 KiB home",
+            description=(
+                f"Store hints with full-line stores and home service counters {flag}, "
+                "eight L1D endpoints and a 256 KiB home"
+            ),
             include_in_pytest=False,
-            # With full-line stores off the module's other tests cannot pass:
-            # that entry runs the cycle comparison alone.
+            # Both builds run the stream comparison. The enabled build also
+            # runs the functional tests that require full-line stores.
             extra_env=(
-                (("COCOTB_TEST_FILTER", "stream_cycles_with_and_without_hint$"),)
-                if flag == "off"
-                else ()
+                ("FROST_FULL_LINE_SERVICE_COUNTERS", "1" if flag == "on" else "0"),
+                *(
+                    (("COCOTB_TEST_FILTER", "stream_cycles_with_and_without_hint$"),)
+                    if flag == "off"
+                    else ()
+                ),
+            ),
+            required_cases=(
+                "stream_cycles_with_and_without_hint",
+                *(
+                    (
+                        "partial_stream_preserves_independent_lookahead",
+                        "full_blocks_read_no_memory",
+                        "without_hint_blocks_fill",
+                        "partial_and_reversed_blocks_fill",
+                        "loads_between_stores",
+                        "dma_meets_the_block",
+                        "stale_and_dirty_copies",
+                        "streams_through_evictions",
+                        "irregular_streams_and_claims",
+                        "flushed_hint_closes_the_window",
+                        "reset_during_holds",
+                    )
+                    if flag == "on"
+                    else ()
+                ),
             ),
         )
         for flag in ("on", "off")
@@ -6232,15 +6268,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_WAYS=1",
         ),
     ),
-    # Generic line-cache fence.i maintenance cycle-count measurement at the
-    # full cache geometry (128 KiB L1D, 16 KiB L1I, 2 MiB L2). Two builds, slow
-    # (FPGA-path FSM) and fast, so the speedup is readable from the logs. Not
-    # part of the pytest sweep.
+    # Full-size fence.i maintenance and tagged readback. Extended Cocotb
+    # compares the cycle counts of the hardware FSM and fast simulation path.
     "fence_speed_slow": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_fence_speed",
         hdl_toplevel_module="frost_cache_test_harness",
         description=(
-            "Generic line-cache fence.i maintenance cost at full cache sizes with the hardware FSM"
+            "Full-cache fence.i maintenance and readback with the hardware FSM"
         ),
         verilator_extra_args=(
             "-GL1_CACHE_BYTES=131072",
@@ -6249,13 +6283,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=0",
         ),
         include_in_pytest=False,
+        required_cases=("test_fence_i_maintenance_cycles",),
     ),
     "fence_speed_fast": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_fence_speed",
         hdl_toplevel_module="frost_cache_test_harness",
         description=(
-            "Generic line-cache fence.i maintenance cost at full cache sizes with fast simulation "
-            "maintenance"
+            "Full-cache fence.i maintenance and readback with accelerated simulation"
         ),
         verilator_extra_args=(
             "-GL1_CACHE_BYTES=131072",
@@ -6264,6 +6298,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GSIM_FAST_MAINT=1",
         ),
         include_in_pytest=False,
+        required_cases=("test_fence_i_maintenance_cycles",),
     ),
     # DMA-port service envelope measurement: one build per candidate lock
     # count so producer depth can be swept against the sequencer's capacity,
@@ -6334,9 +6369,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         include_in_pytest=False,
     ),
-    # L2 miss-slot parallelism with every port missing at once, by slot count
-    # at the full-system DDR model latency. Measurement only, not part of the
-    # pytest sweep.
+    # L2 miss-slot parallelism with every port missing at once. The larger
+    # configurations run under extended Cocotb with downstream backpressure.
     "l2_slots_4x2": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_l2_slots",
         hdl_toplevel_module="frost_cache_test_harness",
@@ -6349,16 +6383,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "l2_slots_8x2": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_l2_slots",
         hdl_toplevel_module="frost_cache_test_harness",
-        description="L2 miss-slot use with 8 miss and 2 writeback slots",
+        description="Stalled L2 fills and tagged readback with 8 miss and 2 writeback slots",
         verilator_extra_args=("-GMEM_LATENCY=30", "-GL2_NUM_MSHR=8"),
+        extra_env=(("FROST_L2_SLOT_GEOMETRY", "8x2"),),
         include_in_pytest=False,
+        required_cases=("test_l2_slot_parallelism",),
     ),
     "l2_slots_16x4": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_l2_slots",
         hdl_toplevel_module="frost_cache_test_harness",
-        description="L2 miss-slot use with 16 miss and 4 writeback slots",
+        description="Stalled L2 fills and tagged readback with 16 miss and 4 writeback slots",
         verilator_extra_args=("-GMEM_LATENCY=30", "-GL2_NUM_MSHR=16", "-GL2_NUM_WB=4"),
+        extra_env=(("FROST_L2_SLOT_GEOMETRY", "16x4"),),
         include_in_pytest=False,
+        required_cases=("test_l2_slot_parallelism",),
     ),
     # Debug transport and debug module.
     "dtm_core": CocotbRunConfig(

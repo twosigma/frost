@@ -22,6 +22,7 @@ memory read; a partial block fills as before. Every test checks every byte's
 final value through the L1D and through the agent port.
 """
 
+import os
 import random
 from collections import Counter
 from typing import Any
@@ -372,19 +373,39 @@ async def streams_through_evictions(dut: Any) -> None:
         await b.check(block)
 
 
+class ServiceCluster(FullCluster):
+    """Count the home's service-instrumented DMA acceptance pulses."""
+
+    def __init__(self, dut: Any) -> None:
+        """Start with no observed DMA acceptances."""
+        super().__init__(dut)
+        self.dma_accepts = 0
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample the registered acceptance pulse after each cycle."""
+        for _ in range(count):
+            await super().tick()
+            # dma_accepted sits immediately above the original write costs.
+            self.dma_accepts += (self.get("o_l2_write_perf") >> 8) & 1
+
+
 @cocotb.test()
 async def stream_cycles_with_and_without_hint(dut: Any) -> None:
-    """Report cycles for a memset-like stream with and without i_write_more."""
-    b = FullCluster(dut)
+    """Time each hint workload and check the data in the paired service builds."""
+    service = os.environ.get("FROST_FULL_LINE_SERVICE_COUNTERS")
+    b = FullCluster(dut) if service is None else ServiceCluster(dut)
     await b.reset()
     # A large home clears its tags one set per cycle after reset.
     await b.tick(2500)
     b.read_delay = 60
     results = []
+    unchecked = []
+    checked = 0
+    blocks_per_stream = 32
     for more in (False, True):
         for gap in (3, 1):
             base = 0x80100000 + (0x10000 if more else 0) + (0x8000 if gap == 1 else 0)
-            blocks = [base + 0x40 * n for n in range(32)]
+            blocks = [base + 0x40 * n for n in range(blocks_per_stream)]
             stores = [s for n, blk in enumerate(blocks) for s in block_stores(blk, n)]
             start = b.cycle
             twins = b.twin_installs
@@ -395,10 +416,11 @@ async def stream_cycles_with_and_without_hint(dut: Any) -> None:
                 f"more={int(more)} gap={gap} cycles={b.cycle - start} "
                 f"twins={b.twin_installs - twins} reads={len(b.memory_reads) - reads}"
             )
+            unchecked.extend(blocks)
     # Word stores: sixteen per block.
     for gap in (3, 1):
         base = 0x80140000 + (0x8000 if gap == 1 else 0)
-        blocks = [base + 0x40 * n for n in range(32)]
+        blocks = [base + 0x40 * n for n in range(blocks_per_stream)]
         stores = [
             (
                 blk + 4 * i,
@@ -419,6 +441,38 @@ async def stream_cycles_with_and_without_hint(dut: Any) -> None:
         )
         for blk in blocks[:2]:
             await b.check(blk)
+            checked += 1
+        unchecked.extend(blocks[2:])
+
+    if isinstance(b, ServiceCluster):
+        for blk in unchecked:
+            await b.check(blk)
+            checked += 1
+        await b.drain()
+        await b.tick(32)
+        assert not b.responses and not any(
+            b.get(signal)
+            for signal in (
+                "o_mem_req_valid",
+                "o_read_valid",
+                "o_agent_g_valid",
+                "o_agent_u_valid",
+            )
+        ), "store stream left requests or responses pending"
+        expected_blocks = 6 * blocks_per_stream
+        assert checked == expected_blocks, (
+            f"checked {checked} of {expected_blocks} blocks"
+        )
+        expected_accepts = 2 * expected_blocks if service == "1" else 0
+        assert b.dma_accepts == expected_accepts, (
+            f"home DMA service pulses {b.dma_accepts} != {expected_accepts}"
+        )
+        dut._log.info(
+            "FULL_LINE_SERVICE enabled=%s blocks_checked=%d dma_accepted=%d",
+            service,
+            checked,
+            b.dma_accepts,
+        )
     for line in results:
         dut._log.info("FULL_LINE_PERF %s", line)
 

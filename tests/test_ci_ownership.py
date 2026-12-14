@@ -26,8 +26,8 @@ from ci_matrix import expand_matrix, workflow_jobs
 from ci_parallel import _collect_pytest_nodes
 from ci_required import GROUPS, NEGATIVE_PROBES
 from ci_sim_plan import aperture_tests, config_for, plan, registry_tests
-from ci_verilator import job_matrix
-from test_run_cocotb import TEST_REGISTRY
+from ci_verilator import extended_job_matrix, job_matrix
+from test_run_cocotb import TEST_REGISTRY, check_simulation_report
 
 
 # Local configurations by reason. Enumerate the bases and widths explicitly so
@@ -38,16 +38,14 @@ LOCAL = {
         copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs
         copy_pair_main_steady copy_pair_main_strides ddr_mlp_test_full_cache
         dram_timing_main_banks dram_timing_main_chases dram_timing_main_refresh
-        dram_timing_main_rows full_line_test_board l2_capacity_chase l2_slots_16x4
-        l2_slots_8x2 mmu_reach mmu_resident node_reuse_dup_test node_reuse_test_board
+        dram_timing_main_rows full_line_test_board l2_capacity_chase
+        mmu_reach mmu_resident node_reuse_dup_test node_reuse_test_board
         store_fill_bench_board tick_torture
     """.split(),
     "Performance instrumentation, parameter sweeps and debug reproducers": """
-        coherence_full_line_perf_off coherence_full_line_perf_on
-        coherence_stale_line_misses8 coherence_stale_line_prefetch coherence_stale_line_stages
         dma_envelope_lock3 dma_envelope_lock3_big_l2 dma_envelope_lock3_mem30
         dma_envelope_lock4 dma_envelope_lock6 dma_envelope_lock8 dma_test_engine_wide
-        exec_latency_probe exec_latency_short fence_speed_fast fence_speed_slow
+        exec_latency_probe exec_latency_short
         mem_divergence_probe window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous reset and clock-ratio experiments": """
@@ -97,7 +95,7 @@ LOCAL = {
 }
 
 
-def test_registry_owners() -> None:
+def _check_registry_owners(extended: list[str]) -> None:
     """Each registry key has a CI owner or an explicit local reason."""
     jobs = workflow_jobs()
     ordinary = [
@@ -125,12 +123,108 @@ def test_registry_owners() -> None:
         [
             *ordinary,
             *boundary,
+            *extended,
             "rvfi_dii",
             *NEGATIVE_PROBES,
             *(key for group in LOCAL.values() for key in group),
         ]
     )
-    assert owners == Counter(TEST_REGISTRY.keys()) + Counter(overlap)
+    expected = Counter(TEST_REGISTRY.keys()) + Counter(overlap)
+    assert owners == expected, (
+        f"Missing owners {dict(expected - owners)}. Extra owners {dict(owners - expected)}."
+    )
+
+
+def _extended_cases() -> list[str]:
+    return [
+        key for row in extended_job_matrix()["include"] for key in row["cases"].split()
+    ]
+
+
+def test_registry_owners() -> None:
+    """Count the ordinary, boundary, extended and explicitly local owners."""
+    _check_registry_owners(_extended_cases())
+
+
+@pytest.mark.parametrize(
+    "double,diagnostic",
+    [
+        pytest.param(False, "Missing owners", id="dropped"),
+        pytest.param(True, "Extra owners", id="doubled"),
+    ],
+)
+def test_extended_owner_count_rejects_bad_selection(
+    double: bool, diagnostic: str
+) -> None:
+    """Dropping or repeating a case must break the ownership audit."""
+    keys = _extended_cases()
+    name = "coherence_stale_line_misses8"
+    assert keys.count(name) == 1
+    if double:
+        keys.append(name)
+    else:
+        keys.remove(name)
+    with pytest.raises(AssertionError, match=rf"{diagnostic} {{'{name}': 1}}"):
+        _check_registry_owners(keys)
+
+
+def test_extended_cocotb_job() -> None:
+    """Bind the manual job to the audited BRAM selection and named results."""
+    jobs = workflow_jobs()
+    build = jobs["build-docker"]
+    job = jobs["test-cocotb-extended"]
+    selector = next(s for s in build["steps"] if s.get("id") == "extended-cocotb")
+    assert (
+        job["if"]
+        == selector["if"]
+        == (
+            "${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb && "
+            "needs.gate.outputs.full == 'true' }}"
+        )
+    )
+    assert "python3 tests/ci_verilator.py --extended" in selector["run"]
+    assert build["outputs"]["extended_cocotb_matrix"] == (
+        "${{ steps.extended-cocotb.outputs.matrix }}"
+    )
+    assert job["strategy"]["matrix"] == (
+        "${{ fromJSON(needs.build-docker.outputs.extended_cocotb_matrix) }}"
+    )
+    assert job["strategy"]["max-parallel"] == 2
+    run = next(
+        s for s in job["steps"] if s.get("name") == "Run the selected Cocotb cases"
+    )
+    assert run["env"]["CASES"] == "${{ matrix.cases }}"
+    assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "${{ matrix.mem_config }}"
+    assert 'cocotb "$key"' in run["run"]
+    rows = extended_job_matrix()["include"]
+    assert {row["mem_config"] for row in rows} == {"bram"}
+    assert len({row["shard"] for row in rows}) == len(rows)
+    for row in rows:
+        names = row["cases"].split()
+        assert names
+        for name in names:
+            config = TEST_REGISTRY[name]
+            assert not config.include_in_pytest
+            assert config.required_cases
+
+
+def test_extended_case_rejects_skipped_result(tmp_path: Path) -> None:
+    """A valid report with two passes and one skip cannot cover three programs."""
+    report = tmp_path / "results.xml"
+    names = ("node_reuse_random", "node_copy_beside_stream", "zero_twin_beside_stream")
+    required = TEST_REGISTRY["coherence_stale_line_misses8"].required_cases
+    complete = "".join(f'<testcase name="{name}"/>' for name in names[:2])
+    report.write_text(
+        f'<testsuite>{complete}<testcase name="{names[-1]}"/></testsuite>'
+    )
+    check_simulation_report(report, required)
+    report.write_text(
+        f'<testsuite>{complete}<testcase name="{names[-1]}"><skipped/></testcase></testsuite>'
+    )
+    with pytest.raises(
+        RuntimeError, match=r"expected .*zero_twin_beside_stream.*executed"
+    ):
+        check_simulation_report(report, required)
 
 
 @pytest.mark.parametrize("toggle", [False, True])

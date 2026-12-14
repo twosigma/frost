@@ -14,6 +14,7 @@
 
 """Select Cocotb jobs for the CI workflow."""
 
+import argparse
 from decimal import Decimal
 import json
 import os
@@ -44,6 +45,18 @@ UNIT_PARALLEL_FACTOR = Decimal("2.08")
 UNIT_WORKERS = 3
 UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
+
+# These registry entries run through the CLI on the BRAM axis. Each long
+# stale-line variant gets its own shard.
+EXTENDED_COCOTB_SHARDS = {
+    "stale-misses8": ("coherence_stale_line_misses8",),
+    "stale-stages": ("coherence_stale_line_stages",),
+    "stale-prefetch": ("coherence_stale_line_prefetch",),
+    "full-line-on": ("coherence_full_line_perf_on",),
+    "full-line-off": ("coherence_full_line_perf_off",),
+    "fence": ("fence_speed_slow", "fence_speed_fast"),
+    "l2-slots": ("l2_slots_8x2", "l2_slots_16x4"),
+}
 
 
 # Shards on the two memory axes use the shared RTL defaults. The include
@@ -862,6 +875,23 @@ def job_matrix(*, coverage_only: bool) -> dict[str, list[dict[str, Any]]]:
     return {"include": rows}
 
 
+def extended_job_matrix() -> dict[str, list[dict[str, str]]]:
+    """Return the disjoint shards for a manual extended Cocotb run."""
+    return {
+        "include": [
+            {"shard": shard, "mem_config": "bram", "cases": " ".join(cases)}
+            for shard, cases in EXTENDED_COCOTB_SHARDS.items()
+        ]
+    }
+
+
 if __name__ == "__main__":
-    matrix = job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extended", action="store_true", help="select opt-in shards")
+    args = parser.parse_args()
+    matrix = (
+        extended_job_matrix()
+        if args.extended
+        else job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
+    )
     print(json.dumps(matrix, separators=(",", ":")))

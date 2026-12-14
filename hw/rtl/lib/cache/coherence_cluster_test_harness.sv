@@ -39,7 +39,9 @@ module coherence_cluster_test_harness #(
     // 0 builds the L1D without full-line stores, for comparisons.
     parameter bit L1D_FULL_LINE = 1'b1,
     // Direct tag launch in the coherent home (coherence_home FAST_TAG_LAUNCH).
-    parameter bit HOME_FAST_TAG_LAUNCH = 1'b0
+    parameter bit HOME_FAST_TAG_LAUNCH = 1'b0,
+    // Include the home service events in the instrumented comparison build.
+    parameter bit HOME_PERF_COUNTERS = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -771,6 +773,7 @@ module coherence_cluster_test_harness #(
   );
   coherence_home #(
       .ADDR_WIDTH(ADDR_WIDTH),
+      .PERF_COUNTERS(HOME_PERF_COUNTERS),
       .CACHE_BYTES(HOME_CACHE_BYTES),
       .WAYS(HOME_WAYS),
       .COMPLETIONS(HOME_COMPLETIONS),

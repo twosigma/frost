@@ -656,6 +656,30 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
             (),
             TOGGLE_JOBS,
         ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True},
+            (),
+            REGULAR_CI | {"test-cocotb-extended"},
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "slice": "0"},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "toggle_coverage": True},
+            (),
+            TOGGLE_JOBS,
+        ),
         ("workflow_dispatch", {"toggle_coverage": False}, (), REGULAR_CI),
         ("workflow_dispatch", {"toggle_coverage": True}, (), TOGGLE_JOBS),
         (
@@ -687,7 +711,10 @@ def test_ci_job_scope(
     """Check which jobs the selector, guards and dependencies enable."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
-    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS | {"test-aplic-msi-mutations"}
+    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS | {
+        "test-aplic-msi-mutations",
+        "test-cocotb-extended",
+    }
     if expected == REGULAR_CI and event in ("push", "pull_request"):
         expected = RECURRING_CI
         if event == "push":

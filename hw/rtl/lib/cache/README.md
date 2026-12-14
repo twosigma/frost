@@ -2326,9 +2326,14 @@ to answer.
 | `line_port_arbiter*` | Arbitration and tagged responses |
 | `line_port_axi_bridge` | One aligned 64-byte INCR transfer per accepted line, split AW/W across CPU reset, exact response ownership, blocked admission until stale replies drain, AXI reset cancellation of beats and queued replies, and next-cycle and consecutive DDR replies |
 | `axi_behavioral_memory_*` | Boot-image loading and reset persistence for dense and wide sparse DDR, distinct high-address writes, and TestRIG's empty-memory reset contract |
-| `fence_speed_slow`, `fence_speed_fast` | Maintenance latency; CLI-only |
+| `coherence_full_line_perf_on`, `coherence_full_line_perf_off` | Hint-stream cycles, readback and home DMA acceptance events with full-line stores and service counters enabled or disabled |
+| `fence_speed_slow`, `fence_speed_fast` | Full-cache maintenance cycles, writeback before invalidation, and tagged instruction refetches |
 | `dma_envelope_lock3`, `dma_envelope_lock4`, `dma_envelope_lock6`, `dma_envelope_lock8`, `dma_envelope_lock3_mem30`, `dma_envelope_lock3_big_l2` | DMA throughput and latency by lock count and scenario; CLI-only |
-| `l2_slots_4x2`, `l2_slots_8x2`, `l2_slots_16x4` | L2 miss-slot use with every port missing at once, by slot count, with no read waiting more than 1,000 cycles; `l2_slots_8x2` and `l2_slots_16x4` CLI-only |
+| `l2_slots_4x2`, `l2_slots_8x2`, `l2_slots_16x4` | L2 miss-slot use with every port missing at once and no read waiting more than 1,000 cycles. The larger geometries check distinct tagged data and quiescence after a downstream stall. |
+
+Select [Extended Cocotb cache checks](../../../../tests/README.md#extended-cocotb-cache-checks)
+in a manual CI run for the paired hint and fence builds, larger slot
+geometries and three additional stale-line configurations.
 
 Run a target with `./scripts/frost.py cocotb <target>`; `--list-tests` prints
 the exact names. The benches live in
