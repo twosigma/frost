@@ -306,6 +306,15 @@ static void faults(void)
         /* The second half of ADDI and the ECALL are in itlb_page_b. */
         run(S, (const char *) 0x40002ffe, 0x55);
     }
+    /* Both leaves are valid. Move the execute denial from the second
+     * halfword to the first without moving the instruction. */
+    leaf[3] = PPN(itlb_page_b) | V | R | A;
+    __asm__ volatile("sfence.vma" ::: "memory");
+    run(S, (const char *) 0x40002ffe, 0x55);
+    leaf[2] = PPN(itlb_page_a) | V | R | A;
+    leaf[3] = PPN(itlb_page_b) | V | R | X | A;
+    __asm__ volatile("sfence.vma" ::: "memory");
+    run(S, (const char *) 0x40002ffe, 0x55);
     csr_write(satp, 0ul);
     __asm__ volatile("sfence.vma" ::: "memory");
 }

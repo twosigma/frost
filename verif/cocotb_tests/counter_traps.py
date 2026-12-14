@@ -286,21 +286,27 @@ def _timers(pc: dict[str, int]) -> Iterator[Body]:
 
 
 def _faults(pc: dict[str, int]) -> Iterator[Body]:
+    def fault(cause: int, address: int, tval: int, arg: int) -> Fields:
+        obs = _supervisor(pc["vectors"], cause, address, tval, 0x100)
+        return obs | _machine(S, pc["fault_exit"], arg, status=0x100)
+
     for denied in (False, True):
         for op, cause, address, arg, result in (
             ("load", 13, pc["load_word"], 0x40001038, 0x1234567887654321),
-            ("store", 15, pc["store_word"], 0x40001048, 0x40001048),
+            ("store", 15, pc["store_word"] + 4, 0x40001048, 0x40001048),
             ("split", 12, 0x40002FFE, 0x55, 0xA3),
         ):
             if denied:
                 tval = 0x40003000 if op == "split" else arg
-                obs = _supervisor(pc["vectors"], cause, address, tval, 0x100)
-                obs.update(_machine(S, pc["fault_exit"], arg, status=0x100))
+                obs = fault(cause, address, tval, arg)
             else:
                 obs = _machine(S, address + 4, result)
             if op == "store":
-                obs["memory"] = 0xDEADBEEF if denied else arg
+                obs["memory"] = 0xDEADBEEF if denied else 0x5A5
             yield Body("Sstvala", op + (" fault" if denied else " control"), obs)
+    for half, address in (("second", 0x40003000), ("first", 0x40002FFE)):
+        obs = fault(12, 0x40002FFE, address, 0x55)
+        yield Body("Sstvala", f"split {half} half non-executable", obs)
 
 
 def expectations(pc: dict[str, int]) -> list[Body]:

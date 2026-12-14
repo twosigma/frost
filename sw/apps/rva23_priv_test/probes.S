@@ -187,5 +187,6 @@ fault_exit:
     ld     a0, 0(a0)
     ecall
     body store_word
-    sd     a0, 0(a0)
+    li     t0, 0x5a5           /* Data differs from both PC and fault VA. */
+    sd     t0, 0(a0)
     ecall

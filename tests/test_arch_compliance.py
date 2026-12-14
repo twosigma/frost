@@ -673,7 +673,7 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
         "Sscounterenw": (11 * 4 + 21) * 3,
         "Ss1p13": 14,
         "Sstvecd": 4,
-        "Sstvala": 6,
+        "Sstvala": 8,
         "Sstc": 8 * 2 * 2 + 2,
     }
     assert case["body_counts"] == counts
@@ -724,6 +724,10 @@ def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
             corrupted[index] -= 4  # Adjacent slot, including rounded-down BASE.
         elif field.endswith("stvec"):
             corrupted[index] ^= 1  # Right BASE but wrong mode.
+        elif extension == "Sstvala" and field == "stval":
+            # Report the instruction start for a second-half fault, or
+            # the next halfword for a first-half or data fault.
+            corrupted[index] += -2 if words[index] == 0x40003000 else 2
         else:
             corrupted[index] = 0 if field == "after" else words[index] ^ (1 << 63)
         with pytest.raises(AssertionError, match=extension):

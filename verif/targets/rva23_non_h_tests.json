@@ -195,7 +195,7 @@
       "Sscounterenw": 195,
       "Ss1p13": 14,
       "Sstvecd": 4,
-      "Sstvala": 6,
+      "Sstvala": 8,
       "Sstc": 34
     },
     "expected_outcomes": {
@@ -204,7 +204,7 @@
       "Sscounterenw": "CY, TM, IR and HPM3 through HPM10 with both gates independently selecting the tested or adjacent bit. Compare frozen values or bracket live time with M samples. HPM11 through HPM31 enables read zero even with both requested. Require exact illegal cause, PC, encoding and unchanged destination on every denied S/U read. Check restored enables and inhibit mask.",
       "Ss1p13": "Machine breakpoint controls, masked and timed WFI, TW and U WFI routed to M or S. Check SPP, SPIE, SIE and the return privilege after delegation. With an explicit sepc, require SRET to S and U and exact illegal traps with TSR set in S or when executing SRET in U.",
       "Sstvecd": "Check stvec and the link from the actual dispatch slot separately. BASE is four bytes past a 64-byte boundary with a distinct slot at BASE-4. S/U breakpoints must enter BASE in both modes. The simultaneous SEI and STI cases under Sstc also require BASE in Direct and BASE+36 then BASE+20 in Vectored.",
-      "Sstvala": "Sv39 LD, SD and split fetch each have a successful control and an exact delegated fault. The split saves sepc=0x40002ffe and stval=0x40003000.",
+      "Sstvala": "Sv39 LD, SD and split fetch each have a successful control and an exact delegated fault. A denied SD preserves 0xdeadbeef. The split saves sepc=0x40002ffe with stval=0x40003000 for a missing or non-executable second page and 0x40002ffe for a non-executable first page.",
       "Sstc": "S and U reads and writes across STCE and both TM bits, including denied-write preservation. With both interrupts pending at MRET, claim IMSIC ID 11 before taking the timer at SRET, then resume exactly once."
     }
   },
