@@ -116,6 +116,8 @@ module store_wbuf #(
     // [2:0] (lq_l0_cache l0_index) and write-through permission
     // (riscv_pkg::pma_writethrough_ok of its address), registered with it.
     output logic                       o_drain_write,
+    // The same address before the SQ mux, for parallel fill comparisons.
+    output logic [riscv_pkg::XLEN-1:0] o_drain_addr,
     output logic [                2:0] o_drain_index_lo,
     output logic                       o_drain_writethrough
 );
@@ -402,6 +404,7 @@ module store_wbuf #(
   // Router port, SQ handshake
   // ===========================================================================
   assign o_drain_write = dr_en_q;
+  assign o_drain_addr = dr_addr_q;
   assign o_write_en = dr_en_q || pass;
   assign o_write_addr = dr_en_q ? dr_addr_q : i_sq_write_addr;
   assign o_write_data = dr_en_q ? dr_data_q : i_sq_write_data;

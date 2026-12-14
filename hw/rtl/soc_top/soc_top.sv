@@ -1439,8 +1439,7 @@ module soc_top #(
   logic [L2_LINE_BYTES*8-1:0] local_resp_data;
   logic [1:0] local_resp_status;
   logic fast_bram_q;
-  wire fast_bram_request = !local_req_error && !local_req_prot[2] &&
-      local_req_size <= 3 && 64'(local_req_addr) < 64'(MEM_SIZE_BYTES);
+  logic fast_bram_request;
   wire fast_bram_fire = local_valid && local_ready && fast_bram_request;
   logic [1:0] local_dword_q;
   wire local_line = local_size == 5 && local_instruction && !local_error;
@@ -1526,6 +1525,10 @@ module soc_top #(
 `endif
   always @(posedge i_clk) begin
     if (bram_check_armed && !soc_axi_rst) begin
+      if (local_valid)
+        p_fast_bram_decode :
+        assert (fast_bram_request == (!local_req_error && !local_req_prot[2] &&
+            local_req_size <= 3 && 64'(local_req_addr) < 64'(MEM_SIZE_BYTES)));
       assert (data_memory_bram_byte_write_enable ==
           ((fast_bram_fire || local_bram) ? data_memory_byte_write_enable : 8'b0));
       assert (dbg_bram_store == (|data_memory_bram_byte_write_enable));
@@ -3245,7 +3248,8 @@ AxilPorts
       .USER_BITS(AXI_USER_BITS),
       .DDR_BASE(64'(CACHED_BASE)),
       .DDR_BYTES(CACHED_SIZE_BYTES),
-      .LOCAL_USER_ENABLE(ASYNC_CPU_CLOCK)
+      .LOCAL_USER_ENABLE(ASYNC_CPU_CLOCK),
+      .MEM_SIZE_BYTES(MEM_SIZE_BYTES)
   ) bus_slave (
       .i_clk,
       .i_axi_rst(soc_axi_rst),
@@ -3258,6 +3262,7 @@ AxilPorts
       .o_local_wdata(local_req_wdata),
       .o_local_wstrb(local_req_wstrb),
       .o_local_error(local_req_error),
+      .o_local_fast_bram(fast_bram_request),
       .o_local_user(local_req_user),
       .i_local_resp_valid(local_resp_valid),
       .o_local_resp_ready(local_resp_ready),

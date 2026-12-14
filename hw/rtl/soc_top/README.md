@@ -47,7 +47,9 @@ An accepted address can pass straight to the idle local port when its queue
 is empty. One write address and two read addresses can wait behind the
 active operation. Local reads start in AR order and a stalled R response
 holds off the next local read. Each queued read retains its ID, address,
-size, protection bits and decode error.
+size, protection bits and decode error. The AXI slave checks whether each
+candidate can use data BRAM before arbitration. The winning request can
+access BRAM on the same edge that the local port accepts it.
 
 An uncached DDR alias access uses the local port until the coherent DMA
 reply returns. Both BRAM fetch IDs can queue during that wait, leaving AXI AR

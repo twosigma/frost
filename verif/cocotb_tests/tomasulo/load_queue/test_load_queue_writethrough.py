@@ -204,6 +204,39 @@ async def older_read_never_refills_after_overlapping_store(dut: Any) -> None:
 
 
 @cocotb.test()
+async def fill_uses_selected_store_address(dut: Any) -> None:
+    """Only the winning SQ or drain address may suppress a returning fill."""
+    interface, _ = await setup(dut)
+    for addr in (0x5000, 0x80005000):
+        for drain in (False, True):
+            for block, offset in ((False, 0), (False, 8), (True, 8), (True, 64)):
+                await interface.reset_dut()
+                await launch(interface, 1, addr)
+                other = addr if offset else addr + 64
+                interface.drive_cache_invalidate(
+                    other if drain else addr + offset, block=block
+                )
+                dut.i_cache_drain.value = int(drain)
+                dut.i_cache_drain_addr.value = addr + offset if drain else other
+                dut.i_cache_store_strb.value = 0
+                interface.drive_mem_response(0x1234)
+                await Timer(1, unit="ns")
+                expect_fill = offset >= (64 if block else 8)
+                assert bool(dut.o_l0_fill.value) == expect_fill, (
+                    addr,
+                    drain,
+                    block,
+                    offset,
+                )
+                await interface.step()
+                interface.clear_mem_response()
+                interface.clear_cache_invalidate()
+                result = await wait_for_fu_complete(interface, max_cycles=12)
+                assert result.valid and result.tag == 1 and result.value == 0x1234
+                await accept_fu_complete(interface)
+
+
+@cocotb.test()
 async def unrelated_store_does_not_discard_valid_read_fill(dut: Any) -> None:
     """Track invalidations by address instead of dropping every busy-period fill."""
     interface, _ = await setup(dut)

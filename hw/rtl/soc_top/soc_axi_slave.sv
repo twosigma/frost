@@ -26,7 +26,8 @@ module soc_axi_slave #(
     parameter int unsigned USER_BITS = 1,
     parameter longint unsigned DDR_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned DDR_BYTES = riscv_pkg::DdrCapacityBytes,
-    parameter bit LOCAL_USER_ENABLE = 1'b0
+    parameter bit LOCAL_USER_ENABLE = 1'b0,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits
 ) (
     input  logic                                 i_clk,
     input  logic                                 i_axi_rst,
@@ -39,6 +40,7 @@ module soc_axi_slave #(
     output logic [                         63:0] o_local_wdata,
     output logic [                          7:0] o_local_wstrb,
     output logic                                 o_local_error,
+    output logic                                 o_local_fast_bram,
     input  logic                                 i_local_resp_valid,
     output logic                                 o_local_resp_ready,
     input  logic [             DATA_BYTES*8-1:0] i_local_resp_rdata,
@@ -236,6 +238,13 @@ module soc_axi_slave #(
   assign o_local_wdata = 64'(w_data >> {local_aw_addr[OffsetBits-1:3], 6'b0});
   assign o_local_wstrb = 8'(w_strb >> {local_aw_addr[OffsetBits-1:3], 3'b0});
   assign o_local_error = choose_read ? local_ar.bad : local_aw_bad || !w_last;
+  // Classify both local candidates before arbitration. The winner selects
+  // one bit for the data BRAM and debug mirror on the acceptance edge.
+  wire read_bram = !local_ar.bad && !local_ar.prot[2] && local_ar.size <= 3 &&
+      64'(local_ar.addr) < 64'(MEM_SIZE_BYTES);
+  wire write_bram = !local_aw_bad && w_last && !local_aw_prot[2] && local_aw_size <= 3 &&
+      64'(local_aw_addr) < 64'(MEM_SIZE_BYTES);
+  assign o_local_fast_bram = choose_read ? read_bram : write_bram;
   assign local_fire = o_local_valid && i_local_ready;
   assign o_local_resp_ready = local_busy_q && (local_write_q ? !local_b_valid_q : !local_r_valid_q);
   assign local_resp_fire = i_local_resp_valid && o_local_resp_ready;

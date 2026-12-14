@@ -2189,7 +2189,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_response_bypass.sby",
-        "Load-response bypass matches full acceptance under the partial-flush guard",
+        "Check address writes, load-response bypass, early tag capture and store overlap on L0 fills",
         tasks=("bmc",),
     ),
     FormalTarget(

@@ -101,7 +101,9 @@ dispatch a cycle longer than needed but never report room that is not there.
 
 MEM_RS (or the data MMU, under address translation) sends each load's address
 with its ROB tag (`i_addr_update`), and a CAM on the entries' ROB tags finds
-the entry. Each address transfer has a matching look-ahead in the preceding
+the entry. The highest matching entry supplies the write index even when
+issue stalls. The packet valid bit gates the write, including the vector
+sector registers. Each address transfer has a matching look-ahead in the preceding
 cycle, so the LQ can select the load as its address arrives. If MEM_RS
 stage 2 stalls without translation, the wrapper repeats the staged tag for
 every cycle of the hold.
@@ -556,9 +558,11 @@ while standalone `cpu_top` defaults it off. Device traffic always bypasses L0.
 The L0 is direct-mapped with 8-byte (dword) lines: valid bits in flip-flops,
 tags and data in LUTRAM. Above 64 entries the LUTRAMs are split into 64-entry
 banks, and each bank's write enable is one gate over bank selects decoded
-from the store and fill indices. Store, coherent cut and DMA invalidations
-are compared with each cached slot before the response id selects the
-single-bit fill kill, which enters the same gate. The staged load looks it up
+from the store and fill indices. The response ID selects the cached slot
+address for the coherent cut, DMA and store comparisons. The fast and
+cached response trackers each compare the SQ and write-buffer addresses
+in parallel. The drain bit selects the matching result for the fill kill,
+which enters the same gate. The staged load looks it up
 combinationally alongside the SQ check, and a hit completes the load in the
 cycle the SQ answer allows. Every load size can hit, FLD included. Device
 loads, LRs and AMOs never hit or fill.
@@ -869,6 +873,11 @@ a memory response, a fault, an SQ forward, and an L0 hit.
 The payload mux prepares its nonresponse fault arm independently of the
 response decision, then selects a response at the final mux unless a queued
 completion has priority. This preserves the same capture edge and result.
+
+The early issue tags advance on the same capture edge. They combine queued
+results, responses, faults and forwards independently of the L0 lookup.
+A hit can then enable capture directly when the stage is ready and the
+staged load is eligible.
 
 The completion-valid output is the stage-valid bit gated by `!i_flush_en`.
 Partial-flush tag comparisons determine whether the staged result is discarded.

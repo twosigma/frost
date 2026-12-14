@@ -42,7 +42,7 @@ module load_queue #(
     // The L0 index is hashed (lq_l0_cache); the LQ registers each port's
     // three low index bits beside its address. The store port's low index
     // bits come from i_cache_invalidate_index_lo (the SQ registers them) with
-    // L0_STORE_INDEX_IN, else from i_cache_invalidate_addr here.
+    // L0_STORE_INDEX_IN, else from the selected store address here.
     parameter bit L0_STORE_INDEX_IN = 1'b0,
     // The L0 writes a store one cycle after its launch, from a registered
     // tag verdict (lq_l0_cache STORE_DEFER).
@@ -281,7 +281,11 @@ module load_queue #(
     // =========================================================================
     input logic i_cache_invalidate_valid,
     input logic [riscv_pkg::XLEN-1:0] i_cache_invalidate_addr,
-    // L0 index bits [2:0] of i_cache_invalidate_addr (L0_STORE_INDEX_IN).
+    // The drain selects its address in place of the SQ address above.
+    // Valid, block, strobes, data and index already describe the winner.
+    input logic i_cache_drain = 1'b0,
+    input logic [riscv_pkg::XLEN-1:0] i_cache_drain_addr = '0,
+    // L0 index bits [2:0] of the selected address (L0_STORE_INDEX_IN).
     input logic [2:0] i_cache_invalidate_index_lo = '0,
     // With i_cache_invalidate_valid: a cached cbo.zero, which writes the whole
     // 64-byte block at the address.
@@ -795,16 +799,29 @@ module load_queue #(
   logic fast_line_invalidated;
   // A block invalidation (cached cbo.zero, cbo.flush, cbo.inval) covers the
   // whole 64-byte block, as for the cached slots below.
+  wire [XLEN-1:0] cache_invalidate_addr =
+      i_cache_drain ? i_cache_drain_addr : i_cache_invalidate_addr;
+
+  // The drain select also drives the router write port. Keep it out of
+  // both wide comparisons feeding the L0 fill enables. A block operation
+  // ignores the low dword bits for either source.
+  function automatic logic store_overlap(input logic [XLEN-1:3] store_addr,
+                                         input logic [XLEN-1:3] load_addr);
+    store_overlap = store_addr[XLEN-1:6] == load_addr[XLEN-1:6] &&
+        (i_cache_invalidate_block || store_addr[5:3] == load_addr[5:3]);
+  endfunction
+  (* keep = "true" *) logic fast_sq_match, fast_drain_match;
+  assign fast_sq_match = store_overlap(i_cache_invalidate_addr[XLEN-1:3], fast_addr[XLEN-1:3]);
+  assign fast_drain_match = store_overlap(i_cache_drain_addr[XLEN-1:3], fast_addr[XLEN-1:3]);
   wire fast_line_invalidate_now = i_cache_invalidate_valid &&
-      (i_cache_invalidate_addr[XLEN-1:6] == fast_addr[XLEN-1:6]) &&
-      (i_cache_invalidate_block || i_cache_invalidate_addr[5:3] == fast_addr[5:3]);
+      (i_cache_drain ? fast_drain_match : fast_sq_match);
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) fast_line_invalidated <= 1'b0;
     else if (fast_capture)
       fast_line_invalidated <= i_cache_invalidate_valid &&
-          (i_cache_invalidate_addr[XLEN-1:6] == launch_mem_issue_addr[XLEN-1:6]) &&
+          (cache_invalidate_addr[XLEN-1:6] == launch_mem_issue_addr[XLEN-1:6]) &&
           (i_cache_invalidate_block ||
-           i_cache_invalidate_addr[5:3] == launch_mem_issue_addr[5:3]);
+           cache_invalidate_addr[5:3] == launch_mem_issue_addr[5:3]);
     else if (mem_outstanding && fast_line_invalidate_now) fast_line_invalidated <= 1'b1;
   end
 
@@ -852,7 +869,9 @@ module load_queue #(
   logic resp_drop;  // ... but it was flushed: drain it
   logic [XLEN-1:0] issued_addr;
   // L0 index bits [2:0] beside each address register that reaches the L0.
-  logic [2:0] sq_check_l0_lo_q, fast_l0_lo, issued_l0_lo, amo_l0_lo_q;
+  // Each low index bit drives the valid tree and every bank's tag and data RAMs.
+  (* max_fanout = 32 *) logic [2:0] sq_check_l0_lo_q;
+  logic [2:0] fast_l0_lo, issued_l0_lo, amo_l0_lo_q;
   logic [2:0] cs_l0_lo[CachedSlots];
   logic [MemSizeWidth-1:0] issued_size;
   logic issued_is_fp;
@@ -885,7 +904,6 @@ module load_queue #(
 
   // Free-entry search target for the sparse valid-bit queue.
   logic [PtrWidth-1:0] alloc_target;
-  logic [DEPTH-1:0] lq_addr_update_match;
   logic lq_addr_update_we;
   logic [IdxWidth-1:0] lq_addr_update_idx;
 
@@ -1023,9 +1041,9 @@ module load_queue #(
   always_comb begin
     for (int sl = 0; sl < int'(CachedSlots); sl++) begin
       cs_inval_now[sl] = cs_valid[sl] && i_cache_invalidate_valid &&
-          (i_cache_invalidate_addr[XLEN-1:6] == cs_addr[sl][XLEN-1:6]) &&
+          (cache_invalidate_addr[XLEN-1:6] == cs_addr[sl][XLEN-1:6]) &&
           (i_cache_invalidate_block ||
-           i_cache_invalidate_addr[5:3] == cs_addr[sl][5:3]);
+           cache_invalidate_addr[5:3] == cs_addr[sl][5:3]);
     end
   end
 
@@ -1216,9 +1234,11 @@ module load_queue #(
   logic [XLEN-1:0] resp_cs_addr;
   logic resp_inval_now, resp_coh_inval_now;
   assign resp_cs_addr = cs_addr[resp_slot];
+  (* keep = "true" *) logic resp_sq_match, resp_drain_match;
+  assign resp_sq_match = store_overlap(i_cache_invalidate_addr[XLEN-1:3], resp_cs_addr[XLEN-1:3]);
+  assign resp_drain_match = store_overlap(i_cache_drain_addr[XLEN-1:3], resp_cs_addr[XLEN-1:3]);
   assign resp_inval_now = cs_valid[resp_slot] && i_cache_invalidate_valid &&
-      (i_cache_invalidate_addr[XLEN-1:6] == resp_cs_addr[XLEN-1:6]) &&
-      (i_cache_invalidate_block || i_cache_invalidate_addr[5:3] == resp_cs_addr[5:3]);
+      (i_cache_drain ? resp_drain_match : resp_sq_match);
   assign resp_coh_inval_now = cs_valid[resp_slot] &&
       ((i_coh_inval_valid &&
         i_coh_inval_addr[XLEN-1:CohLineLsb] == resp_cs_addr[XLEN-1:CohLineLsb]) ||
@@ -1389,7 +1409,6 @@ module load_queue #(
     for (int unsigned i = 0; i < DEPTH; i++) begin
       lq_addr_update_raw_match[i] = lq_valid[i] && !lq_addr_valid[i] &&
           lq_rob_tag[i] == i_addr_update.rob_tag;
-      lq_addr_update_match[i] = i_addr_update.valid && lq_addr_update_raw_match[i];
     end
   end
   for (genvar entry = 0; entry < DEPTH; entry++) begin : gen_addr_update_priority
@@ -1401,16 +1420,32 @@ module load_queue #(
     end
   end
 
+  // Encode the winning CAM hit independently of issue permission. Every
+  // consumer gates the index with we, including the vector sector enables.
+  assign lq_addr_update_we = i_addr_update.valid && (|lq_addr_update_raw_match);
   always_comb begin
-    lq_addr_update_we  = 1'b0;
     lq_addr_update_idx = '0;
+    for (int unsigned i = 0; i < DEPTH; i++)
+      lq_addr_update_idx |= {IdxWidth{lq_addr_update_priority_match[i]}} & IdxWidth'(i);
+  end
+
+`ifdef F_LQ_RESPONSE_BYPASS_PROOF
+  // Check the write even with duplicate tags and no assumptions about issue.
+  always_comb begin
+    logic write;
+    logic [IdxWidth-1:0] index;
+    write = 1'b0;
+    index = '0;
     for (int unsigned i = 0; i < DEPTH; i++) begin
-      if (lq_addr_update_match[i]) begin
-        lq_addr_update_we  = 1'b1;
-        lq_addr_update_idx = IdxWidth'(i);
+      if (i_addr_update.valid && lq_addr_update_raw_match[i]) begin
+        write = 1'b1;
+        index = IdxWidth'(i);
       end
     end
+    p_address_write_exact :
+    assert (lq_addr_update_we == write && (!write || lq_addr_update_idx == index));
   end
+`endif
 
   // Register tag matches and issue-valid separately for timing. Their shared
   // edge and reset/flush make the post-register AND equal a qualified match.
@@ -3151,9 +3186,12 @@ module load_queue #(
   (* keep = "true" *) logic          cache_fill_pre, cache_fill_cut;
   logic [                  XLEN-1:0] cache_fill_addr;
   logic [riscv_pkg::MemDataBits-1:0] cache_fill_data;
+`else
+  // The store boundary harness checks the direct SQ configuration.
+  wire [63:0] cache_invalidate_addr = i_cache_invalidate_addr;
 `endif
   wire [7:0] cache_store_strb = CACHE_NORMAL_MEMORY &&
-      (STORE_STRB_PMA_CHECKED || riscv_pkg::pma_writethrough_ok(i_cache_invalidate_addr)) ?
+      (STORE_STRB_PMA_CHECKED || riscv_pkg::pma_writethrough_ok(cache_invalidate_addr)) ?
       i_cache_store_strb : 8'b0;
 
 `ifdef L0_STORE_BOUNDARY_PROOF
@@ -3183,7 +3221,7 @@ module load_queue #(
       // SQ launches and head-serialized invalidations use separate ports.
 `endif
       .i_invalidate_valid(i_cache_invalidate_valid),
-      .i_invalidate_addr(i_cache_invalidate_addr),
+      .i_invalidate_addr(cache_invalidate_addr),
       .i_invalidate_block(i_cache_invalidate_block),
       .i_store_data(i_cache_store_data),
       .i_store_strb(cache_store_strb),
@@ -3198,7 +3236,7 @@ module load_queue #(
       // SQ writes suppress same-cycle hits. Port 2 clears on the edge.
       // The trap squashes younger hits up to and including the delayed SC clear.
       .i_lookup_invalidate_valid(i_cache_invalidate_valid),
-      .i_lookup_invalidate_addr (i_cache_invalidate_addr),
+      .i_lookup_invalidate_addr (cache_invalidate_addr),
       .i_lookup_invalidate_block(i_cache_invalidate_block),
 
       // L0 survives pipeline flushes. Stores and DMA invalidate stale lines,
@@ -3216,7 +3254,7 @@ module load_queue #(
       .i_fill_index_lo(issued_l0_lo),
       .i_invalidate_index_lo(L0_STORE_INDEX_IN ? i_cache_invalidate_index_lo :
                                                  l0_index_lo(
-          i_cache_invalidate_addr[5:3], i_cache_invalidate_addr[(3+L0IndexWidth)+:3]
+          cache_invalidate_addr[5:3], cache_invalidate_addr[(3+L0IndexWidth)+:3]
       )),
       .i_invalidate2_index_lo(l0_inval2_index_lo)
   );
@@ -3295,14 +3333,14 @@ module load_queue #(
     logic [XLEN-1:6] twin_block_q;
     wire zero_push = i_cache_invalidate_valid && i_cache_invalidate_block &&
         i_coherent_store_push && !i_coherent_store_push_addr[5] &&
-        i_coherent_store_push_addr[XLEN-1:6] == i_cache_invalidate_addr[XLEN-1:6];
+        i_coherent_store_push_addr[XLEN-1:6] == cache_invalidate_addr[XLEN-1:6];
     wire twin_push = i_coherent_store_push && i_coherent_store_push_addr[5] &&
         i_coherent_store_push_addr[XLEN-1:6] == twin_block_q;
     always_ff @(posedge i_clk) begin
       if (!i_rst_n) twin_wait_q <= 1'b0;
       else if (zero_push) twin_wait_q <= 1'b1;
       else if (twin_push) twin_wait_q <= 1'b0;
-      if (zero_push) twin_block_q <= i_cache_invalidate_addr[XLEN-1:6];
+      if (zero_push) twin_block_q <= cache_invalidate_addr[XLEN-1:6];
     end
     assign probe_zero_hold = twin_wait_q || (i_cache_invalidate_valid && i_cache_invalidate_block);
   end else begin : gen_no_probe_zero_hold
@@ -4003,6 +4041,11 @@ module load_queue #(
 
 `ifdef F_LQ_RESPONSE_BYPASS_PROOF
   always_comb begin
+    p_tag_capture_exact : assert (o_fu_complete_tag_fire == (issue_cdb_fire || bypass_fire));
+    p_cached_store_compare : assert (resp_inval_now == cs_inval_now[resp_slot]);
+    p_fast_store_compare : assert (fast_line_invalidate_now ==
+        (i_cache_invalidate_valid && cache_invalidate_addr[XLEN-1:6] == fast_addr[XLEN-1:6] &&
+         (i_cache_invalidate_block || cache_invalidate_addr[5:3] == fast_addr[5:3])));
     p_response_bypass_flush_factoring :
     assert (resp_bypass_fire ==
         (cdb_stage_slot_available && !issue_cdb_fire && accept_mem_response &&
@@ -4110,7 +4153,14 @@ module load_queue #(
   // don't-care otherwise.
   assign bypass_idx = resp_bypass_data_sel ? issued_idx : sq_check_idx;
   assign bypass_tag = resp_bypass_data_sel ? issued_rob_tag : sq_check_rob_tag_q;
-  assign o_fu_complete_tag_fire = issue_cdb_fire || bypass_fire;
+  // The early issue tags need only the capture decision. A queued
+  // completion takes priority but also fires, so it need not mask the
+  // other sources. Apply the late L0 lookup in the last gate.
+  (* keep = "true" *) logic tag_fire_without_hit, tag_hit_ready;
+  assign tag_fire_without_hit = completion_ready &&
+      (issue_cdb_found || resp_bypass_ok || sq_check_misaligned || sq_do_forward);
+  assign tag_hit_ready = completion_ready && cache_hit_eligible;
+  assign o_fu_complete_tag_fire = tag_fire_without_hit || (cache_lookup_hit && tag_hit_ready);
   assign o_fu_complete_tag_fired = issue_cdb_found ? issue_cdb_result.tag : bypass_tag;
   assign o_fu_complete_tag_next = o_fu_complete_tag_fire ? o_fu_complete_tag_fired :
       cdb_stage_data.tag;
@@ -7134,7 +7184,7 @@ module load_queue #(
                sq_check_rob_tag_q == f_probe_blocked_tag_q);
         cover_probe_launch_store_edge :
         cover (probe_launch_kept && i_cache_invalidate_valid &&
-               i_cache_invalidate_addr[XLEN-1:3] == sq_check_addr_q[XLEN-1:3]);
+               cache_invalidate_addr[XLEN-1:3] == sq_check_addr_q[XLEN-1:3]);
         cover_probe_launch_store_push : cover (probe_launch_kept && i_coherent_store_push);
       end
     end
@@ -7152,7 +7202,7 @@ module load_queue #(
     logic [XLEN-1:6] f_zero_twin_block_q;
     wire f_zero_push = i_cache_invalidate_valid && i_cache_invalidate_block &&
         i_coherent_store_push && !i_coherent_store_push_addr[5] &&
-        i_coherent_store_push_addr[XLEN-1:6] == i_cache_invalidate_addr[XLEN-1:6];
+        i_coherent_store_push_addr[XLEN-1:6] == cache_invalidate_addr[XLEN-1:6];
     wire f_twin_push = i_coherent_store_push && i_coherent_store_push_addr[5] &&
         i_coherent_store_push_addr[XLEN-1:6] == f_zero_twin_block_q;
     // Every probe-launch enabler except probe_zero_hold, so the blocker
@@ -7175,7 +7225,7 @@ module load_queue #(
           f_zero_twin_pending_q  <= 1'b1;
           f_zero_twin_flushed_q  <= 1'b0;
           f_zero_twin_released_q <= 1'b0;
-          f_zero_twin_block_q    <= i_cache_invalidate_addr[XLEN-1:6];
+          f_zero_twin_block_q    <= cache_invalidate_addr[XLEN-1:6];
         end else if (f_twin_push && f_zero_twin_pending_q) begin
           f_zero_twin_pending_q  <= 1'b0;
           f_zero_twin_flushed_q  <= 1'b0;

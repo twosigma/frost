@@ -1760,6 +1760,7 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::SqDepth*6-1:0] sq_exclude_key;
   logic lq_mem_launch_blocked;
   logic wbuf_drain_write;
+  logic [riscv_pkg::XLEN-1:0] wbuf_drain_addr;
   logic [2:0] wbuf_count;
 
   logic lq_full_exact;
@@ -4747,7 +4748,9 @@ module tomasulo_wrapper #(
       // registered write-through PMA (the proof above checks the
       // STORE_WBUF=0 wiring, where both come from the SQ).
       .i_cache_invalidate_valid(l0_inv_valid),
-      .i_cache_invalidate_addr(l0_inv_addr),
+      .i_cache_invalidate_addr(sq_cache_invalidate_addr),
+      .i_cache_drain(wbuf_drain_write),
+      .i_cache_drain_addr(wbuf_drain_addr),
       .i_cache_invalidate_index_lo(l0_inv_index_lo),
       .i_cache_invalidate_block(l0_inv_block),
       .i_cache_store_data(o_sq_mem_write_data),
@@ -5637,6 +5640,7 @@ module tomasulo_wrapper #(
         .o_empty              (wbuf_empty),
         .o_count              (wbuf_count_raw),
         .o_drain_write        (wbuf_drain_write),
+        .o_drain_addr         (wbuf_drain_addr),
         .o_drain_index_lo     (wbuf_drain_index_lo),
         .o_drain_writethrough (wbuf_drain_writethrough)
     );
@@ -5687,6 +5691,7 @@ module tomasulo_wrapper #(
     assign lq_wbuf_empty = 1'b1;
     assign lq_sq_empty = o_sq_empty;
     assign wbuf_drain_write = 1'b0;
+    assign wbuf_drain_addr = '0;
     assign wbuf_count = '0;
     assign l0_inv_valid = sq_cache_invalidate_valid;
     assign l0_inv_addr = sq_cache_invalidate_addr;
@@ -6981,6 +6986,7 @@ module tomasulo_wrapper #(
         if (wbuf_drain_write)
           p_wbuf_drain_l0_port :
           assert (l0_inv_valid && l0_inv_addr == o_sq_mem_write_addr &&
+                  wbuf_drain_addr == o_sq_mem_write_addr &&
                   l0_inv_block == o_coherent_write_zero &&
                   l0_inv_index_lo == (o_sq_mem_write_addr[5:3] ^
                                       o_sq_mem_write_addr[L0HashLsb+:3]) &&
