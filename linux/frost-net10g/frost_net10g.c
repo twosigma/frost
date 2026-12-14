@@ -20,10 +20,10 @@
  * through RESET, so it changes only while the interface is down.
  *
  * A MAC direction whose clock domain restarts outside RESET (its clock was
- * lost, or the transceiver reset) drops READY, and the NIC disables that
- * direction with no interrupt of its own; a frame still being passed to or
- * from the MAC completes with ABORT. The poll re-enables the direction at the
- * LINK event for the carrier's return (frost_reenable()).
+ * lost, or the transceiver reset) drops READY. The NIC disables that
+ * direction without necessarily changing carrier or raising an interrupt.
+ * Check the enables periodically as well as on LINK events. The rings stay
+ * posted and each direction resumes at its retained HEAD.
  *
  * The transmit queue lock serializes xmit and TX cleanup. Open and stop touch
  * the rings with NAPI disabled; reconfiguration synchronizes TX again after
@@ -57,6 +57,7 @@
 #include <linux/u64_stats_sync.h>
 #include <linux/unaligned.h>
 #include <linux/version.h>
+#include <linux/workqueue.h>
 #include <net/checksum.h>
 #include <net/ip6_checksum.h>
 #include <net/devlink.h>
@@ -97,6 +98,7 @@
 
 #define NET10G_CTRL_RX_EN		BIT(0)
 #define NET10G_CTRL_TX_EN		BIT(1)
+#define NET10G_CTRL_ENABLES		(NET10G_CTRL_RX_EN | NET10G_CTRL_TX_EN)
 #define NET10G_CTRL_PROMISC		BIT(2)
 #define NET10G_CTRL_RESET		BIT(8)
 
@@ -208,6 +210,7 @@
 #define FROST_POLL_US			1000
 #define FROST_RESET_TIMEOUT_US		USEC_PER_SEC
 #define FROST_ENABLE_TRIES		3
+#define FROST_ENABLE_CHECK_MS		100
 #define FROST_REFILL_MS			100
 
 /*
@@ -279,11 +282,13 @@ struct frost_priv {
 
 	struct napi_struct napi;
 	struct timer_list refill_timer;
+	struct delayed_work enable_work;
 
-	/* Protects running and promisc; held for every non-RESET CTRL write */
+	/* Protects running, promisc, reenables and all non-RESET CTRL writes */
 	spinlock_t ctrl_lock;
 	bool running;
 	bool promisc;
+	unsigned long reenables;	/* CTRL writes that restored at least one direction */
 
 	bool link_refresh;	/* the next poll reads LINK */
 	bool broken;		/* a RESET did not complete; never cleared */
@@ -292,7 +297,6 @@ struct frost_priv {
 	bool sg_abi;		/* descriptor chaining, advertised by the long-segment ABI */
 	bool segment_abi;	/* hardware frame segmentation present */
 	u32 rx_coalesce, tx_coalesce;	/* interrupt moderation, written at each open */
-	unsigned long reenables;	/* CTRL rewrites after a READY loss */
 
 	u32 rx_entries, tx_entries;	/* ring sizes, applied at the next open */
 	u32 rx_mask, tx_mask;		/* entries - 1 */
@@ -378,13 +382,12 @@ static u32 frost_tx_free(const struct frost_priv *priv)
 }
 
 /*
- * Every CTRL write other than RESET carries both enables and the intended
- * PROMISC: an enable bit written as 0 disables that direction, and every such
- * write reloads PROMISC. Called with ctrl_lock held.
+ * Every non-RESET CTRL write replaces both enables and PROMISC. Keep any
+ * active direction enabled and never echo RESET_BUSY. Called with ctrl_lock held.
  */
-static u32 frost_ctrl_value(const struct frost_priv *priv)
+static u32 frost_ctrl_value(const struct frost_priv *priv, u32 enables)
 {
-	return NET10G_CTRL_RX_EN | NET10G_CTRL_TX_EN |
+	return (enables & NET10G_CTRL_ENABLES) |
 	       (priv->promisc ? NET10G_CTRL_PROMISC : 0);
 }
 
@@ -623,42 +626,54 @@ static int frost_rx_reap(struct frost_priv *priv, int budget)
 }
 
 /*
- * Re-enable directions disabled by loss of MAC READY. Write both enables and
- * PROMISC; each direction accepts its enable when it is READY and its ring is
- * valid, and resumes at HEAD.
- * A direction still not READY rejects the write with CONFIG_ERR and masked
- * DESC_ERR; retry on the LINK event after READY returns. Only the poll calls
- * this, outside open/stop RESET, so RESET_BUSY cannot discard the write.
+ * The first LINK refresh starts the periodic check. A LINK event can also
+ * try immediately without postponing pending work. Make one attempt per
+ * check, even if RX stays disabled waiting for the MAC to acknowledge the
+ * replayed FIFO and pause settings. Only CTRL readback proves acceptance.
  */
 static void frost_reenable(struct frost_priv *priv)
 {
-	u32 ctrl, status, lost = 0;
+	unsigned long count = 0;
+	u32 ctrl, status, retry = 0, restored = 0;
 
-	spin_lock(&priv->ctrl_lock);
-	if (priv->running) {
-		ctrl = readl(priv->base + NET10G_CTRL);
-		status = readl(priv->base + NET10G_STATUS);
-		if (!(ctrl & NET10G_CTRL_RX_EN) &&
-		    (status & NET10G_STATUS_RX_READY))
-			lost |= NET10G_CTRL_RX_EN;
-		if (!(ctrl & NET10G_CTRL_TX_EN) &&
-		    (status & NET10G_STATUS_TX_READY))
-			lost |= NET10G_CTRL_TX_EN;
-		if (lost)
-			writel(frost_ctrl_value(priv),
-			       priv->base + NET10G_CTRL);
+	spin_lock_bh(&priv->ctrl_lock);
+	if (!priv->running)
+		goto out;
+
+	schedule_delayed_work(&priv->enable_work, msecs_to_jiffies(FROST_ENABLE_CHECK_MS));
+	ctrl = readl(priv->base + NET10G_CTRL);
+	if ((ctrl & NET10G_CTRL_ENABLES) == NET10G_CTRL_ENABLES)
+		goto out;
+
+	status = readl(priv->base + NET10G_STATUS);
+	if (!(ctrl & NET10G_CTRL_RX_EN) && (status & NET10G_STATUS_RX_READY))
+		retry |= NET10G_CTRL_RX_EN;
+	if (!(ctrl & NET10G_CTRL_TX_EN) && (status & NET10G_STATUS_TX_READY))
+		retry |= NET10G_CTRL_TX_EN;
+	if (retry) {
+		writel(frost_ctrl_value(priv, ctrl | retry), priv->base + NET10G_CTRL);
+		restored = readl(priv->base + NET10G_CTRL) & retry;
+		if (restored)
+			count = ++priv->reenables;
 	}
-	spin_unlock(&priv->ctrl_lock);
+out:
+	spin_unlock_bh(&priv->ctrl_lock);
 
-	if (!lost)
-		return;
-	priv->reenables++;
-	if (net_ratelimit())
+	/* A disconnected transceiver can restart RX once a second. */
+	if (restored && netif_carrier_ok(priv->ndev) && net_ratelimit())
 		netdev_info(priv->ndev,
 			    "re-enabled%s%s after a MAC domain reset (%lu)\n",
-			    (lost & NET10G_CTRL_RX_EN) ? " RX" : "",
-			    (lost & NET10G_CTRL_TX_EN) ? " TX" : "",
-			    priv->reenables);
+			    (restored & NET10G_CTRL_RX_EN) ? " RX" : "",
+			    (restored & NET10G_CTRL_TX_EN) ? " TX" : "",
+			    count);
+}
+
+static void frost_enable_work(struct work_struct *work)
+{
+	struct frost_priv *priv = container_of(to_delayed_work(work), struct frost_priv,
+					       enable_work);
+
+	frost_reenable(priv);
 }
 
 static int frost_poll(struct napi_struct *napi, int budget)
@@ -701,8 +716,8 @@ static int frost_poll(struct napi_struct *napi, int budget)
 
 	/*
 	 * The poll updates carrier; probe and teardown also clear it. Read LINK
-	 * after acknowledgment so later changes reassert the event. Carrier returns
-	 * after MAC READY, making LINK the retry point for lost enables.
+	 * after acknowledgment so later changes reassert the event. READY and
+	 * the RX configuration handshake are independent of carrier.
 	 */
 	refresh = xchg(&priv->link_refresh, false);
 	if ((st & NET10G_IRQ_LINK) || refresh) {
@@ -807,7 +822,7 @@ static int frost_alloc_rings(struct frost_priv *priv)
 /*
  * Free published memory only after RESET_BUSY clears: all DMA responses have
  * returned and no new requests can issue. The caller must stop xmit, NAPI,
- * the refill timer, and interrupts; RESET_BUSY discards configuration writes.
+ * the refill timer, enable checks and interrupts before issuing RESET.
  * On timeout, leak the rings and posted buffers, mark broken, and detach.
  */
 static void frost_reset_and_free(struct frost_priv *priv)
@@ -865,12 +880,18 @@ static void frost_reset_and_free(struct frost_priv *priv)
 
 /*
  * Quiesce before frost_reset_and_free(), including failed opens after NAPI
- * was enabled. Busy polling needs no interrupt and can arm the refill timer
- * or unmask the device.
+ * was enabled. Managed netdev unregistration calls ndo_stop before the
+ * device's IRQ, netdev and register mapping are released.
  */
 static void frost_quiesce(struct frost_priv *priv)
 {
-	/* The poll is the only place the refill timer is armed */
+	/* Prevent both NAPI and the worker from rearming before waiting. */
+	spin_lock_bh(&priv->ctrl_lock);
+	priv->running = false;
+	spin_unlock_bh(&priv->ctrl_lock);
+	cancel_delayed_work_sync(&priv->enable_work);
+
+	/* Busy polling needs no interrupt and can arm the refill timer. */
 	napi_disable(&priv->napi);
 	timer_delete_sync(&priv->refill_timer);
 
@@ -882,8 +903,8 @@ static void frost_quiesce(struct frost_priv *priv)
 }
 
 /*
- * RESET returned RX_FIFO_LIMIT and PAUSE_CTRL to their defaults. A write is ignored while a previous one is still
- * crossing to the MAC clock, so repeat it until the read-back shows the value in effect.
+ * RESET returned RX_FIFO_LIMIT and PAUSE_CTRL to their defaults. Readback
+ * confirms the core copy. RX enable waits for the MAC to acknowledge it.
  */
 static int frost_apply_fifo_limit(struct frost_priv *priv)
 {
@@ -914,7 +935,8 @@ static int frost_up(struct net_device *ndev)
 {
 	struct frost_priv *priv = netdev_priv(ndev);
 	const u32 ready = NET10G_STATUS_RX_READY | NET10G_STATUS_TX_READY;
-	const u32 enables = NET10G_CTRL_RX_EN | NET10G_CTRL_TX_EN;
+	const u32 enables = NET10G_CTRL_ENABLES;
+	bool enabled = false;
 	u32 phy_ctrl = 0;
 	unsigned int tries;
 	u32 status;
@@ -1038,35 +1060,31 @@ static int frost_up(struct net_device *ndev)
 	writel(NET10G_IRQ_ALL, priv->base + NET10G_IRQ_STATUS);
 	napi_enable(&priv->napi);
 
-	spin_lock_bh(&priv->ctrl_lock);
-	priv->promisc = !!(ndev->flags & IFF_PROMISC);
-	priv->running = true;
-	writel(frost_ctrl_value(priv), priv->base + NET10G_CTRL);
-	spin_unlock_bh(&priv->ctrl_lock);
-
 	/*
-	 * Enables require READY and valid rings. Ring registers were checked,
-	 * but PMA loopback can drop READY after the wait; retry a bounded
-	 * number of times.
+	 * Ring registers were checked, but PMA loopback can drop READY after
+	 * the wait and RX configuration may still be crossing to the MAC.
+	 * Keep runtime recovery out of these initial enable attempts.
 	 */
-	for (tries = 1; (readl(priv->base + NET10G_CTRL) & enables) != enables;
-	     tries++) {
-		if (tries == FROST_ENABLE_TRIES ||
-		    readl_poll_timeout(priv->base + NET10G_STATUS, status,
-				       (status & ready) == ready,
-				       FROST_POLL_US, FROST_RESET_TIMEOUT_US)) {
-			netdev_err(ndev, "enable refused (STATUS %#x)\n",
-				   readl(priv->base + NET10G_STATUS));
-			spin_lock_bh(&priv->ctrl_lock);
-			priv->running = false;
-			spin_unlock_bh(&priv->ctrl_lock);
-			frost_quiesce(priv);
-			err = -EIO;
-			goto err_reset;
-		}
+	for (tries = 0; tries < FROST_ENABLE_TRIES; tries++) {
+		if (tries && readl_poll_timeout(priv->base + NET10G_STATUS, status,
+						(status & ready) == ready,
+						FROST_POLL_US, FROST_RESET_TIMEOUT_US))
+			break;
 		spin_lock_bh(&priv->ctrl_lock);
-		writel(frost_ctrl_value(priv), priv->base + NET10G_CTRL);
+		priv->promisc = !!(ndev->flags & IFF_PROMISC);
+		writel(frost_ctrl_value(priv, enables), priv->base + NET10G_CTRL);
+		enabled = (readl(priv->base + NET10G_CTRL) & enables) == enables;
+		priv->running = enabled;
 		spin_unlock_bh(&priv->ctrl_lock);
+		if (enabled)
+			break;
+	}
+	if (!enabled) {
+		netdev_err(ndev, "enable refused (STATUS %#x)\n",
+			   readl(priv->base + NET10G_STATUS));
+		frost_quiesce(priv);
+		err = -EIO;
+		goto err_reset;
 	}
 
 	netif_start_queue(ndev);
@@ -1074,7 +1092,7 @@ static int frost_up(struct net_device *ndev)
 
 	/*
 	 * The device is still masked (RESET cleared IRQ_MASK). The first poll
-	 * reads LINK, publishes the carrier and unmasks.
+	 * reads LINK, publishes carrier, starts enable checks and unmasks.
 	 */
 	priv->link_refresh = true;
 	local_bh_disable();
@@ -1102,10 +1120,6 @@ static int frost_down(struct net_device *ndev)
 	 * transmit in progress and stops the queue.
 	 */
 	netif_tx_disable(ndev);
-	spin_lock_bh(&priv->ctrl_lock);
-	priv->running = false;
-	spin_unlock_bh(&priv->ctrl_lock);
-
 	frost_quiesce(priv);
 	frost_reset_and_free(priv);
 	priv->hw_up = false;
@@ -1299,8 +1313,12 @@ static void frost_set_rx_mode(struct net_device *ndev)
 	/* The filter always accepts group addresses: ALLMULTI needs nothing */
 	spin_lock_bh(&priv->ctrl_lock);
 	priv->promisc = !!(ndev->flags & IFF_PROMISC);
-	if (priv->running)
-		writel(frost_ctrl_value(priv), priv->base + NET10G_CTRL);
+	if (priv->running) {
+		/* Leave disabled directions to the checked recovery path. */
+		u32 ctrl = readl(priv->base + NET10G_CTRL);
+
+		writel(frost_ctrl_value(priv, ctrl), priv->base + NET10G_CTRL);
+	}
 	spin_unlock_bh(&priv->ctrl_lock);
 }
 
@@ -1901,6 +1919,7 @@ static int frost_probe(struct platform_device *pdev)
 
 	netif_napi_add(ndev, &priv->napi, frost_poll);
 	timer_setup(&priv->refill_timer, frost_refill_timer, 0);
+	INIT_DELAYED_WORK(&priv->enable_work, frost_enable_work);
 	priv->rx_coalesce = FIELD_PREP(NET10G_COALESCE_DELAY, FROST_RX_COALESCE_US) |
 			    FIELD_PREP(NET10G_COALESCE_FRAMES, FROST_RX_COALESCE_FRAMES);
 	priv->tx_coalesce = FIELD_PREP(NET10G_COALESCE_DELAY, FROST_TX_COALESCE_US) |
@@ -1944,5 +1963,5 @@ module_platform_driver(frost_driver);
 
 MODULE_DESCRIPTION("FROST net10g 10GBASE-R Ethernet driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.4");
+MODULE_VERSION("1.5");
 MODULE_LICENSE("Dual BSD/GPL");
