@@ -83,6 +83,7 @@ VALID_APPS = [
     "ddr_heap_test",
     "ddr_smc_test",
     "ddr_test",
+    "ddr_walk",
     "dma_torture",
     "fencei_jit_bench",
     "fplat_probe",
@@ -320,6 +321,7 @@ DDR_APPS = frozenset(COREMARK_PRO_APP_NAMES) | {
     "ddr_heap_test",
     "ddr_smc_test",
     "ddr_test",
+    "ddr_walk",
     "fencei_jit_bench",
     "full_line_test",
     "l1i_set_test",
@@ -853,8 +855,7 @@ def compile_app_for_board(
             env["FROST_LINUX_MEM_SIZE"] = str(memory_bytes)
     if app_name == "coremark":
         env["ITERATIONS"] = str(coremark_iterations)
-    # MEM_CONFIG relinks any app from the default BRAM into cached DDR; the
-    # Makefile's ``?=`` honors this override.
+    # Applications with a selectable memory tier honor MEM_CONFIG.
     if mem_config:
         env["MEM_CONFIG"] = mem_config
 
@@ -1418,6 +1419,10 @@ def main() -> None:
 
     if not args.software_app:
         parser.error("software_app is required unless using --list-targets")
+    if args.software_app == "ddr_walk" and (
+        args.ddr or os.environ.get("MEM_CONFIG", "bram") != "bram"
+    ):
+        parser.error("ddr_walk must run from BRAM to preserve initialized DDR")
     if (args.debug or args.skip_build) and args.software_app not in DEBUG_APPS:
         parser.error(f"'{args.software_app}': {DEBUG_UNSUPPORTED[args.software_app]}")
 

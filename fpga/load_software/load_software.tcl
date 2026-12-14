@@ -46,7 +46,7 @@ set coremark_pro_apps [list coremark_pro_core coremark_pro_cjpeg \
 # Mirrors load_software.py VALID_APPS.
 set valid_apps [list bootrom amo_irq_torture asid_test bpred_probe bpred_trap_pair_test branch_pred_test c_ext_test cbo_mgmt_test call_stress cf_ext_test copy_pair coremark \
                      {*}$coremark_pro_apps csr_test imsic_csr_test imsic_msi_test imsic_aplic_coexist_test debug_target ddr_atomic_test ddr_bench ddr_exec_test ddr_heap_test \
-                     ddr_smc_test ddr_test dma_torture dram_timing fencei_jit_bench fplat_probe freertos_demo fpu_assembly_test fpu_test full_line_test \
+                     ddr_smc_test ddr_test ddr_walk dma_torture dram_timing fencei_jit_bench fplat_probe freertos_demo fpu_assembly_test fpu_test full_line_test \
                      hello_world isa_test itlb_test l1i_set_test l2_capacity_chase linux_irq_active_ddr_test linux_boot linux_irq_ddr_test linux_irq_stack_slot_test lq_stale_slot_probe memerr_readback \
                      memory_test misaligned_test mispen_probe sysreset_test nic_bench nic_cmo_loopback nic_echo nic_loopback odd_halfword_pred_test opensbi_smoke packet_parser pd_itt_slot2 pde_return_hazard perf_off_test pma_fault_test print_clock_speed ptw_coherence_test ras_stress_test ras_test \
                      smc_predict_test smode_test spanning_test sprintf_test sscofpmf_test store_fill_bench strings_test sum_toggle_test svpbmt_cmo_test tick_torture tomasulo_perf \
@@ -71,6 +71,12 @@ set firmware_text_file ${project_root}/sw/apps/${firmware_application_name}/sw.t
 if {![file isfile $firmware_text_file] || ![file readable $firmware_text_file] || [file size $firmware_text_file] == 0} {
     puts stderr "Error: missing, unreadable, or empty BRAM image: $firmware_text_file"
     exit 1
+}
+
+set ddr_text_file ${project_root}/sw/apps/${firmware_application_name}/sw_ddr.txt
+set preserve_ddr [expr {$software_application_name eq "ddr_walk"}]
+if {$preserve_ddr && [file exists $ddr_text_file] && [file size $ddr_text_file] > 12} {
+    error "Expected a BRAM-only image for $software_application_name"
 }
 
 # Load the BRAM and DDR write helpers.
@@ -135,7 +141,18 @@ proc probe_hw_axi_echoes {axi_name} {
 set all_hw_axis [get_hw_axis]
 set bram_axi ""
 set ddr_axi ""
-if {[llength $all_hw_axis] == 1} {
+if {$preserve_ddr} {
+    # A probe write would invalidate the test of the first initialized word.
+    source [file join $script_dir .. common ddr_axi.tcl]
+    set ddr_axi [find_ddr_hw_axi]
+    if {[llength $all_hw_axis] != 2 || $ddr_axi eq ""} {
+        error "Cannot identify both masters without writing DDR"
+    }
+    foreach axi $all_hw_axis {
+        set name [get_property NAME $axi]
+        if {$name ne $ddr_axi} {set bram_axi $name}
+    }
+} elseif {[llength $all_hw_axis] == 1} {
     set bram_axi [get_property NAME [lindex $all_hw_axis 0]]
     if {$has_ddr && [probe_hw_axi_echoes $bram_axi]} {
         puts "Error: only one JTAG-AXI master enumerated, and it echoes like the"
@@ -173,7 +190,6 @@ if {$ddr_axi ne ""} {
 puts $axi_report
 
 set bram_base_address 0x00000000
-set ddr_text_file ${project_root}/sw/apps/${firmware_application_name}/sw_ddr.txt
 if {$has_ddr && [file exists $ddr_text_file] && [file size $ddr_text_file] > 12 && $ddr_axi eq ""} {
     error "The software has a DDR image but the DDR-loader JTAG-AXI master is missing"
 }

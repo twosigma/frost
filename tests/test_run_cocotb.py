@@ -482,6 +482,29 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("FROST_EXPECT_PERF_COUNTERS", "1"),),
     ),
     **COREMARK_PRO_TESTS,
+    "ddr_walk": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="ddr_walk",
+        nic_mac_clocks=False,
+        rerun_after_reset=False,
+        description=(
+            "BRAM DDR walk: zero sweep, sampled walking bits at X3 boundaries "
+            "and four overlapping cold reads in a 256 KiB model"
+        ),
+        verilator_extra_args=(
+            "-GDDR_MODEL_BYTES=262144",
+            "-GDDR_MODEL_LATENCY=80",
+            "-GDDR_MODEL_LATENCY_JITTER=31",
+            "-GDDR_MODEL_REORDER=1",
+            "-GL2_PREFETCH=0",
+            "-GPERF_COUNTERS=1",
+        ),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DDDR_WALK_SIM"),
+            ("COCOTB_MAX_CYCLES", "1800000"),
+        ),
+    ),
     "ddr_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",

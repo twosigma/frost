@@ -828,6 +828,21 @@ holds its delayed request, the program does not require a stale-window
 resteer; the `if_stage` bench supplies stale window tags directly and checks
 rejection, retry, and delayed-target handling.
 
+`./scripts/frost.py cocotb ddr_walk` starts a BRAM program with a 256 KiB
+DDR model. Its own regular-CI shard preserves the other DDR probes' startup
+sample counts. Its position uses a 1200-second estimate until a hosted
+duration is available. A simulation-only zero image stands in for board initialization.
+The program checks all 4,096 lines before writing, walks eight bit positions
+in both polarities per boundary line, then checks 256 distinct byte tags
+after flushing four lines. The bench supplies clean ECC polls. The model
+allows reordered replies with latency jitter and disables prefetch so the
+L2 overlap counter must advance on demand misses. Set
+`FROST_DDR_CAPACITY_LOG2_BYTES=31` to exercise the VCU118 tag-only path
+in the same reduced model. The bench checks the corresponding counts
+and the pass marker. The full walk and actual controller offsets and ECC
+checks are described in the
+[FPGA guide](../fpga/README.md#ddr-walk).
+
 In the BRAM tier the default is two boots with a reset in between. The
 second boot starts from what the first leaves for the reset to clear, such as
 dirty L1D and L2 lines, interrupt enables and pending interrupts, a CLINT
@@ -926,6 +941,7 @@ of its memory and ALU loop.
 
 | Entries that run once | Reason |
 | --- | --- |
+| `ddr_walk` | The zero sweep must precede all DDR writes. CPU reset retains the patterns from the first boot. |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | OpenSBI keeps its boot state in `.data`, so a reset without a reload is a warm boot to it |

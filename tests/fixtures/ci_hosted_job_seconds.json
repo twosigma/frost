@@ -14,6 +14,7 @@
       "CoreMark-PRO / loops": 1241,
       "CoreMark-PRO / nnet": 947,
       "DDR probes and fetch fuzz": 648,
+      "DDR walk": 1200,
       "DMA, NIC and coherence": 1300,
       "Debug and UART": 3910,
       "Debug and UART, OpenOCD and GDB": 2280,
@@ -276,5 +277,5 @@
     "Store boundary 3b overflow": 5460,
     "Coherence home overflow": 5430
   },
-  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). The matrices of test-formal and test-verilator list jobs longest first by these figures."
+  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). DDR walk uses its 1200 s planned allowance pending a hosted measurement. The matrices of test-formal and test-verilator list jobs longest first by these figures."
 }
