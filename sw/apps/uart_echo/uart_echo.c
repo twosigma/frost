@@ -37,8 +37,9 @@ static void probe_receive(void)
     ns[3] = 3; /* 8N1, DLAB clear */
     ns[2] = 1; /* FIFO enabled */
     ns[1] = 1; /* Received data available */
-    uint32_t start = rdcycle();
-    while (rdcycle() - start < 26u * (FPGA_CPU_CLK_FREQ / 115200u)) {
+    /* The runner sets this interval in SoC timer ticks. */
+    uint64_t start = rdtime64();
+    while (rdtime64() - start < UART_ECHO_RX_WAIT_TICKS) {
     }
     uint32_t lsr = ns[5];
     (void) ns[2]; /* IIR before RBR */

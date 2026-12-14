@@ -12,7 +12,11 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Tests for the CI memory record writer and the fixture import script."""
+"""Tests for the CI memory record writer and the fixture import script.
+
+The live burst check requires cgroup-v2 ``memory.peak``. A temporary file
+fixture exercises that prerequisite independently of the container's cgroup.
+"""
 
 from __future__ import annotations
 
@@ -349,12 +353,35 @@ def test_choose_peak_marks_only_a_rising_container_peak_exact() -> None:
     assert choose(None, None, None, None, 1) is None
 
 
+def _require_cgroup_peak() -> None:
+    if ci_parallel_worker._read_cgroup_peak_bytes() is None:
+        pytest.skip("no cgroup v2 memory.peak")
+
+
+@pytest.mark.parametrize("peak_bytes", [4096, None], ids=["present", "missing"])
+def test_burst_cgroup_peak_prerequisite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, peak_bytes: int | None
+) -> None:
+    """A recorded high-water mark enables the burst check, and absence skips it."""
+
+    def fixture_path(filename: str) -> Path:
+        return tmp_path / Path(filename).relative_to("/sys/fs/cgroup")
+
+    monkeypatch.setattr(ci_parallel_worker, "Path", fixture_path)
+    if peak_bytes is None:
+        with pytest.raises(pytest.skip.Exception, match=r"^no cgroup v2 memory\.peak$"):
+            _require_cgroup_peak()
+    else:
+        (tmp_path / "memory.peak").write_text(f"{peak_bytes}\n", encoding="utf-8")
+        assert ci_parallel_worker._read_cgroup_peak_bytes() == peak_bytes
+        _require_cgroup_peak()
+
+
 def test_burst_after_a_larger_task_is_bounded_not_understated(
     tmp_path: Path,
 ) -> None:
     """A short spike below an earlier high-water mark gets a sound container bound."""
-    if ci_parallel_worker._read_cgroup_peak_bytes() is None:
-        pytest.skip("no cgroup v2 memory.peak")
+    _require_cgroup_peak()
     suite = tmp_path / "test_burst.py"
     suite.write_text(
         "import time\n\n"
