@@ -2946,9 +2946,9 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-  # Boot with QEMU's bundled OpenSBI and FROST's fw_jump. Require login and both
-  # module-load and stress tokens. The module loader checks the running kernel
-  # against the pinned release before printing its token.
+  # Check each boot through login, including module loads, every signal
+  # result, userspace stress, and SUPM. The module loaders verify the pinned
+  # kernel release before printing their pass tokens.
   linux-boot-qemu-mmu:
     name: QEMU MMU Linux Boot (bundled and FROST OpenSBI)
     runs-on: ubuntu-26.04
@@ -2979,7 +2979,9 @@ jobs:
 
       - name: Boot through userspace under QEMU with both firmwares
         run: |
-          docker run --rm -v /tmp/frost-linux-images:/img frost-dev:latest \
+          docker run --rm -v /tmp/frost-linux-images:/img:ro \
+            -v "$GITHUB_WORKSPACE/tests/ci_qemu_boot.py:/workspace/tests/ci_qemu_boot.py:ro" \
+            frost-dev:latest \
             bash -c '
               set -euo pipefail
               # Report image contents if the binary checked by Dockerfile is missing.
@@ -3006,20 +3008,11 @@ jobs:
                   echo "Unexpected QEMU exit $status"
                   return 1
                 fi
-                if grep -Ei "Kernel panic|FROST_[A-Z0-9_]+_FAIL" "$log"; then
-                  return 1
-                fi
-                grep -q "FROST_NET10G_MODULE_PASS" "$log"
-                grep -q "FROST_MEMERR_MODULE_PASS" "$log"
-                grep -q "FROST_USERSPACE_STRESS_PASS" "$log"
-                grep -q "FROST_SUPM_PROBE_PASS" "$log"
-                grep -q "buildroot login:" "$log"
+                python3 tests/ci_qemu_boot.py "$log" "${@:4}"
               }
               boot default /tmp/qemu-bundled.log 256M
               boot /img/fw_jump.bin /tmp/qemu-frost-fw.log 256M
               # With 3 GiB from 0x80000000, the Linux Normal zone crosses 4 GiB.
               # NODE_DATA above that boundary proves the kernel used high PA.
-              boot /img/fw_jump.bin /tmp/qemu-frost-fw-highmem.log 3G
-              grep -Eq "NODE_DATA\\(0\\) allocated \\[mem 0x1[[:xdigit:]]{8,}-0x1[[:xdigit:]]{8,}\\]" \
-                /tmp/qemu-frost-fw-highmem.log
+              boot /img/fw_jump.bin /tmp/qemu-frost-fw-highmem.log 3G --high-memory
             '
