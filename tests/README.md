@@ -200,11 +200,19 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 
 | Target | Checks |
 | --- | --- |
-| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including fused cancellation and multiply and divide rounding boundaries. A separate case measures engine latency against per-operation limits. |
-| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar division routed to the radix-16 unit. |
+| [`fp_engine_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | Result bits and flags against Berkeley SoftFloat, including fused cancellation and multiply and divide rounding boundaries. The harness measures per-operation latency at the unit ports. |
+| [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill and reset checks with scalar division routed to the radix-16 unit. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench compares each result, its flags and the cycle when it becomes valid. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags and flush handling. |
 | [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains and independent streams in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
+
+Both FP equivalence targets change the live opcode, rounding mode and
+operands after launch. They check one completion from the selected unit
+per surviving request, including results already visible when a kill or
+reset arrives. The cancellation sweep launches a different operation at
+the first idle cycle, checks its distinct result and flags, watches 400
+quiet cycles, then replays the original request. A separate generated pass
+chooses kill delays from 0 through 31 cycles.
 
 `vec_operand_widths` checks EEW=1 mask-source aliases, vector versus scalar
 source fields and the old destination read by widening multiply-accumulate,
@@ -226,6 +234,15 @@ overlaps of those forms.
 `TEST_REGISTRY` defines every simulation target: benches for CPU and SoC
 blocks, directed CPU tests, and applications from `sw/apps/`, which the
 runner compiles first. A failing RTL assertion fails the simulation.
+
+[`directed_traps`](../verif/cocotb_tests/test_directed_traps.py) checks
+ECALL, EBREAK and illegal instructions against an addressed program in
+`cpu_tb`. Each handler reads the saved PC, cause and trap value, advances
+`mepc` by four and returns to a unique marker. The timer sweeps sample
+both retirement ports on every clock. They repeat the ALU and load streams
+with a serializing `mscratch` read to force stalled fetches and require MTIP
+injection during backpressure. The next
+unretired PC, including NOPs, determines the exact interrupt `mepc`.
 
 | Branch prediction test | What it checks |
 |---|---|
@@ -281,12 +298,15 @@ against the architectural reference.
 unit-stride-class (`mop = 00`) vector load and store encodings across both
 opcodes, all 32 `lumop`/`sumop` values, all 8 `nf` values, both `mew` values,
 all four vector widths and both `vm` values against the specification's table
-of 214 defined combinations (checking illegal-instruction cause and `mtval` for
+of 214 defined combinations (checking fault PC, illegal-instruction cause and `mtval` for
 all 7,978 reserved encodings and execution for all 214 defined ones), enumerate
 all 256 whole-register load and store alignments across all 32 register numbers
 and defined `nf` values under `vill = 1`, and verify unchanged memory,
 destination registers, `vstart` and `mstatus.VS` for every reserved class
-beside legal data transfers. Because `instr_decoder` has no `VLEN` parameter
+beside legal data transfers. Passing requires all four table counts
+(7,978, 214, 136 and 120). The first mismatch survives diagnostic replay.
+A Spike negative control forces a trap only in the fast legal table and
+requires failure even when replay succeeds. Because `instr_decoder` has no `VLEN` parameter
 and `vec_head_mmu`'s legality predicate reads only the instruction fields and
 `vtype`, legality of these encodings cannot depend on `VLEN`; CI's vector
 real-program shard therefore runs `vec_mem_reserved_forms_test_v256` alone
@@ -2082,7 +2102,9 @@ The `vec_integer_test_v128`, `vec_integer_test_v256` and
 `vec_integer_test_v512` entries exercise 149 integer, fixed-point, mask and
 permutation instruction forms without vector memory, reading register images
 through scalar moves, and reserved forms, one of them right behind a legal
-form so that dispatch judges it on its own registered legality.
+form so that dispatch judges it on its own registered legality. Each
+reserved form must trap at its own PC. On FROST, `vmv.s.x` at `vstart=vl`
+must leave the element unchanged, clear `vstart` and raise no trap.
 `test_vector_reference.py` checks their expected images
 on Spike at the same three lengths, including a deliberately wrong expected
 bit. The `vec_integer_exec_v*` engine benches compare completion times for the
