@@ -4755,7 +4755,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_int_muldiv_shim",
         hdl_toplevel_module="int_muldiv_shim",
         description=(
-            "Integer and carry-less multiplication, division, scheduling, and recovery"
+            "Integer and carry-less multiplication, tiled reduction timing, "
+            "division, scheduling, and recovery"
         ),
     ),
     "int_muldiv_shim_direct": CocotbRunConfig(
@@ -4774,8 +4775,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "int_muldiv_shim_full_width": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.fu_shims.test_int_muldiv_shim",
         hdl_toplevel_module="int_muldiv_shim",
-        description="Integer MUL/DIV behavior with MULW using the full-width "
-        "multiplier",
+        description="Integer MUL/DIV and tiled reduction timing with full-width MULW",
         verilator_extra_args=("-GSHORT_WORD_OPS=0",),
         extra_env=(("FROST_TEST_SHORT_WORD_OPS", "0"),),
     ),
@@ -4785,6 +4785,12 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "FP fast-path latency, engine handoff, result tags, and flush handling"
         ),
+    ),
+    "fp_shim_pipe": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.fu_shims.test_fp_shim_pipe",
+        hdl_toplevel_module="fp_shim",
+        description="FP tracker tags, forward wake, values and FIFO completion cycles",
+        verilator_extra_args=("--assert", "-GPIPELINE=1", "-GLAUNCH_SQUASH=1"),
     ),
     "fp_engine_equiv": CocotbRunConfig(
         python_test_module="cocotb_tests.ex_stage.test_fp_engine",
@@ -5815,14 +5821,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_home_array",
         description=(
             "Independent tag and data ports, explicit row reads, per-way banks, "
-            "physical-row hazards, hashed sets and victim address reconstruction"
+            "read and update timing, physical-row hazards, hashed sets and victim addresses"
         ),
         verilator_extra_args=("--assert", "-GCACHE_BYTES=1024"),
     ),
     "coherence_home_array_bram": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_home_array",
         hdl_toplevel_module="coherence_home_array",
-        description="Independent ports, hashed sets, victim addresses and physical-row hazards",
+        description="Independent ports, row timing, hashed sets, victim addresses and hazards",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_BYTES=512",
@@ -5833,7 +5839,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "coherence_home_array_packed": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_home_array",
         hdl_toplevel_module="coherence_home_array",
-        description="Independent ports, hashed sets, victim addresses and physical-row hazards",
+        description="Independent ports, row timing, hashed sets, victim addresses and hazards",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_BYTES=256",
@@ -8146,6 +8152,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "ex_comb_synthesizer",
         "fetch_provider_direct",
         "fetch_provider_direct128",
+        "fp_shim_pipe",
         "frost_cache_concurrency",
         "frost_cache_concurrency_16x4",
         "frost_cache_concurrency_reorder",

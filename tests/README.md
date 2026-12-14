@@ -227,6 +227,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar division routed to the radix-16 unit. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench compares each result, its flags and the cycle when it becomes valid. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags and flush handling. |
+| [`fp_shim_pipe`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim_pipe.py) | With the CPU's pipelined shim settings, check each ROB tag from issue through forward wake, the result cycle and FIFO completion. |
 | [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains and independent streams in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
 
 `vec_operand_widths` checks EEW=1 mask-source aliases, vector versus scalar
@@ -375,7 +376,8 @@ bubble between responses on the same channel.
 
 `coherence_home_array` and its BRAM and packed-tag variants check concurrent
 tag decisions, explicit row reads and masked updates, including the banked
-UltraRAM form, and verify that `o_resp_spec` holds through stage
+UltraRAM form. They track the token and row at each read and update stage
+and verify that `o_resp_spec` holds through stage
 `DATA_READ_LATENCY - 1` and clears at stage `DATA_READ_LATENCY`. They exercise physical-row
 aliases, live victim exclusions, continuous read/write contention and reset
 with responses in flight. The `coherence_array_reset_*` and
@@ -746,7 +748,7 @@ f-string paths. A bench whose every registry configuration forces full VPI still
 requires valid RTL paths, but does not require selective visibility rules.
 Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
 selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe
-(`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and unit-bench builds expose
+(`FROST_HANG_PROBE`), `FROST_FULL_VISIBILITY=1`, and default unit-bench builds expose
 every signal (`--public-flat-rw`) and run single-threaded.
 `FROST_VERILATOR_THREADS` selects the Verilator partition and worker count for
 non-waveform selective-visibility `frost` builds (default 1), capped at
@@ -759,6 +761,21 @@ before C++ compilation, so assertion `$stop` calls in `mtask0` queue cleanly
 for `evalEnd()` on the main thread instead of deadlocking.
 `FROST_RETIRE_TRACE=1` compiles and writes `tests/retire_trace.log` in `frost`
 runs.
+
+The `int_muldiv_shim`, `fp_shim_pipe` and `coherence_home_array` benches
+compare each stage against a Python queue through an isolated pulse, a gap,
+three consecutive inputs and a full drain. The multiplier check uses
+`MULHU` to exercise all six tiles and each reduction level even when short
+word operations are enabled. To repeat these checks with selective VPI and
+two simulation threads, add the [unit probes](../verif/cocotb_tests/pipeline_visibility.vlt)
+to the system visibility list and override cocotb's `--public-flat-rw` flag.
+
+```bash
+for key in int_muldiv_shim fp_shim_pipe coherence_home_array; do
+    FROST_VERILATOR_EXTRA_ARGS='--no-public-flat-rw -fico-change-detect ../hw/sim/frost_cocotb_visibility.vlt ../verif/cocotb_tests/pipeline_visibility.vlt --threads 2 -Wno-UNOPTTHREADS' \
+        ./scripts/frost.py cocotb "$key"
+done
+```
 
 PD packet tests treat `inject_nop` as the only invalidation state. Payload
 loads or holds without a reset or bubble clear. The PD bench checks held
@@ -3985,7 +4002,7 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 439 benches, with 228 in A, 193 in B, 13 in C, two in D
+The five jobs run 440 benches, with 228 in A, 194 in B, 13 in C, two in D
 and three in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases

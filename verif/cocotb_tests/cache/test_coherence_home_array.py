@@ -12,13 +12,15 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check independent tag decisions and physical-row data hazards."""
+"""Check independent tag decisions, row pipeline timing and data hazards."""
 
 import random
 from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+
+from cocotb_tests.pipeline_timing import check_valid, pulse_train
 
 
 class Array:
@@ -161,6 +163,74 @@ class Array:
                 return self.tags[-1]
             await self.tick()
         raise AssertionError("tag response missing")
+
+
+@cocotb.test()
+async def row_pipeline_timing(dut: Any) -> None:
+    """Track each accepted update and explicit read from stage zero to its row."""
+    b = Array(dut)
+    await b.reset()
+    set_bits = len(dut.tag_raddr)
+    # Input indices double as sets. These addresses have no high bits to fold.
+    ways = [way % len(dut.i_exclude) for way in (2, 0, 3, 1)]
+    data = [int.from_bytes(bytes([i]) * b.line, "little") for i in range(1, 5)]
+
+    # Stage zero captures the request, so the output is at index LATENCY.
+    for cycle, slots in enumerate(pulse_train(b.get("DATA_WRITE_LATENCY") + 1)):
+        launch = slots[0]
+        if launch is None:
+            await b.set(i_update_valid=0, i_update_mask=0)
+        else:
+            await b.set(
+                i_update_valid=1,
+                i_update_addr=launch * b.line,
+                i_update_way=ways[launch],
+                i_update_data=data[launch],
+                i_update_mask=(1 << b.line) - 1,
+                i_update_token=launch + 1,
+            )
+            assert b.get("o_update_ready"), cycle
+        await b.tick()
+        check_valid("write_valid_q", cycle, b.get("write_valid_q"), slots)
+        assert not b.get("read_valid_q") and not b.get("o_read_valid"), cycle
+        for stage, item in enumerate(slots):
+            if item is not None:
+                row = (ways[item] << set_bits) | item
+                assert int(dut.write_token_q[stage].value) == item + 1, (cycle, stage)
+                assert int(dut.write_row_q[stage].value) == row, (cycle, stage)
+                assert b.get("write_data_q") & (1 << stage), (cycle, stage)
+        due = slots[-1]
+        assert b.get("o_updated") == (due is not None), cycle
+        if due is not None:
+            assert b.get("o_updated_token") == due + 1, cycle
+
+    for cycle, slots in enumerate(pulse_train(b.get("DATA_READ_LATENCY") + 1)):
+        launch = slots[0]
+        if launch is None:
+            await b.set(i_read_valid=0)
+        else:
+            await b.set(
+                i_read_valid=1,
+                i_read_addr=launch * b.line,
+                i_read_way=ways[launch],
+                i_read_token=launch + 9,
+            )
+            assert b.get("o_read_ready"), cycle
+        await b.tick()
+        check_valid("read_valid_q", cycle, b.get("read_valid_q"), slots)
+        assert not b.get("write_valid_q") and not b.get("o_updated"), cycle
+        for stage, item in enumerate(slots):
+            if item is not None:
+                assert int(dut.read_token_q[stage].value) == item + 9, (cycle, stage)
+                assert int(dut.read_set_q[stage].value) == item, (cycle, stage)
+                assert int(dut.read_way_q[stage].value) == ways[item], (cycle, stage)
+        due = slots[-1]
+        assert b.get("o_read_valid") == (due is not None), cycle
+        onehot = 0 if due is None else 1 << (due + 9)
+        assert b.get("o_read_valid_onehot") == onehot, cycle
+        if due is not None:
+            assert b.get("o_read_token") == due + 9, cycle
+            assert b.get("o_read_data") == data[due], cycle
 
 
 @cocotb.test()
