@@ -24,7 +24,9 @@ from typing import Any
 import cocotb
 from cocotb.triggers import FallingEdge, Lock, ReadOnly
 
+from cocotb_tests.cache.line_scoreboard import drained, ports
 from cocotb_tests.cache.test_frost_cache import (
+    check_window,
     ALIAS_BASE,
     ALIAS_BYTES,
     BASE_ADDR,
@@ -122,6 +124,7 @@ async def _fire(
     wstrb: int = 0,
 ) -> None:
     """Present one request and return in the cycle after it fired."""
+    assert not (port == "up" and write and wstrb == FULL)
     req_valid = getattr(dut, f"i_{port}_req_valid")
     req_ready = getattr(dut, f"o_{port}_req_ready")
     await FallingEdge(dut.i_clk)
@@ -146,35 +149,25 @@ class _Collector:
     """Background monitor gathering every response on a port keyed by id."""
 
     def __init__(self, dut: Any, port: str) -> None:
-        self._dut = dut
-        self._port = port
-        self.pending: dict[int, list[tuple[int, int]]] = {}  # id -> [(cycle, data)]
-        self.cycle = 0
-        self._task = cocotb.start_soon(self._run())
+        self.monitor = ports[port]
+        assert not self.monitor.collect and self.monitor.dut is dut
+        self.monitor.collect = True
+        self.monitor.pending.clear()
+        self.pending = self.monitor.pending
 
-    async def _run(self) -> None:
-        resp_valid = getattr(self._dut, f"o_{self._port}_resp_valid")
-        resp_id = getattr(self._dut, f"o_{self._port}_resp_id")
-        resp_rdata = getattr(self._dut, f"o_{self._port}_resp_rdata")
-        while True:
-            await FallingEdge(self._dut.i_clk)
-            self.cycle += 1
-            if int(resp_valid.value) == 1:
-                rid = int(resp_id.value)
-                self.pending.setdefault(rid, []).append(
-                    (self.cycle, int(resp_rdata.value))
-                )
+    @property
+    def cycle(self) -> int:
+        """Current port edge number."""
+        return self.monitor.cycle
 
     async def wait_for(self, req_id: int) -> tuple[int, int]:
-        """Block until a response with req_id arrives; return (cycle, data)."""
-        for _ in range(RESP_TIMEOUT_CYCLES):
-            if self.pending.get(req_id):
-                return self.pending[req_id].pop(0)
-            await FallingEdge(self._dut.i_clk)
-        raise AssertionError(f"{self._port}: no response for id {req_id}")
+        """Consume one completion, preserving its response edge."""
+        op = await self.monitor.take(req_id, RESP_TIMEOUT_CYCLES)
+        return op.finish, op.data
 
     def stop(self) -> None:
-        self._task.cancel()
+        self.monitor.check_empty()
+        self.monitor.collect = False
 
 
 async def _transaction(
@@ -187,7 +180,13 @@ async def _transaction(
     wdata: int = 0,
     wstrb: int = 0,
 ) -> int:
-    """One tagged transaction to completion; returns the read data."""
+    """One transaction or a sequence of legal dword stores to seed a CPU line."""
+    if port == "up" and write and wstrb == FULL:
+        for offset in range(0, LINE_BYTES, 8):
+            await _transaction(
+                dut, port, col, write=True, addr=addr, wdata=wdata, wstrb=0xFF << offset
+            )
+        return 0
     req_id = _ids.take(port)
     await _fire(
         dut, port, write=write, addr=addr, req_id=req_id, wdata=wdata, wstrb=wstrb
@@ -243,6 +242,7 @@ async def _evict_through(
 
 
 @cocotb.test()
+@drained
 async def test_pipelined_hits(dut: Any) -> None:
     """Back-to-back read hits complete one per cycle, not one per hit latency."""
     await _setup(dut)
@@ -264,19 +264,27 @@ async def test_pipelined_hits(dut: Any) -> None:
     await _settle(dut)
 
     ids = []
+    await FallingEdge(dut.i_clk)
     start = col.cycle
+    dut.i_up_req_valid.value = 1
+    dut.i_up_req_write.value = 0
     for line in range(n):
         req_id = _ids.take("up")
         ids.append((req_id, line))
-        await _fire(
-            dut, "up", write=False, addr=PIPE_BASE + line * LINE_BYTES, req_id=req_id
-        )
+        dut.i_up_req_addr.value = PIPE_BASE + line * LINE_BYTES
+        dut.i_up_req_id.value = req_id
+        await FallingEdge(dut.i_clk)
+    dut.i_up_req_valid.value = 0
+    assert [(op.ident, op.start) for op in col.monitor.history[-n:]] == [
+        (rid, start + line + 1) for rid, line in ids
+    ], "hit stream did not fire on consecutive edges"
     last = 0
     for req_id, line in ids:
         cycle, data = await col.wait_for(req_id)
         assert data == model.read_line(PIPE_BASE + line * LINE_BYTES), (
             f"line {line} mismatch"
         )
+        assert not last or cycle == last + 1, "bubble in hit replies"
         last = max(last, cycle)
     elapsed = last - start
     dut._log.info(f"{n} pipelined hits completed in {elapsed} cycles")
@@ -286,6 +294,7 @@ async def test_pipelined_hits(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_hit_under_miss(dut: Any) -> None:
     """A hit issued behind a miss completes before the miss."""
     await _setup(dut)
@@ -318,6 +327,7 @@ async def test_hit_under_miss(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_miss_under_miss(dut: Any) -> None:
     """Three demand misses overlap: all complete within one memory latency of each other."""
     await _setup(dut)
@@ -348,6 +358,7 @@ async def test_miss_under_miss(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_write_miss_early_ack_and_merge(dut: Any) -> None:
     """A write miss is acknowledged before its fill lands; later writes merge into it."""
     await _setup(dut)
@@ -389,6 +400,7 @@ async def test_write_miss_early_ack_and_merge(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_read_waiter(dut: Any) -> None:
     """Secondary reads of a line under fill complete with the fill's data."""
     await _setup(dut)
@@ -410,6 +422,7 @@ async def test_read_waiter(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_set_conflict(dut: Any) -> None:
     """Misses on more lines of one set than it has ways wait for a way.
 
@@ -471,6 +484,7 @@ async def test_set_conflict(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_fill_waits_for_pending_writeback(dut: Any) -> None:
     """A fill of a line whose writeback is still in flight returns the written-back data."""
     await _setup(dut)
@@ -488,15 +502,17 @@ async def test_fill_waits_for_pending_writeback(dut: Any) -> None:
     geom = cache_geometry(dut)
     alias = fresh_aliases(x, geom.l1d_way_bytes, 1)[0]
     w = _line_int(bytes([0x33] * 32))
-    model.write_line(alias, w, FULL)
+    model.write_line(alias, w, 0xFF)
     ida, idb = _ids.take("up"), _ids.take("up")
-    await _fire(dut, "up", write=True, addr=alias, req_id=ida, wdata=w, wstrb=FULL)
+    await _fire(dut, "up", write=True, addr=alias, req_id=ida, wdata=w, wstrb=0xFF)
     await _fire(dut, "up", write=False, addr=x, req_id=idb)
     await col.wait_for(ida)
     _, got = await col.wait_for(idb)
     assert got == seed, f"fill overtook the writeback: 0x{got:064x}"
     # Read back the dirty alias too.
-    assert await _transaction(dut, "up", col, write=False, addr=alias) == w
+    assert await _transaction(
+        dut, "up", col, write=False, addr=alias
+    ) == model.read_line(alias)
     col.stop()
 
 
@@ -688,6 +704,7 @@ async def _release_downstream_once(dut: Any) -> tuple[bool, bool, int]:
 
 
 @cocotb.test()
+@drained
 async def test_writeback_wins_within_bound_under_fill_stream(dut: Any) -> None:
     """A writeback fires within WB_STARVE_LIMIT + 1 fill acceptances of becoming pending.
 
@@ -790,6 +807,7 @@ async def test_writeback_wins_within_bound_under_fill_stream(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_writeback_slots_take_turns_under_dirty_victim_stream(dut: Any) -> None:
     """A pending writeback slot gets a turn while another slot is recycled.
 
@@ -906,6 +924,7 @@ async def test_writeback_slots_take_turns_under_dirty_victim_stream(dut: Any) ->
 
 
 @cocotb.test()
+@drained
 async def test_fill_slots_take_turns_under_recycled_misses(dut: Any) -> None:
     """A pending fill gets its turn while lower miss slots keep reallocating.
 
@@ -1009,6 +1028,7 @@ async def test_fill_slots_take_turns_under_recycled_misses(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_l2_fill_tag_install_races_resident_lookup(dut: Any) -> None:
     """A tag lookup spanning a same-set fill install retries and hits.
 
@@ -1078,6 +1098,7 @@ async def test_l2_fill_tag_install_races_resident_lookup(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_stale_match_recycled_slot(dut: Any) -> None:
     """A read must not attach to an MSHR reallocated to another line.
 
@@ -1138,6 +1159,7 @@ async def test_stale_match_recycled_slot(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_fence_with_pending_misses(dut: Any) -> None:
     """fence.i drains early-acknowledged write misses before the L1I can refetch."""
     await _setup(dut)
@@ -1174,6 +1196,7 @@ async def test_fence_with_pending_misses(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_random_outstanding_traffic(dut: Any) -> None:
     """Random bursts with several transactions in flight per port, same-line sequences included.
 
@@ -1201,7 +1224,11 @@ async def test_random_outstanding_traffic(dut: Any) -> None:
                 if local.random() < 0.45:
                     wdata = local.getrandbits(256)
                     style = local.random()
-                    wstrb = FULL if style < 0.4 else (local.getrandbits(32) or 1)
+                    wstrb = (
+                        0xFF << (8 * local.randrange(4))
+                        if style < 0.4
+                        else local.randrange(1, FULL)
+                    )
                     dmodel.write_line(addr, wdata, wstrb)
                     await _fire(
                         dut,
@@ -1268,3 +1295,4 @@ async def test_random_outstanding_traffic(dut: Any) -> None:
         assert got == expected, f"final sweep mismatch @0x{addr:08x}"
     for col in cols.values():
         col.stop()
+    await check_window(dut, dmodel, RANDOM_BASE, window_lines)
