@@ -421,6 +421,17 @@ prefetch enabled or disabled.
 attached load or LR. It checks the Error completion and release, then checks
 that the demand acquires the sector again and responds to its own grant.
 
+The standalone `cpu_top_vector_store_retry` and `cpu_top_vector_store_retry_link1`
+cases run a 480-byte e8/m8 store at VLEN 512 followed by four scalar misses
+in the final sector's L2 set. They check all 15 sector writes and replies, a
+same-ID retry with all four ways pinned, the following load and the full
+512-byte image including the untouched tail. The companion
+`coherence_cluster_vector_retry` and `coherence_cluster_vector_retry_link1`
+cases replay the sector arrivals at the line client with eight L1D and eight
+home miss slots. They sweep eight refill phases with 128 more scalar loads,
+check service during contention, then check drain and readback. Each includes
+an all-ready control. The suffix selects one memory link stage instead of zero.
+
 `coherence_home_completions`, `coherence_home`, `coherence_home_rowread`, `coherence_home_equal`,
 `coherence_cluster` and `coherent_cut` check the one-hart S/M controller, inclusion, pending writes, atomic bridges
 and CPU observation cuts; `coherence_home_rowread` runs the UltraRAM home with `PARALLEL_READ=0` so row reads after the decision and probe replies ahead of row data are exercised, and `coherence_cluster_misses` runs the cluster cases with three L1D request endpoints. `coherence_cluster_misses_link1` and `coherence_store_pressure_link1` repeat their cases with one register stage between the L1D and the home (the harness's `LINK_STAGES`). Home cases hold every memory fill while resident
@@ -1520,6 +1531,11 @@ in the memory unit at once, arithmetic to overwrite a store's source
 registers once the store has captured them, and a copy loop's load to start
 beside the previous strip's posted store, with a load of a just-stored
 sector and two stores to one sector in the same program.
+Masked `vredsum`, `vwredsum`, `vfredosum` and `viota.m` also run in the
+random streams. Directed pairs retire before a full flush. A younger load
+targets the seed, mask or last source register, or a store captures the
+result. The bench requires a blocked memory launch across the flush and
+checks each written element once, saved registers and memory.
 An FP divide case holds both memory contexts live across a flush, checks CSR
 pending through the flag pulse, and verifies both the posted store's captured
 bytes and the subsequent FP result. A delayed-response case fills both
@@ -2432,6 +2448,21 @@ full single-run `vec_crypto_irq_test_v{128,256,512}` targets remain registered
 for standalone local runs. The split-engine bench drives `i_crypto_valid` between ALU
 producers and dependent ALU/integer consumers, checking all registers after each
 burst.
+
+The standalone `vec_crypto_irq_test_v{128,256,512}_grant_{vsha2ms,vsha2ch,vsha2cl,vghsh}`
+variants use a separate loop in `grant.c`. Both CDB lanes must be busy while
+the crypto result waits on slot 6. The timer sweep covers denied and winning
+requests, registered completion, retirement and register writes, then repeats
+after ROB tag reuse. A handler reads the vector CSRs and destination and
+stores the full active group. The watcher checks both images against the
+group reference, along with exactly one retirement and execution per trial.
+
+`vec_cfg_recovery_test` runs at VLEN 128. An older `vsetvli` waits for slot 5
+while both CDB lanes are busy. A mispredicted branch between the two
+configurations kills the younger `vsetvl` in the multiply-divide shim across
+ROB wrap. The watcher checks one broadcast, retirement and CSR update, then
+reuse of the discarded tag by the correct-path consumer. The program checks
+both destinations, the consumer, `vl`, `vtype`, `vstart` and VS Dirty.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
 engine while six short divides fill the vector issue queue, then issue a

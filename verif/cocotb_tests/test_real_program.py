@@ -6039,14 +6039,22 @@ async def test_real_program(dut: Any) -> None:
         vector_watch = VectorMemoryWatch(dut)
         cocotb.start_soon(vector_watch.run())
 
-    crypto_watch = None
-    if app_name == "vec_crypto_irq_test":
-        from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch
+    result_watch = None
+    if app_name in ("vec_cfg_recovery_test", "vec_crypto_irq_test"):
+        from cocotb_tests.vector.config_watch import ConfigWatch
+        from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch, GrantWatch
 
-        crypto_watch = CryptoIrqWatch(
-            dut, _load_symbol_ranges(list(CryptoIrqWatch.GATE_NAMES), app_name)
+        watcher: type[ConfigWatch | CryptoIrqWatch | GrantWatch]
+        if app_name == "vec_cfg_recovery_test":
+            watcher = ConfigWatch
+        elif os.environ.get("FROST_CRYPTO_IRQ_GRANT"):
+            watcher = GrantWatch
+        else:
+            watcher = CryptoIrqWatch
+        result_watch = watcher(
+            dut, _load_symbol_ranges(list(watcher.GATE_NAMES), app_name)
         )
-        cocotb.start_soon(crypto_watch.run())
+        cocotb.start_soon(result_watch.run())
 
     # The architecture-test runner names the low-BRAM bytes that hold the
     # signature once the program passes, as "address:length" in hex, and the
@@ -6176,8 +6184,8 @@ async def test_real_program(dut: Any) -> None:
             full_line_watch.verify(cocotb.log)
         if vector_watch is not None:
             vector_watch.verify()
-        if crypto_watch is not None:
-            crypto_watch.verify()
+        if result_watch is not None:
+            result_watch.verify()
         if cmo_watch is not None:
             cmo_watch.verify()
         completed_runs += 1
