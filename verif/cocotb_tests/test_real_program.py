@@ -18,11 +18,18 @@ Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
 writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
 iteration in simulation and also requires its own validation and reference CRCs.
+The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
+
+FROST_RVA23_COUNTER_TRAPS=1 selects the DDR companion for rva23_priv_test.
+On <<SIGNATURE>> the host checks the complete BRAM record before passing.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
 to check the TX FIFO crossing and transmitter. Registry entries can lower
 CLK_FREQ_HZ to shorten the simulated bit time.
+
+FROST_PRIV_STATE=1 adds the X3 DDR privilege companion to rva23_priv_test.
+Its BRAM observations must match the independent checks in priv_state.py.
 """
 
 import functools
@@ -50,7 +57,7 @@ from cocotb.utils import get_sim_time
 from typing import Any, TextIO
 
 from config import XLEN
-from real_program_limits import real_program_cycle_limit
+from real_program_limits import real_program_cycle_limit, real_program_runs
 from sw.apps.coremark_report import parse_coremark_simulation_reports
 from cocotb_tests.calibration_trace import CalibrationTrace
 from cocotb_tests.capture_service import CaptureServiceMonitor
@@ -80,8 +87,10 @@ COMMIT_MISPREDICTION_PATH = (
 )
 
 # Success/failure markers that programs print
+COUNTER_TRAPS_MARKER = "<<SIGNATURE>>"
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
+MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
 # Programs that end in a fatal writeback stop, and the line whose one failed
 # writeback must stop the CPU.
 FATAL_WRITEBACK_LINES = {"memerr_test": 0x82000000, "ecc_scrub_test": 0x80000000}
@@ -308,6 +317,14 @@ def start_cpu_clock(dut: Any) -> None:
         start_clocks((dut.i_cpu_clk,), period)
 
     cocotb.start_soon(start())
+
+
+def configure_branch_prediction(dut: Any) -> None:
+    """Apply the requested branch-prediction setting before boot."""
+    if hasattr(dut, "i_disable_branch_prediction"):
+        dut.i_disable_branch_prediction.value = int(
+            os.environ.get("FROST_DISABLE_BRANCH_PREDICTION", "0")
+        )
 
 
 def takes_last_edge(
@@ -2489,6 +2506,19 @@ class UartRxDriver:
             if inter_byte_cycles > 0:
                 await self._wait_cycles(inter_byte_cycles)
 
+    async def send_rx_probe(self, prolonged: bool) -> None:
+        """Drive a break or a valid control frame during uart_echo's RX window."""
+        await self._wait_bit_edges(3 * self.bit_cycles)
+        if prolonged:
+            await FallingEdge(self.dut.i_clk_div4)
+            self.dut.i_uart_rx.value = 0
+            await self._wait_bit_edges(round(10.25 * self.bit_cycles))
+            self.dut.i_uart_rx.value = 1
+            await self._wait_bit_edges(12 * self.bit_cycles)
+        else:
+            await self.send_byte(0xA5)
+            await self._wait_bit_edges(2 * self.bit_cycles)
+
 
 async def wait_for_uart_text(
     dut: Any,
@@ -2977,6 +3007,11 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
             if app_idx + 1 < len(parts):
                 app_name = parts[app_idx + 1]
 
+                if (
+                    app_name == "rva23_priv_test"
+                    and os.environ.get("FROST_RVA23_COUNTER_TRAPS") == "1"
+                ):
+                    return (COUNTER_TRAPS_MARKER, None, True, app_name)
                 if app_name == "hello_world":
                     # Passes once the first hello message appears.
                     return (None, "Hello, world!", False, app_name)
@@ -3016,6 +3051,11 @@ async def run_until_complete(
     last_progress_retired = 0
     is_coremark_like = app_name is not None and app_name.startswith("coremark")
     fefuzz_activity = FefuzzActivity(dut) if app_name == "fefuzz" else None
+    mret_watch = None
+    if app_name is not None and app_name in MRET_PROGRAMS:
+        from cocotb_tests.mret_watch import MretWatch
+
+        mret_watch = MretWatch(dut, app_name)
     progress_interval = 0
     if os.environ.get("COCOTB_PROGRESS_INTERVAL") is not None:
         progress_interval = int(os.environ["COCOTB_PROGRESS_INTERVAL"])
@@ -4684,6 +4724,8 @@ async def run_until_complete(
     clock_edge = RisingEdge(cpu_clock(dut))
     for cycle in range(max_cycles):
         await clock_edge
+        if mret_watch is not None:
+            mret_watch.sample()
         if fefuzz_activity is not None:
             fefuzz_activity.sample()
         if external_irq_enabled and hasattr(dut, "i_external_interrupt"):
@@ -5626,6 +5668,12 @@ async def run_until_complete(
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
+                if mret_watch is not None:
+                    cocotb.log.info(
+                        "Run %d retirement check: %s",
+                        run_number,
+                        mret_watch.verify(uart_monitor.get_output()),
+                    )
                 if app_name == "coremark":
                     try:
                         parse_coremark_simulation_reports(
@@ -5638,6 +5686,18 @@ async def run_until_complete(
                 if app_name == "opensbi_smoke":
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
+                    )
+                if success_marker == COUNTER_TRAPS_MARKER:
+                    from cocotb_tests.counter_traps import verify
+
+                    counts = verify(
+                        lambda symbol: _load_symbol_address(symbol, app_name),
+                        lambda address, count: read_low_bram_words(dut, address, count),
+                    )
+                    cocotb.log.info(
+                        "Checked %d counter and trap bodies %s",
+                        counts.total(),
+                        dict(counts),
                     )
                 cocotb.log.info(
                     f"Run {run_number} PASSED: Program printed success marker"
@@ -5715,6 +5775,14 @@ async def run_until_complete(
             )
         uart_output = uart_monitor.get_output()
         cocotb.log.error(f"UART output:\n{uart_output}")
+        if app_name == "vm_retry_test":
+            context = read_low_bram_words(dut, 0x1F000, 14)
+            cocotb.log.error(
+                "VM cursor, actual/expected PC, cause and tval: %s",
+                " ".join(
+                    hex(context[i] | context[i + 1] << 32) for i in range(0, 14, 2)
+                ),
+            )
         case_note = _format_vec_mem_active_case(dut, app_name, uart_output)
         if case_note is not None:
             cocotb.log.error(case_note)
@@ -5857,6 +5925,21 @@ async def run_uart_echo_interaction(
 @takes_last_edge
 async def test_real_program(dut: Any) -> None:
     """Reset and run the loaded program NUM_RUNS times, checking UART each run."""
+    success_marker, initial_text, has_defined_endpoint, app_name = (
+        get_expected_behavior()
+    )
+
+    fatal_stop_irq_test = (
+        app_name == "memerr_test" and os.environ.get("FROST_TEST_FATAL_STOP_IRQ") == "1"
+    )
+    fatal_stop_errors: list[str] = []
+    irq_count = None
+    if fatal_stop_irq_test:
+        from cocotb_tests.fatal_stop_irq import IRQ_CASES, check_fatal_stop_irq
+
+        irq_count = len(IRQ_CASES)
+    num_runs = real_program_runs(NUM_RUNS, irq_cases=irq_count)
+
     await prepare_program_start(dut)
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
@@ -5891,15 +5974,13 @@ async def test_real_program(dut: Any) -> None:
         else:
             start_nic_mac_clocks(dut, edges_without_delay=True)
 
-    disable_branch_prediction = int(
-        os.environ.get("FROST_DISABLE_BRANCH_PREDICTION", "0")
-    )
-    if hasattr(dut, "i_disable_branch_prediction"):
-        dut.i_disable_branch_prediction.value = disable_branch_prediction
+    configure_branch_prediction(dut)
 
-    success_marker, initial_text, has_defined_endpoint, app_name = (
-        get_expected_behavior()
-    )
+    check_priv_state = os.environ.get("FROST_PRIV_STATE") == "1"
+    if check_priv_state:
+        from cocotb_tests import priv_state
+
+        priv_state.check_profile(app_name, os.environ)
 
     max_cycles = real_program_cycle_limit(app_name, os.environ)
 
@@ -5908,6 +5989,8 @@ async def test_real_program(dut: Any) -> None:
         f"initial_text={initial_text}, has_defined_endpoint={has_defined_endpoint}, "
         f"app_name={app_name}, max_cycles={max_cycles}"
     )
+    if app_name in MRET_PROGRAMS:
+        assert NUM_RUNS > 0, f"{app_name} requires at least one boot"
 
     # Start UART monitor (runs across every program run)
     uart_monitor = UartMonitor(dut)
@@ -6015,30 +6098,29 @@ async def test_real_program(dut: Any) -> None:
         vector_watch = VectorMemoryWatch(dut)
         cocotb.start_soon(vector_watch.run())
 
-    crypto_watch = None
-    if app_name == "vec_crypto_irq_test":
-        from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch
+    result_watch = None
+    if app_name in ("vec_cfg_recovery_test", "vec_crypto_irq_test"):
+        from cocotb_tests.vector.config_watch import ConfigWatch
+        from cocotb_tests.vector.crypto_irq_watch import CryptoIrqWatch, GrantWatch
 
-        crypto_watch = CryptoIrqWatch(
-            dut, _load_symbol_ranges(list(CryptoIrqWatch.GATE_NAMES), app_name)
+        watcher: type[ConfigWatch | CryptoIrqWatch | GrantWatch]
+        if app_name == "vec_cfg_recovery_test":
+            watcher = ConfigWatch
+        elif os.environ.get("FROST_CRYPTO_IRQ_GRANT"):
+            watcher = GrantWatch
+        else:
+            watcher = CryptoIrqWatch
+        result_watch = watcher(
+            dut, _load_symbol_ranges(list(watcher.GATE_NAMES), app_name)
         )
-        cocotb.start_soon(crypto_watch.run())
+        cocotb.start_soon(result_watch.run())
 
     # The architecture-test runner names the low-BRAM bytes that hold the
     # signature once the program passes, as "address:length" in hex, and the
     # file to write them to (tests/test_arch_compliance.py).
     arch_signature = os.environ.get("FROST_ARCH_SIGNATURE")
 
-    fatal_stop_irq_test = (
-        app_name == "memerr_test" and os.environ.get("FROST_TEST_FATAL_STOP_IRQ") == "1"
-    )
-    fatal_stop_errors: list[str] = []
-    num_runs = NUM_RUNS
-    if fatal_stop_irq_test:
-        from cocotb_tests.fatal_stop_irq import IRQ_CASES, check_fatal_stop_irq
-
-        num_runs = len(IRQ_CASES)
-
+    completed_runs = 0
     for run_number in range(1, num_runs + 1):
         if coverage is not None:
             coverage.clear()
@@ -6102,6 +6184,11 @@ async def test_real_program(dut: Any) -> None:
             if error is not None:
                 fatal_stop_errors.append(error)
         else:
+            dma_order = None
+            if app_name == "dma_torture":
+                from cocotb_tests.cache.dma_order import check_dma_order
+
+                dma_order = cocotb.start_soon(check_dma_order(dut))
             if nic_peer is not None:
                 nic_peer.start_run()
             if app_name == "fs_off_test":
@@ -6122,8 +6209,18 @@ async def test_real_program(dut: Any) -> None:
                     else None
                 ),
             )
+            if dma_order is not None:
+                assert dma_order.done(), "Missing DMA restart or copy trial"
+                await dma_order
             if nic_peer is not None:
                 nic_peer.verify()
+            if vm_program := os.environ.get("FROST_VM_SIGNATURE"):
+                from cocotb_tests import vm_signature
+
+                count = 2 * sum(map(len, vm_signature.expected(vm_program).values()))
+                words = read_low_bram_words(dut, vm_signature.BASE, count)
+                for summary in vm_signature.check(vm_program, words):
+                    print(summary, flush=True)
             if arch_signature is not None:
                 address, length = (
                     int(field, 16) for field in arch_signature.split(":")
@@ -6131,6 +6228,12 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
+        if check_priv_state:
+            words = read_low_bram_words(
+                dut, priv_state.ADDRESS, priv_state.SIGNATURE_WORDS
+            )
+            counts = priv_state.check_signature(words)
+            cocotb.log.info("Privilege state bodies checked %s", counts)
         if "FROST_ARCH_VECTOR_VLEN" in os.environ:
             from cocotb_tests.vector import arch_signature as vector_signature
 
@@ -6169,10 +6272,11 @@ async def test_real_program(dut: Any) -> None:
             full_line_watch.verify(cocotb.log)
         if vector_watch is not None:
             vector_watch.verify()
-        if crypto_watch is not None:
-            crypto_watch.verify()
+        if result_watch is not None:
+            result_watch.verify()
         if cmo_watch is not None:
             cmo_watch.verify()
+        completed_runs += 1
 
     if latency_watch is not None:
         latency_watch.verify()
@@ -6182,5 +6286,40 @@ async def test_real_program(dut: Any) -> None:
     if debug_monitor:
         debug_monitor.stop()
 
+    assert completed_runs == num_runs, f"Completed {completed_runs}/{num_runs} boots"
     assert not fatal_stop_errors, "\n".join(fatal_stop_errors)
     cocotb.log.info(f"=== All {num_runs} run(s) completed successfully ===")
+
+
+if get_expected_behavior()[3] == "uart_echo":
+    from cocotb_tests.uart_rx_probe import BreakRestartError, check_uart_receive
+
+    async def _boot_uart_echo(dut: Any) -> UartRxDriver:
+        """Boot a fresh copy of the echo firmware with all other inputs idle."""
+        await prepare_program_start(dut)
+        configure_branch_prediction(dut)
+        driver = UartRxDriver(dut)
+        dut.i_external_interrupt.value = 0
+        start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+        start_cpu_clock(dut)
+        cocotb.start_soon(generate_divided_clock(dut))
+        hold_nic_without_mac_clocks(
+            dut, (dut.cpu_and_memory_subsystem.soc.nic_access_q,)
+        )
+        await ClockCycles(dut.i_clk, RESET_CYCLES)
+        await wait_for_power_on_reset(dut)
+        dut.i_rst_n.value = 1
+        return driver
+
+    @cocotb.test()
+    @takes_last_edge
+    async def uart_rx_valid_frame(dut: Any) -> None:
+        """Check one 8N1 frame, one RX interrupt and one RBR read."""
+        await check_uart_receive(dut, await _boot_uart_echo(dut), prolonged=False)
+
+    # RX reuses the low stop as a start and delivers 0xff on break release.
+    @cocotb.test(expect_error=BreakRestartError)
+    @takes_last_edge
+    async def uart_break_release(dut: Any) -> None:
+        """Releasing a break must not create a second frame on the old low level."""
+        await check_uart_receive(dut, await _boot_uart_echo(dut), prolonged=True)

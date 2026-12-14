@@ -168,7 +168,8 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world           # th
 `TEST_REGISTRY` in `tests/test_run_cocotb.py` defines the targets. Always use
 the wrapper, which cleans `tests/` and runs the pinned image. Running `make`
 in `tests/` with no arguments runs the `directed_traps` suite. Pass a quoted
-regex to `--testcase`. The runner appends `$` and sets `COCOTB_TEST_FILTER`. The
+regex to `--testcase`. The runner appends `$` and sets `COCOTB_TEST_FILTER`.
+Targets with a fixed filter or seed reject conflicting selections. The
 [environment table](../tests/README.md#environment-and-output) lists the
 cycle budgets and run counts for applications.
 

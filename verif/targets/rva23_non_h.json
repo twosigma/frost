@@ -331,7 +331,8 @@
         "existing": [
           "verif/cocotb_tests/ex_stage/test_fp_engine.py",
           "verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py",
-          "verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py"
+          "verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py",
+          "tests/test_arch_compliance.py"
         ],
         "routes": [
           "T2"
@@ -561,7 +562,9 @@
         "existing": [
           "sw/apps/zihpm_test/main.c",
           "verif/testrig/traces/hpm_counters.S",
-          "sw/apps/sscofpmf_test/main.c"
+          "sw/apps/sscofpmf_test/main.c",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T8"
@@ -600,13 +603,14 @@
       },
       "tests": {
         "existing": [
-          "sw/apps/itlb_test/main.c"
+          "sw/apps/itlb_test/main.c",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T4",
           "T6"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "Directed aligned replacements with one coherent writer. Other agents and fetch alignments remain outside this sample."
       }
     },
     {
@@ -617,7 +621,7 @@
         "RVA23S64"
       ],
       "status": "implemented",
-      "note": "Progress under competing agents still needs qualification.",
+      "note": "Bounded progress samples under DMA interference are separate from region-wide qualification.",
       "enable": {
         "parameters": {
           "ENABLE_CACHED_TIER": 1
@@ -641,12 +645,13 @@
         "existing": [
           "verif/cocotb_tests/cache/test_local_atomics.py",
           "verif/cocotb_tests/cache/test_coherence_cluster.py",
-          "verif/cocotb_tests/integration/test_local_atomic_contention.py"
+          "verif/cocotb_tests/integration/test_local_atomic_contention.py",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T4"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The bound measures a single interfering write at sampled addresses. It does not establish eventual progress throughout the region."
       }
     },
     {
@@ -681,12 +686,13 @@
       "tests": {
         "existing": [
           "sw/apps/rv64_amo_test/rv64_amo_test.S",
-          "verif/cocotb_tests/cache/test_local_atomics.py"
+          "verif/cocotb_tests/cache/test_local_atomics.py",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T4"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The companion checks values under contention. It does not establish general acquire and release ordering across harts."
       }
     },
     {
@@ -767,12 +773,13 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/cache/test_coherence_cluster.py",
-          "verif/cocotb_tests/cache/test_local_atomics.py"
+          "verif/cocotb_tests/cache/test_local_atomics.py",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T4"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The 32-byte cancellation rule is implementation-specific. The offset 64 control samples the profile upper bound independently of SC results."
       }
     },
     {
@@ -841,12 +848,13 @@
         "existing": [
           "verif/cocotb_tests/cache/test_coherence_cbo_mgmt.py",
           "verif/cocotb_tests/cache/test_coherence_cbo_zero.py",
-          "sw/apps/cbo_mgmt_test/main.c"
+          "sw/apps/cbo_mgmt_test/main.c",
+          "verif/cocotb_tests/integration/test_rva23_memory.py"
         ],
         "routes": [
           "T5"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The DDR companion covers physical operands and the default dirty INVAL behavior. Alias and ordering checks remain separate."
       }
     },
     {
@@ -994,7 +1002,9 @@
       },
       "tests": {
         "existing": [
-          "verif/cocotb_tests/ex_stage/test_fp_engine.py"
+          "verif/cocotb_tests/ex_stage/test_fp_engine.py",
+          "tests/test_riscv_tests.py",
+          "tests/test_arch_compliance.py"
         ],
         "routes": [
           "T2"
@@ -1439,7 +1449,8 @@
       "tests": {
         "existing": [
           "verif/cocotb_tests/ex_stage/test_fp_engine.py",
-          "sw/apps/vec_fp_test/main.c"
+          "sw/apps/vec_fp_test/main.c",
+          "sw/apps/arch_test/local/Zfa_H/src/fli_h.S"
         ],
         "routes": [
           "T2"
@@ -1520,7 +1531,9 @@
           "sw/apps/pm_test/main.c",
           "linux/buildroot-external/package/frost-stress/src/frost_supm_probe.c",
           "linux/debian_kernel.py",
-          "verif/testrig/traces/ssnpm_pmm.S"
+          "verif/testrig/traces/ssnpm_pmm.S",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T9"
@@ -1602,7 +1615,9 @@
           "sw/apps/umode_test/main.c",
           "sw/apps/vm_test/main.c",
           "verif/cocotb_tests/control/test_trap_unit.py",
-          "verif/cocotb_tests/test_directed_traps.py"
+          "verif/cocotb_tests/test_directed_traps.py",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T6",
@@ -1637,12 +1652,14 @@
       "tests": {
         "existing": [
           "sw/apps/vm_test/main.c",
-          "sw/apps/satp_drain_test/main.c"
+          "sw/apps/satp_drain_test/main.c",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T7"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The FROST DDR companion checks immediate Sv39-to-Bare data and fetch changes. The pinned ACT Bare cases require PMP and riscv-tests physical setup alone does not check this transition."
       }
     },
     {
@@ -1675,7 +1692,9 @@
           "sw/apps/itlb_test/main.c",
           "sw/apps/sum_toggle_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_errors.py",
-          "verif/cocotb_tests/mmu/test_l2tlb.py"
+          "verif/cocotb_tests/mmu/test_l2tlb.py",
+          "tests/test_arch_compliance.py",
+          "sw/apps/arch_test/target_reference.py"
         ],
         "routes": [
           "T7"
@@ -1712,7 +1731,9 @@
         "existing": [
           "sw/apps/vm_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
-          "sw/apps/rva23_vm_test/main.c"
+          "sw/apps/rva23_vm_test/main.c",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7"
@@ -1752,7 +1773,9 @@
           "sw/apps/ptw_coherence_test/main.c",
           "sw/apps/ptw_bus_fault_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
-          "sw/apps/rva23_vm_test/main.c"
+          "sw/apps/rva23_vm_test/main.c",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7",
@@ -1790,7 +1813,9 @@
         "existing": [
           "sw/apps/smode_test/main.c",
           "verif/cocotb_tests/control/test_trap_unit.py",
-          "sw/apps/rva23_priv_test/main.c"
+          "sw/apps/rva23_priv_test/main.c",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T6"
@@ -1830,7 +1855,9 @@
           "verif/testrig/traces/sstvala_illegal.S",
           "verif/testrig/traces/access_fault_tval.S",
           "sw/apps/rva23_priv_test/main.c",
-          "sw/apps/rva23_vm_test/main.c"
+          "sw/apps/rva23_vm_test/main.c",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T6",
@@ -1869,7 +1896,9 @@
           "sw/apps/zihpm_test/main.c",
           "sw/apps/sscofpmf_test/main.c",
           "verif/testrig/traces/hpm_counters.S",
-          "sw/apps/rva23_priv_test/main.c"
+          "sw/apps/rva23_priv_test/main.c",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T8"
@@ -1911,7 +1940,9 @@
           "sw/apps/svpbmt_test/main.c",
           "tests/test_run_cocotb.py",
           "sw/apps/svpbmt_cmo_test/main.c",
-          "verif/testrig/traces/svpbmt_nc_io_order.S"
+          "verif/testrig/traces/svpbmt_nc_io_order.S",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7",
@@ -1951,7 +1982,9 @@
         "existing": [
           "sw/apps/svinval_test/main.c",
           "verif/testrig/traces/svinval_sstc.S",
-          "sw/apps/rva23_vm_test/main.c"
+          "sw/apps/rva23_vm_test/main.c",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7"
@@ -1988,7 +2021,9 @@
         "existing": [
           "sw/apps/svnapot_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
-          "verif/testrig/traces/svnapot_leaf.S"
+          "verif/testrig/traces/svnapot_leaf.S",
+          "sw/apps/riscv_tests/napot_ddr.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7"
@@ -2024,7 +2059,9 @@
       "tests": {
         "existing": [
           "sw/apps/sstc_test/main.c",
-          "verif/testrig/traces/svinval_sstc.S"
+          "verif/testrig/traces/svinval_sstc.S",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T8"
@@ -2060,7 +2097,9 @@
       "tests": {
         "existing": [
           "sw/apps/sscofpmf_test/main.c",
-          "verif/testrig/sscofpmf/controls.S"
+          "verif/testrig/sscofpmf/controls.S",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T8"
@@ -2097,7 +2136,9 @@
       "tests": {
         "existing": [
           "sw/apps/pm_test/main.c",
-          "verif/testrig/traces/ssnpm_pmm.S"
+          "verif/testrig/traces/ssnpm_pmm.S",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T9"
@@ -2236,12 +2277,14 @@
       "tests": {
         "existing": [
           "sw/apps/ssstateen_test/main.c",
-          "verif/testrig/traces/ssstateen.S"
+          "verif/testrig/traces/ssstateen.S",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T6"
         ],
-        "gap": "The pinned architecture tests have no state-enable suite. CPU tests cover all registers and privileges; Sail comparison excludes AIA, which Sail does not model."
+        "gap": "The pinned suites lack state-enable cases. The FROST DDR companion checks independent SE grants, zero-only S readback and delegated S/U denials. Sail comparison excludes AIA."
       }
     },
     {
@@ -3204,7 +3247,9 @@
         "existing": [
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
           "sw/apps/itlb_test/main.c",
-          "sw/apps/ptw_coherence_test/main.c"
+          "sw/apps/ptw_coherence_test/main.c",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7"
@@ -3311,13 +3356,16 @@
           "verif/cocotb_tests/imsic/test_imsic.py",
           "verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py",
           "sw/apps/imsic_csr_test/main.c",
-          "sw/apps/aplic_test/main.c"
+          "sw/apps/aplic_test/main.c",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T1",
-          "T6"
+          "T6",
+          "T8"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "The FROST DDR companion checks two machine external interrupt deliveries against the IMSIC block model and exact M trap fields. The pinned suites and Sail lack this AIA coverage."
       }
     },
     {
@@ -3348,13 +3396,16 @@
           "verif/cocotb_tests/imsic/test_imsic.py",
           "verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py",
           "sw/apps/imsic_csr_test/main.c",
-          "sw/apps/aplic_test/main.c"
+          "sw/apps/aplic_test/main.c",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T1",
-          "T6"
+          "T6",
+          "T8"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "The FROST DDR companion checks delegated SEIP, S indirect accesses, claims and pending clears. The pinned suites and Sail lack this AIA coverage."
       }
     },
     {
@@ -3416,13 +3467,13 @@
       },
       "tests": {
         "existing": [
-          "tests/test_arch_compliance.py"
+          "tests/test_riscv_tests.py"
         ],
         "routes": [
           "T1",
           "T6"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "The pinned riscv-tests rv64ua/lrsc.S checks LR.W and SC.W. The riscv-arch-test A suite checks AMOs only."
       }
     },
     {
@@ -4332,12 +4383,14 @@
       "tests": {
         "existing": [
           "sw/apps/ssstateen_test/main.c",
-          "verif/testrig/traces/ssstateen.S"
+          "verif/testrig/traces/ssstateen.S",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T6"
         ],
-        "gap": "Pinned architecture tests have no state-enable suite. Directed CPU tests cover all registers and privileges; Sail comparison covers the fields it models, excluding AIA."
+        "gap": "The pinned suites lack state-enable cases. The FROST DDR companion checks delegated illegal CSR traps and denied side effects across machine grants. Sail comparison excludes AIA."
       }
     }
   ],
@@ -4420,7 +4473,7 @@
         "T9",
         "T10"
       ],
-      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, large/nested FP omissions and address-dependent Zcmop signatures. Vector references use VLEN=128, not the target VLEN=256."
+      "reason": "Pinned ACT has filtered scalar coverage, missing profile suites, limited nested FP sampling and large FP exclusions in CI. Zcmop signatures depend on link addresses. Vector references use VLEN=128, not the target VLEN=256."
     },
     {
       "id": "legal-nondeterminism",

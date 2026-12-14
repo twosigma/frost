@@ -117,6 +117,7 @@ def test_shared_models_match_the_consumers() -> None:
         seg_entry = consumers["test-testrig-vector"][f"{width}/segment"]
         ext_entry = consumers["test-testrig-vector"][f"{width}/ext"]
         assert len(core_entry["shared"]) == 1 and not core_entry["local"]
+        assert core_entry["artifacts"] == [f"sim-{core_entry['shared'][0]}"]
         assert seg_entry == core_entry
         assert ext_entry == core_entry
     assert len(consumers["test-native"]["live"]["shared"]) == 1
@@ -216,6 +217,8 @@ def test_planner_cli_outputs_valid_github_step_outputs(
         [
             sys.executable,
             str(models.TESTS / "ci_sim_plan.py"),
+            "--image-root",
+            "/ci-planner-test",
             "--full",
             full,
             "--toggle",
@@ -237,8 +240,15 @@ def test_planner_cli_outputs_valid_github_step_outputs(
     assert len(outputs["sim_consumers"]) < 1_000_000
     sim_matrix = json.loads(outputs["sim_matrix"])
     assert bool(sim_matrix) is expect_matrix
+    if full == "true":
+        assert "/ci-planner-test/hw/sim/frost_rvfi_dii.sv" in outputs["sim_matrix"]
+        assert str(models.ROOT) + "/" not in outputs["sim_matrix"]
+        for bundle in sim_matrix["include"]:
+            for model in bundle["models"]:
+                if "config" in model:
+                    assert model["key"] == models.group(model["config"])
     if event in ("pull_request", "schedule"):
-        # The slice and fixed PR shard share the same model at each width.
+        # Shards at each width use the same native build.
         requests = json.loads(outputs["sim_consumers"])["test-rvv"]
         for width in ("128", "256", "512"):
             assert requests[width]["shared"] == [f"rvv-{width}"]
@@ -566,9 +576,12 @@ def test_receive_retries_with_clean_downloads(
                 if failure == "timeout":
                     raise subprocess.TimeoutExpired(cmd, timeout)
                 raise subprocess.CalledProcessError(1, cmd, stderr="HTTP 503")
-        (dest / "manifest.json").write_text(json.dumps({"scope": identity}))
         (dest / "Vtop").write_bytes(b"vtop-bin")
         (dest / "Vtop__verFiles.dat").write_text("")
+        files = {file.name: models.checksum(file) for file in dest.iterdir()}
+        (dest / "manifest.json").write_text(
+            json.dumps({"scope": identity, "files": files})
+        )
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(models.subprocess, "run", fake_download)
@@ -596,6 +609,7 @@ def test_receive_retries_with_clean_downloads(
         "wrong_scope",
         "missing_vtop",
         "missing_verfiles",
+        "bad_checksum",
         "rvv_missing_binary",
         "rvv_bad_checksum",
         "rvv_wrong_vlen",
@@ -701,6 +715,8 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
                 vtop.unlink()
             elif failure_mode == "missing_verfiles":
                 verfiles.unlink()
+            elif failure_mode == "bad_checksum":
+                vtop.write_bytes(b"bad")
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(models.subprocess, "run", fake_download)
@@ -708,6 +724,28 @@ def test_receive_and_select_fail_visibly_on_missing_or_corrupt_build(
         models.receive({"artifacts": [f"sim-{key}"], "shared": [key], "local": []})
     assert attempts == 1
     assert not (store / "selection.json").exists()
+
+
+def test_vector_testrig_requires_its_producer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No local, stale or unrelated simulator satisfies a shared TestRIG job."""
+    monkeypatch.setenv("GITHUB_JOB", "test-testrig-vector")
+    monkeypatch.setattr(models, "STORE", tmp_path / "models")
+    for selection in (
+        {"shared": [], "local": ["key"]},
+        {"shared": ["key"], "local": []},
+        {"shared": ["key"], "local": [], "artifacts": ["sim-other"]},
+    ):
+        with pytest.raises(ValueError, match="selected simulator"):
+            models.receive(selection)
+    request = {"shared": ["key"], "local": [], "artifacts": ["sim-key"]}
+    monkeypatch.setattr(models, "download", lambda _: None)
+    with pytest.raises(FileNotFoundError, match="manifest.json"):
+        models.receive(request)
+    assert not (models.STORE / "selection.json").exists()
+    with pytest.raises(FileExistsError):
+        models.receive(request)
 
 
 def test_select_model_fails_visibly_when_selection_missing_or_unplanned(
@@ -820,6 +858,10 @@ def _workflow_runtime_cases(
             }
             if "coverage" in row:
                 env["FROST_COVERAGE"] = str(row["coverage"])
+            if row.get("extensions") == "Zfa_H":
+                env["FROST_VERILATOR_EXTRA_ARGS"] = (
+                    "-GVECTOR=1 -GVLEN=256 -GVECTOR_ADVERTISE=1"
+                )
             yield job_name, str(index), [(default, env)]
     tr_threads = _workflow_job_threads(jobs["test-testrig"])
     for index, row in enumerate(
@@ -1468,13 +1510,9 @@ def test_build_sim_models_workflow_uses_cross_run_actions_cache() -> None:
     """build-sim-models restores and saves compiled bundles via actions/cache."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
     producer = workflow["jobs"]["build-sim-models"]
-    assert "permissions" not in producer
+    assert producer["permissions"] == {"contents": "read", "actions": "read"}
     steps = producer["steps"]
-    assert any(
-        s.get("uses", "").startswith("actions/download-artifact@")
-        and s.get("with") == {"name": "frost-docker-image", "path": "/tmp"}
-        for s in steps
-    )
+    assert any(s.get("run") == "python3 tests/ci_transfers.py image" for s in steps)
     assert any(
         "zstd -dc /tmp/frost-dev.tar.zst | docker load" in str(s.get("run", ""))
         for s in steps
@@ -1497,7 +1535,7 @@ def test_receive_downloads_independent_bundles_together(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Both transfers can finish before a peer's retry budget is exhausted."""
-    monkeypatch.setattr(models, "STORE", tmp_path)
+    monkeypatch.setattr(models, "STORE", tmp_path / "models")
     barrier = threading.Barrier(2)
     finished: list[str] = []
 
@@ -1508,4 +1546,4 @@ def test_receive_downloads_independent_bundles_together(
     monkeypatch.setattr(models, "download", download)
     models.receive({"artifacts": ["sim-a", "sim-b"], "shared": [], "local": []})
     assert sorted(finished) == ["sim-a", "sim-b"]
-    assert (tmp_path / "selection.json").is_file()
+    assert (models.STORE / "selection.json").is_file()
