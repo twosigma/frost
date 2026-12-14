@@ -650,6 +650,11 @@ mirroring. The debugger executes both words of an aligned doubleword patch.
 It steps over a misaligned `ld` and `sd` to DDR, each retiring as one
 instruction through the misaligned-access engine, and checks that the same
 load from the program buffer, in Debug Mode, reports an exception.
+It also checks abstract transfers to absent trigger CSRs, precise
+program-buffer termination on a trigger CSR read, and single-step stops at
+the probe and its illegal-instruction trap handler. A running probe waits
+for an older cached store to drain, and a probe allocated on a squashed
+branch path leaves the trap state intact.
 `debug_fence_test` warms BRAM and cached DDR instructions, patches both
 executed words, executes FENCE.I and calls the patch in one command. The BRAM
 case stalls the mirror through programming-port backpressure and checks fence
@@ -1829,6 +1834,12 @@ alternating with an Svpbmt NC page in low BRAM, and an element straddling
 into the noncanonical `0x40_0000_0000` after one at `0xffff_ffc0_0000_0010`
 with the same 27-bit page number. They then print the cycles of five
 back-to-back warm same-page instructions of each form, translated and bare.
+At VLEN 256, the program also runs S-mode fault-only-first, strided, indexed,
+whole-register and mask loads at the low Sv39 canonical boundary. The checks
+cover `vl` trimming, data loaded before a fault, and `mepc`, `mcause`, `mtval`
+and `vstart` in the M-mode handler. `vec_mem_test_v256` checks Bare `x0` stride,
+zero extension of narrow indices, and the fault address and alignment of a
+four-field segment at the end of low BRAM.
 
 The `vec_stride_test_v128`, `vec_stride_test_v256`, and `vec_stride_test_v512`
 programs check strided vector loads and stores: every element width and EMUL
