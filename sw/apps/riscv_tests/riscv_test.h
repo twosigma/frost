@@ -163,6 +163,16 @@
 // t0-t2 for that handler and the other tests that supply a trap vector.
 //-----------------------------------------------------------------------
 
+// Large RVV tests can end more than 1 MiB from the exit handlers. Keep
+// branches local and use AUIPC/JALR with the handlers' scratch register.
+// Relaxing the pair to C.J even under .option norvc can leave too little
+// padding for the aligned trap handler in rv64mi/ma_addr.
+#define FROST_EXIT_JUMP(target)                                                                    \
+    .option push;                                                                                  \
+    .option norelax;                                                                               \
+    jump target, t5;                                                                               \
+    .option pop
+
 #ifdef FROST_MI_SCALL
 #define FROST_BODY_ECALL _frost_test_trap
 // The upstream handler compares against a dynamic expectation that allows
@@ -171,16 +181,21 @@
 #define FROST_CHECK_BODY                                                                           \
     csrr t5, mcause;                                                                               \
     li t6, CAUSE_USER_ECALL;                                                                       \
-    bne t5, t6, _frost_uart_fail;                                                                  \
+    bne t5, t6, 1f;                                                                                \
     csrr t5, mepc;                                                                                 \
     la t6, do_scall;                                                                               \
-    bne t5, t6, _frost_uart_fail
+    beq t5, t6, 2f;                                                                                \
+    1: FROST_EXIT_JUMP(_frost_uart_fail);                                                          \
+    2:
 #else
 #define FROST_BODY_ECALL other_exception
 #ifdef FROST_UNNUMBERED_TEST
 #define FROST_CHECK_BODY
 #else
-#define FROST_CHECK_BODY beqz TESTNUM, _frost_uart_fail
+#define FROST_CHECK_BODY                                                                           \
+    bnez TESTNUM, 1f;                                                                              \
+    FROST_EXIT_JUMP(_frost_uart_fail);                                                             \
+    1:
 #endif
 #endif
 
@@ -385,7 +400,7 @@
     li TESTNUM, 1;                                                                                 \
     li a7, 93;                                                                                     \
     li a0, 0;                                                                                      \
-    j _frost_exit_ecall
+    FROST_EXIT_JUMP(_frost_exit_ecall)
 
 #define RVTEST_FAIL                                                                                \
     fence;                                                                                         \
@@ -393,7 +408,7 @@
     or TESTNUM, TESTNUM, 1;                                                                        \
     li a7, 93;                                                                                     \
     addi a0, TESTNUM, 0;                                                                           \
-    j _frost_exit_ecall
+    FROST_EXIT_JUMP(_frost_exit_ecall)
 
 //-----------------------------------------------------------------------
 // Data Section Macro

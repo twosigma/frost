@@ -162,6 +162,45 @@ def test_physical_exit(exit_app: Path, fault: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("exit_asm", "expected"),
+    [
+        ("li TESTNUM, 2; RVTEST_PASS", "<<PASS>>\n"),
+        ("li TESTNUM, 2; RVTEST_FAIL", "#00000005 <<FAIL>>\n"),
+        ("RVTEST_PASS", "#00000000 <<FAIL>>\n"),
+    ],
+    ids=["pass", "fail", "no-case"],
+)
+def test_distant_physical_exit(exit_app: Path, exit_asm: str, expected: str) -> None:
+    """Place each exit beyond JAL's 1 MiB reach, as in large RVV tests."""
+    body = f"""
+    la t0, distant_exit
+    jr t0
+    .space 0x110000
+distant_exit:
+    {exit_asm}
+"""
+    assert run_guest(exit_app, "rv64ui/probe", body) == expected
+
+
+def test_uncompressed_physical_exit(exit_app: Path) -> None:
+    """Preserve eight-byte alignment after the exits, as in rv64mi/ma_addr."""
+    body = """
+    la t0, handler
+    andi t0, t0, 7
+    li TESTNUM, 2
+    .balign 8
+    .option norvc
+    beqz t0, pass
+    RVTEST_FAIL
+pass:
+    RVTEST_PASS
+    .balign 8
+handler:
+"""
+    assert run_guest(exit_app, "rv64ui/probe", body) == "<<PASS>>\n"
+
+
+@pytest.mark.parametrize(
     "fault", ["none", "handler-fail", "wrong-pc", "no-u", "skip-trap"]
 )
 def test_machine_scall(exit_app: Path, fault: str) -> None:
