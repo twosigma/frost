@@ -5370,7 +5370,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_line_client",
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="The hart's line client: sector reads see dirty L1D data, masked "
-        "sector writes replace L1D copies, two identities in flight, mixed with L1D traffic",
+        "sector writes replace L1D copies, all eight IDs in flight, stalled reuse and DMA overlap",
     ),
     "coherence_cluster_misses": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
@@ -5465,7 +5465,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="Zicbom write-back: clean and flush write dirty L1D or L2 blocks to "
         "memory before done, inval discards them, absent and clean blocks write nothing, "
-        "no eviction rewrites a cleaned block, DMA races and program order",
+        "no eviction rewrites a cleaned block, DMA read and write races and program order",
     ),
     "coherence_cbo_mgmt_fast_tag": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GHOME_FAST_TAG_LAUNCH=1"),

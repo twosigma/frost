@@ -23,6 +23,8 @@ from typing import Any
 
 import cocotb
 
+from cocotb_tests.cache.sector_race import RaceCluster
+
 from cocotb_tests.cache.test_coherence_cluster import Cluster
 
 BLOCK = 64
@@ -126,6 +128,10 @@ class ZeroCluster(Cluster):
                 assert got == want, f"DMA {block + sector + 8 * word:#x}: {got:#x}"
 
 
+class ZeroRace(ZeroCluster, RaceCluster):
+    """Record home and installation edges during directed DMA races."""
+
+
 @cocotb.test()
 async def cbo_zero_fill_reads_no_memory(dut: Any) -> None:
     """Install a block the home lacks as zeros without a memory read."""
@@ -151,30 +157,26 @@ async def cbo_zero_dma_write_in_window(dut: Any) -> None:
     the write's bytes must survive: zeros installed again after the zero fill
     would leave 0, D, 0.
     """
-    b = ZeroCluster(dut)
+    b = ZeroRace(dut)
     await b.reset()
     zero_filled = 0
-    for delay in range(0, 48, 3):
+    for delay in range(64):
         block = 0x80004000 + 0x200 * delay
         b.preload(block, 0x40 + delay)
         written = line_pattern(32, 0x5A + delay)
         await b.cbo_zero(block)
         await b.tick(delay)
         await b.dma(block + 32, written)
-        await b.wait("o_pending_store", 0)
-        upper = await b.read(block + 32)
-        kept = upper == written & ((1 << 64) - 1)
-        assert kept or upper == 0, f"delay {delay}: {upper:#x}"
+        await b.finish_race()
+        expected = b.images(block + 32, 0, written, read=False, label="zero write")
         if b.reads_of(block) == 0:
             zero_filled += 1
-            assert kept, f"delay {delay}: the upper zeros were performed twice"
-        expect = (
-            {32 + 8 * w: (written >> (64 * w)) & ((1 << 64) - 1) for w in range(4)}
-            if kept
-            else {}
-        )
-        await b.check_block(block, expect)
+            assert expected == {written}, (
+                f"delay {delay}: the upper zeros were performed twice"
+            )
+        await b.check_images(block, {0: {0}, 32: expected})
     assert zero_filled > 0
+    dut._log.info("Home order %s", b.bins)
 
 
 @cocotb.test()
@@ -185,9 +187,9 @@ async def cbo_zero_dma_read_during_install(dut: Any) -> None:
     old data precedes them, and its line came from memory. The block then
     reads as zeros.
     """
-    b = ZeroCluster(dut)
+    b = ZeroRace(dut)
     await b.reset()
-    for delay in range(0, 48, 3):
+    for delay in range(64):
         block = 0x80008000 + 0x200 * delay
         b.preload(block, 0x80 + delay)
         upper = block + 32
@@ -197,11 +199,15 @@ async def cbo_zero_dma_read_during_install(dut: Any) -> None:
         await b.cbo_zero(block)
         await b.tick(delay)
         data = await b.dma(upper)
-        assert data in (0, old), f"delay {delay}: {data:#x}"
+        await b.finish_race()
+        assert data in b.images(upper, 0, old, read=True, label="zero read"), (
+            f"delay {delay}: {data:#x}"
+        )
         if data == old:
             assert b.reads_of(block) != 0
         await b.wait("o_pending_store", 0)
         await b.check_block(block)
+    dut._log.info("Home order %s", b.bins)
 
 
 @cocotb.test()
@@ -282,7 +288,7 @@ async def cbo_zero_with_dma_traffic_on_both_sectors(dut: Any) -> None:
     sector holds either all of its write or all zeros, consistently for the L1D
     and the agent.
     """
-    b = ZeroCluster(dut)
+    b = ZeroRace(dut)
     await b.reset()
     blocks = [0x80002000 + BLOCK * k for k in range(6)]
     for k, block in enumerate(blocks):
@@ -294,18 +300,12 @@ async def cbo_zero_with_dma_traffic_on_both_sectors(dut: Any) -> None:
         written[block] = (sector - block, data)
         await b.cbo_zero(block)
         await b.dma(sector, data)
-    await b.wait("o_pending_store", 0)
+    await b.finish_race()
     for block in blocks:
         offset, data = written[block]
-        first = await b.read(block + offset)
-        whole = first == (data & ((1 << 64) - 1))
-        assert whole or first == 0, f"{block + offset:#x}: {first:#x}"
-        expect = (
-            {offset + 8 * w: (data >> (64 * w)) & ((1 << 64) - 1) for w in range(4)}
-            if whole
-            else {}
-        )
-        await b.check_block(block, expect)
+        expected = b.images(block + offset, 0, data, read=False, label="stream")
+        await b.check_images(block, {offset: expected, 32 - offset: {0}})
+    dut._log.info("Home order %s", b.bins)
 
 
 @cocotb.test()

@@ -28,6 +28,8 @@ from typing import Any
 
 import cocotb
 
+from cocotb_tests.cache.sector_race import RaceCluster
+
 from cocotb_tests.cache.test_coherence_cbo_zero import BLOCK, ZeroCluster, line_pattern
 from cocotb_tests.cache.test_coherence_home import unpack
 
@@ -170,6 +172,10 @@ def block_stores(
     return [(block + offset, dword(seed, offset), 0xFF) for offset in offsets]
 
 
+class FullRace(FullCluster, RaceCluster):
+    """Record home and installation edges during directed DMA races."""
+
+
 @cocotb.test()
 async def partial_stream_preserves_independent_lookahead(dut: Any) -> None:
     """Overlap two partial blocks while preserving every untouched byte."""
@@ -299,39 +305,45 @@ async def dma_meets_the_block(dut: Any) -> None:
     the block was acquired without a fill, so a DMA write to it must come after
     the stores, and its bytes must survive.
     """
-    b = FullCluster(dut)
+    b = FullRace(dut)
     await b.reset()
     nofill = 0
-    for delay in range(0, 60, 4):
-        block = 0x80050000 + 0x400 * delay
-        b.preload(block, 0xA0 + delay)
-        written = line_pattern(32, 0x5A + delay)
-        stores = block_stores(block, 0xB0 + delay)
-        if delay % 8 == 0:
-            # A read of the upper sector between the stores of the two
-            # sectors: the old bytes. It fills the line in the home, so this
-            # block reads memory.
-            await b.stream(stores[:4])
-            data = await b.dma(block + 32)
-            assert data & MASK64 == b.expect[block + 32], f"delay {delay}: {data:#x}"
-            await b.stream(stores[4:])
-        else:
-            await b.stream(stores)
-        await b.tick(delay)
-        await b.dma(block + 32, written)
-        await b.drain()
-        upper = await b.read(block + 32)
-        kept = upper == written & MASK64
-        assert kept or upper == b.expect[block + 32], f"delay {delay}: {upper:#x}"
-        reads = b.reads_of(block)
-        if reads == 0:
-            nofill += 1
-            assert kept, f"delay {delay}: the stores were performed after the DMA write"
-        if kept:
-            for word in range(4):
-                b.expect[block + 32 + 8 * word] = (written >> (64 * word)) & MASK64
-        await b.check(block)
+    for prior_read in (False, True):
+        for delay in range(64):
+            block = 0x80050000 + 0x400 * (delay + 64 * int(prior_read))
+            b.preload(block, 0xA0 + delay)
+            written = line_pattern(32, 0x5A + delay)
+            stores = block_stores(block, 0xB0 + delay)
+            if prior_read:
+                await b.stream(stores[:4])
+                old = sum(b.expect[block + 32 + 8 * i] << (64 * i) for i in range(4))
+                assert await b.dma(block + 32) == old
+                await b.stream(stores[4:])
+            else:
+                await b.stream(stores)
+            await b.tick(delay)
+            await b.dma(block + 32, written)
+            await b.drain()
+            await b.finish_race()
+            sectors = [
+                sum(b.expect[block + offset + 8 * i] << (64 * i) for i in range(4))
+                for offset in (0, 32)
+            ]
+            expected = b.images(
+                block + 32,
+                sectors[1],
+                written,
+                read=False,
+                label="with read" if prior_read else "without read",
+            )
+            if b.reads_of(block) == 0:
+                nofill += 1
+                assert expected == {written}, (
+                    f"delay {delay}: the stores were performed after the DMA write"
+                )
+            await b.check_images(block, {0: {sectors[0]}, 32: expected})
     assert nofill > 0
+    dut._log.info("Home order %s", b.bins)
 
 
 @cocotb.test()
