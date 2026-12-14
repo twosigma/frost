@@ -3072,17 +3072,9 @@ async def service_counter_clean_recall(dut: Any) -> None:
     assert sums[3:] == [1, 0, 0, 0]
 
 
-class StreamingMissStarvedError(AssertionError):
-    """Overlapping sector hits keep the only streaming victim pinned across retries."""
-
-
-@cocotb.test(
-    expect_error=()
-    if "-GLINE_BYTES=32" in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
-    else StreamingMissStarvedError,
-)
+@cocotb.test()
 async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
-    """Release and reuse each sector in turn, never delaying both clients together."""
+    """A new way-zero hit lets a waiting streaming read use a spare way."""
     b = Home(dut)
     await b.reset()
     assert b.line in (32, 64)
@@ -3094,6 +3086,7 @@ async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
     delays: list[int] = []
     fills: list[int] = []
     retries: list[int] = []
+    masks: list[int] = []
 
     def observe() -> None:
         if b.get("i_c_valid") and b.get("o_c_ready"):
@@ -3104,7 +3097,7 @@ async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
             return
         if dut.array.selecting.value:
             # The array samples exclusions one cycle before its reply.
-            assert b.get("streaming_exclude") == (1 << len(dut.streaming_exclude)) - 2
+            masks.append(b.get("streaming_exclude"))
             assert b.get("array_exclude") & 1 == b.get("completion_exclude") & 1
         if b.get("array_response"):
             if b.get("decision_fill"):
@@ -3139,38 +3132,34 @@ async def test_streaming_miss_under_sibling_hits(dut: Any) -> None:
 
     await b.submit(7, target, slot=2, non_alloc=1)
     start = b.cycle
+    # Existing pins alone must not relax the way-zero policy.
+    await b.tick(32)
+    assert retries and not fills
     turns = 0
     if len(pins) == 1:
         # No sibling sector can hold a second pin across this one's release.
-        await b.tick(32)
-        assert retries and not fills
-    while len(pins) == 2 and b.cycle - start < 2048:
-        slot = turns % 2
-        await b.complete(pins[slot])
-        pins[slot] = await read(slot)
-        turns += 1
-        if fills:
-            return
-    pressure = b.cycle - start
-    if len(pins) == 2:
-        assert turns >= 32 and len(retries) >= 32
-    assert len(set(retries)) == 1 and not b.get("o_fatal")
-    for pin in pins:
-        await b.complete(pin)
+        await b.complete(pins.pop())
+    else:
+        # Renew one hit at a time. Way zero stays pinned through allocation.
+        while not fills and b.cycle - start < 128:
+            slot = turns % 2
+            await b.complete(pins[slot])
+            pins[slot] = await read(slot)
+            turns += 1
+        assert fills and turns
+
     waiting = await b.take_grant()
-    assert len(delays) == turns + len(pins) + 1 and max(delays) < 128
+    assert len(set(retries)) == 1 and not b.get("o_fatal")
     assert waiting[1] == b.demand(7, target, slot=2, non_alloc=1)[0]
     assert waiting[2] == retries[0] and waiting[3:] == (target, b.expected(target), 0)
-    assert b.allocations[2:] == [(target, 0)] and len(fills) == 1
-    grant_wait = b.cycle - start
+    restricted = (1 << len(dut.streaming_exclude)) - 2
+    assert masks == [restricted] * len(retries) + [0 if turns else restricted]
+    assert len(b.allocations) == 3 and len(fills) == 1
+    assert b.allocations[2][0] == target
+    assert (b.allocations[2][1] != 0) == bool(turns)
+    assert fills[0] - start < (128 if turns else 64)
+    assert b.cycle - start < 128
     await b.complete(waiting)
-    if len(pins) == 1:
-        dut._log.info(
-            "Single sector allocated at %d, grant at %d", fills[0] - start, grant_wait
-        )
-        assert fills[0] - start < 64
-        return
-    raise StreamingMissStarvedError(
-        f"TID {waiting[2]} waited {fills[0] - start} clocks to allocate, {grant_wait} to G, "
-        f"{len(retries)} retries, {turns} renewals in {pressure} clocks, max G to C {max(delays)}"
-    )
+    for pin in pins:
+        await b.complete(pin)
+    assert len(delays) == turns + b.line // 32 + 1 and max(delays) < 128

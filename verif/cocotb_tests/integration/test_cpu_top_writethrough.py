@@ -52,14 +52,16 @@ async def reset_stalled_copy_ld_shadow(dut: Any) -> None:
         raise AssertionError("no stalled ADDI/LD pair reached ID")
 
     def check_reset_edge() -> None:
-        assert int(cpu.i_rst.value) and int(cpu.copy_ld_q.value)
+        assert int(cpu.rst_self.value) and int(queue.i_rst.value)
+        assert int(cpu.copy_ld_q.value)
         assert not int(queue.i_advance.value) and not int(queue.i_stall_flush.value)
         assert int(queue.i_stall_early.value) or int(queue.i_stall_late.value)
         dut._log.info("Reset stalled ADDI/LD pair at cycle %d", s.cycle)
 
     def check_release_edge() -> None:
         # Both shadows must already match ID before the first recovery edge.
-        assert not int(cpu.i_rst.value) and not int(cpu.copy_ld_q.value)
+        assert not int(cpu.rst_self.value) and not int(queue.i_rst.value)
+        assert not int(cpu.copy_ld_q.value)
         assert not int(queue.nonempty_q.value)
         producer = int(queue.i_shadow.value)
         announced = int(queue.shadow_next_q.value)
@@ -68,11 +70,16 @@ async def reset_stalled_copy_ld_shadow(dut: Any) -> None:
             f"announced={announced:#x}, bypass={bypass:#x}, ID={producer:#x}"
         )
 
-    s.before_edge = check_reset_edge
+    # The one-cycle pulse passes through cpu_top's hart copy and then the
+    # CPU and decoded queue reset leaves before it reaches their flops.
     dut.i_rst.value = 1
     await s.step()
-    s.before_edge = check_release_edge
+    assert int(cpu.i_rst.value) and not int(queue.i_rst.value)
     dut.i_rst.value = 0
+    await s.step()
+    s.before_edge = check_reset_edge
+    await s.step()
+    s.before_edge = check_release_edge
     await s.step()
 
 

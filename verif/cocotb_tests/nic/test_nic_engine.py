@@ -996,6 +996,14 @@ async def _status_at_wrap(
     assert await bench.rd(bench.head) == 1
     assert await bench.rd(CTRL) == bench.enable
     reports = await bench.reports()
+    if tx:
+        # Count acknowledged descriptors and their full lengths, even on ERR.
+        assert await bench.tx_counters() == (
+            5,
+            4 * 64 + 60,
+            int(bool(resp)) + int(bad_data),
+            0,
+        )
     words = [desc_status(bench.mem, bench.ring, i) for i in (3, 0)]
     dut._log.info("HEAD=1 status[3,0]=%08x,%08x", *words)
     bench.stop()
@@ -1026,7 +1034,7 @@ async def _status_at_wrap(
     assert reports == (
         bench.irq | (IRQ_DESC_ERR if resp or bad_data else 0),
         int(bool(resp)) + int(bad_data),
-        5 - int(bad_data),
+        5,
     )
 
 
@@ -1124,7 +1132,8 @@ async def test_tx_read_error_closes_stalled_prefix(dut: Any) -> None:
         (prefix + b"\0", 0, True),
         (bench.mem.read_bytes(successor, 60), 0, False),
     ]
-    assert await bench.reports() == (IRQ_TX | IRQ_DESC_ERR, 1, 2)
+    assert await bench.reports() == (IRQ_TX | IRQ_DESC_ERR, 1, 3)
+    assert await bench.tx_counters() == (3, len(prefix) + LINE + 60, 1, 0)
     bench.stop()
 
 
@@ -1191,6 +1200,7 @@ async def _tx_ready_at_merge(dut: Any, drop: str) -> None:
     await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
     await bench.cycles(8)
     reports = await bench.reports()
+    assert await bench.tx_counters() == (2, 24, 0, int(bool(status & ABORT)))
     dut._log.info(
         "READY loss=%s status[1]=%08x MAC frames=%d",
         drop,
@@ -1202,13 +1212,15 @@ async def _tx_ready_at_merge(dut: Any, drop: str) -> None:
     assert desc_status(bench.mem, TX_RING, 0) == DONE
     assert len(bench.mac.tx_frames) == (2 if drop == "never" else 1)
     assert bench.pulses == [(16, 0), (8, (status >> 17) & 7)]
-    if drop == "after" and status == DONE and reports == (IRQ_TX, 0, 2):
+    # Losing TX readiness also drops carrier, independently of status timing.
+    irq = IRQ_TX | (IRQ_LINK if drop != "never" else 0)
+    if drop == "after" and status == DONE and reports == (irq, 0, 2):
         raise _LostFinalBeatError(
             "READY loss cancelled the held MAC beat without ABORT"
         )
     aborted = drop != "never"
     assert status == (DONE | ERR | ABORT if aborted else DONE)
-    assert reports == (IRQ_TX | (IRQ_DESC_ERR if aborted else 0), 0, 2 - int(aborted))
+    assert reports == (irq | (IRQ_DESC_ERR if aborted else 0), 0, 2)
 
 
 @cocotb.test()
