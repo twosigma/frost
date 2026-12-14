@@ -39,7 +39,7 @@
   "scripts": {
     "build": "tsc -p .",
     "check": "tsc -p . --noEmit",
-    "test": "npm run build && node --test out/test/*.test.js",
+    "test": "npm run build && node --test --test-reporter=tap out/test/*.test.js",
     "vscode:prepublish": "npm run build",
     "package": "vsce package --no-dependencies"
   },

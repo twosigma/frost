@@ -30,7 +30,7 @@ import sys
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from capture_results import assess, read_capture, summarize  # noqa: E402
+from capture_results import assess, read_capture, summarize
 
 
 def digest(path: Path) -> str:

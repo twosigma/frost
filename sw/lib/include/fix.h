@@ -46,8 +46,9 @@ typedef struct __attribute__((packed)) {
 
 /* Parse FIX protocol timestamp string to nanoseconds
  * Format: YYYYMMDD-HH:MM:SS.mmm
- * Uses 30-day months and 365-day years, so the result is not a real epoch time.
- * A string shorter than 21 characters returns 0.
+ * Counts from 1970-01-01 using 30-day months and 365-day years. This is an
+ * approximation, not Unix time. Short, malformed, out-of-range and
+ * unrepresentable inputs return 0. Days 1 through 31 are accepted.
  */
 uint64_t parse_timestamp(const char *timestamp_string);
 
