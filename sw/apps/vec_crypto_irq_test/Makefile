@@ -15,5 +15,6 @@
 # Machine-timer interrupts swept across a crypto instruction at the ROB head
 # and in the vector engine, including SHA-512 beat gaps, swept younger ECALLs,
 # and exceptions released from an older WFI.
-SRC_C := ../../lib/src/uart.c main.c
+# The slot 6 contention sweep uses its own handler and instruction stream.
+SRC_C := ../../lib/src/uart.c $(if $(filter -DCRYPTO_IRQ_GRANT=%,$(EXTRA_CFLAGS)),grant.c,main.c)
 include ../../common/common.mk

@@ -207,6 +207,10 @@ class VecUnitBench:
         """Attach to the vec_unit DUT and initialize default port values."""
         self.dut = dut
         self.vlen = len(dut.u_engine.o_xr_data)
+        self.rf_result = 0
+        self.operands: dict[int, list[int]] = {}
+        self.scalar_regs = [0] + [0x9F000000 + i * 0x1000 for i in range(1, 32)]
+        self.scalar_regs[11] = 8
         self.state: dict[str, int] = {
             "i_rst": 0,
             "i_fatal_stop": 0,
@@ -265,6 +269,36 @@ class VecUnitBench:
             "i_flush_tag": 0,
         }
 
+    def sample_rf(self, values: dict[str, int]) -> None:
+        """Return data one edge after a read of the encoded base or stride.
+
+        The fixture supplies x10 at each head, x11 holds stride eight.
+        Distinct distractors and x0 use the actual port address too.
+        """
+        if values["i_rst"]:
+            self.operands.clear()
+            self.rf_result = 0
+            return
+        if values["i_alloc"]:
+            tag = values["i_alloc_tag"]
+            self.operands.pop(tag, None)
+            if values["i_alloc_is_vmem"]:
+                insn = values["i_alloc_insn"]
+                reads = [(insn >> 15) & 31]
+                if (insn >> 26) & 3 == 2:
+                    # Stride is read in RD and presented again during CAP.
+                    reads.extend([(insn >> 20) & 31] * 2)
+                self.operands[tag] = reads
+        if self.dut.o_rf_read_en.value:
+            reg = int(self.dut.o_rf_read_addr.value)
+            head = values["i_head_tag"]
+            self.scalar_regs[10] = values["i_rf_read_data"]
+            self.rf_result = self.scalar_regs[reg]
+            if head in self.operands:
+                reads = self.operands[head]
+                assert reads and reg == reads[0], (head, reg, reads)
+                reads.pop(0)
+
     def set_state(self, **kwargs: int) -> None:
         """Update persistent input signals."""
         for k, v in kwargs.items():
@@ -281,8 +315,11 @@ class VecUnitBench:
                 self.state[k] = v
             vals[k] = v
         for name, value in vals.items():
-            getattr(dut, name).value = value
+            getattr(dut, name).value = (
+                self.rf_result if name == "i_rf_read_data" else value
+            )
         await Timer(1, unit="ns")
+        self.sample_rf(vals)
         comp = unpack_fu_complete(int(dut.o_vtox_complete.value))
         sample: dict[str, Any] = {
             "comp": comp,

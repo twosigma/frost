@@ -25,7 +25,13 @@ import pytest
 
 
 from test_instruction_trace import row, write_stream, stream_api
-from test_perf_model import model, PERF_MODELING, _write_trace, _baseline
+from test_perf_model import (
+    model,
+    PERF_MODELING,
+    _write_trace,
+    _baseline,
+    _coremark_manifest,
+)
 
 
 def replay_fixture(path: Path) -> tuple[Any, dict[str, Any]]:
@@ -120,6 +126,7 @@ def test_calibration_cli_with_instruction_replay(tmp_path: Path) -> None:
     baseline = json.loads(baseline_path.read_text())
     baseline["model_workload"] = "coremark_bram"
     baseline_path.write_text(json.dumps(baseline))
+    manifest.update(_coremark_manifest(trace))
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps(manifest))
     counters_path = tmp_path / "counters.json"
@@ -168,6 +175,16 @@ def test_calibration_cli_with_instruction_replay(tmp_path: Path) -> None:
     assert record["check"]["passed"]
     assert record["check"]["model"]["retired_uops"] == retired
     assert str(tmp_path) not in output.read_text()
+    good_uart = manifest["coremark_uart"]
+    manifest["coremark_uart"] = good_uart.replace(
+        "reporting rules.", "reporting rulez."
+    )
+    manifest_path.write_text(json.dumps(manifest))
+    output.unlink()
+    process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert process.returncode == 1 and "CoreMark validation failed" in process.stderr
+    assert not process.stdout and not output.exists()
+    manifest["coremark_uart"] = good_uart
     manifest["artifacts"]["sw.bin_sha256"] = "d" * 64
     manifest_path.write_text(json.dumps(manifest))
     process = subprocess.run(command, capture_output=True, text=True, timeout=30)

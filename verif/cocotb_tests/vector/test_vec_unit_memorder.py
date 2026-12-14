@@ -14,13 +14,17 @@
 
 """Register and memory ordering of vec_unit's arithmetic and memory overlap.
 
-Programs of retired e32/m1 vector loads, stores and arithmetic run through the
-production unit with a modelled reorder buffer, vector memory table and line
-client. The line client stalls requests and returns responses after random
-delays in random order. Every program ends by storing the registers it uses,
-and memory must equal an architectural reference that executes the program in
-order. Each test also counts the overlap it is meant to exercise. A directed FP
-case holds both memory contexts through flags and a full flush after retirement.
+Programs of e32 loads, stores and arithmetic run through the production
+unit at LMUL 1 and 2 with a simulated reorder buffer, vector memory table
+and line client. The client stalls requests and returns responses after
+random delays in random order. An in-order reference checks every accepted
+sector and VRF writeback, including stores later overwritten. Programs copy
+selected registers to memory for a final byte-image check. Overlap counters
+check concurrency. A directed FP case holds both memory contexts through
+flags and a full flush after retirement.
+Masked reductions and viota.m race individual source overwrites and stores of
+the result, with a full flush after the conflicting pair retires.
+
 Cancellation cases hold a checked sector's reply across a flush and a new
 allocation, including reuse of both the ROB tag and the VMT index.
 """
@@ -36,6 +40,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.vector.memory_service import Command, Service
 from cocotb_tests.vector.test_vec_unit_offhead import (
     MASK64,
     ROB_DEPTH,
@@ -118,9 +123,18 @@ def enc_vmacc_vv(vd: int, vs1: int, vs2: int) -> int:
     )
 
 
+# Masked forms, with vs1 selecting the seed (or the viota.m subopcode).
+MASKED = {
+    "vredsum": (0, 2),
+    "vwredsum": (0x31, 0),
+    "vfredosum": (3, 1),
+    "viota": (0x14, 2),
+}
+
+
 @dataclass(frozen=True)
 class Op:
-    """One instruction: kind in {vle, vleff, vlse, vse, vadd, vmv, vmacc, vfadd, vfmacc, vfmv}."""
+    """One instruction in an e32 program, with optional byte-width memory access."""
 
     kind: str
     vd: int = 0
@@ -128,17 +142,28 @@ class Op:
     vs2: int = 0
     addr: int = 0
     scalar: int = 0
+    e8: bool = False
 
     def insn(self) -> int:
         """Return the instruction word."""
-        if self.kind == "vle":
-            return enc_vle32(self.vd)
+        if self.kind in MASKED:
+            f6, f3 = MASKED[self.kind]
+            vs1 = 16 if self.kind == "viota" else self.vs1
+            return (
+                (f6 << 26)
+                | (self.vs2 << 20)
+                | (vs1 << 15)
+                | (f3 << 12)
+                | (self.vd << 7)
+                | 0x57
+            )
+        if self.kind in ("vle", "vse"):
+            word = (enc_vle32 if self.kind == "vle" else enc_vse32)(self.vd)
+            return word & ~(7 << 12) if self.e8 else word
         if self.kind == "vleff":
             return enc_vle32(self.vd) | (16 << 20)
         if self.kind == "vlse":
             return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
-        if self.kind == "vse":
-            return enc_vse32(self.vd)
         if self.kind == "vadd":
             return enc_vadd_vx(self.vd, self.vs2)
         if self.kind == "vmv":
@@ -184,8 +209,9 @@ class Reference:
     def run(self, op: Op) -> None:
         """Execute one instruction in program order."""
         nbytes = self.vlen // 8
+        groups = self.lmul // 4 if op.e8 else self.lmul
         if op.kind in ("vle", "vleff", "vlse"):
-            for g in range(self.lmul):
+            for g in range(groups):
                 base = op.addr + g * nbytes * (2 if op.kind == "vlse" else 1)
                 data = bytes(
                     self.mem.get(
@@ -195,17 +221,42 @@ class Reference:
                 )
                 self.regs[op.vd + g] = int.from_bytes(data, "little")
         elif op.kind == "vse":
-            for g in range(self.lmul):
+            for g in range(groups):
                 base = op.addr + g * nbytes
                 data = self.regs[op.vd + g].to_bytes(nbytes, "little")
                 for b in range(nbytes):
                     self.mem[base + b] = data[b]
+        elif op.kind == "viota":
+            bits = self.regs[op.vs2] & self.regs[0]
+            values = self.elems(op.vd)
+            for i in range(len(values)):
+                if self.regs[0] >> i & 1:
+                    values[i] = (bits & ((1 << i) - 1)).bit_count()
+            self.put(op.vd, values)
+        elif op.kind in MASKED:
+            mask = MASK64 if op.kind == "vwredsum" else 0xFFFF_FFFF
+            reduction = self.regs[op.vs1] & mask
+            for i, value in enumerate(self.elems(op.vs2)):
+                if self.regs[0] >> i & 1:
+                    if op.kind == "vfredosum":
+                        reduction = f32_to_u32(
+                            u32_to_f32(reduction) + u32_to_f32(value)
+                        )
+                    else:
+                        reduction += ctypes.c_int32(value).value
+            self.regs[op.vd] = (self.regs[op.vd] & ~mask) | (reduction & mask)
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
         elif op.kind == "vmv":
             self.put(op.vd, [op.scalar] * (self.lmul * (self.vlen // 32)))
         elif op.kind == "vfmv":
             self.put(op.vd, [op.scalar & 0xFFFF_FFFF] * (self.lmul * (self.vlen // 32)))
+        elif op.kind == "vfdiv":
+            # Directed CSR test divides one by positive zero.
+            assert set(self.elems(op.vs2)) == {0x3F800000} and set(
+                self.elems(op.vs1)
+            ) == {0}
+            self.put(op.vd, [0x7F800000] * len(self.elems(op.vs2)))
         elif op.kind == "vfadd":
             lhs, rhs = self.elems(op.vs2), self.elems(op.vs1)
             self.put(
@@ -242,6 +293,14 @@ class Harness:
         self.pending: list[dict[str, int]] = []
         self.events: dict[str, int] = {}
         self.cycle = 0
+        self.ref = Reference(self.vlen, mem)
+        self.service = Service(self.vlen // 8)
+        self.plans: dict[int, list[Command]] = {}
+        self.queue: list[Command] = []
+        self.slots: dict[int, tuple[int, int]] = {}
+        self.checked_release = 0
+        self.retired_memory: set[int] = set()
+        self.checking = False
         self.response_delay: int | None = None
         self.flush_retired = False
         self.flushed = False
@@ -251,6 +310,80 @@ class Harness:
         if hit:
             self.events[name] = self.events.get(name, 0) + 1
 
+    def predict(self, program: list[Op], lmul: int) -> None:
+        """Snapshot architectural bytes at each instruction, before driving the unit."""
+        self.ref.lmul = lmul
+        self.service = Service(self.vlen // 8)
+        self.plans.clear()
+        self.retired_memory.clear()
+        self.checking = True
+        for gen, op in enumerate(program):
+            self.ref.run(op)
+            if op.kind not in ("vle", "vleff", "vlse", "vse"):
+                continue
+            span = op.kind in ("vle", "vse")
+            parts: dict[int, Command] = {}
+            width = self.vlen // 8
+            groups = lmul // 4 if op.e8 else lmul
+            for b in range(width * groups):
+                pa = op.addr + (b // 4 * 8 + b % 4 if op.kind == "vlse" else b)
+                part = 0 if span else pa >> 5
+                if part not in parts:
+                    parts[part] = Command(gen, op.kind == "vse", span)
+                value = self.ref.regs[op.vd + b // width] >> (8 * (b % width)) & 255
+                parts[part].add(pa, op.vd * width + b, value)
+            self.plans[gen] = list(parts.values())
+
+    def check_memory_edge(self, values: dict[str, int], sample: dict[str, Any]) -> None:
+        """Check the pre-edge command, service, writeback and VMT handshakes."""
+        d = self.dut
+        service = self.service
+        release = self.checked_release
+        self.checked_release = 0
+        if values["i_commit_valid"]:
+            for idx, (tag, gen) in self.slots.items():
+                if tag == values["i_commit_tag"] and gen not in self.retired_memory:
+                    self.retired_memory.add(gen)
+                    if not self.plans[gen][0].span:
+                        assert all(c.finished for c in self.plans[gen])
+                        self.checked_release = 1 << idx
+        if d.vmu_done.value:
+            idx = int(d.vmu_vmt_done_idx.value)
+            cmd = service.done(idx, bool(d.vmu_vmt_done_valid.value))
+            assert cmd.generation == self.slots[idx][1]
+            if cmd.span:
+                assert not (release >> idx & 1)
+                release |= 1 << idx
+        else:
+            assert not d.vmu_vmt_done_valid.value
+        assert sample["done_mask"] == release, (self.cycle, sample, release, self.slots)
+        for idx in range(4):
+            if release >> idx & 1:
+                _, gen = self.slots.pop(idx)
+                assert gen in self.retired_memory and all(
+                    c.finished for c in self.plans[gen]
+                )
+        if d.vmu_cmd_valid.value and d.vmu_ready.value:
+            cmd = self.queue.pop(0)
+            idx = int(d.vmem_desc_vmt_idx_q.value)
+            assert self.slots[idx][1] == cmd.generation
+            assert cmd.span == (cmd.generation in self.retired_memory)
+            assert bool(d.vmem_desc_free_vmt_q.value) == cmd.span
+            assert bool(d.vmem_desc_run_sector_q.value) == (not cmd.span)
+            assert bool(d.vmem_desc_is_store_q.value) == cmd.store
+            service.start(cmd, idx)
+        sample["req"] = service.offer(d, bool(values["i_lc_req_ready"]), self.cycle)
+        if d.vmu_xw_en.value:
+            service.writeback(
+                int(d.vmu_xw_addr.value),
+                int(d.vmu_xw_be.value),
+                int(d.vmu_xw_data.value),
+            )
+        if values["i_lc_resp_valid"]:
+            service.response(
+                values["i_lc_resp_id"], values["i_lc_resp_data"], self.cycle
+            )
+
     async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
         """Drive one cycle's inputs, sample every output before the edge, clock."""
         dut = self.dut
@@ -258,8 +391,11 @@ class Harness:
         await FallingEdge(dut.i_clk)
         values = {**b.state, **b.pulse_defaults, **pulses}
         for name, value in values.items():
-            getattr(dut, name).value = value
+            getattr(dut, name).value = (
+                b.rf_result if name == "i_rf_read_data" else value
+            )
         await Timer(1, unit="ns")
+        b.sample_rf(values)
         s: dict[str, Any] = {
             "comp": unpack_fu_complete(int(dut.o_vtox_complete.value)),
             "idle": int(dut.o_idle.value),
@@ -287,6 +423,8 @@ class Harness:
                 int(dut.o_lc_req_data.value),
                 int(dut.o_lc_req_mask.value),
             )
+        if self.checking:
+            self.check_memory_edge(values, s)
         vmu_busy = not int(dut.vmu_idle.value)
         self.note("aux_beside_memory", bool(int(dut.pop_non_grp.value)) and vmu_busy)
         self.note("group_beside_memory", bool(int(dut.pop_grp.value)) and vmu_busy)
@@ -338,14 +476,18 @@ class Harness:
             and (desc_mask & arith_wr) == 0
             and fp_owners != 0,
         )
+        self.observe()
         await RisingEdge(dut.i_clk)
         self.cycle += 1
         return s
 
+    def observe(self) -> None:
+        """Sample any case-specific signals before the clock edge."""
+
     def respond(self) -> dict[str, int]:
         """Pick this cycle's response among the requests whose delay has passed."""
         ready = [p for p in self.pending if p["due"] <= self.cycle]
-        if ready and self.rng.random() < 0.6:
+        if ready and (self.response_delay == 0 or self.rng.random() < 0.6):
             pick = self.rng.choice(ready)
             self.pending.remove(pick)
             return {
@@ -372,13 +514,20 @@ class Harness:
             payload = int.from_bytes(
                 bytes(self.mem.get(addr + b, 0) for b in range(32)), "little"
             )
-        delay = self.response_delay or self.rng.choice([1, 2, 5, 9, 17, 23])
+        # cycle was already advanced by step. Zero extra cycles means
+        # service on the very next edge, subject to response arbitration.
+        delay = (
+            self.response_delay
+            if self.response_delay is not None
+            else self.rng.choice([0, 1, 2, 5, 9, 17, 23])
+        )
         self.pending.append({"id": rid, "data": payload, "due": self.cycle + delay})
 
     async def run(self, program: list[Op], limit: int = 20000, lmul: int = 1) -> None:
         """Dispatch, complete and retire the program; wait until the unit drains."""
         b = self.bench
-        lmul_code = {1: 0, 2: 1}[lmul]
+        self.predict(program, lmul)
+        lmul_code = {1: 0, 2: 1, 4: 2}[lmul]
         vtype = make_vtype(32, lmul_code=lmul_code)
         b.set_state(i_vl=lmul * (self.vlen // 32), i_vtype=vtype, i_grant=1)
         rob: list[dict[str, Any]] = []
@@ -409,18 +558,24 @@ class Harness:
                         i_alloc_vmt_idx=vmt,
                         i_alloc_insn=op.insn(),
                     )
-                    rob.append({"tag": next_tag, "op": op, "alloc": self.cycle})
+                    if vmem:
+                        assert vmt not in self.slots
+                        self.slots[vmt] = next_tag, next_op
+                        self.queue.extend(self.plans[next_op])
+                    rob.append(
+                        {
+                            "tag": next_tag,
+                            "op": op,
+                            "alloc": self.cycle,
+                            "generation": next_op,
+                        }
+                    )
                     next_tag = (next_tag + 1) % ROB_DEPTH
                     next_op += 1
             if rob:
                 b.set_state(i_rob_empty=0, i_head_tag=rob[0]["tag"])
                 head_op = rob[0]["op"]
-                b.set_state(
-                    i_rf_read_data=8
-                    if head_op.kind == "vlse"
-                    and int(self.dut.o_rf_read_addr.value) == 11
-                    else head_op.addr or BASE
-                )
+                b.set_state(i_rf_read_data=head_op.addr)
             else:
                 b.set_state(i_rob_empty=1, i_head_tag=next_tag)
             if (
@@ -443,9 +598,20 @@ class Harness:
                         f"VMT entry {idx} freed twice"
                     )
                     freed.append(idx)
-            if s["comp"]["valid"] and rob and s["comp"]["tag"] == rob[0]["tag"]:
-                assert s["comp"]["exception"] == 0
-                cdb_at.setdefault(rob[0]["tag"], self.cycle)
+            if s["comp"]["valid"]:
+                assert rob and s["comp"]["tag"] == rob[0]["tag"], (s["comp"], rob)
+                tag = rob[0]["tag"]
+                gen = rob[0]["generation"]
+                assert (
+                    s["comp"]["exception"] == 0
+                    and tag not in cdb_at
+                    and gen in self.plans
+                )
+                assert not b.operands[tag], ("missing RF request", tag, b.operands[tag])
+                assert self.plans[gen][0].span or all(
+                    c.finished for c in self.plans[gen]
+                )
+                cdb_at[tag] = self.cycle
             # Retire the head on this cycle; the registered commit bus carries
             # it on the next. Arithmetic retires two cycles after allocation,
             # memory one cycle after its completion entered the reorder buffer.
@@ -472,6 +638,18 @@ class Harness:
                 and s["idle"]
                 and len(self.free_vmt) + len(freed) == 4
             ):
+                assert not self.queue and not self.slots and not self.checked_release
+                assert self.retired_memory == self.plans.keys()
+                # Sample a quiet edge past drain. A repeated last completion
+                # or a late line request must still be attributed to an owner.
+                quiet = await self.step({})
+                assert quiet["idle"] and not quiet["comp"]["valid"]
+                self.service.drain(
+                    [cmd for plan in self.plans.values() for cmd in plan]
+                )
+                assert self.mem == self.ref.mem
+                self.dut._log.info("Line latency in edges %s", self.service.latency)
+                self.checking = False
                 return
         raise AssertionError(
             f"program did not drain: op {next_op}/{len(program)}, rob {len(rob)}, "
@@ -502,11 +680,17 @@ async def check_program(
     ref = Reference(h.vlen, init_mem, lmul=lmul)
     for op in program:
         ref.run(op)
+    assert h.mem.keys() == ref.mem.keys(), h.mem.keys() ^ ref.mem.keys()
+    check_memory(h, ref)
+    return h.events
+
+
+def check_memory(h: Harness, ref: Reference) -> None:
+    """Report the first differing byte, including registers saved to memory."""
     for addr in sorted(set(ref.mem) | set(h.mem)):
         assert h.mem.get(addr, 0) == ref.mem.get(addr, 0), (
             f"byte {addr:#x}: unit {h.mem.get(addr, 0):#x}, reference {ref.mem.get(addr, 0):#x}"
         )
-    return h.events
 
 
 def stride(vlen: int) -> int:
@@ -615,6 +799,7 @@ async def test_copy_posts_stores(dut: Any) -> None:
         Op("vmv", vd=3, scalar=0x5A5A5A5A),
         Op("vse", vd=3, addr=BASE + 4096),
         Op("vle", vd=2, addr=BASE + 4096),
+        Op("vse", vd=2, addr=BASE + 7168),  # preserve the observed version
         Op("vse", vd=2, addr=BASE + 6144),
         Op("vse", vd=1, addr=BASE + 6144),
     ]
@@ -632,12 +817,28 @@ async def test_register_hazards_through_memory(dut: Any) -> None:
     r = stride(vlen)
     rng = random.Random(77 + vlen)
     program = [Op("vmv", vd=v, scalar=v * 11) for v in range(1, 6)]
+    program.append(Op("vmv", vd=0, scalar=0xAD79))
     for k in range(40):
-        kind = rng.choice(["vle", "vse", "vadd", "vmacc", "vmv"])
+        kind = rng.choice(
+            [
+                "vle",
+                "vleff",
+                "vlse",
+                "vse",
+                "vadd",
+                "vmacc",
+                "vmv",
+                "vredsum",
+                "vwredsum",
+                "viota",
+            ]
+        )
         vd = rng.randrange(1, 6)
         if kind in ("vle", "vleff", "vlse", "vse"):
             program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(8) * r))
-        elif kind == "vmacc":
+        elif kind == "viota":
+            program.append(Op(kind, vd=vd, vs2=vd % 5 + 1))
+        elif kind in ("vmacc", "vredsum", "vwredsum"):
             program.append(
                 Op(kind, vd=vd, vs1=rng.randrange(1, 6), vs2=rng.randrange(1, 6))
             )
@@ -645,7 +846,7 @@ async def test_register_hazards_through_memory(dut: Any) -> None:
             program.append(
                 Op(kind, vd=vd, vs2=rng.randrange(1, 6), scalar=rng.randrange(1 << 32))
             )
-    program += [Op("vse", vd=v, addr=BASE + 4096 + v * r) for v in range(1, 6)]
+    program += [Op("vse", vd=v, addr=BASE + 4096 + v * r) for v in range(6)]
     events = await check_program(dut, 0x51 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
 
@@ -770,6 +971,110 @@ def initial_fp_memory(rng: random.Random) -> dict[int, int]:
     return mem
 
 
+class MaskedHarness(Harness):
+    """Observe a single masked producer and one conflicting memory operation."""
+
+    def __init__(self, dut: Any, rng: random.Random, mem: dict[int, int]) -> None:
+        """Track enabled bytes on the arithmetic write port."""
+        super().__init__(dut, rng, mem)
+        self.writes: list[int] = []
+        self.retired = False
+
+    async def step(self, pulses: dict[str, int]) -> dict[str, Any]:
+        """Flush the empty ROB after delivery of the pair's last commit."""
+        if self.retired and not self.flushed:
+            pulses.update(i_flush_all=1, i_flush_spec=1)
+            self.flushed = True
+        if pulses.get("i_commit_valid") and self.events.get("issue"):
+            self.retired = True
+        return await super().step(pulses)
+
+    def observe(self) -> None:
+        """Count real issue, conflicting head service, blocked launch and writes."""
+        d = self.dut
+        e = d.u_engine
+        self.note("issue", bool(int(d.pop.value)))
+        self.note(
+            "overlap",
+            bool(int(d.u_head_mmu.preparing_q.value)) and not int(d.eng_idle.value),
+        )
+        if int(d.vmem_desc_valid_q.value) and int(d.desc_arith_hazard.value):
+            self.note("blocked", True)
+            self.note("blocked_flush", bool(int(d.i_flush_all.value)))
+            assert not int(d.vmu_accept.value)
+        if int(e.rf_we.value) & 1:
+            assert int(e.rf_waddr.value) & 31 == 24
+            self.writes.append(int(e.rf_wbe.value) & ((1 << (self.vlen // 8)) - 1))
+
+
+@cocotb.test()
+@cocotb.parametrize(kind=list(MASKED))
+async def test_masked_memory_order(dut: Any, kind: str) -> None:
+    """Younger source overwrites and stores of vd respect a retired producer."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    vlen = len(dut.u_engine.o_xr_data)
+    rng = random.Random(0xED + vlen)
+    # At e32/m4, vle8 has EMUL=1. Overwrite only the last of four vs2
+    # registers. viota.m reads a single mask register and has no vs1.
+    iota = kind == "viota"
+    lmul = 1 if iota else 4
+    vl = lmul * (vlen // 32)
+    for target in [0, 8, 24] if iota else [4, 0, 11, 24]:
+        mem = initial_fp_memory(rng) if kind == "vfredosum" else initial_memory(rng)
+        mask = rng.getrandbits(vl) | 1 | (1 << (vl - 1))
+        mask &= ~2
+        for i, byte in enumerate(mask.to_bytes(vlen // 8, "little")):
+            mem[BASE + i] = byte
+        if iota:
+            mem[BASE + 1024] |= 1
+        init = [
+            Op("vle", vd=reg, addr=BASE + offset)
+            for reg, offset in ((0, 0), (4, 512), (8, 1024), (24, 1536))
+        ]
+        pair = [
+            Op(kind, vd=24, vs1=4, vs2=8),
+            Op(
+                "vse" if target == 24 else "vle",
+                vd=target,
+                addr=BASE + 2048,
+                e8=not iota,
+            ),
+        ]
+        dump = [
+            Op("vse", vd=reg, addr=BASE + 4096 + 512 * i)
+            for i, reg in enumerate((0, 4, 8, 24))
+        ]
+        h = MaskedHarness(dut, rng, mem)
+        await h.bench.reset()
+        await h.run(init, lmul=lmul)
+        await h.run(pair, lmul=lmul, limit=2000)
+        await h.run(dump, lmul=lmul)
+        ref = Reference(vlen, mem, lmul=lmul)
+        for op in init + pair + dump:
+            ref.run(op)
+        dut._log.info(
+            "%s target=v%d clocks=%d events=%s writes=%s",
+            kind,
+            target,
+            h.cycle,
+            h.events,
+            h.writes,
+        )
+        assert (
+            h.events.get("blocked_flush") == 1
+            and h.events.get("issue") == 1
+            and h.events.get("overlap")
+        ), f"undecided {kind} v{target}: {h.events}"
+        # Reductions write once. viota.m writes one element at a time.
+        expected = (
+            [0xF << (4 * i) for i in range(vl) if mask >> i & 1]
+            if iota
+            else [0xFF if kind == "vwredsum" else 0xF]
+        )
+        assert h.writes == expected, (kind, target, h.writes, expected)
+        check_memory(h, ref)
+
+
 @cocotb.test()
 async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
     """Randomized overlapping FP ops and loads/stores preserve WAR, RAW and WAW order."""
@@ -788,6 +1093,7 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
             )
             for i, v in enumerate(regs)
         ]
+        program.append(Op("vmv", vd=0, scalar=0xAD79AD79))
         # Seed a few back-to-back overlapping FP pairs followed by conflicting
         # and disjoint loads, then a randomized stream on the small register pool.
         span = lmul * r
@@ -801,7 +1107,19 @@ async def test_fp_overlap_and_memory_ordering(dut: Any) -> None:
                 Op("vse", vd=e, addr=BASE + 4096 + (2 * k + 1) * span),
             ]
         for _ in range(45):
-            kind = rng.choice(["vle", "vse", "vfadd", "vfmacc", "vfmacc", "vfmv"])
+            kind = rng.choice(
+                [
+                    "vle",
+                    "vleff",
+                    "vlse",
+                    "vse",
+                    "vfadd",
+                    "vfmacc",
+                    "vfmacc",
+                    "vfmv",
+                    "vfredosum",
+                ]
+            )
             vd = rng.choice(regs)
             if kind in ("vle", "vleff", "vlse", "vse"):
                 program.append(Op(kind, vd=vd, addr=BASE + rng.randrange(6) * span))
@@ -886,8 +1204,11 @@ class AcceptErrorHarness(Harness):
         await FallingEdge(dut.i_clk)
         values = {**b.state, **b.pulse_defaults, **pulses}
         for name, value in values.items():
-            getattr(dut, name).value = value
+            getattr(dut, name).value = (
+                b.rf_result if name == "i_rf_read_data" else value
+            )
         await Timer(1, unit="ns")
+        b.sample_rf(values)
         waiting = [p for p in self.pending if not self.kind[p["id"]]]
         if self.error_addr is None and int(dut.vmu_accept.value) and waiting:
             pick = waiting[0]
@@ -897,6 +1218,10 @@ class AcceptErrorHarness(Harness):
             dut.i_lc_resp_id.value = pick["id"]
             dut.i_lc_resp_error.value = 1
             await Timer(1, unit="ns")
+            # Only this fatal edge cancels live service. No normal done
+            # or writeback may be synthesized for either command.
+            self.service.response(pick["id"], 0, self.cycle, error=True)
+            self.checking = False
             # The unit keeps its accept decision independent of the response.
             assert int(dut.vmu_accept.value), "the error withdrew the acceptance"
         s: dict[str, Any] = {
@@ -914,6 +1239,10 @@ class AcceptErrorHarness(Harness):
                 int(dut.o_lc_req_data.value),
                 int(dut.o_lc_req_mask.value),
             )
+        if self.checking:
+            self.check_memory_edge(values, s)
+        else:
+            assert not s["done_mask"] and not dut.vmu_xw_en.value
         await RisingEdge(dut.i_clk)
         self.cycle += 1
         return s
@@ -945,12 +1274,27 @@ async def test_load_error_on_accept_edge(dut: Any) -> None:
     else:
         raise AssertionError("the program drained after a fatal response error")
     assert h.error_addr is not None, "no acceptance beside a waiting load"
+    assert h.error_addr in range(BASE, BASE + stride(vlen), 32)
+    assert h.plans[0][0].errors == {h.error_addr}
     assert int(dut.o_vmu_fatal.value) == 1
     assert int(dut.o_vmu_fatal_addr.value) == h.error_addr
     # The command accepted on the error edge was dropped: it never requested
     # its sector.
     second = (BASE + 2 * stride(vlen)) & ~31
     assert second not in h.addr.values(), "the dropped load issued a request"
+    assert not h.plans[1][0].sectors.keys() & set(h.addr.values())
+
+
+@cocotb.test()
+async def test_next_edge_response(dut: Any) -> None:
+    """Zero additional delay permits a response on the next rising edge."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    rng = random.Random(0xBEA7)
+    h = Harness(dut, rng, initial_memory(rng))
+    await h.bench.reset()
+    h.response_delay = 0
+    await h.run([Op("vle", vd=4, addr=BASE), Op("vse", vd=4, addr=BASE + 512)])
+    assert h.service.latency.keys() == {1}
 
 
 @cocotb.test()
@@ -1009,11 +1353,7 @@ async def test_checked_sector_cancellation(dut: Any) -> None:
             cancelled = False
             quiet = 0
             for _ in range(300):
-                b.set_state(
-                    i_rf_read_data=8
-                    if kind == "vlse" and int(dut.o_rf_read_addr.value) == 11
-                    else BASE
-                )
+                b.set_state(i_rf_read_data=BASE)
                 pulses: dict[str, int] = {}
                 if cancel_next:
                     pulses.update(i_flush_all=1, i_flush_spec=1)

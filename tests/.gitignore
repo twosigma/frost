@@ -7,7 +7,6 @@ results/
 # TestRIG counterexamples and logs (test_testrig.py).
 testrig_failures/
 testrig_logs/
-.rvfi_dii_build_ok
 # Coverage files and reports (FROST_COVERAGE=1, coverage_report.py).
 coverage/
 coverage_report/
