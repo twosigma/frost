@@ -1320,6 +1320,8 @@ module frost (
   int unsigned clk_edge_count = 0;
   int unsigned post_rst_step;
   string pass_text = "Hello, world!\\n<<PASS>>TAIL\\n";
+  string report;
+  initial void'($value$plusargs("REPORT=%s", report));
 
   always_ff @(posedge i_clk) begin
     clk_edge_count <= clk_edge_count + 1;
@@ -1391,6 +1393,9 @@ module frost (
           3: $finish;
           default: ;
         endcase
+      end else if (post_rst_step < report.len()) begin
+        uart_write_enable_from_cpu <= 1'b1;
+        uart_write_data_from_cpu <= report[post_rst_step];
       end else if ($test$plusargs("SPLIT_PASS_MARKER")) begin
         if (post_rst_step < 21) begin
           uart_write_enable_from_cpu <= 1'b1;
@@ -1443,7 +1448,7 @@ endmodule
 
 
 def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
-    """Check assertion arming, faults, checkpoint compatibility and UART order."""
+    """Check arming, faults, checkpoint saves and restores, and UART order."""
     work_dir.mkdir(parents=True, exist_ok=True)
     harness_sv = work_dir / "frost_fault_harness.sv"
     harness_sv.write_text(_SYNTHETIC_FROST_HARNESS_SV, encoding="utf-8")
@@ -1809,11 +1814,13 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
     # The final '>' arrives after a gap. A partial marker cannot stop the run.
     for max_cycles, drain, expected_cycles, expected_uart in (
         (55, 0, 55, b"Hello, world!\n<<PASS>"),
+        (57, 5, 57, b"Hello, world!\n<<PASS>>T"),
         (100, 0, 56, b"Hello, world!\n<<PASS>>"),
         (100, 5, 61, b"Hello, world!\n<<PASS>>TAIL\n"),
     ):
         pass_json = work_dir / f"split_pass_{max_cycles}_{drain}.json"
         pass_uart = pass_json.with_suffix(".uart")
+        pass_ckpt = pass_json.with_suffix(".ckpt")
         pass_proc = subprocess.run(
             [
                 str(bin_path),
@@ -1827,6 +1834,10 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
                 str(pass_uart),
                 "--summary-json",
                 str(pass_json),
+                "--save",
+                str(pass_ckpt),
+                "--save-at",
+                "0",
                 "+SPLIT_PASS_MARKER",
             ],
             cwd=work_dir,
@@ -1834,27 +1845,38 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
             timeout=30,
             check=False,
         )
-        passed = max_cycles == 100
+        matched = max_cycles >= 56
+        passed = max_cycles >= 56 + drain
         assert pass_proc.returncode == (0 if passed else 1)
         assert pass_proc.stdout == expected_uart
         assert pass_uart.read_bytes() == expected_uart
         pass_summary = json.loads(pass_json.read_text(encoding="utf-8"))
         assert pass_summary["cycles"] == expected_cycles
-        assert pass_summary["marker_cycle"] == (56 if passed else None)
+        assert pass_summary["marker_cycle"] == (56 if matched else None)
         assert pass_summary["passed"] is passed
+        assert pass_summary["failed"] is (not passed)
+        assert pass_ckpt.exists() is passed
+        if not passed:
+            reason = "drain not completed" if matched else "not reached"
+            error = f"Error: stop marker '<<PASS>>' {reason} within {max_cycles} cycles"
+            assert error.encode() in pass_proc.stderr.splitlines()
 
     _verify_checkpoint_replay(bin_path, mem_dir, work_dir)
     _verify_demo_uart_summary_order(bin_path, mem_dir, work_dir)
 
 
 def _verify_checkpoint_replay(binary: Path, mem_dir: Path, work_dir: Path) -> None:
-    """Only an identical stop may inherit the edge at which its drain began."""
+    """Check save failures, checkpoint integrity and stop inheritance on replay."""
     hello, success = "Hello, world!", "<<PASS>>"
-    stimulus = "+SPLIT_PASS_MARKER"
     snapshot = work_dir / "stream.ckpt"
     summary = work_dir / "stream.json"
 
-    def run(*args: str, status: int = 0, exe: Path = binary) -> dict[str, Any]:
+    def run(
+        *args: str,
+        status: int = 0,
+        exe: Path = binary,
+        stimulus: str = "+SPLIT_PASS_MARKER",
+    ) -> dict[str, Any]:
         summary.unlink(missing_ok=True)
         proc = subprocess.run(
             [str(exe), "--summary-json", str(summary), stimulus, *args],
@@ -1891,6 +1913,30 @@ def _verify_checkpoint_replay(binary: Path, mem_dir: Path, work_dir: Path) -> No
         assert snapshot.is_file() and result["cycles"] == cut
         assert result["failed"] is False
         return result
+
+    # A failed rename must leave no temporary file, even under a unique name.
+    destination = work_dir / "saves" / "existing"
+    destination.mkdir(parents=True)
+    diagnostic_args = ("--mem-dir", str(mem_dir), "--stop", "", "--max-cycles", "20")
+    failed_save = run(*diagnostic_args, "--save", str(destination), status=2)
+    assert "rename" in failed_save["error"]
+    assert list(destination.parent.iterdir()) == [destination]
+    sibling = destination / "run.ckpt.tmp"
+    sibling.write_bytes(b"another writer")
+    clean = run(*diagnostic_args, "--save", str(destination / "run.ckpt"))
+    assert not clean["failed"] and (destination / "run.ckpt").is_file()
+    assert sibling.read_bytes() == b"another writer"
+
+    # A PASS marker alone cannot authorize a save if CoreMark's CRC is wrong.
+    report = _sample_coremark_uart(123).decode("ascii")
+    report_args = ("--mem-dir", str(mem_dir), "--save", str(snapshot))
+    good = run(*report_args, stimulus=f"+REPORT={report}")
+    assert good["coremark_ticks"] == 123 and snapshot.is_file()
+    original = snapshot.read_bytes()
+    bad_report = report.replace("0x1fd7", "0x1fd6")
+    bad = run(*report_args, stimulus=f"+REPORT={bad_report}", status=1)
+    assert b"CoreMark validation or reference CRC check failed" in bad["stderr"]
+    assert bad["failed"] and not bad["passed"] and snapshot.read_bytes() == original
 
     restore = ("--restore", str(snapshot), "--max-cycles", "100")
     for marker in (hello, ""):
@@ -2020,6 +2066,17 @@ def _verify_checkpoint_replay(binary: Path, mem_dir: Path, work_dir: Path) -> No
     )
     snapshot.write_bytes(shifted + hashlib.sha256(shifted).digest())
     assert "model time" in run(*restore, status=2)["error"]
+
+    # Keep the matched edge and lengths valid but corrupt its last UART byte.
+    save(57, hello, 50)
+    matched = bytearray(snapshot.read_bytes()[:-32])
+    _, _, edge, end_byte, _, model_size, marker_size, _ = fields.unpack_from(
+        matched, -fields.size
+    )
+    assert edge == 34 and end_byte == len(hello)
+    matched[model_size + marker_size + end_byte - 1] ^= 1
+    snapshot.write_bytes(matched + hashlib.sha256(matched).digest())
+    assert "invalid checkpoint stop marker" in run(*restore, status=2)["error"]
 
 
 def _verify_demo_uart_summary_order(

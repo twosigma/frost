@@ -219,7 +219,8 @@ ifeq ($(SAVABLE),1)
 $(CHECKPOINT_BUILD): $(MODEL_DIR)/Vtop.mk $(CONFIG_STAMP) FORCE
 	@set -euo pipefail; \
 	tmp=$$(mktemp "$@.XXXXXX"); \
-	deps=$$(sed 's/^.*: //' "$(MODEL_DIR)/Vtop__ver.d"); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	deps=$$(sed 's/^[^:]*: //' "$(MODEL_DIR)/Vtop__ver.d"); \
 	test -n "$$deps"; \
 	source_hash=$$(sha256sum "$(ROOT)"/hw/sim/native/{Makefile,main.cpp,coremark_report.h} \
 		"$(ROOT)/hw/sim/sim_assertions.cpp" \
@@ -227,7 +228,7 @@ $(CHECKPOINT_BUILD): $(MODEL_DIR)/Vtop.mk $(CONFIG_STAMP) FORCE
 	model_hash=$$(sha256sum "$(CONFIG_STAMP)" | cut -d' ' -f1); \
 	printf '#define FROST_SOURCE_SHA256 "%s"\n#define FROST_MODEL_SHA256 "%s"\n' \
 		"$$source_hash" "$$model_hash" > "$$tmp"; \
-	if cmp -s "$$tmp" "$@"; then rm -f "$$tmp"; else mv "$$tmp" "$@"; fi
+	if ! cmp -s "$$tmp" "$@"; then mv "$$tmp" "$@"; fi
 endif
 
 $(MODEL_BIN): $(MODEL_DIR)/Vtop.mk $(CHECKPOINT_BUILD) $(ROOT)/hw/sim/native/main.cpp $(ROOT)/hw/sim/native/coremark_report.h $(ROOT)/hw/sim/sim_assertions.cpp

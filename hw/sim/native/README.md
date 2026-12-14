@@ -355,6 +355,11 @@ private copy of the checkpoint.
   finish causes a nonzero exit. With `--stop ""` or a successful cut where
   `--save-at` equals `--max-cycles`, an incomplete run can exit zero. Its JSON
   `passed` and `failed` are both false.
+- With `--save`, omitting `--save-at` or setting it to zero saves at a clean
+  stop, including a diagnostic run with `--stop ""`. A missing marker, an
+  unfinished drain or a failed CoreMark validation leaves the destination
+  unchanged. Each save writes a unique temporary file in the destination
+  directory and renames it into place when complete.
 - `--uart-out` includes the saved prefix. Only new UART bytes are echoed.
   Use fresh `--retire-trace` and `--stats` paths because these files restart
   on restore. A checked result requires `passed`, positive `advanced_cycles`,
@@ -382,9 +387,10 @@ the restore command in a separate container.
 `hw/sim/native/Makefile` matches `tests/Makefile`'s `frost` top-level
 parameters and differs from `tests/Makefile`'s Verilator flags only by the
 documented native runner options. A scripted test exercises assertion arming,
-HDL `$finish`, split markers, changed stops, incompatible checkpoints and UART
-ordering through a delayed container log relay. Both simulation modes use live
-references without stored cycle counts, tick counts or output hashes.
+HDL `$finish`, split markers, changed stops, stop and drain timeouts, failed
+saves, incompatible checkpoints and UART ordering through a delayed container
+log relay. Both simulation modes use live references without stored cycle
+counts, tick counts or output hashes.
 
 - **CI mode (`--ci`, run by `test-native` in
   [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml)):** runs live

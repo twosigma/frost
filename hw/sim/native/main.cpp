@@ -43,6 +43,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <type_traits>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -135,7 +137,7 @@ void print_usage(const char *prog)
         << "  --numa-assign         Enable Verilator fixed CPU affinity for worker threads\n"
         << "  --quiet-summary       Omit human-readable summary block on stderr\n"
         << "  --save <path>         Save simulator checkpoint to <path> (requires SAVABLE=1)\n"
-        << "  --save-at <cycle>     Cycle at which --save writes checkpoint (0 saves at stop)\n"
+        << "  --save-at <cycle>     Checkpoint cycle (default: 0 saves at a clean stop)\n"
         << "  --restore <path>      Restore simulator checkpoint from <path> (requires SAVABLE=1)\n"
         << "                        Repeat binary, threads, assertion mode and plusargs. Optional\n"
         << "                        --mem-dir verifies the original images. Changing --stop or\n"
@@ -386,6 +388,7 @@ struct Checkpoint {
     uint64_t marker_bytes = 0;
     uint64_t uart_bytes = 0;
 };
+static_assert(std::is_trivially_copyable_v<Checkpoint> && sizeof(Checkpoint) == 368);
 
 Digest runtime_digest(uint64_t threads, bool numa_assign, const std::vector<const char *> &args)
 {
@@ -410,12 +413,28 @@ void write_checkpoint(const fs::path &path,
                       const std::string &uart,
                       Vtop &top)
 {
-    fs::path tmp = path;
-    tmp += ".tmp";
+    std::string tmp = (path.parent_path() / ".frost-checkpoint.XXXXXX").string();
+    const int fd = ::mkstemp(tmp.data());
+    if (fd < 0) {
+        throw std::system_error(
+            errno, std::generic_category(), "cannot create checkpoint " + path.string());
+    }
+    // VerilatedSave reopens the reserved file by name.
+    ::close(fd);
+    struct TempFileGuard {
+        const char *name;
+        ~TempFileGuard()
+        {
+            if (name) {
+                ::unlink(name);
+            }
+        }
+    } guard{tmp.c_str()};
+
     VerilatedSave out;
     out.open(tmp.c_str());
     if (!out.isOpen()) {
-        throw std::runtime_error("cannot create checkpoint " + tmp.string());
+        throw std::runtime_error("cannot create checkpoint " + tmp);
     }
     out << top;
     out.close();
@@ -440,6 +459,7 @@ void write_checkpoint(const fs::path &path,
     tail.write(reinterpret_cast<const char *>(digest.data()), digest.size());
     tail.close();
     fs::rename(tmp, path);
+    guard.name = nullptr;
 }
 
 Checkpoint read_checkpoint(const fs::path &path,
@@ -1141,15 +1161,8 @@ try {
                   << format_with_commas(cycles) << "\n";
     }
 
-    bool missed_save_target = false;
-#ifdef FROST_NATIVE_SAVABLE
-    if (!save_path.empty() && save_at_cycle == 0 && !saved_at_target && !failed && !g_interrupted) {
-        write_checkpoint(save_path, checkpoint, cycles, stop, uart_output, *top);
-    } else if (!save_path.empty() && save_at_cycle != 0 && !saved_at_target && !failed &&
-               !g_interrupted) {
-        missed_save_target = true;
-    }
-#endif
+    const bool missed_save_target =
+        save_at_cycle != 0 && !saved_at_target && !failed && !g_interrupted;
 
     const double wall_seconds = elapsed_seconds(sim_start);
     const uint64_t advanced_cycles = cycles - start_cycle;
@@ -1183,10 +1196,16 @@ try {
         saved_at_target && save_at_cycle != 0 && max_cycles == save_at_cycle;
     if (!failed && !missed_save_target && !g_interrupted && !stop.marker.empty() && !passed &&
         !stopped_for_checkpoint) {
-        std::cerr << "Error: stop marker '" << stop.marker << "' and drain not completed within "
+        std::cerr << "Error: stop marker '" << stop.marker << "' "
+                  << (stop.edge ? "drain not completed within " : "not reached within ")
                   << format_with_commas(cycles) << " cycles\n";
         failed = true;
     }
+#ifdef FROST_NATIVE_SAVABLE
+    if (!save_path.empty() && save_at_cycle == 0 && !failed && !g_interrupted) {
+        write_checkpoint(save_path, checkpoint, cycles, stop, uart_output, *top);
+    }
+#endif
     const bool summary_passed = passed && !missed_save_target && !g_interrupted;
     const bool summary_failed = failed || missed_save_target;
 
