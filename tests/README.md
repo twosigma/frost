@@ -3653,6 +3653,11 @@ runs the core-configuration proof pair, its cover, and the BMC with deferred L0
 store writes. The other load-queue checks run in `Load queue` and
 `Load queue overflow`.
 
+Two single-worker jobs share the six `tomasulo_wbuf` tasks. `Write buffer
+wrapper` runs the concrete check and both abstract bounded checks.
+`Write buffer wrapper covers` runs the ordering, L0 and drain searches.
+Each job budgets its own setup and the sum of its three measured runtimes.
+
 Each formal queue passes `--memory-records` to write a JSON line with the
 peak memory for each freshly passed task. The queue report determines
 whether the job must upload a `formal-memory-<job index>` artifact. A job

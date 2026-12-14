@@ -1,6 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_wbuf_bmc]": {
-    "seconds": 684.412,
-    "source": "local-wrapper-write-buffer"
+    "seconds": 2283.359838,
+    "cpu_seconds": 2490.387179,
+    "sby_seconds": 2281,
+    "sby_cpu_seconds": 2484,
+    "source": "local-write-buffer-output-pruning",
+    "observations": [
+      {
+        "seconds": 684.412,
+        "source": "local-wrapper-write-buffer"
+      }
+    ]
   }
 }

@@ -2,13 +2,14 @@
 bmc concrete
 wbuf_bmc abstract aig
 drain_bmc abstract aig
-wbuf_cover abstract aig covers
-wbuf_cover_l0 abstract aig covers
-wbuf_cover_drain abstract aig covers
+wbuf_cover abstract covers
+wbuf_cover_l0 abstract covers
+wbuf_cover_drain abstract covers
 
 [options]
 bmc: mode bmc
 bmc: depth 4
+bmc: timeout 2400
 wbuf_bmc: mode bmc
 wbuf_bmc: depth 12
 wbuf_bmc: timeout 6000
@@ -16,6 +17,7 @@ wbuf_bmc: aigsmt boolector
 # Check the four-cycle gather window and the fifth cycle for a repeated byte.
 drain_bmc: mode bmc
 drain_bmc: depth 16
+drain_bmc: timeout 2400
 drain_bmc: aigsmt boolector
 # Three cover searches, each small enough for its limit: ordering and the
 # retired-load L0 hit, L0 hits beside and after a drain, and the drained and
@@ -23,8 +25,11 @@ drain_bmc: aigsmt boolector
 covers: mode cover
 covers: vcd off
 wbuf_cover: depth 12
+wbuf_cover: timeout 3600
 wbuf_cover_l0: depth 14
+wbuf_cover_l0: timeout 3300
 wbuf_cover_drain: depth 16
+wbuf_cover_drain: timeout 2400
 
 [engines]
 bmc: smtbmc boolector
@@ -107,7 +112,7 @@ wbuf_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_stal
 wbuf_cover_l0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_l0_hit_during_drain c:cover_wbuf_l0_hit_after_drain %u %d
 wbuf_cover_drain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_drained_empty c:cover_wbuf_progress %u c:cover_wbuf_progress_repeat %u %d
 # As in tomasulo_wrapper, let cleanup discard logic that only drives
-# unobserved outputs. Keep every input and the full assertion cones.
+# unobserved outputs. Keep the logic feeding assumptions, assertions and covers.
 abstract: delete -output tomasulo_wrapper/w:o_*
 abstract: setattr -mod -unset keep_hierarchy *
 abstract: setattr -unset keep_hierarchy */c:*
@@ -125,14 +130,18 @@ abstract: connect -nomap -set i_fu_complete_5 81'b0
 abstract: connect -nomap -set i_fu_complete_6 81'b0
 abstract: connect -nomap -set i_fu_complete_7 81'b0
 abstract: setattr -unset keep */w:* */c:*
+# Hide internal aliases before pruning. Partly unused buses otherwise let
+# BTOR witness conversion overwrite live input bits during Yosys replay.
+covers: rename -hide w:*
 abstract: opt_clean -purge
 prep -top tomasulo_wrapper
-aig: memory_map -keepdc
-aig: opt -fast -keepdc
+abstract: memory_map -keepdc
+abstract: opt -fast -keepdc
+# Only ABC needs gates. Keep word-level operations for BTOR and witness replay.
 aig: techmap
 aig: opt -fast -keepdc
-aig: setundef -anyseq
-aig: opt_clean
+abstract: setundef -anyseq
+abstract: opt_clean
 bmc: select -assert-count 796 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i

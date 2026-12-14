@@ -2031,6 +2031,31 @@ assumptions and depth 8 stay unchanged; the multiplier covers reach step 6
 and the FP-engine result reaches the CDB at step 7. Its 2,400-second process
 allowance exceeds eleven times the measured 207-second mapped search.
 
+For `tomasulo_wbuf`, the concrete `bmc` keeps the full output interface.
+The five abstract tasks clear the output port flags before flattening so
+cleanup can discard logic that feeds only unobserved outputs. The two
+ABC checks map the logic to gates. The three BTOR searches keep word-level
+operations and hide internal wire names before cleanup. This prevents
+partly unused buses from aliasing live inputs in the witness map during
+Yosys replay. All six tasks check that 63 assumptions remain after
+preparation. The runner and SBY enforce the same limits.
+
+| Task | Depth | Assertions | Covers | Allowance (s) |
+| --- | ---: | ---: | ---: | ---: |
+| `bmc` | 4 | 796 | 21 | 2,400 |
+| `wbuf_bmc` | 12 | 8 | 0 | 6,000 |
+| `drain_bmc` | 16 | 2 | 0 | 2,400 |
+| `wbuf_cover` | 12 | 0 | 3 | 3,600 |
+| `wbuf_cover_l0` | 14 | 0 | 2 | 3,300 |
+| `wbuf_cover_drain` | 16 | 0 | 3 | 2,400 |
+
+For `wbuf_cover`, SBY can list the retired-load L0 hit as an unnamed
+trace. The witness converter treats BTOR state entries for `$anyseq` as
+initial values even when the solver assigns a different value each cycle.
+Match the property number to the `bad` entry in `design_btor.btor` and
+use the per-cycle assignments in the raw `.wit` file for replay. With
+those assignments the retired-load hit replays at step 10.
+
 `tomasulo_wrapper_commit_bus` checks the registered commit path at depth 10.
 It reads the wrapper's connections from the 32-entry ROB to the commit
 pipeline and both RAT clear ports. With neither lane renaming the register,

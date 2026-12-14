@@ -2037,11 +2037,6 @@ jobs:
             budget_convention: measured
             timeout_minutes: 330
             pytest_filter: "((coherence_ or coherent_) and not (axi_coherent_bridge or coherence_l1d or coherence_store_boundary or coherence_store_home or coherence_link or coherence_sc_wa or coherent_local_atomic or coh_hart_maint_prove or coh_hart_maint_owned_prove or coh_hart_maint_free_ or coherence_array or coherence_array_equiv or coherence_array_progress or coherence_array_reset_promote or coherence_store_bank or coherence_grant_history or coherence_home_grant or coherence_home_serial or coherence_grant_routes or coh_array4_port_bmc or coherence_home_coh_home_ or coherence_home_fast_d_order or _twin or (coh_read_select and xilinx) or coherent_hart_cache or coherent_cpu or coherence_dma_ingress)) or (coherent_local_atomic and amo_cover)"
-          - shard: Write buffer wrapper
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 170
-            pytest_filter: "(tomasulo_wbuf)"
           - shard: Coherence L1D 8b
             workers: 1
             budget_convention: measured
@@ -2116,11 +2111,21 @@ jobs:
             budget_convention: measured
             timeout_minutes: 285
             pytest_filter: "(coh_l1d_full_bmc)"
+          - shard: Write buffer wrapper covers
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 160
+            pytest_filter: "tomasulo_wbuf and wbuf_cover"
           - shard: Store boundary heavy 1b
             workers: 1
             budget_convention: measured
             timeout_minutes: 270
             pytest_filter: "(coherence_store_boundary_bmc_four_value_1)"
+          - shard: Write buffer wrapper
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 155
+            pytest_filter: "tomasulo_wbuf and bmc"
           - shard: Tomasulo and ROB 2
             workers: 1
             budget_convention: measured
