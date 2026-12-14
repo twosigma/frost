@@ -47,10 +47,20 @@ TARGETS: dict[str, tuple[str, str, int | None]] = {
 }
 
 
+def verify_result(target: str, result: Path) -> None:
+    """Require at least one executed Ethernet test and no failures."""
+    tree = ET.parse(result)
+    ran = [case for case in tree.findall(".//testcase") if case.find("skipped") is None]
+    if not ran or tree.findall(".//failure") or tree.findall(".//error"):
+        raise SystemExit(f"{target}: missing tests or failing cocotb result")
+    print(f"{target}: {len(ran)} tests passed", flush=True)
+
+
 def main() -> None:
     """Build and run each requested bench and check its JUnit result."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("targets", nargs="*", choices=[*TARGETS, "all"])
+    parser.add_argument("--verify-results", action="store_true")
     args = parser.parse_args()
     if not Path("/.dockerenv").exists():
         parser.error(
@@ -59,10 +69,15 @@ def main() -> None:
     selected = args.targets or ["all"]
     if "all" in selected:
         selected = list(TARGETS)
+    if not selected:
+        parser.error("no Ethernet targets")
     directory = Path(__file__).resolve().parent
     for target in selected:
         top, module, frame_limit = TARGETS[target]
         result = directory / "sim_build" / target / "results.xml"
+        if args.verify_results:
+            verify_result(target, result)
+            continue
         command = [
             "make",
             f"TOPLEVEL={top}",
@@ -79,11 +94,7 @@ def main() -> None:
         if frame_limit is not None:
             environment["NET10G_MAX_FRAME_BYTES"] = str(frame_limit)
         subprocess.run(command, cwd=directory, env=environment, check=True)
-        tree = ET.parse(result)
-        cases = tree.findall(".//testcase")
-        if not cases or tree.findall(".//failure") or tree.findall(".//error"):
-            raise SystemExit(f"{target}: missing tests or failing cocotb result")
-        print(f"{target}: {len(cases)} tests passed", flush=True)
+        verify_result(target, result)
 
 
 if __name__ == "__main__":

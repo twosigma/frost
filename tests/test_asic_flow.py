@@ -1416,6 +1416,7 @@ set reference_ports {
 }
 set async_pins {
     soc.gen_clock_resets_other.ff/RN
+    cpu.hart.g_rst_leaves.rst_leaf_q/SET
     soc.unrelated_ff/RN
     soc.gen_jtag_tap.u_jtag_tap.state/RN
 }
@@ -1428,7 +1429,7 @@ foreach reset {u_tx_reset u_rx_reset} {
 foreach pair {fabric_reset core_reset debug_reset} {
     foreach chain {reset_a reset_b peer_a peer_b} {
         set path soc.gen_clock_resets.$pair.$chain
-        lappend async_pins $path.renamed_ff/SET $path.another_ff/CLEAR
+        lappend async_pins $path.renamed_ff/SET $path.another_ff/CLEAR $path.last/SET
     }
 }
 proc option {arguments name} {
@@ -2045,7 +2046,7 @@ def test_crossing_limits(
 def test_only_release_chains_have_reset_exceptions(
     tmp_path: Path, cpu_period: str | None
 ) -> None:
-    """Cut both asynchronous pins per chain, excluding the TAP and siblings."""
+    """Cut only the release chains, excluding CPU leaves, the TAP and siblings."""
     result = _evaluate_sdc(tmp_path, cpu_period=cpu_period)
     assert result.returncode == 0, result.stderr
     paths = [
@@ -2054,23 +2055,23 @@ def test_only_release_chains_have_reset_exceptions(
         if line.startswith("false_path_to ")
         for pin in line.split()[1:]
     ]
-    assert len(set(paths)) == len(paths) == (32 if cpu_period else 8)
+    assert len(set(paths)) == len(paths) == (44 if cpu_period else 8)
     assert sum(pin.startswith("soc.gen_clock_resets.") for pin in paths) == (
-        24 if cpu_period else 0
+        36 if cpu_period else 0
     )
     assert sum(".nic_mac.u_cdc.u_" in pin for pin in paths) == 8
 
 
 @pytest.mark.parametrize(
-    "scope",
+    ("scope", "stages"),
     [
-        "soc.gen_clock_resets.fabric_reset.reset_a",
-        "soc.gen_clock_resets.debug_reset.peer_b",
-        "soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_tx_reset.sync_req",
-        "soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_rx_reset.sync_core",
+        ("soc.gen_clock_resets.fabric_reset.reset_a", 3),
+        ("soc.gen_clock_resets.debug_reset.peer_b", 3),
+        ("soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_tx_reset.sync_req", 2),
+        ("soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc.u_rx_reset.sync_core", 2),
     ],
 )
-def test_incomplete_reset_match_fails(tmp_path: Path, scope: str) -> None:
+def test_incomplete_reset_match_fails(tmp_path: Path, scope: str, stages: int) -> None:
     """Other complete chains and similarly named siblings cannot mask a lost pin."""
     result = _evaluate_sdc(
         tmp_path,
@@ -2081,7 +2082,10 @@ def test_incomplete_reset_match_fails(tmp_path: Path, scope: str) -> None:
         """,
     )
     assert result.returncode != 0
-    assert f"expected two asynchronous reset pins in {scope}, found 1" in result.stderr
+    assert (
+        f"expected {stages} asynchronous reset pins in {scope}, found {stages - 1}"
+        in result.stderr
+    )
 
 
 def test_mocked_memories_come_from_the_synthesis_log(tmp_path: Path) -> None:

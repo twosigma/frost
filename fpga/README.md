@@ -274,7 +274,8 @@ runner reaches `linux_boot`. A mismatch stops the run there. The runner also
 builds the memory error driver (`linux/frost-memerr`) for the pinned kernel and
 installs it in that `usr/local/bin`. After login it loads the driver and
 requires zero memory error counts. On X3 it requires an active ECC reader
-with advancing polls. On VCU118 it expects zero CPU-visible ECC polls because
+with an advancing, unsaturated poll count. A saturated count leaves reader
+liveness unknown. On VCU118 it expects zero CPU-visible ECC polls because
 the controller's ECC registers are accessed through JTAG. The stage runs the
 debugfs scrub self-test and requires its pass line and counters. With
 `patrol_seconds=10`, it requires patrol progress and a full pass within 150
