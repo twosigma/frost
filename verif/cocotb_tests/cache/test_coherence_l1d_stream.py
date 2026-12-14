@@ -4503,10 +4503,9 @@ class ReadOrder(AttachedMemory):
         assert not self.get("live") and len(self.requests) == count
 
 
-# A load after release still attaches to the GetS held across the invalidation.
-@cocotb.test(skip=_STREAM_ENDPOINTS != 3, expect_error=ReadOrderError)
+@cocotb.test(skip=_STREAM_ENDPOINTS != 3)
 async def held_d_same_sector_across_invalidate(dut: Any) -> None:
-    """Score attachment and the two ordered dwords independently."""
+    """Check that both loads use the modeled grant after a DMA invalidation."""
     x = 0x80000000
     for invalidate in (False, True):
         b = ReadOrder(dut)
@@ -4555,7 +4554,8 @@ async def held_d_same_sector_across_invalidate(dut: Any) -> None:
             assert b.get("o_cut_release") and not b.get("o_cut_hold")
             release = b.cycles
             assert release - start <= 256
-            # The home orders its write before the still unaccepted GetS.
+            # Model a DMA write ordered before the still unaccepted GetS.
+            # The private bench supplies these grant bytes directly.
             updated = int.from_bytes(bytes(range(128, 160)), "little")
             b.write(x, updated, 0xFFFFFFFF)
             b.write(x, updated, 0xFFFFFFFF, home=True)
@@ -4604,10 +4604,10 @@ async def held_d_same_sector_across_invalidate(dut: Any) -> None:
             len(b.requests),
             [(i, hex(data)) for i, data, _ in b.responses],
         )
-        if not invalidate:
-            assert joined is not None and len(b.requests) == 1
-        elif joined is not None:
-            raise ReadOrderError(f"ID 1 joined endpoint {ep} after release")
+        assert joined is not None and len(b.requests) == 1
+        if release is not None:
+            assert capture < release <= lookup <= joined < opened
+        assert sorted(b.responses) == [(0, b.image(x, 8), 0), (1, b.image(x + 8, 8), 0)]
 
 
 # Reusing a bypassed owner's ID can let it pass an attached waiter twice.

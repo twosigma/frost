@@ -1193,8 +1193,13 @@ eligibility from its phase, probe occupancy, reply occupancy, opcode and fatal
 stop. Probe validity qualifies that eligibility before it combines with the
 resident invalidation hold.
 
-The CPU cut stops local load launches at invalidation-probe capture. No read merging
-crosses the cut. The capture address marks matching response owners before
+The CPU cut stops local load launches at invalidation-probe capture.
+It does not retire an outstanding GetS. After release a load may attach
+to a miss allocated before the cut if the sector still waits for its grant.
+For example, a GetS held on D during a DMA invalidation enters the home
+after the DMA write has taken its place in the sector order. Both reads
+use the bytes from that ordered grant.
+The capture address marks matching response owners before
 that edge, preventing an L0 fill or LR reservation from a crossing response.
 An unrelated LR keeps its reservation eligibility.
 Invalidation covers L1D, L0, live read slots, reservations
