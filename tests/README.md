@@ -2329,7 +2329,10 @@ partial-group traps, restart, and scalar operands. A `vsetivli`, a
 element-group instruction must leave the ROB head judging the new value. The
 AES, GHASH and key-schedule forms whose destination group aliases a source
 group must match the same instruction on separate copies, with a vector add
-directly behind them. `test_vector_reference.py`
+directly behind them. The five SM3 and SM4 forms trap with the instruction
+word in `mtval` and preserve their destinations at e32, m2, `vl=8`.
+An AES round-zero instruction at the same configuration retires and writes
+its result. `test_vector_reference.py`
 checks the register images on Spike at the three vector lengths. The VLEN 128
 and 256 programs run with the other vector programs in CI; VLEN 128 is the only
 length with SHA-512 groups across two registers and with element groups too

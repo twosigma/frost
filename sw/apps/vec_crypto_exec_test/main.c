@@ -736,6 +736,36 @@ static void expect_round_zero(unsigned start, unsigned vl)
     }
 }
 
+#ifndef VT_SPIKE
+/* The reference build includes Zvksed and Zvksh. FROST traps their encodings
+ * even when the register groups and vector length would otherwise be legal. */
+static void unsupported_sm_encodings(void)
+{
+    load_sources();
+    VT_EQ(setvl(8, VT_E32M2), 8, "vsm3c.vi setup vl");
+    ILLEGAL(OPG(0x2b, 8, 2, 16));
+    expect_destination_unchanged();
+    VT_EQ(setvl(8, VT_E32M2), 8, "vsm3me.vv setup vl");
+    ILLEGAL(OPG(0x20, 8, 24, 16));
+    expect_destination_unchanged();
+    VT_EQ(setvl(8, VT_E32M2), 8, "vsm4k.vi setup vl");
+    ILLEGAL(OPG(0x21, 8, 2, 16));
+    expect_destination_unchanged();
+    VT_EQ(setvl(8, VT_E32M2), 8, "vsm4r.vv setup vl");
+    ILLEGAL(OPG(0x28, 8, 0x10, 16));
+    expect_destination_unchanged();
+    VT_EQ(setvl(8, VT_E32M2), 8, "vsm4r.vs setup vl");
+    ILLEGAL(OPG(0x29, 8, 0x10, 16));
+    expect_destination_unchanged();
+
+    vt_trap_clear();
+    setvl(8, VT_E32M2);
+    EMIT(OPG(0x29, 8, 7, 16)); /* vaesz.vs */
+    VT_EQ(vt_trap_count, 0, "vaesz.vs retires at e32,m2,vl=8");
+    expect_round_zero(0, 8);
+}
+#endif
+
 /* Scalar work long enough for the whole-register loads before it to finish,
  * so the next element-group instruction meets an idle vector unit at the ROB
  * head and is judged as early as possible after the instruction before it. */
@@ -910,5 +940,8 @@ int main(void)
     special_cases();
     back_to_back_cases();
     overlap_cases();
+#ifndef VT_SPIKE
+    unsupported_sm_encodings();
+#endif
     return vt_finish("vec_crypto_exec_test");
 }
