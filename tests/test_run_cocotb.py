@@ -7269,21 +7269,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
     "decoded_bundle_queue": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.frontend.test_decoded_bundle_queue",
-        hdl_toplevel_module="decoded_bundle_queue",
-        description="Decoded bundles preserve FIFO order through backpressure and "
-        "flushes",
+        hdl_toplevel_module="decoded_bundle_queue_tb",
+        description="Decoded bundle order and flush of a held ID bundle at depth four",
         verilator_extra_args=("-GWIDTH=32", "-GSHADOW_WIDTH=12"),
     ),
     "decoded_bundle_queue_depth2": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.frontend.test_decoded_bundle_queue",
-        hdl_toplevel_module="decoded_bundle_queue",
-        description="Decoded bundles preserve FIFO order with a two-entry queue",
+        hdl_toplevel_module="decoded_bundle_queue_tb",
+        description="Decoded bundle order and flush of a held ID bundle at depth two",
         verilator_extra_args=("-GWIDTH=32", "-GSHADOW_WIDTH=12", "-GDEPTH=2"),
     ),
     "decoded_bundle_queue_split_stall": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.frontend.test_decoded_bundle_queue",
-        hdl_toplevel_module="decoded_bundle_queue",
-        description="Decoded shadow selection with separate producer stall terms",
+        hdl_toplevel_module="decoded_bundle_queue_tb",
+        description="Shadow selection and flush of a held ID bundle with split stalls at depth four",
         verilator_extra_args=(
             "-GWIDTH=32",
             "-GSHADOW_WIDTH=11",
@@ -7293,8 +7292,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
     "decoded_bundle_queue_split_stall_depth2": CocotbRunConfig(
         python_test_module="cocotb_tests.cpu_ooo.frontend.test_decoded_bundle_queue",
-        hdl_toplevel_module="decoded_bundle_queue",
-        description="Decoded shadow selection with split stalls and a two-entry queue",
+        hdl_toplevel_module="decoded_bundle_queue_tb",
+        description="Shadow selection and flush of a held ID bundle with split stalls at depth two",
         verilator_extra_args=(
             "-GWIDTH=32",
             "-GSHADOW_WIDTH=11",

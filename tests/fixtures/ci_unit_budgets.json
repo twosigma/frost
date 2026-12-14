@@ -1061,7 +1061,7 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
-    "decoded_bundle_queue": {
+    "decoded_bundle_queue_tb": {
       "bytes": 1500000000,
       "source": "assumed"
     },
