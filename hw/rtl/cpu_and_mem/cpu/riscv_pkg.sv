@@ -134,6 +134,8 @@ package riscv_pkg;
   // purecap, so the mode is the constant RVY; a build with an integer pointer
   // mode would pass it as an argument and keep both expansions.
   localparam bit ImemRvcCapMode = (`FROST_RVY_ON != 0);
+  // Zyhybrid (RVYHybrid below, for the predecode functions).
+  localparam bit ImemRvyHybrid = ImemRvcCapMode && (`FROST_RVY_HYBRID_ON != 0);
 
   // RV64Y reserves C.ADDI rd, 0 with rd != x0 ("Zca HINT Encodings") and the
   // capability-mode expansion makes it illegal. The specification may yet
@@ -211,6 +213,11 @@ package riscv_pkg;
   // both the opcode and funct3, including instructions spanning words.
   // RVY: the capability atomics LR.Y, SC.Y and AMOSWAP.Y (OPC_RVY_A, funct3
   // 011) are AMOs and take the same class.
+  // Zyhybrid: YMODESW (OPC_RVY_A, funct3 000, rd x0) decodes as FENCE.I and
+  // takes it too: dispatch never admits a FENCE.I behind a branch, so an
+  // offered pair would wait forever. The first parcel does not hold funct7,
+  // so the other operations of that funct3 with rd x0, which write nothing,
+  // do not pair either.
   function automatic logic imem_native_serialize(input logic [15:0] parcel);
     begin
       imem_native_serialize = ((parcel[6:0] == 7'b1110011) &&
@@ -218,7 +225,8 @@ package riscv_pkg;
       (parcel[6:0] == 7'b0001111) ||  // OPC_MISC_MEM
       (parcel[6:0] == 7'b0101111) ||  // OPC_AMO
       (ImemRvcCapMode && (parcel[6:0] == 7'b1111011) &&  // OPC_RVY_A
-      (parcel[14:12] == 3'b011));
+      ((parcel[14:12] == 3'b011) ||
+       (ImemRvyHybrid && (parcel[14:12] == 3'b000) && (parcel[11:7] == 5'd0))));
     end
   endfunction
 
@@ -4130,6 +4138,16 @@ package riscv_pkg;
     m = meta;
     if (keep && meta[YMetaX]) m[YMetaP] = mode;
     ymodew = {m, ctag && keep};
+  endfunction
+
+  // Zyhybrid's YMODESW (insns/modesw_32bit.adoc: ymodeswy, ymodeswi), from
+  // its instruction bits: OPC_RVY_A with funct7 0101011, rd, rs1 and funct3
+  // zero, and bits 24:20 00000 (Capability Pointer Mode) or 00001 (Integer
+  // Pointer Mode), so bit 20 is the mode it selects. With rd = x0 the funct7
+  // is not YMODEW.
+  function automatic logic rvy_insn_is_ymodesw(input logic [31:0] insn);
+    rvy_insn_is_ymodesw = RVYHybrid && (insn[6:0] == 7'b1111011) && (insn[31:25] == 7'b0101011) &&
+        (insn[24:21] == 4'b0000) && (insn[19:7] == 13'b0);
   endfunction
 
   // A capability as memory holds it: {tag, high dword, low dword}. The high

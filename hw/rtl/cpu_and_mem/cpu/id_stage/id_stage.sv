@@ -63,6 +63,14 @@ module id_stage #(
     input logic i_wrs_nto_illegal,
     // Svinval: sfence.w.inval and sfence.inval.ir are illegal in U-mode.
     input logic i_priv_is_u = 1'b0,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: the pointer mode (1 for Integer Pointer Mode) and the
+    // effective Y enable, registered by cpu_ooo. Both change only at a trap,
+    // an xRET, Debug Mode entry or exit or a mode-changing commit, each of
+    // which flushes the decode that used the old value.
+    input logic i_rvy_int_mode = 1'b0,
+    input logic i_rvy_y_enabled = 1'b1,
+`endif
     output riscv_pkg::from_id_to_ex_t o_from_id_to_ex,
     // Next-edge value of o_from_id_to_ex (its register D), for a consumer
     // that keeps a registered copy of fields it selects against this output.
@@ -173,6 +181,10 @@ module id_stage #(
   ) instr_decoder_inst (
       .i_instr(i_from_pd_to_id.instruction),
       .i_cbo_inval_flush(i_cbo_inval_flush),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(i_rvy_int_mode),
+      .i_rvy_y_enabled(i_rvy_y_enabled),
+`endif
       .o_instr_op(decoded_operation),
       .o_illegal(decoded_illegal)
   );
@@ -806,6 +818,10 @@ module id_stage #(
   ) instr_decoder_inst_2 (
       .i_instr(i_from_pd_to_id_2.instruction),
       .i_cbo_inval_flush(i_cbo_inval_flush),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(i_rvy_int_mode),
+      .i_rvy_y_enabled(i_rvy_y_enabled),
+`endif
       .o_instr_op(decoded_operation_2),
       .o_illegal(decoded_illegal_2)
   );

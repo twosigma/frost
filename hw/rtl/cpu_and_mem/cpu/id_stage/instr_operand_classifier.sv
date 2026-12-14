@@ -272,6 +272,21 @@ module instr_operand_classifier #(
             raw_class.rs_type = riscv_pkg::RS_MUL;
             raw_class.uses_int_rs2 = 1'b1;
           end
+`ifdef FROST_RVY_HYBRID
+          // Zyhybrid: YMODEW (rd != x0) is a two-operand capability unit
+          // operation; YMODESW (rd = x0) is decoded as FENCE.I and takes its
+          // class (no operands, no result).
+          7'b0101011:
+          if (i_instr.dest_reg == 5'd0) begin
+            raw_class.has_int_dest = 1'b0;
+            raw_class.rs_type = riscv_pkg::RS_MEM;
+            raw_class.is_fence_i = 1'b1;
+          end else begin
+            raw_class.rs_type = riscv_pkg::RS_MUL;
+            raw_class.uses_int_rs1 = 1'b1;
+            raw_class.uses_int_rs2 = 1'b1;
+          end
+`endif
           default: begin
             raw_class.rs_type = riscv_pkg::RS_MUL;
             raw_class.uses_int_rs1 = 1'b1;

@@ -33,9 +33,27 @@ module instr_decoder #(
     // cbo.inval executes as cbo.flush (CBIE = 01 at a less privileged level,
     // see csr_file), so it decodes as CBO_FLUSH.
     input  logic                 i_cbo_inval_flush = 1'b0,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: the pointer mode (1 for Integer Pointer Mode) and the
+    // effective Y enable (riscv-priv-integration.adoc, "Y Enable"), which
+    // change only at a flush.
+    input  logic                 i_rvy_int_mode = 1'b0,
+    input  logic                 i_rvy_y_enabled = 1'b1,
+`endif
     output riscv_pkg::instr_op_e o_instr_op,
     output logic                 o_illegal
 );
+
+  // The pointer mode and the Y enable; constant in the builds without
+  // Zyhybrid, which are always in Capability Pointer Mode with RVY.
+  logic rvy_int_mode, rvy_y_enabled;
+`ifdef FROST_RVY_HYBRID
+  assign rvy_int_mode  = i_rvy_int_mode;
+  assign rvy_y_enabled = i_rvy_y_enabled;
+`else
+  assign rvy_int_mode  = 1'b0;
+  assign rvy_y_enabled = 1'b1;
+`endif
 
   // The vector load and store forms decoded as VLOAD and VSTORE, for an instruction with a
   // vector width (riscv_pkg::is_vector_mem) and mew 0. Unit-stride
@@ -787,12 +805,13 @@ module instr_decoder #(
     // RVY capability operations (riscv-cheri, "RVY instruction encodings"),
     // with Zylg. Every encoding of this opcode that is not listed is
     // illegal: Zyseal's YUNSEALT and Zybndsrdw's YBNDSRDW, which are not
-    // implemented, YMODESW (funct7 0101011 with rd = x0), and the other
-    // Zyhybrid forms (YMODEW at funct7 0101011, YMODER at funct5 00110)
-    // unless the build is the hybrid one.
+    // implemented, and the Zyhybrid forms (YMODEW and YMODESW at funct7
+    // 0101011, YMODER at funct5 00110) unless the build is the hybrid one.
+    // With Zyhybrid the opcode is RVY's only while the Y enable is set;
+    // otherwise it is custom-3 again, which FROST leaves illegal.
     // Without RVY the opcode has no arm above, so it stays illegal and this
     // decode does not exist.
-    if (riscv_pkg::RVY && (i_instr.opcode == riscv_pkg::OPC_RVY_A)) begin
+    if (riscv_pkg::RVY && (i_instr.opcode == riscv_pkg::OPC_RVY_A) && rvy_y_enabled) begin
       o_illegal = 1'b0;
       unique case (i_instr.funct3)
         3'b000:
@@ -824,9 +843,14 @@ module instr_decoder #(
           else o_illegal = 1'b1;
 `ifdef FROST_RVY_HYBRID
           // Zyhybrid's YMODEW defines rd as not x0: with rd = x0 the funct7
-          // holds YMODESW.
+          // holds YMODESW, which changes the PCC's pointer mode and is
+          // decoded as FENCE.I: it retires alone with a full flush and a
+          // refetch at the next instruction, so the mode changes only at a
+          // flush (cpu_ooo installs the new mode from the committed
+          // instruction's bits, riscv_pkg::rvy_insn_is_ymodesw).
           7'b0101011:
           if (i_instr.dest_reg != 5'd0) o_instr_op = riscv_pkg::YMODEW;
+          else if (riscv_pkg::rvy_insn_is_ymodesw(i_instr)) o_instr_op = riscv_pkg::FENCE_I;
           else o_illegal = 1'b1;
 `endif
           // One-operand forms: bits 24:20 select the operation.
@@ -885,8 +909,10 @@ module instr_decoder #(
     // and the capability atomics included. The vector loads and stores share
     // the FP opcodes. The cache-block operations (MISC-MEM funct3 010:
     // CBO.CLEAN, CBO.FLUSH, CBO.INVAL and CBO.ZERO) are authorised the same
-    // way; prefetch is a hint on OP-IMM and stays a no-op.
-    if (riscv_pkg::RVY && (i_instr.source_reg_1 == 5'd0) &&
+    // way; prefetch is a hint on OP-IMM and stays a no-op. In Integer Pointer
+    // Mode the authority is ddc and rs1 = x0 is an address of zero, so the
+    // encodings are legal there.
+    if (riscv_pkg::RVY && !rvy_int_mode && (i_instr.source_reg_1 == 5'd0) &&
         ((i_instr.opcode == riscv_pkg::OPC_LOAD) || (i_instr.opcode == riscv_pkg::OPC_STORE) ||
          (i_instr.opcode == riscv_pkg::OPC_LOAD_FP) ||
          (i_instr.opcode == riscv_pkg::OPC_STORE_FP) ||
@@ -898,6 +924,20 @@ module instr_decoder #(
         ((i_instr.opcode == riscv_pkg::OPC_RVY_A) &&
           ((i_instr.funct3 == 3'b001) || (i_instr.funct3 == 3'b010) ||
            (i_instr.funct3 == 3'b011))))) begin
+      o_illegal = 1'b1;
+    end
+
+    // Zyhybrid: with the Y enable clear, the CSRs RVY adds do not exist
+    // (riscv-priv-integration.adoc, "Y Enable"), so a CSR instruction naming
+    // one is illegal: the thread identifier capabilities and the debug root
+    // capability with its selector.
+    if (riscv_pkg::RVYHybrid && !rvy_y_enabled && (i_instr.opcode == riscv_pkg::OPC_CSR) &&
+        (i_instr.funct3[1:0] != 2'b00) &&
+        (({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrMtidc) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrStidc) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrUtidc) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrDrootcsel) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrDrootc))) begin
       o_illegal = 1'b1;
     end
 

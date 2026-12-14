@@ -12738,6 +12738,22 @@ class CocotbRunner:
             )
         )
 
+    def _hybrid_app_build(self) -> bool:
+        """Return whether the lane's design is the Zyhybrid one (rvy_design_profile).
+
+        Its purecap program enters capability pointer mode first
+        (FROST_PURECAP_HYBRID=1).
+        """
+        return (
+            rvy_design_profile(
+                (
+                    *self.verilator_extra_args,
+                    *os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split(),
+                )
+            )
+            == "hybrid"
+        )
+
     def _compile_app(self) -> bool:
         """Compile the app; return True on success or when no app is configured."""
         if not self.app_name:
@@ -12845,6 +12861,7 @@ class CocotbRunner:
                 opensbi_vector=self.app_name == "opensbi_smoke"
                 and bool(self._expected_misa_v()),
                 purecap=purecap,
+                hybrid=purecap and self._hybrid_app_build(),
             )
         finally:
             if previous_cflags is None:
@@ -13003,6 +13020,7 @@ class CocotbRunner:
                     mem_config="bram",
                     clean_first=True,
                     purecap=purecap,
+                    hybrid=purecap and self._hybrid_app_build(),
                 ):
                     return False
         finally:

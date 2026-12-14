@@ -31,7 +31,10 @@
  *   - a capability JALR whose target capability is not the PCC apart from
  *     its address. branch_resolution reports it as mispredicted, so it
  *     redirects at commit, never by early recovery, and the commit-time
- *     recovery discards everything younger.
+ *     recovery discards everything younger;
+ *   - with Zyhybrid, a YMODESW that commits (P := the mode it names, if the
+ *     PCC grants X). It is decoded as FENCE.I, so its commit is followed by
+ *     a full flush and a refetch at the next instruction.
  * So the PCC never changes under an instruction in flight, and the front end
  * (fetch check), dispatch (link and AUIPC results) and the ROB read this one
  * copy. cpu_ooo checks the invariant (p_rvy_pcc_changes_at_flush).
@@ -54,8 +57,11 @@
  * every cycle, a cycle ahead of the registered commit it belongs to.
  *
  * o_int_mode is the pointer mode the core decodes and executes in. Without
- * Zyhybrid it is Capability Pointer Mode, the constant 0. It is a function
- * of the installed PCC, so it too changes only at a flushing commit.
+ * Zyhybrid it is Capability Pointer Mode, the constant 0. With it, it is
+ * Integer Pointer Mode (1) when the effective Y enable is clear and
+ * otherwise the PCC's mode (the Sail's effective_cheri_mode), registered: it
+ * follows a change of the PCC, or of the enable at a trap or xRET, a cycle
+ * later, before anything fetched after the flush is decoded.
  */
 module rvy_pcc #(
     // ROB tag width; a proof may reduce it (formal/rvy_pcc.sby).
@@ -93,6 +99,13 @@ module rvy_pcc #(
     input riscv_pkg::ypcc_t           i_mepc_cap,
     input riscv_pkg::ypcc_t           i_sepc_cap,
     input riscv_pkg::ypcc_t           i_dpc_cap,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: the registered commit of a YMODESW and the mode it names (1
+    // for Integer Pointer Mode), and the effective Y enable.
+    input logic                       i_modesw_commit,
+    input logic                       i_modesw_int,
+    input logic                       i_y_enabled,
+`endif
 
     output riscv_pkg::ypcc_t                       o_pcc,
     output logic                 [riscv_pkg::XLEN-1:0] o_pcc_addr,
@@ -172,6 +185,20 @@ module rvy_pcc #(
 
   assign jalr_install = i_jalr_commit && jalr_rd_q.change;
 
+`ifdef FROST_RVY_HYBRID
+  // YMODESW: setCapMode on the PCC (riscv_pkg::ymodew, which leaves a PCC
+  // without X as it is). P is not among the bounds or the fetch check's
+  // permissions, so the derived fields and the check operands stay.
+  riscv_pkg::ypcc_t modesw_pcc;
+  logic modesw_install;
+  always_comb begin
+    modesw_pcc = pcc_q;
+    {modesw_pcc.meta, modesw_pcc.ctag} =
+        riscv_pkg::ymodew(pcc_q.meta, pcc_q.ctag, pcc_q.drv.malformed, i_modesw_int);
+  end
+  assign modesw_install = i_modesw_commit;
+`endif
+
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       pcc_q  <= riscv_pkg::YPccRoot;
@@ -185,6 +212,10 @@ module rvy_pcc #(
     end else if (jalr_install) begin
       pcc_q  <= jalr_pcc;
       addr_q <= i_jalr_target;
+`ifdef FROST_RVY_HYBRID
+    end else if (modesw_install) begin
+      pcc_q <= modesw_pcc;
+`endif
     end
   end
 
@@ -206,9 +237,24 @@ module rvy_pcc #(
   assign o_pcc           = pcc_q;
   assign o_pcc_addr      = addr_q;
   assign o_chk           = chk_q;
+`ifdef FROST_RVY_HYBRID
+  assign o_save_pcc = jalr_install ? jalr_pcc : modesw_install ? modesw_pcc : pcc_q;
+`else
   assign o_save_pcc      = jalr_install ? jalr_pcc : pcc_q;
+`endif
   assign o_save_pcc_addr = jalr_install ? i_jalr_target : addr_q;
+`ifdef FROST_RVY_HYBRID
+  // Reset: M-mode, where the enable is set, and the Infinite capability,
+  // whose P is 1 with Zyhybrid.
+  logic int_mode_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) int_mode_q <= 1'b1;
+    else int_mode_q <= !i_y_enabled || riscv_pkg::ymoder(pcc_q.meta, pcc_q.drv.malformed);
+  end
+  assign o_int_mode = int_mode_q;
+`else
   assign o_int_mode      = 1'b0;
+`endif
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -223,11 +269,16 @@ module rvy_pcc #(
       assert (!((i_trap_install || i_debug_install) && (i_mret || i_sret || i_dret)));
       p_no_jalr_and_xret : assert (!(jalr_install && (i_mret || i_sret || i_dret)));
       p_no_jalr_and_debug : assert (!(jalr_install && i_debug_install));
+`ifdef FROST_RVY_HYBRID
+      p_no_modesw_and_jalr_or_xret :
+      assert (!(modesw_install && (i_jalr_commit || i_mret || i_sret || i_dret)));
+`endif
     end
   end
   // The installed PCC is well formed, its check operands are those of its
   // metadata at its address except in the cycle after a trap, Debug Mode or
-  // xRET install, and the core stays in Capability Pointer Mode.
+  // xRET install, and without Zyhybrid the core stays in Capability Pointer
+  // Mode.
   always_ff @(posedge i_clk) begin
     if (past_valid_q && !i_rst) begin
       p_pcc_wellformed :
@@ -239,7 +290,9 @@ module rvy_pcc #(
                 (chk_q.base == riscv_pkg::ypcc_chk(addr_q, pcc_q).base));
         p_chk_ok_needs_tag : assert (!chk_q.ok || pcc_q.ctag);
       end
+`ifndef FROST_RVY_HYBRID
       p_capability_mode : assert (!o_int_mode);
+`endif
     end
   end
 `endif
@@ -266,6 +319,14 @@ module rvy_pcc #(
     else if (i_jalr_wr) f_row_written[i_jalr_wr_tag] <= 1'b1;
   end
 
+  // A YMODESW install (Zyhybrid only).
+  logic f_modesw;
+`ifdef FROST_RVY_HYBRID
+  assign f_modesw = i_modesw_commit;
+`else
+  assign f_modesw = 1'b0;
+`endif
+
   function automatic logic f_wellformed(input riscv_pkg::ypcc_t c);
     f_wellformed = (c.drv == riscv_pkg::yderive(c.meta)) && !(c.ctag && c.drv.malformed);
   endfunction
@@ -288,6 +349,10 @@ module rvy_pcc #(
     // A JALR commits only after it resolved: its side RAM row was written
     // before the cycle that read it.
     if (f_past_valid && !i_rst) assume (!i_jalr_commit || f_head_written_q);
+    // A YMODESW commit is the registered commit of one instruction: never
+    // with a JALR's, an xRET or Debug Mode entry. A trap may follow it in
+    // the same cycle.
+    assume (!(f_modesw && (i_jalr_commit || i_mret || i_sret || i_dret || i_debug_install)));
   end
 
   // A watched ROB tag: the last target capability written for it.
@@ -320,7 +385,7 @@ module rvy_pcc #(
       p_changes_only_at_install :
       `RVY_PCC_LEMMA (((pcc_q == $past(pcc_q)) && (addr_q == $past(addr_q)) ||
                        $past(i_trap_install || i_debug_install || i_mret || i_sret || i_dret ||
-                             (i_jalr_commit && jalr_rd_q.change))) &&
+                             (i_jalr_commit && jalr_rd_q.change) || f_modesw)) &&
                       ((chk_q == $past(chk_q)) ||
                        $past((i_jalr_commit && jalr_rd_q.change) || chk_pend_q)));
       // The check operands are pending exactly in the cycle after a trap,
@@ -375,7 +440,32 @@ module rvy_pcc #(
         `RVY_PCC_LEMMA (chk_q.ok == (pcc_q.ctag && riscv_pkg::ypcc_chk(addr_q, pcc_q).ok));
         p_chk_is_pcc_decode : `RVY_PCC_LEMMA (chk_q == riscv_pkg::ypcc_chk(addr_q, pcc_q));
       end
+`ifdef FROST_RVY_HYBRID
+      // YMODESW keeps the address and the derived fields and, for an
+      // unsealed PCC that passes integrity and grants X, sets P to the mode
+      // named; a sealed or malformed PCC loses its tag (setCapMode). Nothing
+      // else changes.
+      if ($past(f_modesw && !i_trap_install)) begin
+        p_modesw_sets_mode :
+        `RVY_PCC_LEMMA ((addr_q == $past(addr_q)) && (pcc_q.drv == $past(pcc_q.drv)) &&
+                        (pcc_q.ctag == $past(pcc_q.ctag && !pcc_q.meta[riscv_pkg::YMetaCT] &&
+                                             !pcc_q.drv.malformed)) &&
+                        ((pcc_q.meta ^ $past(pcc_q.meta)) ==
+                         ($past(!pcc_q.meta[riscv_pkg::YMetaCT] && !pcc_q.drv.malformed &&
+                                pcc_q.meta[riscv_pkg::YMetaX] &&
+                                (pcc_q.meta[riscv_pkg::YMetaP] != i_modesw_int)) ?
+                              (riscv_pkg::YMetaW'(1) << riscv_pkg::YMetaP) : '0)));
+      end
+      // The mode is the PCC's (P with X on metadata that passes integrity,
+      // the Sail's getCapMode) while the Y enable is set, and integer
+      // otherwise, a cycle later.
+      p_int_mode_is_effective_mode :
+      `RVY_PCC_LEMMA (o_int_mode == $past(!i_y_enabled || (!pcc_q.drv.malformed &&
+                                                           pcc_q.meta[riscv_pkg::YMetaX] &&
+                                                           pcc_q.meta[riscv_pkg::YMetaP])));
+`else
       p_capability_mode : `RVY_PCC_LEMMA (!o_int_mode);
+`endif
     end
   end
 
@@ -406,6 +496,13 @@ module rvy_pcc #(
       // A trap's check operands settle in the cycle after its install, and
       // differ from those of the PCC before it.
       c_trap_chk_settles : cover (f_trap_q2 && !chk_pend_q && (chk_q != f_chk_prev_q));
+`ifdef FROST_RVY_HYBRID
+      // Both mode switches, each changing the mode, with a fetchable PCC.
+      c_modesw_to_int : cover ($past(f_modesw && !o_int_mode && i_modesw_int, 2) && o_int_mode &&
+                               chk_q.ok);
+      c_modesw_to_cap : cover ($past(f_modesw && o_int_mode && !i_modesw_int, 2) && !o_int_mode &&
+                               chk_q.ok);
+`endif
     end
   end
 `undef RVY_PCC_LEMMA

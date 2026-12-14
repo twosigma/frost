@@ -65,6 +65,18 @@ RISCV_FLAGS  = -march=$(FROST_PURECAP_MARCH) -mabi=$(FROST_PURECAP_MABI) $(FROST
 # link.ld -> link_purecap.ld, beside the integer script of the same app.
 LINKER_SCRIPT := $(basename $(LINKER_SCRIPT))_purecap.ld
 
+# FROST_PURECAP_HYBRID=1 builds the program for the Zyhybrid design
+# (FROST_RVY_HYBRID=1), which resets in integer pointer mode: the start-up
+# code enters capability pointer mode first (crt0_purecap.S). Bare-metal
+# programs only.
+FROST_PURECAP_HYBRID ?= 0
+ifeq ($(FROST_PURECAP_HYBRID),1)
+FROST_PURECAP_MARCH := $(FROST_PURECAP_MARCH)_zyhybrid
+RISCV_FLAGS += -DFROST_PURECAP_HYBRID
+else ifneq ($(FROST_PURECAP_HYBRID),0)
+$(error FROST_PURECAP_HYBRID must be 0 or 1)
+endif
+
 # FROST_PURECAP_APP=1 builds the program as an application for U-Boot's "go"
 # instead: linked for DDR at U-Boot's load address, entered in S-mode, and
 # returning to U-Boot. sw.bin is the image to load at 0x84000000.
@@ -76,6 +88,9 @@ RISCV_FLAGS += -DFROST_PURECAP_APP
 GENERATE_IMEM_INIT := 0
 else ifneq ($(FROST_PURECAP_APP),0)
 $(error FROST_PURECAP_APP must be 0 or 1)
+endif
+ifeq ($(FROST_PURECAP_APP)$(FROST_PURECAP_HYBRID),11)
+$(error FROST_PURECAP_HYBRID=1 supports bare-metal programs only, not FROST_PURECAP_APP=1)
 endif
 # Every purecap script includes the shared sections, so the ELF (sw.elf,
 # named by common.mk after this file is read) depends on them too. The first

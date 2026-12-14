@@ -39,7 +39,9 @@ functions mirror those in riscv_pkg, including ``imem_make_sideband`` and
 An RVY build decodes 16-bit instructions in RV64Y capability mode
 (riscv-cheri, "Zca"), so its images differ: ``--rvy`` selects them here, and
 a simulation bench that imports this module gets the mode of its build from
-the ``FROST_RVY`` define in ``FROST_VERILATOR_EXTRA_ARGS`` (``CAP_MODE``).
+the ``FROST_RVY`` define in ``FROST_VERILATOR_EXTRA_ARGS`` (``CAP_MODE``). A
+Zyhybrid build (the ``FROST_RVY_HYBRID`` define: ``HYBRID``) also keeps its mode
+switch, YMODESW, from pairing.
 """
 
 from __future__ import annotations
@@ -67,6 +69,7 @@ def _verilog_define(name: str) -> str | None:
 # The compressed decode mode of the build (riscv_pkg::RVY): RV64Y capability
 # mode when FROST_RVY is defined and not 0, RV64C otherwise.
 CAP_MODE = _verilog_define("FROST_RVY") not in (None, "0")
+HYBRID = CAP_MODE and _verilog_define("FROST_RVY_HYBRID") not in (None, "0")
 # riscv_pkg::RvyCAddiZeroIllegal: in capability mode C.ADDI rd, 0 with
 # rd != x0 is illegal unless FROST_RVY_C_ADDI_ZERO_NOP is defined.
 C_ADDI_ZERO_ILLEGAL = _verilog_define("FROST_RVY_C_ADDI_ZERO_NOP") is None
@@ -190,17 +193,20 @@ def native_serialize(parcel: int, cap_mode: bool | None = None) -> bool:
     """Return whether a native instruction's first parcel prevents pairing.
 
     In an RVY build (the default is ``CAP_MODE``) the capability atomics
-    LR.Y, SC.Y and AMOSWAP.Y (OPC_RVY_A, funct3 011) are AMOs too.
+    LR.Y, SC.Y and AMOSWAP.Y (OPC_RVY_A, funct3 011) are AMOs too. In a
+    Zyhybrid build (``HYBRID``) so is YMODESW, which decodes as FENCE.I: the
+    parcel shows funct3 000 and rd x0.
     """
     opcode = parcel & 0x7F
     funct3 = (parcel >> 12) & 7
-    rvy_atomic = (CAP_MODE if cap_mode is None else cap_mode) and (
-        opcode == OPC_RVY_A and funct3 == 0b011
+    rvy_serialize = (CAP_MODE if cap_mode is None else cap_mode) and (
+        opcode == OPC_RVY_A
+        and (funct3 == 0b011 or (HYBRID and funct3 == 0 and (parcel >> 7) & 31 == 0))
     )
     return (
         opcode in {OPC_MISC_MEM, OPC_AMO}
         or (opcode == OPC_CSR and funct3 != 4)
-        or rvy_atomic
+        or rvy_serialize
     )
 
 

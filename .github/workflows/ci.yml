@@ -3624,6 +3624,13 @@ jobs:
               (rvy or coh_home_line64 or ycap or read_cap_capture or cache_tag_merge or bram_window_tags or axi_master_tags or lq_parked_fault or mem_auth_boundary)
               and (coherence_ or cache_tag_merge or bram_window_tags or axi_master_tags or mmu_rvy or lq_parked_fault or mem_auth_boundary or sq_forwarding_unit_rvy or rvy_tag_table_pma)
               and not test_rvy_cap_mutation
+          - shard: RVY Zyhybrid
+            memory_index: 81
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 115
+            pytest_filter: >-
+              rvy and hybrid
           - shard: RVY capability core
             memory_index: 80
             workers: 1

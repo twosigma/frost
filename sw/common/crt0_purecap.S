@@ -26,6 +26,11 @@
 // tp, callee-saved registers and stvec, runs on its own stack, passes argc
 // and argv to main, and returns main's value to U-Boot.
 //
+// With FROST_PURECAP_HYBRID the design is the Zyhybrid one, which resets in
+// integer pointer mode with Y disabled below M: the program first enters
+// capability pointer mode and enables Y for S and U, as the hybridcap
+// directed programs do (rvy_test.h, RVY_HYBRID_ENTRY).
+//
 // Order: derive the root from PCC; continue under the root without write
 // permission, the capability function pointers are made from; a stack
 // capability bounded to the stack region without execute permission; copy
@@ -39,6 +44,12 @@
     .type   _start, @function
 
 _start:
+#ifdef FROST_PURECAP_HYBRID
+    ymodeswy
+    li      t0, 1 << 9              // menvcfg.Y and senvcfg.Y
+    csrs    0x30a, t0               // menvcfg
+    csrs    0x10a, t0               // senvcfg
+#endif
 #ifdef FROST_PURECAP_APP
     // Keep the caller's context on the caller's stack. Slot 0 is its stvec.
     yaddi   sp, sp, -272

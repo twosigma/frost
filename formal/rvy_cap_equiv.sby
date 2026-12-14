@@ -1,5 +1,6 @@
 [tasks]
 perm
+perm_hybrid
 setb
 subset
 ldst
@@ -35,6 +36,9 @@ smtbmc boolector
 # and each _eLO_HI task the capabilities passing it with an exponent in that
 # range.
 perm: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=0 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
+# perm_hybrid is perm with Zyhybrid (FROST_RVY_HYBRID=1): the P bit in YPERMC,
+# and YMODER and YMODEW.
+perm_hybrid: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -GGROUP=0 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
 setb: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=1 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
 subset: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=2 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
 ldst: read_slang --top rvy_cap_equiv --single-unit -DFORMAL -DFROST_RVY=1 -GGROUP=5 riscv_pkg.sv rvy_cap_reference.sv rvy_cap_equiv.sv
@@ -62,6 +66,7 @@ prep -top rvy_cap_equiv -flatten
 # RVY: each task's assert and cover counts after its script.
 ldst: select -assert-count 7 t:$check r:FLAVOR=assert %i
 perm: select -assert-count 7 t:$check r:FLAVOR=assert %i
+perm_hybrid: select -assert-count 9 t:$check r:FLAVOR=assert %i
 rep_inc_e0_6: select -assert-count 14 t:$check r:FLAVOR=assert %i
 rep_inc_e14_20: select -assert-count 14 t:$check r:FLAVOR=assert %i
 rep_inc_e21_27: select -assert-count 14 t:$check r:FLAVOR=assert %i

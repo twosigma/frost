@@ -108,6 +108,7 @@ def compile_app(
     simulation_memory: dict[str, int] | None = None,
     opensbi_vector: bool = False,
     purecap: bool = False,
+    hybrid: bool = False,
 ) -> bool:
     """Compile an application for simulation.
 
@@ -123,6 +124,9 @@ def compile_app(
         opensbi_vector: Build the smoke payload and DT for the simulator's misa.V.
         purecap: Build RVY purecap code with the RVY LLVM (FROST_PURECAP=1)
             instead of the default integer build.
+        hybrid: With ``purecap``, build for the Zyhybrid design
+            (FROST_PURECAP_HYBRID=1): the start-up code enters capability
+            pointer mode first.
 
     Returns:
         Whether compilation succeeded.
@@ -172,6 +176,8 @@ def compile_app(
         # The image is still converted by GNU objcopy (purecap.mk); use the
         # integer toolchain's.
         env.setdefault("FROST_PURECAP_OBJCOPY", f"{env['RISCV_PREFIX']}objcopy")
+        if hybrid:
+            env["FROST_PURECAP_HYBRID"] = "1"
 
     if app_name in APP_SIM_SETTINGS:
         for key, value in APP_SIM_SETTINGS[app_name].items():

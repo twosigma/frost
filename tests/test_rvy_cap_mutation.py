@@ -257,7 +257,7 @@ def test_csr_caps_proof_rejects_mutation(
         (
             CSR_FILE,
             "(XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit) |\n"
-            "      (XLEN'(riscv_pkg::RVY) << riscv_pkg::EnvcfgYBit);",
+            "      (XLEN'(senvcfg_y) << riscv_pkg::EnvcfgYBit);",
             "(XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit);",
             "p_rvy_envcfg_y",
         ),

@@ -258,6 +258,10 @@ def _clear_inputs(dut: Any) -> None:
     dut.i_cbo_inval_flush.value = 0
     dut.i_wrs_nto_illegal.value = 0
     dut.i_priv_is_u.value = 0
+    if RVY_HYBRID:
+        # Capability Pointer Mode with the Y enable set: the purecap decode.
+        dut.i_rvy_int_mode.value = 0
+        dut.i_rvy_y_enabled.value = 1
 
 
 async def _setup_test(dut: Any) -> None:
@@ -2101,9 +2105,16 @@ if RVY:
         )
     )
 
-    # Encodings of the opcode that must not decode. YMODESW (funct7 0101011
-    # with rd = x0) is not decoded by either build yet, and YMODEW's funct7
-    # with rd = x0 is reserved.
+    # Zyhybrid's mode switches (the assembler's encodings with +zyhybrid):
+    # the hybrid build decodes them as FENCE.I (cpu_ooo installs the mode at
+    # their commit).
+    _RVY_MODESW = (
+        ("ymodeswy", 0x5600007B),
+        ("ymodeswi", 0x5610007B),
+    )
+
+    # Encodings of the opcode that must not decode. YMODEW's funct7 with
+    # rd = x0 is YMODESW's, whose other fields are fixed.
     _RVY_ILLEGAL = (
         *(
             ()
@@ -2111,12 +2122,12 @@ if RVY:
             else (
                 ("ymodew (Zyhybrid)", _rvy_r(0b0101011)),
                 ("ymoder (Zyhybrid)", _rvy_r(0b1111010, rs2=6)),
+                *_RVY_MODESW,
             )
         ),
-        ("ymodesw.y (Zyhybrid)", _rvy_r(0b0101011, rs2=0, rs1=0, rd=0)),
-        ("ymodesw.i (Zyhybrid)", _rvy_r(0b0101011, rs2=1, rs1=0, rd=0)),
         ("ymodew to x0", _rvy_r(0b0101011, rd=0)),
         ("ymodesw with rs2 = 2", _rvy_r(0b0101011, rs2=2, rs1=0, rd=0)),
+        ("ymodesw with rs1 != 0", _rvy_r(0b0101011, rs2=0, rs1=1, rd=0)),
         ("yunsealt (Zyseal)", _rvy_r(0b0011111)),
         ("ybndsrdw (Zybndsrdw)", _rvy_r(0b0110011)),
         ("yseale with rs1 != 0", _rvy_r(0b0010111, rs1=11)),
@@ -2139,8 +2150,13 @@ if RVY:
         ("amoswap.y a0, a2, (x0)", 0x08C0357B),
     )
 
-    async def _decode(dut: Any, word: int, *, slot2: bool) -> dict[str, int | bool]:
+    async def _decode(
+        dut: Any, word: int, *, slot2: bool, int_mode: int = 0, y_enabled: int = 1
+    ) -> dict[str, int | bool]:
         _clear_inputs(dut)
+        if RVY_HYBRID:
+            dut.i_rvy_int_mode.value = int_mode
+            dut.i_rvy_y_enabled.value = y_enabled
         _drive_pd_packet(
             dut, {"program_counter": BASE_PC, "instruction": word}, slot2=slot2
         )
@@ -2183,6 +2199,78 @@ if RVY:
             assert packet["uses_int_rs1"] is False, name
             assert packet["uses_int_rs2"] is False, name
             assert packet["rs_type"] == RS_INT, name
+
+    if RVY_HYBRID:
+
+        @cocotb.test()
+        async def test_rvy_hybrid_modesw_decodes_as_fence_i(dut: Any) -> None:
+            """YMODESW is a FENCE.I: no operands, no result, a full flush."""
+            await _setup_test(dut)
+            for int_mode in (0, 1):
+                for index, (name, word) in enumerate(_RVY_MODESW):
+                    packet = await _decode(
+                        dut, word, slot2=bool(index & 1), int_mode=int_mode
+                    )
+                    where = f"{name} int_mode={int_mode}"
+                    assert packet["is_illegal_instruction"] is False, where
+                    assert packet["instruction_operation"] == _INSTR_OPS["FENCE_I"], (
+                        where
+                    )
+                    assert packet["is_fence_i"] is True, where
+                    assert packet["is_fence"] is False, where
+                    assert packet["rs_type"] == RS_MEM, where
+                    assert packet["has_int_dest"] is False, where
+                    assert packet["uses_int_rs1"] is False, where
+                    assert packet["uses_int_rs2"] is False, where
+
+        # With the Y enable clear the opcode is custom-3 again and the CSRs
+        # RVY adds do not exist: mtidc (0x37F), stidc (0x17F), utidc (0x07F),
+        # drootcsel (0x7BD) and drootc (0x7BE) by csrrs a0, csr, x0.
+        _RVY_ADDED_CSRS = (0x37F, 0x17F, 0x07F, 0x7BD, 0x7BE)
+
+        @cocotb.test()
+        async def test_rvy_hybrid_y_disabled_decode(dut: Any) -> None:
+            """The Y enable gates the opcode and the RVY CSRs, not mscratch."""
+            await _setup_test(dut)
+            words = [w for _, w, *_ in _RVY_ASSEMBLED] + [w for _, w in _RVY_MODESW]
+            for y_enabled in (1, 0):
+                mode = {"int_mode": 1 - y_enabled, "y_enabled": y_enabled}
+                for index, word in enumerate(words):
+                    packet = await _decode(dut, word, slot2=bool(index & 1), **mode)
+                    assert packet["is_illegal_instruction"] is (y_enabled == 0), hex(
+                        word
+                    )
+                for index, csr in enumerate(_RVY_ADDED_CSRS + (0x340,)):
+                    word = (csr << 20) | (0b010 << 12) | (10 << 7) | 0b1110011
+                    packet = await _decode(dut, word, slot2=bool(index & 1), **mode)
+                    illegal = y_enabled == 0 and csr != 0x340
+                    assert packet["is_illegal_instruction"] is illegal, hex(csr)
+
+        # Loads, stores and atomics with base x0, legal in Integer Pointer
+        # Mode only: lw a0, 0(x0); sw a0, 0(x0); ly a0, 0(x0); sy a0, 0(x0);
+        # amoswap.w a0, a2, (x0); cbo.zero (x0).
+        _BASE_X0 = (
+            0x00002503,
+            0x00A02023,
+            0x0000157B,
+            0x00A0207B,
+            0x08C0252F,
+            0x0040200F,
+        )
+
+        @cocotb.test()
+        async def test_rvy_hybrid_base_x0_by_mode(dut: Any) -> None:
+            """rs1 = x0 memory forms are reserved in Capability Pointer Mode only."""
+            await _setup_test(dut)
+            for int_mode in (0, 1):
+                for index, word in enumerate(_BASE_X0):
+                    packet = await _decode(
+                        dut, word, slot2=bool(index & 1), int_mode=int_mode
+                    )
+                    assert packet["is_illegal_instruction"] is (int_mode == 0), (
+                        hex(word),
+                        int_mode,
+                    )
 
     @cocotb.test()
     async def test_rvy_capability_load_and_store_decode(dut: Any) -> None:

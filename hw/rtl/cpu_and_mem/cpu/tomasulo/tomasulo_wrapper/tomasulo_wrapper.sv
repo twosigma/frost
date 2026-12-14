@@ -309,6 +309,10 @@ module tomasulo_wrapper #(
     input logic [1:0] i_rvy_tidc_blocked = '0,
     // RVY: the bits above XLEN of a JAL or JALR link (reorder_buffer).
     input logic [riscv_pkg::YValW-1:riscv_pkg::XLEN] i_rvy_link_hi = '0,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode, where ddc authorises data accesses.
+    input logic i_rvy_int_mode = 1'b0,
+`endif
     input logic i_sret_illegal,
     input logic i_sfence_illegal,
     input logic i_wfi_illegal,
@@ -5776,11 +5780,24 @@ module tomasulo_wrapper #(
   // fault; an LY's result takes the authority's load rules and an SY stores
   // the tag the authority allows.
   if (riscv_pkg::RVY) begin : gen_rvy_mem_auth
-    // The authorising capability. The RVY build is always in capability pointer
-    // mode, where it is the base register; this is the one place a build
-    // with integer pointer mode selects ddc instead.
+    // The authorising capability. In Capability Pointer Mode it is the base
+    // register; this is the one place a build with Integer Pointer Mode
+    // selects ddc instead (the Sail's get_cheri_mode_cap_addr), with the
+    // base register's address, which the check takes relative to.
     riscv_pkg::yval_t mem_authority_cap;
+`ifdef FROST_RVY_HYBRID
+    // Software cannot yet write ddc, so it holds its reset value, the
+    // Infinite capability (the Sail's root_cap).
+    always_comb begin
+      mem_authority_cap = riscv_pkg::yval_t'(o_mem_rs_issue.src1_value);
+      if (i_rvy_int_mode) begin
+        mem_authority_cap = riscv_pkg::YRootVal;
+        mem_authority_cap.addr = o_mem_rs_issue.src1_value[riscv_pkg::XLEN-1:0];
+      end
+    end
+`else
     assign mem_authority_cap = riscv_pkg::yval_t'(o_mem_rs_issue.src1_value);
+`endif
     logic mem_access_needs_read, mem_access_needs_write, mem_rs_issue_is_cbo;
     // LQ residents read: loads, LR and the AMOs. SQ residents and the AMOs
     // write.

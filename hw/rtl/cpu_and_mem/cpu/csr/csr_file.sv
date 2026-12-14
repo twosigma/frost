@@ -277,6 +277,11 @@ module csr_file #(
     output logic [riscv_pkg::YPccW-1:0] o_rvy_mepc_cap,
     output logic [riscv_pkg::YPccW-1:0] o_rvy_sepc_cap,
     output logic [riscv_pkg::YPccW-1:0] o_rvy_dpc_cap,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: the effective Y enable of the current privilege (always set
+    // in M-mode and Debug Mode).
+    output logic o_rvy_y_enabled,
+`endif
 
     // Entry enables from the trap unit, at most one set, built for timing.
     // They equal i_trap_taken && !i_trap_to_d with !i_trap_to_s (M-side save)
@@ -820,6 +825,9 @@ module csr_file #(
   logic [1:0] menvcfg_cbie, senvcfg_cbie;
   logic menvcfg_pbmte;
   logic [1:0] senvcfg_pmm;
+  // The Y bits: read-only one with RVY alone; with Zyhybrid (Smyhybrid and
+  // Ssyhybrid) writable, reset to zero (gen_rvy_hybrid_envcfg_y).
+  logic menvcfg_y, senvcfg_y;
   logic [XLEN-1:0] menvcfg, senvcfg;  // Readback views of the stored fields
   assign menvcfg = (XLEN'(menvcfg_stce) << riscv_pkg::MenvcfgStceBit) |
       (XLEN'(menvcfg_pbmte) << riscv_pkg::MenvcfgPbmteBit) |
@@ -827,13 +835,13 @@ module csr_file #(
       (XLEN'(menvcfg_cbcfe) << riscv_pkg::EnvcfgCbcfeBit) |
       (XLEN'(menvcfg_cbie) << riscv_pkg::EnvcfgCbieLsb) |
       (XLEN'(menvcfg_fiom) << riscv_pkg::EnvcfgFiomBit) |
-      (XLEN'(riscv_pkg::RVY) << riscv_pkg::EnvcfgYBit);
+      (XLEN'(menvcfg_y) << riscv_pkg::EnvcfgYBit);
   assign senvcfg = (XLEN'(senvcfg_pmm) << riscv_pkg::EnvcfgPmmLsb) |
       (XLEN'(senvcfg_cbze) << riscv_pkg::EnvcfgCbzeBit) |
       (XLEN'(senvcfg_cbcfe) << riscv_pkg::EnvcfgCbcfeBit) |
       (XLEN'(senvcfg_cbie) << riscv_pkg::EnvcfgCbieLsb) |
       (XLEN'(senvcfg_fiom) << riscv_pkg::EnvcfgFiomBit) |
-      (XLEN'(riscv_pkg::RVY) << riscv_pkg::EnvcfgYBit);
+      (XLEN'(senvcfg_y) << riscv_pkg::EnvcfgYBit);
   // CBIE WARL: the reserved 10 stores 00; with CBO_INVAL_AS_FLUSH, 11 stores
   // 01, so the field never selects an invalidate.
   function automatic logic [1:0] cbie_warl(input logic [1:0] written);
@@ -1289,6 +1297,37 @@ module csr_file #(
   assign satp_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, satp);
   assign menvcfg_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, menvcfg);
   assign senvcfg_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, senvcfg);
+
+  // Zyhybrid: menvcfg.Y and senvcfg.Y are stored and reset to zero, and
+  // the effective Y enable follows from them (riscv-priv-integration.adoc,
+  // "Y Enable"): M-mode and Debug Mode always, S-mode with menvcfg.Y, U-mode
+  // with both. A write never changes the enable of the privilege it runs
+  // at: menvcfg is written in M-mode and senvcfg in S-mode or above, and
+  // neither bit gates its own writer's privilege. So the enable changes only
+  // with the privilege or Debug Mode, at a trap, an xRET or a Debug Mode
+  // transition, each of which flushes.
+  if (riscv_pkg::RVYHybrid) begin : gen_rvy_hybrid_envcfg_y
+    logic menvcfg_y_q, senvcfg_y_q;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) begin
+        menvcfg_y_q <= 1'b0;
+        senvcfg_y_q <= 1'b0;
+      end else if (storage_csr_write && (i_csr_address == riscv_pkg::CsrMenvcfg)) begin
+        menvcfg_y_q <= menvcfg_new_value[riscv_pkg::EnvcfgYBit];
+      end else if (storage_csr_write && (i_csr_address == riscv_pkg::CsrSenvcfg)) begin
+        senvcfg_y_q <= senvcfg_new_value[riscv_pkg::EnvcfgYBit];
+      end
+    end
+    assign menvcfg_y = menvcfg_y_q;
+    assign senvcfg_y = senvcfg_y_q;
+`ifdef FROST_RVY_HYBRID
+    assign o_rvy_y_enabled = debug_mode_q || (priv_q == riscv_pkg::PrivM) ||
+        (gate_priv_is_s && menvcfg_y_q) || (gate_priv_is_u && menvcfg_y_q && senvcfg_y_q);
+`endif
+  end else begin : gen_rvy_envcfg_y
+    assign menvcfg_y = riscv_pkg::RVY;
+    assign senvcfg_y = riscv_pkg::RVY;
+  end
   assign stimecmp_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, stimecmp);
   assign mperfsel_new_value = zicsr_rmw(csr_rmw_keep, csr_rmw_set, perf_counter_select);
   // mperfctl reads 0, so its base is 0.
@@ -3664,9 +3703,11 @@ module csr_file #(
       // RVY (formal/csr_file_rvy.sby): menvcfg.Y and senvcfg.Y are read-only
       // one, and there is no pointer masking, so senvcfg.PMM is read-only
       // zero and the data path's mode stays off.
-      if (riscv_pkg::RVY) begin
+      if (riscv_pkg::RVY && !riscv_pkg::RVYHybrid) begin
         p_rvy_envcfg_y :
         assert (menvcfg[riscv_pkg::EnvcfgYBit] && senvcfg[riscv_pkg::EnvcfgYBit]);
+      end
+      if (riscv_pkg::RVY) begin
         p_rvy_pmm_zero :
         assert ((senvcfg[riscv_pkg::EnvcfgPmmLsb+:2] == riscv_pkg::EnvcfgPmmOff) &&
                 (o_mmu_pm_mode == riscv_pkg::EnvcfgPmmOff));

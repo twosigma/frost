@@ -84,8 +84,10 @@ NO_ASR_META = ROOT_META & ~(1 << 49)
 MALFORMED_META = ROOT_META | (1 << 53)
 # The PCC a purecap program runs main under: the root without write permission,
 # the capability its function pointers are made from (crt0_purecap.S).
-# W is metadata bit 46, and SL (bit 52) needs it.
-PROGRAM_PCC_META = ROOT_META & ~((1 << 46) | (1 << 52))
+# W is metadata bit 46, and SL (bit 52) needs it. In the hybrid build the
+# start-up code enters capability pointer mode first, so P (bit 44) is clear;
+# it is clear in the root of the purecap build too.
+PROGRAM_PCC_META = ROOT_META & ~((1 << 46) | (1 << 52) | (1 << 44))
 ADDR_A = 0x0000_0000_8000_1230
 ADDR_B = 0x0000_0012_3456_7898
 S0, S1 = DebugModule.S0, DebugModule.S1

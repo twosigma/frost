@@ -694,6 +694,12 @@ module cpu_ooo #(
   riscv_pkg::ypcc_t rvy_save_pcc;
   logic [XLEN-1:0] rvy_save_pcc_addr;
   logic rvy_int_mode;
+`ifdef FROST_RVY_HYBRID
+  // Zyhybrid: the effective Y enable (csr_file) and its registered copy for
+  // ID, and the registered commit of a YMODESW with the mode it names.
+  logic csr_rvy_y_enabled, id_rvy_y_enabled_q;
+  logic rvy_modesw_commit, rvy_modesw_int;
+`endif
   logic [riscv_pkg::YPccW-1:0] rvy_mtvec_cap, rvy_stvec_cap, rvy_mepc_cap, rvy_sepc_cap;
   logic [riscv_pkg::YPccW-1:0] rvy_dpc_cap;
   // RVY: pd_stage's registered PCC fetch-check verdict per slot, for ID, and
@@ -1570,6 +1576,15 @@ module cpu_ooo #(
     if (rst_self) id_priv_is_u_q <= 1'b0;
     else id_priv_is_u_q <= csr_priv_is_u;
   end
+`ifdef FROST_RVY_HYBRID
+  // Zyhybrid: the Y enable changes only with the privilege or Debug Mode
+  // (csr_file), registered like the privilege. rvy_pcc registers the pointer
+  // mode from the same enable, so ID sees both change in the same cycle.
+  always_ff @(posedge i_clk) begin
+    if (i_rst) id_rvy_y_enabled_q <= 1'b1;
+    else id_rvy_y_enabled_q <= csr_rvy_y_enabled;
+  end
+`endif
 
   id_stage #(
       .XLEN  (XLEN),
@@ -1589,6 +1604,10 @@ module cpu_ooo #(
       .i_cbo_zero_illegal(id_cbo_zero_illegal_q),
       .i_wrs_nto_illegal(id_wrs_nto_illegal_q),
       .i_priv_is_u(id_priv_is_u_q),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_int_mode),
+      .i_rvy_y_enabled(id_rvy_y_enabled_q),
+`endif
       .i_cbo_cf_illegal(id_cbo_cf_illegal_q),
       .i_cbo_inval_illegal(id_cbo_inval_illegal_q || id_cbo_inval_asr_q),
       .i_cbo_inval_flush(id_cbo_inval_flush_q),
@@ -3290,6 +3309,9 @@ module cpu_ooo #(
       .i_rvy_asr_denied(riscv_pkg::RVY && !rvy_arch_pcc.meta[riscv_pkg::YMetaAsr]),
       .i_rvy_tidc_blocked(csr_rvy_tidc_blocked),
       .i_rvy_link_hi(rvy_link_hi),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_int_mode),
+`endif
       .i_sret_illegal(csr_sret_illegal),
       .i_sfence_illegal(csr_sfence_illegal),
       .i_wfi_illegal(csr_wfi_illegal),
@@ -3842,9 +3864,11 @@ module cpu_ooo #(
       .i_vec_restart_forbidden(dispatch_vec_restart_forbidden),
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
-      // RVY: the copy is an integer without a tag, which authorises nothing, so
-      // its LD must take the copy and not the source.
-      .i_copy_ld(dispatch_copy_ld && !riscv_pkg::RVY),
+      // RVY: in capability mode the copy is an integer without a tag, which
+      // authorises nothing, so its LD must take the copy and not the source.
+      // In integer pointer mode ddc authorises the LD at the same address. Both
+      // instructions dispatch in the mode that the LD is issued in.
+      .i_copy_ld(dispatch_copy_ld && (!riscv_pkg::RVY || rvy_int_mode)),
       .i_clk,
       .i_rst_n(~rst_leaf[RstLeafDispatch]),
 
@@ -4053,6 +4077,9 @@ module cpu_ooo #(
       .i_checkpoint_owner_tag(checkpoint_owner_tag),
       .i_rvy_pcc(rvy_arch_pcc),
       .i_rvy_pcc_addr(rvy_pcc_addr),
+`ifdef FROST_RVY_HYBRID
+      .i_rvy_int_mode(rvy_int_mode),
+`endif
       .o_branch_update(branch_update),
       .o_branch_update_early(branch_update_early),
       .o_rvy_jalr_wr(rvy_jalr_wr),
@@ -5818,6 +5845,11 @@ module cpu_ooo #(
         .i_mepc_cap(riscv_pkg::ypcc_t'(rvy_mepc_cap)),
         .i_sepc_cap(riscv_pkg::ypcc_t'(rvy_sepc_cap)),
         .i_dpc_cap(riscv_pkg::ypcc_t'(rvy_dpc_cap)),
+`ifdef FROST_RVY_HYBRID
+        .i_modesw_commit(rvy_modesw_commit),
+        .i_modesw_int(rvy_modesw_int),
+        .i_y_enabled(csr_rvy_y_enabled),
+`endif
         .o_pcc(rvy_arch_pcc),
         .o_pcc_addr(rvy_pcc_addr),
         .o_chk(rvy_pcc_chk),
@@ -5826,6 +5858,20 @@ module cpu_ooo #(
         .o_int_mode(rvy_int_mode)
     );
     assign rvy_link_hi = rvy_int_mode ? '0 : riscv_pkg::ylink_hi(rvy_arch_pcc);
+`ifdef FROST_RVY_HYBRID
+    // A committing YMODESW: decoded as FENCE.I, it retires alone at the
+    // head, so the head's instruction bits in its retirement cycle are its
+    // own; registered, they meet its registered commit. Its full flush
+    // (fence_i_flush) comes in the same cycle, so the commit bus's qualified
+    // valid is low then: is_fence_i alone marks the registered commit of a
+    // FENCE.I-class instruction (tomasulo_wrapper checks it against
+    // fence_i_flush).
+    logic [31:0] rvy_commit_insn_q;
+    always_ff @(posedge i_clk) rvy_commit_insn_q <= rob_trap_insn;
+    assign rvy_modesw_commit = rob_commit.is_fence_i &&
+        riscv_pkg::rvy_insn_is_ymodesw(rvy_commit_insn_q);
+    assign rvy_modesw_int = rvy_commit_insn_q[20];
+`endif
 
 `ifndef SYNTHESIS
     // The PCC changes only at a commit that discards every younger
@@ -5833,6 +5879,36 @@ module cpu_ooo #(
     // full_flush_side_effect_kill) or a JALR's commit-time recovery
     // (mispredict_recovery_pending flushes everything after the head). The
     // pointer mode, a function of the PCC, therefore changes only there too.
+`ifdef FROST_RVY_HYBRID
+    // With Zyhybrid a YMODESW's commit (a FENCE.I's full flush) also installs
+    // the PCC, and the pointer mode, registered, changes in the cycle after
+    // the PCC or the Y enable, which changes only at a trap or xRET.
+    riscv_pkg::ypcc_t rvy_pcc_prev_q;
+    logic rvy_pcc_flushing_q, rvy_pcc_flushing_q2, rvy_int_mode_prev_q;
+    always_ff @(posedge i_clk) begin
+      rvy_pcc_prev_q <= rvy_arch_pcc;
+      rvy_int_mode_prev_q <= rvy_int_mode;
+      rvy_pcc_flushing_q <= trap_taken || xret_taken ||
+          (mispredict_recovery_pending && rob_commit.valid && rob_commit.is_jalr) ||
+          rvy_modesw_commit;
+      rvy_pcc_flushing_q2 <= rvy_pcc_flushing_q;
+      if (reset_seen_q && !i_rst && !$past(i_rst)) begin
+        p_rvy_pcc_changes_at_flush :
+        assert ((rvy_arch_pcc == rvy_pcc_prev_q) || rvy_pcc_flushing_q);
+        p_rvy_int_mode_changes_at_flush :
+        assert ((rvy_int_mode == rvy_int_mode_prev_q) || rvy_pcc_flushing_q2);
+        // A YMODESW's registered commit carries its FENCE.I flush.
+        if (rvy_modesw_commit) p_rvy_modesw_flushes : assert (fence_i_flush);
+        // Dispatch never admits these behind a branch (branch_pair_block), so
+        // the fetch predecode must not offer them there, a YMODESW included:
+        // the bundle would wait for good.
+        p_rvy_branch_partner_can_pair :
+        assert (!(from_id_to_ex.is_branch_or_jump && from_id_to_ex_2.is_real &&
+                  (from_id_to_ex_2.is_branch_or_jump || from_id_to_ex_2.is_csr_instruction ||
+                   from_id_to_ex_2.is_fence || from_id_to_ex_2.is_fence_i ||
+                   from_id_to_ex_2.is_amo_instruction || from_id_to_ex_2.is_mret ||
+                   from_id_to_ex_2.is_wfi)));
+`else
     riscv_pkg::ypcc_t rvy_pcc_prev_q;
     logic rvy_pcc_flushing_q, rvy_int_mode_prev_q;
     always_ff @(posedge i_clk) begin
@@ -5845,6 +5921,7 @@ module cpu_ooo #(
         assert ((rvy_arch_pcc == rvy_pcc_prev_q) || rvy_pcc_flushing_q);
         p_rvy_int_mode_changes_at_flush :
         assert ((rvy_int_mode == rvy_int_mode_prev_q) || rvy_pcc_flushing_q);
+`endif
         // The commit-time recovery belongs to the registered commit, and the
         // side RAM entry rvy_pcc read a cycle earlier at head_tag is its own.
         p_rvy_recovery_is_commit :
@@ -5935,6 +6012,9 @@ module cpu_ooo #(
       .o_rvy_mepc_cap(rvy_mepc_cap),
       .o_rvy_sepc_cap(rvy_sepc_cap),
       .o_rvy_dpc_cap(rvy_dpc_cap),
+`ifdef FROST_RVY_HYBRID
+      .o_rvy_y_enabled(csr_rvy_y_enabled),
+`endif
       .i_mret_taken(mret_taken),
       .i_sret_taken(sret_taken),
       .o_mstatus(csr_mstatus),
@@ -6084,6 +6164,21 @@ module cpu_ooo #(
         p_cbo_inval_asr_gate_change_flushes_decode : assert (flush_all || jalr_install_q);
     end
   end
+`ifdef FROST_RVY_HYBRID
+  // Zyhybrid: ID's pointer mode and Y enable change only under a full flush
+  // or in the cycle after a JALR or YMODESW installs the PCC, whose commit
+  // flushes the front end.
+  logic rvy_mode_install_q = 1'b0;
+  always_ff @(posedge i_clk) begin
+    rvy_mode_install_q <= !i_rst && ((mispredict_recovery_pending && rob_commit.valid &&
+                                      rob_commit.is_jalr) || rvy_modesw_commit);
+    if (reset_seen_q && fs_off_checks_armed && !i_rst &&
+        (((!csr_rvy_y_enabled ||
+           riscv_pkg::ymoder(rvy_arch_pcc.meta, rvy_arch_pcc.drv.malformed)) != rvy_int_mode) ||
+         (csr_rvy_y_enabled != id_rvy_y_enabled_q)))
+      p_rvy_mode_gate_change_flushes_decode : assert (flush_all || rvy_mode_install_q);
+  end
+`endif
 `endif
 
   // ===========================================================================

@@ -57,6 +57,11 @@ module branch_resolution #(
     // RVY: the PCC and an address its bounds decode at.
     input riscv_pkg::ypcc_t i_rvy_pcc = riscv_pkg::YPccRoot,
     input logic [XLEN-1:0] i_rvy_pcc_addr = '0,
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Integer Pointer Mode, where a JALR keeps the PCC and sets
+    // only its address.
+    input logic i_rvy_int_mode = 1'b0,
+`endif
 
     output riscv_pkg::reorder_buffer_branch_update_t            o_branch_update,
     // The update early_misprediction_recovery acts on. With RVY a JALR that
@@ -251,12 +256,46 @@ module branch_resolution #(
   // not a misprediction in the update early recovery takes: early recovery
   // serves only JALRs that leave the PCC as it is. Conditional branches never
   // change the PCC.
+  // With Zyhybrid, a JALR in Integer Pointer Mode is the base one: the PCC
+  // keeps its metadata and takes the target as its address, losing its tag
+  // if that is not representable (setCapAddrChecked in the Sail's tick_pc).
+  // Its target capability is the PCC at an address its bounds decode at, and
+  // the same test, on the PCC's metadata and tag with rs1's address, decides
+  // whether it may change; a false change costs a redirect at commit, where
+  // rvy_pcc decides the tag from that address.
   logic branch_resolved_correct;
   if (riscv_pkg::RVY) begin : gen_rvy_jalr
     logic rvy_jalr_wr, rvy_pcc_change;
     riscv_pkg::yval_t rvy_jalr_cap;
     riscv_pkg::yval_t cs1;
     logic [XLEN-1:0] jalr_imm, sum;
+`ifdef FROST_RVY_HYBRID
+    assign jalr_imm = XLEN'(signed'(rs_issue_int.jalr_imm));
+    assign rvy_jalr_wr = is_branch_update_issue && rs_issue_int.is_jalr;
+    riscv_pkg::yval_t rs1_val, pcc_val;
+    assign rs1_val = riscv_pkg::yval_t'(riscv_pkg::YValW'(rs_issue_int.src1_value));
+    assign pcc_val = {
+      i_rvy_pcc.drv ^ riscv_pkg::YDrvZero, i_rvy_pcc.ctag, i_rvy_pcc.meta, i_rvy_pcc_addr
+    };
+    always_comb begin
+      cs1 = rs1_val;
+      if (i_rvy_int_mode) begin
+        cs1 = pcc_val;
+        cs1.addr = rs1_val.addr;
+      end
+    end
+    assign sum = cs1.addr + jalr_imm;
+    assign rvy_pcc_change = rvy_jalr_wr &&
+        !riscv_pkg::yjalr_pcc_same(cs1, jalr_imm, sum, i_rvy_pcc, i_rvy_pcc_addr);
+    always_comb begin
+      if (i_rvy_int_mode) begin
+        rvy_jalr_cap = pcc_val;
+      end else begin
+        rvy_jalr_cap = cs1;
+        rvy_jalr_cap.meta = riscv_pkg::yjalr_meta(cs1.meta, cs1.addr[0], jalr_imm == '0);
+      end
+    end
+`else
     assign cs1 = riscv_pkg::yval_t'(riscv_pkg::YValW'(rs_issue_int.src1_value));
     assign jalr_imm = XLEN'(signed'(rs_issue_int.jalr_imm));
     assign sum = cs1.addr + jalr_imm;
@@ -267,6 +306,7 @@ module branch_resolution #(
       rvy_jalr_cap = cs1;
       rvy_jalr_cap.meta = riscv_pkg::yjalr_meta(cs1.meta, cs1.addr[0], jalr_imm == '0);
     end
+`endif
 
     riscv_pkg::reorder_buffer_branch_update_t branch_update_rob, branch_update_early;
     always_comb begin

@@ -3808,13 +3808,13 @@ FORMAL_TARGETS = [
         "Direct instruction operand classes match operation decoding and fault "
         "overrides, without and with the vector floating-point decode, and with "
         "the RVY capability operations",
-        tasks=("bmc", "vector_bmc", "rvy_bmc"),
+        tasks=("bmc", "vector_bmc", "rvy_bmc", "rvy_hybrid_bmc"),
     ),
     FormalTarget(
         "rvy_bounds_equiv.sby",
         "RVY capability value, derived fields and bounds decode equal the "
         "specification's decode and integrity check for every capability",
-        tasks=("bmc",),
+        tasks=("bmc", "hybrid_bmc"),
     ),
     FormalTarget(
         "rvy_sail_ref.sby",
@@ -3839,6 +3839,7 @@ FORMAL_TARGETS = [
         "Representable Range checks equal the specification for every input",
         tasks=(
             "perm",
+            "perm_hybrid",
             "setb",
             "subset",
             "ldst",
@@ -3911,15 +3912,17 @@ FORMAL_TARGETS = [
         "RVY PCC: it changes only at a trap, xRET, Debug Mode or committing capability "
         "JALR install, each install writes what the Sail writes, the head's JALR side "
         "RAM entry is the last written for its tag, and the PCC stays well formed with "
-        "matching fetch-check operands in Capability Pointer Mode",
-        tasks=("bmc", "cover"),
+        "matching fetch-check operands in Capability Pointer Mode; with Zyhybrid a "
+        "committing YMODESW sets P alone and the mode follows the PCC and Y enable",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
     ),
     FormalTarget(
         "csr_file_rvy.sby",
         "CSR state transitions with RVY: the csr_file properties on the RVY build, "
         "the read-only Y bits of menvcfg and senvcfg, senvcfg.PMM read-only zero, "
-        "and scalar reads of the CSRs that are not capabilities",
-        tasks=("bmc", "cover"),
+        "and scalar reads of the CSRs that are not capabilities; with Zyhybrid, "
+        "the stored Y bits",
+        tasks=("bmc", "cover", "hybrid_bmc", "hybrid_cover"),
     ),
     FormalTarget(
         "debug_module_rvy.sby",
@@ -10901,6 +10904,12 @@ SBY_TASKS = [
     ),
     ("rvy_bmc", "Bounded model checking of the build with FROST_RVY=1"),
     (
+        "rvy_hybrid_bmc",
+        "Bounded model checking of the build with FROST_RVY=1 and FROST_RVY_HYBRID=1",
+    ),
+    ("hybrid_bmc", "Bounded model checking of the Zyhybrid build (FROST_RVY_HYBRID=1)"),
+    ("hybrid_cover", "Search for reachable cover scenarios in the Zyhybrid build"),
+    (
         "rvy_nop_bmc",
         "Bounded model checking of the FROST_RVY=1 build with C.ADDI rd, 0 a no-op",
     ),
@@ -10950,6 +10959,10 @@ SBY_TASKS = [
     ),
     ("rel_cover", "RVY: reach issue-form accesses carried across the bounds' window"),
     ("perm", "RVY permission bit field and permission reduction equal the reference"),
+    (
+        "perm_hybrid",
+        "RVY permissions, YMODER and YMODEW equal the reference in the Zyhybrid build",
+    ),
     (
         "setb",
         "RVY bounds encode, alignment mask and immediate length equal the reference",
@@ -12172,6 +12185,7 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
     "p10": "prove",
     "p11": "prove",
     "perm": "bmc",
+    "perm_hybrid": "bmc",
     "rep_inc_e0_6": "bmc",
     "rep_inc_e14_20": "bmc",
     "rep_inc_e21_27": "bmc",
