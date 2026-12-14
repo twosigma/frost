@@ -606,6 +606,7 @@ def test_current_workflow_script_discovery() -> None:
         "scripts/frost.py",
         "tests/ci_formal.py",
         "tests/ci_parallel.py",
+        "tests/ci_qemu_boot.py",
         "tests/ci_required.py",
         "tests/ci_reuse.py",
         "tests/ci_sim_models.py",
