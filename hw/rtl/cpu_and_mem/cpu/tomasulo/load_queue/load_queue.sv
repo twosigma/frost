@@ -6245,7 +6245,9 @@ module load_queue #(
   if (PREISSUE_CANDIDATES) begin : gen_formal_preissue_contract
     always_comb begin
       if (i_rst_n && i_pre_issue_needs_lq) begin
+`ifdef LQ_IDENTITY_WITNESS
         a_preissue_candidate_tag :
+`endif
         assume (i_pre_issue_rob_tag ==
             i_pre_issue_rob_tags[i_pre_issue_sel*ReorderBufferTagWidth +: ReorderBufferTagWidth]);
         // MEM_RS and DMMU S1->S2 advance a tag out of pre-issue when it

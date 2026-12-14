@@ -1173,7 +1173,7 @@
   "lq_capture_pins:capture_pins_prove": ["design 0 read 2: read -sv -DSYNTHESIS load_queue.sv"],
   "lq_capture_pins:capture_pins_xilinx_prove": ["design 0 read 3: read -sv -DSYNTHESIS -DFROST_XILINX_PRIMS load_queue.sv"],
   "lq_holders:cover": ["design 0 read 3: read -formal -sv -DCOHERENT_LQ_REG_SECTOR_PROOF coherent_lq_address_store.sv", "design 0 read 4: read -formal -sv -DF_LQ_PREMATCH_ONLY -DCOHERENT_LQ_LOCAL_PROOF -DF_LQ_CUT_CONTRACT -DCOHERENT_LQ_PROBE_PROOF -DF_LQ_RESPONSE_FINAL_PROOF -DCOHERENT_LQ_REG_SECTOR_PROOF -DLQ_HOLDER_WITNESS load_queue.sv"],
-  "lq_identity:bmc": [],
+  "lq_identity:bmc": ["design 0 read 11: read -formal -sv -DLQ_IDENTITY_WITNESS load_queue.sv"],
   "lq_l0_cache:bmc": [],
   "lq_l0_cache:bmc_256": [],
   "lq_l0_cache:bmc_256_defer": [],

@@ -21,7 +21,7 @@ read -sv lq_issue_selector.sv
 read -sv coherent_lq_issue_selector.sv
 read -sv coherent_lq_candidate_select.sv
 read -formal -sv coherent_lq_address_store.sv
-read -formal -sv load_queue.sv
+read -formal -sv -D LQ_IDENTITY_WITNESS load_queue.sv
 chparam -set MEM_RESPONSE_ERRORS 1 -set CACHE_NORMAL_MEMORY 1 -set CACHE_UNCACHED_DATA 0 -set REGISTERED_SECTOR_MATCH 1 -set VECTOR 1 -set PROBE_LAUNCH 1 -set ENABLE_SQ_FORWARD_FAST_PATH 1 -set PREISSUE_CANDIDATES 1 -set PREISSUE_SEL_WIDTH 3 load_queue
 hierarchy -top load_queue
 script free_undefined.ys
