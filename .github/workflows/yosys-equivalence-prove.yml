@@ -66,7 +66,7 @@ jobs:
             --memory 14000000000 --memory-swap 14000000000 --cpus 4 \
             --volume "${{ github.workspace }}:/workspace" --workdir /workspace \
             frost-dev:latest python3 tests/yosys_slang_equiv.py shard \
-              --directory tests/sim_build/frontend-equivalence --shard "$SHARD"
+              --directory tests/sim_build/frontend-equivalence --shard "$SHARD" --expected-view "${{ inputs.view }}"
       - name: Upload proof evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2
