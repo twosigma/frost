@@ -17,8 +17,8 @@
 /*
  * Machine-timer/MRET deadlock stress: frequent timer interrupts preempt an
  * M-mode loop, and the handler returns with MRET. Re-arming at
- * mtime + 512..575 sweeps timer phase across the loop and MRET. A deadlock
- * stops progress and the harness times out before <<PASS>>.
+ * mtime + 512..575 sweeps timer phase across the loop and MRET. Require
+ * delivery in the first and last quarters and check the loop result.
  */
 
 #include <stdint.h>
@@ -42,9 +42,17 @@ static void uart_hex(uint32_t v)
         uart_putc(hex[(v >> i) & 0xF]);
 }
 
-volatile uint32_t g_irq;  /* timer-interrupt count (also drives the phase sweep) */
-volatile uint32_t g_loop; /* loop progress marker */
+volatile uint32_t g_irq;           /* timer-interrupt count (also drives the phase sweep) */
+volatile uint32_t g_loop;          /* loop progress marker */
+volatile uint32_t g_first, g_last; /* first nonzero and latest interrupted iteration */
 static volatile uint32_t buf[64];
+
+__attribute__((used, noreturn)) static void bad_trap(void)
+{
+    uart_puts("unexpected trap or MRET fall-through\r\n<<FAIL>>\r\n");
+    for (;;) {
+    }
+}
 
 /*
  * Re-arm for 512 + (g_irq & 0x3f) cycles, increment g_irq, and MRET. Trap entry
@@ -59,6 +67,9 @@ __attribute__((naked, aligned(4))) static void mtimer_handler(void)
                      "sd   t0, 0(sp)\n"
                      "sd   t1, 8(sp)\n"
                      "sd   t2, 16(sp)\n"
+                     "csrr t0, mcause\n"
+                     "li   t1, 0x8000000000000007\n" /* RV64 machine timer interrupt */
+                     "bne  t0, t1, bad_trap\n"
                      /* PC-relative la reaches DDR; RV64 lui sign-extends
                       * addresses in the 0x8xxx_xxxx range. */
                      "la   t0, g_irq\n"
@@ -72,11 +83,19 @@ __attribute__((naked, aligned(4))) static void mtimer_handler(void)
                      "add  t1, t1, t2\n"
                      "li   t0, 0x40000018\n" /* MTIMECMP_LO (HI stays 0, set in main) */
                      "sw   t1, 0(t0)\n"
+                     /* Ignore a tick before the loop has made progress. */
+                     "lw   t1, g_loop\n"
+                     "lw   t2, g_first\n"
+                     "bnez t2, 1f\n"
+                     "sw   t1, g_first, t0\n"
+                     "1: sw t1, g_last, t0\n"
                      "ld   t0, 0(sp)\n"
                      "ld   t1, 8(sp)\n"
                      "ld   t2, 16(sp)\n"
                      "addi sp, sp, 32\n"
-                     "mret\n");
+                     "timer_mret:\n"
+                     "mret\n"
+                     "j    bad_trap\n");
 }
 
 int main(void)
@@ -94,6 +113,9 @@ int main(void)
 
     /* Mix memory and ALU operations so interrupts see varied pipeline state. */
     uint32_t acc = 0;
+    /* Labels let the simulator count the two retiring stores per iteration
+     * even when the compiler unrolls this loop. */
+    __asm__ volatile("timer_loop_begin:" ::: "memory");
     for (uint32_t i = 0; i < 20000u; i++) {
         g_loop = i;
         uint32_t k = i & 63u;
@@ -101,15 +123,24 @@ int main(void)
         acc ^= (acc << 1) | (acc >> 3);
         buf[k] = acc + i;
     }
+    __asm__ volatile("timer_loop_end:" ::: "memory");
 
     disable_timer_interrupt();
-    uart_puts("survived: loop=");
-    uart_hex(g_loop);
+    uint32_t loop = g_loop, irqs = g_irq, first = g_first, last = g_last;
+    uart_puts("MTI loop=");
+    uart_hex(loop);
     uart_puts(" irqs=");
-    uart_hex(g_irq);
+    uart_hex(irqs);
+    uart_puts(" first=");
+    uart_hex(first);
+    uart_puts(" last=");
+    uart_hex(last);
     uart_puts(" acc=");
     uart_hex(acc);
-    uart_puts("\r\n<<PASS>>\r\n");
+    /* Offline reference with buf[k] = k and all arithmetic modulo 2^32. */
+    int ok = irqs >= 2 && first > 0 && first < 5000 && last >= 15000 && last < 20000 &&
+             loop == 19999 && acc == 0x16f3eb0au;
+    uart_puts(ok ? "\r\n<<PASS>>\r\n" : "\r\n<<FAIL>>\r\n");
     for (;;) {
     }
     return 0;
