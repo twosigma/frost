@@ -20,7 +20,6 @@ values, and W data often comes late, so B and R must route by port and W
 must follow the AW grants.
 """
 
-import random
 from typing import Any
 
 import cocotb
@@ -38,6 +37,7 @@ from cocotb_tests.axi.axi_models import (
     apply_write,
     beat_addresses,
     beat_lanes,
+    model_rng,
 )
 
 PORTS = 3
@@ -50,7 +50,7 @@ class _Bench:
 
     def __init__(self, dut: Any, seed: int, gap_bias: float, ready_bias: float) -> None:
         self.dut = dut
-        self.rng = random.Random(seed)
+        self.rng = model_rng(seed)
         self.bus = len(dut.o_dn_wdata) // 8
         self.max_size = self.bus.bit_length() - 1
         self.ids = 1 << len(dut.i_up0_awid)
@@ -143,6 +143,14 @@ class _Bench:
                     f"port {port} byte {word + lane:#x}: got {got:#x} want {want:#x}"
                 )
 
+    async def drain(self) -> None:
+        """Watch both sides for late duplicates after the final response."""
+        for _ in range(6):
+            await RisingEdge(self.dut.i_clk)
+            assert self.slave.idle(), "mux left slave traffic pending"
+            assert not any(master.busy() for master in self.masters)
+            self.check_clean()
+
     def check_clean(self) -> None:
         """Fail on any protocol violation the models saw."""
         for port, master in enumerate(self.masters):
@@ -203,8 +211,9 @@ async def _traffic(bench: _Bench, rounds: int, per_port: int) -> None:
 
 
 @cocotb.test()
-async def test_slave_w_before_aw(dut: Any) -> None:
-    """The slave completes writes whose data is presented before the address."""
+@cocotb.parametrize(early_w=[False, True])
+async def test_slave_w_before_aw(dut: Any, early_w: bool) -> None:
+    """Present W before AW, both stalled and fully accepted ahead of AW."""
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     dut.i_rst.value = 1
     # Connect the models directly through harness inputs, with the mux in
@@ -219,16 +228,17 @@ async def test_slave_w_before_aw(dut: Any) -> None:
         "i_up0_",
         bus,
         mem,
-        random.Random(14),
+        model_rng(14),
         ready_bias=1.0,
     )
+    slave.early_w = early_w
     master = AxiMaster(
         dut,
         dut.i_clk,
         "i_up0_",
         "i_dn_",
         bus,
-        random.Random(15),
+        model_rng(15),
         ready_bias=1.0,
         gap_bias=0.0,
     )
@@ -238,12 +248,16 @@ async def test_slave_w_before_aw(dut: Any) -> None:
         beats = [(0x12345678 + n, (1 << bus) - 1) for n in range(length + 1)]
         txn = master.write(length, addr, length, size, INCR, beats)
         delayed_aw = master._aw_queue.popleft()
-        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
         await RisingEdge(dut.i_clk)
         assert int(dut.i_up0_wvalid.value)
+        await RisingEdge(dut.i_clk)
+        if not early_w:
+            assert int(dut.i_up0_wvalid.value)
         assert not int(dut.i_up0_awvalid.value)
         for _ in range(8):
             await RisingEdge(dut.i_clk)
+        assert len(slave._w_fifo) == (length + 1 if early_w else 0)
         master._aw_queue.append(delayed_aw)
         await _wait(dut, [txn], limit=100)
         assert txn.resp == OKAY
@@ -259,7 +273,7 @@ async def test_three_masters(dut: Any) -> None:
     """Concurrent bursts from three ports land and return to the right port."""
     bench = await _start(dut, seed=11)
     await _traffic(bench, rounds=3, per_port=20)
-    bench.check_clean()
+    await bench.drain()
 
 
 @cocotb.test()
@@ -267,7 +281,7 @@ async def test_late_write_data(dut: Any) -> None:
     """W data that trails its AW never takes the W channel out of AW order."""
     bench = await _start(dut, seed=12, gap_bias=0.8, ready_bias=0.5)
     await _traffic(bench, rounds=2, per_port=15)
-    bench.check_clean()
+    await bench.drain()
 
 
 @cocotb.test()
@@ -345,6 +359,7 @@ async def test_reset_mid_traffic(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 1
+    bench.check_clean()
     for master in bench.masters:
         master._task.cancel()
     bench.slave._task.cancel()
@@ -354,4 +369,4 @@ async def test_reset_mid_traffic(dut: Any) -> None:
     dut.i_rst.value = 0
     fresh = _Bench(dut, 14, 0.3, 0.8)
     await _traffic(fresh, rounds=1, per_port=10)
-    fresh.check_clean()
+    await fresh.drain()

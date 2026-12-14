@@ -305,6 +305,14 @@ The Zicbom programs and cluster benches run the following cases.
 | `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
 | `coherence_cbo_mgmt_misses`, `coherence_cbo_mgmt_equal_lines`, `coherence_cbo_mgmt_links` | The same data and ordering checks with three miss endpoints, 32-byte home lines or registered links. |
 
+The Svpbmt and `cbo_zero_pages` benches check the marked physical block and
+its contents against the program's store patterns and freelist addresses.
+The watch observes the hart's CMO request and completion or the L2 victim
+selection on the CPU clock. On the DDR clock it pairs AW and W in either
+order, checks every byte and strobe and requires a successful B by ID for
+each dirty home line before CMO completion and the fenced window close.
+A 64-byte block can require two separate 32-byte write-backs.
+
 The `coherence_endpoints`, `coherence_endpoints_single`, and
 `coherence_endpoints_wide` unit benches exercise channel layout, delayed grants,
 identity reuse, independent probe queues, keyed PutAck cancellation, errors,
@@ -330,8 +338,15 @@ that rule through programming writes, bank swaps and overlay boundaries.
 `coherence_dma_ingress` and `coherence_dma_ingress_8` issue all four or eight credits before G and check reordered
 G/C/U, full identities, streaming hints and reset at response presentation. The
 `coherent_axi_ingress` benches connect the AXI bridge to that ingress with
-independent home peers. They hold four results behind C, reorder line replies,
-and check AXI burst order, byte masks, allocation hints, errors and reset on both bus widths.
+independent home peers. They hold four results behind C, fill four or eight
+credits with U blocked, and present another request. The peers check stalled
+line, D and C offers, all 20 main TIDs, read responses from G+2 and outstanding
+responses due at U+1. Both standalone and connected bridge benches predict
+segments, byte effects, allocation hints and AXI response eligibility from the
+accepted AXI transfers. They stall R with every read ID occupied, track IDs
+through each segment's last R transfer, and watch for duplicates after drain.
+`FROST_DDR_MODEL_SEED` varies these peer schedules and the Python AXI memory's
+reset and mux traffic reproducibly. Leaving it unset keeps the per-test seeds.
 
 `coherence_home_array` and its BRAM and packed-tag variants check concurrent
 tag decisions, explicit row reads and masked updates, including the banked
@@ -3269,7 +3284,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `COCOTB_RANDOM_SEED` | Random seed (set by `--random-seed`) |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |
-| `FROST_DDR_MODEL_SEED` | Draws the DDR model's latency (1 to 160 cycles), latency jitter, and out-of-order completion for whole-SoC simulations from this string, and prints the draw. A setting the target pins, in its registry entry, in `FROST_VERILATOR_EXTRA_ARGS`, or with `DDR_MODEL_LATENCY`, keeps its value |
+| `FROST_DDR_MODEL_SEED` | Draws the DDR model's latency (1 to 160 cycles), latency jitter, and out-of-order completion for whole-SoC simulations from this string, and prints the draw. The Python coherent peers and DMA reset and mux benches mix this string with their per-test random seeds. A setting the target pins, in its registry entry, in `FROST_VERILATOR_EXTRA_ARGS`, or with `DDR_MODEL_LATENCY`, keeps its value |
 | `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
 | `FROST_COVERAGE=1` | Build with line and branch coverage and the cover points (see [Coverage](#coverage)) |
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` disables toggle coverage, `1` collects the default set, and `control` selects control signals |
@@ -3359,6 +3374,12 @@ entirely between edges. Both check the bridge and ingress reset edges, reuse the
 write IDs after release, and check the copied byte and the returned credits.
 The independent-clock bench also interrupts a live read or write with a
 DDR-only pulse between clock edges and checks reset in both domains.
+
+`platform_ext_ddr_reset` and `platform_ext_ddr_reset_link` distinguish a
+stalled external DMA fill AR from an accepted DDR read with the old data
+queued. A conflicting streaming write forces a dirty victim. Separate pulses
+interrupt AW alone, W alone and a paired DDR write waiting for B. The tests
+reuse the external DMA IDs and check fresh data, with zero or one link stage.
 
 `ddr_dma_reset` and `ddr_dma_reset_link` interrupt a coherent read or write
 when its completion is due, or a fresh DMA request when the bridge offers it.

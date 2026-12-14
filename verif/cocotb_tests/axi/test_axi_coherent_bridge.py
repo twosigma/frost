@@ -22,7 +22,6 @@ memory the writes leave. Error bursts must send no line request and answer
 their code on B or on every R beat.
 """
 
-import random
 from typing import Any
 
 import cocotb
@@ -45,6 +44,7 @@ from cocotb_tests.axi.axi_models import (
     beat_addresses,
     beat_lanes,
     burst_is_legal,
+    model_rng,
 )
 
 REGION_BASE = 0x8000_0000
@@ -60,7 +60,7 @@ class _Bench:
         self, dut: Any, seed: int, ingress_ready: float, master_ready: float
     ) -> None:
         self.dut = dut
-        self.rng = random.Random(seed)
+        self.rng = model_rng(seed)
         self.bus = len(dut.i_axi_wdata) // 8
         self.max_size = self.bus.bit_length() - 1
         self.ids = 1 << len(dut.i_axi_awid)
@@ -167,17 +167,26 @@ class _Bench:
         A coherent home retires a read after both its response and its
         Release, which can follow the read's last beat.
         """
-        records = getattr(self.ingress, "pending", None)
+        quiet = 0
         for _ in range(limit):
-            if not records:
-                break
             await RisingEdge(self.dut.i_clk)
-        assert not records, f"{len(records)} home records did not retire"
+            if self.ingress.idle() and not self.master.busy():
+                quiet += 1
+                if quiet == 6:
+                    break
+            else:
+                quiet = 0
+        assert quiet == 6, (
+            f"bridge did not drain: master busy={self.master.busy()}, "
+            f"ingress={self.ingress.outstanding}, owned={list(self.ingress.bridge.owned)}, "
+            f"held={self.ingress.bridge.held}"
+        )
         assert not self.master.violations, self.master.violations[:5]
         assert not self.ingress.violations, self.ingress.violations[:5]
 
     def check_memory(self) -> None:
-        """Check that the ingress's memory equals the reference at every written byte."""
+        """Require identical written addresses and bytes, including explicit zeros."""
+        assert self.ref.keys() == self.mem.keys(), "missing or extra written bytes"
         for addr, want in self.ref.items():
             got = self.mem.get(addr, 0)
             assert got == want, (
@@ -258,6 +267,7 @@ async def cache_hints_follow_queued_bursts(dut: Any) -> None:
                     value = bench.rng.randrange(1, 256)
                     bench.ref[addr + offset] = value
                     bench.mem[addr + offset] = value
+                    bench.ingress.bridge.memory[addr + offset] = value
                 txn = bench.master.read(
                     index % bench.ids, addr, 3, bench.max_size, INCR, cache=cache
                 )
@@ -414,9 +424,10 @@ async def test_order_under_backpressure(dut: Any) -> None:
     assert [id(txn) for txn in done_reads] == [id(txn) for txn in reads], (
         "R did not return in AR order"
     )
-    # Line writes left in AW and beat order.
+    # The scoreboard checked every line in order, including its strobes and bytes.
     write_lines = [entry for entry in bench.ingress.log if entry[1]]
     assert write_lines, "no line writes"
+    bench.check_memory()
     await bench.check_clean()
 
 
@@ -451,6 +462,7 @@ async def _reset_mid_traffic(dut: Any, reset_cycles: int) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 1
+    assert not bench.master.violations, bench.master.violations
     bench.master._task.cancel()
     for _ in range(reset_cycles):
         await RisingEdge(dut.i_clk)
@@ -483,3 +495,38 @@ async def test_reset_mid_traffic(dut: Any) -> None:
 async def test_single_cycle_reset_mid_traffic(dut: Any) -> None:
     """One reset cycle does the same, with the bridge's outputs live during it."""
     await _reset_mid_traffic(dut, 1)
+
+
+@cocotb.test()
+async def held_reads_own_every_line_id(dut: Any) -> None:
+    """Stall R with all read IDs answered and another accepted AR waiting."""
+    b = await _start(dut, seed=91, master_ready=0.0)
+    bridge = b.ingress.bridge
+    addr = REGION_BASE + 0x500000
+    for offset in range((bridge.ids + 1) * 32):
+        value = (offset * 17 + 1) & 255
+        b.mem[addr + offset] = b.ref[addr + offset] = bridge.memory[addr + offset] = (
+            value
+        )
+    full = b.read(addr, 32 * bridge.ids // b.bus - 1, b.max_size, INCR, rid=0)
+    waiting = b.read(addr + 32 * bridge.ids, 0, b.max_size, INCR, rid=1)
+    for _ in range(500):
+        await RisingEdge(dut.i_clk)
+        if (
+            len(bridge.owned) == bridge.ids
+            and all(s.answered for s in bridge.owned.values())
+            and bridge.reads
+            and int(dut.o_axi_rvalid.value)
+        ):
+            break
+    else:
+        raise AssertionError("did not fill all read IDs with a pending segment")
+    for _ in range(16):
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_axi_rvalid.value) and not int(dut.i_axi_rready.value)
+        assert not int(dut.o_line_req_valid.value)
+    b.master.ready_bias = 1.0
+    await _wait(dut, [full, waiting])
+    b.check_read(full)
+    b.check_read(waiting)
+    await b.check_clean()

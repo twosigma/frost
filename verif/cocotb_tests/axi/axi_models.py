@@ -17,10 +17,12 @@
 Signals are found by name prefix, so one model serves any port naming:
 AxiMaster drives a DUT's AXI4 slave port, AxiSlaveMemory answers a DUT's AXI4
 master port, and LineIngress plays cpu_top's coherent ingress for a DUT's
-line-port master. Every model drives at the falling edge and samples after
-ReadOnly, before the rising edge that completes the cycle's handshakes.
+line-port master. Drivers drive at the falling edge and sample at ReadOnly
+before the next rising edge. A slave with a transport reset samples on the
+rising edge to include pulses that arrive between the edges.
 """
 
+import os
 import random
 from collections import deque
 from dataclasses import dataclass, field
@@ -29,10 +31,18 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Event, FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.axi.bridge_scoreboard import BridgeScoreboard
+
 FIXED, INCR, WRAP = 0, 1, 2
 OKAY, EXOKAY, SLVERR, DECERR = 0, 1, 2, 3
 PAGE_BYTES = 4096
 LINE_BYTES = 32
+
+
+def model_rng(seed: int) -> random.Random:
+    """Keep directed streams distinct while allowing deterministic DDR seed sweeps."""
+    job = os.environ.get("FROST_DDR_MODEL_SEED", "").strip()
+    return random.Random(f"{job}:{seed}" if job else seed)
 
 
 def beat_addresses(addr: int, length: int, size: int, burst: int) -> list[int]:
@@ -235,6 +245,9 @@ class AxiMaster:
             or self._aw_cur
             or self._ar_cur
             or self._w_cur
+            or self._w_beat_next
+            or self._b_held
+            or self._r_held
             or any(self._b_wait.values())
             or any(self._r_wait.values())
         )
@@ -399,8 +412,8 @@ class LineIngress:
 
     Applies a write to `mem` when it accepts it and reads `mem` then, which
     is where the ingress orders requests; answers each accepted request once,
-    after 1 to `max_latency` cycles and in any order, with at most one
-    response per cycle; and answers with the error flag for lines in
+    with a random due time of 1 to `max_latency` cycles, in any order,
+    at most one per cycle (including consecutive cycles), and answers with the error flag for lines in
     `error_lines`. It checks the ingress's preconditions (line alignment,
     the region, a strobe on every write, ids unique among requests in flight)
     and that a presented request is held until accepted. `log` records each
@@ -432,13 +445,36 @@ class LineIngress:
         self.outstanding: dict[int, int] = {}  # id -> line address
         self._due: list[tuple[int, int, int, int]] = []  # (cycle, id, data, error)
         self._after_reset = False
-        self._held: tuple[int, ...] | None = None
-        dut.i_line_req_ready.value = 0
-        dut.i_line_resp_valid.value = 0
-        dut.i_line_resp_id.value = 0
-        dut.i_line_resp_rdata.value = 0
-        dut.i_line_resp_error.value = 0
+        ids = int(os.environ.get("FROST_AXI_LINE_IDS", "4"))
+        assert 1 << len(dut.o_line_req_id) == 2 * ids
+        self.bridge = BridgeScoreboard(
+            len(dut.i_axi_wstrb), ids, region, self.error_lines
+        )
+        if not hasattr(dut, "o_d_valid"):
+            dut.i_line_req_ready.value = 0
+            dut.i_line_resp_valid.value = 0
+            dut.i_line_resp_id.value = 0
+            dut.i_line_resp_rdata.value = 0
+            dut.i_line_resp_error.value = 0
         self._task = cocotb.start_soon(self._run())
+
+    def idle(self) -> bool:
+        """Include both peers' ownership and response queues."""
+        return not self.outstanding and not self._due and self.bridge.idle()
+
+    def _sample_bridge(self) -> bool:
+        """Ignore the reset edge itself and require quiet immediately afterwards."""
+        reset = bool(self._dut.i_rst.value)
+        if self._after_reset:
+            assert not int(self._dut.o_line_req_valid.value), "line request after reset"
+        self._after_reset = reset
+        if reset:
+            self.bridge.reset()
+            self._due.clear()
+            self.outstanding.clear()
+        else:
+            self.bridge.sample(self._dut)
+        return not reset
 
     def read_line(self, addr: int) -> int:
         """Return the 32-byte line at addr from the model's memory."""
@@ -456,7 +492,6 @@ class LineIngress:
                 entry = self.rng.choice(due)
                 self._due.remove(entry)
                 _, rid, rdata, rerror = entry
-                self.outstanding.pop(rid, None)
                 dut.i_line_resp_valid.value = 1
                 dut.i_line_resp_id.value = rid
                 dut.i_line_resp_rdata.value = rdata
@@ -464,38 +499,17 @@ class LineIngress:
             else:
                 dut.i_line_resp_valid.value = 0
             await ReadOnly()
-            in_reset = int(dut.i_rst.value)
-            valid = int(dut.o_line_req_valid.value)
-            # A request can stay live until the reset edge, which clears it.
-            if self._after_reset and valid:
-                self.violations.append(f"cycle {self.cycle}: line request after reset")
-            self._after_reset = bool(in_reset)
-            if in_reset:
-                self._held = None
-                self._due.clear()
-                self.outstanding.clear()
+            if not self._sample_bridge():
                 continue
-            if not valid:
-                if self._held is not None:
-                    self.violations.append(
-                        f"cycle {self.cycle}: line request withdrawn"
-                    )
-                self._held = None
+            if due:
+                del self.outstanding[rid]
+            if not (int(dut.o_line_req_valid.value) and ready):
                 continue
             write = int(dut.o_line_req_write.value)
             addr = int(dut.o_line_req_addr.value)
             rid = int(dut.o_line_req_id.value)
             strb = int(dut.o_line_req_wstrb.value) if write else 0
             wdata = int(dut.o_line_req_wdata.value) if write else 0
-            payload = (write, addr, rid, strb, wdata)
-            if self._held is not None and payload != self._held:
-                self.violations.append(
-                    f"cycle {self.cycle}: line request changed before ready"
-                )
-            if not ready:
-                self._held = payload
-                continue
-            self._held = None
             base, size = self.region
             if addr % LINE_BYTES or not base <= addr < base + size:
                 self.violations.append(
@@ -527,7 +541,9 @@ class AxiSlaveMemory:
 
     `inputs` and `outputs` prefix the DUT's input and output names (for
     example "i_dma_axi_" and "o_dma_axi_"). AW, W and AR take ready with
-    probability `ready_bias`, with W waiting for a queued AW. Writes apply
+    probability `ready_bias`. With `early_w` enabled, W can lead AW and waits
+    in a FIFO. `stall` can block request channels or delay the next R or B
+    offer without withdrawing an already presented response. Writes apply
     to `mem` in AW order once all their beats are in, and reads read `mem`
     when their AR is accepted. B and R come back after 1 to `max_latency`
     cycles; with `reorder`, responses of
@@ -564,6 +580,9 @@ class AxiSlaveMemory:
         self.ready_bias = ready_bias
         self.max_latency = max_latency
         self.reorder = reorder
+        self.stall: set[str] = set()
+        self.early_w = False
+        self._w_fifo: deque[tuple[int, int, int]] = deque()
         self.error_lines: set[int] = set()
         self.violations: list[str] = []
         self.writes: list[
@@ -598,6 +617,19 @@ class AxiSlaveMemory:
         a, b, c, d, e = (int(self._sig(prefix, name).value) for name in names)
         return a, b, c, d, e
 
+    def idle(self) -> bool:
+        """Return whether all halves, responses and held offers have drained."""
+        return not (
+            self._aw
+            or self._w
+            or self._w_fifo
+            or self._r
+            or self._b
+            or self._r_cur
+            or self._b_cur
+            or any(self._held.values())
+        )
+
     def _pick(self, entries: list[Any]) -> Any:
         if self.reorder:
             # Any id may pass another, but each id stays in order (AXI4).
@@ -615,13 +647,22 @@ class AxiSlaveMemory:
             self.cycle += 1
             rng = self.rng
             active = self._reset is None or not int(self._reset.value)
-            awready = active and rng.random() < self.ready_bias
-            wready = active and rng.random() < self.ready_bias and bool(self._aw)
-            arready = active and rng.random() < self.ready_bias
+            awready = (
+                active and rng.random() < self.ready_bias and "aw" not in self.stall
+            )
+            wready = (
+                active
+                and rng.random() < self.ready_bias
+                and "w" not in self.stall
+                and (self.early_w or bool(self._aw))
+            )
+            arready = (
+                active and rng.random() < self.ready_bias and "ar" not in self.stall
+            )
             self._sig(self._in, "awready").value = int(awready)
             self._sig(self._in, "wready").value = int(wready)
             self._sig(self._in, "arready").value = int(arready)
-            if self._b_cur is None:
+            if self._b_cur is None and "b" not in self.stall:
                 entry = self._pick(self._b)
                 if entry is not None:
                     self._b.remove(entry)
@@ -632,7 +673,7 @@ class AxiSlaveMemory:
             if self._b_cur is not None:
                 self._sig(self._in, "bid").value = self._b_cur[0]
                 self._sig(self._in, "bresp").value = self._b_cur[1]
-            if self._r_cur is None:
+            if self._r_cur is None and "r" not in self.stall:
                 entry = self._pick(self._r)
                 if entry is not None:
                     self._r.remove(entry)
@@ -654,6 +695,7 @@ class AxiSlaveMemory:
                 if int(self._reset.value):
                     self._aw.clear()
                     self._w.clear()
+                    self._w_fifo.clear()
                     self._b.clear()
                     self._r.clear()
                     self._r_cur = None
@@ -682,23 +724,23 @@ class AxiSlaveMemory:
                 self._aw.append(aw)
                 self.writes.append(aw)
             if int(self._sig(out, "wvalid").value) and wready:
-                self._w.append(
+                self._w_fifo.append(
                     (
                         int(self._sig(out, "wdata").value),
                         int(self._sig(out, "wstrb").value),
+                        int(self._sig(out, "wlast").value),
                     )
                 )
-                wlast = int(self._sig(out, "wlast").value)
-                if self._aw:
-                    expected = self._aw[0][2] + 1
-                    if bool(wlast) != (len(self._w) == expected):
-                        self.violations.append(
-                            f"cycle {self.cycle}: WLAST on beat {len(self._w)}"
-                        )
-                    if len(self._w) == expected:
-                        self._finish_write(self._aw.popleft())
-                else:
-                    self.violations.append(f"cycle {self.cycle}: W before its AW")
+            while self._aw and self._w_fifo:
+                data, strb, wlast = self._w_fifo.popleft()
+                self._w.append((data, strb))
+                expected = self._aw[0][2] + 1
+                if bool(wlast) != (len(self._w) == expected):
+                    self.violations.append(
+                        f"cycle {self.cycle}: WLAST on beat {len(self._w)}"
+                    )
+                if len(self._w) == expected:
+                    self._finish_write(self._aw.popleft())
             if int(self._sig(out, "arvalid").value) and arready:
                 ar = self._fields(out, ("arid", "araddr", "arlen", "arsize", "arburst"))
                 if not burst_is_legal(ar[1], ar[2], ar[3], ar[4], self.bus_bytes):

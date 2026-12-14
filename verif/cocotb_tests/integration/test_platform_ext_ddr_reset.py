@@ -45,6 +45,7 @@ async def _boot(dut: Any, words: list[int], initial: dict[int, int]) -> AxiSlave
             getattr(dut, f"i_ext_{port}_{pin}").value = Immediate(0)
     image = [(4 * pc, word) for pc, word in enumerate(words)]
     ram = await _start_dma(dut, dut.i_cpu_clk, image=image, reset_ddr=True)
+    ram.early_w = True
     ram.mem.clear()
     ram.mem.update(initial)
     await ClockCycles(dut.i_clk, 8)
@@ -168,11 +169,102 @@ async def _wait_for_ddr_owner(dut: Any, *, write: bool) -> None:
     raise AssertionError("Accepted external DMA request did not reach the DDR master")
 
 
+async def _fill_edge(
+    dut: Any, ram: AxiSlaveMemory, offset: int, old: int, accepted: bool
+) -> None:
+    """Stop after a stalled AR offer or a real AR transfer with its snapshot held."""
+    for _ in range(400):
+        await RisingEdge(dut.i_clk)
+        assert not int(dut.i_ddr_axi_rvalid.value)
+        assert not int(dut.o_ext_dma_rvalid.value) and not int(
+            dut.o_ext_dma_bvalid.value
+        )
+        if not int(dut.o_ddr_axi_arvalid.value):
+            continue
+        rid = int(dut.o_ddr_axi_arid.value)
+        assert int(dut.o_ddr_axi_araddr.value) == offset and rid < 8
+        assert (
+            int(dut.o_ddr_axi_arlen.value) == 0 and int(dut.o_ddr_axi_arsize.value) == 6
+        )
+        ready = bool(dut.i_ddr_axi_arready.value)
+        if accepted and not ready:
+            continue
+        assert ready == accepted
+        await FallingEdge(dut.i_clk)
+        if accepted:
+            assert ram.reads == [(rid, offset, 0, 6, 1)]
+            assert [(ident, beats) for _, ident, beats in ram._r] == [
+                (rid, [(old, 0, 1)])
+            ]
+        else:
+            assert not ram.reads and not ram._r
+        assert ram._r_cur is None
+        dut._log.info(
+            "DDR fill AR offset=%#x ID=%d accepted=%d queued=%s",
+            offset,
+            rid,
+            accepted,
+            ram._r,
+        )
+        return
+    raise AssertionError(f"No DDR AR at {offset:#x}, accepted={accepted}")
+
+
+async def _writeback_edge(dut: Any, ram: AxiSlaveMemory, stage: str) -> None:
+    """Require a genuine dirty victim at DDR, distinguishing the two half-transfers."""
+    aw = w = False
+    wid = None
+    for _ in range(400):
+        await RisingEdge(dut.i_clk)
+        assert not int(dut.i_ddr_axi_bvalid.value)
+        if int(dut.o_ddr_axi_awvalid.value):
+            assert int(dut.o_ddr_axi_awaddr.value) == 64
+            assert (
+                int(dut.o_ddr_axi_awlen.value) == 0
+                and int(dut.o_ddr_axi_awsize.value) == 6
+            )
+            wid = int(dut.o_ddr_axi_awid.value)
+            assert wid in (16, 17)
+            if int(dut.i_ddr_axi_awready.value):
+                assert not aw
+                aw = True
+        if int(dut.o_ddr_axi_wvalid.value):
+            assert int(dut.o_ddr_axi_wdata.value) == 0x55
+            assert int(dut.o_ddr_axi_wstrb.value) == (1 << 64) - 1
+            assert int(dut.o_ddr_axi_wlast.value)
+            if int(dut.i_ddr_axi_wready.value):
+                assert not w
+                w = True
+        if (aw, w) != (stage != "w", stage != "aw"):
+            continue
+        assert wid is not None
+        await FallingEdge(dut.i_clk)
+        assert ram._b_cur is None
+        if stage == "pair":
+            assert [(ident, resp) for _, ident, resp in ram._b] == [(wid, 0)]
+        else:
+            assert not ram._b
+            assert bool(ram._aw) == aw and bool(ram._w_fifo) == w
+        dut._log.info(
+            "DDR victim offset=0x40 ID=%d AW=%d W=%d queued=%s", wid, aw, w, ram._b
+        )
+        return
+    raise AssertionError(f"No DDR victim {stage} edge, AW={aw} W={w}")
+
+
+def _resume(dut: Any, ram: AxiSlaveMemory) -> None:
+    assert ram.idle(), "DDR reset left an old request or response queued"
+    assert not int(dut.o_ext_dma_rvalid.value) and not int(dut.o_ext_dma_bvalid.value)
+    ram.stall.clear()
+
+
 async def _fresh_read(
     dut: Any, dma: PackedExtDmaDriver, ram: AxiSlaveMemory, addr: int, rid: int
 ) -> None:
     data = await dma.read_burst(0, rid, addr, 1)
-    assert data[0] == 0xA5, f"Fresh RID {rid} at {addr:#x} returned {data[0]:#x}"
+    assert data == (0xA5).to_bytes(32, "little"), (
+        f"Fresh RID {rid} at {addr:#x} returned {data[0]:#x}"
+    )
     # A read may return its data before the coherence release reaches the ingress.
     ingress = dut.cpu.cluster_memory.gen_coherent_tier.gen_dma_ingress.ingress
     for _ in range(16):
@@ -187,11 +279,13 @@ async def _fresh_read(
 
 
 @cocotb.test()
-async def test_ext_dma_accepted_read_ddr_reset(dut: Any) -> None:
-    """Reuse a read ID after its accepted DDR request is discarded."""
+@cocotb.parametrize(accepted=[False, True])
+async def test_ext_dma_read_ddr_reset(dut: Any, accepted: bool) -> None:
+    """Reuse RID 2 after a stalled DDR AR or a queued old read is discarded."""
     ram = await _boot(dut, [enc_j(0, 0)], {0: 0x39})
     dma = PackedExtDmaDriver(dut)
     await FallingEdge(dut.i_clk)
+    ram.stall.add("r" if accepted else "ar")
     _offer_read(dma, 2)
     for _ in range(400):
         await RisingEdge(dut.i_clk)
@@ -202,22 +296,46 @@ async def test_ext_dma_accepted_read_ddr_reset(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dma.set_lane("i_ext_dma_arvalid", 0, 0)
     await _wait_for_ddr_owner(dut, write=False)
+    await _fill_edge(dut, ram, 0, 0x39, accepted)
     ram.mem[0] = 0xA5
     _check_edges(await _ddr_pulse(dut))
+    _resume(dut, ram)
     await _fresh_read(dut, dma, ram, DDR_BASE, 2)
 
 
 @cocotb.test()
-async def test_ext_dma_accepted_write_ddr_reset(dut: Any) -> None:
-    """Reuse a write ID and read its data back through the other DMA port."""
+@cocotb.parametrize(stage=["offer", "fill", "aw", "w", "pair"])
+async def test_ext_dma_write_ddr_reset(dut: Any, stage: str) -> None:
+    """Reset during a write miss or its later dirty eviction, then reuse BID 3."""
     ram = await _boot(dut, [enc_j(0, 0)], {64: 0xEE})
     dma = PackedExtDmaDriver(dut)
     addr = DDR_BASE + 64
+    miss = stage in ("offer", "fill")
+    if miss:
+        ram.stall.add("ar" if stage == "offer" else "r")
     dma.set_lane("i_ext_dma_bready", 1, 1)
     await dma.write_burst(
-        1, 3, addr, [(0x55).to_bytes(32, "little")], [0xFF], cache=0, wait_b=False
+        1, 3, addr, [(0x55).to_bytes(32, "little")], [0xFF], cache=0, wait_b=not miss
     )
-    await _wait_for_ddr_owner(dut, write=True)
+    if miss:
+        await _wait_for_ddr_owner(dut, write=True)
+        await _fill_edge(dut, ram, 64, 0xEE, stage == "fill")
+    else:
+        # Streaming misses use way zero. Adding one way span in this
+        # 16 KiB four-way L2 changes the tag but no hashed set bits.
+        ram.stall.add("b")
+        if stage != "pair":
+            ram.stall.add("w" if stage == "aw" else "aw")
+        await dma.write_burst(
+            1,
+            3,
+            addr + 4096,
+            [(0x77).to_bytes(32, "little")],
+            [0xFF],
+            cache=0,
+            wait_b=False,
+        )
+        await _writeback_edge(dut, ram, stage)
     pulse = cocotb.start_soon(_ddr_pulse(dut))
     await ClockCycles(dut.i_clk, 3)
     fresh = cocotb.start_soon(
@@ -226,6 +344,8 @@ async def test_ext_dma_accepted_write_ddr_reset(dut: Any) -> None:
         )
     )
     _check_edges(await pulse)
+    _resume(dut, ram)
+    assert ram.mem[64] == (0x55 if stage == "pair" else 0xEE)
     await fresh
     dut._log.info("Fresh DMA port 1 BID=3 addr=%#x", addr)
     await _fresh_read(dut, dma, ram, addr, 1)
