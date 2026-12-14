@@ -1,4 +1,6 @@
 [tasks]
+# Reproduce the ACK mismatch if the disabled zero-store port is left free.
+fv040_untied_bmc single conf1 f40path f40short f40b untied
 fv040_path1_bmc   single conf1 f40path f40short f40b
 fv040_path1_cover single conf1 f40path f40short f40c
 fv040_path6_bmc   single f40path f40long f40b
@@ -46,6 +48,10 @@ f40stream: select -assert-count 3 c:c_fv040_* t:$check %i r:FLAVOR=cover %i
 f40c: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_fv040_* %d
 f40c: select -assert-min 1 t:$check r:FLAVOR=assert %i
 f40b: select -assert-min 1 t:$check r:FLAVOR=assert %i
+# Match the scalar-only profile of coherence_l1d.sby. The input still
+# participates in the ACK check even with ZERO_LINE disabled.
+~untied: connect -set i_write_zero 1'b0
+~untied: memory_map -keepdc
 opt -keepdc
 f40b: techmap
 opt -fast -keepdc

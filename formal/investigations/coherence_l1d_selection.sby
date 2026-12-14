@@ -53,6 +53,8 @@ hierarchy -top coherence_l1d
 script free_undefined.ys
 select -assert-count 12 *coherence_read_select/t:$check r:FLAVOR=assert %i
 prep -flatten -top coherence_l1d
+# This scalar profile has no zero-line store path. Match the controller input.
+connect -set i_write_zero 1'b0
 select -assert-min 1 t:$check r:FLAVOR=assert %i
 forward: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_forward_wins c:*c_load_retry %u %d
 reuse: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_owner_reuse %d

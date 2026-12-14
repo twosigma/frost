@@ -1649,6 +1649,10 @@ example, from the repository root, run
 ./scripts/frost.py run bash -c 'cd formal && sby -f -d /tmp/restore investigations/core_restore_wfi.sby core_restore_wfi_cover'
 ```
 
+`fv040_untied_bmc` reproduces the store ACK mismatch at step 4 when
+`ZERO_LINE=0` and `i_write_zero` is unconstrained. The scalar tasks follow
+the parent configuration and tie that input low.
+
 Each row lists only tasks outside the runner. Keep the original proofs and
 bounds in place when promoting a companion into its registered target.
 
@@ -1658,7 +1662,7 @@ bounds in place when promoting a companion into its registered target.
 | F038 | [`coherence_grant_timing`](investigations/coherence_grant_timing.sby) | `edges_pair_bmc`, `edges_pair_cover`, `edges_upper_zero_bmc`, `edges_upper_zero_cover`, `edges_arrival_bmc`, `edges_arrival_cover`, `edges_attached_bmc`, `edges_attached_cover`, `edges_snapshot_bmc`, `edges_snapshot_cover`, `edges_pending_bmc`, `edges_pending_cover`, `pending_skew_bmc`, `pending_skew_cover`, `pair_busy_bmc`, `pair_busy_cover`, `gp_clean_bmc`, `gp_clean_cover`, `gp_flush_bmc`, `gp_flush_cover`, `gp_pair_bmc`, `gp_pair_cover`, `gp_zero_bmc`, `gp_zero_cover`, `gp_attached_bmc`, `gp_attached_cover`, `pair_alt_w1_l32_s0_bmc`, `pair_alt_w1_l32_s0_cover`, `pair_alt_w1_l32_s2_bmc`, `pair_alt_w1_l32_s2_cover`, `pair_alt_w1_l64_s0_bmc`, `pair_alt_w1_l64_s0_cover`, `pair_alt_w1_l64_s2_bmc`, `pair_alt_w1_l64_s2_cover`, `pair_alt_w4_l32_s0_bmc`, `pair_alt_w4_l32_s0_cover`, `pair_alt_w4_l32_s2_bmc`, `pair_alt_w4_l32_s2_cover`, `pair_alt_w4_l64_s0_bmc`, `pair_alt_w4_l64_s0_cover`, `pair_alt_w4_l64_s2_bmc`, `pair_alt_w4_l64_s2_cover` |
 | F039 | [`coherence_grant_line_history`](investigations/coherence_grant_line_history.sby) | `line_train_cover`, `line_put_cover`, `line_twin_cover`, `line_scalar_cover`, `line_sc_cover`, `line64_history_bmc`, `line32_train_cover`, `line32_put_cover`, `line32_scalar_cover`, `line32_sc_cover`, `line32_history_bmc` |
 | F039 | [`coherence_grant_stall`](investigations/coherence_grant_stall.sby) | `stall_bmc`, `stall_cover` |
-| F040 | [`coherence_l1d_pressure`](investigations/coherence_l1d_pressure.sby) | `fv040_path1_bmc`, `fv040_path1_cover`, `fv040_path6_bmc`, `fv040_path6_cover`, `fv040_single_bmc`, `fv040_single_cover`, `fv040_stream_bmc`, `fv040_stream_cover` |
+| F040 | [`coherence_l1d_pressure`](investigations/coherence_l1d_pressure.sby) | `fv040_untied_bmc`, `fv040_path1_bmc`, `fv040_path1_cover`, `fv040_path6_bmc`, `fv040_path6_cover`, `fv040_single_bmc`, `fv040_single_cover`, `fv040_stream_bmc`, `fv040_stream_cover` |
 | F041 | [`coherence_store_replay`](investigations/coherence_store_replay.sby) | `fv041_old_bmc`, `fv041_old_cover`, `fv041_old_late_bmc`, `fv041_old_late_cover`, `fv041_same_bmc`, `fv041_same_cover`, `fv041_other_bmc`, `fv041_other_cover` |
 | F043 | [`snapshot_edge`](investigations/snapshot_edge.sby) | `snapshot_edge_bmc`, `snapshot_edge_cover` |
 | F043 | [`snapshot_rhold`](investigations/snapshot_rhold.sby) | `snapshot_rhold_bmc`, `snapshot_rhold_cover` |
