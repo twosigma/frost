@@ -165,7 +165,9 @@ always_ff @(posedge i_clk) begin
   if (f_error_past_valid && !i_rst && !$past(i_rst) && $past(redirect_error)) begin
     p_redirect_owner :
     assert ((slot_valid_q[redirect_line_q[0]] && slot_error_q[redirect_line_q[0]] &&
-        slot_line_q[redirect_line_q[0]] == redirect_line_q) == $past(returning_owned));
+        slot_line_q[redirect_line_q[0]] == redirect_line_q) == $past(
+        returning_owned
+    ));
     c_redirect_self : cover ($past(demand_line == returning));
     c_redirect_away : cover ($past(demand_line != returning && redirect_other != returning));
   end
