@@ -5952,9 +5952,11 @@ module tomasulo_wrapper #(
   // initial reset edge; its combinational identities also hold before reset.
   initial assume (!i_rst_n);
 
+`ifndef WRAPPER_MEMORY_BOUNDARY
   // These checks constrain translation to the inactive bypass path.
   always_comb assume (!i_translation_active);
   always_comb assume (!i_csr_translation_flush_req);
+`endif
   // Ssnpm: any mode csr_file produces, changing only with a full flush. (A
   // senvcfg write changes it with ID held until the write commits, which
   // leaves the back end equally free of younger operations.)
@@ -6417,6 +6419,9 @@ module tomasulo_wrapper #(
     if (o_sq_full && i_rs_dispatch.mem_needs_sq) assume (!mem_rs_dispatch_valid);
   end
 
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  `include "tomasulo_memory_boundary.svh"
+`else
   // No LQ memory response during a flush
   always_comb begin
     assume (!(i_lq_mem_read_valid && (i_flush_en || i_flush_all)));
@@ -6426,6 +6431,7 @@ module tomasulo_wrapper #(
   always_comb begin
     assume (!(i_sq_mem_write_done && i_flush_all));
   end
+`endif
 
   // Dispatch routing mutual exclusion: at most one RS receives valid
   always_comb begin

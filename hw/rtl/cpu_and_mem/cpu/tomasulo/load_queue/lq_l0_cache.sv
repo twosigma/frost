@@ -672,8 +672,19 @@ module lq_l0_cache #(
   always @(posedge i_clk) begin
     if (f_past_valid) assume (i_rst_n);
   end
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  // The LQ supplies all three fill signals and the registered indices.
+  // The interface assertion above remains active without a fill premise.
+  always_ff @(posedge i_clk)
+    if (f_past_valid && i_rst_n) begin
+      // Use an actual store, since the lookup address alone has no valid qualifier.
+      c_l0_tag_alias : cover (i_invalidate_valid && !i_invalidate_block && !i_flush_all &&
+          valid[inv_index] && inv_tag != tag_inv_rd && |inv_tag[2:0] && |tag_inv_rd[2:0]);
+    end
+`else
   // The LQ drives the fill write, less its kill, with the fill's value.
   always_comb assume ((i_fill_write && !i_fill_kill) == i_fill_valid);
+`endif
 
   // -------------------------------------------------------------------------
   // Assertions

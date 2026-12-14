@@ -6,8 +6,10 @@ as simulation. The targets cover the fetch stage, the out-of-order back end
 units, the MMU and caches, clock-domain crossings and distributed-RAM
 structures, the NIC's clock-crossing FIFO, TX stream, DMA front end, and
 interrupt controller, the APLIC, and the IMSIC. Each `.sby` file in this
-directory is one target, registered in `FORMAL_TARGETS` in
-`tests/test_run_formal.py`, and CI runs every task of every target. A CI job
+directory is one target. In `tests/test_run_formal.py`, `FORMAL_TARGETS`
+lists the targets checked in CI and `LOCAL_FORMAL_TARGETS` lists
+[opt-in reachability diagnostics](#local-reachability-diagnostics).
+CI schedules every task of every CI target. A CI job
 skips a task whose inputs are unchanged since a run in which
 it passed ([reuse in CI](../tests/README.md#reusing-formal-and-synthesis-results)).
 Most properties live in the RTL module they check, under
@@ -2653,6 +2655,28 @@ checked-sector tasks and their response-class mutation. The measured
 `Vector head uncached`, `Vector arithmetic reservations` and
 `Vector write ownership` jobs separate those cases from the larger vector
 groups; all cases remain selected exactly once.
+
+## Local reachability diagnostics
+
+Use an explicit target, for example
+`./scripts/frost.py formal --target store_wbuf_responses --task cover`.
+The CLI lists these jobs separately. They share the normal script, define,
+model and solver checks. They are local because some deliberately ask for
+a trace excluded by an interface premise, others can violate a conditional
+deadline, and the larger unconstrained searches have no CI budget.
+A failed cover gives a bound on reachability only if the solver completed
+the search. A positive cover alone does not prove a safety property.
+
+| Target | Scope and reason to run it |
+| --- | --- |
+| `coherence_l1d_arbitration` | Free channels on the original burst. Count arbitration opportunities while another offer is held. Check readiness independently. Cover two distinct pending replies, the first at the age limit, on each of G, U and WA through cycles 156 and 158. |
+| `store_wbuf_responses` | Preserve the scalar next-cycle acknowledgement. Permit an unbounded wait for zero allocation or a serial pass reply, including a pass error. Launch a pass only after idle and empty. Allow two symbolic 128-byte windows. Check response routing and zero retention alongside the original byte properties. |
+| `tomasulo_memory_boundary` | The concrete wrapper with the coherent memory settings, a 512-entry deferred L0, real SQ and buffer, and the LQ's registered indices. The cut line holds through the cut. The LQ supplies both fill terms without the standalone cache assumption. Replies need outstanding owners, including dropped slots. Zero and pass replies can wait. Translation and CSR flush are free. The three cover tasks separate forwarding and drain, L0, and recovery. The BMC keeps all wrapper, buffer and cache assertions. |
+| `coherence_l1d_boundary` | Single-endpoint CPU-side triggers, with the original protocol assumptions. The accepted SC plus simultaneous ordinary store is a negative control, also isolated in `cover_sc_pressure`. LocalCheck, ID reuse, delayed local SC write and checked probe are separate goals. This checks the consumer's scope only. |
+| `coherence_l1d_cut_wait` | A single invalidating probe and a competing read, with both cut latencies free. Check owner and payload retention and keep the original bounded probe-age assertion. Cover release after exceeding both partner deadlines. |
+| `coherent_hart_cache_publication` | Production caches with both DMA requesters. Check and witness all four symbolic RSW values on the finite schedule, including a PTW access-fault exit. Require IF, line and walk completion by frame 199 on that schedule. Trace four records, accepted DMA and the fence separately, and search through frame 239 for late responses. `bmc_free_channels` uses the free driver and retains the original four-record assertion even if early service may drain a record. |
+| `coherence_sc_wa_overlap` | Extend the unscripted general SC check to 80 frames. For each slot track a waiting SC with same-sector ownership during an active DMA transaction and a stalled DMA or memory link, then an ordinary or absorbed acknowledgement and GrantM on the same attempt. Require a blocked home put decision for ordinary writes. |
+| `rs_payload_first_use` | Keep both sets of assumptions, common zero start, FMA abstraction and all 175 comparisons. Cover the two CDB lanes, commit, SC, reservation and FP and memory issue at depth five. Include the second commit at depth six and test a divergent idle memory payload followed by valid issue. |
 
 ## Property Style
 

@@ -62,7 +62,12 @@ def test_every_formal_task_has_a_key() -> None:
         if task in target.tasks
     }
     assert set(registry.tasks) == expected
-    assert set(registry.define_inputs) == {
+    local = {
+        f"{target.name}:{task}"
+        for target in test_run_formal.LOCAL_FORMAL_TARGETS
+        for task in target.tasks
+    }
+    assert set(registry.define_inputs) == local | {
         f"{task.target}:{task.task}" for task in registry.tasks.values()
     }
     cache = ci_reuse.FileCache()

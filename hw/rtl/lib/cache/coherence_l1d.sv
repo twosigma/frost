@@ -6682,6 +6682,12 @@ module coherence_l1d #(
     reply_q.state, reply_q.sc_valid, reply_q.data_valid, reply_q.data[7:0],
     reply_q.absorbed, reply_q.put_id, reply_q.put_epoch, reply_q.clear, reply_q.error
   };
+`ifdef L1D_BOUNDARY_WITNESS
+  `include "coherence_l1d_boundary.svh"
+`endif
+`ifdef L1D_CUT_WAIT
+  `include "coherence_l1d_cut_wait.svh"
+`endif
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
     if (!f_past_valid) assume (i_rst);
@@ -6694,8 +6700,10 @@ module coherence_l1d #(
     if (!active || cut_phase_q != CutInvalidate) f_inval_age <= '0;
     else f_inval_age <= f_inval_age + 1'b1;
     if (!i_rst) begin
+`ifndef L1D_CUT_WAIT
       if (f_admit_age >= 3) assume (i_cut_admit_ready);
       if (f_inval_age >= 4) assume (i_cut_inval_done);
+`endif
       if (i_read_valid) begin
         assume (!rd_valid_q[i_read_id]);
         assume (!o_read_valid || o_read_id != i_read_id);

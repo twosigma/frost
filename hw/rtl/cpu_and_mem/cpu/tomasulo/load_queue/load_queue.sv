@@ -7786,6 +7786,9 @@ module load_queue #(
   end
 `endif
 
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  `include "load_queue_boundary.svh"
+`endif
 endmodule : load_queue
 
 // Two-bit release classes exclude the launch-hold, L0-hit and fault selections.

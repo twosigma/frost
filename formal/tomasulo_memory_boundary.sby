@@ -1,0 +1,152 @@
+[tasks]
+bmc
+cover_wbuf witness
+cover_recovery witness
+cover_l0 witness
+
+[options]
+bmc: mode bmc
+bmc: depth 24
+witness: mode cover
+witness: depth 24
+witness: vcd off
+timeout 2100
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv riscv_pkg.sv vec_hold_rows.sv
+read -formal -sv sdp_dist_ram.sv
+read -formal -sv mwp_dist_ram.sv
+read -formal -sv mwp_dist_ram_ohread.sv
+read -sv rob_serializer.sv sfence_operand_store.sv
+read -sv reorder_buffer.sv
+read -sv register_alias_table.sv
+read -formal -sv rs_issue2_selector.sv
+# FORMAL_STANDALONE_ENV=0 retains station assertions without standalone
+# assumptions or covers. The real allocator exercises the branch-payload
+# RAM's rule against reusing a live ROB tag.
+read -sv coherent_rs_capacity.sv
+read -sv coherent_rs_issue2_selector.sv
+read -sv coherent_rs_payload_store.sv
+read -formal -sv reservation_station.sv
+read -sv cdb_arbiter.sv
+read -sv fu_cdb_adapter.sv
+read -sv int_alu_shim.sv
+read -sv int_muldiv_shim.sv
+read -sv load_unit.sv
+read -sv coherent_l0_flags.sv
+read -formal -D WRAPPER_MEMORY_BOUNDARY -sv lq_l0_cache.sv
+read -sv lq_issue_selector.sv
+read -sv coherent_lq_issue_selector.sv
+read -sv coherent_lq_candidate_select.sv
+read -sv coherent_lq_address_store.sv
+# As in the wrapper BMC, omit standalone LQ traffic assumptions. Read
+# the recovery monitor and the L1D's existing cut address contract.
+read -formal -sv -DSYNTHESIS -DFROST_YOSYS -DF_LQ_PREMATCH_ONLY -DF_LQ_CUT_CONTRACT -D WRAPPER_MEMORY_BOUNDARY load_queue.sv
+read -sv sq_forwarding_unit.sv
+read -sv store_queue.sv
+read -formal -D WRAPPER_MEMORY_BOUNDARY -sv store_wbuf.sv
+read -sv dtlb.sv
+read -sv dmmu.sv
+read -sv tomasulo_perf_counters.sv
+read -sv sq_early_addr_pipeline.sv
+read -sv commit_bus_pipeline.sv
+read -sv dispatch_rs_router.sv
+read -sv sc_pending_unit.sv
+read -sv coherent_atomic_select.sv
+read -formal -sv mem_wakeup_merge.sv
+read -sv lq_coherence_port.sv
+read -sv divider.sv
+read -sv dsp_tiled_multiplier_unsigned.sv
+read -sv multiplier.sv cl_multiplier.sv
+read -sv alu.sv
+read -sv fp_engine.sv
+# The FMA datapath's results are abstracted (fp_fma_pipe_equiv checks them).
+read -formal -D FP_FMA_PIPE_ABSTRACT -sv fp_pipe_lzc.sv fp_fma_pipe.sv
+read -sv fp_div_unit.sv
+read -sv fp_shim.sv
+read -formal -sv -D WRAPPER_MEMORY_BOUNDARY tomasulo_wrapper.sv
+# Use the coherent core's memory options with the original concrete
+# wrapper's dispatch and arithmetic choices.
+chparam -set CACHE_NORMAL_MEMORY 1 -set CMO_HOME 1 -set STORE_WBUF 1 -set L0_CACHE_DEPTH 512 -set L0_STORE_DEFER 1 -set REGISTERED_SECTOR_MATCH 1 -set LQ_PROBE_LAUNCH 1 -set MEM_RESPONSE_ERRORS 1 tomasulo_wrapper
+hierarchy -top tomasulo_wrapper
+script free_undefined.ys
+setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:stage2_branch_op *reservation_station*/w:gen_issue2.stage2b_op *reservation_station*/w:gen_issue2.stage2b_branch_op
+prep -top tomasulo_wrapper
+# The concrete wrapper, buffer and deferred cache contribute at least
+# 792 + 17 + 25 checks before the integrated checks.
+select -assert-min 834 t:$check r:FLAVOR=assert %i
+select -assert-count 1 c:*p_fill_write_matches_fill_valid
+select -assert-count 1 c:*p_free_after_write
+select -assert-count 1 c:*p_recovery_no_wakeup
+select -assert-count 1 c:*p_boundary_fill
+select -assert-count 1 c:*p_boundary_lookup
+select -assert-count 1 c:*p_store_index_lo_exact
+select -assert-count 1 c:*p_amo_index_lo_exact
+select -assert-count 1 c:*p_fill_index_lo_exact
+select -assert-count 1 c:*p_registered_native_fence_implies_flush
+cover_wbuf: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_wbuf_* %d
+cover_recovery: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_recovery_* %d
+cover_l0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_l0_* %d
+cover_wbuf: select -assert-count 5 t:$check r:FLAVOR=cover %i
+cover_recovery: select -assert-count 4 t:$check r:FLAVOR=cover %i
+cover_l0: select -assert-count 5 t:$check r:FLAVOR=cover %i
+witness: memory_map -keepdc
+witness: opt -fast -keepdc
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/register_alias_table/register_alias_table.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/cdb_arbiter/cdb_arbiter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_cdb_adapter/fu_cdb_adapter.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_muldiv_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dtlb.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/dmmu.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/store_addr/sq_early_addr_pipeline.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/commit_bus/commit_bus_pipeline.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/dispatch_routing/dispatch_rs_router.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/coherence/lq_coherence_port.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/cl_multiplier.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+free_undefined.ys
+tomasulo_memory_boundary.svh
+load_queue_boundary.svh

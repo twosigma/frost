@@ -3625,10 +3625,77 @@ FORMAL_TARGETS = [
     ),
 ]
 
+# Diagnostics can deliberately ask for excluded histories or exceed CI shard
+# limits. Require an explicit CLI target. They use the same runner, input
+# declarations, script audits and artifact checks as the CI tasks.
+LOCAL_FORMAL_TARGETS = [
+    FormalTarget(
+        "store_wbuf_responses.sby",
+        "Delayed zero and serial pass-through responses, errors and high address aliases",
+    ),
+    FormalTarget(
+        "coherence_l1d_boundary.sby",
+        "CPU protocol triggers at a single L1D endpoint",
+        tasks=("cover", "cover_sc_pressure"),
+    ),
+    FormalTarget(
+        "coherence_l1d_cut_wait.sby",
+        "Hold a probe over unbounded cut latency with a competing read",
+    ),
+    FormalTarget(
+        "coherence_l1d_arbitration.sby",
+        "Pending reply pairs through the burst deadlines with free channel arbitration",
+    ),
+    FormalTarget(
+        "coherent_hart_cache_publication.sby",
+        "Four-record publication for all PTE RSW values with competing DMA and PTW errors",
+        tasks=(
+            "bmc",
+            "cover",
+            "bmc_free_channels",
+        ),
+    ),
+    FormalTarget(
+        "coherence_sc_wa_overlap.sby",
+        "Unscripted multi-endpoint SC writeback exclusion and overlapping ownership with DMA",
+    ),
+    FormalTarget(
+        "rs_payload_first_use.sby",
+        "Packet comparison enables on both payload twins at the original depths",
+        tasks=(
+            "cover",
+            "cover_depth6",
+        ),
+    ),
+    FormalTarget(
+        "tomasulo_memory_boundary.sby",
+        "Coherent write buffer, external L0 indices and flush-cycle response owners",
+        tasks=(
+            "bmc",
+            "cover_wbuf",
+            "cover_recovery",
+            "cover_l0",
+        ),
+    ),
+]
+
+
+def all_formal_targets() -> list[FormalTarget]:
+    """Return both the CI targets and the opt-in local diagnostics."""
+    return FORMAL_TARGETS + LOCAL_FORMAL_TARGETS
+
+
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),
+    (
+        "cover_sc_pressure",
+        "SC acceptance and ordinary store pressure under the CPU contract",
+    ),
+    ("cover_wbuf", "Younger SQ overlap, buffer forwarding, delayed zero and fence"),
+    ("cover_recovery", "Owned replies on recovery and translated reissue"),
+    ("cover_l0", "Cut, fill, drain, AMO and colliding tags on registered indices"),
     (
         "s1_env_prove",
         "Prove the connected home input contracts with one link stage.",
@@ -4134,6 +4201,7 @@ SBY_TASKS = [
         "arrival_bmc",
         "Check prefetch refusal, zero installation and returned bytes at zero arrival.",
     ),
+    ("bmc_free_channels", "Production maintenance with per-cycle channel choices"),
     ("bmc_bits0", "Production cache maintenance with PTE RSW bits 0"),
     ("bmc_bits1", "Production cache maintenance with PTE RSW bits 1"),
     ("bmc_bits2", "Production cache maintenance with PTE RSW bits 2"),
@@ -7425,6 +7493,9 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_l1d_progress", "progress_cover"): 112,
+    ("coherence_l1d_arbitration", "cover"): 158,
+    ("coherent_hart_cache_publication", "cover"): 199,
+    ("coherence_sc_wa_overlap", "cover"): 70,
     # Preserve every transition from reset and query the final cover frame.
     ("tomasulo_wrapper", "cover_b2b_reopen"): 23,
     ("coherence_l1d_link", "s1_line_cover"): 320,
@@ -8998,10 +9069,10 @@ def test_formal_target_tasks_are_registered() -> None:
         }
     )
     assert not engine_gaps, "\n".join(engine_gaps)
-    files = [target.sby_file for target in FORMAL_TARGETS]
+    files = [target.sby_file for target in all_formal_targets()]
     assert len(files) == len(set(files)), "Duplicate formal target registration"
     assert set(files) == {path.name for path in formal_dir.glob("*.sby")}
-    for target in FORMAL_TARGETS:
+    for target in all_formal_targets():
         declared = list(sby_config.source(formal_dir / target.sby_file).tasks)
         assert len(target.tasks) == len(set(target.tasks)), target.name
         assert set(declared) == set(target.tasks), (
@@ -9012,7 +9083,7 @@ def test_formal_target_tasks_are_registered() -> None:
     registered = {name for name, _ in SBY_TASKS}
     missing = {
         target.name: sorted(set(target.tasks) - registered)
-        for target in FORMAL_TARGETS
+        for target in all_formal_targets()
         if set(target.tasks) - registered
     }
     assert not missing, f"Formal tasks would be silently skipped: {missing}"
@@ -9029,7 +9100,7 @@ def test_formal_target_tasks_are_registered() -> None:
 
     all_pairs = {
         (target.name, task_name)
-        for target in FORMAL_TARGETS
+        for target in all_formal_targets()
         for task_name in target.tasks
     }
     assert set(SKIP_PINNED) <= all_pairs
@@ -9038,7 +9109,7 @@ def test_formal_target_tasks_are_registered() -> None:
     seen_options: set[str] = set()
     seen_engines: set[tuple[str, ...]] = set()
     config_gaps: list[str] = []
-    for target in FORMAL_TARGETS:
+    for target in all_formal_targets():
         src = sby_config.source(formal_dir / target.sby_file)
         for task_name in target.tasks:
             cfg = src.task(task_name)
@@ -9052,6 +9123,28 @@ def test_formal_target_tasks_are_registered() -> None:
     assert not config_gaps, config_gaps
     assert seen_options == set(sby_config.OPTION_SPECS)
     assert seen_engines == set(sby_config.ENGINE_FORMS)
+
+
+def test_local_diagnostics_require_explicit_target(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """List diagnostics, but never select one on a default or task-only run."""
+    monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--list-targets"])
+    assert main() == 0
+    listing = capsys.readouterr().out.split(
+        "Local diagnostics (explicit --target only):"
+    )
+    assert len(listing) == 2
+    ci_names = {target.name for target in FORMAL_TARGETS}
+    for target in LOCAL_FORMAL_TARGETS:
+        assert target.name not in ci_names
+        assert f"  {target.name} tasks=" in listing[1]
+    monkeypatch.setattr(sys.modules[__name__], "FORMAL_TARGETS", [])
+    for flags in ([], ["--task", "cover"]):
+        monkeypatch.setattr(sys, "argv", ["test_run_formal.py", *flags])
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
 
 
 def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -9395,7 +9488,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
 def test_runner_limits_cover_sby_limits() -> None:
     """Give every task at least its SBY limit, so the runner never stops a task SBY still allows."""
     root = Path(__file__).resolve().parents[1]
-    for target in FORMAL_TARGETS:
+    for target in all_formal_targets():
         limits = _sby_task_timeouts_s(root / "formal" / target.sby_file)
         for task in target.tasks:
             sby_limit = limits.get(task, limits.get(""))
@@ -10076,6 +10169,10 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
         {
             "bmc prove onehot_bmc onehot_prove": ["opt"],
         },
+    ),
+    "rs_payload_first_use": (
+        "match the equal zero initialization of the bounded rs_payload_twin comparisons",
+        {"cover cover_depth6": ["setundef -zero -init"]},
     ),
     "rs_payload_twin": (
         "both copies start from the same zero state, as its harness states",
@@ -11468,7 +11565,7 @@ def check_twin_forms(
 
 
 FORMAL_DEFINE_TASKS = frozenset(
-    f"{target.name}:{task}" for target in FORMAL_TARGETS for task in target.tasks
+    f"{target.name}:{task}" for target in all_formal_targets() for task in target.tasks
 )
 
 
@@ -11683,7 +11780,7 @@ def test_registered_formal_input_contracts() -> None:
     checked = set()
     assertion_tasks = set()
     pending = set()
-    for target in FORMAL_TARGETS:
+    for target in all_formal_targets():
         src = sby_config.source(formal / target.sby_file)
         for task in target.tasks:
             twin, entries = check_formal_input_contract(
@@ -15818,7 +15915,7 @@ def test_rs_payload_twin_assertion_groups(
     if not source:
         hashes = {
             "rs_payload_twin.sby": "e55ab5e2eff12329b835cae0b1ba3fad16c5f77b003f611d9d614c1fcf8ffe89",
-            "rs_payload_twin_formal.sv": "3dbca0066cb91a138b520d9d668e38e445dc347e7920acc7c2802b9b97ec47a8",
+            "rs_payload_twin_formal.sv": "3d08c0dcbe15e7a44b2cc705b1cf27a3ab3e33f46016d02283eaa149f39a01e8",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (
@@ -22410,7 +22507,7 @@ def update_define_inputs(root: Path, case: str | None) -> None:
         fcntl.flock(directory_fd, fcntl.LOCK_EX)
         registered = {
             f"{target.name}:{task}": (target.sby_file, task)
-            for target in FORMAL_TARGETS
+            for target in all_formal_targets()
             for task in target.tasks
         }
         if case is None:
@@ -22463,7 +22560,7 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s                           # Run every target's declared tasks
+  %(prog)s                           # Run every CI target's declared tasks
   %(prog)s --target trap_unit        # Run one target
   %(prog)s --task bmc                # Run only the bmc task
   %(prog)s --verbose                 # Show full sby output
@@ -22490,8 +22587,8 @@ With pytest:
         "--target",
         "-t",
         default=None,
-        choices=[t.name for t in FORMAL_TARGETS],
-        help="Target to run (default: all targets)",
+        choices=[t.name for t in all_formal_targets()],
+        help="Target to run (default: all CI targets)",
     )
     parser.add_argument(
         "--task",
@@ -22529,6 +22626,11 @@ With pytest:
             print(
                 f"  {target.name:20} tasks={','.join(target.tasks):15} - {target.description}"
             )
+        print("\nLocal diagnostics (explicit --target only):")
+        for target in LOCAL_FORMAL_TARGETS:
+            print(
+                f"  {target.name} tasks={','.join(target.tasks)} - {target.description}"
+            )
         print("\nSupported tasks:")
         for task_name, task_desc in SBY_TASKS:
             print(f"  {task_name:8} - {task_desc}")
@@ -22536,7 +22638,7 @@ With pytest:
 
     targets = FORMAL_TARGETS
     if args.target:
-        targets = [t for t in FORMAL_TARGETS if t.name == args.target]
+        targets = [t for t in all_formal_targets() if t.name == args.target]
 
     tasks = SBY_TASKS
     if args.task:
