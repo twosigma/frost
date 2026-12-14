@@ -5589,7 +5589,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_store_pressure",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Concurrent stores, frozen victims, delayed releases and probing DMA",
+        description="Store and demand progress with frozen victims, borrowed endpoints, "
+        "delayed acknowledgements and competing DMA",
     ),
     "coherence_dma_ingress": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_dma_ingress",
@@ -6573,11 +6574,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_top_writethrough": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top,"
-            "cocotb_tests.integration.test_cpu_top_writethrough"
+            "cocotb_tests.integration.test_cpu_top_writethrough,"
+            "cocotb_tests.integration.test_cpu_top_wbuf"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Normal read caching, narrow write-through stores, fences, reset and precise atomic errors",
+        description="Normal read caching, narrow write-through stores, fences, reset, precise "
+        "atomic errors and cached write-buffer ordering, L0 invalidation and forwarding",
         verilator_extra_args=(
+            "--assert",
+            "../verif/cocotb_tests/integration/cpu_top_wbuf.vlt",
             "-GCACHE_NORMAL_MEMORY=1",
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
@@ -8185,7 +8190,6 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "cpu_top_custom_map",
         "cpu_top_early_jal_ras_flush",
         "cpu_top_strict_map",
-        "cpu_top_writethrough",
         "cpu_top_writethrough_custom_map",
         "directed_traps",
         "platform_dma_reset",

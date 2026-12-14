@@ -3865,18 +3865,20 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs contain 428 benches (220 in A, 190 in B, 14 in C, 2 in D and 2 in
-E) and keep the six `cpu_top_*` cases, the four `platform_*_reset*` cases, the
-three `coherence_stale_line*` cases and `directed_traps` in C, and the four
-expanded VLEN 256/512 vector FP execution benches split across D and E,
-retaining all 428 tests exactly once and leaving ample headroom below both the
-288-minute ceiling and the 2.2-times margin in every job.
+The five jobs contain 436 benches (226 in A, 193 in B, 13 in C, 2 in D and 2 in
+E). A runs `cpu_top_writethrough` with the committed write-buffer cases. C runs
+the five other `cpu_top_*` cases, the four `platform_*_reset*` cases, the three
+`coherence_stale_line*` cases and `directed_traps`. D and E split the four
+expanded VLEN 256/512 vector FP execution benches. Every bench runs once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
 seconds. The expanded crypto transfer benches also record local clean-build
 measurements, with a 2.2-times allowance in their planned seconds. The same
-allowance covers the split-engine crypto handoff cases. Each job also receives
+allowance covers the split-engine crypto handoff cases. Clean builds with
+toggle coverage for the expanded `cpu_top_writethrough`, `coherence_store_pressure`
+and `coherence_store_pressure_link1` benches measured 436.099, 83.806 and
+76.169 seconds. They carry allowances of 960, 185 and 168 seconds. Each job also receives
 ten minutes for setup and coverage uploads, more than the observed overhead in
 any of the six jobs. The new `fetch_parcel_queue` bench has an initial
 allowance of 60 seconds, pending hosted measurements. The memory-order
@@ -3891,7 +3893,7 @@ pending hosted measurements. This conservative plan changes as follows:
 | Before moving the five benches | 322.9 | 172.6 | — | — | — |
 | Two-way rebalance | 239.4 | 256.1 | — | — | — |
 | Three-way split (serial) | 193.4 | 194.0 | 172.4 | — | — |
-| Current (five-way split, 3/2 workers / 11.5 GB cap) | 144.4 | 158.8 | 158.0 | 78.5 | 100.5 |
+| Current (five-way split, 3/2 workers / 11.5 GB cap) | 159.7 | 162.7 | 149.4 | 78.5 | 100.5 |
 
 Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
 and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB

@@ -135,8 +135,8 @@
     "coherence_stale_line_prefetch_l2": 1101,
     "coherence_stale_line_pressure": 1684,
     "coherence_store_buffer": 18,
-    "coherence_store_pressure": 5,
-    "coherence_store_pressure_link1": 7,
+    "coherence_store_pressure": 185,
+    "coherence_store_pressure_link1": 168,
     "coherence_stream_dirty": 35,
     "coherent_axi_ingress": 44,
     "coherent_axi_ingress_64": 24,
@@ -155,7 +155,7 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
-    "cpu_top_writethrough": 518,
+    "cpu_top_writethrough": 960,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
     "cpu_writethrough_adapter": 16,
@@ -562,6 +562,16 @@
         "store_wbuf": 13.0
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
+      "description": "Clean runs of the expanded cached CPU and store pressure targets on the listed base, including compilation, assertions, line, branch, cover-point and toggle coverage. Planned seconds retain the previous floors and allow at least 2.2 times local wall time in the pinned image.",
+      "measured_seconds": {
+        "cpu_top_writethrough": 436.099,
+        "coherence_store_pressure_link1": 76.169,
+        "coherence_store_pressure": 83.806
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -638,9 +648,9 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 8782,
-    "Unit Tests B": 9648,
-    "Unit Tests C": 9480,
+    "Unit Tests A": 9580,
+    "Unit Tests B": 9762,
+    "Unit Tests C": 8962,
     "Unit Tests D": 4710,
     "Unit Tests E": 6029
   },
