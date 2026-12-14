@@ -3481,8 +3481,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "Load-to-use cycle limits for dependent loads, translation off and Sv39 "
-            "over 1 to 16 DTLB-resident pages"
+            "Check both final links, retirement and load-to-use cycles in bare and "
+            "Sv39 rings over 1 to 16 DTLB-resident pages"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DLDLAT_LIMITS"),
