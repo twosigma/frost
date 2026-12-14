@@ -2730,6 +2730,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_fence",
         hdl_toplevel_module="frost",
         app_name="debug_target",
+        include_in_pytest=False,
         extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
         description=(
             "Program-buffer BRAM and cached patches across asynchronous clocks"

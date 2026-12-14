@@ -49,6 +49,22 @@ PATCH_WORDS = addi(5, 0, 17) | (addi(5, 5, 23) << 32)
 _ASYNC_CPU_CLOCK = bool(os.environ.get("FROST_CPU_PERIOD_PS"))
 
 
+def _resolvable(sig: Any) -> int:
+    """Return integer signal value or 0 while uninitialized."""
+    val = sig.value
+    return int(val) if val.is_resolvable else 0
+
+
+def _mirror_write_seen(dut: Any, soc: Any) -> bool:
+    """Return True on a div4 edge when the slice writer mirrors an IMEM word."""
+    return (
+        bool(_resolvable(soc.slice_imem_we))
+        and bool(_resolvable(soc.prog_port_in_imem))
+        and not bool(_resolvable(dut.i_instr_mem_en))
+        and not bool(_resolvable(soc.slice_dmem_we))
+    )
+
+
 async def _halt(dut: Any) -> DebugModule:
     """Start the system clocks and park the hart through JTAG."""
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
@@ -155,7 +171,7 @@ async def _stalled_patch(
     async def capture() -> None:
         while True:
             await RisingEdge(dut.i_clk_div4)
-            if soc.prog_port_imem_we.value and not soc.slice_dmem_we.value:
+            if _mirror_write_seen(dut, soc):
                 writes.append(
                     (int(soc.prog_port_addr.value), int(soc.prog_port_data.value))
                 )
@@ -201,10 +217,6 @@ async def test_debug_fence_cached_patch(dut: Any) -> None:
     bram_stores = 0
     mirror_writes = 0
 
-    def _resolvable(sig: Any) -> int:
-        val = sig.value
-        return int(val) if val.is_resolvable else 0
-
     async def watch_cpu() -> None:
         nonlocal l1i_inval, l1i_warms, l1i_refills, l1d_dirty_updates
         while True:
@@ -242,9 +254,7 @@ async def test_debug_fence_cached_patch(dut: Any) -> None:
         while True:
             await RisingEdge(dut.i_clk_div4)
             await ReadOnly()
-            if _resolvable(soc.prog_port_imem_we) and not _resolvable(
-                soc.slice_dmem_we
-            ):
+            if _mirror_write_seen(dut, soc):
                 mirror_writes += 1
 
     cpu_mon = cocotb.start_soon(watch_cpu())
@@ -303,7 +313,7 @@ async def test_debug_fence_two_word_younger_store(dut: Any) -> None:
     async def capture() -> None:
         while True:
             await RisingEdge(dut.i_clk_div4)
-            if int(soc.prog_port_imem_we.value) and not int(soc.slice_dmem_we.value):
+            if _mirror_write_seen(dut, soc):
                 writes.append(
                     (int(soc.prog_port_addr.value), int(soc.prog_port_data.value))
                 )
@@ -311,11 +321,7 @@ async def test_debug_fence_two_word_younger_store(dut: Any) -> None:
     async def hold_second_half() -> None:
         for _ in range(200000):
             await RisingEdge(dut.i_clk_div4)
-            if (
-                int(soc.prog_port_imem_we.value)
-                and not int(soc.slice_dmem_we.value)
-                and int(soc.prog_port_addr.value) == patch
-            ):
+            if _mirror_write_seen(dut, soc) and int(soc.prog_port_addr.value) == patch:
                 break
         else:
             raise AssertionError("first mirror half did not arrive")
@@ -520,7 +526,7 @@ async def _run_mirror_pressure(
     async def monitor_imem() -> None:
         while True:
             await RisingEdge(dut.i_clk_div4)
-            if int(soc.prog_port_imem_we.value) and not int(soc.slice_dmem_we.value):
+            if _mirror_write_seen(dut, soc):
                 addr = int(soc.prog_port_addr.value)
                 if addr in (pair, pair + 4):
                     pair_imem_writes.append((cycle, addr, int(soc.prog_port_data.value)))
