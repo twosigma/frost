@@ -25,12 +25,15 @@ the repository root:
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard bits --mem-config ddr --vlen 256
+    ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard aes --mem-config ddr --vlen 512
 
 For the counted Zvk checks, enable arch_zvk on a regular manual CI run.
-Three DDR jobs each run the bit operations at one of 128, 256 and 512 bits.
-The shard selects VECTOR=1, the requested VLEN and retirement tracing. Each
-case must retire its active operations and match Spike at that width. At
-128 bits the Spike output must also reproduce the committed signature.
+Three DDR jobs each run --zvk-shard bits aes at one of 128, 256 and 512 bits.
+Both shards share a VECTOR=1 simulator with retirement tracing at that width.
+Each case must retire its active operations and match Spike at that width.
+At 128 bits Spike must also reproduce the committed signature. The aes shard
+checks each final and middle round in both .vs and .vv forms, including the
+additional 128-bit blocks processed by a single instruction at wider VLENs.
 
 Every test runs on the RV64 core, including the F and D tests that RV32 and
 RV64 share, which the suite keeps under rv32i_m. The pytest entry point
@@ -46,6 +49,7 @@ import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -104,19 +108,21 @@ ZVK_SHARDS = {
         "vror.vi-01.S",
         "vror.vv-01.S",
     ),
+    "aes": (
+        "vaesdf.vs-01.S",
+        "vaesdf.vv-01.S",
+        "vaesdm.vs-01.S",
+        "vaesdm.vv-01.S",
+        "vaesef.vs-01.S",
+        "vaesef.vv-01.S",
+        "vaesem.vs-01.S",
+        "vaesem.vv-01.S",
+    ),
 }
 
 # The other supported Zvk files remain available through --test. Keep
 # these separate from the unsupported or broken sources excluded below.
 ZVK_LOCAL = (
-    "vaesdf.vs-01.S",
-    "vaesdf.vv-01.S",
-    "vaesdm.vs-01.S",
-    "vaesdm.vv-01.S",
-    "vaesef.vs-01.S",
-    "vaesef.vv-01.S",
-    "vaesem.vs-01.S",
-    "vaesem.vv-01.S",
     "vaeskf1.vi-01.S",
     "vaeskf2.vi-01.S",
     "vaesz.vs-01.S",
@@ -612,6 +618,27 @@ def check_zvk_retirements(
     return len(actual)
 
 
+def check_aes_activity(vlen: int, retired: int, signature: list[str]) -> int:
+    """Count 128-bit results independently of the source and PC decoder."""
+    # The first seven instructions reserve 1 through 7 blocks, even when
+    # skipped. Ten single-block cases follow at block 28. The signature
+    # brackets its 256 data words with two-word canaries.
+    instructions, first_blocks = {128: (11, 1), 256: (12, 3), 512: (14, 10)}[vlen]
+    if retired != instructions:
+        raise ValueError(f"Expected {instructions} AES retirements, got {retired}")
+    if len(signature) != 260:
+        raise ValueError(f"Expected 260 AES signature words, got {len(signature)}")
+    active = [
+        i
+        for i, block in enumerate(batched(signature[2:-2], 4))
+        if block != ("deadbeef",) * 4
+    ]
+    expected = [*range(first_blocks), *range(28, 38)]
+    if active != expected:
+        raise ValueError(f"Expected AES blocks {expected}, got {active}")
+    return len(active)
+
+
 def run_single_test(
     test_src: Path,
     extension: str,
@@ -754,9 +781,14 @@ def run_zvk_case(test_src: Path, vlen: int) -> TestResult:
                 (ARCH_TEST_APP_DIR / "sw.S").read_text(),
                 RETIRE_TRACE.read_text(),
             )
+            activity = f"{count} active groups retired"
+            if test_src.name in ZVK_SHARDS["aes"]:
+                # run_single_test already required exact equality to this signature.
+                blocks = check_aes_activity(vlen, count, load_reference(reference))
+                activity = f"{count} instructions retired, {blocks} AES blocks"
         except (OSError, ValueError) as exc:
             return TestResult(test_src.stem, "Zvk", "FAIL", str(exc))
-        result.message = f"{count} active groups retired, {detail} matched"
+        result.message = f"{activity}, {detail} matched"
         return result
 
 
@@ -857,7 +889,9 @@ def _check_zvk_selection(rows: list[dict[str, Any]]) -> None:
         if "zvk_vlen" in row or "zvk_shard" in row:
             assert row["mem_config"] == "ddr"
             owners.update(
-                (name, row["zvk_vlen"]) for name in ZVK_SHARDS[row["zvk_shard"]]
+                (name, row["zvk_vlen"])
+                for shard in row["zvk_shard"].split()
+                for name in ZVK_SHARDS[shard]
             )
     assert not expected - owners, f"missing Zvk cases: {expected - owners}"
     assert not owners - expected, f"extra Zvk cases: {owners - expected}"
@@ -888,24 +922,76 @@ def test_zvk_ci_coverage() -> None:
         in step["run"]
     )
     _check_zvk_selection(job["strategy"]["matrix"]["include"])
+    assert set(ZVK_SHARDS["aes"]) == {
+        f"vaes{op}.{form}-01.S"
+        for op in ("df", "dm", "ef", "em")
+        for form in ("vs", "vv")
+    }
 
 
+@pytest.mark.parametrize("shard", ["bits", "aes"])
 @pytest.mark.parametrize("change", ["drop", "double"])
 def test_zvk_selection_rejects_bad_roster(
-    monkeypatch: pytest.MonkeyPatch, change: str
+    monkeypatch: pytest.MonkeyPatch, change: str, shard: str
 ) -> None:
     """A missing or duplicated case must fail the inventory check."""
     job = _arch_workflow()["jobs"]["test-arch-compliance"]
     rows = job["strategy"]["matrix"]["include"]
     _check_zvk_selection(rows)
-    names = ZVK_SHARDS["bits"]
+    names = ZVK_SHARDS[shard]
     monkeypatch.setitem(
-        ZVK_SHARDS, "bits", names[1:] if change == "drop" else names + names[:1]
+        ZVK_SHARDS, shard, names[1:] if change == "drop" else names + names[:1]
     )
+    reason = "missing" if change == "drop" else "extra"
     with pytest.raises(
-        AssertionError, match="missing" if change == "drop" else "extra"
+        AssertionError, match=rf"{reason} Zvk cases: .*{re.escape(names[0])}"
     ):
         _check_zvk_selection(rows)
+
+
+def test_zvk_aes_activity() -> None:
+    """The 128-bit pins cover eleven blocks and cannot stand in for wider runs."""
+    for name in ZVK_SHARDS["aes"]:
+        src = SUITE_ROOT / "rv32i_m/Zvk/src" / name
+        signature = load_reference(get_reference_path(src))
+        assert check_aes_activity(128, 11, signature) == 11
+        with pytest.raises(ValueError, match="Expected 11 AES retirements, got 10"):
+            check_aes_activity(128, 10, signature)
+        for vlen, retired in ((256, 12), (512, 14)):
+            with pytest.raises(ValueError, match="Expected AES blocks"):
+                check_aes_activity(vlen, retired, signature)
+        signature[2:6] = ["deadbeef"] * 4
+        with pytest.raises(ValueError, match="Expected AES blocks"):
+            check_aes_activity(128, 11, signature)
+
+
+def test_zvk_combined_dispatch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Both shards must run and a single skipped file must fail the command."""
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "SUITE_ROOT", tmp_path)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["act", "--zvk-shard", "bits", "aes", "--vlen", "256", "--mem-config", "ddr"],
+    )
+    sources = tmp_path / "rv32i_m/Zvk/src"
+    sources.mkdir(parents=True)
+    names = ZVK_SHARDS["bits"] + ZVK_SHARDS["aes"]
+    for name in names:
+        (sources / name).write_text('RVTEST_ISA("RV64IV")\n')
+
+    def run(source: Path, vlen: int) -> TestResult:
+        assert vlen == 256 and os.environ["FROST_RETIRE_TRACE"] == "1"
+        assert os.environ["FROST_VERILATOR_EXTRA_ARGS"] == "-GVECTOR=1 -GVLEN=256"
+        seen.append(source.name)
+        return TestResult(source.stem, "Zvk", "SKIP" if source.name == skip else "PASS")
+
+    monkeypatch.setattr(module, "run_zvk_case", run)
+    for skip in ("", names[0], names[-1]):
+        seen: list[str] = []
+        assert main() == int(bool(skip))
+        assert seen == list(names)
 
 
 def test_zvk_verdict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1087,8 +1173,9 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument(
         "--zvk-shard",
+        nargs="+",
         choices=ZVK_SHARDS,
-        help="Run a counted Zvk DDR shard against Spike at --vlen",
+        help="Run one or more disjoint Zvk DDR shards against Spike at --vlen",
     )
     parser.add_argument(
         "--vlen", type=int, choices=ZVK_VLENS, help="Zvk vector length in bits"
@@ -1142,6 +1229,8 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
     if args.parallel != 1:
         parser.error(PARALLEL_UNSAFE_MESSAGE)
     if args.zvk_shard:
+        if len(set(args.zvk_shard)) != len(args.zvk_shard):
+            parser.error("Each Zvk shard can be selected only once")
         if (
             not args.vlen
             or args.mem_config != "ddr"
@@ -1166,7 +1255,7 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
         return 1
 
     if args.vlen is not None:
-        return run_zvk_shard(args.zvk_shard, args.vlen)
+        return max(run_zvk_shard(name, args.vlen) for name in args.zvk_shard)
 
     # Single test mode
     if args.test:
