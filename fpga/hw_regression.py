@@ -17,7 +17,7 @@
 """Run board applications and Linux boots, then check DDR ECC state.
 
 Apps rebuild and load through JTAG; UART checks and score gates determine pass.
-Debugger-driven apps and apps needing a 10G link partner are excluded.
+Interactive diagnostics and apps needing a 10G link partner are excluded.
 The ``debug_port`` stage exercises the debug transport through OpenOCD (halt,
 read dpc, resume), confirms the hart is running in a separate OpenOCD process,
 and runs only when ``FROST_JTAG_SERIAL`` names the JTAG cable; otherwise it is
@@ -3924,7 +3924,7 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
 
     Start with hello_world and the debug port where configured. The DDR
     initialization check needs a fresh image and runs only on request.
-    Exclude apps for other boards, debugger-driven apps and those needing an
+    Exclude apps for other boards, interactive diagnostics and those needing an
     external link partner. Long measurement stages require explicit selection.
     VCU118 omits additional measurement-only applications.
     Keep ECC last so it covers all earlier traffic.
@@ -3932,7 +3932,8 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     phase1 = [
         app
         for app in valid_apps_for_board(board, vector=vector)
-        if app not in (LINUX_STAGE, WALK_STAGE)
+        # The capture diagnostic needs its own UART and JTAG driver.
+        if app not in (LINUX_STAGE, WALK_STAGE, "x3_ecc_capture_order")
         and app not in COREMARK_PRO_APP_NAMES
         and app not in DEBUGGER_DRIVEN_APPS
         and app not in EXTERNAL_LINK_APPS

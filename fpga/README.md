@@ -411,8 +411,9 @@ forwards `--vec-advertise` or `--no-vec-advertise` only to `vec_state_test`.
 It rejects `--vlen 0` alongside vector-unit stages or VCU118 vector
 `linux_boot`.
 
-The interactive `debug_target` and external-link `nic_echo` and `nic_bench`
-applications are excluded from the default sequence.
+The interactive `debug_target` and [X3 ECC capture diagnostic](ddr_ecc/README.md)
+and external-link `nic_echo` and `nic_bench` applications are excluded from the
+default sequence. Run `x3_ecc_capture_order` only with its JTAG and UART driver.
 On VCU118, load `bpred_probe`, `fplat_probe`, `mispen_probe`, `print_clock_speed`,
 and `tomasulo_perf` individually for diagnostics. These applications report
 observations without an acceptance limit for that target.

@@ -2576,6 +2576,8 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
     ]
     assert "debug_target" in hw.valid_apps_for_board(board)
     assert "debug_target" not in stages
+    assert ("x3_ecc_capture_order" in hw.valid_apps_for_board(board)) == (board == "x3")
+    assert "x3_ecc_capture_order" not in stages
     # nic_echo needs a link partner sending the cocotb wire peer's frames.
     assert "nic_echo" in hw.valid_apps_for_board(board)
     assert "nic_echo" not in stages
@@ -2754,6 +2756,8 @@ def test_selected_stage_helper_accepts_the_board(
         ("x3", "fsbl"),
         ("vcu118", "fsbl"),
         ("vcu118", "memerr_readback"),
+        ("x3", "x3_ecc_capture_order"),
+        ("vcu118", "x3_ecc_capture_order"),
         ("vcu118", "svpbmt_cmo_test"),
         ("vcu118", "bpred_probe"),
     ],

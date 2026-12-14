@@ -1069,16 +1069,19 @@ source $actual_script
     assert ("FROST_LOAD_COMPLETE" in result.stdout) is not failure
 
 
+@pytest.mark.parametrize("name", ["ddr_walk", "x3_ecc_capture_order"])
 @pytest.mark.parametrize("protocol", ["AXI4", ""])
-def test_walk_loader_never_probes_ddr(tmp_path: Path, protocol: str) -> None:
-    """With no cell names the walk identifies the full master or aborts."""
-    app = tmp_path / "sw/apps/ddr_walk"
+def test_bram_diagnostic_loader_never_probes_ddr(
+    tmp_path: Path, protocol: str, name: str
+) -> None:
+    """With no cell names the loader identifies the full master or aborts."""
+    app = tmp_path / "sw/apps" / name
     app.mkdir(parents=True)
     (app / "sw.txt").write_text("00000013\n")
     harness = tmp_path / "walk.tcl"
     harness.write_text("""
 set script [lindex $argv 0]
-set argv [list [lindex $argv 1] ddr_walk cable "" 1]
+set argv [list [lindex $argv 1] [lindex $argv 2] cable "" 1]
 set argc [llength $argv]
 proc open_hw_manager {} {}
 proc connect_hw_server {} {}
@@ -1115,6 +1118,7 @@ source $script
             str(harness),
             str(ROOT / "fpga/load_software/load_software.tcl"),
             str(tmp_path),
+            name,
         ],
         env={**os.environ, "TEST_PROTOCOL": protocol},
         capture_output=True,
@@ -1127,6 +1131,19 @@ source $script
     )
     if not protocol:
         assert "without writing DDR" in result.stderr
+
+
+@pytest.mark.parametrize("app", ["ddr_walk", "x3_ecc_capture_order"])
+def test_bram_diagnostic_rejects_ddr_relocation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app: str
+) -> None:
+    """An image in DDR would cause extra memory traffic during setup."""
+    monkeypatch.setattr(sys, "argv", ["load_software.py", "x3", app, "--ddr"])
+    monkeypatch.setattr(loader, "select_target", lambda *a, **kw: pytest.fail("JTAG"))
+    with pytest.raises(SystemExit) as rejected:
+        loader.main()
+    assert rejected.value.code == 2
+    assert f"{app} must run from BRAM" in capsys.readouterr().err
 
 
 # --- DDR4 ECC state ----------------------------------------------------------
@@ -1789,7 +1806,9 @@ def test_board_loader_configuration(board: str, capacity: int, clock: int) -> No
             loader.board_clock_freq(board, {"FROST_CPU_CLK_HZ": "250000000"})
 
 
-@pytest.mark.parametrize("app", ["memerr_readback", "svpbmt_cmo_test"])
+@pytest.mark.parametrize(
+    "app", ["memerr_readback", "svpbmt_cmo_test", "x3_ecc_capture_order"]
+)
 def test_loader_refuses_apps_requiring_x3_memory_features(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app: str
 ) -> None:
