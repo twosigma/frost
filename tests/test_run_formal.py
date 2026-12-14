@@ -2320,7 +2320,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "rvc_predecode.sby",
-        "RV64C/Zcb/Zcmop expansion and source metadata match every parcel; MOPs permit pairing",
+        "RV64C/Zcb/Zcmop expansion and sources match every parcel, MOPs permit pairing, "
+        "and compressed direct jumps in both halves expand to legal JAL x0",
         tasks=("bmc",),
     ),
     FormalTarget(
@@ -2641,9 +2642,9 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "trap_unit.sby",
-        "Trap-unit exception handling, interrupt priority and vectored offsets, debug GO, CSR entry enables in "
-        "every state, and the trap value with its pointer-masking transform after "
-        "the register",
+        "Trap-unit exception and interrupt handling, priority and vectored offsets, "
+        "debug GO, CSR entry enables in every state, and the trap value with its "
+        "pointer-masking transform after the register",
         tasks=("bmc", "cover", "prove"),
     ),
     FormalTarget(

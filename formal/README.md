@@ -1764,7 +1764,7 @@ state accounting, source snapshots, and negative-control counterexamples under
 | `pc_tage_events` | Unbounded induction (`pc_tage_events_prove`, depth 3) and `pc_tage_events_cover` (depth 3) over decoupled `fetch_pc_decoupled` with zero assumptions: proves next-PC priority arm decode (`o_npc_sel`), `o_pc_update_en`, next-PC target selection, PC register load/hold, the entry-policy realignment guard for arbitrary entry/recovery choices and corresponding sequential direction index, registered `o_tage_hist_restore_arm` and `o_tage_hist_push`, and registered `o_fetch_redirect` / `o_fetch_cached_retarget` / `o_fetch_xret_retarget` pulses (including collapsed-lead transfers clearing realignment onto a fetch-line boundary and xRET-only qualification of `o_fetch_xret_retarget`) against a direct reference; 13 covers reach redirect arms 1 and 4, xRET and trap-without-xRET arm-1 retargets, F1 resteer arm 5, hold arm 6, spanning/BTB push arms 7 and 8, sequential arm 13, both sequential line-end boundary steps (with and without realignment allowed), and both arm-7 and arm-8 collapsed-boundary cached-retarget pulses. The fast `test_fetch_pc_selection_equiv.py` checks every state and output against the original selection with direct and precomputed resteer indices and a wider BTB index, and rejects a changed spanning-arm predicate. |
 | `ras_checkpoint` | The return-address stack's outputs, next pointer, and count equal the reference equations, and so does every entry write: a push or swap writes its link address, a restore writes the saved top entry back, and nothing else changes |
 | `ras_flush_checkpoint` | A live ROB head on a full flush restores the latest pointer, depth and full return address dispatched to its tag, with no push or pop. All other recovery fields pass through. An unbounded proof tracks one arbitrary tag through both dispatch slots and both RAM banks. Five covers reach both slots and banks, tag wrap and priority over a simultaneous call replay. |
-| `rvc_predecode` | The fill-time RV64C/Zcb/Zcmop expansion, illegal flag and source metadata equal the reference decompressor for all 65,536 parcels; `c.ebreak` (`0x9002`) is the sole compressed parcel whose expansion sets bits 6 and 4, and SYSTEM funct3=100 permits pairing |
+| `rvc_predecode` | The fill-time RV64C/Zcb/Zcmop expansion, illegal flag and source metadata equal the reference decompressor for all 65,536 parcels; `c.ebreak` (`0x9002`) is the sole compressed parcel whose expansion sets bits 6 and 4, and SYSTEM funct3=100 permits pairing. For either half of any fetch word, the predecoder marks a compressed direct jump legal and selects JAL x0. |
 
 ### Decode, rename, and dispatch
 
@@ -2595,12 +2595,14 @@ The `fvtri_cpu` pairs keep the real producers and consumers connected. The
 standalone component environments are disabled. A witness at the CPU pins
 can involve traffic the surrounding system would never present.
 
-In `fv080_bmc` the solver finds a restore with no live checkpoint at
-frame 7. Slot 2 carries a JAL encoding and a compressed instruction
-marked illegal. The illegal bit clears the branch class, while the JAL
-launch still requests recovery. The fetch metadata is symbolic, so this
-trace does not establish reachability through the system fetch producer.
-Keep the ownership assertion active when investigating this case.
+In `fv080_bmc` the CPU requests a restore with no live checkpoint.
+Slot 2 receives a compressed parcel marked illegal with expansion
+`0xa033e3ef` (JAL x7). The illegal bit clears the branch class while
+the jump still requests recovery. The ownership check fails at frame 7.
+The separate `rvc_predecode:bmc` check shows that neither half of a
+word from `imem_make_sideband` can carry this combination. The CPU
+test keeps the fetch metadata symbolic and checks ownership on every
+restore. The provider check covers sideband generation only.
 
 | Tasks | Scope |
 | --- | --- |
