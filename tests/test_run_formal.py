@@ -10778,7 +10778,7 @@ TWIN_COMPARISONS = {
     ),
     ("immu_twin", "immu_twin"): TwinComparison(
         primitive_points=6,
-        all_points=6437,
+        all_points=6442,
         top="immu",
         gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv immu.sv",),
         gate_inputs=(
@@ -10787,12 +10787,12 @@ TWIN_COMPARISONS = {
         ),
         registers=117,
         clock="i_clk",
-        gold_only_free=1402,
-        gate_only_free=1402,
+        gold_only_free=1406,
+        gate_only_free=1406,
     ),
     ("immu_twin", "immu_twin_hold"): TwinComparison(
         primitive_points=12,
-        all_points=6443,
+        all_points=6448,
         top="immu",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv immu.sv",
@@ -10805,8 +10805,8 @@ TWIN_COMPARISONS = {
         ),
         registers=117,
         clock="i_clk",
-        gold_only_free=1402,
-        gate_only_free=1402,
+        gold_only_free=1406,
+        gate_only_free=1406,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
         primitive_points=1,

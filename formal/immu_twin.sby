@@ -31,7 +31,7 @@ select -assert-count 117 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut immu/w:*
 select -assert-none immu/t:$dff %co:+[Q] immu/w:* %i %co1 immu/t:* %i
-select -assert-count 1402 t:$anyseq
+select -assert-count 1406 t:$anyseq
 rename -top gold
 design -stash gold
 design -reset
@@ -56,7 +56,7 @@ select -assert-count 117 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut immu/w:*
 select -assert-none immu/t:$dff %co:+[Q] immu/w:* %i %co1 immu/t:* %i
-select -assert-count 1402 t:$anyseq
+select -assert-count 1406 t:$anyseq
 rename -top gate
 design -stash gate
 design -reset
@@ -71,15 +71,15 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-select -assert-count 2804 t:$anyseq
-select -assert-count 1402 t:$anyseq n:*_gold %i
-select -assert-count 1402 t:$anyseq n:*_gate %i
+select -assert-count 2812 t:$anyseq
+select -assert-count 1406 t:$anyseq n:*_gold %i
+select -assert-count 1406 t:$anyseq n:*_gate %i
 select -set prim t:* a:from_prim %i
 select -set blk @prim %co*:-$equiv[Y] t:$equiv %i
 ~hold: select -assert-min 6 @blk
 hold: select -assert-min 12 @blk
-~hold: select -assert-min 6437 t:$equiv
-hold: select -assert-min 6443 t:$equiv
+~hold: select -assert-min 6442 t:$equiv
+hold: select -assert-min 6448 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset
