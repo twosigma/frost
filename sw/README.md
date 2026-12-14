@@ -262,8 +262,11 @@ Test apps print `<<PASS>>` or `<<FAIL>>` on the UART. The execution-latency prob
 uses completion PCs checked by its dedicated simulation bench. The simulation harness
 fails a program that prints `<<FAIL>>` or exceeds its cycle budget: 500,000
 cycles unless the app has its own, and `COCOTB_MAX_CYCLES` changes the
-default. Hello World passes on its greeting, and `uart_echo` passes when it
-echoes input the harness injects.
+default. Hello World passes on its greeting. The `uart_echo` simulation
+checks the echo of injected input and builds with `UART_ECHO_RX_TEST` for
+separate valid-frame and break trials. In this build the firmware enables
+RX interrupts before the prompt and waits for the stimulus to end before
+reading the 16550 registers.
 
 In the BRAM tier the harness runs most programs twice, with a reset but no
 reload in between, so a program must reinitialize its own state. `crt0.S`
@@ -332,7 +335,7 @@ can be debugged and where each one first stops.
 | `ddr_test/` | Cached-DDR loads and stores, byte strobes, evictions, the preloaded `.ddr_rodata` image, and AMOs |
 | `debug_target/` | Debuggee with known symbols for the JTAG debug tests; waits for a debugger to write its flags |
 | `device_shield_test/` | With the hardware's L2 reset sweep (`SIM_FAST_MAINT=0`), a device store at the ROB head waits under the interrupt shield for cached-DDR stores held by the sweep and a device read for later stores' cache misses, a timer interrupt due during the store's wait is taken once, the data reads back intact, and 1,024 device stores back to back with interrupts off stay within the shield check's per-access bound; `-DSTALL_EXTERNAL_WINDOW` sends the store to the external AXI4-Lite window, which the bench never answers, for the shield check's negative probe |
-| `dma_torture/` | DMA test engine against the CPU caches: visibility, ordering, atomics and evictions racing engine writes, the completion interrupt, abort and reuse |
+| `dma_torture/` | DMA test engine against the CPU caches, including visibility, overlapping copy order, atomics and evictions racing engine writes, completion interrupts, restart without ACK, abort and reuse |
 | `drain_trapframe_test/` | Trap-frame stores to DDR must survive the L1D evicting their line during a timer interrupt |
 | `dram_timing/` | DDR pointer chases, row hits and conflicts, per-hop timing samples and bank parallelism. |
 | `ecc_scrub_test/` | In simulation, eight atomic no-op writes preserve a patterned line and cause exactly one DDR writeback after eviction; a clean read causes none |
