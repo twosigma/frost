@@ -1352,8 +1352,10 @@ pages.
 
 The `vec_order_test_v128`, `vec_order_test_v256`, and `vec_order_test_v512`
 programs check vector stores before instruction fetch, page walks, and the
-SoC DMA START register. Their observer counts fence waits, overlapping
-vector/DMA requests on shared and separate lines, and balanced completions.
+SoC DMA START register. Their observer tracks retired vector memory through
+line replies, VRF writes and owner release. It checks quiet, fence stall,
+sync and retirement each cycle, and counts overlapping vector/DMA requests
+on shared and separate lines and balanced completions.
 It distinguishes each pairing of vector loads/stores with DMA reads/writes.
 DMA writes racing vector loads must return a complete old or new sector image;
 the observer requires concurrent requests to a shared sector for this case.
@@ -1362,6 +1364,10 @@ vector store without an intervening fence and checks complete old or new DMA
 sector images. START precedes the store because scalar NC/IO accesses wait for
 older vector memory owners; placing START afterward would serialize the race.
 The observer requires shared-sector overlap for both race directions.
+It checks each sector against client intervals and home admission order.
+A separate race requires the vector and DMA writers to overlap on a shared
+sector with different patterns. After both writers drain, a vector readback
+checks the last writer's bytes for every sector.
 The VLEN 256 memory and ordering programs run in the Vector programs, memory and strides CI shard.
 `FROST_VEC_ORDER_CHECK_WAITS=0` disables only the observer's wait assertions
 for negative tests; the program still checks all three architectural results.
@@ -1405,6 +1411,10 @@ until the older backend drains, while an admitted fault-free cached span arms
 beside it. The composed unit bench checks that an admitted store retires
 while the load before it is still in flight and launches on the first idle
 cycle.
+Both the VMU and memory-order program benches predict the sector set and
+active bytes of every command from the instruction stream. They check
+stalled offers, ID ownership, posted-store conflicts and completion of the
+correct VMT generation after its replies and load writebacks.
 The `vec_unit_memorder_v*` benches run retired programs of vector loads,
 stores and arithmetic on shared registers through the production unit, with
 stalled requests and responses returned after random delays in random order,
@@ -1414,7 +1424,11 @@ while older arithmetic on other registers runs, two independent loads to be
 in the memory unit at once, arithmetic to overwrite a store's source
 registers once the store has captured them, and a copy loop's load to start
 beside the previous strip's posted store, with a load of a just-stored
-sector and two stores to one sector in the same program.
+sector and two stores to one sector in the same program. A separate result
+range preserves the loaded version. Mixed streams include strided and
+fault-only-first loads. The scalar operand port returns the requested
+register on the following cycle, and a directed line-client test exercises
+the earliest response edge.
 An FP divide case holds both memory contexts live across a flush, checks CSR
 pending through the flag pulse, and verifies both the posted store's captured
 bytes and the subsequent FP result. A delayed-response case fills both
