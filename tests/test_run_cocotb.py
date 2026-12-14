@@ -7641,7 +7641,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     # Negative probe invoked by tests/test_frost_signal_visibility.py: the
     # bench never answers the external AXI4-Lite window, so a device store
     # there holds the interrupt shield after the cached stores ahead of it
-    # drain, and the shield check must fire.
+    # drain, exceeding the shield's service budget.
     "device_shield_stall_probe": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -7654,8 +7654,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_MAX_CYCLES", "200000"),
         ),
         description=(
-            "Negative probe: a device store the external window never answers trips "
-            "the interrupt shield check once older stores drain"
+            "Negative probe: an unanswered external window store exceeds the "
+            "device interrupt shield's service budget after older stores drain"
         ),
         include_in_pytest=False,
     ),
