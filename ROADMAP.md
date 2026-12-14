@@ -198,11 +198,6 @@ shorten `bmc_intervening_other_value`. Restoring depth 120 needs additional
 lemmas, smaller check cones, or model refinement to keep every partition
 under 15,840 s.
 
-Open: `coherence_store_boundary:cover_edges_same_combined` reaches its three
-covers on the back-to-back schedule without itself requiring that the two
-stores share one record; gate its covers on a seen flag, as the same-sector
-AMO covers are gated.
-
 Open: two directed L1D schedules for full-line paths that the bounded control
 checks do not reach. One forms a full pair behind an older pending head from
 eight scalar writes, grants it on a borrowed load endpoint, and retires the

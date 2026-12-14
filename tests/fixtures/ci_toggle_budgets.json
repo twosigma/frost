@@ -31,6 +31,19 @@
         }
       ]
     },
+    "Real Programs (Debug program buffer)": {
+      "observed_seconds": 0,
+      "projection_note": "Estimate the new suite from its share of the debug simulation and allow for a local model build. The branch-rewrite case keeps its recorded allowance.",
+      "parts": [
+        {
+          "overhead_seconds": 2150,
+          "case_seconds": {
+            "debug_progbuf": 3000,
+            "debug_progbuf_btb_test": 204
+          }
+        }
+      ]
+    },
     "Real Programs (Runtime benchmarks)": {
       "observed_seconds": 1562,
       "old_timeout_minutes": 240,
@@ -274,7 +287,6 @@
           "case_seconds": {
             "slot2_fault_test": 255,
             "slot2_tage_bench": 108,
-            "debug_progbuf_btb_test": 204,
             "irq_take_latency": 1497,
             "perf_off_test": 186,
             "writecount_probe": 78,
@@ -374,7 +386,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests B": {
-      "observed_seconds": 9691,
+      "observed_seconds": 9772,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,

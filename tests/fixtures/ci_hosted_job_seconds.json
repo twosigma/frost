@@ -17,6 +17,7 @@
       "DMA, NIC and coherence": 1300,
       "Debug and UART": 3910,
       "Debug and UART, OpenOCD and GDB": 2280,
+      "Debug program buffer": 2855,
       "Fence.i JIT benchmark": 1040,
       "Fetch and branch prediction": 1792,
       "Full-line stores": 1003,
@@ -124,6 +125,7 @@
       "DMA, NIC and coherence": 3057,
       "Debug and UART": 804,
       "Debug and UART, OpenOCD and GDB": 825,
+      "Debug program buffer": 2310,
       "Fetch and branch prediction": 383,
       "Full-line stores": 711,
       "ISA, NAPOT and pointer masking": 515,
@@ -161,6 +163,7 @@
     "Other tasks": "Its recorded 5044 s scaled by its planned time after the task changes, 7653 s to 8187 s.",
     "Vector 1b": "Its recorded 3323 s scaled by its planned time after the task changes, 9071 s to 6993 s.",
     "Vector floating-point": "Its recorded 2904 s scaled by its planned time after the task changes, 7781 s to 8474 s.",
+    "Store boundary 2c": "Two workers put the longest task on its own worker. Allow 1.10 times its 2748.79 s plus 91 s of job overhead from hosted run 48847619461.",
     "Vector 2a": "Its recorded 2881 s scaled by its planned time after the task changes, 9726 s to 6553 s.",
     "Vector 1c": "Its recorded 2803 s scaled by its planned time after the task changes, 6900 s to 4778 s.",
     "Vector 2c": "Its recorded 2644 s scaled by its planned time after the task changes, 8419 s to 8735 s.",
@@ -178,7 +181,8 @@
     "Store boundary 3b overflow": "The #707 integration shard has no hosted sample; half its 182-minute timeout.",
     "Coherence home overflow": "The #707 integration shard has no hosted sample; half its 181-minute timeout.",
     "Store boundary 2b": "The AMO flow now runs alone. Its largest measured duration plus 600 seconds for setup rounds up to 7200 seconds.",
-    "Store boundary 2d": "The four watched-store 2 windows have no hosted sample yet. The two-worker plan with 10% contention and 600 seconds for setup rounds up to 8324 seconds."
+    "Store boundary 2d": "The four watched-store 2 windows have no hosted sample yet. The two-worker plan with 10% contention and 600 seconds for setup rounds up to 8324 seconds.",
+    "Write buffer wrapper": "The shard is newer than the run; half its 170-minute timeout."
   },
   "formal": {
     "CSR profiling": 7757,
@@ -202,6 +206,7 @@
     "Coherence L1D 7a": 5026,
     "Coherence L1D 7b": 4509,
     "Coherence L1D 8a": 5425,
+    "Write buffer wrapper": 5100,
     "Coherence L1D 8b": 5086,
     "Coherence L1D 8c": 6652,
     "Coherence L1D 8d": 5121,
@@ -245,7 +250,7 @@
     "Store boundary 1c": 7040,
     "Store boundary 2a": 6507,
     "Store boundary 2b": 7200,
-    "Store boundary 2c": 5560,
+    "Store boundary 2c": 3115,
     "Store boundary 2d": 8324,
     "Store boundary 3a": 6333,
     "Store boundary 3b": 8513,
@@ -276,5 +281,5 @@
     "Store boundary 3b overflow": 5460,
     "Coherence home overflow": 5430
   },
-  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). The matrices of test-formal and test-verilator list jobs longest first by these figures."
+  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). The matrices of test-formal and test-verilator list jobs longest first by these figures. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them."
 }
