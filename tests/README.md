@@ -1814,6 +1814,9 @@ Both RTL backends build a core at the selected VLEN, use cached DDR and arm
 RTL assertions after reset. The simulated DDR defaults to 8 MiB with an
 80-cycle access latency. `--ddr-bytes` (or `DDR_MODEL_BYTES`) sizes both the
 model and the linker region, including zero-initialized data and heap.
+Use a positive multiple of the DDR line size (64 bytes by default). The
+dense array accepts non-power-of-two capacities and fails simulation on a
+strobed write beyond its end.
 `--jobs` controls reference generation and parallel image builds. Each
 `--rtl-jobs` worker runs one program in its own process. `--workdir DIR`
 keeps the images, per-test logs and simulator build. Use a separate directory
@@ -3269,7 +3272,7 @@ duplicate record keys across files. No shared index or merge driver is needed.
 | `COCOTB_RANDOM_SEED` | Random seed (set by `--random-seed`) |
 | `FROST_COCOTB_MEM_CONFIG` | Application memory tier (`bram` default, or `ddr`) |
 | `FROST_RANDOM_START_SEED` | Seed string enabling random register and memory power-up state; each run prints the string and Verilator seed |
-| `FROST_DDR_MODEL_SEED` | Draws the DDR model's latency (1 to 160 cycles), latency jitter, and out-of-order completion for whole-SoC simulations from this string, and prints the draw. A setting the target pins, in its registry entry, in `FROST_VERILATOR_EXTRA_ARGS`, or with `DDR_MODEL_LATENCY`, keeps its value. Also seeds the Python AXI slave's readiness and responses |
+| `FROST_DDR_MODEL_SEED` | Draws the DDR model's latency (1 to 160 cycles), latency jitter, and out-of-order completion for whole-SoC simulations from this string, and prints the draw. A setting the target pins, in its registry entry, in `FROST_VERILATOR_EXTRA_ARGS`, or with `DDR_MODEL_LATENCY`, keeps its value. Also seeds the Python AXI slave's readiness and responses and the standalone DDR bench's address order and data |
 | `WAVES=1` | Write FST waveforms to `tests/dump.fst` |
 | `FROST_COVERAGE=1` | Build with line and branch coverage and the cover points (see [Coverage](#coverage)) |
 | `FROST_COVERAGE_TOGGLE` | With `FROST_COVERAGE=1`: `0` disables toggle coverage, `1` collects the default set, and `control` selects control signals |

@@ -690,6 +690,19 @@ VERILOG_SOURCES :=
 endif
 endif
 
+# Check the complete DDR request channels before the memory drops sidebands.
+# RVFI uses the same line bridge as the component harnesses.
+ifneq ($(filter frost platform_top frost_cache_test_harness line_port_arbiter_test_harness,$(TOPLEVEL)),)
+VERILOG_SOURCES += $(ROOT)/hw/sim/ddr_line_monitor.sv
+ifneq ($(filter frost platform_top,$(TOPLEVEL)),)
+ifeq ($(filter +define+FROST_RVFI_DII +define+FROST_RVFI_MEMORY,$(FROST_VERILATOR_EXTRA_ARGS)),)
+COMPILE_ARGS += +define+FROST_DDR_SOC
+endif
+else ifeq ($(TOPLEVEL),line_port_arbiter_test_harness)
+COMPILE_ARGS += +define+FROST_DDR_PARTIAL
+endif
+endif
+
 # The system bench enables runtime assertions after driving its cold reset.
 # The runtime switch is parsed before the first HDL evaluation.
 ifeq ($(TOPLEVEL),frost)

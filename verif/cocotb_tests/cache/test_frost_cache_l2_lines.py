@@ -159,6 +159,7 @@ class AxiMonitor:
                 addr = int(dut.axi_araddr.value)
                 self._check(int(dut.axi_arlen.value) == 0, "multi-beat read")
                 self._check(int(dut.axi_arsize.value) == AXI_SIZE_L2_LINE, "read size")
+                self._check(int(dut.axi_arburst.value) == 1, "read is not INCR")
                 self._check(addr % L2_LINE_BYTES == 0, f"unaligned read 0x{addr:x}")
                 self.reads.append((self.cycle, rid, addr))
                 self.outstanding_reads[rid] = addr
@@ -170,6 +171,7 @@ class AxiMonitor:
                 addr = int(dut.axi_awaddr.value)
                 self._check(int(dut.axi_awlen.value) == 0, "multi-beat write")
                 self._check(int(dut.axi_awsize.value) == AXI_SIZE_L2_LINE, "write size")
+                self._check(int(dut.axi_awburst.value) == 1, "write is not INCR")
                 self._check(addr % L2_LINE_BYTES == 0, f"unaligned write 0x{addr:x}")
                 self.writes.append((self.cycle, int(dut.axi_awid.value), addr))
             if int(dut.axi_wvalid.value) and int(dut.axi_wready.value):

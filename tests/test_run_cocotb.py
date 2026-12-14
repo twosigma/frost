@@ -6834,9 +6834,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         f"axi_behavioral_memory_{mode}": CocotbRunConfig(
             python_test_module="cocotb_tests.cache.test_axi_behavioral_memory",
             hdl_toplevel_module="axi_behavioral_memory",
-            description=f"DDR image loading and reset contents in {mode} storage",
+            description=(
+                f"DDR image, reset, split writes and distinct 12 MiB line offsets in {mode} storage"
+            ),
             verilator_extra_args=(
-                "-GMEM_BYTES=4096",
+                "-GMEM_BYTES=12582912",  # 12 MiB, deliberately not a power of two
                 "-GAXI_ADDR_WIDTH=36",
                 "-GLATENCY=2",
                 "-GUSE_INIT_FILE=1",
