@@ -265,8 +265,9 @@ cycles unless the app has its own, and `COCOTB_MAX_CYCLES` changes the
 default. Hello World passes on its greeting. The `uart_echo` simulation
 checks the echo of injected input and builds with `UART_ECHO_RX_TEST` for
 separate valid-frame and break trials. In this build the firmware enables
-RX interrupts before the prompt and waits for the stimulus to end before
-reading the 16550 registers.
+RX interrupts before the prompt and waits 32 UART bit times on the SoC timer
+before reading the 16550 registers. The runner derives the wait from the
+simulation's `CLK_FREQ_HZ` and `SIM_TIMER_SPEEDUP` parameters.
 
 In the BRAM tier the harness runs most programs twice, with a reset but no
 reload in between, so a program must reinitialize its own state. `crt0.S`

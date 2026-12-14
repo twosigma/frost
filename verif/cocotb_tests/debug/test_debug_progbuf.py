@@ -474,7 +474,7 @@ async def test_progbuf_wfi_pending_irq_mprv(dut: Any) -> None:
         # wfi, slli x5,x5,40, ld x6,0(x7)
         await dm.exec_progbuf([INSN_WFI, 0x02829293, load(6, 7, 8)])
         assert len(runs) == 1 and all(pc != handler for pc, _ in runs[0])
-        assert [pc for pc, _ in runs[0] if PROGBUF_PC <= pc < PROGBUF_PC + 12] == [
+        assert [pc for pc, _ in runs[0] if PROGBUF_PC <= pc < PROGBUF_END] == [
             PROGBUF_PC,
             PROGBUF_PC + 4,
             PROGBUF_PC + 8,

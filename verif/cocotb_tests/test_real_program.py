@@ -310,6 +310,14 @@ def start_cpu_clock(dut: Any) -> None:
     cocotb.start_soon(start())
 
 
+def configure_branch_prediction(dut: Any) -> None:
+    """Apply the requested branch-prediction setting before boot."""
+    if hasattr(dut, "i_disable_branch_prediction"):
+        dut.i_disable_branch_prediction.value = int(
+            os.environ.get("FROST_DISABLE_BRANCH_PREDICTION", "0")
+        )
+
+
 def takes_last_edge(
     test: Callable[[Any], Coroutine[Any, Any, None]],
 ) -> Callable[[Any], Coroutine[Any, Any, None]]:
@@ -5919,11 +5927,7 @@ async def test_real_program(dut: Any) -> None:
         else:
             start_nic_mac_clocks(dut, edges_without_delay=True)
 
-    disable_branch_prediction = int(
-        os.environ.get("FROST_DISABLE_BRANCH_PREDICTION", "0")
-    )
-    if hasattr(dut, "i_disable_branch_prediction"):
-        dut.i_disable_branch_prediction.value = disable_branch_prediction
+    configure_branch_prediction(dut)
 
     max_cycles = real_program_cycle_limit(app_name, os.environ)
 
@@ -6209,6 +6213,7 @@ if get_expected_behavior()[3] == "uart_echo":
     async def _boot_uart_echo(dut: Any) -> UartRxDriver:
         """Boot a fresh copy of the echo firmware with all other inputs idle."""
         await prepare_program_start(dut)
+        configure_branch_prediction(dut)
         driver = UartRxDriver(dut)
         dut.i_external_interrupt.value = 0
         start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
