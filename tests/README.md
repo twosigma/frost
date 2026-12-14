@@ -282,8 +282,12 @@ tracker.
 configuration and a CSR write of nonzero vstart, followed by a vector load
 or store, do not make the next legal arithmetic instruction trap. They use
 mixed masks and restart values 1 and vl-1, and retain delay controls around
-the CSR write. The tracker bench also checks allocation while architectural
-reload is pending; `vec_vtype_tracker.sby` checks the surviving clear through
+the CSR write. A delayed branch with immediate or register configuration
+checks that a surviving load clears `vstart` for a target add. When the load
+and a vill-setting `vsetvl` are discarded, the target add traps with
+`vstart=1` and the original configuration survives. The tracker bench also
+checks allocation while architectural reload is pending. `vec_vtype_tracker.sby`
+checks the surviving clear through
 reload and checkpoint recovery, and the tracked `vtype` in every cycle.
 
 `vec_vsetvl_test_v128/v256/v512` checks that the reserved configuration
