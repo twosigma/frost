@@ -42,6 +42,7 @@ module coherence_grant_history_formal #(
     input logic [1:0] i_word_choice
 );
   localparam int unsigned AddrWidth = 32;
+  localparam bit FourWaySC = HISTORY == 7 && WAYS == 4;
   localparam int unsigned LineWords = LINE_BYTES / 8;
   localparam int unsigned ReadCount = HISTORY == 0 ? WAYS + 2 :
       HISTORY == 1 ? 3 : HISTORY == 2 ? 5 : HISTORY == 3 ? 4 :
@@ -68,12 +69,13 @@ module coherence_grant_history_formal #(
   wire  rst = !past_q;
   // Capture arbitrary primary inputs on reset so choices stay fixed in every frontend.
   logic [7:0] warm_choice, pair_choice;
-  logic [  1:0] word_choice;
-  wire  [  7:0] warm_value = COVER_MODE ? 8'h35 : rst ? i_warm_choice : warm_choice;
-  wire  [  7:0] pair_value = COVER_MODE ? 8'ha6 : rst ? i_pair_choice : pair_choice;
-  wire  [  1:0] watch_word = COVER_MODE ? 2'd0 : rst ? i_word_choice : word_choice;
+  logic [1:0] word_choice;
+  wire [7:0] warm_value = COVER_MODE ? 8'h35 : rst ? i_warm_choice : warm_choice;
+  wire [7:0] pair_value = COVER_MODE ? 8'ha6 : rst ? i_pair_choice : pair_choice;
+  wire  [  1:0] watch_word = COVER_MODE ? (FourWaySC ? 2'd2 : 2'd0) :
+      rst ? i_word_choice : word_choice;
   logic [511:0] pair_reference_q;
-  logic [  9:0] cycle_q;
+  logic [9:0] cycle_q;
   logic [2:0] stage_q, warm_sent_q;
   logic [3:0] stores_sent_q;
   wire write_more = HISTORY == 0 && stage_q == 1 && stores_sent_q < 10;
@@ -91,9 +93,10 @@ module coherence_grant_history_formal #(
   logic [2:0] dma_phase_q;
   logic [4:0] sc_age_q;
   logic sc_seen_q, absorbed_q, withdrawn_q, dma_returned_q, sc_written_q;
-  logic held_offer_seen_q;
+  logic held_offer_seen_q, checked_sc_q, peer_read_q;
   wire sc_history_complete = dma_returned_q && sc_seen_q && sc_written_q &&
-      absorbed_q && held_offer_seen_q && (LINK_STAGES == 0 || withdrawn_q);
+      absorbed_q && held_offer_seen_q && (LINK_STAGES == 0 || withdrawn_q) &&
+      (!FourWaySC || (checked_sc_q && peer_read_q));
   logic [1:0] held_offer_pending_q;
   coh_w_t outgoing_write;
   assign outgoing_write = cluster.hart.o_w;
@@ -118,6 +121,7 @@ module coherence_grant_history_formal #(
       cluster.hart.atomic_q && cluster.hart.atomic_granted_q &&
       !cluster.hart.atomic_written_q && !cluster.hart.atomic_write_q;
   wire [31:0] watched_address = Pair + 32'(watch_word * 8);
+  wire [31:0] sc_address = FourWaySC ? watched_address : Pair;
   wire atomic_write = sc_write || amo_write;
   logic read_response, read_error;
   logic [2:0] response_read_id;
@@ -159,7 +163,7 @@ module coherence_grant_history_formal #(
   wire [63:0] cpu_write_data = atomic_write ? data_word(
       HISTORY == 7 ? warm_value ^ 8'ha5 : warm_value
   ) : arrival_offer ? 64'd0 : write_data;
-  wire [31:0] cpu_address = atomic_write ? (HISTORY == 7 ? Pair : watched_address) :
+  wire [31:0] cpu_address = atomic_write ? (HISTORY == 7 ? sc_address : watched_address) :
       arrival_offer ? Pair : address;
   wire [31:0] training_response_address =
       (reads_received_q < 3 ? Head + 32'(reads_received_q * 32) : Pair + 32) +
@@ -181,7 +185,7 @@ module coherence_grant_history_formal #(
           pair_value ^ 8'((line_index(
             training_response_address) * 8 + int'(training_response_address[5:3])) * 17)
         );
-      7: if (watch_word == 0) expected_response = data_word(warm_value ^ 8'ha5);
+      7: if (FourWaySC || watch_word == 0) expected_response = data_word(warm_value ^ 8'ha5);
       8:
       expected_response = READ_KIND == 2 && reads_received_q == 1 ? data_word(warm_value) :
           data_word(pair_word(int'(watch_word)));
@@ -206,6 +210,15 @@ module coherence_grant_history_formal #(
         data_word(after_write && word_i == int'(watch_word) ? warm_value : pair_word(word_i));
     return result;
   endfunction
+  // Dirty word zero changes after the DMA snapshot. Give the other three
+  // words distinct backing data so a misplaced SC or lost recall is visible.
+  wire  [255:0] sc_recalled = FourWaySC ? atomic_image(1'b0) : {192'd0, data_word(pair_value)};
+  wire  [255:0] sc_snapshot = {sc_recalled[255:64], data_word(warm_value)};
+  logic [255:0] sc_installed;
+  always_comb begin
+    sc_installed = sc_recalled;
+    sc_installed[64*sc_address[4:3]+:64] = data_word(warm_value ^ 8'ha5);
+  end
   function automatic integer line_index(input logic [31:0] addr);
     integer result;
     result = -1;
@@ -233,6 +246,8 @@ module coherence_grant_history_formal #(
       dma_returned_q <= 0;
       sc_written_q <= 0;
       held_offer_seen_q <= 0;
+      checked_sc_q <= 0;
+      peer_read_q <= 0;
       held_offer_pending_q <= 0;
       atomic_written_seen_q <= 0;
       cycle_q <= 0;
@@ -315,7 +330,7 @@ module coherence_grant_history_formal #(
           2:
           if (dma_g_valid) begin
             p_history_dma_snapshot_bytes :
-            assert (!dma_grant.error && dma_grant.data == {192'd0, data_word(warm_value)});
+            assert (!dma_grant.error && dma_grant.data == sc_snapshot);
             dma_returned_q <= 1;
             dma_completion_q <= '0;
             dma_completion_q.q <= dma_grant.q;
@@ -353,19 +368,49 @@ module coherence_grant_history_formal #(
           3:
           if (write_mask == 0 && ready && !pending && !(|live_stores)) begin
             write_mask <= '1;
-            write_data <= data_word(warm_value ^ 8'h55);
-            address <= Spacer;
-            stage_q <= 4;
+            // Fill the three other ways, then hit each one. All four NRU
+            // bits are set, so Spacer must evict the first way (Pair).
+            if (FourWaySC && warm_sent_q < 6) begin
+              address <= Warm + 32'((warm_sent_q % 3) * 128);
+              write_data <= data_word(warm_value ^ 8'(warm_sent_q * 29));
+              warm_sent_q <= warm_sent_q + 1'b1;
+            end else begin
+              write_data <= data_word(warm_value ^ 8'h55);
+              address <= Spacer;
+              stage_q <= 4;
+            end
           end
           4: if (write_mask == 0 && !pending && !(|live_stores)) stage_q <= 5;
           5: if (sc_offer) sc_seen_q <= 1;
+          6:
+          if (FourWaySC && reads_received_q == 1 && line_ready) begin
+            line_valid <= 1;
+            stage_q <= 7;
+          end
           default: begin
           end
         endcase
         if (sc_seen_q && !(&sc_age_q)) sc_age_q <= sc_age_q + 1'b1;
         if (sc_result) p_history_sc_success : assert (sc_success && !sc_error);
-        if (cluster.hart.active && cluster.hart.phase_q == 7 && cluster.hart.absorb_go)
+        if (FourWaySC && sc_result) begin
+          p_history_sc_checked :
+          assert (!checked_sc_q && cluster.hart.sc_checked_q && cluster.hart.sc_home_q &&
+              cluster.hart.atomic_addr_q == sc_address && withdrawn_q);
+          checked_sc_q <= 1;
+        end
+        if (FourWaySC && line_response) begin
+          p_history_sc_peer_bytes :
+          assert (stage_q == 7 && !peer_read_q && !line_error && line_data == sc_installed);
+          peer_read_q <= 1;
+        end
+        if (cluster.hart.active && cluster.hart.phase_q == 7 && cluster.hart.absorb_go) begin
+          if (FourWaySC)
+            p_history_sc_absorbed_bytes :
+            assert (cluster.hart.o_w_valid && !cluster.hart.i_w_ready && held_offer_seen_q &&
+                outgoing_write.put_id == cluster.hart.probe_put_q && outgoing_write.addr == Pair &&
+                outgoing_write.data == sc_recalled);
           absorbed_q <= 1;
+        end
         if (LINK_STAGES != 0 && cluster.hart.active && cluster.hart.wb_selected_q &&
             cluster.hart.wb_valid[cluster.hart.wb_select_q] &&
             held_offer_pending_q[cluster.hart.wb_select_q] &&
@@ -376,17 +421,13 @@ module coherence_grant_history_formal #(
             p_history_sc_grant_bytes :
             assert (cluster.hart.update_mask_q == '1 &&
                 cluster.hart.state_q == coherence_pkg::Modified &&
-                cluster.hart.image_q == {192'd0, data_word(
-                sc_seen_q ? pair_value : warm_value
-            )});
+                cluster.hart.image_q == (sc_seen_q ? sc_recalled : sc_snapshot));
             installed_q[sc_seen_q ? 1 : 0] <= 1;
           end
           if (cluster.hart.operation_q == 5) begin
             p_history_sc_install_bytes :
             assert (cluster.hart.state_q == coherence_pkg::Modified &&
-                cluster.hart.image_q == {192'd0, data_word(
-                warm_value ^ 8'ha5
-            )});
+                cluster.hart.image_q == sc_installed);
             sc_written_q <= 1;
           end
         end
@@ -903,7 +944,8 @@ module coherence_grant_history_formal #(
       for (int word_i = 0; word_i < (1 << LineBits) * 8; word_i++)
       memory_word_q[word_i] <= HISTORY == 2 || HISTORY == 3 || HISTORY == 6 ?
           {1'b1, pair_value ^ 8'(word_i * 17)} :
-          (HISTORY == 1 || HISTORY == 8) && word_i / 8 == WAYS + 2 ? {1'b1, pair_word(
+          (HISTORY == 1 || HISTORY == 8 || (FourWaySC && word_i % 8 != 0)) &&
+          word_i / 8 == WAYS + 2 ? {1'b1, pair_word(
           word_i % 8
       )} : 9'd0;
       for (int id = 0; id < 32; id++) memory_reply_q[id] <= 0;
@@ -985,7 +1027,7 @@ module coherence_grant_history_formal #(
       .i_atomic_protected(HISTORY == 7 || HISTORY == 8),
       .i_sc_valid(sc_offer),
       .o_sc_ready(sc_ready),
-      .i_sc_address(Pair),
+      .i_sc_address(sc_address),
       .i_sc_size(3'd3),
       .i_sc_tag('0),
       .i_sc_commit(atomic_commit),
@@ -996,7 +1038,7 @@ module coherence_grant_history_formal #(
       .o_sc_write_done(sc_done),
       .o_sc_write_tag(),
       .i_reservation_valid(HISTORY == 7),
-      .i_reservation_addr(Pair),
+      .i_reservation_addr(sc_address),
       .i_reservation_size(3'd3),
       .i_maint_valid('0),
       .i_maint_line('0),

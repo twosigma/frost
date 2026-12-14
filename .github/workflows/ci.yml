@@ -2134,7 +2134,7 @@ jobs:
           - shard: Coherence grant history
             workers: 3
             budget_convention: measured
-            timeout_minutes: 105
+            timeout_minutes: 120
             pytest_filter: "coherence_grant_history"
           - shard: Coherence grant ownership
             workers: 1

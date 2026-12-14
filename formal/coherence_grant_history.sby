@@ -21,6 +21,8 @@ withdraw_s0_cover covers
 withdraw_s0_bmc safety
 withdraw_s2_cover covers
 withdraw_s2_bmc safety
+withdraw_w4_l32_s2_cover covers
+withdraw_w4_l32_s2_bmc safety
 matrix_w1_l32_s0_cover covers
 matrix_w1_l32_s0_bmc safety
 matrix_w1_l32_s2_cover covers
@@ -39,7 +41,9 @@ matrix_w4_l64_s2_bmc safety
 [options]
 covers: mode cover
 safety: mode bmc
+~withdraw_w4_l32_s2_bmc:
 safety: aigsmt boolector
+--
 depth 400
 timeout 1800
 covers: timeout 600
@@ -47,6 +51,10 @@ pending_cover: timeout 1800
 vcd_sim on
 withdraw_s0_cover: timeout 1200
 withdraw_s2_cover: timeout 1200
+withdraw_w4_l32_s2_cover: depth 600
+withdraw_w4_l32_s2_cover: timeout 1800
+withdraw_w4_l32_s2_bmc: depth 600
+withdraw_w4_l32_s2_bmc: timeout 2400
 matrix_w1_l32_s0_cover: depth 800
 matrix_w1_l32_s0_cover: timeout 1800
 matrix_w1_l32_s0_bmc: depth 800
@@ -72,7 +80,11 @@ arrival_cover: timeout 600
 
 [engines]
 covers: btor btormc
+# Use BTOR for the four-way SC with a symbolic write offset.
+withdraw_w4_l32_s2_bmc: btor btormc
+~withdraw_w4_l32_s2_bmc:
 safety: abc bmc3
+--
 
 [script]
 pair_cover: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=0 -GCOVER_MODE=1 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
@@ -97,6 +109,8 @@ withdraw_s0_cover: read_slang --top coherence_grant_history_formal --single-unit
 withdraw_s0_bmc: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=7 -GCOVER_MODE=0 -GLINK_STAGES=0 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 withdraw_s2_cover: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=7 -GCOVER_MODE=1 -GLINK_STAGES=2 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 withdraw_s2_bmc: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=7 -GCOVER_MODE=0 -GLINK_STAGES=2 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+withdraw_w4_l32_s2_cover: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=7 -GCOVER_MODE=1 -GLINK_STAGES=2 -GWAYS=4 -GLINE_BYTES=32 -GCHECK_CYCLE=580 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+withdraw_w4_l32_s2_bmc: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=7 -GCOVER_MODE=0 -GLINK_STAGES=2 -GWAYS=4 -GLINE_BYTES=32 -GCHECK_CYCLE=580 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 matrix_w1_l32_s0_cover: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=0 -GCOVER_MODE=1 -GWAYS=1 -GLINE_BYTES=32 -GLINK_STAGES=0 -GCHECK_CYCLE=780 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 matrix_w1_l32_s0_bmc: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=0 -GCOVER_MODE=0 -GWAYS=1 -GLINE_BYTES=32 -GLINK_STAGES=0 -GCHECK_CYCLE=780 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
 matrix_w1_l32_s2_cover: read_slang --top coherence_grant_history_formal --single-unit -DSYNTHESIS -GHISTORY=0 -GCOVER_MODE=1 -GWAYS=1 -GLINE_BYTES=32 -GLINK_STAGES=2 -GCHECK_CYCLE=780 cache_perf_pkg.sv coherence_pkg.sv coherence_grant_history_formal.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_stream.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_dma_ingress.sv coherence_array.sv coherence_l1d.sv coherence_home_array.sv coherence_seat_select.sv coherence_work_select.sv coherence_home_completions.sv coherence_home_engine.sv coherence_home.sv coherence_d_arbiter.sv coherence_d_fast_path.sv coherence_link.sv coherence_cmo_agent.sv coherence_cluster_test_harness.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
@@ -120,6 +134,9 @@ safety: select -assert-min 10 t:$check r:FLAVOR=assert %i
 safety: select -assert-count 1 c:p_history_grant_keeps_modified t:$check %i r:FLAVOR=assert %i
 safety: select -assert-count 1 c:p_history_response_bytes t:$check %i r:FLAVOR=assert %i
 safety: select -assert-count 1 c:p_history_complete t:$check %i r:FLAVOR=assert %i
+withdraw_w4_l32_s2_bmc: select -assert-count 1 c:p_history_sc_absorbed_bytes t:$check %i r:FLAVOR=assert %i
+withdraw_w4_l32_s2_bmc: select -assert-count 1 c:p_history_sc_checked t:$check %i r:FLAVOR=assert %i
+withdraw_w4_l32_s2_bmc: select -assert-count 1 c:p_history_sc_peer_bytes t:$check %i r:FLAVOR=assert %i
 covers: chformal -assert -remove
 covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
 select -clear

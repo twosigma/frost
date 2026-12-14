@@ -382,6 +382,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_grant_history", "withdraw_s0_bmc"): 1800,
     ("coherence_grant_history", "withdraw_s2_cover"): 1200,
     ("coherence_grant_history", "withdraw_s2_bmc"): 1800,
+    ("coherence_grant_history", "withdraw_w4_l32_s2_cover"): 1800,
+    ("coherence_grant_history", "withdraw_w4_l32_s2_bmc"): 2400,
     ("coherence_grant_history", "matrix_w1_l32_s0_cover"): 1800,
     ("coherence_grant_history", "matrix_w1_l32_s0_bmc"): 1800,
     ("coherence_grant_history", "matrix_w1_l32_s2_cover"): 1800,
@@ -1306,6 +1308,8 @@ FORMAL_TARGETS = [
             "withdraw_s0_bmc",
             "withdraw_s2_cover",
             "withdraw_s2_bmc",
+            "withdraw_w4_l32_s2_cover",
+            "withdraw_w4_l32_s2_bmc",
             "matrix_w1_l32_s0_cover",
             "matrix_w1_l32_s0_bmc",
             "matrix_w1_l32_s2_cover",
@@ -4011,6 +4015,14 @@ SBY_TASKS = [
     (
         "withdraw_s2_bmc",
         "Check bytes for an absorbed dirty offer and successful SC with 2 link stages.",
+    ),
+    (
+        "withdraw_w4_l32_s2_cover",
+        "Reach checked SC, dirty W withdrawal and peer readback with four ways, 32-byte lines and two stages.",
+    ),
+    (
+        "withdraw_w4_l32_s2_bmc",
+        "Check recalled, installed and peer bytes for checked SC after four-way dirty W withdrawal.",
     ),
     (
         "matrix_w1_l32_s0_cover",
@@ -17813,6 +17825,9 @@ def test_composed_grant_history_contracts() -> None:
         "p_history_pending_conflict",
         "p_history_pending_exclusion",
         "p_history_sc_success",
+        "p_history_sc_checked",
+        "p_history_sc_absorbed_bytes",
+        "p_history_sc_peer_bytes",
         "p_history_sc_grant_bytes",
         "p_history_sc_install_bytes",
         "p_history_atomic_grant_bytes",
@@ -17861,6 +17876,14 @@ def test_composed_grant_history_contracts() -> None:
     )
     cases.extend(
         (7, f"withdraw_s{stages}", 400, {"LINK_STAGES": stages}) for stages in (0, 2)
+    )
+    cases.append(
+        (
+            7,
+            "withdraw_w4_l32_s2",
+            600,
+            {"WAYS": 4, "LINE_BYTES": 32, "LINK_STAGES": 2, "CHECK_CYCLE": 580},
+        )
     )
     cases.extend(
         (
