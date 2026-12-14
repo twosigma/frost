@@ -156,24 +156,73 @@ async def check_cpu_l1d_wait(dut: Any) -> None:
     rob = dut.hart.cpu_inst.u_tomasulo.u_rob
 
     loop_pc = s.boot + 4 * loop_idx
+    loop_back_pc = s.boot + 4 * (len(code) - 1)
     in_loop = False
+    observed_flushed_slot = False
+    drained_flushed_slot = False
     max_drop_wait = 0
     drop_wait = 0
+    retired_in_loop = 0
+    retired_after_drain = 0
+    loop_iterations = 0
 
-    for _ in range(6000):
+    for cycle in range(6000 + 256):
+        # Allow an in-flight flushed slot near cycle 6000 time to drain and retire.
+        if (
+            cycle >= 6000
+            and drained_flushed_slot
+            and drop_wait == 0
+            and retired_after_drain > 0
+        ):
+            break
         await s.step()
         rd_v = int(l1d.rd_valid_q.value)
         cs_d = int(lq.cs_drop.value)
         head_pc = int(rob.head_pc.value)
-        if not in_loop and head_pc == loop_pc:
+        commit_valid = int(dut.o_debug_commit_valid.value)
+        committed_pcs = [
+            int(sig.value)
+            for lane, sig in enumerate((dut.o_debug_commit_pc, dut.o_debug_commit_2_pc))
+            if commit_valid & (1 << lane)
+        ]
+        if not in_loop and (head_pc == loop_pc or loop_pc in committed_pcs):
             in_loop = True
         if in_loop:
+            retired_now = len(committed_pcs)
+            retired_in_loop += retired_now
+            loop_iterations += sum(1 for pc in committed_pcs if pc == loop_back_pc)
             if rd_v & cs_d:
+                observed_flushed_slot = True
+                drained_flushed_slot = False
+                retired_after_drain = 0
                 drop_wait += 1
                 max_drop_wait = max(max_drop_wait, drop_wait)
             else:
+                if observed_flushed_slot:
+                    drained_flushed_slot = True
                 drop_wait = 0
-    dut._log.info("CPU L1D max flushed-slot wait=%d cycles", max_drop_wait)
+            if drained_flushed_slot:
+                retired_after_drain += retired_now
+    dut._log.info(
+        "CPU L1D max flushed-slot wait=%d cycles (retired_in_loop=%d, loop_iterations=%d, retired_after_drain=%d)",
+        max_drop_wait,
+        retired_in_loop,
+        loop_iterations,
+        retired_after_drain,
+    )
+    assert in_loop, f"Workload never reached loop_pc={loop_pc:#x}"
+    assert retired_in_loop > 0 and loop_iterations >= 2, (
+        f"Loop failed to make forward progress (retired={retired_in_loop}, iterations={loop_iterations})"
+    )
+    assert observed_flushed_slot and max_drop_wait > 0, (
+        "Flushed live L1D read slot (rd_valid_q & cs_drop) was never observed"
+    )
+    assert drained_flushed_slot and drop_wait == 0, (
+        "Flushed live L1D read slot failed to drain before simulation ended"
+    )
+    assert retired_after_drain > 0, (
+        "CPU failed to retire instructions after flushed L1D slot drained"
+    )
     assert max_drop_wait < 128, (
         f"Flushed L1D read slot waited {max_drop_wait} cycles behind hit/store traffic"
     )

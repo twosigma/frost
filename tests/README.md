@@ -725,7 +725,7 @@ limits can prevent a unit's traffic pattern in a complete system.
 
 | Contention | Targets |
 | --- | --- |
-| Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `coherence_home` |
+| Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `l1d_lookup_cpu`, `coherence_home` |
 | Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
 | Result lanes, low issue indices and a head square root | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
@@ -4013,12 +4013,13 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 448 benches, with 233 in A, 194 in B, 17 in C and two each
+The five jobs run 449 benches, with 227 in A, 190 in B, 28 in C and two each
 in D and E. A includes `cpu_top_writethrough` to keep the expanded coverage
-run within budget. B includes `coherence_home_progress`. C contains the other
+run within budget. B includes `coherence_home_progress` and `l1d_lookup_cpu`. C contains the other
 five `cpu_top_*` cases, the four `platform_*_reset*` cases, the three
 `coherence_stale_line*` cases, `coherence_home_progress_full`, both fence
-retirement tests, `cpu_cdb_progress` and `directed_traps`. D and E split
+retirement tests, `cpu_cdb_progress`, `directed_traps` and eleven lighter
+unit benches that backfill beside those heavy builds under the memory cap. D and E split
 the four VLEN 256 and 512 vector FP executor
 benches. The shard checks require each unit bench to appear once.
 
@@ -4044,6 +4045,8 @@ configuration allows 180 seconds. The staged `coherence_cbo_zero_links`
 case shares a build with `coherence_cbo_mgmt_links` and adds a 17-second
 allowance. The two fence retirement tests share a CPU build and allow
 500 seconds for the first test and 20 for the second pending hosted
+measurements. `l1d_lookup_cpu` allows 850 seconds on `cpu_top`, above its
+clean local 741-second toggle-coverage container build and run, pending hosted
 measurements. The table shows earlier shard plans. The current plan is in
 `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).

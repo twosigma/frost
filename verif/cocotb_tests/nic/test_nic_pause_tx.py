@@ -36,6 +36,9 @@ async def test_first_beat_under_pause_traffic(dut: Any, generate: bool) -> None:
     dut.i_f_word.value = (7 << 64) | 0xCAFE
     dut.i_f_valid.value = dut.i_pause_ev.value = dut.i_want_pause.value = 0
     Clock(dut.i_clk, 10, unit="ns").start()
+    # Hold synchronous reset across two falling edges so a rising clock edge is
+    # guaranteed even if randomized startup initializes i_clk high.
+    await FallingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     dut.i_pause_ev.value = int(not generate)

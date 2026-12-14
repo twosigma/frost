@@ -58,10 +58,23 @@ walker (`mmu/ptw`), and these glue submodules from [`cpu_ooo/`](cpu_ooo/):
 The tagged cached reads and stores connect directly to `coherent_hart_cache`
 in `frost_hart.sv`. In `data_mem_request_router`, committed store-queue writes
 (`i_sq_mem_write_en`) take priority over a parked load (`test_disjoint_writes_over_parked_read`
-drives 2,048 back-to-back standalone writes before releasing); in the CPU that
-queue holds only finite already-committed stores, so once they drain—and at
-latest when the blocked load reaches the 32-entry ROB head—no new committed
-stores can enter ahead of the load. `cached_tier_adapter` (`cpu_ooo/memory_if/`)
+drives 2,048 back-to-back standalone writes before releasing). In `cpu_ooo`, for
+live loads still in the ROB and for head-serialized Device reads (which launch
+only at the ROB head and wait for `i_sq_committed_empty` and
+`device_accept_armed_q`), the store queue holds only finite already-committed
+stores, so once they drain—and while a blocked load occupies the 32-entry ROB
+head—no new committed stores can enter ahead of it. However, that ROB-head
+argument does not bound a parked cached load whose cached slot is marked
+`cs_drop` by an early partial branch recovery (`i_flush_en`): the router's
+held-request bit (`lq_mem_request_valid`) clears only on acceptance or a full
+flush (`i_flush_all`), whereas early partial recovery drops the speculative
+load from the ROB (while suppressing duplicate commit-time recovery for that
+branch) so the load can no longer reach the ROB head or prevent committed SQ
+writes from replenishing ahead of a held router entry. (In `cpu_ooo`,
+`cached_write_busy` and `i_mem_bus_busy` avoid parking ordinary cached reads at
+the router, leaving Device reads as the live parked class, while the router-level
+`cs_drop` partial-flush state remains outside the ROB-head bound.)
+`cached_tier_adapter` (`cpu_ooo/memory_if/`)
 has no live hardware instantiation because `frost_hart` connects directly to
 `coherent_hart_cache`, so its low-index group priority over sparse openings
 (`test_sparse_openings_recycle_low_group`) applies to component-bench traffic
@@ -721,8 +734,10 @@ first in the next cycle. `test_data_walk_train` checks 2,048 consecutive
 accepted D walks followed by one idle-select handoff across stalls; in `cpu_ooo`,
 the single-outstanding page-table walker lowers `i_ready` after each miss,
 `dmmu` asserts `o_walk_hold` only once per `S1` miss until accepted (`s1_walk_asked_q`),
-and finite ROB/LSQ capacity bounds concurrent data ops while an `S1` hit or fault
-drops `i_d_valid` and transfers priority to `I` on the next ready cycle.
+and finite ROB/LSQ capacity bounds concurrent data ops while an `S1` hit, fault,
+or kill drops `i_d_valid` and—when the data side is selected and the shared port
+is ready on that cycle—grants instruction priority for a waiting `I` request on
+the next ready cycle.
 The misaligned-access engine, which runs at the ROB head with the data MMU
 empty, takes the port while it asks. The walker
 never writes PTEs (Svade): a leaf with A=0, or a store to a leaf with D=0,
