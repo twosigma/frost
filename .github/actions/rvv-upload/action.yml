@@ -1,0 +1,20 @@
+name: Upload generated vector results
+description: Transfer one frozen shard archive and retry only confirmed network errors
+inputs:
+  path:
+    description: ZIP archive, named after the shard
+    required: true
+  sha256:
+    description: SHA-256 of the frozen archive
+    required: true
+  retention-days:
+    description: Keep the evidence for the full campaign
+    required: true
+outputs:
+  artifact-id:
+    description: Identifier returned by upload-artifact
+  artifact-digest:
+    description: SHA-256 returned by upload-artifact
+runs:
+  using: node24
+  main: index.js

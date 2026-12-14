@@ -129,7 +129,8 @@ def test_rx_error_recycles_and_allocation_failure_cleans_up(tmp_path: Path) -> N
         r"""
 int main(void) {
  u32 regs[128]={0}; struct frost_desc ring[16]={0};
- struct frost_net10g_priv priv={.base=regs,.rx_ring=ring,.rx_tail=15};
+ struct frost_net10g_priv priv={.base=regs,.rx_ring=ring,.rx_tail=15,.running=1};
+ regs[NET10G_STATUS/4]=NET10G_READY;
  struct udevice dev={.priv=&priv,.addr=(uintptr_t)regs}; uchar *packet;
  u32 errors[]={NET10G_DESC_ERR,NET10G_DESC_ABORT,NET10G_DESC_TRUNC};
  for (unsigned i=0;i<3;i++) {
@@ -149,6 +150,50 @@ int main(void) {
   assert(frost_net10g_probe(&dev)==-ENOMEM);
   assert(frees==3);
  }
+ return 0;
+}
+""",
+    )
+
+
+def test_mac_recovery_and_dma_ownership(tmp_path: Path) -> None:
+    """A lost enable needs repair and a failed drain must retain all DMA storage."""
+    compile_and_run(
+        tmp_path,
+        "frost_net10g_uboot.c",
+        r"""
+int main(void) {
+ u32 regs[128]={NET10G_ID_VALUE};
+ struct frost_net10g_priv priv={0};
+ struct eth_pdata pdata={0};
+ struct udevice dev={.priv=&priv,.plat=&pdata,.addr=(uintptr_t)regs,.name="test"};
+ uchar data[64]={0}, *packet;
+ assert(!frost_net10g_probe(&dev));
+ regs[NET10G_STATUS/4]=NET10G_READY;
+ assert(frost_net10g_start(&dev)==-ENETDOWN);
+ assert(regs[NET10G_CTRL/4]==NET10G_CTRL_RESET && !priv.running);
+ regs[NET10G_LINK/4]=NET10G_LINK_CARRIER;
+ regs[NET10G_STATUS/4]|=NET10G_STATUS_CFG_ERR;
+ assert(frost_net10g_start(&dev)==-EIO && !priv.running);
+ regs[NET10G_STATUS/4]=NET10G_READY;
+ assert(!frost_net10g_start(&dev));
+ regs[NET10G_STATUS/4]=NET10G_STATUS_TX_READY;
+ regs[NET10G_CTRL/4]=NET10G_CTRL_TX_EN;
+ assert(frost_net10g_recv(&dev,0,&packet)==-EAGAIN);
+ assert(regs[NET10G_CTRL/4]==NET10G_CTRL_TX_EN);
+ regs[NET10G_STATUS/4]=NET10G_READY;
+ assert(frost_net10g_recv(&dev,0,&packet)==-EAGAIN);
+ assert((regs[NET10G_CTRL/4]&NET10G_ENABLE)==NET10G_ENABLE);
+ assert(frost_net10g_send(&dev,data,sizeof(data))==-ETIMEDOUT);
+ for (int i=0;i<32;i++)
+  assert(frost_net10g_send(&dev,data,sizeof(data))==-ENETDOWN);
+ assert(priv.tx_head==1 && !priv.running);
+ regs[NET10G_STATUS/4]=NET10G_STATUS_RESET_BUSY;
+ assert(frost_net10g_start(&dev)==-ETIMEDOUT);
+ assert(frost_net10g_remove(&dev)==-ETIMEDOUT && !frees);
+ regs[NET10G_STATUS/4]=NET10G_READY;
+ assert(!frost_net10g_start(&dev) && priv.tx_head==0);
+ assert(!frost_net10g_remove(&dev) && frees==4);
  return 0;
 }
 """,
