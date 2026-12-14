@@ -258,15 +258,18 @@ Library limits:
 
 ## Testing and debugging
 
-Test apps print `<<PASS>>` or `<<FAIL>>` on the UART. The execution-latency probe
-uses completion PCs checked by its dedicated simulation bench. The simulation harness
-fails a program that prints `<<FAIL>>` or exceeds its cycle budget: 500,000
-cycles unless the app has its own, and `COCOTB_MAX_CYCLES` changes the
-default. Hello World passes on its greeting. The `uart_echo` simulation
-checks the echo of injected input and builds with `UART_ECHO_RX_TEST` for
-separate valid-frame and break trials. In this build the firmware enables
-RX interrupts before the prompt and waits for the stimulus to end before
-reading the 16550 registers.
+Test apps print `<<FAIL>>` on failure. Print `<<PASS>>` just once, at the end
+of the last UART line after every check. The [application bench](../verif/README.md#application-bench)
+checks for late failures during a bounded drain. The default budget to reach
+the endpoint is 500,000 cycles. `COCOTB_MAX_CYCLES` changes that default.
+Hello World uses its greeting. Both `memerr_test` and `ecc_scrub_test`
+must reach a fatal writeback stop.
+The execution-latency probe uses completion PCs checked by its dedicated bench.
+
+The `uart_echo` simulation checks the echo of injected input and builds with
+`UART_ECHO_RX_TEST` for separate valid-frame and break trials. In this build
+the firmware enables RX interrupts before the prompt and waits for the
+stimulus to end before reading the 16550 registers.
 
 In the BRAM tier the harness runs most programs twice, with a reset but no
 reload in between, so a program must reinitialize its own state. `crt0.S`

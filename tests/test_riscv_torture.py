@@ -16,7 +16,7 @@
 
 """Run riscv-torture cases and compare UART signatures with Spike.
 
-The output includes cocotb's pass/fail summary and the signature result.
+Each case needs a passing cocotb report, a terminal UART pass and one matching dump.
 
 Run in the frost image from the repository root, cleaning tests/ before
 each invocation:
@@ -29,6 +29,7 @@ each invocation:
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -37,10 +38,8 @@ from typing import Any
 
 import pytest
 
-from coverage_report import record_run
-
 import suite_guard
-from test_run_cocotb import CocotbRunner, run_in_process_group
+import test_riscv_tests as isa
 
 # Directory layout
 TESTS_DIR = Path(__file__).parent.resolve()
@@ -139,93 +138,11 @@ def compile_test(
 
 def run_simulation(
     simulator: str, coverage_label: str = "riscv_torture"
-) -> subprocess.CompletedProcess[str] | None:
-    """Run cocotb simulation and return the result.
-
-    coverage_label names the run's coverage file under FROST_COVERAGE=1.
-    """
-    runner = CocotbRunner(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name=None,
+) -> isa.GuestRun | None:
+    """Use the same single-boot runner and evidence checks as riscv-tests."""
+    return isa.run_simulation(
+        simulator, coverage_label=coverage_label, app_dir=TORTURE_APP_DIR
     )
-    runner.coverage_label = coverage_label
-
-    os.environ["SIM"] = simulator
-    env = runner.setup_environment()
-    env.setdefault("FROST_NIC_MAC_CLOCKS", "0")
-    sim_build_dir = runner._get_sim_build_dir(env)
-    env["SIM_BUILD"] = str(sim_build_dir)
-    env["COCOTB_MAX_CYCLES"] = "10000000"
-    # One run per test: the behavioral DDR model persists across reset and the
-    # ddr tier loads .data in place (LMA == VMA), so a torture test's heavy
-    # memory mutations would carry into a second run and corrupt its signature.
-    env["COCOTB_NUM_RUNS"] = "1"
-
-    original_dir = os.getcwd()
-    os.chdir(TESTS_DIR)
-
-    try:
-        needs_clean = simulator != "verilator" or runner._verilator_needs_rebuild(
-            sim_build_dir
-        )
-        if needs_clean:
-            subprocess.run(["make", "clean"], check=True)
-
-        for mem_name in ("sw.mem", "sw64.mem"):
-            mem_path = Path(mem_name)
-            if mem_path.exists() or mem_path.is_symlink():
-                mem_path.unlink()
-            mem_path.symlink_to(TORTURE_APP_DIR / mem_name)
-
-        # The ddr config splits the test into the DDR image; the sim preloads
-        # the behavioral DDR from sw_ddr.mem (empty for the bram config).
-        sw_ddr_path = Path("sw_ddr.mem")
-        if sw_ddr_path.exists() or sw_ddr_path.is_symlink():
-            sw_ddr_path.unlink()
-        sw_ddr_target = TORTURE_APP_DIR / "sw_ddr.mem"
-        sw_ddr_path.symlink_to(sw_ddr_target)
-
-        pythonpath = env.get("PYTHONPATH", "")
-        cmd = (
-            f"export PYTHONPATH='{pythonpath}' && "
-            f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
-            f"TOPLEVEL=frost"
-        )
-        record_run(env)
-        result = run_in_process_group(["bash", "-c", cmd], env=env, timeout=7200)
-
-        if simulator == "verilator" and result.returncode == 0:
-            runner._update_verilator_toplevel_marker(sim_build_dir)
-
-        return result
-
-    except subprocess.TimeoutExpired:
-        return None
-    finally:
-        for mem_name in ("sw.mem", "sw64.mem", "sw_ddr.mem"):
-            mem_path = Path(mem_name)
-            if mem_path.exists() or mem_path.is_symlink():
-                mem_path.unlink()
-        os.chdir(original_dir)
-
-
-def extract_signature(sim_output: str) -> list[str]:
-    """Extract hex signature lines from simulation UART output.
-
-    Collect 8-char hex lines before <<PASS>>, ignoring interspersed simulator
-    log lines. Long UART dumps can cross cocotb's periodic progress messages;
-    those messages do not delimit a new signature.
-    """
-    lines = sim_output.splitlines()
-    sig_lines: list[str] = []
-    for line in lines:
-        stripped = line.strip()
-        if len(stripped) == 8 and all(c in "0123456789abcdefABCDEF" for c in stripped):
-            sig_lines.append(stripped.lower())
-        elif sig_lines and stripped.startswith("<<PASS"):
-            break
-    return sig_lines
 
 
 def load_reference(ref_path: Path) -> list[str]:
@@ -306,33 +223,20 @@ def run_single_test(
         if "TESTS=" in line and "PASS=" in line and "FAIL=" in line:
             print(line)
 
-    # A signature cannot override a simulator failure, including a NIC access
-    # while its MAC clocks are absent.
-    if result.returncode != 0:
-        return TestResult(
-            test_name, "FAIL", f"Simulation error (exit code {result.returncode})"
-        )
+    status, message = isa.check_pass_fail(result)
+    if status != "PASS":
+        return TestResult(test_name, "FAIL", message)
 
-    actual_sig = extract_signature(combined_output)
-    if actual_sig:
-        expected_sig = load_reference(ref_path)
-        match, diff_msg = compare_signatures(actual_sig, expected_sig)
-
-        if match:
-            return TestResult(test_name, "PASS")
-        return TestResult(
-            test_name,
-            "FAIL",
-            f"Signature mismatch ({len(actual_sig)} actual vs {len(expected_sig)} expected words):\n{diff_msg}",
-        )
-
-    if "<<FAIL>>" in combined_output:
-        return TestResult(test_name, "FAIL", "Test trapped (<<FAIL>> TRAP)")
-
-    if "<<PASS>>" not in combined_output:
-        return TestResult(test_name, "FAIL", "No <<PASS>> marker in output")
-
-    return TestResult(test_name, "FAIL", "No signature data in output")
+    # The footer emits only the signature and the verdict. Never skip a
+    # corrupt word or concatenate partial dumps around simulator messages.
+    words = result.uart.rstrip("\r\n").splitlines()[:-1]
+    if not all(re.fullmatch(r"[0-9a-fA-F]{8}", word) for word in words):
+        return TestResult(test_name, "FAIL", "Malformed UART signature")
+    expected = load_reference(ref_path)
+    match, diff = compare_signatures([word.lower() for word in words], expected)
+    if not match:
+        return TestResult(test_name, "FAIL", f"Signature mismatch: {diff}")
+    return TestResult(test_name, "PASS")
 
 
 def _print_result(result: TestResult) -> None:

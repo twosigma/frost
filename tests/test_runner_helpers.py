@@ -15,6 +15,7 @@
 """Fast regression tests for standalone simulation-runner result handling."""
 
 import importlib.util
+import json
 import os
 import re
 import shlex
@@ -142,6 +143,100 @@ def test_riscv_nonzero_simulator_exit_is_a_failure(
     assert status == "FAIL"
     assert "exit code 2" in message
     assert "Verilator build failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("torture", [False, True])
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "good",
+        "banner only",
+        "no pass",
+        "pass then fail",
+        "fail then pass",
+        "duplicate verdict",
+        "quoted verdict",
+        "wrong app",
+        "two boots",
+        "stale xml",
+        "wrong case",
+        "skipped",
+        "failed",
+        "invalid xml",
+        "invalid record",
+    ],
+)
+def test_suite_requires_guest_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, torture: bool, evidence: str
+) -> None:
+    """Only this invocation's completed boot and passing XML can earn a pass."""
+    app = "riscv_torture" if torture else "riscv_tests"
+    source = tmp_path / "test.S"
+    signature = "00000001\n" * 128 if torture else ""
+    source.with_suffix(".reference_output").write_text(signature)
+    xml = tmp_path / "custom.xml"
+    case = '<testcase name="test_real_program"/>'
+    xml.write_text(f"<testsuite>{case}</testsuite>")
+    monkeypatch.setattr(test_riscv_tests, "TESTS_DIR", tmp_path)
+    monkeypatch.setattr(
+        test_riscv_tests, "RISCV_TESTS_APP_DIR", tmp_path / "riscv_tests"
+    )
+    monkeypatch.setattr(test_riscv_tests, "compile_isa_test", lambda *_: True)
+    monkeypatch.setattr(
+        test_riscv_torture, "TORTURE_APP_DIR", tmp_path / "riscv_torture"
+    )
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_REFERENCES_DIR", tmp_path)
+    monkeypatch.setattr(test_riscv_torture, "compile_test", lambda *_: True)
+    runner = test_run_cocotb.CocotbRunner
+    monkeypatch.setattr(
+        runner, "setup_environment", lambda _: {"COCOTB_RESULTS_FILE": str(xml)}
+    )
+    monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda *_: False)
+    monkeypatch.setattr(runner, "_update_verilator_toplevel_marker", lambda *_: None)
+
+    def simulate(
+        *_: object, env: dict[str, str], **__: object
+    ) -> subprocess.CompletedProcess[str]:
+        verdict = {
+            "no pass": "",
+            "pass then fail": "<<PASS>>\n<<FAIL>> test 7",
+            "fail then pass": "<<FAIL>>\n<<PASS>>",
+            "duplicate verdict": "<<PASS>>\n<<PASS>>",
+            "quoted verdict": "Expected behavior: success_marker=<<PASS>>",
+        }.get(evidence, "<<PASS>>")
+        uart = signature + verdict
+        log = "Expected behavior: success_marker=<<PASS>>\n"
+        if evidence != "banner only":
+            log += (
+                uart.replace("00000001", "0000INFO cocotb: progress\n0001")
+                if evidence == "good"
+                else uart
+            )
+            record = {
+                "app": "other" if evidence == "wrong app" else app,
+                "runs": [uart] * (2 if evidence == "two boots" else 1),
+            }
+            if output := env.get("FROST_GUEST_RESULT_FILE"):
+                Path(output).write_text(
+                    "{" if evidence == "invalid record" else json.dumps(record)
+                )
+        if evidence != "stale xml":
+            report = {
+                "wrong case": '<testcase name="other"/>',
+                "skipped": '<testcase name="test_real_program"><skipped/></testcase>',
+                "failed": '<testcase name="test_real_program"><failure/></testcase>',
+                "invalid xml": "<testcase>",
+            }.get(evidence, case)
+            xml.write_text(f"<testsuite>{report}</testsuite>")
+        return subprocess.CompletedProcess(["make"], 0, log, "")
+
+    monkeypatch.setattr(test_riscv_tests, "run_in_process_group", simulate)
+    result = (
+        test_riscv_torture.run_single_test(source, "verilator")
+        if torture
+        else test_riscv_tests.run_single_isa_test(source, "rv64ui", "verilator")
+    )
+    assert result.status == ("PASS" if evidence == "good" else "FAIL"), result
 
 
 def test_arch_timeout_is_a_failure(
@@ -375,18 +470,42 @@ def test_signature_alignment_accepts_a_commented_define(tmp_path: Path) -> None:
     assert generator._signature_alignment(tmp_path / "model_test.h") == (4, 4)
 
 
-def test_signature_extractor_ignores_interspersed_logs() -> None:
-    """Progress logging inside a UART dump must not truncate its signature."""
-    output = "\n".join(
-        (
-            "00000001",
-            "INFO cocotb: simulation is still running",
-            "00000002",
-            "<<PASS>>",
-        )
-    )
+def test_torture_rejects_matching_log_with_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Even a complete matching signature in the simulator log cannot pass a case."""
+    source = tmp_path / "test.S"
+    reference = "00000001\n" * 128
+    source.with_suffix(".reference_output").write_text(reference)
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_REFERENCES_DIR", tmp_path)
+    monkeypatch.setattr(test_riscv_torture, "compile_test", lambda *_: True)
+    log = subprocess.CompletedProcess(["make"], 0, reference + "<<PASS>>\n", "<<FAIL>>")
+    monkeypatch.setattr(test_riscv_torture, "run_simulation", lambda *a, **kw: log)
+    assert test_riscv_torture.run_single_test(source, "verilator").status == "FAIL"
 
-    assert test_riscv_torture.extract_signature(output) == ["00000001", "00000002"]
+
+@pytest.mark.parametrize("words", [0, 127, 129, 256, "malformed", "mismatch"])
+def test_torture_requires_one_complete_matching_signature(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, words: int | str
+) -> None:
+    """An actual pass marker cannot rescue a bad dump, even with a good log."""
+    source = tmp_path / "test.S"
+    reference = "00000001\n" * 128
+    source.with_suffix(".reference_output").write_text(reference)
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_REFERENCES_DIR", tmp_path)
+    monkeypatch.setattr(test_riscv_torture, "compile_test", lambda *_: True)
+    if isinstance(words, int):
+        actual = "00000001\n" * words
+    elif words == "malformed":
+        # Even layout-dependent registers must be well-formed.
+        actual = reference[:36] + "xxxxxxxx\n" + reference[45:]
+    else:
+        actual = "00000002\n" + reference[9:]
+    result = test_riscv_tests.GuestRun(
+        0, reference + "<<PASS>>", "", actual + "<<PASS>>"
+    )
+    monkeypatch.setattr(test_riscv_torture, "run_simulation", lambda *a, **kw: result)
+    assert test_riscv_torture.run_single_test(source, "verilator").status == "FAIL"
 
 
 @pytest.mark.parametrize(
@@ -1219,7 +1338,8 @@ def test_isa_runners_default_to_no_nic_clocks(
     monkeypatch.setattr(
         runner_class, "_update_verilator_toplevel_marker", lambda *_: None
     )
-    monkeypatch.setattr(module, "TESTS_DIR", tmp_path)
+    launcher = test_riscv_tests if module is test_riscv_torture else module
+    monkeypatch.setattr(launcher, "TESTS_DIR", tmp_path)
     monkeypatch.setattr(module, app_directory, tmp_path / "app")
     monkeypatch.setattr(test_arch_compliance, "SIGNATURE_FILE", tmp_path / "signature")
     monkeypatch.setattr(test_arch_compliance, "signature_location", lambda _: (0, 4))
@@ -1230,7 +1350,7 @@ def test_isa_runners_default_to_no_nic_clocks(
         assert env["FROST_NIC_MAC_CLOCKS"] == (clock_override or "0")
         return subprocess.CompletedProcess(["make"], 0, "", "")
 
-    monkeypatch.setattr(module, "run_in_process_group", simulate)
+    monkeypatch.setattr(launcher, "run_in_process_group", simulate)
     assert module.run_simulation(*arguments).returncode == 0
 
 
@@ -1299,3 +1419,54 @@ def test_skipped_xml_cases_do_not_count_as_passes(tmp_path: Path) -> None:
     test_run_cocotb.check_simulation_report(path, ("active",))
     with pytest.raises(RuntimeError):
         test_run_cocotb.check_simulation_report(path, ("inactive",))
+
+
+@pytest.mark.parametrize(
+    ("required", "session", "gdb", "outcome"),
+    [
+        (False, "skipped", "skipped", "skip"),
+        (False, "passed", "skipped", "pass"),
+        (False, "failure", "skipped", "fail"),
+        (True, "skipped", "skipped", "fail"),
+        (True, "failure", "failure", "fail"),
+        (True, "passed", "skipped", "fail"),
+        (True, "passed", "passed", "pass"),
+    ],
+)
+def test_openocd_xml_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    required: bool,
+    session: str,
+    gdb: str,
+    outcome: str,
+) -> None:
+    """Propagate an optional skip and require both sessions in CI."""
+    runner = test_run_cocotb.CocotbRunner.for_test("debug_openocd_test")
+    runner.test_directory = tmp_path
+    runner.app_name = None
+    monkeypatch.setattr(
+        runner,
+        "setup_environment",
+        lambda: {"FROST_REQUIRE_OPENOCD": str(int(required))},
+    )
+    monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda _: False)
+    monkeypatch.setattr(runner, "_update_verilator_toplevel_marker", lambda _: None)
+    monkeypatch.setattr(test_run_cocotb.CocotbRunner, "for_test", lambda _: runner)
+
+    def simulate(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        cases = ""
+        for name, status in (("test_debug_openocd", session), ("test_debug_gdb", gdb)):
+            child = "" if status == "passed" else f"<{status}/>"
+            cases += f'<testcase name="{name}">{child}</testcase>'
+        (tmp_path / "results.xml").write_text(f"<testsuite>{cases}</testsuite>")
+        return subprocess.CompletedProcess(["make"], 0)
+
+    monkeypatch.setattr(subprocess, "run", simulate)
+    if outcome == "pass":
+        test_run_cocotb.run_test("debug_openocd_test")
+    else:
+        with pytest.raises(
+            pytest.skip.Exception if outcome == "skip" else RuntimeError
+        ):
+            test_run_cocotb.run_test("debug_openocd_test")

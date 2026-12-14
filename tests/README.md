@@ -1025,9 +1025,11 @@ reads the cache profiling counters that way with `fpga/debug/cache_counters.py`,
 and `hw_debug_check_openocd` runs the debug-port check and confirmation
 procedures of `hw_regression.py` (`fpga/debug/hw_debug_check.tcl`: dtmcs, halt,
 dpc, resume, and separate running-state confirmation) on the simulated core.
-Without OpenOCD installed those targets log a warning and pass; set
-`FROST_REQUIRE_OPENOCD=1`, as CI does, to make them fail instead. The GDB
-session also requires `${RISCV_PREFIX}gdb` and checks registers, memory,
+If OpenOCD is missing, cocotb marks each affected session skipped in XML.
+Missing `${RISCV_PREFIX}gdb` skips only the GDB session. The CLI and pytest
+report a skip when every selected session skips. CI sets
+`FROST_REQUIRE_OPENOCD=1` to fail on a missing tool and requires both
+sessions of `debug_openocd_test`. GDB checks registers, memory,
 software breakpoints, and single stepping through OpenOCD. OpenOCD's
 simulation configuration uses a 60-second RISC-V command deadline for
 program-buffer cache maintenance. With full toggle coverage,
@@ -1296,6 +1298,13 @@ do not use the NIC. These runners default to `FROST_NIC_MAC_CLOCKS=0` and
 use the application bench's register-window guard. A simulator failure
 fails the run even when a signature matches. `FROST_NIC_MAC_CLOCKS=1` runs
 the same programs with the MAC clocks.
+
+For each riscv-tests or riscv-torture case, the runner requires a zero
+simulator exit, a fresh XML report showing that `test_real_program` ran
+and passed, and one UART capture for the selected application. The bench
+writes the capture to a private JSON file after its checks. Simulator logs
+are diagnostic only. The guest must end with one `<<PASS>>` line. A
+`<<FAIL>>` anywhere in the capture fails the case.
 
 The ISA runners below share application and simulator build directories.
 Run one at a time, with the default `--parallel 1`, and clean `tests/` before
@@ -1962,9 +1971,10 @@ The cycle count starts at reset release and includes the final UART marker.
 Fields unavailable on a build or simulator failure are null. A failed or
 empty run exits nonzero.
 
-Both simulators stop on the first UART verdict marker. A program that prints
-`<<PASS>>` before a later failing check therefore passes in both. Generated
-programs must print the pass marker after their last check.
+Generated programs must print `<<PASS>>` only after their last check.
+The native runner stops on the first verdict marker. Cocotb counts cycles
+through that marker and monitors another 10,000 CPU cycles for a late
+failure or additional output beyond the line ending.
 
 #### Generated vector programs in CI
 
@@ -2457,8 +2467,9 @@ audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### `test_riscv_torture.py`
 
-Runs a committed corpus of random RV64IMAFDC programs and compares each
-program's register dump with a Spike reference.
+Runs a committed corpus of random RV64IMAFDC programs. Each UART capture
+must contain one 128-word register dump followed by the pass marker.
+The runner compares the dump with the program's Spike reference.
 
 ```bash
 ./scripts/frost.py run python3 tests/test_riscv_torture.py --all

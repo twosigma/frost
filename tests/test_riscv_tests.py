@@ -16,9 +16,9 @@
 
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
-Tests report <<PASS>> or <<FAIL>> through UART; no signature comparison is
-needed. Run in the frost image from the repository root, cleaning tests/
-before each invocation:
+Each case needs a passing cocotb report and a terminal <<PASS>> on the
+guest UART. Run in the frost image from the repository root, cleaning
+tests/ before each invocation:
 
     ./scripts/frost.py run make -C tests clean
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
@@ -30,11 +30,13 @@ before each invocation:
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import pytest
@@ -42,7 +44,7 @@ import pytest
 from coverage_report import record_run
 
 import suite_guard
-from test_run_cocotb import CocotbRunner, run_in_process_group
+from test_run_cocotb import CocotbRunner, check_simulation_report, run_in_process_group
 
 # Directory layout
 TESTS_DIR = Path(__file__).parent.resolve()
@@ -263,17 +265,43 @@ def compile_benchmark(bench_name: str, mem_config: str = DEFAULT_MEM_CONFIG) -> 
     return True
 
 
+@dataclass
+class GuestRun:
+    """Keep simulator diagnostics separate from the completed guest's UART."""
+
+    returncode: int
+    stdout: str
+    stderr: str
+    uart: str = ""
+    report_error: str = ""
+
+
+def _read_uart(path: Path, app: str) -> str:
+    """Require exactly one completed boot of the requested application."""
+    record = json.loads(path.read_text())
+    if not isinstance(record, dict) or record.get("app") != app:
+        raise ValueError(f"Expected a guest record for {app}")
+    runs = record.get("runs")
+    if not isinstance(runs, list) or len(runs) != 1 or not isinstance(runs[0], str):
+        raise ValueError(f"Expected one UART capture for {app}")
+    return runs[0]
+
+
 def run_simulation(
     simulator: str,
     max_cycles: str = "10000000",
     coverage_label: str = "riscv_tests",
     timeout: int = SIMULATION_TIMEOUT_SECONDS,
-) -> subprocess.CompletedProcess[str] | None:
-    """Run cocotb simulation and return the result.
+    *,
+    app_dir: Path | None = None,
+) -> GuestRun | None:
+    """Run one ISA, benchmark or torture image and collect its own verdict.
 
     coverage_label names the run's coverage file under FROST_COVERAGE=1.
     timeout is the wall-clock limit in seconds, covering the model build too.
     """
+    if app_dir is None:
+        app_dir = RISCV_TESTS_APP_DIR
     runner = CocotbRunner(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -287,6 +315,7 @@ def run_simulation(
     sim_build_dir = runner._get_sim_build_dir(env)
     env["SIM_BUILD"] = str(sim_build_dir)
     env["COCOTB_MAX_CYCLES"] = max_cycles
+    # These programs mutate memory that persists across resets in DDR.
     env["COCOTB_NUM_RUNS"] = "1"
 
     original_dir = os.getcwd()
@@ -299,19 +328,10 @@ def run_simulation(
         if needs_clean:
             subprocess.run(["make", "clean"], check=True)
 
-        for mem_name in ("sw.mem", "sw64.mem"):
+        for mem_name in ("sw.mem", "sw64.mem", "sw_ddr.mem"):
             mem_path = Path(mem_name)
-            if mem_path.exists() or mem_path.is_symlink():
-                mem_path.unlink()
-            mem_path.symlink_to(RISCV_TESTS_APP_DIR / mem_name)
-
-        # The ddr config splits the test into the DDR image; the sim preloads
-        # the behavioral DDR from sw_ddr.mem (empty for the bram config).
-        sw_ddr_path = Path("sw_ddr.mem")
-        if sw_ddr_path.exists() or sw_ddr_path.is_symlink():
-            sw_ddr_path.unlink()
-        sw_ddr_target = RISCV_TESTS_APP_DIR / "sw_ddr.mem"
-        sw_ddr_path.symlink_to(sw_ddr_target)
+            mem_path.unlink(missing_ok=True)
+            mem_path.symlink_to(app_dir / mem_name)
 
         pythonpath = env.get("PYTHONPATH", "")
         cmd = (
@@ -319,13 +339,26 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
-        record_run(env)
-        result = run_in_process_group(["bash", "-c", cmd], env=env, timeout=timeout)
-
-        if simulator == "verilator" and result.returncode == 0:
-            runner._update_verilator_toplevel_marker(sim_build_dir)
-
-        return result
+        report = Path(env.get("COCOTB_RESULTS_FILE", "results.xml"))
+        report.unlink(missing_ok=True)
+        with TemporaryDirectory() as directory:
+            capture = Path(directory) / "guest.json"
+            env["FROST_GUEST_RESULT_FILE"] = str(capture)
+            record_run(env)
+            process = run_in_process_group(
+                ["bash", "-c", cmd], env=env, timeout=timeout
+            )
+            result = GuestRun(process.returncode, process.stdout, process.stderr)
+            if process.returncode == 0:
+                try:
+                    check_simulation_report(report, ("test_real_program",))
+                    result.uart = _read_uart(capture, app_dir.name)
+                except (OSError, RuntimeError, ValueError) as error:
+                    result.report_error = f"Invalid simulation result: {error}"
+                else:
+                    if simulator == "verilator":
+                        runner._update_verilator_toplevel_marker(sim_build_dir)
+            return result
 
     except subprocess.TimeoutExpired as error:
         for output in (error.stdout, error.stderr):
@@ -344,37 +377,31 @@ def run_simulation(
         os.chdir(original_dir)
 
 
-def check_pass_fail(sim_result: subprocess.CompletedProcess[str]) -> tuple[str, str]:
-    """Check simulation output for <<PASS>> or <<FAIL>>.
-
-    Returns (status, message) where status is "PASS" or "FAIL". Simulator
-    infrastructure errors are failures: the standalone runner is a CI gate, so
-    treating them as skips would make a broken simulation falsely green.
-    """
-    combined_output = (sim_result.stdout or "") + (sim_result.stderr or "")
-
-    # Check returncode first: when cocotb hits max cycles, its error message
-    # may contain the literal '<<PASS>>' string, causing a false positive.
+def check_pass_fail(
+    sim_result: GuestRun | subprocess.CompletedProcess[str],
+) -> tuple[str, str]:
+    """Require a clean simulator exit, fresh passing XML and one final UART verdict."""
     if sim_result.returncode != 0:
-        print(combined_output, flush=True)
-        if "<<FAIL>>" in combined_output:
-            # Report the <<FAIL>> line, which carries the failing test number.
-            for line in combined_output.splitlines():
-                if "<<FAIL>>" in line:
-                    return "FAIL", f"Test reported failure: {line.strip()}"
-            return "FAIL", "Test reported <<FAIL>>"
-        return "FAIL", f"Simulation error (exit code {sim_result.returncode})"
-
-    if "<<PASS>>" in combined_output:
-        return "PASS", ""
-
-    if "<<FAIL>>" in combined_output:
-        for line in combined_output.splitlines():
+        log = (sim_result.stdout or "") + (sim_result.stderr or "")
+        print(log, flush=True)
+        for line in log.splitlines():
             if "<<FAIL>>" in line:
                 return "FAIL", f"Test reported failure: {line.strip()}"
-        return "FAIL", "Test reported <<FAIL>>"
+        return "FAIL", f"Simulation error (exit code {sim_result.returncode})"
 
-    return "FAIL", "No <<PASS>> or <<FAIL>> marker in output"
+    if not isinstance(sim_result, GuestRun):
+        return "FAIL", "No guest UART record"
+    if sim_result.report_error:
+        return "FAIL", sim_result.report_error
+    uart = sim_result.uart
+    if "<<FAIL>>" in uart:
+        return "FAIL", "Guest printed <<FAIL>>"
+    if (
+        uart.count("<<PASS>>") != 1
+        or uart.rstrip("\r\n").rpartition("\n")[2] != "<<PASS>>"
+    ):
+        return "FAIL", "Expected one terminal <<PASS>> line on the guest UART"
+    return "PASS", ""
 
 
 def run_single_isa_test(

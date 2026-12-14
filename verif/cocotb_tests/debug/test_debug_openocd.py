@@ -17,7 +17,7 @@ The server translates OpenOCD requests into frost JTAG pin transitions.
 Board configurations in fpga/debug/ use the same dtmcs/dmi protocol over
 FPGA BSCAN chains.
 
-If OpenOCD or the cross GDB is missing from PATH, its test warns and passes. Set
+If OpenOCD or the cross GDB is missing from PATH, its test skips. Set
 FROST_REQUIRE_OPENOCD=1 to fail instead, as CI does.
 """
 
@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import cocotb
+import pytest
 from cocotb.triggers import ClockCycles
 
 from cocotb_tests.debug.test_debug import (
@@ -58,6 +59,17 @@ from cocotb_tests.test_real_program import (
 OPENOCD_CFG = Path(__file__).resolve().parents[3] / "fpga" / "debug" / "openocd_sim.cfg"
 # Core clock cycles the bench advances per remote_bitbang write (TCK edge).
 CYCLES_PER_EDGE = 4
+
+
+def debug_tool(name: str) -> str:
+    """Find a debug executable or report this session as skipped or required."""
+    path = shutil.which(name)
+    if path is None:
+        message = f"{name} not on PATH"
+        if os.environ.get("FROST_REQUIRE_OPENOCD") == "1":
+            raise AssertionError(message)
+        pytest.skip(message)
+    return path
 
 
 def _wall_timeout_scale() -> int:
@@ -222,13 +234,7 @@ shutdown
 async def test_debug_openocd(dut: Any) -> None:
     """Run a real OpenOCD session against the simulated hart."""
     log = cocotb.log
-    openocd = shutil.which("openocd")
-    if openocd is None:
-        message = "openocd not on PATH: OpenOCD-in-the-loop test not run"
-        if os.environ.get("FROST_REQUIRE_OPENOCD") == "1":
-            raise AssertionError(message)
-        log.warning(message)
-        return
+    openocd = debug_tool("openocd")
 
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
@@ -297,15 +303,9 @@ async def test_debug_openocd(dut: Any) -> None:
 @takes_last_edge
 async def test_debug_gdb(dut: Any) -> None:
     """Check GDB register, memory, breakpoint and step commands through OpenOCD."""
-    openocd = shutil.which("openocd")
+    openocd = debug_tool("openocd")
     prefix = os.environ.get("RISCV_PREFIX", "riscv64-linux-")
-    gdb = shutil.which(f"{prefix}gdb")
-    if openocd is None or gdb is None:
-        message = "OpenOCD or cross GDB not on PATH: GDB test not run"
-        if os.environ.get("FROST_REQUIRE_OPENOCD") == "1":
-            raise AssertionError(message)
-        cocotb.log.warning(message)
-        return
+    gdb = debug_tool(f"{prefix}gdb")
 
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)

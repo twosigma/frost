@@ -28,15 +28,13 @@ difference of the two banks, with a write fill for each line of the DMA fill.
 The program finishing its run and answering a last UART byte afterward shows
 that the hart, in a wfi loop at both halts, resumed after each.
 
-If openocd is missing from PATH, the test warns and passes. Set
+If openocd is missing from PATH, the test skips. Set
 FROST_REQUIRE_OPENOCD=1 to fail instead, as CI does.
 """
 
 from __future__ import annotations
 
-import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,7 +46,11 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles
 
 from cocotb_tests.debug.test_debug import _reset, _wait_text
-from cocotb_tests.debug.test_debug_openocd import OPENOCD_CFG, RemoteBitbangServer
+from cocotb_tests.debug.test_debug_openocd import (
+    OPENOCD_CFG,
+    RemoteBitbangServer,
+    debug_tool,
+)
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     UartMonitor,
@@ -163,13 +165,7 @@ async def _second_run(
 async def test_cache_counters_openocd(dut: Any) -> None:
     """The JTAG reader's window measures the program's second run exactly."""
     log = cocotb.log
-    openocd = shutil.which("openocd")
-    if openocd is None:
-        message = "openocd not on PATH: the JTAG cache-counter test did not run"
-        if os.environ.get("FROST_REQUIRE_OPENOCD") == "1":
-            raise AssertionError(message)
-        log.warning(message)
-        return
+    openocd = debug_tool("openocd")
 
     Clock(dut.i_clk, CLK_PERIOD_NS, unit="ns").start()
     start_cpu_clock(dut)
