@@ -1877,13 +1877,15 @@ def _stub_board(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 @pytest.mark.parametrize("sweep", [False, True])
 @pytest.mark.parametrize(
-    "on_time,exit_code,status",
+    "on_time,exit_code,loader_line,status",
     [
-        (True, 0, "PASS"),
-        (True, 3, "LOAD_FAIL"),
-        (False, 0, "TIMEOUT"),
-        (False, 3, "LOAD_FAIL"),
-        (False, None, "TIMEOUT"),
+        (True, 0, "FROST_LOAD_COMPLETE", "PASS"),
+        (True, 3, "FROST_LOAD_COMPLETE", "LOAD_FAIL"),
+        (False, 0, "FROST_LOAD_COMPLETE", "TIMEOUT"),
+        (False, 3, "FROST_LOAD_COMPLETE", "LOAD_FAIL"),
+        (False, None, "FROST_LOAD_COMPLETE", "TIMEOUT"),
+        (True, 0, "load output interrupted", "LOAD_FAIL"),
+        (True, 0, "waiting for FROST_LOAD_COMPLETE", "LOAD_FAIL"),
     ],
 )
 def test_uart_pass_requires_timely_loader_success(
@@ -1892,9 +1894,10 @@ def test_uart_pass_requires_timely_loader_success(
     sweep: bool,
     on_time: bool,
     exit_code: int | None,
+    loader_line: str,
     status: str,
 ) -> None:
-    """Check both CLI summaries when UART passes before the loader exits."""
+    """Check both runners' deadlines, load sentinel and loader diagnostics."""
     runner = sweep_coremark_pro if sweep else hw
     args = ["-v0", "coremark_pro_core"] if sweep else ["isa_test"]
     monkeypatch.setattr(
@@ -1907,7 +1910,7 @@ def test_uart_pass_requires_timely_loader_success(
     monkeypatch.setattr(runner, "drain", lambda _: None)
     now = 0.0
     frames = [
-        b"FROST_LOAD_COMPLETE\n",
+        f"loader progress\n{loader_line}\n".encode(),
         b"-- core:iterations=1000\n-- core:time(secs)= 10\n"
         b"-- core:secs/workload= 0.01\n<<PASS>>\n",
     ]
@@ -1946,12 +1949,20 @@ def test_uart_pass_requires_timely_loader_success(
         monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **k: loader)
         assert runner.main() == (0 if status == "PASS" else 1)
 
-    summary = capsys.readouterr().out.split("SUMMARY (x3)\n")[1].splitlines()[0]
+    output = capsys.readouterr().out
+    summary = output.split("SUMMARY (x3)\n")[1].splitlines()[0]
     assert status in summary
     expected = exit_code if exit_code is not None else -signal.SIGTERM
     assert f"loader_exit={expected}" in summary
     if sweep:
         assert ("iter/s=100" in summary) == (status == "PASS")
+    if status in ("LOAD_FAIL", "TIMEOUT"):
+        assert "loader tail:\nloader progress\n" in output
+    if loader_line != "FROST_LOAD_COMPLETE":
+        assert now < 1.0
+        assert (
+            "missing" if sweep else "exited without"
+        ) + " FROST_LOAD_COMPLETE" in output
 
 
 def test_the_stage_hands_the_root_and_its_timeout_to_the_loader(

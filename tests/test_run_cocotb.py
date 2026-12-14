@@ -38,7 +38,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -9607,36 +9607,45 @@ def run_seed_sweep(
     Args:
         test_name: Entry in TEST_REGISTRY.
         num_seeds: Number of seeds to run.
-        testcase: Optional cocotb test function.
+        testcase: Optional test regex, anchored at the end. It overrides
+            COCOTB_TEST_FILTER for the duration of the sweep.
         max_workers: Parallel worker limit; defaults to num_seeds capped at
             the CPU count.
     """
     if num_seeds < 1:
         raise SelectionError("--seed-sweep requires a positive integer")
-    check_registry_selection(
-        TEST_REGISTRY[test_name].extra_env, seed_sweep=True, testcase=testcase
-    )
+    config = TEST_REGISTRY[test_name]
+    check_registry_selection(config.extra_env, seed_sweep=True, testcase=testcase)
     seeds = [random.randint(0, 2**31 - 1) for _ in range(num_seeds)]
-
-    print(f"\n{'=' * 60}")
-    print(f"Seed Sweep: Running {num_seeds} simulations in parallel")
-    print(f"Test: {test_name}")
-    print(f"Seeds: {seeds}")
-    print(f"{'=' * 60}\n")
-
-    # Prepare shared app images and links before any worker can read them.
-    parent_runner = CocotbRunner.from_config(TEST_REGISTRY[test_name])
     workers = max_workers if max_workers else min(num_seeds, os.cpu_count() or 4)
-    # Every worker compiles its own model, so the workers share the cores
-    # unless NUMBER_OF_CPU_CORES says otherwise.
-    cores_set = "NUMBER_OF_CPU_CORES" in os.environ
-    if not cores_set:
-        os.environ["NUMBER_OF_CPU_CORES"] = str(
-            max(1, (os.cpu_count() or 4) // workers)
-        )
-    # from_config applies the entry's extra_env to os.environ; the workers
-    # inherit it, and the finally below restores it once the pool is done.
-    try:
+
+    with ExitStack() as cleanup:
+        if testcase:
+            key = "COCOTB_TEST_FILTER"
+            original = os.environ.get(key)
+            if original is None:
+                cleanup.callback(os.environ.pop, key, None)
+            else:
+                cleanup.callback(os.environ.update, {key: original})
+            os.environ[key] = f"{testcase}$"
+        parent_runner = CocotbRunner.from_config(config)
+        cleanup.callback(parent_runner.restore_environment)
+
+        print(f"\n{'=' * 60}")
+        print(f"Seed Sweep: Running {num_seeds} simulations in parallel")
+        print(f"Test: {test_name}")
+        print(f"Seeds: {seeds}")
+        print(f"{'=' * 60}\n")
+
+        # Every worker compiles its own model, so the workers share the cores
+        # unless NUMBER_OF_CPU_CORES says otherwise.
+        if "NUMBER_OF_CPU_CORES" not in os.environ:
+            os.environ["NUMBER_OF_CPU_CORES"] = str(
+                max(1, (os.cpu_count() or 4) // workers)
+            )
+            cleanup.callback(os.environ.pop, "NUMBER_OF_CPU_CORES", None)
+
+        # Prepare shared app images and links before any worker can read them.
         if parent_runner.app_name:
             if not parent_runner._compile_app():
                 raise RuntimeError(
@@ -9678,10 +9687,6 @@ def run_seed_sweep(
                 mem_path = parent_runner.test_directory / mem_name
                 if mem_path.exists() or mem_path.is_symlink():
                     mem_path.unlink()
-    finally:
-        parent_runner.restore_environment()
-        if not cores_set:
-            del os.environ["NUMBER_OF_CPU_CORES"]
 
     passed_seeds = [s for s, (p, _) in results.items() if p]
     failed_seeds = [s for s, (p, _) in results.items() if not p]
@@ -9808,11 +9813,6 @@ Available tests:
         parser.error("--seed-sweep and --random-seed are mutually exclusive")
     if args.testcase == "" or args.random_seed == "":
         parser.error("--testcase and --random-seed require nonempty values")
-    if args.testcase:
-        # Anchor only at the end because cocotb may prefix the module path.
-        os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
-    if args.random_seed:
-        os.environ["COCOTB_RANDOM_SEED"] = args.random_seed
 
     try:
         if args.seed_sweep is not None:
@@ -9824,6 +9824,11 @@ Available tests:
             )
             sys.exit(1 if results["failed"] else 0)
 
+        if args.testcase:
+            # Anchor only at the end because cocotb may prefix the module path.
+            os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
+        if args.random_seed:
+            os.environ["COCOTB_RANDOM_SEED"] = args.random_seed
         os.environ["SIM"] = "verilator"
         runner = CocotbRunner.for_test(args.test)
     except SelectionError as error:
