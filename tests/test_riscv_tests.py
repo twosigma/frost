@@ -16,6 +16,14 @@
 
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
+The X3 DDR p Svnapot adapter checks both UART and a low RAM signature.
+Run it in the frost image with the pinned riscv-tests checkout installed.
+
+    ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ssvnapot/napot --mem-config ddr --env p
+
+Shared ISA suites and benchmarks
+--------------------------------
+
 Tests report <<PASS>> or <<FAIL>> through UART; no signature comparison is
 needed. Run in the frost image from the repository root, cleaning tests/
 before each invocation:
@@ -33,6 +41,7 @@ import argparse
 import os
 import subprocess
 import sys
+from contextlib import chdir
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -50,7 +59,7 @@ RISCV_TESTS_DIR = RISCV_TESTS_APP_DIR / "riscv-tests"
 ISA_DIR = RISCV_TESTS_DIR / "isa"
 BENCH_DIR = RISCV_TESTS_DIR / "benchmarks"
 
-# ISA test suites: isa/ subdirectory name -> description.
+# Shared CI suites: isa/ subdirectory name -> description.
 ISA_TEST_SUITES = {
     "rv64ui": "RV64 Base Integer",
     "rv64um": "RV64 M Extension",
@@ -69,6 +78,24 @@ ISA_TEST_SUITES = {
     # rv64uzbkx: skipped, FROST does not implement Zbkx
     # rv64uzfh: skipped, FROST does not implement Zfh
 }
+
+# Additional DDR p selection with its own X3 build, outside the shared CI
+# suite lists. Never let another upstream file inherit this test's adapter.
+NAPOT_SUITE = "rv64ssvnapot"
+NAPOT_KEY = "rv64ssvnapot_ddr"
+
+
+def selected_suites(mem_config: str, env: str) -> dict[str, str]:
+    """List the suites supported by --all on this tier."""
+    if env == "v":
+        return {s: desc for s, desc in ISA_TEST_SUITES.items() if s in V_ENV_SUITES}
+    if mem_config == "ddr":
+        return {
+            **ISA_TEST_SUITES,
+            NAPOT_SUITE: "Svnapot 64 KiB and reserved N (X3 DDR p)",
+        }
+    return ISA_TEST_SUITES
+
 
 # Memory configurations, passed to the riscv_tests Makefiles as MEM_CONFIG,
 # which selects the linker script (plus the ROM boot stub for ddr). bram runs
@@ -189,6 +216,12 @@ def discover_isa_tests(
         return []
     if env == "v" and suite not in V_ENV_SUITES:
         return []
+
+    if suite == NAPOT_SUITE:
+        source = suite_dir / "napot.S"
+        return (
+            [source] if (mem_config, env) == ("ddr", "p") and source.is_file() else []
+        )
 
     tests = sorted(suite_dir.glob("*.S"))
 
@@ -382,6 +415,36 @@ def run_single_isa_test(
     """Build, simulate, and verify a single ISA test."""
     test_name = test_src.stem
 
+    if suite == NAPOT_SUITE:
+        if test_src not in discover_isa_tests(suite, mem_config, env):
+            return TestResult(
+                test_name, suite, "FAIL", "Only napot.S in DDR p is supported"
+            )
+        # Use the same registry build and checked cocotb entry as a direct
+        # invocation. The shared ISA model lacks the X3 parameters.
+        try:
+            with chdir(REPO_ROOT):
+                napot_result = run_in_process_group(
+                    [
+                        "bash",
+                        "-c",
+                        f"cd tests && make clean && ./test_run_cocotb.py {NAPOT_KEY}",
+                    ],
+                    env=os.environ,
+                    timeout=SIMULATION_TIMEOUT_SECONDS,
+                )
+        except subprocess.TimeoutExpired:
+            return TestResult(test_name, suite, "FAIL", "Simulation timed out")
+        status, message = check_pass_fail(napot_result)
+        if status == "PASS" and not all(
+            f"Svnapot {body} verified" in napot_result.stdout
+            for body in ("store", "reserved")
+        ):
+            return TestResult(
+                test_name, suite, "FAIL", "Missing Svnapot signature evidence"
+            )
+        return TestResult(test_name, suite, status, message)
+
     if not compile_isa_test(test_src, mem_config, env):
         # These tests fit both tiers; compilation failure must fail the run.
         return TestResult(test_name, suite, "FAIL", "Compilation failed")
@@ -450,11 +513,13 @@ def run_suite_tests(
         raise ValueError(PARALLEL_UNSAFE_MESSAGE)
 
     tests = discover_isa_tests(suite, mem_config, env)
+    if not tests and suite == NAPOT_SUITE:
+        return [TestResult("napot", suite, "FAIL", "Missing napot.S or not DDR p")]
     if not tests:
         print(f"  No tests found for suite {suite} (env={env})")
         return []
 
-    desc = ISA_TEST_SUITES.get(suite, suite)
+    desc = selected_suites(mem_config, env).get(suite, suite)
     print(
         f"\nSuite: {suite} - {desc} ({len(tests)} tests, mem-config={mem_config}, env={env})"
     )
@@ -491,6 +556,81 @@ def run_benchmark_tests(
 # =============================================================================
 
 
+def test_napot_ddr_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Select only the pinned DDR p case, even without a submodule checkout."""
+    import json
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    selection = json.loads(
+        (REPO_ROOT / "verif/targets/rva23_non_h_tests.json").read_text()
+    )
+    case = next(
+        item
+        for item in selection["vm_signature_tests"]["programs"]
+        if item["test"] == NAPOT_KEY
+    )
+    gitlink = subprocess.check_output(
+        ["git", "ls-files", "--stage", "sw/apps/riscv_tests/riscv-tests"],
+        cwd=REPO_ROOT,
+        text=True,
+    ).split()
+    assert gitlink[:2] == ["160000", case["gitlink"]]
+    env = dict(TEST_REGISTRY[NAPOT_KEY].extra_env)
+    assert env["ENV"] == case["env"] == "p"
+    upstream = ISA_DIR / NAPOT_SUITE / "napot.S"
+    assert (
+        upstream
+        == REPO_ROOT / case["upstream"]
+        == RISCV_TESTS_APP_DIR / env["TEST_SRC"]
+    )
+    assert f'#include "{env["TEST_SRC"]}"' in (REPO_ROOT / case["source"]).read_text()
+    if ISA_DIR.is_dir():
+        assert discover_isa_tests(NAPOT_SUITE, "ddr", "p") == [upstream]
+    monkeypatch.setattr(sys.modules[__name__], "ISA_DIR", tmp_path)
+    folder = tmp_path / NAPOT_SUITE
+    folder.mkdir()
+    (folder / "unrelated.S").touch()
+    assert (
+        run_suite_tests(NAPOT_SUITE, "verilator", mem_config="ddr")[0].status == "FAIL"
+    )
+    source = folder / "napot.S"
+    source.touch()
+    for tier, mode in (("bram", "p"), ("ddr", "v")):
+        assert NAPOT_SUITE not in selected_suites(tier, mode)
+        assert not discover_isa_tests(NAPOT_SUITE, tier, mode)
+        assert (
+            run_single_isa_test(source, NAPOT_SUITE, "verilator", tier, mode).status
+            == "FAIL"
+        )
+    assert NAPOT_SUITE in selected_suites("ddr", "p")
+    assert discover_isa_tests(NAPOT_SUITE, "ddr", "p") == [source]
+
+    output = "<<PASS>>"
+
+    def simulate(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert command[-1].endswith(f"./test_run_cocotb.py {NAPOT_KEY}")
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(sys.modules[__name__], "run_in_process_group", simulate)
+    for evidence, want in (("", "FAIL"), ("store", "FAIL"), ("reserved", "PASS")):
+        if evidence:
+            output += f"\nSvnapot {evidence} verified"
+        results = run_suite_tests(NAPOT_SUITE, "verilator", mem_config="ddr")
+        assert [(result.test_name, result.status) for result in results] == [
+            ("napot", want)
+        ]
+
+    # Isolate the additional suite. With no shared cases, --all can only
+    # succeed if it actually ran the adapted test and checked both records.
+    monkeypatch.setattr(sys.modules[__name__], "ISA_TEST_SUITES", {})
+    monkeypatch.setattr(suite_guard, "missing_checkout", lambda *paths: None)
+    monkeypatch.setattr(sys, "argv", [__file__, "--all", "--mem-config", "ddr"])
+    assert main() == 0
+    output = "<<PASS>>"
+    assert main() == 1
+
+
 @pytest.mark.parametrize(
     ("mem_config", "env", "expected"),
     (
@@ -500,7 +640,7 @@ def run_benchmark_tests(
     ),
 )
 def test_riscv_tests_ci_coverage(mem_config: str, env: str, expected: set[str]) -> None:
-    """Every supported ISA suite reaches CI in each applicable tier and env."""
+    """Every shared ISA suite reaches CI in each applicable tier and env."""
     import yaml  # type: ignore[import-untyped]
 
     workflow = yaml.safe_load((REPO_ROOT / ".github/workflows/ci.yml").read_text())
@@ -578,7 +718,8 @@ Examples:
   %(prog)s --all-benchmarks
   %(prog)s --list
 
-Available ISA test suites: {", ".join(ISA_TEST_SUITES.keys())}
+Shared ISA test suites: {", ".join(ISA_TEST_SUITES.keys())}
+Additional X3 DDR p suite: {NAPOT_SUITE}
 Available benchmarks: {", ".join(BENCHMARKS.keys())}
 """,
     )
@@ -650,10 +791,11 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
     if args.env == "v" and args.mem_config != "ddr":
         parser.error("--env v requires --mem-config ddr")
 
+    available = selected_suites(args.mem_config, args.env)
     if args.list:
         print("ISA Test Suites:")
-        for suite, desc in ISA_TEST_SUITES.items():
-            tests = discover_isa_tests(suite)
+        for suite, desc in available.items():
+            tests = discover_isa_tests(suite, args.mem_config, args.env)
             print(f"  {suite:20s} {desc:30s} ({len(tests)} tests)")
         print("\nBenchmarks:")
         for name, (desc, _, fp) in BENCHMARKS.items():
@@ -727,8 +869,11 @@ Available benchmarks: {", ".join(BENCHMARKS.keys())}
     # ISA test suite mode
     suites = list(ISA_TEST_SUITES.keys()) if args.all else args.suites
 
+    if args.all and NAPOT_SUITE in available:
+        suites.append(NAPOT_SUITE)
+
     for suite in suites:
-        if suite not in ISA_TEST_SUITES:
+        if suite not in ISA_TEST_SUITES and suite != NAPOT_SUITE:
             print(f"Warning: Suite '{suite}' not in known suites, will try anyway")
 
     print("=" * 60)

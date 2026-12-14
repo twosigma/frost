@@ -1520,7 +1520,9 @@
           "sw/apps/pm_test/main.c",
           "linux/buildroot-external/package/frost-stress/src/frost_supm_probe.c",
           "linux/debian_kernel.py",
-          "verif/testrig/traces/ssnpm_pmm.S"
+          "verif/testrig/traces/ssnpm_pmm.S",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T9"
@@ -1712,7 +1714,9 @@
         "existing": [
           "sw/apps/vm_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
-          "sw/apps/rva23_vm_test/main.c"
+          "sw/apps/rva23_vm_test/main.c",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7"
@@ -1752,7 +1756,9 @@
           "sw/apps/ptw_coherence_test/main.c",
           "sw/apps/ptw_bus_fault_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
-          "sw/apps/rva23_vm_test/main.c"
+          "sw/apps/rva23_vm_test/main.c",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7",
@@ -1911,7 +1917,9 @@
           "sw/apps/svpbmt_test/main.c",
           "tests/test_run_cocotb.py",
           "sw/apps/svpbmt_cmo_test/main.c",
-          "verif/testrig/traces/svpbmt_nc_io_order.S"
+          "verif/testrig/traces/svpbmt_nc_io_order.S",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7",
@@ -1951,7 +1959,9 @@
         "existing": [
           "sw/apps/svinval_test/main.c",
           "verif/testrig/traces/svinval_sstc.S",
-          "sw/apps/rva23_vm_test/main.c"
+          "sw/apps/rva23_vm_test/main.c",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7"
@@ -1988,7 +1998,9 @@
         "existing": [
           "sw/apps/svnapot_test/main.c",
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
-          "verif/testrig/traces/svnapot_leaf.S"
+          "verif/testrig/traces/svnapot_leaf.S",
+          "sw/apps/riscv_tests/napot_ddr.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7"
@@ -2097,7 +2109,9 @@
       "tests": {
         "existing": [
           "sw/apps/pm_test/main.c",
-          "verif/testrig/traces/ssnpm_pmm.S"
+          "verif/testrig/traces/ssnpm_pmm.S",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T9"
@@ -3200,7 +3214,9 @@
         "existing": [
           "verif/cocotb_tests/mmu/test_ptw_walk_cache.py",
           "sw/apps/itlb_test/main.c",
-          "sw/apps/ptw_coherence_test/main.c"
+          "sw/apps/ptw_coherence_test/main.c",
+          "sw/apps/vm_retry_test/main.S",
+          "verif/cocotb_tests/vm_signature.py"
         ],
         "routes": [
           "T7"

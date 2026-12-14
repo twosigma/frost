@@ -173,6 +173,49 @@
       ]
     }
   ],
+  "vm_signature_tests": {
+    "tier": "ddr",
+    "selection": "Run ./scripts/frost.py cocotb <test> for each entry. Both use the X3 simulator settings above and check low RAM through the real-program bench. These are additional CLI tests outside the directed qualification matrix.",
+    "oracle": "verif/cocotb_tests/vm_signature.py",
+    "programs": [
+      {
+        "test": "rv64ssvnapot_ddr",
+        "signature": "napot",
+        "source": "sw/apps/riscv_tests/napot_ddr.S",
+        "upstream": "sw/apps/riscv_tests/riscv-tests/isa/rv64ssvnapot/napot.S",
+        "gitlink": "f443f4486085132552c9b43527fb0be5efa3cc0c",
+        "env": "p",
+        "bodies": {
+          "Svnapot": 2
+        },
+        "evidence": "Adapted riscv-tests store of 42 at +0x1010 with a zero guard at +0x8010. FROST requires success and adds an invalid-N store page fault at the same VA with unchanged physical words."
+      },
+      {
+        "test": "vm_retry_test",
+        "signature": "retry",
+        "source": "sw/apps/vm_retry_test/main.S",
+        "bodies": {
+          "Svade": 10,
+          "Ssccptr": 3,
+          "Svinval": 8,
+          "Svvptc": 3,
+          "Svpbmt": 6,
+          "Ssnpm": 3,
+          "Supm": 4
+        },
+        "evidence": "FROST companions. Each fault checks privilege, PC, cause and fault address. The vector probes run in U mode without a guest OS.",
+        "checks": [
+          "S and U A-clear fetches and loads and A-clear, D-clear and both-clear stores preserve PTE and data until software repairs the leaf, fences and retries.",
+          "Cached leaf, middle and root edits replace both data and instruction tags after SFENCE.VMA. A warm DTLB hit and a new walk distinguish publication from readback.",
+          "Four VA/ASID scopes compare SFENCE.VMA and ordered SINVAL.VMA, including FROST retention of unrelated pages, a global entry and a second ASID.",
+          "Invalid-to-valid fetch, load and store retries without invalidation allow one additional page fault and 10000 cycles from publication through return. These are local regression bounds.",
+          "Cached, NC and IO aliases use fence/flush/fence. LR and AMO distinguish cacheability. Reserved and disabled PBMT faults preserve data and neighboring sentinels.",
+          "PMLEN 0/7/16 distinguish genuine S, MPRV S/U and U accesses. MXR disables masking.",
+          "PMLEN 16 masked strided and ordered indexed loads and stores fault at element 2. Restart preserves a changed prefix and skips the unmapped masked element."
+        ]
+      }
+    ]
+  },
   "existing_complementary_tests": {
     "Sstvala": [
       "sstvala_test",
