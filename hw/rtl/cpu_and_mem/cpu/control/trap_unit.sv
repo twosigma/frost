@@ -425,9 +425,9 @@ module trap_unit #(
     if (i_rst) d_take_armed_q <= 1'b0;
     else d_take_armed_q <= d_int_eligible && !o_trap_taken;
   end
-  logic d_take_ready_raw, d_int_take_ready;
-  assign d_take_ready_raw = d_int_pending && d_source_live_raw && d_take_armed_q &&
-      !i_amo_at_head && !i_device_read_at_head;
+  logic d_request, d_take_ready_raw, d_int_take_ready;
+  assign d_request = d_int_pending && d_source_live_raw && d_take_armed_q;
+  assign d_take_ready_raw = d_request && !i_amo_at_head && !i_device_read_at_head;
   assign d_int_take_ready = d_take_ready_raw && !trap_taken_prev;
   // dcsr.ebreak{m,s,u} for the current privilege: an ebreak here enters
   // Debug Mode instead of trapping.
@@ -616,15 +616,19 @@ module trap_unit #(
   logic irq_window;
   assign irq_window = !i_amo_at_head && !i_device_read_at_head && !i_csr_irq_update;
   // Prepare the class gates in parallel with the live source checks.
-  // Neither gate depends on the interrupt lines or the registered pick.
+  // The AMO shield can arrive late from the coherent atomic guard.
+  // Check the registered picks independently of that shield.
   (* keep = "true" *) logic m_window_raw, s_window_raw;
   assign m_window_raw = m_int_pending && m_int_globally_enabled &&
-      !mret_interrupt_inhibit && m_take_armed_q && irq_window;
+      !mret_interrupt_inhibit && m_take_armed_q;
   assign s_window_raw = s_int_pending && s_int_globally_enabled &&
-      !mret_interrupt_inhibit && s_take_armed_q && irq_window;
+      !mret_interrupt_inhibit && s_take_armed_q;
+  logic m_request, s_request;
+  assign m_request = m_window_raw && m_pick_live;
+  assign s_request = s_window_raw && s_pick_live && !m_preempts_s;
   logic m_take_ready_raw, s_take_ready_raw;
-  assign m_take_ready_raw = m_window_raw && m_pick_live;
-  assign s_take_ready_raw = s_window_raw && s_pick_live && !m_preempts_s;
+  assign m_take_ready_raw = m_request && irq_window;
+  assign s_take_ready_raw = s_request && irq_window;
   logic m_int_take_ready, s_int_take_ready;
   assign m_int_take_ready = m_take_ready_raw && !trap_taken_prev;
   assign s_int_take_ready = s_take_ready_raw && !trap_taken_prev;
@@ -633,8 +637,8 @@ module trap_unit #(
   // M request is waiting for a new pick. S can also be waiting for the
   // sampled M block to clear. Only a withdrawn pick narrows the retry set.
   logic m_due_raw, s_due_raw, irq_wait_raw;
-  assign m_due_raw = m_window_raw && m_latched_source_enabled;
-  assign s_due_raw = s_window_raw && s_latched_source_enabled;
+  assign m_due_raw = m_window_raw && m_latched_source_enabled && irq_window;
+  assign s_due_raw = s_window_raw && s_latched_source_enabled && irq_window;
   assign m_retry = m_due_raw && !m_pick_live && !trap_taken_prev;
   assign s_retry = s_due_raw && !s_pick_live && !trap_taken_prev;
   assign irq_wait_raw = !d_take_ready_raw && !m_take_ready_raw &&
@@ -646,8 +650,8 @@ module trap_unit #(
   // alongside the take and retry logic. M priority suppresses an S pick,
   // but a due S sample still holds the boundary while it waits.
   logic m_blocks_raw, s_blocks_raw, no_irq_raw;
-  assign m_blocks_raw = m_window_raw && |(m_sources & (m_sources_q | m_int_sel));
-  assign s_blocks_raw = s_window_raw &&
+  assign m_blocks_raw = irq_window && m_window_raw && |(m_sources & (m_sources_q | m_int_sel));
+  assign s_blocks_raw = irq_window && s_window_raw &&
       |(s_sources & (s_sources_q | (s_int_sel[6:3] & {4{!m_preempts_s}})));
   assign no_irq_raw = !d_take_ready_raw && !m_blocks_raw && !s_blocks_raw;
 
@@ -676,11 +680,19 @@ module trap_unit #(
   assign exception_to_s = (i_priv != riscv_pkg::PrivM) && i_medeleg[exception_cause_q[3:0]] &&
       !exception_ebreak_to_d && !exception_replay && !exception_assist;
 
+  // All three interrupt classes select the interrupt PC and zero trap
+  // value. Combine the requests before the common shields and re-entry
+  // inhibit. Only M and S must wait for a CSR update.
+  (* keep = "true" *)
+  logic interrupt_request;
+  logic interrupt_ready;
+  assign interrupt_request = d_request || ((m_request || s_request) && !i_csr_irq_update);
+  assign interrupt_ready = interrupt_request && !i_amo_at_head && !i_device_read_at_head &&
+      !trap_taken_prev;
   logic base_take_gate, take_gate, trap_requested, take_trap;
   assign base_take_gate = !i_pipeline_stall && i_sq_committed_empty;
   assign take_gate = base_take_gate && !irq_wait;
-  assign trap_requested =
-      d_int_take_ready || m_int_take_ready || s_int_take_ready || exception_pending;
+  assign trap_requested = interrupt_ready || exception_pending;
   assign take_trap = trap_requested && take_gate;
   // Clear each class's latch on its own take. trap_taken_prev clears other
   // pending classes next cycle; their level sources re-latch when eligible.
@@ -862,31 +874,26 @@ module trap_unit #(
     o_trap_target = trap_target_selected;
   end
 
-  // CSR entry data, in priority order: Debug Mode, M interrupt, S interrupt,
-  // then synchronous exception.
+  // Prepare the masked exception value independently of the interrupt
+  // select. Only the cause needs priority among Debug Mode, M and S.
+  (* keep = "true" *) logic [XLEN-1:0] exception_value;
+  assign exception_value = riscv_pkg::pm_tval(
+      exception_tval_q, exception_tval_pm_mode_q, exception_tval_virt_q
+  );
   always_comb begin
-    if (d_int_take_ready) begin
-      // Debug Mode entry: dpc = the precise resume PC (the interrupt
-      // path's); no cause/value is written (o_dbg_cause carries dcsr.cause).
-      o_trap_cause = '0;
-      o_trap_value = '0;
-      o_trap_pc = i_interrupt_pc;
-    end else if (m_int_take_ready) begin
-      o_trap_cause = m_int_cause;
-      o_trap_value = '0;  // Interrupts have xtval = 0
-      // Use the architectural resume PC: the live ROB head can be stale
+    if (interrupt_ready) begin
+      // Use the architectural resume PC. The live ROB head can be stale
       // while the interrupt waits for the registered commit path.
-      o_trap_pc = i_interrupt_pc;
-    end else if (s_int_take_ready) begin
-      o_trap_cause = s_int_cause;
       o_trap_value = '0;
       o_trap_pc = i_interrupt_pc;
     end else begin
-      o_trap_cause = exception_cause_q;
-      o_trap_value =
-          riscv_pkg::pm_tval(exception_tval_q, exception_tval_pm_mode_q, exception_tval_virt_q);
+      o_trap_value = exception_value;
       o_trap_pc = exception_pc_q;
     end
+    if (d_int_take_ready) o_trap_cause = '0;  // o_dbg_cause carries dcsr.cause.
+    else if (m_int_take_ready) o_trap_cause = m_int_cause;
+    else if (s_int_take_ready) o_trap_cause = s_int_cause;
+    else o_trap_cause = exception_cause_q;
   end
 
   // ===========================================================================
