@@ -290,6 +290,11 @@ checks allocation while architectural reload is pending. `vec_vtype_tracker.sby`
 checks the surviving clear through
 reload and checkpoint recovery, and the tracked `vtype` in every cycle.
 
+`vec_state_test_v128/v256/v512` clears VS through `mstatus` and `sstatus`
+and runs all six CSR instruction forms on all seven vector CSRs, plus
+`vsetvli` and `vmv1r.v`, from M, S and U. It checks precise illegal traps,
+unchanged destinations, and the CSR values after re-enabling VS.
+
 `vec_vsetvl_test_v128/v256/v512` checks that the reserved configuration
 opcode traps and preserves vector state and `rd`. Reserved immediate type
 bits retire with vill, zero `rd`, `vl` and `vstart`, and Dirty VS.
