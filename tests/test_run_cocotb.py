@@ -48,6 +48,7 @@ from xml.etree import ElementTree
 import pytest
 import cocotb
 
+from coverage_report import record_run
 from irq_latency_limits import stream_limit as irq_stream_limit
 
 from ci_sim_models import (
@@ -112,6 +113,8 @@ class CocotbRunConfig:
     # fails one that accesses the NIC's register window. FROST_NIC_MAC_CLOCKS
     # overrides this default.
     nic_mac_clocks: bool = True
+    # For filtered benches, require a passing XML result for each.
+    required_cases: tuple[str, ...] = ()
 
 
 # FROST_COVERAGE=1 builds simulations with line and branch coverage and the cover
@@ -5870,16 +5873,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("--assert", "-GLINE_BYTES=32"),
     ),
     "coherence_home_service_counters": CocotbRunConfig(
-        include_in_pytest=False,
         python_test_module="cocotb_tests.cache.test_coherence_home",
         hdl_toplevel_module="coherence_home",
-        description=(
-            "Independent completions, parallel way reads, dispatch-cycle lookup "
-            "offers, dirty recalls across hashed collisions, way pins, victim locks, "
-            "prefetches, grants forwarded from fills, CMO ordering between DMA "
-            "readers, and streaming placement"
+        description="Check write occupancy, DMA event sources and clean recall counters",
+        required_cases=(
+            "service_counter_windows",
+            "service_counter_dma_sources",
+            "service_counter_clean_recall",
         ),
-        extra_env=(("FROST_TEST_SERVICE_COUNTERS", "1"),),
+        extra_env=(
+            ("FROST_TEST_SERVICE_COUNTERS", "1"),
+            ("COCOTB_TEST_FILTER", "service_counter_"),
+        ),
         verilator_extra_args=(
             "-GPERF_COUNTERS=1",
             "--assert",
@@ -8112,6 +8117,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_home_array_reset_uram_fast",
         "coherence_home_array_reset_uram_sweep",
         "coherence_home_equal",
+        "coherence_home_service_counters",
         "coherence_l1d_stream_2",
         "coherence_l1d_stream_8",
         "coherence_line_client",
@@ -8404,6 +8410,27 @@ def _program_memory_target(program_memory_file: str, filename: str) -> str:
     return str(Path(program_memory_file).with_name(filename))
 
 
+def check_simulation_report(path: Path, required: tuple[str, ...] = ()) -> None:
+    """Require a clean run and account for every explicitly requested function."""
+    try:
+        report = ElementTree.parse(path)
+    except (OSError, ElementTree.ParseError) as exc:
+        raise RuntimeError(
+            f"Simulator returned success without a valid fresh report: {path}"
+        ) from exc
+    cases = report.findall(".//testcase")
+    ran = [case.get("name", "") for case in cases if case.find("skipped") is None]
+    if not ran or any(
+        case.find("failure") is not None or case.find("error") is not None
+        for case in cases
+    ):
+        raise RuntimeError(
+            f"Simulator report has no tests or contains failures: {path}"
+        )
+    if required and sorted(ran) != sorted(required):
+        raise RuntimeError(f"{path}: expected {required}, executed {ran}")
+
+
 class CocotbRunner:
     """Run one cocotb simulation, managing its app build, environment, and images."""
 
@@ -8425,6 +8452,7 @@ class CocotbRunner:
             verilator_extra_args: Extra Verilator args for this build.
             extra_env: (key, value) pairs written into os.environ.
         """
+        self.required_cases: tuple[str, ...] = ()
         self.python_test_module = python_test_module
         self.hdl_toplevel_module = hdl_toplevel_module
         self.app_name = app_name
@@ -8470,13 +8498,15 @@ class CocotbRunner:
             extra_env = (*extra_env, ("COCOTB_NUM_RUNS", "1"))
         if not config.nic_mac_clocks and "FROST_NIC_MAC_CLOCKS" not in os.environ:
             extra_env = (*extra_env, ("FROST_NIC_MAC_CLOCKS", "0"))
-        return cls(
+        runner = cls(
             python_test_module=config.python_test_module,
             hdl_toplevel_module=config.hdl_toplevel_module,
             app_name=config.app_name,
             verilator_extra_args=config.verilator_extra_args,
             extra_env=extra_env,
         )
+        runner.required_cases = config.required_cases
+        return runner
 
     @classmethod
     def for_test(cls, test_name: str) -> "CocotbRunner":
@@ -8962,7 +8992,7 @@ class CocotbRunner:
                     env["FROST_SIM_IMPORT"] = str(cache_dir)
                     return False
                 if self._verilator_needs_rebuild(sim_build_dir):
-                    subprocess.run([*self._make_argv(), "clean"], check=False, env=env)
+                    subprocess.run([*self._make_argv(), "clean"], check=True, env=env)
                 export_env = {**self._local_build_env(env), "FROST_SIM_EXPORT": "1"}
                 with self._local_frost_build_lock(env):
                     subprocess.run(
@@ -9126,8 +9156,7 @@ class CocotbRunner:
                 needs_clean = False
 
             if needs_clean:
-                # A failed clean (e.g. root-owned files) is not fatal.
-                subprocess.run([*self._make_argv(), "clean"], check=False)
+                subprocess.run([*self._make_argv(), "clean"], check=True)
 
             # Build unshared local heavy models one at a time on all runner
             # cores, then release the lock so every worker simulates in parallel.
@@ -9168,6 +9197,7 @@ class CocotbRunner:
             # Sweep workers already assign distinct result paths.
             report_path = Path(env.get("COCOTB_RESULTS_FILE", "results.xml"))
             report_path.unlink(missing_ok=True)
+            record_run(env)
 
             if capture_output:
                 result = subprocess.run(
@@ -9190,20 +9220,7 @@ class CocotbRunner:
             # Record the build markers only after a successful run, so a failed
             # compile is never recorded as built.
             if result.returncode == 0:
-                try:
-                    report = ElementTree.parse(report_path)
-                except (OSError, ElementTree.ParseError) as exc:
-                    raise RuntimeError(
-                        f"Simulator returned success without a valid fresh report: {report_path}"
-                    ) from exc
-                cases = report.findall(".//testcase")
-                if not cases or any(
-                    case.find("failure") is not None or case.find("error") is not None
-                    for case in cases
-                ):
-                    raise RuntimeError(
-                        f"Simulator report has no tests or contains failures: {report_path}"
-                    )
+                check_simulation_report(report_path, self.required_cases)
                 self._update_verilator_toplevel_marker(sim_build_dir)
 
             return result

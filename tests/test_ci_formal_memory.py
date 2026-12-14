@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 from pathlib import Path
@@ -27,6 +28,7 @@ import pytest
 
 import ci_formal
 import ci_formal_memory
+from ci_matrix import workflow_jobs
 import ci_parallel
 import ci_parallel_worker
 import import_formal_memory
@@ -165,7 +167,9 @@ def test_short_unsuccessful_sibling_makes_survivor_non_exact(
     """A sibling that fails between the survivor's samples still counts as overlap."""
     records = tmp_path / "records.jsonl"
     monkeypatch.setenv(ci_formal_memory.RECORDS_ENV, str(records))
-    (tmp_path / "queue.json").write_text(json.dumps([TASK_A, TASK_B]))
+    nodes = [TASK_A, TASK_B]
+    (tmp_path / "queue.json").write_text(json.dumps(nodes))
+    (tmp_path / "nodes.json").write_text(json.dumps(nodes))
     survivor = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "0")
     sibling = ci_parallel_worker._ParallelWorkerPlugin(tmp_path, "1")
 
@@ -189,12 +193,17 @@ def test_short_unsuccessful_sibling_makes_survivor_non_exact(
             SimpleNamespace(nodeid=TASK_B, failed=True, when="call", longrepr="failed")
         )
 
-    def session(nodeid: str, protocol: Any) -> SimpleNamespace:
+    def session() -> SimpleNamespace:
+        # Both workers collect the same tests, then claim their own queue slots.
         return SimpleNamespace(
             items=[
                 SimpleNamespace(
                     nodeid=nodeid,
                     ihook=SimpleNamespace(pytest_runtest_protocol=protocol),
+                )
+                for nodeid, protocol in (
+                    (TASK_A, run_survivor),
+                    (TASK_B, run_sibling),
                 )
             ],
             config=SimpleNamespace(option=SimpleNamespace(collectonly=False)),
@@ -204,14 +213,14 @@ def test_short_unsuccessful_sibling_makes_survivor_non_exact(
         )
 
     def run_survivor(**_kwargs: Any) -> None:
-        sibling_session = session(TASK_B, run_sibling)
+        sibling_session = session()
         if timed_out:
             with pytest.raises(subprocess.TimeoutExpired):
                 sibling.pytest_runtestloop(sibling_session)
         else:
             assert sibling.pytest_runtestloop(sibling_session)
 
-    assert survivor.pytest_runtestloop(session(TASK_A, run_survivor))
+    assert survivor.pytest_runtestloop(session())
     (record,) = ci_formal_memory.load_records(records)
     assert record["task"] == TASK_A
     assert record["samples"] == 2
@@ -412,6 +421,8 @@ def test_formal_single_worker_recording_keeps_collection_order(
             "1",
             "--memory-records",
             str(records),
+            "--report-json",
+            str(tmp_path / "formal-queue.json"),
             "--",
             "pytest",
             str(suite),
@@ -420,6 +431,8 @@ def test_formal_single_worker_recording_keeps_collection_order(
     assert rc == 0
     got = [r["task"] for r in ci_formal_memory.load_records(records)]
     assert got == collected
+    report = json.loads((tmp_path / "formal-queue.json").read_text())
+    assert [r["nodeid"] for r in report["tasks"] if r["outcome"] == "passed"] == got
 
 
 def test_import_never_lowers_unless_asked(tmp_path: Path) -> None:
@@ -552,3 +565,48 @@ def test_formal_memory_budget_is_defined_once() -> None:
     )
     source = Path(ci_parallel.__file__).read_text()
     assert "12_000_000_000" not in source
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "expected"),
+    [(["passed", "skipped"], "true"), (["skipped"], "false"), ([], None)],
+)
+def test_formal_upload_uses_queue_outcomes(
+    tmp_path: Path, outcomes: list[str], expected: str | None
+) -> None:
+    """A missing memory file cannot suppress an upload after a fresh pass."""
+    steps = workflow_jobs()["test-formal"]["steps"]
+    summary = next(s for s in steps if s.get("id") == "proof-summary")
+    upload = next(
+        s["with"]
+        for s in steps
+        if s.get("with", {}).get("path") == "formal-memory-records.jsonl"
+    )
+    assert (
+        "steps.proof-summary.outputs.fresh == 'true' && 'error'"
+        in upload["if-no-files-found"]
+    )
+    (tmp_path / "formal-queue.json").write_text(
+        json.dumps({"tasks": [{"outcome": outcome} for outcome in outcomes]})
+    )
+    output = tmp_path / "output"
+    command = summary["run"].replace(
+        "tests/ci_reuse.py", str(Path(__file__).with_name("ci_reuse.py").resolve())
+    )
+    status = subprocess.run(
+        ["bash", "-ec", command],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "CHECK_QUEUE": "true",
+            "SHARD": "example",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+            "FROST_REUSE_REPORT": "ci-reuse-report.jsonl",
+        },
+    ).returncode
+    if expected is None:
+        assert status != 0
+    else:
+        assert status == 0
+        assert output.read_text().strip() == f"fresh={expected}"

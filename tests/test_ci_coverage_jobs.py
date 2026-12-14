@@ -35,7 +35,7 @@ from ci_matrix import (
     expand_matrix,
     workflow_jobs,
 )
-from ci_sim_plan import cocotb_jobs
+from ci_sim_plan import cocotb_jobs, registry_tests
 from ci_verilator import job_matrix
 from coverage_report import HEADER, ci_coverage_files, main, report as run_report
 from test_rvv_ci import job_condition
@@ -95,6 +95,7 @@ def test_coverage_is_selected_by_the_matrix(toggle: bool) -> None:
             if axis is not None
             else "matrix.coverage == 1"
         )
+        assert "--require-runs" in steps["Merge the job's coverage"]["run"]
         assert steps[UPLOAD_STEP]["with"]["if-no-files-found"] == "error"
         for step in (steps["Merge the job's coverage"], steps[UPLOAD_STEP]):
             assert step["if"] == f"${{{{ !cancelled() && {coverage_condition} }}}}", (
@@ -126,7 +127,11 @@ def toggle_mode(request: pytest.FixtureRequest) -> bool:
 def coverage_payloads(toggle_mode: bool) -> dict[str, str]:
     """Supply a sample coverage record for each artifact in the CI matrix."""
     return {
-        artifact: HEADER + "C '\x01t\x02line\x01f\x02test.sv' 1\n"
+        artifact: HEADER
+        + "".join(
+            f"C '\x01t\x02{kind}\x01f\x02test.sv' 1\n"
+            for kind in ("line", "branch", "user", "toggle")
+        )
         for artifact in coverage_artifacts(workflow_jobs(), toggle_coverage=toggle_mode)
     }
 
@@ -593,3 +598,66 @@ def test_coverage_report_regenerates_all_makefile_generated_sources(
             p.name for p in (report_out / "annotated").rglob("*") if p.is_file()
         }
         assert {Path(rel).name for rel in required_sources} <= annotated_names
+
+
+@pytest.mark.parametrize("toggle_mode", [True])
+def test_toggle_requires_real_toggle_points(
+    tmp_path: Path, coverage_payloads: dict[str, str]
+) -> None:
+    """A complete set of filenames cannot stand in for toggle data."""
+    payloads = _write_download(tmp_path, coverage_payloads)
+    payloads[0].write_text(payloads[0].read_text().replace("toggle", "line"))
+    with pytest.raises(ValueError, match="toggle"):
+        ci_coverage_files(tmp_path, toggle_coverage=True)
+
+
+def test_required_cocotb_jobs_cannot_skip_on_missing_plan() -> None:
+    """Decide on the requested scope even if a matrix output is lost."""
+    jobs = workflow_jobs()
+    for name in ("test-verilator", "coverage-report"):
+        job = jobs[name]
+        assert "gate" in job["needs"]
+        assert "verilator_matrix" not in job["if"]
+        for full, toggle in [(True, False), (False, True), (False, False)]:
+            assert job_condition(
+                job["if"],
+                {
+                    "needs.gate.outputs.full": str(full).lower(),
+                    "needs.build-docker.result": "success",
+                    "inputs.toggle_coverage": str(toggle).lower(),
+                },
+            ) == (full or toggle)
+
+
+def check_calibration(rows: list[dict[str, Any]]) -> None:
+    """One BRAM shard must capture CoreMark and compare it with the baseline."""
+    owners = [
+        row
+        for row in rows
+        if row["mem_config"] == "bram" and row["shard"].get("calibration_test")
+    ]
+    assert len(owners) == 1
+    owner = owners[0]
+    assert owner["shard"]["calibration_test"] == "coremark"
+    assert registry_tests(owner).count("coremark") == 1
+    steps = workflow_jobs()["test-verilator"]["steps"]
+    capture, compare = [s for s in steps if "CALIBRATION_TEST" in s.get("env", {})]
+    assert 'FROST_CALIBRATION_TEST="$CALIBRATION_TEST"' in capture["run"]
+    assert "matrix.shard.calibration_test" in compare["if"]
+    assert '--trace "tests/calibration/$CALIBRATION_TEST.jsonl"' in compare["run"]
+    assert "--baseline perf-modeling/calibration/ci_baseline.json" in compare["run"]
+
+
+def test_real_coremark_calibration_has_one_owner() -> None:
+    """Removing the calibration field must cause the plan check to fail."""
+    rows = job_matrix(coverage_only=False)["include"]
+    check_calibration(rows)
+    without_capture = [
+        {
+            **row,
+            "shard": {k: v for k, v in row["shard"].items() if k != "calibration_test"},
+        }
+        for row in rows
+    ]
+    with pytest.raises(AssertionError):
+        check_calibration(without_capture)

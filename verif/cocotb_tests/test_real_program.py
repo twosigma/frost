@@ -50,7 +50,7 @@ from cocotb.utils import get_sim_time
 from typing import Any, TextIO
 
 from config import XLEN
-from real_program_limits import real_program_cycle_limit
+from real_program_limits import real_program_cycle_limit, real_program_runs
 from sw.apps.coremark_report import parse_coremark_simulation_reports
 from cocotb_tests.calibration_trace import CalibrationTrace
 from cocotb_tests.capture_service import CaptureServiceMonitor
@@ -5870,6 +5870,21 @@ async def run_uart_echo_interaction(
 @takes_last_edge
 async def test_real_program(dut: Any) -> None:
     """Reset and run the loaded program NUM_RUNS times, checking UART each run."""
+    success_marker, initial_text, has_defined_endpoint, app_name = (
+        get_expected_behavior()
+    )
+
+    fatal_stop_irq_test = (
+        app_name == "memerr_test" and os.environ.get("FROST_TEST_FATAL_STOP_IRQ") == "1"
+    )
+    fatal_stop_errors: list[str] = []
+    irq_count = None
+    if fatal_stop_irq_test:
+        from cocotb_tests.fatal_stop_irq import IRQ_CASES, check_fatal_stop_irq
+
+        irq_count = len(IRQ_CASES)
+    num_runs = real_program_runs(NUM_RUNS, irq_cases=irq_count)
+
     await prepare_program_start(dut)
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
@@ -5909,10 +5924,6 @@ async def test_real_program(dut: Any) -> None:
     )
     if hasattr(dut, "i_disable_branch_prediction"):
         dut.i_disable_branch_prediction.value = disable_branch_prediction
-
-    success_marker, initial_text, has_defined_endpoint, app_name = (
-        get_expected_behavior()
-    )
 
     max_cycles = real_program_cycle_limit(app_name, os.environ)
 
@@ -6042,16 +6053,7 @@ async def test_real_program(dut: Any) -> None:
     # file to write them to (tests/test_arch_compliance.py).
     arch_signature = os.environ.get("FROST_ARCH_SIGNATURE")
 
-    fatal_stop_irq_test = (
-        app_name == "memerr_test" and os.environ.get("FROST_TEST_FATAL_STOP_IRQ") == "1"
-    )
-    fatal_stop_errors: list[str] = []
-    num_runs = NUM_RUNS
-    if fatal_stop_irq_test:
-        from cocotb_tests.fatal_stop_irq import IRQ_CASES, check_fatal_stop_irq
-
-        num_runs = len(IRQ_CASES)
-
+    completed_runs = 0
     for run_number in range(1, num_runs + 1):
         if coverage is not None:
             coverage.clear()
@@ -6178,6 +6180,7 @@ async def test_real_program(dut: Any) -> None:
             crypto_watch.verify()
         if cmo_watch is not None:
             cmo_watch.verify()
+        completed_runs += 1
 
     if latency_watch is not None:
         latency_watch.verify()
@@ -6187,6 +6190,7 @@ async def test_real_program(dut: Any) -> None:
     if debug_monitor:
         debug_monitor.stop()
 
+    assert completed_runs == num_runs, f"Completed {completed_runs}/{num_runs} boots"
     assert not fatal_stop_errors, "\n".join(fatal_stop_errors)
     cocotb.log.info(f"=== All {num_runs} run(s) completed successfully ===")
 
