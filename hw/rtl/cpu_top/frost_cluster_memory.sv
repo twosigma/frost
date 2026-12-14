@@ -665,7 +665,7 @@ module frost_cluster_memory #(
     if (i_rst) reset_seen_q <= 1'b1;
     if (reset_seen_q && !i_rst && ENABLE_COHERENCE && i_coherent_req_valid)
       assert (coherent_address_ok)
-      else $error("frost_cluster_memory: coherent request outside cached memory");
+      else $error("frost_cluster_memory: coherent request misaligned or outside cached memory");
   end
 `endif
 endmodule

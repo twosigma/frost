@@ -583,7 +583,7 @@ module soc_top #(
         (riscv_pkg::ImsicLastPage == 20'h7_FFFF) ||
         (riscv_pkg::AplicLastPage + 20'd1 >= riscv_pkg::ImsicFirstPage) ||
         (riscv_pkg::MmioLastPage + 20'd1 >= riscv_pkg::ImsicFirstPage))
-      $fatal(1, "soc_top: IMSIC pages break the device-window layout");
+      $fatal(1, "soc_top: invalid IMSIC window layout or NUM_HARTS outside 1 through 256");
     if (EXT_DMA_PORTS > 0 && ENABLE_CACHED_TIER == 0)
       $fatal(1, "soc_top: EXT_DMA_PORTS requires ENABLE_CACHED_TIER != 0");
     if (EXT_DMA_PORTS > 0 && EXT_DMA_ID_BITS == 0)
