@@ -9123,7 +9123,13 @@ class CocotbRunner:
             # Record the build markers only after a successful run, so a failed
             # compile is never recorded as built.
             if result.returncode == 0:
-                check_cocotb_report(report_path, env.get("COCOTB_TEST_FILTER"))
+                # A registry filter can override --testcase. Require a case
+                # that matches both the caller's selection and the registry.
+                check_cocotb_report(
+                    report_path,
+                    env.get("COCOTB_TEST_FILTER"),
+                    self._environment_before_overrides.get("COCOTB_TEST_FILTER"),
+                )
                 self._update_verilator_toplevel_marker(sim_build_dir)
 
             return result

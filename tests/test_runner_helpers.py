@@ -489,14 +489,18 @@ def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
     report_path.write_text(
         '<testsuites><testsuite><testcase name="stale"/></testsuite></testsuites>'
     )
+    if test_filter:
+        # A registry override must not silently replace the caller's selection.
+        monkeypatch.setenv("COCOTB_TEST_FILTER", test_filter)
     runner = test_run_cocotb.CocotbRunner(
         python_test_module="cocotb_tests.test_sample",
         hdl_toplevel_module="cdb_arbiter",
+        extra_env=(("COCOTB_TEST_FILTER", "other$"),) if test_filter else (),
     )
     runner.test_directory = tmp_path
     env = {"COCOTB_RESULTS_FILE": str(report_path)}
     if test_filter:
-        env["COCOTB_TEST_FILTER"] = test_filter
+        env["COCOTB_TEST_FILTER"] = os.environ["COCOTB_TEST_FILTER"]
     monkeypatch.setattr(runner, "setup_environment", lambda: env)
     monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda _path: False)
 

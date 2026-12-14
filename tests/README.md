@@ -3311,8 +3311,9 @@ duplicate record keys across files. No shared index or merge driver is needed.
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
 exits with status 0 and writes a fresh report with no failures or errors.
-At least one test must run. With `COCOTB_TEST_FILTER`, at least one
-non-skipped case must match the regex. When invoking the runner outside
+At least one test must run. If you specify `--testcase` or
+`COCOTB_TEST_FILTER`, at least one executed case must match your regex
+and any filter set by the registry. When invoking the runner outside
 the `cocotb` and `pytest` shortcuts, clean `tests/` first
 (`./scripts/frost.py run make -C tests clean`). If `doctor` reports a missing
 tool or a version that differs from the Dockerfile, rebuild the image. If a

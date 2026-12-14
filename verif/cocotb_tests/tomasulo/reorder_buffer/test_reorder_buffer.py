@@ -3116,7 +3116,11 @@ async def test_mixed_instruction_types(dut: Any) -> None:
     async def complete(tag: int) -> None:
         req = pending.pop(tag)
         if req.is_branch:
-            update = BranchUpdate(tag, req.predicted_taken, req.predicted_target)
+            update = BranchUpdate(
+                tag=tag,
+                taken=random.random() < 0.5,
+                target=random.randint(0, 0xFFFF) << 2,
+            )
             dut_if.drive_branch_update(update)
             model.branch_update(update)
         elif req.is_store:

@@ -19,7 +19,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 
-def check_cocotb_report(path: Path, test_filter: str | None = None) -> int:
+def check_cocotb_report(path: Path, *test_filters: str | None) -> int:
     """Require a passing, executed selection and return the number of passes."""
     try:
         report = ElementTree.parse(path)
@@ -39,8 +39,11 @@ def check_cocotb_report(path: Path, test_filter: str | None = None) -> int:
     ]
     if not passed:
         raise RuntimeError(f"Simulator report has no executed tests: {path}")
-    if test_filter and not any(re.search(test_filter, name) for name in passed):
+    patterns = tuple(pattern for pattern in test_filters if pattern)
+    if not any(
+        all(re.search(pattern, name) for pattern in patterns) for name in passed
+    ):
         raise RuntimeError(
-            f"Simulator report has no executed tests matching {test_filter!r}: {path}"
+            f"Simulator report has no executed tests matching {patterns!r}: {path}"
         )
     return len(passed)
