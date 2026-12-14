@@ -629,7 +629,10 @@ checks the preserved neighbours and the resumed `dpc` at `c.ebreak`. The cached
 DDR case checks L1I warming and refill across FENCE.I, a dirty L1D line with
 zero DDR writebacks or BRAM mirror writes, and the first resumed call. A
 two-word BRAM store stalls its second mirror half while a younger debug store
-waits before completing in order.
+waits before completing in order. The mirror-pressure tests cover clean bursts
+and asynchronous 16-clock holds, plus an expected-failure case in synchronous
+mode where overflowing the debug mirror FIFO lets `FENCE.I` run the stale
+instruction word before `cmderr` 7 reports overflow.
 `debug_progbuf_btb_test` runs a program buffer whose taken branches train the
 BTB, rewrites those words as `addi`s, and checks that no old entry redirects
 them.
