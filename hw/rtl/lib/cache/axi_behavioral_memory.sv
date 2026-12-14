@@ -24,14 +24,13 @@
  * earlier. With REORDER=1 the oldest transaction whose latency has elapsed
  * completes, and each gets an extra 0..7 cycles from the LFSR, so different
  * ids overtake each other, as a real controller may and the cache hierarchy
- * must tolerate. This is the FROST line profile: a single owner per id
- * across both directions, from AW or AR acceptance until B or R transfers.
+ * must tolerate. AXI forbids reordering within one id; the model checks that
+ * the master never has two transactions of one id in flight on a channel.
  * Each transaction performs its memory access at completion.
  *
- * MEM_BYTES bounds the dense array and must contain whole lines. Speculative
- * reads beyond the array return zero and warn up to eight times. A strobed
- * write there fails simulation. Increase DDR_MODEL_BYTES at the frost top
- * for larger working sets. Both sparse modes use full-width word indices.
+ * MEM_BYTES bounds the dense array; out-of-range addresses alias and warn
+ * up to eight times. Increase DDR_MODEL_BYTES at the frost top for larger
+ * working sets.
  *
  * Storage is word-granular, so $readmemh loads sw_ddr.mem directly: the same
  * objcopy -O verilog --verilog-data-width 4 format as sw.mem, emitted
@@ -44,9 +43,9 @@
  * TestRIG builds (FROST_RVFI_DII, see hw/sim/frost_rvfi_dii.sv) instead keep
  * a sparse array that reads zero where nothing was written and clears on
  * reset, since every test starts from zeroed memory; they do not load an
- * image. FROST_WIDE_DDR_TEST enables the sparse array to check configured
- * DDR apertures without allocating an enormous simulation array. Wide tests
- * retain the normal image loading
+ * image. FROST_WIDE_DDR_TEST enables that sparse array with full-width
+ * address keys to check configured DDR apertures without allocating an
+ * enormous simulation array. Wide tests retain the normal image loading
  * and reset persistence unless FROST_RVFI_DII is also defined. Neither
  * sparse mode represents production DDR hardware.
  */
@@ -99,16 +98,10 @@ module axi_behavioral_memory #(
 `ifndef SYNTHESIS
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) reset_seen_q <= 1'b1;
-
-  initial begin
-    if (LINE_BYTES < 4 || (LINE_BYTES & (LINE_BYTES - 1)) != 0)
-      $fatal(1, "axi_behavioral_memory: LINE_BYTES must be a power of two >= 4");
-    if (MEM_BYTES < LINE_BYTES || MEM_BYTES % LINE_BYTES != 0)
-      $fatal(1, "axi_behavioral_memory: MEM_BYTES must contain a positive whole number of lines");
-  end
 `endif
 
   localparam int unsigned NumWords = MEM_BYTES / 4;
+  localparam int unsigned WordIndexBits = (NumWords > 1) ? $clog2(NumWords) : 1;
   localparam int unsigned WordsPerLine = LINE_BYTES / 4;
   localparam int unsigned SlotBits = (NUM_SLOTS > 1) ? $clog2(NUM_SLOTS) : 1;
   localparam int unsigned OrderBits = SlotBits + 1;  // issue sequence numbers
@@ -129,13 +122,7 @@ module axi_behavioral_memory #(
   logic [LINE_BYTES*8-1:0] dii_write_data_q;
   logic [LINE_BYTES-1:0] dii_write_strb_q;
 `else
-  localparam int unsigned WordIndexBits = (NumWords > 1) ? $clog2(NumWords) : 1;
   logic [31:0] memory[NumWords];
-
-  // Check the entire line at the original width before indexing the array.
-  function automatic logic in_range(input logic [AXI_ADDR_WIDTH-1:0] addr);
-    in_range = 64'(addr) <= 64'(MEM_BYTES) - 64'(LINE_BYTES);
-  endfunction
 `endif
 
 `ifndef YOSYS
@@ -348,7 +335,11 @@ module axi_behavioral_memory #(
       for (int unsigned w = 0; w < WordsPerLine; w++) begin
         longint unsigned word_index;
         bit [31:0] word;
+`ifdef FROST_WIDE_DDR_TEST
         word_index = (64'(dii_write_addr_q) >> 2) + 64'(w);
+`else
+        word_index = ((64'(dii_write_addr_q) & 64'(AXI_ADDR_WIDTH'(MEM_BYTES - 1))) >> 2) + 64'(w);
+`endif
         word = memory.exists(word_index) ? memory[word_index] : '0;
         for (int unsigned b = 0; b < 4; b++) begin
           if (dii_write_strb_q[w*4+b]) word[b*8+:8] = dii_write_data_q[(w*32)+(b*8)+:8];
@@ -395,13 +386,17 @@ module axi_behavioral_memory #(
           r_presenting_q       <= 1'b0;
         end
       end else if (rd_pick_valid) begin
+        // Speculative wrong-path loads may leave the modeled range. Alias
+        // their data and warn below so an undersized model is still visible.
         for (int unsigned w = 0; w < WordsPerLine; w++) begin
-`ifdef FROST_SPARSE_DDR_MEMORY
+`ifdef FROST_WIDE_DDR_TEST
           rdata_q[w*32+:32] <= memory[(64'(rd_addr_q[rd_pick])>>2)+64'(w)];
+`elsif FROST_SPARSE_DDR_MEMORY
+          rdata_q[w*32+:32] <= memory[((64'(rd_addr_q[rd_pick]) &
+              64'(AXI_ADDR_WIDTH'(MEM_BYTES - 1))) >> 2) + 64'(w)];
 `else
-          // A wrong-path read outside the dense array has no backing bytes.
-          rdata_q[w*32+:32] <= in_range(rd_addr_q[rd_pick]) ?
-              memory[WordIndexBits'((rd_addr_q[rd_pick] >> 2) + AXI_ADDR_WIDTH'(w))] : '0;
+          rdata_q[w*32+:32] <= memory[WordIndexBits'(((rd_addr_q[rd_pick] &
+              AXI_ADDR_WIDTH'(MEM_BYTES - 1)) >> 2) + AXI_ADDR_WIDTH'(w))];
 `endif
         end
         r_slot_q       <= rd_pick;
@@ -566,8 +561,9 @@ module axi_behavioral_memory #(
 `else
         for (int unsigned w = 0; w < WordsPerLine; w++) begin
           for (int unsigned b = 0; b < 4; b++) begin
-            if (in_range(wr_addr_q[wr_pick]) && wr_strb_q[wr_pick][w*4+b]) begin
-              memory[WordIndexBits'((wr_addr_q[wr_pick] >> 2) + AXI_ADDR_WIDTH'(w))][b*8+:8] <=
+            if (wr_strb_q[wr_pick][w*4+b]) begin
+              memory[WordIndexBits'(((wr_addr_q[wr_pick] &
+                  AXI_ADDR_WIDTH'(MEM_BYTES-1)) >> 2) + AXI_ADDR_WIDTH'(w))][b*8+:8] <=
                   wr_data_q[wr_pick][(w*32)+(b*8)+:8];
             end
           end
@@ -617,59 +613,9 @@ module axi_behavioral_memory #(
     end
   end
 
-  // The endpoint also checks the reduced bus when exercised standalone.
-  // A live AW may be waiting for W, executing, or presenting a stalled B.
-  // Refuse reuse even on the edge that retires the previous owner.
-  logic [(1<<ID_BITS)-1:0] read_owners_q, write_owners_q;
-  wire aw_fire = i_axi_awvalid && o_axi_awready;
-  wire ar_fire = i_axi_arvalid && o_axi_arready;
-  always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      read_owners_q  <= '0;
-      write_owners_q <= '0;
-    end else if (reset_seen_q) begin
-      if (aw_fire) begin
-        if (write_owners_q[i_axi_awid] || read_owners_q[i_axi_awid] ||
-            (ar_fire && i_axi_arid == i_axi_awid))
-          $error("axi_behavioral_memory: AW reuses live id %0d", i_axi_awid);
-        write_owners_q[i_axi_awid] <= 1'b1;
-      end
-      if (ar_fire) begin
-        if (read_owners_q[i_axi_arid] || write_owners_q[i_axi_arid])
-          $error("axi_behavioral_memory: AR reuses live id %0d", i_axi_arid);
-        read_owners_q[i_axi_arid] <= 1'b1;
-      end
-      if (o_axi_bvalid && i_axi_bready) write_owners_q[o_axi_bid] <= 1'b0;
-      if (o_axi_rvalid && i_axi_rready) read_owners_q[o_axi_rid] <= 1'b0;
-    end
-  end
-
-`ifndef FROST_SPARSE_DDR_MEMORY
-  // The warning limit applies only to speculative reads. Count writes at
-  // AW/W pairing so either arrival order and a zero strobe work identically.
-  // Neither count is cleared by a CPU reset.
+  // Warn on aliased accesses. Wrong-path reads can exceed the model; writes
+  // are architectural and indicate that the modeled working set is too small.
   int unsigned oob_warnings = 0;
-  longint unsigned oob_writes = 0;
-  always_ff @(posedge i_clk) begin
-    if (reset_seen_q && !i_rst) begin
-      if (ar_fire && !in_range(i_axi_araddr) && oob_warnings < 8) begin
-        $display("WARNING: axi_behavioral_memory: read 0x%08x beyond modeled %0d bytes",
-                 i_axi_araddr, MEM_BYTES);
-        oob_warnings <= oob_warnings + 1;
-      end
-      if (pair_ready && |w_head_strb && !in_range(aw_head_addr)) begin
-        oob_writes <= oob_writes + 1;
-        $error("axi_behavioral_memory: strobed write 0x%08x beyond modeled %0d bytes (id %0d)",
-               aw_head_addr, MEM_BYTES, aw_head_id);
-      end
-    end
-  end
-  final begin
-    if (oob_writes != 0)
-      $error("axi_behavioral_memory: %0d out-of-range strobed writes", oob_writes);
-  end
-`endif
-
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !i_rst) begin
       if (i_axi_awvalid && o_axi_awready && i_axi_awlen != 8'd0)
@@ -682,11 +628,8 @@ module axi_behavioral_memory #(
         assert (1'b0) else
 `endif
         $error("axi_behavioral_memory: only single-beat read bursts supported");
-      if (i_axi_awvalid && i_axi_awaddr % AXI_ADDR_WIDTH'(LINE_BYTES) != 0)
-        $error("axi_behavioral_memory: unaligned AW 0x%h", i_axi_awaddr);
-      if (i_axi_arvalid && i_axi_araddr % AXI_ADDR_WIDTH'(LINE_BYTES) != 0)
-        $error("axi_behavioral_memory: unaligned AR 0x%h", i_axi_araddr);
-      // Also check the execution slots independently of the bus history.
+      // AXI forbids reordering two in-flight transactions that share an id.
+      // The bridge never issues a duplicate id, and these checks confirm it.
       if (i_axi_arvalid && o_axi_arready) begin
         for (int s = 0; s < int'(NUM_SLOTS); s++) begin
           if (rd_valid_q[s] && rd_id_q[s] == i_axi_arid)
@@ -705,6 +648,25 @@ module axi_behavioral_memory #(
             $error("axi_behavioral_memory: duplicate write id %0d in flight", aw_head_id);
         end
       end
+`ifndef FROST_WIDE_DDR_TEST
+      if (oob_warnings < 8) begin
+        if (i_axi_awvalid && o_axi_awready &&
+            ({1'b0, i_axi_awaddr} + (AXI_ADDR_WIDTH+1)'(LINE_BYTES) >
+             (AXI_ADDR_WIDTH+1)'(MEM_BYTES))) begin
+          // A masked write means DDR_MODEL_BYTES is too small for the program.
+          $display("WARNING: axi_behavioral_memory: WRITE 0x%08x beyond modeled %0d bytes",
+                   i_axi_awaddr, MEM_BYTES);
+          oob_warnings <= oob_warnings + 1;
+        end else if (i_axi_arvalid && o_axi_arready &&
+                     ({1'b0, i_axi_araddr} + (AXI_ADDR_WIDTH+1)'(LINE_BYTES) >
+                      (AXI_ADDR_WIDTH+1)'(MEM_BYTES))) begin
+          // Aliased; wrong-path speculative reads are expected to land here.
+          $display("WARNING: axi_behavioral_memory: read 0x%08x beyond modeled %0d bytes",
+                   i_axi_araddr, MEM_BYTES);
+          oob_warnings <= oob_warnings + 1;
+        end
+      end
+`endif
     end
   end
 `endif

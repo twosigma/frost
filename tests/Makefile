@@ -596,7 +596,7 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_behavioral_memory)
 COMPILE_ARGS := \
-        $(ROOT)/hw/rtl/lib/cache/axi_behavioral_memory.sv
+        $(ROOT)/hw/sim/axi_behavioral_memory.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ddr_init)
 # X3 power-up DDR4 region writer unit bench (AXI write master only)
@@ -738,8 +738,8 @@ endif
 
 export VERILOG_SOURCES
 
-# Add verification infrastructure to Python path so cocotb_tests modules are importable
-export PYTHONPATH := $(ROOT)/verif:$(ROOT)/tests:$(PYTHONPATH)
+# Make the testbench, its helpers and the shared software report parser importable.
+export PYTHONPATH := $(ROOT)/verif:$(ROOT)/tests:$(ROOT):$(PYTHONPATH)
 
 # Parallel compilation jobs: every core by default. Set NUMBER_OF_CPU_CORES in
 # the environment to share the host with other runs.

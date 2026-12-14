@@ -18,7 +18,8 @@
 #   top:    L1I, NIC RX FIFO, TX FIFO, RX | L1D data | L1D, L2 tags, NIC TX
 #   middle: the logic, with the pins on the core's left and right edges
 #   lower:  instruction memory, even parity | odd parity
-#   bottom: L2 data, slices 0-3 | data memory | L2 data, slices 4-7
+#   bottom: data memory banks 4-7 above
+#           L2 data, slices 0-3 | data memory banks 0-3 | L2 data, slices 4-7
 #
 # Each L2 slice holds 64 bits of every {way, set} line in one macro. The I/O
 # placer keeps the pins off the top and bottom edges (PLACE_PINS_ARGS in
@@ -194,35 +195,42 @@ set frost_imem_odd [frost_imem_parity odd]
 set frost_core_width [frost_um [$frost_core dx]]
 set frost_core_height [frost_um [$frost_core dy]]
 
-# Every group has macros. An empty one means that a memory fell back to an
-# array (no macro matched its shape) or that an instance name changed; say
-# which group here, rather than fail in the arithmetic below.
-foreach {frost_group_name frost_group_macros} [list \
-  {L2 data} $frost_l2_data {L2 tag} $frost_l2_tags \
-  {data memory} $frost_data_memory {L1D data} $frost_l1d_data \
-  {L1D tag} $frost_l1d_tags {L1I data} $frost_l1i_data \
-  {NIC receive FIFO} $frost_nic {NIC receive packet} $frost_nic_rx \
-  {MAC transmit frame} $frost_nic_tx {NIC transmit FIFO} $frost_nic_tx_fifo \
-  {even instruction memory} $frost_imem_even {odd instruction memory} $frost_imem_odd] {
-  if { [llength $frost_group_macros] == 0 } {
-    error "no $frost_group_name macros: the RAM wrapper's memory fell back to an array or its instance name changed; see asic/README.md (SRAM macros)"
+# Check the mapped inventory in both clock configurations. Even a nonempty
+# group can be short a bank, for example with a smaller top-level RAM size.
+foreach {frost_group_name frost_group_macros frost_expected} [list \
+  {L2 data} $frost_l2_data 8 {L2 tag} $frost_l2_tags 4 \
+  {data memory} $frost_data_memory 8 {L1D data} $frost_l1d_data 16 \
+  {L1D tag} $frost_l1d_tags 8 {L1I data} $frost_l1i_data 16 \
+  {NIC receive FIFO} $frost_nic 16 {NIC receive packet} $frost_nic_rx 8 \
+  {MAC transmit frame} $frost_nic_tx 1 {NIC transmit FIFO} $frost_nic_tx_fifo 1 \
+  {even instruction memory} $frost_imem_even 6 {odd instruction memory} $frost_imem_odd 6] {
+  if { [llength $frost_group_macros] != $frost_expected } {
+    error "expected $frost_expected $frost_group_name macros, found [llength $frost_group_macros]"
   }
 }
 
 # The bottom band: the L2 data's slices (gen_column) 0-3 and 4-7 in two
-# blocks of two by two, and the data memory's rows between them.
+# blocks of two by two, with four data memory banks between them.
+set frost_lower_banks [lrange $frost_data_memory 0 3]
+set frost_upper_banks [lrange $frost_data_memory 4 7]
 set frost_l2_width [frost_grid_width [lrange $frost_l2_data 0 3] 2]
 set frost_memory_x [expr { $frost_edge + $frost_l2_width + $frost_channel }]
-set frost_right_x [expr { $frost_memory_x + [frost_grid_width $frost_data_memory 2] + \
+set frost_right_x [expr { $frost_memory_x + [frost_grid_width $frost_lower_banks 2] + \
   $frost_channel }]
 if { $frost_right_x + $frost_l2_width + $frost_edge > $frost_core_width } {
   error "the core is too narrow for the SRAM macros; widen CORE_AREA in config.mk"
 }
 frost_place_grid [lrange $frost_l2_data 0 3] $frost_edge $frost_edge 2
-frost_place_grid $frost_data_memory $frost_memory_x $frost_edge 2
+frost_place_grid $frost_lower_banks $frost_memory_x $frost_edge 2
 frost_place_grid [lrange $frost_l2_data 4 7] $frost_right_x $frost_edge 2
-set frost_bottom_top [expr { $frost_edge + max([frost_grid_height $frost_data_memory 2], \
+set frost_bottom_top [expr { $frost_edge + max([frost_grid_height $frost_lower_banks 2], \
   [frost_grid_height [lrange $frost_l2_data 0 3] 2]) }]
+
+# Center the upper 128 KiB in one more row across the three blocks.
+set frost_upper_x [expr { ($frost_core_width - [frost_row_width $frost_upper_banks]) / 2 }]
+set frost_upper_y [expr { $frost_bottom_top + $frost_gap }]
+frost_place_row $frost_upper_banks $frost_upper_x $frost_upper_y
+set frost_bottom_top [expr { $frost_upper_y + [frost_row_height $frost_upper_banks] }]
 
 # The lower band, a channel above the bottom band: the instruction memory's
 # even parity at the left and its odd parity, in mirror order, at the right,
@@ -244,7 +252,7 @@ set frost_bottom_top [expr { $frost_imem_y + max([frost_row_height $frost_imem_e
 # The top band: the L1D data in the middle, a row of four 64-bit slices for
 # each way's bank; at the left the L1I data, four banks of four slices, then the
 # NIC's receive FIFO, the transmit FIFO, and the MAC's
-# receive lanes; at the right the L1D tags, a row of four ways above a row of
+# receive lanes; at the right the L1D tags, a row of four ways below a row of
 # their copy, the L2 tags and the MAC's transmit frame buffer.
 set frost_l1d_width [frost_grid_width $frost_l1d_data 4]
 set frost_l1d_x [expr { ($frost_core_width - $frost_l1d_width) / 2 }]

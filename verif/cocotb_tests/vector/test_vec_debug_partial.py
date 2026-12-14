@@ -208,10 +208,9 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
     await _reset(dut)
-    # A short DDR profile can finish the single-field fault-only-first
-    # load in about 300 core cycles. Two 47-TCK scans at four core cycles
-    # per TCK would deliver haltreq after the following ebreak. Use the
-    # faster JTAG clock for this test, including the allhalted poll.
+    # Resume and haltreq are two DMI scans apart. At four clocks per TCK a
+    # fast FoF load can finish all three valid sectors before haltreq arrives.
+    # Use two clocks per TCK to leave a valid sector for the resume check.
     jtag = JtagDriver(dut, half_period=1)
     await jtag.reset()
     dm = DebugModule(Dtm(jtag, idle_cycles=0), cocotb.log)
@@ -321,9 +320,8 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
     vl8re8_v8 = (7 << 29) | (1 << 25) | (8 << 20) | (dm.S0 << 15) | (8 << 7) | 0x07
     vl8re8_v16 = (7 << 29) | (1 << 25) | (8 << 20) | (dm.S0 << 15) | (16 << 7) | 0x07
     vs8r_v8 = (7 << 29) | (1 << 25) | (8 << 20) | (dm.S0 << 15) | (8 << 7) | 0x27
-    # vsetvli t0, zero, e8, m1/m4, tu, mu -> vl = 32 (m1) or 128 (m4) at VLEN=256.
-    vsetvli_e8_m1 = (0x00 << 20) | (7 << 12) | (5 << 7) | 0x57
-    vsetvli_e8_m4 = (0x02 << 20) | (7 << 12) | (5 << 7) | 0x57
+    # vsetvli t0, zero, e8, m1/m4/m8, tu, mu selects VLMAX at VLEN=256.
+    vlmul_by_vl = {32: 0, 128: 2, 256: 3}
     await dm.write_gpr(dm.S0, idx_buf)
     await dm.exec_progbuf([vl8re8_v16])
 
@@ -375,6 +373,9 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
             await dm.write_gpr(dm.S0, vrf_buf)
             await dm.exec_progbuf([vl8re8_v8])
 
+    # Cached vle8ff.v loads one 32-byte sector per command. Span eight sectors
+    # so JTAG haltreq arrives before the trim even at minimum DDR latency.
+    vle8ff_fault_elem = 16 + 7 * 32
     cases = [
         # (name, insn, vl, is_store, nf, phys_base, va_base, stride, seed, flush, indexed, sv39, expect_vl)
         (
@@ -470,17 +471,17 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         (
             "fof_trim",
             _enc_vmem(False, 1, 0, 1, 0x10, dm.S0, 0, 8),
-            128,
+            256,
             False,
             1,
-            frame + 4096 - 96,
-            va_base + 4096 - 96,
+            frame + 4096 - vle8ff_fault_elem,
+            va_base + 4096 - vle8ff_fault_elem,
             1,
             0x71,
             True,
             False,
             True,
-            96,
+            vle8ff_fault_elem,
         ),
         (
             "fof_seg2_trim",
@@ -514,7 +515,7 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
         sv39,
         expect_vl,
     ) in cases:
-        vset_insn = vsetvli_e8_m1 if vl == 32 else vsetvli_e8_m4
+        vset_insn = (vlmul_by_vl[vl] << 20) | (7 << 12) | (5 << 7) | 0x57
         await fast_wr_w(code_pc + 4, insn)
         await dm.fence_i()
         insn_pc = code_pc + 4

@@ -30,33 +30,32 @@ if VERIF not in sys.path:
 axi = importlib.import_module("cocotb_tests.axi.axi_models")
 
 
-def _memory(monkeypatch: pytest.MonkeyPatch, *, frost_ids: bool) -> Any:
+def _memory(monkeypatch: pytest.MonkeyPatch, *, unique_ids: bool) -> Any:
     """Exercise the real response queues without starting a clock."""
     monkeypatch.setattr(axi.cocotb, "start_soon", lambda task: task.close())
     return axi.AxiSlaveMemory(
-        Mock(), None, "i_", "o_", 64, {0: 0xA5}, random.Random(1), frost_ids=frost_ids
+        Mock(), None, "i_", "o_", 64, {0: 0xA5}, random.Random(1), unique_ids=unique_ids
     )
 
 
 @pytest.fixture
 def ram(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Return a generic AXI slave."""
-    return _memory(monkeypatch, frost_ids=False)
+    return _memory(monkeypatch, unique_ids=False)
 
 
-@pytest.mark.parametrize("second", ["AW", "AR"])
-def test_frost_queued_aw_owns_id(monkeypatch: pytest.MonkeyPatch, second: str) -> None:
+def test_frost_queued_aw_owns_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """An accepted address waiting for W already owns its ID."""
-    ddr = _memory(monkeypatch, frost_ids=True)
-    ddr._claim("AW", 5)
-    ddr._claim(second, 5)
-    assert ddr.violations == [f"cycle 0: DDR {second} reuses live id 5"]
+    ddr = _memory(monkeypatch, unique_ids=True)
+    ddr._reserve(5)
+    ddr._reserve(5)
+    assert ddr.violations == ["cycle 0: reused live ID 5"]
 
 
 def test_generic_axi_id_order(ram: Any) -> None:
     """An eligible younger response must wait behind the same ID's head."""
-    for channel in ("AW", "AW", "AR"):
-        ram._claim(channel, 5)
+    ram._reserve(5)
+    ram._reserve(5)
     assert not ram.violations
     ram.cycle = 2
     pending = [(4, 5, 0), (1, 5, 2), (2, 6, 0)]
@@ -88,15 +87,16 @@ def test_fault_blocks(
     ram.error_lines.add(fault)
     request = (7, addr, 0, size, axi.INCR)
     ram._start_read(request)
-    _, rid, beats = ram._r[0]
+    _, rid, beats, _ = ram._r[0]
     assert rid == 7 and len(beats) == 1
     data, resp, last = beats[0]
     assert (resp, last) == (response, 1)
     if response == 0:
         assert (data >> (addr * 8)) & 0xFF == (0xA5 if addr == 0 else 0)
-    ram._w = [(int.from_bytes(b"\x39" * 64, "little"), strobe)]
+    ram._paired = [(int.from_bytes(b"\x39" * 64, "little"), strobe)]
+    ram._addresses = [addr]
     ram._finish_write(request)
-    assert ram._b[0][1:] == (7, response)
+    assert ram._b[0][1:3] == (7, response)
     expected = {0: 0xA5}
     if response == 0:
         expected[addr] = 0x39
@@ -108,11 +108,12 @@ def test_second_beat_fault(ram: Any) -> None:
     ram.error_lines.add(96)
     request = (3, 0, 1, 6, axi.INCR)
     ram._start_read(request)
-    _, rid, beats = ram._r[0]
+    _, rid, beats, _ = ram._r[0]
     assert rid == 3 and len(beats) == 2
     assert beats[0] == (0xA5, 0, 0)
     assert beats[1][1:] == (2, 1)
-    ram._w = [(0x23, 1), (0x77 << 256, 1 << 32)]
+    ram._paired = [(0x23, 1), (0x77 << 256, 1 << 32)]
+    ram._addresses = [0, 64]
     ram._finish_write(request)
-    assert ram._b[0][1:] == (3, 2)
+    assert ram._b[0][1:3] == (3, 2)
     assert ram.mem == {0: 0xA5}

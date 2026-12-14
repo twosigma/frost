@@ -102,10 +102,10 @@ module frost_sram_1w1r #(
   localparam int unsigned ArrayMacro = 0;
   localparam int unsigned Macro4096x64m8 = 1;  // L2 data and NIC transmit buffer
   localparam int unsigned Macro1024x64m8 = 2;  // L1D data
-  localparam int unsigned Macro1024x20 = 3;  // L1D tags
+  localparam int unsigned Macro1024x20 = 3;  // L1D tags and hit-path copies
   localparam int unsigned Macro1024x18 = 4;  // L2 tags
-  localparam int unsigned Macro512x68 = 5;  // NIC receive FIFO
-  localparam int unsigned Macro256x36 = 6;  // BTB slot-2 payloads
+  localparam int unsigned Macro512x68 = 5;  // NIC receive and transmit FIFOs
+  localparam int unsigned Macro256x36 = 6;  // Wrapper test only, unused by platform_top
   localparam int unsigned Macro128x64m8 = 7;  // L1I data
   localparam int unsigned Macro8192x28 = 8;  // Instruction memory, cold banks
   localparam int unsigned Macro8192x4 = 9;  // Instruction memory, four-bit banks

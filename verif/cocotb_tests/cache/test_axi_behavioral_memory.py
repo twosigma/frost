@@ -18,6 +18,7 @@ Dense and wide sparse storage load the image and preserve writes
 across reset. TestRIG starts empty, ignores the image, and clears on reset.
 """
 
+import json
 import os
 import random
 from typing import Any
@@ -46,10 +47,41 @@ IMAGE = sum(
 )
 
 
-async def _wait_high(dut: Any, signal: Any) -> None:
-    for _ in range(100):
+async def _wait_high(
+    dut: Any, signal: Any, *, response: bool = False, exact_timing: bool = True
+) -> None:
+    # The checked upper limit on an isolated transfer includes the legacy
+    # selection edge. Exact service timing is checked by test_axi_ddr_timing.
+    raw = os.environ.get("FROST_DDR_PROFILE")
+    if not raw:
+        for _ in range(256):
+            await RisingEdge(dut.i_clk)
+            if int(signal.value):
+                return
+        raise AssertionError(f"Timed out waiting for {signal._name}")
+    profile = json.loads(raw)
+    timing = profile["timing"]
+    limit = profile["max_stall"] + 1
+    if response:
+        longest = (
+            timing["DDR_MODEL_LATENCY"]
+            + timing["DDR_MODEL_LATENCY_JITTER"]
+            + 7 * timing["DDR_MODEL_REORDER"]
+        )
+        limit = max(1, longest) + 1 - profile["stress"]
+    for distance in range(1, limit + 1):
         await RisingEdge(dut.i_clk)
         if int(signal.value):
+            if (
+                response
+                and exact_timing
+                and not (
+                    timing["DDR_MODEL_LATENCY_JITTER"] or timing["DDR_MODEL_REORDER"]
+                )
+            ):
+                assert distance == limit, (
+                    f"Early {signal._name} at +{distance}, expected +{limit}"
+                )
             return
     raise AssertionError(f"Timed out waiting for {signal._name}")
 
@@ -75,12 +107,13 @@ async def _check_read(dut: Any, address: int, expected: int) -> None:
         )
 
     await FallingEdge(dut.i_clk)
+    dut.i_axi_arid.value = 0
     dut.i_axi_araddr.value = address
     dut.i_axi_arvalid.value = 1
     await _wait_high(dut, dut.o_axi_arready)
     await FallingEdge(dut.i_clk)
     dut.i_axi_arvalid.value = 0
-    await _wait_high(dut, dut.o_axi_rvalid)
+    await _wait_high(dut, dut.o_axi_rvalid, response=True)
     check_offer()
     await FallingEdge(dut.i_clk)
     dut.i_axi_rready.value = 1
@@ -110,8 +143,8 @@ async def _w(dut: Any, data: int, strobes: int) -> None:
     dut.i_axi_wvalid.value = 0
 
 
-async def _b(dut: Any, wid: int) -> None:
-    await _wait_high(dut, dut.o_axi_bvalid)
+async def _b(dut: Any, wid: int, *, exact_timing: bool = False) -> None:
+    await _wait_high(dut, dut.o_axi_bvalid, response=True, exact_timing=exact_timing)
     assert int(dut.o_axi_bid.value) == wid
     assert int(dut.o_axi_bresp.value) == 0
     await FallingEdge(dut.i_clk)
@@ -127,13 +160,10 @@ async def _b(dut: Any, wid: int) -> None:
 async def _write(dut: Any, address: int, data: int, strobes: int) -> None:
     await _aw(dut, 0, address)
     await _w(dut, data, strobes)
-    await _b(dut, 0)
+    await _b(dut, 0, exact_timing=True)
 
 
-@cocotb.test()
-async def image_and_writes_follow_reset_contract(dut: Any) -> None:
-    """Retain the boot image and modified low/high lines except in TestRIG."""
-    mode = os.environ["FROST_AXI_MEMORY_TEST_MODE"]
+async def _start(dut: Any) -> None:
     for name in (
         "i_rst",
         "i_axi_awvalid",
@@ -155,10 +185,16 @@ async def image_and_writes_follow_reset_contract(dut: Any) -> None:
     Clock(dut.i_clk, 10, unit="ns").start()
     await _reset(dut)
 
+
+@cocotb.test()
+async def image_and_writes_follow_reset_contract(dut: Any) -> None:
+    """Retain the boot image and modified low/high lines except in TestRIG."""
+    mode = os.environ["FROST_AXI_MEMORY_TEST_MODE"]
+    await _start(dut)
     initial = 0 if mode == "dii" else IMAGE
     await _check_read(dut, 0, initial)
     # A second known image line keeps this independent of simulator power-up.
-    untouched = 0 if mode == "dii" else int.from_bytes(b"\x36" * LINE_BYTES, "little")
+    untouched = 0 if mode == "dii" else int.from_bytes(b"\x39" * LINE_BYTES, "little")
     await _check_read(dut, LINE_BYTES, untouched)
 
     # Overwrite part of the boot image. A reset must retain the modified
