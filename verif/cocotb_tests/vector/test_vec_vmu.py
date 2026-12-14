@@ -344,16 +344,30 @@ async def run_program(
     for c in cmds:
         for b in range(c["nbytes"]):
             mem.setdefault(pa_of(c, b), rng.randrange(256))
+    # Poison both sides of each physical span, including both sides of a
+    # non-contiguous page crossing. Keep the program/stall RNG stream intact.
+    for c in cmds:
+        for b in (0, c["nbytes"] - 1, 4095 - c["offset"], 4096 - c["offset"]):
+            if 0 <= b < c["nbytes"]:
+                edge_addr = pa_of(c, b)
+                for guard in range(edge_addr - 32, edge_addr + 33):
+                    mem.setdefault(guard, (guard * 13 + 7) & 255)
     # The architectural result: every command in order.
     want_regs = [bytearray(r) for r in regs]
     want_mem = dict(mem)
+    # Capture store bytes here, before a younger load can change their
+    # source registers or a younger store can hide a bad write.
+    sectors: list[dict[int, dict[int, int]]] = []
     for c in cmds:
+        sectors.append({})
         for b in range(c["nbytes"]):
             reg, off = c["vd"] + b // regbytes, b % regbytes
+            pa = pa_of(c, b)
+            writes = sectors[-1].setdefault(pa & ~31, {})
             if c["store"]:
-                want_mem[pa_of(c, b)] = want_regs[reg][off]
+                writes[pa & 31] = want_mem[pa] = want_regs[reg][off]
             else:
-                want_regs[reg][off] = want_mem[pa_of(c, b)]
+                want_regs[reg][off] = want_mem[pa]
     put(
         dut,
         clk=0,
@@ -391,6 +405,7 @@ async def run_program(
     }
     pending: list[dict[str, int]] = []
     nxt = 0
+    issuing = 0
     live: dict[int, int] = {}  # vmt index -> command index
     cur_vmt: int | None = None
     xr = 0
@@ -466,17 +481,34 @@ async def run_program(
             rid = int(dut.o_lc_req_id.value)
             addr = int(dut.o_lc_req_addr.value)
             assert all(p["id"] != rid for p in pending), "identity reused"
-            if int(dut.o_lc_req_write.value):
+            # The request FIFO drains in command and sector order, even
+            # when completions reorder. Consume each expected sector once.
+            assert issuing in live.values(), (cycle, issuing, live, hex(addr))
+            assert addr == next(iter(sectors[issuing])), (cycle, issuing, hex(addr))
+            writes = sectors[issuing].pop(addr)
+            write = int(dut.o_lc_req_write.value)
+            mask = int(dut.o_lc_req_mask.value)
+            assert write == cmds[issuing]["store"], (cycle, issuing, hex(addr))
+            assert mask == sum(1 << b for b in writes), (
+                cycle,
+                issuing,
+                hex(addr),
+                hex(mask),
+                writes,
+            )
+            if write:
                 data = int(dut.o_lc_req_data.value)
-                mask = int(dut.o_lc_req_mask.value)
-                for b in range(32):
-                    if mask >> b & 1:
-                        mem[addr + b] = (data >> (8 * b)) & 255
+                for b, want in writes.items():
+                    got = (data >> (8 * b)) & 255
+                    assert got == want, (cycle, issuing, hex(addr + b), got, want)
+                    mem[addr + b] = got
                 payload = 0
             else:
                 payload = int.from_bytes(
                     bytes(mem.get(addr + b, 0) for b in range(32)), "little"
                 )
+            if not sectors[issuing]:
+                issuing += 1
             delay = rng.choice([1, 3, 8, 17, 30])
             pending.append({"id": rid, "data": payload, "due": cycle + delay})
         # Stage occupancy and streaming stats.
@@ -553,6 +585,11 @@ async def run_program(
         if int(dut.o_done.value):
             idx = int(dut.o_vmt_done_idx.value)
             assert idx in live, "completion of a command that is not live"
+            assert not sectors[live[idx]], (
+                "missing requests",
+                live[idx],
+                sectors[live[idx]],
+            )
             assert int(dut.o_vmt_done_valid.value) == spans[live.pop(idx)]
         await edge(dut)
         if nxt == len(cmds) and not live and not pending and int(dut.o_idle.value):
@@ -560,6 +597,7 @@ async def run_program(
     else:
         raise AssertionError(f"program did not drain: {nxt}/{len(cmds)}, live {live}")
     assert regs == want_regs, "register contents differ from in-order execution"
+    assert mem.keys() == want_mem.keys(), mem.keys() ^ want_mem.keys()
     for addr, value in want_mem.items():
         assert mem[addr] == value, f"memory byte {addr:#x} differs"
     return stats
@@ -571,6 +609,13 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
     vlen = len(dut.i_active_mask)
     regbytes = vlen // 8
     ppnbits = len(dut.i_seg0) - 15
+    # Overwrite a partial sector and cross a page with a short first
+    # fragment. A final-image check alone can miss a bad first store.
+    directed = [
+        command(regbytes, ppnbits, 1, vd, 1, offset, 0)
+        for vd, offset in ((8, 8), (10, 4093), (12, 8))
+    ]
+    await run_program(dut, random.Random(vlen), directed, [1] * len(directed))
     rng = random.Random(0xC7 + vlen)
     totals = {
         "overlapped": 0,

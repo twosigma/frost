@@ -1382,11 +1382,13 @@ partial execution. It covers walker-rejected leaves, permissions, PPN range,
 and non-PMA PBMT faults alongside successful U/S, SUM, MXR, and D controls.
 The `vec_vmu_v*` bench also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
-cycles and answering requests after random delays in random order; registers
-and memory must equal in-order execution, a command that must run alone never
-starts beside another, two commands must have been live at once, a store
-must have released its source registers while waiting for acknowledgements,
-and a later command must have started beside a posted store. Copies whose
+cycles and answering requests after random delays in random order. Every
+accepted sector must match its command's next address, direction, byte enables
+and enabled store data. The final comparison covers all registers and the
+complete sparse memory map, including guards at partial sectors and page
+boundaries. Serial commands must run alone. The bench requires two live
+commands at once, a store that releases its source registers while waiting
+for acknowledgements, and a later command that starts beside a posted store. Copies whose
 store windows line up with or straddle their load's, with a register split
 between two load sectors, must have a store sector read a register while the
 load sector of the register's other bytes is still outstanding, and still
@@ -1706,7 +1708,11 @@ elements 0 to k - 1, at every element width and for segment forms; a fault on
 element 0 traps and keeps `vl`; with `vstart` = k nothing is loaded and `vl`
 becomes k; a masked-off element on the unmapped page keeps `vl`; and `csrr vl`,
 a tail-undisturbed `vadd.vi`, `vsetvli x0, x0` and `vcpop.m` placed right behind
-a trimming load all see the trimmed `vl`.
+a trimming load all see the trimmed `vl`. The runner supplies the expected
+`VEC_VLEN` for the register and element counts. Checks cover all of v8 through
+v15, including prestart and disabled elements, and trims immediately before,
+at and after each e8,m8 register boundary. Exact trimming and preservation
+from the faulting segment onward are FROST policies.
 
 The `vec_vstart_irq_test_v128`, `vec_vstart_irq_test_v256`, and
 `vec_vstart_irq_test_v512` programs take machine and delegated supervisor timer
@@ -1754,7 +1760,11 @@ files across 665 instruction forms. The classes are `float` (1,243),
 `integer` (1,043), `load-store` (487), `mask-permute-reduce` (163), `bitmanip`
 (63) and `crypto` (18). The Spike selection also includes the upstream bfloat16
 and SM3/SM4 configurations. The narrowing and widening floating-point
-conversions each include the raw operands from both V and Zvfhmin.
+conversions each include the raw operands from both V and Zvfhmin. Each
+extra conversion starts at RNE with cleared flags and a distinct byte pattern
+throughout the destination. The program checks both registers for widening
+and checks `fflags` explicitly. Quiet NaNs and exact widening raise no flags.
+Tiny inexact narrowing raises UF and NX.
 
 The generator starts a separate process for each instruction form. Each
 form starts its own TestFloat operand sequence, so selecting a form alone
@@ -2085,7 +2095,14 @@ through scalar moves, and reserved forms, one of them right behind a legal
 form so that dispatch judges it on its own registered legality.
 `test_vector_reference.py` checks their expected images
 on Spike at the same three lengths, including a deliberately wrong expected
-bit. The `vec_integer_exec_v*` engine benches compare completion times for the
+bit. Both the integer and FP programs retain their original images and add
+inputs that vary within each register for forms that can leave all words and
+flags unchanged.
+Each form needs at least one distinguishing result or flag at each length.
+The new images check guard registers and use integer calculations for exact
+results, including the accumulator seeds. Spike controls omit an integer
+average and an FP add to verify that the checks detect skipped operations.
+The `vec_integer_exec_v*` engine benches compare completion times for the
 base-vector and Zvbb forms covered by Zvkt with opposite vector, mask and scalar
 operands. They separately compare all registers,
 tails, inactive elements and saturation against an element model across SEW,
