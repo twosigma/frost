@@ -34,9 +34,13 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from sw.apps.coremark_report import START, parse_coremark_reports
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# Direct script execution needs the repository root to import the CoreMark parser.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from sw.apps.coremark_report import START, parse_coremark_reports  # noqa: E402
+
 ROOT_README = REPO_ROOT / "README.md"
 NATIVE_DIR = REPO_ROOT / "hw" / "sim" / "native"
 NATIVE_README = NATIVE_DIR / "README.md"
