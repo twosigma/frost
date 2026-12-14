@@ -655,6 +655,65 @@ def _print_result(result: TestResult) -> None:
 # =============================================================================
 
 
+def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the FROST checker separately from the pinned ACT signatures."""
+    import importlib
+    import json
+
+    verif = REPO_ROOT / "verif"
+    monkeypatch.syspath_prepend(str(verif))
+    checks = importlib.import_module("cocotb_tests.counter_traps")
+    selection = json.loads((verif / "targets/rva23_non_h_tests.json").read_text())
+    case = selection["counter_trap_companion"]
+    target = json.loads((verif / "targets/rva23_non_h.json").read_text())
+    evidence = {e["name"]: e["tests"]["existing"] for e in target["extensions"]}
+    counts = {
+        "Zihpm": 2,
+        "Sscofpmf": 8,
+        "Sscounterenw": 11 * 4 * 3,
+        "Ss1p13": 8,
+        "Sstvecd": 4,
+        "Sstvala": 6,
+        "Sstc": 8 * 2 * 2 + 2,
+    }
+    assert case["body_counts"] == counts
+    assert set(case["expected_outcomes"]) == set(counts)
+    for name in counts:
+        assert name not in SUPPORTED_EXTENSIONS
+        assert case["sources"][0] in evidence[name]
+        assert case["checker"] in evidence[name]
+
+    # Synthetic input checks the verifier. Only the DDR run supplies DUT data.
+    pc = {name: 0x80001004 + 128 * i for i, name in enumerate(checks.SYMBOLS)}
+    rows = checks.expectations(pc)
+    assert len({(row.extension, row.name) for row in rows}) == sum(counts.values())
+    words = [len(rows), 0, 1 << 21, 32]
+    time = {"before": 100, "a0": 120, "after": 140}
+    mutations = []
+    for row in rows:
+        for key, value in row.fields.items():
+            mutations.append((len(words), row.extension, key))
+            words.append(time[key] if value is None else value)
+    words[1] = len(words) - 2
+
+    def read(address: int, count: int) -> list[int]:
+        assert address == 0x18000
+        assert count == 2 * len(words)
+        return [half for w in words for half in (w & 0xFFFFFFFF, w >> 32)]
+
+    assert checks.verify(pc.get, read) == counts
+    for invalid in ([], words[:-1], words + [0], [0] + words[1:]):
+        with pytest.raises(AssertionError):
+            checks.compare(rows, invalid)
+    # Every fixed field must be checked. The high-bit perturbation also
+    # moves a legal time read or lower bound outside its sampling interval.
+    for index, extension, field in mutations:
+        corrupted = words.copy()
+        corrupted[index] = 0 if field == "after" else words[index] ^ (1 << 63)
+        with pytest.raises(AssertionError, match=extension):
+            checks.compare(rows, corrupted)
+
+
 def test_optional_vector_suite_matches_references() -> None:
     """The vector crypto tests have references and a matching reference build.
 

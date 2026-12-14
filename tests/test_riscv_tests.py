@@ -491,6 +491,55 @@ def run_benchmark_tests(
 # =============================================================================
 
 
+def test_counter_trap_companion_selection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The local DDR companion has its own endpoint outside the mi/si suites."""
+    import importlib
+    import json
+
+    verif = REPO_ROOT / "verif"
+    monkeypatch.syspath_prepend(str(verif))
+    target = json.loads((verif / "targets/rva23_non_h.json").read_text())
+    selection = json.loads((verif / "targets/rva23_non_h_tests.json").read_text())
+    case = selection["counter_trap_companion"]
+    assert case["test"] == "rva23_priv_test"
+    assert case["test"] not in ISA_TEST_SUITES
+    for source in [*case["sources"], case["checker"]]:
+        assert (REPO_ROOT / source).is_file()
+    for key, value in case["environment"].items():
+        monkeypatch.setenv(key, value)
+    runner = CocotbRunner.for_test(case["test"])
+    try:
+        assert runner.app_name == case["test"]
+        assert runner.hdl_toplevel_module == "frost"
+        assert runner.mem_config == "ddr"
+        env = runner.setup_environment()
+        args = env["FROST_VERILATOR_EXTRA_ARGS"].split()
+        for name, value in target["build"]["parameters"].items():
+            assert f"-G{name}={value}" in args
+        for name, value in target["build"]["defines"].items():
+            assert f"-D{name}={value}" in args
+        assert "-DFROST_WIDE_DDR_TEST" in args
+        assert int(env["DDR_MODEL_BYTES"]) == target["memory"]["cached_ddr"]["size"]
+        assert env["COCOTB_NUM_RUNS"] == "1"
+        bench = importlib.import_module(runner.python_test_module)
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "sw.mem").symlink_to(
+            REPO_ROOT / "sw/apps" / case["test"] / "sw.mem"
+        )
+        assert bench.get_expected_behavior() == (
+            "<<SIGNATURE>>",
+            None,
+            True,
+            case["test"],
+        )
+        monkeypatch.delenv("FROST_RVA23_COUNTER_TRAPS")
+        assert bench.get_expected_behavior() == ("<<PASS>>", None, True, case["test"])
+    finally:
+        runner.restore_environment()
+
+
 @pytest.mark.parametrize(
     ("mem_config", "env", "expected"),
     (

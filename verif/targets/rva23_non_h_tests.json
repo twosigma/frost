@@ -173,6 +173,41 @@
       ]
     }
   ],
+  "counter_trap_companion": {
+    "test": "rva23_priv_test",
+    "environment": {
+      "FROST_RVA23_COUNTER_TRAPS": "1",
+      "FROST_COCOTB_MEM_CONFIG": "ddr",
+      "DDR_MODEL_BYTES": "1073741824",
+      "FROST_VERILATOR_EXTRA_ARGS": "-DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_WIDE_DDR_TEST"
+    },
+    "sources": [
+      "sw/apps/rva23_priv_test/counter_traps.c",
+      "sw/apps/rva23_priv_test/probes.S",
+      "sw/apps/itlb_test/pages.S"
+    ],
+    "checker": "verif/cocotb_tests/counter_traps.py",
+    "selection": "Opt-in FROST companion. Use this environment with ./scripts/frost.py cocotb rva23_priv_test. The default program and its CI qualification remain separate. Neither pinned upstream suite has direct checks for this matrix.",
+    "counting": "One body per MRET into S or U ending in an M trap. A body can exercise several properties. Count each once under its primary property. The host requires the full signature, including misa.V and vlenb=32.",
+    "body_counts": {
+      "Zihpm": 2,
+      "Sscofpmf": 8,
+      "Sscounterenw": 132,
+      "Ss1p13": 8,
+      "Sstvecd": 4,
+      "Sstvala": 6,
+      "Sstc": 34
+    },
+    "expected_outcomes": {
+      "Zihpm": "Seven branches and 15 retired instructions in S, deselected branch event and seven retired instructions in U. The inhibited cycle event retains 0x99.",
+      "Sscofpmf": "S-only and U-only branch overflows set OF and LCOFIP. S clears pending with OF still set. A second wrap stays quiet until software rearms OF.",
+      "Sscounterenw": "CY, TM, IR and HPM3 through HPM10 with both gates independently selecting the tested or adjacent bit. Compare S writes, S/U values or illegal instruction cause, PC and encoding, and restored enables.",
+      "Ss1p13": "Machine breakpoint controls, masked, denied and timed WFI. Delegated peer cases check SPP, SPIE, SIE and the return privilege.",
+      "Sstvecd": "The link from the actual dispatch slot must name BASE for S/U breakpoints. The simultaneous SEI and STI cases under Sstc also require BASE in Direct and BASE+36 then BASE+20 in Vectored.",
+      "Sstvala": "Sv39 LD, SD and split fetch each have a successful control and an exact delegated fault. The split saves sepc=0x40002ffe and stval=0x40003000.",
+      "Sstc": "S and U reads and writes across STCE and both TM bits, including denied-write preservation. With both interrupts pending at MRET, claim IMSIC ID 11 before taking the timer at SRET, then resume exactly once."
+    }
+  },
   "existing_complementary_tests": {
     "Sstvala": [
       "sstvala_test",

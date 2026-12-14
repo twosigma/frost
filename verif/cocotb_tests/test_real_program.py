@@ -18,6 +18,8 @@ Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
 writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
 iteration in simulation and also requires its own validation and reference CRCs.
+The optional RVA23 counter and trap program ends with <<SIGNATURE>> and
+requires a complete BRAM record matching the host's expected observations.
 Each program runs twice by default, with reset between runs.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
@@ -82,6 +84,7 @@ COMMIT_MISPREDICTION_PATH = (
 # Success/failure markers that programs print
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
+COUNTER_TRAPS_MARKER = "<<SIGNATURE>>"
 # Programs that end in a fatal writeback stop, and the line whose one failed
 # writeback must stop the CPU.
 FATAL_WRITEBACK_LINES = {"memerr_test": 0x82000000, "ecc_scrub_test": 0x80000000}
@@ -2977,6 +2980,11 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
             if app_idx + 1 < len(parts):
                 app_name = parts[app_idx + 1]
 
+                if (
+                    app_name == "rva23_priv_test"
+                    and os.environ.get("FROST_RVA23_COUNTER_TRAPS") == "1"
+                ):
+                    return (COUNTER_TRAPS_MARKER, None, True, app_name)
                 if app_name == "hello_world":
                     # Passes once the first hello message appears.
                     return (None, "Hello, world!", False, app_name)
@@ -5626,6 +5634,18 @@ async def run_until_complete(
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
+                if success_marker == COUNTER_TRAPS_MARKER:
+                    from cocotb_tests.counter_traps import verify
+
+                    counts = verify(
+                        lambda symbol: _load_symbol_address(symbol, app_name),
+                        lambda address, count: read_low_bram_words(dut, address, count),
+                    )
+                    cocotb.log.info(
+                        "Checked %d counter and trap bodies %s",
+                        counts.total(),
+                        dict(counts),
+                    )
                 if app_name == "coremark":
                     try:
                         parse_coremark_simulation_reports(

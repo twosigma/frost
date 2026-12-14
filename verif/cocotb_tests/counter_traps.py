@@ -1,0 +1,303 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+
+"""Independent X3 expectations for the DDR counter and supervisor probes.
+
+Only addresses come from the linked program. All instruction encodings, event
+totals, trap records, device responses and memory effects are specified here.
+One body starts at an MRET and ends in an M trap, possibly via multiple SRETs.
+"""
+
+from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+
+SIGNATURE = 0x18000
+SYMBOLS = (
+    "vectors",
+    "counted",
+    "counters",
+    "enables",
+    "breakpoint",
+    "wait_for_irq",
+    "compare_read",
+    "compare_write",
+    "timed_wait",
+    "resume",
+    "load_word",
+    "store_word",
+    "fault_exit",
+)
+U, S = 0, 1
+IRQ = 1 << 63
+MAX = (1 << 64) - 1
+Fields = dict[str, int | None]
+
+
+@dataclass
+class Body:
+    """Name one executed probe and its ordered XLEN observations."""
+
+    extension: str
+    name: str
+    fields: Fields
+
+
+def _machine(
+    mode: int,
+    pc: int,
+    value: int | None,
+    *,
+    cause: int | None = None,
+    tval: int = 0,
+    status: int = 0,
+) -> Fields:
+    # Default exit is an ECALL in the expected return privilege.
+    return dict(
+        mcause=8 + mode if cause is None else cause,
+        mepc=pc,
+        mtval=tval,
+        mstatus=(mode << 11) | status,
+        a0=value,
+    )
+
+
+def _supervisor(base: int, cause: int, pc: int, tval: int, status: int) -> Fields:
+    return dict(entry=base, scause=cause, sepc=pc, stval=tval, sstatus=status)
+
+
+def _interrupt(base: int, vector: int, number: int, pc: int, pending: int) -> Fields:
+    target = base + (4 * number if vector else 0)
+    # From S with SIE set, entry sets SPP and SPIE while clearing SIE.
+    obs = _supervisor(target, IRQ | number, pc, 0, 0x120)
+    shadow = 8 if number == 13 else 0
+    obs.update(sip=pending, sie=0x2000 if number == 13 else 0x220, scountovf=shadow)
+    if number == 9:
+        obs["stopei"] = 0x000B000B
+    obs.update(sip_after=pending & ~(1 << number), scountovf_after=shadow)
+    return {f"irq{number}.{key}": value for key, value in obs.items()}
+
+
+def _events(pc: dict[str, int]) -> Iterator[Body]:
+    def counted(mode: int) -> Fields:
+        return _machine(mode, pc["counted"] + 12, 0x33)
+
+    # Each iteration retires a decrement and a branch, including the last
+    # not-taken branch. One marker retires after the loop. ECALL does not.
+    for mode, n in ((S, 7), (U, 3)):
+        obs = counted(mode)
+        obs.update(
+            event3=0x4000000000000003 if mode == S else 0,
+            event9=9,
+            event10=0x400000000000000A,
+            inhibit=0x200,
+            branches=n if mode == S else 0,
+            cycles=0x99,
+            retired=2 * n + 1,
+        )
+        yield Body("Zihpm", f"{n} iterations", obs)
+
+    for mode, selector in ((U, 0x6000000000000003), (S, 0x5000000000000003)):
+
+        def state(count: int, overflow: bool, pending: bool) -> Fields:
+            return dict(
+                count=count,
+                selector=selector | (1 << 63 if overflow else 0),
+                scountovf=8 if overflow else 0,
+                mip=0x2000 if pending else 0,
+            )
+
+        prefix = "S only" if mode else "U only"
+        yield Body(
+            "Sscofpmf",
+            prefix + " filtered",
+            counted(1 - mode) | state(MAX - 6, False, False),
+        )
+        yield Body("Sscofpmf", prefix + " wrap", counted(mode) | state(0, True, True))
+        obs = _interrupt(pc["vectors"], 0, 13, pc["resume"], 0x2000)
+        obs.update(_machine(S, pc["resume"] + 4, 0x41, status=0x22))
+        yield Body("Sscofpmf", prefix + " S clear", obs | state(0, True, False))
+        obs = counted(mode) | state(0, True, False)
+        obs.update({"rearm." + k: v for k, v in state(0, False, False).items()})
+        yield Body("Sscofpmf", prefix + " sticky OF", obs)
+
+
+def _gates(pc: dict[str, int]) -> Iterator[Body]:
+    for bit in range(11):
+        address = pc["counters"] + 8 * bit
+        # CSRRS a0, counter, x0. Only time is free-running.
+        instruction = ((0xC00 + bit) << 20) | 0x2573
+        for gates in range(4):
+            label = f"bit {bit} gates {gates:02b}"
+            other = 1 << ((bit + 1) % 11)
+            m = (1 << bit) if gates & 2 else other
+            s = (1 << bit) if gates & 1 else other
+            obs = _machine(S, pc["enables"] + 8, s)
+            obs.update(mcounteren=m, scounteren=s)
+            yield Body("Sscounterenw", label + " S write", obs)
+            for mode in (U, S):
+                allowed = gates == 3 or (mode == S and gates == 2)
+                if allowed:
+                    obs = _machine(
+                        mode, address + 4, None if bit == 1 else 0xABC0 + bit
+                    )
+                else:
+                    obs = _machine(mode, address, 0x55, cause=2, tval=instruction)
+                if bit == 1:
+                    obs = {"before": None, **obs, "after": None}
+                if (bit, gates, mode) == (10, 3, S):
+                    obs.update(restore_m=0x7FF, restore_s=0x7FF, restore_inhibit=0)
+                yield Body("Sscounterenw", label + (" S" if mode else " U"), obs)
+
+
+def _privilege(pc: dict[str, int]) -> Iterator[Body]:
+    bp = pc["breakpoint"]
+    for vector in (0, 1):
+        for delegated in (False, True):
+            for mode, arg in ((S, 0x60), (U, 0x70)):
+                name = f"EBREAK mode {mode} vector {vector}"
+                if delegated:
+                    # A synchronous trap always targets BASE. SRET restores
+                    # SIE from SPIE, sets SPIE, clears SPP and resumes at +4.
+                    obs = _supervisor(pc["vectors"], 3, bp, bp, 0x100 if mode else 0x20)
+                    obs.update(
+                        _machine(mode, bp + 8, arg + 1, status=0x20 if mode else 0x22)
+                    )
+                    yield Body("Sstvecd", name, obs)
+                else:
+                    obs = _machine(
+                        mode, bp, arg, cause=3, tval=bp, status=0x20 if mode else 0x102
+                    )
+                    yield Body("Ss1p13", name, obs)
+    wait = pc["wait_for_irq"]
+    yield Body("Ss1p13", "masked SSIP", _machine(S, wait + 8, 0x81))
+    for mode in (S, U):
+        yield Body(
+            "Ss1p13",
+            "TW" if mode else "U WFI",
+            _machine(mode, wait, 0x80, cause=2, tval=0x10500073),
+        )
+
+
+def _timers(pc: dict[str, int]) -> Iterator[Body]:
+    old, new = 0x6000111122223333, 0x7000444455556666
+    for gates in range(8):
+        for mode in (U, S):
+            allowed = mode == S and (gates & 6) == 6
+            for write in (False, True):
+                op = "compare_write" if write else "compare_read"
+                arg = new if write else 0x55
+                if allowed:
+                    obs = _machine(mode, pc[op] + 4, new if write else old)
+                else:
+                    obs = _machine(
+                        mode,
+                        pc[op],
+                        arg,
+                        cause=2,
+                        tval=0x14D51073 if write else 0x14D02573,
+                    )
+                if write:
+                    obs["stimecmp"] = new if allowed else old
+                    if (gates, mode) == (7, S):
+                        obs.update(restore_m=0x7FF, restore_s=0x7FF)
+                yield Body("Sstc", f"{op} mode {mode} gates {gates:03b}", obs)
+
+    target = pc["resume"]
+    obs = _interrupt(pc["vectors"], 0, 5, target, 0x20)
+    obs.update(_machine(S, target + 4, 1, status=0x22))
+    yield Body("Ss1p13", "WFI timer wake", obs)
+    for vector in (0, 1):
+        # Both sources are pending at MRET. SEI wins, then SRET sees STI
+        # before the first resumed instruction can change a0.
+        obs = {"mip_before": 0x220}
+        obs.update(_interrupt(pc["vectors"], vector, 9, target, 0x220))
+        obs.update(_interrupt(pc["vectors"], vector, 5, target, 0x20))
+        obs.update(_machine(S, target + 4, 0x91, status=0x22))
+        obs.update(mip_after=0, stimecmp=MAX, stopei_after=0)
+        yield Body("Sstc", f"SEI + STI vector {vector}", obs)
+
+
+def _faults(pc: dict[str, int]) -> Iterator[Body]:
+    for denied in (False, True):
+        for op, cause, address, arg, result in (
+            ("load", 13, pc["load_word"], 0x40001038, 0x1234567887654321),
+            ("store", 15, pc["store_word"], 0x40001048, 0x40001048),
+            ("split", 12, 0x40002FFE, 0x55, 0xA3),
+        ):
+            if denied:
+                tval = 0x40003000 if op == "split" else arg
+                obs = _supervisor(pc["vectors"], cause, address, tval, 0x100)
+                obs.update(_machine(S, pc["fault_exit"], arg, status=0x100))
+            else:
+                obs = _machine(S, address + 4, result)
+            if op == "store":
+                obs["memory"] = 0xDEADBEEF if denied else arg
+            yield Body("Sstvala", op + (" fault" if denied else " control"), obs)
+
+
+def expectations(pc: dict[str, int]) -> list[Body]:
+    """Enumerate every expected probe in program order."""
+    return [*_events(pc), *_gates(pc), *_privilege(pc), *_timers(pc), *_faults(pc)]
+
+
+def compare(rows: list[Body], signature: list[int]) -> Counter[str]:
+    """Check the complete record, including counts and the live time brackets."""
+    size = 2 + sum(len(row.fields) for row in rows)
+    assert rows and len(signature) == size + 2, (
+        f"signature length {len(signature)} wanted {size + 2}"
+    )
+    assert signature[:4] == [len(rows), size, 1 << 21, 32], (
+        f"bodies, words, misa.V, vlenb {signature[:4]} wanted {[len(rows), size, 1 << 21, 32]}"
+    )
+    counts: Counter[str] = Counter()
+    at = 4
+    for row in rows:
+        label = f"{row.extension} {row.name}"
+        actual = dict(
+            zip(row.fields, signature[at : at + len(row.fields)], strict=True)
+        )
+        for field, expected in row.fields.items():
+            if expected is not None:
+                assert actual[field] == expected, (
+                    f"{label} {field} got {actual[field]:#x} wanted {expected:#x} at word {at}. {actual}"
+                )
+        if "before" in actual:
+            assert actual["before"] < actual["after"], f"{label} time stopped"
+            if row.fields["a0"] is None:
+                assert actual["before"] < actual["a0"] < actual["after"], (
+                    f"{label} time outside bracket"
+                )
+        at += len(row.fields)
+        counts[row.extension] += 1
+    return counts
+
+
+def verify(
+    lookup: Callable[[str], int | None], read: Callable[[int, int], list[int]]
+) -> Counter[str]:
+    """Resolve linked labels and check the low-BRAM copy after the completion fence."""
+    addresses = {}
+    for name in SYMBOLS:
+        value = lookup(name)
+        assert value is not None and 0x80000000 <= value < 0xC0000000, (
+            f"missing DDR symbol {name}"
+        )
+        addresses[name] = value
+    rows = expectations(addresses)
+    words = read(SIGNATURE, 2 * (4 + sum(len(row.fields) for row in rows)))
+    return compare(
+        rows, [lo | (hi << 32) for lo, hi in zip(words[::2], words[1::2], strict=True)]
+    )
