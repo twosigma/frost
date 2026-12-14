@@ -28,8 +28,10 @@ repository root:
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --list
 
 Without --rtl the finished tests run on Spike. With --rtl the runner builds
-FROST DDR images and a vector core at the selected VLEN. Cocotb is the
-default. The native C++ harness can run several processes sharing one model:
+FROST DDR images and a vector core at the selected VLEN. These images use
+the physical ISA adapter, which checks RV64 and requires a nonzero test
+number before a labeled U-mode exit ECALL. Cocotb is the default. The native C++
+harness can run several processes sharing one model.
 
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --rtl \
         --simulator native --rtl-jobs 2 --vlen 128 --class float --shard 1/20
