@@ -668,7 +668,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="dma_torture",
         nic_mac_clocks=False,
-        description=("DMA coherence with CPU caches and atomics"),
+        description="DMA interrupt replacement, overlapping copies, cache coherence and atomics",
     ),
     "dma_torture_1g": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -2733,7 +2733,21 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_progbuf_btb",
         hdl_toplevel_module="frost",
         app_name="debug_target",
-        description="A program-buffer branch rewritten as an addi does not follow its BTB entry",
+        description=(
+            "Program-buffer branch rewrites with a delayed instruction fill and "
+            "a simultaneous slice write run each replacement once"
+        ),
+        verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
+    ),
+    "debug_progbuf": CocotbRunConfig(
+        python_test_module="cocotb_tests.debug.test_debug_progbuf",
+        hdl_toplevel_module="frost",
+        app_name="debug_target",
+        description=(
+            "Abstract register transfers and autoexec, program-buffer breaks and "
+            "exceptions, Debug Mode WFI, virtual memory, and device ordering"
+        ),
+        verilator_extra_args=("../verif/cocotb_tests/debug_progbuf.vlt",),
     ),
     "debug_openocd_test": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_openocd",
@@ -3787,7 +3801,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="uart_echo",
         nic_mac_clocks=False,
-        description="UART receive and echo with simulated serial input",
+        extra_env=(("EXTRA_CFLAGS", "-DUART_ECHO_RX_TEST"),),
+        description="UART receive, echo and RX interrupt on a valid frame and after break",
     ),
     # Fetch-latency fuzz: the same real programs with the simulation-only
     # variable-latency fetch provider (random i_instr_valid gaps), which
@@ -6700,7 +6715,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "dma_errors": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_dma_errors",
         hdl_toplevel_module="dma_test_engine",
-        description="Coherent DMA read/write/status errors abort without false success",
+        description="DMA read/write/status error handling, IRQ on restart and copy order",
     ),
     "coherence_readers": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_readers",

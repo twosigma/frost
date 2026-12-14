@@ -25,7 +25,7 @@ import pytest
 from ci_matrix import expand_matrix, workflow_jobs
 from ci_parallel import _collect_pytest_nodes
 from ci_required import GROUPS, NEGATIVE_PROBES
-from ci_sim_plan import aperture_tests, registry_tests
+from ci_sim_plan import aperture_tests, config_for, plan, registry_tests
 from ci_verilator import job_matrix
 from test_run_cocotb import TEST_REGISTRY
 
@@ -117,6 +117,26 @@ def test_registry_owners() -> None:
         ]
     )
     assert owners == Counter(TEST_REGISTRY.keys()) + Counter(overlap)
+
+
+@pytest.mark.parametrize("toggle", [False, True])
+def test_debug_program_buffer_uses_one_job_local_model(toggle: bool) -> None:
+    """Keep forced handshakes in one model per tier with its own startup sweep."""
+    shard_name = "Real Programs (Debug program buffer)"
+    rows = {
+        row["mem_config"]: row
+        for row in job_matrix(coverage_only=toggle)["include"]
+        if row["shard"]["name"] == shard_name
+    }
+    assert rows.keys() == ({"bram"} if toggle else {"bram", "ddr"})
+    _, consumers = plan(not toggle, [], toggle=toggle)
+    for tier, row in rows.items():
+        assert set(registry_tests(row)) == {"debug_progbuf", "debug_progbuf_btb_test"}
+        selection = consumers["test-verilator"][f"{tier}/{shard_name}"]
+        assert len(selection["local"]) == 1 and not selection["shared"], selection
+    assert config_for(TEST_REGISTRY["debug_test"], {}) == config_for(
+        TEST_REGISTRY["debug_fence_test"], {}
+    )
 
 
 def test_required_jobs_and_slow_owners() -> None:

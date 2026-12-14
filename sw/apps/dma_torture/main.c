@@ -151,6 +151,62 @@ static void start_engine(uint32_t src,
     dma_engine_start();
 }
 
+/* No claim or ACK between these two zero-length fills. */
+static void test_irq_restart(void)
+{
+    disable_interrupts();
+    uint32_t first = run_engine(
+        0, DDR_SCRATCH, 0, DMA_ENGINE_MODE_FILL | DMA_ENGINE_MODE_IRQ, 0x11223344u, 0, 0);
+    dma_engine_write(DMA_ENGINE_MODE, DMA_ENGINE_MODE_FILL);
+    dma_engine_start();
+    uint32_t second = dma_engine_wait();
+    uint32_t lines = dma_engine_read(DMA_ENGINE_LINES);
+    dma_engine_ack();
+    check("irq_restart",
+          first == (DMA_ENGINE_STATUS_DONE | DMA_ENGINE_STATUS_IRQ) &&
+              second == DMA_ENGINE_STATUS_DONE && lines == 0);
+}
+
+/* Use fresh cached lines on every trial, with guards on both ends. */
+static void test_copy_order(const char *name, uint32_t src, uint32_t dst)
+{
+    volatile uint32_t *const data = (volatile uint32_t *) (DDR_SCRATCH - LINE_BYTES);
+    uint32_t expected[] = {0xDEADBEEFu,
+                           0x11111111u,
+                           0x22222222u,
+                           0x33333333u,
+                           0x44444444u,
+                           0x55555555u,
+                           0x66666666u,
+                           0xCAFEBABEu};
+    for (uint32_t i = 0; i < 8 * LINE_WORDS; i++)
+        data[i] = expected[i / LINE_WORDS];
+    __asm__ volatile("fence w,o" ::: "memory");
+    uint32_t status = run_engine(DDR_SCRATCH + src * LINE_BYTES,
+                                 DDR_SCRATCH + dst * LINE_BYTES,
+                                 2 * LINE_BYTES,
+                                 DMA_ENGINE_MODE_COPY,
+                                 0,
+                                 0,
+                                 0);
+    uint32_t lines = dma_engine_read(DMA_ENGINE_LINES);
+    __asm__ volatile("fence i,r" ::: "memory");
+    /* Each read sees the previous write, including when dst == src + 1. */
+    expected[dst + 1] = expected[src + 1];
+    expected[dst + 2] = expected[src + 2];
+    int ok = status == DMA_ENGINE_STATUS_DONE && lines == 2;
+    for (uint32_t i = 0; i < 8 * LINE_WORDS; i++)
+        ok &= data[i] == expected[i / LINE_WORDS];
+    dma_engine_ack();
+    uart_printf("%s: dst=%x,%x status=%x lines=%u\n",
+                name,
+                data[(dst + 1) * LINE_WORDS],
+                data[(dst + 2) * LINE_WORDS],
+                status,
+                lines);
+    check(name, ok);
+}
+
 /* ---- copy: dirty CPU data into the engine, engine data over CPU copies ---- */
 static void test_copy(void)
 {
@@ -765,6 +821,10 @@ int main(void)
                 pa(g_stress));
     uint32_t idle = dma_engine_status();
     check("idle", idle == 0);
+    test_irq_restart();
+    test_copy_order("forward", 0, 1);
+    test_copy_order("disjoint", 0, 4);
+    test_copy_order("reverse", 1, 0);
     test_copy();
     test_corr();
     test_mp(0);

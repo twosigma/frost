@@ -894,6 +894,7 @@ module cpu_ooo #(
   logic early_recovery_en;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] early_recovery_tag;
   logic backend_recovery_hold;
+  logic [3:0] station_backend_recovery_hold;
   (* keep = "true", dont_touch = "true", max_fanout = 16 *)
   logic early_recovery_trap_taken_reg;
   (* keep = "true", dont_touch = "true", max_fanout = 16 *)
@@ -2690,6 +2691,9 @@ module cpu_ooo #(
   logic dispatch_bypass_valid_4, dispatch_bypass_valid_5, dispatch_bypass_valid_6;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0]
       dispatch_bypass_tag_4, dispatch_bypass_tag_5, dispatch_bypass_tag_6;
+  logic [riscv_pkg::RepairCopies-1:0][5:0] dispatch_station_bypass_valid;
+  logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+      dispatch_station_bypass_tag;
 
   // Checkpoint restore (from flush controller)
   logic checkpoint_restore;
@@ -3068,6 +3072,8 @@ module cpu_ooo #(
       .i_flush_all(flush_all),
       .i_flush_after_head_commit(commit_recovery_flush_after_head),
       .i_backend_recovery_hold(backend_recovery_hold || (step_done_q) || ma_hold_q),
+      .i_station_backend_recovery_hold(
+          station_backend_recovery_hold | {4{step_done_q || ma_hold_q}}),
       .i_slow_write_inflight(slow_write_inflight),
       .i_uncached_read_busy(
           (VARIABLE_UNCACHED && !i_uncached_read_request_ready) || vec_unc_bus_busy
@@ -3144,6 +3150,8 @@ module cpu_ooo #(
       .i_bypass_valid_6(dispatch_bypass_valid_6),
       .i_bypass_tag_6(dispatch_bypass_tag_6),
       .o_bypass_value_6(),
+      .i_station_bypass_valid(dispatch_station_bypass_valid),
+      .i_station_bypass_tag(dispatch_station_bypass_tag),
 
       // RAT source lookups - slot 1 (addresses: rat_*_addr, the
       // consumer-local copies of the bundle's source fields)
@@ -3524,6 +3532,8 @@ module cpu_ooo #(
       .o_bypass_tag_5  (dispatch_bypass_tag_5),
       .o_bypass_valid_6(dispatch_bypass_valid_6),
       .o_bypass_tag_6  (dispatch_bypass_tag_6),
+      .o_station_bypass_valid(dispatch_station_bypass_valid),
+      .o_station_bypass_tag(dispatch_station_bypass_tag),
 
       // RS dispatch
       .o_rs_dispatch(),
@@ -3918,7 +3928,8 @@ module cpu_ooo #(
       .o_early_recovery_en(early_recovery_en),
       .o_early_recovery_tag(early_recovery_tag),
       .o_early_backend_recovery_hold(),
-      .o_backend_recovery_hold(backend_recovery_hold)
+      .o_backend_recovery_hold(backend_recovery_hold),
+      .o_station_backend_recovery_hold(station_backend_recovery_hold)
   );
 
   // ===========================================================================
