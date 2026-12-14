@@ -17,6 +17,7 @@
       "DMA, NIC and coherence": 1300,
       "Debug and UART": 3910,
       "Debug and UART, OpenOCD and GDB": 2280,
+      "Debug program buffer": 2855,
       "Fence.i JIT benchmark": 1040,
       "Fetch and branch prediction": 1792,
       "Full-line stores": 1003,
@@ -124,6 +125,7 @@
       "DMA, NIC and coherence": 3057,
       "Debug and UART": 804,
       "Debug and UART, OpenOCD and GDB": 825,
+      "Debug program buffer": 2310,
       "Fetch and branch prediction": 383,
       "Full-line stores": 711,
       "ISA, NAPOT and pointer masking": 515,
@@ -279,5 +281,5 @@
     "Store boundary 3b overflow": 5460,
     "Coherence home overflow": 5430
   },
-  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). The matrices of test-formal and test-verilator list jobs longest first by these figures."
+  "source": "Job durations in seconds include setup. The baseline is main CI run 48467437493 (commit c62e8730f). The matrices of test-formal and test-verilator list jobs longest first by these figures. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them."
 }

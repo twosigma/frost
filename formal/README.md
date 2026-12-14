@@ -2925,17 +2925,21 @@ groups; all cases remain selected exactly once.
    The fast tests resolve every task with SymbiYosys and check its parsed
    commands and source files. They compare the single-grammar checkout reader
    (`read_source` in `tests/sby_config.py`, used by the reuse and frontend
-   tools) with SymbiYosys on every checkout script and on a generated mutation
-   corpus. Configuration files, `.ys` scripts and `[files]` sources are read as
+   tools) with SymbiYosys on every checkout script, a fixed fixture corpus and
+   a generated mutation corpus. Both readers must accept the supported fixtures
+   and agree on their task names and contents. The checkout reader must reject
+   every fixture and mutation that SymbiYosys rejects. It can also reject
+   examples outside the checkout dialect.
+   Configuration files, `.ys` scripts and `[files]` sources are read as
    raw bytes and may contain only printable ASCII (`0x20..0x7E`), horizontal tab
    (`0x09`) and line feed (`0x0A`), with lines split on LF only; carriage
    return (`0x0D`), NUL, other control bytes and non-ASCII bytes are refused.
-   Section headers occupy a full line starting in column one, `[tasks]`
-   precedes other sections and names at least one task, comments before or
-   inside `[tasks]` start in column one, and task names and group tags use
-   ASCII letters, digits and underscores. Once `[tasks]` names a task, no other
-   line, comments included, may begin in column one with a word that ends in a
-   colon and is not a tag. A tag can select a line or a `--`-closed block
+   Section headers occupy a full line starting in column one. When present,
+   `[tasks]` precedes other sections and names at least one task. Comments
+   before or inside `[tasks]` start in column one, and task names and group
+   tags use ASCII letters, digits and underscores. Once `[tasks]` names a task,
+   no other line, comments included, may begin in column one with a word that
+   ends in a colon and is not a tag. A tag can select a line or a `--`-closed block
    inside `[options]`, `[engines]` or `[script]`; section headers, `[tasks]`
    lines, `[files]` entries and `[file <name>.ys]` bodies take none.
    `[options]` keys and values (`OPTION_SPECS`) and `[engines]` entries
