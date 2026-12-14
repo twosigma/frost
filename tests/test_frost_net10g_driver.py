@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check consistency of the frost_net10g driver and its module builds.
+"""Check frost_net10g module builds and exercise driver code with C fixtures.
 
 DKMS and linux/debian_kernel.py build the same module; the latter installs it
 in the test initramfs. Kconfig and the kbuild Makefile also support an in-tree
@@ -496,7 +496,7 @@ def test_driver_splits_tx_segments_only_for_old_hardware() -> None:
 def _run_driver_function(
     tmp_path: Path, declarations: str, function: str | tuple[str, ...], main: str
 ) -> None:
-    """Execute an actual driver helper with DMA and skb inputs supplied by a small C harness."""
+    """Execute driver helpers with kernel calls and hardware supplied by a C fixture."""
     source = DRIVER_SOURCE.read_text()
     bodies = []
     for name in (function,) if isinstance(function, str) else function:
@@ -632,6 +632,308 @@ def test_legacy_hardware_does_not_advertise_descriptor_chaining() -> None:
     )
 
 
+@pytest.mark.parametrize("port", [0x40022000, 0x40030000], ids=["1g", "10g"])
+@pytest.mark.parametrize("wide", [False, True], ids=["legacy", "extended"])
+@pytest.mark.parametrize("bounce", [False, True], ids=["no-link-irq", "link-bounce"])
+def test_ready_recovery(tmp_path: Path, port: int, wide: bool, bounce: bool) -> None:
+    """Replay READY loss with posted descriptors, delayed RX replay and a racing close.
+
+    Start with the first NAPI poll requested by open. Only real LINK changes
+    request another poll. Time advances by dispatching pending work, so a
+    missing retry leaves the direction disabled even after READY returns.
+    Ring recovery stays silent while carrier is down.
+    """
+    source = DRIVER_SOURCE.read_text()
+    registers = "\n".join(
+        re.findall(r"^#define (?:NET10G_\w+|FROST_\w+_MS)\s+.+$", source, re.M)
+    )
+    # Bind the actual probe callback and check that open requests the first poll.
+    up = _group(r"(?s)(static int frost_up\(.*?\n\})", source)
+    assert up.index("priv->link_refresh = true;") < up.index("frost_schedule(priv);")
+    callbacks = re.findall(r"INIT_DELAYED_WORK\(&priv->(enable_work), (\w+)\);", source)
+    init = "\n".join(f"priv->{field}.work.fn = {fn};" for field, fn in callbacks)
+    _run_driver_function(
+        tmp_path,
+        f"#define PORT {port:#x}\n#define WIDE {int(wide)}\n#define BOUNCE {int(bounce)}\n"
+        + registers
+        + r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef uint32_t u32;
+typedef uint64_t dma_addr_t;
+typedef u32 __le32;
+#define BIT(n) (1u << (n))
+#define GENMASK(h, l) ((~0u >> (31 - (h))) & (~0u << (l)))
+#define cpu_to_le32(x) (x)
+#define le32_to_cpu(x) (x)
+#define lower_32_bits(x) ((u32)(x))
+#define upper_32_bits(x) ((u32)((x) >> 32))
+#define READ_ONCE(x) (x)
+#define unlikely(x) (x)
+#define IFF_PROMISC 0x100
+#define GFP_ATOMIC 0
+#define container_of(p, type, member) ((type *)((char *)(p) - offsetof(type, member)))
+#define to_delayed_work(p) container_of(p, struct delayed_work, work)
+#define netdev_priv(dev) ((dev)->priv)
+#define netif_carrier_ok(dev) ((dev)->carrier)
+#define net_ratelimit() true
+#define netdev_info(dev, fmt, rx, tx, count) do { \
+    reported = (!!*(rx) * NET10G_CTRL_RX_EN) | (!!*(tx) * NET10G_CTRL_TX_EN); \
+    assert((count) == (dev)->priv->reenables); \
+    logs++; \
+} while (0)
+#define msecs_to_jiffies(ms) (ms)
+#define mod_timer(...) assert(0)
+#define napi_complete_done(napi, work) true
+#define frost_tx_reap(p, budget) ((void)0)
+#define frost_rx_reap(p, budget) 0
+#define frost_rx_fill(p, gfp) ((void)0)
+#define netif_tx_disable(dev) ((void)0)
+#define napi_disable(napi) ((void)0)
+#define timer_delete_sync(timer) ((void)0)
+#define synchronize_irq(irq) ((void)0)
+struct work_struct { void (*fn)(struct work_struct *); };
+struct delayed_work { struct work_struct work; bool pending; };
+struct napi_struct { int unused; };
+struct net_device { struct frost_priv *priv; unsigned int flags; bool carrier; };
+struct frost_desc { u32 word0, word1, word2, word3; };
+struct frost_priv {
+    struct net_device *ndev;
+    uintptr_t base;
+    struct napi_struct napi;
+    struct delayed_work enable_work;
+    unsigned long reenables;
+    bool ctrl_lock, running, hw_up, link_refresh, promisc, wide_abi;
+    u32 rx_clean, rx_tail, tx_clean, tx_head;
+};
+static struct frost_priv dev;
+static u32 ctrl, status, link, irq, reported;
+static bool replay, stopped, race, drop_tx;
+static unsigned int writes, carrier_calls, logs;
+static bool xchg(bool *p, bool v) { bool old = *p; *p = v; return old; }
+#define spin_lock(p) assert(!xchg(p, true))
+#define spin_unlock(p) assert(xchg(p, false))
+#define spin_lock_bh spin_lock
+#define spin_unlock_bh spin_unlock
+static void netif_carrier_on(struct net_device *n) { n->carrier = true; carrier_calls++; }
+static void netif_carrier_off(struct net_device *n) { n->carrier = false; carrier_calls++; }
+static inline void schedule_delayed_work(struct delayed_work *w, unsigned long delay)
+{
+    assert(dev.ctrl_lock && dev.running && !stopped && delay && w->work.fn);
+    w->pending = true;
+}
+static void tick(void)
+{
+    struct delayed_work *w = &dev.enable_work;
+    unsigned int before = writes;
+    if (xchg(&w->pending, false))
+        w->work.fn(&w->work);
+    assert(writes - before <= 1);
+}
+static inline void cancel_delayed_work_sync(struct delayed_work *w)
+{
+    assert(!dev.ctrl_lock && !dev.running);
+    /* A dequeued worker enters just as stop waits for it. */
+    if (race) {
+        tick();
+        assert(!w->pending);
+    }
+    w->pending = false;
+}
+static void frost_reset_and_free(struct frost_priv *p)
+{
+    assert(!p->enable_work.pending && !p->running);
+    stopped = true;
+}
+static u32 readl(uintptr_t reg)
+{
+    assert(!stopped);
+    switch (reg - PORT) {
+    case NET10G_CTRL: assert(dev.running && dev.ctrl_lock); return ctrl;
+    case NET10G_STATUS: assert(dev.running && dev.ctrl_lock); return status;
+    case NET10G_IRQ_MASK: return 0;
+    case NET10G_IRQ_STATUS: return irq;
+    case NET10G_LINK: return link;
+    default: assert(0);
+    }
+}
+static void writel(u32 value, uintptr_t reg)
+{
+    assert(!stopped);
+    switch (reg - PORT) {
+    case NET10G_IRQ_MASK_CLR:
+    case NET10G_IRQ_MASK_SET: return;
+    case NET10G_IRQ_STATUS: irq &= ~value; return;
+    case NET10G_CTRL:
+        assert(dev.running && dev.ctrl_lock && !(value & NET10G_CTRL_RESET));
+        assert(!(value & NET10G_CTRL_RX_EN) || (status & NET10G_STATUS_RX_READY));
+        assert(!(value & NET10G_CTRL_TX_EN) || (status & NET10G_STATUS_TX_READY));
+        writes++;
+        if (drop_tx) /* READY can fall between sampling STATUS and writing CTRL. */
+            status &= ~NET10G_STATUS_TX_READY;
+        if ((replay && !(ctrl & NET10G_CTRL_RX_EN)) || !(status & NET10G_STATUS_RX_READY))
+            value &= ~NET10G_CTRL_RX_EN;
+        if (!(status & NET10G_STATUS_TX_READY))
+            value &= ~NET10G_CTRL_TX_EN;
+        ctrl = value;
+        return;
+    default: assert(0); /* No BASE, SIZE, ABI or TAIL writes during recovery. */
+    }
+}
+""",
+        (
+            "frost_desc_post",
+            "frost_desc_status",
+            "frost_ctrl_value",
+            "frost_reenable",
+            *(fn for _, fn in callbacks),
+            "frost_poll",
+            "frost_set_rx_mode",
+            "frost_quiesce",
+            "frost_down",
+        ),
+        r"""
+static void carrier(u32 level)
+{
+    link = level;
+    irq |= NET10G_IRQ_LINK;
+    assert(frost_poll(&dev.napi, 8) == 0);
+    assert(dev.ndev->carrier == !!level && !irq);
+}
+struct ring { struct frost_desc desc[4]; unsigned int head; u32 base, flags; };
+static void transfer(struct ring *r, u32 enable)
+{
+    assert((ctrl & enable) && r->head != 1); /* TAIL is 1 on both rings. */
+    struct frost_desc *d = &r->desc[r->head];
+    assert(!frost_desc_status(&dev, d)); /* No second use of a completed slot. */
+    assert(d->word0 == r->base + 64 * r->head);
+    assert((WIDE ? d->word2 : d->word1) == (64 | r->flags));
+    if (WIDE)
+        d->word3 = NET10G_DESC_DD;
+    else
+        d->word2 = NET10G_DESC_DD;
+    assert(frost_desc_status(&dev, d) == NET10G_DESC_DD);
+    r->head = (r->head + 1) % 4;
+}
+int main(void)
+{
+    const u32 rx = NET10G_CTRL_RX_EN, tx = NET10G_CTRL_TX_EN, both = rx | tx;
+    const u32 ready = NET10G_STATUS_RX_READY | NET10G_STATUS_TX_READY;
+    const u32 up = NET10G_LINK_CARRIER | BIT(0) | BIT(4) | BIT(5);
+    struct net_device ndev = { .priv = &dev };
+    struct frost_priv *priv = &dev;
+    struct ring rings[2] = {
+        {.head = 2, .base = 0x80000000},
+        {.head = 2, .base = 0x80001000, .flags = NET10G_DESC_TX_FIRST | NET10G_DESC_TX_LAST}
+    };
+    dev = (struct frost_priv){.ndev = &ndev, .base = PORT, .wide_abi = WIDE,
+        .hw_up = true, .running = true, .link_refresh = true, .rx_clean = 2,
+        .tx_clean = 2, .rx_tail = 1, .tx_head = 1};
+"""
+        + init
+        + r"""
+    ctrl = both;
+    status = ready;
+    link = up;
+    assert(frost_poll(&dev.napi, 8) == 0 && ndev.carrier);
+    for (int i = 0; i < 2; i++) {
+        struct ring *r = &rings[i];
+        for (int j = 2; j != 1; j = (j + 1) % 4)
+            frost_desc_post(priv, &r->desc[j], r->base + 64 * j, 64 | r->flags);
+        transfer(&rings[i], BIT(i));
+    }
+    /* RX clock loss with no carrier change. Even READY can precede replay. */
+    status &= ~NET10G_STATUS_RX_READY;
+    ctrl &= ~rx;
+    tick();
+    assert(!writes && !dev.reenables);
+    status = ready;
+    replay = true;
+    if (BOUNCE) {
+        carrier(0);
+        carrier(up);
+    }
+    for (int i = 0; i < 5; i++)
+        tick();
+    assert(ctrl == tx && !dev.reenables && !logs);
+    replay = false;
+    tick();
+    assert(ctrl == both && dev.reenables == 1 && logs == 1);
+    assert(reported == rx);
+    assert(carrier_calls == (BOUNCE ? 3 : 1));
+    transfer(&rings[0], rx);
+
+    /* TX loses READY again during the attempt. Preserve RX and PROMISC. */
+    ctrl &= ~tx;
+    ndev.flags = IFF_PROMISC;
+    frost_set_rx_mode(&ndev);
+    assert(ctrl == (rx | NET10G_CTRL_PROMISC));
+    drop_tx = true;
+    tick();
+    assert(ctrl == (rx | NET10G_CTRL_PROMISC) && dev.reenables == 1 && status != ready);
+    drop_tx = false;
+    status = ready;
+    tick();
+    assert(ctrl == (both | NET10G_CTRL_PROMISC) && dev.reenables == 2 && reported == tx);
+    transfer(&rings[1], tx);
+
+    /* Both clocks return together at 1G. At 10G TX can be READY first. */
+    ctrl = NET10G_CTRL_PROMISC;
+    status = 0;
+    tick();
+    assert(ctrl == NET10G_CTRL_PROMISC && dev.reenables == 2);
+    status = PORT == 0x40022000 ? ready : NET10G_STATUS_TX_READY;
+    replay = true;
+    tick();
+    assert(ctrl == (tx | NET10G_CTRL_PROMISC) && dev.reenables == 3 && reported == tx);
+    status = ready;
+    if (BOUNCE) {
+        carrier(0);
+        carrier(up);
+    }
+    assert(dev.reenables == 3);
+    replay = false;
+    tick();
+    assert(ctrl == (both | NET10G_CTRL_PROMISC) && dev.reenables == 4 && logs == 4);
+    assert(reported == rx);
+    for (int i = 0; i < 2; i++) {
+        transfer(&rings[i], BIT(i));
+        assert(rings[i].head == 1);
+    }
+    assert(dev.rx_clean == 2 && dev.tx_clean == 2 && dev.rx_tail == 1 && dev.tx_head == 1);
+    unsigned int previous = writes;
+    tick();
+    assert(writes == previous && carrier_calls == (BOUNCE ? 5 : 1));
+
+    /* RX replay finishes while carrier stays down. */
+    ctrl &= ~rx;
+    replay = true;
+    carrier(0);
+    assert(ctrl == (tx | NET10G_CTRL_PROMISC) && dev.reenables == 4 && logs == 4);
+    replay = false;
+    tick();
+    assert(!ndev.carrier && ctrl == (both | NET10G_CTRL_PROMISC));
+    assert(dev.reenables == 5 && logs == 4);
+
+    /* Stop with a retry pending or just leaving the queue. */
+    ctrl &= ~rx;
+    replay = true;
+    tick();
+    assert(dev.enable_work.pending && dev.reenables == 5);
+    race = BOUNCE;
+    replay = false;
+    previous = writes;
+    assert(!frost_down(&ndev) && stopped && !dev.hw_up);
+    tick();
+    assert(writes == previous && !dev.enable_work.pending);
+    return 0;
+}
+""",
+    )
+
+
 def test_reconfigure_stops_tx_after_the_last_napi_completion(tmp_path: Path) -> None:
     """A completion racing with NAPI shutdown cannot leave the queue awake for ring teardown."""
     _run_driver_function(
@@ -643,7 +945,15 @@ def test_reconfigure_stops_tx_after_the_last_napi_completion(tmp_path: Path) -> 
 #define NET10G_IRQ_MASK_CLR 0
 #define NET10G_IRQ_MASK 0
 static bool napi_disabled, stopped, irq_synced;
-struct frost_priv { int napi, refill_timer, irq; char *base; void *ndev; };
+struct frost_priv {
+    int napi, refill_timer, irq, enable_work, ctrl_lock;
+    char *base;
+    void *ndev;
+    bool running;
+};
+#define spin_lock_bh(lock) ((void)0)
+#define spin_unlock_bh(lock) ((void)0)
+static void cancel_delayed_work_sync(int *work) {}
 static void napi_disable(int *napi)
 {
     /* A poll that was already running completes and wakes the stopped queue. */

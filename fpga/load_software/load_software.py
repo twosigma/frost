@@ -36,6 +36,9 @@ PROJECT_ROOT = SCRIPT_DIR.parent.parent
 sys.path.insert(0, str(SCRIPT_DIR.parent / "common"))
 sys.path.insert(0, str(PROJECT_ROOT / "sw" / "apps"))
 sys.path.insert(0, str(PROJECT_ROOT / "linux"))
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.insert(0, str(PROJECT_ROOT / "linux/buildroot-external/board/frost"))
+from frost_boot_image import check_prebuilt_memory  # noqa: E402
 from debian_kernel import kernel_image  # noqa: E402
 from hw_defaults import CPU_ECC_READER_BOARDS  # noqa: E402
 from hw_target import add_target_args, select_target, validate_target_args  # noqa: E402
@@ -53,6 +56,7 @@ from software_registry import (  # noqa: E402
     coremark_pro_make_vars,
     is_coremark_pro_program,
 )
+from sw.apps.coremark_report import CRCS  # noqa: E402
 
 # Applications accepted by the JTAG loader.
 VALID_APPS = [
@@ -204,7 +208,7 @@ BOARD_SPECIFIC_APPS = {
     "vec_vtype_handoff_test": frozenset({"x3"}),
 }
 
-# Clock frequency in Hz; CoreMark iterations target about 10 seconds.
+# Clock frequency in Hz and default CoreMark iteration counts.
 BOARD_CONFIG = {
     # ``has_ddr``: the bitstream provides the JTAG DDR-load master and the
     # cached DDR region. A BRAM-only board sets it False and loads no DDR image.
@@ -217,7 +221,7 @@ BOARD_CONFIG = {
     },
     "vcu118": {
         "clock_freq": 200000000,
-        "coremark_iterations": 10800,
+        "coremark_iterations": 14000,
         "has_ddr": True,
         "l1i_cache_bytes": 32 * 1024,
         "l2_cache_bytes": 4 * 1024 * 1024,
@@ -803,7 +807,7 @@ def compile_app_for_board(
     env["FPGA_CPU_CLK_FREQ"] = str(clock_freq)
     env.setdefault("L1I_TEST_BYTES", str(BOARD_CONFIG[board]["l1i_cache_bytes"]))
     env.setdefault("FROST_L2_CACHE_BYTES", str(BOARD_CONFIG[board]["l2_cache_bytes"]))
-    if app_name == "linux_boot":
+    if app_name in {"linux_boot", "opensbi_smoke"}:
         env["FROST_LINUX_BOARD"] = board
         if board == "vcu118":
             env["FROST_LINUX_VECTOR"] = "1" if vector else "0"
@@ -834,7 +838,7 @@ def compile_app_for_board(
             )
             return False
         env["FROST_DDR_CAPACITY_LOG2_BYTES"] = capacity_log2
-        if app_name == "linux_boot":
+        if app_name in {"linux_boot", "opensbi_smoke"}:
             memory_text = (make_vars or {}).get(
                 "FROST_LINUX_MEM_SIZE", env.get("FROST_LINUX_MEM_SIZE", str(ddr_bytes))
             )
@@ -852,7 +856,7 @@ def compile_app_for_board(
             env["FROST_LINUX_MEM_SIZE"] = str(memory_bytes)
     if app_name == "coremark":
         env["ITERATIONS"] = str(coremark_iterations)
-    # MEM_CONFIG relinks any app from the default BRAM into cached DDR; the
+    # MEM_CONFIG relinks eligible apps from the default BRAM into cached DDR. The
     # Makefile's ``?=`` honors this override.
     if mem_config:
         env["MEM_CONFIG"] = mem_config
@@ -914,12 +918,19 @@ def compile_app_for_board(
         return False
 
 
-def inspect_debug_elf(elf: bytes, require_dwarf: bool) -> tuple[int, bool, bool]:
+def inspect_debug_elf(
+    elf: bytes,
+    require_dwarf: bool,
+    *,
+    empty_ddr: bool = False,
+    ddr_bytes: int = 1 << 30,
+) -> tuple[int, bool, bool]:
     """Return (entry, has_main, writable_ddr) for a bare-metal ELF.
 
     ``has_main`` is true when a ``main`` symbol lies inside an executable
     section, and ``writable_ddr`` when the ELF initializes writable data in the
-    DDR region (0x8000_0000 to 0xC000_0000). Every table, string, and payload
+    board DDR region starting at 0x8000_0000. An empty image is only valid
+    without initialized DDR content. Every table, string, and payload
     access is bounds-checked. Extended ELF section counts are not supported;
     these small bare-metal images do not use them. A malformed ELF must fail
     before target discovery.
@@ -961,6 +972,17 @@ def inspect_debug_elf(elf: bytes, require_dwarf: bool) -> tuple[int, bool, bool]
     names = payload(names_header[4], names_header[5])
     nonempty_sections: set[bytes] = set()
     writable_ddr = False
+
+    def initializes_ddr(address: int, size: int) -> bool:
+        in_ddr = (
+            size > 0
+            and address < 0x80000000 + ddr_bytes
+            and address + size > 0x80000000
+        )
+        if in_ddr and empty_ddr:
+            raise ValueError("sw_ddr.txt is empty but the ELF initializes DDR")
+        return in_ddr
+
     for section in sections:
         name = string(names, section[0])
         kind, flags, address, offset, size = section[1:6]
@@ -968,13 +990,8 @@ def inspect_debug_elf(elf: bytes, require_dwarf: bool) -> tuple[int, bool, bool]
             payload(offset, size)
             if size:
                 nonempty_sections.add(name)
-            if (
-                flags & 3 == 3
-                and size
-                and address < 0xC0000000
-                and address + size > 0x80000000
-            ):
-                writable_ddr = True
+            if flags & 2 and initializes_ddr(address, size):
+                writable_ddr |= bool(flags & 1)
     if require_dwarf and not {b".debug_info", b".debug_line"} <= nonempty_sections:
         raise ValueError("debug ELF lacks nonempty .debug_info or .debug_line")
 
@@ -995,13 +1012,8 @@ def inspect_debug_elf(elf: bytes, require_dwarf: bool) -> tuple[int, bool, bool]
             if kind == 1:
                 if size > memory_size:
                     raise ValueError("invalid ELF load segment size")
-                if (
-                    flags & 2
-                    and size
-                    and address < 0xC0000000
-                    and address + size > 0x80000000
-                ):
-                    writable_ddr = True
+                if initializes_ddr(address, size):
+                    writable_ddr |= bool(flags & 2)
 
     has_main = False
     for section in sections:
@@ -1047,6 +1059,7 @@ def validate_prebuilt_app(
     app_name: str | None = None,
     make_vars: Mapping[str, str] | None = None,
     coremark_iterations: int | None = None,
+    ddr_bytes: int | None = None,
 ) -> dict[str, str]:
     """Validate a bare-metal build and describe how a debugger can safely start it.
 
@@ -1103,9 +1116,22 @@ def validate_prebuilt_app(
         raise ValueError(
             "prebuilt memory mode, debug profile, CPU clock, or workload options differ; run --build-only first"
         )
-    if app_name == "coremark" and coremark_iterations is not None:
-        if f"-DITERATIONS={coremark_iterations}" not in shlex.split(
-            config.get("CFLAGS", "")
+    if app_name == "coremark":
+        seed_flags = frozenset({"PERFORMANCE_RUN", "VALIDATION_RUN", "PROFILE_RUN"})
+        _, defines = _parse_cflag_macro_tokens(
+            config.get("CFLAGS", ""),
+            seed_flags | {"ITERATIONS"},
+            source="prebuilt CoreMark CFLAGS",
+        )
+        seed_set = os.environ.get("COREMARK_SEED_SET", "performance")
+        enabled = {name for name in seed_flags if defines.get(name)}
+        if seed_set not in CRCS or enabled != {f"{seed_set.upper()}_RUN"}:
+            raise ValueError(
+                "prebuilt CoreMark seed set differs; run --build-only first"
+            )
+        if (
+            coremark_iterations is not None
+            and defines.get("ITERATIONS") != coremark_iterations
         ):
             raise ValueError(
                 "prebuilt CoreMark iterations differ; run --build-only first"
@@ -1157,17 +1183,41 @@ def validate_prebuilt_app(
                 "prebuilt vector length or advertisement differs; run --build-only first"
             )
     entry, has_main, writable_ddr = inspect_debug_elf(
-        (app_dir / "sw.elf").read_bytes(), debug
+        (app_dir / "sw.elf").read_bytes(),
+        debug,
+        empty_ddr=(app_dir / "sw_ddr.txt").stat().st_size == 0,
+        ddr_bytes=ddr_bytes if ddr_bytes is not None else 1 << 30,
     )
     for name in ("sw.txt", "sw_ddr.txt"):
         words = (app_dir / name).read_text().splitlines()
-        if (name == "sw.txt" or effective_memory == "ddr") and not words:
+        if (
+            name == "sw.txt" or effective_memory == "ddr" or writable_ddr
+        ) and not words:
             raise ValueError(f"{name} is empty")
         if any(
             len(word) != 8 or any(c not in "0123456789abcdefABCDEF" for c in word)
             for word in words
         ):
             raise ValueError(f"{name} contains invalid 32-bit image words")
+    # Only common.mk builds consume the board aperture through CFLAGS.
+    # Recognize standalone_asm.mk by its own fields so a damaged common.mk
+    # stamp missing CFLAGS cannot bypass the capacity check.
+    standalone_asm = (
+        "CFLAGS" not in config and "ASM_FLAGS" in config and "ASM_SRC" in config
+    )
+    capacity = "FROST_DDR_CAPACITY_LOG2_BYTES"
+    _, definitions = _parse_cflag_macro_tokens(
+        config.get("CFLAGS", ""), frozenset({capacity}), source="prebuilt CFLAGS"
+    )
+    if capacity in definitions or (
+        ddr_bytes is not None
+        and not standalone_asm
+        and not is_coremark_pro_program(app_name)
+    ):
+        if ddr_bytes is None or definitions.get(capacity) != ddr_bytes.bit_length() - 1:
+            raise ValueError(
+                "prebuilt DDR capacity is missing or differs from the board map. Run --build-only first"
+            )
     strategy = "attach"
     if effective_memory == "bram" and entry == 0 and not writable_ddr:
         strategy = "main" if has_main else "reset"
@@ -1281,7 +1331,7 @@ def main() -> None:
         help=(
             "Diagnostic only: before free() returns a CoreMark-PRO heap block to "
             "the freelist, evict its dwords from the load-queue L0 (assumes the "
-            "default 128-entry L0)"
+            "default 512-entry L0, override FROST_MALLOC_EVICT_L0_DEPTH for other builds)"
         ),
     )
     parser.add_argument(
@@ -1367,6 +1417,10 @@ def main() -> None:
             else ""
         )
         parser.error(f"{args.software_app} is not supported on {args.board}{hint}")
+    if args.software_app == "ddr_test" and args.ddr:
+        parser.error(
+            "ddr_test requires BRAM execution to keep its DDR scratch area free"
+        )
     if args.software_app == "bootrom" and args.ddr:
         parser.error("bootrom requires VCU118 and BRAM execution")
     if args.expected_build_config_sha256 is not None:
@@ -1600,9 +1654,20 @@ def main() -> None:
     if clock_overridden:
         print(f"CPU clock override: {CPU_CLK_ENV}={clock_freq} Hz")
     coremark_iterations = board_config["coremark_iterations"]
+    if args.software_app == "coremark":
+        if os.environ.get("COREMARK_SEED_SET", "performance") not in CRCS:
+            parser.error("COREMARK_SEED_SET must be performance or validation")
+        try:
+            coremark_iterations = int(
+                os.environ.get("ITERATIONS", str(coremark_iterations))
+            )
+        except ValueError:
+            parser.error("CoreMark ITERATIONS must be an integer")
+        if not 0 <= coremark_iterations < 2**31:
+            parser.error("CoreMark ITERATIONS must be between 0 and 2147483647")
     # Application aperture checks and Linux's device tree use the board map.
     board_memory: dict[str, int] = {}
-    if board_config["has_ddr"] and not args.skip_build:
+    if board_config["has_ddr"]:
         try:
             board_memory["ddr_bytes"] = board_ddr_bytes(args.board)
         except (OSError, ValueError) as error:
@@ -1632,8 +1697,10 @@ def main() -> None:
         ):
             if prebuilt_path is prebuilt_txt or prebuilt_path.is_file():
                 try:
+                    dtb = extractor(prebuilt_path)
+                    check_prebuilt_memory(prebuilt_path, dtb, board_memory["ddr_bytes"])
                     verify_dtb_vector_config(
-                        extractor(prebuilt_path),
+                        dtb,
                         expected_vector=expected_linux_vector,
                         expected_vlen=expected_linux_vlen,
                         source=f"prebuilt {prebuilt_path}",
@@ -1745,6 +1812,7 @@ def main() -> None:
                 app_name=args.software_app,
                 make_vars=make_vars,
                 coremark_iterations=coremark_iterations,
+                **board_memory,
             )
             if (
                 args.expected_build_config_sha256 is not None
@@ -1761,7 +1829,8 @@ def main() -> None:
             print("FROST_DEBUG_BUILD=" + json.dumps(descriptor, sort_keys=True))
         if descriptor and "buildConfigSha256" in descriptor:
             print(f"FROST_BUILD_CONFIG_SHA256={descriptor['buildConfigSha256']}")
-        print(f"FROST_ELF={app_dir / 'sw.elf'}")
+        if descriptor and "elf" in descriptor:
+            print(f"FROST_ELF={descriptor['elf']}")
         print("FROST_BUILD_COMPLETE")
         return
 

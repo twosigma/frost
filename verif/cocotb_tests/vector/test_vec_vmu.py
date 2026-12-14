@@ -18,6 +18,7 @@ import random
 from typing import Any
 
 import cocotb
+from cocotb_tests.vector.memory_service import Command, Service
 import pytest
 from cocotb.triggers import Timer
 
@@ -344,30 +345,21 @@ async def run_program(
     for c in cmds:
         for b in range(c["nbytes"]):
             mem.setdefault(pa_of(c, b), rng.randrange(256))
-    # Poison both sides of each physical span, including both sides of a
-    # non-contiguous page crossing. Keep the program/stall RNG stream intact.
-    for c in cmds:
-        for b in (0, c["nbytes"] - 1, 4095 - c["offset"], 4096 - c["offset"]):
-            if 0 <= b < c["nbytes"]:
-                edge_addr = pa_of(c, b)
-                for guard in range(edge_addr - 32, edge_addr + 33):
-                    mem.setdefault(guard, (guard * 13 + 7) & 255)
     # The architectural result: every command in order.
     want_regs = [bytearray(r) for r in regs]
     want_mem = dict(mem)
-    # Capture store bytes here, before a younger load can change their
-    # source registers or a younger store can hide a bad write.
-    sectors: list[dict[int, dict[int, int]]] = []
-    for c in cmds:
-        sectors.append({})
+    service = Service(regbytes)
+    commands = []
+    for gen, c in enumerate(cmds):
+        cmd = Command(gen, bool(c["store"]), bool(spans[gen]))
+        commands.append(cmd)
         for b in range(c["nbytes"]):
             reg, off = c["vd"] + b // regbytes, b % regbytes
-            pa = pa_of(c, b)
-            writes = sectors[-1].setdefault(pa & ~31, {})
             if c["store"]:
-                writes[pa & 31] = want_mem[pa] = want_regs[reg][off]
+                want_mem[pa_of(c, b)] = want_regs[reg][off]
             else:
-                want_regs[reg][off] = want_mem[pa]
+                want_regs[reg][off] = want_mem[pa_of(c, b)]
+            cmd.add(pa_of(c, b), reg * regbytes + off, want_regs[reg][off])
     put(
         dut,
         clk=0,
@@ -405,10 +397,10 @@ async def run_program(
     }
     pending: list[dict[str, int]] = []
     nxt = 0
-    issuing = 0
     live: dict[int, int] = {}  # vmt index -> command index
     cur_vmt: int | None = None
     xr = 0
+    drained = False
     for cycle in range(20000):
         inputs: dict[str, int] = {
             "lc_req_ready": int(rng.random() < 0.7),
@@ -445,6 +437,15 @@ async def run_program(
         put(dut, **inputs)
         await Timer(1, unit="ns")
         # Sample before the edge: acceptance, the request, the VRF ports.
+        # A completing command can coincide with a new admission. Its
+        # service belongs to earlier edges, including the final VRF write.
+        done = bool(dut.o_done.value)
+        free = bool(dut.o_vmt_done_valid.value)
+        assert not free or done
+        if done:
+            idx = int(dut.o_vmt_done_idx.value)
+            assert idx in live and free == bool(spans[live[idx]])
+            assert service.done(idx, free) is commands[live.pop(idx)]
         if inputs["cmd_valid"] and int(dut.o_ready.value):
             c = cmds[nxt]
             if live:
@@ -467,6 +468,7 @@ async def run_program(
             if not spans[nxt]:
                 assert not live, "a serial command started beside another"
             assert cur_vmt is not None and cur_vmt not in live
+            service.start(commands[nxt], cur_vmt)
             live[cur_vmt] = nxt
             cur_vmt = None
             nxt += 1
@@ -477,38 +479,21 @@ async def run_program(
         # A live store whose source registers are already free for writers.
         if int(dut.o_store_busy.value) and int(dut.o_store_mask.value) == 0:
             stats["store_released"] += 1
-        if int(dut.o_lc_req_valid.value) and inputs["lc_req_ready"]:
-            rid = int(dut.o_lc_req_id.value)
-            addr = int(dut.o_lc_req_addr.value)
+        req = service.offer(dut, bool(inputs["lc_req_ready"]), cycle)
+        if inputs["lc_resp_valid"]:
+            service.response(inputs["lc_resp_id"], inputs["lc_resp_data"], cycle)
+        if req is not None:
+            rid, addr, write, data, mask = req
             assert all(p["id"] != rid for p in pending), "identity reused"
-            # The request FIFO drains in command and sector order, even
-            # when completions reorder. Consume each expected sector once.
-            assert issuing in live.values(), (cycle, issuing, live, hex(addr))
-            assert addr == next(iter(sectors[issuing])), (cycle, issuing, hex(addr))
-            writes = sectors[issuing].pop(addr)
-            write = int(dut.o_lc_req_write.value)
-            mask = int(dut.o_lc_req_mask.value)
-            assert write == cmds[issuing]["store"], (cycle, issuing, hex(addr))
-            assert mask == sum(1 << b for b in writes), (
-                cycle,
-                issuing,
-                hex(addr),
-                hex(mask),
-                writes,
-            )
             if write:
-                data = int(dut.o_lc_req_data.value)
-                for b, want in writes.items():
-                    got = (data >> (8 * b)) & 255
-                    assert got == want, (cycle, issuing, hex(addr + b), got, want)
-                    mem[addr + b] = got
+                for b in range(32):
+                    if mask >> b & 1:
+                        mem[addr + b] = (data >> (8 * b)) & 255
                 payload = 0
             else:
                 payload = int.from_bytes(
                     bytes(mem.get(addr + b, 0) for b in range(32)), "little"
                 )
-            if not sectors[issuing]:
-                issuing += 1
             delay = rng.choice([1, 3, 8, 17, 30])
             pending.append({"id": rid, "data": payload, "due": cycle + delay})
         # Stage occupancy and streaming stats.
@@ -579,25 +564,23 @@ async def run_program(
             addr = int(dut.o_xw_addr.value)
             be = int(dut.o_xw_be.value)
             data = int(dut.o_xw_data.value)
+            service.writeback(addr, be, data)
             for b in range(regbytes):
                 if be >> b & 1:
                     regs[addr][b] = (data >> (8 * b)) & 255
-        if int(dut.o_done.value):
-            idx = int(dut.o_vmt_done_idx.value)
-            assert idx in live, "completion of a command that is not live"
-            assert not sectors[live[idx]], (
-                "missing requests",
-                live[idx],
-                sectors[live[idx]],
-            )
-            assert int(dut.o_vmt_done_valid.value) == spans[live.pop(idx)]
         await edge(dut)
-        if nxt == len(cmds) and not live and not pending and int(dut.o_idle.value):
+        if drained:
+            # Check an extra edge with no command, request, reply or owner.
+            assert int(dut.o_idle.value)
             break
+        drained = (
+            nxt == len(cmds) and not live and not pending and bool(dut.o_idle.value)
+        )
     else:
         raise AssertionError(f"program did not drain: {nxt}/{len(cmds)}, live {live}")
+    service.drain(commands)
+    assert mem.keys() == want_mem.keys()
     assert regs == want_regs, "register contents differ from in-order execution"
-    assert mem.keys() == want_mem.keys(), mem.keys() ^ want_mem.keys()
     for addr, value in want_mem.items():
         assert mem[addr] == value, f"memory byte {addr:#x} differs"
     return stats
