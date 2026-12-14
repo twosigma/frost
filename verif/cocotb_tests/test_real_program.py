@@ -19,8 +19,9 @@ memerr_test and ecc_scrub_test instead end with an independently checked fatal
 writeback stop; hello_world passes on "Hello, world!". CoreMark uses ITERATIONS=1 in simulation.
 Each program runs twice by default, with reset between runs.
 
-FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
-to check the TX FIFO crossing and transmitter. Registry entries can lower
+FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes.
+For uart_burst both streams must equal the complete 23-byte message, including
+the final newline, with no trailing bytes. Registry entries can lower
 CLK_FREQ_HZ to shorten the simulated bit time.
 """
 
@@ -860,22 +861,42 @@ class UartLineMonitor:
 
 
 async def check_uart_line(
-    dut: Any, uart_monitor: UartMonitor, line_monitor: UartLineMonitor
+    dut: Any,
+    uart_monitor: UartMonitor,
+    line_monitor: UartLineMonitor,
+    app_name: str | None,
 ) -> None:
-    """Require the TX pin to carry exactly the bytes the CPU wrote this run.
+    """Check serial output through the marker or the full fixed burst.
 
     The transmitter lags the CPU, so wait until the line has carried as many
     bytes as the CPU had written when the run finished, allowing twelve bit
     times per byte still owed.
     """
-    expected = bytes(ord(char) for char in uart_monitor.get_output())
+    burst = app_name == "uart_burst"
+    expected = (
+        b"ABC0123456789\n<<PASS>>\n"
+        if burst
+        else uart_monitor.get_output().encode("latin1")
+    )
     owed = len(expected) - len(line_monitor.decoded)
     budget = (owed + 2) * 12 * line_monitor.bit_cycles * 4 + 1000
     for _ in range(budget):
-        if len(line_monitor.decoded) >= len(expected):
+        if len(line_monitor.decoded) >= len(expected) and len(
+            uart_monitor.get_output()
+        ) >= len(expected):
             break
         await RisingEdge(dut.i_clk)
-    decoded = bytes(line_monitor.decoded[: len(expected)])
+    if burst:
+        # PASS precedes the final store. Allow two more frame times after
+        # drain so a duplicate last byte reaches the decoder's stop sample.
+        await ClockCycles(dut.i_clk_div4, 20 * line_monitor.bit_cycles)
+        written = uart_monitor.get_output().encode("latin1")
+        assert written == expected, (
+            f"UART burst writes: {written!r}, expected {expected!r}"
+        )
+        decoded = bytes(line_monitor.decoded)
+    else:
+        decoded = bytes(line_monitor.decoded[: len(expected)])
     assert line_monitor.framing_errors == 0, (
         f"UART TX line: {line_monitor.framing_errors} framing error(s)"
     )
@@ -6196,7 +6217,7 @@ async def test_real_program(dut: Any) -> None:
             )
             cocotb.log.info("FP software method ratchet checked %d pairs", len(rows))
         if line_monitor is not None:
-            await check_uart_line(dut, uart_monitor, line_monitor)
+            await check_uart_line(dut, uart_monitor, line_monitor, app_name)
         if coverage is not None:
             coverage.verify(run_number)
         if store_watch is not None:

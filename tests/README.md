@@ -555,9 +555,10 @@ with 8, 16 and 32 KiB working sets and a 4 MiB L2 in the real-program shards.
 The CLI-only `l2_capacity_chase` entry retains its full-size working sets
 for capacity measurements; `FROST_VERILATOR_EXTRA_ARGS=-GL2_CACHE_BYTES=4194304`
 selects the VCU118 capacity for that run.
-`l2_capacity_chase_capacity` uses a 32 KiB L2 and 4 KiB private caches,
-checking that a warmed 8 KiB ring produces at most four DDR reads and a
-128 KiB ring produces at least 256 during its timed walk. Fast Python tests
+`l2_capacity_chase_capacity` uses a 32 KiB L2 and 4 KiB private caches.
+Each boot must retire 128 dependent loads on the warmed 8 KiB ring and
+2,048 on the 128 KiB ring. Only DDR reads within each ring count toward
+the respective limits of at most four and at least 256. Fast Python tests
 also compile and execute the C helpers against invalid sizes, short cycles,
 misaligned pointers and out-of-bounds pointers.
 Local Modified-sector AMO and SC cases hold each probe class across lookup,
@@ -2288,7 +2289,9 @@ saves and overwrites the vector registers, changes vl and vtype, and restores
 everything. The registers it saves must be the instruction's sources when
 `mepc` is at or before the instruction and its complete result when `mepc` is
 after it. The result, vl, vtype and vstart after the handler must equal an
-uninterrupted run's. The cases are `vaesz.vs`, `vaesz.vs` directly after
+uninterrupted run's. The program checks that run against the AES round-key
+XOR or fixed carryless-product and SHA answers, including unchanged tails.
+The cases are `vaesz.vs`, `vaesz.vs` directly after
 `csrw vstart`, `vclmul.vv`, and `vsha2ms/ch/cl` at e32/m2 and e64/m2.
 For each SHA-512 form the simulation monitor requires an accepted timer interrupt
 between the two operand beats and between the two result beats at VLEN 128.
