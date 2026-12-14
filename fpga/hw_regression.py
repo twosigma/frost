@@ -490,6 +490,10 @@ LINUX_ISA_FAILURE_WAIT_S = 60.0
 # startup, and the commands the stage types, whose waits are all bounded.
 DEFAULT_LINUX_TIMEOUT = 1200.0
 
+# The FROST CoreMark port prints "Total 64-bit ticks : N" and the score formula
+# iterations * CPU clock / ticks, which coremark_judge applies.
+COREMARK_TICKS_RE = re.compile(r"Total 64-bit ticks : ([0-9]{1,20})")
+
 
 def check_score(
     board: str,
@@ -688,6 +692,14 @@ def build_stage(
                 clock_hz, _ = board_clock_freq(board, vector=vector)
             except ValueError as error:
                 return False, str(error)
+            tick_lines = [
+                line
+                for line in re.split(r"[\r\n]", serial_buf)
+                if line.lstrip().startswith("Total 64-bit ticks")
+                or "Total 64-bit ticks :" in line
+            ]
+            if len(tick_lines) != 1 or not COREMARK_TICKS_RE.fullmatch(tick_lines[0]):
+                return False, "Expected one complete positive 64-bit tick count"
             if report.clock_hz != clock_hz:
                 return (
                     False,
@@ -3788,7 +3800,7 @@ def run_sweep_stage(
         str(timeout_s),
     ]
     for extra in loader_extra:
-        cmd.extend(["--loader-extra", extra])
+        cmd.append(f"--loader-extra={extra}")
     start = time.monotonic()
     proc = subprocess.Popen(
         cmd,
@@ -4033,7 +4045,7 @@ def _main() -> int:
         metavar="PCT",
         help=(
             "Allowed percent drop below a recorded baseline score before the "
-            f"stage fails (default: {DEFAULT_SCORE_TOLERANCE_PCT:g}%%)"
+            f"stage fails (0 <= PCT < 100, default: {DEFAULT_SCORE_TOLERANCE_PCT:g}%%)"
         ),
     )
     parser.add_argument(
@@ -4091,6 +4103,8 @@ def _main() -> int:
         ),
     )
     args = parser.parse_args()
+    if not 0 <= args.score_tolerance < 100:
+        parser.error("--score-tolerance must be finite and in the range 0 <= PCT < 100")
 
     board = args.board
     target = args.target if args.target else DEFAULT_TARGETS[board]

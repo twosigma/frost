@@ -6698,3 +6698,54 @@ def test_vcu118_vector_vlen_forwards_to_linux_stage_and_probe(
         hw.main()
     assert stopped.value.code == 2
     assert "advertises VLEN 256, expected VLEN 128" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "0",
+        "6000?00000",
+        "3500000000\nTotal 64-bit ticks : 6000000000",
+        "18446744073709551616",
+        "3.0",
+    ],
+)
+def test_coremark_rejects_corrupt_tick_lines(value: str) -> None:
+    """A malformed or ambiguous UART measurement fails inside the stage."""
+    judge = hw.build_stage("coremark", "x3", 1).judge
+    valid = coremark_report(
+        ticks=3500000000, clock_hz=hw.board_clock_freq("x3")[0], iterations=20000
+    )
+    assert judge(valid)[0]
+    line = "Total 64-bit ticks : 3500000000"
+    assert not judge(valid.replace(line, f"Total 64-bit ticks : {value}"))[0]
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf", "1e400", "-0.1", "100", "101"])
+def test_score_tolerance_must_be_finite_and_in_range(
+    value: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject invalid percentages and a zero score floor before accessing hardware."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["hw_regression.py", "--board", "x3", f"--score-tolerance={value}", "coremark"],
+    )
+    with pytest.raises(SystemExit) as stopped:
+        hw._main()
+    assert stopped.value.code == 2
+
+
+def test_sweep_forwards_loader_options_as_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sweep parser accepts loader switches as attached values."""
+
+    def check_command(command: list[str], **kwargs: Any) -> Any:
+        assert command[-2:] == ["--loader-extra=--vector", "--loader-extra=--ddr"]
+        return SimpleNamespace(stdout=[], wait=lambda: 1)
+
+    monkeypatch.setattr(hw.subprocess, "Popen", check_command)
+    hw.run_sweep_stage(
+        REPO_ROOT, "vcu118", "tty", "target", 1, ["--vector", "--ddr"], 1
+    )

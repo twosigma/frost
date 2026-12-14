@@ -915,12 +915,19 @@ def compile_app_for_board(
         return False
 
 
-def inspect_debug_elf(elf: bytes, require_dwarf: bool) -> tuple[int, bool, bool]:
+def inspect_debug_elf(
+    elf: bytes,
+    require_dwarf: bool,
+    *,
+    empty_ddr: bool = False,
+    ddr_bytes: int = 1 << 30,
+) -> tuple[int, bool, bool]:
     """Return (entry, has_main, writable_ddr) for a bare-metal ELF.
 
     ``has_main`` is true when a ``main`` symbol lies inside an executable
     section, and ``writable_ddr`` when the ELF initializes writable data in the
-    DDR region (0x8000_0000 to 0xC000_0000). Every table, string, and payload
+    board DDR region starting at 0x8000_0000. An empty image is only valid
+    without initialized DDR content. Every table, string, and payload
     access is bounds-checked. Extended ELF section counts are not supported;
     these small bare-metal images do not use them. A malformed ELF must fail
     before target discovery.
@@ -962,6 +969,17 @@ def inspect_debug_elf(elf: bytes, require_dwarf: bool) -> tuple[int, bool, bool]
     names = payload(names_header[4], names_header[5])
     nonempty_sections: set[bytes] = set()
     writable_ddr = False
+
+    def initializes_ddr(address: int, size: int) -> bool:
+        in_ddr = (
+            size > 0
+            and address < 0x80000000 + ddr_bytes
+            and address + size > 0x80000000
+        )
+        if in_ddr and empty_ddr:
+            raise ValueError("sw_ddr.txt is empty but the ELF initializes DDR")
+        return in_ddr
+
     for section in sections:
         name = string(names, section[0])
         kind, flags, address, offset, size = section[1:6]
@@ -969,13 +987,8 @@ def inspect_debug_elf(elf: bytes, require_dwarf: bool) -> tuple[int, bool, bool]
             payload(offset, size)
             if size:
                 nonempty_sections.add(name)
-            if (
-                flags & 3 == 3
-                and size
-                and address < 0xC0000000
-                and address + size > 0x80000000
-            ):
-                writable_ddr = True
+            if flags & 2 and initializes_ddr(address, size):
+                writable_ddr |= bool(flags & 1)
     if require_dwarf and not {b".debug_info", b".debug_line"} <= nonempty_sections:
         raise ValueError("debug ELF lacks nonempty .debug_info or .debug_line")
 
@@ -996,13 +1009,8 @@ def inspect_debug_elf(elf: bytes, require_dwarf: bool) -> tuple[int, bool, bool]
             if kind == 1:
                 if size > memory_size:
                     raise ValueError("invalid ELF load segment size")
-                if (
-                    flags & 2
-                    and size
-                    and address < 0xC0000000
-                    and address + size > 0x80000000
-                ):
-                    writable_ddr = True
+                if initializes_ddr(address, size):
+                    writable_ddr |= bool(flags & 2)
 
     has_main = False
     for section in sections:
@@ -1048,6 +1056,7 @@ def validate_prebuilt_app(
     app_name: str | None = None,
     make_vars: Mapping[str, str] | None = None,
     coremark_iterations: int | None = None,
+    ddr_bytes: int | None = None,
 ) -> dict[str, str]:
     """Validate a bare-metal build and describe how a debugger can safely start it.
 
@@ -1171,17 +1180,41 @@ def validate_prebuilt_app(
                 "prebuilt vector length or advertisement differs; run --build-only first"
             )
     entry, has_main, writable_ddr = inspect_debug_elf(
-        (app_dir / "sw.elf").read_bytes(), debug
+        (app_dir / "sw.elf").read_bytes(),
+        debug,
+        empty_ddr=(app_dir / "sw_ddr.txt").stat().st_size == 0,
+        ddr_bytes=ddr_bytes if ddr_bytes is not None else 1 << 30,
     )
     for name in ("sw.txt", "sw_ddr.txt"):
         words = (app_dir / name).read_text().splitlines()
-        if (name == "sw.txt" or effective_memory == "ddr") and not words:
+        if (
+            name == "sw.txt" or effective_memory == "ddr" or writable_ddr
+        ) and not words:
             raise ValueError(f"{name} is empty")
         if any(
             len(word) != 8 or any(c not in "0123456789abcdefABCDEF" for c in word)
             for word in words
         ):
             raise ValueError(f"{name} contains invalid 32-bit image words")
+    # Only common.mk builds consume the board aperture through CFLAGS.
+    # Recognize standalone_asm.mk by its own fields so a damaged common.mk
+    # stamp missing CFLAGS cannot bypass the capacity check.
+    standalone_asm = (
+        "CFLAGS" not in config and "ASM_FLAGS" in config and "ASM_SRC" in config
+    )
+    capacity = "FROST_DDR_CAPACITY_LOG2_BYTES"
+    _, definitions = _parse_cflag_macro_tokens(
+        config.get("CFLAGS", ""), frozenset({capacity}), source="prebuilt CFLAGS"
+    )
+    if capacity in definitions or (
+        ddr_bytes is not None
+        and not standalone_asm
+        and not is_coremark_pro_program(app_name)
+    ):
+        if ddr_bytes is None or definitions.get(capacity) != ddr_bytes.bit_length() - 1:
+            raise ValueError(
+                "prebuilt DDR capacity is missing or differs from the board map. Run --build-only first"
+            )
     strategy = "attach"
     if effective_memory == "bram" and entry == 0 and not writable_ddr:
         strategy = "main" if has_main else "reset"
@@ -1627,7 +1660,7 @@ def main() -> None:
             parser.error("CoreMark ITERATIONS must be between 0 and 2147483647")
     # Application aperture checks and Linux's device tree use the board map.
     board_memory: dict[str, int] = {}
-    if board_config["has_ddr"] and not args.skip_build:
+    if board_config["has_ddr"]:
         try:
             board_memory["ddr_bytes"] = board_ddr_bytes(args.board)
         except (OSError, ValueError) as error:
@@ -1770,6 +1803,7 @@ def main() -> None:
                 app_name=args.software_app,
                 make_vars=make_vars,
                 coremark_iterations=coremark_iterations,
+                **board_memory,
             )
             if (
                 args.expected_build_config_sha256 is not None
@@ -1786,7 +1820,8 @@ def main() -> None:
             print("FROST_DEBUG_BUILD=" + json.dumps(descriptor, sort_keys=True))
         if descriptor and "buildConfigSha256" in descriptor:
             print(f"FROST_BUILD_CONFIG_SHA256={descriptor['buildConfigSha256']}")
-        print(f"FROST_ELF={app_dir / 'sw.elf'}")
+        if descriptor and "elf" in descriptor:
+            print(f"FROST_ELF={descriptor['elf']}")
         print("FROST_BUILD_COMPLETE")
         return
 
