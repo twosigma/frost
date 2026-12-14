@@ -1145,14 +1145,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ddr_bench",
         nic_mac_clocks=False,
         description=(
-            "Memory-bound kernels on cold DDR regions, at a sixteenth of their "
-            "hardware sizes, with kernel-only cycles and surrounding profiling snapshots"
+            "Check read sums, chase state, copy and write data on cold DDR regions at "
+            "1/16 scale, with profiling snapshots outside the timed kernels"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
-        # Room for runs with a slow DDR model.
+        # Include initialization and writeback of the cold inputs at slow DDR timings.
         extra_env=(
             ("EXTRA_CFLAGS", "-DDDR_BENCH_SHIFT=4"),
-            ("COCOTB_MAX_CYCLES", "1500000"),
+            ("COCOTB_MAX_CYCLES", "2500000"),
         ),
     ),
     # Dependent-load latency over 1, 3, 4 and 5 MiB working sets: shows where the

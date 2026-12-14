@@ -76,6 +76,13 @@ def test_chase_dependencies_and_independent_streams() -> None:
     ):
         ops = model.build_kernel(model.ProgramBuilder(), name, 8, 16)
         loads = [op for op in ops if op.kind == "load"]
+        if name == "ddr_bench_chase":
+            # Seed 0x13579bd and the first two address-pattern loads in ddr_bench.c.
+            assert [op.data_address for op in loads[:3]] == [
+                0x81EBCDE8,
+                0x81DA2C38,
+                0x81FA91C0,
+            ]
         for previous, following in zip(loads, loads[1:]):
             ancestors = memory_ancestors(ops, following)
             if name.endswith("chase"):
