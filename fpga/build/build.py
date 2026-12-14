@@ -20,7 +20,7 @@ Stages run in order: synth, opt, place, post-place phys-opt, route, post-route
 phys-opt, second route, post-second-route phys-opt, bitstream. Closing timing
 at route, post-route phys-opt, or second route promotes that output to
 final.dcp and skips to the bitstream; the last phys-opt stage always writes
-final.dcp.
+final.dcp for diagnosis. Image generation requires fresh sign-off.
 
 Full-rate X3 placement compares local guidance with a placer sweep. Candidates
 must pass timing and congestion checks; quick-route probes rank the survivors
@@ -33,7 +33,7 @@ Run natively; see ``fpga/README.md`` and ``--help`` for commands and tuning.
 
 import argparse
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -43,16 +43,30 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zipfile
 from pathlib import Path
-from typing import Any, TextIO, TypedDict
+from typing import Any, TextIO
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "common"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sw" / "apps"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_reports import (  # noqa: E402
+    STEP_REPORT_PREFIX,
+    X3_BASE_CLOCK,
+    X3_NETLIST_CONFIG_NAME,
+    TimingSummary,
+    parse_timing,
+    timing_group_passes as setup_timing_met,
+    timing_met,
+    is_reference_x3_netlist,
+    record_reports,
+)
 from riscv_toolchain import default_riscv_prefix  # noqa: E402
 from vcu118_metadata import (  # noqa: E402
+    VCU118_NETLIST_CONFIG_NAME,
     read_vcu118_netlist_config,
     write_vcu118_bitstream_metadata,
     write_vcu118_netlist_config,
@@ -74,7 +88,7 @@ VIVADO_POLL_S = 5.0
 # X3 defaults to AlternateRoutability to limit MUXF7/MUXF8 routing congestion.
 BOARD_CONFIG = {
     "x3": {
-        "clock_freq": 322265625,
+        "clock_freq": X3_BASE_CLOCK,
         "is_ultrascale": True,
         "synth_directive": "AlternateRoutability",
     },
@@ -178,7 +192,6 @@ X3_PLACE_MAX_SETUP_UNCERTAINTY_COUNT = int(
     round(X3_PLACE_BASELINE_UNCERTAINTY_NS / X3_PLACE_SEED_UNCERTAINTY_REDUCTION_NS)
 )
 # Synthesis-time netlist options recorded beside the checkpoints they produced.
-X3_NETLIST_CONFIG_NAME = "netlist_config.json"
 # The off-grid seed competes under the same veto, probe, and rescoring
 # rules as grid seeds.
 X3_PLACE_EXTRA_SEED_CANDIDATES = (("ExtraPostPlacementOpt", 0.425),)
@@ -472,18 +485,6 @@ STEP_PRODUCES_CHECKPOINT = {
     "post_second_route_physopt": "final.dcp",
 }
 
-# Report prefix in the main work directory.
-STEP_REPORT_PREFIX = {
-    "synth": "post_synth",
-    "opt": "post_opt",
-    "place": "post_place",
-    "post_place_physopt": "post_place_physopt",
-    "route": "post_route",
-    "post_route_physopt": "post_route_physopt",
-    "second_route": "post_second_route",
-    "post_second_route_physopt": "final",
-}
-
 # Prefix emitted by build_step.tcl.
 _TCL_REPORT_PREFIX = {
     "synth": "post_synth",
@@ -504,15 +505,61 @@ FINAL_ELIGIBLE_STEPS = {"route", "post_route_physopt", "second_route"}
 # Utilities
 
 
-class TimingSummary(TypedDict, total=False):
-    """Parsed setup/hold timing summary fields from a Vivado timing report."""
+@dataclass
+class VivadoExitWatch:
+    """Observe one running launcher without blocking any other workers."""
 
-    wns_ns: float
-    tns_ns: float
-    failing_endpoints: int
-    total_endpoints: int
-    whs_ns: float
-    ths_ns: float
+    exited_since: float | None = None
+    saw_session_alive: bool = False
+
+    def check(
+        self,
+        process: subprocess.Popen[bytes],
+        log_path: Path,
+        stale_log: str | None = None,
+    ) -> int | None:
+        """Reap an orphaned launcher after the same grace period in every workflow."""
+        session_alive = _vivado_session_is_alive(process, log_path)
+        if session_alive is True:
+            self.saw_session_alive = True
+            self.exited_since = None
+            return None
+        text = ""
+        try:
+            text = log_path.read_text(errors="replace")
+        except OSError:
+            if not (self.saw_session_alive and session_alive is False):
+                return None
+        parent_exited = self.saw_session_alive and session_alive is False
+        log_exited = (
+            bool(text) and text != stale_log and vivado_log_ends_with_exit(text)
+        )
+        if not parent_exited and not log_exited:
+            # Vivado rewrites the log at start-up, so a marker left by an earlier
+            # step must not count towards this step's grace period.
+            self.exited_since = None
+            return None
+        if self.exited_since is None:
+            self.exited_since = time.monotonic()
+        elif time.monotonic() - self.exited_since > VIVADO_EXIT_GRACE_S:
+            print(
+                f"  Vivado finished but its launcher did not exit within "
+                f"{VIVADO_EXIT_GRACE_S:.0f} s; terminating it"
+            )
+            if _has_process_groups():
+                # Vivado itself has exited. The launcher has not been reaped, so
+                # its group id is still its own: end the whole group at once,
+                # including a descendant that would outlive it or ignore SIGTERM.
+                _signal_launcher(process, kill=True)
+            else:
+                _signal_launcher(process, kill=False)
+                try:
+                    process.wait(timeout=10.0)
+                except subprocess.TimeoutExpired:
+                    _signal_launcher(process, kill=True)
+            process.wait()
+            return 0 if text != stale_log and vivado_log_succeeded(text) else 1
+        return None
 
 
 @dataclass
@@ -532,8 +579,10 @@ class DirectiveSweepRun:
     wns: float | None = None
     tns: float | None = None
     failing_endpoints: int | None = None
+    closed: bool = False
     total_endpoints: int | None = None
     launch_error: str | None = None
+    watch: VivadoExitWatch = field(default_factory=VivadoExitWatch)
     # X3 placement ranking fields.
     timing_gate_passed: bool | None = None
     congestion_level: int | None = None
@@ -665,39 +714,10 @@ IMEM_OBSOLETE_INIT_IMAGE_NAMES = (
 
 
 def extract_timing_from_report(timing_rpt_path: Path) -> TimingSummary:
-    """Extract WNS, TNS, WHS, THS and failing endpoint counts from timing report."""
-    result: TimingSummary = {}
-
-    if not timing_rpt_path.exists():
-        return result
-
-    timing_rpt = timing_rpt_path.read_text()
-
-    # Design Timing Summary columns: WNS, TNS, setup counts, WHS, THS, hold counts.
-    pattern = r"WNS\(ns\)\s+TNS\(ns\).*?\n\s*-+\s*-+.*?\n\s*([-\d.]+)\s+([-\d.]+)\s+(\d+)\s+(\d+)\s+([-\d.]+)\s+([-\d.]+)\s+(\d+)\s+(\d+)"
-    match = re.search(pattern, timing_rpt)
-    if match:
-        result["wns_ns"] = float(match.group(1))
-        result["tns_ns"] = float(match.group(2))
-        result["failing_endpoints"] = int(match.group(3))
-        result["total_endpoints"] = int(match.group(4))
-        result["whs_ns"] = float(match.group(5))
-        result["ths_ns"] = float(match.group(6))
-
-    return result
-
-
-def setup_timing_met(
-    wns: float | None, tns: float | None, failing_endpoints: int | None
-) -> bool:
-    """Require endpoint counts as well as rounded slack for setup closure."""
-    return (
-        wns is not None
-        and wns >= 0
-        and tns is not None
-        and tns >= 0
-        and failing_endpoints == 0
-    )
+    """Read the whole-design row, keeping missing data distinct from zero."""
+    if not timing_rpt_path.is_file():
+        return {}
+    return parse_timing(timing_rpt_path.read_text())
 
 
 def compile_hello_world(
@@ -756,6 +776,7 @@ def compile_hello_world(
         print(f"Compiling {app_name} with FPGA_CPU_CLK_FREQ={clock_freq}...")
         make_args = [
             "make",
+            "MEM_CONFIG=bram",
             f"FPGA_CPU_CLK_FREQ={clock_freq}",
             *[f"{name}={path}" for name, path in outputs.items()],
         ]
@@ -1086,7 +1107,8 @@ class X3InputLineage:
     placement: dict[str, str]
 
 
-def _x3_downstream_outputs(step: str) -> set[str]:
+def stage_outputs(step: str) -> set[str]:
+    """Return the checkpoint names a completed stage may produce."""
     outputs = {STEP_PRODUCES_CHECKPOINT[step]}
     if step in FINAL_ELIGIBLE_STEPS:
         outputs.add("final.dcp")
@@ -1141,7 +1163,7 @@ def capture_x3_input_lineage(
                 ):
                     raise ValueError("invalid downstream producer stage")
                 stage = record["stage"]
-                if name not in _x3_downstream_outputs(stage):
+                if name not in stage_outputs(stage):
                     raise ValueError("checkpoint does not belong to its producer stage")
                 parent = STEP_REQUIRES_CHECKPOINT[stage]
                 if parent is None:
@@ -1179,16 +1201,15 @@ def capture_x3_input_lineage(
 
 
 def begin_x3_downstream_stage(main_work: Path, step: str) -> X3InputLineage | None:
-    """Capture the parent and invalidate only this stage's completion sidecars."""
+    """Capture the parent and invalidate this stage's completion sidecars."""
     parent = STEP_REQUIRES_CHECKPOINT[step]
     if parent is None:
         return None
     lineage = capture_x3_input_lineage(main_work, parent)
     if lineage is not None:
-        # Tcl may publish intermediate phys-opt DCPs directly into main_work.
-        # Only clean Python completion can qualify a newly produced checkpoint.
+        # A retry must not inherit an earlier successful completion.
         try:
-            for name in _x3_downstream_outputs(step):
+            for name in stage_outputs(step):
                 (main_work / name).with_suffix(".lineage.json").unlink(missing_ok=True)
         except OSError as error:
             print(f"Error: cannot invalidate downstream completion provenance: {error}")
@@ -1205,7 +1226,7 @@ def bind_x3_output_lineage(
 ) -> bool:
     """Qualify a promoted output only if its prelaunch input remains unchanged."""
     try:
-        if checkpoint_name not in _x3_downstream_outputs(step):
+        if checkpoint_name not in stage_outputs(step):
             raise ValueError("unexpected downstream output name")
         if consumed.parent["checkpoint"] != STEP_REQUIRES_CHECKPOINT[step]:
             raise ValueError("captured parent does not belong to this stage")
@@ -1249,6 +1270,7 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
     try:
         if build_dir.exists() or build_dir.is_relative_to(source_work):
             raise ValueError("the snapshot build directory must be new and separate")
+        verify_stage(source_work, "x3", "post_place.dcp")
         consumed = capture_x3_input_lineage(source_work, "post_place.dcp")
         if consumed is None:
             raise ValueError("the source placement is not qualified")
@@ -1318,7 +1340,12 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
         sources = {
             name: source_work / name
             for name in (
+                "post_synth.dcp",
+                "post_synth.stage.json",
+                "post_opt.dcp",
+                "post_opt.stage.json",
                 "post_place.dcp",
+                "post_place.stage.json",
                 "post_place_gate.txt",
                 "post_place_gate_binding.json",
             )
@@ -1376,6 +1403,7 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
             raise ValueError(
                 "the source generation changed while copying; retry the snapshot"
             )
+        verify_stage(work, "x3", "post_place.dcp")
         shutil.copy2(temporary_checkpoint, work / "post_place_physopt.dcp")
         if not bind_x3_output_lineage(
             work,
@@ -1407,25 +1435,6 @@ def snapshot_x3_physopt(source_work: Path, build_dir: Path) -> bool:
         return False
 
 
-def is_reference_x3_netlist(main_work: Path) -> bool:
-    """Return whether the options recorded at synthesis describe a full-rate X3 build.
-
-    Resumed runs rely on this record rather than on their own default options.
-    """
-    try:
-        config = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
-    except (OSError, ValueError):
-        return False
-    return (
-        isinstance(config, dict)
-        and config.get("schema") == "x3_netlist_config_v5"
-        and config.get("cpu_base_clock_hz") == BOARD_CONFIG["x3"]["clock_freq"]
-        and config.get("cpu_clock_div") == 1
-        and config.get("ddr_capacity_log2_bytes") == 30
-        and config.get("normal_fetch_lines", 256) == 256
-    )
-
-
 def require_x3_netlist_configuration(
     main_work: Path,
     cpu_clock_div: int,
@@ -1452,13 +1461,106 @@ def require_x3_netlist_configuration(
     return True
 
 
+STAGE_REPORTS = ("_timing.rpt", "_util.rpt", "_high_fanout.rpt", "_failing_paths.csv")
+
+
+def design_digest(board: str) -> str:
+    """Identify the Tcl and constraint inputs that travel with a checkpoint."""
+    constraints = BOARD_DESIGN_DIR.parents[1] / "boards" / board / "constr"
+    digest = hashlib.sha256()
+    for path in sorted(
+        (
+            *BOARD_DESIGN_DIR.glob("*.tcl"),
+            *constraints.glob("*.tcl"),
+            *constraints.glob("*.xdc"),
+        )
+    ):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def stage_record(work: Path, board: str, step: str, checkpoint: str) -> dict[str, str]:
+    """Bind a completed stage to its board, synthesis options and exact parent."""
+    if step not in STEPS or checkpoint not in stage_outputs(step):
+        raise ValueError(f"Wrong producing stage for {checkpoint}")
+    config = X3_NETLIST_CONFIG_NAME if board == "x3" else VCU118_NETLIST_CONFIG_NAME
+    parent = STEP_REQUIRES_CHECKPOINT[step]
+    return {
+        "board": board,
+        "step": step,
+        "checkpoint": checkpoint,
+        "sha256": file_sha256(work / checkpoint),
+        "config": file_sha256(work / config),
+        "design": design_digest(board),
+        "parent": verify_stage(work, board, parent) if parent else "",
+    }
+
+
+def verify_stage(work: Path, board: str, checkpoint: str) -> str:
+    """Verify the chain back to synthesis. X3 has separate lineage after placement."""
+    path = (work / checkpoint).with_suffix(".stage.json")
+    raw = path.read_bytes()
+    record = json.loads(raw)
+    if not isinstance(record, dict) or record != stage_record(
+        work, board, record.get("step", ""), checkpoint
+    ):
+        raise ValueError(f"Stale or mismatched {board} stage record for {checkpoint}")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def stage_input(work: Path, board: str, step: str) -> str | None:
+    """Capture the parent before work and invalidate completion before a retry."""
+    try:
+        parent = STEP_REQUIRES_CHECKPOINT[step]
+        identity = verify_stage(work, board, parent) if parent else ""
+        for output in stage_outputs(step):
+            (work / output).with_suffix(".stage.json").unlink(missing_ok=True)
+        return identity
+    except (OSError, ValueError) as error:
+        print(f"Error: cannot resume {board} {step}: {error}. Restart synthesis.")
+        return None
+
+
+def finish_stage(
+    work: Path, board: str, step: str, checkpoint: str, worker: Path, parent: str
+) -> bool:
+    """Record completion only after rechecking the input and promoted bytes."""
+    try:
+        record = stage_record(work, board, step, checkpoint)
+        if record["parent"] != parent or record["sha256"] != file_sha256(
+            worker / f"{_TCL_REPORT_PREFIX[step]}.dcp"
+        ):
+            raise ValueError("Input or output changed during the stage")
+        (work / checkpoint).with_suffix(".stage.json").write_text(
+            json.dumps(record, indent=2) + "\n"
+        )
+        return True
+    except (OSError, ValueError) as error:
+        print(f"Error: cannot qualify {checkpoint}: {error}")
+        return False
+
+
+def stage_files_present(worker: Path, prefix: str) -> bool:
+    """Only accept the exact set of stage products from this worker."""
+    for suffix in (".dcp", *STAGE_REPORTS):
+        path = worker / f"{prefix}{suffix}"
+        if not path.is_file() or not path.stat().st_size:
+            print(f"Error: missing or empty stage output {path}")
+            return False
+    return True
+
+
 def copy_results_to_main_work(
     work_dir: Path,
     main_work: Path,
     checkpoint_name: str,
     report_prefix: str,
     source_report_prefix: str | None = None,
-) -> None:
+    *,
+    board: str = "x3",
+    step: str | None = None,
+) -> bool:
     """Promote a step's checkpoint and reports into the main work directory.
 
     Each report name is cleared before promotion, so reports about an older
@@ -1468,28 +1570,32 @@ def copy_results_to_main_work(
     records the synthesis-time netlist options (``netlist_config.json``) that
     nothing downstream can recover.
     """
-    # Promote the checkpoint under its main-directory name.
-    checkpoint_candidates = []
-    if source_report_prefix:
-        checkpoint_candidates.append(work_dir / f"{source_report_prefix}.dcp")
-    checkpoint_candidates.append(work_dir / checkpoint_name)
-    if report_prefix != "post_place":
-        checkpoint_candidates.extend(sorted(work_dir.glob("*.dcp")))
-    seen_checkpoints = set()
-    checkpoint_promoted = False
-    for dcp in checkpoint_candidates:
-        if dcp in seen_checkpoints:
-            continue
-        seen_checkpoints.add(dcp)
-        if not dcp.exists() or dcp.name.endswith("_best.dcp"):
-            continue
-        dst = main_work / checkpoint_name
-        shutil.copy2(dcp, dst)
-        checkpoint_promoted = True
-        print(f"  Checkpoint: {dst}")
-        break
+    prefix = source_report_prefix or report_prefix
+    if not stage_files_present(work_dir, prefix):
+        return False
 
-    if checkpoint_promoted and report_prefix == "post_synth":
+    # Remove superseded generations, including descendants left by partial runs.
+    stages = list(STEP_REPORT_PREFIX.values())
+    producing_stage = STEP_REPORT_PREFIX[step] if step else report_prefix
+    (main_work / "completed_reports.json").unlink(missing_ok=True)
+    for stage in stages[stages.index(producing_stage) :]:
+        for suffix in (
+            ".stage.json",
+            ".lineage.json",
+            ".dcp",
+            *STAGE_REPORTS,
+            "_congestion.rpt",
+            "_vivado.log",
+        ):
+            (main_work / f"{stage}{suffix}").unlink(missing_ok=True)
+    if report_prefix == "post_synth":
+        for name in (X3_NETLIST_CONFIG_NAME, VCU118_NETLIST_CONFIG_NAME):
+            (main_work / name).unlink(missing_ok=True)
+
+    dst = main_work / checkpoint_name
+    shutil.copy2(work_dir / f"{prefix}.dcp", dst)
+    print(f"  Checkpoint: {dst}")
+    if report_prefix == "post_synth" and board == "x3":
         # Save the synthesis-time PERF_COUNTERS setting; later artifacts do not
         # record the option needed to select compatible software.
         perf_counters = int(os.environ.get("FROST_PERF_COUNTERS", "0") == "1")
@@ -1498,6 +1604,7 @@ def copy_results_to_main_work(
                 {
                     "schema": "x3_netlist_config_v5",
                     "perf_counters": perf_counters,
+                    "debug_ila": os.environ.get("FROST_DEBUG_ILA") == "1",
                     "normal_fetch_lines": int(
                         os.environ.get("FROST_NORMAL_FETCH_LINES", "256")
                     ),
@@ -1516,16 +1623,16 @@ def copy_results_to_main_work(
             f"({main_work / X3_NETLIST_CONFIG_NAME})"
         )
 
-    if checkpoint_promoted and report_prefix == "post_opt":
+    if report_prefix == "post_opt":
         for stale_pattern in ("audit_post_opt_*", "post_opt_fence_*"):
             for stale_audit in main_work.glob(stale_pattern):
                 if stale_audit.is_file() or stale_audit.is_symlink():
                     stale_audit.unlink()
 
-    if checkpoint_promoted and report_prefix in {"post_synth", "post_opt"}:
+    if report_prefix in {"post_synth", "post_opt"}:
         (main_work / "post_place_gate.txt").unlink(missing_ok=True)
         (main_work / "post_place_gate_binding.json").unlink(missing_ok=True)
-    if checkpoint_promoted and report_prefix in {
+    if report_prefix in {
         "post_synth",
         "post_opt",
         "post_place",
@@ -1552,7 +1659,7 @@ def copy_results_to_main_work(
         destination.unlink(missing_ok=True)
         (main_work / "post_place_gate_binding.json").unlink(missing_ok=True)
         source_gate = work_dir / "post_place_gate.txt"
-        if checkpoint_promoted and source_gate.is_file():
+        if source_gate.is_file():
             shutil.copy2(source_gate, destination)
         # Drop obsolete audit files from reused build directories.
         for retired_audit in (
@@ -1567,38 +1674,19 @@ def copy_results_to_main_work(
             destination_report = main_work / report_name
             destination_report.unlink(missing_ok=True)
             source_report = work_dir / report_name
-            if checkpoint_promoted and source_report.is_file():
+            if source_report.is_file():
                 shutil.copy2(source_report, destination_report)
 
-    for suffix in [
-        "_timing.rpt",
-        "_util.rpt",
-        "_high_fanout.rpt",
-        "_failing_paths.csv",
-        "_congestion.rpt",
-    ]:
-        dst = main_work / f"{report_prefix}{suffix}"
-        # Never leave diagnostics from an older promoted DCP.
-        dst.unlink(missing_ok=True)
-        report_candidates = []
-        if source_report_prefix:
-            report_candidates.append(work_dir / f"{source_report_prefix}{suffix}")
-        report_candidates.append(work_dir / f"{report_prefix}{suffix}")
-        report_candidates.extend(sorted(work_dir.glob(f"*{suffix}")))
-        seen_reports = set()
-        for rpt in report_candidates:
-            if rpt in seen_reports:
-                continue
-            seen_reports.add(rpt)
-            if not rpt.exists():
-                continue
-            shutil.copy2(rpt, dst)
-            break
+    for suffix in (*STAGE_REPORTS, "_congestion.rpt"):
+        source = work_dir / f"{prefix}{suffix}"
+        if source.is_file():
+            shutil.copy2(source, main_work / f"{report_prefix}{suffix}")
 
     vivado_log = work_dir / "vivado.log"
     if vivado_log.exists():
         dst = main_work / f"{report_prefix}_vivado.log"
         shutil.copy2(vivado_log, dst)
+    return True
 
 
 def format_sweep_ns(value: float | None) -> str:
@@ -1668,11 +1756,13 @@ def run_x3_place_quick_route_probes(
         raise ValueError("max_jobs must be positive")
     active: list[tuple[DirectiveSweepRun, subprocess.Popen[bytes], TextIO, float]] = []
     next_candidate = 0
+    previous = _install_vivado_handlers()
     try:
         while next_candidate < len(candidates) or active:
             while next_candidate < len(candidates) and len(active) < max_jobs:
                 run = candidates[next_candidate]
                 next_candidate += 1
+                run.watch = VivadoExitWatch()
                 run.quick_route_wns = None
                 run.quick_route_tns = None
                 run.quick_route_warning = False
@@ -1735,6 +1825,10 @@ def run_x3_place_quick_route_probes(
                 run, process, stdout_handle, started = entry
                 returncode = process.poll()
                 if returncode is None:
+                    returncode = run.watch.check(
+                        process, run.work_dir / "quick_route_vivado.log"
+                    )
+                if returncode is None:
                     continue
                 stdout_handle.close()
                 run.quick_route_returncode = returncode
@@ -1772,7 +1866,7 @@ def run_x3_place_quick_route_probes(
                 next_candidate == len(candidates) or len(active) == max_jobs
             ):
                 time.sleep(5)
-    except KeyboardInterrupt:
+    except BaseException as error:
         # Use separate runtime records so cleanup cannot overwrite the
         # placement processes' return codes or elapsed times.
         probe_runs = [
@@ -1788,7 +1882,12 @@ def run_x3_place_quick_route_probes(
             for run, process, stdout_handle, started in active
         ]
         terminate_x3_directive_sweep_runs(probe_runs, "quick-route probes")
-        raise SystemExit(130)
+        if isinstance(error, KeyboardInterrupt):
+            raise SystemExit(130) from error
+        raise
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def x3_place_quick_route_rank_key(run: DirectiveSweepRun) -> tuple[int, float, float]:
@@ -2097,7 +2196,7 @@ def run_x3_step_directive_sweep(
 ) -> tuple[bool, float | None, str]:
     """Run X3 candidates with bounded concurrency and promote the best.
 
-    Rank routes by WNS and TNS. Placement uses select_x3_place_best_run for
+    Rank routes by closure, then WNS and TNS. Placement uses select_x3_place_best_run for
     congestion checks and quick-route ranking. Export each requested uncertainty
     as FROST_PLACE_SETUP_UNCERTAINTY; eligible LOW integer-RS bloat variants join
     their controls unless a bloat environment variable overrides them.
@@ -2133,6 +2232,9 @@ def run_x3_step_directive_sweep(
     input_checkpoint = main_work / required_checkpoint
     if not input_checkpoint.exists():
         print(f"Error: Required checkpoint not found: {input_checkpoint}")
+        return False, None, ""
+    place_parent = stage_input(main_work, board_name, step) if step == "place" else ""
+    if place_parent is None:
         return False, None, ""
     place_input_hash = file_sha256(input_checkpoint) if step == "place" else None
     for run in additional_place_runs or []:
@@ -2211,6 +2313,7 @@ def run_x3_step_directive_sweep(
     runs: list[DirectiveSweepRun] = list(additional_place_runs or [])
     next_candidate = 0
     pending: set[int] = set()
+    previous = _install_vivado_handlers()
     try:
         while next_candidate < len(sweep_jobs) or pending:
             while next_candidate < len(sweep_jobs) and len(pending) < max_jobs:
@@ -2300,6 +2403,10 @@ def run_x3_step_directive_sweep(
                     continue
                 returncode = running_process.poll()
                 if returncode is None:
+                    returncode = run.watch.check(
+                        running_process, run.work_dir / "vivado.log"
+                    )
+                if returncode is None:
                     continue
 
                 run.returncode = returncode
@@ -2330,6 +2437,13 @@ def run_x3_step_directive_sweep(
 
                 if returncode == 0:
                     timing = extract_timing_from_report(timing_rpt)
+                    if "pulse_total" not in timing:
+                        run.returncode = -1
+                        run.launch_error = (
+                            "missing or incomplete whole-design timing summary"
+                        )
+                        timing = {}
+                    run.closed = timing_met(timing)
                     run.wns = timing.get("wns_ns")
                     run.tns = timing.get("tns_ns")
                     run.failing_endpoints = timing.get("failing_endpoints")
@@ -2362,10 +2476,14 @@ def run_x3_step_directive_sweep(
                 next_candidate == len(sweep_jobs) or len(pending) == max_jobs
             ):
                 time.sleep(1 if stream_single_job else 5)
-    except KeyboardInterrupt:
+    except BaseException as error:
         terminate_x3_directive_sweep_runs(runs, f"{sweep_kind} sweep")
-        print(f"Interrupted; x3 {sweep_kind} sweep stopped.")
-        raise SystemExit(130)
+        if isinstance(error, KeyboardInterrupt):
+            raise SystemExit(130) from error
+        raise
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
     if step == "place":
         if (
@@ -2416,9 +2534,21 @@ def run_x3_step_directive_sweep(
         )
     else:
         eligible_runs = [
-            run for run in runs if run.returncode == 0 and run.wns is not None
+            run
+            for run in runs
+            if run.returncode == 0
+            and run.wns is not None
+            and stage_files_present(run.work_dir, tcl_report_prefix)
         ]
-        best_run = min(eligible_runs, key=directive_sweep_rank_key, default=None)
+        best_run = min(
+            eligible_runs,
+            key=lambda run: (
+                not run.closed,
+                not setup_timing_met(run.wns, run.tns, run.failing_endpoints),
+                directive_sweep_rank_key(run),
+            ),
+            default=None,
+        )
 
     print_x3_directive_sweep_matrix(
         runs,
@@ -2433,10 +2563,7 @@ def run_x3_step_directive_sweep(
         print(f"Leaving {sweep_kind} work directories in place for debugging.")
         return False, None, ""
 
-    timing_met = setup_timing_met(
-        best_run.wns, best_run.tns, best_run.failing_endpoints
-    )
-    if step in FINAL_ELIGIBLE_STEPS and timing_met:
+    if step in FINAL_ELIGIBLE_STEPS and best_run.closed:
         checkpoint_name = "final.dcp"
         report_prefix = "final"
     else:
@@ -2471,13 +2598,15 @@ def run_x3_step_directive_sweep(
         )
     print(f"  Output: {checkpoint_name} + {report_prefix}_*.rpt")
 
-    copy_results_to_main_work(
+    if not copy_results_to_main_work(
         best_run.work_dir,
         main_work,
         checkpoint_name,
         report_prefix,
         source_report_prefix=tcl_report_prefix,
-    )
+        step=step,
+    ):
+        return False, None, ""
 
     # Preserve the winning probe before deleting per-seed directories.
     if step == "place":
@@ -2523,6 +2652,12 @@ def run_x3_step_directive_sweep(
     ):
         return False, best_run.wns, report_prefix
 
+    if step == "place" and not finish_stage(
+        main_work, board_name, step, checkpoint_name, best_run.work_dir, place_parent
+    ):
+        return False, None, ""
+
+    record_reports(main_work, board_name, report_prefix)
     failed_runs = [run for run in runs if run.returncode not in (0, None)]
     failed_run_ids = {id(run) for run in failed_runs}
     if keep_temps:
@@ -2827,7 +2962,7 @@ def run_step(
 
     Returns (success, wns_ns, actual_report_prefix). actual_report_prefix is
     "final" when the step's outputs were promoted to final.dcp/final_*.rpt
-    (final-eligible step with setup timing met, or post_second_route_physopt
+    (final-eligible step with all timing checks met, or post_second_route_physopt
     unconditionally),
     otherwise the step's own prefix from STEP_REPORT_PREFIX.
     """
@@ -2857,8 +2992,16 @@ def run_step(
             return False, None, ""
 
     tcl_report_prefix = _TCL_REPORT_PREFIX[step]
+    parent_identity = ""
+    if consumed_lineage is None:
+        identity = stage_input(main_work, board_name, step)
+        if identity is None:
+            return False, None, ""
+        parent_identity = identity
     work_dir = board_build / f"work_{step}_{directive}"
-    work_dir.mkdir(parents=True, exist_ok=True)
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True)
     if board_name == "x3" and step == "place":
         for directory in (main_work, work_dir):
             (directory / "post_place_gate.txt").unlink(missing_ok=True)
@@ -2887,7 +3030,7 @@ def run_step(
 
     if step == "post_place_physopt" and consumed_lineage is not None:
         # --snapshot-physopt-from uses this input record to copy completed
-        # sweeps while the stage continues rewriting its main checkpoint.
+        # sweeps while the worker continues optimizing its checkpoint.
         (work_dir / "phys_opt_launch.json").write_text(
             json.dumps(
                 {
@@ -2911,39 +3054,43 @@ def run_step(
     timing_rpt = work_dir / f"{tcl_report_prefix}_timing.rpt"
     timing = extract_timing_from_report(timing_rpt)
     wns = timing.get("wns_ns")
-    timing_met = setup_timing_met(
-        wns, timing.get("tns_ns"), timing.get("failing_endpoints")
-    )
+    if (
+        wns is None
+        or "pulse_total" not in timing
+        or not stage_files_present(work_dir, tcl_report_prefix)
+    ):
+        print(f"Error: incomplete {step} output or missing timing data")
+        return False, None, ""
+    closed = timing_met(timing)
 
     # Closing stages promote final.*; the last stage already uses that prefix.
-    if step in FINAL_ELIGIBLE_STEPS and timing_met:
+    if step in FINAL_ELIGIBLE_STEPS and closed:
         checkpoint_name = "final.dcp"
         report_prefix = "final"
     else:
         checkpoint_name = STEP_PRODUCES_CHECKPOINT[step]
         report_prefix = STEP_REPORT_PREFIX[step]
 
-    if wns is not None:
-        tns = timing.get("tns_ns")
-        failing = timing.get("failing_endpoints", 0)
-        total = timing.get("total_endpoints", 0)
-        met = "TIMING MET" if timing_met else f"WNS: {wns:.3f} ns"
-        print(f"\n  [DONE] {step} / {directive} ({met})")
-        print(
-            f"  WNS: {wns:.3f} ns | TNS: {tns:.3f} ns | Failing endpoints: {failing}/{total}"
-        )
-    else:
-        print(f"\n  [DONE] {step} / {directive} (no timing data)")
-
+    tns = timing["tns_ns"]
+    failing = timing["failing_endpoints"]
+    total = timing["total_endpoints"]
+    met = "TIMING MET" if closed else f"WNS: {wns:.3f} ns"
+    print(f"\n  [DONE] {step} / {directive} ({met})")
+    print(
+        f"  WNS: {wns:.3f} ns | TNS: {tns:.3f} ns | Failing endpoints: {failing}/{total}"
+    )
     print(f"  Output: {checkpoint_name} + {report_prefix}_*.rpt")
 
-    copy_results_to_main_work(
+    if not copy_results_to_main_work(
         work_dir,
         main_work,
         checkpoint_name,
         report_prefix,
         source_report_prefix=tcl_report_prefix,
-    )
+        step=step,
+        board=board_name,
+    ):
+        return False, None, ""
 
     if (
         board_name == "x3"
@@ -2964,6 +3111,23 @@ def run_step(
     ):
         return False, wns, report_prefix
 
+    if step == "synth" and board_name == "vcu118":
+        vector = os.environ["FROST_VECTOR"] == "1"
+        write_vcu118_netlist_config(
+            main_work,
+            vector=vector,
+            vlen=int(os.environ["FROST_VLEN"]),
+            cpu_clock_hz=VCU118_VECTOR_CLOCK_FREQ
+            if vector
+            else BOARD_CONFIG[board_name]["clock_freq"],
+            misaligned_hw=os.environ["FROST_MISALIGNED_HW"] == "1",
+        )
+    if consumed_lineage is None and not finish_stage(
+        main_work, board_name, step, checkpoint_name, work_dir, parent_identity
+    ):
+        return False, None, ""
+
+    record_reports(main_work, board_name, report_prefix)
     if not keep_temps:
         shutil.rmtree(work_dir)
 
@@ -3128,6 +3292,26 @@ def _has_process_groups() -> bool:
     return hasattr(os, "killpg")
 
 
+def _install_vivado_handlers() -> dict[int, Any]:
+    """Let the launcher cleanup paths handle a hangup or termination."""
+
+    def hang_up(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    previous: dict[int, Any] = {}
+    if _has_process_groups():
+        # The step runs in its own session, so a hangup or termination aimed
+        # at this build must be forwarded to it: turn them into an exception.
+        try:
+            for name in ("SIGHUP", "SIGTERM"):
+                sig = getattr(signal, name, None)
+                if sig is not None:
+                    previous[sig] = signal.signal(sig, hang_up)
+        except ValueError:  # not the main thread
+            pass
+    return previous
+
+
 def run_vivado_step(
     command: list[str], cwd: Path, env: Mapping[str, str] | None = None
 ) -> int:
@@ -3161,21 +3345,8 @@ def run_vivado_step(
         options["start_new_session"] = True
     process = subprocess.Popen(command, cwd=cwd, **options)
 
-    def hang_up(signum: int, _frame: object) -> None:
-        raise SystemExit(128 + signum)
-
-    previous: dict[int, Any] = {}
+    previous = _install_vivado_handlers()
     try:
-        if _has_process_groups():
-            # The step runs in its own session, so a hangup or termination aimed
-            # at this build must be forwarded to it: turn them into an exception.
-            try:
-                for name in ("SIGHUP", "SIGTERM"):
-                    sig = getattr(signal, name, None)
-                    if sig is not None:
-                        previous[sig] = signal.signal(sig, hang_up)
-            except ValueError:  # not the main thread
-                pass
         returncode = _wait_for_vivado(process, log_path, stale_log)
     except BaseException:
         # subprocess.run() kills its child on an interrupt; keep that behaviour.
@@ -3221,55 +3392,73 @@ def _wait_for_vivado(
     ``stale_log`` is the text of an earlier step's log that could not be removed;
     the log is ignored while it still reads the same.
     """
-    exited_since: float | None = None
-    saw_session_alive = False
+    watch = VivadoExitWatch()
     while True:
         try:
-            returncode = process.wait(timeout=VIVADO_POLL_S)
+            return process.wait(timeout=VIVADO_POLL_S)
         except subprocess.TimeoutExpired:
-            pass
-        else:
-            return returncode
-        session_alive = _vivado_session_is_alive(process, log_path)
-        if session_alive is True:
-            saw_session_alive = True
-            exited_since = None
-            continue
-        text = ""
-        try:
-            text = log_path.read_text(errors="replace")
-        except OSError:
-            if not (saw_session_alive and session_alive is False):
-                continue
-        parent_exited = saw_session_alive and session_alive is False
-        log_exited = (
-            bool(text) and text != stale_log and vivado_log_ends_with_exit(text)
-        )
-        if not parent_exited and not log_exited:
-            # Vivado rewrites the log at start-up, so a marker left by an earlier
-            # step must not count towards this step's grace period.
-            exited_since = None
-            continue
-        if exited_since is None:
-            exited_since = time.monotonic()
-        elif time.monotonic() - exited_since > VIVADO_EXIT_GRACE_S:
-            print(
-                f"  Vivado finished but its launcher did not exit within "
-                f"{VIVADO_EXIT_GRACE_S:.0f} s; terminating it"
-            )
-            if _has_process_groups():
-                # Vivado itself has exited. The launcher has not been reaped, so
-                # its group id is still its own: end the whole group at once,
-                # including a descendant that would outlive it or ignore SIGTERM.
-                _signal_launcher(process, kill=True)
-            else:
-                _signal_launcher(process, kill=False)
-                try:
-                    process.wait(timeout=10.0)
-                except subprocess.TimeoutExpired:
-                    _signal_launcher(process, kill=True)
-            process.wait()
-            return 0 if text != stale_log and vivado_log_succeeded(text) else 1
+            result = watch.check(process, log_path, stale_log)
+            if result is not None:
+                return result
+
+
+def require_vcu118_config(work: Path) -> dict[str, Any]:
+    """Return the recorded hardware settings, rejecting inconsistent clocks."""
+    config = read_vcu118_netlist_config(work)
+    if config is None:
+        raise ValueError("Missing VCU118 synthesis metadata. Restart synthesis.")
+    clock = (
+        VCU118_VECTOR_CLOCK_FREQ
+        if config["vector"]
+        else BOARD_CONFIG["vcu118"]["clock_freq"]
+    )
+    if config.get("cpu_clock_hz") != clock or not isinstance(
+        config.get("misaligned_hw"), bool
+    ):
+        raise ValueError("Invalid VCU118 synthesis clock or misalignment setting")
+    return config
+
+
+FINAL_REPORTS = tuple(f"final{suffix}" for suffix in STAGE_REPORTS) + (
+    "final_drc.rpt",
+    "final_bus_skew.rpt",
+    "final_route_status.rpt",
+)
+
+
+def retire_image(work: Path, board: str) -> None:
+    """Take the old image out of service before starting a new build."""
+    image = work / f"{board}_frost.bit"
+    companions = (
+        image.with_suffix(".ltx"),
+        image.with_suffix(".bit.json"),
+        image.with_suffix(".complete.json"),
+    )
+    if image.is_file():
+        previous = Path(tempfile.mkdtemp(prefix="previous-", dir=work))
+        image.replace(previous / image.name)
+        for path in companions:
+            if path.is_file():
+                path.replace(previous / path.name)
+        for name in ("final.dcp", *FINAL_REPORTS):
+            if (work / name).is_file():
+                shutil.copy2(work / name, previous / name)
+        print(f"Previous image saved in {previous}")
+    else:
+        for path in companions:
+            path.unlink(missing_ok=True)
+
+
+def image_input(work: Path, board: str) -> str:
+    """Verify the completed final producer, including the synthesis settings."""
+    if board == "x3":
+        if capture_x3_input_lineage(work, "final.dcp") is None:
+            raise ValueError("Unqualified X3 final checkpoint")
+        verify_stage(work, board, "post_place.dcp")
+    else:
+        require_vcu118_config(work)
+        verify_stage(work, board, "final.dcp")
+    return file_sha256(work / "final.dcp")
 
 
 def generate_bitstream(
@@ -3278,73 +3467,77 @@ def generate_bitstream(
     vivado_path: str,
     build_dir: Path | None = None,
 ) -> bool:
-    """Generate bitstream from final checkpoint."""
+    """Reopen and qualify the final design, publishing the programmer input last."""
     board_build = build_dir if build_dir is not None else script_dir / board_name
     main_work = board_build / "work"
     final_checkpoint = main_work / "final.dcp"
-
-    if board_name == "x3" and not require_x3_post_place_gate(main_work):
-        return False
-    if not final_checkpoint.exists():
-        print(f"Error: Final checkpoint not found: {final_checkpoint}")
-        return False
-    if board_name == "x3" and capture_x3_input_lineage(main_work, "final.dcp") is None:
-        return False
-
-    print(f"\n{'=' * 70}")
-    print("Generating bitstream...")
-    print(f"{'=' * 70}\n")
-
-    vivado_command = [
-        vivado_path,
-        "-mode",
-        "batch",
-        "-source",
-        str(script_dir / "build_step.tcl"),
-        "-nojournal",
-        "-tclargs",
-        board_name,
-        "bitstream",
-        "Default",
-        str(final_checkpoint),
-        "0",
-    ]
-
-    if run_vivado_step(vivado_command, main_work) != 0:
-        print("Error: Bitstream generation failed")
-        return False
-
-    bitstream = main_work / f"{board_name}_frost.bit"
-    if bitstream.exists():
+    try:
+        retire_image(main_work, board_name)
+        digest = image_input(main_work, board_name)
+        print(f"Generating bitstream from {final_checkpoint}")
+        worker = Path(tempfile.mkdtemp(prefix="work_bitstream_", dir=board_build))
+        command = [
+            vivado_path,
+            "-mode",
+            "batch",
+            "-source",
+            str(script_dir / "build_step.tcl"),
+            "-nojournal",
+            "-tclargs",
+            board_name,
+            "bitstream",
+            "Default",
+            str(final_checkpoint),
+            "0",
+        ]
+        if run_vivado_step(command, worker) != 0:
+            raise ValueError(f"Vivado failed. See {worker}")
+        if image_input(main_work, board_name) != digest:
+            raise ValueError("Final checkpoint changed during generation")
+        image = worker / f"{board_name}_frost.bit"
+        reports = [worker / name for name in FINAL_REPORTS]
+        status = (worker / "image_status.txt").read_text().strip()
+        if status == "probes":
+            reports.append(image.with_suffix(".ltx"))
+        elif status != "plain" or os.environ.get("FROST_DEBUG_ILA") == "1":
+            raise ValueError("Missing image completion or debug probes")
+        if not timing_met(extract_timing_from_report(worker / "final_timing.rpt")):
+            raise ValueError("Final timing checks failed")
         if board_name == "vcu118":
-            try:
-                netlist_cfg = read_vcu118_netlist_config(main_work)
-            except ValueError as error:
-                print(f"Error: {error}", file=sys.stderr)
-                return False
-            if netlist_cfg is not None:
-                vec = bool(netlist_cfg["vector"])
-                vlen = int(netlist_cfg["vlen"])
-                clk_hz = int(netlist_cfg["cpu_clock_hz"])
-            else:
-                vec = os.environ.get("FROST_VECTOR") == "1"
-                vlen = (
-                    int(os.environ.get("FROST_VLEN", str(VCU118_VECTOR_VLEN)))
-                    if vec
-                    else 0
+            config = require_vcu118_config(main_work)
+            reports.append(
+                write_vcu118_bitstream_metadata(
+                    image,
+                    vector=config["vector"],
+                    vlen=config["vlen"],
+                    cpu_clock_hz=config["cpu_clock_hz"],
                 )
-                clk_hz = (
-                    VCU118_VECTOR_CLOCK_FREQ
-                    if vec
-                    else int(BOARD_CONFIG["vcu118"]["clock_freq"])
-                )
-            write_vcu118_bitstream_metadata(
-                bitstream, vector=vec, vlen=vlen, cpu_clock_hz=clk_hz
             )
-        print(f"\nBitstream generated: {bitstream}")
+        products = [*reports, image]
+        for path in products:
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError(f"Missing or empty output {path}")
+        record = image.with_suffix(".complete.json")
+        record.write_text(
+            json.dumps(
+                {
+                    "board": board_name,
+                    "final.dcp": digest,
+                    **{path.name: file_sha256(path) for path in products},
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        for path in [*reports, record]:
+            path.replace(main_work / path.name)
+        record_reports(main_work, board_name, "final")
+        image.replace(main_work / image.name)
+        shutil.rmtree(worker, ignore_errors=True)
+        print(f"Bitstream generated: {main_work / image.name}")
         return True
-    else:
-        print("Error: Bitstream not created")
+    except (ValueError, OSError) as error:
+        print(f"Error: bitstream generation failed: {error}", file=sys.stderr)
         return False
 
 
@@ -3398,7 +3591,8 @@ Behavior:
     A zero-probe selection requires FROST_PLACE_QUICK_ROUTE_COUNT=0 on resume.
   * X3 ignores --place-directive, --route-directive, and --second-route-directive.
     Use --directives for placement and --route-directives for both route stages.
-    Router sweeps keep the best-WNS result and obey --jobs.
+    Router sweeps prefer passing setup, hold and pulse width before WNS/TNS.
+    The --jobs limit also applies to IP synthesis.
   * Physical optimization runs serial directive sweeps and retiming, keeping
     timing improvements. X3's final stage also tries endpoint optimization.
     --physopt-directive is ignored.
@@ -3572,7 +3766,7 @@ Examples:
     parser.add_argument(
         "--misaligned-hw",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=None,
         help="Include hardware support for plain misaligned loads and stores to "
         "cached DDR at synthesis (default: on). Only vcu118 supports disabling it",
     )
@@ -3608,6 +3802,8 @@ Examples:
         )
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    if args.snapshot_physopt_from is not None and args.board_name != "x3":
+        parser.error("--snapshot-physopt-from requires x3")
     if args.snapshot_physopt_from is not None and (
         args.build_dir is None or args.start_at != "route"
     ):
@@ -3621,6 +3817,38 @@ Examples:
     if board_name != "x3" and args.normal_fetch_lines != 256:
         parser.error("--normal-fetch-lines is only supported for x3")
     os.environ["FROST_NORMAL_FETCH_LINES"] = str(args.normal_fetch_lines)
+    script_dir = Path(__file__).parent.resolve()
+    board_build = args.build_dir or script_dir / board_name
+    main_work = board_build / "work"
+    if board_name == "vcu118" and args.start_at != "synth":
+        try:
+            netlist_cfg = require_vcu118_config(main_work)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.vector is not None and args.vector != netlist_cfg["vector"]:
+            parser.error(
+                "--vector setting conflicts with the synthesized VCU118 checkpoint"
+            )
+        if args.vlen is not None and args.vlen != netlist_cfg["vlen"]:
+            parser.error(
+                f"--vlen {args.vlen} conflicts with synthesized VCU118 VLEN {netlist_cfg['vlen']}"
+            )
+        if (
+            args.misaligned_hw is not None
+            and args.misaligned_hw != netlist_cfg["misaligned_hw"]
+        ):
+            parser.error(
+                "--misaligned-hw setting conflicts with the synthesized VCU118 checkpoint"
+            )
+        args.vector = netlist_cfg["vector"]
+        args.vlen = netlist_cfg["vlen"] or None
+        args.misaligned_hw = netlist_cfg["misaligned_hw"]
+    if args.misaligned_hw is None:
+        args.misaligned_hw = True
+    if args.cpu_clock_div != 1 and board_name != "x3":
+        parser.error("--cpu-clock-div is only supported for x3")
+    os.environ["FROST_CPU_CLK_DIV"] = str(args.cpu_clock_div)
+    os.environ["FROST_JOBS"] = str(args.jobs)
     vcu118_vector = board_name == "vcu118" and bool(args.vector)
     if board_name == "vcu118":
         os.environ["FROST_MISALIGNED_HW"] = "1" if args.misaligned_hw else "0"
@@ -3638,23 +3866,33 @@ Examples:
         parser.error("--vlen is only supported for vcu118")
     else:
         vcu118_vlen = VCU118_VECTOR_VLEN
+    if args.debug_ila and board_name != "x3":
+        parser.error("--debug-ila is only supported for x3")
+    os.environ["FROST_DEBUG_ILA"] = "1" if args.debug_ila else "0"
+    if board_name == "x3" and args.start_at != "synth":
+        try:
+            saved = json.loads((main_work / X3_NETLIST_CONFIG_NAME).read_text())
+            debug = isinstance(saved, dict) and saved.get("debug_ila") is True
+        except (OSError, ValueError):
+            debug = False  # The mandatory configuration check below reports the error.
+        if args.debug_ila and not debug:
+            parser.error("--debug-ila requires a checkpoint built with --debug-ila")
+        os.environ["FROST_DEBUG_ILA"] = "1" if debug else "0"
     if args.start_at == "bitstream":
         if args.stop_after is not None:
             parser.error("--start-at bitstream cannot be combined with --stop-after")
         build_options = (
             {"build_dir": args.build_dir} if args.build_dir is not None else {}
         )
-        script_dir = Path(__file__).parent.resolve()
         if board_name == "x3":
-            board_build = (
-                args.build_dir if args.build_dir is not None else script_dir / "x3"
-            )
             try:
                 capacity = board_ddr_capacity_log2_bytes(
                     BOARD_DESIGN_DIR / "x3_ddr_bd.tcl"
                 )
             except (OSError, ValueError) as error:
                 parser.error(str(error))
+            if main_work.is_dir():
+                retire_image(main_work, board_name)
             if not require_x3_netlist_configuration(
                 board_build / "work",
                 args.cpu_clock_div,
@@ -3662,27 +3900,6 @@ Examples:
                 args.normal_fetch_lines,
             ):
                 sys.exit(1)
-        elif board_name == "vcu118":
-            board_build = (
-                args.build_dir if args.build_dir is not None else script_dir / "vcu118"
-            )
-            try:
-                netlist_cfg = read_vcu118_netlist_config(board_build / "work")
-            except ValueError as error:
-                parser.error(str(error))
-            if netlist_cfg is not None:
-                if (
-                    args.vector is not None
-                    and bool(args.vector) != netlist_cfg["vector"]
-                ):
-                    parser.error(
-                        "--vector setting conflicts with the synthesized VCU118 checkpoint"
-                    )
-                if args.vlen is not None and args.vlen != netlist_cfg["vlen"]:
-                    parser.error(
-                        f"--vlen {args.vlen} conflicts with synthesized VCU118 VLEN "
-                        f"{netlist_cfg['vlen']}"
-                    )
         if not generate_bitstream(
             script_dir,
             board_name,
@@ -3733,7 +3950,6 @@ Examples:
     place_setup_uncertainties_ns = make_x3_place_setup_uncertainties_ns(
         place_uncertainty_count
     )
-    script_dir = Path(__file__).parent.resolve()
     project_root = script_dir.parent.parent
 
     # The board's AXI memory map is authoritative for physical DDR capacity.
@@ -3759,8 +3975,6 @@ Examples:
     )
     is_ultrascale = board_config["is_ultrascale"]
     route_sweep_directives = resolve_x3_route_sweep_directives(args.route_directives)
-    if args.cpu_clock_div != 1 and board_name != "x3":
-        parser.error("--cpu-clock-div is only supported for x3")
     functional_policy = resolve_functional_build_policy(
         args.cpu_clock_div,
         clock_freq,
@@ -3787,19 +4001,6 @@ Examples:
             for name in ("FROST_PLACE_CELL_BLOAT", "FROST_PLACE_CELL_BLOAT_CELLS")
         )
     )
-    if args.debug_ila:
-        if board_name != "x3":
-            parser.error("--debug-ila is only supported for x3")
-        if "synth" not in steps_to_run:
-            print(
-                "# Note: --debug-ila takes effect at synthesis; this run starts "
-                f"at '{args.start_at}' and keeps the checkpoint's debug cores"
-            )
-        os.environ["FROST_DEBUG_ILA"] = "1"
-    if board_name == "x3":
-        # The CLI is authoritative even at divider 1; an inherited override
-        # must not silently change synthesis/BD clocks away from the board rate.
-        os.environ["FROST_CPU_CLK_DIV"] = str(functional_policy.cpu_clock_div)
     # The CLI is authoritative for the counters as well: synthesis reads
     # FROST_PERF_COUNTERS, and an inherited value must not change the netlist.
     os.environ["FROST_PERF_COUNTERS"] = "1" if functional_policy.perf_counters else "0"
@@ -3856,7 +4057,7 @@ Examples:
         )
     elif functional_policy.perf_counters:
         print("# Profiling counters included (PERF_COUNTERS generic)")
-    if args.debug_ila:
+    if os.environ["FROST_DEBUG_ILA"] == "1":
         print("# Fetch ILA: FROST_DEBUG_FETCH_ILA mirrors + one ILA on main_clock")
     if vcu118_vector:
         vlen_hint = (
@@ -3930,10 +4131,10 @@ Examples:
     print(f"{'#' * 70}")
 
     build_options = {"build_dir": args.build_dir} if args.build_dir is not None else {}
-    board_build = (
-        args.build_dir if args.build_dir is not None else script_dir / board_name
-    )
-    main_work = board_build / "work"
+    # A usage error must leave the current image alone. Once the build starts,
+    # even a failed software compile must take it out of service.
+    if main_work.is_dir() and args.snapshot_physopt_from is None:
+        retire_image(main_work, board_name)
     if args.snapshot_physopt_from is not None and not snapshot_x3_physopt(
         args.snapshot_physopt_from, board_build
     ):
@@ -3974,24 +4175,15 @@ Examples:
             args.normal_fetch_lines,
         ):
             sys.exit(1)
-        if board_name == "vcu118":
-            try:
-                netlist_cfg = read_vcu118_netlist_config(main_work)
-            except ValueError as error:
-                parser.error(str(error))
-            if netlist_cfg is not None:
-                if (
-                    args.vector is not None
-                    and bool(args.vector) != netlist_cfg["vector"]
-                ):
-                    parser.error(
-                        "--vector setting conflicts with the synthesized VCU118 checkpoint"
-                    )
-                if args.vlen is not None and args.vlen != netlist_cfg["vlen"]:
-                    parser.error(
-                        f"--vlen {args.vlen} conflicts with synthesized VCU118 VLEN "
-                        f"{netlist_cfg['vlen']}"
-                    )
+        ancestor = (
+            "post_place.dcp"
+            if board_name == "x3" and start_idx > STEPS.index("place")
+            else required_checkpoint
+        )
+        try:
+            verify_stage(main_work, board_name, ancestor)
+        except (OSError, ValueError) as error:
+            parser.error(f"Cannot verify checkpoint ancestry: {error}")
 
     final_produced = False
     bitstream_generated = False
@@ -4055,15 +4247,6 @@ Examples:
             print(f"\nError: Step '{step}' failed!")
             sys.exit(1)
 
-        if step == "synth" and board_name == "vcu118":
-            write_vcu118_netlist_config(
-                main_work,
-                vector=vcu118_vector,
-                vlen=vcu118_vlen if vcu118_vector else 0,
-                cpu_clock_hz=clock_freq,
-                misaligned_hw=args.misaligned_hw,
-            )
-
         last_report_prefix = actual_prefix
         if actual_prefix == "final":
             final_produced = True
@@ -4085,14 +4268,13 @@ Examples:
             sys.exit(1)
         bitstream_generated = True
 
-    # Refresh the active board from this invocation's last completed stage;
-    # resumed/partial builds may leave stale later-stage reports in work/.
+    # Only the active reference X3 build may refresh the table.
     from extract_timing_and_util_summary import (
         collect_all_board_utilization,
         update_readme_utilization,
     )
 
-    reference_netlist = board_name != "x3" or is_reference_x3_netlist(main_work)
+    reference_netlist = board_name == "x3" and is_reference_x3_netlist(main_work)
     if functional_policy.update_readme and args.build_dir is None and reference_netlist:
         all_util = collect_all_board_utilization(
             script_dir,
@@ -4129,13 +4311,11 @@ Examples:
                 print(f"  WNS: {timing['wns_ns']:.3f} ns")
                 print(f"  TNS: {timing['tns_ns']:.3f} ns")
                 print(f"  Failing endpoints: {failing}/{total}")
-                print(f"  Timing Met: {'YES!' if timing['wns_ns'] >= 0 else 'No'}")
+                print(f"  Timing Met: {'YES!' if timing_met(timing) else 'No'}")
 
     bitstream = main_work / f"{board_name}_frost.bit"
     if bitstream_generated:
         print(f"\nBitstream: {bitstream}")
-    elif bitstream.exists():
-        print(f"\nBitstream (pre-existing, NOT from this run): {bitstream}")
 
 
 if __name__ == "__main__":
