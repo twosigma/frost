@@ -12,16 +12,18 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check consistency of the frost_memerr driver, its packaging and the hardware.
+"""Check frost_memerr's reporting, packaging and hardware interface.
 
 DKMS and linux/debian_kernel.py build the same module. The driver's register
 offsets and bits are the unit's (hw/rtl/cpu_and_mem/memory_error_unit.sv) and
 the bare-metal header's (sw/lib/include/memory_error.h).
+Replay captures at individual MMIO accesses in the probe and interrupt paths.
 """
 
 import importlib.util
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -221,3 +223,171 @@ def test_scrub_line_size_matches_the_ddr_port() -> None:
     size = re.search(r"parameter int unsigned L2_LINE_BYTES = (\d+),", frost)
     assert size is not None
     assert driver["LINE_BYTES"] == int(size.group(1))
+
+
+@pytest.fixture(scope="module")
+def replay(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., list[str]]:
+    """Compile the real driver paths with the MMIO, kernel log and workqueue fixture."""
+    driver = DRIVER_SOURCE.read_text()
+
+    def section(start: str, end: str) -> str:
+        pos = driver.index(start)
+        return driver[pos : driver.index(end, pos)]
+
+    fixture = Path(__file__).parent / "fixtures" / "memerr_mmio.c.in"
+    program = fixture.read_text().replace(
+        "@REGISTERS_AND_STATE@",
+        section("#define MEMERR_CAPS ", "struct memerr_ram_check"),
+    )
+    program = program.replace(
+        "@QUEUE_AND_REPORTING@",
+        section("static void frost_memerr_queue_scrub", "static int memerr_count_ram")
+        + section(
+            "DEFINE_SHOW_ATTRIBUTE(memerr_selftest);", "static ssize_t memerr_show32"
+        ),
+    )
+    program = program.replace(
+        "@PROBE@",
+        section("static int frost_memerr_probe", "static const struct of_device_id"),
+    )
+    binary = tmp_path_factory.mktemp("memerr") / "driver"
+    subprocess.run(
+        ["cc", "-std=gnu11", "-Wall", "-Werror", "-x", "c", "-", "-o", str(binary)],
+        input=program,
+        text=True,
+        check=True,
+    )
+
+    def run(entry: str, event: str, variant: str = "different") -> list[str]:
+        result = subprocess.run(
+            [str(binary), entry, event, variant],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        return result.stdout.splitlines()
+
+    return run
+
+
+@pytest.mark.parametrize("entry", ["irq", "probe"])
+@pytest.mark.parametrize("address", ["different", "same"])
+@pytest.mark.parametrize(
+    "event", ["before-sample", "before-clear", "on-clear", "after-clear", "log"]
+)
+def test_ce_capture_across_ack(
+    replay: Callable[..., list[str]], entry: str, address: str, event: str
+) -> None:
+    """A pending second capture belongs to the next IRQ, even at the same address."""
+    lines = replay(entry, event, address)
+    a = "0x180000040"
+    b = a if address == "same" else "0x280000080"
+    pending = event in ("on-clear", "after-clear", "log")
+    if event == "before-sample":
+        expected = [b]  # A was overwritten before the first read.
+    elif event == "before-clear" and a == b:
+        expected = [a]  # No change in either the address or the sticky bit.
+    else:
+        expected = [a, b]
+    assert [line.split()[1] for line in lines if line.startswith("queue ")] == expected
+    assert lines.count("schedule") == len(expected)
+    assert [
+        line
+        for line in lines
+        if line.startswith("warn corrected memory error captured")
+    ] == [f"warn corrected memory error captured at {addr}" for addr in expected]
+    assert [line for line in lines if line.startswith("pending")] == [
+        "pending 17" if pending else "pending 0",
+        "pending 0",
+        "pending 0",
+        "pending 0",
+    ]
+    if pending:
+        assert lines[: lines.index("pending 17")].count("schedule") == 1
+    deltas = [
+        int(line.split()[1]) for line in lines if " corrected memory errors" in line
+    ]
+    assert deltas == ([1, 1] if event == "log" else [2])
+
+
+def test_continuous_captures_leave_an_interrupt_pending(
+    replay: Callable[..., list[str]],
+) -> None:
+    """One acknowledgement per entry bounds work under continuous captures."""
+    lines = replay("probe", "continuous")
+    assert lines.count("pending 17") == 4
+    assert [line for line in lines if line.startswith("queue")] == [
+        f"queue {0x180000040 + 64 * i:#x}" for i in range(4)
+    ]
+
+
+def test_muted_warning_still_queues_a_scrub(replay: Callable[..., list[str]]) -> None:
+    """A rate-limited message must not suppress the scrub."""
+    lines = replay("irq", "muted")
+    assert lines[:3] == ["queue 0x180000040", "schedule", "pending 0"]
+
+
+def test_ue_capture_and_unsampled_status(replay: Callable[..., list[str]]) -> None:
+    """Keep the original UE address and leave a newly asserted kind alone."""
+    lines = replay("irq", "ue")
+    assert [line.split()[-1] for line in lines if "captured at" in line] == [
+        "0x180000040",
+        "0x280000080",
+    ]
+    assert "pending 34" in lines and "schedule" not in lines
+    lines = replay("irq", "new-kind")
+    assert "pending 2" in lines
+    assert any("address not captured" in line for line in lines)
+
+
+@pytest.mark.parametrize("entry", ["irq", "probe"])
+def test_axi_id_is_independent_of_count_samples(
+    replay: Callable[..., list[str]], entry: str
+) -> None:
+    """A write with a different ID arrives after both count reads."""
+    lines = replay(entry, "axi")
+    assert "pending 8" in lines
+    first = lines.index("pending 8")
+    assert [line for line in lines[:first] if "error responses" in line] == [
+        "err 1 DDR read error responses (1 so far)"
+    ]
+    assert [line for line in lines[first:] if "error responses" in line] == [
+        "err 1 DDR write error responses (1 so far)"
+    ]
+    assert (
+        "err latest AXI error (independent sample): write, response 3, id 19"
+        in lines[:first]
+    )
+    assert lines[-1] == "pending 0"
+
+
+def test_probe_keeps_counts_without_stale_addresses(
+    replay: Callable[..., list[str]],
+) -> None:
+    """Reload sees counters that survived earlier clears, without replaying addresses."""
+    lines = replay("probe", "history")
+    assert "warn 7 corrected memory errors (7 so far)" in lines
+    assert "err 3 DDR read error responses (3 so far)" in lines
+    assert lines.count("pending 0") == 4 and "schedule" not in lines
+
+
+@pytest.mark.parametrize("bit", range(4), ids=["ce", "ue", "read", "write"])
+def test_saturated_counts_still_report_sticky_errors(
+    replay: Callable[..., list[str]], bit: int
+) -> None:
+    """Check the last visible increase and another event after saturation."""
+    lines = replay("probe", "saturate", str(bit))
+    assert lines.count("pending 0") == 4
+    startup, limit, repeat, quiet, _ = "\n".join(lines).split("pending 0")
+    kinds = ("corrected memory", "uncorrectable memory", "DDR read", "DDR write")
+    for index, label in enumerate(kinds):
+        assert label in startup
+        [last_delta] = [line for line in limit.splitlines() if label in line]
+        assert "saturated" in last_delta
+        if index != 1:  # UE reports its total, the other kinds also report deltas.
+            assert "at least 1 " in last_delta
+        assert (label in repeat) == (index == bit)
+    assert "saturated" in repeat and "unlimited" not in repeat
+    assert "0 DDR" not in repeat and "0 corrected" not in repeat
+    assert not quiet.strip()
