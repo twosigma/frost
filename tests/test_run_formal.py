@@ -767,7 +767,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "bmc"): 1800,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
-    ("load_queue", "bmc_no_prepare_busy"): 2520,
+    ("load_queue", "bmc_no_prepare_busy_amo"): 1200,
+    ("load_queue", "bmc_no_prepare_busy_queue"): 2400,
     ("load_queue", "cover_no_prepare_busy"): 1320,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
@@ -3039,7 +3040,8 @@ FORMAL_TARGETS = [
             "prove_cached_slots",
             "prove_port1_amo",
             "cover_port1_amo",
-            "bmc_no_prepare_busy",
+            "bmc_no_prepare_busy_amo",
+            "bmc_no_prepare_busy_queue",
             "cover_no_prepare_busy",
             "cover_no_prepare_busy_depth14",
             "bmc_probe_launch",
@@ -6564,8 +6566,12 @@ SBY_TASKS = [
     ("ring_cover_reg", "Vector FP full destination ring with registered VRF read data"),
     ("prove_depth2", "Unbounded proof of the two-entry decoded bundle queue"),
     (
-        "bmc_no_prepare_busy",
-        "Load queue component with busy-port preparation disabled",
+        "bmc_no_prepare_busy_amo",
+        "Load-queue AMO assertions with busy-port preparation disabled",
+    ),
+    (
+        "bmc_no_prepare_busy_queue",
+        "Other load-queue assertions with busy-port preparation disabled",
     ),
     ("cover_no_prepare_busy", "Load queue reachability without busy-port preparation"),
     (
@@ -9171,7 +9177,12 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     root = Path(__file__).resolve().parents[1]
     registered = [name for name, _ in SBY_TASKS]
     required = {
-        "load_queue": ["bmc_core_config_amo", "bmc_core_config_queue"],
+        "load_queue": [
+            "bmc_core_config_amo",
+            "bmc_core_config_queue",
+            "bmc_no_prepare_busy_amo",
+            "bmc_no_prepare_busy_queue",
+        ],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],

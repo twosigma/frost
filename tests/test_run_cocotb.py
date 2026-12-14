@@ -46,7 +46,6 @@ from collections.abc import Iterable, Iterator, Mapping
 from xml.etree import ElementTree
 
 import pytest
-import cocotb
 
 from coverage_report import record_run
 from irq_latency_limits import stream_limit as irq_stream_limit
@@ -1909,7 +1908,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"Translated strided, indexed and segment runs reusing page translations at "
                 f"VLEN {vlen}: page patterns, a 2 MiB leaf, an invalid-to-valid PTE retry, a "
                 "lost write permission, NC fallback and the canonical boundary, then timing"
-                + ("" if vlen == 256 else "; CLI-only")
+                + (" and Sv39 S-mode address edges" if vlen == 256 else "; CLI-only")
             ),
             verilator_extra_args=("--assert", "-GVECTOR=1", f"-GVLEN={vlen}"),
             rerun_after_reset=False,
@@ -1943,7 +1942,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Unit-stride, whole-register and mask vector loads and stores at VLEN 256: "
-            "geometry, masking, ordering, Zicbom/Zicboz, Sv39 and timer interrupts"
+            "geometry, masking, ordering, Zicbom/Zicboz, Sv39, timer interrupts and Bare address edges"
         ),
         verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
     ),
@@ -2757,7 +2756,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), and reset"
+            "misaligned accesses and U pointer masking), absent trigger CSRs, and reset"
         ),
     ),
     "debug_fence_test": CocotbRunConfig(
@@ -3089,7 +3088,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Supervisor-mode traps, returns, delegation, CSR permissions, "
-            "and fence.i in S and U"
+            "absent trigger CSRs in M, S and U, and fence.i in S and U"
         ),
     ),
     "csr_rmw_test": CocotbRunConfig(
@@ -3362,7 +3361,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="opensbi_smoke",
         nic_mac_clocks=False,
         rerun_after_reset=False,
-        description="S-mode SBI cold reboot through syscon and the boot entry",
+        description="S-mode SBI cold reboot through syscon to the boot shim reload guard",
         extra_env=(
             ("OPENSBI_SMOKE_PAYLOAD_SRC", "reset.c"),
             ("OPENSBI_SMOKE_PACKER", "reset_pack_image.py"),
@@ -3377,7 +3376,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         rerun_after_reset=False,
         description=(
-            "S-mode SBI warm reboot through syscon and the boot entry; OpenSBI "
+            "S-mode SBI warm reboot through syscon to the boot shim reload guard. OpenSBI "
             "routes cold and warm reboot to the same SYSRESET register here, so "
             "this differs from opensbi_reset_cold only in the SBI reset type"
         ),
@@ -8471,6 +8470,34 @@ def program_memory_filenames() -> tuple[str, ...]:
     return PROGRAM_MEMORY_FILENAMES
 
 
+class SelectionError(ValueError):
+    """A requested cocotb selection conflicts with a registry requirement."""
+
+
+def check_registry_selection(
+    extra_env: tuple[tuple[str, str], ...],
+    *,
+    seed_sweep: bool = False,
+    testcase: str | None = None,
+) -> None:
+    """Reject conflicting selections before applying any registry overrides."""
+    for key, pinned in extra_env:
+        if key == "COCOTB_RANDOM_SEED":
+            if seed_sweep:
+                raise SelectionError(
+                    f"--seed-sweep is unavailable with fixed {key}={pinned}"
+                )
+            requested = os.environ.get(key)
+        elif key == "COCOTB_TEST_FILTER":
+            requested = f"{testcase}$" if testcase else os.environ.get(key)
+        else:
+            continue
+        if requested is not None and requested != pinned:
+            raise SelectionError(
+                f"requested {key}={requested!r} conflicts with registry value {pinned!r}"
+            )
+
+
 def run_in_process_group(
     command: list[str], *, env: Mapping[str, str], timeout: float
 ) -> subprocess.CompletedProcess[str]:
@@ -8553,6 +8580,7 @@ class CocotbRunner:
         self.app_name = app_name
         self.verilator_extra_args = verilator_extra_args
         # Apply overrides to both the app build and simulation.
+        check_registry_selection(extra_env)
         self.extra_env = extra_env
         # Restore overrides after each run so they cannot leak between tests.
         self._environment_before_overrides = {
@@ -8688,8 +8716,32 @@ class CocotbRunner:
         apps_dir = self.repository_root_directory / "sw" / "apps"
         sys.path.insert(0, str(apps_dir))
         previous_cflags = os.environ.get("EXTRA_CFLAGS")
+        memory_keys = {
+            "DDR_MODEL_BYTES": "DDR_MODEL_BYTES",
+            "MEM_SIZE_BYTES": "SIM_MEM_SIZE_BYTES",
+            "ENABLE_CACHED_TIER": "ENABLE_CACHED_TIER",
+        }
         try:
             from compile_app import compile_app
+
+            # Registry and user -G arguments override Makefile defaults and
+            # environment variables. Link against the same backing as the RTL.
+            memory = {}
+            sparse = False
+            capacity_bits = 30
+            for argument in self._verilator_extra_args_string().split():
+                name, _, value = argument.removeprefix("-G").partition("=")
+                if argument.startswith("-G") and name in memory_keys:
+                    memory[memory_keys[name]] = self._uint32_parameter(value)
+                if name in ("-DFROST_WIDE_DDR_TEST", "+define+FROST_WIDE_DDR_TEST"):
+                    sparse = True
+                if name in (
+                    "-DFROST_DDR_CAPACITY_LOG2_BYTES",
+                    "+define+FROST_DDR_CAPACITY_LOG2_BYTES",
+                ):
+                    capacity_bits = self._uint32_parameter(value)
+            if sparse:
+                memory["sparse_capacity_bits"] = capacity_bits
 
             if self.app_name in {"vec_smoke", "vec_state_test"}:
                 os.environ["EXTRA_CFLAGS"] = (
@@ -8734,6 +8786,7 @@ class CocotbRunner:
                 verbose=True,
                 mem_config=self.mem_config,
                 clean_first=True,
+                simulation_memory=memory,
             )
         finally:
             if previous_cflags is None:
@@ -9117,6 +9170,13 @@ class CocotbRunner:
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
+    @staticmethod
+    def _cocotb_libs_dir() -> str:
+        """Load the native cocotb module only when checking a simulation build."""
+        import cocotb
+
+        return str((Path(cocotb.__file__).resolve().parent / "libs").resolve())
+
     def _verilator_needs_rebuild(self, sim_build_dir: Path) -> bool:
         """Return True if the existing Verilator build cannot be reused.
 
@@ -9127,9 +9187,7 @@ class CocotbRunner:
         toplevel_marker = sim_build_dir / ".last_toplevel"
         cocotb_libs_marker = sim_build_dir / ".last_cocotb_libs"
         verilator_extra_args_marker = sim_build_dir / ".last_verilator_extra_args"
-        cocotb_libs_dir = str(
-            (Path(cocotb.__file__).resolve().parent / "libs").resolve()
-        )
+        cocotb_libs_dir = self._cocotb_libs_dir()
 
         # Even a failed verilation can emit Vtop.mk and C++ for the old top.
         # Make would reuse those files for the next test unless we clean them.
@@ -9159,9 +9217,7 @@ class CocotbRunner:
         cocotb_libs_marker = sim_build_dir / ".last_cocotb_libs"
         verilator_extra_args_marker = sim_build_dir / ".last_verilator_extra_args"
         toplevel_marker.write_text(self.hdl_toplevel_module)
-        cocotb_libs_marker.write_text(
-            str((Path(cocotb.__file__).resolve().parent / "libs").resolve())
-        )
+        cocotb_libs_marker.write_text(self._cocotb_libs_dir())
         verilator_extra_args_marker.write_text(self._verilator_build_signature())
         from random_start_sweep import check_built_model, startup_sweep_enabled
 
@@ -9377,6 +9433,8 @@ def test_mret_programs_reject_false_pass(
     import importlib
     from unittest.mock import MagicMock
 
+    import cocotb
+
     monkeypatch.syspath_prepend(str(REPOSITORY_ROOT / "verif"))
     config = TEST_REGISTRY[key]
     bench = importlib.import_module(config.python_test_module)
@@ -9531,7 +9589,10 @@ def run_seed_sweep(
             the CPU count.
     """
     if num_seeds < 1:
-        raise ValueError("seed sweep requires a positive count")
+        raise SelectionError("--seed-sweep requires a positive integer")
+    check_registry_selection(
+        TEST_REGISTRY[test_name].extra_env, seed_sweep=True, testcase=testcase
+    )
     seeds = random.sample(range(2**31), num_seeds)
 
     print(f"\n{'=' * 60}")
@@ -9669,7 +9730,8 @@ Examples:
   %(prog)s isa_test                 # Run ISA checks
   %(prog)s --list-tests             # List available tests and exit
 
-Seed sweeps run simulations in parallel and report each seed's status.
+A registry entry can fix the test filter or random seed. Conflicting
+selections are errors. Fixed-seed entries do not support seed sweeps.
 
 Available tests:
 """
@@ -9726,33 +9788,32 @@ Available tests:
     if args.test is None:
         parser.error("the following arguments are required: test")
 
-    if args.seed_sweep is not None:
-        if args.seed_sweep < 1:
-            print("Error: --seed-sweep requires a positive integer")
-            sys.exit(1)
-        if args.random_seed is not None:
-            print("Error: --seed-sweep and --random-seed are mutually exclusive")
-            sys.exit(1)
-        results = run_seed_sweep(
-            test_name=args.test,
-            num_seeds=args.seed_sweep,
-            testcase=args.testcase,
-            max_workers=args.max_workers,
-        )
-
-        if results["failed"] > 0:
-            sys.exit(1)
-        sys.exit(0)
-
-    os.environ["SIM"] = "verilator"
+    if args.seed_sweep is not None and args.seed_sweep < 1:
+        parser.error("--seed-sweep requires a positive integer")
+    if args.seed_sweep is not None and args.random_seed is not None:
+        parser.error("--seed-sweep and --random-seed are mutually exclusive")
+    if args.testcase == "" or args.random_seed == "":
+        parser.error("--testcase and --random-seed require nonempty values")
     if args.testcase:
-        # COCOTB_TEST_FILTER is a regex. Anchor only at the end: cocotb may
-        # prefix the name with the module path.
+        # Anchor only at the end because cocotb may prefix the module path.
         os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
     if args.random_seed:
         os.environ["COCOTB_RANDOM_SEED"] = args.random_seed
 
-    runner = CocotbRunner.for_test(args.test)
+    try:
+        if args.seed_sweep is not None:
+            results = run_seed_sweep(
+                test_name=args.test,
+                num_seeds=args.seed_sweep,
+                testcase=args.testcase,
+                max_workers=args.max_workers,
+            )
+            sys.exit(1 if results["failed"] else 0)
+
+        os.environ["SIM"] = "verilator"
+        runner = CocotbRunner.for_test(args.test)
+    except SelectionError as error:
+        parser.error(f"{args.test}: {error}")
 
     result = runner.run_simulation(check=False, capture_output=False)
 

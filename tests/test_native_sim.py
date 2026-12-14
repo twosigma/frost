@@ -2821,7 +2821,11 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
     native_cmds = "\n".join(
         str(step.get("run", "")) for step in native_job.get("steps", [])
     )
-    assert "sw/apps/coremark/coremark" in native_cmds
+    assert any(
+        step.get("uses") == "./.github/actions/submodules"
+        and step["with"]["paths"] == "sw/apps/coremark/coremark"
+        for step in native_job["steps"]
+    )
     assert "python3 tests/test_native_sim.py --ci" in native_cmds
 
     assert "test-demo-image" in jobs
@@ -2832,7 +2836,11 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
     demo_cmds = "\n".join(
         str(step.get("run", "")) for step in demo_job.get("steps", [])
     )
-    assert "sw/apps/coremark/coremark" in demo_cmds
+    assert any(
+        step.get("uses") == "./.github/actions/submodules"
+        and step["with"]["paths"] == "sw/apps/coremark/coremark"
+        for step in demo_job["steps"]
+    )
     assert "zstd -dc /tmp/frost-dev.tar.zst | docker load" in demo_cmds
     assert "docker tag frost-dev:latest frost:latest" in demo_cmds
     assert "docker build -f demo/Dockerfile -t frost-demo:local ." in demo_cmds
