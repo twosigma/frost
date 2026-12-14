@@ -259,9 +259,10 @@ runner compiles first. A failing RTL assertion fails the simulation.
 | `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under primary BTB, backing BTB, ITTAGE and TAGE hits. |
 | `fefuzz_1`, `fefuzz_4`, `fefuzz_7`, `fefuzz_11`, `fefuzz_13`, `fefuzz_19`, `fefuzz_22`, `fefuzz_23` | Front-end fuzzer, one generated program per seed: conditional branches, direct and indirect calls, jump tables, returns and loops in mixed encodings and alignments. The UART seed and signature must match the requested program. Each boot requires at least one accepted indirect-target hit, one fetch redirect each from direction slot 1, direction slot 2, backing BTB and indirect prediction, and one early recovery inside the generated code. Reset separates the two BRAM counts. The generator does not exercise traps, interrupts or FENCE.I, or compare restored direction history or return-stack contents. |
 
-`wfi_seed_recovery` disables branch prediction, holds the JAL's
-allocation-time recovery request (`jal_launch`) low so the jump recovers at
-commit, and holds retirement at an older WFI. The bench raises the external interrupt once the direct JAL and its
+`wfi_seed_recovery` disables fast-BTB steering and masks backing-BTB and ITTAGE
+hits in PD. It holds the JAL's allocation-time recovery request (`jal_launch`)
+low so the jump recovers at commit, and holds retirement at an older WFI.
+The bench raises the external interrupt once the direct JAL and its
 fall-through WFI are both in the ROB. Each run must see the younger WFI at
 the valid head during commit recovery and see it flushed. The interrupt
 resume PC must hold the linked JAL target until that target retires. Each
@@ -2462,12 +2463,13 @@ instruction sequences to the Sail RISC-V model and to the simulated SoC over
 RVFI-DII and compares each retired instruction's destination register, store,
 next PC, trap, and privilege mode. The `rvfi_dii` entry of the test registry
 builds the SoC with the simulation-only injection harness, and the image
-provides Sail and the engine. DII disables branch prediction and the cached
-instruction provider; these comparisons check retirement and recovery rather
-than instruction-cache coverage. The separate `rvfi_memory` cocotb entry runs
-`hello_world` from real DDR in the same fixture, with prediction enabled. It
-requires the selected 64-line direct provider, nonzero cached fills and hits,
-and reports provider and L1I geometry.
+provides Sail and the engine. DII disables fast-BTB steering, masks
+backing-BTB and ITTAGE hits in PD, and omits the cached instruction
+provider. Bimodal and tagged direction predictions can still redirect through
+PD. These comparisons check retirement and recovery. The separate
+`rvfi_memory` cocotb entry runs `hello_world` from real DDR in the same fixture
+with prediction enabled. It requires the selected 64-line direct provider
+and nonzero cached fills and hits, and reports provider and L1I geometry.
 `rvfi_memory_l1i32` repeats that check with a 32 KiB L1I. Both smoke
 configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
 They force full VPI visibility to inspect fixture geometry and fetch activity.

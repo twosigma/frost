@@ -232,10 +232,11 @@ layout changes on the clock edge where the fetch PC loads a redirect from
 | Early misprediction recovery | the redirect target | one past the branch: retired count plus the branch's distance from the ROB head |
 | PD redirect | the redirect target | one past the PD branch, found by its PC in the current layout |
 
-Branch prediction is off in this build, so fetch stays on the sequential
-path between redirects and every instruction in the front end belongs to the
-current layout. A window is computed from the layout current when it is
-presented, so a window presented after a redirect belongs to the new path.
+This build disables fast-BTB steering and masks backing-BTB and ITTAGE hits
+in PD. Bimodal and tagged direction predictions can still redirect through
+PD and update the layout. Fetch follows the layout between redirects. A
+window is computed from the layout current when it is presented, so a window
+presented after a redirect belongs to the new path.
 
 Each requested retirement, xRET, or exception produces one record: PC, next
 PC, trap, privilege, the integer destination and its value (FP destinations are not
