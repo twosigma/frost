@@ -18,9 +18,10 @@ Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
 writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
 iteration in simulation and also requires its own validation and reference CRCs.
-The optional RVA23 counter and trap program ends with <<SIGNATURE>> and
-requires a complete BRAM record matching the host's expected observations.
 Each program runs twice by default, with reset between runs.
+
+FROST_RVA23_COUNTER_TRAPS=1 selects the DDR companion for rva23_priv_test.
+On <<SIGNATURE>> the host checks the complete BRAM record before passing.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
 to check the TX FIFO crossing and transmitter. Registry entries can lower
@@ -82,9 +83,9 @@ COMMIT_MISPREDICTION_PATH = (
 )
 
 # Success/failure markers that programs print
+COUNTER_TRAPS_MARKER = "<<SIGNATURE>>"
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
-COUNTER_TRAPS_MARKER = "<<SIGNATURE>>"
 # Programs that end in a fatal writeback stop, and the line whose one failed
 # writeback must stop the CPU.
 FATAL_WRITEBACK_LINES = {"memerr_test": 0x82000000, "ecc_scrub_test": 0x80000000}
@@ -5634,18 +5635,6 @@ async def run_until_complete(
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
-                if success_marker == COUNTER_TRAPS_MARKER:
-                    from cocotb_tests.counter_traps import verify
-
-                    counts = verify(
-                        lambda symbol: _load_symbol_address(symbol, app_name),
-                        lambda address, count: read_low_bram_words(dut, address, count),
-                    )
-                    cocotb.log.info(
-                        "Checked %d counter and trap bodies %s",
-                        counts.total(),
-                        dict(counts),
-                    )
                 if app_name == "coremark":
                     try:
                         parse_coremark_simulation_reports(
@@ -5658,6 +5647,18 @@ async def run_until_complete(
                 if app_name == "opensbi_smoke":
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
+                    )
+                if success_marker == COUNTER_TRAPS_MARKER:
+                    from cocotb_tests.counter_traps import verify
+
+                    counts = verify(
+                        lambda symbol: _load_symbol_address(symbol, app_name),
+                        lambda address, count: read_low_bram_words(dut, address, count),
+                    )
+                    cocotb.log.info(
+                        "Checked %d counter and trap bodies %s",
+                        counts.total(),
+                        dict(counts),
                     )
                 cocotb.log.info(
                     f"Run {run_number} PASSED: Program printed success marker"

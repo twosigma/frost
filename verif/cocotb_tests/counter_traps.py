@@ -115,7 +115,7 @@ def _interrupt(
     elif number == 5:
         obs.update(time=None, stimecmp=deadline, stimecmp_after=MAX)
     obs.update(sip_after=pending & ~(1 << number), scountovf_after=scountovf)
-    return {f"irq{number}.{key}": value for key, value in obs.items()}
+    return {f"irq{number}_{key}": value for key, value in obs.items()}
 
 
 def _events(pc: dict[str, int]) -> Iterator[Body]:
@@ -173,10 +173,10 @@ def _events(pc: dict[str, int]) -> Iterator[Body]:
         yield Body("Sscofpmf", prefix + " wrap", counted(mode) | state(0, True, True))
         yield Body("Sscofpmf", prefix + " S clear", delivery(True))
         obs = counted(mode) | state(0, True, False)
-        obs.update({"rearm." + k: v for k, v in state(0, False, False).items()})
+        obs.update({"rearm_" + k: v for k, v in state(0, False, False).items()})
         yield Body("Sscofpmf", prefix + " sticky OF", obs)
         obs = counted(mode) | state(0, True, True)
-        obs.update({"clear_of." + k: v for k, v in state(0, False, True).items()})
+        obs.update({"clear_of_" + k: v for k, v in state(0, False, True).items()})
         yield Body("Sscofpmf", prefix + " rearmed wrap", obs)
         yield Body("Sscofpmf", prefix + " pending without OF", delivery(False))
 
@@ -372,13 +372,13 @@ def compare(rows: list[Body], signature: list[int]) -> Counter[str]:
                 assert actual["before"] < actual["a0"] < actual["after"], (
                     f"{label} time outside bracket"
                 )
-            if "irq5.time" in actual:
-                deadline = actual["irq5.stimecmp"]
-                if row.fields["irq5.stimecmp"] is None:
+            if "irq5_time" in actual:
+                deadline = actual["irq5_stimecmp"]
+                if row.fields["irq5_stimecmp"] is None:
                     assert deadline == actual["before"] + 5000, (
                         f"{label} wrong deadline"
                     )
-                taken = actual["irq5.time"]
+                taken = actual["irq5_time"]
                 assert actual["before"] < taken < actual["after"], (
                     f"{label} timer sample outside bracket"
                 )
