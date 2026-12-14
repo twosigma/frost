@@ -23,9 +23,8 @@ import subprocess
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-# The fast CI job checks out no submodules (FROST_SKIP_SUBMODULE_INIT=1), so the
-# CoreMark-PRO workload sources are absent there. Skip that case instead of
-# failing; a checkout with submodules still exercises it.
+# Fast Python allows an unfetched checkout. The dependencies job fetches
+# CoreMark-PRO and requires the profile-switch node to pass.
 CMP_WORKLOAD = ROOT / "sw/apps/coremark_pro/coremark-pro/workloads/core/core.c"
 
 

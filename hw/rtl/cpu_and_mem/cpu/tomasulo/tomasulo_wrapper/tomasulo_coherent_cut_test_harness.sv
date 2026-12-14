@@ -410,6 +410,25 @@ module tomasulo_coherent_cut_test_harness #(
   // The single-pulse profiling events for the HPM counters (wrapper .*); the
   // harness leaves them unread.
   logic [63:0] o_perf_event_pulse_q;
+  // The station copies of the repair requests and the recovery hold
+  // (wrapper .*) equal the generic inputs, as dispatch drives them.
+  logic [riscv_pkg::RepairCopies-1:0][5:0] i_station_bypass_valid;
+  logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+      i_station_bypass_tag;
+  logic [3:0] i_station_backend_recovery_hold;
+  assign i_station_bypass_valid = {riscv_pkg::RepairCopies{{
+    i_bypass_valid_6,
+    i_bypass_valid_5,
+    i_bypass_valid_4,
+    i_bypass_valid_3,
+    i_bypass_valid_2,
+    i_bypass_valid_1
+  }}};
+  assign i_station_bypass_tag = {riscv_pkg::RepairCopies{{
+    i_bypass_tag_6, i_bypass_tag_5, i_bypass_tag_4, i_bypass_tag_3, i_bypass_tag_2, i_bypass_tag_1
+  }}};
+  assign i_station_backend_recovery_hold = {4{i_backend_recovery_hold}};
+
   tomasulo_wrapper #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
       .SPLIT_RS_DISPATCH(SPLIT_RS_DISPATCH),

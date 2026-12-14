@@ -15,6 +15,7 @@
 """Select, run and report the generated vector shards in CI."""
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -242,6 +243,21 @@ def save_failure(work: Path, output: Path, name: str, row: dict) -> str:
     return "No verified pass." if row else "No result recorded."
 
 
+def rotation_names(vlen: int, part: str) -> list[str]:
+    """Compute the requested slice independently of the generated Makefrag."""
+    from test_riscv_vector_tests import select_shard
+
+    with (ROOT / CYCLE_PROFILE).open() as stream:
+        weights = {
+            row["name"]: int(row["source_weight"])
+            for row in csv.DictReader(stream)
+            if int(row["vlen"]) == vlen and row["form_weight"]
+        }
+    if len(weights) != FORMS_PER_WIDTH:
+        raise ValueError(f"Incomplete rotation inventory at VLEN {vlen}")
+    return select_shard(weights, int(part) + 1, SLICES)
+
+
 def run_shard(
     vlen: int, mode: str, part: str, output: Path, prebuilt: Path | None
 ) -> int:
@@ -332,6 +348,8 @@ def run_shard(
         except (OSError, ValueError) as exc:
             read_error = f"Could not read the results: {exc}"
         ran, failed, errors = check_rows(names, rows, vlen)
+        if mode == "slice" and sorted(names) != rotation_names(vlen, part):
+            errors.append(f"Executed selection differs from rotation slice {part}")
         if read_error:
             errors.append(read_error)
         expected = PROGRAMS_PER_WIDTH if mode == "complete" else FORMS_PER_WIDTH
@@ -361,8 +379,10 @@ def run_shard(
         return int(bool(status or errors or failed))
 
 
-def collect(artifacts: Path, output: Path, shard_status: str = "success") -> int:
-    """Verify all complete-campaign shards and keep the merged evidence."""
+def collect(
+    artifacts: Path, output: Path, shard_status: str = "success", *, forms: bool = False
+) -> int:
+    """Verify each width's full union and keep the merged evidence."""
     from rvv_simulator import VectorSimulator, file_sha256, native_source_identity
     from test_riscv_vector_tests import DEFAULT_DDR_BYTES, SUITE_DIR, merge_results
 
@@ -370,9 +390,12 @@ def collect(artifacts: Path, output: Path, shard_status: str = "success") -> int
     for name in ("evidence.json", "summary.md"):
         (output / name).unlink(missing_ok=True)
     widths: list[dict[str, Any]] = []
-    lines = ["### Complete generated vector campaign", ""]
+    title = "One program per form" if forms else "Complete generated vector campaign"
+    lines = [f"### {title}", ""]
     sources = native_source_identity(os.environ.copy())
-    for vlen, plan in COMPLETE_PLANS.items():
+    plans = FORM_PLANS if forms else COMPLETE_PLANS
+    expected = FORMS_PER_WIDTH if forms else PROGRAMS_PER_WIDTH
+    for vlen, plan in plans.items():
         merged = output / f"v{vlen}.jsonl"
         merged.unlink(missing_ok=True)
         item: dict[str, Any] = {"vlen": vlen, "passed": False}
@@ -419,7 +442,7 @@ def collect(artifacts: Path, output: Path, shard_status: str = "success") -> int
                 errors=errors,
                 results_sha256=hashlib.sha256(merged.read_bytes()).hexdigest(),
             )
-            if status or failed or errors or len(rows) != PROGRAMS_PER_WIDTH:
+            if status or failed or errors or len(rows) != expected:
                 raise ValueError(
                     f"{len(rows)} results, {ran} ran, {len(failed)} failed"
                 )
@@ -477,6 +500,7 @@ def main() -> int:
     merge.add_argument("artifacts", type=Path)
     merge.add_argument("output", type=Path)
     merge.add_argument("--shard-status", default="success")
+    merge.add_argument("--forms", action="store_true")
     args = parser.parse_args()
     try:
         if args.command == "matrix":
@@ -486,7 +510,9 @@ def main() -> int:
             print(json.dumps({"include": rows}, separators=(",", ":")))
             return 0
         if args.command == "collect":
-            return collect(args.artifacts, args.output, args.shard_status)
+            return collect(
+                args.artifacts, args.output, args.shard_status, forms=args.forms
+            )
         return run_shard(
             args.vlen, args.mode, args.part, args.output, args.prebuilt_sim
         )
