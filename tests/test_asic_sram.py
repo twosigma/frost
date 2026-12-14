@@ -63,7 +63,7 @@ def test_macro_names_and_ports() -> None:
     assert openram.Macro("2rw", 512, 20, None).name == "sram_2rw_512x20"
     assert openram.Macro("2rw", 512, 20, None).port_counts == (2, 0, 0)
     with pytest.raises(ValueError, match="unknown port"):
-        openram.Macro("3rw", 512, 20, None).port_counts  # noqa: B018
+        openram.Macro("3rw", 512, 20, None).port_counts
     assert len({macro.name for macro in openram.MACROS}) == len(openram.MACROS)
 
 

@@ -31,6 +31,23 @@ from encoders.instruction_encode import enc_b, enc_i, enc_i_load, enc_j, enc_lui
 CPU_PERIOD_PS = int(os.environ.get("FROST_CPU_PERIOD_PS", "0"))
 
 
+def _check_reset_leaves(dut: Any) -> None:
+    """All CPU leaf banks must agree with the SoC's CPU reset."""
+    cpu = dut.cpu
+    reset = int(dut.soc.o_cpu_rst.value)
+    for module in (
+        cpu,
+        cpu.hart,
+        cpu.hart.cpu_inst,
+        cpu.cluster_memory,
+        cpu.cluster_memory.gen_coherent_tier.home,
+    ):
+        leaves = module.rst_leaf
+        assert int(leaves.value) == ((1 << len(leaves)) - 1 if reset else 0), leaves
+    if CPU_PERIOD_PS:
+        assert int(dut.soc.gen_cached_tier.dma_bridge.i_rst.value) == reset
+
+
 def _dma_copy_program() -> list[int]:
     # Program one coherent DMA beat through the hart's MMIO port. Wait for
     # DONE before the hart loads the destination and sends its byte to UART.
@@ -215,12 +232,15 @@ async def independent_ddr_pulse(dut: Any, write: bool) -> None:
     await Timer(1, unit="ps")
     assert int(soc.soc_axi_rst.value) and int(dut.cpu.i_axi_rst.value)
     assert int(ingress.i_rst.value) and int(bridge.i_rst.value)
+    _check_reset_leaves(dut)
     assert not int(soc.rst_core.value)
     dut.i_ddr_axi_rst.value = 0
 
     async def reset_samples(clock: Any, reset: Any, cpu_side: bool) -> int:
         for edge in range(32):
             await RisingEdge(clock)
+            if cpu_side:
+                _check_reset_leaves(dut)
             if not int(reset.value):
                 return edge
             await Timer(1, unit="ps")
@@ -269,6 +289,7 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
     if CPU_PERIOD_PS:
         await Timer(1, unit="ps")
         assert int(ingress.i_rst.value) and int(bridge.i_rst.value)
+        _check_reset_leaves(dut)
         assert not int(dut.cpu.i_axi_rst.value)
         if pulse_ps > 1:
             await Timer(pulse_ps - 1, unit="ps")
@@ -276,6 +297,7 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
         reset_edges = 0
         for _ in range(32):
             await RisingEdge(core_clk)
+            _check_reset_leaves(dut)
             assert int(ingress.i_rst.value) == int(bridge.i_rst.value)
             assert not int(dut.cpu.i_axi_rst.value)
             if not int(ingress.i_rst.value):
@@ -297,6 +319,7 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
         for edge in range(3):
             await RisingEdge(core_clk)
             await Timer(1, unit="ps")
+            _check_reset_leaves(dut)
             samples.append(
                 (
                     int(bridge.i_rst.value),
