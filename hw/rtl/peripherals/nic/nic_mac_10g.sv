@@ -204,9 +204,7 @@ module nic_mac_10g #(
     assign rx_raw_data  = i_rx_raw_data;
     assign rx_raw_valid = i_rx_raw_valid;
     assign rx_signal_ok = i_rx_signal_ok;
-    /* verilator lint_off UNUSEDSIGNAL */
     logic mac_loopback_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     assign mac_loopback_unused = i_mac_loopback;
   end
 
@@ -254,8 +252,7 @@ module nic_mac_10g #(
       .o_tx_bad_block   (tx_bad_block),
       .o_rx_bad_block   (rx_bad_block)
   );
-  /* verilator lint_off UNUSEDSIGNAL */  // the RX MAC publishes complete frames only: tuser is 0
+  // The RX MAC publishes only complete frames and drives TUSER low.
   logic m_user_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign m_user_unused = m_user;
 endmodule : nic_mac_10g
