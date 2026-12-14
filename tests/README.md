@@ -743,12 +743,13 @@ once and the call must retire.
 [fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
 of `cpu_top` with Normal read caching enabled. They return a second-page
 fetch error before the first page completes and compare a short MRET window
-with a full window after a mispredicted branch. After the short window the
-provider currently retries and the hart retires the split instruction
-(expected failure). With an invalid second page, `split_fetch_interrupt`
-raises MTIP while an older store drains. Both low halfwords should allow
-the timer first. Only `0x202f` currently raises the AMO shield and lets the
-page fault go first (expected failure).
+with a full window after a mispredicted branch. Both paths must save an
+instruction access fault with the split PC in `mepc` and the second parcel
+address in `mtval` before any retry. The short window checks that the
+provider retains the error while the next translation is pending. With an
+invalid second page, `split_fetch_interrupt` raises MTIP while an older store
+drains. For both `0x0013` and `0x202f`, the AMO shield must stay clear, the
+timer must win at drain and the page fault must follow MRET.
 
 The same group places C.EBREAK or the illegal halfword `0x0000` in either
 slot of an aligned compressed window with prediction disabled. The bench

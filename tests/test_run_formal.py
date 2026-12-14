@@ -1953,8 +1953,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fetch_error_ownership.sby",
-        "Fetch errors remain owned by the requested physical window and expire "
-        "on accepted steering, recovery, or invalidation in both provider modes",
+        "Both fetch provider modes retain errors through unresolved reloads and "
+        "release them on resolved steering away, recovery or invalidation",
         tasks=("prove", "cover", "prove_direct", "cover_direct"),
     ),
     FormalTarget(

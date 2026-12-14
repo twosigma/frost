@@ -138,10 +138,12 @@ module id_stage #(
   logic btb_correct_non_jalr_precomputed;
   logic [XLEN-1:0] pc_relative_precomputed;
 
-  // PD carries bubbles in inject_nop. Immediate and type decoders use the
-  // substituted instruction; operation and operand decoders select the NOP
-  // class at their outputs.
-  assign instruction = i_from_pd_to_id.inject_nop ? riscv_pkg::NOP : i_from_pd_to_id.instruction;
+  // A fetch fault is a real packet, but its bytes cannot select instruction
+  // classes such as AMO and shield the ROB head from interrupts. Decode it
+  // like a NOP while keeping the fault and its PC for dispatch.
+  logic decode_nop;
+  assign decode_nop = i_from_pd_to_id.inject_nop || i_from_pd_to_id.fetch_fault;
+  assign instruction = decode_nop ? riscv_pkg::NOP : i_from_pd_to_id.instruction;
   // Sstvala: the raw instruction bits, xtval for an illegal-instruction
   // exception: a compressed instruction's 16-bit parcel zero-extended, or the
   // 32-bit instruction (PD's native instruction is its raw word).
@@ -170,8 +172,8 @@ module id_stage #(
       .o_instr_op(decoded_operation),
       .o_illegal(decoded_illegal)
   );
-  assign instruction_operation = i_from_pd_to_id.inject_nop ? riscv_pkg::ADDI : decoded_operation;
-  assign decoder_illegal = !i_from_pd_to_id.inject_nop && decoded_illegal;
+  assign instruction_operation = decode_nop ? riscv_pkg::ADDI : decoded_operation;
+  assign decoder_illegal = !decode_nop && decoded_illegal;
 
   // A valid fetch fault overrides decode, including illegal instruction bytes:
   // invalid packet status is ignored; fetched bytes cannot determine a fault operation.
@@ -274,9 +276,8 @@ module id_stage #(
         (|funct12_low[1:0]) ? i_cbo_cf_illegal : i_cbo_inval_illegal;
   endfunction
   // The legality terms beside the decoder's (FS off, VS off, CBO, WRS.NTO,
-  // U-mode Svinval fence), on an instruction as fetched. An injected NOP
-  // (OP-IMM) matches none of them, so with !inject_nop they equal the same
-  // terms on the substituted instruction that is_illegal_instruction reads.
+  // U-mode Svinval fence), on an instruction as fetched. Bubbles mask
+  // these terms and fetch faults independently kill every operand class.
   /* verilator lint_off UNUSEDSIGNAL */  // the compares read four fields of r
   function automatic logic csr_gated_illegal(input riscv_pkg::instr_t r);
     logic fp, vec, cbo, wrs, svinval_fence;
@@ -322,8 +323,7 @@ module id_stage #(
       instruction.opcode, instruction.funct3
   );
   assign is_illegal_instruction = decoder_illegal |
-                                  (!i_from_pd_to_id.inject_nop &&
-                                   i_from_pd_to_id.illegal_instruction) |
+                                  (!decode_nop && i_from_pd_to_id.illegal_instruction) |
                                   (i_mstatus_fs_off & is_fp_instruction_direct) |
                                   (i_mstatus_vs_off & is_vector_direct) |
                                   (cbo_gate_illegal & is_cbo_direct) |
@@ -769,8 +769,9 @@ module id_stage #(
   logic                 [XLEN-1:0] link_address_precomputed_2;
   logic                            btb_correct_non_jalr_precomputed_2;
   logic                 [XLEN-1:0] pc_relative_precomputed_2;
-  assign instruction_2 = i_from_pd_to_id_2.inject_nop ? riscv_pkg::NOP :
-                                                        i_from_pd_to_id_2.instruction;
+  logic decode_nop_2;
+  assign decode_nop_2 = i_from_pd_to_id_2.inject_nop || i_from_pd_to_id_2.fetch_fault;
+  assign instruction_2 = decode_nop_2 ? riscv_pkg::NOP : i_from_pd_to_id_2.instruction;
   // Sstvala raw instruction bits (see slot 1).
   logic [31:0] insn_bits_2;
   assign insn_bits_2 = i_from_pd_to_id_2.is_compressed ?
@@ -782,8 +783,7 @@ module id_stage #(
 
   logic decoder_illegal_2;
 
-  // As for slot 1: decode PD's instruction and select the bubble's decode at
-  // the decoder outputs.
+  // As for slot 1, substitute a NOP at the decoder outputs.
   riscv_pkg::instr_op_e decoded_operation_2;
   logic decoded_illegal_2;
   instr_decoder #(
@@ -794,9 +794,8 @@ module id_stage #(
       .o_instr_op(decoded_operation_2),
       .o_illegal(decoded_illegal_2)
   );
-  assign instruction_operation_2 = i_from_pd_to_id_2.inject_nop ? riscv_pkg::ADDI :
-                                                                  decoded_operation_2;
-  assign decoder_illegal_2 = !i_from_pd_to_id_2.inject_nop && decoded_illegal_2;
+  assign instruction_operation_2 = decode_nop_2 ? riscv_pkg::ADDI : decoded_operation_2;
+  assign decoder_illegal_2 = !decode_nop_2 && decoded_illegal_2;
 
   logic is_fetch_fault_2;
   assign is_fetch_fault_2 = !i_from_pd_to_id_2.inject_nop && i_from_pd_to_id_2.fetch_fault;
@@ -902,8 +901,7 @@ module id_stage #(
       instruction_2.opcode, instruction_2.funct3
   );
   assign is_illegal_instruction_2 = decoder_illegal_2 |
-                                    (!i_from_pd_to_id_2.inject_nop &&
-                                     i_from_pd_to_id_2.illegal_instruction) |
+                                    (!decode_nop_2 && i_from_pd_to_id_2.illegal_instruction) |
                                     (i_mstatus_fs_off & is_fp_instruction_direct_2) |
                                     (i_mstatus_vs_off & is_vector_direct_2) |
                                     (cbo_gate_illegal_2 & is_cbo_direct_2) |

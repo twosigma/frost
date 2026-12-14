@@ -6243,9 +6243,6 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
             )
         return None
 
-    class _LostFetchError(Exception):
-        """The sequential fetch of Q retries and P retires after Q failed."""
-
     async def _early_error(dut: Any, *, branch: bool) -> None:
         """Return Q's SLVERR before P's OKAY and follow the owed fault."""
         entry = P - 0x7FE if branch else P
@@ -6261,10 +6258,10 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
         pc = front.pc_controller_inst
         fp = dut.hart.uncached_fetch
         reads: list[tuple[int, int]] = []
+        pending_slots: set[int] = set()
         responses: list[tuple[int, int]] = []
         redirected = False
         accepted = 0
-        lost = False
         saved = False
         for _ in range(2000):
             await s.step()
@@ -6273,6 +6270,10 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
             # Count reads up to the fault save. A speculative request can
             # reach AXI after the hart has already selected the handler.
             if not saved and s.accepted_read and s.accepted_read[0] in (P_LINE, Q_LINE):
+                # The fabric encodes the provider slot in bit 0 of IDs 34/35.
+                slot = s.accepted_read[1] & 1
+                assert slot not in pending_slots
+                pending_slots.add(slot)
                 reads.append(s.accepted_read)
                 s.error_reads.discard(s.accepted_read[0])
                 cocotb.log.info("c%d AR %#x ID %d", s.cycle, *s.accepted_read)
@@ -6282,10 +6283,12 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
                     or fp.i_invalidate.value
                     or front.any_redirect.value
                 )
-                if fp.i_line_resp_valid.value and len(responses) < len(reads):
-                    responses.append(
-                        (int(fp.i_line_resp_id.value), int(fp.i_line_resp_error.value))
-                    )
+                if (
+                    fp.i_line_resp_valid.value
+                    and (slot := int(fp.i_line_resp_id.value)) in pending_slots
+                ):
+                    pending_slots.remove(slot)
+                    responses.append((slot, int(fp.i_line_resp_error.value)))
                     cocotb.log.info(
                         "c%d provider ID %d error=%d", s.cycle, *responses[-1]
                     )
@@ -6332,7 +6335,9 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
                             int(fp.slot_error_q.value),
                         )
                     if s.cycle == accepted + 2:
-                        lost = not (int(fp.slot_valid_q.value) & 1)
+                        assert (
+                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
+                        ), "Q error lost on reload without a valid PA"
                         cocotb.log.info(
                             "c%d Q slot valid=%d", s.cycle, int(fp.slot_valid_q.value)
                         )
@@ -6343,13 +6348,7 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
                 saved = True
                 cocotb.log.info("c%d save cause=%d epc=%#x tval=%#x", s.cycle, *trap)
             retired = s.committed_pcs()
-            if P in retired:
-                assert not branch and accepted and not saved and lost
-                assert reads[2:] == [(Q_LINE, 34)] and responses[2:] == [(0, 0)]
-                cocotb.log.info("c%d P retired after Q retry", s.cycle)
-                raise _LostFetchError(
-                    "Q reloaded without a valid PA and P retired after a second Q read"
-                )
+            assert P not in retired
             if HANDLER in retired:
                 assert saved and len(reads) == 2
                 return
@@ -6357,8 +6356,7 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
             f"split fetch timed out: {reads=} {responses=} {accepted=} {saved=}"
         )
 
-    # The first sequential Q reload drops its error during the translation gap.
-    @cocotb.test(expect_error=_LostFetchError)
+    @cocotb.test()
     async def split_fetch_error(dut: Any) -> None:
         """Require one access fault after a short collapsed MRET window."""
         await _early_error(dut, branch=False)
@@ -6368,11 +6366,7 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
         """Require one access fault when branch recovery requests both words."""
         await _early_error(dut, branch=True)
 
-    class _FaultShieldError(Exception):
-        """The AMO bit on a fetch fault prevents the armed timer take."""
-
-    # The 0x202f fetch fault sets the head AMO shield without an atomic launch.
-    @cocotb.test(expect_error=_FaultShieldError)
+    @cocotb.test()
     async def split_fetch_interrupt(dut: Any) -> None:
         """Compare an armed timer with a pending page fault at the same drain edge."""
         timer = (MCAUSE_INTERRUPT_BIT | 7, P, 0)
@@ -6385,9 +6379,11 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
             dut.i_disable_branch_prediction.value = 1
             cpu = dut.hart.cpu_inst
             t = cpu.trap_unit_inst
+            pd = _PackedStruct(cpu.from_pd_to_id, PD_TO_ID_FIELDS, "from_pd_to_id")
             packet = _PackedStruct(
                 cpu.decoded_packet, ID_TO_EX_FIELDS, "decoded_packet"
             )
+            saw_low = False
             decoded_amo = None
             pending = armed = refill = 0
             store_retired = took_timer = returned = False
@@ -6401,12 +6397,20 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
                 assert P not in retired
                 store_retired |= P - 4 in retired
                 returned |= took_timer and bool(cpu.mret_taken.value)
+                # Check the fetched halfword before ID substitutes a NOP.
+                raw = int(pd.handle.value)
+                if not pd.field(raw, "inject_nop") and pd.field(raw, "fetch_fault"):
+                    assert pd.field(raw, "program_counter") == P
+                    assert pd.field(raw, "fetch_fault_hi")
+                    assert pd.field(raw, "instruction") & 0xFFFF == low
+                    saw_low = True
                 v = int(packet.handle.value)
                 if packet.field(v, "is_real") and packet.field(v, "is_fetch_fault"):
+                    assert saw_low
                     assert packet.field(v, "program_counter") == P
                     assert packet.field(v, "is_fetch_fault_page")
-                    assert packet.field(v, "instruction") & 0xFFFF == low
                     decoded_amo = packet.field(v, "is_amo_instruction")
+                    assert not decoded_amo
                     cocotb.log.info(
                         "c%d low=%#06x fault decode AMO=%d", s.cycle, low, decoded_amo
                     )
@@ -6467,8 +6471,8 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
                             timing,
                             shield,
                         )
+                        assert shield == (0, 0, 0, 0)
                         if low == 0x0013:
-                            assert shield == (0, 0, 0, 0)
                             control = timing
                         else:
                             assert timing == control
@@ -6489,13 +6493,9 @@ if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
                     if took_timer:
                         assert returned and trap == fault
                         break
-                    if trap == fault:
-                        assert low == 0x202F and shield == (1, 1, 1, 1)
-                        raise _FaultShieldError(
-                            "Only the AMO low half makes the page fault precede MTIP"
-                        )
                     assert trap == timer
                     took_timer = True
+                    saw_low = False
             else:
                 raise AssertionError(
                     f"split fetch timeout {low=:#x} {pending=} {armed=} {refill=}"

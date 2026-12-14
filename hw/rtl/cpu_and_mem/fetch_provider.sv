@@ -221,8 +221,11 @@ module fetch_provider #(
   // tier. Replay may have masked the PC movement, leaving that inactive ask
   // behind; it can never become publishable here. This includes a cached-page
   // boundary whose next page faults and is presented by the uncached provider.
+  // An unresolved ask already reloads. Its stale PA cannot change providers
+  // and discard a fault when the translation becomes valid again.
   logic retarget_now, provider_handoff;
-  assign provider_handoff = i_pa_valid && (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(
+  assign provider_handoff = ask_pa_valid_q && i_pa_valid &&
+      (CACHED_PROVIDER == riscv_pkg::pma_cached_ok(
       riscv_pkg::XLEN'(i_pa0)
   )) && (CACHED_PROVIDER != riscv_pkg::pma_cached_ok(
       riscv_pkg::XLEN'(ask_pa0_q)
@@ -344,9 +347,9 @@ module fetch_provider #(
   logic [1:0][LineSbBits-1:0] slot_sb_q;
 
   // A fault belongs to the owed candidate window, including its next line.
-  // Accepted F0 steering can abandon that window without i_retarget. Clear
-  // the record on the same edge that loads the new request, so an immediate
-  // return through cached hits retries memory.
+  // Accepted F0 steering can abandon that window without i_retarget. Only a
+  // resolved reload can rule out the old tag. A short window may still owe
+  // the following line's fault while the next PC waits for translation.
   localparam int unsigned LineCmpChunkBits = 3;
   localparam int unsigned LineCmpChunks =
       (LineAddrBits + LineCmpChunkBits - 1) / LineCmpChunkBits;
@@ -362,9 +365,9 @@ module fetch_provider #(
   wire [LineAddrBits-1:0] load_pa1_line = i_pa1[riscv_pkg::PhysAddrBits-1:OffsetBits];
   wire load_straddle = &i_pa0[OffsetBits-1:2];
   for (genvar p = 0; p < 2; p++) begin : gen_error_owner
-    assign slot_error_owned[p] = ask_load ?
-        i_pa_valid && slot_line_q[p] == load_cand_line[p] :
-        ask_pa_valid_q && slot_line_q[p] == cand_line_q[p];
+    // Used only on ask_load. Keep existing records through a translation
+    // gap. Installing a new error below still requires a valid physical match.
+    assign slot_error_owned[p] = !i_pa_valid || slot_line_q[p] == load_cand_line[p];
     wire owner_parity = DIRECT_LOOKUP ? fill_line_q[p][0] : 1'(p);
     // Compare registered fill tags against live PA0/PA1 before ask_load
     // arrives, subtracting 1 on the registered side to avoid the live adder.
@@ -1705,12 +1708,13 @@ module fetch_provider #(
   endfunction
   // Evaluate reference identities continuously before sampling them with
   // $past; a function temporary inside a conditional process is not history.
-  logic [1:0] f_fill_owned, f_slot_owned;
+  logic [1:0] f_fill_owned, f_slot_owned, f_keep_slot;
   logic [1:0][LineAddrBits-1:0] f_held_candidate;
   for (genvar p = 0; p < 2; p++) begin : gen_error_reference
     assign f_fill_owned[p] = f_error_owner(
         DIRECT_LOOKUP ? fill_line_q[p][0] : 1'(p), fill_line_q[p]);
     assign f_slot_owned[p] = f_error_owner(1'(p), slot_line_q[p]);
+    assign f_keep_slot[p] = !retarget_now && (!ask_load || !i_pa_valid || f_slot_owned[p]);
     assign f_held_candidate[p] = (ask_pa0_q[OffsetBits] == 1'(p)) ?
         ask_pa0_q[riscv_pkg::PhysAddrBits-1:OffsetBits] :
         ((&ask_pa0_q[OffsetBits-1:2]) ? ask_pa1_q[riscv_pkg::PhysAddrBits-1:OffsetBits] :
@@ -1728,7 +1732,7 @@ module fetch_provider #(
         f_direct_error_valid[p] <= 1'b0;
       end else begin
         if (f_direct_error_valid[p] && (retarget_now ||
-            (ask_load && !f_error_owner(1'(p), f_direct_error_line[p]))))
+            (ask_load && i_pa_valid && !f_error_owner(1'(p), f_direct_error_line[p]))))
           f_direct_error_valid[p] <= 1'b0;
         if (i_line_resp_valid && fill_busy_q[resp_slot] && !fill_discard_q[resp_slot] &&
             i_line_resp_error && fill_line_q[resp_slot][0] == 1'(p) &&
@@ -1805,12 +1809,16 @@ module fetch_provider #(
         assert (cand_line_q[p] == f_held_candidate[p]);
         if (DIRECT_LOOKUP) begin
           assert (slot_valid_q[p] == f_direct_error_valid[p]);
+          // A resolved ask must own the full tag. An unresolved ask can
+          // only carry the preceding record and cannot publish it.
           if (slot_valid_q[p])
-            assert (ask_pa_valid_q && slot_line_q[p] == f_held_candidate[p]);
+            assert (ask_pa_valid_q ? slot_line_q[p] == f_held_candidate[p] :
+                (!o_instr_valid && $past(slot_valid_q[p] && !retarget_now) &&
+                 slot_line_q[p] == $past(LineAddrBits'(slot_line_q[p]))));
           if (f_direct_error_valid[p])
             assert (slot_error_q[p] && slot_line_q[p] == f_direct_error_line[p]);
-          if ($past(!i_rst && !i_invalidate && !retarget_now && !ask_load &&
-                    slot_valid_q[p] && slot_error_q[p] && f_slot_owned[p]))
+          if ($past(!i_rst && !i_invalidate && f_keep_slot[p] &&
+                    slot_valid_q[p] && slot_error_q[p]))
             assert (slot_valid_q[p] && slot_error_q[p] &&
                     slot_line_q[p] == $past(LineAddrBits'(slot_line_q[p])));
           if ($past(!i_rst && !i_invalidate && i_line_resp_valid &&
@@ -1824,8 +1832,13 @@ module fetch_provider #(
                     fill_busy_q[resp_slot] && !fill_discard_q[resp_slot] &&
                     i_line_resp_error && fill_line_q[resp_slot][0] == 1'(p) &&
                     !f_fill_owned[resp_slot]))
-            assert (!slot_valid_q[p] ||
-                    slot_line_q[p] != $past(LineAddrBits'(fill_line_q[resp_slot])));
+            // An unowned response cannot install a tag. During a translation
+            // gap even a duplicate response leaves the original tag intact.
+            assert (!$past(direct_err_slot_we[p]) &&
+                    slot_valid_q[p] == $past(slot_valid_q[p] && f_keep_slot[p]) &&
+                    (!slot_valid_q[p] || (ask_pa_valid_q ?
+                        slot_line_q[p] != $past(LineAddrBits'(fill_line_q[resp_slot])) :
+                        slot_line_q[p] == $past(LineAddrBits'(slot_line_q[p])))));
           cover (!i_rst && resp_for_slot[p] && i_line_resp_error &&
                  fill_line_q[p][0] != 1'(p) && f_fill_owned[p]);
           cover (!i_rst && slot_valid_q[p] && slot_error_q[p] &&
@@ -1841,14 +1854,16 @@ module fetch_provider #(
           assert (slot_error_q[p] == $past(i_line_resp_error));
         end
         if (!DIRECT_LOOKUP && $past(!i_rst && !i_invalidate && !resp_for_slot[p] && !copy_now[p] &&
-                  slot_error_q[p] && (retarget_now ||
-                    (ask_load && !f_slot_owned[p]))))
+                  slot_error_q[p] && !f_keep_slot[p]))
           assert (!slot_valid_q[p]);
-        if (!DIRECT_LOOKUP && $past(!i_rst && !i_invalidate && !retarget_now && !ask_load &&
+        if (!DIRECT_LOOKUP && $past(!i_rst && !i_invalidate && f_keep_slot[p] &&
                   !resp_for_slot[p] && !copy_now[p] && slot_valid_q[p] && slot_error_q[p]))
-          assert (slot_valid_q[p] && slot_error_q[p]);
-        cover (!i_rst && !retarget_now && accepted_prev_q && ask_load &&
+          assert (slot_valid_q[p] && slot_error_q[p] &&
+                  slot_line_q[p] == $past(LineAddrBits'(slot_line_q[p])));
+        cover (!i_rst && !retarget_now && accepted_prev_q && ask_load && i_pa_valid &&
                slot_valid_q[p] && slot_error_q[p] && !f_slot_owned[p]);
+        cover (!i_rst && !i_invalidate && !retarget_now && !ask_pa_valid_q &&
+               slot_valid_q[p] && slot_error_q[p] && f_slot_owned[p]);
         cover (!i_rst && !i_invalidate && retarget_now && resp_for_slot[p] &&
                i_line_resp_error && f_fill_owned[p]);
         cover (!i_rst && !i_invalidate && resp_for_slot[p] &&
