@@ -1928,8 +1928,11 @@ reaching port-0 ALU2 redirect (`p_alu_held_result_presents_via_alu2`,
 stalls (`p_commit_waits_for_held_alu_result`,
 `p_commit_2_waits_for_held_alu_result`), and staged faulting loads in
 `mem_wakeup_merge`. `bmc_depth6` checks all 778 station and non-commit-bus
-wrapper assertions with the same 56 assumptions and free `i_fu_complete_*`
-ports. A non-faulting load reaches its staged result at frame 6, so
+wrapper assertions with 63 assumptions and free `i_fu_complete_*` ports.
+The wrapper and `tomasulo_wbuf` both count seven input equalities for the
+station copies. Each of the three stations receives matching bypass valid
+bits and tags, and all four recovery hold copies match the common hold.
+A non-faulting load reaches its staged result at frame 6, so
 `p_int_early_load_matches_mem`, `p_fp_early_load_matches_mem`,
 `p_early_load_accepted_or_recovering`, and `p_early_load_really_broadcasts`
 are not exercised at depth 4 or 6. The three commit-bus properties
@@ -1944,10 +1947,10 @@ all 44 `mem_wakeup_merge` assertions at depth 6 (including the four
 `TOMASULO_WRAPPER_LQ_SQ_DISJOINT` matching `instr_operand_classifier`'s
 mutually exclusive `needs_lq`/`needs_sq` outputs. Three registered cover tasks
 check non-vacuity of the abstract-FU and narrowed wakeup environments:
-`cover_depth6` (depth 6, matching `bmc_depth6`'s 56 assumptions) reaches
+`cover_depth6` (depth 6, matching `bmc_depth6`'s 63 assumptions) reaches
 port-0 ALU2 redirect, a done head waiting on a held ALU result, and wakeup
 merges at frames 4 and 5; `cover_wakeup_depth6` (depth 6, matching
-`bmc_wakeup_depth6`'s 57 assumptions and zeroed `i_fu_complete_0..7`) reaches
+`bmc_wakeup_depth6`'s 64 assumptions and zeroed `i_fu_complete_0..7`) reaches
 simultaneous in-flight loads and stores, partial recovery and full flush with
 both queues occupied, memory wakeup merges at frames 4 and 5 (including a
 staged load alongside a registered CDB broadcast), and `FU_ALU` and `FU_ALU2`
@@ -1993,14 +1996,14 @@ and the later remeasurement remain in the budget record's observations.
 The two depth-24 queries remove output roots and flatten the hierarchy so
 cleanup can discard logic outside their goals and assumptions. Explicit
 inventory checks preserve the 18 goals before partitioning, the 17 plus one
-after partitioning, and all 56 assumptions before and after cleanup. No
+after partitioning, and all 63 assumptions before and after cleanup. No
 inputs or internal signals are cut for this reduction.
 Assertions are omitted from these cover searches only; the safety tasks
 retain every assertion.
 The abstract functional unit completion search (`cover_fu_depth6`) also maps
-memory state while preserving undefined values. Its three covers, 57
-assumptions and depth 8 stay unchanged; the multiplier covers reach step 6
-and the FP-engine result reaches the CDB at step 7. Its 2,400-second process
+memory state while preserving undefined values. It uses three covers, 64
+assumptions and depth 8. The multiplier covers reach step 6 and the FP-engine
+result reaches the CDB at step 7. Its 2,400-second process
 allowance exceeds eleven times the measured 207-second mapped search.
 
 `tomasulo_wrapper_commit_bus` checks the registered commit path at depth 10.
@@ -3113,7 +3116,7 @@ original index-priority tasks remain.
 The wrapper inventories include four admission assertions: two lane-vector
 identities inside INT_RS and two exported-copy identities in the wrapper.
 The full depth-6 counts are 778 assertions (814 with dispatch repair); the
-concrete counts are 792 and 828. The assumption counts remain 56 and 62 in
+concrete counts are 792 and 828. The assumption counts are 63 and 69 in
 the depth-6 models. Three admission covers increase the concrete inventory
 to 21, or 18 after the three separately checked ALU-result covers are removed.
 The safety depths, predicates, assumptions and partitions are unchanged.
