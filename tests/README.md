@@ -958,8 +958,18 @@ ReadOncePTW requests, and home probe data as JSONL without application markers.
 and startup code reinitialize the kernel, heap, and application state.
 Its simulation budget is three million cycles.
 
+Each boot of `mret_drain_deadlock` must retire the linked return target
+after all 16 MRETs, with four cached DDR stores per return. At least one
+MRET must wait at the ROB head with committed stores still draining. The
+program checks that the last stores left all four words zero.
+
 The `mtimer_stress` budget is two million cycles for all 20,000 iterations
-of its memory and ALU loop.
+of its memory and ALU loop. The observer counts both stores per iteration
+across both retirement slots. It matches the machine timer trap count and
+the first nonzero and last interrupted iterations against UART, requiring
+delivery during iterations 1–4,999 and 15,000–19,999. Each handler must
+return to the interrupted PC. The final loop index must be 19,999 and the
+accumulator must be `0x16f3eb0a`.
 
 | Entries that run once | Reason |
 | --- | --- |
