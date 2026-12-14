@@ -218,7 +218,6 @@ module fv118_formal (
         .i_upd_valid(k == 0 && sv && age == 2),
         .i_upd_idx('0),
         .i_upd_addr(sa),
-        .i_upd_size(2'd2),
         .i_addr_flat({64'd0, sa}),
         .i_size_flat(4'b0010),
         .i_addr_valid({1'b0, sv && age >= 3}),
