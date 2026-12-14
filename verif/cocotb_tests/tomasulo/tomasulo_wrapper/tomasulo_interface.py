@@ -1346,8 +1346,8 @@ class TomasuloInterface:
     ) -> None:
         """Drive an aligned 64-bit LQ response (hw/rtl/README.md, "Data-tier bus contract").
 
-        Use dword=True for LD or FLD. Otherwise replicate the low word into both
-        lanes so either addr[2] selects it. cached and slot default to the
+        Use dword=True for LD, FLD or distinct word lanes. Otherwise replicate
+        the low word so either addr[2] selects it. cached and slot default to the
         latest launch sampled by step or read_lq_mem_request.
         """
         if dword:
@@ -1392,6 +1392,7 @@ class TomasuloInterface:
             "en": bool(self.dut.o_amo_mem_write_en.value),
             "addr": int(self.dut.o_amo_mem_write_addr.value),
             "data": int(self.dut.o_amo_mem_write_data.value),
+            "is_dword": bool(self.dut.o_amo_mem_write_is_dword.value),
         }
 
     def drive_amo_mem_write_done(self) -> None:

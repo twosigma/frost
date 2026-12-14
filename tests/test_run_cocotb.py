@@ -6410,13 +6410,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.nic.test_nic_pause",
         hdl_toplevel_module="nic_mac_1g",
         verilator_extra_args=("-GRX_FIFO_DEPTH=2048",),
-        description="802.3x pause on the GMII path: consume, honour, pause refresh and release",
+        description=(
+            "GMII link status, 802.3x pause consumption, timing, refresh and "
+            "release, and partial-frame TX restart"
+        ),
     ),
     "nic_pause_10g": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause",
         hdl_toplevel_module="nic_mac_10g",
         verilator_extra_args=("-GRAW_LOOPBACK=0", "-GRX_FIFO_DEPTH=2048"),
-        description="802.3x pause on the 10GBASE-R path: consume, honour, pause refresh and release",
+        description=(
+            "10GBASE-R link status, 802.3x pause consumption, timing, refresh and "
+            "release, and partial-frame TX restart"
+        ),
     ),
     "nic_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_engine",
@@ -7393,7 +7399,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
         description="Tomasulo integration with single-bus dispatch and dispatch done "
-        "repair enabled",
+        "repair, signed LR.W, exact SC.W stores and both AMO.W lanes",
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
     "tomasulo_wrapper_axi": CocotbRunConfig(

@@ -668,6 +668,12 @@ runs CoreMark with the profiling counters. The `rob_link_value_ram` and
 `rob_link_value_ram_onehot` benches compare shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
 
+The `tomasulo_wrapper` LR.W/SC.W cases check sign extension at broadcast
+and retirement and the exact store-queue transfers. A successful SC.W
+writes one word. After an intervening SW, only that SW may write.
+Each AMO.W operation checks both word lanes, the write width, the preserved
+neighbor and the signed old value. LWU provides an unsigned control.
+
 By default, `frost` builds expose top-level ports and the internal signals in
 `hw/sim/frost_cocotb_visibility.vlt`, pass Verilator's `-fico-change-detect`
 flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
@@ -1172,6 +1178,9 @@ The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `ni
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
 Their registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
+Both MAC PAUSE benches require RX lock and TX link status. After part of a
+jumbo frame is accepted they check TX ready drops on clock loss and both
+domains recover before sending a fresh frame.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
 descriptor-starved MAC overflow. `nic_top_gmii_diag` checks GMII and PHY event
 counts at the same register offsets.

@@ -258,6 +258,10 @@ class Bench:
             if (int(dut.o_link.value) & 0x11) == 0x11:
                 break
             await ClockCycles(dut.i_clk, 1)
+        else:
+            raise AssertionError(
+                f"RX lock or TX link missing: o_link={int(dut.o_link.value):#x}"
+            )
         await ClockCycles(dut.i_clk, 200)
 
     async def _reader(self) -> None:
@@ -878,7 +882,13 @@ async def tx_side_fifo_stays_with_frames_at_capacity(dut: Any) -> None:
     # Discard a partial frame at both FIFO halves, then accept a fresh first beat.
     await pause()
     queue(data_frame(9000, 100), 0x1234)
-    await ClockCycles(dut.i_clk, 200)
+    accepted = 0
+    for _ in range(200):
+        await RisingEdge(dut.i_clk)
+        if int(dut.s_axis_tx_tvalid.value) and int(dut.s_axis_tx_tready.value):
+            assert not int(dut.s_axis_tx_tlast.value), "frame completed before reset"
+            accepted += 1
+    assert accepted, "no partial frame accepted before TX reset"
     bench.tx_task.cancel()
     await FallingEdge(dut.i_clk)
     dut.s_axis_tx_tvalid.value = 0
@@ -888,13 +898,16 @@ async def tx_side_fifo_stays_with_frames_at_capacity(dut: Any) -> None:
         if (int(dut.o_ready.value) & 1) == 0:
             break
         await ClockCycles(dut.i_clk, 1)
+    else:
+        raise AssertionError("TX ready stayed high during clock loss")
     await ClockCycles(dut.i_clk, 80)
     dut.i_tx_clk_ok.value = 1
     for _ in range(1000):
         if int(dut.o_ready.value) == 3:
             break
         await ClockCycles(dut.i_clk, 1)
-    assert int(dut.o_ready.value) == 3
+    else:
+        raise AssertionError("MAC domains did not recover after TX clock return")
     await ClockCycles(dut.i_clk, 100)
     bench.tx_task = cocotb.start_soon(bench._tx_feeder())
     queue(data_frame(61, 101), 0x4566)
