@@ -3159,8 +3159,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="mtimer_stress",
         nic_mac_clocks=False,
         description=(
-            "Machine-timer interrupts and MRET keep making progress across timer phases "
-            "through all 20,000 memory/ALU loop iterations"
+            "Machine timer interrupts in the first and last quarters of 20,000 "
+            "iterations, with matching handler returns and a checked accumulator"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
     ),
@@ -3170,7 +3170,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="mret_drain_deadlock",
         nic_mac_clocks=False,
         description=(
-            "MRET completes after cached stores drain, with a small L2 and slow DDR"
+            "Sixteen MRETs reach their target after four cached DDR stores each, "
+            "with a committed store drain wait and final readback"
         ),
         # Small L2 and slow memory keep committed stores draining as the MRET reaches the head.
         verilator_extra_args=("-GL2_CACHE_BYTES=4096", "-GDDR_MODEL_LATENCY=70"),
@@ -9252,6 +9253,55 @@ def run_test(test_name: str, capsys: Any | None = None) -> None:
 # =============================================================================
 # Pytest Test Classes
 # =============================================================================
+
+
+@pytest.mark.parametrize(
+    "key,reason",
+    [("mret_drain_deadlock", "MRET fall-through"), ("mtimer_stress", "0 MTIs")],
+)
+def test_mret_programs_reject_false_pass(
+    monkeypatch: pytest.MonkeyPatch, key: str, reason: str
+) -> None:
+    """Replay a fall-through or no timer delivery alongside a UART pass."""
+    import asyncio
+    import importlib
+    from unittest.mock import MagicMock
+
+    monkeypatch.syspath_prepend(str(REPOSITORY_ROOT / "verif"))
+    config = TEST_REGISTRY[key]
+    bench = importlib.import_module(config.python_test_module)
+    from utils.packed_structs import pack_struct, struct_width
+
+    monkeypatch.setattr(cocotb, "log", MagicMock(), raising=False)
+    monkeypatch.setattr(bench, "RisingEdge", lambda _: asyncio.sleep(0))
+    monkeypatch.setattr(
+        bench,
+        "_load_symbol_ranges",
+        lambda names, _: {name: (0x100, 0x120) for name in names},
+    )
+    dut = MagicMock()
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    cpu.i_rst.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
+    cpu.u_tomasulo.u_rob.serial_state.value = 0
+    for packet in (cpu.rob_commit_comb, cpu.rob_commit_comb_2):
+        packet.__len__.return_value = struct_width(bench.COMMIT_FIELDS)
+        packet.value = 0
+    uart = bench.UartMonitor(dut)
+    if key == "mret_drain_deadlock":
+        cpu.rob_commit_comb.value = pack_struct(
+            bench.COMMIT_FIELDS, {"valid": 1, "pc": 0x104}
+        )
+        uart.output_buffer = "survived all MRETs: iters=0x00000010\r\n<<PASS>>"
+    else:
+        uart.output_buffer = (
+            "survived: loop=0x00004E1F irqs=0x00000000 acc=0x16F3EB0A\r\n<<PASS>>"
+        )
+    with pytest.raises(AssertionError, match=reason):
+        asyncio.run(
+            bench.run_until_complete(
+                dut, uart, bench.PASS_MARKER, None, True, 1, 1, app_name=config.app_name
+            )
+        )
 
 
 @pytest.mark.cocotb

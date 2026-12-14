@@ -18,6 +18,7 @@ Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
 writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
 iteration in simulation and also requires its own validation and reference CRCs.
+The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
@@ -82,6 +83,7 @@ COMMIT_MISPREDICTION_PATH = (
 # Success/failure markers that programs print
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
+MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
 # Programs that end in a fatal writeback stop, and the line whose one failed
 # writeback must stop the CPU.
 FATAL_WRITEBACK_LINES = {"memerr_test": 0x82000000, "ecc_scrub_test": 0x80000000}
@@ -3016,6 +3018,11 @@ async def run_until_complete(
     last_progress_retired = 0
     is_coremark_like = app_name is not None and app_name.startswith("coremark")
     fefuzz_activity = FefuzzActivity(dut) if app_name == "fefuzz" else None
+    mret_watch = None
+    if app_name is not None and app_name in MRET_PROGRAMS:
+        from cocotb_tests.mret_watch import MretWatch
+
+        mret_watch = MretWatch(dut, app_name)
     progress_interval = 0
     if os.environ.get("COCOTB_PROGRESS_INTERVAL") is not None:
         progress_interval = int(os.environ["COCOTB_PROGRESS_INTERVAL"])
@@ -4684,6 +4691,8 @@ async def run_until_complete(
     clock_edge = RisingEdge(cpu_clock(dut))
     for cycle in range(max_cycles):
         await clock_edge
+        if mret_watch is not None:
+            mret_watch.sample()
         if fefuzz_activity is not None:
             fefuzz_activity.sample()
         if external_irq_enabled and hasattr(dut, "i_external_interrupt"):
@@ -5626,6 +5635,12 @@ async def run_until_complete(
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
+                if mret_watch is not None:
+                    cocotb.log.info(
+                        "Run %d retirement check: %s",
+                        run_number,
+                        mret_watch.verify(uart_monitor.get_output()),
+                    )
                 if app_name == "coremark":
                     try:
                         parse_coremark_simulation_reports(
@@ -5908,6 +5923,8 @@ async def test_real_program(dut: Any) -> None:
         f"initial_text={initial_text}, has_defined_endpoint={has_defined_endpoint}, "
         f"app_name={app_name}, max_cycles={max_cycles}"
     )
+    if app_name in MRET_PROGRAMS:
+        assert NUM_RUNS > 0, f"{app_name} requires at least one boot"
 
     # Start UART monitor (runs across every program run)
     uart_monitor = UartMonitor(dut)
