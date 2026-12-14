@@ -34,6 +34,7 @@ packed_structs = importlib.import_module("utils.packed_structs")
 cpu_structs = importlib.import_module("cocotb_tests.cpu_structs")
 compressed_encode = importlib.import_module("encoders.compressed_encode")
 lq_model = importlib.import_module("cocotb_tests.tomasulo.load_queue.lq_model")
+sq_model = importlib.import_module("cocotb_tests.tomasulo.store_queue.sq_model")
 rat_interface = importlib.import_module(
     "cocotb_tests.tomasulo.register_alias_table.rat_interface"
 )
@@ -322,6 +323,146 @@ def test_c_addi_encoder_rejects_hint_encodings(rd: int, nzimm: int) -> None:
 def test_c_nop_has_a_dedicated_encoder() -> None:
     """C.NOP (C.ADDI x0, 0) has its own encoder."""
     assert compressed_encode.enc_c_nop() == 0x0001
+
+
+@pytest.mark.parametrize("full", (False, True))
+def test_lq_old_drop_survives_a_second_flush_on_reply(full: bool) -> None:
+    """A second recovery must neither retarget nor revive a discarded read."""
+    queue = lq_model.LQModel(depth=1)
+    clear = lq_model.SQForwardResult()
+    address = 0x8000_0100
+    assert queue.alloc(6, False, 2, False)
+    queue.addr_update(6, address)
+    assert queue.issue_to_memory(True, clear, 1)
+    if full:
+        queue.flush_all()
+    else:
+        queue.partial_flush(3, 1)
+    assert queue.alloc(6, False, 2, False)
+    queue.addr_update(6, address)
+    assert queue.issue_to_memory(True, clear, 1)
+    queue.mem_response(0xDEAD, key=0, partial_flush=(7, 1))
+    assert not queue.get_fu_complete().valid and not queue.lines
+    assert queue.candidate(1) is None and queue.count == 1
+    queue.mem_response(0xBEEF, key=1)
+    assert queue.get_fu_complete() == lq_model.FuComplete(True, 6, 0xBEEF)
+    assert not queue.mem_outstanding
+
+
+def test_lq_reused_hole_and_ready_results_follow_rob_wrap() -> None:
+    """Ready tag 31 precedes 0 with head 30 even if 0 occupies the first slot."""
+    queue = lq_model.LQModel(depth=2)
+    clear = lq_model.SQForwardResult()
+    for tag in (29, 31):
+        assert queue.alloc(tag, False, 2, False)
+    queue.addr_update(29, 0x1000)
+    assert queue.issue_to_memory(True, clear, 29) == {"addr": 0x1000, "size": 2}
+    queue.mem_response(0x1111)
+    assert queue.get_fu_complete().tag == 29
+    # Leave the stage blocked so both subsequent replies have to buffer.
+    assert queue.alloc(0, False, 2, False)
+    queue.addr_update(0, 0x8000_1100)
+    queue.addr_update(31, 0x8000_1200)
+    for address in (0x8000_1200, 0x8000_1100):
+        assert queue.issue_to_memory(True, clear, 30) == {"addr": address, "size": 2}
+    queue.mem_response(0x2222, key=1)
+    queue.mem_response(0x3333, key=0)
+    assert queue.get_fu_complete() == lq_model.FuComplete(True, 29, 0x1111)
+    queue.free_cdb_entry()
+    assert queue.get_fu_complete() == lq_model.FuComplete(True, 31, 0x3333)
+    queue.free_cdb_entry()
+    assert queue.get_fu_complete() == lq_model.FuComplete(True, 0, 0x2222)
+
+
+def test_lq_pending_amo_blocks_younger_read_paths_through_write() -> None:
+    """The unresolved AMO, read, arithmetic and write all fence younger loads."""
+    queue = lq_model.LQModel(forwarding=True)
+    clear = lq_model.SQForwardResult()
+    forward = lq_model.SQForwardResult(True, True, 0x789A)
+    assert queue.alloc(31, False, 2, True, is_amo=True)
+    assert queue.alloc(0, False, 2, False)
+    queue.addr_update(0, 0x2000)
+    queue.lines[lq_model.l0_index(0x2000)] = (0x2000 >> 3, 0x4567)
+
+    def blocked(head: int, drained: bool = True) -> None:
+        assert not queue.apply_forward(
+            forward, all_older_known=True, rob_head_tag=head, sq_committed_empty=drained
+        )
+        assert not queue.cache_hit_complete(
+            True, clear, rob_head_tag=head, sq_committed_empty=drained
+        )
+        assert queue.issue_to_memory(True, clear, head, drained) is None
+
+    blocked(31)
+    queue.addr_update(31, 0x1000)
+    blocked(30)
+    blocked(31, False)
+    assert queue.issue_to_memory(True, clear, 31) == {"addr": 0x1000, "size": 2}
+    blocked(31)
+    queue.mem_response(0xBEEF)
+    blocked(31)
+    queue.amo_compute_complete()
+    blocked(31)
+    queue.amo_write_done()
+    assert queue.get_fu_complete() == lq_model.FuComplete(True, 31, 0xBEEF)
+    assert queue.cache_hit_complete(True, clear, rob_head_tag=0)
+    queue.free_cdb_entry()
+    assert queue.get_fu_complete() == lq_model.FuComplete(True, 0, 0x4567)
+
+
+def test_lq_forward_requires_match_and_known_older_stores() -> None:
+    """A sufficient SQ response must be enabled and apply to this load."""
+    queue = lq_model.LQModel(forwarding=True)
+    assert queue.alloc(3, False, 0, True)
+    queue.addr_update(3, 0x1005)
+    for match, can_forward, known in (
+        (False, True, True),
+        (True, False, True),
+        (True, True, False),
+        (True, True, True),
+    ):
+        response = lq_model.SQForwardResult(match, can_forward, 0x1122_8044_5566_7788)
+        assert queue.apply_forward(response, all_older_known=known, rob_head_tag=1) == (
+            match and can_forward and known
+        )
+    assert queue.get_fu_complete() == lq_model.FuComplete(
+        True, 3, 0xFFFF_FFFF_FFFF_FF80
+    )
+
+
+def test_lq_failed_or_killed_lr_cannot_create_a_reservation() -> None:
+    """A pending LR may drain on error or after a flush."""
+    for kill in (False, True):
+        queue = lq_model.LQModel()
+        assert queue.alloc(1, False, 2, True, is_lr=True)
+        queue.addr_update(1, 0x8000_2004)
+        assert queue.issue_to_memory(True, lq_model.SQForwardResult(), 1)
+        if kill:
+            queue.flush_all()
+        queue.mem_response(0xAABB_CCDD_0011_2233, key=0, error=not kill)
+        assert not queue.reservation_valid and not queue.mem_outstanding
+        result = queue.get_fu_complete()
+        if kill:
+            assert not result.valid
+        else:
+            assert result == lq_model.FuComplete(True, 1, 0, True, 5)
+
+
+def test_sq_discard_preserves_committed_owner_and_recovery_is_delayed() -> None:
+    """Only the uncommitted SC with the reused tag can be discarded."""
+    queue = sq_model.SQModel(depth=2)
+    assert queue.alloc(1, False, 2, is_sc=True, addr_valid=True, address=0x1000)
+    queue.data_update(1, 0x7788)
+    queue.commit(1)
+    assert queue.alloc(1, False, 2, is_sc=True)
+    queue.sc_discard(1)
+    assert queue.count == 1 and queue.full
+    queue.partial_flush(1, 0)
+    assert queue.window_occupancy == 2 and queue.full
+    queue.advance_edge()
+    assert queue.window_occupancy == 1 and not queue.full
+    assert queue.mem_write_initiate().address == 0x1000
+    assert queue.mem_write_done().sequence == 0
 
 
 def test_lq_model_gives_rob_head_lr_priority_over_physical_order() -> None:
