@@ -835,8 +835,8 @@ compare, the NIC or the DMA test engine set up, a fatal writeback stop with
 the memory-error log set, and FPU state, and with the branch predictor's
 tables trained, which the reset does not clear. The DDR tier defaults to
 one boot because the application changes its image in DDR. Entries with
-`rerun_after_reset=False` run once in both tiers. The registry can also
-set `COCOTB_NUM_RUNS=1` directly, as for `nic_dma_stress`. The
+`rerun_after_reset=False` run once in both tiers. For `nic_dma_stress`
+the registry sets `COCOTB_NUM_RUNS=1` directly with an 800,000-cycle budget. The
 `fatal_stop_irq` and
 `fatal_stop_irq_with_engine` tests boot once per combination of machine
 external, timer, or software interrupt and arrival at or after the fatal stop,
@@ -924,6 +924,10 @@ Its simulation budget is three million cycles.
 The `mtimer_stress` budget is two million cycles for all 20,000 iterations
 of its memory and ALU loop.
 
+The table covers applications collected by pytest with `rerun_after_reset=False`.
+Standalone benches such as [`cpu_top_memory_errors`](#cpu-memory-error-responses)
+reset the CPU themselves for each case.
+
 | Entries that run once | Reason |
 | --- | --- |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
@@ -932,7 +936,6 @@ of its memory and ALU loop.
 | `opensbi_reset_cold`, `opensbi_reset_warm` | Each bench issues its own S-mode reset and stops at the first retired boot instruction |
 | `amo_irq_torture_sim`, `coremark`, `coremark_link1`, `coremark_profile`, `coremark_pro_core`, `coremark_pro_linear_alg`, `coremark_pro_radix2`, `itlb_test` (and its aperture variants), `pde_return_hazard`, `restore_window_stress`, `sprintf_test`, `tick_torture_sim`, `tomasulo_perf`, `wfi_lost_tick`, `window_skip_repro` | Each kind of state it leaves for the reset is also left by a shorter application that runs twice, and where CI collects its coverage, its second run reaches no coverage point that another application misses |
 | `vec_string_<part>_v128`, `vec_string_<part>_v256`, `vec_string_<part>_v512` | Bounded string-correctness programs; each runs the application once and its cycle ceiling is measured |
-| `nic_dma_stress` | The registry sets `COCOTB_NUM_RUNS=1` and an 800,000-cycle budget. |
 | `sysreset_test` | Its harness reloads the same memories over all three stale markers and checks both reset widths on each load. |
 
 Entries with `nic_mac_clocks=False` run as on a board with no NIC link
@@ -1032,6 +1035,38 @@ permissions, atomic-access faults and superpage offsets.
 Warm-buffer checks cover one-cycle load/store/SC/LR/AMO routing, successive
 tags and payloads, LQ look-ahead, permission changes, invalidation and remapping.
 A partial flush overlaps a killed S1 resolution with an older bypass.
+
+#### CPU memory error responses
+
+Run the [standalone AXI bench](../verif/cocotb_tests/integration/test_cpu_top_memory_errors.py)
+with `./scripts/frost.py cocotb cpu_top_memory_errors --random-seed 1`.
+This explicit target adds `VECTOR=1` and `MISALIGNED_HW=1` to the
+`cpu_top_writethrough` configuration. It runs outside pytest collection.
+The AXI slave returns SLVERR for one selected address. It leaves rejected
+writes out of RAM. Cached accesses use 64-byte line fills for 32-byte sectors.
+
+The following traces show cycles counted from the start of each reset.
+The bench checks the events and data independently of the cycle numbers.
+
+| Instruction and failing response | Observed trace | Expected result |
+| --- | --- | --- |
+| Normal SC.D at `0x30000` | B at 127, cause 7 at 133, handler LD hits L0 at 159 and reads `0x99` | Read unchanged RAM value `0x1122334400000055` |
+| SC.W on the primed dword | B at 155, cause 7 at 161, handler LD hits L0 at 189 and reads `0x1122334400000099` | Read the same unchanged dword |
+| `vlseg2e32ff.v` at `0x80000038`, element 1 | First two fields complete at 142 and 169, R at 209, fatal at 218 | Retire with `vl=1` |
+| Same load, element 0 | R at 119, fatal at 128 | Cause 5 at `0x80000038` with `vstart=0` |
+| `vluxei32.v` at `0x8000003c`, offsets 0 and 4 | R at 224, fatal at 233 | Cause 5 at `0x80000040` with `vstart=1` |
+| `vle32ff.v` at `0x8000003b`, element 1 split across lines | Upper R at 184, fatal at 193 | Retire with `vl=1` |
+| SD at `0x8000003c`, lower allocation R | Accept IDs 0 and 1 at 66 and 67. ID 0 fails at 101, fatal names `0x80000020` at 102. With ID 1 successful first, ID 0 fails at 181 and the same address latches at 182 | Stop with `o_fatal_addr=0x80000020` |
+| Sv39 SD at `0x200ffc`, lower allocation R | ID 0 fails at 391 or 471. Fatal names `0x80000fe0` one cycle later in both orders | Stop with `o_fatal_addr=0x80000fe0` |
+
+The vector stops leave the load at the reorder-buffer head without a trap
+or retirement. The split-store address is a `cpu_top` output. Software has
+no fatal-address CSR. The bench also checks successful transfers, an
+upper-sector failure and the precise trap and VL reduction of aligned
+`vle32ff.v`. The split-store cases check the failed sector's physical base
+address with Bare and Sv39 addressing. The SC and vector cases for the
+remaining known failures use specific cocotb `expect_error` types. An
+unexpected pass, a timeout or a different mismatch fails those tests.
 
 #### Random power-up state
 

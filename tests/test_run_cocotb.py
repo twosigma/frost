@@ -7661,6 +7661,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
 }
 
+TEST_REGISTRY["cpu_top_memory_errors"] = replace(
+    TEST_REGISTRY["cpu_top_writethrough"],
+    python_test_module="cocotb_tests.integration.test_cpu_top_memory_errors",
+    description="AXI response errors on Normal SC, cached vector loads and split stores",
+    verilator_extra_args=(
+        *TEST_REGISTRY["cpu_top_writethrough"].verilator_extra_args,
+        "--assert",
+        "-GMISALIGNED_HW=1",
+        "-GVECTOR=1",
+    ),
+    include_in_pytest=False,
+)
+
 TEST_REGISTRY["vec_crypto_irq_gate_v256"] = replace(
     TEST_REGISTRY["vec_crypto_irq_test_v256"],
     description="WFI-gated younger ECALLs during all SHA forms at both element widths",
