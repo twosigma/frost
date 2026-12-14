@@ -67,7 +67,7 @@ __attribute__((noipa)) static uint32_t sampled_chase(void)
         uint64_t value = p[x & (SIZE(64u << 20) / 8 - 1)];
         __asm__ volatile("and %0, %0, zero" : "+r"(value));
         x = capture_random(x ^ (uint32_t) value);
-        uint64_t elapsed = rdcycle64() - start;
+        uint64_t elapsed = rdcycle64_after(x) - start;
         ++histogram[elapsed < 511 ? elapsed : 511];
         if (elapsed > UINT16_MAX)
             ++overflows;
@@ -129,7 +129,8 @@ static void run(const char *name, unsigned kind)
 
 int main(void)
 {
-    capture_init();
+    if (!capture_init())
+        return 1;
     uart_printf(
         "DRAM_TIMING shift=%u kernels=%x hops=%u\n", DRAM_TIMING_SHIFT, DRAM_TIMING_KERNELS, HOPS);
     for (unsigned i = 0; i < ROWS; ++i)

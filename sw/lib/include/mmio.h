@@ -38,11 +38,11 @@
 /* Keep linker symbols volatile and non-const: GCC can treat loads through
  * these casts as loads of the declared object and hoist a nonvolatile poll. */
 extern volatile unsigned long UART_ADDR;
-extern volatile unsigned long UART_RX_DATA_ADDR;
-extern volatile unsigned long UART_RX_STATUS_ADDR;
+extern volatile uint8_t UART_RX_DATA_ADDR;
+extern volatile uint32_t UART_RX_STATUS_ADDR;
 extern volatile unsigned long UART_TX_STATUS_ADDR;
 extern volatile unsigned long FIFO0_ADDR;
-extern volatile unsigned long FIFO1_ADDR;
+extern volatile uint32_t FIFO1_ADDR;
 extern volatile uint32_t MTIME_LO_ADDR;
 extern volatile uint32_t MTIME_HI_ADDR;
 extern volatile uint32_t MTIMECMP_LO_ADDR;

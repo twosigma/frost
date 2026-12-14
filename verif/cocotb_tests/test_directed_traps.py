@@ -34,7 +34,12 @@ from encoders.op_tables import I_ALU
 from models.memory_model import MemoryModel
 from cocotb_tests.test_helpers import DUTInterface, read_port_ram_entry
 from cocotb_tests.test_state import TestState
-from cocotb_tests.test_common import TestConfig, execute_nop
+from cocotb_tests.test_common import (
+    EVENT_WAIT_BUDGET_CYCLES,
+    TestConfig,
+    execute_nop,
+    wait_for_int_reg_commit,
+)
 
 
 # cpu_tb ties i_boot_addr to zero. Retire 32-bit NOPs during reset
@@ -334,6 +339,134 @@ async def _run_fault_program(
     assert interface.read_register(21) == 0x200 + returns - 1
 
 
+async def _check_machine_traps(
+    dut: Any, config: TestConfig | None, cases: list[tuple[str, int, int]]
+) -> None:
+    """Check each faulting word through entry, CSR readback and return."""
+    from encoders.op_tables import I_ALU, CSRS, TRAP_INSTRS
+    from encoders.instruction_encode import CSRAddress
+
+    config = config or TestConfig()
+    dut_if = DUTInterface(dut)
+    core = dut.device_under_test
+    csr = core.csr_file_inst
+    trap = core.trap_unit_inst
+    state = TestState()
+    nop = 0x00000013
+    dut_if.instruction = nop
+    dut.i_interrupts_reg.value = 0
+    Clock(dut_if.clock, config.clock_period_ns, unit="ns").start()
+    await dut_if.reset_dut(config.reset_cycles)
+    # Empty expected-write queues reject stores by a faulting instruction.
+    cocotb.start_soon(MemoryModel(dut).driver_and_monitor([]))
+
+    async def feed(word: int) -> int:
+        """Return the request PC that cpu_tb pairs with this word."""
+        await FallingEdge(dut_if.clock)
+        await dut_if.wait_ready()
+        pc = int(dut.o_pc.value)
+        dut_if.instruction = word
+        await RisingEdge(dut_if.clock)
+        return pc
+
+    async def check_redirect(
+        name: str, source: int, target: int, *, returning: bool = False
+    ) -> None:
+        # Check every cycle, including fetch stalls. The first retirement
+        # after the take (apart from MRET itself) is on the redirected path.
+        taken = False
+        for _ in range(EVENT_WAIT_BUDGET_CYCLES):
+            await FallingEdge(dut_if.clock)
+            dut_if.instruction = nop
+            await RisingEdge(dut_if.clock)
+            entry = bool(trap.o_trap_taken.value)
+            mret = bool(trap.o_mret_taken.value)
+            if entry or mret:
+                assert not taken and (entry, mret) == (not returning, returning), name
+                assert int(trap.o_trap_target.value) == target, name
+                if entry:
+                    assert int(trap.o_trap_pc.value) == source, name
+                taken = True
+            if not returning:
+                assert not int(dut.o_data_mem_read_enable.value), f"{name}: data read"
+                assert not int(core.csr_commit_fire.value), f"{name}: CSR write"
+            for prefix in ("dbg_commit", "dbg_commit_2"):
+                if not int(getattr(core, f"{prefix}_valid").value):
+                    continue
+                pc = int(getattr(core, f"{prefix}_pc").value)
+                if not returning:
+                    assert pc != source, f"{name}: faulting instruction retired"
+                    assert not int(getattr(core, f"{prefix}_dest_valid").value), name
+                if taken and not (returning and pc == source):
+                    assert pc == target, (
+                        f"{name}: retired {pc:#x}, expected {target:#x}"
+                    )
+                    return
+        raise AssertionError(f"{name}: no redirect to {target:#x} (taken={taken})")
+
+    addi = I_ALU["addi"][0]
+    for _ in range(8):
+        await feed(nop)
+    await feed(addi(1, 0, 1))
+    await feed(I_ALU["slli"][0](1, 1, 12))  # x1 = mtvec = 0x1000
+    for index, (name, encoding, cause) in enumerate(cases):
+        await feed(CSRS["csrrw"](0, CSRAddress.MTVEC, 1))
+        # Exercise both saved MIE states and poison both the cause and its
+        # read destination, even between two cases with the same cause.
+        mie = MSTATUS_MIE if index % 2 == 0 else 0
+        # A write to mstatus can squash younger words. Wait for its readback
+        # to retire before issuing the poison writes on the resumed path.
+        await feed(
+            CSRS["csrrsi" if mie else "csrrci"](4, CSRAddress.MSTATUS, MSTATUS_MIE)
+        )
+        await wait_for_int_reg_commit(dut, dut_if, state, 4, f"{name}: set MIE")
+        await feed(CSRS["csrrwi"](0, CSRAddress.MCAUSE, 31))
+        await feed(addi(3, 0, -1))
+        await wait_for_int_reg_commit(dut, dut_if, state, 3, f"{name}: poison x3")
+        assert int(csr.mcause.value) == 31 and dut_if.read_register(3) == MASK_XLEN
+        assert int(csr.mstatus.value) & MSTATUS_MIE == mie
+        priv = int(core.csr_priv.value)
+        assert priv == 3
+
+        pc = await feed(encoding)
+        cocotb.log.info(f"{name}: {encoding:#010x} at {pc:#x}")
+        await check_redirect(name, pc, _MTVEC)
+        assert int(csr.mepc.value) == pc and int(csr.mcause.value) == cause, name
+        if cause == EXC_ILLEGAL_INSTR:
+            assert int(csr.mtval.value) == encoding, name
+        status = int(csr.mstatus.value)
+        assert (status >> 11) & 3 == priv and not status & MSTATUS_MIE
+        assert bool(status & MSTATUS_MPIE) == bool(mie)
+        for rd, address, expected in (
+            (2, CSRAddress.MEPC, pc),
+            (3, CSRAddress.MCAUSE, cause),
+        ):
+            await feed(CSRS["csrrs"](rd, address, 0))
+            await wait_for_int_reg_commit(
+                dut, dut_if, state, rd, f"{name}: read {address}"
+            )
+            assert dut_if.read_register(rd) == expected, name
+
+        mret_pc = await feed(TRAP_INSTRS["mret"]())
+        await check_redirect(f"MRET after {name}", mret_pc, pc, returning=True)
+        assert int(core.csr_priv.value) == priv
+        status = int(csr.mstatus.value)
+        assert status & MSTATUS_MIE == mie and status & MSTATUS_MPIE
+        assert (status >> 11) & 3 == 0, "MRET did not clear MPP"
+
+
+@cocotb.test()
+async def test_machine_trap_mie_round_trip(dut: Any) -> None:
+    """Check both saved interrupt-enable states across entry and MRET."""
+    from encoders.op_tables import TRAP_INSTRS
+
+    await _check_machine_traps(
+        dut,
+        None,
+        [("ECALL", TRAP_INSTRS["ecall"](), 11), ("EBREAK", TRAP_INSTRS["ebreak"](), 3)],
+    )
+
+
 async def run_directed_trap_test(dut: Any, config: TestConfig | None = None) -> None:
     """Check ECALL and EBREAK entry, handler readback and both MRET paths."""
     from encoders.op_tables import TRAP_INSTRS
@@ -396,12 +529,7 @@ async def run_directed_interrupt_trap_test(
     await dut_if.reset_dut(config.reset_cycles)
 
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     state.register_file_previous = state.register_file_current.copy()
 
@@ -1169,12 +1297,7 @@ async def run_directed_csrsi_enable_mie_test(
     await dut_if.reset_dut(config.reset_cycles)
 
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     state.register_file_previous = state.register_file_current.copy()
 

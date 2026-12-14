@@ -25,9 +25,10 @@ translated line address, so its 8 KiB ways create no virtual aliases, and its
 256-deep banks occupy the same block RAMs as the 16 KiB default's 128-deep
 ones. The L2 uses four ways, 16,384 sets and 64-byte lines. The board top
 passes `L1I_CACHE_BYTES` and `L2_CACHE_BYTES` through the shared subsystem;
-their defaults remain 16 KiB and 2 MiB for other boards. The software loader sets
-`L1I_TEST_BYTES=32768` and `FROST_L2_CACHE_BYTES=4194304` for VCU118
-applications so cache-geometry and conflicting-set tests use the same geometry.
+their defaults remain 16 KiB and 2 MiB for other boards. The software loader
+defaults to `L1I_TEST_BYTES=32768` and `FROST_L2_CACHE_BYTES=4194304` for
+VCU118 applications. Exported values take precedence. Unset both variables
+to use the board's cache geometry for the tests.
 
 ## Board integration
 
@@ -50,9 +51,10 @@ Rev 2.0 board defaults to 0.85 V VCCINT; earlier revisions use 0.72 V.
 | DDR reference | E12/D12 | 71 | 2 |
 
 The console uses the CP2105 standard port, interface 1, at 115200 baud.
-The loader's serial default prefers its `/dev/serial/by-id/` entry;
-`--serial` on the hardware runner overrides it. The LED bits report clock
-lock, DDR initialization completion, heartbeat, and the reset button.
+`hw_regression.py` prefers the interface 1 entry in `/dev/serial/by-id/`,
+then another CP2105 entry, then `/dev/ttyUSB0`. Select a different console with
+`--serial`. The loader transfers the application over JTAG. The LED bits
+report clock lock, DDR initialization completion, heartbeat and the reset button.
 
 `pblock_slr2` contains movable logic from the FROST subsystem, DDR subsystem
 and DDR initializer. The XDC creates the region directly and assigns that
@@ -82,8 +84,10 @@ Zvl256b, and omit `svpbmt`.
 
 The PCS/PMA IP supplies the SGMII reference clock constraint. The reset
 button and UART receive input are asynchronous inputs; the UART receiver
-uses a two-register synchronizer. MDC and MDIO form a write-only PHY
-bootstrap interface, with MDIO data updated while MDC is low.
+uses a two-register synchronizer. MDC clocks the bidirectional MDIO
+interface. The sequencer drives MDIO during the startup writes and releases
+it during read turnaround. After startup it polls the PHY's receive-error
+counter and clears it after each acknowledged read.
 
 ## Memory and reset
 
@@ -110,9 +114,10 @@ top-level `MISALIGNED_HW` parameter to 0. Disabling the cached tier also
 leaves the engine out.
 
 Power-up, a press of SW5 or loss of CPU clock lock resets the DDR
-controller and discards the contents of the mapped 2 GiB. The core,
-initializer and JTAG DDR loader enter reset at the same instant as
-SmartConnect and FROST's DDR transport, even when both clocks stop.
+controller and discards the contents of the mapped 2 GiB. The wrapper asserts
+the reset inputs for the subsystem, initializer, JTAG DDR loader, SmartConnect
+and DDR transport even if both clocks stop. The core samples reset on CPU
+clock edges.
 Loss of lock also clears the calibration-ready synchronizer. The transport
 releases when the clock is locked and SW5 is released. The initializer
 leaves reset after three CPU clock edges. Once synchronized calibration
@@ -122,9 +127,11 @@ to every address in the region to establish its ECC bits.
 The address and data channels hold their payloads until accepted and insert
 an idle cycle after each transfer. The CPU and JTAG loader wait for the
 entire sweep, including the last OKAY write response. A write error holds
-them in reset until the next controller reset starts another sweep. The
-release takes four CPU clocks for the core and two CPU/4 clocks for JTAG
-once initialization and synchronized calibration are both ready.
+them in reset until the next controller reset starts another sweep. Once
+initialization and synchronized calibration are ready, the wrapper releases
+the subsystem reset input after four CPU clocks and the DDR JTAG reset after
+two CPU/4 clocks. Core release also waits for the subsystem synchronizer, the
+65,536-cycle CPU/4 startup delay and any BRAM load to finish.
 
 Loss of calibration alone holds the core and JTAG loader in reset. It
 preserves the completed sweep and leaves the transport and its write mux
@@ -171,15 +178,22 @@ python3 fpga/program_bitstream/program_bitstream.py vcu118
 python3 fpga/load_software/load_software.py vcu118 hello_world
 ```
 
-For the opt-in vector configuration, pass `--vector` to the build, loader, and
-regression commands so the FPGA image, software clock constants, vector
-applications, and generated Linux device tree match:
+For the opt-in vector configuration, pass `--vector` to the build, loader,
+and regression commands.
 
 ```bash
 ./fpga/build/build.py vcu118 --vector
-python3 fpga/load_software/load_software.py vcu118 --vector vec_state_test
-python3 fpga/load_software/load_software.py vcu118 --vector linux_boot
-./fpga/hw_regression.py --board vcu118 --vector
+```
+
+Repeat the programming command above before loading applications. Name the
+stages to run because `vec_mem_test` in the default list requires the X3 DDR
+alias. See [stage selection](../../fpga/README.md#hardware-regression) for the
+standalone CoreMark-PRO sweep.
+
+```bash
+python3 fpga/load_software/load_software.py vcu118 vec_state_test --vector
+python3 fpga/load_software/load_software.py vcu118 linux_boot --vector
+./fpga/hw_regression.py --board vcu118 --vector vec_state_test
 ```
 
 `build.py vcu118 --vector --vlen 128` (or `512`) builds the vector unit at
@@ -270,8 +284,9 @@ position 1 is not a mode bit. Set **ON / OFF / OFF / ON** for Master SPI
 (M[2:0] = 001). With M[2:0] = 101 (JTAG) the FPGA ignores the flash, the user
 LEDs stay dark, and `boot_hw_device` fails. Read the pins from an unconfigured
 device with `list_property` on `REGISTER.CONFIG_STATUS.SLR0.*` after
-`refresh_hw_device`; they update as the switch moves. A configured design
-lights one user LED steadily and blinks another.
+`refresh_hw_device`. The pins update as the switch moves. LED 0 lights when
+the CPU clock locks and LED 1 lights once DDR initialization finishes. LED 2
+blinks and LED 3 follows SW5.
 
 U-Boot stops at `frost=>`. Its environment is volatile; `saveenv` is not
 supported. It provides `sf` commands for flash access and DHCP, ping and TFTP
