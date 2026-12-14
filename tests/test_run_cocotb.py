@@ -572,7 +572,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="cached_store_burst_test",
         nic_mac_clocks=False,
-        description="Buffered cached stores across masks, traps, FENCE.I, SC and AMO.",
+        description="Track committed cached bytes to installation across traps, FENCE.I, SC and AMO.",
     ),
     "full_line_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -581,7 +581,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Full-line stores end to end: gapped and partial streams, squashed "
-            "stores, ordering after overlapped stores, DMA during the no-fill window"
+            "stores, ordering after overlapped stores and a DMA follower held through Release"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
         verilator_extra_args=("--assert",),

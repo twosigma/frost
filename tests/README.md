@@ -476,8 +476,11 @@ retiring. `hitpath_probe_order_probe_launch` and
 FENCE.I, SC and AMO. Each trap burst ends with a store to a fresh
 cached line. The stores and ECALL share one instruction-cache line.
 The program checks the stored word after trap return. Its CPU monitor
-requires accepted stores during the ECALL and FENCE.I waits and checks
-that trap entry waits for the stores to drain.
+requires accepted stores during the ECALL and FENCE.I waits. It follows
+each committed cached store through the store queue, write buffer and
+L1D records, checks the bytes installed in the array and verifies that
+trap entry, fence retirement and atomic admission wait for the last
+installation.
 
 `irq_take_latency` measures delegated STI, LCOFI, SEI and nested STI from
 23 supervisor instruction mixes. Every trial must take its interrupt.
