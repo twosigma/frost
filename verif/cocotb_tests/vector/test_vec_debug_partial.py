@@ -208,7 +208,10 @@ async def test_mid_run_halt_sets_vstart_and_resumes(dut: Any) -> None:
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
     await _reset(dut)
-    jtag = JtagDriver(dut, half_period=2)
+    # Resume and haltreq are two DMI scans apart. At four clocks per TCK a
+    # fast FoF load can finish all three valid sectors before haltreq arrives.
+    # Use two clocks per TCK to leave a valid sector for the resume check.
+    jtag = JtagDriver(dut, half_period=1)
     await jtag.reset()
     dm = DebugModule(Dtm(jtag, idle_cycles=0), cocotb.log)
     await dm.activate()
