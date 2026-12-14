@@ -248,8 +248,8 @@ module axi_cdc_chan_check #(
   end
 endmodule
 
-// Multiclock formal harness for axi_cdc coupled to cdc_reset_pair and
-// soc_top's 1-source-clock-skewed dma_cdc reset tree.
+// Multiclock formal harness for axi_cdc coupled to cdc_reset_pair, with an
+// optional one-source-clock delay on the source reset to model rst_core.
 // In safety proofs (COVER_MODE=0), proves all five asynchronous AXI4 channels
 // (AW, W, B, AR, R) unbounded by k-induction at READY_MARGIN=0 with zero AXI
 // input assumptions under genuinely free clocks (arbitrary phase, ratio, and
@@ -333,10 +333,10 @@ module axi_cdc_formal #(
   localparam int unsigned BWidth = ID_WIDTH + 2 + USER_WIDTH;
   localparam int unsigned RWidth = ID_WIDTH + DATA_WIDTH + 2 + 1 + USER_WIDTH;
 
-  // Symbolic-constant selector covering both direct cdc_reset_pair outputs and
-  // soc_top's dma_cdc reset wiring (soc_top.sv:297-325, 1882-1892), where
-  // i_dst_rst comes directly from cdc_reset_pair while i_src_rst is registered
-  // one i_src_clk edge later in rst_core.
+  // The symbolic selector chooses pair_a_rst or its copy registered on
+  // i_src_clk. The harness destination always takes pair_b_rst. In soc_top,
+  // dma_cdc takes rst_core at the source and o_cpu_rst at the destination.
+  // There, o_cpu_rst combines core_reset_cpu and o_cpu_axi_rst from separate pairs.
   wire use_dma_src_skew = i_use_dma_src_skew;
 
   logic f_init_done = 1'b0;

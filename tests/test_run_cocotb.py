@@ -8317,6 +8317,9 @@ UNIT_TEST_PARAMS = [
 #     CACHED_BASE). A whole-program DDR relocation would be redundant or would
 #     clobber their fixed-address writes, so they run in the bram-tier job only.
 #   - rvfi_memory*: real-DDR fixture checks already select their memory tier.
+#   - vec_string_*: the string correctness shards run once in the bram tier.
+#   - device_shield_test: the driver starts in BRAM during the L2 reset sweep
+#     to exercise a stalled device store.
 #   - ecc_scrub_test: the patterned line must be at CACHED_BASE, with the
 #     program in BRAM, so the write-error plusarg counts only its writebacks.
 #   - fencei_jit_bench: the BRAM driver already executes its generated code

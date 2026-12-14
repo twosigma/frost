@@ -285,9 +285,10 @@ module xilinx_frost_subsystem #(
       .bram_we_a    (instruction_memory_write_enable),
       .bram_addr_a  (instruction_memory_address),
       .bram_wrdata_a(instruction_memory_write_data),
+      // The JTAG AXI master, BRAM controller and programming port A share
+      // i_clk_div4, so the programming path stays in one clock domain.
       // TODO: support JTAG reads of instruction memory as well as writes.
-      // That needs a bidirectional FIFO for the clock-domain crossing.
-      .bram_rddata_a('0)                                 // Reads are not supported
+      .bram_rddata_a('0)                                 // Reads return zero
   );
 
   // Hold the CPU while JTAG writes the image. Each write restarts the 27-bit
