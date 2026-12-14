@@ -60,8 +60,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ci_formal import FORMAL_BUDGET_DIR, _valid_peak_bytes  # noqa: E402
-from ci_formal_memory import METHOD_CGROUP, METHOD_RSS, load_records  # noqa: E402
+from ci_formal import FORMAL_BUDGET_DIR, _valid_peak_bytes
+from ci_formal_memory import METHOD_CGROUP, METHOD_RSS, load_records
 
 # Allowance over the sampled peak per method, from the paired comparison of
 # the samplers against the container's memory.peak in formal/README.md.

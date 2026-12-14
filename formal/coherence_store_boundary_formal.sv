@@ -183,8 +183,12 @@ module coherence_store_boundary_formal #(
   logic rt_amo_mem_write_done;
   logic rt_cached_read_held;
   logic rt_coherent_write_atomic;
+  logic rt_coherent_write_zero, rt_coherent_write_more, rt_coherent_next_same;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] rt_coherent_write_tag;
   logic [XLEN-1:0] rt_data_mem_addr;
   logic [riscv_pkg::MemStrbBits-1:0] rt_data_mem_cached_byte_wr_en;
+  logic [riscv_pkg::MemDataBits-1:0] rt_data_mem_cached_wr_data;
+  wire ordinary_write = |rt_data_mem_cached_byte_wr_en && !rt_coherent_write_atomic;
   logic [riscv_pkg::MemDataBits-1:0] rt_lq_mem_read_data;
   logic rt_lq_mem_read_error;
   logic [riscv_pkg::CachedLoadSlotBits-1:0] rt_lq_mem_read_id;
@@ -504,6 +508,71 @@ module coherence_store_boundary_formal #(
       end
     end
   end
+  if (COVER_BOUNDARIES && SECTOR_CASE == 0 && !DELAY_SECOND_STORE) begin : gen_merge
+    // The combined task connects these observations to the flattened L1D
+    // store buffer. Check the actual pop even when a slot stays valid.
+    wire pop, combined;
+    wire [1:0] next_slot, youngest, head_slot;
+    wire [23:0] contributors;
+    wire [TagBits-1:0] head_tag;
+    wire [31:0] head_mask;
+    wire [63:0] head_word;
+    logic [1:0] owner_q;
+    wire [5:0] owner_count = contributors[owner_q*6+:6];
+    logic first_q, second_q, live_q, popped_q, drained_q;
+    logic [2:0] staged_q;
+
+    // Tags 0 and 1 overwrite the same aligned doubleword. Observe both
+    // accepted words and the first image before the second replaces it.
+    wire empty = !l1_pending_store && l1_block_valid == 0;
+    wire write_word = ordinary_write && !rt_coherent_write_zero && !pop &&
+        rt_data_mem_addr == address0 && rt_data_mem_cached_byte_wr_en == 8'hff;
+    wire ack = l1_write_done && rt_sq_mem_write_done && !l1_sc_write_done;
+    wire first = write_word && accepted_q == 0 && empty && !combined &&
+        rt_coherent_write_tag == 0 && rt_data_mem_cached_wr_data == {8{first_byte}};
+    wire owner_live = l1_pending_store && !l1_atomic_live && head_slot == owner_q &&
+        l1_block_valid == (4'b0001 << owner_q) && l1_block_addr[owner_q] == address0[31:0] &&
+        head_tag == 0 && head_mask == 32'h0000_00ff;
+    wire second = first_q && write_word && accepted_q == 1 && ack && acknowledged_q == 0 &&
+        rt_coherent_write_tag == 1 && rt_data_mem_cached_wr_data == {8{second_byte}} &&
+        combined && youngest == owner_q && owner_live && owner_count == 1 &&
+        head_word == {8{first_byte}};
+    wire merged = owner_live && owner_count == 2 && head_word == {8{second_byte}} &&
+        accepted_q == 2 && !ordinary_write;
+    wire second_ack = second_q && merged && !pop && ack && acknowledged_q == 1;
+
+    always_ff @(posedge i_clk) begin
+      if (rst) begin
+        owner_q <= '0;
+        first_q <= 0;
+        second_q <= 0;
+        live_q <= 0;
+        popped_q <= 0;
+        drained_q <= 0;
+        staged_q <= '0;
+      end else begin
+        if (first) owner_q <= next_slot;
+        first_q <= first;
+        second_q <= second;
+        // Follow that record continuously from the second acknowledgement
+        // through its pop and the first empty cycle.
+        live_q <= second_ack || (live_q && merged && !pop);
+        popped_q <= live_q && merged && pop;
+        drained_q <= (popped_q || drained_q) && empty && !ordinary_write;
+        if (load_update_q) begin
+          staged_q <= load_addr.valid && load_addr.rob_tag == 2 && load_addr.address == address0 ?
+              {popped_q && empty, second_ack, second} : '0;
+        end
+        if (drained_q && empty && !ordinary_write && accepted_q == 2 && acknowledged_q == 2 &&
+            lq_fu_complete.valid && lq_fu_complete.tag == 2 && !lq_fu_complete.exception &&
+            lq_fu_complete.value == {8{second_byte}}) begin
+          p_merged_capture : cover (staged_q[0]);
+          p_merged_acknowledge : cover (staged_q[1]);
+          p_merged_drain : cover (staged_q[2]);
+        end
+      end
+    end
+  end
   logic [3:0] local_phase;
   logic extra_sent_q, extra_granted_q, probe_offered_q, probe_accepted_q;
   coh_d_t extra_demand_q;
@@ -756,7 +825,6 @@ module coherence_store_boundary_formal #(
       end
     end
   end
-  wire ordinary_write = |rt_data_mem_cached_byte_wr_en && !rt_coherent_write_atomic;
   always_ff @(posedge i_clk) begin
     if (rst) begin
       accepted_q <= 0;
@@ -1104,8 +1172,6 @@ module coherence_store_boundary_formal #(
   logic [2:0] rt_coherent_read_size;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] rt_coherent_read_tag;
   logic rt_coherent_write_sc;
-  logic rt_coherent_write_zero, rt_coherent_write_more, rt_coherent_next_same;
-  logic [riscv_pkg::ReorderBufferTagWidth-1:0] rt_coherent_write_tag;
   logic rt_cached_read_ready;
   logic rt_uncached_read_enable;
   riscv_pkg::mem_size_e rt_uncached_read_size;
@@ -1118,7 +1184,6 @@ module coherence_store_boundary_formal #(
   logic [riscv_pkg::MemStrbBits-1:0] rt_data_mem_bram_byte_wr_en;
   logic rt_data_mem_bram_write_any;
   logic rt_data_mem_read_enable;
-  logic [riscv_pkg::MemDataBits-1:0] rt_data_mem_cached_wr_data;
   logic rt_data_mem_cached_read_enable;
   logic rt_data_mem_cached_read_sel;
   logic rt_data_mem_cached_read_if_sel;
