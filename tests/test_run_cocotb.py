@@ -2955,6 +2955,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ),
         ),
     ),
+    "test_memerr_decerr_rd_preserved_retry": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_memerr_ddr_reads",
+        hdl_toplevel_module="frost",
+        description="DDR DECERR preserves the LW destination and MRET retries the fill",
+        verilator_extra_args=(
+            "--assert",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GENABLE_CACHED_TIER=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+            "-GL1_CACHE_BYTES=4096",
+            "-GL1I_CACHE_BYTES=4096",
+            "-GL2_CACHE_BYTES=16384",
+        ),
+        extra_env=(("FROST_COCOTB_MEM_CONFIG", "bram"),),
+        rerun_after_reset=False,
+        nic_mac_clocks=False,
+    ),
     "ecc_scrub_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -8282,6 +8300,7 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
+        "test_memerr_decerr_rd_preserved_retry",
     }
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter

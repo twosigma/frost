@@ -384,7 +384,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests C": {
-      "observed_seconds": 8962,
+      "observed_seconds": 9472,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,

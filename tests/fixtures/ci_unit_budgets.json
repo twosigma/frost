@@ -346,6 +346,7 @@
     "store_queue_axi": 23,
     "tage_history": 19,
     "tage_predictor": 19,
+    "test_memerr_decerr_rd_preserved_retry": 510,
     "tomasulo_b2b_wakeup": 28,
     "tomasulo_coherence": 154,
     "tomasulo_coherence_l0_256": 153,
@@ -653,7 +654,7 @@
   "shard_planned_seconds": {
     "Unit Tests A": 9776,
     "Unit Tests B": 9648,
-    "Unit Tests C": 8962,
+    "Unit Tests C": 9472,
     "Unit Tests D": 4710,
     "Unit Tests E": 8036
   },
