@@ -5,131 +5,168 @@ set the direction of this roadmap. The sections are in priority order.
 
 ## RVA23 profile and the vector extension
 
-FROST is working toward the RVA23 profile without the hypervisor extension:
-the RVA23U64 user profile and every RVA23S64 supervisor extension except H.
-[verif/targets/rva23_non_h.json](verif/targets/rva23_non_h.json) gives the
-status of each extension, and the fast suite checks it against the X3 build,
-its device tree and the test configurations.
+Qualify RVA23U64 and the non-H requirements of RVA23S64 on the X3.
+Extend floating-point, vector, privilege and profile-property coverage and
+check Zkt and Zvkt through whole-core scheduling, retirement and dependent use.
+Use the [profile inventory](verif/targets/rva23_non_h.json) and the
+[execution-unit contracts](formal/operand_independence.md) to track the work.
 
-All mandatory RVA23 extensions outside H are implemented. Qualifying the
-profile needs wider floating-point and vector test coverage,
-tests of the privilege and profile properties, and whole-core dependent-use
-qualification for Zkt and Zvkt. The [execution-unit proofs](formal/operand_independence.md)
-check operand-independent completion and local scheduling interfaces.
+Make the [X3 qualification run](verif/targets/rva23_non_h_tests.json)
+reproducible. Pin the design revision, elaborated parameters, device tree,
+simulator, architectural-test and reference-model revisions, seed, DDR
+aperture and backing capacity. Use both the X3 PMA and VLEN 256 reference
+overlays. Give each comparison limitation a directed test, comparison or
+scoped proof, and record the reasons for any skipped cases. Use permitted
+outcome sets where the architecture allows differences in translation,
+interrupt timing or partial stores.
 
-Next, improve the vector memory path before adding the second hart.
+Check the shared-memory contracts on the real X3 hierarchy.
 
-The remaining RVA23 optional choices are
-`Zvksg`, `Zabha`, `Zacas`, `Ziccamoc`, `Zama16b`, `Zfh`, `Zicfilp`,
-`Zicfiss`, `Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`, `Sv48`, `Sv57`, `Zkr`,
-`Svadu`, `Sdtrig`, and `Sspm`.
+- Race aligned 16-bit and 32-bit instruction replacement against fetch at
+  sector, line and aperture boundaries for qualifying memory attributes.
+  Require complete old or new instructions before synchronization and the
+  published instructions after `FENCE.I`.
+- Check AMO values and ordering with a coherent DMA observer. Check permitted
+  SC failures and constrained LR/SC progress under stated fairness and
+  interference conditions.
+- Qualify split scalar integer, floating-point and vector accesses on cached
+  DDR across sectors and pages, including fault address, write suppression on
+  precheck failure, masked elements, restart and DMA interference. Keep the
+  trapping cases for misaligned atomics, BRAM and devices. Check cache-block
+  zero, clean, flush and invalidate at the coherence point, including both
+  sectors and the neighboring bytes.
+- Check publication of dirty page tables to instruction and data walkers
+  after the required fences, including ASID and global matches, NAPOT
+  subpages, stale responses, PMA and A/D failures, and invalid-to-valid
+  visibility. Extend the checks to remote instruction synchronization,
+  shootdowns and inter-hart interference during two-hart bring-up.
+
+The optional work includes SM3 and SM4 for `Zvksg`, full scalar half-precision
+arithmetic for `Zfh`, and reserved-encoding and contained-trap qualification
+for `Ssstrict`. Other optional choices are `Zabha`, `Zacas`, `Ziccamoc`,
+`Zama16b`, `Zicfilp`, `Zicfiss`, `Zfbfmin`, `Zvfbfmin`, `Zvfbfwma`, `Sv48`,
+`Sv57`, `Zkr`, `Svadu`, `Sdtrig`, and `Sspm`.
 
 Svpbmt: a platform with devices that have read side effects outside the physical device quadrant would need the page type to control request parking, committed-store draining and interrupt shielding.
 
 Svpbmt: NC and IO mappings over DDR reach it through an alias region, which the VCU118's 2 GiB map lacks; the VCU118 device tree omits `svpbmt`. An internal uncached attribute that keeps the real address would remove the alias and that limitation; it is deferred.
 
-Vector memory path: plan faster sector issue in `vec_vmu`, paired 64-byte
-line transfers, full-line store allocation without fetching old data, a
-read-only L1D probe filter, and prefetch training on vector reads. The
-[design study](docs/vector_memory_next.md) describes the prerequisite context,
-preparation and translation changes and the checks for each step.
+Improve the vector memory path with paired 64-byte transfers within one
+authorized command, full-line store allocation without fetching old data,
+a read-only L1D probe filter, and prefetch training on vector reads. Keep
+the 32-byte fallback and preserve ordering and partial faults in paired
+transfers. Extend checked runs to overlap work across sector boundaries.
+The earlier [vector memory study](docs/vector_memory_next.md) describes the
+designs and their checks. Settle these interface choices before replicating
+the hart's line client.
 
-Vector against scalar: every kernel pair in
-[`vec_perf_bench`](sw/apps/vec_perf_bench/README.md) should run faster as
-vector code than as scalar code at VLEN 128, 256 and 512, and
-[`known_slower.json`](sw/apps/vec_perf_bench/known_slower.json) lists the
-pairs that do not yet. Next come pipelined vector admission with a wider
-integer datapath, then vector hits served from the local L1D with a
-continuous sector pipeline.
+Close the remaining vector losses against scalar at VLEN 128, 256 and 512
+in [`vec_perf_bench`](sw/apps/vec_perf_bench/README.md). Keep the required
+comparisons and remove [exceptions](sw/apps/vec_perf_bench/known_slower.json)
+as the pairs recover.
+Widen the integer datapath, pipeline admission for auxiliary integer and
+cryptographic operations that wait for an idle engine, and serve vector
+hits from the local L1D with continuous sector delivery and the same
+ownership and invalidation checks as other coherent requests.
 
 ## SMP
 
-Two harts on the X3 first, sharing one L2, with RVWMO litmus tests and Debian
-running on both. The coherence design is to scale to four harts, so nothing
-in it may assume exactly two.
-The second hart will use the coherent request, probe, grant and completion
-channels between `frost_hart` and `frost_cluster_memory` (see the
-[CPU boundary](hw/rtl/cpu_top/README.md)). An L2 in every hart instead
-would need its own coherence design between the private L2s.
+Add a second X3 hart after single-hart RVA23 qualification, vector memory
+work and hardware misaligned-access qualification. The protocol model can
+proceed alongside them. Before changing SMP RTL, rerun the vector
+comparisons and reconcile the exception list, and freeze the requester's
+line-client IDs, masks, errors and backpressure contract. Keep the
+single-hart build cycle-identical through bring-up.
 
-With more than one hart, the home would probe the other L1Ds, and dirty
-data would still pass through the L2 rather than directly between the L1Ds.
-A coherence unit at the L1 level can follow if measurements show that the
-probes or the trip through the L2 limit performance: it would keep a copy
-of each L1D's tags, so that a request probes only the caches that hold the
-line, and move lines directly between the L1Ds.
+Use one shared L2 and DDR interface at the
+[CPU boundary](hw/rtl/cpu_top/README.md). Put shared data, atomics, stacks,
+page tables and mailboxes in coherent DDR, and enforce one-hart ownership
+of writable BRAM. Plan for four harts by widening source, hart and transaction
+identities and resizing endpoint tables beyond the two-hart configuration.
+Include three-hart routing checks to catch assumptions about a unique peer.
 
-The coherence design must cover everything a hart can hold: L0 data,
-outstanding fills, executed but unretired loads, AMOs, LR/SC reservations, and DMA.
-Snooping live load-queue entries is not enough, because an entry is freed as
-soon as its result is staged for the common data bus, before the load retires,
-so returned loads stay observable until they retire. A store acquires M before
-it writes. Probe data and acknowledgements must keep making progress when every
-queue is full.
-Further work targets reader latency and DMA throughput. The single-hart
-queue sizes and lane choices will need revisiting for the second
-hart's memory traffic.
+1. Write and check an executable protocol contract before changing RTL.
+   Model independently scheduled request, probe, reply, write-back, grant,
+   completion and release channels with finite queues. Check ownership,
+   the latest bytes, invalidation before conflicting grants, credit
+   conservation and progress under stated service assumptions.
+2. Carry hart identity through requests, reply routing, home completion
+   slots, line clients, `mhartid` and private CSRs. Check identity reuse,
+   same-number transactions from different harts and independent,
+   fair request and completion arbitration.
+3. Make the home probe every required L1D for hits, fills, atomics and
+   maintenance, including cold writes and both halves of full-line operations.
+   Accept each hart's probe replies independently and give write-back
+   acknowledgements independent return capacity, including with opposing
+   probe orders and full queues. Merge dirty data into the home before
+   granting permission. Carry peer invalidation through L0,
+   pending fills and returned loads until retirement, including replay and
+   LR/SC reservation loss.
+4. Verify two real L1Ds against the shared home in a cluster bench and bounded
+   proofs before duplicating the CPUs. Cover crossing reads, upgrades and
+   write-backs, cross-hart atomics, DMA and delayed replies with saturated
+   queues. Check returned bytes and drain through release, and compose the
+   checks with the CPU's observation and invalidation logic.
+5. Integrate two CPUs with per-hart timer compares and software interrupts,
+   APLIC and IMSIC routing, debug selection and secondary bare-metal start.
+   Keep probe and completion service available when a hart is parked or
+   halted. Check reset, private state and uncached response routing.
+6. Run two-hart bare-metal and debug tests and check RVWMO litmus outcomes
+   against a pinned model. Exercise cross-hart ordering, LR/SC and AMOs,
+   remote instruction and translation fences, DMA and simultaneous vector
+   and misaligned accesses.
+7. Build and validate the two-hart X3 at the fixed target clock. Compare
+   direct and registered memory links, including their effect on latency.
+   Exercise cold and warm reset, debug, DMA, the NIC and recovery on the image
+   used for the performance measurements.
+8. Start the secondary through OpenSBI and test start, stop and restart.
+   Generate the device tree for both harts and boot Linux SMP through Debian
+   with concurrent work and interrupts on both CPUs.
+9. Measure reader latency, DMA throughput and queue pressure in the
+   always-probe design, then tune home capacity and arbitration. Prototype
+   filtering if exposed read-probe stalls suggest at least 5% of elapsed
+   cycles are recoverable. Use a conservative per-hart
+   indication that an L2 sector may be Modified. Skip a peer probe on a
+   resident `GetS` or LR only on a proved negative covering pending grants,
+   replacements and write-back. Keep normal probes for uncertain state and
+   retain all write-side invalidations. Require a repeatable end-to-end gain
+   of at least 3% on two relevant workloads over the tuned reference at the
+   target clock. Defer exact tag mirrors, earlier grants and direct L1D
+   transfers until measurements justify their separate ownership and
+   recovery work.
 
-Writable BRAM stays private to one hart. Its read caches are outside the
-coherent ingress, and its instruction and data copies are separate, so a
-store to it does not reach another hart's cached copies, and an AMO on it is
-not atomic between harts. Data the harts share lives in DDR.
-
-The steps to the second hart keep the single-hart build cycle-identical until
-the two-hart configuration exists:
-
-1. A written two-hart protocol contract, checked in the protocol model,
-   before any RTL changes.
-2. Hart identity throughout: request sources, reply routing, the home's
-   completion endpoints, `mhartid`, and the per-hart CSRs carry a hart
-   number.
-3. The home probes both L1Ds. Reads, store upgrades, and LRs probe the other
-   L1D, and each engine accepts each hart's reply on its own, since two
-   engines probing the harts in opposite orders would otherwise deadlock.
-4. A two-L1D cluster bench and bounded proofs for the races a second
-   requester creates: reads and writes to one sector from both harts, an
-   upgrade crossing an invalidation, a write-back crossing a probe, LR/SC
-   and AMOs across harts, and DMA against both harts.
-5. A two-hart `cpu_top` and SoC: per-hart timer compare and software
-   interrupts, APLIC and IMSIC targets for each hart, debug-module hart
-   selection, and a boot path that starts the second hart.
-6. Two-hart bare-metal tests, RVWMO litmus tests, and multi-hart debug
-   tests.
-7. A two-hart X3 build and hardware runs.
-8. OpenSBI hart start and Linux SMP, up to Debian on both harts.
-9. Multi-hart performance work, such as a hint that lets the home skip read
-   probes the other hart does not need, and home capacity sized for two
-   harts.
-
-Done means Debian running on both harts, multi-hart scaling reported
-separately from single-hart performance, and hours of sustained-load testing
-that repeatedly exercise the recovery paths.
+Report single-hart cost and multi-hart scaling separately. Qualify the
+chosen image with at least eight hours of sustained two-hart Debian load,
+including vector, memory, network and DMA traffic and repeated recovery
+exercises.
 
 ## Memory system
 
-A second memory channel would need about 16 reads in flight to use its
-bandwidth, according to the [performance model](perf-modeling/README.md)'s
-sweep of the previous hierarchy.
+Use the [performance model](perf-modeling/README.md) to size outstanding
+reads for a second memory channel, starting with a sweep up to 16 reads in
+flight. Verify the sizing on the hierarchy that will use it.
 
-Alongside the hit-path and streaming-load work in Linux performance, items 8
-and 9, planned work would fill or install both 32-byte sectors of a 64-byte
-line at once, and let fills and store updates go ahead without holding up
-lookups. Four follow-ups remain open to recover kernel throughput:
+Alongside [Linux hit-path and streaming-load work](#linux-performance), fill
+or install both 32-byte sectors of a 64-byte line at once on the private path.
+Let ordinary L1D controller lookups overlap unrelated fills and store
+updates while preserving same-set exclusion. Recover kernel throughput on
+the following workloads.
 
 - Recover the slower `ddr_bench` copy and write kernels at low DDR latency,
   and the slower L2-resident `store_fill_bench` `memcpy`, without undoing the
   fix that ends a stream prefetch's decision on a same-cycle store push.
-- Recover the slower 48-byte partial-line store fills, the slower aliased and
-  plain stream reads, and the slower copy and stride reads that the latest L1D
-  read-path changes left, without losing their `memcpy` gains.
+- Check 48-byte partial-line store fills against the original cold and
+  L2-resident baselines across DDR latencies. Recover the remaining aliased
+  and plain stream, copy and stride read losses while keeping `memcpy`
+  throughput.
 - Recover the slower `ddr_bench` sequential reads and the slower scalar
   reference kernels in `vec_perf_bench` at each vector length that the recent
   cache, fetch and integer-issue changes left.
 - Recover the slower `ddr_bench` copy and write kernels at some DDR latencies
   and the slower `store_fill_bench` points left by keeping load misses ahead of
   look-ahead beside borrowed stores and by the head store's write-back credit
-  wait, without losing their FFT and partial-line store gains, and the two
-  slower integer scalar stride kernels in `vec_perf_bench` at VLEN 512.
+  wait, while preserving FFT and partial-line store throughput. Recover the
+  remaining scalar integer stride losses in `vec_perf_bench` at VLEN 512.
 
 Associativity changes remain an option for workloads that collide after
 hashing.
@@ -138,56 +175,26 @@ hashing.
 
 Next, extend the proofs and reach the uncovered schedules below.
 
-Evaluate optional whole-SoC control-signal toggle coverage using the
-[coverage report](tests/README.md#coverage) before extending its CI use.
+Measure the extra coverage from control-signal toggles across whole-SoC
+workloads using the [coverage report](tests/README.md#coverage) before
+extending CI use.
 
-The unbounded L1D grant-ownership proofs (`coherence_l1d_grant`,
-`coherence_l1d_grant_line`) have home-side atomic/probe serialization proved
-by `coherence_home_serial` for all eight legal request identities: no
-same-address probe after an accepted atomic GrantM until release, and a
-checked SC's read probe keeps its identity. Reset covers exercise both rules
-for every identity. The `coherence_l1d_home` composition also proves the
-same-sector SC/write-back exclusion with eight L1D endpoints, stream
-prefetching, `cbo.zero` and full-line stores enabled together, extending the
-one-endpoint `coherence_sc_wa` result. Its staged induction discharges all
-sixteen original home premises at directly connected L1D inputs and proves
-the home's own four input contracts. It uses one-way caches, 64-byte home
-lines, three home completions, two engines and two fills. Reset covers reach
-SC grants, checked-SC probes, both write-back acknowledgement paths and all
-eight live endpoints. `coherence_l1d_link` proves all sixteen home premises as
-the L1D sees them through the production shared links with one, two and three
-register stages, including atomic/probe serialization, checked-SC identity and
-the same-sector SC/write-back exclusion. It also rechecks the unchanged grant
-assertion with writeback withdrawal enabled. Reset covers reach both SC
-outcomes, ordinary and absorbed writebacks, AMO/probe overlap and grants for
-every endpoint at each link depth. CPU-side contracts, four-way replacement
-and 32-byte home-line composition remain open.
+Extend the unbounded `coherence_l1d_home` and `coherence_l1d_link`
+compositions to discharge the CPU-side contracts and cover four-way
+replacement and 32-byte home lines.
 
-The earlier 32-byte home-line snapshot induction failure at `p_snap_op_wb_2`
-was a reset-reachable bug in `coherence_l1d` (`look_snapshot_valid_q` and
-`look_valid_q` were not invalidated on `store_twin_alloc`, letting look-ahead
-select a `cbo.zero` twin using stale conflict bits behind a live write-back).
-It is fixed for 32-byte home lines while leaving 64-byte builds unchanged,
-covered by the `cbo_zero_twin_waits_for_live_writeback` regression in
-`verif/cocotb_tests/cache/test_coherence_cbo_zero.py`, and closed by the
-32-byte unbounded induction chain (`owned_prove_32`, `snapshot_prove_32`,
-`prove_32`) in `formal/coherence_l1d_grant_line.sby` (the same eight-endpoint,
-one-way standalone geometry without four-way replacement, delayed links or
-home composition).
+Close the remaining unbounded eight-endpoint L1D control checks. Prove that
+prefetch acquires only within its window, that failure and fill handling
+preserve live, unanswered read ownership where required, and that endpoint
+0 completes only after any required installation.
 
-Unbounded proofs of the remaining eight-endpoint L1D control checks,
-including the hit path's slot and answer checks and the prefetch acquisition
-window checks, need more endpoint protocol lemmas, such as that a failing or
-filled read is owned and unanswered and that endpoint 0 completes only after
-its installation.
-
-Open: shipped parameter values for the full-block proofs:
-`data_mem_request_router` with `VARIABLE_UNCACHED=1`, and `tomasulo_wrapper`
-with the core's `SPLIT_RS_DISPATCH`, `ROB_SHARED_LINK_BANK`,
-`REGISTERED_SECTOR_MATCH`, `MEM_RESPONSE_ERRORS`, `CACHE_NORMAL_MEMORY`,
-`CMO_HOME`, `VECTOR` and `L0_CACHE_DEPTH`. The wrapper's depth also misses its
-four early-load-wakeup checks. The store queue's precise uncached rule is
-checked in simulation only, not proved of the ROB and cpu_ooo.
+Run the full-block `tomasulo_wrapper` checks with the shipped combination of
+`SPLIT_RS_DISPATCH`, `ROB_SHARED_LINK_BANK`, `REGISTERED_SECTOR_MATCH`,
+`MEM_RESPONSE_ERRORS`, `CACHE_NORMAL_MEMORY`, `CMO_HOME`, `VECTOR`,
+`L0_CACHE_DEPTH`, `LQ_PROBE_LAUNCH`, `L0_STORE_DEFER`, `STORE_WBUF` and
+`PERF_COUNTERS`. Extend the safety checks far enough to exercise the four
+early-load-wakeup implications. Derive the store queue's precise uncached
+store contract from the ROB and `cpu_ooo`.
 
 Open: restore the four-record store-boundary partitions
 (`coherence_store_boundary:bmc_four_control`, `bmc_four_value_0_w0` through
@@ -202,46 +209,25 @@ covers on the back-to-back schedule without itself requiring that the two
 stores share one record; gate its covers on a seen flag, as the same-sector
 AMO covers are gated.
 
-Open: two directed L1D schedules for full-line paths that the bounded control
-checks do not reach. One forms a full pair behind an older pending head from
-eight scalar writes, grants it on a borrowed load endpoint, and retires the
-head and the pair, covering the data twin's `TwinOp` and the endpoint's Done
-with the safety properties checked through that completion. The other
-installs a Modified upper sector through ordinary requests, then forms a
-different full pair in the same set, covering the twin's victim freeze and
-checking a watched byte through installation and write-back. No free-input
-trace of 40 cycles or fewer reaches the first, and a store-only search found
-none for the second.
+Check the data twin's safety properties on the borrowed full-pair history
+in `coherence_grant_history`, including retention of the acquisition
+endpoint through `TwinOp` and withholding Done until installation.
 
-Open: `coherence_l1d.sby`, `coherence_store_boundary.sby` and the
-original unbounded pair of `coherent_hart_cache.sby` run a plain `opt`
-before SymbiYosys gives their registers free starting values. A
-register without an initial value can then be fixed to the constant it
-loads, fused with a register that shares its input, or
-folded to a constant x that each reader resolves separately, which drops
-behaviors from their checks. Keep registers without a reset free, including
-AMO operands and SC table registers. Re-measure solver costs after preserving
-those starting states, then size the affected jobs within their CI limits.
-Thirty-nine other `.sby` files run such an optimization after their own
-`setundef` or without one, and nineteen files in `DONT_CARE_OPEN` (one of
-them without `opt`: `coherence_read_capture.sby`) run a plain `memory_map`.
-Planned: `-keepdc` in those files, re-measured.
-`rs_payload_twin.sby` starts both copies from a zero state; `immu_bare.sby`
-runs `opt -purge`; the store-home BMCs run `peepopt`, and both its compact
-covers and `coherence_sc_wa.sby`'s covers run `abc` and
-`opt -keepdc -mux_bool -fine`, which merges equal multiplexer output bits;
-the load-queue capture checks run `abc` after cutting every flip-flop; and
-the AXI bridge's partitions map their assertions with a file of their own. In
-files named above, the L1D conflict proofs run `opt -full` and `sat` after
-cutting every flip-flop.
+Preserve free starting values for registers without a reset, including AMO
+operands and SC table registers, in `coherence_l1d.sby`,
+`coherence_store_boundary.sby` and the original unbounded pair of
+`coherent_hart_cache.sby`. Use `-keepdc` for the other plain `opt` and
+`memory_map` passes tracked in `DONT_CARE_OPEN`, and check that later passes
+preserve the free state. Re-measure solver costs and fit each job within
+its CI limits. See the
+[formal script rules](formal/README.md#adding-a-new-formal-target).
 
-No list of allowed command forms keeps undefined constants, which SymbiYosys
-also makes free only after the script. Passes inside those forms fuse or fix
-them: `opt_muxtree`, `opt_expr`, `opt_merge` and `opt_reduce` in
-`opt` and `prep`, `proc_rom`, `proc_dlatch` and `proc_dff` in `proc` and
-`prep`, and the default `techmap`'s shift templates
-([formal/README.md](formal/README.md#adding-a-new-formal-target) gives
-each case).
+Resolve the zero starts in `rs_payload_twin.sby`, the purge in `immu_bare.sby`,
+store-home peephole optimization, and the ABC and mux passes in the compact
+store-home, home and link composition, and SC/write-back covers. Check the
+load-queue capture ABC pass after cutting its flops, the result-valid ABC
+mapping, the AXI bridge assertion mapping, and the L1D conflict proofs'
+optimization and SAT after cutting their flops.
 
 Open: a few primitive blocks in the load queue, the Tomasulo wrapper, and the
 SoC top have no [equivalence comparison](formal/README.md#primitive-twins)
@@ -249,85 +235,58 @@ yet; `NOT_COVERED` in `tests/test_prim_twins.py` gives the reason for each.
 
 ## ASIC-ready RTL
 
-To be ready for an ASIC, the RTL still needs:
-
-1. Reset. An FPGA loads declared initial values into registers at
-   configuration; ASIC synthesis ignores them. Every register that relies on
-   one needs a reset or a documented reason its starting value does not
-   matter, checked by simulations that start registers and memories at
-   random values, across several seeds.
-2. Memory wrappers. The arrays that read without a clock, such as the
-   PC-metadata overlays and the BTB tags, still need flip-flop or latch forms
-   (item 3); see the ASIC flow's
-   [SRAM-instance list](asic/README.md#instances-built-from-sram-macros).
-3. The remaining memories in the [ASIC flow](asic/README.md). The flow
-   still mocks the remaining memories larger than 4,096 bits as a single row of
-   flip-flops: the arrays read without a clock, such as the BTB tags, the TAGE
-   tables, and the instruction memory's PC-metadata overlays, which need
-   flip-flop or latch arrays rather than SRAM macros.
-   The final GDS leaves the macros' cells empty, since their layouts are not
-   in the repository
-   ([results](asic/README.md#results-with-the-sram-macros)).
-   FreePDK45 is not a manufacturable process, so a foundry flow is still needed.
-4. Clock domains. An independent CPU clock adds crossing latency to cache
-   misses.
-   Open: align `asic/constraint.sdc`'s JTAG debug-transport bounds with the X3
-   constraints (`0.8` on toggle synchronizer inputs and `1.5` on held DMI
-   payloads across `jtag_tck` and `core_clk` in both clock modes).
+1. Reset. Finish auditing ASIC state that relies on declared initial values.
+   Give each such register a reset or document why its starting value is
+   irrelevant. Check that the multi-seed register and RAM startup tests
+   cover the audited state, including two-state fields with explicit
+   initializers.
+2. Memory wrappers. Provide full-depth flip-flop or latch implementations
+   for arrays with asynchronous reads, such as the backing BTB tags. See
+   the [SRAM-instance list](asic/README.md#instances-built-from-sram-macros).
+3. Remaining memories in the [ASIC flow](asic/README.md). Replace the
+   remaining single-row mocks with full memories, including TAGE and ITTAGE
+   tables and history copies, ROB and integer reservation station banks, and
+   the MAC's registered packet-length memory. Supply the macro layouts for
+   GDS and move to a manufacturable foundry flow.
+4. Clock domains. Match the X3 JTAG debug-transport constraints in
+   `asic/constraint.sdc`. Use 0.8 times the shorter clock period for toggle
+   synchronizer inputs and 1.5 times for held DMI payloads between `jtag_tck`
+   and the CPU clock (`cpu_clk` in split mode, `core_clk` in common mode).
 
 ## Single-core performance
 
-Further single-core work is paused while memory performance
-on the coherent hierarchy and timing margin at the target clock are
-restored. A score counts only from a run of at least ten seconds that
-passes the CRC checks for both official seed sets, with the compiler flags,
-the `sw.bin` hash, and memory and cache settings recorded; see the
-[CoreMark README](sw/apps/coremark/README.md).
-
-Priorities, guided by the performance counters and timing reports:
+Further single-core work is paused while memory performance on the coherent
+hierarchy and margin at the target clock are restored. Qualify CoreMark
+changes with runs of at least ten seconds and passing CRCs for both official
+seed sets. Record the compiler flags, the `sw.bin` hash, and memory and cache
+settings as described in the [CoreMark README](sw/apps/coremark/README.md).
 
 1. Branch prediction. Reduce the remaining mispredictions.
-2. Pairing across fetch windows. The front end pairs two instructions only
-   when both fit in one 64-bit fetch window, and after a redirect the fetch
-   address advances four and eight bytes in turn, so straight-line code
-   alternates two-instruction and one-instruction packets. A three-word
-   fetch window (returning a third 32-bit word alongside the 64-bit window
-   to pair across the boundary) is parked because qualifying the third word
-   and its predictions lengthens the next-PC and fetch-control paths at the
-   target clock, so the front end stays at a two-word window. Any future
-   fetch-width change should be measured on compressed code across
-   different code layouts: CoreMark runs without compressed instructions,
-   and should use them once throughput is stable across link orders.
-3. Lower pointer-chasing latency. Take a cycle out of load-to-use latency,
-   try associativity in the load queue's L0 cache if its conflict counters
-   justify it, then prefetching for dependent loads. The L0 holds 512
-   entries because its misses to BRAM cross the AXI boundary. The L0 has
-   one write port, and a committed store update takes it ahead of a
-   load-response fill, which is then dropped, so the next load of that line
-   misses the L0 again.
-4. Back-to-back integer issue. Let INT_RS port 1 issue ALU operations woken
+2. Lower pointer-chasing latency. Take a cycle out of load-to-use latency,
+   then evaluate associativity where conflict counters show collisions in
+   the hashed, direct-mapped L0 (512 entries with Normal caching and a 128-entry
+   default otherwise). Measure dropped fills when a deferred store update
+   takes the write port, and evaluate dependent-load prefetching.
+3. Back-to-back integer issue. Let INT_RS port 1 issue ALU operations woken
    from the stage-2 ALU results, fitting its selection and operand capture to
-   the target clock. Evaluate earlier wakeup for FP_RS, which wakes from the
-   registered CDB. Integer issue falls back to CDB wakeup while
-   floating-point work overlaps two or more resident memory operations,
-   because earlier integer operands can reorder memory issue around FP
-   stores. A back-to-back path that keeps that memory order would retire
-   this guard; its current form leaves the scalar strided, one-word copy and
-   half-precision dot-product loops a few cycles slower than its earlier,
-   broader form did.
-5. Fewer front-end bubbles. Compare a tagged predecode cache with a stream
-   buffer. A taken slot-2 prediction costs one bubble and a PD redirect
-   two. Fetch must keep working with variable-latency memory.
-6. Cheaper 32-bit operations on RV64. Use instruction traces to evaluate
+   the target clock. Evaluate earlier wakeup for integer ALU results consumed
+   by FP_RS. Preserve memory issue order around floating-point stores while
+   removing the guard on early integer wakeup during FP and memory overlap.
+   Recover the scalar strided, one-word copy and half-precision dot-product
+   loops affected by the guard.
+4. Fewer front-end bubbles. Compare a tagged predecode cache with a stream
+   buffer. Reduce PD correction costs and investigate remaining bubbles on
+   spanning instructions and stalled fetches. Preserve behavior with
+   variable-latency memory.
+5. Cheaper 32-bit operations on RV64. Use instruction traces to evaluate
    fusion or elimination at rename. Any such transformation must keep precise
    exceptions, retirement counts, and debug single-step behavior, and be
    formally verified.
-7. Queue capacity where counters show pressure. Larger INT RS, ROB,
-   and load-queue sizes are deferred for their small gain beyond sixteen INT
-   reservation-station entries, and a second memory port would add little.
-   A third lane is worth considering only if front-end and memory work leave
+6. Queue capacity where counters show pressure. Revisit larger INT RS, ROB
+   and load-queue sizes or a second memory port where those resources limit
+   workloads. Consider a third lane only if front-end and memory work leave
    issue width as the limit.
-8. Dispatch at a nearly full reorder buffer. When a two-instruction bundle is
+7. Dispatch at a nearly full reorder buffer. When a two-instruction bundle is
    present and only one reorder-buffer entry is free, neither dispatch slot
    fires, because the bundle needs two entries. Letting the older instruction
    dispatch alone would use that last entry instead of stalling both slots.
@@ -346,15 +305,8 @@ Next, reduce the costs of stores, address translation, branch prediction,
 and arithmetic in Linux workloads.
 
 1. Stores. Taking ownership of a single 32-byte sector without fetching its
-   64-byte home line would still need per-sector L2 validity tracking.
-   Hiding store-miss latency is not planned. A first version checked the
-   next store record's sector on the hit port while the head record
-   installed, and gave a record that would miss the look-ahead turn first.
-   A lighter version reserved one extra look-ahead turn only when an
-   ordinary head store completed with another record waiting. Neither gave
-   a consistent gain on the store benchmarks, the lighter one changed no
-   cycle count on the current set, and both made the target clock harder
-   to meet. Revisit only if a workload spends a large share of its time
+   64-byte home line would need per-sector L2 validity tracking. Revisit
+   store-miss overlap only if workloads spend a large share of their time
    waiting on store misses.
 2. Data translation. On a miss in both the DTLB and the S1 4 KiB translation
    cache, the shared 2,048-entry second-level TLB waits for
@@ -370,50 +322,32 @@ and arithmetic in Linux workloads.
    flush selectively during the scan would preserve unrelated entries; that
    change waits because the behavior is already correct and affects only
    performance.
-4. Branch prediction. A backing-BTB hit served from IF would save a bubble,
-   but its correction would sit on the fetch loop, one of the hardest paths
-   at the target clock.
+4. Branch prediction. Evaluate steering fetch from a backing-BTB hit before
+   PD. Measure the redirect cycles saved and keep the fetch loop within the
+   target clock.
 5. Floating point. Use workload traces to guide the next scalar
    floating-point changes.
 6. Integer multiply and divide. Use instruction traces to evaluate lower
    latency for dependent operations.
-7. Load queue depth. DDR latency dominates many Linux workloads. The memory
-   reservation station and load queue each have eight entries. A 16-entry
-   memory reservation station (`MemRsDepth = 16`) with a balanced two-level
-   pick removed every full-station cycle in CoreMark but made CoreMark
-   slower, so the eight-entry station stays. Revisit a deeper station once
-   that slowdown is explained, and only where workload counters show
-   queue-capacity pressure.
-8. Streaming loads. The load queue and the L1D track eight cached loads, so
-   their demand requests for a sequential stream of 8-byte loads cover only
-   two 32-byte lines at a time. More cached loads in flight or one read
-   slot per line for loads to the same line would let one stream keep more
-   lines in flight. Requests that join a fill, and instruction, page-table
-   and DMA reads, repeat the tag lookup and data read after the line
-   installs. Two waits remain between the L1D and the home: after the L1D
-   acquires an endpoint, and for the controller's own lookup.
-9. L1D read hits. Offering the hit port directly from the L1D input instead
-   of its input registers would remove a cycle on hits, at the risk of
-   crossing the core-to-cache boundary into the cache arrays in one cycle
-   at the target clock. The hit path retries a bank refusal during a non-read
-   controller lookup when no new load arrives, while an offer refused during
-   a controller read lookup or same-set array update, or blocked by an active
-   probe or a holder of its sector, still falls back to the controller;
-   retrying those refused offers, and refusing only for probes to the load's
-   sector, would answer more of them. The L1D controller still shadows a load
-   that it selects while the hit path holds it, which starting misses from the
-   hit path's tag result would avoid.
-10. Compressed code. Improve fetch and dispatch width on mixed 16-bit and
-    32-bit code: a 32-bit instruction starting at an odd halfword spans both
-    words of the 64-bit fetch window, leaving only one 16-bit parcel for slot 2
-    so a following 32-bit instruction cannot pair. A three-word fetch window is
-    parked because it lengthens the next-PC and fetch-control paths at the
-    target clock (see Single-core performance, item 2); adding a parcel queue
-    between fetch and pre-decode is open. Two further options are open: a
-    staged target-buffer lookahead for a 16-bit instruction at
-    the start of a fetch word that does not pair with the next one, and
-    alignment flags (`-falign-loops`, `-falign-jumps`) for self-built
-    software.
+7. Load queue depth. Explain the CoreMark slowdown with a deeper memory
+   reservation station before revisiting it. Increase station or load queue
+   depth where workload counters show capacity pressure.
+8. Streaming loads. Increase the number of cached loads in flight or share
+   read slots among loads to a sector, so a stream can cover more sectors.
+   Extend returning-data service to eligible home fill waiters and to
+   instruction, page-table and DMA requests that repeat the lookup after
+   installation. Reduce the waits between L1D endpoint acquisition, request
+   launch and the home lookup.
+9. L1D read hits. Try issuing to the hit port directly from the L1D input
+   if the core-to-array path fits the target clock. Extend safe retries to
+   more bank refusals while preserving controller read merges. Narrow probe
+   blocking to the matching sector and start misses from the hit path's tag
+   result where the controller would otherwise repeat that lookup.
+10. Compressed code. Try staged target-buffer lookahead for an unpaired
+    16-bit instruction at the start of a fetch word and measure loop and
+    jump alignment (`-falign-loops`, `-falign-jumps`) for self-built software.
+    Measure across link orders before enabling compressed instructions by
+    default in CoreMark.
 11. Cached load launch. An optional filter to skip early launch on matching
     older store addresses if forwarding discards too many reads remains
     open. A combinational store-queue probe at load staging is an
@@ -428,17 +362,94 @@ and arithmetic in Linux workloads.
     binaries built without `Zba`, fusing `slli` and `add` into `sh3add` at
     decode or rename would shorten the chain, subject to front-end paths at
     the target clock and preserving precise exceptions, retirement counts,
-    and debug single-step behavior. L0 associativity (see Single-core
-    performance, item 3) helps working sets that fit in the 512-entry L0,
-    not larger working sets that overflow it.
+    and debug single-step behavior. Evaluate L0 associativity on working
+    sets that fit in the cache alongside the
+    [pointer-chasing work](#single-core-performance).
 
 ## Core area
 
-A second hart duplicates the core and its L0 and L1 caches and shares the
-L2, the DDR controller, the NIC, and the DMA engine, so each LUT cut from the
-core is saved once per hart. Next, reduce area in the largest blocks: the
-fetch stage and its predictors, the integer reservation station, the ROB,
-and the two ALUs.
+A second hart duplicates the core and its L0 and L1 caches and shares the L2,
+DDR controller, NIC and DMA engine. Measure and reduce the remaining area
+in fetch and its predictors, the integer reservation station, the ROB and
+both ALUs.
+
+Reduce DMA byte-mask logic by comparing line address prefixes once and
+decoding the first and last byte offsets within the line. Preserve the
+exclusive end including its carry, the address and overflow checks, byte
+strobes, burst behavior and backpressure. Keep the NIC and DMA functionality.
+
+## X3 closure at the target clock
+
+Keep the [X3 CPU clock](boards/x3/x3_frost.sv) at `CPU_CLK_DIV=1`. Compare
+changes on matched builds and preserve the issue, forwarding, commit and
+fetch cycles. Check setup, hold, pulse width and constraint coverage on the
+implemented design.
+
+Start with the independent grant, credit and control paths.
+
+1. Separate endpoint-zero and nonzero L1D grant choices through bypass,
+   response selection and service state. Compute read, array and next-state
+   choices in parallel and preserve grant priority and response ordering.
+2. Shorten the store write buffer's drain-to-L1D-credit path. Form the
+   ordinary store push enable alongside the byte mask and compute separate
+   credits for push and no push from registered occupancy. Select the credit
+   with the push enable and update pending dwords locally at acceptance.
+   Preserve merge claims, twin allocation, zero stores and atomic exclusion.
+3. Form the ROB empty decision from parallel occupancy comparisons and
+   actual allocation and retirement widths. Check it independently of the
+   broader dispatch and rename changes.
+4. Predecode vector source masks and prepare the pop and stay conflict
+   choices for FP contexts before vector sequence completion selects the
+   next queue head.
+5. Form home victim protection per engine and way, then use the late veto
+   only to select the matching Put entry's state and lookup action.
+6. After the store-credit change, remeasure the drain paths. Where they
+   still limit the clock, split the buffer's payload capture from its
+   acceptance bookkeeping and form drain and SQ invalidation matches in
+   parallel before load lookup, issue and wakeup.
+
+Work through the remaining margin changes in this order.
+
+1. Decode each fill's write-back owner before the home probe reply and match
+   the reply address in parallel with its identity, ahead of sector selection.
+2. Select per-slot invalidation verdicts for cached returns and keep fill
+   permission and kill local to each L0 bank. Precompute the deferred store
+   verdicts for simultaneous fill and no fill.
+3. Form cached and fast return metadata and L0 valid-bit updates in parallel
+   before selecting with uncached response ownership.
+4. Precompute local-bus write completion by burst and capture returned
+   words by lane. Zero unwritten lanes when assembling the response.
+5. Carry each dispatch slot's resource demand through its existing queue
+   register. Precompute ROB and rename destinations and use local copies
+   of the same bundle accept decision.
+6. Group atomic entry causes on their existing capture edge and prepare
+   trap, misaligned-assist and L1D choices before selecting by protection.
+7. Group load-queue candidate matches ahead of store-queue checks and give
+   address, hold, replacement and probe logic local final acceptance gates.
+
+Recheck the remaining control paths as the design changes.
+
+- Shorten the path from completion endpoint release to the L1D read-wait
+  flags and the vector queue head's remaining paths into the engine and
+  integer execution state machine.
+- Apply the data MMU's partial-flush cancel at the final walk-request
+  decision alongside the DTLB and S1 leaf-cache miss checks. Preserve
+  cycle behavior and check the path into the second-level TLB.
+- Register the ROB head conditions for trap and xRET requests and remove
+  the live single-step term from commit-hold capture. If needed, add an
+  entry cycle to trap and xRET while preserving ordinary retirement.
+- Localize remaining rare-event fanout from single-step, `fence.i`, LR,
+  probe, fatal stop and reset where their latency permits. Apply reset at
+  the flops.
+- If the deferred L0 store comparison still limits the clock, try using
+  the SQ's next drain address to compute the tag hit a cycle earlier.
+  Preserve the write edge and correct for intervening fills, writes and
+  invalidations.
+- Recheck the UART status readback and the walker's MMIO classification
+  on the integrated build.
+- Enable `MEMORY_LINK_STAGES=1` in the X3 top only if needed to meet the
+  target clock. Check the L2 hit and miss cost and repeat the linked
+  protocol and performance checks.
 
 ## Possible future work
 
@@ -468,45 +479,6 @@ and the two ALUs.
   memory such as UltraRAM so that refresh traffic stays off DDR, with a
   clock-domain crossing from the SoC clock to the pixel clock. It needs a
   board or bridge board with an HDMI output.
-- Preserve implementation margin as the default configuration evolves. Changes
-  held for that work:
-  - Revisit the path from the coherence completion endpoint's registered
-    phase to the L1 data cache's read-wait flags when working on this
-    clock target.
-  - Revisit the paths from the vector issue queue's head into the vector
-    engine and into the integer execution state machine when working on
-    this clock target.
-  - Form the data MMU's walk eligibility without the partial-flush cancel and
-    apply that cancel with the DTLB hit check last, shortening a path from
-    the ROB head into walk arbitration that limits the clock without changing
-    cycle behavior. It waits for work toward the target clock to check
-    whether the walk-request path into the second-level TLB needs the change.
-  - Drive the ROB's trap and xRET requests from registered head-condition
-    flags and feed the single-step commit hold from registered state,
-    shortening a path from ROB head state through trap and commit control
-    that limits the clock. It adds a cycle to trap and xRET entry while
-    leaving ordinary retirement unchanged, and waits for work toward the
-    target clock to check whether that path needs the change.
-  - Move rare-event controls (single-step `step_done_q`, `fence.i`, LR,
-    coherence probe valid, fatal stop, and reset) out of high-fanout core and
-    memory-path cones, using local registered copies or separate gating where
-    rare-event latency does not affect throughput, to shorten paths that
-    limit the clock. It waits for work toward the target clock to determine
-    which of those cones need separation.
-  - Compute the load queue's L0 store tag hit a cycle early from the store
-    queue's next drain address, registering the entry hit and prior-cycle
-    write and invalidation corrections so L0 write selects and enables depend
-    on registered state rather than a same-cycle tag lookup, shortening
-    store-to-L0 paths that limit the clock with cycle-identical behavior. It
-    waits for work toward the target clock because it changes the
-    store-queue, load-queue, and L0 interfaces and their verification
-    harnesses solely to shorten those paths.
-  - Enable the one-stage register link (`MEMORY_LINK_STAGES=1`) in the X3 top
-    so every coherent channel between `frost_hart` and `frost_cluster_memory`
-    crosses a register stage, shortening cross-boundary paths that limit the
-    clock. Because that stage adds latency to L2 hits and misses, it waits
-    until work toward the target clock shows whether the X3 needs the
-    boundary stage.
 - Routing the ASIC flow in CI again, through a hierarchical flow: large
   blocks hardened separately and placed as macros.
 - A redesign three or four instructions wide, sized first with a
@@ -516,8 +488,7 @@ and the two ALUs.
   specification, with a capability tag controller and a software
   revoker, so that the toolchains and Linux work for other RISC-V CHERI
   cores also apply to FROST
-- Zbkx, Zknh, Zkne, Zknd, Zksh, and Zksed, together with Zbkb and Zbkc,
-  complete the Zkn and Zks scalar cryptography suites.
+- Complete scalar Zkn and Zks with Zbkx, Zknh, Zkne, Zknd, Zksh and Zksed.
 - The Integrated Matrix Extension (Zvvm), after the vector unit is
   complete. Its matrix multiply-accumulate and tile load and store
   instructions keep matrix tiles in the vector registers, so it would
