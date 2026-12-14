@@ -17,7 +17,8 @@
 The harness feeds the real commit-bus register and aggregator into two csr_file
 instances. One returns the aggregator's preselected 32-bit half
 (UsePerfCsrHalf); the reference selects the half from the full 64-bit counter.
-Their outputs must match on every cycle.
+Their outputs must match on every cycle. An independent predictor tracks the
+raw request, selector, snapshots, and returned data on both sides of the edge.
 """
 
 import random
@@ -33,6 +34,110 @@ MPERF_DATAH = 0xFC1
 MASK32 = (1 << 32) - 1
 
 
+class PerfHistory:
+    """Predict the harness's commit and performance counter pipeline from pins."""
+
+    def __init__(self) -> None:
+        """Start with an empty request queue and zero event history."""
+        self.pins: dict[str, int] = {}
+        self.address = self.op = self.value = 0
+        self.valid = False
+        self.reset()
+
+    def reset(self) -> None:
+        """Clear registered state. The commit address captures even on reset."""
+        self.selector = self.previous = self.scratch = 0
+        self.mux = self.bank = self.data = 0
+        self.live_dispatch = self.live_cache = 0
+        self.dispatch = self.cache = self.preceding = 0
+        self.dispatch_inc = self.cache_inc = self.pending = 0
+
+    def enabled(self) -> bool:
+        """Apply immediate flush to the already registered request."""
+        return self.valid and not self.pins.get("flush")
+
+    def written(self, old: int) -> int:
+        """Apply CSRRW, CSRRS, CSRRC or a pure read."""
+        return (old, self.value, old | self.value, old & ~self.value)[self.op & 3]
+
+    def capture(self) -> int:
+        """Predict the pulse at commit, one cycle before capture."""
+        return (
+            self.written(0) & 1 if self.enabled() and self.address == MPERF_CTL else 0
+        )
+
+    def expected(self) -> int | None:
+        """Predict all reads exercised by the performance and scratch histories."""
+        if not self.enabled():
+            return 0
+        return {
+            MPERF_DATA: self.data & MASK32,
+            MPERF_DATAH: self.data >> 32,
+            MPERF_SEL: self.selector,
+            MPERF_CTL: 0,
+            0x340: self.scratch,
+            0xC01: self.pins.get("mtime", 0),
+            0x7FF: 0,
+        }.get(self.address)
+
+    def edge(self) -> None:
+        """Advance registers using only their old values and the driven inputs."""
+        signal = self.pins
+        if signal["rst"]:
+            self.reset()
+        else:
+            # The registered mux sees pre-capture snapshots. All wrapper
+            # selectors share one input. The other selected events are quiet.
+            if 42 <= self.mux < 106:
+                self.data = signal.get("wrapper_data", 0)
+            elif self.mux == 106:
+                self.data = self.preceding if self.bank else self.cache
+            else:
+                self.data = self.dispatch if self.mux == 0 else 0
+            self.mux, self.bank = self.selector & 255, self.previous
+            self.live_dispatch += self.dispatch_inc
+            self.live_cache += self.cache_inc
+            if self.pending:
+                self.dispatch = self.live_dispatch
+                self.preceding, self.cache = self.cache, self.live_cache
+            self.pending = self.capture()
+            self.dispatch_inc = signal.get("dispatch_event", 0)
+            self.cache_inc = signal.get("cache_access", 0)
+            if self.enabled():
+                if self.address == MPERF_SEL:
+                    self.selector = self.written(self.selector)
+                elif self.address == MPERF_CTL and self.op & 3:
+                    self.previous = self.written(0) >> 1 & 1
+                elif self.address == 0x340:
+                    self.scratch = self.written(self.scratch)
+        self.valid = bool(
+            signal.get("raw_valid")
+            and signal.get("raw_is_csr")
+            and not signal.get("raw_exception")
+            and not signal.get("flush")
+            and not signal["rst"]
+        )
+        self.address = signal.get("raw_address", 0)
+        self.value = signal.get("raw_value", 0)
+        self.op = signal.get("raw_op", 0)
+
+    def check(self, d: Any, cycle: int) -> None:
+        """Check the address, enable and bank even when the data happens to be zero."""
+        want = self.expected()
+        context = (cycle, hex(self.address), self.selector, self.mux, self.bank)
+        assert int(d.o_commit_address.value) == self.address, context
+        assert int(d.o_read_enable.value) == self.enabled(), context
+        assert int(d.o_capture.value) == self.capture(), context
+        assert int(d.o_selector.value) == self.selector & 255, context
+        assert int(d.o_previous.value) == self.previous, context
+        assert int(d.o_perf_data.value) == self.data, context
+        half = self.data >> (32 if self.address == MPERF_DATAH else 0) & MASK32
+        assert int(d.o_perf_half.value) == half, context
+        if want is not None:
+            assert int(d.o_reference_comb.value) == want, context
+            assert int(d.o_candidate_comb.value) == want, context
+
+
 class CsrPathChecker:
     """Drive raw commit inputs; compare both CSR paths before and after every clock edge."""
 
@@ -40,6 +145,7 @@ class CsrPathChecker:
         """Bind the harness and start the diagnostic cycle counter."""
         self.dut = dut
         self.cycles = 0
+        self.history = PerfHistory()
 
     async def step(self, **inputs: int) -> int:
         """Apply inputs, check both paths, clock one edge, and return the pre-edge data."""
@@ -48,14 +154,12 @@ class CsrPathChecker:
         for name, value in inputs.items():
             getattr(d, "i_" + name).value = value
         await Timer(2, unit="ns")
+        self.history.pins.update(inputs)
+        if self.cycles:  # The first reset edge initializes the shared pipeline.
+            self.history.check(d, self.cycles)
         before = int(d.o_reference_comb.value)
         assert int(d.o_candidate_comb.value) == before
-        if int(d.o_read_enable.value):
-            address = int(d.o_commit_address.value)
-            full = int(d.o_perf_data.value)
-            if address in (MPERF_DATA, MPERF_DATAH):
-                expected = (full >> (32 if address == MPERF_DATAH else 0)) & MASK32
-                assert before == expected, (self.cycles, address, before, expected)
+        self.history.edge()
         d.i_clk.value = 1
         await Timer(2, unit="ns")
         self.cycles += 1
@@ -63,10 +167,7 @@ class CsrPathChecker:
         assert int(d.o_reference.value) == before
         assert int(d.o_candidate.value) == before
         assert int(d.o_candidate_comb.value) == int(d.o_reference_comb.value)
-        full = int(d.o_perf_data.value)
-        address = int(d.o_commit_address.value)
-        expected_half = (full >> (32 if address == MPERF_DATAH else 0)) & MASK32
-        assert int(d.o_perf_half.value) == expected_half
+        self.history.check(d, self.cycles)
         return before
 
     async def idle(self, count: int = 1, **inputs: int) -> None:
@@ -251,18 +352,20 @@ async def test_ordinary_csr_and_same_cycle_fp_forwarding_unchanged(dut: Any) -> 
     await s.step(raw_address=0xC01, raw_valid=1, raw_is_csr=1, raw_op=0, raw_value=0)
     assert await s.step(raw_valid=0, mtime=0xDEADBEEF87654321) == 0xDEADBEEF87654321
     await s.access(0x001, 0, 1)  # Clear fflags.
+    for flags, expected in ((0b10001, 0b10001), (0b00110, 0b10111)):
+        await s.idle(1, fp_flags=flags, fp_flags_valid=1)
+        await s.idle(1, fp_flags_valid=0)
+        for alias in (0x001, 0x003, 0x001):
+            assert await s.access(alias) == expected
+    assert await s.access(0x001, 0, 1) == 0b10111
+    assert await s.access(0x003) == 0
+
+    # The core excludes simultaneous CSR and FP commits. Exercise the
+    # bypass and compare both paths here without prescribing retention.
     await s.step(raw_address=0x001, raw_valid=1, raw_is_csr=1, raw_op=0, raw_value=0)
     assert await s.step(raw_valid=0, fp_flags=0b10001, fp_flags_valid=1) == 0b10001
     await s.idle(1, fp_flags_valid=0)
-    # The read's write-back (csr_file writes every committed CSR access) has
-    # priority over the same-cycle flag accumulation and takes its value from
-    # the stored fflags (zero), while the read forwards 10001; the next-cycle
-    # replay is suppressed.
-    assert await s.access(0x003) == 0
-    # A distinct FP commit without a CSR write still accumulates normally.
-    await s.idle(1, fp_flags=0b00110, fp_flags_valid=1)
-    await s.idle(1, fp_flags_valid=0)
-    assert await s.access(0x003) == 0b00110  # fcsr, frm still zero.
+    await s.access(0x003)
     assert await s.access(0x7FF) == 0
 
 
@@ -304,14 +407,14 @@ async def test_random_raw_commit_and_snapshot_histories(dut: Any) -> None:
         0xC01,
         0x7FF,
     )
-    for _ in range(1024):
+    for _ in range(2048):
         address = rng.choice(addresses)
         value, op = 0, 0
-        if address == MPERF_SEL:
+        if address == MPERF_SEL and rng.randrange(3):
             value, op = rng.choice((0, 7, 42, 49, 106, 129, 133, 134, 140, 141, 255)), 1
-        elif address == MPERF_CTL:
+        elif address == MPERF_CTL and rng.randrange(3):
             value, op = rng.randrange(4), 1
-        elif address == 0x340:
+        elif address == 0x340 and rng.randrange(3):
             value, op = rng.getrandbits(64), 1
         await s.step(
             raw_address=address,

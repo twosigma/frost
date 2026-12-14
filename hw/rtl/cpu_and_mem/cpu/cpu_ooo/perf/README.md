@@ -618,7 +618,8 @@ reserved counters (12, 13, 50, 51, 61, 62, 89, 91 and 104) read 0.
 
 The `perf_counter_aggregator` cocotb bench checks event counting, snapshots,
 the preceding cache bank, and out-of-range selects; `perf_csr_half` checks the
-CSR read path against a plain full-width read. `perf_off_test` and the
+CSR read path against a plain full-width read and predicts commit qualification,
+selector latency and snapshot contents from raw requests and event inputs. `perf_off_test` and the
 `csr_file` task `bmc_perf_off` check the build without counters. Cache benches
 check hit and miss accounting, the L2's write costs, and maintenance exclusion.
 
