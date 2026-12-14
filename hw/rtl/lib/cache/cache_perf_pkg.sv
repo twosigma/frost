@@ -51,23 +51,23 @@ package cache_perf_pkg;
     // by memory from a writeback slot while running, including a dirty
     // maintenance write.
     logic writeback;
-    // Non-maintenance miss-status slots in use this cycle (a level, not a
-    // pulse): the aggregator integrates it into the *_MISS_CYCLES_SUM
-    // counters.
+    // Current miss occupancy. The aggregator sums unresolved logical misses
+    // at L1D and occupied non-maintenance fill controls at L2.
     logic [MissOutstandingBits-1:0] miss_outstanding;
-    // A hit resolved while at least one miss was outstanding (the count as
-    // the hit leaves the write stage).
+    // A hit resolved while a miss was outstanding. Deferred L1D hits carry
+    // the shared lookup's classification through serialization.
     logic hit_under_miss;
-    // Tag-stage decisions that stall. In frost_cache, slot_full_stall is an
-    // allocation with no free miss-status slot or no free writeback slot
-    // (every allocation in a cache with one-cycle tags needs one; with
-    // delayed tags only a dirty victim does). conflict_stall is a request for
-    // a line in transition that it can neither merge into nor wait on, a miss
-    // whose set has every way owned by pending misses, or a write hit on a
-    // line still in a writeback slot.
-    // The home counts a slot stall when a lookup retries without allocating
-    // or joining a fill. A blocked hit or maintenance lookup can count, and
-    // the same lookup can count as a conflict stall.
+    // At the coherence home, slot_full_stall counts demand retries that
+    // neither allocate nor join a fill, including blocked demand hits.
+    // An owner blocking the requested line or the victim of an otherwise
+    // eligible fill counts as conflict_stall. A lookup can count for both.
+    // For frost_cache, slot_full_stall counts an allocation with no
+    // free miss-status slot, or no free writeback slot (every allocation in
+    // a cache with one-cycle tags needs one; with delayed tags only a dirty
+    // victim does). conflict_stall counts a request for a line in transition that
+    // it can neither merge into nor wait on, a miss whose set has every way
+    // owned by pending misses, or a write hit on a line still in a writeback
+    // slot.
     logic slot_full_stall;
     logic conflict_stall;
   } cache_instance_perf_events_t;

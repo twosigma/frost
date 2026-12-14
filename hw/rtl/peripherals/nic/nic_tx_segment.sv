@@ -31,9 +31,9 @@
  *             follows from a 16-byte accumulator that realigns the input to the segment.
  * nic_tx_beat_merge packs the two into 8-byte beats and ends each segment's frame.
  *
- * A frame the stage cannot segment (no or oversize header, MSS 0, a short header) is
- * dropped; one whose payload differs from the declared length is padded with zeros or
- * has its excess discarded. o_err pulses once for each.
+ * Drop frames with zero MSS or declared payload, invalid header sizes, incomplete
+ * headers or an IPv4 version/IHL inconsistent with the configuration. Pad short
+ * payloads with zeros and discard excess bytes. o_err pulses once per bad frame.
  */
 module nic_tx_segment (
     input logic i_clk,
@@ -490,11 +490,18 @@ module nic_tx_segment (
   logic cap_final;  // this beat is the last header beat
   logic [3:0] hl_in_last;
   logic cap_short;  // the frame ends before its headers do
+  logic [7:0] ipv4_first;
+  logic ipv4_bad;
   logic end_now;
   assign cap_final = (cap_idx_q == hb_last_q);
   assign hl_in_last = (hdr_len_q[2:0] == 3'd0) ? 4'd8 : {1'b0, hdr_len_q[2:0]};
   assign cap_short = cap_fire &&
       ((in_last && !cap_final) || (in_last && cap_final && (in_bytes < hl_in_last)));
+  // Both possible version/IHL bytes are already stored by the final header beat.
+  // cfg_bad enforces the minimum IPv4 length. IHL gives the exact length in words.
+  assign ipv4_first = (l3_q == 8'd18) ? hb_q[18] : hb_q[14];
+  assign ipv4_bad = !ip6_q && ((ipv4_first[7:4] != 4'd4) ||
+      (l4off_q != l3_q + {2'b00, ipv4_first[3:0], 2'b00}));
   assign end_now = (state_q == S_RUN) && (em_q == EM_END) && (in_done_q || (run_fire && in_last));
 
   always_ff @(posedge i_clk) begin
@@ -565,7 +572,7 @@ module nic_tx_segment (
             for (int w = 0; w < 4; w++)
             cap_w_q[w] <= cap_keep[w] ? {h_data[16*w+:8], h_data[16*w+8+:8]} : 16'd0;
             cap_idx_q <= cap_idx_q + 5'd1;
-            if (cap_short) begin
+            if (cap_short || (cap_final && ipv4_bad)) begin
               o_err   <= 1'b1;
               state_q <= in_last ? S_IDLE : S_DROP;
             end else if (cap_final) begin

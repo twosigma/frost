@@ -1,0 +1,283 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""Exercise software layout and RV64 library boundaries with the CI toolchain."""
+
+from pathlib import Path
+import shutil
+import subprocess
+
+import pytest
+
+SW = Path(__file__).resolve().parents[1] / "sw"
+CC = "riscv64-linux-gcc"
+pytestmark = pytest.mark.skipif(not shutil.which(CC), reason="needs the RV64 toolchain")
+
+
+def _link(
+    directory: Path, script: str, body: str, *flags: str
+) -> subprocess.CompletedProcess[str]:
+    source = directory / "test.S"
+    source.write_text(
+        ".global _start, begin_signature\n.text\n_start: nop\nbegin_signature:\n" + body
+    )
+    return subprocess.run(
+        [
+            CC,
+            "-nostdlib",
+            "-static",
+            "-no-pie",
+            "-Wl,--build-id=none",
+            *flags,
+            "-T",
+            SW / script,
+            source,
+            "-o",
+            directory / "app",
+        ],
+        text=True,
+        capture_output=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "common/link.ld",
+        "apps/bootrom/link.ld",
+        "apps/fsbl/link.ld",
+        "apps/freertos_demo/link_freertos.ld",
+        "apps/riscv_tests/link_riscv_tests.ld",
+        "apps/riscv_torture/link_riscv_torture.ld",
+        "apps/arch_test/link_arch_test_bram.ld",
+    ],
+)
+def test_bram_data_padding(tmp_path: Path, script: str) -> None:
+    """The raw ROM span must include the RAM padding before aligned small data."""
+    result = _link(
+        tmp_path,
+        script,
+        '.data\n.word 1,2,3\n.section .sdata,"aw"\n.balign 16\n.dword 0x7766554433221100\n',
+    )
+    assert result.returncode == 0, result.stderr
+    data = tmp_path / "data"
+    subprocess.run(
+        [
+            "riscv64-linux-objcopy",
+            "-O",
+            "binary",
+            "-j",
+            ".data",
+            "-j",
+            ".sdata",
+            tmp_path / "app",
+            data,
+        ],
+        check=True,
+    )
+    assert data.read_bytes() == bytes.fromhex(
+        "01000000 02000000 03000000 00000000 00112233 44556677"
+    )
+
+
+@pytest.mark.parametrize(
+    ("script", "body", "error"),
+    [
+        ("freertos_demo/link_freertos.ld", ".data\n.space 97280", "ROM overflow"),
+        ("riscv_tests/link_riscv_tests.ld", ".data\n.space 97280", "ROM overflow"),
+        ("riscv_torture/link_riscv_torture.ld", ".data\n.space 97280", "ROM overflow"),
+        ("freertos_demo/link_freertos.ld", ".bss\n.space 160000", "8 KiB of stack"),
+        ("riscv_tests/link_riscv_tests.ld", ".bss\n.space 96000", "8 KiB of stack"),
+        ("opensbi_smoke/link.ld", ".bss\n.space 2097152", "overflowed"),
+    ],
+)
+def test_reject_oversize_image(
+    tmp_path: Path, script: str, body: str, error: str
+) -> None:
+    """Reject a source in debug BRAM, a crowded stack or an unmapped smoke page."""
+    result = _link(tmp_path, "apps/" + script, body + "\n")
+    assert result.returncode and error in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("size", [0, 8, 1 << 26])
+def test_reject_bad_vector_stack(tmp_path: Path, size: int) -> None:
+    """Reject zero, misaligned and out-of-range reservations at link time."""
+    result = _link(
+        tmp_path,
+        "common/link_ddr.ld",
+        "",
+        "-Wl,--defsym=__frost_ddr_usable_bytes=67108864",
+        f"-Wl,--defsym=__frost_ddr_stack_bytes={size}",
+    )
+    assert result.returncode and "DDR stack" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("app", ["bootrom", "fsbl", "ddr_test", "ecc_scrub_test"])
+def test_bram_only_apps(app: str) -> None:
+    """An explicit DDR tier cannot relocate boot stages or fixed-address DDR tests."""
+    result = subprocess.run(
+        ["make", "-n", "MEM_CONFIG=ddr"],
+        cwd=SW / "apps" / app,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode and "requires MEM_CONFIG=bram" in result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("spike"), reason="needs Spike")
+def test_rv64_library_boundaries(tmp_path: Path) -> None:
+    """Sparse Spike RAM lets the test exercise real high addresses without a large preload."""
+    harness = SW / "apps/strings_test"
+    exe = tmp_path / "test"
+    subprocess.run(
+        [
+            CC,
+            "-march=rv64imafdc_zicsr",
+            "-mabi=lp64d",
+            "-mcmodel=medany",
+            "-O3",
+            "-nostdlib",
+            "-static",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-ffunction-sections",
+            "-Wl,--gc-sections,--no-relax,--build-id=none",
+            "-Wl,--defsym=_heap_start=0x100000000,--defsym=_heap_end=0x200000000",
+            "-T",
+            harness / "memcpy_host.ld",
+            "-I",
+            SW / "lib/include",
+            SW / "lib/src/memory.c",
+            SW / "lib/src/string.c",
+            harness / "memcpy_host_start.S",
+            Path(__file__).with_name("sw_runtime.c"),
+            "-o",
+            exe,
+        ],
+        check=True,
+    )
+    subprocess.run(["spike", "-m8192", exe], check=True, timeout=30)
+
+
+@pytest.mark.parametrize(
+    ("script", "symbol", "alignment"),
+    [
+        ("riscv_tests/link_riscv_tests_v.ld", "_end", 16),
+        ("coremark/iss/link_spike.ld", "__bss_start", 4),
+        ("coremark/iss/link_spike_pgo.ld", "__bss_start", 4),
+    ],
+)
+def test_startup_alignment(
+    tmp_path: Path, script: str, symbol: str, alignment: int
+) -> None:
+    """Use inputs that would misalign the initial stack or word-clear loop."""
+    result = _link(
+        tmp_path,
+        "apps/" + script,
+        '.section .sdata,"aw"\n.byte 1\n.section .sbss,"aw",@nobits\n.byte 0\n.bss\n.space 8\n',
+    )
+    assert result.returncode == 0, result.stderr
+    symbols = subprocess.check_output(["riscv64-linux-nm", tmp_path / "app"], text=True)
+    address = next(
+        line.split()[0] for line in symbols.splitlines() if line.endswith(" " + symbol)
+    )
+    assert int(address, 16) % alignment == 0
+
+
+@pytest.mark.skipif(not shutil.which("spike"), reason="needs Spike")
+def test_freertos_fractional_deadlines(tmp_path: Path) -> None:
+    """Run the X3 timebase with a different CPU frequency and cross a low-word wrap."""
+    if not (SW / "FreeRTOS-Kernel/include/FreeRTOS.h").is_file():
+        pytest.skip("FreeRTOS-Kernel submodule is not checked out")
+    harness = SW / "apps/strings_test"
+    exe = tmp_path / "tick"
+    source = tmp_path / "tick.c"
+    source.write_text(
+        """
+#include "port_frost.c"
+
+volatile uint32_t MTIMECMP_LO_ADDR, MTIMECMP_HI_ADDR;
+
+int main(void)
+{
+    const uint64_t start = UINT32_MAX - 1;
+    ullNextTime = start;
+    for (uint64_t i = 1; i <= 1000; i++) {
+        prvScheduleTick();
+        uint64_t compare = ((uint64_t) MTIMECMP_HI << 32) | MTIMECMP_LO;
+        if (compare != start + (i * 322265625) / 1000)
+            return 1;
+    }
+    return ullTickRemainder != 0;
+}
+"""
+    )
+    subprocess.run(
+        [
+            CC,
+            "-march=rv64imac_zicsr_zicntr",
+            "-mabi=lp64",
+            "-mcmodel=medany",
+            "-O2",
+            "-nostdlib",
+            "-static",
+            "-ffreestanding",
+            "-fno-stack-protector",
+            "-ffunction-sections",
+            "-Wl,--gc-sections,--no-relax,--build-id=none",
+            "-T",
+            harness / "memcpy_host.ld",
+            "-I",
+            SW / "lib/include",
+            "-I",
+            SW / "FreeRTOS-Kernel/include",
+            "-I",
+            SW / "apps/freertos_demo",
+            "-DFPGA_CPU_CLK_FREQ=10000000",
+            "-DFROST_MTIME_HZ=322265625",
+            harness / "memcpy_host_start.S",
+            source,
+            "-o",
+            exe,
+        ],
+        check=True,
+    )
+    subprocess.run(["spike", exe], check=True, timeout=30)
+
+
+@pytest.mark.parametrize(
+    ("app", "tier", "key", "value", "error"),
+    [
+        ("hello_world", "bram", "SIM_MEM_SIZE_BYTES", "131072", "low BRAM"),
+        ("hello_world", "ddr", "DDR_MODEL_BYTES", "100663296", "power of two"),
+        ("hello_world", "ddr", "ENABLE_CACHED_TIER", "0", "ENABLE_CACHED_TIER=1"),
+        ("ddr_heap_test", "bram", "ENABLE_CACHED_TIER", "0", "ENABLE_CACHED_TIER=1"),
+    ],
+)
+def test_simulation_requires_matching_memory(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    app: str,
+    tier: str,
+    key: str,
+    value: str,
+    error: str,
+) -> None:
+    """Reject unbacked images before make can write any application outputs."""
+    monkeypatch.syspath_prepend(str(SW / "apps"))
+    import compile_app
+
+    monkeypatch.setenv(key, value)
+    assert not compile_app.compile_app(app, mem_config=tier)
+    assert error in capsys.readouterr().err

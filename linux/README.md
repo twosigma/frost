@@ -97,14 +97,14 @@ a 1G NIC and flash boot registers.
 | `[0x4800_0000, +2 MiB)` | IMSIC device window. Machine files start at `0x4800_0000` and supervisor files at `0x4810_0000`, with 4 KiB per hart and 63 identities per file. |
 | `[0x8000_0000, +DDR size)` | Cached DDR. The DTB advertises the board's DDR size: 1 GiB on X3, 2 GiB on VCU118. |
 
-SYSRESET has the same memory contract as debug `ndmreset`: it preserves
-BRAM and DDR storage while discarding dirty cache lines. On the X3 JTAG
-boot path, the BRAM shim jumps back into the existing OpenSBI image without
-reloading firmware, the kernel or the DTB. Those retained images may be stale;
-OpenSBI also keeps boot state in `.data`, so re-entry can hang in its warm-boot
-path. Reload the images to obtain a fresh X3 boot. On a VCU118 booting from
-flash, the surviving BRAM ROM reloads the FSBL, which checks and reloads
-OpenSBI, the DTB and U-Boot; U-Boot then follows its configured boot command.
+SYSRESET and debug `ndmreset` preserve BRAM and DDR while discarding dirty
+cache lines. The JTAG and simulation shim consumes a word in data BRAM before
+entering OpenSBI. A reset without a fresh preload returns to that shim,
+which prints `Reload BRAM and DDR` on the native UART and stops. This protects
+against reusing OpenSBI boot state in `.data`. Always reload both images
+together, including when using `opensbi_smoke`. For VCU118 flash boot the
+surviving BRAM ROM reloads the FSBL, which checks and reloads OpenSBI, the
+DTB and U-Boot. U-Boot then follows its configured boot command.
 Linux uses SBI SRST when it detects this firmware service. Only cold and
 warm reboot are supported; there is no shutdown device.
 Any supervisor-mode code can write SYSRESET directly: the platform has no
@@ -229,9 +229,10 @@ non-coherent-DMA remaps with PBMT = NC (`_PAGE_IO_SVPBMT`,
 are uncached by their PMA already, so every MMIO driver behaves as before; an
 NC or IO page over DDR uses the configured uncached alias through the coherent
 DMA port. Loads issue at the ROB head, and alias stores retire after their bus
-response. Memory loads can be flushed and repeated after an interrupt or debug
-halt; the [CPU memory-type description](../hw/rtl/cpu_and_mem/cpu/README.md)
-details the ordering and retry behavior for each physical address range.
+response. Interrupts and debug halts wait for an accepted IO load to
+retire. An interrupted NC memory load can replay on return.
+The [CPU memory-type description](../hw/rtl/cpu_and_mem/cpu/README.md)
+details the ordering for each physical address range.
 A 2 GiB DDR aperture has no
 alias in the current physical map and rejects those DDR mappings, so the VCU118
 device tree omits `svpbmt` and OpenSBI leaves `menvcfg.PBMTE` clear on the
@@ -515,6 +516,21 @@ The packer copies a supplied DTB unchanged. Set bootargs, MAC addresses,
 clocks and the memory node in that tree. When packing an initramfs, set
 `linux,initrd-start` and `linux,initrd-end` in `/chosen` to its packed range.
 
+A supplied DTB must describe a single enabled memory bank starting at
+`0x80000000`, within the selected board or simulator capacity. Its usable
+size bounds the packed images. The chosen initrd range must match the packed
+initrd exactly and be absent for a boot without one. Regenerate prebuilt
+images after changing the board, memory size or payload. The packer rejects
+OpenSBI heap-size overrides.
+
+For custom raw inputs to `frost_boot_image.py`, supply
+`--payload-footprint` and `--firmware-footprint` in bytes if the live spans
+exceed their binary files. Include BSS, stacks, scratch space and heap.
+Linux Image headers provide the kernel span. A raw binary carries no such
+metadata, so its author must check any undeclared space, including for flash
+images. Firmware must fit below the payload at DDR + 2 MiB. The smoke linker
+also bounds the complete payload to its one mapped 2 MiB page.
+
 For Debian, pack the root's `/boot/vmlinux-<version>` with the matching
 `/boot/initrd.img-<version>`. The hardware regression requires the pinned
 release and picks the kernel and initramfs itself; see its
@@ -576,8 +592,15 @@ the test, then checks NFS writes and sync.
 CI boots the packaged kernel and initramfs on QEMU's `virt` machine (with
 `ssnpm=true`) with 256 MiB using both bundled OpenSBI and FROST's firmware. A
 third boot uses FROST's firmware and 3 GiB of RAM starting at `0x8000_0000`.
-It requires Linux's `NODE_DATA` allocation above 4 GiB, successful module
-loads, the userspace stress token, the `frost_supm_probe` pass token, and a
-login prompt. This checks firmware and Linux use of high physical memory on
+Each boot must report successful module loads, one lowercase `ok` for each
+`frost_sigprobe` variant in order from `v0` through `v10`, signal-probe
+completion, userspace stress and `frost_supm_probe` passes, and a login prompt.
+The probe reports every selected result and exits unsuccessfully if any
+variant fails. The 3 GiB boot also requires Linux's `NODE_DATA` allocation
+above 4 GiB. CI accepts a clean exit or the expected timeout at login.
+Other exits, failure tokens and kernel panics fail the check even if the
+prompt appeared. The producer checks the extracted Debian banner and all
+six firmware, kernel, device-tree and initramfs files before upload.
+This checks firmware and Linux use of high physical memory on
 QEMU. It does not exercise FROST's RTL, DDR controller, or NIC traffic above
 4 GiB.
