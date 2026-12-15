@@ -22,7 +22,7 @@ driver ([`frost_net10g`](../../../../linux/frost-net10g/README.md)) follows.
 | `nic_mac_cdc.sv` | MAC + core | Shared core-to-MAC crossing shell: core-clock 64-bit AXI4-Stream TX/RX to 68-bit packet FIFOs and TX checksum side FIFO, `nic_mac_reset_ctrl` and `nic_domain_reset`, 802.3x pause control, status synchronizers, and event counters |
 | `nic_mac_10g.sv` | MAC + core | Pluggable 10GBASE-R MAC/PCS block (`eth10g_mac_pcs` behind `nic_mac_cdc`) with raw 64-bit PMA ports and optional raw loopback (`RAW_LOOPBACK`) |
 | `nic_mac_1g.sv` | MAC + core | Pluggable 1 Gb/s GMII MAC block behind `nic_mac_cdc` with native GMII TX/RX ports, 1G PCS status-vector diagnostics, and optional preamble error tolerance (`RX_PREAMBLE_ER_TOLERANT`) |
-| `nic_dma_front.sv` | core | Both engines' requests onto the one DMA line port: eight entries with at most six per side, an order guard for a read and a write of one line, RX priority with a grant-counted bound, response steering, aperture refusal, and the RESET drain |
+| `nic_dma_front.sv` | core | Both engines' requests onto the one DMA line port: eight entries with at most six per side, an order guard for a read and a write of one line, RX priority with grant-counted TX aging, response steering, aperture refusal, and the RESET drain |
 | `nic_desc_fetch.sv` | core | One ring's descriptor supply: prefetch cursor, two-line cache, eligibility fixed when the read is requested |
 | `nic_rx_engine.sv` | core | Frames from the RX FIFO into ring buffers: filter, `nic_byte_pack`, truncation, status writes |
 | `nic_tx_engine.sv` | core | Ring buffers into the TX FIFO: validation, reads through a reorder buffer, `nic_byte_unpack`, status writes |
@@ -77,10 +77,20 @@ of the loopback option. `nic_mac_10g` rejects raw loopback when the clocks
 are declared separate, even when their nominal periods match.
 
 Constrain the clock crossings one by one, as the
-[X3 constraints](../../../../boards/x3/constr/x3.xdc) do: Gray-bus delay and
-skew, single-bit synchronizers, and reset assertion. Cutting the whole clock
+[X3 constraints](../../../../boards/x3/constr/x3.xdc) do for Gray-bus delay and
+skew, held mailbox payloads, single-bit synchronizers and reset assertion. Cutting the whole clock
 pair would hide an unconstrained crossing. The constraints find each
 synchronizer by its first-stage register, `stage_q` in `cdc_sync`.
+
+Inside the [10G MAC/PCS](../../net10g/README.md#link-status-and-errors),
+`fault_sync` carries registered RX faults to TX. After a TX reset,
+`startup_request` crosses to RX and `startup_reply` returns to TX.
+TX stays in local fault until RX has answered and needs healthy status
+and an enabled full idle before accepting a packet. STATUS.TX_READY and
+LINK.TX_LINK_READY are separate indications. X3 bounds the first stages
+of all three crossings with `nic_sync_d`. The [VCU118 constraints](../../../../boards/vcu118/constr/vcu118.xdc)
+cut the paths to those first stages. The [ASIC constraints](../../../../asic/constraint.sdc)
+group the two clocks as asynchronous to each other.
 
 On the X3 the link carries Debian's NFS root over fiber. The bare-metal
 examples `sw/apps/nic_loopback` (internal loopback),
@@ -146,6 +156,23 @@ PHY registers on the X3:
 | PHY_STATUS.CDR_LOCK | The transceiver's RX reset done (its own CDR lock output is reserved) |
 | PHY_STATUS.MODULE_PRESENT, LOS | 1 and 0, because no module status reaches the FPGA |
 
+### PHY registers on the VCU118
+
+The VCU118 10G port uses QSFP1 with `RAW_LOOPBACK=0`. Bits above the listed
+fields read zero.
+
+| Bit | Behavior |
+| --- | --- |
+| PHY_CTRL.MAC_LOOPBACK | Stored only |
+| PHY_CTRL.PHY_RESET | Requests a full GTY reset, with both MAC clock-OK signals and RX_SIGNAL_OK held low. Clearing the bit lets the reset sequence finish |
+| PHY_CTRL.PMA_LOOPBACK | Selects near-end PMA loopback. A change resets the RX datapath and line TX continues |
+| PHY_CTRL.TX_DISABLE | Stored only |
+| PHY_STATUS.CLK_SHARED | 0 (separate TX and RX MAC clocks) |
+| PHY_STATUS.GT_RESET_DONE | Both GTY TX and RX reset done signals are high |
+| PHY_STATUS.CDR_LOCK | The GTY RX reset done signal (the GTY's CDR-stable output is unused) |
+| PHY_STATUS.MODULE_PRESENT | 1 regardless of whether a module is present. The QSFP1 MODPRSL input is unused |
+| PHY_STATUS.LOS | 0 regardless of the QSFP1 receive signal |
+
 ## Reset and clock domains
 
 The NIC has three clock domains: the core clock and the MAC's TX and RX
@@ -159,8 +186,11 @@ X3). Each MAC domain's reset comes from a handshake:
   without waiting for a clock edge, so a domain whose clock is absent still
   sits in reset. Once its own clock has held the reset for at least
   `HOLD_CYCLES` (8) cycles, it answers with the generation it applied; an
-  `applied_valid` bit keeps the generation's reset value from ever counting
-  as an answer.
+  `applied_valid` bit distinguishes the generation's reset value from an
+  answer. Subsystem reset asynchronously clears the acknowledgement's
+  valid bit, even if the MAC clock is stopped. The clear releases on the
+  synchronized local reset. Reusing a generation therefore requires a
+  fresh acknowledgement even when clock-OK arrives before the first edge.
 - After the controller drops the request, the reset stays asserted for at
   least another `HOLD_CYCLES` domain clocks, with no gap in between. A gap
   would let the core side see the domain out of reset and report it READY
@@ -172,6 +202,11 @@ FIFO half and the engines' MAC-facing state are held in reset, the register
 block refuses an enable, and the domain's event counters rebase. A clock loss
 in operation starts a new generation by itself, so nothing resumes on stale
 state when the clock returns.
+
+Losing either clock drops CARRIER and generates a LINK event if carrier was up.
+The MAC status bits in LINK[5:0] can retain their last samples while a clock is
+stopped. Neither a reset nor the return of clock-OK alone restores carrier.
+Both domains must be READY and report a healthy link before CARRIER rises again.
 
 From reset with both MAC clocks absent and their clock-OK levels low, as on
 a board with no link clock, both domains stay in reset with their requests
@@ -304,8 +339,8 @@ carry `1111`. The coherent home restricts packet data miss allocations to
 way 0; descriptor and status misses may use any unpinned way. All requests
 probe private caches and can hit in any L2 way.
 
-`nic_dma_front` puts both engines on the one DMA port. Every request an
-engine hands it gets exactly one response.
+`nic_dma_front` puts both engines on the one DMA port. It owes one response
+for every request it accepts from an engine.
 
 - It has eight entries, and the port id is the entry index, so every
   accepted request has a place for its response. Each engine may hold at most
@@ -320,8 +355,32 @@ engine hands it gets exactly one response.
   cannot hold it forever.
 - It presents RX before TX, but a TX request that has watched
   `STARVATION_LIMIT` (8) RX grants goes first.
-- After the port refuses a request, the other engine's request is presented
-  next if that engine was already eligible and remains eligible.
+- After a refusal, an eligible peer normally gets the next turn. Each
+  group of eight grants to that peer while both engines are eligible
+  gives the priority request a run of consecutive offers. The first run
+  suppresses seven handoffs. If all those offers are refused, the next
+  run grows by half, rounded up. The runs suppress 7, 11, 17, 26, 39, 59
+  and then 64 handoffs. Only a priority grant, an uncontested grant,
+  stop or reset clears this history. `HOLD_LIMIT` also caps retry growth
+  and must be at least 8 so the first run can grow with the default
+  `STARVATION_LIMIT`.
+- With these defaults, the bound requires the port to accept whatever
+  request is offered on at least one cycle in every `G` consecutive
+  cycles, `1 <= G <= 64`. A request that stays eligible
+  (buffered, free entry, no same-line veto, no stop or reset) fires
+  within `57G` cycles of having priority. At most seven groups of eight
+  peer grants precede a run that covers the next ready opportunity.
+  From first eligibility, TX may wait for eight RX grants to gain
+  priority, giving a bound of `65G` cycles. RX may wait for one grant
+  to an already aged TX, giving a bound of `58G` cycles.
+- If the priority line stays locked, its peer has no service bound.
+  The peer still gets turns, but every ready cycle can coincide with
+  an offer of the locked line. With ready every second or fourth cycle,
+  the peer received zero or one grant in 2,000 cycles. With the port
+  accepting unlocked requests every cycle, the peer received about
+  8–12 grants per 100 cycles once retries reached the cap. Under the
+  same lock, fixing each run at seven suppressed handoffs allowed
+  24–27 grants per 100 cycles.
 - It refuses an address outside cached DDR with an error response instead of
   a port request.
 - During the RESET drain it answers its registered requests with error
@@ -366,7 +425,8 @@ minus its headers, at most 65535). Its length word holds, above bit 18, `[25:19]
 offset / 2, `[29:26]` the transport header length / 4, `[30]` set for IPv6 and `[31]` set when a
 VLAN tag precedes the IP header (in the extended layout these are word 2 and word 0 is the
 low half of the address field). The parameter descriptor completes like any descriptor, with DONE and no
-error, and applies to the next frame only.
+error. The next FIRST consumes the parameters even if the engine rejects that
+descriptor. A later frame needs its own PARAM to request segmentation.
 
 `nic_tx_segment` cuts that frame, which arrives as one stream of headers then payload, into
 segments of at most MSS payload bytes. Each gets a copy of the headers with Linux's
@@ -376,9 +436,15 @@ only on the last segment, CWR only on the first, and the checksum field set to t
 pseudo-header sum plus the segment's TCP length. The software must write that field as
 the pseudo-header sum without the length. The MAC's checksum
 insertion, requested for every segment, then completes the TCP checksum over the segment.
-Headers up to 160 bytes are supported. A frame the stage cannot segment (MSS or payload 0,
-an oversize or inconsistent header, a frame shorter than its headers) is dropped; one whose
-payload differs from the declared length is padded with zeros or has the excess discarded.
+The stage requires nonzero MSS and declared payload, at most 160 bytes of headers
+and at least 20 bytes of TCP header. The IP header begins at byte 14, or 18 with
+VLAN. For IPv4 the version must be 4 and the L4 offset must match the end of the
+header given by IHL (20 to 60 bytes in four-byte steps). For IPv6 the L4 offset
+must allow at least 40 bytes for the IP header. Software must supply the correct
+VLAN and IP type, TCP header length and any IPv6 extension header lengths.
+
+The stage drops frames that fail these checks or end before the declared headers.
+If the payload differs from the declared length, the stage pads it with zeros or discards the excess.
 Either raises DESC_ERR. A segmented frame is the one place where a frame's status (DONE, the buffers
 were read) is written before every segment has left; the segments follow in order.
 
@@ -407,19 +473,19 @@ bits:
 | `0x004` | CTRL | 0 RX_EN, 1 TX_EN, 2 PROMISC, 8 RESET (reads back as RESET_BUSY) |
 | `0x008` | STATUS | 0 RX_IDLE, 1 TX_IDLE, 2 RESET_BUSY, 3 RX_FIFO_EMPTY, 4 RX_READY, 5 TX_READY, 6 RX_CONFIG_ERR, 7 TX_CONFIG_ERR |
 | `0x00C`, `0x010` | MAC_LO, MAC_HI | Station address: bytes 0 to 3 in MAC_LO (byte 0 in `[7:0]`), bytes 4 and 5 in MAC_HI `[15:0]` |
-| `0x014` | RX_FIFO_LIMIT | Occupancy, in 8-byte FIFO words, at which the RX ingress FIFO reports full to the MAC. Resets to 512 (or the built depth, if smaller); a write is clamped to 8 through the built depth and the register reads back the value in effect. Writable only while RX is disabled and idle, like RX_SIZE; a write while the previous one is still crossing to the MAC clock is sent once that has landed, and an RX enable is refused until the crossings complete |
+| `0x014` | RX_FIFO_LIMIT | RX ingress FIFO cap in 8-byte words. The writer stops two words below the cap. Resets to 512 (or the built depth, if smaller). A write is clamped to 8 through the built depth and a CSR read confirms the clamped programmed value immediately. The FIFO applies the cap one RX clock edge after mailbox delivery. Writable only while RX is disabled and idle, like RX_SIZE. A busy mailbox defers delivery of the latest configuration to the MAC, and an RX enable is refused until the crossings complete |
 | `0x018` | RX_FIFO_DEPTH | Read-only: the built depth of the RX ingress FIFO in words (8192 in the SoC) |
 | `0x01C` | PAUSE_CTRL | 0 honour received PAUSE frames (the transmitter stops for the pause time), 1 send pause and release frames from the RX FIFO occupancy. Writable only while RX is disabled and idle, like RX_FIFO_LIMIT (the same mailbox carries them); reset 0. ABI_CTRL bit 5 reads one when the register exists |
 | `0x020`–`0x02C` | RX_BASE, RX_SIZE, RX_TAIL, RX_HEAD | RX ring: base address, log2 of the entry count, producer index, consumer index (read-only) |
 | `0x030`–`0x03C` | TX_BASE, TX_SIZE, TX_TAIL, TX_HEAD | TX ring, same layout |
 | `0x040`–`0x058` | IRQ_STATUS, IRQ_MASK, RX_COALESCE, TX_COALESCE, TICK, IRQ_MASK_SET, IRQ_MASK_CLR | See [Interrupts](#interrupts) |
-| `0x060` | LINK | 0 RX_LOCKED, 1 RX_HIGH_BER, 2 RX_LOCAL_FAULT, 3 RX_REMOTE_FAULT, 4 TX_LINK_READY, 5 RX_SIGNAL_OK, 6 TX_CLK_OK, 7 RX_CLK_OK, 8 CARRIER (RX locked with no high BER or fault, and TX link ready) |
+| `0x060` | LINK | 0 RX_LOCKED, 1 RX_HIGH_BER, 2 RX_LOCAL_FAULT, 3 RX_REMOTE_FAULT, 4 TX_LINK_READY, 5 RX_SIGNAL_OK, 6 TX_CLK_OK, 7 RX_CLK_OK, 8 CARRIER (both clocks OK, both domains READY, RX locked with no high BER or fault, and TX link ready) |
 | `0x064` | PHY_CTRL | 0 MAC_LOOPBACK, 1 PHY_RESET, 2 PMA_LOOPBACK, 3 TX_DISABLE |
 | `0x068` | PHY_STATUS | 0 CLK_SHARED, 1 GT_RESET_DONE, 2 CDR_LOCK, 3 MODULE_PRESENT, 4 LOS |
 | `0x06C` | ABI_CTRL | R: bit 0 extended mode, bit 1 extended mode supported, bit 2 RX checksum enabled, bit 3 checksum offload supported, bit 4 packet segmentation supported, bit 5 pause supported, bit 6 long TX segments with descriptor chaining and frame abort supported; W: bits 0 and 2 change only while both directions are disabled and idle (bit 0 also clears the rings) |
 | `0x070`, `0x078` | RX_BASE64, TX_BASE64 | Aligned 64-bit ring bases; accept only one complete eight-byte store in extended mode while disabled and idle. Partial writes, unaligned values (nonzero bits `[4:0]`), and values with any bit set at or above `ADDR_WIDTH` are ignored as a whole |
 | `0x130`, `0x134`, `0x138` | PAUSE_HIGH_WATER, PAUSE_LOW_WATER, PAUSE_INTERVAL | Flow control high and low water thresholds in RX FIFO words (0 selects default relative to RX_FIFO_LIMIT) and pause duration. Same write rule as PAUSE_CTRL |
-| `0x080`–`0x127` | Counters | 64-bit counters in `nic_pkg` order: RX frames, bytes, filtered, truncated, descriptor errors, and aborts; TX descriptor completions (`tx_frames`), bytes, descriptor errors, and aborts; the MAC's RX overflow, bad frame, bad FCS, and PCS bad block, and TX drop and PCS bad block; GMII preamble discards and `rx_er` bursts (zero on 10GBASE-R); then PAUSE frames received, PAUSE frames sent (requests, refreshes and releases), and TX MAC clock cycles spent paused |
+| `0x080`–`0x127` | Counters | 64-bit counters in `nic_pkg` order: RX frames, bytes, filtered, truncated, descriptor errors, and aborts; TX descriptor completions (`tx_frames`), bytes, descriptor errors, and aborts; the MAC's RX overflow, bad frame, bad FCS, and PCS bad block, and TX drop and PCS bad block; GMII preamble discards and `rx_er` bursts (zero on 10GBASE-R); then PAUSE frames received, PAUSE frames counted at the stage before the transmit MAC, and TX MAC clock cycles spent paused |
 | `0x140`–`0x1B7` | Receive diagnostics | Counters 21 through 35, in the order below |
 
 | Index | Offset | `ethtool -S` name | Meaning |
@@ -427,7 +493,7 @@ bits:
 | 16 | `0x100` | `rx_gmii_preamble_drop` | Frames rejected while seeking the SFD, counted once on entering WAIT_END |
 | 17 | `0x108` | `rx_gmii_rx_er` | RX_ER bursts with RX_DV high while in DATA, after accepting the SFD |
 | 18 | `0x110` | `rx_pause_frames` | Received PAUSE frames |
-| 19 | `0x118` | `tx_pause_frames` | Transmitted PAUSE requests, refreshes and releases |
+| 19 | `0x118` | `tx_pause_frames` | PAUSE requests, refreshes and releases, counted when the last beat enters the stage in front of the transmit MAC. A TX reset can discard a counted frame before the MAC accepts it |
 | 20 | `0x120` | `tx_paused_cycles` | TX MAC clock cycles spent paused |
 | 21 | `0x140` | `rx_gmii_er_preamble` | RX_ER bursts with RX_DV high while seeking the SFD in IDLE or PREAMBLE |
 | 22 | `0x148` | `rx_gmii_er_carrier_ext` | RX_ER bursts with RX_DV low, including carrier extension and false carrier |
@@ -483,8 +549,12 @@ The 33-bit management bus keeps its layout and drives its FCS field to zero;
 `0x0139` is the SecureOn password low word and is not polled. See the
 [DP83867IS register map](https://www.ti.com/lit/ds/symlink/dp83867is.pdf).
 
-The TX engine counters track descriptor completions and their buffer bytes, including parameter
-descriptors in `tx_frames`. A scatter-gather frame uses several descriptors, and a segmented frame
+Each successful TX status write response increments `tx_frames` and adds the
+descriptor's declared length to `tx_bytes`, even for DONE|ERR and DONE|ERR|ABORT.
+PARAM contributes one completion and zero bytes. A failed status write
+contributes neither. The additional counters classify an error as `tx_aborted`
+if ABORT is set or `tx_desc_err` otherwise.
+A scatter-gather frame uses several descriptors, and a segmented frame
 can produce several wire frames from one descriptor chain. These counters therefore differ from
 the Linux driver's packet counters. The GMII preamble counter counts a first byte other than
 `0x55` or a clean SFD, a later preamble byte other than `0x55` or a clean SFD,
@@ -514,8 +584,10 @@ configuration after READY returns; RX enable waits for that replay.
 The station address crosses to each MAC domain through a held-payload mailbox.
 The TX mailbox also carries PAUSE_INTERVAL. An accepted value stays stable until
 acknowledgement; if the source changes during that transfer, the latest value is
-sent after it completes. A domain restart resets both halves of its mailbox and
-replays the surviving configuration.
+sent after it completes. A domain restart resets both halves of its mailbox.
+The core always sends the surviving TX configuration after TX restarts, even
+when it equals the defaults. PAUSE generation waits for TX to capture that
+message, including when RX demand stayed high throughout the restart.
 
 **802.3x flow control.** Both ports (10GBASE-R and GMII/SGMII) share the logic:
 `nic_pause_rx_wire` observes decoded XGMII, `nic_pause_rx` filters the receive MAC's host-facing
@@ -524,34 +596,88 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
 - *Receive.* The wire observer validates preamble, length, control symbols and FCS, then counts
   a frame to 01-80-C2-00-00-01 or the station address with EtherType 0x8808 and opcode 0x0001.
   It progresses while the ingress FIFO is full or ordinary MAC packet storage overflows. The
-  host-facing filter consumes the same frame type, whether or not pause is
-  enabled; its first beat is held until the second beat arrives and reveals the
-  EtherType and opcode, and other frames pass unchanged. With
-  PAUSE_CTRL bit 0 set, the wire event's pause_time loads a
-  timer of 512-bit-time quanta (8 words at 10G, 64 byte times on GMII at any speed); pause_time 0
-  clears it. Word times follow the PCS enable, including gearbox gaps, rather than every raw
-  PMA clock. While it runs no new frame leaves the TX FIFO. A frame already started finishes, and
-  the transmit MAC may still send up to two complete frames it took earlier. Frames the NIC
-  generates itself are exempt. The interval is published with the completed frame's event and
+  station in effect immediately before the RX edge that commits the validated
+  frame determines the match. An address update captured on that edge applies
+  to later frames. The RX MAC saves the PAUSE header match and final decision
+  with each stored frame. The host filter holds a matching first beat until
+  the second arrives and consumes PAUSE even when disabled. Other frames pass
+  unchanged. A station write while a frame is queued cannot change its decision. With
+  PAUSE_CTRL bit 0 set, a received nonzero pause_time holds new FIFO frames as soon as
+  the event reaches TX. The timer counts from the end of the frame in flight, or immediately
+  on an idle link (IEEE 802.3 Annex 31B, Figure 31B–2). Each quantum is 64 enabled GMII
+  bytes at any speed or eight enabled XGMII words. A partial final word belongs to the
+  frame. Gearbox gaps consume no time. A new interval replaces the previous one and
+  PAUSE(0) releases even during a transmission. Counter 20 includes TX clocks spent
+  waiting for that transmission to finish.
+
+  The MAC can store two data frames. Only a transmission already committed to the wire
+  when the hold takes effect may finish. The MAC checks the hold before each new
+  data start, including buffered frames and frames still arriving from the FIFO.
+  Locally generated PAUSE requests, refreshes and releases can pass both
+  held data frames. With both banks occupied, a reserved eight-word slot
+  in the TX RAM carries the tagged control frame. The MAC warns the FIFO
+  stage against prefetching another data packet when neither bank can
+  drain, including during the interframe gap. A packet already being
+  collected can finish before a local PAUSE enters the MAC.
+  The receive FCS to last-start tests use 64 byte times at 10/100 Mb/s, 128 at
+  1 Gb/s and 3840 at 10 Gb/s at the GMII and XGMII boundaries. The 10/100 test
+  uses the tighter exposed-MII limit (72 byte times at the MDI). Verifying the
+  MDI limits also requires the PHY delays in both directions.
+
+  The interval is published with the completed frame's event and
   held until the next event. A mailbox transfers the interval to TX while holding its payload
   until acknowledgement. While that transfer is busy, the newest pending interval replaces
   earlier pending intervals. Either MAC domain's reset clears both mailbox halves and pending
   events, so a TX restart cannot replay an expired interval.
-- *Transmit.* With PAUSE_CTRL bit 1 set, a pause request frame (pause_time PAUSE_INTERVAL, DA
-  01-80-C2-00-00-01, SA the station address) goes out between frames when the FIFO occupancy
-  reaches PAUSE_HIGH_WATER; while it stays above PAUSE_LOW_WATER the pause request is repeated every PAUSE_INTERVAL / 2;
-  when it falls to PAUSE_LOW_WATER a single release frame (pause_time 0) follows. Clearing the bit after a pause frame still
-  sends the release frame. Nothing is sent otherwise.
-- *Headroom.* The occupancy that counts is the FIFO's, measured against the runtime limit
-  (RX_FIFO_LIMIT), but the receive MAC's 4096-word store-and-forward buffer sits behind a full
-  FIFO and absorbs frames before any is lost. After high-water crosses, the link can still deliver, at
-  1500-byte MTU (1538 bytes with preamble and gap): our pause frame waiting behind a frame in
-  transmission and one buffered in the MAC (2 x 1538 B), the pause frame itself (84 B), the PHY and
-  cable round trip (assumed 2 us: 2.5 KB at 10 Gb/s, 0.25 KB at 1 Gb/s), the peer finishing the
-  frame it was sending (1538 B) and its assumed response time (60 pause quanta, 3840 B). That is
-  about 11.0 KB (1380 words) at 10G and 8.8 KB (1100 words) at 1G. The FIFO above high-water
-  (128 words at the default limit of 512, 2048 words at 8192) plus the 4096-word MAC buffer is at
-  least 4224 words, over three times the 10G estimate. Raise PAUSE_HIGH_WATER toward the limit
+- *Transmit.* PAUSE_CTRL bit 1 takes effect in the RX occupancy comparison
+  together with the effective thresholds from the same mailbox message. When
+  enabled, reaching PAUSE_HIGH_WATER requests a PAUSE between data frames.
+  Each request or refresh samples the TX station address and PAUSE_INTERVAL
+  together when the generator starts the frame, before offering its first beat.
+  The DA is 01-80-C2-00-00-01 and the SA is that entire station address, even
+  across a live update. At or below PAUSE_LOW_WATER, or on disable after a
+  request, one release follows with its own station snapshot and pause_time 0.
+- *Thresholds.* A register value of zero selects RX_FIFO_LIMIT minus its
+  quarter rounded down for high-water and that quarter for low-water.
+  High-water is capped at RX_FIFO_LIMIT minus four words. A low-water
+  threshold at or above the effective high-water threshold becomes half
+  of that high-water threshold, rounded down. With a limit of 8 and both
+  registers at zero, the effective thresholds are 4 and 2.
+- *Refresh timing.* While demand remains high, staging the last beat of a
+  request or refresh starts a timer for half its advertised interval. For
+  N quanta the next request becomes due after 32N MAC byte times. It still
+  waits for a data frame boundary, MAC admission and transmission. Coverage
+  requires at most 64N byte times between successive PAUSE FCS ends. Even on
+  an idle transmitter one quantum is too short (88 byte times between minimum
+  PAUSE frames). Two quanta suffice with no competing traffic or stalls.
+- *Continuous coverage under load.* With frames up to 9,216 bytes before FCS,
+  use at least **880 quanta on GMII** at any speed or **1,024 on 10GBASE-R**.
+  These conservative minima assume a working link and no starvation of the
+  FIFO during a data frame. When a refresh comes due, two frames can occupy
+  the MAC banks and a third can have its first beat staged. After the first
+  bank drains, filling the third frame overlaps sending the second. Budget
+  two 9,216-byte transmissions plus the slower of another transmission and a
+  full bank fill (9,216 byte times on GMII, at most 13,824 at 10G with two
+  FIFO reads per three clocks). Allow 512 more byte times for preambles,
+  FCS, gaps, word alignment, pipeline delays and the refresh itself. This fits
+  the remaining 32N byte times. Smaller intervals still go out as programmed
+  but may expire under load. An unbounded wait for a data frame's tail can
+  exhaust any interval.
+- *Headroom.* The FIFO occupancy counts RAM words, and the writer stops two words below
+  RX_FIFO_LIMIT. The receive MAC's 4096-word store-and-forward buffer absorbs frames while the
+  FIFO is full. At a 1500-byte MTU, allow two
+  data frames in the MAC (2 × 1538 bytes with preamble and gap) and a third
+  already staged. Budget the slower of filling and transmitting the third
+  frame (1538 byte times on GMII or up to 2304 at 10G), plus 512 byte times
+  for the control frame, pipeline delays and alignment. A received PAUSE
+  adds no wait for its timer. This assumes a working link and continuous
+  FIFO service once a packet starts. Add a 2 µs PHY and cable round trip
+  (2500 bytes at 10G or 250 at 1G), one 1538-byte peer frame and an assumed
+  peer response of 3840 byte times. Rounding up gives about 14 KB (1750
+  words) at 10G and 11 KB (1375 words) at 1G. Above the default high-water
+  threshold, the FIFO takes 126 more words at a limit of 512 or 2046 at 8192.
+  With the MAC buffer, headroom at the default limit is 4222 words, over
+  twice the 10G estimate. Raise PAUSE_HIGH_WATER toward the limit
   for more buffering; do not set it so low that
   the link pauses at idle.
 
@@ -637,19 +763,20 @@ final scan.
 | --- | --- |
 | `async_fifo`, `cdc_gray_count` | Clock crossings, ordering, reset, and event counts |
 | `nic_irq`, `nic_reset` | Interrupt moderation, reset and drain, and absent or lost clocks |
-| `nic_dma_front` | Tagged responses, fairness, aperture errors, drain, and the same-line order guard with its bound on waiting |
+| `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
+| `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
-| `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, header and checksum updates, short or excess input, and stalled frame boundaries |
+| `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, IPv4 version and IHL checks, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
-| `nic_pause_gmii`, `nic_pause_10g` | Pause reception through blocked RX and MAC overflow, timer duration, generation, refresh, release, and publication of the interval with its completed-frame event |
-| `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters |
-| `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery |
+| `nic_pause_gmii`, `nic_pause_10g` | PAUSE reception through blocked RX and MAC overflow, TX restart replay, station snapshots, threshold updates, timer duration, wire start deadlines, refresh coverage with a staged jumbo and release |
+| `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters, a live MAC_LO write and coalesced PAUSE register writes |
+| `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery from mid-frame signal loss at all GMII rates |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |
 | `vcu118_phy_mdio` | Management framing, receive-counter clearing, missing-PHY rejection and held transfers |
-| `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model: every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, and TX abort signalling |
-| `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, reordering AXI4 responses and DMA errors |
-| `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0` |
+| `nic_engine` | Standalone core-domain NIC engine against a core-clock AXI4-Stream MAC model covering every TKEEP termination lane, sideband controls, CLK_SHARED masking, MAC counter totals, CTRL.RESET restart pulses, TX abort signalling, PARAM lifetime, IPv4 header consistency and TX descriptor error accounting and external-MAC carrier |
+| `nic_top` | Whole 10G NIC with raw loopback, register accesses with channel skew and response stalls, zeroed GMII and PHY diagnostic slots, descriptor-starved overflow, PAUSE counting and DMA across station updates, reordering AXI4 responses and DMA errors |
+| `nic_top_unrelated_clocks` | Wire traffic and descriptor-starved overflow with independent TX and RX clocks and `RAW_LOOPBACK=0`, plus LINK and its interrupt across clock loss, resets and recovery from either acknowledgement generation |
 | `nic_cmo_loopback` | Eight loopback frames while CPU cleans overlap packet DMA reads |
 | `nic_loopback`, `nic_echo` | Full-system software tests in both memory tiers |
 | `nic_sg_loopback`, `nic_rate` | Full-system scatter-gather, checksum, segmentation and TX rate applications |

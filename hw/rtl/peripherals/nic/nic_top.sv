@@ -302,9 +302,7 @@ module nic_top #(
   end else begin : gen_mac_1g
     logic [7:0] gmii_txd;
     logic gmii_tx_en, gmii_tx_er, gmii_tx_clk_en;
-    /* verilator lint_off UNUSEDSIGNAL */
     wire rx_raw_unused = |i_rx_raw_data[63:26];
-    /* verilator lint_on UNUSEDSIGNAL */
 
     nic_mac_1g #(
         .FIFO_DEPTH(FIFO_DEPTH),

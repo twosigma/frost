@@ -1769,7 +1769,7 @@ module vec_unit #(
           );
       end
       assert (!(push && (count_q == ($clog2(Depth) + 1)'(Depth))))
-      else $error("vec_unit: VIQ overflow on cpush_q push");
+      else $error("vec_unit: cpush_q requested a push with VIQ already full");
       assert (!push || ((cpush_vd_q & ((5'd1 << cpush_wlog2_q) - 5'd1)) == 5'd0))
       else
         $error(
@@ -2084,6 +2084,23 @@ module vec_unit #(
       c_read_grant_exclusive_trigger : cover (|{vmu_xr_en, vhead_vrf_read_en, ov_xr_en});
       c_read_grant_owned_trigger : cover (|{vmu_xr_en, vhead_vrf_read_en, ov_xr_en});
       c_walk_after_vector_ack_trigger : cover (o_walk_req_valid);
+`ifdef VEC_UNIT_CLIENT_WITNESS
+      // The port arbiter registers requests. Require service of the same
+      // client, and check contention separately from the read enables.
+      if ($past(!i_rst)) begin
+        c_witness_vmu : cover ($past(vmu_xr_req) && port4_grant[2] && vmu_xr_en);
+        c_witness_head : cover ($past(vhead_vrf_read_req) && port4_grant[1] && vhead_vrf_read_en);
+        c_witness_move : cover ($past(ov_port4_req) && port4_grant[0] && ov_xr_en);
+        c_witness_contention : cover (!$onehot0({vmu_xr_req, vhead_vrf_read_req, ov_port4_req}));
+        c_witness_late_ack :
+        cover ($past(
+            f_first_retired_q && (|f_lc_pending_q) && !i_lc_resp_valid
+        ) && i_lc_resp_valid && u_head_mmu.preparing_q);
+        c_witness_scalar_delay :
+        cover (f_first_retired_q && u_head_mmu.preparing_q && !i_sq_committed_empty);
+        c_witness_invalidate : cover (f_walk_pending_q && i_tlb_invalidate);
+      end
+`endif
     end
   end
 `endif
@@ -2555,6 +2572,177 @@ module vec_unit #(
       cover (f_fwd_store_q && u_vmu.rec_valid_q && (u_vmu.rec_vmt_idx_q == f_fwd_idx_q));
       c_armed_flush_behind_two :
       cover (f_armed_two_seen && f_finished == 4'((5'd1 << f_retired_count) - 5'd1));
+    end
+  end
+
+  // Require agreement with real VMU handshakes through the new witnesses.
+`ifdef VEC_UNIT_ADMIT_ABSTRACT_PROOF
+  logic fv100_sync;
+  logic [1:0] fv100_order;
+  logic [3:0] fv100_a, fv100_b;
+  wire fv100_req = o_lc_req_valid && i_lc_req_ready;
+  wire fv100_match = vmu_accept == u_vmu.cmd_accept;
+  always @(posedge i_clk) begin
+    if (i_rst) begin
+      fv100_sync  <= 1;
+      fv100_order <= 0;
+    end else begin
+      fv100_sync <= fv100_sync && fv100_match;
+      unique case (fv100_order)
+        0:
+        if (fv100_req) begin
+          fv100_a <= o_lc_req_id;
+          fv100_order <= 1;
+        end
+        1:
+        if (i_lc_resp_valid && i_lc_resp_id == fv100_a) fv100_order <= 0;
+        else if (fv100_req && o_lc_req_id != fv100_a && f_pending_ids[fv100_a]) begin
+          fv100_b <= o_lc_req_id;
+          fv100_order <= 2;
+        end
+        2:
+        if (i_lc_resp_valid && i_lc_resp_id == fv100_a) fv100_order <= 0;
+        else if (i_lc_resp_valid && i_lc_resp_id == fv100_b && f_pending_ids[fv100_a])
+          fv100_order <= 3;
+        3: if (i_lc_resp_valid && i_lc_resp_id == fv100_a) fv100_order <= 0;
+      endcase
+      if (fv100_sync && fv100_match) begin
+        cover (vmu_accept && $past(
+            !i_rst && vmem_desc_valid_q && !vmu_accept
+        ) && vmem_head_q == $past(
+            vmem_head_q
+        ));
+        cover (fv100_order == 3 && i_lc_resp_valid && i_lc_resp_id == fv100_a);
+        cover (vmu_vmt_done_valid && f_owned[vmu_vmt_done_idx] && vmu_accept &&
+               vmem_desc_vmt_idx_q != vmu_vmt_done_idx);
+        cover (vmu_vmt_done_valid && f_owned[vmu_vmt_done_idx] && desc_launch_valid &&
+               desc_launch_vmt_idx != vmu_vmt_done_idx);
+      end
+    end
+  end
+`endif
+`endif
+
+  // Independent whole-packet FIFO and retired-span scoreboard for the CPU.
+`ifdef FV100
+  localparam int FV100W = $bits(vmem_data_t) + $bits(vmem_ctrl_t);
+  logic [FV100W-1:0] fv100_q0, fv100_q1;
+  wire [FV100W-1:0] fv100_in = {desc_launch_data, desc_launch_ctrl};
+  logic [1:0] fv100_depth;
+  wire fv100_pop = u_vmu.cmd_accept;
+  always @(posedge i_clk) begin
+    if (i_rst || i_fatal_stop || o_vmu_fatal) fv100_depth <= 0;
+    else begin
+      assert (fv100_pop == vmu_accept);
+      assert (vmem_desc_valid_q == (fv100_depth != 0));
+      assert (vmem_tail_valid_q == (fv100_depth == 2));
+      if (fv100_depth != 0) assert ({vmem_head_data, vmem_head_ctrl_q} == fv100_q0);
+      if (fv100_depth == 2) assert ({vmem_tail_data, vmem_tail_ctrl_q} == fv100_q1);
+      if (i_flush_all && vmem_desc_valid_q && vmem_desc_run_sector_q) begin
+        assert (fv100_depth == 1 && !fv100_pop && !desc_launch_valid);
+        fv100_depth <= 0;
+      end else begin
+        if (fv100_pop) assert (fv100_depth != 0);
+        if (desc_launch_valid) assert (fv100_depth < 2 || fv100_pop);
+        fv100_depth <= fv100_depth + 2'(desc_launch_valid) - 2'(fv100_pop);
+        if (fv100_pop && fv100_depth == 2) fv100_q0 <= fv100_q1;
+        if (desc_launch_valid) begin
+          if (fv100_depth == 2'(fv100_pop)) fv100_q0 <= fv100_in;
+          else fv100_q1 <= fv100_in;
+        end
+      end
+    end
+  end
+  logic [riscv_pkg::VmtDepth-1:0] fv100_live;
+  logic [TagW-1:0] fv100_tag;
+  logic [VmtIdxW-1:0] fv100_idx;
+  logic [2:0] fv100_step;
+  logic fv100_hold, fv100_denied, fv100_granted;
+  logic [TagW-1:0] fv100_gtag;
+  logic [VmtIdxW-1:0] fv100_gidx;
+  wire fv100_conflict = |(vmem_desc_mask_q &
+       (arith_res_wr | (vmem_desc_is_store_q ? 32'd0 : arith_res_rd)));
+  wire fv100_span = vmem_desc_valid_q && vmem_desc_free_vmt_q;
+  wire fv100_retire = desc_launch_valid && desc_launch_free_vmt;
+  always @(posedge i_clk) begin
+    if (i_rst || i_fatal_stop || o_vmu_fatal) begin
+      fv100_live <= 0;
+      fv100_step <= 0;
+      fv100_hold <= 0;
+      fv100_denied <= 0;
+      fv100_granted <= 0;
+    end else begin
+      if (fv100_hold) assert (fv100_span && vmem_head_q == $past(vmem_head_q));
+      fv100_hold <= fv100_span && !vmu_accept;
+      assert (!vmem_tail_valid_q || vmem_desc_valid_q);
+      assert (!(desc_launch_valid && vmem_tail_valid_q && !vmu_accept));
+      assert (!(head_desc_reserved && vmem_tail_valid_q));
+      if (vmu_accept) begin
+        assert (!fv100_conflict && !u_vmu.cmd_conflict);
+        assert (vmem_desc_mask_q == u_vmu.cmd_decoded_mask);
+        if (fv100_span) begin
+          assert (!fv100_live[vmem_desc_vmt_idx_q]);
+          fv100_live[vmem_desc_vmt_idx_q] <= 1;
+        end
+      end
+      if (vmu_vmt_done_valid) begin
+        assert (fv100_live[vmu_vmt_done_idx] && o_vmt_done_mask[vmu_vmt_done_idx]);
+        fv100_live[vmu_vmt_done_idx] <= 0;
+      end
+      assert (!pop || !vmu_hazard);
+      assert (!(|((arith_res_rd | arith_res_wr) & vmu_load_mask)) &&
+              !(|(arith_res_wr & vmu_store_mask)));
+      if (zero_vmt_done_valid)
+        assert (o_vmt_done_mask[zero_vmt_done_idx] && !fv100_live[zero_vmt_done_idx]);
+      if (fv100_denied && !i_flush_all && i_head_safe)
+        assert (head_desc_reserved && vhead_complete.valid && vhead_complete.tag == $past(
+            vhead_complete.tag
+        ));
+      fv100_denied <= head_desc_reserved && vhead_complete.valid && !i_grant;
+      if (i_flush_all) fv100_granted <= 0;
+      else if (head_desc_reserved && vhead_cdb_done) begin
+        assert (!fv100_granted);
+        fv100_granted <= 1;
+        fv100_gtag <= vhead_cdb_done_tag;
+        fv100_gidx <= u_head_mmu.vmt_idx_q;
+      end
+      if (fv100_granted && i_commit_valid && i_commit_tag == fv100_gtag &&
+          !i_commit_exception && !i_flush_all)
+        assert (fv100_retire);
+      if (fv100_retire) begin
+        assert (fv100_granted && head_desc_reserved && i_commit_valid &&
+                i_commit_tag == fv100_gtag && desc_launch_vmt_idx == fv100_gidx);
+        fv100_granted <= 0;
+      end
+      if (i_flush_all || i_flush_en) fv100_step <= 0;
+      else
+        case (fv100_step)
+          0:
+          if (!i_sq_committed_empty && !i_rob_empty && is_vmem_q[i_head_tag]) begin
+            fv100_tag  <= i_head_tag;
+            fv100_idx  <= vmt_idx_by_tag_q[i_head_tag];
+            fv100_step <= 1;
+          end
+          1:
+          if (i_head_tag != fv100_tag || i_rob_empty) fv100_step <= 0;
+          else if (head_desc_reserved && vhead_complete.valid && !i_grant &&
+                    vhead_complete.tag == fv100_tag && i_sq_committed_empty)
+            fv100_step <= 2;
+          2: if (vhead_cdb_done && vhead_cdb_done_tag == fv100_tag) fv100_step <= 3;
+          3:
+          if (fv100_retire && desc_launch_vmt_idx == fv100_idx && i_commit_tag == fv100_tag)
+            fv100_step <= 4;
+          4:
+          if (fv100_span && vmem_desc_vmt_idx_q == fv100_idx) begin
+            if (vmu_accept) fv100_step <= 0;
+            else if (fv100_conflict) fv100_step <= 5;
+          end
+          5: if (vmu_accept && vmem_desc_vmt_idx_q == fv100_idx) fv100_step <= 6;
+          6: if (vmu_vmt_done_valid && vmu_vmt_done_idx == fv100_idx) fv100_step <= 0;
+          default: fv100_step <= 0;
+        endcase
+      cover (fv100_denied && vhead_cdb_done);
+      cover (fv100_step == 6 && vmu_vmt_done_valid && vmu_vmt_done_idx == fv100_idx);
     end
   end
 `endif
