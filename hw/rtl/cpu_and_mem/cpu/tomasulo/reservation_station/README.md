@@ -42,6 +42,9 @@ entry is free; dispatch checks it when both slots target the same station.
 The INT and MUL stations compute the full flags for all issue-count outcomes.
 Issue acceptance selects the result after dispatch-width decoding. Flush uses
 a separate count of surviving entries, independent of issue acceptance.
+A previous count can miss both slots of the last dispatch. Reserves of zero
+or one therefore use exact next counts. A reserve of at least two permits
+conservative flags based on the previous occupancy alone.
 
 A flush has priority over dispatch: in a flush cycle the station accepts no
 dispatch and moves no new entry into stage 2.
@@ -325,8 +328,8 @@ the memory stage-2 packet. Those stations then use normal CDB wakeup, avoiding e
 that reorder memory issues around FP stores. The admission input defaults to
 one and changes neither resident source capture nor the exported producer
 lanes. Early wakeup resumes after 16 consecutive cycles with either fewer
-than two MEM_RS rows occupied or the FP station, pipeline, engine, and result
-adapters all idle.
+than two MEM_RS rows occupied or the FP station (including its buffer and
+any held stage-2 packet), pipeline, engine, and result adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
 registers a separate admitted-valid copy using `i_b2b_allow_next` and the
 producer validity for that edge. Held packets are qualified again every
@@ -428,11 +431,11 @@ rule, and the wrapper formal target, which contains the real ROB, asserts it.
 
 In the cycle an entry is selected for stage 2, each station outputs its ROB
 tag and `needs_lq` bit (`o_pre_issue_rob_tag`, `o_pre_issue_needs_lq`), a
-cycle before `o_issue` presents it. Only MEM_RS's are connected: the LQ
-registers its address-update tag match from them, so the load's LQ entry is
-address-valid in the cycle MEM_RS presents the load (see the
-[load queue](../load_queue/README.md)). Under data translation the wrapper
-substitutes the data MMU's look-ahead tag.
+cycle before the earliest transfer. Only MEM_RS uses these outputs. If
+stage 2 stalls, the wrapper repeats the staged load's tag on each hold
+edge. The [load queue](../load_queue/README.md) can then use its registered
+match in the cycle MEM_RS transfers the address. Under data translation
+the wrapper substitutes the data MMU's look-ahead tag.
 
 With `PREISSUE_VALID_COFACTOR`, a one-bit register per entry keeps the load
 class alongside the payload RAM. A one-hot mask of the first ready entry
@@ -501,7 +504,7 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREISSUE_VALID_COFACTOR` | 0 | `EARLY_LOAD_WAKEUP` on MEM | One look-ahead winner per combination of CDB lane valids |
 | `PREISSUE_RAW_WAKEUP` | 0 | 1 on MEM | Eight look-ahead candidates (lane valids and the early-load token) instead of four |
 | `PREISSUE_READY_EXPORT` | 0 | `EARLY_LOAD_WAKEUP` on MEM | Export the candidate ready vectors and entry tags to the LQ |
-| `DISPATCH_STATUS_RESERVE` | 0 | Default everywhere | Nonzero: register the full flags from the current count with this many entries held back, instead of exactly |
+| `DISPATCH_STATUS_RESERVE` | 0 | Default everywhere | 0 or 1 uses exact next occupancy. At least 2 reserves that many rows against the previous count |
 | `FORMAL_STANDALONE_ENV` | 1 | 0 everywhere | Formal only. 1 (standalone target): assume the dispatch rules and the side-RAM tag rule, and enable covers. 0 (wrapper target): assert the tag rule against the real ROB instead |
 
 These parameters change how the logic is built for timing, not what the

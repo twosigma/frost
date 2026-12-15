@@ -667,7 +667,6 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
 @pytest.mark.parametrize(
     ("event", "inputs", "labels", "expected"),
     [
-        ("schedule", {"campaign": "complete"}, (), CAMPAIGN_JOBS),
         ("workflow_dispatch", {"campaign": "complete"}, (), CAMPAIGN_JOBS),
         (
             "workflow_dispatch",
@@ -677,6 +676,7 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
         ),
         ("workflow_dispatch", {"slice": "0", "reprove": True}, (), VECTOR_JOBS),
         ("workflow_dispatch", {"slice": "19"}, (), VECTOR_JOBS),
+        ("schedule", {"campaign": "complete"}, (), CAMPAIGN_JOBS),
         ("workflow_dispatch", {}, (), REGULAR_CI),
         ("workflow_dispatch", {"reprove": True}, (), REGULAR_CI),
         (

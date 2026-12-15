@@ -190,7 +190,7 @@ these instruction-copy writes before completing.
 | Peripheral | Address | Description |
 |------------|---------|-------------|
 | UART_TX | `0x40000000` | UART transmit register (write-only) |
-| UART_RX_DATA | `0x40000004` | UART receive data; a read pops one byte |
+| UART_RX_DATA | `0x40000004` | Pops one byte when `UART_RX_STATUS[0]` indicates data is available |
 | FIFO0 | `0x40000008` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
 | FIFO1 | `0x4000000C` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
 | MTIME_LO | `0x40000010` | Machine timer, low 32 bits |
@@ -200,7 +200,7 @@ these instruction-copy writes before completing.
 | MSIP | `0x40000020` | Machine software interrupt pending |
 | UART_RX_STATUS | `0x40000024` | Bit 0: receive data available |
 | UART_TX_STATUS | `0x40000028` | Bit 0: TX ready, at least 64 more bytes fit in the transmit FIFO |
-| NS16550 | `0x40001000` | 16550-compatible UART registers, `0x40001000` to `0x4000101C` |
+| NS16550 | `0x40001000` | [16550-compatible UART registers](../hw/rtl/README.md#memory-map), `0x40001000` to `0x4000101C` |
 | CLINT | `0x40010000` | SiFive CLINT-compatible alias of MSIP, `mtimecmp`, and `mtime`, for Linux |
 | DMA test engine | `0x40020000` | Coherent DMA copy and fill engine ([transfer behavior](../hw/rtl/README.md#dma-test-engine)) |
 | Memory error unit | `0x40021000` | DDR ECC counts and last reported addresses, AXI read and write error counts, and the direction, response and ID of the last AXI error |

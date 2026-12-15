@@ -15,7 +15,7 @@
  */
 
 /*
- * AXI4-Lite slave for 32-bit register writes and aligned 64-bit read pairs.
+ * AXI4-Lite slave for byte-strobed 32-bit writes and aligned 64-bit read pairs.
  * AW and W are buffered independently. One read or write, including its
  * response, occupies the bridge at a time. AxPROT is accepted and ignored.
  * WIDE_OFFSETS lists complete 64-bit registers, least-significant entry
@@ -50,6 +50,7 @@ module axil_reg_bridge #(
     output logic o_wr_en,
     output logic [ADDR_BITS-1:0] o_wr_offset,
     output logic [31:0] o_wr_data,
+    output logic [3:0] o_wr_strb,
     output logic o_wr64_en,
     output logic [63:0] o_wr64_data,
     output logic [ADDR_BITS-1:0] o_rd_offset,
@@ -100,6 +101,7 @@ module axil_reg_bridge #(
   assign o_wr_en = write_apply && |wstrb_q && !wide_dword;
   assign o_wr_offset = o_wr64_en ? awaddr_q : {awaddr_q[ADDR_BITS-1:3], wr_hi, 2'b00};
   assign o_wr_data = wr_hi ? wdata_q[63:32] : wdata_q[31:0];
+  assign o_wr_strb = wr_hi ? wstrb_q[7:4] : wstrb_q[3:0];
   assign o_wr64_data = wdata_q;
   assign o_rd_offset = {araddr_q[ADDR_BITS-1:3], 3'b000};
 
@@ -273,6 +275,7 @@ module axil_reg_bridge #(
         assert(o_wr_offset == (o_wr64_en ? f_awaddr :
             {f_awaddr[ADDR_BITS-1:3], (|f_wstrb[7:4]), 2'b00}));
         assert (o_wr_data == ((|f_wstrb[7:4]) ? f_wdata[63:32] : f_wdata[31:0]));
+        assert (o_wr_strb == ((|f_wstrb[7:4]) ? f_wstrb[7:4] : f_wstrb[3:0]));
         assert (o_wr64_data == f_wdata);
       end
       if (write_apply) f_applied <= 1'b1;

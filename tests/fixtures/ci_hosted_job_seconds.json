@@ -164,13 +164,17 @@
     "Coherence L1D grant line A": "Run 48847619461, job 150207785342. The two pytest calls took 3134.31 s. Add 150 s for setup and round up.",
     "Coherence L1D grant line B": "Run 48847619461, job 150207785342. The other seven pytest calls took 1826.19 s. Add 150 s for setup and round up.",
     "Coherence grant timing": "Sum of local pinned-container invocations plus 600 seconds for setup.",
-    "Load queue": "Run 49034880879, job 150866177542. Add the retained queue BMC wall time to the 4821 s hosted job duration and round up.",
-    "Load queue overflow": "Run 49034880879, job 150866177442. Replace the 2521.51 s timed-out BMC call in the 7010 s hosted job duration with the retained AMO BMC wall time and round up.",
+    "Load queue": "Estimated from the retained task measurements after moving the configuration checks, plus 600 seconds for job setup.",
+    "Load queue overflow": "Estimated from the retained task measurements after moving the configuration checks, plus 600 seconds for job setup.",
     "Recovery and coherence covers": "Sum of local pinned-container invocations plus 600 seconds for setup.",
     "Store boundary 2b": "The AMO flow now runs alone. Its largest measured duration plus 600 seconds for setup rounds up to 7200 seconds.",
     "Store boundary 2c": "Two workers put the longest task on its own worker. Allow 1.10 times its 2748.79 s plus 91 s of job overhead from hosted run 48847619461.",
     "Store boundary 2d": "The four watched-store 2 windows have no hosted sample yet. The two-worker plan with 10% contention and 600 seconds for setup rounds up to 8324 seconds.",
-    "Write buffer wrapper": "The shard is newer than the run; half its 170-minute timeout."
+    "Write buffer wrapper": "Estimated from the three measured bounded checks plus 600 seconds for setup, rounded up.",
+    "Load queue configurations": "Estimated from the four retained task measurements, plus 600 seconds for job setup.",
+    "Write buffer wrapper covers": "Estimated from the three measured cover searches plus 600 seconds for setup, rounded up.",
+    "Vector 1a": "The 2700 s baseline estimate plus 2419.455 s of additional local task budget including admission above 501.915 s, scaled by the recorded hosted/local BMC ratio 12942.92 / 6140. The expanded shard has no hosted measurement.",
+    "Other tasks": "The 6150 s hosted job plus 268.14 s for the increase in the two full-width AXI mux checks, rounded up."
   },
   "formal": {
     "CSR profiling": 7654,
@@ -231,11 +235,11 @@
     "Frontend and fetch 2": 1101,
     "Harness reachability": 4950,
     "Line client links": 1892,
-    "Load queue": 5726,
-    "Load queue overflow": 4924,
+    "Load queue": 8984,
+    "Load queue overflow": 7345,
     "Memory management and interrupts": 2747,
     "Memory management and interrupts overflow": 3665,
-    "Other tasks": 6150,
+    "Other tasks": 6419,
     "Payload twin and retire": 2406,
     "Payload twin and retire 2": 2198,
     "Recovery and coherence covers": 4025,
@@ -257,7 +261,7 @@
     "Store boundary heavy 2b": 3712,
     "Tomasulo and ROB": 5707,
     "Tomasulo and ROB 2": 2564,
-    "Vector 1a": 1492,
+    "Vector 1a": 7800,
     "Vector 1b": 2501,
     "Vector 1c": 2148,
     "Vector 1d": 2670,
@@ -270,7 +274,9 @@
     "Vector sector runs": 721,
     "Vector write ownership": 2094,
     "Write buffer depth 20": 3415,
-    "Write buffer wrapper": 5100
+    "Write buffer wrapper": 3729,
+    "Load queue configurations": 4943,
+    "Write buffer wrapper covers": 3884
   },
   "source": "Hosted job seconds including setup. Cocotb uses the median of successful jobs in main runs 48847619461, 48930055604, 48957806028 and 48973327847, rounded up. The Debug program buffer rows use the ordinary wall-time plans until a hosted run measures them. The three BRAM Fetch and branch prediction jobs and the DDR walk use planned seconds until measured separately. Formal uses the busy run 48847619461 (4ecfdbe2d), including time spent in unsuccessful jobs, to avoid ranking reusable shards by cache hits. See estimated for changes."
 }
