@@ -1084,7 +1084,10 @@ source survives to its take edge. That pattern can hold an armed S
 interrupt until one M level persists or a sample has no M request.
 
 The cycle after a CSR write refreshes that sample before any M or S
-interrupt can enter. At CSR commit the core registers a dispatch hold
+interrupt can enter. A write to `mireg` or `sireg` or a claim through
+`mtopei` or `stopei` extends the refresh by one cycle. The IMSIC registers
+its new line in that cycle, letting a newly enabled external interrupt
+outrank a timer already armed at the same privilege. At CSR commit the core registers a dispatch hold
 for the refresh if any source is pending. A level can first rise during
 the refresh, even after an unrelated CSR. To cover that case the core
 also reserves the cycle when a local enable is set or the CSR writes

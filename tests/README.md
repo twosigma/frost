@@ -324,6 +324,12 @@ runner compiles first. A failing RTL assertion fails the simulation.
 | `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under primary BTB, backing BTB, ITTAGE and TAGE hits. |
 | `fefuzz_1`, `fefuzz_4`, `fefuzz_7`, `fefuzz_11`, `fefuzz_13`, `fefuzz_19`, `fefuzz_22`, `fefuzz_23` | Front-end fuzzer, one generated program per seed: conditional branches, direct and indirect calls, jump tables, returns and loops in mixed encodings and alignments. The UART seed and signature must match the requested program. Each boot requires at least one accepted indirect-target hit, one fetch redirect each from direction slot 1, direction slot 2, backing BTB and indirect prediction, and one early recovery inside the generated code. Reset separates the two BRAM counts. The generator does not exercise traps, interrupts or FENCE.I, or compare restored direction history or return-stack contents. |
 
+`directed_traps` checks the first saved cause and vectored target when a
+timer becomes pending as an IMSIC update retires. In M and S mode it checks
+that enabling delivery, lowering the threshold, enabling an identity or
+setting its pending bit gives the external interrupt priority. With delivery
+off, clearing or claiming the identity must leave the timer eligible.
+
 The [raytrace test](raytrace_uart.py) checks CPU UART writes on every run.
 It expects the selected dimensions (24x12 by default or 76x44 for the full
 picture), then the numbered preview and final rows in order. Each group of
@@ -990,6 +996,15 @@ vetoes, faults and misaligned loads. A rejected Normal SC exercises a younger
 hit on the delayed clear edge, tag reuse after flush, simultaneous fill and
 DMA invalidation, and reservation preservation until the trap.
 
+`tomasulo_wrapper_shared_link` adds the CPU's shared link bank to the
+`tomasulo_wrapper_split_rs` configuration. It checks both CDB lanes when
+held ALU results span a tag wrap, then checks JAL link repair and retirement
+after early recovery, a full flush and recovery at branch retirement.
+`reservation_station_fp` uses six entries and one issue port. It checks FMA
+source 3 when a partial flush coincides with the forward wake or the
+following data word. A surviving entry can use the delayed CDB broadcast,
+and a discarded entry must stay absent after row reuse.
+
 `store_wbuf` checks merging, byte ordering and load forwarding while two
 drains can await delayed completions. Its two merge-rate benchmarks keep
 next-cycle acknowledgements for comparable drain counts.
@@ -1435,6 +1450,13 @@ permissions, atomic-access faults and superpage offsets.
 Warm-buffer checks cover one-cycle load/store/SC/LR/AMO routing, successive
 tags and payloads, LQ look-ahead, permission changes, invalidation and remapping.
 A partial flush overlaps a killed S1 resolution with an older bypass.
+`ptw_leaf_change` builds `cpu_top` with `PTW` and small L1/L2 caches and checks
+Sv39 wrong-path page walks whose leaf PTE is overwritten by `sd` and
+invalidated by a targeted `sfence.vma va, asid` before an architectural
+reload. It sweeps memory-controller and PTW response latency so old acceptance
+and responses land before, on, and after invalidation across 4 KiB pages, 2 MiB
+superpages, and page-crossing instruction fetches whose second page changes,
+while plain branch recovery with no mapping change retains its clean fill.
 
 #### CPU memory error responses
 
@@ -4821,7 +4843,11 @@ builds. The four X3 reset
 benches allow 40 seconds each and the expanded VCU118 reset bench allows
 36 seconds pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
-of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
+of 27.4, 36.2 and 41.5 seconds. The shared-link wrapper uses the 144-second
+split-RS wrapper allowance. The six-entry FP station uses the 24-second
+reservation station allowance. `ptw_leaf_change` uses a provisional 625-second
+allowance pending hosted measurements.
+The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also
 pending hosted measurements. Each `coherence_home_progress` cluster

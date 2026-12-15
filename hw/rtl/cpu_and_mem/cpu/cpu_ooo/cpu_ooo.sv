@@ -4080,15 +4080,7 @@ module cpu_ooo #(
   logic csr_wb_arm;
   assign csr_wb_arm = csr_commit_fire && rob_commit.dest_valid;
 
-  // CSR storage consumes the registered commit bus. On that same edge the
-  // trap unit still samples the old interrupt priorities. Keep its M/S take
-  // quiet for the following cycle, so a write enabling a higher source cannot
-  // enter under the old cause or vector.
-  always_ff @(posedge i_clk) begin
-    if (rst_self) csr_irq_update_q <= 1'b0;
-    else csr_irq_update_q <= csr_commit_fire;
-  end
-
+  logic imsic_irq_update_q;
   // Register the dispatch hold on the CSR write edge. A younger atomic
   // could otherwise acquire its shield during the refresh, before the
   // interrupt commit hold arrives. Keep live interrupt lines off dispatch.
@@ -4105,6 +4097,8 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (rst_self || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
     else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
+    // IMSIC file writes and claims need one more priority sample.
+    else if (imsic_irq_update_q) csr_irq_dispatch_hold_q <= csr_irq_dispatch_hold_q || interrupt_pending;
     // Only the trap unit can extend the hold through arming and store drain.
     else
       csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;
@@ -5144,6 +5138,20 @@ module cpu_ooo #(
   end
   assign file_interrupts = {imsic_eip[0], i_interrupts.mtip, i_interrupts.msip};
   assign file_seip = imsic_eip[1];
+
+  // The trap unit samples the old priority on the CSR storage edge. Hold
+  // M/S takes through the next sample. For writes and claims in either
+  // IMSIC file, hold through one more sample: the file registers its line
+  // from the updated state one clock later. Keep the take guard registered.
+  always_ff @(posedge i_clk) begin
+    if (rst_self) begin
+      imsic_irq_update_q <= 1'b0;
+      csr_irq_update_q   <= 1'b0;
+    end else begin
+      imsic_irq_update_q <= |{imsic_we, imsic_claim};
+      csr_irq_update_q   <= csr_commit_fire || imsic_irq_update_q;
+    end
+  end
 
 `ifndef SYNTHESIS
   // The files report *topei from their registers a cycle late, so a claim or

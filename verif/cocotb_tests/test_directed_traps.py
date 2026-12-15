@@ -16,7 +16,8 @@
 
 Machine trap entry writes mepc and mcause, copies mstatus.MIE into MPIE,
 clears MIE, and jumps to mtvec. MRET restores MIE from MPIE, sets MPIE,
-and returns to mepc.
+and returns to mepc. The IMSIC tests check external versus timer priority
+at both privilege levels, including delegated interrupts in S-mode.
 
 Usage: ``./scripts/frost.py cocotb directed_traps``.
 """
@@ -2430,3 +2431,148 @@ async def test_directed_line_end_protected_entry(dut: Any) -> None:
                 f"{name} pc=0x{line_end + 4 * i:x}: x{reg_base + i}=0x{got:x}, "
                 f"expected 0x{want:x}"
             )
+
+
+async def _imsic_vs_timer(dut: Any, *, supervisor: bool, write: str) -> None:
+    """Race a retiring interrupt-file update against a newly pending timer."""
+    from encoders.instruction_encode import CSRAddress
+    from encoders.op_tables import CSRS
+
+    bench = WfiBench(dut)
+    await bench.reset()
+    core = bench.core
+    trap = core.trap_unit_inst
+    imsic = core.gen_imsic[int(supervisor)].interrupt_file
+    base = 0x400
+    iselect, ireg, topei = (
+        (0x150, 0x151, 0x15C) if supervisor else (0x350, 0x351, 0x35C)
+    )
+    external, timer = (9, 5) if supervisor else (11, 7)
+    enables = (1 << external) | (1 << timer)
+    await bench.write_csr(CSR_STVEC if supervisor else CSRAddress.MTVEC, 1, base | 1)
+
+    # Withhold just the bit (or threshold change) that would deliver ID 3.
+    # For clears and claims leave delivery off and check that the timer wins.
+    clear = write in ("clear", "claim")
+    selector, value = {
+        "delivery": (0x70, 1),
+        "threshold": (0x72, 0),
+        "pending": (0x80, 8),
+        "enable": (0xC0, 8),
+        "clear": (0x80, 0),
+        "claim": (0x80, 0),
+    }[write]
+    for select, word in (
+        (0x70, int(write != "delivery" and not clear)),
+        (0x80, 0 if write == "pending" else 8),
+        (0xC0, 0 if write == "enable" else 8),
+    ):
+        await bench.write_csr(iselect, 2, select)
+        await bench.write_csr(ireg, 3, word)
+    await bench.write_csr(iselect, 2, selector)
+    if write == "threshold":
+        await bench.write_csr(ireg, 3, 3)  # threshold excludes the equal identity
+    await bench.write_csr(CSRAddress.MIE, 4, enables)
+    if supervisor:
+        await bench.write_csr(CSR_MIDELEG, 5, enables)
+        await bench.write_csr(0x30C, 6, (1 << 60) | (1 << 58))  # CSRIND and IMSIC
+        await bench.write_csr(CSR_MENVCFG, 7, 1 << 63, op="s")  # STCE
+        await bench.write_csr(CSR_STIMECMP, 8, 1 << 16)
+        await bench.write_csr(CSRAddress.MEPC, 3, 0x2000)
+        await bench.write_csr(CSRAddress.MSTATUS, 5, (1 << 11) | 2)  # MPP=S, SIE
+        await bench.feed(bench.mret)
+    else:
+        await bench.write_csr(CSRAddress.MSTATUS, 5, 8)
+    for _ in range(12):
+        await bench.feed(bench.nop)
+    assert not bench.takes
+    if supervisor:
+        assert trap.i_priv.value == 1 and trap.i_sstatus_sie_direct.value
+        assert trap.i_stvec.value == base | 1
+    else:
+        assert trap.i_priv.value == 3 and trap.i_mstatus_mie_direct.value
+        assert trap.i_mtvec.value == base | 1
+    assert trap.i_mie.value == enables and imsic.i_iselect.value == selector
+    assert imsic.eithreshold_q.value == (3 if write == "threshold" else 0)
+    assert imsic.eip_q.value == (0 if write == "pending" else 8)
+    assert imsic.eie_q.value == (0 if write == "enable" else 8)
+    assert imsic.top_q.value == (3 if write == "delivery" or clear else 0)
+    assert not imsic.o_eip.value
+
+    await bench.feed(CSRS["csrrwi"](0, topei if write == "claim" else ireg, value))
+    pc = int(dut.o_pc.value)
+    bench.dut_if.instruction = bench.nop
+    for _ in range(32):
+        await FallingEdge(bench.clk)
+        if core.rob_commit_valid_raw.value and core.dbg_commit_pc.value == pc:
+            break
+    else:
+        raise AssertionError(f"no raw retirement at {pc:#x}")
+    pending = trap.i_s_pending if supervisor else trap.i_interrupts
+    armed = trap.s_take_armed_q if supervisor else trap.m_take_armed_q
+    assert not bench.takes and pending.value == 0
+    if supervisor:
+        # The registered Sstc comparison raises STIP on the CSR storage edge.
+        dut.i_mtime_reg.value = 1 << 17
+    else:
+        dut.i_interrupts_reg.value = 0b010  # MTIP at raw retirement
+
+    for cycle in range(16):
+        await RisingEdge(bench.clk)
+        assert core.sq_empty.value and trap.i_sq_committed_empty.value
+        assert not (trap.i_amo_at_head.value or trap.i_device_read_at_head.value)
+        if cycle == 0:
+            assert core.rob_commit_valid_raw.value and core.dbg_commit_pc.value == pc
+        if cycle == 1:
+            assert core.csr_commit_fire.value
+            assert (imsic.i_topei_claim if write == "claim" else imsic.i_ireg_we).value
+        if cycle >= int(supervisor):
+            assert (trap.stip_s_enabled if supervisor else trap.mtip_enabled).value
+        if cycle == 2:
+            assert trap.i_csr_irq_update.value and not imsic.o_eip.value
+            assert supervisor or armed.value
+        if cycle == 3:
+            assert armed.value and imsic.top_q.value == (0 if clear else 3)
+        cocotb.log.info(
+            f"{write} retire+{cycle} irq={pending.value} refresh={trap.i_csr_irq_update.value} "
+            f"armed={armed.value} take={trap.o_trap_taken.value}"
+        )
+        if trap.o_trap_taken.value:
+            assert (trap.o_trap_save_s if supervisor else trap.o_trap_save_m).value
+            assert pending.value == (0b010 if clear else 0b110)
+            assert bool(imsic.o_eip.value) == (not clear)
+            target = int(trap.o_trap_target.value)
+            await FallingEdge(bench.clk)
+            csr = core.csr_file_inst
+            cause = int((csr.scause if supervisor else csr.mcause).value)
+            cocotb.log.info(f"first cause={cause:#x} target={target:#x}")
+            expected = timer if clear else external
+            assert (cause, target) == ((1 << 63) | expected, base + 4 * expected)
+            assert cycle == 4, (
+                "take on the first cycle after the registered line refresh"
+            )
+            return
+    raise AssertionError("no trap with timer pending")
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_imsic_delivery_enable_vs_armed_mti(dut: Any) -> None:
+    """Enabling a pending MEI must refresh the cause and vector of an armed MTI."""
+    await _imsic_vs_timer(dut, supervisor=False, write="delivery")
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_imsic_delivery_enable_vs_armed_sti(dut: Any) -> None:
+    """A supervisor sireg write must select SEI ahead of delegated STI."""
+    await _imsic_vs_timer(dut, supervisor=True, write="delivery")
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+@cocotb.parametrize(
+    supervisor=[False, True], write=["threshold", "enable", "pending", "clear", "claim"]
+)
+async def test_imsic_file_update_vs_timer(
+    dut: Any, supervisor: bool, write: str
+) -> None:
+    """Check both interrupt files' threshold, enable, pending and claim operations."""
+    await _imsic_vs_timer(dut, supervisor=supervisor, write=write)

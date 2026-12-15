@@ -4225,6 +4225,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GB2B_EXTERNAL_LANES=1",
         ),
     ),
+    "reservation_station_fp": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.reservation_station.test_reservation_station",
+        hdl_toplevel_module="reservation_station",
+        description="FP source 3 forward wake and capture across a partial flush",
+        extra_env=(
+            ("FROST_TEST_FP_RS", "1"),
+            ("COCOTB_TEST_FILTER", "rs_fp_forward_partial_survivor$"),
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GDEPTH=6",
+            "-GFWD_WAKE=1",
+            "-GHAS_SRC3=1",
+            "-GDUAL_ISSUE=0",
+        ),
+    ),
     "rs_issue2_shamt": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_rs_issue2_shamt",
         hdl_toplevel_module="reservation_station",
@@ -7249,6 +7265,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description="Overlapping IF refills, fence drain, killed fetches and early PTW errors",
         verilator_extra_args=("--assert",),
     ),
+    "ptw_leaf_change": CocotbRunConfig(
+        python_test_module="cocotb_tests.mmu.test_ptw_leaf_change",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Sv39 leaf replacement and targeted SFENCE.VMA during wrong-path "
+            "data and crossing instruction walks"
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "ptw_errors": CocotbRunConfig(
         python_test_module="cocotb_tests.mmu.test_ptw_errors",
         hdl_toplevel_module="ptw",
@@ -8245,7 +8277,24 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GENABLE_DISPATCH_DONE_REPAIR=1",
         ),
     ),
-    # Directed trap and interrupt tests on the cpu_tb harness, which
+    "tomasulo_wrapper_shared_link": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="CDB delivery and shared JAL link storage across ROB tag reuse",
+        extra_env=(
+            ("FROST_TEST_SHARED_LINK", "1"),
+            (
+                "COCOTB_TEST_FILTER",
+                "(test_cdb_exactly_once_wrap_and_reuse|test_rob_reuse_after_flush_cdb_drain)$",
+            ),
+        ),
+        verilator_extra_args=(
+            "-GSPLIT_RS_DISPATCH=1",
+            "-GENABLE_DISPATCH_DONE_REPAIR=1",
+            "-GROB_SHARED_LINK_BANK=1",
+        ),
+    ),
+    # Directed M/S-mode trap and interrupt tests on the cpu_tb harness, which
     # feeds one instruction per ready cycle into the cpu_ooo core. Pytest
     # collects this entry so CI notices when the cpu_tb harness breaks.
     # Filter to a single function with --testcase when running by hand.
@@ -8253,7 +8302,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_directed_traps",
         hdl_toplevel_module="cpu_tb",
         description=(
-            "Precise trap entry, interrupt priority, WFI wake and resume, "
+            "Precise trap entry, IMSIC and interrupt priority, WFI wake and resume, "
             "delegation changes and MRET in cpu_tb"
         ),
     ),
@@ -9004,6 +9053,8 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_ext_ddr_reset_link",
         "vec_fp_exec_v128",
         "vec_integer_exec_v256",
+        "ptw_leaf_change",
+        "tomasulo_wrapper_shared_link",
     }
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
