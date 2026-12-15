@@ -4067,6 +4067,49 @@ async def test_lq_end_to_end_lw(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_held_load_and_immediate_refill(dut: Any) -> None:
+    """Repeat the stalled tag, then announce the next load on release."""
+    iface, _ = await setup_test(dut)
+    iface.set_fu_ready(RS_MEM)
+    for tag in range(2):
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=tag,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=0x8000_1000 + 64 * tag,
+            src2_ready=True,
+            src3_ready=True,
+            use_imm=True,
+            mem_size=2,
+            mem_signed=True,
+        )
+        req = AllocationRequest(
+            pc=4 * tag, rs_type=RS_MEM, dest_valid=True, dest_reg=tag + 1
+        )
+        assert await iface.dispatch(req) == tag
+    iface.clear_rs_dispatch()
+    iface.set_fu_ready(RS_MEM, False)
+    lq = dut.u_lq
+    for _ in range(4):
+        await Timer(1, unit="ps")
+        assert not iface.rs_issue_valid_for(RS_MEM)
+        assert lq.i_pre_issue_needs_lq.value and int(lq.i_pre_issue_rob_tag.value) == 0
+        assert int(lq.addr_update_pre_match_q.value) == 1
+        await iface.step()
+    iface.set_fu_ready(RS_MEM)
+    await Timer(1, unit="ps")
+    assert iface.rs_issue_valid_for(RS_MEM)
+    assert int(lq.addr_update_pre_match_q.value) == 1 and lq.sq_check_capture.value
+    assert int(lq.issue_mem_rob_tag.value) == 0
+    assert lq.i_pre_issue_needs_lq.value and int(lq.i_pre_issue_rob_tag.value) == 1
+    await iface.step()
+    assert iface.rs_issue_valid_for(RS_MEM)
+    assert iface.read_rs_issue_for(RS_MEM)["rob_tag"] == 1
+    assert int(lq.addr_update_pre_match_q.value) == 2
+
+
+@cocotb.test()
 async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
     """Same-address SW then LW: the store commits and drains, then the load reads memory."""
     cocotb.log.info("=== Test: LQ Load After Store Drain Through Wrapper ===")
@@ -8614,7 +8657,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
 
 @cocotb.test()
 async def test_fences_retain_retirement_ordering(dut: Any) -> None:
-    """Shared fence issue preserves store draining and instruction synchronization."""
+    """Shared dispatch preserves fence store draining and instruction synchronization."""
     dut_if, _ = await setup_test(dut)
     await check_fence_retirement(dut_if, split=False)
 

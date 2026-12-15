@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_sq_exclusion_cover]": {
+    "seconds": 9.522,
+    "source": "local-aligned-integer-loads",
+    "observations": [
+      {
+        "seconds": 8.19,
+        "source": "local-lq-sq-exclusion"
+      }
+    ]
+  }
+}

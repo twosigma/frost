@@ -32,7 +32,8 @@ their own operand-independent latency requirement and are included here.
 The off-head target includes a source projection of `vec_unit.sv`'s complete
 `OV_*` region and its two helper functions. The formal runner and a fast test
 require identical executable tokens; the projection retains the actual state
-transitions and data formatting, including the `OV_IDLE -> OV_CHK -> OV_CAP_MV -> OV_OUT` path.
+transitions and data formatting, including the `OV_IDLE -> OV_CHK -> OV_CAP_MV -> OV_OUT` path
+and a granted `OV_OUT -> OV_CHK` handoff to the next pending tag.
 All six off-head task reuse keys include both `vec_unit.sv` and
 `tests/zvkt_vtox_projection.py`, in addition to the SBY inputs. Private proof
 fixtures also stage both files, so changes to either invalidate those keys.
@@ -48,7 +49,9 @@ path and shared VRF read arbitration. Upstream allocation, VIQ, memory and
 CDB arbitration remain outside it.
 The target also proves that a partial flush suppresses completion and retains
 an older pending result and its tag. Its covers include offering a grant during
-that pause and completing the retained result afterward.
+that pause and completing the retained result afterward. Additional assertions
+retain an ungranted result and check the next tag immediately after a granted
+handoff; covers reach that handoff and completion of the following result.
 
 The scalar copies have independent source registers, immediate payload words
 (including the precomputed AUIPC address), and shift-amount hints. Multiply
