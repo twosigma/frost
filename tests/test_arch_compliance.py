@@ -46,10 +46,16 @@ Every test runs on the RV64 core, including the F and D tests that RV32 and
 RV64 share, which the suite keeps under rv32i_m. The pytest entry point
 (TestArchCompliance) is marked slow and reads the memory tier from
 FROST_ARCH_MEM_CONFIG.
+
+The pinned CMO and A suites exercise cbo.zero and AMOs. For the separate
+cached DDR profile checks run ./scripts/frost.py cocotb rva23_cached_memory
+or append --testcase zic64b, ziccif, ziccrse, ziccamoa or za64rs to select
+one. These FROST companions do not contribute to ACT signature counts.
 """
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -69,7 +75,7 @@ import pytest
 from coverage_report import record_run
 
 import suite_guard
-from test_run_cocotb import CocotbRunner, run_in_process_group
+from test_run_cocotb import TEST_REGISTRY, CocotbRunner, run_in_process_group
 
 # Directory layout
 TESTS_DIR = Path(__file__).parent.resolve()
@@ -1601,6 +1607,140 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
             assert FD_BRAM_OVERFLOW <= fd
             assert (len(files["F"]), len(files["D"])) == (154, 168)
             assert len(fd - FD_BRAM_OVERFLOW) == 308
+
+
+@pytest.fixture
+def cached_memory(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Load the same scenario tables and reference checks used in simulation."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    return importlib.import_module("cocotb_tests.integration.rva23_memory")
+
+
+def test_cached_memory_selection(cached_memory: Any) -> None:
+    """Keep each opt-in case selectable with the X3 build and a nonempty matrix."""
+    targets = REPO_ROOT / "verif/targets"
+    profile = json.loads((targets / "rva23_non_h.json").read_text())
+    tests = json.loads((targets / "rva23_non_h_tests.json").read_text())
+    suite = tests["cached_memory_companion"]
+    assert suite["memory_config"] == "ddr"
+    assert suite["test"] == "rva23_cached_memory"
+    entry = TEST_REGISTRY[suite["test"]]
+    assert entry.hdl_toplevel_module == "cpu_top"
+    args = entry.verilator_extra_args
+    assert "--assert" in args and "-GENABLE_COHERENCE=1" in args
+    for field, option in (("parameters", "-G"), ("defines", "-D")):
+        for key, value in profile["build"][field].items():
+            assert f"{option}{key}={value}" in args
+    ddr = profile["memory"]["cached_ddr"]
+    assert cached_memory.BASE == ddr["base"]
+    assert cached_memory.END == ddr["base"] + ddr["size"]
+    bench = importlib.import_module(entry.python_test_module)
+    assert bench.__file__ is not None
+    assert Path(bench.__file__).resolve() == REPO_ROOT / suite["source"]
+    requirements = {e["name"]: e["tests"] for e in profile["extensions"]}
+    matrices = {
+        "Zic64b": (cached_memory.CBO_CASES, 16),
+        "Ziccif": (cached_memory.FETCH_OFFSETS, 4),
+        "Ziccrse": (cached_memory.LRSC_CASES, 16),
+        "Ziccamoa": (cached_memory.AMO_CASES, 144),
+        "Za64rs": (cached_memory.RESERVATIONS, 12),
+    }
+    assert suite["cases"].keys() == matrices.keys()
+    for extension, (rows, count) in matrices.items():
+        assert suite["source"] in requirements[extension]["existing"]
+        test = getattr(bench, extension.lower())
+        assert test.name == extension.lower() and test.module == bench.__name__
+        assert not test.skip and not test.expect_fail and not test.expect_error
+        assert (
+            len(set(rows))
+            == len(rows)
+            == suite["cases"][extension]["scenarios"]
+            == count
+        )
+
+
+@pytest.mark.parametrize("kind", ["zero", "clean", "flush", "inval"])
+def test_cached_block_controls(cached_memory: Any, kind: str) -> None:
+    """Corrupt each side of both boundaries and the internal sector split."""
+    ref = cached_memory
+    cpu, memory = bytearray(ref.DIRTY), bytearray(ref.COLD)
+    if kind == "zero":
+        cpu[64:128] = bytes(64)
+    elif kind == "inval":
+        cpu[64:128] = memory[64:128]
+    else:
+        memory[64:128] = cpu[64:128]
+    ref.check_block(kind, cpu, memory)
+    for image in (cpu, memory):
+        for index in (63, 64, 95, 96, 127, 128):
+            image[index] ^= 1
+            with pytest.raises(AssertionError):
+                ref.check_block(kind, cpu, memory)
+            image[index] ^= 1
+
+
+def test_cached_fetch_controls(cached_memory: Any) -> None:
+    """Detect both torn halfword combinations and a stale post-fence fetch."""
+    check = cached_memory.check_fetch
+    old, new = 0x13500513, 0x6CA4C593
+    check(old, old, 10, 0x135, None)
+    check(new, new, 11, 0x3DD, new)
+    for bad in (0x1350C593, 0x6CA40513):
+        with pytest.raises(AssertionError):
+            check(bad, bad, 10, 0x135, None)
+    with pytest.raises(AssertionError):
+        check(old, old, 10, 0x135, new)
+    with pytest.raises(AssertionError):
+        check(new, old, 11, 0x3DD, None)
+    with pytest.raises(AssertionError):
+        check(new, new, 10, 0x135, None)
+
+
+def test_cached_progress_controls(cached_memory: Any) -> None:
+    """Reject an uncontended pass, permanent failure, stale retry and late success."""
+    check = cached_memory.check_progress
+    check(4, 7, 9, [7, 9], [1, 0], 100, 10)
+    for lrs, scs, cycles, value in (
+        ([9], [0], 100, 10),
+        ([7, 9], [1, 1], 100, 10),
+        ([7, 7], [1, 0], 100, 10),
+        ([7, 9], [1, 0], 2001, 10),
+        ([7, 9], [1, 0], 100, 9),
+    ):
+        with pytest.raises(AssertionError):
+            check(4, 7, 9, lrs, scs, cycles, value)
+
+
+def test_cached_amo_controls(cached_memory: Any) -> None:
+    """Catch zero extension, a lost write, torn DMA and an inconsistent order."""
+    check = cached_memory.check_amo
+    initial, old, new = 0x80000001, 0xFFFFFFFF80000001, 0xF12DA29F
+    check("amoadd", 4, initial, old, new, new, initial)
+    check("amoadd", 4, initial, old, new, 0x9155673B, None)
+    for observed, installed, final, dma in (
+        (initial, new, new, new),
+        (old, initial, 0x9155673B, None),
+        (old, new, initial, new),
+        (old, new, new, 0x8000A29F),
+        (old, new, new, None),
+    ):
+        with pytest.raises(AssertionError):
+            check("amoadd", 4, initial, observed, installed, final, dma)
+
+
+def test_cached_reservation_controls(cached_memory: Any) -> None:
+    """An invalidation signal alone and a spurious loss must both fail."""
+    check = cached_memory.check_reservation
+    check(31, [True, False], [0])
+    check(32, [True, True], [])
+    check(64, [True, True], [])
+    with pytest.raises(AssertionError):
+        check(31, [True, True], [0])
+    with pytest.raises(AssertionError):
+        check(8, [True, False], [])
+    for offset in (32, 63, 64):
+        with pytest.raises(AssertionError):
+            check(offset, [True, False, True], [])
 
 
 @pytest.mark.cocotb

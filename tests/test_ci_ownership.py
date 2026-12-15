@@ -36,6 +36,9 @@ from test_run_cocotb import TEST_REGISTRY
 # Configurations that stay local unless assigned to a dedicated manual job.
 # Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
+    "Directed X3 cached-memory profile checks with coherent DMA": [
+        "rva23_cached_memory"
+    ],
     "Long board-scale benchmarks and stress sweeps": """
         amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
         copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs
