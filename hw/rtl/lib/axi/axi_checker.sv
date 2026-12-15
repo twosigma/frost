@@ -14,26 +14,20 @@
  *    limitations under the License.
  */
 
-/*
- * axi_checker: simulation-only AXI4 protocol checks on one interface.
- *
- * Every port is an input, so it watches an interface without driving it.
- * On each channel a VALID that is not accepted must stay high with the same
- * payload; a W burst must end with WLAST on beat AWLEN + 1 of its AW; and AW
- * and AR must carry a legal AxSIZE and burst (no reserved type, FIXED up to 16
- * beats, WRAP of 2, 4, 8 or 16 beats from an aligned address, INCR within one
- * 4 KiB page). These report $error. The WLAST check takes each W beat to
- * follow its AW or come with it, and stops at the first beat that leads its
- * AW, which AXI4 allows. An exclusive access (AxLOCK set) reports a
- * $warning: FROST's coherent bridge performs it as a normal access. PORT
- * numbers the interface in messages. The body is empty in synthesis and
- * formal builds.
- */
+// Passive AXI4 monitor. Only the clocked simulation process updates the
+// reference queues. PORT identifies the interface in every diagnostic.
+// MAX_PENDING_AW bounds accepted addresses still awaiting data at this
+// connection (zero for an unbounded stand-alone bus). It is not an AXI limit.
+// SUPPORT_EXCLUSIVE permits EXOKAY on exclusive reads and on paired writes
+// with matching attributes only if the read returned EXOKAY.
+// +axi_check_drain=1 requires all transfers to finish before simulation ends.
 module axi_checker #(
     parameter int unsigned ADDR_WIDTH = 64,
     parameter int unsigned DATA_WIDTH = 256,
     parameter int unsigned ID_WIDTH = 4,
-    parameter int unsigned PORT = 0
+    parameter int unsigned PORT = 0,
+    parameter int unsigned MAX_PENDING_AW = 0,
+    parameter bit SUPPORT_EXCLUSIVE = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -46,6 +40,9 @@ module axi_checker #(
     input logic [             2:0] i_awsize,
     input logic [             1:0] i_awburst,
     input logic                    i_awlock,
+    input logic [             3:0] i_awcache,
+    input logic [             2:0] i_awprot,
+    input logic [             3:0] i_awqos,
     input logic                    i_wvalid,
     input logic                    i_wready,
     input logic [  DATA_WIDTH-1:0] i_wdata,
@@ -63,6 +60,9 @@ module axi_checker #(
     input logic [             2:0] i_arsize,
     input logic [             1:0] i_arburst,
     input logic                    i_arlock,
+    input logic [             3:0] i_arcache,
+    input logic [             2:0] i_arprot,
+    input logic [             3:0] i_arqos,
     input logic                    i_rvalid,
     input logic                    i_rready,
     input logic [    ID_WIDTH-1:0] i_rid,
@@ -73,7 +73,6 @@ module axi_checker #(
 `ifndef SYNTHESIS
 `ifndef FORMAL
   localparam int unsigned BusSize = $clog2(DATA_WIDTH / 8);
-  localparam int unsigned AwQueue = 16;
   logic reset_seen_q = 1'b0;
 
   // Whether an AW or AR form is legal AXI4 for this bus.
@@ -91,146 +90,374 @@ module axi_checker #(
         ((burst != 2'b01) || (page_end <= 16'd4096));
   endfunction
 
-  // The previous cycle's handshake state and payloads.
-  logic aw_wait_q, w_wait_q, b_wait_q, ar_wait_q, r_wait_q;
-  logic [ID_WIDTH+ADDR_WIDTH+13:0] aw_q, ar_q;
-  logic [DATA_WIDTH+DATA_WIDTH/8:0] w_q;
+  localparam int unsigned BusBytes = DATA_WIDTH / 8;
+  typedef struct packed {
+    logic [ID_WIDTH-1:0] id;
+    logic [ADDR_WIDTH-1:0] addr;
+    logic [7:0] len;
+    logic [2:0] size;
+    logic [1:0] burst;
+    logic lock;
+    logic [3:0] cache;
+    logic [2:0] prot;
+    logic [3:0] qos;
+  } address_t;
+  typedef struct packed {
+    address_t ax;
+    logic [7:0] beat;
+    logic okay, exokay, failed;
+  } read_t;
+  typedef struct packed {
+    logic [ID_WIDTH-1:0] id;
+    logic exokay_allowed;
+  } response_t;
+  typedef struct packed {
+    logic [BusBytes-1:0] strb;
+    logic last;
+  } beat_t;
+
+  wire address_t aw = {
+    i_awid, i_awaddr, i_awlen, i_awsize, i_awburst, i_awlock, i_awcache, i_awprot, i_awqos
+  };
+  wire address_t ar = {
+    i_arid, i_araddr, i_arlen, i_arsize, i_arburst, i_arlock, i_arcache, i_arprot, i_arqos
+  };
+
+  function automatic void violation(input string message);
+`ifdef FROST_SIM_ASSERTIONS
+    assert (1'b0)
+    else $error("axi_checker %0d: %s", PORT, message);
+`else
+    $error("axi_checker %0d: %s", PORT, message);
+`endif
+  endfunction
+
+  // One history per direction, searched from the oldest matching *full*
+  // ID. Unlike a table indexed by ID these queues also handle wide IDs.
+  logic [$bits(read_t)-1:0] reads[$];
+  logic [$bits(response_t)-1:0] replies[$];
+  // Keep the exclusive read's success bit alongside its address through
+  // AW and W. An OKAY read does not authorize an EXOKAY write response.
+  logic [$bits(address_t):0] exclusives[$];
+  logic [$bits(address_t):0] addresses[$];
+  logic [$bits(beat_t)-1:0] leading_w[$];
+  logic [7:0] w_beat;
+  logic awaiting_aw;
+  response_t waiting_reply;
+  logic aw_wait_q, w_wait_q, b_wait_q, ar_wait_q, r_wait_q, reset_q;
+  address_t aw_q, ar_q;
+  logic [DATA_WIDTH+BusBytes:0] w_q;
   logic [ID_WIDTH+1:0] b_q;
   logic [ID_WIDTH+DATA_WIDTH+2:0] r_q;
 
-  // AWLENs of accepted AWs whose W bursts have not ended, and the beats seen
-  // of the oldest one. W data that leads its AW is legal but ends the WLAST
-  // checks, which assume W follows AW.
-  logic [7:0] aw_len_q[AwQueue];
-  int unsigned aw_head, aw_count, w_beats;
-  logic w_led_q;
-  // This cycle's handshakes, and the AWLEN the W beat belongs to: the oldest
-  // waiting AW, or one accepted in the same cycle.
-  logic aw_push, w_take, w_counted, w_ends;
-  logic [7:0] head_len;
-  always_comb begin
-    aw_push = i_awvalid && i_awready;
-    w_take = i_wvalid && i_wready;
-    head_len = (aw_count == 0) ? i_awlen : aw_len_q[aw_head];
-    w_counted = w_take && ((aw_count != 0) || aw_push);
-    w_ends = w_beats == 32'(head_len);
+  // A3.4. Only beat zero (or a repeated FIXED transfer) can start partway
+  // through a transfer. WRAP rotates within its aligned power-of-two window.
+  function automatic logic [BusBytes-1:0] lanes(input address_t ax, input logic [7:0] beat);
+    int unsigned start, step, mask, low, high;
+    start = 32'(ax.addr[11:0]);
+    step  = 1 << ax.size;
+    mask  = (32'(ax.len) + 1) * step - 1;
+    low   = start;
+    if (beat != 0 && ax.burst != 0) begin
+      low = (start & ~(step - 1)) + 32'(beat) * step;
+      if (ax.burst == 2) low = (start & ~mask) | (low & mask);
+    end
+    low  = low % BusBytes;
+    high = low | (step - 1);
+    for (int unsigned b = 0; b < BusBytes; b++) lanes[b] = b >= low && b <= high;
+  endfunction
+
+  task automatic check_data(input logic [DATA_WIDTH-1:0] data, input logic [BusBytes-1:0] active,
+                            input string channel);
+    for (int unsigned b = 0; b < BusBytes; b++)
+      if (active[b] && (^data[b*8+:8]) === 1'bx)
+        violation($sformatf("unknown %sDATA byte %0d", channel, b));
+  endtask
+
+  // A new exclusive read replaces the monitor for that ID. A7.2.4
+  // compares all implemented address attributes except QoS.
+  task automatic record_address(input address_t ax, input logic write);
+    address_t saved;
+    read_t pending;
+    logic paired, matched, success, can_exokay;
+    paired = 1'b0;
+    matched = 1'b0;
+    can_exokay = 1'b0;
+    if (ax.lock) begin
+      // A7.2.2 requires completion before the first AW offer. Inspect
+      // the read queue before retiring even a final R on this edge.
+      if (write) begin
+        for (int n = 0; n < reads.size(); n++) begin
+          pending = reads[n];
+          if (pending.ax.lock && pending.ax.id == ax.id)
+            violation($sformatf("exclusive AW id %h before exclusive read completed", ax.id));
+        end
+      end
+      for (int n = exclusives.size() - 1; n >= 0; n--) begin
+        {success, saved} = exclusives[n];
+        if (saved.id == ax.id) begin
+          paired = 1'b1;
+          saved.qos = ax.qos;
+          matched = saved == ax;
+          can_exokay = matched && success;
+          exclusives.delete(n);
+        end
+      end
+      if (write && !paired)
+        $warning("axi_checker %0d: unpaired exclusive AW id %h addr %h", PORT, ax.id, ax.addr);
+      else if (write && !matched)
+        $warning(
+            "axi_checker %0d: exclusive AW attributes differ from AR id %h addr %h",
+            PORT,
+            ax.id,
+            ax.addr
+        );
+    end
+    if (write) addresses.push_back({can_exokay, ax});
+  endtask
+
+  task automatic check_b;
+    response_t expected;
+    int index;
+    index = -1;
+    for (int n = 0; n < replies.size() && index < 0; n++) begin
+      expected = replies[n];
+      if (expected.id == i_bid) index = n;
+    end
+    if (index < 0) violation($sformatf("BVALID id %h without a completed AW and final W", i_bid));
+    else begin
+      if (i_bresp == 2'b01 && !(SUPPORT_EXCLUSIVE && expected.exokay_allowed))
+        violation($sformatf("unexpected EXOKAY on B id %h", i_bid));
+      if (i_bready) replies.delete(index);
+    end
+  endtask
+
+  task automatic check_r;
+    read_t expected, later;
+    int index;
+    logic last, superseded;
+    index = -1;
+    for (int n = 0; n < reads.size() && index < 0; n++) begin
+      expected = reads[n];
+      if (expected.ax.id == i_rid) index = n;
+    end
+    if (index < 0) violation($sformatf("RVALID id %h without a prior AR", i_rid));
+    else begin
+      last = expected.beat == expected.ax.len;
+      if (i_rlast != last)
+        violation($sformatf(
+                  "RLAST %0d on beat %0d of %0d id %h",
+                  i_rlast,
+                  expected.beat,
+                  32'(expected.ax.len) + 1,
+                  i_rid
+                  ));
+      if (!i_rresp[1]) check_data(i_rdata, lanes(expected.ax, expected.beat), "R");
+      if (i_rresp == 2'b01 && !(SUPPORT_EXCLUSIVE && expected.ax.lock))
+        violation($sformatf("unexpected EXOKAY on R id %h", i_rid));
+      expected.okay |= i_rresp == 2'b00;
+      expected.exokay |= i_rresp == 2'b01;
+      expected.failed |= i_rresp[1];
+      if (expected.okay && expected.exokay)
+        violation($sformatf("mixed OKAY and EXOKAY on R id %h", i_rid));
+      if (i_rready) begin
+        if (last) begin
+          if (expected.ax.lock && !expected.failed) begin
+            superseded = 1'b0;
+            for (int n = index + 1; n < reads.size(); n++) begin
+              later = reads[n];
+              if (later.ax.lock && later.ax.id == i_rid) superseded = 1'b1;
+            end
+            if (!superseded) exclusives.push_back({expected.exokay, expected.ax});
+          end
+          reads.delete(index);
+        end else begin
+          expected.beat++;
+          reads[index] = expected;
+        end
+      end
+    end
+  endtask
+
+  // An AW offer already fixes the shape of its W burst. Its B is owed
+  // only once *both* channels transfer. The only unaccepted address can
+  // be the tail, so one flag suffices even for many leading W bursts.
+  task automatic check_w(input beat_t data, input logic take);
+    address_t head;
+    logic last, can_exokay;
+    {can_exokay, head} = addresses[0];
+    last = w_beat == head.len;
+    if (data.last != last)
+      violation($sformatf("WLAST %0d on beat %0d of %0d", data.last, w_beat, 32'(head.len) + 1));
+    if (|(data.strb & ~lanes(head, w_beat)))
+      violation($sformatf(
+                "WSTRB %h outside lanes %h on beat %0d of AW %h",
+                data.strb,
+                lanes(
+                    head, w_beat
+                ),
+                w_beat,
+                head.addr
+                ));
+    if (take) begin
+      if (last) begin
+        addresses.delete(0);
+        w_beat = 0;
+        awaiting_aw = addresses.size() == 0 && i_awvalid && !i_awready;
+        if (awaiting_aw) waiting_reply = {head.id, can_exokay};
+        else replies.push_back({head.id, can_exokay});
+      end else w_beat++;
+    end
+  endtask
+
+  task automatic writes;
+    beat_t data;
+    int pending;
+    if (i_awvalid && i_awready && awaiting_aw) begin
+      replies.push_back(waiting_reply);
+      awaiting_aw = 1'b0;
+    end
+    while (addresses.size() != 0 && leading_w.size() != 0) begin
+      data = leading_w.pop_front();
+      check_w(data, 1'b1);
+    end
+    if (i_wvalid) begin
+      data = {i_wstrb, i_wlast};
+      if (addresses.size() != 0) check_w(data, i_wready);
+      else if (i_wready) leading_w.push_back(data);
+    end
+    // Check post-transfer occupancy. A final W frees its slot immediately.
+    pending = addresses.size() - int'(i_awvalid && !i_awready && !awaiting_aw);
+    if (MAX_PENDING_AW != 0 && pending > int'(MAX_PENDING_AW))
+      violation($sformatf("more than %0d AWs await W", MAX_PENDING_AW));
+  endtask
+
+  task automatic check_address(input address_t ax, input string channel);
+    int unsigned span;
+    if ($isunknown(ax)) violation($sformatf("unknown %s payload", channel));
+    if (!legal_burst(ax.addr[11:0], ax.len, ax.size, ax.burst))
+      violation($sformatf(
+                "illegal %s addr %h len %0d size %0d burst %0d",
+                channel,
+                ax.addr,
+                ax.len,
+                ax.size,
+                ax.burst
+                ));
+    if (!ax.cache[1] && |ax.cache[3:2])
+      violation($sformatf("reserved %sCACHE %b", channel, ax.cache));
+    span = (32'(ax.len) + 1) << ax.size;
+    if (ax.lock && (ax.len > 15 || span > 128 || (span & (span - 1)) != 0 ||
+                    (32'(ax.addr[11:0]) & (span - 1)) != 0))
+      violation($sformatf(
+                "illegal exclusive %s addr %h len %0d size %0d", channel, ax.addr, ax.len, ax.size
+                ));
+  endtask
+
+  // A drain is a testbench promise that producers have finished and all
+  // sinks and backing memory have made progress. AXI has no cycle timeout.
+  function automatic void check_drained;
+    if (addresses.size() != 0 || leading_w.size() != 0 || awaiting_aw ||
+        replies.size() != 0 || reads.size() != 0 || aw_wait_q || w_wait_q ||
+        ar_wait_q || b_wait_q || r_wait_q)
+      violation($sformatf(
+                "incomplete drain: AW %0d leading W %0d awaiting AW %b B %0d R %0d",
+                addresses.size(),
+                leading_w.size(),
+                awaiting_aw,
+                replies.size(),
+                reads.size()
+                ));
+  endfunction
+  final begin
+    int enable;
+    if ($value$plusargs("axi_check_drain=%d", enable) && enable != 0 && reset_seen_q)
+      check_drained();
   end
 
-  always_ff @(posedge i_clk) begin
+  // Queue operations are intentionally ordered within this one process.
+  // Check offers against old history before admitting this edge's transfers.
+  always @(posedge i_clk) begin
+    if (reset_seen_q && reset_q && {i_awvalid, i_wvalid, i_bvalid, i_arvalid, i_rvalid} !== 5'b0)
+      violation("VALID during reset or on reset release");
     if (i_rst) begin
       reset_seen_q <= 1'b1;
+      reset_q <= 1'b1;
       aw_wait_q <= 1'b0;
       w_wait_q <= 1'b0;
       b_wait_q <= 1'b0;
       ar_wait_q <= 1'b0;
       r_wait_q <= 1'b0;
-      aw_head <= 0;
-      aw_count <= 0;
-      w_beats <= 0;
-      w_led_q <= 1'b0;
+      reads.delete();
+      replies.delete();
+      exclusives.delete();
+      addresses.delete();
+      leading_w.delete();
+      w_beat = 0;
+      awaiting_aw = 1'b0;
     end else if (reset_seen_q) begin
-      if (aw_wait_q && !(i_awvalid && (aw_q == {i_awid, i_awaddr, i_awlen, i_awsize, i_awburst,
-                                                  i_awlock})))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("axi_checker %0d: AW withdrawn or changed before AWREADY", PORT);
-      if (w_wait_q && !(i_wvalid && (w_q == {i_wdata, i_wstrb, i_wlast})))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("axi_checker %0d: W withdrawn or changed before WREADY", PORT);
-      if (b_wait_q && !(i_bvalid && (b_q == {i_bid, i_bresp})))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("axi_checker %0d: B withdrawn or changed before BREADY", PORT);
-      if (ar_wait_q && !(i_arvalid && (ar_q == {i_arid, i_araddr, i_arlen, i_arsize, i_arburst,
-                                                  i_arlock})))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("axi_checker %0d: AR withdrawn or changed before ARREADY", PORT);
-      if (r_wait_q && !(i_rvalid && (r_q == {i_rid, i_rdata, i_rresp, i_rlast})))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("axi_checker %0d: R withdrawn or changed before RREADY", PORT);
+      reset_q <= 1'b0;
+      if ((^{
+                i_awvalid,
+                i_awready,
+                i_wvalid,
+                i_wready,
+                i_bvalid,
+                i_bready,
+                i_arvalid,
+                i_arready,
+                i_rvalid,
+                i_rready
+              } === 1'bx))
+        violation("unknown VALID or READY");
+      if (aw_wait_q && !(i_awvalid && aw_q === aw))
+        violation("AW withdrawn or changed before AWREADY");
+      if (w_wait_q && !(i_wvalid && w_q === {i_wdata, i_wstrb, i_wlast}))
+        violation("W withdrawn or changed before WREADY");
+      if (b_wait_q && !(i_bvalid && b_q === {i_bid, i_bresp}))
+        violation("B withdrawn or changed before BREADY");
+      if (ar_wait_q && !(i_arvalid && ar_q === ar))
+        violation("AR withdrawn or changed before ARREADY");
+      if (r_wait_q && !(i_rvalid && r_q === {i_rid, i_rdata, i_rresp, i_rlast}))
+        violation("R withdrawn or changed before RREADY");
       aw_wait_q <= i_awvalid && !i_awready;
       w_wait_q  <= i_wvalid && !i_wready;
       b_wait_q  <= i_bvalid && !i_bready;
       ar_wait_q <= i_arvalid && !i_arready;
       r_wait_q  <= i_rvalid && !i_rready;
-      aw_q      <= {i_awid, i_awaddr, i_awlen, i_awsize, i_awburst, i_awlock};
+      aw_q      <= aw;
       w_q       <= {i_wdata, i_wstrb, i_wlast};
       b_q       <= {i_bid, i_bresp};
-      ar_q      <= {i_arid, i_araddr, i_arlen, i_arsize, i_arburst, i_arlock};
+      ar_q      <= ar;
       r_q       <= {i_rid, i_rdata, i_rresp, i_rlast};
 
-      if (i_awvalid && i_awready) begin
-        if (!legal_burst(i_awaddr[11:0], i_awlen, i_awsize, i_awburst))
-`ifdef FROST_SIM_ASSERTIONS
-          assert (1'b0) else
-`endif
-          $error(
-              "axi_checker %0d: illegal AW addr %h len %0d size %0d burst %0d",
-              PORT,
-              i_awaddr,
-              i_awlen,
-              i_awsize,
-              i_awburst
-          );
-        if (i_awlock) $warning("axi_checker %0d: exclusive AW performed as a normal write", PORT);
+      if (i_awvalid) begin
+        check_address(aw, "AW");
+        if (!aw_wait_q) record_address(aw, 1'b1);
+        if (i_awlock && i_awready)
+          $warning("axi_checker %0d: exclusive AW performed as a normal write", PORT);
+      end
+      if (i_arvalid) check_address(ar, "AR");
+      if (i_wvalid) begin
+        if ((^{i_wstrb, i_wlast} === 1'bx)) violation("unknown WSTRB or WLAST");
+        check_data(i_wdata, i_wstrb, "W");
+      end
+      if (i_bvalid) begin
+        if ((^{i_bid, i_bresp} === 1'bx)) violation("unknown B payload");
+        check_b();
+      end
+      if (i_rvalid) begin
+        if ((^{i_rid, i_rresp, i_rlast} === 1'bx)) violation("unknown R control");
+        check_r();
       end
       if (i_arvalid && i_arready) begin
-        if (!legal_burst(i_araddr[11:0], i_arlen, i_arsize, i_arburst))
-`ifdef FROST_SIM_ASSERTIONS
-          assert (1'b0) else
-`endif
-          $error(
-              "axi_checker %0d: illegal AR addr %h len %0d size %0d burst %0d",
-              PORT,
-              i_araddr,
-              i_arlen,
-              i_arsize,
-              i_arburst
-          );
-        if (i_arlock) $warning("axi_checker %0d: exclusive AR performed as a normal read", PORT);
-      end
-
-      // WLAST against AWLEN, while W has always followed its AW (or come
-      // with it).
-      if (w_take && (aw_count == 0) && !aw_push) w_led_q <= 1'b1;
-      if (!w_led_q) begin
-        if (aw_push) begin
-          if (aw_count == AwQueue)
-`ifdef FROST_SIM_ASSERTIONS
-            assert (1'b0) else
-`endif
-            $error("axi_checker %0d: more than %0d AWs await W", PORT, AwQueue);
-          else aw_len_q[(aw_head+aw_count)%AwQueue] <= i_awlen;
+        if (i_arlock) begin
+          $warning("axi_checker %0d: exclusive AR performed as a normal read", PORT);
+          record_address(ar, 1'b0);
         end
-        if (w_counted) begin
-          if (i_wlast != w_ends)
-`ifdef FROST_SIM_ASSERTIONS
-            assert (1'b0) else
-`endif
-            $error(
-                "axi_checker %0d: WLAST %0d on beat %0d of %0d",
-                PORT,
-                i_wlast,
-                w_beats,
-                32'(head_len) + 1
-            );
-          if (w_ends) begin
-            w_beats <= 0;
-            aw_head <= (aw_head + 1) % AwQueue;
-          end else begin
-            w_beats <= w_beats + 1;
-          end
-        end
-        aw_count <= aw_count + (aw_push ? 1 : 0) - ((w_counted && w_ends) ? 1 : 0);
+        reads.push_back({ar, 8'd0, 3'b000});
       end
+      if (i_awvalid || i_wvalid) writes();
     end
   end
 `else

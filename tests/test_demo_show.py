@@ -14,7 +14,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Unit tests for the demonstration: the ray tracer's references and frost-show.
+"""Unit tests for the demo build, the ray tracer's references, and frost-show.
 
 Feed host-rendered pixels through the UART receivers. Check the progressive
 display and require a complete frame and final measurements for both programs,
@@ -29,12 +29,14 @@ import os
 import pty
 import re
 import select
+import shlex
 import shutil
 import struct
 import subprocess
 import tempfile
 import termios
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,86 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RAYTRACE_DIR = REPO_ROOT / "sw" / "apps" / "raytrace"
 SHOW_CPP = REPO_ROOT / "demo" / "frost_show.cpp"
 DEMO_SCRIPT = REPO_ROOT / "demo" / "run_demo.sh"
+
+
+def _filelist_inputs(filelist: Path, visited: set[Path]) -> Iterator[Path]:
+    if filelist in visited:
+        return
+    visited.add(filelist)
+    yield filelist
+
+    def resolve(path: str) -> Path:
+        expanded = path.replace("$(ROOT)", str(REPO_ROOT))
+        return (REPO_ROOT / "hw/sim/native" / expanded).resolve()
+
+    lines = filelist.read_text(encoding="utf-8").splitlines()
+    tokens = iter(
+        shlex.split("\n".join(line.partition("//")[0] for line in lines), comments=True)
+    )
+    for token in tokens:
+        if token == "-f":
+            yield from _filelist_inputs(resolve(next(tokens)), visited)
+        elif token.startswith("+incdir+"):
+            yield from map(resolve, token.split("+")[2:])
+        else:
+            yield resolve(token)
+
+
+def _demo_build_copies(dockerfile: Path) -> list[tuple[Path, Path]]:
+    """Collect local COPY mappings before the demo's build commands."""
+    copies: list[tuple[Path, Path]] = []
+    for line in dockerfile.read_text(encoding="utf-8").splitlines():
+        instruction, _, args = line.strip().partition(" ")
+        if instruction == "RUN":
+            break
+        if instruction != "COPY":
+            continue
+        *sources, destination = shlex.split(args, comments=True)
+        for pattern in sources:
+            for source in REPO_ROOT.glob(pattern):
+                target = Path("/src") / destination
+                if source.is_file() and destination.endswith("/"):
+                    target /= source.name
+                copies.append((source, target))
+    return copies
+
+
+def test_demo_docker_stages_external_filelist_inputs() -> None:
+    """Every non-RTL filelist input must reach its expected path in the image."""
+    dockerfile = REPO_ROOT / "demo/Dockerfile"
+    copies = _demo_build_copies(dockerfile)
+    rules = []
+    dockerignore = dockerfile.with_suffix(".dockerignore")
+    for line in dockerignore.read_text(encoding="utf-8").splitlines():
+        rule = line.strip()
+        if not rule or rule.startswith("#"):
+            continue
+        include = rule.startswith("!")
+        pattern = rule.removeprefix("!").strip("/")
+        matches = {REPO_ROOT} if pattern == "**" else set(REPO_ROOT.glob(pattern))
+        rules.append((matches, include))
+
+    for source in sorted(set(_filelist_inputs(REPO_ROOT / "hw/rtl/frost.f", set()))):
+        relative = source.relative_to(REPO_ROOT)
+        if relative.is_relative_to("hw/rtl"):
+            continue
+        assert source.exists(), f"Missing filelist input {relative}"
+        source_and_parents = {source, *source.parents}
+        # Docker applies the last matching rule for the file or an ancestor.
+        assert next(
+            (
+                include
+                for matches, include in reversed(rules)
+                if matches & source_and_parents
+            ),
+            True,
+        ), f"{relative} is excluded by demo/Dockerfile.dockerignore"
+        expected = Path("/src") / relative
+        assert any(
+            source.is_relative_to(copied)
+            and target / source.relative_to(copied) == expected
+            for copied, target in copies
+        ), f"{relative} is not copied to {expected} by demo/Dockerfile"
 
 
 def _compiler(names: tuple[str, ...]) -> str:
