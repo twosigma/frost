@@ -23,6 +23,7 @@ from collections.abc import Callable
 
 import cocotb
 from cocotb.triggers import Timer
+from cocotb_tests.cache.l2_index import l2_alias
 
 
 NORMAL_CACHE = os.environ.get("FROST_TEST_NORMAL_CACHE") == "1"
@@ -545,15 +546,36 @@ async def misaligned_accesses_trap_before_mtvec_is_installed(dut: Any) -> None:
         assert not any(addr == 0x59 for _, _, addr, *_ in s.transactions)
 
 
+def watch_errors(s: System, status: int) -> list[tuple[str, int]]:
+    """Record accepted AXI errors and reject L0 fills in the single-read fault cases."""
+    s.error_status = status
+    errors: list[tuple[str, int]] = []
+    d = s.dut
+
+    def observe() -> None:
+        if d.i_axi_rvalid.value and d.o_axi_rready.value and d.i_axi_rresp.value:
+            errors.append(("R", int(d.i_axi_rresp.value)))
+        if d.i_axi_bvalid.value and d.o_axi_bready.value and d.i_axi_bresp.value:
+            errors.append(("B", int(d.i_axi_bresp.value)))
+        if s.error_reads:
+            assert not d.hart.cpu_inst.u_tomasulo.lq_l0_fill.value
+
+    s.before_edge = observe
+    return errors
+
+
 @cocotb.test()
-async def device_read_error_is_precise_access_fault(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def device_read_error_is_precise_access_fault(dut: Any, status: int) -> None:
     """Check device read error is precise access fault."""
     s = System(dut)
     fault_pc = trap_program(s, [load(3, 1, 4, 4)])
     s.error_reads.add(0x40000004)
     await s.reset()
+    errors = watch_errors(s, status)
     # mtval holds the load's virtual address.
     assert await s.until_write(0x40000020) == 0x40000004
+    assert errors == [("R", status)]
     values = {addr: value for _, addr, value in s.effects}
     assert values[0x40000010] == 5
     assert values[0x40000018] == fault_pc
@@ -562,13 +584,16 @@ async def device_read_error_is_precise_access_fault(dut: Any) -> None:
 
 
 @cocotb.test()
-async def device_write_error_is_precise_access_fault(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def device_write_error_is_precise_access_fault(dut: Any, status: int) -> None:
     """Check device write error is precise access fault."""
     s = System(dut)
     fault_pc = trap_program(s, [store(0, 1, 0, 0)])
     s.error_writes.add(0x40000000)
     await s.reset()
+    errors = watch_errors(s, status)
     assert await s.until_write(0x40000020) == 0x40000000
+    assert errors == [("B", status)]
     values = {addr: value for _, addr, value in s.effects}
     assert values[0x40000010] == 7
     assert values[0x40000018] == fault_pc
@@ -577,7 +602,8 @@ async def device_write_error_is_precise_access_fault(dut: Any) -> None:
 
 
 @cocotb.test()
-async def cached_read_error_reaches_the_pipeline(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def cached_read_error_reaches_the_pipeline(dut: Any, status: int) -> None:
     """Check cached read error reaches the pipeline."""
     s = System(dut)
     body = [
@@ -589,7 +615,9 @@ async def cached_read_error_reaches_the_pipeline(dut: Any) -> None:
     fault_pc = trap_program(s, body) + 12
     s.error_reads.add(0x80000000)
     await s.reset()
+    errors = watch_errors(s, status)
     assert await s.until_write(0x40000020) == 0x80000000
+    assert errors == [("R", status)]
     values = {addr: value for _, addr, value in s.effects}
     assert values[0x40000010] == 5
     assert values[0x40000018] == fault_pc
@@ -597,7 +625,10 @@ async def cached_read_error_reaches_the_pipeline(dut: Any) -> None:
 
 
 @cocotb.test()
-async def instruction_bus_error_is_instruction_access_fault(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def instruction_bus_error_is_instruction_access_fault(
+    dut: Any, status: int
+) -> None:
     """Check instruction bus error is instruction access fault."""
     s = System(dut)
     # Jump to another uncached block, after mtvec and the reporting base exist.
@@ -605,7 +636,9 @@ async def instruction_bus_error_is_instruction_access_fault(dut: Any) -> None:
     trap_program(s, [0x00000617, addi(12, 12, 0x1F0), (12 << 15) | 0x67])
     s.error_reads.add(target)
     await s.reset()
-    await s.until_write(0x40000020)
+    errors = watch_errors(s, status)
+    assert await s.until_write(0x40000020) == target
+    assert errors == [("R", status)]
     values = {addr: value for _, addr, value in s.effects}
     assert values[0x40000010] == 1
     assert values[0x40000018] == target
@@ -759,6 +792,69 @@ async def instruction_bus_error_on_same_pc_retarget(dut: Any) -> None:
             return
         delay += delta - 1 if trial == 0 else (1 if delta > 0 else -1)
     raise AssertionError("no owned fetch error on the retarget edge in 16 trials")
+
+
+@cocotb.test()
+async def decerr_load_with_simultaneous_writeback_okay(dut: Any) -> None:
+    """Accept a load DECERR and an unrelated dirty victim's OKAY on one edge."""
+    s = System(dut)
+    ddr = 0x8000_0000
+    size, ways = int(dut.L2_CACHE_BYTES.value), int(dut.L2_WAYS.value)
+    # Dirty one more line than fits in a set to get a real writeback owner.
+    body = [0x00109213, 0x000052B7, addi(6, 0, 0x321)]  # x4 = 2*x1, x5 = 0x5000
+    previous = ddr
+    for n in range(ways + 1):
+        address = l2_alias(ddr, ddr + n * (size // ways), size, ways)
+        assert 0 <= address - previous < 2048
+        body += [addi(4, 4, address - previous), store(6, 4, 0, 3)]
+        previous = address
+    body += [0x0FF0000F, load(7, 5, 0, 3)]
+    pc = trap_program(s, body) + 4 * (len(body) - 1)
+    s.error_reads.add(0x5000)
+    s.error_status = 3
+    await s.reset()
+    for _ in range(3000):
+        await s.step()
+        # Either request can arrive first. Keep it queued until both are ready.
+        read = next((r for r in s.reads if r[1] == 32), None)
+        if read and s.replies:
+            _, bid, status, victim = s.replies[0]
+            assert bid < 32 and victim >= ddr and not status
+            s.replies[0] = (s.cycle + 1, bid, status, victim)
+            s.reads[s.reads.index(read)] = (s.cycle + 1, *read[1:])
+            break
+        if read:
+            s.reads[s.reads.index(read)] = (s.cycle + 2, *read[1:])
+        if s.replies:
+            s.replies[0] = (s.cycle + 2, *s.replies[0][1:])
+    else:
+        raise AssertionError(
+            ("missing simultaneous writeback and load owners", s.transactions)
+        )
+
+    accepted: list[int] = []
+
+    def observe() -> None:
+        if (
+            dut.i_axi_rvalid.value
+            and dut.o_axi_rready.value
+            and int(dut.i_axi_rid.value) == 32
+        ):
+            assert int(dut.i_axi_rresp.value) == 3
+            assert dut.i_axi_bvalid.value and dut.o_axi_bready.value
+            assert int(dut.i_axi_bid.value) == bid and not dut.i_axi_bresp.value
+            accepted.append(s.cycle)
+
+    s.before_edge = observe
+    assert await s.until_write(0x40000020) == 0x5000
+    assert accepted == [cycle for cycle, addr in s.completed_writes if addr == victim]
+    assert len(accepted) == 1
+    dut._log.info("Cycle %d accepted DECERR R ID 32 and OKAY B ID %d", accepted[0], bid)
+    assert not dut.cluster_memory.gen_coherent_tier.home.wb_valid_q.value
+    values = {addr: value for _, addr, value in s.effects}
+    assert values[victim] == 0x321
+    assert values[0x40000010] == 5 and values[0x40000018] == pc
+    assert 0x40000008 not in values
 
 
 @cocotb.test()

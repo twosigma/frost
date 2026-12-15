@@ -24,6 +24,7 @@ from cocotb_tests.integration.test_cpu_top import (
     load,
     store,
     trap_program,
+    watch_errors,
 )
 from encoders.instruction_encode import enc_csr, enc_i, enc_j, enc_lui, enc_r
 
@@ -516,13 +517,23 @@ async def device_read_waits_for_buffered_store(dut: Any) -> None:
 
 
 @cocotb.test()
-async def normal_load_error_is_precise_and_does_not_fill_l0(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def normal_load_error_is_precise_and_does_not_fill_l0(
+    dut: Any, status: int
+) -> None:
     """Report a widened Normal-read fault against the requesting load."""
     s = System(dut)
     pc = trap_program(s, [0x00005237, load(5, 4, 3, 4)]) + 4
     s.error_reads.add(0x5000)
     await s.reset()
+    errors = watch_errors(s, status)
     await s.until_write(0x40000020)
+    assert errors == [("R", status)]
+    assert [
+        (size, cache)
+        for _, kind, addr, size, cache, _ in s.transactions
+        if kind == "read" and addr == 0x5000
+    ] == [(3, 14)]
     values = {a: v for _, a, v in s.effects}
     assert values[0x40000010] == 5 and values[0x40000018] == pc
     assert values[0x40000020] == 0x5003
@@ -531,7 +542,8 @@ async def normal_load_error_is_precise_and_does_not_fill_l0(dut: Any) -> None:
 
 
 @cocotb.test()
-async def normal_sc_and_amo_b_errors_remain_precise(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def normal_sc_and_amo_b_errors_remain_precise(dut: Any, status: int) -> None:
     """SC and AMO stay in the ROB until B even in the write-through region."""
     for kind in (3, 0):
         s = System(dut)
@@ -542,7 +554,9 @@ async def normal_sc_and_amo_b_errors_remain_precise(dut: Any) -> None:
         pc = trap_program(s, body) + 4 * (len(body) - 1)
         s.error_writes.add(0x5000)
         await s.reset()
+        errors = watch_errors(s, status)
         await s.until_write(0x40000020)
+        assert errors == [("B", status)]
         values = {a: v for _, a, v in s.effects}
         assert values[0x40000010] == 7 and values[0x40000018] == pc
         assert values[0x40000020] == 0x5000
@@ -552,7 +566,8 @@ async def normal_sc_and_amo_b_errors_remain_precise(dut: Any) -> None:
 
 
 @cocotb.test()
-async def retired_normal_store_failure_stops_at_fence(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def retired_normal_store_failure_stops_at_fence(dut: Any, status: int) -> None:
     """Make a late Normal-store failure fatal without releasing FENCE."""
     s = System(dut)
     s.allow_fatal = True
@@ -569,13 +584,25 @@ async def retired_normal_store_failure_stops_at_fence(dut: Any) -> None:
     )
     s.error_writes.add(0x5003)
     await s.reset()
+    errors = watch_errors(s, status)
+    retired: list[int] = []
     for _ in range(4000):
         await s.step()
+        valid = int(dut.o_debug_commit_valid.value)
+        if valid & 1:
+            retired.append(int(dut.o_debug_commit_pc.value))
+        if valid & 2:
+            retired.append(int(dut.o_debug_commit_2_pc.value))
+        if valid:
+            assert not errors, "retirement reached or followed the bad B response"
         if int(dut.o_fatal_error.value):
             break
+    assert retired == [s.boot + 4 * i for i in range(4)]  # through SB, before FENCE
+    assert errors == [("B", status)]
     assert int(dut.o_fatal_error.value)
-    assert int(dut.o_fatal_addr.value) == 0x5003
     for _ in range(200):
+        assert int(dut.o_fatal_error.value) and int(dut.o_fatal_addr.value) == 0x5003
+        assert not dut.o_debug_commit_valid.value
         await s.step()
     assert sum(a == 0x5003 for _, a, _ in s.effects) == 1
     assert all(a != 0x40000008 for _, a, _ in s.effects)

@@ -6808,6 +6808,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top_interrupts,"
             "cocotb_tests.integration.test_cpu_top,"
+            "cocotb_tests.integration.test_cpu_top_store_amo,"
             "cocotb_tests.integration.test_cpu_top_writethrough"
         ),
         hdl_toplevel_module="cpu_top",
@@ -6898,11 +6899,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_top_boundary": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top,"
+            "cocotb_tests.integration.test_cpu_top_store_amo,"
             "cocotb_tests.integration.test_cpu_top_strict_map"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Standalone CPU boot, cached/narrow traffic, fences, errors, and inactive coherence",
+        description="Standalone CPU boot, cached/narrow traffic, store-to-AMO handoff, "
+        "fences, SLVERR/DECERR faults and inactive coherence",
         verilator_extra_args=(
+            "--assert",
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
             "-GL1I_CACHE_BYTES=2048",
@@ -7091,8 +7095,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_cpu_uncached_adapter",
         hdl_toplevel_module="cpu_uncached_adapter",
         description=(
-            "Uncached CPU reads and stores: exact narrow byte lanes, two-store queue, "
-            "strict debug reads, write turnover, variable response latency, errors, and side-effect-free backpressure"
+            "Uncached CPU reads and stores, narrow byte lanes, strict debug reads, "
+            "full-queue turnover, precise and fatal errors, variable response latency "
+            "and side-effect-free backpressure"
         ),
     ),
     "line_port_axi_bridge": CocotbRunConfig(
