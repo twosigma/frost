@@ -53,10 +53,12 @@ package nic_pkg;
 
   // 802.3x flow control. PAUSE_CTRL bit 0 honours received PAUSE frames in the transmitter, bit 1
   // sends flow control frames from the RX FIFO occupancy. PAUSE_HIGH_WATER and PAUSE_LOW_WATER
-  // are occupancies in FIFO words (0 selects default relative to RX_FIFO_LIMIT: high-water at
-  // three quarters, low-water at one quarter); PAUSE_INTERVAL is the pause_time of flow control
-  // frames (reset 0xFFFF, a write of 0 reads back 1). All four are writable only while RX is
-  // disabled and idle, like RX_FIFO_LIMIT.
+  // are occupancies in FIFO words. A zero threshold uses RX_FIFO_LIMIT - floor(RX_FIFO_LIMIT / 4)
+  // for high and floor(RX_FIFO_LIMIT / 4) for low. High is capped at RX_FIFO_LIMIT - 4. If low
+  // is at or above the effective high, it becomes floor(high / 2). A limit of 8 with both
+  // thresholds zero gives effective high 4 and low 2. PAUSE_INTERVAL is the pause_time of flow
+  // control frames (reset 0xFFFF, a write of 0 reads back 1). All four are writable only while RX
+  // is disabled and idle, like RX_FIFO_LIMIT.
   localparam logic [11:0] PauseCtrlOffset = 12'h01C;
   localparam int unsigned PauseCtrlBitRx = 0;
   localparam int unsigned PauseCtrlBitTx = 1;

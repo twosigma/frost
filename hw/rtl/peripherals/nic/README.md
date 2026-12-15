@@ -637,6 +637,12 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   The DA is 01-80-C2-00-00-01 and the SA is that entire station address, even
   across a live update. At or below PAUSE_LOW_WATER, or on disable after a
   request, one release follows with its own station snapshot and pause_time 0.
+- *Thresholds.* A register value of zero selects RX_FIFO_LIMIT minus its
+  quarter rounded down for high-water and that quarter for low-water.
+  High-water is capped at RX_FIFO_LIMIT minus four words. A low-water
+  threshold at or above the effective high-water threshold becomes half
+  of that high-water threshold, rounded down. With a limit of 8 and both
+  registers at zero, the effective thresholds are 4 and 2.
 - *Refresh timing.* While demand remains high, staging the last beat of a
   request or refresh starts a timer for half its advertised interval. For
   N quanta the next request becomes due after 32N MAC byte times. It still

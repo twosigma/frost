@@ -19,16 +19,17 @@
  * the receive MAC's frame stream and the ingress FIFO.
  *
  * Pause frames. The RX MAC carries the wire observer's PAUSE header and destination
- * decision from frame commit through any storage stall. Hold a matching frame's
- * first beat until its second beat to preserve the FIFO handshake timing. A PAUSE is consumed
+ * decision from frame commit through any storage stall. A PAUSE has EtherType 0x8808,
+ * opcode 0x0001, and destination 01-80-C2-00-00-01 or the station address. Hold a
+ * matching frame's first beat until the second beat to preserve FIFO timing. A PAUSE is consumed
  * here and never reaches the FIFO. At its last beat o_pause_ev pulses, o_pause_tog toggles
  * and o_pause_interval reports its pause_time. The interval then holds until
  * the next completed pause frame, including while its successor's header arrives. Any other frame that
  * matched the destination is released to the FIFO unchanged, held beat first. Frames that do not
  * match pass straight through. The receive MAC publishes complete, CRC-checked frames only, each at
  * least 60 bytes long, so a held frame always has its second and third beats.
- * The wrapper supplies transmit-side events with nic_pause_rx_wire, allowing
- * event progress while this host-facing stream stalls.
+ * The wrapper leaves these three outputs open. It takes transmit-side events from
+ * nic_pause_rx_wire, which can detect frames while this host-facing stream stalls.
  *
  * Pause decision. o_want_pause rises when the FIFO's occupancy reaches i_high_water and falls when it
  * drops to i_low_water (hysteresis), and stays low while i_tx_en is clear. The transmit half turns

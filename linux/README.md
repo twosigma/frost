@@ -103,8 +103,9 @@ entering OpenSBI. A reset without a fresh preload returns to that shim,
 which prints `Reload BRAM and DDR` on the native UART and stops. This protects
 against reusing OpenSBI boot state in `.data`. Always reload both images
 together, including when using `opensbi_smoke`. For VCU118 flash boot the
-surviving BRAM ROM reloads the FSBL, which checks and reloads OpenSBI, the
-DTB and U-Boot. U-Boot then follows its configured boot command.
+surviving BRAM ROM reloads the FSBL. The FSBL reloads OpenSBI, the DTB and
+U-Boot, checking each payload's CRC after loading it into DDR. U-Boot
+then follows its configured boot command.
 Linux uses SBI SRST when it detects this firmware service. Only cold and
 warm reboot are supported; there is no shutdown device.
 Any supervisor-mode code can write SYSRESET directly: the platform has no
@@ -164,12 +165,14 @@ continue to receive direct APLIC lines. The CLINT registers are
 dword-aligned and support 64-bit access: an `ld` reads `mtime` atomically, with no rv32-style
 hi/lo/hi loop, and an 8-byte store to `mtimecmp` lands atomically.
 
-`timebase-frequency` equals the CPU clock: `mtime` counts every core cycle,
-with no divider. (Simulation builds can scale it with the `SIM_TIMER_SPEEDUP`
-parameter.) The packer writes the timebase and the UART's `clock-frequency`
-into the DTB from `FPGA_CPU_CLK_FREQ`. The loader supplies the selected board's
-default CPU clock, and `FROST_CPU_CLK_HZ` overrides it on X3 divided-clock
-builds.
+The free-running `mtime` counter advances by one per SoC `i_clk` tick at the
+default `SIM_TIMER_SPEEDUP=1`. Simulation builds can increase the increment
+with that parameter. In the supplied Linux configurations the CPU and SoC
+run at the same rate. The packer writes `timebase-frequency` and the UART's
+`clock-frequency` into the DTB from `FPGA_CPU_CLK_FREQ`. The loader supplies
+the selected board's default CPU clock, and `FROST_CPU_CLK_HZ` overrides it
+on X3 divided-clock builds. An integration with independent clocks must set
+`timebase-frequency` to the timer tick rate.
 Because OpenSBI leaves `menvcfg.STCE=1`, the kernel programs its timer
 directly through Sstc (`stimecmp`) instead of an SBI call.
 

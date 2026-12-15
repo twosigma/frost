@@ -511,17 +511,17 @@ module soc_top #(
   localparam int unsigned ClintMtimeHi = 32'h4001_BFFC;  // mtime[63:32]
 
   // DMA test engine @ 0x4002_0000, a 256-byte window of
-  // 32-bit registers (dma_test_engine.sv). It reaches the cache hierarchy's
-  // coherent DMA port through the line-port arbiter it shares with the NIC;
-  // its completion interrupt is APLIC source 3.
+  // 32-bit registers (dma_test_engine.sv). The engine and NICs reach the cache
+  // hierarchy's coherent DMA port through the AXI multiplexer, an optional
+  // clock crossing and the coherent bridge. The engine's completion
+  // interrupt is APLIC source 3.
   localparam int unsigned DmaEngineBase = 32'h4002_0000;
   // Both NICs build their RX ingress FIFO 8192 words deep (68 bits, about 16 BRAM36 each); the
   // RX_FIFO_LIMIT register picks the occupancy it reports full at.
   localparam int unsigned NicRxFifoDepth = 8192;
   // NIC @ 0x4003_0000, a 4 KiB window of 32-bit registers
   // (hw/rtl/peripherals/nic/nic_pkg.sv). It shares the coherent DMA port with
-  // the test engine through a line-port arbiter; its interrupt is APLIC
-  // source 4.
+  // the test engine. Its interrupt is APLIC source 4.
   localparam int unsigned NicBase = 32'h4003_0000;
   // Secondary 1G SGMII NIC @ 0x4002_2000 (when ENABLE_1G_ETH != 0), a 4 KiB
   // window of 32-bit registers sharing the coherent DMA port; its interrupt
@@ -1638,9 +1638,10 @@ AxilPorts
     // DMA: the NIC (port 0) and the DMA test engine (port 1) are AXI4 masters
     // on dma_interconnect, whose one master enters the hierarchy's coherent
     // DMA port through dma_bridge (hw/rtl/lib/axi/README.md). The bus is 256
-    // bits, one beat per line. The bridge's three-bit line ids are
-    // zero-extended at the ingress. The bridge uses the CPU clock
-    // when ASYNC_CPU_CLOCK is set. Paired resets cover both DMA domains.
+    // bits, one beat per line. The bridge uses four-bit line IDs, 0-7 for
+    // writes and 8-15 for reads. Request IDs are zero-extended to the ingress
+    // port width. The bridge uses the CPU clock when ASYNC_CPU_CLOCK is set.
+    // Paired resets cover both DMA domains.
     // The common-clock profile resets all four blocks with rst_core.
     // AliasPort carries the hart's Svpbmt NC and IO accesses to DDR; any
     // external DMA ports follow it, each behind an axi_register_slice.
