@@ -1,0 +1,30 @@
+[tasks]
+cover
+
+[options]
+mode cover
+depth 7
+
+[engines]
+smtbmc boolector
+
+[script]
+# Observe the original candidate without changing the twin comparison.
+read_slang --top pd_history_twin_side --single-unit -DSYNTHESIS -DPD_JAL_LEGACY_PROOF riscv_pkg.sv predictor_twin_fold_pkg.sv pd_history_twin_pkg.sv rvc_decompressor.sv pd_target_high_precompute.sv pd_redirect_next.sv pd_stage.sv tage_history.sv sdp_dist_ram.sv pd_history_twin_side.sv
+hierarchy -top pd_history_twin_side
+script free_undefined.ys
+prep -top pd_history_twin_side -flatten
+select -assert-count 2 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/if_stage/c_extension/rvc_decompressor.sv
+../hw/rtl/cpu_and_mem/cpu/pd_stage/pd_target_high_precompute.sv
+../hw/rtl/cpu_and_mem/cpu/pd_stage/pd_redirect_next.sv
+../hw/rtl/cpu_and_mem/cpu/pd_stage/pd_stage.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/branch_recovery/tage_history.sv
+predictor_twin_ram/sdp_dist_ram.sv
+predictor_twin_fold_pkg.sv
+pd_history_twin_pkg.sv
+pd_history_twin_side.sv
+free_undefined.ys

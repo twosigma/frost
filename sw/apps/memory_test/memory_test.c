@@ -234,9 +234,15 @@ static void test_malloc_coalescing(void)
     /* Refill the merged region exactly: three payloads and two reclaimed
      * metadata slots, or 80 bytes on LP64. */
     size_t granule = 2 * sizeof(void *);
-    void *combined = malloc(3u * (granule + 16u) - granule);
+    size_t size = 3u * (granule + 16u) - granule;
+    void *combined = malloc(size);
     check("both neighbors combined", combined == left);
-    check("neighbor remains intact", ((unsigned char *) canary)[0] == 0x5A);
+    if (combined != NULL)
+        memset(combined, 0xA5, size);
+    int intact = 1;
+    for (size_t i = 0; i < 16; i++)
+        intact &= ((unsigned char *) canary)[i] == 0x5A;
+    check("neighbor remains intact", intact);
 
     free(combined);
     free(canary);
@@ -307,6 +313,14 @@ static void test_malloc_reuse(void)
     }
 }
 
+static int pattern_intact(const unsigned char *block, size_t size)
+{
+    for (size_t i = 0; i < size; i++)
+        if (block[i] != (unsigned char) i)
+            return 0;
+    return 1;
+}
+
 static void test_calloc_realloc(void)
 {
     uart_printf("\n=== calloc/realloc ===\n");
@@ -334,7 +348,9 @@ static void test_calloc_realloc(void)
         free(zeroed);
         return;
     }
-    check("realloc grow preserves data", grown[0] == 0 && grown[31] == 31);
+    check("realloc grow preserves data", pattern_intact(grown, 32));
+    for (int i = 32; i < 80; i++)
+        grown[i] = (unsigned char) i;
 
     void *failed = realloc(grown, SIZE_MAX);
     check("realloc overflow rejected", failed == NULL);
@@ -342,7 +358,7 @@ static void test_calloc_realloc(void)
         free(failed);
         return;
     }
-    check("failed realloc preserves original", grown[1] == 1 && grown[31] == 31);
+    check("failed realloc preserves original", pattern_intact(grown, 80));
     free(grown);
 }
 
@@ -378,8 +394,7 @@ static void test_realloc_exact_fit(void)
     /* Twice the old payload (4096) fits nowhere; 2064 fits the hole exactly. */
     unsigned char *grown = realloc(block, 2064);
     check("realloc falls back to the exact size", grown == hole);
-    check("exact-size realloc preserves data",
-          grown != NULL && grown[0] == 0 && grown[1] == 1 && grown[2047] == 0xFF);
+    check("exact-size realloc preserves data", grown != NULL && pattern_intact(grown, 2048));
 }
 
 int main(void)

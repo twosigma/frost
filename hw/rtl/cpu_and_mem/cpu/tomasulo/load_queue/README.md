@@ -5,10 +5,9 @@ result leaves for the CDB. It has eight entries (`riscv_pkg::LqDepth`) and two
 allocation ports, one per dispatch slot. For each load it decides when the
 load may read memory and where the data comes from: an older store still in
 the store queue (SQ), a configurable L0 cache that answers in the same cycle, or
-one of three memory classes behind the data-memory router (uncached Normal
-memory, Device registers, and the cached hierarchy). Ordinary loads issue out of
-order; device loads, LRs and AMOs wait for the head of the reorder buffer
-(ROB). The LQ also holds the LR reservation, runs each AMO's
+the data-memory router (uncached Normal memory, NC memory, devices and
+the cached hierarchy). Ordinary loads issue out of order. NC and IO loads,
+device loads, LRs and AMOs wait for the head of the reorder buffer (ROB). The LQ also holds the LR reservation, runs each AMO's
 read-modify-write, and reports loads to the DMA coherence logic.
 
 An entry's life: allocate at dispatch, receive its address, check the SQ,
@@ -38,6 +37,7 @@ extracts and sign-extends bytes, halfwords and words from a 64-bit beat.
 | `PREISSUE_READY_ONEHOT` | 0; 1 in the core | The producer supplies at most one ready winner per candidate, allowing direct reduction of the matching row |
 | `MEM_RESPONSE_ERRORS` | 0; 1 in the SoC | Capture memory read and AMO-write bus errors into `cdb_stage` so the ROB raises an access fault |
 | `CACHE_UNCACHED_DATA` | 1; 0 in the SoC | Allow L0 caching of uncached local-BRAM reads; with 0, uncached AXI reads bypass the L0 |
+| `CACHED_TIER_EN` | 1 | With the tier absent, reject reads to the cached region and its Svpbmt alias before forwarding or launch |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, 1 GiB | Cached (DDR) region |
 | `REGISTERED_SECTOR_MATCH` | 0; 1 in the core | Register each entry's same-sector matches against coherent L1D holders and store pushes (described below) |
 | `STORE_STRB_PMA_CHECKED` | 0; 1 in `tomasulo_wrapper` | Producer qualifies `i_cache_store_strb` with the store address's PMA |
@@ -103,9 +103,8 @@ MEM_RS (or the data MMU, under address translation) sends each load's address
 with its ROB tag (`i_addr_update`), and a CAM on the entries' ROB tags finds
 the entry. The look-ahead arrives exactly one cycle earlier, so the LQ
 registers the match and selects the load in the cycle its address arrives.
-The scalar mode compares `i_pre_issue_rob_tag`; the candidate mode compares
-every candidate and registers the match of the one `i_pre_issue_sel` names,
-which arrives early in the cycle. In the core
+The scalar mode compares `i_pre_issue_rob_tag`. Candidate mode uses the
+early `i_pre_issue_sel` to choose a candidate's match. In the core
 (`PREISSUE_READY_PICK=1`) the LQ compares its tags against every MEM_RS entry
 tag, and each candidate's ready vector picks the compare result of that
 candidate's winner (entry 0 when nothing is ready). Under translation it
@@ -114,11 +113,10 @@ its lookup settles. The registered match takes effect only when the load's
 address-update packet arrives.
 
 With `PREISSUE_READY_ONEHOT=1`, the producer (`MEM_RS` with
-`ONEHOT_INDEX_ISSUE=1`) has already selected each candidate's winner as a
-one-hot vector. The LQ reduces the matching row directly and checks the
-one-hot contract in simulation. The default uses a priority selector for an
-arbitrary ready vector. Both forms retain entry-zero fallback when the vector
-is empty.
+`ONEHOT_INDEX_ISSUE=1`) exports each candidate's ready vector as one-hot or
+empty. The LQ reduces the matching row directly and checks the contract in
+simulation. The default uses a priority selector for an arbitrary ready
+vector. Both forms retain entry-zero fallback when the vector is empty.
 
 [`lq_issue_selector.sv`](lq_issue_selector.sv) orders entries by registered
 ROB-head-relative age (`lq_entry_age_q[i] = lq_rob_tag[i] - i_rob_head_tag`,
@@ -153,8 +151,8 @@ is combinational. The coherent memory identity uses the merged age-order mask
 when an address update is valid and the stored mask otherwise. Eligible
 ROB-head entries precede the age-order scan. The coherent scan index and ROB
 tag decode from the selected age-order mask. Head matches use the head
-selector's index and tag. The pre-issue selector registers a one-hot mask
-alongside the candidate matches. Staging capture uses candidate presence
+selector's index and tag. The pre-issue selector registers a binary index
+with the candidate tag matches. Staging capture uses candidate presence
 independently of age ordering. A helper prepares capture and clear outcomes
 for launch hold, an unheld miss and an unheld hit. These outcomes include the
 staged head match, SQ drain and forwarding permissions, memory-busy and
@@ -332,8 +330,11 @@ A dropped read's slot is drop-marked (`cs_drop`) and its response is drained:
 it never writes the LQ data, enters the CDB stage (so it wakes no
 dependent) or fills the L0. A response that arrives in the verdict cycle
 itself is drained the same way, and the load, no longer issued, is staged
-again. If an older load takes the stage on the launch edge, the read is
-dropped on that edge and the load stays unissued.
+again. If every probe-launched read returns in the verdict cycle, a load that
+still needs the cached read is staged again on every retry and never completes.
+The integrated L1D answers at least two cycles after launch, so its responses
+arrive after the verdict. If an older load takes the stage on the launch edge,
+the read is dropped on that edge and the load stays unissued.
 
 The verdict covers older stores the read might miss. The SQ and optional
 write buffer both capture on the probe edge. A store remains in the SQ
@@ -375,7 +376,8 @@ record an observation for DMA coherence, which can make the load replay.
 | Tier | Addresses | Response | In flight |
 |------|-----------|----------|-----------|
 | Normal outside the DDR cache | Configured PMA region (FROST low BRAM) | Optional L0 hit, otherwise variable AXI R latency | One external read until response consumed |
-| Device | Configured PMA device regions | Variable AXI R latency after head/shield admission | One, and it blocks every other handoff |
+| NC memory | Svpbmt NC over low BRAM or the DDR alias | Uncached AXI R response after ROB-head issue, replayable on interruption | One external read until response consumed |
+| Device | Configured PMA device regions and Svpbmt IO loads over low BRAM or the DDR alias | Variable AXI R latency after head/shield admission | One, and it blocks every other handoff |
 | Cached (DDR) | `CACHED_BASE`, `CACHED_SIZE_BYTES` | Variable: an L1D hit after a few cycles, a miss after a fill round trip | Up to eight (`riscv_pkg::CachedLoadSlots`), answered in any order |
 
 Every response uses an aligned 64-bit container. Optional Normal read-cache
@@ -383,11 +385,14 @@ fills return a full dword; strict uncached and Device responses guarantee
 only their requested bytes (see the
 [memory map](../../../../README.md#memory-map) and the
 [data-tier bus contract](../../../../README.md#data-tier-bus-contract)).
-Uncached Normal and device loads share one in-flight tracker (`mem_outstanding` and
+Uncached Normal, NC and device loads share one in-flight tracker (`mem_outstanding` and
 the `fast_*` registers); each cached load holds a `cs_*` slot whose id travels
 with the request (`o_mem_read_id`) and the response (`i_mem_read_is_cached`,
 `i_mem_read_id`). The coherent L1D also receives the request kind, size and
-ROB tag; the kind distinguishes ordinary loads, LRs and AMOs. A launch
+ROB tag. The kind distinguishes ordinary loads, LRs and AMOs. The fourth
+encoding, `LqReadDevice`, tells the router to protect a PBMT=IO load. The
+walker redirects IO over DDR to its uncached alias or faults. A simulation
+check in `cpu_ooo` rejects this kind on a valid L1D read. A launch
 copies the load's attributes into its tracker or slot, so the response
 path does not read the entry's fields. While every slot is busy, or for a
 cycle after the router held a cached response behind a fast one
@@ -414,9 +419,23 @@ response mux, so a cached response in the flush cycle cannot hide it.
 ## Device loads
 
 Device reads can have side effects (clear-on-read registers, FIFO pops), so a
-device load (classified by the configured PMA) runs exactly once and
-never speculatively: it leaves the LQ only at the ROB head.
-It may probe the SQ and hand off to the
+device load runs exactly once and leaves the LQ only at the ROB head.
+This rule applies to physical devices and to Svpbmt IO pages over RAM.
+The DMMU marks both NC and IO as MMIO for head-only issue, cache bypass
+and store-forwarding exclusion. It also sends the winning leaf's IO bit
+alongside the address. The LQ captures it per entry and forwards it with
+the same address update or stored entry into `sq_check_pbmt_io_q`. This
+bit only selects the read kind, leaving the cache hit path unchanged.
+
+The router recognizes physical devices by address and PBMT=IO by
+`LqReadDevice`. It holds the kind with the address even if the live port
+changes. Only physical device addresses generate peripheral read strobes.
+NC memory reads use the ordinary load kind. They can be accepted live
+without waiting for unrelated committed stores and can replay after an
+interrupt or debug halt. Cached and ordinary low-BRAM loads also retain
+their live path.
+
+A device load may probe the SQ and hand off to the
 [data-memory router](../../cpu_ooo/memory_if/data_mem_request_router.sv)
 while older committed stores still drain, since neither step touches the
 device. A device-quadrant load outside the MMIO, APLIC, and IMSIC windows reads
@@ -434,9 +453,10 @@ it sees an empty queue after a store has committed.
 
 The router's pending bit (`i_mem_request_pending` here) is part of the
 wrapper's `i_mem_bus_busy` and stays high through the accept cycle, so no
-second handoff can overwrite the parked request. A device load that faults
-(see [Completion](#completion)) completes inside the LQ with its exception and
-no handoff; the trap unit still waits for the drain before taking the trap.
+second handoff can overwrite the parked request. A device load with an
+address fault (see [Completion](#completion)) completes inside the LQ with
+its exception and no handoff. A bus error on an accepted read still raises
+a precise access fault.
 
 In practice only an interrupt (or a debug halt request) can flush a parked
 device load: xRET, FENCE-class and commit-time recovery cannot pass an
@@ -550,8 +570,10 @@ launch. The launch cycle reads and compares the store's tag and registers a
 verdict: update (a full dword, or a partial store that hits), clear (a
 same-cycle AMO invalidation of the entry, or a fill of the store's own dword,
 leaves its state unknown) or nothing (the entry holds another dword or none).
-It is formed both with and without the cycle's fill, and the fill kill
-selects between the two at its last gate. The next cycle applies the verdict
+The L0 computes the verdicts with and without a fill in parallel. The load
+queue's fill permission and invalidation checks select between them at the
+last gate, keeping the response owner's validity out of the store hit
+comparison. The next cycle applies the verdict
 through the store port, so every store term at an L0 LUTRAM write port or
 valid bit comes from a register, and the store's tag hit no longer selects the
 write address of every LUTRAM bank. A lookup of the store's dword misses in
@@ -797,6 +819,11 @@ response decision, then selects a response at the final mux unless a queued
 completion has priority. This preserves the same capture edge and result.
 
 The completion-valid output is the stage-valid bit gated by `!i_flush_en`.
+Outside a partial flush, an available stage sets valid for either a queued
+result or a bypass.
+Only the payload and entry release need the winner. This keeps the late
+L0 hit out of the priority chain for the valid bit. A stalled stage
+holds its result unless a flush discards it.
 Partial-flush tag comparisons determine whether the staged result is discarded.
 The wrapper's CDB arbiter suppresses full-flush broadcasts.
 
@@ -871,9 +898,18 @@ test the L0 alone, including a tag-blind `cbo.zero` block clear against every
 word's concurrent lookup and fill. The eight-word case covers an L0 whose
 entire capacity is one zero block, and
 `lq_stale_slot_probe` is a full-core program that drives two partial flushes
-and ROB-tag reuse against slow, reordered DDR responses. The wrapper and
-router suites (`tomasulo_coherence`, `data_mem_request_router` and others)
-check the connected handshakes, and simulation assertions check cached-slot
+and ROB-tag reuse against slow, reordered DDR responses.
+
+The `coherent_cpu_faults` interrupt sweeps count AXI read handshakes while
+moving an interrupt one cycle at a time across scalar IO and NC loads.
+They check that IO reads occur once and NC memory reads replay when
+interrupted before retirement. The queue's formal handoff check restricts
+MMIO to the ROB head on both ordinary and probe launches. ABC BMC3 checks
+12 frames with CaDiCaL for the standard and probe configurations and
+Glucose for the two core partitions.
+
+`tomasulo_coherence`, `data_mem_request_router` and the other wrapper and
+router tests check connected handshakes. Simulation assertions check cached-slot
 identity, AMO write stability, the device-read shield, registered ROB-head-relative
 age order and oldest-eligible Phase A/B selection (with no entry eligible in
 its first valid cycle), and that every launched

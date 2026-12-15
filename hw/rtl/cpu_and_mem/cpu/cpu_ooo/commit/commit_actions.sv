@@ -168,16 +168,16 @@ module commit_actions #(
     if (i_rst) reset_seen_q <= 1'b1;
     if (reset_seen_q && !i_rst && csr_wb_pending) begin
       assert (!rob_commit.valid && !rob_commit_2.valid)
-      else $error("CSR delayed writeback overlapped a commit write port");
+      else $error("CSR delayed writeback overlapped a valid ROB commit");
     end
     if (reset_seen_q && !i_rst && i_aux_wb_valid) begin
       p_aux_wb_alone : assert (!csr_wb_pending && !rob_commit_valid && !rob_commit_2.valid);
     end
-    // Retirement without a registered commit raises a full flush, masking the
-    // commit bus when i_retired_without_commit arrives.
+    // The full flush for a retirement without a registered commit masks the
+    // slot-1 ROB commit-valid signal when i_retired_without_commit arrives.
     if (reset_seen_q && !i_rst && i_retired_without_commit) begin
       assert (!rob_commit_valid)
-      else $error("a retirement without commit overlapped a registered commit");
+      else $error("a retirement without commit overlapped a valid slot-1 ROB commit");
     end
   end
 `endif

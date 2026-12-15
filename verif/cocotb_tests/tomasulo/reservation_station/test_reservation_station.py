@@ -28,7 +28,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from config import MASK_XLEN
 
-from .rs_interface import RSInterface, MASK_TAG
+from .rs_interface import RSInterface, MASK_TAG, unpack_rs_issue
 from .rs_model import RSModel
 
 RS_DEPTH = 8  # Default parameter
@@ -2482,3 +2482,61 @@ async def test_capacity_with_second_port_and_dual_issue(dut: Any) -> None:
     dut.i_flush_all.value = 1
     await dut_if.step()
     capacity(0)
+
+
+@cocotb.test()
+@cocotb.parametrize(recycle=[False, True])
+async def test_low_entry_reuse_under_dual_issue(dut: Any, recycle: bool) -> None:
+    """Refill low rows from one ROB of tags or recycle them independently of retirement."""
+    rs, _ = await setup_test(dut)
+    live: set[int] = set()
+
+    def packet(tag: int) -> dict[str, int]:
+        assert tag not in live
+        live.add(tag)
+        return dict(
+            rob_tag=tag,
+            op=OP_ADD,
+            src1_ready=True,
+            src2_ready=True,
+            src3_ready=True,
+            src1_value=tag + 1,
+            src2_value=1,
+        )
+
+    for tag in range(RS_DEPTH):
+        rs.drive_dispatch(**packet(tag))
+        await rs.step()
+    rs.clear_dispatch()
+    assert rs.full
+    rs.set_fu_ready()
+    dut.i_fu_ready_2.value = 1
+    # Two clocks open four low holes. Each subsequent pair consumes
+    # two more tags until the ROB fills or the synthetic stream stops.
+    free_tags = MASK_TAG + 1 - RS_DEPTH
+    stop = 2048 if recycle else 2 + free_tags // 2
+    waited = -1
+    for cycle in range(stop + 10):
+        if 2 <= cycle < stop:
+            assert not rs.full_for_2
+            tag = RS_DEPTH + (2 * (cycle - 2)) % free_tags
+            rs.drive_dispatch(**packet(tag))
+            rs.drive_dispatch_2(intent_1=True, **packet(tag + 1))
+        else:
+            rs.clear_dispatch()
+            rs.clear_dispatch_2()
+        await Timer(1, unit="ns")
+        for op in (rs.read_issue(), unpack_rs_issue(int(dut.o_issue_2.value))):
+            assert bool(op["valid"]) == (1 <= cycle <= stop + 2)
+            if op["valid"]:
+                tag = int(op["rob_tag"])
+                assert op["src1_value"] == tag + 1
+                live.remove(tag)
+                if tag == RS_DEPTH - 1:
+                    waited = cycle
+        await rs.step()
+    assert not live and rs.empty
+    dut._log.info("recycle=%s entry 7 delivered at clock %d", recycle, waited)
+    # Delivery follows selection by one stage. With no tag reuse the
+    # other 31 instructions can win at most 15 complete issue pairs.
+    assert waited == (stop + 2 if recycle else MASK_TAG // 2 + 1)
