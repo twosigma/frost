@@ -303,6 +303,18 @@ PLATFORM_EXTERNAL_DDR_ARGS = (
     "-GL2_CACHE_BYTES=16384",
 )
 
+# DDR-only VM signature tests use the non-H X3 profile and full address space.
+X3_VM_ARGS = (
+    "-GVECTOR=1",
+    "-GVLEN=256",
+    "-GVECTOR_ADVERTISE=1",
+    "-GMISALIGNED_HW=1",
+    "-GENABLE_CACHED_TIER=1",
+    "-DFROST_DDR_CAPACITY_LOG2_BYTES=30",
+    "-GDDR_MODEL_BYTES=1073741824",
+    "-DFROST_WIDE_DDR_TEST",
+)
+
 # Single source of truth for every runnable test, keyed by test name.
 TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     **{
@@ -1608,6 +1620,38 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GENABLE_CACHED_TIER=1",
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "2000000"),),
+    ),
+    "rv64ssvnapot_ddr": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="riscv_tests",
+        nic_mac_clocks=False,
+        include_in_pytest=False,
+        description="X3 DDR p: pinned Svnapot store, wrong-frame guard and invalid N fault",
+        verilator_extra_args=X3_VM_ARGS,
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("ENV", "p"),
+            ("TEST_SRC", "riscv-tests/isa/rv64ssvnapot/napot.S"),
+            ("FROST_VM_SIGNATURE", "napot"),
+        ),
+    ),
+    "vm_retry_test": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_real_program",
+        hdl_toplevel_module="frost",
+        app_name="vm_retry_test",
+        nic_mac_clocks=False,
+        include_in_pytest=False,
+        description=(
+            "X3 DDR: Svade repair, coherent walks, scoped Svinval, Svvptc retry, "
+            "Svpbmt aliases, Ssnpm and masked Supm vector restart"
+        ),
+        verilator_extra_args=X3_VM_ARGS,
+        extra_env=(
+            ("FROST_COCOTB_MEM_CONFIG", "ddr"),
+            ("FROST_VM_SIGNATURE", "retry"),
+            ("COCOTB_MAX_CYCLES", "500000"),
+        ),
     ),
     "sstvala_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",

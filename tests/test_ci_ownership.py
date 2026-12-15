@@ -39,6 +39,10 @@ LOCAL = {
     "Directed X3 cached-memory profile checks with coherent DMA": [
         "rva23_cached_memory"
     ],
+    "Directed X3 DDR translation, retry and pointer masking": [
+        "rv64ssvnapot_ddr",
+        "vm_retry_test",
+    ],
     "Long board-scale benchmarks and stress sweeps": """
         amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
         copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs

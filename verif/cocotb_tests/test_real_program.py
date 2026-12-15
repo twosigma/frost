@@ -6285,6 +6285,14 @@ async def run_until_complete(
             )
         uart_output = uart_monitor.get_output()
         cocotb.log.error(f"UART output:\n{uart_output}")
+        if app_name == "vm_retry_test":
+            context = read_low_bram_words(dut, 0x1F000, 14)
+            cocotb.log.error(
+                "VM cursor, actual/expected PC, cause and tval: %s",
+                " ".join(
+                    hex(context[i] | context[i + 1] << 32) for i in range(0, 14, 2)
+                ),
+            )
         case_note = _format_vec_mem_active_case(dut, app_name, uart_output)
         if case_note is not None:
             cocotb.log.error(case_note)
@@ -6754,6 +6762,13 @@ async def test_real_program(dut: Any) -> None:
                 await dma_order
             if nic_peer is not None:
                 nic_peer.verify()
+            if vm_program := os.environ.get("FROST_VM_SIGNATURE"):
+                from cocotb_tests import vm_signature
+
+                count = 2 * sum(map(len, vm_signature.expected(vm_program).values()))
+                words = read_low_bram_words(dut, vm_signature.BASE, count)
+                for summary in vm_signature.check(vm_program, words):
+                    print(summary, flush=True)
             if arch_signature is not None:
                 address, length = (
                     int(field, 16) for field in arch_signature.split(":")

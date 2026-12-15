@@ -176,6 +176,24 @@ Run each program with `./scripts/frost.py cocotb <name>`; select DDR with
 Ssu64xl and Sscounterenw. The translation cases cover Ssccptr, Svade,
 Sstvala and Svinval ordering, using cached DDR page tables in both tiers.
 
+Two additional CLI tests use the X3 profile and a 1 GiB DDR model.
+Both select DDR automatically. Run them separately with
+`./scripts/frost.py cocotb vm_retry_test` and
+`./scripts/frost.py cocotb rv64ssvnapot_ddr`. A UART completion marker
+triggers an independent [low RAM signature check](../verif/cocotb_tests/vm_signature.py).
+The `vm_signature_tests` section of the target selection lists the bodies.
+These tests are separate from the measured CI matrix above.
+
+* `vm_retry_test` is a FROST companion. It checks Svade repair and retry,
+  coherent walks at all levels, all four Svinval scopes, bounded Svvptc
+  publication without invalidation, Svpbmt aliases and Ssnpm privilege changes.
+  Supm coverage uses actual U-mode PMLEN 16 strided and indexed vector
+  loads and stores. The masked element stays unmapped and the completed
+  prefix changes before restart at element 2. This covers the bare-metal
+  access behavior only. Linux ABI checks remain separate.
+* `rv64ssvnapot_ddr` uses the [riscv-tests adapter](#test_riscv_testspy).
+  Initialize the pinned riscv-tests submodule and its nested environment first.
+
 The [non-H RVA23 target check](../verif/README.md#non-h-rva23-target) compares
 the extension inventory, build defaults, device tree and verification
 configurations. Its known coverage gaps remain explicit even when the
@@ -2152,7 +2170,19 @@ repaired copy, so the committed references come from it too.
 Runs the self-checking riscv-tests ISA suites and benchmarks, which print
 `<<PASS>>` or `<<FAIL>>` over the UART. `--list` prints the suites and
 benchmarks, `--all` runs every ISA suite, and `--all-benchmarks` every
-benchmark.
+benchmark. `--list` and `--all` follow the selected tier and environment.
+
+DDR p also selects `rv64ssvnapot/napot` outside the shared CI suite lists.
+Use `--test rv64ssvnapot/napot --mem-config ddr --env p` or
+`--suites rv64ssvnapot --mem-config ddr --env p`. The
+[adapter](../sw/apps/riscv_tests/napot_ddr.S) includes the pinned source,
+rejects its optional store-fault exit, requires 42 at offset `0x1010`
+and zero at `0x8010`, then tries a reserved N encoding. Only that last
+store may fault. Its cause, PC, VA and unchanged data are checked.
+The adapter also requires fresh passing cocotb XML and the completed
+guest's UART verdict. When it runs alongside a CI suite, `--outcomes`
+records the shared CI selections and the adapter reports its signature
+separately.
 
 The ISA runner captures TESTNUM at the final pass ECALL and checks the
 number on the terminal line of the guest UART. Each floating-point test

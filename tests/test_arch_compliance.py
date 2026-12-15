@@ -57,6 +57,9 @@ one. These FROST companions do not contribute to ACT signature counts.
 The opt-in X3 DDR privilege companion uses the rva23_priv_test cocotb
 entry point documented in sw/apps/rva23_priv_test/README.md. Its Fast
 Python checks live here, outside ACT discovery and reference selection.
+
+The independent VM signature tests below check the profile selection and
+the low RAM oracle for separate DDR programs. They add no ACT references.
 """
 
 import argparse
@@ -1349,6 +1352,143 @@ def test_privilege_state_signature(monkeypatch: pytest.MonkeyPatch) -> None:
         corrupted[index : index + 2] = [wrong & 0xFFFF_FFFF, wrong >> 32]
         with pytest.raises(AssertionError, match=re.escape(f"{name} {body} {field}")):
             priv_state.check_signature(corrupted)
+
+
+def test_vm_signature_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind both DDR entries and their nonempty cases to the X3 target."""
+    import importlib
+    from collections import Counter
+
+    from test_run_cocotb import TEST_REGISTRY
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    target = importlib.import_module("rva23")
+    oracle = importlib.import_module("cocotb_tests.vm_signature")
+    manifest = target.load_json(REPO_ROOT / target.MANIFEST)
+    selection = target.load_json(REPO_ROOT / target.TEST_CONFIG)["vm_signature_tests"]
+    assert selection["tier"] == "ddr"
+    assert oracle.__file__ is not None
+    assert REPO_ROOT / selection["oracle"] == Path(oracle.__file__)
+    inventory = {item["name"]: item for item in manifest["extensions"]}
+    programs = selection["programs"]
+    assert [item["test"] for item in programs] == ["rv64ssvnapot_ddr", "vm_retry_test"]
+    counts: Counter[str] = Counter()
+    for item in programs:
+        config = TEST_REGISTRY[item["test"]]
+        env = dict(config.extra_env)
+        assert config.hdl_toplevel_module == "frost"
+        assert config.python_test_module == "cocotb_tests.test_real_program"
+        assert config.verilator_extra_args == (
+            *target.simulator_args(manifest),
+            "--assert",
+        )
+        assert env["FROST_COCOTB_MEM_CONFIG"] == selection["tier"]
+        assert env["FROST_VM_SIGNATURE"] == item["signature"]
+        assert (REPO_ROOT / item["source"]).parent == REPO_ROOT / "sw/apps" / str(
+            config.app_name
+        )
+        cases = oracle.expected(item["signature"])
+        assert all(cases.values())
+        bodies = Counter(
+            name.split()[0] for name in cases if not name.startswith("Profile ")
+        )
+        assert dict(bodies) == item["bodies"]
+        counts.update(bodies)
+        for extension in bodies:
+            assert inventory[extension]["status"] == "implemented"
+            existing = inventory[extension]["tests"]["existing"]
+            assert item["source"] in existing and selection["oracle"] in existing
+    assert dict(counts) == {
+        "Svnapot": 2,
+        "Svade": 10,
+        "Ssccptr": 3,
+        "Svinval": 8,
+        "Svvptc": 3,
+        "Svpbmt": 6,
+        "Ssnpm": 3,
+        "Supm": 4,
+    }
+
+
+def test_vm_companion_bodies(tmp_path: Path) -> None:
+    """Count lower-mode launches and check the actual fence and mask encodings."""
+    import shutil
+
+    if not shutil.which("riscv64-linux-as"):
+        pytest.skip("requires the image's RISC-V toolchain")
+    app = tmp_path / "apps/vm_retry_test"
+    app.mkdir(parents=True)
+    for name in ("Makefile", "main.S"):
+        shutil.copyfile(REPO_ROOT / "sw/apps/vm_retry_test" / name, app / name)
+    shutil.copytree(REPO_ROOT / "sw/common", tmp_path / "common")
+    subprocess.run(["make", "MEM_CONFIG=ddr", "sw.S"], cwd=app, check=True)
+    code = (app / "sw.S").read_text()
+    # Each mret in these straight-line regions starts one S or U body.
+    # The shared trap return and the MPRV accesses lie outside this count.
+    starts = {
+        "svade": 20,
+        "ssccptr": 3,
+        "svinval": 8,
+        "svvptc": 6,
+        "svpbmt": 19,
+        "ssnpm": 21,
+        "supm": 8,
+    }
+    sections = {}
+    for name, end in zip(starts, [*list(starts)[1:], "set_pmm"], strict=True):
+        part = code.split(f"<{name}>:")[1].split(f"<{end}>:")[0]
+        assert part.count("\tmret") == starts[name], name
+        sections[name] = part
+    # No translation fence or satp change may accidentally publish V inside
+    # the measured interval. Initial invalidations precede the first sample.
+    samples = sections["svvptc"].split("mcycle")
+    assert len(samples) == 7
+    for window in samples[1::2]:
+        assert "\tsd\t" in window and "\tmret" in window
+        assert not re.search(r"sfence|sinval|satp", window)
+    retry = code.split("<retry>:")[1].split("<trap>:")[0]
+    assert "\tmret" in retry and not re.search(r"sfence|sinval|satp", retry)
+    instructions = re.findall(r"^\s*[0-9a-f]+:\s+([0-9a-f]{8})\s", code, re.M)
+    invalidations = [
+        instructions[i + 1 : i + 3]
+        for i, bits in enumerate(instructions)
+        if bits == "18000073"
+    ]
+    assert invalidations == [
+        [word, "18100073"] for word in ("16000073", "16a00073", "160c0073", "16ac0073")
+    ]
+    assert re.findall(r"\t(v\S+)\t[^\n]*v0\.t", code) == [
+        "vlse64.v",
+        "vsse64.v",
+        "vloxei64.v",
+        "vsoxei64.v",
+    ]
+
+
+@pytest.mark.parametrize("program", ["retry", "napot"])
+def test_vm_signature_controls(monkeypatch: pytest.MonkeyPatch, program: str) -> None:
+    """A missing body, a corrupted field or an out-of-bound retry must fail."""
+    import importlib
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    oracle = importlib.import_module("cocotb_tests.vm_signature")
+    cases = oracle.expected(program)
+    words: list[int] = []
+    bad = []
+    for name, fields in cases.items():
+        for label, value in fields:
+            good = value.start if isinstance(value, range) else value
+            wrong = value.stop if isinstance(value, range) else good ^ 1
+            bad.append((len(words), wrong, name, label))
+            words.extend((good & 0xFFFFFFFF, good >> 32))
+    assert len(oracle.check(program, words)) == len(cases) > 0
+    with pytest.raises(AssertionError, match="words"):
+        oracle.check(program, words[2:])
+    for index, wrong, name, label in bad:
+        corrupt = words.copy()
+        corrupt[index : index + 2] = [wrong & 0xFFFFFFFF, wrong >> 32]
+        with pytest.raises(AssertionError, match=re.escape(f"{name} {label}")):
+            oracle.check(program, corrupt)
 
 
 def _zvk_inventory() -> set[str]:
