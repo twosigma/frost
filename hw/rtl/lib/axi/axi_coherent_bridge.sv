@@ -840,9 +840,7 @@ module axi_coherent_bridge #(
   end
 
   // The ignored AXI attributes.
-  /* verilator lint_off UNUSEDSIGNAL */
   logic attrs_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign attrs_unused = ^{
     i_axi_awlock,
     i_axi_awcache,
