@@ -52,6 +52,7 @@
     "axi_coherent_bridge_64": 17,
     "axi_mux": 20,
     "axi_register_slice": 14,
+    "axil_checker": 40,
     "axil_reg_bridge": 18,
     "axil_register_slice": 14,
     "backing_btb": 19,
@@ -693,7 +694,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9681,
+    "Unit Tests A": 9712,
 
     "Unit Tests B": 9810,
 
@@ -972,6 +973,10 @@
       "source": "assumed"
     },
     "axi_register_slice": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axil_checker": {
       "bytes": 1500000000,
       "source": "assumed"
     },

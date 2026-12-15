@@ -56,6 +56,27 @@ and a successful readback after reset.
 stores across the CLINT and native aliases, tick and compare timing, and
 narrow stores to the local, memory-error, DMA and NIC registers.
 
+The standalone `axil_checker` bench drives the AXI4-Lite checker directly.
+Its five legal traces cover independent AW and W acceptance, B and R
+backpressure after accepted requests, a stalled AR, and reset while all five
+channels are held. Unit Tests A runs all five traces. The matched assertion
+probes drop VALID while stalled or flip one payload field on the accepting
+edge. The wrapper requires the exact channel diagnostic from `axil_checker.sv`
+after the selected pin change. Run the legal traces and the assertion probes
+locally with these selections.
+
+```bash
+./scripts/frost.py cocotb axil_checker
+./scripts/frost.py run pytest tests/test_frost_signal_visibility.py -k axil_checker -v
+```
+
+Select a single probe with a node ID such as
+`tests/test_frost_signal_visibility.py::test_axil_checker_rejects_held_change[aw.addr]`.
+The wrapper sets `FROST_AXIL_CHECKER_VIOLATION` to that `channel.field` and
+runs the `axil_checker_violation` registry entry in a fresh simulation. The
+required `negative` CI job runs all 14 probes. Fast Python checks the wrapper's
+diagnostic matching.
+
 `trap_unit` checks steady MTIP under alternating MEIP and delegated
 STI, SSI and LCOFI under alternating SEIP. The withdrawal cases check
 that commit stays closed and that a head exception or xRET cannot pass
@@ -4534,7 +4555,8 @@ one running and one waiting main run. `./scripts/frost.py check` runs the Lint
 and Fast Python Tests jobs locally.
 
 Regular CI also runs `tests/ci_required.py` in the image. The `negative`
-group requires all five expected failures to produce the intended diagnostic.
+group requires all 19 expected failures, including the 14 AXI4-Lite checker
+probes, to produce the intended diagnostic.
 The `reference` group runs the integer, FP and crypto legality checks and
 three full vector inventories, including all 20 rotation selections
 at each width. It requires all nine legality comparisons across VLEN 128,
@@ -4961,7 +4983,7 @@ logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
 The registry assigns each unit bench to one of five jobs. A includes
-`cpu_top_writethrough` and `debug_conformance`. B runs `nic_mac_cdc` with
+`cpu_top_writethrough`, `debug_conformance` and `axil_checker`. B runs `nic_mac_cdc` with
 the other NIC unit tests. C includes the CPU boundary and map cases,
 platform DMA reset cases, `coherence_stale_line_prefetch_l2`,
 `coherence_stale_line_pressure`, both `coherence_home_progress*` cases, the
@@ -5007,7 +5029,8 @@ are available. Pending hosted measurements, the two external-DDR reset
 cases allow 600 seconds each based on `frost_reset_release`. The three
 memory-region cases allow 560 seconds each based on the platform reset
 builds. The PMU accounting case allows 840 seconds based on
-`cpu_top_writethrough`. The table shows earlier shard plans. The
+`cpu_top_writethrough`. The AXI4-Lite checker uses a provisional 40-second
+allowance pending hosted measurements. The table shows earlier shard plans. The
 current plan is in `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 

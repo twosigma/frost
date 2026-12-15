@@ -324,7 +324,8 @@ def test_required_jobs_and_slow_owners() -> None:
         "ci_required.py kernel" in s.get("run", "")
         for s in jobs["build-frost-linux-mmu"]["steps"]
     )
-    assert len(GROUPS["negative"]) == len(set(NEGATIVE_PROBES.values())) == 5
+    assert len(NEGATIVE_PROBES) == 6
+    assert len(GROUPS["negative"]) == len(set(GROUPS["negative"])) == 19
     # Discover independently of the workflow path lists, including class markers.
     status, collected, output = _collect_pytest_nodes(
         ["tests", "-m", "slow or cocotb"], os.environ.copy()

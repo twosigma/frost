@@ -7483,6 +7483,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="axi_checker",
         description="AXI checker reset history and held channel payloads",
     ),
+    "axil_checker": CocotbRunConfig(
+        python_test_module="cocotb_tests.axi.test_axil_checker",
+        hdl_toplevel_module="axil_checker",
+        extra_env=(("COCOTB_TEST_FILTER", "test_held_channel"),),
+        description="AXI4-Lite checker with legal AW, W, B, AR and R stalls and reset",
+        unit_shard="a",
+        required_cases=tuple(
+            f"test_held_channel/channel={channel}"
+            for channel in ("aw", "w", "b", "ar", "r")
+        ),
+    ),
+    # The wrapper in test_frost_signal_visibility.py selects one changed pin
+    # per invocation and requires that channel's Verilator assertion diagnostic.
+    "axil_checker_violation": CocotbRunConfig(
+        python_test_module="cocotb_tests.axi.test_axil_checker",
+        hdl_toplevel_module="axil_checker",
+        extra_env=(("COCOTB_TEST_FILTER", "test_held_violation$"),),
+        description="AXI4-Lite checker probe for the held pin named by FROST_AXIL_CHECKER_VIOLATION",
+        include_in_pytest=False,
+    ),
     "axi_mux": CocotbRunConfig(
         python_test_module="cocotb_tests.axi.test_axi_mux",
         hdl_toplevel_module="axi_mux_test_harness",
