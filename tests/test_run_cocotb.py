@@ -1753,7 +1753,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             nic_mac_clocks=False,
             description=(
                 f"Integer/fixed-point/mask/permutation instruction forms at VLEN {vlen}, "
-                "including CSR rounding snapshots and saturation readback"
+                "including CSR rounding snapshots, saturation and precise illegal traps"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -2406,7 +2406,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_reserved_forms_test",
         nic_mac_clocks=False,
         description=(
-            "Exhaustive unit-stride vector load/store legality and state preservation; VLEN 128"
+            "Unit-stride and whole-register legality, trap PCs and state preservation at VLEN 128"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
         include_in_pytest=False,
@@ -2417,7 +2417,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_reserved_forms_test",
         nic_mac_clocks=False,
         description=(
-            "Exhaustive unit-stride vector load/store legality and state preservation; VLEN 256"
+            "Unit-stride and whole-register legality, trap PCs and state preservation at VLEN 256"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
         include_in_pytest=True,
@@ -2428,7 +2428,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="vec_mem_reserved_forms_test",
         nic_mac_clocks=False,
         description=(
-            "Exhaustive unit-stride vector load/store legality and state preservation; VLEN 512"
+            "Unit-stride and whole-register legality, trap PCs and state preservation at VLEN 512"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
         include_in_pytest=False,
@@ -4976,8 +4976,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
             "F/D, Zfhmin and Zfa results and flags against their references, "
-            "including cancellation and multiply/divide boundaries, plus "
-            "per-operation latency limits"
+            "including cancellation, multiply/divide boundaries, latency limits "
+            "and request tracking across kill, reset and replay"
         ),
     ),
     "fp_div_equiv": CocotbRunConfig(
@@ -4985,7 +4985,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="fp_engine_equiv_harness",
         description=(
             "fp_engine with FDIV on the radix-16 divider matches Berkeley SoftFloat, "
-            "kills included"
+            "including kill, reset and replay"
         ),
         verilator_extra_args=("-GDIV_UNIT=1",),
     ),
