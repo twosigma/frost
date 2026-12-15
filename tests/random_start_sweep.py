@@ -37,6 +37,8 @@ from xml.etree import ElementTree
 
 from cocotb_tools import config
 
+from ci_sim_models import group, settings
+
 DEFAULT_BASE = "frost-startup"
 STARTUP_BUDGET_SECONDS = 180
 STARTUP_TIMEOUT_SECONDS = 300
@@ -162,7 +164,7 @@ def startup_count(cost: float, control_cost: float | None = None) -> int:
 def plan_startup_sweeps(
     test_names: list[str], *, parallel_workers: int | None = None
 ) -> None:
-    """Share the job budget across its distinct system build configurations."""
+    """Share the job budget across distinct model and startup configurations."""
     from test_run_cocotb import CocotbRunner
 
     costs = {}
@@ -174,16 +176,17 @@ def plan_startup_sweeps(
             environment = runner.setup_environment()
             if environment.get("FROST_STARTUP_SWEEP") == "0":
                 continue
+            model = settings(runner.hdl_toplevel_module, environment)
             key = (
-                environment["FROST_VERILATOR_EXTRA_ARGS"],
-                bool(environment.get("FROST_CPU_PERIOD_PS")),
-                environment.get("FROST_COVERAGE", "0"),
-                environment.get("SIM_FAST_MAINT", "1"),
+                group(model),
+                environment.get("FROST_DDR_TIMING_ARGS", ""),
+                startup_base(environment),
             )
             cost = startup_seed_cost(environment)
+            controls = has_assertion_controls(model["FROST_VERILATOR_EXTRA_ARGS"])
             costs[key] = (
                 cost,
-                CONTROL_STARTS * cost if has_assertion_controls(key[0]) else 0,
+                CONTROL_STARTS * cost if controls else 0,
             )
         finally:
             runner.restore_environment()

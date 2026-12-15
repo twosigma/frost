@@ -634,10 +634,10 @@ MUTATIONS = {
         # The SMT engine names the failing assertion and writes the witness.
         config=(("queue_bmc: abc bmc3", "queue_bmc: smtbmc boolector"),),
     ),
-    # The owner invariants of the admission proof omit the record, so a
-    # four-step induction reaches a record that completes an entry nobody
-    # owns or one already finished, or a context that still holds an entry
-    # the record finished. The full invariants prove at this depth too.
+    # Drop only the posted record's VMT ownership and distinctness terms.
+    # Retain busy and completion exclusion so an impossible valid-but-idle
+    # record cannot cause a command conflict before the ownership check.
+    # The full invariants prove at this same four-step induction depth.
     "owner_without_record": Mutation(
         "vec_unit_prepare",
         "admit_owner_prove",
@@ -647,7 +647,7 @@ MUTATIONS = {
                 "      assert ((u_vmu.rec_busy_q == (u_vmu.rec_valid_q || u_vmu.rec_done_q)) &&\n"
                 "          (!u_vmu.rec_busy_q ||\n"
                 "           (f_owned[u_vmu.rec_vmt_idx_q] && !f_finished[u_vmu.rec_vmt_idx_q])));\n",
-                "      assert (1'b1);\n",
+                "      assert (u_vmu.rec_busy_q == (u_vmu.rec_valid_q || u_vmu.rec_done_q));\n",
             ),
             (
                 "          u_vmu.ctx_vmt_idx_q[0] != u_vmu.ctx_vmt_idx_q[1]) &&\n"
@@ -658,13 +658,6 @@ MUTATIONS = {
                 "          (u_vmu.rec_valid_q || u_vmu.rec_done_q)) ||\n"
                 "          u_vmu.ctx_vmt_idx_q[1] != u_vmu.rec_vmt_idx_q));\n",
                 "          u_vmu.ctx_vmt_idx_q[0] != u_vmu.ctx_vmt_idx_q[1]));\n",
-            ),
-            (
-                "      assert ((u_vmu.ctx_live_q & u_vmu.ctx_done_q) == 0 && $onehot0(\n"
-                "          u_vmu.ctx_done_q\n"
-                "      ) && !(u_vmu.rec_done_q && ((|u_vmu.ctx_done_q) || u_vmu.rec_valid_q)));\n",
-                "      assert ((u_vmu.ctx_live_q & u_vmu.ctx_done_q) == 0 && "
-                "$onehot0(u_vmu.ctx_done_q));\n",
             ),
         ),
         ("p_completion_owned", "p_completion_once", "p_owner_ctx0", "p_owner_ctx1"),

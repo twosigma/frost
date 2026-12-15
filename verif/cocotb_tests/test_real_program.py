@@ -3062,13 +3062,13 @@ class NicEchoPeer:
 
 
 class EccReportDriver:
-    """Play the X3's ECC reader for memerr_test and memerr_readback.
+    """Play the X3's ECC reader for the memory error tests and ddr_walk.
 
     Hold i_ecc_present high. For memerr_test, each time the program enables
     both ECC kinds in the memory error unit's IRQ_EN, report what
     sw/apps/memerr_test/main.c expects as the reader's one-cycle pulses: 3
     corrected errors with an address, an uncorrectable error, four polls,
-    then 2 more corrected errors. For memerr_readback, only poll, every
+    then 2 more corrected errors. For memerr_readback and ddr_walk, only poll every
     POLL_GAP cycles, as a reader of a controller without errors does.
     Error reports start after the bench completes its first reset, when
     IRQ_EN reflects software writes rather than arbitrary power-up bits.
@@ -5820,6 +5820,15 @@ async def run_until_complete(
                         run_number,
                         mret_watch.verify(uart_monitor.get_output()),
                     )
+                if app_name == "ddr_walk":
+                    vcu = os.getenv("FROST_DDR_CAPACITY_LOG2_BYTES") == "31"
+                    lines, patterns = (0, 0) if vcu else (4096, 192)
+                    output = uart_monitor.get_output()
+                    assert re.search(r"DDR_WALK overlap_cycles=[1-9]\d*", output)
+                    assert (
+                        f"DDR_WALK bytes=262144 zero_lines={lines} patterns={patterns} tags=256 "
+                        in output
+                    )
                 if app_name == "coremark":
                     try:
                         parse_coremark_simulation_reports(
@@ -6202,7 +6211,7 @@ async def test_real_program(dut: Any) -> None:
         cocotb.start_soon(cmo_watch.run())
     nic_peer = NicEchoPeer(dut, uart_monitor) if app_name == "nic_echo" else None
     ecc_driver = EccReportDriver(dut) if app_name == "memerr_test" else None
-    if app_name == "memerr_readback":
+    if app_name in ("memerr_readback", "ddr_walk"):
         cocotb.start_soon(EccReportDriver(dut).poll())
     coverage = (
         DelayedBranchFetchCoverage(dut)

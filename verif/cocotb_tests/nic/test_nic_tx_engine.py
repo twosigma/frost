@@ -513,7 +513,7 @@ async def test_abort_mid_frame(dut: Any) -> None:
 
 @cocotb.test()
 async def test_withdrawn_status_write_completes_nothing(dut: Any) -> None:
-    """A status write the drain withdrew (an error response) reports no completion.
+    """The RESET drain cancels a withdrawn status without retry or error.
 
     It still frees the status-write slot, so the next frame's completion is
     reported.
@@ -526,12 +526,20 @@ async def test_withdrawn_status_write_completes_nothing(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
         if any(r.get("withdrawn") for r in env.model.log):
             break
+    else:
+        raise AssertionError("no status write to withdraw")
+    # The front end answers withdrawn requests while the drain is active.
+    dut.i_stop.value = 1
     for _ in range(40):
         await FallingEdge(dut.i_clk)
+        assert not int(dut.o_desc_err.value)
+    assert int(dut.o_idle.value)
+    assert desc_status(env.mem, RING, 0) == 0
     assert env.completions == [], (
         f"a withdrawn status write completed: {env.completions}"
     )
     env.model.withdraw_status = False
+    dut.i_stop.value = 0
     second = env.place(1, BUF + 0x3000 + 5, 70)
     await env.doorbell(2)
     await env.wait_completions(1)
