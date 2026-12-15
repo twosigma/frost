@@ -30,6 +30,7 @@ from ci_parallel import _collect_pytest_nodes
 from ci_required import GROUPS, NEGATIVE_PROBES
 from ci_sim_plan import config_for, plan, registry_tests
 from ci_verilator import aperture_matrix, job_matrix
+from test_axi_checker_negative import SUITES as AXI_MONITOR_SUITES
 from test_run_cocotb import TEST_REGISTRY
 
 
@@ -390,6 +391,40 @@ def test_capture_selection_control(change: str) -> None:
         expected = f"missing {{}}, extra {{{key!r}: 1}}"
     with pytest.raises(AssertionError, match=re.escape(expected)):
         _assert_registry_owners(jobs)
+
+
+def test_axi_four_state_checks_are_required() -> None:
+    """Install Icarus and pytest before running all four-state traces."""
+    job = workflow_jobs()["test-axi-four-state"]
+    assert job["needs"] == ["gate"]
+    assert not job.get("continue-on-error")
+    steps = job["steps"]
+    packages = {"iverilog", "python3-pytest"}
+    (install,) = (
+        s
+        for s in steps
+        if any(
+            line.lstrip().startswith("sudo apt-get install ")
+            and packages.issubset(shlex.split(line, comments=True))
+            for line in s.get("run", "").splitlines()
+        )
+    )
+    (run,) = (
+        s
+        for s in steps
+        if s.get("run") == "/usr/bin/python3 tests/ci_required.py axi-four-state"
+    )
+    assert steps.index(install) < steps.index(run)
+    for step in (install, run):
+        assert not step.get("if") and not step.get("continue-on-error")
+    nodes = [
+        f"tests/test_axi_checker_negative.py::test_axi_monitor[{case.name}]"
+        for suite in AXI_MONITOR_SUITES
+        if suite.four_state
+        for case in suite.cases
+    ]
+    assert len(nodes) == 8
+    assert Counter(GROUPS["axi-four-state"]) == Counter(nodes)
 
 
 def test_benchmark_checks_are_required() -> None:

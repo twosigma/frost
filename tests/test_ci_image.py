@@ -170,6 +170,15 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
     for name, job in ci["jobs"].items():
         if name in ("gate", "build-docker"):
             continue
+        if name == "test-axi-four-state":
+            assert "container" not in job and "services" not in job
+            for step in job["steps"]:
+                commands = f"{step.get('run', '')}\n{step.get('uses', '')}".lower()
+                assert all(
+                    token not in commands
+                    for token in ("docker", "frost-dev", "frost.py")
+                ), step
+            continue
         _assert_tar_consumer(
             job,
             "frost-docker-image",

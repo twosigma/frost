@@ -618,6 +618,7 @@ REGULAR_CI = VECTOR_JOBS | {
     "gate",
     "lint",
     "test-python",
+    "test-axi-four-state",
     "test-required",
     "test-verilator",
     "test-pa-width",
