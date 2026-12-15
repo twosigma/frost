@@ -98,8 +98,8 @@ static uint64_t read_time64(void)
     return RD_CSR(0xc01);
 }
 
-/* Fixed measured workload. The volatile sink prevents elision; each iteration
- * retires at least one instruction, providing the instret lower bound. */
+/* The volatile sink requires the final store. The instret floor depends on
+ * the emitted loop, checked in tests/test_linux_stress.py. */
 static volatile uint32_t g_work_sink;
 
 static void counter_workload(void)

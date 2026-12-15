@@ -19,6 +19,7 @@
 // Directed composition of the production L1D and home with reordered memory
 // responses. The selected byte survives private and home replacement.
 module coherence_store_home_formal #(
+    parameter bit COVER_LINE_STOP = 0,
     parameter int unsigned SECTOR_CASE = 0,
     parameter bit PRESSURE = 1'b0,
     parameter bit COVER_MODE = 1'b0,
@@ -348,7 +349,36 @@ module coherence_store_home_formal #(
       end
     end
   end
-  coherence_cluster_test_harness #(
+
+`ifdef STORE_LINK_HISTORY
+  logic store_d, store_u, stalled;
+  logic [1:0] nd, nu;
+  always_ff @(posedge i_clk) begin
+    if (rst) begin
+      nd <= 0;
+      nu <= 0;
+    end else begin
+      if (store_d) nd <= nd + 1;
+      if (store_u) nu <= nu + 1;
+      if (PRESSURE) begin
+        c_link_put :
+        cover (stalled && pressure_seen_q && overlap_q && load_grant_q &&
+            read_done_q && finished_q && first_byte != second_byte);
+      end else begin
+        if (store_d && nd == 1) assert (nu == 1 || store_u);
+        c_link_conflict :
+        cover (finished_q && primed_q && nd == 2 && nu == 2 &&
+            !overlap_q && first_byte != second_byte);
+      end
+    end
+  end
+`endif
+  logic line_ready;
+  localparam bit CoverLineStop = COVER_LINE_STOP;
+  wire start_line_stop = finished_q && (!PRESSURE || read_done_q);
+  `include "coherence_line_stop_cover.svh"
+
+coherence_cluster_test_harness #(
       .L1D_MISSES(3),
       .L1D_CACHE_BYTES(PRESSURE ? 128 : 64),
       .L1D_WAYS(1),
@@ -360,6 +390,12 @@ module coherence_store_home_formal #(
       .HOME_PREFETCH_SLOTS(0),
       .LINK_STAGES(LINK_STAGES)
   ) cluster (
+`ifdef STORE_LINK_HISTORY
+      .o_store_d(store_d),
+      .o_store_u(store_u),
+      .o_wa_stalled(stalled),
+`endif
+
       .i_clk(i_clk),
       .i_rst(rst),
       .i_cmo_valid(1'b0),
@@ -367,7 +403,7 @@ module coherence_store_home_formal #(
       .i_cmo_addr('0),
       .o_cmo_ready(),
       .o_cmo_done(),
-      .i_fatal_stop('0),
+      .i_fatal_stop(line_stop),
       .i_read_valid(read_valid_q),
       .i_read_id('0),
       .i_read_kind('0),
@@ -454,14 +490,16 @@ module coherence_store_home_formal #(
       .o_load_grant(load_grant),
       .o_fatal(fatal),
       .o_fatal_addr(),
-      // The line client stays idle in these proofs.
-      .i_line_req_valid(1'b0),
-      .o_line_req_ready(),
+      // Only cover tasks issue line reads after the normal traffic.
+      .i_line_req_valid(stop_req_valid),
+      .o_line_req_ready(line_ready),
       .i_line_req_write(1'b0),
-      .i_line_req_addr('0),
+      .i_line_req_addr(stop_req_valid ? First : '0),
       .i_line_req_data('0),
       .i_line_req_mask('0),
-      .i_line_req_id('0),
+      .i_line_req_id(stop_req_valid ? stop_req_id : 4'd0),
+      .o_line_d_valid(line_d_valid),
+      .o_line_d_ready(line_d_ready),
       .o_line_resp_valid(),
       .o_line_resp_id(),
       .o_line_resp_data(),
@@ -475,6 +513,7 @@ endmodule
 // FREE_SCHEDULE=1 (full per-cycle unconstrained BMC at depths 260-380 over
 // coherence_cluster_test_harness exceeds CI solver budgets).
 module coherence_store_home_free_cover_wrapper #(
+    parameter bit COVER_LINE_STOP = 0,
     parameter int unsigned SECTOR_CASE = 0,
     parameter bit PRESSURE = 1'b0,
     parameter int unsigned LINK_STAGES = 0,
@@ -499,6 +538,7 @@ module coherence_store_home_free_cover_wrapper #(
       .SECTOR_CASE(SECTOR_CASE),
       .PRESSURE(PRESSURE),
       .COVER_MODE(1'b0),
+      .COVER_LINE_STOP(COVER_LINE_STOP),
       .FREE_SCHEDULE(1'b1),
       .LINK_STAGES(LINK_STAGES)
   ) dut (

@@ -22,17 +22,16 @@
  * `csrci mstatus, 8`, clears MIE again.
  *
  * Hold mtip pending with mtimecmp=0 and mie.MTIE=1, then pulse mstatus.MIE for
- * one instruction. A correct core traps on the first pulse; PASS requires
- * g_taken>0.
+ * one instruction. Require exactly one timer trap with MPIE set and mepc
+ * pointing at the adjacent clear.
  */
 
 #include <stdint.h>
 
 #include "trap.h"
 
-#define PULSES 256u
-
-volatile uint32_t g_taken; /* timer-trap count */
+static volatile uint32_t g_taken;
+static volatile unsigned long g_cause, g_epc, g_status;
 
 static void uart_putc(char c)
 {
@@ -52,30 +51,19 @@ static void uart_hex(uint32_t v)
 }
 
 /* Acknowledge the timer by setting mtimecmp_hi to its maximum. */
-__attribute__((naked, aligned(4))) static void timer_handler(void)
+__attribute__((interrupt("machine"), aligned(4))) static void timer_handler(void)
 {
-    __asm__ volatile("addi sp, sp, -16\n"
-                     "sd   t0, 0(sp)\n"
-                     "sd   t1, 8(sp)\n"
-                     /* la (auipc-based under medany): absolute lui %hi cannot
-                      * materialize the ddr build's 0x8xxx_xxxx data addresses
-                      * at lp64. */
-                     "la   t0, g_taken\n"
-                     "lw   t1, 0(t0)\n"
-                     "addi t1, t1, 1\n"
-                     "sw   t1, 0(t0)\n"
-                     "li   t0, 0x4000001C\n" /* MTIMECMP_HI */
-                     "li   t1, -1\n"
-                     "sw   t1, 0(t0)\n" /* mtimecmp = huge -> mtip low (ack) */
-                     "ld   t0, 0(sp)\n"
-                     "ld   t1, 8(sp)\n"
-                     "addi sp, sp, 16\n"
-                     "mret\n");
+    g_cause = csr_read(mcause);
+    g_epc = csr_read(mepc);
+    g_status = csr_read(mstatus);
+    g_taken++;
+    MTIMECMP_HI = UINT32_MAX;
 }
 
 int main(void)
 {
     uart_puts("\r\n=== short-MIE-window lost-interrupt test ===\r\n");
+    disable_interrupts();
     set_trap_handler(&timer_handler);
     g_taken = 0;
 
@@ -85,25 +73,32 @@ int main(void)
     MTIMECMP_LO = 0;
     enable_timer_interrupt(); /* mie.MTIE = 1 */
 
-    /* The pending timer must be taken between the adjacent MIE set and clear. */
-    for (uint32_t i = 0; i < PULSES; i++) {
-        __asm__ volatile("csrsi mstatus, 8\n" /* mstatus.MIE = 1 for one instruction */
-                         "csrci mstatus, 8\n" /* mstatus.MIE = 0 */
-                         ::
-                             : "memory");
-        if (g_taken)
-            break; /* one is enough, and the handler already acked mtip */
+    for (unsigned int i = 0; i < 256 && !(csr_read(mip) & MIP_MTIP); i++) {
     }
+    if (!(csr_read(mip) & MIP_MTIP) || !(csr_read(mie) & MIE_MTIE) ||
+        (csr_read(mstatus) & MSTATUS_MIE)) {
+        uart_puts("[FAIL] expected a pending, masked timer\r\n<<FAIL>>\r\n");
+        for (;;) {
+        }
+    }
+
+    unsigned long clear_pc;
+    __asm__ volatile("la %0, 1f\n"
+                     "csrsi mstatus, 8\n"
+                     "1: csrci mstatus, 8\n"
+                     : "=r"(clear_pc)
+                     :
+                     : "memory");
 
     disable_timer_interrupt();
     uart_puts("taken=");
     uart_hex(g_taken);
     uart_puts("\r\n");
-    if (g_taken >= 1u) {
+    if (g_taken == 1u && g_cause == (MCAUSE_INTERRUPT_BIT | INT_MTI) && g_epc == clear_pc &&
+        (g_status & MSTATUS_MPIE)) {
         uart_puts("<<PASS>>\r\n");
     } else {
-        uart_puts("[FAIL] eligible machine timer was erased by the adjacent MIE clear "
-                  "(never taken)\r\n<<FAIL>>\r\n");
+        uart_puts("[FAIL] expected one timer trap at the MIE clear with MPIE set\r\n<<FAIL>>\r\n");
     }
     for (;;) {
     }

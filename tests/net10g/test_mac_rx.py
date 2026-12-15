@@ -143,8 +143,9 @@ class ReceiveBench:
         """Initialize scoreboard and protocol stability checks."""
         self.dut = dut
         self.received: list[bytes] = []
+        self.beat_tags: list[int] = []
         self.partial = bytearray()
-        self.stalled: tuple[int, int, int, int, int] | None = None
+        self.stalled: tuple[int, int, int, int, int, int] | None = None
         self.bad_frames = 0
         self.bad_fcs = 0
         self.overflows = 0
@@ -153,6 +154,7 @@ class ReceiveBench:
     def reset_observation(self) -> None:
         """Clear the scoreboard after DUT reset."""
         self.received.clear()
+        self.beat_tags.clear()
         self.partial.clear()
         self.stalled = None
         self.bad_frames = 0
@@ -170,12 +172,14 @@ class ReceiveBench:
         ready: bool = True,
         enable: bool = True,
         reset: bool = False,
+        commit_tag: int = 0,
     ) -> None:
         """Advance one clock and sample the accepted beat before its rising edge."""
         dut = self.dut
         dut.i_clk.value = 0
         dut.i_rst.value = int(reset)
         dut.i_enable.value = int(enable)
+        dut.i_commit_tag.value = commit_tag
         dut.i_xgmii_data.value, dut.i_xgmii_ctrl.value = word
         dut.m_axis_tready.value = int(ready)
         await Timer(2, unit="ns")
@@ -186,13 +190,15 @@ class ReceiveBench:
             int(dut.m_axis_tkeep.value),
             int(dut.m_axis_tlast.value),
             int(dut.m_axis_tuser.value),
+            int(dut.o_packet_tag.value),
         )
         if not reset:
             if self.stalled is not None:
                 assert snapshot == self.stalled, "AXI Stream changed while stalled"
-            valid, data, keep, last, user = snapshot
+            valid, data, keep, last, user, tag = snapshot
             self.stalled = snapshot if valid and not ready else None
             if valid and ready:
+                self.beat_tags.append(tag)
                 assert user == 0, "A bad frame escaped store-and-forward validation"
                 assert keep > 0 and (keep & (keep + 1)) == 0
                 if not last:
@@ -229,11 +235,13 @@ class ReceiveBench:
         start_lane: int = 0,
         ready: bool = True,
         bad_crc: bool = False,
+        tag: int = 0,
     ) -> None:
         """Send one packet followed by two idle words."""
         for word in pack_symbols(frame_symbols(payload, start_lane, bad_crc)):
             await self.step(word, ready=ready)
-        await self.step(ready=ready)
+        # The observer presents the decision only on the edge after /T/.
+        await self.step(ready=ready, commit_tag=tag)
         await self.step(ready=ready)
 
     async def present(self, words: Iterable[Word], ready: bool = False) -> None:
@@ -413,8 +421,9 @@ async def descriptor_full_and_post_terminate_noise(dut: Any) -> None:
     rng = random.Random(0xD35C)
     # The data ring holds exactly one minimum-size wire frame per descriptor.
     packets = [rng.randbytes(60) for _ in range(DESCRIPTOR_SLOTS)]
-    for packet in packets:
-        await bench.send(packet, ready=False)
+    tags = [1 + index % 3 for index in range(DESCRIPTOR_SLOTS)]
+    for packet, tag in zip(packets, tags):
+        await bench.send(packet, ready=False, tag=tag)
     await bench.send(rng.randbytes(60), ready=False)
     assert (bench.bad_frames, bench.bad_fcs, bench.overflows) == (1, 0, 1)
 
@@ -431,7 +440,7 @@ async def descriptor_full_and_post_terminate_noise(dut: Any) -> None:
     words = wire_words(replacement)
     await bench.step(words[0])
     await bench.present(words[1:], ready=False)
-    await bench.step(ready=False)
+    await bench.step(ready=False, commit_tag=3)
     await bench.step(ready=False)
     assert (bench.bad_frames, bench.bad_fcs, bench.overflows) == (2, 0, 2)
 
@@ -441,12 +450,13 @@ async def descriptor_full_and_post_terminate_noise(dut: Any) -> None:
         await bench.step()
     second = rng.randbytes(60)
     await bench.present(wire_words(second), ready=False)
-    await bench.step(ready=False)
+    await bench.step(ready=False, commit_tag=1)
     await bench.step(ready=False)
     assert (bench.bad_frames, bench.bad_fcs, bench.overflows) == (2, 0, 2)
     packets += [replacement, second]
     await bench.drain(DESCRIPTOR_SLOTS * 8 + 32)
     assert bench.received == packets
+    assert bench.beat_tags == [tag for tag in [*tags, 3, 1] for _ in range(8)]
 
     packet = rng.randbytes(61 if MAX_FRAME_BYTES > 60 else 60)
     symbols = frame_symbols(packet)

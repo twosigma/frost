@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_timing_pair_alt_w4_l64_s0_cover]": {
+    "seconds": 85,
+    "source": "local-formal-history",
+    "memory_peak_bytes": 1493483520
+  }
+}
