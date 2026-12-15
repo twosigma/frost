@@ -17,7 +17,8 @@
 
 /*
  * vsetvli, vsetivli and vsetvl: rd, vl, vtype and vstart after each, against
- * ISA bounds and FROST policy at the configured VEC_VLEN. Sweeps vtype through every vsew,
+ * a reference model of the specification's rules (Spike's set_vl), at the
+ * requested VLEN (runtime vlenb in standalone builds). Sweeps every vsew,
  * vlmul, vta and vma value plus reserved bits, and AVL around VLMAX; covers
  * the rs1 = x0 forms (VLMAX, and keep with rd = x0), a dependent use of rd,
  * back-to-back configuration, the Dirty setting of mstatus.VS, and the
@@ -37,10 +38,7 @@
 #define VILL (1ul << 63)
 
 static int g_ok = 1;
-#ifndef VEC_VLEN
-#define VEC_VLEN 256
-#endif
-static const unsigned long g_vlen = VEC_VLEN;
+static unsigned long g_vlen;
 static volatile unsigned long g_cause;
 static volatile unsigned long g_epc, g_traps;
 
@@ -170,7 +168,17 @@ int main(void)
 
     csr_set(mstatus, VS_INITIAL);
     __asm__ volatile("csrr %0, 0xC22" : "=r"(v));
+#ifdef VEC_VLEN
     check("configured vlenb", v, VEC_VLEN / 8);
+    if (!g_ok) {
+        uart_printf("<<FAIL>>\n");
+        for (;;) {
+        }
+    }
+    g_vlen = VEC_VLEN;
+#else
+    g_vlen = v * 8;
+#endif
     uart_printf("VLEN %lu\n", g_vlen);
 
     /* A vstart write also dirties VS. Isolate configuration with FS Off. */

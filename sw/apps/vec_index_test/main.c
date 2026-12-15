@@ -538,6 +538,7 @@ static void test_geometry(void)
 /* ========================================================================== */
 /* 3. Register overlap between the destination and the index group           */
 /* ========================================================================== */
+/* The bounce handler clobbers t0 and t1, so the base input must avoid them. */
 #define RUN_TRAP(insn_asm, base)                                                                   \
     do {                                                                                           \
         g_traps = 0;                                                                               \

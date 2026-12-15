@@ -199,7 +199,7 @@ class Model:
 
 @cocotb.test()
 async def test_vec_engine_integer(dut: Any) -> None:
-    """Random integer instructions against the model."""
+    """Require idle before issue and within 500 clocks, then compare all registers."""
     vlen = len(dut.o_xr_data)
     rng = random.Random(2040 + vlen)
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -306,8 +306,12 @@ async def test_vec_engine_integer(dut: Any) -> None:
         )
         model.execute(name, form, sew, vl, vstart, vm, vd, vs1, vs2, scalar)
 
-        ctx = f"{name}.{form} insn={insn:#x} sew={sew} lm={lmul_code} vl={vl} start={vstart}"
-        assert int(dut.o_grp_ready.value) and int(dut.o_idle.value), ctx
+        ctx = (
+            f"op {n} {name}.{form} insn={insn:#010x} "
+            f"sew={sew} lm={lmul_code} vl={vl} start={vstart}"
+        )
+        assert int(dut.o_grp_ready.value), f"{ctx}: group not ready before issue"
+        assert int(dut.o_idle.value), f"{ctx}: engine busy before issue"
         dut.i_valid.value = 1
         dut.i_insn.value = insn
         dut.i_vsew.value = {8: 0, 16: 1, 32: 2, 64: 3}[sew]
@@ -326,7 +330,7 @@ async def test_vec_engine_integer(dut: Any) -> None:
             if int(dut.o_idle.value):
                 break
         else:
-            raise AssertionError(f"engine did not drain: {ctx}")
+            raise AssertionError(f"{ctx}: engine did not return idle within 500 clocks")
         assert not int(dut.o_rd_mask.value) and not int(dut.o_wr_mask.value), ctx
         await FallingEdge(dut.i_clk)
         for r in range(32):

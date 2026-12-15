@@ -239,10 +239,11 @@ layout changes on the clock edge where the fetch PC loads a redirect from
 | Early misprediction recovery | the redirect target | one past the branch: retired count plus the branch's distance from the ROB head |
 | PD redirect | the redirect target | one past the PD branch, found by its PC in the current layout |
 
-Branch prediction is off in this build, so fetch stays on the sequential
-path between redirects and every instruction in the front end belongs to the
-current layout. A window is computed from the layout current when it is
-presented, so a window presented after a redirect belongs to the new path.
+This build disables fast-BTB steering and masks backing-BTB and ITTAGE hits
+in PD. Bimodal and tagged direction predictions can still redirect through
+PD and update the layout. Fetch follows the layout between redirects. A
+window is computed from the layout current when it is presented, so a window
+presented after a redirect belongs to the new path.
 
 Each requested retirement, xRET, or exception produces one record: PC, next
 PC, trap, privilege, the integer destination and its value (FP destinations are not
@@ -331,10 +332,12 @@ different implementation choice:
 The `--sscofpmf` replay checks `mideleg`'s full WARL mask and register and
 immediate read-modify-write operations, `mhpmevent3..10` OF and inhibit fields
 (keeping event selectors disabled), `scountovf`, machine counter storage and
-user aliases 9/10. With `Zihpm` and `Sscofpmf` enabled in `sail_frost.json`,
-default random and saved-trace runs also include `mideleg`, `scountovf` and
-`hpmcounter3..31` while leaving `mhpmevent3..10` out so event selectors stay
-disabled. The [Sscofpmf specification](https://docs.riscv.org/reference/isa/v20260120/priv/sscofpmf.html)
+user aliases 9/10. Default random generation can select `mideleg` and
+`hpmcounter3..31` and leaves `mhpmevent3..10` out so event selectors stay
+disabled. The pinned QuickCheckVEngine lacks a CSR table entry for
+`scountovf` and labels its address `reserved`. The default CSR filter excludes
+that label. Saved traces replay the CSR accesses encoded in their instructions.
+The [Sscofpmf specification](https://docs.riscv.org/reference/isa/v20260120/priv/sscofpmf.html)
 assigns local counter overflow interrupt number 13 and specifies that
 `mideleg` controls its delegation to S-mode versus M-mode.
 

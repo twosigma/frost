@@ -12,10 +12,10 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Exhaustive legality check over all 8,192 unit-stride-class (mop = 00) vector
-# load and store encodings, all 256 whole-register alignments under vill = 1,
-# and state preservation for every reserved class. VEC_VLEN fixes the expected
-# width for guarded data transfers. Raw encodings need no vector extension.
+# Exhaustive legality checks cover all 8,192 unit-stride-class (mop = 00)
+# vector load and store encodings and all 256 whole-register alignments under
+# vill = 1. Reserved classes check state preservation, and the guarded data
+# transfers use raw vector encodings.
 # Leave room beside the instruction tables in the 95 KiB BRAM image.
 OPT_LEVEL ?= -Os
 UNROLL_LOOPS ?=

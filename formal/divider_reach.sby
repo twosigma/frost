@@ -1,0 +1,26 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 40
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -D DIVIDER_FORMAL_NO_REFERENCE -D DIVIDER_RESTART_PROOF -sv riscv_pkg.sv divider.sv
+chparam -set WIDTH 64 divider
+hierarchy -top divider
+script free_undefined.ys
+prep -top divider
+select -assert-count 16 t:$check r:FLAVOR=assert %i
+select -assert-count 12 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/divider.sv
+free_undefined.ys

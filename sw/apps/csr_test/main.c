@@ -303,16 +303,19 @@ int main(void)
     uart_hex(val);
     uart_puts("\r\n");
 
+    /* Mask interrupt sources and start with MIE set to exercise both edges. */
     csr_write(mie, 0);
     check("interrupt sources masked", csr_read(mie) == 0);
+    csr_set(mstatus, 0x8);
+    check("initial mstatus.MIE set", (csr_read(mstatus) & 0x8) == 0x8);
 
-    /* Test 1: write mstatus with MIE=0, the baseline case. */
+    /* Test 1: write mstatus with MIE=0. */
     uart_puts("\r\nTest 1: csrw mstatus with MIE=0\r\n");
     uart_putc('A');
     __asm volatile("csrw mstatus, %0" ::"r"(0x00001800)); /* MPP=11, MIE=0 */
     uart_putc('B');
     val = csr_read(mstatus);
-    check("MIE=0 readback", ((val >> 3) & 1) == 0);
+    check("MPP=M, MIE=0", (val & 0x1808) == 0x1800);
     uart_puts("mstatus after: ");
     uart_hex(val);
     uart_puts("\r\n");
@@ -324,10 +327,9 @@ int main(void)
 
     __asm volatile("csrw mstatus, %0" ::"r"(0x00001808)); /* MPP=11, MIE=1 */
 
-    /* Reaching this line means the MIE=1 write did not wedge the core. */
     uart_putc('D');
     val = csr_read(mstatus);
-    check("MIE=1 readback", ((val >> 3) & 1) == 1);
+    check("MPP=M, MIE=1", (val & 0x1808) == 0x1808);
     uart_puts("mstatus after: ");
     uart_hex(val);
     uart_puts("\r\n");

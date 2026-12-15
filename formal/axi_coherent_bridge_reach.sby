@@ -1,0 +1,24 @@
+[tasks]
+cover
+
+[options]
+mode cover
+depth 24
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -D AXI_BRIDGE_PAIR_PROOF -sv sdp_dist_ram.sv axi_coherent_bridge.sv
+chparam -set LINE_BYTES 8 -set DATA_WIDTH 16 -set ADDR_WIDTH 16 -set LINE_ADDR_WIDTH 16 -set ID_WIDTH 2 -set LINE_ID_BITS 2 -set WRITE_BURSTS 2 -set READ_BURSTS 2 -set REGION_BASE 16384 -set REGION_BYTES 16384 -set STARVATION_LIMIT 2 axi_coherent_bridge
+hierarchy -top axi_coherent_bridge
+script free_undefined.ys
+prep -top axi_coherent_bridge
+select -assert-count 94 t:$check r:FLAVOR=assert %i
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_pair_* %d
+select -assert-count 3 t:$check r:FLAVOR=cover %i
+
+[files]
+free_undefined.ys
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/axi/axi_coherent_bridge.sv

@@ -175,7 +175,7 @@ Sources: `dispatch.sv` (`o_status`), `ooo_pipeline_control.sv`,
 | 16 | `DISPATCH_STALL_CHECKPOINT_FULL` | cycle | A valid slot-1 instruction needs a branch checkpoint and none is free |
 | 17 | `NO_RETIRE_NOT_EMPTY` | cycle | Nothing committed while the ROB is not empty and no flush is active |
 | 18 | `ROB_EMPTY` | cycle | The ROB is empty and no flush is active |
-| 19 | `PREDICTION_DISABLED` | cycle | Branch prediction is suppressed because a CSR instruction is in flight (from the cycle after it dispatches until it commits), while the static disable input is off |
+| 19 | `PREDICTION_DISABLED` | cycle | Fast-BTB steering is suppressed by a serializing allocation or an in-flight CSR while `i_disable_branch_prediction` is low |
 | 20 | `PRED_FENCE_BRANCH` | cycle | The highest-priority unpredicted slot-1 control-flow instruction in PD or ID is a conditional branch |
 | 21 | `PRED_FENCE_JAL` | cycle | Same, a JAL |
 | 22 | `PRED_FENCE_INDIRECT` | cycle | Same, an indirect jump (JALR) |
@@ -546,6 +546,8 @@ selected both when the aggregator routes the pulse and when `csr_file`
 samples it one cycle later. Changing the event discards the pulse routed
 on the write edge. An increment already sampled by `csr_file` still adds
 on the next edge. Rewriting the same event preserves the route.
+After a switch out of profiling, `hpm_perf` masks the saved pulse, including
+a switch to a selector with the same low byte.
 
 The HPM count updates two cycles after the profiling counter adds that
 increment. Privilege filtering uses the mode when
@@ -635,8 +637,10 @@ the preceding cache bank, and out-of-range selects; `perf_csr_half` checks the
 CSR read path against a plain full-width read and predicts commit qualification,
 selector latency and snapshot contents from raw requests and event inputs.
 `perf_off_test` and the `csr_file` task `bmc_perf_off` check the build without
-counters. Cache benches check hit and miss accounting, the L2's write costs,
-and maintenance exclusion.
+counters. The component cache benches check hit and miss accounting, maintenance
+exclusion, and the L2's write-fill and write-wait events. The coherent cluster
+bench checks lookup accounting across retries, probes and L1D maintenance, as
+well as DMA-write fills.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

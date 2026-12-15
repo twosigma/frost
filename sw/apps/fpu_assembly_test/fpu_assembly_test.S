@@ -37,6 +37,7 @@ test1a_loop:
     la      t1, data_one
 
     beq     x0, x0, test1a_target
+test1a_wrong_fld:
     fld     f1, 0(t1)        # must be squashed
     nop
     nop
@@ -47,12 +48,12 @@ test1a_target:
 
     # f2 = f1 + f1, expect 6.0
     fadd.d  f2, f1, f1
-    fcvt.w.d t2, f2
-    li      t3, 6
+    fmv.x.d t2, f2
+    li      t3, 0x4018000000000000
     bne     t2, t3, test1a_fail
-    fmv.x.d t0, f2
-    li      t1, 0x4018000000000000
-    bne     t0, t1, test1a_fail
+    fmv.x.d t2, f1
+    li      t3, 0x4008000000000000  # 3.0, unchanged by the wrong-path FLD
+    bne     t2, t3, test1a_fail
     addi    t6, t6, -1
     bnez    t6, test1a_loop
 
@@ -83,6 +84,7 @@ test1b_loop:
     la      t1, data_one
 
     jal     x0, test1b_target
+test1b_wrong_fld:
     fld     f1, 0(t1)        # must be squashed
     nop
     nop
@@ -93,12 +95,12 @@ test1b_target:
 
     # f2 = f1 + f1, expect 6.0
     fadd.d  f2, f1, f1
-    fcvt.w.d t2, f2
-    li      t3, 6
+    fmv.x.d t2, f2
+    li      t3, 0x4018000000000000
     bne     t2, t3, test1b_fail
-    fmv.x.d t0, f2
-    li      t1, 0x4018000000000000
-    bne     t0, t1, test1b_fail
+    fmv.x.d t2, f1
+    li      t3, 0x4008000000000000  # 3.0, unchanged by the wrong-path FLD
+    bne     t2, t3, test1b_fail
     addi    t6, t6, -1
     bnez    t6, test1b_loop
 
@@ -123,6 +125,7 @@ test2a_start:
 
     li      t6, 256
 test2a_loop:
+    fmv.d.x f8, zero         # a missing FSGNJ must fail on any iteration
     # Seed f1 with a distinct value (4.0) to detect stale use
     la      t0, data_four
     fld     f1, 0(t0)
@@ -142,12 +145,12 @@ test2a_loop:
     fadd.d  f2, f1, f1
 
     # Expect 2.0 (1.0 + 1.0)
-    fcvt.w.d t4, f2
-    li      t5, 2
+    fmv.x.d t4, f2
+    li      t5, 0x4000000000000000
     bne     t4, t5, test2a_fail
-    fmv.x.d t0, f2
-    li      t1, 0x4000000000000000
-    bne     t0, t1, test2a_fail
+    fmv.x.d t4, f8
+    li      t5, 0xbff8000000000000  # -1.5
+    bne     t4, t5, test2a_fail
     addi    t6, t6, -1
     bnez    t6, test2a_loop
 
@@ -186,25 +189,21 @@ test2b_loop:
     fadd.d  f8, f3, f4
     fadd.d  f9, f8, f3
 
-    fcvt.w.d t4, f9
-    li      t5, 4
-    bne     t4, t5, test2b_fail
-    fmv.x.d t0, f9
-    li      t1, 0x4010000000000000
-    bne     t0, t1, test2b_fail
-
     # Load-use hazard (FLD immediately followed by FADD.D)
     la      t3, data_one
     fld     f1, 0(t3)
     fadd.d  f2, f1, f1
 
     # Expect 2.0 (1.0 + 1.0)
-    fcvt.w.d t4, f2
-    li      t5, 2
+    fmv.x.d t4, f2
+    li      t5, 0x4000000000000000
     bne     t4, t5, test2b_fail
-    fmv.x.d t0, f2
-    li      t1, 0x4000000000000000
-    bne     t0, t1, test2b_fail
+    fmv.x.d t4, f8
+    li      t5, 0x4008000000000000  # 3.0
+    bne     t4, t5, test2b_fail
+    fmv.x.d t4, f9
+    li      t5, 0x4010000000000000  # 4.0
+    bne     t4, t5, test2b_fail
     addi    t6, t6, -1
     bnez    t6, test2b_loop
 
@@ -224,6 +223,8 @@ test2b_fail:
     # =========================================
 tests_done:
     bnez    s2, some_failed
+    li      t0, 4
+    bne     s1, t0, some_failed
     la      a0, msg_all_pass
     jal     ra, print_string
     la      a0, msg_marker

@@ -516,6 +516,7 @@ static void test_geometry(void)
 /* ========================================================================== */
 /* 3. Precise faults and resumption                                           */
 /* ========================================================================== */
+/* The bounce handler clobbers t0 and t1, so both inputs must avoid them. */
 #define RUN_TRAP_STRIDED(insn_asm, base, stride)                                                   \
     do {                                                                                           \
         g_traps = 0;                                                                               \

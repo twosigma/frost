@@ -244,10 +244,9 @@ cached stores and owns the cached write port to the router while draining.
 It holds bytes pending handoff to L1D, which acquires coherence
 permissions.
 
-- **Absorb.** A cached store that is neither an SC nor MMIO, and a cached
-  `cbo.zero`, is absorbed and acknowledged on the next cycle, as the L1D
-  acknowledges a write, so the SQ entry frees one cycle after its write and
-  the SQ's in-order completion and two-write overlap are unchanged. The SQ's
+- **Absorb.** The buffer acknowledges a cached plain store or cached
+  `cbo.zero` to the SQ one cycle after absorption. This frees the SQ entry
+  and preserves in-order completion and two-write overlap. The SQ's
   cached-write credit becomes the buffer's room. An absorbed write uses no
   data-port cycle, so an independent load can still launch or hit the L0.
 - **Entries.** Four entries in program order, each one 32-byte L1D sector
@@ -258,7 +257,9 @@ permissions.
 - **Drain.** The oldest unsent entry writes one dword per cycle (the 64-bit
   beat and strobe of the data-tier bus) under the L1D's store credit, with at
   most two writes outstanding; a zero entry writes its block alone, with
-  `o_coherent_write_zero`, and nothing follows until its done. The first write
+  `o_coherent_write_zero`, and nothing follows until its done. If the L1D
+  records are full, the zero waits for twin allocation before the L1D
+  acknowledges it. The buffer keeps the entry pending throughout. The first write
   seals the entry, and the entry frees on the L1D's done for its last write.
   `o_coherent_write_more` and `o_coherent_next_same` describe the buffer's
   next write. The youngest entry stays open while stores merge into it,

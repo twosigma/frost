@@ -515,15 +515,13 @@ static unsigned state_case_num = CASE_BASE_STATE;
 static void check_reserved_state(unsigned vtype, uint32_t insn, const char *what, int check_dest)
 {
     unsigned case_num = state_case_num++;
+    mem_trap_vs = ~0ul;
     setup();
     VT_EQ(vt_trap_count, 0, "reserved setup did not trap");
     set_vtype(vtype);
     VT_CSR_WRITE(vstart, 1ul);
     VT_CSR_WRITE(mstatus, (VT_CSR_READ(mstatus) & ~(3ul << 9)) | (2ul << 9));
-    VT_EQ(vt_trap_count, 0, "reserved configuration did not trap");
-    vt_trap_clear();
-    mem_trap_vs = ~0ul;
-
+    VT_EQ(vt_trap_count, 0, "no trap during legal state setup");
     record_active_case(insn, case_num);
     code_buf[0] = insn;
     code_buf[1] = INSN_RET;
@@ -555,7 +553,6 @@ static void check_reserved_state(unsigned vtype, uint32_t insn, const char *what
 
     VT_EQ(vt_trap_count, 1ul, what);
     VT_EQ(vt_trap_epc, (uintptr_t) code_buf, what);
-    vt_trap_count = 0;
     VT_EQ(vt_trap_cause, 2ul, what);
     VT_EQ(vt_trap_tval, (unsigned long) insn, what);
     VT_EQ(vt_trap_vstart, 1ul, what);
@@ -565,6 +562,7 @@ static void check_reserved_state(unsigned vtype, uint32_t insn, const char *what
     VT_EQ(bad_buf, 0u, what);
     if (check_dest)
         VT_EQ(bad_dest, 0u, what);
+    vt_trap_clear();
 }
 
 /* Separate register and memory images. One full register of guard space
@@ -673,6 +671,10 @@ static void check_state_preservation_and_data(void)
 
     /* Keep both legal whole-register transfers under vill. */
     unsigned n = vlenb_val();
+    if (n != 16 && n != 32 && n != 64) {
+        VT_EQ(n, 32, "unsupported VLEN for guarded transfers");
+        return;
+    }
     prepare_transfer(n);
     EMIT(VSETMAX(VTYPE_ILL));
     VT_EQ(VT_CSR_READ(vtype) >> 63, 1, "vill for whole-register load");
