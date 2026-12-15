@@ -161,6 +161,7 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
+
     "cpu_top_writethrough": 839,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
@@ -365,6 +366,7 @@
     "store_queue_axi": 23,
     "tage_history": 19,
     "tage_predictor": 19,
+
     "tomasulo_b2b_wakeup": 28,
     "tomasulo_coherence": 154,
     "tomasulo_coherence_l0_256": 153,
@@ -677,9 +679,13 @@
   },
   "shard_planned_seconds": {
     "Unit Tests A": 9477,
+
     "Unit Tests B": 9772,
+
     "Unit Tests C": 9469,
+
     "Unit Tests D": 9536,
+
     "Unit Tests E": 9501
   },
   "parallel_benchmark": {
