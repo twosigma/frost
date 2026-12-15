@@ -576,12 +576,14 @@ words of a 32-byte provider window share a line.
 
 IF tolerates any provider latency. When no valid window arrives, F0 holds `o_pc`
 and F1 retains its launched request (`f1_req_q` and `f1_pred_hold_q`) while the
-provider completes the owed fetch, and drain continues emptying any buffered
-parcels from `fetch_parcel_queue` (emitting NOP bubbles only once the queue is
-empty). A collapsed-lead fetch (when a miss arrives while `f1_req_valid_q` is
-clear) arms `collapsed_armed_q` and accepts the returning window without adding
-a launch cycle. Redirects and F1 resteers retarget the provider via
-`o_fetch_redirect` / `o_fetch_cached_retarget`. `fetch_pc_decoupled` also
+provider completes the owed fetch. Drain supplies complete instructions from
+buffered or arriving parcels. If only the non-faulting low half of a 32-bit
+instruction is available at the head, drain emits a NOP bubble until the upper
+half arrives, even when the queue is nonempty. A collapsed-lead fetch (when a
+miss arrives while `f1_req_valid_q` is clear) arms `collapsed_armed_q` and
+accepts the returning window without adding a launch cycle. Redirects and F1
+resteers retarget the provider via `o_fetch_redirect` /
+`o_fetch_cached_retarget`. `fetch_pc_decoupled` also
 registers `o_fetch_xret_retarget` on an xRET arm-1 redirect (`MRET`, `SRET`, or
 `DRET`). In the cached direct-mapped `fetch_provider`, a published xRET window
 arms a registered hint that is spent only on `i_retarget && i_xret_retarget` to
@@ -667,8 +669,10 @@ its unused immediate.
 
 `if_stage` uses `mmu/immu` to translate the fetch PC into the physical
 addresses of the window's two words, with a fault flag for each word. In Bare
-mode and in M-mode, translation is a combinational pass-through with no
-bubble. Under Sv39 the virtual page and privilege tag permit intra-page
+mode and in M-mode, word 0 takes the low `PhysAddrBits` bits of the PC. Word 1
+uses the next aligned word address, wrapping at that same width. Both addresses
+are available combinationally, and the Bare PMA checks use the full XLEN
+address. Under Sv39 the virtual page and privilege tag permit intra-page
 fetches to use the live offset without a bubble. A window crossing a 4 KiB
 boundary also requires an exact PC tag. A page or privilege change costs one
 capture cycle; a crossing can need another cycle for its next-page sample.
@@ -725,16 +729,18 @@ neither enters the adder's operands.
 The 16-entry ITLB and the data side's 16-entry DTLB share one read-only
 page-table walker in `cpu_ooo`. Inside `dmmu.sv`, a 2-way, 128-set (256-entry,
 1 MiB) distributed-RAM S1 4 KiB translation cache sits alongside the DTLB on
-the S1 lookup stage: clean 4 KiB leaves returned by the walker fill the DTLB
-and register into the S1 cache one cycle later, so leaves evicted from the
-16-entry DTLB resolve in S1 without requesting the L2 TLB or walker while
-checking live permissions and Svpbmt/PMA attributes. Such a hit writes the
-leaf back into the DTLB on the next cycle, so the page's later accesses take
-the issue bypass again and its stores the early address lookups, which read
-only the DTLB. The refill takes the DTLB's install port for that cycle (a walk
-response arriving then is for an operation already killed and loses its
-DTLB install, not its S1 cache fill), and an invalidation, flush or ASID
-change in that cycle drops it. Selective page flushes
+the S1 lookup stage. Clean 4 KiB leaves returned by the walker can fill the
+DTLB and enter the S1 cache one cycle later. Invalidation blocks capture of a
+new S1 fill. A captured fill writes with its saved ASID unless
+`i_tlb_flush.en` cancels the write. A leaf evicted from the 16-entry DTLB
+can resolve in S1 with live permission and Svpbmt/PMA checks, without
+requesting the L2 TLB or walker. Such a hit writes the leaf back into the
+DTLB on the next cycle, so the page's later accesses take the issue bypass
+again and its stores the early address lookups, which read only the DTLB.
+The refill takes the DTLB's install port for that cycle (a walk
+response arriving then is for an operation already killed and can still
+fill the S1 cache). An invalidation, flush or ASID change in that cycle
+drops the refill into the DTLB. Selective page flushes
 clear the addressed set; ASID-only and full flushes clear the S1 cache valid
 bits in one cycle. `walk_request_select` picks the requester from
 registered state: the data side while its S1 holds an op without a walk, the
@@ -1160,12 +1166,16 @@ Off (always, with `VECTOR=0`) ID decodes vector instructions as illegal.
 Configuration instructions dispatch in slot 1 only and go to MUL_RS,
 which issues them through its divide gate to the vector-config unit
 (`vector/vec_cfg_unit.sv`) in the muldiv shim. The unit computes the new
-`vtype` (vill for a reserved or unsupported setting), VLMAX and `vl`
-(`min(AVL, VLMAX)`, or VLMAX when rs1 is x0), and returns `vl` to rd on CDB
-slot 5. The wrapper keeps the result per ROB tag; when the instruction retires
-(never beside a second instruction), the CSR file installs `vtype` and `vl`,
-clears `vstart` and sets VS to Dirty. With rs1 = rd = x0 it keeps
-`min(vl, VLMAX)` under the new `vtype`, as the specification requires.
+`vtype` (vill for a reserved or unsupported type), VLMAX and `vl`. The
+result is `min(AVL, VLMAX)` for an immediate AVL or a nonzero `rs1`. With
+`rs1 = x0` and a nonzero `rd`, the register forms request VLMAX. The unit
+returns `vl` to `rd` on CDB slot 5. The wrapper keeps the result per ROB tag.
+When the instruction retires (never beside a second instruction), the CSR
+file installs `vtype` and `vl`, clears `vstart` and sets VS to Dirty.
+With both registers `x0`, the instruction preserves `vl` when the old type
+is valid and VLMAX stays the same. The ISA reserves this form if `vill` was
+set or VLMAX changes. For a supported new type in this form, FROST clamps
+the previous `vl` to the new VLMAX.
 
 The vector integer and floating-point instructions listed for `vec_engine`
 below also execute. ID decodes them as `VARITH` (or `VARITH_X` with an
@@ -1542,15 +1552,17 @@ bytes, and then either gives `vec_vmu` a descriptor for the element or its eligi
 sector group (for cached DDR) or issues a single-beat request on the head uncached data port (for
 low BRAM, device windows, and Svpbmt NC/IO pages), waiting for its completion
 before the next element, so the ordered and unordered indexed forms both run in
-element order. Within a translated run, `vec_page_reuse` keeps the two most
-recently used successful cached translations of the instruction as 4 KiB frames
+element order. Within a translated run, `vec_page_reuse` holds up to two
+successful cached translations for the current attempt as 4 KiB frames
 (each 4 KiB page of a superpage or NAPOT leaf has its own frame), keyed by the
 pointer-masked page number and the attempt epoch. An element whose first page
 is in the table takes that frame at its page check, after the canonicality
-check and the older-store drain, instead of walking; its second page is looked
-up again in the cycle that resolves the first, so the first page's fill cannot
-replace a frame the second page then reads. Only a matching cached walk
-response fills the table; faults, invalid PTEs, NC, IO and device leaves and
+check and the older-store drain, instead of walking. A split element looks up
+its second page again in the cycle that resolves the first. It can use the
+saved frame even if the first page's fill evicts that entry on the same edge.
+Using the saved frame leaves the replacement in the table, so a later element
+can walk the evicted page again. Only a matching cached walk response fills
+the table; faults, invalid PTEs, NC, IO and device leaves and
 their PMA evaluation never do. The start and end of the instruction, flush, a
 change of translation context and translation invalidation empty the table,
 and an invalidation after an element's first-page check and before the element
@@ -1907,11 +1919,11 @@ incur zero added fetch latency. Registered backpressure `o_stop_fetch` asserts
 once next parcel occupancy reaches `STOP_PARCEL_THRESH` (8) or metadata
 occupancy reaches `STOP_META_THRESH` (7), guaranteeing headroom for both the
 arriving F1 window and one in-flight fetch. While `i_pipeline_ctrl.stall` is
-high, drain holds the head bundle stable on `o_from_if_to_pd` /
-`o_from_if_to_pd_2` (`q_pop_count = 0`) while F0/F1 keep filling the queue up
-to the headroom threshold; no separate stall-replay latches are required. Any
-flush (`any_redirect` or reset) clears all queue pointers, occupancy, and
-`o_stop_fetch` synchronously at the flop.
+high, drain leaves the queue head in place (`q_pop_count = 0`), and PD holds
+its registers. F0/F1 can still fill the queue subject to backpressure, and
+arriving parcels can bypass into an incomplete head bundle and make slot 2
+valid before the stall clears. Any flush (`any_redirect` or reset) clears all
+queue pointers, occupancy, and `o_stop_fetch` synchronously at the flop.
 
 ### Served-window tag check and retries
 

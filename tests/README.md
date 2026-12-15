@@ -1848,18 +1848,18 @@ checks. These are regular jobs with coverage collection disabled.
 
 The `vec_page_reuse` bench drives the head's translation reuse helper with
 directed sequences and random traffic against a cycle model of its two
-entries, registered per-page lookups and least-recently-used replacement: a
-held copy outlives its evicted entry, a fill loses to an invalidation in the
-same cycle, and an epoch change matches nothing. The head bench checks that
-successful cached walks fill normalized 4 KiB frames of a 2 MiB leaf, that an
-Svpbmt NC leaf evaluated in `HM_WALK_EVAL_P0` never fills, and that the
-entries drop when the instruction ends. Every translated strided, indexed and
-segment case of the head bench compares its walks, one by one, with a model of
-the table (page 1 looked up as page 0 resolves, least-recently-used
-replacement), across one, two and three pages, every index width and a third
-element whose first page replaces the entry its second page reads from its
-copy; each launch must use pages answered since the last invalidation, with
-their own frames. Further cases give each 4 KiB page of a 2 MiB leaf its own
+entries, registered per-page lookups and victim slot. A held copy outlives
+its evicted entry, invalidation wins over a same-cycle fill, and an epoch
+change matches nothing. The head bench checks that successful cached walks
+fill normalized 4 KiB frames of a 2 MiB leaf, that an Svpbmt NC leaf
+evaluated in `HM_WALK_EVAL_P0` never fills, and that the entries drop when
+the instruction ends. Every translated strided, indexed and
+segment case of the head bench compares its walks, one by one, with a model
+that looks up page 1 as page 0 resolves and tracks the victim slot. Cases
+cover one, two and three pages, every index width, and a third element whose
+first-page fill evicts the entry that supplied its second page's saved frame.
+Each launch must use pages answered since the last invalidation, with their
+own frames. Further cases give each 4 KiB page of a 2 MiB leaf its own
 frame, fault on a noncanonical first or second page whose 27-bit page number
 is in the table, and invalidate in a page-0 check holding a hit, in each walk
 wait, after page 0 took a hit and before the arm.
