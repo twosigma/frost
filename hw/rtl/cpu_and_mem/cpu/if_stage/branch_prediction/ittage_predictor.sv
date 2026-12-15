@@ -33,10 +33,10 @@
 /*
  * Indirect target predictor for JALRs that are not returns, after ITTAGE.
  * Three tagged tables are indexed by a hash of the JALR's word address and
- * the newest HIST1, HIST2 and HIST3 bits of the tagged direction predictor's
- * lookup history. An entry holds a valid bit, a partial tag, the target's
- * bits [TARGET_BITS-1:1] (the upper bits come from the JALR's PC, as in the
- * BTB), a 2-bit confidence counter and a usefulness bit. The longest-history
+ * the newest HIST1, HIST2 and HIST3 bits of the 64-bit path history. An
+ * entry holds a valid bit, a partial tag, the target's bits [TARGET_BITS-1:1]
+ * (the upper bits come from the JALR's PC, as in the BTB), a 2-bit confidence
+ * counter and a usefulness bit. The longest-history
  * table whose tag matches provides the target.
  *
  * Each table is two banks split by word-address parity (PC[2]), so one lookup

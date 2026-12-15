@@ -48,7 +48,7 @@ LOCAL = {
         dma_envelope_lock3 dma_envelope_lock3_big_l2 dma_envelope_lock3_mem30
         dma_envelope_lock4 dma_envelope_lock6 dma_envelope_lock8 dma_test_engine_wide
         exec_latency_probe exec_latency_short fence_speed_fast fence_speed_slow
-        mem_divergence_probe window_skip_repro_fetch_fuzz
+        mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous reset and clock-ratio experiments": """
         frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
@@ -217,6 +217,11 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
         # Home lookup calibration requires FROST_LOOKUP_CALIBRATION_REV.
         "tests/test_capture_home_lookup.py::test_home_lookup_calibration",
+        # One-hart QEMU guests boot from a locally built Buildroot image.
+        "tests/test_linux_stress.py::test_stress_counter_window",
+        "tests/test_linux_stress.py::test_stress_counters_exec",
+        "tests/test_linux_stress.py::test_unavailable_counters",
+        "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 

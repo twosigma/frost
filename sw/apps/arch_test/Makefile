@@ -106,16 +106,22 @@ all: $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(DDR_VERILOG_HEX_FILE) $(DISASSEMBLY
 TEST_DEFINES = $(shell grep -ohE 'def +[A-Za-z_0-9]+ *= *True' $(TEST_SRC) \
 	| sed -E 's/def +([A-Za-z_0-9]+) *= *True/-D\1=True/' | sort -u)
 
-# Many pinned F and D sources carry malformed data constants.
-# repair_constants.py writes a fixed copy (unchanged for the other tests), and
-# the build compiles that; generate_references.py does the same for Spike.
+# Only the counted DDR shards request the vector startup and a width-specific
+# ISA. The runner supplies the base vector ARCH for both local and CI tests.
+ifneq ($(ZVK_VLEN),)
+override ARCH := $(ARCH)_zvl$(ZVK_VLEN)b
+TEST_DEFINES += -DFROST_COUNT_ZVK
+endif
+
+# Use the same local copy as Spike for malformed F/D constants and for
+# register conflicts in the counted Zvk inputs. Keep the pinned suite intact.
 REPAIRED_SRC = test_src_repaired.S
 
 $(REPAIRED_SRC): $(TEST_SRC) repair_constants.py
 ifndef TEST_SRC
 	$(error TEST_SRC is not set. Usage: make TEST_SRC=riscv-arch-test/riscv-test-suite/rv64i_m/I/src/addw-01.S)
 endif
-	python3 repair_constants.py $(TEST_SRC) $@
+	python3 repair_constants.py $(TEST_SRC) $@ $(if $(ZVK_VLEN),--zvk)
 
 # Compile and link .S test file + startup stub via gcc (handles #include)
 $(EXECUTABLE_ELF_FILE): $(REPAIRED_SRC) $(CRT0) model_test.h $(LINKER_SCRIPT)

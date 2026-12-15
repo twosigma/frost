@@ -63,7 +63,8 @@ module vec_hold_rows #(
     // Table entries (riscv_pkg::VmtDepth; fewer only in proofs)
     parameter int unsigned VMT = riscv_pkg::VmtDepth,
     // DIRECT_ADDR: log2 of the block compared for cbo.zero and Zicbom when
-    // i_block_flat is set, at least 5 and at most 12
+    // i_block_flat is set. Use 5 or 6 because only the first and last 32-byte
+    // sectors of the block are compared.
     parameter int unsigned BLOCK_LSB = 6,
     localparam int unsigned IdxW = DEPTH > 1 ? $clog2(DEPTH) : 1,
     localparam int unsigned TagW = riscv_pkg::ReorderBufferTagWidth,
@@ -94,6 +95,10 @@ module vec_hold_rows #(
     input  logic [VMT*riscv_pkg::VmtEntryBits-1:0] i_vmt,
     output logic [                      DEPTH-1:0] o_hold_d
 );
+
+  if (BLOCK_LSB < 5 || BLOCK_LSB > 6) begin : gen_invalid_block_lsb
+    initial $fatal(1, "vec_hold_rows: BLOCK_LSB must be 5 or 6 (32- or 64-byte blocks)");
+  end
 
   function automatic logic is_older_than(input logic [TagW-1:0] source_tag,
                                          input logic [TagW-1:0] dest_tag,

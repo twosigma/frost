@@ -82,6 +82,7 @@ module rob_serializer (
   riscv_pkg::serial_state_e serial_state, serial_state_next;
   logic commit_stall;
   logic retire_permit;
+  logic wfi_wake_q;
   logic translation_csr_owner_q;
   logic translation_csr_commit_event;
   logic translation_csr_commit_event_q;
@@ -91,6 +92,16 @@ module rob_serializer (
   // Their retirement events need only commit_en's head-independent terms.
   // i_flush_after_head_commit implies i_flush_en or i_flush_all.
   assign retire_permit = !i_commit_hold && !i_early_recovery_en && !i_flush_en && !i_flush_all;
+
+  // A younger branch can close retirement just as a one-cycle level wakes
+  // the waiting head. Keep that wake with this WFI until it can retire.
+  // A full flush discards the owner, and the next WFI starts with no credit.
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n || i_flush_all) wfi_wake_q <= 1'b0;
+    else
+      wfi_wake_q <= (serial_state == riscv_pkg::SERIAL_WFI_WAIT) && !retire_permit &&
+          (i_interrupt_pending || wfi_wake_q);
+  end
 
   assign o_native_fence_commit_event =
       (serial_state == riscv_pkg::SERIAL_FENCE_I_SYNC) && i_fence_i_sync_done &&
@@ -244,10 +255,9 @@ module rob_serializer (
       end
 
       riscv_pkg::SERIAL_WFI_WAIT: begin
-        commit_stall = 1'b1;
-        if (i_interrupt_pending) begin
+        commit_stall = !(i_interrupt_pending || wfi_wake_q);
+        if (!commit_stall && retire_permit) begin
           serial_state_next = riscv_pkg::SERIAL_IDLE;
-          commit_stall = 1'b0;
         end
       end
 
