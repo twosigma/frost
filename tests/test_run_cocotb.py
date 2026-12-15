@@ -26,6 +26,7 @@
 The cocotb and pytest shortcuts clean tests/ before running.
 """
 
+import contextlib
 import fcntl
 import json
 import os
@@ -47,7 +48,7 @@ from collections.abc import Iterable, Iterator, Mapping
 
 import pytest
 
-from cocotb_report import check_cocotb_report
+from cocotb_report import OptionalCasesSkippedError, check_cocotb_report
 from coverage_report import record_run
 from irq_latency_limits import stream_limit as irq_stream_limit
 
@@ -2842,7 +2843,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "OpenOCD and GDB integration (optional unless FROST_REQUIRE_OPENOCD=1)"
+            "OpenOCD and GDB sessions skip for missing tools unless FROST_REQUIRE_OPENOCD=1"
         ),
     ),
     # fpga/debug/cache_counters.py through OpenOCD against a program with L2
@@ -2853,7 +2854,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="cache_counter_target",
         description=(
             "Cache profiling counters read over JTAG while a program runs "
-            "(optional unless FROST_REQUIRE_OPENOCD=1)"
+            "(missing OpenOCD skips unless FROST_REQUIRE_OPENOCD=1)"
         ),
         verilator_extra_args=(
             "-GPERF_COUNTERS=1",
@@ -2869,7 +2870,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="cache_counter_target",
         description=(
             "Debug-port check (halt, dpc, resume) of fpga/hw_regression.py on the "
-            "simulated core (optional unless FROST_REQUIRE_OPENOCD=1)"
+            "simulated core (missing OpenOCD skips unless FROST_REQUIRE_OPENOCD=1)"
         ),
         verilator_extra_args=(
             "-GPERF_COUNTERS=1",
@@ -9225,11 +9226,21 @@ def _program_memory_target(program_memory_file: str, filename: str) -> str:
     return str(Path(program_memory_file).with_name(filename))
 
 
+OPENOCD_CASES = {
+    "debug_openocd_test": ("test_debug_openocd", "test_debug_gdb"),
+    "cache_counters_openocd": ("test_cache_counters_openocd",),
+    "hw_debug_check_openocd": ("test_hw_debug_check_openocd",),
+}
+
+
 def check_simulation_report(
-    path: Path, required: tuple[str, ...] = (), *test_filters: str | None
+    path: Path,
+    required: tuple[str, ...] = (),
+    *test_filters: str | None,
+    optional: tuple[str, ...] = (),
 ) -> None:
     """Require executed selections and account for every required function."""
-    check_cocotb_report(path, *test_filters, required=required)
+    check_cocotb_report(path, *test_filters, required=required, optional=optional)
 
 
 class CocotbRunner:
@@ -10073,11 +10084,20 @@ class CocotbRunner:
             # Record the build markers only after a successful run, so a failed
             # compile is never recorded as built.
             if result.returncode == 0:
+                required = self.required_cases
+                optional = OPENOCD_CASES.get(self.test_name or "", ())
+                if optional and env.get("FROST_REQUIRE_OPENOCD") == "1":
+                    if not env.get("COCOTB_TEST_FILTER") and not env.get(
+                        "COCOTB_TESTCASE"
+                    ):
+                        required = optional
+                    optional = ()
                 check_simulation_report(
                     report_path,
-                    self.required_cases,
+                    required,
                     env.get("COCOTB_TEST_FILTER"),
                     self._environment_before_overrides.get("COCOTB_TEST_FILTER"),
+                    optional=optional,
                 )
                 self._update_verilator_toplevel_marker(sim_build_dir)
 
@@ -10113,13 +10133,12 @@ def run_test(test_name: str, capsys: Any | None = None) -> None:
     os.environ["SIM"] = "verilator"
     runner = CocotbRunner.for_test(test_name)
 
-    if capsys is not None:
-        with capsys.disabled():
+    try:
+        with capsys.disabled() if capsys is not None else contextlib.nullcontext():
             print(f"\nRunning {test_name}...")
             result = runner.run_simulation(check=False, capture_output=False)
-    else:
-        print(f"\nRunning {test_name}...")
-        result = runner.run_simulation(check=False, capture_output=False)
+    except OptionalCasesSkippedError as skip:
+        pytest.skip(str(skip))
 
     if runner.check_for_failures(result):
         pytest.fail(f"Cocotb test {test_name} failed. Check output for details.")
@@ -10551,7 +10570,11 @@ Available tests:
     except SelectionError as error:
         parser.error(f"{args.test}: {error}")
 
-    result = runner.run_simulation(check=False, capture_output=False)
+    try:
+        result = runner.run_simulation(check=False, capture_output=False)
+    except OptionalCasesSkippedError as skip:
+        print(f"\nSimulation SKIPPED. {skip}")
+        return
 
     if runner.check_for_failures(result):
         print("\nSimulation FAILED! Check output above for details.")

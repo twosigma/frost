@@ -14,10 +14,11 @@
 
 """Run complete programs on the simulated CPU and memories.
 
-Programs report success with <<PASS>> and failure with <<FAIL>>;
-memerr_test and ecc_scrub_test instead end with an independently checked fatal
-writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
-iteration in simulation and also requires its own validation and reference CRCs.
+Programs print <<PASS>> after their last check. A <<FAIL>> through the
+post-marker drain fails the run. The same drain follows hello_world's
+"Hello, world!" greeting. memerr_test and ecc_scrub_test require a fatal
+writeback stop. CoreMark runs one iteration and must validate its reference
+CRCs. Its cycle measurement ends at the marker.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
 
@@ -3293,8 +3294,8 @@ class EccReportDriver:
 def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
     """Return (success_marker, initial_text, has_defined_endpoint, app_name).
 
-    Open-ended tests use initial_text instead of a success marker.
-    app_name selects the timeout.
+    Open-ended tests use initial_text. The fatal-stop tests use app_name
+    to select the required hardware observations. It also selects the timeout.
     """
     # The sw.mem symlink identifies the program under test. It lives in the
     # current working directory (tests/), not next to this file.
@@ -3310,8 +3311,9 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
                 app_name = parts[app_idx + 1]
 
                 if app_name == "hello_world":
-                    # Passes once the first hello message appears.
                     return (None, "Hello, world!", False, app_name)
+                if app_name in FATAL_WRITEBACK_LINES:
+                    return (None, None, True, app_name)
                 if app_name == "uart_echo":
                     # Interactive test handled separately (UART input injection)
                     return (None, None, False, app_name)
@@ -3410,7 +3412,7 @@ async def run_until_complete(
     app_name: str | None = None,
     on_timeout: Callable[[int, int], None] | None = None,
 ) -> None:
-    """Run until a UART success marker, failure marker, or timeout.
+    """Observe the program endpoint and reject failures through the UART drain.
 
     uart_monitor must already be running. Open-ended tests use initial_text
     instead of success_marker. max_cycles bounds the wait for a marker.
@@ -6022,11 +6024,12 @@ async def run_until_complete(
             failure_reason = "program printed <<FAIL>> marker"
             break
 
-        if fatal_line is not None and (
-            expect_fatal
-            or (output_changed and uart_monitor.contains("<<EXPECT_FATAL>>"))
-        ):
-            expect_fatal = True
+        if fatal_line is not None:
+            # Neither a generic pass nor the announcement proves a hardware stop.
+            if output_changed and uart_monitor.contains("<<EXPECT_FATAL>>"):
+                expect_fatal = True
+            if not expect_fatal:
+                continue
             platform = dut.cpu_and_memory_subsystem
             if int(platform.cpu.o_fatal_error.value):
                 assert int(platform.cpu.o_fatal_addr.value) == fatal_line
@@ -6038,10 +6041,11 @@ async def run_until_complete(
                     await RisingEdge(dut.i_clk)
                     assert not int(platform.cpu.o_debug_commit_valid.value)
                 cocotb.log.info(
-                    f"{app_name} passed: fatal writeback stop at {fatal_line:#x}"
+                    f"{app_name}: observed fatal writeback stop at {fatal_line:#x}"
                 )
                 test_passed = True
                 break
+            continue
 
         if not output_changed:
             continue
@@ -6097,9 +6101,6 @@ async def run_until_complete(
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
                     )
-                cocotb.log.info(
-                    f"Run {run_number} PASSED: Program printed success marker"
-                )
                 test_passed = True
                 break
         else:
@@ -6116,11 +6117,25 @@ async def run_until_complete(
                 test_passed = True
                 break
 
+    if test_passed:
+        if fatal_line is None and success_marker and app_name != "coremark":
+            for _ in range(UART_DRAIN_CYCLES):
+                await clock_edge
+        output = uart_monitor.get_output()
+        if FAIL_MARKER in output:
+            failure_reason = "program printed <<FAIL>> marker"
+        elif fatal_line is None and success_marker:
+            # Some probes label the verdict (for example, MMUREACH <<PASS>>).
+            # Only line endings may follow the first marker.
+            before, _, after = output.partition(success_marker)
+            if (before and not before[-1].isspace()) or after.strip("\r\n"):
+                failure_reason = "expected one terminal success marker"
+
     close_coremark_retire_trace()
     print("\n")  # Newline after UART output
     cocotb.log.info(f"Run {run_number} completed after {cycle + 1} cycles")
 
-    if test_passed and fefuzz_activity is not None:
+    if test_passed and failure_reason is None and fefuzz_activity is not None:
         fefuzz_activity.verify(run_number, uart_monitor.get_output())
     if failure_reason is None and os.environ.get("FROST_EXPECT_PERF_COUNTERS") == "1":
         # Profiling entries (-GPERF_COUNTERS=1) must not pass on zero data:
@@ -6228,6 +6243,11 @@ async def run_until_complete(
         if case_note is not None:
             cocotb.log.error(case_note)
         suffix = f"; {case_note}" if case_note is not None else ""
+        if fatal_line is not None:
+            raise AssertionError(
+                f"Run {run_number} failed: expected <<EXPECT_FATAL>> and a fatal "
+                f"writeback stop at {fatal_line:#x} within {max_cycles} cycles"
+            )
         if has_defined_endpoint:
             raise AssertionError(
                 f"Run {run_number} failed: program did not print success marker "
@@ -6323,7 +6343,7 @@ async def run_uart_echo_interaction(
             debug_monitor.dump_recent()
         raise
 
-    cocotb.log.info(f"Run {run_number} PASSED: uart_echo echoed '{test_line}'")
+    cocotb.log.info(f"Run {run_number}: uart_echo echoed '{test_line}'")
 
 
 @cocotb.test()
@@ -6383,11 +6403,7 @@ async def test_real_program(dut: Any) -> None:
 
     max_cycles = real_program_cycle_limit(app_name, os.environ)
 
-    cocotb.log.info(
-        f"Expected behavior: success_marker={success_marker}, "
-        f"initial_text={initial_text}, has_defined_endpoint={has_defined_endpoint}, "
-        f"app_name={app_name}, max_cycles={max_cycles}"
-    )
+    cocotb.log.info(f"Running app_name={app_name}, max_cycles={max_cycles}")
     if app_name in MRET_PROGRAMS:
         assert NUM_RUNS > 0, f"{app_name} requires at least one boot"
 
@@ -6529,6 +6545,8 @@ async def test_real_program(dut: Any) -> None:
     # file to write them to (tests/test_arch_compliance.py).
     arch_signature = os.environ.get("FROST_ARCH_SIGNATURE")
 
+    result_file = os.environ.get("FROST_GUEST_RESULT_FILE")
+    uart_runs: list[str] = []
     completed_runs = 0
     for run_number in range(1, num_runs + 1):
         if coverage is not None:
@@ -6658,6 +6676,12 @@ async def test_real_program(dut: Any) -> None:
             result_watch.verify()
         if cmo_watch is not None:
             cmo_watch.verify()
+        # Serial TX can keep the monitor running beyond the marker drain.
+        assert not uart_monitor.contains(FAIL_MARKER), (
+            f"Run {run_number} failed: program printed <<FAIL>> marker"
+        )
+        if result_file:
+            uart_runs.append(uart_monitor.get_output())
         completed_runs += 1
 
     if latency_watch is not None:
@@ -6670,6 +6694,13 @@ async def test_real_program(dut: Any) -> None:
 
     assert completed_runs == num_runs, f"Completed {completed_runs}/{num_runs} boots"
     assert not fatal_stop_errors, "\n".join(fatal_stop_errors)
+    # Standalone suites consume only this file and a fresh passing XML case.
+    if result_file:
+        with open(result_file, "x") as stream:
+            json.dump({"app": app_name, "runs": uart_runs}, stream)
+    if success_marker:
+        for run_number in range(1, num_runs + 1):
+            cocotb.log.info(f"Run {run_number} PASSED: Program printed success marker")
     cocotb.log.info(f"=== All {num_runs} run(s) completed successfully ===")
 
 

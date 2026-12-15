@@ -320,16 +320,20 @@ and requires the expected case count for each instruction group. The memory
 self-test checks disjoint live blocks, freed-address reuse and overflow
 rejection.
 
-Test apps print `<<PASS>>` or `<<FAIL>>` on the UART. The execution-latency probe
-uses completion PCs checked by its dedicated simulation bench. The simulation harness
-fails a program that prints `<<FAIL>>` or exceeds its cycle budget: 500,000
-cycles unless the app has its own, and `COCOTB_MAX_CYCLES` changes the
-default. Hello World passes on its greeting. The `uart_echo` simulation
-checks the echo of injected input and builds with `UART_ECHO_RX_TEST` for
-separate valid-frame and break trials. In this build the firmware enables
-RX interrupts before the prompt and waits 32 UART bit times on the SoC timer
-before reading the 16550 registers. The runner derives the wait from the
-simulation's `CLK_FREQ_HZ` and `SIM_TIMER_SPEEDUP` parameters.
+Test apps print `<<FAIL>>` on failure. Print `<<PASS>>` just once, at the end
+of the last UART line after every check. The [application bench](../verif/README.md#application-bench)
+checks for late failures during a bounded drain. The default budget to reach
+the endpoint is 500,000 cycles. Apps can have their own budgets.
+`COCOTB_MAX_CYCLES` changes the default.
+Hello World uses its greeting. Both `memerr_test` and `ecc_scrub_test`
+must reach a fatal writeback stop.
+The execution-latency probe uses completion PCs checked by its dedicated bench.
+
+The `uart_echo` simulation checks the echo of injected input and builds with
+`UART_ECHO_RX_TEST` for separate valid-frame and break trials. In this build
+the firmware enables RX interrupts before the prompt. It waits 32 UART bit
+times on the SoC timer before reading the 16550 registers. The runner derives
+the wait from the simulation's `CLK_FREQ_HZ` and `SIM_TIMER_SPEEDUP` parameters.
 
 `vec_arith_test` compares vector results against independent scalar images
 as well as algebraic identities. `vec_mem_reserved_forms_test` checks the

@@ -228,10 +228,19 @@ instructions. `TestConfig` in
 
 Most applications and the architecture-test, riscv-tests and torture
 runners use `cocotb_tests/test_real_program.py`. It normally boots the
-program `COCOTB_NUM_RUNS` times with a reset between runs and checks the
-UART for the success or failure marker. For `print_clock_speed`, the
-exact frequency for `FPGA_CPU_CLK_FREQ` must precede the success marker. The `fatal_stop_irq` and
-`fatal_stop_irq_with_engine` tests each boot once per interrupt case.
+program `COCOTB_NUM_RUNS` times with a reset between runs. For each boot
+the program must print a single terminal `<<PASS>>` after its checks.
+The cycle count ends at that marker. The monitor watches another 10,000
+CPU cycles and rejects further output except line endings. A `<<FAIL>>`
+at any point through the drain or serial TX check fails the boot.
+
+`hello_world` starts the same drain at its first greeting and may keep
+printing. `uart_echo` uses an interactive exchange. CoreMark stops exactly
+at the marker for comparison with the native simulator and requires its
+validation report. For `print_clock_speed`, the exact frequency for
+`FPGA_CPU_CLK_FREQ` must precede the success marker. `memerr_test` and
+`ecc_scrub_test` require `<<EXPECT_FATAL>>`, the expected writeback error and a stopped CPU.
+The `fatal_stop_irq` and `fatal_stop_irq_with_engine` tests each boot once per interrupt case.
 SYSRESET and OpenSBI reboot tests use dedicated benches.
 
 With the default shared clock, the run loop, divided-clock generator and
