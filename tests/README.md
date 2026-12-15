@@ -2285,10 +2285,10 @@ restarts at zero if its cached count is lost. If the gate supplies no
 count, the workflow uses its run number.
 
 Adding the `run-ci` label to a pull request runs one slice, the PR
-number modulo 20. In **Run workflow**, leaving `campaign` at
-`rotation` and `slice` empty runs regular CI with one slice, the
-workflow run number modulo 20. Both check 99 to 102 programs in three
-vector jobs. The 20 slices partition the one-per-form selection using
+number modulo 20. In **Run workflow**, leave `integer_corners` off,
+`campaign` at `rotation` and `slice` empty to run regular CI with one
+slice, the workflow run number modulo 20. Both check 99 to 102 programs in
+three vector jobs. The 20 slices partition the one-per-form selection using
 source weights.
 Selecting `reprove` on regular manual CI forces fresh
 formal and synthesis checks.
@@ -2297,35 +2297,41 @@ To replay one slice, keep `rotation` and set `slice` to 0 through 19.
 Only the image build and three vector shards run. To run all 9,051
 programs, choose `complete` and leave `slice` empty. The image build,
 one simulator build per width, the complete vector shards and the
-campaign report run. Both manual vector runs get their own concurrency
-group and skip regular CI jobs, including lint, fast Python tests,
-formal and synthesis, even with `reprove` selected. Each dispatch draws
-a DDR seed from its run ID. Rerunning failed jobs repeats that seed. A
-complete dispatch keeps the shared image, shared vector simulators and
-shard artifacts for 14 days so the report and reruns can use the same
-image after the last shard finishes. Other runs keep the shared image
-for one day. After it expires, check out the tested commit and run the
-command in the shard summary.
+campaign report run. To check the eight directed `vasub` and `vasubu`
+programs against Spike, enable `integer_corners` with `campaign` at
+`rotation` and `slice` empty. This runs one DDR shard each at VLEN 128,
+256 and 512 with a fresh Verilator build and a flipped-expectation control.
 
-Each shard uses a four-thread simulator. Shards at the same width share
-one build. A lone shard builds locally. Each checks the executable and
-source manifest and runs one program at a time. Before sharding, the
-selection must contain 665 programs per width for one per form or
-3,017 for the complete suite. An empty shard, missing results or a
-pass without armed assertions fails the job. Each program has a
+Each manual vector dispatch gets its own concurrency group and skips regular
+CI jobs, including lint, fast Python tests, formal and synthesis, even with
+`reprove` selected. Each dispatch draws a DDR seed from its run ID.
+Rerunning failed jobs repeats that seed. A complete dispatch keeps the shared
+image, shared vector simulators and shard artifacts for 14 days so the report
+and reruns can use the same image after the last shard finishes. Other runs
+keep the shared image for one day.
+
+Each one-per-form, slice or complete-campaign shard uses a four-thread
+simulator. Shards at the same width share one build. A lone shard builds
+locally. Each checks the executable and source manifest and runs one program
+at a time. Before sharding, the selection must contain 665 programs per width
+for one per form or 3,017 for the complete suite. An empty shard, missing
+results or a pass without armed assertions fails the job. Each program has a
 20,000,000-cycle limit and a 7,200-second process timeout. Main and
 complete runs use the limits in their tables above. Slice replays and
 rotations have a 90-minute inner deadline, a 100-minute step and a
 140-minute job limit. Each job reserves time to publish partial results.
 
-The shard summary gives the DDR seed and local command. Each failed
-or unfinished program has a command with `--test NAME` for its exact
-split. A successful run writes `manifest.json` with the width, mode, part
-and SHA-256 of the summary, selected names, results, simulator manifest
-and suite log. CI checks those files before packing them once into
-`rvv-v<width>-<job-index>.zip`. A failed or interrupted simulation keeps
-its verdict and publishes available diagnostics, including failure logs.
-The upload remains required on every non-cancelled job.
+For one-per-form, slice and complete-campaign runs, the shard summary gives
+the DDR seed and local command. After the image expires, check out the tested
+commit and run that command. Each failed or unfinished program has a command
+with `--test NAME` for its exact split.
+
+A successful run writes `manifest.json` with the width, mode, part and
+SHA-256 of the summary, selected names, results, simulator manifest and suite
+log. CI checks those files before packing them once into
+`rvv-v<width>-<job-index>.zip`. A failed or interrupted simulation keeps its
+verdict and publishes available diagnostics, including failure logs. The
+upload remains required on every non-cancelled job.
 
 The [upload action](../.github/actions/rvv-upload/index.js) checks the
 commit-pinned `actions/upload-artifact` distribution against its SHA-256.
@@ -4712,9 +4718,11 @@ and divide files with explicit boundary operands, at e64,m1 and e8,mf8. Narrowin
 clips use e32,m1 with 64-bit sources, since 128-bit elements are unsupported.
 The reference patcher records destination bytes and vxsat for every case; both
 mask modes and all four fixed-point rounding modes run. Use `--resume` to retain
-an existing prepared corpus and completed results. Clean `tests/` before the RTL
-run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the chosen
-length), as for the main generated-suite runner.
+an existing prepared corpus and completed results. Use `--test` with exact
+program stems to select a subset. With `--rtl --resume`, `--negative-control`
+reruns the first program with a flipped Spike expectation. Clean `tests/` before
+the RTL run and set `FROST_VERILATOR_EXTRA_ARGS` to `-GVECTOR=1 -GVLEN=256` (or the
+chosen length), as for the main generated-suite runner.
 
 The `vec_head_controls_v*` benches check both single-element loads (stride
 12 bytes) and checked 32-byte sectors (stride 8 bytes with 32-bit words).

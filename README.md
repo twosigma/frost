@@ -432,8 +432,9 @@ extra simulation and artifact handling time. See the
 
 Every started main push checks a vector program for each instruction form,
 and pull requests labeled `run-ci` and regular manual runs check a slice.
-A manual vector run can replay a chosen slice or run the complete campaign,
-as described in the [test guide](tests/README.md#generated-vector-programs-in-ci).
+A manual vector run can replay a chosen slice, run the complete campaign,
+or compare directed averaging subtraction cases against Spike. See the
+[test guide](tests/README.md#generated-vector-programs-in-ci).
 
 ### Building Software
 
