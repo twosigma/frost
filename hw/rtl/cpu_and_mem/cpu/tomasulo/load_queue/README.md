@@ -128,7 +128,7 @@ ROB-head-relative age (`lq_entry_age_q[i] = lq_rob_tag[i] - i_rob_head_tag`,
 with physical index as tie-break) and finds, in parallel: the oldest entry
 holding a result, which moves into `cdb_stage`; the oldest entry ready for
 memory (address known or arriving, not issued, not staged, not fenced by an
-older AMO or held behind a vector memory instruction); and the ROB-head load
+older AMO, read fence or overlapping vector memory instruction); and the ROB-head load
 if it is ready for memory and not held, which wins. A device load may be staged
 before it reaches the ROB head, but device loads, LRs and AMOs neither probe
 the SQ nor leave the LQ until they are at the head.
@@ -682,6 +682,10 @@ dword, and filtered successful loads fill with what memory returned, so a
 mispredict leaves no speculative store data in the L0. A branch recovery
 cannot kill a precise SC that has launched at the ROB head. CPU reset
 invalidates the L0.
+With Normal read caching and an independent writer, a read fence at the ROB
+head also clears all valid bits. The second BRAM port can change a dword
+without a store or DMA snoop. At this point all older loads have completed,
+and the registered fence hold still prevents younger hits and fills.
 A response that arrives with the
 partial flush that kills its load may therefore still fill. A lookup sees a
 fill only from the next cycle; forwarding the fill would put the flush logic
@@ -770,6 +774,23 @@ of LR, a cached store and a predicted branch. The take need not wait for a
 matching SC after an LR. The trap itself satisfies the constrained LR/SC
 loop progress rule.
 
+
+### Read fences
+
+On the strict Normal port and when `NORMAL_MEMORY_WRITER=1`,
+`tomasulo_wrapper` selects the oldest live FENCE with a nonempty
+predecessor mask and a read or input successor. The latter includes input fences that FIOM
+can extend to memory reads. The ROB retires these fences only after the
+older instructions and committed stores have completed.
+
+For every live LQ entry, `fence_hold_d` compares its tag with that fence's
+tag relative to the ROB head. It joins the AMO and vector holds in
+`issue_block_q`. An address can arrive while blocked. Even if it stages
+on the first valid cycle, the hold applies at the first SQ check and the
+entry gives up the stage without launching, forwarding or taking an L0
+hit. After retirement or recovery removes the last older fence, the hold
+clears at the next edge. A younger fence cannot block an older load.
+
 ### Older-AMO fence
 
 An AMO's write is invisible to SQ disambiguation (AMOs allocate no SQ entry),
@@ -801,7 +822,8 @@ unknown, or the two ranges share a sector; LRs, AMOs and NC/IO loads are held
 by every older live entry. NC/IO aliases may carry a different PPN from the
 cached backing address. The address update captures `is_mmio` before the
 registered overlap becomes usable, so the unknown-address hold covers that
-transition; younger vector entries never cause the hold. The hold joins the older-AMO bit in one registered per-entry block,
+transition. Younger vector entries never cause the hold. The hold joins
+the AMO and read fence holds in one registered per-entry block,
 `issue_block_q`, which the issue selector reads in place of the AMO block
 (including for the ROB-head entry, since a retired vector store can still be
 writing) and which releases a staged entry like the AMO fence does. With the

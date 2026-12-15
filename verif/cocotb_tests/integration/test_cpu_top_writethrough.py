@@ -19,6 +19,7 @@ import cocotb
 from cocotb_tests.integration.test_coherent_cpu_faults import literal
 from cocotb_tests.integration.test_cpu_top import (
     System,
+    _private_progress,
     addi,
     csr,
     load,
@@ -769,3 +770,9 @@ async def late_normal_write_error_stops_an_unfenced_alu_loop(dut: Any) -> None:
             assert not int(dut.o_commit_valid.value)
             assert not int(dut.o_debug_commit_valid.value)
     assert sum(a == 0x5003 for _, a, _ in s.effects) == 1
+
+
+@cocotb.test()
+async def lrsc_private_bram_retry(dut: Any) -> None:
+    """Check private LR/SC with the Normal read cache enabled."""
+    await _private_progress(dut)

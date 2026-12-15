@@ -353,11 +353,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.integration.test_platform_dma_reset",
             hdl_toplevel_module="platform_top",
             description=(
-                f"Core reset at coherent DMA read and write completion with {mode} clocks"
+                f"Boot SRAM fence ordering and core reset at coherent DMA read and write completion with {mode} clocks"
                 + (" and DDR-only reset between clock edges" if period_ps else "")
             ),
             verilator_extra_args=(
                 *PLATFORM_EXTERNAL_DDR_ARGS,
+                "-GMEM_SIZE_BYTES=262144",
+                "-GENABLE_1G_ETH=1",
                 f"-GASYNC_CPU_CLOCK={int(period_ps != 0)}",
             ),
             extra_env=(("FROST_CPU_PERIOD_PS", str(period_ps)),),
@@ -7292,12 +7294,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_soc_ext_plugins",
         hdl_toplevel_module="soc_top",
         description=(
-            "Two external AXI4 DMA ports (4-bit IDs) with internal DMA contention, "
+            "Two external AXI4 DMA ports (4-bit IDs) with internal DMA contention and "
+            "low BRAM exclusion, "
             "exported external MAC AXI4-Stream/ready-bit isolation, APLIC source 2 "
             "sharing with 1G NIC, and external 16 KiB AXI4-Lite window on soc_top "
             "including full-width read cancellation after external acceptance"
         ),
         verilator_extra_args=(
+            "-GMEM_SIZE_BYTES=262144",
             "-GENABLE_CACHED_TIER=1",
             "-GUSE_BEHAVIORAL_DDR=0",
             "-GENABLE_1G_ETH=1",

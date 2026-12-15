@@ -1143,3 +1143,229 @@ async def pbmt_alias_control_entry(dut: Any) -> None:
                 retirements[0],
                 control_cycles[0],
             )
+
+
+async def _amo_mp_dma(
+    dut: Any,
+    size: int,
+    lane: int,
+    resident: bool,
+    delay: int,
+    release: bool,
+    ordered: bool,
+    skew: int | str,
+) -> tuple[int, int]:
+    """Run one message exchange. Skew is DMA start minus hart start in clocks."""
+    from collections import deque
+
+    from cocotb_tests.integration.memory_order import (
+        SPIN,
+        CoherentTrace,
+        FetchGate,
+        atomic,
+        signals,
+    )
+    from cocotb_tests.integration.test_cpu_top import _jal_x0
+
+    s = System(dut)
+    data, flag, entry = 0x81000000, 0x81000040, 0x1100
+    geometry = signals(dut, "L2_CACHE_BYTES L2_WAYS L2_LINE_BYTES")
+    assert l2_set(data, *geometry) != l2_set(flag, *geometry)
+    mask = ((1 << (1 << size)) - 1) << lane
+    one = 1 << (8 * lane)
+    body = literal(10, data + lane) + literal(11, flag + lane) + [addi(12, 0, 1)]
+    if resident:
+        body += [load(16, 11, 0, size)]
+    if resident or not release:
+        body += [load(14, 10, 0, size)]
+    if release:
+        pair = [store(12, 10, 0, size), atomic(1, 0, 11, 12, size, int(ordered))]
+    else:
+        # A dependent second setup load verifies a real L0 hit on zero.
+        body += [(14 << 20) | (10 << 15) | (13 << 7) | 0x33, load(15, 13, 0, size)]
+        pair = [atomic(0, 5, 11, 0, size, 2 * int(ordered)), load(6, 10, 0, size)]
+    jump = s.boot + 4 * len(body)
+    s.program(body + [_jal_x0(entry - jump)])
+    s.program(pair + [SPIN], entry)
+    await s.reset()
+    t = CoherentTrace(s, delay)
+    t.events = deque(maxlen=256)
+    gate = FetchGate(t, entry, delay)
+    c, h = t.cache, t.home
+    params = f"{release=} {ordered=} {size=} {lane=} {resident=} {delay=} {skew=}"
+    t.log(f"{params} pre-edge {data:x}=0 {flag:x}=0 entry={entry:x}")
+    data_ar: list[tuple[int, int]] = []
+    data_r: list[int] = []
+    store_cycles: list[int] = []
+    store_hits: list[int] = []
+    flag_hits: list[int] = []
+    l0_hits: list[int] = []
+    primed: set[int] = set()
+
+    def latency(addr: int) -> int:
+        if release and addr == data and gate.release_cycle is not None:
+            data_ar.append((s.cycle, int(dut.o_axi_arid.value)))
+            return 1 + delay + 64
+        return gate.latency(addr)
+
+    def observe() -> None:
+        n = s.cycle
+        if int(h.o_accepted.value):
+            # The home registers the identity of the preceding acceptance.
+            op, ident, addr = signals(
+                h, "o_accepted_opcode o_accepted_q o_accepted_addr"
+            )
+            if op == 0:  # GetS
+                primed.add(addr)
+            t.log(f"home@{n - 1} op={op} q={ident:x} {addr:x}")
+        if int(h.work_valid.value) and int(h.run.value):
+            # Preserve dispatch order too, including any retries.
+            op, ident, addr, _ = unpack(
+                int(h.work.value), (4, 9, len(h.work_addr_out), 299)
+            )
+            t.log(f"dispatch op={op} q={ident:x} {addr:x}")
+        if (
+            int(t.lq.cache_hit_fast_path.value)
+            and int(t.lq.sq_check_addr_q.value) == data + lane
+        ):
+            l0_hits.append(n)
+            t.log("L0 data hit")
+        if (
+            data_ar
+            and not data_r
+            and s.r
+            and s.r[1] == data_ar[0][1]
+            and int(dut.o_axi_rready.value)
+        ):
+            data_r.append(n)
+        if int(c.array_valid.value) and int(c.phase_q.value) == 2:
+            op, addr, hit, state = signals(
+                c, "operation_q lookup_addr_q array_hit array_state"
+            )
+            t.log(f"L1D op={op} {addr:x} hit={hit} state={state}")
+            if op == 1:  # StoreOp
+                store_hits.append(hit)
+            if op in (0, 3) and addr // 32 == flag // 32:  # ReadOp or ProbeOp
+                flag_hits.append(hit)
+        if int(c.array.update_fire.value) and (
+            int(c.operation_q.value) == 1
+            or (int(c.operation_q.value) == 2 and int(c.selected_grant_store.value))
+        ):
+            addr, image = signals(c.array, "i_update_addr i_update_data")
+            enabled = int(c.pending_mask_q.value)
+            t.log(f"store {addr:x}/{enabled:x}={image:x}")
+            assert addr // 32 == data // 32 and enabled == mask and image == one, (
+                t.dump(params)
+            )
+            store_cycles.append(n)
+        t.history.append(
+            f"{n} phase/op/store/atomic/cut={signals(c, 'phase_q operation_q o_pending_store o_atomic_live o_cut_hold')}"
+        )
+
+    t.monitor = observe
+    s.read_delay = latency
+    await gate.ready()
+    while not any(ret.pc == jump for ret in t.commits):
+        await t.tick(t.start + 4096, "setup retirement")
+    assert all(ret.value == 0 for ret in t.commits if ret.rd in (14, 15, 16))
+    assert (flag in primed) == resident, t.dump(params)
+    assert (data in primed) == (resident or not release), t.dump(params)
+    if release and resident:
+        # Clean Shared copies survive L2 replacement. Displace only the home
+        # data line so the store upgrade needs a timed DDR refill even on a hit.
+        assert await t.dma(data + l2_conflict_offset(dut, data)) == 0
+    if not release:
+        assert l0_hits and any(ret.rd == 15 for ret in t.commits), t.dump(
+            "L0 not primed"
+        )
+
+    flag_hits.clear()
+    start = s.cycle
+    assert start <= t.start + 65536
+    deadline = start + 16384
+    t.log(f"start {params}")
+
+    async def tick() -> None:
+        if isinstance(skew, int) and s.cycle == start + max(0, -skew):
+            gate.release()
+        await t.tick(deadline, params)
+
+    async def dma(addr: int, write: bool = False) -> int:
+        t.offer(addr, one if write else 0, mask if write else 0)
+        while t.offered or t.inflight:
+            await tick()
+        image = t.responses[-1][2]
+        if not write:
+            assert image in (0, one), t.dump(params)
+        return int(image == one)
+
+    while isinstance(skew, int) and s.cycle < start + skew:
+        await tick()
+    t.log("DMA start")
+    if release:
+        while not await dma(flag):
+            pass
+        result = (1, await dma(data))
+        assert not ordered or result == (1, 1), t.dump("release " + params)
+    else:
+        await dma(data, True)
+        if skew == "flag":
+            gate.release()
+        await dma(flag, True)
+        if skew == "done":
+            gate.release()
+
+    while not any(ret.pc == entry + 4 for ret in t.commits) or not t.installs:
+        await tick()
+    first, second = [ret for ret in t.commits if ret.pc in (entry, entry + 4)]
+    if release:
+        assert len(data_ar) == len(data_r) == len(store_cycles) == 1, t.dump(params)
+        assert data_ar[0][0] + 65 + delay <= data_r[0] < store_cycles[0], t.dump(params)
+        assert store_hits and store_hits[0] == resident, t.dump(params)
+    else:
+        assert (first.rd, second.rd) == (5, 6)
+        result = (first.value, second.value)
+        assert all(v in (0, 1) for v in result)
+        assert not ordered or result != (1, 0), t.dump("acquire " + params)
+        if skew == "done":
+            assert first.value == 1, t.dump("missing flag after both responses")
+    assert flag_hits and flag_hits[0] == resident, t.dump(params)
+    (install,) = t.installs
+    assert install.tag == (second if release else first).tag
+    assert install.addr // 32 == flag // 32 and install.mask == mask, t.dump(params)
+    assert install.image == (one if release else one * first.value), t.dump(params)
+    dut._log.info(
+        "AMO_MP %s result=%s elapsed=%d AR=%s R=%s store=%s AMO=%d events=%s",
+        params,
+        result,
+        s.cycle - start,
+        data_ar,
+        data_r,
+        store_cycles,
+        install.cycle,
+        list(t.events),
+    )
+    return result
+
+
+@cocotb.test()
+async def amo_mp_dma_wd(dut: Any) -> None:
+    """Check AMOSWAP release and AMOADD acquire against a coherent DMA peer."""
+    from itertools import product
+
+    from cocotb_tests.integration.memory_order import DELAYS
+
+    widths = ((2, 0), (2, 4), (3, 0))
+    for (size, lane), delay in product(widths, DELAYS):
+        for ordered, resident, release in product((True, False), repeat=3):
+            skews: list[int | str] = [-16, -4, -1, 0, 1, 4, 16]
+            if not release:
+                # Also start the hart after each DMA write response.
+                skews.extend(("flag", "done"))
+            observed = set()
+            for skew in skews:
+                pair = await _amo_mp_dma(
+                    dut, size, lane, resident, delay, release, ordered, skew
+                )
+                observed.add(pair)
+            assert any(flag == 1 for flag, _ in observed)

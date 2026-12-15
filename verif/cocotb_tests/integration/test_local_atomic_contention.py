@@ -18,9 +18,37 @@ from typing import Any
 
 import cocotb
 
+from cocotb_tests.cache.l2_index import l2_alias, l2_set
 from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.integration.lrsc_progress import (
+    BASE,
+    COLD,
+    FORMS,
+    ORDERS,
+    PAGE,
+    Loop,
+    bnez,
+    sector,
+)
+from cocotb_tests.integration.memory_order import (
+    DELAYS,
+    NOP,
+    SPIN,
+    CoherentTrace,
+    FetchGate,
+    atomic,
+    put,
+    signals,
+)
 from cocotb_tests.integration.test_coherent_cpu_faults import System, literal
-from cocotb_tests.integration.test_cpu_top import addi, csr, load, store, trap_program
+from cocotb_tests.integration.test_cpu_top import (
+    _jal_x0,
+    addi,
+    csr,
+    load,
+    store,
+    trap_program,
+)
 
 
 def local_sc_sequence() -> list[int]:
@@ -133,6 +161,631 @@ async def sc_retires_with_held_probe_grant_and_control_entry(dut: Any) -> None:
         assert {5, 6, 13} <= overlap_phases, overlap_phases
         assert s.coherent_responses == [(3, 99, 0)]
         assert not int(cache.o_atomic_live.value)
+
+
+def _sc_state(t: CoherentTrace) -> tuple[int, ...]:
+    """Sample write completion, reservation validity and queued SCs."""
+    return (
+        *signals(t.cache, "atomic_written_q o_sc_write_done"),
+        int(t.wrapper.sc_clear_reservation.value),
+        *signals(t.lq, "reservation_clear_q o_reservation_valid"),
+        int(t.sq.o_committed_empty.value),
+        int(t.cache.atomic_sc_selected.value),
+        (int(t.sq.sq_valid.value) & int(t.sq.sq_is_sc.value)).bit_count(),
+    )
+
+
+@cocotb.test()
+async def lrsc_install_vs_done_edge(dut: Any) -> None:
+    """Compare array acceptance, registered done and the LQ clear for two queued SCs."""
+    addr = 0x81000000
+    for local in (True, False):
+        for nops in range(3):
+            for delay in DELAYS:
+                s = System(dut)
+                put(s, addr, 8)
+                setup = literal(10, addr) + [addi(11, 0, 9), addi(12, 0, 10)]
+                if local:
+                    setup += [addi(7, 0, 8), store(7, 10, 0, 3), 0x0FF0000F]
+                pc = s.boot + 4 * len(setup)
+                s.program(
+                    setup
+                    + [atomic(2, 5, 10, 0, 3), atomic(3, 6, 10, 11, 3)]
+                    + [NOP] * nops
+                    + [atomic(3, 7, 10, 12, 3), SPIN]
+                )
+                await s.reset()
+                t = CoherentTrace(s, delay)
+                c = t.cache
+                samples: dict[int, list[tuple[int, ...]]] = {}
+                edge = None
+                grant = False
+                overlap = False
+
+                def observe() -> None:
+                    nonlocal edge, grant, overlap
+                    if int(c.grant_install.value) and int(c.acquisition_sc_q.value):
+                        grant = True
+                    state = _sc_state(t)
+                    overlap |= state[-1] == 2
+                    if signals(c, "operation_q phase_q update_ready") == (5, 6, 1):
+                        assert edge is None
+                        edge = s.cycle
+                    if (t.installs and s.cycle == t.installs[0].cycle) or (
+                        edge and s.cycle in (edge, edge + 1)
+                    ):
+                        samples[s.cycle] = [state]
+
+                t.monitor = observe
+                end = pc + 8 + 4 * nops
+                while not t.done or not any(r.pc == end for r in t.commits):
+                    await t.tick(t.start + 8192, "two SCs")
+                    if s.cycle in samples:
+                        samples[s.cycle].append(_sc_state(t))
+                for _ in range(128):
+                    await t.tick(t.start + 8192 + 128, "quiet tail")
+                t.monitor = None
+                final = await t.dma(addr)
+                seq = [r for r in t.commits if r.pc in (pc, pc + 4, end)]
+                dut._log.info(
+                    "queued SC B=%#x initial=8 local=%s grant=%s overlap=%s nops=%d delay=%d "
+                    "pre/post(written,done,clear,clear_q,valid,empty,selected,queued)=%s %s",
+                    addr,
+                    local,
+                    grant,
+                    overlap,
+                    nops,
+                    delay,
+                    samples,
+                    list(t.events),
+                )
+                assert [(r.rd, r.value) for r in seq] == [(5, 8), (6, 0), (7, 1)]
+                assert len(t.installs) == 1 and final == 9 and grant != local
+                install = t.installs[0]
+                assert install[1:] == (seq[1].tag, addr, 0xFF, 9, local)
+                assert (
+                    edge is not None
+                    and install.cycle < edge
+                    and t.done == [(edge + 1, seq[1].tag)]
+                )
+                assert [tag for _, tag, _, _ in t.selections] == [seq[1].tag]
+                assert seq[2].cycle > edge + 1
+                assert samples[install.cycle][0][4] == 1
+                assert samples[edge][0][:5] == (0, 0, 0, 0, 1)
+                assert (
+                    samples[edge][1][:5] == samples[edge + 1][0][:5] == (1, 1, 1, 0, 1)
+                )
+                assert samples[edge + 1][1][1:5] == (0, 0, 1, 0)
+                assert overlap
+
+
+def _split_program(s: System, loop: Loop, state: int, train: int | None) -> None:
+    """Map adjacent 4 KiB executable leaves and enter S mode with a cold SC page."""
+    setup = literal(10, loop.addr) + literal(11, COLD) + [addi(7, 0, 1)]
+    if state == 3:
+        setup += [addi(8, 0, 8), store(8, 10, 0, loop.size), 0x0FF0000F]
+    elif state == 2:
+        setup += [load(8, 10, 0, loop.size), 0x0FF0000F]
+    if train is not None:
+        # Enter at BNE once. On fall-through use a different load address
+        # and redirect to LR. The measured fall-through is still cold.
+        setup += [addi(6, 0, train), addi(12, 0, 1 - train)]
+        if not train:
+            setup += [addi(11, 11, 128)]
+        setup += [_jal_x0(loop.branch - s.boot - len(setup) * 4)]
+        s.program(
+            [
+                bnez(12, 8),
+                SPIN,
+                addi(12, 0, 0),
+                addi(11, 11, -128),
+                _jal_x0(loop.lr - loop.exit - 20),
+            ],
+            loop.exit + 4,
+        )
+    else:
+        root, middle, leaves = 0x83000000, 0x83001000, 0x83002000
+        put(s, root + 16, (middle >> 2) | 1)
+        for page in (BASE, COLD):
+            put(s, middle + ((page >> 21) & 511) * 8, ((page & ~0x1FFFFF) >> 2) | 0xC7)
+        put(s, middle + ((PAGE >> 21) & 511) * 8, (leaves >> 2) | 1)
+        for page in (PAGE - 4096, PAGE):
+            put(s, leaves + ((page >> 12) & 511) * 8, (page >> 2) | 0xCB)
+        setup += literal(13, (8 << 60) | (root >> 12)) + [csr(0, 13, 0x180), 0x12000073]
+        setup += literal(13, 0x800) + [csr(0, 13, 0x300)]
+        setup += literal(13, loop.lr) + [csr(0, 13, 0x341), 0x30200073]
+    s.program(setup)
+
+
+async def _split_trial(
+    dut: Any,
+    form: str,
+    size: int,
+    order: tuple[int, int],
+    state: int,
+    delays: tuple[int, int, int],
+    interfere: bool,
+    train: int | None = None,
+) -> None:
+    """Require a completed coherent byte write before the first SC may select."""
+    s = System(dut)
+    s.boot = 0x82000000
+    loop = Loop(s, BASE + 32 - (1 << size), size, form, order)
+    _split_program(s, loop, state, train)
+    await s.reset()
+    fetch, walk, data = delays
+    t = CoherentTrace(s, data)
+    loop.attach(t)
+    sc_delay = 128 if interfere else fetch
+
+    def latency(addr: int) -> int:
+        if addr == PAGE:
+            return 1 + sc_delay
+        if addr >> 24 == 0x83:
+            return 1 + walk
+        return 1 + (fetch if addr >> 24 == 0x82 else data)
+
+    s.read_delay = latency
+    entry = t.start
+    if train is None:
+        while not any(r.value == loop.lr and r.rd == 13 for r in t.commits):
+            await t.tick(t.start + 65536, "set loop entry")
+        entry = s.cycle
+    deadline = entry + 32768
+    if interfere:
+        while not loop.loads:
+            await t.tick(entry + 8192, "initial LR")
+        assert not t.selections and loop.loads[0].value == 8
+        lane = loop.addr % 32
+        t.offer(BASE, 40 << (8 * lane), 1 << lane)
+        while not t.responses:
+            await t.tick(entry + 8192, "intervening byte write")
+        assert not t.selections and not loop.results, t.dump("missed LR/SC interval")
+        while not loop.results:
+            await t.tick(entry + 8192, "first SC")
+        assert loop.results[0].value != 0 and not t.installs and not t.done
+        while len(loop.loads) < 2:
+            await t.tick(loop.results[0].cycle + 4096, "fresh LR")
+        deadline = loop.loads[1].cycle + 32768
+    if form not in FORMS:
+        while s.cycle < deadline and not (loop.winner and t.done):
+            await t.tick(deadline, "unconstrained observation")
+        if not (loop.winner and t.done):
+            assert not t.installs or (
+                loop.winner and t.installs[0].tag == loop.winner.tag
+            )
+            dut._log.info(
+                "%s control observation ended without a win %s", form, t.dump("end")
+            )
+            return
+    await loop.finish(t, deadline)
+    assert [r.value for r in loop.loads] == [8] + [40 if interfere else 8] * (
+        len(loop.loads) - 1
+    )
+    assert loop.value == (41 if interfere else 9)
+    final = await t.dma(BASE)
+    dut._log.info(
+        "split B=%#x initial=%064x form=%s size=%d order=%s state=%d training=%s "
+        "fetch/walk/data=%s SCdelay=%d entry=%d image=%s replace/slots/drain/selected=%s "
+        "lookups=%s retired=%s write=%s exit=%s pre-edge=%s",
+        BASE,
+        sector(loop.addr, size, 8),
+        form,
+        size,
+        order,
+        state,
+        train,
+        delays,
+        sc_delay,
+        entry,
+        [hex(i) for i in loop.image],
+        (loop.replace, loop.slots, loop.drain, loop.selected),
+        loop.states,
+        loop.results,
+        t.done,
+        loop.exited,
+        list(t.events),
+    )
+    assert final == sector(loop.addr, size, loop.value)
+    assert loop.states[0] == state
+    if train is None:
+        assert int(t.cpu.csr_priv.value) == 1
+        assert {PAGE - 64, PAGE, 0x83002040} <= {
+            a for _, op, a, *_ in s.transactions if op == "read"
+        }
+    else:
+        assert any(
+            r.pc == loop.branch and r.cycle < loop.loads[0].cycle for r in t.commits
+        )
+
+
+@cocotb.test()
+async def lrsc_retry_16_fetch_split(dut: Any) -> None:
+    """Check quiet and one-write retries across an executable page boundary."""
+    for i, form in enumerate(FORMS):
+        for j, size in enumerate((2, 3)):
+            for k, order in enumerate(ORDERS):
+                for m, delay in enumerate(DELAYS):
+                    # Rotate the line state and the three independent services.
+                    state = (0, 2, 3)[(i + j + k + m) % 3]
+                    delays = (DELAYS[(i + m) % 3], DELAYS[(k + m) % 3], delay)
+                    for interfere in (False, True):
+                        await _split_trial(
+                            dut, form, size, order, state, delays, interfere
+                        )
+    for delay in DELAYS:
+        for train in (0, 1):
+            await _split_trial(dut, "long", 3, ORDERS[1], 0, (delay,) * 3, False, train)
+
+
+@cocotb.test()
+async def lrsc_unconstrained_controls(dut: Any) -> None:
+    """Observe 17-instruction and multiply loops without a progress verdict."""
+    for form in ("seventeen", "mul"):
+        for size in (2, 3):
+            for delay in DELAYS:
+                await _split_trial(dut, form, size, ORDERS[0], 0, (delay,) * 3, False)
+
+
+async def _traffic_setup(
+    dut: Any, delay: int, prefetch: int | None = None
+) -> tuple[CoherentTrace, Loop, FetchGate]:
+    """Keep setup code off the home path and stop at the LR fetch response."""
+    s = System(dut)
+    loop = Loop(s, sc=s.boot + 0x108)
+    code = literal(10, BASE) + literal(11, COLD)
+    if prefetch:
+        # Three successive missing sectors train the L1D stream up to B.
+        # Each returns zero. Chain their addresses so the fetch gate is
+        # ready by the time the last demand starts the target prefetch.
+        code += [
+            load(12, 10, -96, 3),
+            0x00C506B3,  # add a3,a0,a2
+            load(12, 13, -64, 3),
+            0x00C506B3,
+            load(12, 13, -32, 3),
+        ]
+    s.program(code + [_jal_x0(loop.lr - s.boot - 4 * len(code))])
+    await s.reset()
+    t = CoherentTrace(s, delay)
+    loop.attach(t)
+    gate = FetchGate(t, loop.lr, delay)
+    if prefetch:
+        # Give the target prefetch a valid victim before the stream confirms.
+        assert await t.dma(prefetch) == 0
+    await gate.ready()
+    return t, loop, gate
+
+
+def _target_prefetch(c: Any) -> int:
+    """Identify a live prefetch endpoint by its stored sector address."""
+    active = int(c.live.value) & int(c.ld_prefetch_q.value)
+    return sum(
+        1 << i
+        for i in range(1, len(c.live))
+        if active & (1 << i) and int(c.ld_line_q[i].value) == BASE >> 5
+    )
+
+
+async def _read_pressure(dut: Any, mode: str, delay: int, offset: int) -> None:
+    """Track replacement decisions, LR retry opportunities and ordered DMA replies."""
+    geometry = signals(dut, "L2_CACHE_BYTES L2_WAYS L2_LINE_BYTES")
+    capacity, ways, line = geometry
+    index = l2_set(BASE, *geometry)
+    aliases = [
+        l2_alias(BASE, BASE + i * capacity, *geometry) for i in range(1, ways + 2)
+    ]
+    assert line == 64 and len(set(aliases + [BASE])) == ways + 2
+    assert all(l2_set(a, *geometry) == index for a in aliases)
+    rotation = [a for alias in aliases for a in (alias, BASE)]
+    t, loop, gate = await _traffic_setup(
+        dut, delay, aliases[-1] if mode == "prefetch" else None
+    )
+    h, c, s = t.home, t.cache, t.s
+    probes: list[int] = []
+    allocated: dict[int, tuple[int, int, int, int]] = {}
+    replacements: list[tuple[int, int, int, int, int]] = []
+    # Count cycles with a missed LR out of credit separately from cycles
+    # when the selector can choose it but dispatch is occupied.
+    no_credit = eligible_wait = 0
+    samples: list[tuple[int, ...]] = []
+
+    def observe() -> None:
+        nonlocal no_credit, eligible_wait
+        if int(c.probe_capture.value) and int(c.o_cut_capture_address.value) == BASE:
+            probes.append(s.cycle)
+        if (
+            int(h.array_response.value)
+            and int(h.decision_fill.value)
+            and int(h.array_state.value)
+        ):
+            query, victim, way = signals(h, "array_query array_addr array_way")
+            if query in rotation:
+                assert (
+                    query != victim
+                    and l2_set(victim, *geometry) == index
+                    and way < ways
+                )
+                allocated[int(h.fill_free_index.value)] = (s.cycle, victim, query, way)
+        # A good fill wakes on the first clock after array acceptance.
+        # The victim decision can precede entry when prefetch is in flight.
+        woke = int(h.fill_wake.value)
+        for slot in tuple(allocated):
+            if woke & (1 << slot):
+                assert not int(h.fill_error_q.value) & (1 << slot)
+                replacements.append((s.cycle - 1, *allocated.pop(slot)))
+        credit, retry, live, ep_ok, wb, count, turn, miss, kinds, picked, selected = (
+            signals(
+                c,
+                "retry_credit rd_atomic_retry_q live ep0_wb_ok wb_free read_probe_count_q local_turn_q rd_miss_q rd_kind_flat rd_pick idle_read_found",
+            )
+        )
+        parked, wake, dispatch = signals(h, "waiting wake work_valid")
+        lr = sum(1 << i for i in range(8) if (kinds >> (2 * i)) & 3 == 1) & int(
+            c.rd_valid_q.value
+        )
+        eligible = lr & int(c.read_select.reference_eligible.value)
+        ready, owned, waiting = signals(c.read_select, "i_ready i_owned i_waiting")
+        no_credit += bool(lr & miss & ~(retry | ready | owned | waiting))
+        eligible_wait += bool(eligible and not (selected and eligible & (1 << picked)))
+        state = (
+            (credit >> 1) & 1,
+            retry,
+            live,
+            ep_ok,
+            wb,
+            count,
+            turn,
+            eligible,
+            parked,
+            wake,
+            dispatch,
+        )
+        if not samples or state != samples[-1][1:]:
+            samples.append((s.cycle, *state))
+        t.history[-1] += (
+            f" credit/retry/live/ep0/wb/probes/turn/eligible/parked/wake/dispatch={state}"
+        )
+
+    loop.extra = observe
+    if mode == "dirty":
+        await t.dma(aliases[-1], 0x35, 1)
+    if mode == "prefetch":
+        while not _target_prefetch(c):
+            await t.tick(t.start + 4096, "target prefetch")
+    begin = len(t.accepted)
+    entry = None
+    target = 0
+    ready_at = None
+    while not (loop.winner and t.done):
+        count = len(t.accepted) - begin
+        if not t.offered:
+            t.offer(rotation[count % len(rotation)])
+        if ready_at is None and count >= (1 if mode == "prefetch" else len(rotation)):
+            ready_at = s.cycle + offset
+        if entry is None and s.cycle == ready_at:
+            target = _target_prefetch(c)
+            entry = gate.release()
+        await t.tick(
+            entry + 32768 if entry is not None else t.start + 65536,
+            "allocating DMA reads",
+        )
+    stop = s.cycle
+    assert entry and loop.winner and entry < loop.winner.cycle <= stop
+    await t.drain(stop + 4096)
+    await loop.finish(t, entry + 32768)
+    reads = t.responses[begin:]
+    assert len(reads) == len(t.accepted) - begin
+    for _, addr, data in reads:
+        if addr == BASE:
+            assert data in (sector(BASE, 3, 8), sector(BASE, 3, 9))
+        else:
+            assert data == (0x35 if mode == "dirty" and addr == aliases[-1] else 0)
+    assert all(r.value == 8 for r in loop.loads)
+    final = await t.dma(BASE)
+    dut._log.info(
+        "pressure B=%#x initial=%064x mode=%s delay=%d offset=%d geometry=%s set=%d rotation=%s "
+        "entry=%d stop=%d prefetch=%x reads=%d probes=%s replacements=%s no_credit=%d eligible_wait=%d "
+        "credit/retry/live/ep0/wb/probes/turn/eligible/parked/wake/dispatch=%s pre-edge=%s",
+        BASE,
+        sector(BASE, 3, 8),
+        mode,
+        delay,
+        offset,
+        geometry,
+        index,
+        list(map(hex, rotation)),
+        entry,
+        stop,
+        target,
+        len(reads),
+        probes,
+        replacements,
+        no_credit,
+        eligible_wait,
+        samples,
+        list(t.events),
+    )
+    assert final == sector(BASE, 3, 9)
+    assert mode != "prefetch" or target
+    assert mode != "dirty" or any(a == aliases[-1] for _, a in s.completed_writes)
+    assert any(entry < n <= stop for n in probes)
+    assert any(entry < n <= stop for n, *_ in replacements)
+    assert any(entry < n <= stop for n, *_ in t.accepted[begin:])
+    assert {a for _, a, _ in reads} == set(rotation)
+
+
+@cocotb.test()
+async def lrsc_read_pressure_replacement(dut: Any) -> None:
+    """Require a completed increment while allocating reads replace the target set."""
+    for mode in ("prefetch", "clean", "dirty"):
+        for delay in DELAYS:
+            for offset in (0, 1, 3, 7):
+                await _read_pressure(dut, mode, delay, offset)
+
+
+def _dma_install(t: CoherentTrace) -> tuple[int, int, int] | None:
+    """Read an accepted DMAWrite update at the home array, including the upper sector."""
+    h = t.home
+    a = h.array
+    if not (int(a.i_update_valid.value) and int(a.o_update_ready.value)):
+        return None
+    engine = int(a.i_update_token.value)
+    if (
+        engine >= len(h.engine_update)
+        or (int(h.engine_opcode.value) >> (4 * engine)) & 15 != 8
+    ):
+        return None
+    addr, mask, data = signals(a, "i_update_addr i_update_mask i_update_data")
+    lane = addr % 64
+    assert mask & (1 << lane)
+    return t.s.cycle, addr, (data >> (8 * lane)) & 255
+
+
+async def _write_stream(
+    dut: Any, delta: int, gap: int, offset: int, delay: int, fetch_delay: int = 0
+) -> bool:
+    """Write one changing byte until the win, or for 256 clocks on the operand."""
+    assert int(dut.L2_LINE_BYTES.value) == 64
+    t, loop, gate = await _traffic_setup(dut, delay)
+    s, c = t.s, t.cache
+    addr = BASE + delta
+    again = None
+    if delta:
+        put(s, addr, sector(addr, 3, 0), 32)
+    else:
+        # The control may win while same-address writes are still in flight.
+        # Keep a second copy behind a fetch gate in the same running hart.
+        again = Loop(s, sc=s.boot + 0x208)
+        s.program([_jal_x0(again.lr - loop.exit - 4)], loop.exit + 4)
+    writes: list[tuple[int, int, int]] = []
+    phases: list[tuple[int, ...]] = []
+
+    def observe() -> None:
+        commit = _dma_install(t)
+        if commit:
+            writes.append(commit)
+            t.log(f"home {commit[1]:x}={commit[2]:x}")
+        cut, admit, hold, staged, issue, replay, sc = (
+            int(c.o_cut_hold.value),
+            int(t.wrapper.coh_lq_admit_pulse.value),
+            *signals(t.lq, "coh_launch_hold_q coh_staged_amo_lr o_mem_read_en"),
+            int(t.wrapper.coh_replay_set_mask.value),
+            int(c.i_sc_valid.value),
+        )
+        lr = issue and int(t.lq.sq_check_is_lr_q.value)
+        state = (cut, admit, hold, staged, lr, replay, sc)
+        if not phases or phases[-1][1:] != state:
+            phases.append((s.cycle, *state))
+        t.history[-1] += f" cut/admit/hold/staged/LR/replay/SC={state}"
+
+    loop.extra = observe
+    entry = gate.release(fetch_delay)
+    second = FetchGate(t, again.lr, delay) if again else None
+    while True:
+        if delta and loop.winner and t.done:
+            break
+        if not delta and s.cycle == entry + 256:
+            break
+        next_offer = t.accepted[-1][0] + gap if t.accepted else entry + offset
+        if not t.offered and s.cycle >= next_offer:
+            t.offer(addr, (40 + len(t.accepted)) & 255, 1)
+        await t.tick(entry + 32768, "byte stream")
+    stop = s.cycle
+    assert t.accepted and any(n <= stop and admit for n, _, admit, *_ in phases)
+    await t.drain(stop + 4096)
+    drained = s.cycle
+    assert len(writes) == len(t.responses) == len(t.accepted)
+    assert [(a, byte, 1) for _, a, byte in writes] == [
+        (a, data, mask) for _, a, data, mask in t.accepted
+    ]
+    assert all(a == addr for _, a, _ in writes)
+    if delta:
+        assert loop.winner and loop.winner.cycle <= stop and t.done[0][0] <= stop
+        await loop.finish(t, entry + 32768)
+        assert all(r.value == 8 for r in loop.loads)
+        assert await t.dma(BASE) == sector(BASE, 3, 9)
+        assert await t.dma(addr) == sector(addr, 3, writes[-1][2])
+    else:
+        assert second and again
+        while not loop.loads:
+            await t.tick(drained + 4096, "control LR")
+        while not loop.winner and loop.loads[-1].cycle <= drained:
+            await t.tick(drained + 4096, "post-drain retry")
+        fresh = loop.loads[-1].cycle > drained
+        deadline = loop.loads[-1].cycle + 32768 if fresh else drained + 4096
+        await loop.finish(t, deadline)
+        install = t.installs[0]
+        assert all(n != install.cycle for n, _, _ in writes)
+        # The two arrays cannot install same-sector writes concurrently.
+        # Merge the recorded installs by clock, independent of response order.
+        expected = 8
+        for n, _, byte in sorted([*writes, (install.cycle, BASE, loop.value)]):
+            if n == install.cycle:
+                assert loop.loads[-1].value == expected
+            expected = byte
+        assert await t.dma(BASE) == sector(BASE, 3, expected)
+        await second.ready()
+        t.installs.clear()
+        t.done.clear()
+        t.selections.clear()
+        again.cursor = len(t.commits)
+        again.attach(t)
+        restart = second.release()
+        while not again.loads:
+            await t.tick((restart if fresh else drained) + 4096, "post-drain LR")
+        assert again.loads[0].value == expected
+        await again.finish(t, again.loads[0].cycle + 32768)
+        assert again.value == expected + 1
+        assert await t.dma(BASE) == sector(BASE, 3, again.value)
+    dut._log.info(
+        "byte stream B=%#x initial=%064x addr=%#x gap=%d offset=%d delay=%d entry=%d stop=%d drained=%d "
+        "fetch_delay=%d home=%s LR=%s SC=%s cut/admit/hold/staged/LR/replay/SC=%s pre-edge=%s",
+        BASE,
+        sector(BASE, 3, 8),
+        addr,
+        gap,
+        offset,
+        delay,
+        entry,
+        stop,
+        drained,
+        fetch_delay,
+        writes,
+        loop.loads,
+        loop.results,
+        phases,
+        list(t.events),
+    )
+    return any(admit and staged for _, _, admit, _, staged, *_ in phases)
+
+
+@cocotb.test()
+async def lrsc_sibling_dma_stream(dut: Any) -> None:
+    """Keep stores outside the reservation active through a completed increment."""
+    for delta in (32, 64):
+        for gap in (0, 1, 3, 7):
+            for offset in range(16):
+                for delay in DELAYS:
+                    await _write_stream(dut, delta, gap, offset, delay)
+
+
+@cocotb.test()
+async def lrsc_same_address_control(dut: Any) -> None:
+    """Stop writing the operand after 256 clocks and score a fresh reservation."""
+    for delay in DELAYS:
+        await _write_stream(dut, 0, 0, 0, delay)
+
+
+@cocotb.test()
+async def lrsc_staged_admission(dut: Any) -> None:
+    """Move the first DMA admission into the LR staging interval."""
+    for delta in (32, 64):
+        for delay in DELAYS:
+            overlap = False
+            for offset in range(11, 16):
+                overlap |= await _write_stream(dut, delta, 0, offset, delay, 32)
+            assert overlap, (delta, delay)
 
 
 @cocotb.test()

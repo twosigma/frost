@@ -162,10 +162,13 @@ sample unchanged. The FCS diagnostic slots are reserved and read zero because
 this PHY exposes no FCS error count; use the MAC's `rx_mac_bad_fcs` instead. See the [NIC counter map](../../hw/rtl/peripherals/nic/README.md).
 
 The boot controller at `0x40023000` provides SPI transfers through STARTUPE3,
-DDR status and an instruction-SRAM programming port. SPI control and the
+DDR status and a programming port that writes low data SRAM and the
+instruction copy in the code region. SPI control and the
 SRAM address register honor byte strobes. The byte-transfer command uses
 the low byte, and the word-transfer and SRAM-data commands require a full
-word payload. The initial BRAM
+word payload. To consume programmed data, wait for
+bit 1 of `0x40023004` to clear, then execute `FENCE I,R` before reading
+it. Executing new code also requires `FENCE.I`. The initial BRAM
 application loads an FSBL from flash into executable SRAM. For each of
 OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
 copies the payload into DDR and checks the CRC-32 over the loaded bytes.

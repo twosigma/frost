@@ -1317,7 +1317,8 @@ Local SC checks its exact physical reservation address and W/D size before
 success. Failure returns one result without a write. Success holds pending-write
 ownership through result delivery, retirement and the tagged SQ write. An
 interrupt or debug drain cannot stall the protected owner's retirement. The
-reservation clears at write installation. The CPU's older-store drain, AMO
+reservation stays valid through the registered SC write-done pulse and clears
+on the next rising edge when the load queue samples that pulse. The CPU's older-store drain, AMO
 load dependencies and invalidation replay rules order every aq/rl encoding.
 
 All other atomics acquire through the home after draining the endpoints.

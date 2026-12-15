@@ -76,7 +76,9 @@ module cpu_top #(
     parameter logic [2:0] AXI_MEMORY_PROT = 3'b011,
     // Register stages on every channel between the hart and the cluster
     // memory (see cpu_top/README.md). 0 connects them directly.
-    parameter int unsigned MEMORY_LINK_STAGES = 0
+    parameter int unsigned MEMORY_LINK_STAGES = 0,
+    // A second port can update Normal RAM while the hart is running.
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -810,6 +812,7 @@ module cpu_top #(
       .RESET_LEAVES(RESET_LEAVES),
       .RESET_ASYNC_SET(RESET_NEXT && RESET_ASYNC),
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),

@@ -61,6 +61,8 @@ module frost_hart #(
     // coherence_pkg::HartLineIds. VECTOR=1 requires at least 8 to cover IDs
     // 0 and 1 for misaligned accesses and IDs 2 through 7 for the VMU.
     parameter int unsigned LINE_CLIENT_IDS = VECTOR ? coherence_pkg::HartLineIds : 2,
+    // A second port can update Normal RAM while the hart is running.
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0,
     // Instruction, walker and line-client requests use 32-byte lines.
     localparam int unsigned L1LineBytes = 32,
     localparam int unsigned LineIdBits = 4,
@@ -391,6 +393,7 @@ module frost_hart #(
       .RESET_LEAVES(RESET_LEAVES),
       .RESET_ASYNC_SET(RESET_ASYNC_SET),
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
       .MEM_BYTE_ADDR_WIDTH(riscv_pkg::LowBramAddrBits),
       .VARIABLE_UNCACHED(1'b1),
