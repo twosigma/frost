@@ -2590,7 +2590,6 @@ async def test_fp_pending_src3_ignores_late_same_tag_repair(dut: Any) -> None:
     dut_if.clear_dispatch_bypasses()
 
     dut.i_backend_recovery_hold.value = 0
-
     dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(RS_FP, True)
     await dut_if.step()
