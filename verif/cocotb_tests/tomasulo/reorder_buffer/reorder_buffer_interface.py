@@ -377,6 +377,9 @@ class ReorderBufferInterface:
         self.dut.i_stimecmp_blocked.value = 0
         self.dut.i_sret_illegal.value = 0
         self.dut.i_sfence_illegal.value = 0
+        self.dut.i_sfence_cap_valid.value = 0
+        self.dut.i_sfence_cap_tag.value = 0
+        self.dut.i_sfence_cap_data.value = 0
         self.dut.i_wfi_illegal.value = 0
         self.dut.i_priv_is_u.value = 0
         self.dut.i_debug_mode.value = 0

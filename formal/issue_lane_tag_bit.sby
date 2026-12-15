@@ -1,0 +1,42 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 2
+timeout 90
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv -D SYNTHESIS riscv_pkg.sv tomasulo_wrapper.sv issue_lane_tag_pair.sv
+hierarchy -check -top issue_lane_tag_pair
+script free_undefined.ys
+select -assert-none t:*LUT*
+flatten
+rename -top generic_pair
+design -stash generic
+design -reset
+read_verilog -formal +/xilinx/cells_sim.v
+read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv tomasulo_wrapper.sv issue_lane_tag_pair.sv
+read_verilog -formal -sv issue_lane_tag_bit_formal.sv
+design -copy-from generic -as generic_pair generic_pair
+hierarchy -check -top issue_lane_tag_bit_formal
+script free_undefined.ys
+select -assert-count 1 t:*LUT5*
+select -assert-count 1 t:*LUT6*
+prep -top issue_lane_tag_bit_formal -flatten
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-none t:$*ff* t:$*latch* t:$mem* a:init
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv
+issue_lane_tag_pair.sv
+issue_lane_tag_bit_formal.sv
+free_undefined.ys

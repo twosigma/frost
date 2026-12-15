@@ -69,6 +69,12 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("cdb_live_value_restore", "prove"): 90,
+    ("cdb_live_value_restore", "cover"): 90,
+    ("issue_lane_tag_bit", "prove"): 90,
+    ("issue_lane_tag_bit", "cover"): 90,
+    ("rob_serializer", "prove"): 90,
+    ("rob_serializer", "cover"): 90,
     ("vec_sector", "prove_lemmas_ff"): 300,
     ("vec_sector", "prove_lemmas_stride"): 300,
     ("vec_sector", "prove_masks_ff"): 300,
@@ -1395,6 +1401,21 @@ FORMAL_TARGETS = [
         "retains its wake across recovery and cannot retire during a redirect "
         "or flush.",
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
+    ),
+    FormalTarget(
+        "cdb_live_value_restore.sby",
+        "Both CDB lanes restore live ALU results or preserve tree data at five widths",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "issue_lane_tag_bit.sby",
+        "Generic logic and Xilinx LUTs implement the same two-lane load tag truth table",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "rob_serializer.sby",
+        "Serialized head ownership, drain and wake obligations, retirement and cancellation",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "rob_wfi_head_ready.sby",
@@ -10307,6 +10328,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
+        "cdb_live_value_restore": ["prove", "cover"],
+        "issue_lane_tag_bit": ["prove", "cover"],
+        "rob_serializer": ["prove", "cover"],
         "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
@@ -10558,11 +10582,17 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert set(selected_by_shard["Coherence L1D grant line B"]) == (
         grant_line - grant_line_a
     )
-    for task in ("prove", "cover"):
-        assert any(
-            node.endswith(f"[nic_tx_hold_{task}]")
-            for node in selected_by_shard["Other tasks"]
-        )
+    for pair in (
+        "nic_tx_hold",
+        "cdb_live_value_restore",
+        "issue_lane_tag_bit",
+        "rob_serializer",
+    ):
+        for task in ("prove", "cover"):
+            assert any(
+                node.endswith(f"[{pair}_{task}]")
+                for node in selected_by_shard["Other tasks"]
+            ), (pair, task)
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }

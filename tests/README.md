@@ -1115,6 +1115,17 @@ on, as the core builds it. `load_queue_probe_launch` sets
 set `LQ_PROBE_LAUNCH=1` on their top modules. `probe_zero_twin` loads the
 upper sector of a block whose `cbo.zero` waits for its second store-buffer
 record, and `coremark_profile` runs CoreMark with the profiling counters.
+
+Run these app-free back-end checks with `./scripts/frost.py cocotb <target>`.
+Unit Tests C runs the six back-end configurations.
+
+| Target | Checks |
+| --- | --- |
+| `dispatch_rs_router`, `dispatch_rs_router_split` | All 25 pairs of integer, multiply, memory, floating-point and no-station destinations, both valid bits and recovery hold. Only split routing has a second slot. Slot-one intent follows the type even with valid clear. |
+| `tomasulo_perf_counters` | Registered event pulses, per-cycle snapshot deltas, reserved indices, reset and capture timing across the four banks. |
+| `tomasulo_wrapper_no_perf`, `tomasulo_wrapper_split_rs` | The wrapper selects the decoded or split payloads, respectively. The same stalled head checks disabled outputs and live counting. |
+| `sfence_operand_store`, `reorder_buffer_sfence` | Check allocation priority and late filter capture by tag. The second target enables `SfenceOperands` in the ROB and checks the retiring filter after a full flush and reuse of either allocation slot. It also cancels FENCE.I and SFENCE.VMA on the cache acknowledgement edge. |
+
 The `rob_link_value_ram` and `rob_link_value_ram_onehot` benches compare
 shared-link reads with four
 reference banks across allocation, staged-drain and CDB collisions.
@@ -5223,7 +5234,8 @@ seconds after adding refresh and held-frame cases. The expanded crypto
 transfer benches also record local clean-build measurements, with a
 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases and clean coverage
-runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
+runs of `store_wbuf`, `tomasulo_wrapper_wbuf`, `cpu_top_writethrough` and the
+six back-end benches in Unit Tests C.
 The expanded `cpu_top_writethrough`, `coherence_store_pressure` and
 `coherence_store_pressure_link1` take allowances of 960, 185 and 168 seconds
 from their clean coverage measurements. Unit Tests A runs both store-pressure
