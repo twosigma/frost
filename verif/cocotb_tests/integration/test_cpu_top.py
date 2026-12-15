@@ -84,6 +84,7 @@ class System:
         self.coherent_requests: list[tuple[int, int]] = []
         self.coherent_responses: list[tuple[int, int, int]] = []
         self.before_edge: Callable[[], None] | None = None
+        self.fast_axi = False
         self.cycle = 0
         self.memory: dict[int, int] = {}
         self.aw: deque[tuple[int, int, int, int]] = deque()
@@ -112,8 +113,8 @@ class System:
                 self.memory[addr] = byte
                 addr += 1
 
-    async def reset(self) -> None:
-        """Reset the device and initialize its inputs."""
+    async def reset(self, *, haltreq: bool = False) -> None:
+        """Reset the device, optionally holding a halt request through release."""
         inputs = dict(
             rst=1,
             axi_rst=1,
@@ -122,7 +123,7 @@ class System:
             seip=0,
             mtime=0,
             disable_branch_prediction=0,
-            dbg_haltreq=0,
+            dbg_haltreq=int(haltreq),
             dbg_go=0,
             dbg_go_addr=0,
             dbg_data=0,
@@ -165,7 +166,8 @@ class System:
         self.cycle += 1
         for name, period in (("ar", 5), ("aw", 7), ("w", 3)):
             getattr(d, f"i_axi_{name}ready").value = int(
-                not reset and (self.always_ready or self.cycle % period == 0)
+                not reset
+                and (self.fast_axi or self.always_ready or self.cycle % period == 0)
             )
         if self.r is None:
             due = [r for r in self.reads if r[0] <= self.cycle]
@@ -237,7 +239,9 @@ class System:
                     self.pops += 1
                     value = 0xA5 << 32
                 status = self.error_status if addr in self.error_reads else 0
-                latency = self.read_latency.get(addr, 9 + ident % 11)
+                latency = self.read_latency.get(
+                    addr, 1 if self.fast_axi else 9 + ident % 11
+                )
                 self.reads.append((self.cycle + latency, ident, value, status))
             elif channel == "aw":
                 ident, addr, length, size, cache, prot = payload
@@ -262,7 +266,12 @@ class System:
                     if (strb >> n) & 1:
                         self.memory[(addr & ~63) + n] = (value >> (8 * n)) & 255
             self.replies.append(
-                (self.cycle + WRITE_RESPONSE_DELAY, ident, status, addr)
+                (
+                    self.cycle + (1 if self.fast_axi else WRITE_RESPONSE_DELAY),
+                    ident,
+                    status,
+                    addr,
+                )
             )
         if self.r and int(d.o_axi_rready.value):
             self.r = None
@@ -504,12 +513,15 @@ async def boot_cache_narrow_mmio_fence_and_inactive_coherence(dut: Any) -> None:
     )
 
 
-def trap_program(s: System, body: list[int]) -> int:
-    """Set mtvec and report architectural mcause, mepc and mtval through MMIO."""
+def trap_program(
+    s: System, body: list[int], *, trap_prefix: tuple[int, ...] = ()
+) -> int:
+    """Set mtvec and run optional handler instructions before reporting the trap CSRs."""
     setup = [0x00000517, addi(10, 10, 0x100), csr(0, 10, 0x305), 0x400000B7]
     s.program(setup + body + [addi(2, 0, 0xEE), store(2, 1, 8, 0), 0x0000006F])
     s.program(
         [
+            *trap_prefix,
             csr(7, 0, 0x342, 2),
             store(7, 1, 0x10, 3),
             csr(8, 0, 0x341, 2),
