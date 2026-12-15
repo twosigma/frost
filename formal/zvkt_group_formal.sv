@@ -41,6 +41,8 @@ module zvkt_group_formal #(
   logic multi_seen, seq_raw_seen, raw_mwr, raw_write, mwr_different;
   logic [4:0] raw_pipe;
   logic [2:0] different_pipe;
+  logic [3:0] seq_family;
+  logic [4:0][3:0] family_pipe;
   logic [3:0] accepted, completed;
   logic [15:0] vlmax;
   assign vlmax = lmul[2] ? (16'(VLEN/8) >> (4'(sew) + (4'd8 - {1'b0,lmul}))) :
@@ -53,10 +55,12 @@ module zvkt_group_formal #(
       !riscv_pkg::vector_arith_illegal(
       {3'b0, sew, lmul}, insn, VLEN, vl, vstart
   );
-  // Port zero supplies vs2 to this active lane, not an unused scalar input.
+  // Compare the selected operands after half selection. Register moves
+  // consume port B, while arithmetic consumes vs2 on port A.
   assign e0_different = gen_copy[0].dut.e0_valid_q &&
-      gen_copy[0].dut.e0_op_q != vec_pkg::VI_MV &&
-      gen_copy[0].dut.rf_rdata_q[0] != gen_copy[1].dut.rf_rdata_q[0];
+      (gen_copy[0].dut.e0_op_q == vec_pkg::VI_MV ?
+       (!gen_copy[0].dut.e0_use_scalar_q && gen_copy[0].dut.lane_b != gen_copy[1].dut.lane_b) :
+       (gen_copy[0].dut.lane_a != gen_copy[1].dut.lane_a));
   assign active_write = gen_copy[0].dut.rf_we[0] && (|gen_copy[0].dut.rf_wbe[0]) &&
       ((gen_copy[0].dut.w_valid_q && !gen_copy[0].dut.w_mask_dest_q && different_pipe[2]) ||
        (gen_copy[0].dut.mwr_pending_q && mwr_different));
@@ -154,6 +158,7 @@ module zvkt_group_formal #(
       assert (gen_copy[0].dut.mwr_pending_q == gen_copy[1].dut.mwr_pending_q);
       assert (gen_copy[0].dut.pipe_tail_wr_mask_q == gen_copy[1].dut.pipe_tail_wr_mask_q);
       if (gen_copy[0].dut.seq_valid_q) begin
+        assert (gen_copy[0].dut.seq_width_q == gen_copy[1].dut.seq_width_q);
         assert (gen_copy[0].dut.seq_on_last_q == gen_copy[1].dut.seq_on_last_q);
         assert (gen_copy[0].dut.seq_ok_q == gen_copy[1].dut.seq_ok_q);
         assert (gen_copy[0].dut.seq_no_body_q == gen_copy[1].dut.seq_no_body_q);
@@ -215,12 +220,23 @@ module zvkt_group_formal #(
       raw_mwr <= 1'b0;
       mwr_different <= 1'b0;
       different_pipe <= '0;
+      seq_family <= '0;
+      family_pipe <= '0;
       accepted <= '0;
       completed <= '0;
     end else begin
       if (valid && ready[0] && !active_accept) clean_stream <= 1'b0;
       if (active_accept && accepted < 4) accepted <= accepted + 1'b1;
       different_pipe <= {different_pipe[1:0], e0_different};
+      // Tag the issuing entry even when a new one replaces it on this edge.
+      if (gen_copy[0].dut.seq_accept)
+        seq_family <= {
+          gen_copy[0].dut.d_whole,
+          gen_copy[0].dut.d_waddsub,
+          gen_copy[0].dut.d_width.narrow,
+          gen_copy[0].dut.d_mixed && gen_copy[0].dut.d_op == vec_pkg::VI_SLL
+        };
+      family_pipe <= {family_pipe[3:0], gen_copy[0].dut.seq_issue_fire ? seq_family : 4'b0};
       mwr_different <= gen_copy[0].dut.w_valid_q &&
           gen_copy[0].dut.w_mask_dest_q && gen_copy[0].dut.w_last_q && different_pipe[2];
       if (gen_copy[0].dut.seq_started_q && gen_copy[0].dut.seq_issue_fire) multi_seen <= 1'b1;
@@ -250,6 +266,8 @@ module zvkt_group_formal #(
         cover (gen_copy[0].dut.seq_valid_q && gen_copy[0].dut.seq_ok_q &&
             !gen_copy[0].dut.seq_no_body_q && gen_copy[0].dut.raw_hazard && !ready[0]);
         cover (raw_write);
+        for (int k = 0; k < 4; k++)
+        cover (active_write && gen_copy[0].dut.w_last_q && family_pipe[4][k]);
         cover (multi_seen && completed != 0 && idle[0]);
         cover (accepted == 4 && completed == 4 && idle[0]);
       end

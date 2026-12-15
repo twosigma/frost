@@ -2716,8 +2716,9 @@ an admitted workload. An unlisted ordinary loss
 or tie fails; a listed loss that beats scalar fails until removed.
 The refreshed schema-3 baseline started at 96 pairs (36/31/29 at VLEN
 128/256/512) out of 231 total across 77 workloads, using warmed
-measurements so predictor and cache state come from the measured kernel itself;
-the list now retains 55 (21/20/14). Reusing ordinary decode across aligned
+measurements so predictor and cache state come from the measured kernel itself.
+The list now retains 54 (21/20/13). Whole-register bursts recover
+`layernorm_f32_n64` at VLEN 512. Reusing ordinary decode across aligned
 operands and overlapping admission recovers `dot_i8_n64` at VLEN 128 and
 `dot_f32_ord_n64` at VLEN 512. The 512-bit `saxpy_f32_n64` remains faster
 than scalar. Checked cached-sector runs remove the

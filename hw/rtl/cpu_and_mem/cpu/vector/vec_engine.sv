@@ -20,8 +20,8 @@
   register groups.
 
   Engine VRF read ports 0..3 pass through a fabric output register (rf_rdata_q)
-  before reaching the execution pipelines. The single-width integer ALU,
-  compare, merge, move and Zvbb unary path is pipelined at one register group
+  before reaching the execution pipelines. The integer group ALU (including
+  mixed-width add/subtract and shifts) is pipelined at one register group
   per cycle across the VRF address stage (R), the VRF data register stage (R1),
   the three-stage vec_int_lane pipeline (E0..E2), and writeback (W). Groups
   before vstart and past vl are skipped. Whole-register moves substitute
@@ -32,8 +32,8 @@
 
   vec_int_exec executes integer multiply/MAC (one shared 64-bit lane per
   pipelined beat), reductions (pipelined 64-bit lane per cycle), packed mask
-  logic (64 mask bits per cycle), and mixed-width/fixed-point/divide/mask-scan/
-  permutation operations. vec_fp_exec
+  logic (64 mask bits per cycle), and fixed-point, extension, divide, mask-scan
+  and permutation operations. vec_fp_exec
   sequences FP16/32/64 arithmetic, conversions and reductions. vec_crypto_exec
   gathers registered element groups for AES, SHA-2 and GHASH, and handles Zvbc
   carry-less multiplication. These auxiliary executors take exclusive ownership
@@ -157,7 +157,7 @@ module vec_engine #(
   logic [VLEN-1:0] aux_wdata, int_wdata;
   logic [Bytes-1:0] aux_wbe, int_wbe;
   logic int_we, d_extra;
-  assign d_extra = riscv_pkg::vector_int_extra_ok(i_insn);
+  assign d_extra = riscv_pkg::vector_int_exec_ok(i_insn);
   vec_int_exec #(
       .VLEN(VLEN)
   ) u_int_exec (
@@ -263,6 +263,18 @@ module vec_engine #(
   // --------------------------------------------------------------------------
   // Pipelined group-ALU sequencer (Stage R): pre-decoded on seq_accept
   // --------------------------------------------------------------------------
+  // One group is one register at the wider EEW. Each operand at the
+  // narrower EEW advances by half a register. R1 and E0 retain the parity
+  // of the issued group, including when a RAW stall delays the next one.
+  typedef struct packed {
+    logic expand_a;
+    logic expand_b;
+    logic sign_ext;
+    logic narrow;
+  } width_ctl_t;
+  width_ctl_t d_width, seq_width_q, r1_width_q, e0_width_q;
+  logic r1_high_q, e0_high_q, e1_high_q, e2_high_q;
+  logic e1_narrow_q, e2_narrow_q, w_narrow_q;
   logic seq_valid_q, seq_started_q, seq_on_last_q;
   logic seq_ok_q, seq_no_body_q, seq_mask_dest_q, seq_unary_q;
   logic seq_use_scalar_q, seq_masked_q, seq_need_vs2_q, seq_need_vs1_q, seq_need_v0_q;
@@ -273,7 +285,8 @@ module vec_engine #(
   logic [3:0] seq_g_q, seq_last_g_q;
   logic [15:0] seq_vl_q, seq_vstart_q;
   logic [63:0] seq_scalar_q;
-  logic [31:0] seq_wr_mask_q, seq_rd_mask_q;
+  logic [ 7:0] seq_wr_mask_q;
+  logic [31:0] seq_rd_mask_q;
 
   // Pipeline stages aligned with rf_rdata_q and vec_int_lane:
   //   R  -> VRF read address presented (seq_*_q)
@@ -328,6 +341,13 @@ module vec_engine #(
   wire [4:0] d_vd = i_insn[11:7];
 
   wire d_whole = riscv_pkg::vector_whole_move_ok(i_insn);
+  wire d_mixed = riscv_pkg::vector_mixed_alu_ok(i_insn);
+  wire d_waddsub = d_mixed && ((d_funct3 == 2) || (d_funct3 == 6));
+  assign d_width.expand_a = d_mixed && (d_waddsub ? !d_funct6[2] : (d_funct6 == 6'h35));
+  assign d_width.expand_b = d_mixed;
+  assign d_width.sign_ext = d_waddsub && d_funct6[0];
+  assign d_width.narrow   = d_mixed && !d_waddsub && (d_funct6 != 6'h35);
+
   logic d_ok, d_mask_dest, d_unary, d_uimm, d_imm6;
   vec_pkg::int_op_e d_op;
   always_comb begin
@@ -338,7 +358,13 @@ module vec_engine #(
     d_uimm = 1'b0;
     d_imm6 = 1'b0;
     if (i_insn[6:0] == 7'b1010111) begin
-      if (d_funct3 == 3'b000 || d_funct3 == 3'b100 || d_funct3 == 3'b011) begin
+      if (d_mixed) begin
+        d_ok   = 1'b1;
+        d_uimm = 1'b1;
+        if (d_waddsub) d_op = d_funct6[1] ? vec_pkg::VI_SUB : vec_pkg::VI_ADD;
+        else if (d_width.narrow) d_op = d_funct6[0] ? vec_pkg::VI_SRA : vec_pkg::VI_SRL;
+        else d_op = vec_pkg::VI_SLL;
+      end else if (d_funct3 == 3'b000 || d_funct3 == 3'b100 || d_funct3 == 3'b011) begin
         d_ok = 1'b1;
         unique casez (d_funct6)
           6'b000000: d_op = vec_pkg::VI_ADD;
@@ -408,10 +434,11 @@ module vec_engine #(
   end
 
   logic d_use_scalar, d_masked, d_merge;
-  assign d_use_scalar = (d_funct3 == 3'b100) || (d_funct3 == 3'b011 && !d_whole);
+  assign d_use_scalar = (d_funct3 == 3'b100) || (d_funct3 == 3'b110) ||
+      (d_funct3 == 3'b011 && !d_whole);
   // vmerge reads v0 as its select and writes every body element.
-  assign d_masked     = !d_vm_bit && !(d_op == vec_pkg::VI_MERGE);
-  assign d_merge      = (d_op == vec_pkg::VI_MERGE);
+  assign d_masked = !d_vm_bit && !(d_op == vec_pkg::VI_MERGE);
+  assign d_merge = (d_op == vec_pkg::VI_MERGE);
 
   function automatic logic [63:0] replicate(input logic [63:0] x, input logic [1:0] sew);
     unique case (sew)
@@ -434,13 +461,17 @@ module vec_engine #(
   end
 
   // Active register-group range for [i_vstart, i_vl), precomputed for seq_accept.
-  logic [3:0] d_groups, d_eff_last_g;
+  logic [1:0] d_lane_sew;
+  logic [3:0] d_groups, d_eff_last_g, d_first_vd, d_last_vd;
   logic [2:0] d_epr_shift;
   logic [15:0] d_first_g_raw, d_last_g_raw;
-  logic [4:0] d_vs2_init, r_vs2_next;
+  logic [4:0] d_vs2_init, d_vs1_init;
   logic d_no_body;
-  assign d_groups = i_vlmul[2] ? 4'd1 : (4'd1 << i_vlmul[1:0]);
-  assign d_epr_shift = 3'(ByteBits) - {1'b0, i_vsew[1:0]};
+  // Legality excludes mixed-width e64 and m8. A fractional group fits
+  // in one wide word. vl bounds the used fraction of that word.
+  assign d_lane_sew = i_vsew[1:0] + 2'(d_mixed);
+  assign d_groups = i_vlmul[2] ? 4'd1 : ((d_mixed ? 4'd2 : 4'd1) << i_vlmul[1:0]);
+  assign d_epr_shift = 3'(ByteBits) - {1'b0, d_lane_sew};
   assign d_first_g_raw = i_vstart >> d_epr_shift;
   assign d_last_g_raw = (i_vl - 16'd1) >> d_epr_shift;
   // For a whole move every register through nr is full. The ordinary
@@ -449,8 +480,10 @@ module vec_engine #(
       (i_vl == 16'd0) || (i_vstart >= i_vl) || (d_first_g_raw >= {12'd0, d_groups});
   assign d_eff_last_g = d_whole ? d_vs1[3:0] :
       (d_last_g_raw >= {12'd0, d_groups}) ? (d_groups - 4'd1) : d_last_g_raw[3:0];
-  assign d_vs2_init = d_vs2 + 5'(d_first_g_raw[3:0]);
-  assign r_vs2_next = r_vs2_addr_q + 5'd1;
+  assign d_vs2_init = d_vs2 + 5'(d_first_g_raw[3:0] >> d_width.expand_a);
+  assign d_vs1_init = d_vs1 + 5'(d_first_g_raw[3:0] >> d_width.expand_b);
+  assign d_first_vd = d_first_g_raw[3:0] >> d_width.narrow;
+  assign d_last_vd = d_eff_last_g >> d_width.narrow;
 
   // Registered write mask of pipeline tail stages (E0, E1, E2, W and compare
   // MWR), updated each cycle from the previous stages' flops so RAW hazard
@@ -471,9 +504,9 @@ module vec_engine #(
   end
 
   // Exported write mask includes in-flight compares (whose stages are excluded
-  // from internal pipe_wr_mask) and registers written by seq_*_q (precomputed
-  // and registered on seq_accept).
-  logic [31:0] cmp_wr_mask, d_wr_mask;
+  // from internal pipe_wr_mask) and the sequencer's destination range.
+  logic [31:0] cmp_wr_mask, seq_wr_mask;
+  logic [7:0] d_wr_mask;
   always_comb begin
     cmp_wr_mask = 32'd0;
     if (r1_valid_q && r1_mask_dest_q) cmp_wr_mask[r1_vd_reg_q] = 1'b1;
@@ -482,18 +515,20 @@ module vec_engine #(
     if (e2_valid_q && e2_mask_dest_q) cmp_wr_mask[e2_vd_reg_q] = 1'b1;
     if (w_valid_q && w_mask_dest_q) cmp_wr_mask[w_vd_reg_q] = 1'b1;
   end
+  // Register up to eight offsets from vd. Decode the absolute registers
+  // after acceptance so the EEW and restart calculations do not feed a
+  // 32-way destination decoder on the queue-to-sequencer path.
   always_comb begin
-    d_wr_mask = 32'd0;
-    if (d_mask_dest) begin
-      d_wr_mask[d_vd] = 1'b1;
-    end else begin
-      for (int i = 0; i < 8; i++) begin
-        if (4'(i) >= d_first_g_raw[3:0] && 4'(i) <= d_eff_last_g) d_wr_mask[5'(d_vd+5'(i))] = 1'b1;
-      end
+    for (int i = 0; i < 8; i++) begin
+      d_wr_mask[i] = d_mask_dest ? (i == 0) : (4'(i) >= d_first_vd && 4'(i) <= d_last_vd);
     end
   end
+  always_comb begin
+    seq_wr_mask = 32'd0;
+    for (int i = 0; i < 8; i++) seq_wr_mask[5'(seq_vd_q+5'(i))] = seq_wr_mask_q[i];
+  end
   assign o_wr_mask = pipe_wr_mask | cmp_wr_mask | fp_wr_mask |
-      ((seq_valid_q && seq_ok_q && !seq_no_body_q) ? seq_wr_mask_q : 32'd0);
+      ((seq_valid_q && seq_ok_q && !seq_no_body_q) ? seq_wr_mask : 32'd0);
   // Every group-ALU source, v0 and old-destination read happens in stage R
   // while the sequencer holds the instruction; the edge that retires its last
   // group samples the last read address, so that reservation ends with
@@ -555,6 +590,24 @@ module vec_engine #(
   // --------------------------------------------------------------------------
   // Stage E0 -> vec_int_lane instances -> Stage W
   // --------------------------------------------------------------------------
+  // Expand 32 contiguous input bits per lane before the lane's input
+  // register. The existing adder and shifter then operate at 2*SEW, so
+  // their carry boundaries and shift-amount masks are the wide ones.
+  function automatic logic [63:0] expand_half(input logic [31:0] x, input logic [1:0] width,
+                                              input logic sign_ext);
+    case (width)
+      2'd1:
+      for (int i = 0; i < 4; i++) expand_half[16*i+:16] = {{8{sign_ext && x[8*i+7]}}, x[8*i+:8]};
+      2'd2:
+      for (int i = 0; i < 2; i++)
+      expand_half[32*i+:32] = {{16{sign_ext && x[16*i+15]}}, x[16*i+:16]};
+      default: expand_half = {{32{sign_ext && x[31]}}, x};
+    endcase
+  endfunction
+
+  logic [VLEN/2-1:0] half_a, half_b, packed_shift;
+  assign half_a = e0_high_q ? rf_rdata_q[0][VLEN-1:VLEN/2] : rf_rdata_q[0][VLEN/2-1:0];
+  assign half_b = e0_high_q ? rf_rdata_q[1][VLEN-1:VLEN/2] : rf_rdata_q[1][VLEN/2-1:0];
   logic [Lanes-1:0] lane_ovalid;
   logic [Lanes-1:0][63:0] lane_a, lane_b, lane_res;
   logic [Lanes-1:0][7:0] lane_min, lane_mout;
@@ -563,8 +616,13 @@ module vec_engine #(
 
   always_comb begin
     for (int l = 0; l < Lanes; l++) begin
-      lane_a[l] = rf_rdata_q[0][64*l+:64];
+      lane_a[l] = e0_width_q.expand_a ?
+          expand_half(half_a[32*l+:32], e0_sew_q, e0_width_q.sign_ext) : rf_rdata_q[0][64*l+:64];
       lane_b[l] = e0_use_scalar_q ? e0_scalar_q : rf_rdata_q[1][64*l+:64];
+      if (e0_width_q.expand_b)
+        lane_b[l] = expand_half(
+          e0_use_scalar_q ? e0_scalar_q[31:0] : half_b[32*l+:32], e0_sew_q, e0_width_q.sign_ext
+        );
       unique case (e0_sew_q)
         2'd0: lane_min[l] = e0_gmask_full[8*l+:8];
         2'd1: lane_min[l] = 8'(e0_gmask_full[4*l+:4]);
@@ -586,6 +644,7 @@ module vec_engine #(
         .i_mask  (lane_min[l]),
         .o_valid (lane_ovalid[l]),
         .o_result(lane_res[l]),
+        .o_narrow(packed_shift[32*l+:32]),
         .o_mask  (lane_mout[l])
     );
   end
@@ -602,10 +661,19 @@ module vec_engine #(
   end
 
   // Per-byte write enables and shifted compare mask computed in E2 -> W.
-  logic [Bytes-1:0] w_wbe_d;
-  logic [ VLEN-1:0] w_act_sh_d;
+  logic [Bytes-1:0] w_wbe_d, wide_be;
+  logic [VLEN-1:0] w_act_sh_d;
   always_comb begin
-    for (int b = 0; b < Bytes; b++) w_wbe_d[b] = e2_act_q[ByteBits'(b>>e2_sew_q)];
+    for (int b = 0; b < Bytes; b++) wide_be[b] = e2_act_q[ByteBits'(b>>e2_sew_q)];
+    // Every pair of wide bytes maps to one packed byte. The other
+    // destination half is undisturbed, including on an in-place shift.
+    w_wbe_d = wide_be;
+    if (e2_narrow_q) begin
+      for (int b = 0; b < Bytes / 2; b++) begin
+        w_wbe_d[b] = !e2_high_q && wide_be[2*b];
+        w_wbe_d[b+Bytes/2] = e2_high_q && wide_be[2*b];
+      end
+    end
     w_act_sh_d = VLEN'(e2_act_q) << e2_gbase_q;
   end
 
@@ -684,7 +752,8 @@ module vec_engine #(
       seq_need_v0_q    <= d_masked || d_merge;
       seq_op_q         <= d_op;
       seq_vd_q         <= d_vd;
-      seq_sew_q        <= i_vsew[1:0];
+      seq_sew_q        <= d_lane_sew;
+      seq_width_q      <= d_width;
       seq_epr_shift_q  <= d_epr_shift;
       seq_last_g_q     <= d_eff_last_g;
       seq_vl_q         <= d_whole ? ((16'(d_vs1) + 16'd1) << d_epr_shift) : i_vl;
@@ -696,32 +765,38 @@ module vec_engine #(
       seq_on_last_q    <= (d_first_g_raw[3:0] == d_eff_last_g);
       r_vs2_addr_q     <= (d_op == vec_pkg::VI_MV) ? d_vs2 : d_vs2_init;
       // VI_MV copies lane B. Feed vs2 through that port and its RAW check.
-      r_vs1_addr_q     <= d_whole ? d_vs2_init : d_unary ? d_vs2 : (d_vs1 + 5'(d_first_g_raw[3:0]));
+      r_vs1_addr_q     <= d_whole ? d_vs2_init : d_unary ? d_vs2 : d_vs1_init;
     end else if (seq_issue_fire) begin
       seq_g_q       <= seq_g_q + 4'd1;
       seq_on_last_q <= ((seq_g_q + 4'd1) == seq_last_g_q);
-      if (seq_need_vs2_q) r_vs2_addr_q <= r_vs2_next;
-      if (!seq_unary_q) r_vs1_addr_q <= r_vs1_addr_q + 5'd1;
+      if (seq_need_vs2_q && (!seq_width_q.expand_a || seq_g_q[0]))
+        r_vs2_addr_q <= r_vs2_addr_q + 5'd1;
+      if (!seq_unary_q && (!seq_width_q.expand_b || seq_g_q[0]))
+        r_vs1_addr_q <= r_vs1_addr_q + 5'd1;
     end
 
     // Stage R -> R1
     if (seq_issue_fire) begin
-      r1_op_q         <= seq_op_q;
-      r1_sew_q        <= seq_sew_q;
-      r1_mask_dest_q  <= seq_mask_dest_q;
-      r1_masked_q     <= seq_masked_q;
+      r1_op_q <= seq_op_q;
+      r1_sew_q <= seq_sew_q;
+      r1_mask_dest_q <= seq_mask_dest_q;
+      r1_masked_q <= seq_masked_q;
       r1_use_scalar_q <= seq_use_scalar_q;
-      r1_first_q      <= !seq_started_q;
-      r1_last_q       <= seq_on_last_q;
-      r1_vd_reg_q     <= seq_mask_dest_q ? seq_vd_q : (seq_vd_q + 5'(seq_g_q));
-      r1_gbase_q      <= {12'd0, seq_g_q} << seq_epr_shift_q;
-      r1_vl_q         <= seq_vl_q;
-      r1_vstart_q     <= seq_vstart_q;
-      r1_scalar_q     <= seq_scalar_q;
+      r1_first_q <= !seq_started_q;
+      r1_last_q <= seq_on_last_q;
+      r1_width_q <= seq_width_q;
+      r1_high_q <= seq_g_q[0];
+      r1_vd_reg_q <= seq_mask_dest_q ? seq_vd_q : (seq_vd_q + 5'(seq_g_q >> seq_width_q.narrow));
+      r1_gbase_q <= {12'd0, seq_g_q} << seq_epr_shift_q;
+      r1_vl_q <= seq_vl_q;
+      r1_vstart_q <= seq_vstart_q;
+      r1_scalar_q <= seq_scalar_q;
     end
 
     // Stage R1 -> E0
     if (r1_valid_q) begin
+      e0_width_q      <= r1_width_q;
+      e0_high_q       <= r1_high_q;
       e0_op_q         <= r1_op_q;
       e0_sew_q        <= r1_sew_q;
       e0_mask_dest_q  <= r1_mask_dest_q;
@@ -738,6 +813,8 @@ module vec_engine #(
 
     // Stage E0 -> E1 (aligned with vec_int_lane s0)
     if (e0_valid_q) begin
+      e1_narrow_q    <= e0_width_q.narrow;
+      e1_high_q      <= e0_high_q;
       e1_sew_q       <= e0_sew_q;
       e1_mask_dest_q <= e0_mask_dest_q;
       e1_masked_q    <= e0_masked_q;
@@ -752,6 +829,8 @@ module vec_engine #(
 
     // Stage E1 -> E2 (aligned with vec_int_lane s1)
     if (e1_valid_q) begin
+      e2_narrow_q    <= e1_narrow_q;
+      e2_high_q      <= e1_high_q;
       e2_sew_q       <= e1_sew_q;
       e2_mask_dest_q <= e1_mask_dest_q;
       e2_last_q      <= e1_last_q;
@@ -762,6 +841,7 @@ module vec_engine #(
 
     // Stage E2 -> W (aligned with vec_int_lane o_valid)
     if (e2_valid_q) begin
+      w_narrow_q    <= e2_narrow_q;
       w_sew_q       <= e2_sew_q;
       w_mask_dest_q <= e2_mask_dest_q;
       w_last_q      <= e2_last_q;
@@ -782,7 +862,7 @@ module vec_engine #(
   always_comb begin
     int_we = 1'b0;
     int_waddr = w_vd_reg_q;
-    int_wdata = lane_res_vec;
+    int_wdata = w_narrow_q ? {2{packed_shift}} : lane_res_vec;
     int_wbe = w_wbe_q;
     if (mwr_pending_q) begin
       int_we    = 1'b1;

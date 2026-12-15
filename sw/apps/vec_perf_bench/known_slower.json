@@ -53,7 +53,6 @@
     "dot_i32_vwmul_n64",
     "dot_i64_n64",
     "dot_i64_wrap_n64",
-    "layernorm_f32_n64",
     "max_i32_n64",
     "memcpy_m1_word_256",
     "popcount_u64_n64",

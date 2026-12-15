@@ -112,13 +112,11 @@ module zvkt_exec_formal #(
     // Choose the specified integer subset. Width/length controls are otherwise
     // unrestricted, so the proof also includes empty bodies and fractional LMUL.
     if (KIND == 0) begin
-      assume (riscv_pkg::vector_int_extra_ok(insn));
-      assume ((iv && ((f6 inside {6'h0c,6'h0e,6'h0f,6'h10,6'h11,6'h12,6'h13,
-                        6'h2c,6'h2d,6'h35}) || (f6 == 6'h27 && insn[14:12] == 3))) ||
+      assume (riscv_pkg::vector_int_exec_ok(insn));
+      assume ((iv && (f6 inside {6'h0c,6'h0e,6'h0f,6'h10,6'h11,6'h12,6'h13})) ||
           (mv && (f6 inside {6'h0e,6'h0f,6'h10,6'h12,6'h18,6'h19,6'h1a,6'h1b,
                              6'h1c,6'h1d,6'h1e,6'h1f,6'h24,6'h25,6'h26,6'h27,
-                             6'h29,6'h2b,6'h2d,6'h2f,6'h30,6'h31,6'h32,6'h33,
-                             6'h34,6'h35,6'h36,6'h37,6'h38,6'h3a,6'h3b,6'h3c,
+                             6'h29,6'h2b,6'h2d,6'h2f,6'h38,6'h3a,6'h3b,6'h3c,
                              6'h3d,6'h3e,6'h3f})));
     end else if (KIND == 1)
       assume (riscv_pkg::vector_crypto_ok(insn));
@@ -260,7 +258,7 @@ module zvkt_exec_formal #(
               && !gen_copy[0].gen_int.dut.reduce_op
               && !gen_copy[0].gen_int.dut.fractional
           );
-          assert (riscv_pkg::vector_int_extra_ok(running_insn));
+          assert (riscv_pkg::vector_int_exec_ok(running_insn));
           assert (gen_copy[0].gen_int.dut.lmul_q == gen_copy[1].gen_int.dut.lmul_q);
           assert (gen_copy[0].gen_int.dut.vstart_q == gen_copy[1].gen_int.dut.vstart_q);
           assert (gen_copy[0].gen_int.dut.vlmax_q == gen_copy[1].gen_int.dut.vlmax_q);
@@ -625,11 +623,11 @@ module zvkt_exec_formal #(
         cover (legal_q && issued && idle[0] && wrote && gather_vector);
         // Completed witnesses for the remaining distinct integer control paths.
         for (int f = 0; f < 64; f++) begin
-          if (f inside {16, 39, 44, 53})
+          if (f == 16)
             cover (legal_q && issued && idle[0] && wrote &&
                 (running_insn[14:12] inside {3'd0,3'd3,3'd4}) &&
                 running_insn[31:26] == 6'(f));
-          if (f inside {18, 24, 48})
+          if (f inside {18, 24})
             cover (legal_q && issued && idle[0] && wrote &&
                 (running_insn[14:12] inside {3'd2,3'd6}) &&
                 running_insn[31:26] == 6'(f));

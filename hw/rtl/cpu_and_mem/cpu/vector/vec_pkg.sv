@@ -132,15 +132,8 @@ package vec_pkg;
     VX_MADC,
     VX_SBC,
     VX_MSBC,
-    VX_WADDU,
-    VX_WADD,
-    VX_WSUBU,
-    VX_WSUB,
-    VX_NSRL,
-    VX_NSRA,
     VX_ZEXT,
-    VX_SEXT,
-    VX_WSLL
+    VX_SEXT
   } extra_op_e;
 
   // AES element-group operations (Zvkned). State is vd, the round key vs2.

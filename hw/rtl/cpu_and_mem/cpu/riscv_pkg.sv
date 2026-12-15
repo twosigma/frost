@@ -3464,16 +3464,8 @@ package riscv_pkg;
     logic slot2_pred_taken;  // Slot-2 BTB predicted-taken accepted (the 1-bubble redirect)
   } if_width_events_t;
 
-  // Whole moves use the group ALU. The immediate encodes NREG - 1.
-  function automatic logic vector_whole_move_ok(input logic [31:0] insn);
-    logic [4:0] nr;
-    nr = insn[19:15];
-    vector_whole_move_ok = (insn[6:0] == 7'h57) && (insn[14:12] == 3'd3) &&
-        (insn[31:25] == 7'h4f) &&
-        ((nr == 0) || (nr == 1) || (nr == 3) || (nr == 7));
-  endfunction
-
-  // Instruction forms served by the auxiliary integer executor, vec_int_exec.
+  // Additional integer encodings beyond the base ALU table in instr_decoder.
+  // Keep instruction acceptance independent of the choice of execution unit.
   // Width, register-group, overlap and vstart rules are checked separately.
   function automatic logic vector_int_extra_ok(input logic [31:0] insn);
     logic [5:0] f6;
@@ -3501,7 +3493,9 @@ package riscv_pkg;
           6'h13: vector_int_extra_ok = !vi;
           6'h20, 6'h21: vector_int_extra_ok = 1'b1;
           6'h22, 6'h23: vector_int_extra_ok = !vi;
-          6'h27: vector_int_extra_ok = !vi;  // vsmul
+          6'h27:
+          vector_int_extra_ok = !vi || (vm &&
+              ((vs1 == 0) || (vs1 == 1) || (vs1 == 3) || (vs1 == 7)));
           6'h2a, 6'h2b, 6'h2c, 6'h2d, 6'h2e, 6'h2f, 6'h35: vector_int_extra_ok = 1'b1;
           6'h30, 6'h31: vector_int_extra_ok = vv;
           default: ;
@@ -3529,6 +3523,34 @@ package riscv_pkg;
         endcase
       end
     end
+  endfunction
+
+  // Whole moves use the group ALU. The immediate encodes NREG - 1.
+  function automatic logic vector_whole_move_ok(input logic [31:0] insn);
+    logic [4:0] nr;
+    nr = insn[19:15];
+    vector_whole_move_ok = (insn[6:0] == 7'h57) && (insn[14:12] == 3'd3) &&
+        (insn[31:25] == 7'h4f) &&
+        ((nr == 0) || (nr == 1) || (nr == 3) || (nr == 7));
+  endfunction
+
+  // Mixed-width integer operations with one 2*SEW element per ALU element.
+  // OPIV and OPM share funct6 values with reductions and multiply forms.
+  function automatic logic vector_mixed_alu_ok(input logic [31:0] insn);
+    logic [2:0] f3;
+    logic [5:0] f6;
+    f3 = insn[14:12];
+    f6 = insn[31:26];
+    vector_mixed_alu_ok = (insn[6:0] == 7'h57) &&
+        ((((f3 == 2) || (f3 == 6)) && (f6[5:3] == 3'b110)) ||
+         (((f3 == 0) || (f3 == 3) || (f3 == 4)) && ((f6[5:1] == 5'b10110) || (f6 == 6'h35))));
+  endfunction
+
+  // Only execution dispatch distinguishes the group forms in the table
+  // above from operations that need the auxiliary integer executor.
+  function automatic logic vector_int_exec_ok(input logic [31:0] insn);
+    vector_int_exec_ok = vector_int_extra_ok(insn) && !vector_whole_move_ok(insn) &&
+        !vector_mixed_alu_ok(insn);
   endfunction
 
   // Register counts for a signed log2(EMUL). A fractional group occupies
