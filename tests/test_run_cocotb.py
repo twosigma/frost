@@ -6106,7 +6106,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "frost_cache": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache",
         hdl_toplevel_module="frost_cache_test_harness",
-        description="L1/L2/DDR data integrity and cache maintenance",
+        description="L1/L2/DDR data integrity, writeback response ownership and cache maintenance",
     ),
     # Same functional suite with the sim-only fast maintenance path
     # (SIM_FAST_MAINT=1) enabled: checks that invalidate-all and writeback-all
@@ -7091,7 +7091,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Production frost_cluster_memory fast D path, late write data across "
             "hart/DMA/line-client transitions, DMA at fatal stop, G/U routing, "
-            "and prefetcher training"
+            "prefetcher training, and split Device writes with delayed responses"
         ),
     ),
     "cpu_axi_master": CocotbRunConfig(
@@ -7227,10 +7227,17 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "byte maps, interleaved reads, response prerequisites and reset cancellation"
         ),
     ),
+    # All four initializer configurations run the write response checks.
+    # Select them alone with --testcase 'test_write_response_.*' after the key.
+    # The same filter selects the controls in frost_cache and frost_cluster_memory.
     "x3_ddr_init": CocotbRunConfig(
         python_test_module="cocotb_tests.test_x3_ddr_init",
         hdl_toplevel_module="x3_ddr_init",
-        description="X3 DDR sweep, stalls, errors and asynchronous restart",
+        description=(
+            "X3 DDR sweep, stalls, errors, asynchronous restart, independent "
+            "AW/WLAST limits, early and unmatched B controls, and release after "
+            "the final successful response"
+        ),
         verilator_extra_args=("-GREGION_BYTES=4096", "-GMAX_OUTSTANDING=4"),
         extra_env=(
             ("DDR_INIT_REGION_BYTES", "4096"),
@@ -7240,7 +7247,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "vcu118_ddr_init": CocotbRunConfig(
         python_test_module="cocotb_tests.test_x3_ddr_init",
         hdl_toplevel_module="vcu118_ddr_init",
-        description="VCU118 DDR sweep, stalls, errors and asynchronous restart",
+        description=(
+            "VCU118 DDR sweep, stalls, errors, asynchronous restart and pre-edge "
+            "AW/WLAST checks including simultaneous first AW, WLAST and B"
+        ),
         verilator_extra_args=("--assert", "-GREGION_BYTES=4096", "-GMAX_OUTSTANDING=4"),
         extra_env=(
             ("DDR_INIT_REGION_BYTES", "4096"),
@@ -7276,7 +7286,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="x3_ddr_init",
         description=(
             "X3 DDR initialization through a 256-bit port, two beats per "
-            "controller word"
+            "controller word and response eligibility only after accepted WLAST"
         ),
         verilator_extra_args=(
             "-GREGION_BYTES=4096",
@@ -7295,8 +7305,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_x3_ddr_init",
         hdl_toplevel_module="x3_ddr_init",
         description=(
-            "X3 DDR initialization starts with a region smaller than the default "
-            "outstanding limit"
+            "X3 DDR sweep and response checks with a region smaller than the "
+            "default outstanding limit"
         ),
         verilator_extra_args=("-GREGION_BYTES=512",),
         extra_env=(
