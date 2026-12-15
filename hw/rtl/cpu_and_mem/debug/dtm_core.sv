@@ -24,13 +24,9 @@
  *
  * dtmcs reports version 1 (0.13), abits 7, idle 3 (Run-Test/Idle hint), and
  * sticky dmistat (0 none, 2 failed, 3 busy). Writing one to dmireset clears
- * sticky status. Writing one to dmihardreset also discards an outstanding
- * response when it arrives; the debug module may still execute the request
- * once. Unlike the spec's dmihardreset, this implementation stays busy until
- * that response arrives.
- * This keeps the payload stable and prevents a later request from receiving
- * the abandoned response. The debug module must answer every request,
- * including requests held through reset.
+ * sticky status. Writing one to dmihardreset also frees the transport
+ * immediately. A completed write is not undone. Cancellation discards an
+ * outstanding reply and withdraws a request waiting in the debug module.
  *
  * dmi: {address[6:0], data[31:0], op[1:0]}. Update-DR with op = read or write
  * starts a request unless the status is sticky or a request is still in
@@ -45,11 +41,16 @@
  *
  * CDC: two-phase toggle handshakes through ASYNC_REG two-flop synchronizers.
  * The TCK domain writes the request payload together with its toggle and
- * changes it only after the response has returned; the core domain likewise
+ * holds it through response or cancellation. The core domain likewise
  * holds the response payload until the next request. Only a new request
  * moves the request toggle, so the core side never sees a request twice.
- * System reset and TRST_N leave the handshake intact. Power-on reset clears
- * both toggles, both synchronizers, and their consumed-toggle state to zero.
+ * Cancellation has its own four-phase handshake. The core echoes the
+ * synchronized cancel level and acknowledges the old toggle independently
+ * of the DM. TCK waits for both before lowering cancel, then for its echo
+ * to fall before reusing the payload. One new scan can wait locally while
+ * this completes, even with the core clock stopped.
+ * System reset and TRST_N leave the handshakes intact. Power-on reset
+ * clears the toggles, synchronizers and handshake state to zero.
  * The core clock runs while power-on reset is held; TCK may be stopped, so
  * its reset asserts asynchronously and releases synchronized to TCK.
  * Either domain may release first. With TCK held, the request toggle stays
@@ -79,6 +80,7 @@ module dtm_core (
     input  logic        i_clk,
     input  logic        i_power_on_rst,
     output logic        o_dmi_req_valid,   // one-cycle pulse
+    output logic        o_dmi_cancel,      // discard any unanswered access
     output logic [ 1:0] o_dmi_req_op,      // 1 = read, 2 = write
     output logic [ 6:0] o_dmi_req_addr,
     output logic [31:0] o_dmi_req_data,
@@ -114,7 +116,12 @@ module dtm_core (
   logic ack_seen_q = RandomStart ? 'x : 1'b0;  // last ack consumed
   logic resp_arrived;
   logic [31:0] resp_data_tck = RandomStart ? 'x : '0;
-  logic drop_q = RandomStart ? 'x : 1'b0;  // the response owed belongs to an abandoned request
+  logic cancel_q = RandomStart ? 'x : 1'b0;
+  (* ASYNC_REG = "TRUE" *) logic cancel_ack_sync1 = RandomStart ? 'x : 1'b0;
+  (* ASYNC_REG = "TRUE" *) logic cancel_ack_sync2 = RandomStart ? 'x : 1'b0;
+  logic queued_q = RandomStart ? 'x : 1'b0;
+  logic [DmiWidth-1:0] queued_dmi_q;
+  logic canceling, outstanding, new_request;
   logic hardreset;
   logic resp_keep;
   logic busy;
@@ -123,6 +130,8 @@ module dtm_core (
   // Core domain
   (* ASYNC_REG = "TRUE" *) logic req_sync1 = RandomStart ? 'x : 1'b0;
   (* ASYNC_REG = "TRUE" *) logic req_sync2 = RandomStart ? 'x : 1'b0;
+  (* ASYNC_REG = "TRUE" *) logic cancel_sync1 = RandomStart ? 'x : 1'b0;
+  (* ASYNC_REG = "TRUE" *) logic cancel_sync2 = RandomStart ? 'x : 1'b0;
   logic req_seen_q = RandomStart ? 'x : 1'b0;  // last request toggle serviced
   logic ack_toggle_q = RandomStart ? 'x : 1'b0;
   logic [31:0] resp_data_q = RandomStart ? 'x : '0;
@@ -135,14 +144,20 @@ module dtm_core (
     if (i_tck_power_on_rst) begin
       ack_sync1 <= 1'b0;
       ack_sync2 <= 1'b0;
+      cancel_ack_sync1 <= 1'b0;
+      cancel_ack_sync2 <= 1'b0;
     end else begin
       ack_sync1 <= ack_toggle_q;
       ack_sync2 <= ack_sync1;
+      cancel_ack_sync1 <= cancel_sync2;
+      cancel_ack_sync2 <= cancel_ack_sync1;
     end
   end
   // Clear busy when the response is latched, so Capture-DR with busy=0
   // sees the completed response.
-  assign busy = (req_toggle_q != ack_seen_q);
+  assign outstanding = (req_toggle_q != ack_seen_q);
+  assign canceling = cancel_q || cancel_ack_sync2;
+  assign busy = queued_q || (outstanding && !canceling);
   assign dmi_status = (sticky_q != 2'd0) ? sticky_q : (busy ? 2'd3 : 2'd0);
   // dmistat is the sticky status: a request merely in flight is not an error.
   // [17] dmihardreset / [16] dmireset read 0, [15] reserved.
@@ -153,15 +168,30 @@ module dtm_core (
   // but its response is discarded.
   assign resp_arrived = (ack_sync2 != ack_seen_q);
   assign hardreset = !i_tlr && i_sel_dtmcs && !i_capture && !i_shift && i_update && dtmcs_shift[17];
-  assign resp_keep = resp_arrived && !drop_q && !hardreset;
+  assign resp_keep = resp_arrived && !canceling && !hardreset;
+  assign new_request = !i_tlr && i_sel_dmi && !i_capture && !i_shift && i_update &&
+      sticky_q == 2'd0 && (dmi_shift[1:0] == 2'd1 || dmi_shift[1:0] == 2'd2);
   always_ff @(posedge i_tck or posedge i_tck_power_on_rst) begin
     if (i_tck_power_on_rst) begin
       ack_seen_q <= 1'b0;
-      drop_q <= 1'b0;
+      req_toggle_q <= 1'b0;
+      cancel_q <= 1'b0;
+      queued_q <= 1'b0;
     end else begin
       if (resp_arrived) ack_seen_q <= ack_sync2;
-      if (resp_arrived) drop_q <= 1'b0;
-      else if (hardreset && busy) drop_q <= 1'b1;
+      if (cancel_ack_sync2 && !outstanding) cancel_q <= 1'b0;
+      if (hardreset) begin
+        // Repeated hard resets can also discard a locally queued operation.
+        queued_q <= 1'b0;
+        if (outstanding && !resp_arrived) cancel_q <= 1'b1;
+      end else if (!canceling && (queued_q || (new_request && !busy))) begin
+        {req_addr_q, req_data_q, req_op_q} <= queued_q ? queued_dmi_q : dmi_shift;
+        req_toggle_q <= ~req_toggle_q;
+        queued_q <= 1'b0;
+      end else if (new_request && !busy) begin
+        queued_dmi_q <= dmi_shift;
+        queued_q <= 1'b1;
+      end
     end
   end
   always_ff @(posedge i_tck) if (!i_tck_power_on_rst && resp_keep) resp_data_tck <= resp_data_q;
@@ -169,7 +199,6 @@ module dtm_core (
   always_ff @(posedge i_tck or posedge i_tck_power_on_rst) begin
     if (i_tck_power_on_rst) begin
       sticky_q <= 2'd0;
-      req_toggle_q <= 1'b0;
     end else if (i_tlr) begin
       sticky_q <= 2'd0;
     end else begin
@@ -188,17 +217,8 @@ module dtm_core (
           if (busy && (sticky_q == 2'd0)) sticky_q <= 2'd3;
         end else if (i_shift) begin
           dmi_shift <= {i_tdi, dmi_shift[DmiWidth-1:1]};
-        end else if (i_update) begin
-          if ((sticky_q == 2'd0) && (dmi_shift[1:0] != 2'd0) && (dmi_shift[1:0] != 2'd3)) begin
-            if (busy) begin
-              sticky_q <= 2'd3;
-            end else begin
-              req_op_q     <= dmi_shift[1:0];
-              req_addr_q   <= dmi_shift[DmiWidth-1:34];
-              req_data_q   <= dmi_shift[33:2];
-              req_toggle_q <= ~req_toggle_q;
-            end
-          end
+        end else if (new_request && busy) begin
+          sticky_q <= 2'd3;
         end
       end
       // A failed response is sticky like busy, and outranks it. Placed last, it
@@ -217,14 +237,19 @@ module dtm_core (
     if (i_power_on_rst) begin
       req_sync1 <= 1'b0;
       req_sync2 <= 1'b0;
+      cancel_sync1 <= 1'b0;
+      cancel_sync2 <= 1'b0;
     end else begin
       req_sync1 <= req_toggle_q;
       req_sync2 <= req_sync1;
+      cancel_sync1 <= cancel_q;
+      cancel_sync2 <= cancel_sync1;
     end
   end
 
   // One request pulse per toggle; the payload is stable by construction.
-  assign o_dmi_req_valid = req_sync2 != req_seen_q;
+  assign o_dmi_cancel = cancel_sync2;
+  assign o_dmi_req_valid = (req_sync2 != req_seen_q) && !o_dmi_cancel;
   assign o_dmi_req_op = req_op_q;
   assign o_dmi_req_addr = req_addr_q;
   assign o_dmi_req_data = req_data_q;
@@ -233,23 +258,29 @@ module dtm_core (
     if (i_power_on_rst) begin
       req_seen_q   <= 1'b0;
       ack_toggle_q <= 1'b0;
+    end else if (o_dmi_cancel) begin
+      // Drain even a request that reached the synchronizer during cancel.
+      req_seen_q   <= req_sync2;
+      ack_toggle_q <= req_sync2;
     end else begin
       if (o_dmi_req_valid) req_seen_q <= req_sync2;
-      if (i_dmi_resp_valid) ack_toggle_q <= ~ack_toggle_q;
-    end
-    if (!i_power_on_rst && i_dmi_resp_valid) begin
-      resp_data_q <= i_dmi_resp_data;
-      resp_op_q   <= i_dmi_resp_op;
+      if (i_dmi_resp_valid) begin
+        ack_toggle_q <= req_sync2;
+        resp_data_q <= i_dmi_resp_data;
+        resp_op_q   <= i_dmi_resp_op;
+      end
     end
   end
 
 `ifndef SYNTHESIS
-  // Every request must be answered exactly once before the next one starts.
+  // Each request needs one response or cancellation before the next launch.
   logic dmi_outstanding_q = 1'b0;
   logic power_on_reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) begin
     if (i_power_on_rst) begin
       power_on_reset_seen_q <= 1'b1;
+      dmi_outstanding_q <= 1'b0;
+    end else if (o_dmi_cancel) begin
       dmi_outstanding_q <= 1'b0;
     end else if (power_on_reset_seen_q) begin
       if (o_dmi_req_valid && dmi_outstanding_q && !i_dmi_resp_valid)

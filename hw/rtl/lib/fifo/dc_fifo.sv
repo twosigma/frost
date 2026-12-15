@@ -26,15 +26,21 @@
  * its occupancy is never below the true one and its status outputs are
  * conservative: o_ready (room for this write; the write is i_valid &&
  * o_ready), o_almost_full (fewer than ALMOST_FULL_MARGIN more writes fit),
- * and o_empty (every entry written has left the RAM for the output
- * register). o_almost_full is an early warning for a writer that cannot check
- * o_ready on every write, such as software that polls a status bit and then
- * writes a burst.
+ * and o_empty (no queued entries remain in RAM). o_almost_full is an early
+ * warning for a writer that cannot check o_ready on every write, such as
+ * software that polls a status bit and then writes a burst.
  *
  * The storage read is registered and lags the read pointer by one o_clk
  * cycle, so after o_data loads an entry the next load waits a cycle for that
- * read. A consumer may take o_data in any cycle o_valid is high; one that
- * takes it right after a load sees o_valid low for a cycle.
+ * read. A consumer may take o_data when o_valid is high and i_read_clear
+ * is low. A take right after a load leaves o_valid low for a cycle.
+ *
+ * A read-side clear discards the output register and advances the read
+ * pointer to the current write pointer. With CLEAR_FROM_WRITE, i_write_clear
+ * saves a write-pointer snapshot including any write at that edge. Apply
+ * i_read_clear at the first read clock edge at or after i_write_clear, so
+ * bytes written later stay queued. Both clear paths rely on the related
+ * clocks meeting timing.
  *
  * Each side resets at its own clock edges. A write during write-side reset
  * can reach RAM but does not advance the pointer. Each side must reset at
@@ -46,11 +52,13 @@
 module dc_fifo #(
     parameter int unsigned DATA_WIDTH = 8,
     parameter int unsigned DEPTH = 4096,
-    parameter int unsigned ALMOST_FULL_MARGIN = 1
+    parameter int unsigned ALMOST_FULL_MARGIN = 1,
+    parameter bit CLEAR_FROM_WRITE = 1'b0
 ) (
     // Input (write) interface
     input  logic                  i_clk,
     input  logic                  i_rst,
+    input  logic                  i_write_clear,
     input  logic [DATA_WIDTH-1:0] i_data,
     input  logic                  i_valid,
     output logic                  o_ready,
@@ -60,6 +68,7 @@ module dc_fifo #(
     // Output (read) interface
     input  logic                  o_clk,
     input  logic                  o_rst,
+    input  logic                  i_read_clear,
     output logic [DATA_WIDTH-1:0] o_data,
     output logic                  o_valid,
     input  logic                  i_ready
@@ -111,6 +120,18 @@ module dc_fifo #(
   logic [AddressWidth:0] read_pointer_next;
   assign read_pointer_next = read_pointer_in_output_domain + 1;
 
+  logic [AddressWidth:0] clear_pointer;
+  if (CLEAR_FROM_WRITE) begin : gen_write_clear
+    logic [AddressWidth:0] boundary, saved_boundary;
+    assign boundary = memory_write_enable ? write_pointer_next : write_pointer_in_input_domain;
+    always @(posedge i_clk) begin
+      if (i_write_clear) saved_boundary <= boundary;
+    end
+    assign clear_pointer = i_write_clear ? boundary : saved_boundary;
+  end else begin : gen_read_clear
+    assign clear_pointer = write_pointer_in_input_domain;
+  end
+
   // Write clock domain logic (input side)
   always @(posedge i_clk) begin
     if (i_rst) begin
@@ -154,6 +175,10 @@ module dc_fifo #(
       read_pointer_in_output_domain <= 0;
       read_data_valid_registered <= 0;
       read_data_fresh <= 0;
+    end else if (i_read_clear) begin
+      read_pointer_in_output_domain <= clear_pointer;
+      read_data_valid_registered <= 1'b0;
+      read_data_fresh <= 1'b0;
     end else begin
       read_data_fresh <= !load;
       if (load) begin
@@ -171,6 +196,11 @@ module dc_fifo #(
     if (o_rst) begin
       write_pointer_synchronized_stage1 <= '0;
       write_pointer_synchronized_stage2 <= '0;
+    end else if (i_read_clear) begin
+      // The old synchronized pointer can lag the new read pointer. Start
+      // both stages at the clear boundary so it cannot appear nonempty.
+      write_pointer_synchronized_stage1 <= clear_pointer;
+      write_pointer_synchronized_stage2 <= clear_pointer;
     end else begin
       write_pointer_synchronized_stage1 <= write_pointer_in_input_domain;
       write_pointer_synchronized_stage2 <= write_pointer_synchronized_stage1;

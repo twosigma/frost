@@ -76,7 +76,15 @@ register (`o_shadow`) loaded a cycle early from ID's next-cycle value
 instead: ID's target compare sets it late in the cycle, and dispatch only
 stores it in the branch's RS entry. `cpu_ooo` keeps further copies of the shadow's
 source-register fields (from `o_shadow_next`) for the INT and FP RAT lookups
-and the register files' commit-bypass compares. The shadow also carries
+and the register files' commit-bypass compares. Alongside them a single
+bit marks an identity ADDI and a dependent integer LD. `cpu_ooo` checks
+the expanded encodings, nonzero registers and base dependency in parallel
+with ID, excluding faults, illegal parcels and bubbles. It registers the
+match with ID and the queue head, including the advancing and held outcomes
+on empty bypass. Both outcomes clear the bit on reset, even when ID stalls,
+because the queue's output shadow has no reset of its own.
+[Dispatch](../../tomasulo/dispatch/README.md#source-operands)
+uses it to select the copy's pre-rename operand. The shadow also carries
 slot 1's four vector legality classes (`vec_lmul_legality`), formed in
 `cpu_ooo` from each copy of ID's output, which dispatch uses in builds without
 the vector unit. A simulation assertion checks all four bits against the
@@ -108,7 +116,9 @@ and no producer overwrite before acceptance. The `decoded_bundle_queue` and
 `decoded_bundle_queue_depth2` cocotb targets run randomized traffic with
 bypass, wraparound, full queues, held bundles, reset, and flushes of live
 entries. Assertions in `cpu_ooo` check the integration rules in whole-core
-simulation.
+simulation. The `cpu_top_writethrough` test `reset_stalled_copy_ld_shadow`
+pulses reset for one cycle with a stalled ADDI/LD pair in ID. It checks
+the announced and bypass shadows against ID on the first cycle after reset.
 The `decoded_exception_classes` target checks the queued restart check against
 the full output packet through twelve cycles of arbitrary stalls, pops,
 flushes and producer data, with the vector unit off and on. It assumes only
