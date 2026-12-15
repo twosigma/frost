@@ -16,7 +16,13 @@
 
 from typing import Any
 import cocotb
-from cocotb_tests.cache.test_cpu_uncached_adapter import Bench
+from cocotb_tests.cache.test_cpu_uncached_adapter import Bench, debug_byte_requests
+
+
+@cocotb.test()
+async def default_debug_slice_ends_at_page_boundary(dut: Any) -> None:
+    """Check that the next page after the default slice allows a Normal fill."""
+    assert await debug_byte_requests(dut) == (0x18000, 3, 14)
 
 
 @cocotb.test()
