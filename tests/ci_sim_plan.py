@@ -19,6 +19,7 @@ import argparse
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 import json
+from pathlib import Path
 
 from _pytest.mark.expression import Expression
 
@@ -95,7 +96,10 @@ def cocotb_jobs(
 ) -> Iterator[tuple[str, str, list[dict[str, str]]]]:
     """List the elaborations requested by each selected CI cocotb job."""
     if full or toggle:
-        for row in expand_matrix(job_matrix(coverage_only=toggle)):
+        # First use determines bundle names, model order and download lists.
+        # A scheduling refresh must leave these identical.
+        rows = expand_matrix(job_matrix(coverage_only=toggle))
+        for row in sorted(rows, key=lambda row: row["artifact_index"]):
             tier, shard = row["mem_config"], row["shard"]
             unit = shard["name"].startswith("Unit Tests")
             covered = tier in shard["coverage"]
@@ -183,9 +187,11 @@ def plan(
     toggle: bool = False,
     event: str = "push",
     pa_width_sweep: bool = False,
+    image_root: Path | None = None,
 ) -> tuple[list[dict], dict]:
     """Group repeated builds into artifacts downloaded by the same jobs."""
     jobs = workflow_jobs()
+    checkout = Path(__file__).resolve().parents[1]
     configs = {}
     consumers: dict[str, dict] = defaultdict(dict)
     counts: Counter[str] = Counter()
@@ -194,6 +200,13 @@ def plan(
     ):
         keys = []
         for config in cases:
+            # TestRIG embeds absolute HDL paths in the Verilator arguments.
+            # Hash and export the paths seen by both builders and consumers.
+            if image_root is not None and image_root != checkout:
+                config = {
+                    key: value.replace(f"{checkout}/", f"{image_root}/")
+                    for key, value in config.items()
+                }
             key = group(config)
             configs[key] = config
             keys.append(key)
@@ -258,6 +271,9 @@ if __name__ == "__main__":
     parser.add_argument("--event", default="push")
     parser.add_argument("--vectors", default="")
     parser.add_argument("--pa-width-sweep", choices=["true", "false"], default="false")
+    parser.add_argument(
+        "--image-root", type=Path, help="Checkout path in the build image"
+    )
     args = parser.parse_args()
     pa_width_sweep = (
         args.full == "true"
@@ -271,6 +287,7 @@ if __name__ == "__main__":
         toggle=args.toggle == "true",
         event=args.event,
         pa_width_sweep=pa_width_sweep,
+        image_root=args.image_root,
     )
     for name, value in (
         ("pa_width_matrix", aperture_matrix(sweep=pa_width_sweep)),

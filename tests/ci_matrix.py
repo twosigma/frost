@@ -92,6 +92,11 @@ def coverage_artifacts(
                 artifact = template.replace("${{ github.job }}", name).replace(
                     "${{ strategy.job-index }}", str(index)
                 )
+                if name == "test-verilator":
+                    artifact = artifact.replace(
+                        "${{ matrix.artifact_index }}",
+                        str(combo["artifact_index"]),
+                    )
                 if "${{" in artifact or artifact in artifacts:
                     raise ValueError(f"Invalid coverage artifact name {artifact!r}")
                 artifacts[artifact] = label

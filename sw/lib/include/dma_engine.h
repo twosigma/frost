@@ -92,6 +92,8 @@ static inline volatile mmio_u32_t *dma_engine_reg(uint32_t offset)
     return (volatile mmio_u32_t *) (DMA_ENGINE_BASE + offset);
 }
 
+/* Raw MMIO for ordering tests. Callers must order buffer accesses when
+ * bypassing dma_engine_start() and dma_engine_wait(). */
 static inline void dma_engine_write(uint32_t offset, uint32_t value)
 {
     *dma_engine_reg(offset) = value;
@@ -108,7 +110,10 @@ static inline void dma_engine_write64(uint32_t offset, uint64_t value)
     *(volatile uint64_t *) (DMA_ENGINE_BASE + offset) = value;
 }
 
-/** Select only while idle; the hardware clears all address registers. */
+/**
+ * Select wide mode while idle. A mode change clears SRC, DST and STATUS_ADDR.
+ * Writing the current mode preserves all three addresses.
+ */
 static inline void dma_engine_select_wide(void)
 {
     dma_engine_write(DMA_ENGINE_ABI_CTRL, DMA_ENGINE_ABI_WIDE);
@@ -151,6 +156,7 @@ static inline void dma_engine_setup(uint32_t src,
 
 static inline void dma_engine_start(void)
 {
+    __asm__ volatile("fence w, o" ::: "memory");
     dma_engine_write(DMA_ENGINE_CTRL, DMA_ENGINE_CTRL_START);
 }
 
@@ -166,6 +172,7 @@ static inline uint32_t dma_engine_wait(void)
     do {
         status = dma_engine_status();
     } while (status & DMA_ENGINE_STATUS_BUSY);
+    __asm__ volatile("fence i, rw" ::: "memory");
     return status;
 }
 
