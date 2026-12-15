@@ -1216,18 +1216,23 @@ module fetch_provider #(
   logic direct_fill;
   assign direct_fill = i_line_resp_valid && fill_busy_q[resp_slot] && fill_sent_q[resp_slot] &&
       !fill_discard_q[resp_slot] && !(ENABLE_RESPONSE_ERRORS && i_line_resp_error);
-  logic [SlotGroups-1:0] direct_install;
+  // Direct mode never copies a victim. The response ID selects the local
+  // busy/discard copies before the shared fabric publishes response valid.
+  (* keep = "true" *) logic [SlotGroups-1:0] direct_ready;
   always_comb begin
     for (int g = 0; g < SlotGroups; g++) begin
-      direct_install[g] = grp_install[resp_slot][g] && fill_sent_q[resp_slot] &&
+      direct_ready[g] = grp_busy_q[resp_slot][g] && !grp_discard_q[resp_slot][g] &&
+          fill_sent_q[resp_slot] &&
           !(ENABLE_RESPONSE_ERRORS && i_line_resp_error);
     end
   end
+  wire [SlotGroups-1:0] direct_install = direct_ready &
+      {SlotGroups{i_line_resp_valid && !i_invalidate}};
 
   always_ff @(posedge i_clk) begin
     // Each word's busy/discard copies qualify its data and predecode write.
     // The tag has a separate group. Reset and invalidation suppress every group.
-    if (DIRECT_LOOKUP) begin
+    if (DIRECT_LOOKUP && !i_rst) begin
       for (int w = 0; w < WordsPerLine; w++) begin
         if (direct_install[w]) begin
           direct_data_q[w][fill_line_q[resp_slot][DirectIndexBits-1:0]] <=
@@ -1348,7 +1353,9 @@ module fetch_provider #(
     if (!f_shadow_past_valid) assume (i_rst);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
+`ifndef FETCH_ACCEPTED
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+`endif
     end
     for (int p = 0; p < 2; p++) begin
       if (!i_rst && !i_invalidate && slot_write[p])
@@ -1437,7 +1444,9 @@ module fetch_provider #(
               i_pa0[riscv_pkg::PhysAddrBits-1:OffsetBits]);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
+`ifndef FETCH_ACCEPTED
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+`endif
     end
     if (i_rst) begin
       f_direct_discard_q <= 2'b00;
@@ -1489,7 +1498,9 @@ module fetch_provider #(
       end
       cover (vs_valid_q[direct_idx0] && !error_present0 && !present0 &&
              vs_line_q[direct_idx0] != win_line0);
-      assert (direct_install == {SlotGroups{!i_rst && !i_invalidate && direct_fill}});
+      // Check the request even during reset. The array write itself holds
+      // on reset, as does the watched payload below.
+      assert (direct_install == {SlotGroups{!i_invalidate && direct_fill}});
       if (f_direct_ref_written)
         assert ({vs_line_q[f_direct_index], f_direct_entry_data,
                  f_direct_entry_sb} == f_direct_ref_payload);
@@ -1562,7 +1573,9 @@ module fetch_provider #(
       assume (i_pa1[riscv_pkg::PhysAddrBits-1:12] == i_pa0[riscv_pkg::PhysAddrBits-1:12]);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
+`ifndef FETCH_ACCEPTED
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+`endif
     end
     if (i_rst) begin
       f_pair_pa_pc_q <= '0;
@@ -1771,7 +1784,9 @@ module fetch_provider #(
     if (!f_error_past_valid) assume (i_rst);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
+`ifndef FETCH_ACCEPTED
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+`endif
     end
     if (f_error_past_valid && DIRECT_LOOKUP) begin
       assert (error_present0 == (!retarget_now && f_direct_error_valid[win_line0[0]] &&
@@ -1902,6 +1917,11 @@ module fetch_provider #(
   assign dbg_ila_fp_accepted_prev = accepted_prev_q;
   assign dbg_ila_fp_replay_consume = i_fetch_replay_consume;
   assign dbg_ila_fp_word0 = ddr_instr_q[31:0];
+`endif
+
+
+`ifdef FETCH_ACCEPTED
+`include "fetch_accepted.svh"
 `endif
 
 endmodule : fetch_provider

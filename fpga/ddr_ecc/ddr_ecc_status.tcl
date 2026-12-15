@@ -18,7 +18,7 @@
 # Writes occur only when the caller asks to clear the registers.
 
 if {$argc < 4} {
-    puts stderr "Usage: vivado -source ddr_ecc_status.tcl -tclargs <target> <clear> <window-base> <board> \[remote_host\] \[hw_server_url\] \[python\]"
+    puts stderr "Usage: vivado -source ddr_ecc_status.tcl -tclargs <target> <clear> <window-base> <board> \[remote_host\] \[hw_server_url\] \[python\] \[check_walk\]"
     exit 1
 }
 set hw_target [lindex $argv 0]
@@ -28,6 +28,7 @@ set board [lindex $argv 3]
 set remote_host [lindex $argv 4]
 set server_url [lindex $argv 5]
 set python [lindex $argv 6]
+set check_walk [lindex $argv 7]
 if {$python eq ""} {set python python3}
 
 if {$hw_target eq ""} {
@@ -73,30 +74,7 @@ if {$ecc_window_base != $design_base} {
 }
 
 source [file join $script_dir .. common hw_session.tcl]
-# Find the DDR master by cell name, as load_software.tcl does, or else as the
-# only full AXI4 master (the BRAM loader is AXI4-Lite). Never probe with a
-# write: this script must not disturb memory to find its master.
-proc find_ddr_hw_axi {} {
-    foreach axi [get_hw_axis] {
-        set cell ""
-        catch {set cell [get_property CELL_NAME $axi]}
-        if {$cell ne "" && [string match "*jtag_axi_ddr*" $cell]} {
-            return [get_property NAME $axi]
-        }
-    }
-    set candidates {}
-    foreach axi [get_hw_axis] {
-        set protocol ""
-        catch {set protocol [get_property PROTOCOL $axi]}
-        if {[string match -nocase "*full*" $protocol]} {
-            lappend candidates [get_property NAME $axi]
-        }
-    }
-    if {[llength $candidates] == 1} {
-        return [lindex $candidates 0]
-    }
-    return ""
-}
+source [file join $script_dir .. common ddr_axi.tcl]
 
 proc report_ecc {axi registers marker} {
     dict for {name address} $registers {
@@ -131,6 +109,19 @@ frost_hw_session $remote_host $server_url $hw_target {
     }
     puts "FROST_ECC_MASTER $ddr_axi"
 
+    if {$check_walk eq "1"} {
+        # Each board's data region ends immediately before its ECC window.
+        set half [expr {$design_base / 2}]
+        foreach offset [list 0 [expr {$half - 64}] $half [expr {$design_base - 64}]] {
+            set address [format 0x%08x $offset]
+            create_hw_axi_txn walkrd [get_hw_axis $ddr_axi] -type read -address $address -len 16
+            run_hw_axi [get_hw_axi_txns walkrd]
+            set data [get_property DATA [get_hw_axi_txns walkrd]]
+            delete_hw_axi_txn [get_hw_axi_txns walkrd]
+            regsub -all {[_[:space:]]} $data "" data
+            puts "FROST_WALK $address=$data"
+        }
+    }
     report_ecc $ddr_axi $registers FROST_ECC
 
     if {$do_clear eq "1"} {

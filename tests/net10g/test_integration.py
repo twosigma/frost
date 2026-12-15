@@ -124,39 +124,48 @@ class WireReceiver:
                     self.active.append(byte)
 
 
-async def initialize(dut: Any) -> None:
-    """Reset both clock domains with idle inputs, then release reset with signal OK."""
+async def initialize(dut: Any, *, park_rx: bool = False) -> None:
+    """Reset both domains, or keep RX parked through three TX reset edges."""
     dut.i_tx_clk.value = 0
     dut.i_rx_clk.value = 0
     dut.i_tx_rst.value = 1
     dut.i_rx_rst.value = 1
+    dut.i_paused.value = 0
+    dut.i_tx_pause.value = 0
     dut.s_axis_tvalid.value = 0
     dut.s_axis_tdata.value = 0
     dut.s_axis_tkeep.value = 0
     dut.s_axis_tlast.value = 0
     dut.s_axis_tuser.value = 0
+    dut.i_csum_en.value = 0
+    dut.i_csum_start.value = 0
+    dut.i_csum_offset.value = 0
     dut.m_axis_tready.value = 1
     dut.i_rx_raw_data.value = 0
     dut.i_rx_raw_valid.value = 0
     dut.i_rx_signal_ok.value = 0
+    dut.i_rx_commit_tag.value = 0
     for _ in range(3):
         dut.i_tx_clk.value = 0
         dut.i_rx_clk.value = 0
         await Timer(3, unit="ns")
         dut.i_tx_clk.value = 1
-        dut.i_rx_clk.value = 1
+        dut.i_rx_clk.value = int(not park_rx)
         await Timer(3, unit="ns")
         assert int(dut.o_tx_word_tick.value)
-        assert int(dut.o_rx_xgmii_valid.value)
+        if not park_rx:
+            assert int(dut.o_rx_xgmii_valid.value)
         assert not int(dut.o_tx_link_ready.value)
         assert not int(dut.s_axis_tready.value)
         assert not int(dut.o_tx_raw_valid.value)
-        assert not int(dut.m_axis_tvalid.value)
+        if not park_rx:
+            assert not int(dut.m_axis_tvalid.value)
     dut.i_tx_clk.value = 0
     dut.i_rx_clk.value = 0
-    dut.i_tx_rst.value = 0
-    dut.i_rx_rst.value = 0
-    dut.i_rx_signal_ok.value = 1
+    if not park_rx:
+        dut.i_tx_rst.value = 0
+        dut.i_rx_rst.value = 0
+        dut.i_rx_signal_ok.value = 1
 
 
 async def exchange(
@@ -192,6 +201,9 @@ async def exchange(
     wire = WireReceiver()
     previous: tuple[int, int, int, int] | None = None
     raw_started = False
+    dropped = relocked = False
+    good_headers = 0
+    drain = 0
     for cycle in range(len(incoming) + 5000):
         dut.i_tx_clk.value = 0
         dut.i_rx_clk.value = 0
@@ -201,7 +213,7 @@ async def exchange(
             dut.i_rx_raw_valid.value = 1
         else:
             dut.i_rx_raw_valid.value = 0
-        ready = not stalls or rng.random() < 0.85
+        ready = drain > 0 or not stalls or rng.random() < 0.85
         dut.m_axis_tready.value = int(ready)
         if offered is None and tx_beats and (not stalls or rng.random() < 0.8):
             offered = tx_beats[0]
@@ -211,6 +223,14 @@ async def exchange(
                 offered
             )
         await Timer(3, unit="ns")
+        if signal_loss:
+            if cycle == signal_loss.start:
+                assert int(dut.o_rx_locked.value), "no lock before signal loss"
+            if cycle >= signal_loss.stop and int(dut.rx_block_valid.value):
+                if int(dut.rx_block.value) & 3 in (1, 2):
+                    good_headers += 1
+                else:
+                    good_headers = 0
         assert not int(dut.s_axis_tready.value) or int(dut.o_tx_link_ready.value)
         if int(dut.o_tx_raw_valid.value):
             raw_started = True
@@ -221,6 +241,12 @@ async def exchange(
             tx_beats.popleft()
             offered = None
         valid = int(dut.m_axis_tvalid.value)
+        if valid and signal_loss:
+            assert relocked and int(dut.o_rx_locked.value), (
+                "frame offered before relock"
+            )
+        if drain:
+            assert not valid and wire.active is None, "extra frame during drain"
         values = (
             int(dut.m_axis_tdata.value),
             int(dut.m_axis_tkeep.value),
@@ -248,13 +274,37 @@ async def exchange(
         await Timer(1, unit="ns")
         dut.i_rx_clk.value = 1
         await Timer(2, unit="ns")
-        if (
+        if cycle in signal_loss:
+            dropped |= not int(dut.o_rx_locked.value)
+        elif signal_loss and cycle >= signal_loss.stop and int(dut.o_rx_locked.value):
+            assert dropped, "lock never dropped during signal loss"
+            if not relocked:
+                assert good_headers >= 64, (
+                    f"relocked after only {good_headers} good headers"
+                )
+                relocked = True
+        if drain:
+            drain -= 1
+            if not drain:
+                break
+        elif (
             not incoming
             and not tx_beats
             and len(wire.frames) == len(tx_frames)
             and len(received) == len(rx_expected)
         ):
-            break
+            assert not packet and wire.active is None and previous is None, (
+                "unfinished frame"
+            )
+            drain = 64
+    else:
+        raise AssertionError(
+            "exchange did not finish and drain within the cycle budget"
+        )
+    assert not incoming and not tx_beats and offered is None
+    assert not packet and wire.active is None and previous is None
+    if signal_loss:
+        assert dropped and relocked
     assert received == rx_expected, (
         [len(frame) for frame in received],
         [len(frame) for frame in rx_expected],
@@ -264,6 +314,131 @@ async def exchange(
         [len(frame) for frame in tx_frames],
     )
     assert int(dut.o_rx_locked.value)
+
+
+async def _cold_start(dut: Any, local: int, rx_edge: bool) -> None:
+    # Deposit the uninitialized source pair once. The next RX edge owns both flops.
+    dut.rx_remote_fault_q.value = 0
+    dut.rx_local_fault_q.value = local
+    await initialize(dut, park_rx=True)
+    assert not int(dut.i_rx_clk.value) and not int(dut.i_rx_signal_ok.value)
+    assert int(dut.i_rx_rst.value)
+    assert (int(dut.rx_remote_fault_q.value), int(dut.rx_local_fault_q.value)) == (
+        0,
+        local,
+    )
+    if rx_edge:
+        dut.i_rx_clk.value = 1
+        await Timer(3, unit="ns")
+        dut.i_rx_clk.value = 0
+        assert int(dut.rx_local_fault_q.value) == 1
+    await _check_parked(dut, local, rx_edge)
+
+
+async def _check_parked(dut: Any, local: int, rx_edge: bool) -> None:
+    """Check fault signaling and ingress with the receive clock stopped."""
+    dut.i_tx_rst.value = 0
+
+    frame = bytes(range(64))
+    dut.s_axis_tdata.value = int.from_bytes(frame[:8], "little")
+    dut.s_axis_tkeep.value = 0xFF
+    dut.s_axis_tvalid.value = 1
+    enabled = 0
+    ready, transfers = [], []
+    for cycle in range(1, 33):
+        await Timer(3, unit="ns")
+        enabled += int(dut.o_tx_word_tick.value)
+        assert int(dut.rs_tx_ctrl.value) == 0x11
+        assert int(dut.rs_tx_data.value) == 0x0200009C0200009C
+        if int(dut.o_tx_link_ready.value):
+            ready.append(cycle)
+        if int(dut.s_axis_tvalid.value) and int(dut.s_axis_tready.value):
+            transfers.append(cycle)
+        dut.i_tx_clk.value = 1
+        await Timer(3, unit="ns")
+        dut.i_tx_clk.value = 0
+        if transfers:
+            dut.s_axis_tvalid.value = 0
+        if enabled == 16:
+            break
+    assert enabled == 16
+    dut._log.info(
+        "initial=0%d RX edges=%d enabled=%d ready=%s transfers=%s",
+        local,
+        rx_edge,
+        enabled,
+        ready,
+        transfers,
+    )
+    assert not ready and not transfers
+
+
+@cocotb.test()
+async def tx_release_before_first_rx_edge(dut: Any) -> None:
+    """Keep ingress closed while RX is parked with signal low."""
+    await _cold_start(dut, local=0, rx_edge=False)
+
+
+@cocotb.test()
+async def tx_restart_with_parked_rx(dut: Any) -> None:
+    """Keep TX in fault when RX stops after a healthy link and TX resets."""
+    await initialize(dut)
+    incoming = raw_stream([(0x0707070707070707, 255)] * 512)
+    await exchange(dut, incoming, [], [], random.Random(1))
+    assert int(dut.o_tx_link_ready.value)
+    await initialize(dut, park_rx=True)
+    assert not int(dut.rx_local_fault_q.value) and not int(dut.rx_remote_fault_q.value)
+    await _check_parked(dut, local=0, rx_edge=False)
+
+
+@cocotb.test()
+@cocotb.parametrize(rx_edge=[False, True])
+async def tx_startup_local_fault(dut: Any, rx_edge: bool) -> None:
+    """Check that an initial fault or one RX edge with no signal blocks TX."""
+    await _cold_start(dut, local=int(not rx_edge), rx_edge=rx_edge)
+
+
+@cocotb.test()
+async def tx_startup_after_lock(dut: Any) -> None:
+    """Require a healthy enabled idle before accepting exactly one frame."""
+    await initialize(dut)
+    frame = bytes(range(64))
+    wire = WireReceiver()
+    accepted = 0
+    idle = False
+    for word in raw_stream([(0x0707070707070707, 255)] * 512):
+        dut.i_rx_raw_valid.value = 1
+        dut.i_rx_raw_data.value = word
+        dut.s_axis_tvalid.value = int(accepted < len(frame))
+        dut.s_axis_tdata.value = int.from_bytes(
+            frame[accepted : accepted + 8], "little"
+        )
+        dut.s_axis_tkeep.value = 0xFF
+        dut.s_axis_tlast.value = int(accepted == 56)
+        await Timer(3, unit="ns")
+        if int(dut.o_tx_link_ready.value):
+            assert idle and int(dut.o_rx_locked.value)
+        if int(dut.s_axis_tvalid.value) and int(dut.s_axis_tready.value):
+            assert int(dut.o_tx_link_ready.value)
+            accepted += 8
+        if int(dut.o_tx_raw_valid.value):
+            wire.word(int(dut.o_tx_raw_data.value))
+        if (
+            int(dut.o_rx_locked.value)
+            and int(dut.o_tx_word_tick.value)
+            and not int(dut.tx_local_fault.value)
+            and not int(dut.tx_remote_fault.value)
+            and int(dut.mac_tx_ctrl.value) == 255
+            and int(dut.mac_tx_data.value) == 0x0707070707070707
+        ):
+            idle = True
+        dut.i_tx_clk.value = 1
+        await Timer(1, unit="ns")
+        dut.i_rx_clk.value = 1
+        await Timer(2, unit="ns")
+        dut.i_tx_clk.value = 0
+        dut.i_rx_clk.value = 0
+    assert idle and accepted == 64 and wire.frames == [frame] and wire.active is None
 
 
 @cocotb.test()

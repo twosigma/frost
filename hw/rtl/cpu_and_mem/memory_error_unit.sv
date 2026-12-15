@@ -23,8 +23,8 @@
  * drives one level interrupt for the kinds software enables. Counts start at
  * the unit's reset, so software sees the errors since it started.
  *
- * Registers, 32 bits each, in a 256-byte window, written by 32-bit stores and
- * read as 64-bit pairs:
+ * Registers are 32 bits each in a 256-byte window, read as 64-bit pairs.
+ * The platform qualifies writes by the selected word's low byte strobe.
  *   0x00 CAPS         RO   bit 0: an ECC reader is active; bits 15:8: 1
  *   0x04 STATUS       W1C  bit 0 CE, bit 1 UE, bit 2 AXI read error,
  *                          bit 3 AXI write error, bit 4 new CE_ADDR, bit 5
@@ -32,10 +32,14 @@
  *                          wins over a clear in the same cycle
  *   0x08 IRQ_EN       RW   bits 5:0: the STATUS bits that interrupt
  *   0x10 CE_COUNT     RO   corrected errors
- *   0x14 UE_COUNT     RO   uncorrectable errors the reader reported (on the
- *                          X3, the first one after each clear of the
- *                          controller's UE status; every one the CPU reads
- *                          also counts in AXI_RD_ERRS)
+ *   0x14 UE_COUNT     RO   uncorrectable errors the reader reported. The X3
+ *                          reader reports when a poll sees the controller's
+ *                          UE bit set after seeing it clear (assumed clear
+ *                          at reset). The reader never clears the bit. If
+ *                          a poll saw it set, a JTAG clear and a new error
+ *                          before the next poll produce no new report.
+ *                          Every uncorrectable CPU read also counts in
+ *                          AXI_RD_ERRS.
  *   0x18 AXI_RD_ERRS  RO   AXI read error responses
  *   0x1C AXI_WR_ERRS  RO   AXI write error responses
  *   0x20 CE_ADDR      RO   physical address of the line of the latest CE
@@ -57,8 +61,8 @@ module memory_error_unit #(
     input logic i_clk,
     input logic i_rst,
 
-    // Register bus, the same shape as the DMA test engine's: byte offsets
-    // within the window, 32-bit writes, 64-bit read pairs.
+    // Byte offsets within the window, qualified 32-bit writes, and 64-bit
+    // read pairs. The platform supplies i_wr_en when the writable byte is valid.
     input  logic        i_wr_en,
     input  logic [ 7:0] i_wr_offset,
     input  logic [31:0] i_wr_data,

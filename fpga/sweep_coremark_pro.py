@@ -17,9 +17,12 @@
 """Run and score CoreMark-PRO workloads on FROST hardware.
 
 Each selected workload is rebuilt with its registry arguments, JTAG-loaded,
-and checked from UART output: ``<<PASS>>`` must appear; ``ERROR``, ``<<FAIL>>``,
+and checked from UART output after the required ``FROST_LOAD_COMPLETE`` line.
+A workload must print ``<<PASS>>``. Any ``ERROR``, ``<<FAIL>>``,
 ``<<TRAP>>``, or nonzero ``:fails=N`` counters fail. The summary reports
-iterations per second and exits zero only if every workload passes.
+the loader exit code and iterations per second. Each loader must exit zero
+within the workload budget for the sweep to pass. Loader failures and timeouts
+print the captured loader tail.
 
 A complete -v0 sweep also prints the official mark: 1000 times the geometric
 mean of each iter/s result scaled against its reference score (EEMBC Symmetric
@@ -85,7 +88,7 @@ HW_APPS = tuple(p.app_name for p in COREMARK_PRO_PROGRAMS if p.hardware_supporte
 
 BAUD = termios.B115200
 
-# Reset capture at this loader sentinel; earlier UART bytes belong to the
+# Begin capture at this loader sentinel. Earlier UART bytes belong to the
 # previous image and could contain stale pass or timing markers.
 LOAD_COMPLETE_SENTINEL = "FROST_LOAD_COMPLETE"
 
@@ -240,6 +243,22 @@ def read_available(fd: int) -> bytes:
     return b"".join(chunks)
 
 
+def finish_loader(proc: subprocess.Popen[str], completed_in_time: bool) -> str | None:
+    """Reap an overdue loader and report any failure before judging UART output."""
+    if not completed_in_time and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return "TIMEOUT"
+    if proc.returncode != 0:
+        return "LOAD_FAIL"
+    # A zero exit first observed after the deadline is still too late.
+    return None if completed_in_time else "TIMEOUT"
+
+
 def run_one(
     repo: Path,
     serial_fd: int,
@@ -273,7 +292,7 @@ def run_one(
     )
 
     # Buffered readline() can hide the sentinel while select() reports no data;
-    # use a raw nonblocking fd so capture resets at the true image boundary.
+    # use a raw nonblocking fd so capture starts at the true image boundary.
     loader_fd = proc.stdout.fileno() if proc.stdout is not None else None
     if loader_fd is not None:
         os.set_blocking(loader_fd, False)
@@ -287,17 +306,14 @@ def run_one(
     program_started = False
 
     def consume_loader(text: str) -> None:
-        """Split loader stdout into lines; reset capture at the load sentinel."""
-        nonlocal loader_line_buf, program_started, serial_buf, terminal_seen
+        """Start UART capture only after the loader prints the sentinel."""
+        nonlocal loader_line_buf, program_started
         loader_line_buf += text
         while "\n" in loader_line_buf:
             line, loader_line_buf = loader_line_buf.split("\n", 1)
             loader_tail.append(line)
-            if not program_started and LOAD_COMPLETE_SENTINEL in line:
-                # Drop UART output from the previous image.
+            if line.strip() == LOAD_COMPLETE_SENTINEL:
                 program_started = True
-                serial_buf = ""
-                terminal_seen = False
 
     while time.monotonic() < deadline:
         rlist: list[Any] = [serial_fd]
@@ -307,7 +323,7 @@ def run_one(
         for item in readable:
             if item == serial_fd:
                 data = read_available(serial_fd)
-                if data:
+                if data and program_started:
                     text = data.decode("utf-8", errors="replace")
                     serial_buf += text
                     sys.stdout.write(text)
@@ -324,7 +340,7 @@ def run_one(
                     consume_loader(data.decode("utf-8", errors="replace"))
 
         if not loader_done and proc.poll() is not None:
-            loader_done = True
+            loader_done = time.monotonic() < deadline
             if loader_fd is not None:
                 while True:
                     data = read_available(loader_fd)
@@ -333,37 +349,25 @@ def run_one(
                     consume_loader(data.decode("utf-8", errors="replace"))
                 if loader_line_buf:
                     consume_loader("\n")
-            if proc.returncode != 0:
-                return {
-                    "app": app,
-                    "workload": workload,
-                    "mode": mode,
-                    "status": "LOAD_FAIL",
-                    "iterations": None,
-                    "secs": None,
-                    "ips": None,
-                    "serial": serial_buf,
-                    "loader_tail": list(loader_tail),
-                }
+            if not loader_done or proc.returncode != 0 or not program_started:
+                break
 
         if loader_done and terminal_seen:
             break
 
-    if not loader_done and proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-
+    loader_failure = finish_loader(proc, loader_done)
+    if not program_started and proc.returncode == 0:
+        loader_failure = "LOAD_FAIL"
+        loader_tail.append(f"missing {LOAD_COMPLETE_SENTINEL}")
     fail_values = [int(x) for x in re.findall(r":fails=(\d+)", serial_buf)]
     has_pass = "<<PASS>>" in serial_buf
     has_fail = "<<FAIL>>" in serial_buf
     has_trap = "<<TRAP>>" in serial_buf
     has_error = re.search(r"\bERROR\b", serial_buf) is not None
     nonzero_fails = any(value != 0 for value in fail_values)
-    if (
+    if loader_failure:
+        status = loader_failure
+    elif (
         has_pass
         and not has_fail
         and not has_trap
@@ -378,7 +382,7 @@ def run_one(
 
     perf = (
         parse_workload_perf(serial_buf, workload)
-        if workload
+        if workload and not loader_failure
         else {"iterations": None, "secs": None, "ips": None}
     )
 
@@ -389,6 +393,7 @@ def run_one(
         "status": status,
         **perf,
         "serial": serial_buf,
+        "loader_exit": proc.returncode,
         "loader_tail": list(loader_tail),
     }
 
@@ -600,7 +605,7 @@ def main() -> int:
                     "or time(secs) value; UART bytes may have been lost",
                     flush=True,
                 )
-            if result["status"] == "LOAD_FAIL":
+            if result["status"] in ("LOAD_FAIL", "TIMEOUT"):
                 print("loader tail:", flush=True)
                 print("\n".join(result["loader_tail"]), flush=True)
     finally:
@@ -612,7 +617,7 @@ def main() -> int:
         line = f"{args.board} {r['app']} {r['mode']} {r['status']} time={r['secs']}"
         if r["ips"] is not None:
             line += f" iter/s={r['ips']:.6g}"
-        print(line)
+        print(f"{line} loader_exit={r['loader_exit']}")
     print_score_report(results, args.mode)
     return 1 if bad else 0
 

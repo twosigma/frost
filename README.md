@@ -3,10 +3,12 @@
 **F**PGA **R**ISC-V **O**pen-sourced in **S**ystemVerilog by **T**woSigma
 
 FROST is a two-wide, out-of-order RISC-V processor for FPGAs, written in
-SystemVerilog. It implements RV64GCBV with machine, supervisor, and user modes
-and Sv39 virtual memory. The AMD Alveo X3522PV configuration boots Debian 13
-with Debian's unmodified riscv64 kernel, mounting its root filesystem over NFS
-through its own 10 Gigabit Ethernet NIC. It runs
+SystemVerilog. It implements RV64GCB with machine, supervisor, and user modes
+and Sv39 virtual memory. The X3 configuration adds V with VLEN 256. The
+VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
+128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
+Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
+over NFS through its own 10 Gigabit Ethernet NIC. It runs
 [CoreMark](sw/apps/coremark/README.md) at 5.57 CoreMark/MHz.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
@@ -23,13 +25,14 @@ The diagram shows the X3 configuration; click it for the full-size version.
   that is coherent with the data caches, and a Linux driver. It supports
   scatter-gather transmit, checksum offload, TCP segmentation, configurable
   receive buffering, 802.3x flow control, and packet and error counters.
-- Continuous testing on pull requests and pushes to `main`: the RISC-V
-  architecture tests and random riscv-torture programs checked against Spike,
-  the riscv-tests suites, and TestRIG, which compares FROST with the Sail
-  RISC-V model one instruction at a time on random sequences drawn anew on
-  every run. CI also runs generated `riscv-vector-tests` programs on the RTL
-  simulator at VLEN 128, 256, and 512, TestRIG vector traces against Sail at
-  all three vector lengths, and vector bring-up programs on Spike and RTL.
+- Continuous testing on pushes to `main` and when the `run-ci` label is added
+  to a pull request targeting `main`. CI runs the RISC-V architecture tests
+  and random riscv-torture programs against Spike, plus the riscv-tests suites.
+  TestRIG compares FROST with the Sail RISC-V model one instruction at a time.
+  Scalar CI generates fresh random sequences and replays saved traces. Vector
+  CI runs fixed-seed and directed TestRIG traces and generated
+  `riscv-vector-tests` programs at VLEN 128, 256, and 512, plus vector bring-up
+  programs on Spike and RTL.
   Formal proofs, unit benches for the hardware blocks, and whole
   programs from BRAM and DDR run alongside, and CI merges simulation coverage,
   including cover points for microarchitectural corner cases, into one report.
@@ -50,12 +53,13 @@ The diagram shows the X3 configuration; click it for the full-size version.
   report retired branches, mispredictions, L1 instruction TLB misses, data MMU
   walk requests (misses past both the DTLB and its S1 cache), L1D permission
   misses, store-queue capacity stalls, cycles, and retired
-  instructions, plus alternate events on counters 3-8 for L1I refills, L2
-  demand and prefetch misses, page-walker busy cycles, and TLB flushes, through
-  Linux `perf` and the OpenSBI PMU mapping, with
-  Sscofpmf overflow interrupts for `perf record` sampling and per-privilege
-  filtering. Optional custom profiling counters report
-  stall causes, occupancy, and cache traffic.
+  instructions. Alternate events on counters 3–8 cover L1I refills, L2
+  demand and prefetch misses, page-walker busy cycles, `sfence.vma` and
+  `sinval.vma` TLB invalidations, and CSR requests to flush translation state.
+  CSR flush requests can preserve TLB entries. Linux `perf` uses the
+  OpenSBI PMU mapping, with Sscofpmf overflow interrupts for `perf record`
+  sampling and per-privilege filtering. Optional custom profiling counters
+  report stall causes, occupancy, and cache traffic.
 - FreeRTOS and all nine EEMBC CoreMark-PRO workloads.
 - A [VS Code extension](tools/vscode-frost/README.md) that programs the FPGA,
   builds and loads software, and debugs it with source breakpoints and a
@@ -110,12 +114,14 @@ WAVES=1 ./scripts/frost.py cocotb directed_traps
 ## Try it without an FPGA
 
 A standalone C++ Verilator runner simulates the `frost` SystemVerilog RTL with
-live UART output and no Python in the clock loop. On every CI run, `test-native`
-compares live unseeded cocotb runs of BRAM and DDR `hello_world` and BRAM
-CoreMark with the native runner on cycles, CoreMark ticks, and UART bytes
-alongside each program's pass, CRC, and summary conditions; the full comparison
-mode (`tests/test_native_sim.py --all`) adds DDR CoreMark and checkpoint save
-and restore against live unseeded cocotb runs:
+live UART output and no Python in the clock loop. On full CI runs, `test-native`
+compares BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded
+cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
+and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
+its workload's completion and validation checks.
+Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the
+full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
+replay.
 
 ```bash
 ./scripts/frost.py native hello_world
@@ -127,7 +133,7 @@ With the `frost` development image built first (`docker build -t frost .`, see
 [Quick Start](#quick-start)) and the CoreMark submodule initialized,
 `demo/Dockerfile` packages baseline x86-64 simulator binaries (`1`, `4`, and `8`
 threads) and prebuilt programs into a small standalone runtime container
-(`frost-demo:local`), which CI builds and runs in `test-demo-image`:
+(`frost-demo:local`). On full CI runs, `test-demo-image` builds and runs it.
 
 ```bash
 git submodule update --init --recursive sw/apps/coremark/coremark
@@ -150,22 +156,29 @@ one). `--quick` runs the small picture; `--raw` and `--app`
 print the unfiltered UART output of `hello_world` and CoreMark;
 `--help` lists the rest.
 
-The picture is drawn in 24-bit color when the terminal advertises it and in the
-256-color palette (nearest color, no dithering) otherwise. `frost-show` decides
-only from these, in order: `--truecolor` or `--256`; `NO_COLOR` (plain text);
-the `COLORTERM` variable (`truecolor` or `24bit`); a `TERM` that names direct
-color; else 256 colors, with one line under the picture saying how to get full
-color. It never queries the terminal. `-e COLORTERM` (no value) forwards your
-shell's variable, which modern terminals set; `-e COLORTERM=truecolor` states
-it outright; `--truecolor` or `--256` forces either mode (`docker run` sets
-`TERM=xterm` inside the container unless you pass `-e TERM`). `NO_COLOR`
-set, a `TERM` that is not a known cursor-addressable type, or output that is
-not a terminal gives plain text with no cursor or color codes. Known types are
-xterm and its relatives, screen, tmux, rxvt, vt100 and later, linux, alacritty,
-kitty, foot, wezterm, ghostty, konsole, gnome, st and iterm; anything else
-(`tty33`, `dumb`, `unknown`, unset) gets plain lines. On a terminal narrower than
-the picture (77 columns for the full one) the picture is scaled down by a
-whole factor, and below 39 columns it is not drawn.
+The demo recognizes the `TERM` families `xterm`, `screen`, `tmux`, `rxvt`,
+`vt100` and later, `linux`, `alacritty`, `kitty`, `foot`, `wezterm`, `ghostty`,
+`konsole`, `gnome`, `st`, `iterm`, and `iterm2`. The check ignores dash
+suffixes and accepts any name starting with `xterm`, `screen`, or `rxvt`.
+
+On a recognized terminal, automatic mode uses 24-bit color if `COLORTERM` is
+`truecolor` or `24bit` or `TERM` names direct color. Otherwise it uses the
+nearest 256-color palette entries without dithering. When it draws the
+picture in this fallback mode, it prints a hint below it to use
+`-e COLORTERM=truecolor` or `--truecolor`. In automatic mode, a nonempty
+`NO_COLOR`, an unset or unrecognized `TERM` (such as `tty33`, `dumb`, or
+`unknown`), or redirected stdout gives plain text. `--truecolor` and
+`--256` explicitly select color even in these cases, with cursor controls
+disabled.
+
+With `docker run -t`, Docker sets `TERM=xterm` by default. Pass `-e TERM` to
+forward the shell's value. `-e COLORTERM` forwards the shell's color setting,
+and `-e COLORTERM=truecolor` sets it explicitly.
+
+The renderer reads the terminal width and scales the picture down by a whole
+factor to fit. The full picture needs 77 columns at its original size and 39
+when scaled down. The quick picture needs 25 columns. Below the minimum width
+for the selected size, the renderer omits the picture.
 
 Every clock cycle evaluates the hardware model in software; RTL simulation is
 far slower than hardware. See [hw/sim/native/README.md](hw/sim/native/README.md)
@@ -203,8 +216,10 @@ selection, debugging, and the hardware regression, and the
 
 ### Supported RISC-V Extensions
 
-FROST implements RV64GCBV (G = IMAFD, Zicsr, and Zifencei). The table lists
-every supported extension and privilege mode.
+The table summarizes the supported extensions and privilege modes. G comprises
+IMAFD, Zicsr, and Zifencei. The Linux device tree for a vector build advertises
+`Zve32x`, `Zve32f`, `Zve64x`, `Zve64f`, `Zve64d`, and the `Zvl*b` extensions
+through the configured VLEN.
 
 | Extension        | Description                                    |
 |------------------|------------------------------------------------|
@@ -219,7 +234,7 @@ every supported extension and privilege mode.
 | **Zcb**          | Compressed byte/halfword loads and stores, `c.zext.*`, `c.sext.*`, `c.not`, `c.mul`, expanded at instruction fill |
 | **Zcmop**        | Compressed may-be-operations `c.mop.n`, which write no register |
 | **B**            | Bit manipulation (B = Zba + Zbb + Zbs)         |
-| **V**            | Vector extension, VLEN 256: integer, fixed-point, floating-point, mask and permutation instructions and every vector load and store form |
+| **V**            | Vector extension (ELEN 64). X3 has VLEN 256 bits. VCU118 vector builds support VLEN 128, 256, or 512 bits (default 256). Integer, fixed-point, floating-point, mask and permutation instructions and every vector load and store form. |
 | **Zvfhmin**      | Vector half-precision floating-point conversions (`vfwcvt.f.f.v`, `vfncvt.f.f.w`) |
 | **Zvfh**         | Vector half-precision floating-point arithmetic, compares, reductions, moves and conversions at SEW 16 |
 | **Zvbb, Zvkb**   | Vector basic bit-manipulation (`vandn`, `vbrev`, `vbrev8`, `vrev8`, `vclz`, `vctz`, `vcpop`, `vrol`, `vror`, `vwsll`) and its cryptography subset (`Zvkb`) |
@@ -242,7 +257,7 @@ every supported extension and privilege mode.
 | **Zimop**        | May-be-operations `mop.r.n`/`mop.rr.n`, which write zero to rd |
 | **Zawrs**        | `wrs.nto`/`wrs.sto` retire at once; `wrs.nto` traps below M with `mstatus.TW` set |
 | **Zicboz**       | Cache-block zero (`cbo.zero`, 64-byte blocks of cached DDR and low BRAM) |
-| **Zicbom**       | Cache-block management (`cbo.clean`, `cbo.flush`, `cbo.inval` on 64-byte blocks): clean and flush write a dirty L1D or L2 line to DDR before they complete, flush and inval remove every cached copy, inval discards dirty data (or flushes with `CBO_INVAL_AS_FLUSH`), through cacheable, NC and IO mappings alike; the device tree lists it with `riscv,cbom-block-size = <64>` |
+| **Zicbom**       | Cache-block management for 64-byte blocks of coherent DDR through cacheable, NC, or IO mappings. `cbo.clean` and `cbo.flush` write dirty coherent data to DDR before completing. `cbo.flush` and `cbo.inval` evict coherent data copies, and `cbo.inval` discards dirty data when it executes as invalidate. Below M-mode, the applicable `menvcfg.CBIE` and `senvcfg.CBIE` fields can make `cbo.inval` trap or execute as flush. `CBO_INVAL_AS_FLUSH` makes permitted invalidates execute as flush at every privilege. The device tree declares `riscv,cbom-block-size = <64>`. Instruction-cache synchronization uses `fence.i`. |
 | **Zicbop**       | Cache-block prefetch hints (`prefetch.i/r/w`), executed as no-ops |
 | **Machine Mode** | M-mode privilege (mret, wfi, ecall, ebreak)    |
 | **Supervisor Mode** | S-mode privilege, trap delegation, Sv39 virtual memory, Sstc timers |
@@ -256,7 +271,7 @@ every supported extension and privilege mode.
 | **Svade**        | Software-managed accessed and dirty bits: an access that needs one set raises a page fault |
 | **Svinval**      | Fine-grained address-translation cache invalidation (`sinval.vma`, `sfence.w.inval`, `sfence.inval.ir`) |
 | **Svnapot**      | 64 KiB NAPOT leaf PTEs (N = 1, PPN[3:0] = 1000 at level 0): each page translates with PPN[3:0] = VA[15:12] and fills the TLBs as a 4 KiB entry; every other N encoding is a page fault |
-| **Svpbmt**       | PTE bits 62:61 under `menvcfg.PBMTE`: NC and IO loads use the uncached path at the ROB head; DDR mappings require a configured alias into the coherent DMA port. The VCU118's 2 GiB map has no alias, so NC/IO DDR mappings raise access faults and the VCU118 device tree omits `svpbmt`; device mappings are unaffected. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults |
+| **Svpbmt**       | With `menvcfg.PBMTE` enabled, PTE bits 62:61 select the memory type. Scalar NC and IO loads issue uncached at the ROB head. Interrupts and debug halts wait for an accepted IO load to retire. They can interrupt and replay an NC memory load. DDR mappings require a configured alias into the coherent DMA port. The VCU118's 2 GiB map has no alias, so NC/IO DDR mappings raise access faults and the VCU118 device tree omits `svpbmt`; device mappings are unaffected. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults |
 | **Svvptc**       | A PTE changed from invalid to valid becomes visible to the walker without `sfence.vma` |
 | **Zic64b, Ziccif, Ziccrse, Ziccamoa, Zicclsm, Za64rs, Zkt, Ssccptr, Sstvecd, Sscounterenw** | RVA22 profile properties: 64-byte cache blocks, instruction fetch, LR/SC, AMOs and misaligned loads and stores in cached memory (performed in hardware by default on the X3 and VCU118), reservation sets of at most 64 bytes, data-independent latency for the Zkt instructions, page-table walks of cached memory, direct-mode `stvec`, and a writable `scounteren` bit for each counter that is not read-only zero |
 | **User Mode**    | U-mode privilege and system calls |
@@ -283,8 +298,10 @@ every supported extension and privilege mode.
   bimodal and a tagged global direction-history predictor, a tagged
   path-history indirect target predictor, and an 8-entry return stack. A
   mispredicted conditional branch or JALR redirects fetch and
-  restores the rename tables the cycle after it resolves, and a mispredicted
-  JAL launches early recovery once older branches and JALRs resolve.
+  restores the rename tables the cycle after it resolves. A mispredicted JAL
+  can recover early once older branches and JALRs resolve and the recovery
+  path is free. If it reaches the ROB head before early recovery launches,
+  it recovers at commit.
 - Sv39 virtual memory with hardware page-table walks, separate 16-entry
   instruction and data TLBs, a 256-entry S1 4 KiB translation cache in the data
   MMU, a shared 2,048-entry second-level TLB with a 32-entry superpage array,
@@ -303,10 +320,12 @@ every supported extension and privilege mode.
   and has eight fills with data and instruction stream prefetching. The build
   connects one hart. Low BRAM uses an 8 KiB instruction cache and L0 data
   reads with write-through stores.
-  DMA is coherent with the data caches; fills marked non-allocating use
-  L2 way 0, while hits can use any way.
-- 256 KiB of on-chip BRAM and 1 GiB of cached DDR4, with the same
-  [memory map](sw/README.md#memory-map) in simulation and on hardware.
+  DMA is coherent with the data caches. Streaming misses prefer L2 way 0
+  and can use another way if hits keep pinning it. Hits can use any way.
+- X3 has 256 KiB of on-chip BRAM and a 1 GiB cached DDR4 aperture. The default
+  dense cocotb DDR model uses the X3 [memory map](sw/README.md#memory-map) with
+  64 MiB of backing storage. Addresses beyond the modeled backing wrap within
+  it. Increase `DDR_MODEL_BYTES` for a larger simulated working set.
 - UART, CLINT-compatible timer, an APLIC interrupt controller that delivers
   interrupts directly or as MSIs to the CPU's IMSIC files, a memory error
   unit, and 10GBASE-R Ethernet.
@@ -340,7 +359,7 @@ See the [board guide](boards/README.md) for pinouts, clocking, and adding a boar
 | Block RAM Tile | 288 | 2,112 | 13.6% |
 | URAM | 66 | 352 | 18.8% |
 | DSPs | 87 | 1,320 | 6.6% |
-| CARRY8 | 5,604 | 128,700 | 4.3% |
+| CARRY8 | 5,604 | 128,700 | 4.4% |
 | F7 Muxes | 2,095 | 514,800 | 0.4% |
 | F8 Muxes | 961 | 257,400 | 0.4% |
 | Bonded IOB | 132 | 364 | 36.3% |
@@ -375,31 +394,36 @@ vector lengths, TestRIG's comparison of each instruction with the Sail
 RISC-V model, unit benches for the CPU and SoC
 blocks, full programs from on-chip BRAM and from cached DDR, formal proofs,
 strict SystemVerilog elaboration and synthesis checks, the Ethernet MAC/PCS
-benches, and QEMU boots of the Linux images, and it merges the coverage of the
-simulations that contribute most to it, cover points included, into one report. On
-`main`, the OpenROAD ASIC flow runs in its own workflow after `CI` finishes (so
-a newer push to `main` does not cancel it and it does not compete with `CI` for
-runners).
+benches, the VS Code extension and serial bridge tests, and QEMU boots of
+the Linux images. CI merges coverage from selected simulations, including
+cover points, into one report.
+On `main`, a completed, non-cancelled CI run triggers the separate OpenROAD
+ASIC workflow. An active ASIC run continues through later pushes to `main`
+and can share the runner pool with CI for a later commit.
 The [test guide](tests/README.md#ci-integration) has the details and the commands
 for each suite.
 A separate [frontend equivalence workflow](.github/workflows/yosys-equivalence.yml)
 compares the native Yosys and slang netlists for changed synthesis modules
 and their parameter variants. It runs on `main` after `CI` finishes, follows
 the `run-ci` label on pull requests, and checks the complete generic, PA-width,
-Xilinx, ASIC and vector inventories weekly and on manual dispatch. Selected
-comparisons share up to 128 measured shards with up to four workers each.
+Xilinx, ASIC and vector inventories weekly and on manual dispatch. The
+automatic planner usually uses up to 128 shards with up to four workers each.
+It can expand to 256 shards when the estimated work needs more job headroom.
 Ordinary runs share one execution queue capped at six runners; the separate
 weekly queue has two, bounding total frontend usage at eight runners even when
 main, pull requests and weekly work overlap. Each run retains its image through
-the workflow lifetime and removes it after its consumers finish. A selection
-without RTL changes creates no shards. See the
+the workflow lifetime and removes it after its consumers finish. Changes to
+the Dockerfile, synthesis manifests, reader commands, shared inputs or
+comparison workflows trigger all five views. A verified diff with no
+relevant changes creates no shards. See the
 [comparison guide](tests/README.md#automatic-frontend-equivalence) for its proof
 model and resource limits.
 
-In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to run
-only the Cocotb coverage shards with Verilator toggles, the shared image
-build, and the Coverage Report. The input defaults to off and takes
-precedence over the vector and proof inputs. The whole-SoC coverage shards
+In the CI workflow's **Run workflow** menu, enable `toggle_coverage` to build
+the shared image, build or restore the shared Verilator models, run the
+Cocotb coverage shards with toggles and produce the Coverage Report. The
+input defaults to off and takes precedence over the vector and proof inputs.
+The whole-SoC coverage shards
 allow 40 minutes for startup sweeps within their job limits. The two full
 OpenSBI smoke boots collect line and branch coverage in regular CI only.
 Collecting toggles makes simulations take several times as long and produces
@@ -407,10 +431,12 @@ much larger coverage artifacts. The manual run's job limits allow for the
 extra simulation and artifact handling time. See the
 [coverage guide](tests/README.md#coverage).
 
-Every started main push checks a vector program for each instruction form,
-and pull requests labeled `run-ci` and regular manual runs check a slice.
-A manual vector run can replay a chosen slice or run the complete campaign,
-as described in the [test guide](tests/README.md#generated-vector-programs-in-ci).
+Every started main push checks a vector program for each instruction form.
+Pull requests labeled `run-ci` check a slice plus fixed crypto cases at
+each width. Regular manual runs check a slice. The complete campaign runs
+weekly. A manual vector run can replay a slice, run the complete campaign
+or compare directed averaging subtraction cases against Spike. See the
+[test guide](tests/README.md#generated-vector-programs-in-ci).
 
 ### Building Software
 
@@ -419,8 +445,11 @@ automatically. To compile by hand:
 
 ```bash
 ./scripts/frost.py run make -C sw/apps/hello_world         # one application
-./scripts/frost.py run python3 sw/apps/build_all_apps.py   # every standalone application
+./scripts/frost.py run python3 sw/apps/build_all_apps.py   # ordinary standalone applications
 ```
+
+Add `--include-linux-boot` to the bulk build to include the Linux image. Use
+the dedicated test runners for the parameterized suites.
 
 For native builds outside the container, initialize the submodules first with
 `git submodule update --init --recursive`.

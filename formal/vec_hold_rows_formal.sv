@@ -110,12 +110,11 @@ module vec_hold_rows_formal #(
       addr_c[i] = (s_valid[i] && s_ak[i]) ? addr_q[i] : addr_in[i];
       size_c[i] = (s_valid[i] && s_ak[i]) ? size_q[i] : size_in[i];
     end
-  wire [PA-1:0] upd_addr = addr_in[upd_idx];
-  wire [1:0] upd_size = size_in[upd_idx];
+  wire  [PA-1:0] upd_addr = addr_in[upd_idx];
 
   // NC/IO classification arrives with the address, just as in both scalar queues.
-  (* anyconst *) logic [D-1:0] mmio_c;
-  logic [D-1:0] s_mmio;
+  (* anyconst *)logic [ D-1:0] mmio_c;
+  logic [ D-1:0] s_mmio;
 
   // Ghost state
   logic [7:0] gseq, gh;
@@ -327,7 +326,6 @@ module vec_hold_rows_formal #(
       .i_upd_valid(!DIRECT_ADDR && upd_en),
       .i_upd_idx(upd_idx),
       .i_upd_addr(XLEN'(upd_addr)),
-      .i_upd_size(upd_size),
       .i_addr_flat(addr_flat),
       .i_size_flat(size_flat),
       .i_addr_valid(s_ak & s_valid),
@@ -489,4 +487,37 @@ module vec_hold_rows_formal #(
     end
   end
 
+
+  // Last legal cleanup, immediate reuse, then a scalar hitting only the old page.
+`ifdef FV118
+  logic [1:0] reuse_q;
+  logic [PW-1:0] old_page_q;
+  logic [6:0] old_sec_q;
+  always_ff @(posedge i_clk) begin
+    if (rst) reuse_q <= 0;
+    else begin
+      case (reuse_q)
+        0:
+        if (rob_order && v_pend[0] && v_free[0] && v_known[0] &&
+               rng_v0[0] && !rng_v1[0] && !v_ret[0] &&
+               $past(
+                rb_en && rb_to == gh && v_seq[0] == gh && v_live[0] && v_known[0] && !v_ret[0]
+            )) begin
+          old_page_q <= rng_p0[0];
+          old_sec_q <= rng_lo0[0];
+          reuse_q <= 1;
+        end
+        1: reuse_q <= (!v_live[0] && a1_en && a1_vec && a1_idx == 0) ? 2 : 0;
+        2: if (!v_live[0] || v_free[0]) reuse_q <= 0;
+        default: reuse_q <= 0;
+      endcase
+      c_late_changed_release :
+      cover (rob_order && reuse_q == 2 &&
+          older[0][0] && !older[0][1] && v_known[0] && v_known_p[0] &&
+          rng_v0[0] && !rng_v1[0] && rng_p0[0] != old_page_q &&
+          ak_settled[0] && s_ak[0] && !s_atomic[0] && !s_mmio[0] &&
+          !s_block[0] && addr_c[0] == {old_page_q, old_sec_q, 5'b0} && !hold[0]);
+    end
+  end
+`endif
 endmodule

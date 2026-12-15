@@ -1,0 +1,61 @@
+[tasks]
+cover
+cover_sc_pressure
+
+[options]
+mode cover
+depth 40
+vcd_sim on
+timeout 1200
+
+[engines]
+btor btormc
+
+[script]
+read -sv coherence_read_stream.sv cache_perf_pkg.sv coherence_pkg.sv
+read -sv coherence_request_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv
+read -formal -sv -D L1D_BOUNDARY_WITNESS coherence_read_payload.sv coherence_l1d.sv
+read -sv coherence_store_buffer.sv
+read -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv coherence_array.sv
+chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d
+chparam -set ZERO_LINE 0 -set FULL_LINE 0 coherence_l1d
+hierarchy -top coherence_l1d
+script free_undefined.ys
+prep -flatten -top coherence_l1d
+# Keep the full set before any of the control proof's partitions.
+select -assert-min 220 t:$check r:FLAVOR=assert %i
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_boundary_* %d
+select -assert-count 6 t:$check r:FLAVOR=cover %i
+# Check the direct contradiction separately from the long local SC setup.
+cover_sc_pressure: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_boundary_sc_store_pressure %d
+cover_sc_pressure: select -assert-count 1 t:$check r:FLAVOR=cover %i
+delete -input w:i_write_zero
+connect -set i_write_zero 1'b0
+memory_map -keepdc
+opt -keepdc
+setundef -anyseq
+opt_clean
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+free_undefined.ys
+coherence_l1d_boundary.svh

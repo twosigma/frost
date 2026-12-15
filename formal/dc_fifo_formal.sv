@@ -14,7 +14,8 @@
  *    limitations under the License.
  */
 
-// Multiclock formal harness for dc_fifo coupled to cdc_reset_pair.
+// Multiclock formal harness for dc_fifo coupled to cdc_reset_pair, with
+// both clear inputs inactive.
 // In safety tasks (COVER_MODE=0), i_clk and o_clk are genuinely free on gclk
 // (arbitrary phase, arbitrary ratio including SoC 4:1 and 1:4, and stopped
 // clocks during reset), and i_arst may re-assert at runtime after traffic with
@@ -125,11 +126,13 @@ module dc_fifo_formal #(
   logic i_rst;
   logic o_rst;
   cdc_reset_pair u_reset_pair (
-      .i_arst (i_arst),
+      .i_arst(i_arst),
       .i_a_clk(i_clk),
       .i_b_clk(o_clk),
       .o_a_rst(i_rst),
-      .o_b_rst(o_rst)
+      .o_b_rst(o_rst),
+      .o_a_rst_next(),
+      .o_b_rst_next()
   );
 
   logic                  o_ready;
@@ -145,6 +148,7 @@ module dc_fifo_formal #(
   ) dut (
       .i_clk        (i_clk),
       .i_rst        (i_rst),
+      .i_write_clear(1'b0),
       .i_data       (i_data),
       .i_valid      (i_valid),
       .o_ready      (o_ready),
@@ -152,6 +156,7 @@ module dc_fifo_formal #(
       .o_empty      (o_empty),
       .o_clk        (o_clk),
       .o_rst        (o_rst),
+      .i_read_clear (1'b0),
       .o_data       (o_data),
       .o_valid      (o_valid),
       .i_ready      (i_ready)
@@ -173,7 +178,7 @@ module dc_fifo_formal #(
   wire f_watching = (f_watch_gen != f_watch_ack);
 
   // Whenever either domain has released reset, cdc_reset_pair guarantees both
-  // domains have already clocked their synchronous resets at least twice.
+  // domains have already clocked their synchronous resets at least three times.
   wire domain_active = f_init_done && (!i_rst || !o_rst);
 
   always_ff @(posedge i_clk) begin
@@ -320,25 +325,25 @@ module dc_fifo_formal #(
 
       always_comb begin
         if (f_init_done) begin
+          // A stage can release only after its predecessor. Check both boundaries.
           p_inv_rst_a_shift :
-          assert (!u_reset_pair.reset_a.chain_q[0] || u_reset_pair.reset_a.chain_q[1]);
+          assert ((u_reset_pair.reset_a.chain_q[1:0] & ~u_reset_pair.reset_a.chain_q[2:1]) == '0);
           p_inv_rst_b_shift :
-          assert (!u_reset_pair.reset_b.chain_q[0] || u_reset_pair.reset_b.chain_q[1]);
+          assert ((u_reset_pair.reset_b.chain_q[1:0] & ~u_reset_pair.reset_b.chain_q[2:1]) == '0);
           p_inv_peer_a_shift :
-          assert (!u_reset_pair.peer_a.chain_q[0] || u_reset_pair.peer_a.chain_q[1]);
+          assert ((u_reset_pair.peer_a.chain_q[1:0] & ~u_reset_pair.peer_a.chain_q[2:1]) == '0);
           p_inv_peer_b_shift :
-          assert (!u_reset_pair.peer_b.chain_q[0] || u_reset_pair.peer_b.chain_q[1]);
+          assert ((u_reset_pair.peer_b.chain_q[1:0] & ~u_reset_pair.peer_b.chain_q[2:1]) == '0);
 
           if (i_arst) begin
             p_inv_arst_chains :
-            assert ((u_reset_pair.reset_a.chain_q == 2'b11) &&
-                    (u_reset_pair.reset_b.chain_q == 2'b11));
+            assert ((u_reset_pair.reset_a.chain_q == '1) && (u_reset_pair.reset_b.chain_q == '1));
           end
           if (u_reset_pair.a_reset) begin
-            p_inv_a_holds_peer_a : assert (u_reset_pair.peer_a.chain_q == 2'b11);
+            p_inv_a_holds_peer_a : assert (u_reset_pair.peer_a.chain_q == '1);
           end
           if (u_reset_pair.b_reset) begin
-            p_inv_b_holds_peer_b : assert (u_reset_pair.peer_b.chain_q == 2'b11);
+            p_inv_b_holds_peer_b : assert (u_reset_pair.peer_b.chain_q == '1);
           end
 
           if (!u_reset_pair.reset_a.chain_q[0] && i_rst) begin

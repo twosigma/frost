@@ -1,8 +1,7 @@
 # Development tooling
 
-Everything except Vivado and OpenROAD runs in the `frost` Docker image, which
-pins the exact tools CI uses. Build it and check your setup from the
-repository root:
+The `frost` Docker image pins CI's build, lint, simulation, synthesis-check, and
+formal tools. Build it and check your setup from the repository root.
 
 ```bash
 docker build -t frost .
@@ -10,10 +9,11 @@ docker build -t frost .
 ./scripts/frost.py check       # CI's lint and fast Python test jobs (including strict RTL elaboration)
 ```
 
-Rebuild the image whenever its inputs change. Vivado and the board tools run
-natively on the host. The [ASIC flow](../asic/README.md) prepares its sources
-in this image and runs OpenROAD-flow-scripts in that project's own image,
-which `asic/orfs.py` pins by digest.
+Rebuild the image whenever its inputs change. FPGA builds and board tools
+run natively on the host, where the loader also builds software payloads.
+The ASIC flow prepares sources in `frost` and runs the physical flow
+in the OpenROAD-flow-scripts image pinned by digest. See the
+[ASIC guide](../asic/README.md).
 
 ## Tool versions
 
@@ -60,7 +60,10 @@ later; the image supplies its build tools.
 ```
 
 The wrapper runs the container as your user, so the files it creates stay
-yours. It initializes submodules and caches tool downloads under
+yours. The container entrypoint normally initializes missing submodules.
+Initialize the submodules used by lint before running `check`, which skips
+automatic initialization. `doctor` reports submodule status. The wrapper
+caches tool downloads under
 `$XDG_CACHE_HOME/frost/container` (by default `~/.cache/frost/container`).
 `cocotb` and `pytest` run `make clean` in `tests/` first; `pytest` runs the
 targets registered in `tests/test_run_cocotb.py`.
@@ -73,9 +76,10 @@ to the container. `check` keeps going after a failed phase unless you add
 
 The fast Python suite, dedicated frontend CI job, and manual
 `slang-frontend` hook share the [strict elaboration matrix](../tests/README.md#strict-systemverilog-elaboration).
-It checks default tops, the X3 vector configuration, simulation vector
-lengths 128, 256, and 512, and formal source views. Declarations must
-precede every use, including references in vector-only branches.
+It checks default tops, the X3 and opt-in VCU118 vector configurations,
+simulation vector lengths 128, 256, and 512, and formal source views.
+Declarations must precede every use, including references in vector-only
+branches.
 The [frontend equivalence workflow](../tests/README.md#automatic-frontend-equivalence)
 also checks the functions and state transitions produced by the native and
 slang readers on the synthesis module variants. Its scheduled pass checks
@@ -109,10 +113,10 @@ Connect a parameterized primitive's output to a packed vector,
 not to an element of an unpacked array: native Yosys drops that connection
 and reads the array as undefined. Native Yosys also drops the array dimension
 of a variable declared with a packed struct type, so an array of records
-holds plain vectors. An index that can pass the end of a vector, such as a
-three-bit slot number over six slots, reads a defined value there: an
-out-of-range bit-select reads x, and native Yosys and slang build different
-logic around it.
+holds plain vectors. An out-of-range bit-select on a four-state vector reads
+`X`, and native Yosys and slang can elaborate different logic around it. Give
+every encoded index a defined value, as the vector memory unit does by padding
+its six slot flags to eight entries.
 Top-level synthesis also rejects implicit nets (`Synth 8-11241`) and
 names used before their declarations (`Synth 8-6901`). These message
 guards are set after vendor IP synthesis runs finish.
@@ -134,11 +138,16 @@ riscv64-linux-gcc --version
 riscv64-linux-gdb --version
 ```
 
-The Python build and load helpers look on PATH first, then in
-`linux/build-mmu/host/bin`. `RISCV_PREFIX` selects the compiler for
-bare-metal Make builds and `FROST_LINUX_CROSS_COMPILE` for OpenSBI and Linux
-builds. The VS Code extension's `frost.gdbPath` setting names the debugger
-explicitly.
+The bare-metal Python build and load helpers look on PATH first, then in
+`linux/build-mmu/host/bin`. Use `RISCV_PREFIX` for bare-metal Make builds.
+`FROST_LINUX_CROSS_COMPILE` selects the prefix for standalone OpenSBI and
+Debian module builds and the Linux regression programs. The standalone
+helpers also accept `--cross`. Buildroot's defconfig pins the external
+toolchain for its userspace. `linux_boot` prefers that toolchain for firmware
+and modules. For the boot shim, `linux_boot` tries `RISCV_PREFIX`,
+`riscv64-linux-` on PATH, then Buildroot's toolchain. The Linux image packer
+uses the prebuilt Debian kernel by default. The VS Code extension's
+`frost.gdbPath` setting names the debugger explicitly.
 
 Bare-metal programs link statically, without PIE, against FROST's own startup
 code, linker scripts, and runtime. CoreMark-PRO takes its math routines from
@@ -160,10 +169,12 @@ the language lockfiles consistent. Some constraints that are easy to break:
   setting, and Lingeling uses C17.
 - Docker and Buildroot must use the same checksummed Bootlin archive. After a
   compiler change, rebuild Buildroot in a fresh output directory.
-- `opensbi_smoke` and `linux_boot` check OpenSBI's configuration, source,
-  build options and toolchain on every `make`. A changed input or missing
-  build stamp causes a build in an empty firmware output directory.
-  `opensbi_smoke`'s `clean` keeps matching firmware; `distclean` removes it.
+- `opensbi_smoke` and a normal `linux_boot` build check OpenSBI's
+  configuration, source, build options and toolchain on every `make`. A
+  changed input or missing build stamp causes a build in an empty firmware
+  output directory. With `FROST_LINUX_PREBUILT=1`, `linux_boot` checks for
+  staged images and derives `sw64.mem` without invoking the firmware builder.
+  `opensbi_smoke`'s `clean` keeps matching firmware. `distclean` removes it.
 - The Debian kernel and its headers must match the driver modules' ABI.
 - OpenOCD is Ubuntu's package, and `OPENOCD_VERSION` is the upstream release
   it must report. The image build fails when a base-image change or an

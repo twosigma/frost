@@ -53,6 +53,14 @@ legacy vector signatures at VLEN 128. The ten acceptance routes retain the
 production tests needed beyond those subsets. Full RVA23S64 includes H, so this target
 does not claim complete RVA23S64 conformance.
 
+The `vector_companions` entries select [cocotb checks in regular CI](../tests/README.md#vector-profile-checks)
+for T3. `vec_arch_test_v256` checks X3 vector advertisement, element
+capacities and the functional constituents of Zvkn, Zvknc and Zvkng in
+one image. `vec_arch_test_v128` uses a separate two-register SHA-512
+configuration. Both check independent SHA-512 results during timer and
+exception sweeps. All e64 SHA cases in the legacy ACT signatures skip
+their bodies at the reference width.
+
 The [Zkt/Zvkt formal inventory](../formal/operand_independence.md) records
 execution-unit operand-independence proofs, including scalar multiply and
 vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use
@@ -94,12 +102,13 @@ latency 160 for the seeded cases, jitter 0 and reordering 0. Bare
 `DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` environment variables were
 ignored in those runs.
 
+Use compatibility service with the default phases and no request stalls.
 Pin all three DDR parameters through `FROST_VERILATOR_EXTRA_ARGS` for a
 qualification run (substitute each of 38, 40, 44, 80 and 160 for latency,
 and run each program in BRAM and DDR):
 
 ```bash
-FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 \
+FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 FROST_DDR_STRESS=0 \
 FROST_RANDOM_START_SEED=rva23priv-qualification \
 FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1" \
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
@@ -159,8 +168,10 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world           # th
 
 `TEST_REGISTRY` in `tests/test_run_cocotb.py` defines the targets. Always use
 the wrapper, which cleans `tests/` and runs the pinned image. Running `make`
-in `tests/` with no arguments runs the `directed_traps` suite. `--testcase`
-selects test functions by regex through `COCOTB_TEST_FILTER`. The
+in `tests/` with no arguments runs the `directed_traps` suite. Pass a quoted
+regex to `--testcase`. The runner appends `$` and sets `COCOTB_TEST_FILTER`.
+Targets with a fixed filter or seed reject conflicting selections. At least
+one matching test must execute. The
 [environment table](../tests/README.md#environment-and-output) lists the
 cycle budgets and run counts for applications.
 
@@ -184,35 +195,73 @@ offsets. (`cpu_tb` packs sequential 32-bit instruction words into 64-bit fetch
 windows with `riscv_pkg::imem_make_sideband` metadata, serves single-word
 short windows at 32-byte fetch-line ends when `o_fetch_need_word1` is low,
 and holds an unclaimed window until `o_fetch_live_claim` or a redirect.)
-Random instruction streams run as compiled programs instead: the
-riscv-torture suite checks them against Spike.
+`directed_traps` checks the fault PC, cause, handler entry and MRET recovery
+for ECALL, EBREAK and each illegal encoding. For illegal instructions it
+also checks the original word in `mtval`. The `compressed` random stream
+checks both results of a packed pair in retirement order, including when
+the two instructions write the same register. The riscv-torture suite
+checks compiled random programs against Spike.
 
 | CPU harness target | Status |
 |--------------------|--------|
 | `directed_traps`, `mops` | Run in CI |
 | `directed_atomics`, `compressed` | Run from the command line only |
 
+The following commands run the two WFI regressions, the `mideleg` write
+followed by LR.D and MRET, interrupt priority after MTIP withdrawal and
+the profiling check.
+
+```bash
+./scripts/frost.py cocotb directed_traps --testcase test_second_wfi_after_wake_keeps_its_pc
+./scripts/frost.py cocotb directed_traps --testcase test_wfi_wake_survives_branch_recovery
+./scripts/frost.py cocotb directed_traps --testcase test_mideleg_clear_traps_before_lr
+./scripts/frost.py cocotb directed_traps --testcase test_withdrawn_mtip_keeps_m_ahead_of_s
+./scripts/frost.py cocotb perf_csr_half --testcase test_profiling_sets_misa_x
+```
+
 | Component | Role |
 |-----------|------|
-| `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queues |
+| `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queue |
 | `DUTInterface` | Signal access through `DUTSignalPaths` |
-| Memory monitor | Checks each store's address and data against the expected queues (the byte mask only marks that a store happened); it does not drive reads or update model memory |
+| Memory monitor | Checks each store's address, replicated beat and exact byte mask against the expected queue. The monitor leaves reads and reference memory updates to the driver |
 
-`encoders/op_tables.py` pairs an encoder with a reference evaluator for each
-modeled instruction. Atomic modeling covers word operations; supervisor
-instructions are tested by other suites. `TestConfig` in
+`encoders/op_tables.py` pairs encoders with reference evaluators for
+operations such as integer ALU instructions, loads and word AMOs. The store,
+branch, jump and LR/SC tables contain encoders. The directed LR/SC bench
+models reservation and writeback itself. Other suites cover supervisor
+instructions. `TestConfig` in
 `cocotb_tests/test_common.py` supplies the reset, clock, and coverage options.
 
 ## Application bench
 
-`cocotb_tests/test_real_program.py` runs every application, and the
-architecture-test, riscv-tests, and torture runners use it too. It holds
-reset, runs the program `COCOTB_NUM_RUNS` times with a reset between runs, and
-watches the UART for the program's success or failure marker. Three
-coroutines wake on every rising edge of the core clock, always in the same
-order: the run loop, the divided-clock generator, and the UART monitor, which
-records each byte the CPU writes. Opt-in diagnostics and some applications'
-drivers add work of their own.
+Most applications and the architecture-test, riscv-tests and torture
+runners use `cocotb_tests/test_real_program.py`. It normally boots the
+program `COCOTB_NUM_RUNS` times with a reset between runs. For each boot
+the program must print a single terminal `<<PASS>>` after its checks.
+The cycle count ends at that marker. The monitor watches another 10,000
+CPU cycles and rejects further output except line endings. A `<<FAIL>>`
+at any point through the drain or serial TX check fails the boot.
+
+`hello_world` starts the same drain at its first greeting and may keep
+printing. `uart_echo` uses an interactive exchange. CoreMark stops exactly
+at the marker for comparison with the native simulator and requires its
+validation report. For `print_clock_speed`, the exact frequency for
+`FPGA_CPU_CLK_FREQ` must precede the success marker. `memerr_test` and
+`ecc_scrub_test` require `<<EXPECT_FATAL>>`, the expected writeback error and a stopped CPU.
+The `fatal_stop_irq` and `fatal_stop_irq_with_engine` tests each boot once per interrupt case.
+SYSRESET and OpenSBI reboot tests use dedicated benches.
+
+The shared bench checks the formatted lines from `call_stress` and the DBCN
+message from `opensbi_smoke`. `hello_world_period` also checks the cycle
+report and the spacing between greetings. `ns16550_test` and
+`ns16550_irq_console_test` decode the full serial output and compare it with
+the expected transcripts.
+
+With the default shared clock, the run loop, divided-clock generator and
+UART monitor wake on edges of the same clock. With `FROST_CPU_PERIOD_PS`
+set, the run loop counts `i_cpu_clk` edges and the other two follow the
+SoC clock `i_clk`. Opt-in diagnostics and some application drivers add
+their own coroutines.
 
 Verilator's evaluation of the model takes most of the simulation time.
 cocotb's own clocks deposit their edges, and Verilator applies a deposit only

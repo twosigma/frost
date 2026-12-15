@@ -24,7 +24,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
-from .test_vec_engine import Model, signed
+from .test_vec_engine import Model, signed, check_reads
 from .test_vec_fcvt import FLAGS, FTYPE, LIB, ROUNDING, TININESS, fp_value
 
 SPECS: list[tuple[str, int, int, int | None]] = []
@@ -163,6 +163,12 @@ def geometry(name: str, sew: int) -> tuple[int, int, bool, bool]:
     aw = sew * (2 if cvt >= 16 or name.endswith("_w") else 1)
     dw = sew * (2 if wide else 1)
     return aw, dw, wide, "red" in name
+
+
+def fits_group(name: str, sew: int, lm: float) -> bool:
+    """Count one register each for a reduction seed and result."""
+    aw, dw, _, red = geometry(name, sew)
+    return lm * aw / sew <= 8 and (red or lm * dw / sew <= 8)
 
 
 def allowed(name: str, sew: int) -> bool:
@@ -343,12 +349,14 @@ async def floating_point_families(dut: Any) -> None:
     lanes = int(dut.LANES.value)
     model = Model(vlen)
     memory = [0] * 32
+    saw_half_fma_boundary = False
     activity = dict(
         inflight=0, peak=0, streak=0, longest=0, writes=0, launches=0, parallel=0
     )
     throughput_checks = 0
     ordered_checks = 0
     masked_ordered_checks = 0
+    register_boundary_checks = 0
     reduction_checks: dict[tuple[str, int, int], int] = {}
     ordered_launch_cycles: list[int] = []
 
@@ -423,9 +431,7 @@ async def floating_point_families(dut: Any) -> None:
         for rm in range(5)
         for lm in (0.125, 0.25, 0.5, 1, 2, 4, 8)
         for boundary in (False, True)
-        if allowed(spec[0], w)
-        and w <= 64 * lm
-        and max(geometry(spec[0], w)[:2]) * lm <= 8 * w
+        if allowed(spec[0], w) and w <= 64 * lm and fits_group(spec[0], w, lm)
     ]
     rng.shuffle(cases)
     random_count = len(cases)
@@ -440,6 +446,11 @@ async def floating_point_families(dut: Any) -> None:
         for pattern in range(6)
     ]
     cases.extend((spec, sew, rm, 2, False) for spec, sew, rm, _, _ in directed)
+    last_start = len(cases)
+    cases.extend(
+        (spec, 16, 0, 8, False) for spec in SPECS if spec[0].startswith("wred")
+    )
+    last_lane: set[str] = set()
     overlaps: list[
         tuple[tuple[str, int, int, int | None], int, int, float | int, bool, int]
     ] = [
@@ -466,7 +477,8 @@ async def floating_point_families(dut: Any) -> None:
             vm = 0
         if name in {"add", "macc", "slide1down"} and rng.randrange(2):
             vd = vs2
-        if not red and dw > aw and lm >= 1 and rng.randrange(2):
+        accumulator = f3 in (1, 5) and f6 in (*range(0x28, 0x30), *range(0x3C, 0x40))
+        if not red and not accumulator and dw > aw and lm >= 1 and rng.randrange(2):
             # A narrow source with EMUL >= 1 may occupy the highest registers
             # of its widening destination group.
             vs2 = vd + int(lm)
@@ -479,6 +491,16 @@ async def floating_point_families(dut: Any) -> None:
             # Exercise each vector source separately, with the other disjoint.
             vs1 = vd + int(lm) if overlap == 1 else 24
             vs2 = vd + int(lm) if overlap == 2 else 8
+        reads: list[tuple[int, int, float]] = []
+        if name not in {"mv_s_f", "mv_v_f"}:
+            reads.append((vs2, aw, lm * aw / sew))
+        if red:
+            reads.append((vs1, dw, 1))
+        elif f3 == 1 and code is None:
+            reads.append((vs1, sew, lm))
+        if accumulator:
+            reads.append((vd, dw, lm * dw / sew))
+        check_reads(vm, *reads)
         for r in range(32):
             fw = max(16, sew)
             value = sum(fp_value(rng, fw) << (k * fw) for k in range(vlen // fw))
@@ -494,13 +516,33 @@ async def floating_point_families(dut: Any) -> None:
             seed = reduction_patterns(dw)[3][2] if mask == 2 else 0
             model.set_elem(vs1, 0, dw, seed)
             memory[:] = model.regs
+        last = last_start <= n < len(cases)
+        if last:
+            model.regs[8:16] = [0] * 8
+            model.regs[vs1] = 0
+            model.set_elem(vs2, vl - 1, sew, 0x7C01)  # sole sNaN in v15
+            memory[:] = model.regs
         scalar = fp_value(rng, max(16, sew))
         if sew < 64 and rng.randrange(3):
             scalar |= ((1 << (64 - sew)) - 1) << sew
         start = rng.choice((0, 0, 1, vl, vl + 1)) if boundary and not red else 0
+        half_fma_boundary = (
+            vlen == 256
+            and (name, f3, sew, lm, vl, start, vm, rm)
+            == ("macc", 5, 16, 8, 128, 0, 1, 0)
+            and (vd, vs2, vs1) == (8, 8, 24)
+            and scalar == 0xFFFFFFFFFFFFF003
+            and model.elem(8, 10, 16) == 1
+        )
         expected_flags = execute(
             model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
         )
+        if half_fma_boundary:
+            assert model.elem(8, 10, 16) == 0x9003
+            saw_half_fma_boundary = True
+        if last:
+            assert expected_flags == 16 and model.elem(vd, 0, 32) == 0x7FC00000
+            last_lane.add(name)
         if os.environ.get("FROST_VECTOR_NEGATIVE_CONTROL") == "1" and n == 0:
             model.regs[vd] ^= 1
         field = vs1 if code is None else code
@@ -545,13 +587,17 @@ async def floating_point_families(dut: Any) -> None:
         if name in {"redosum", "redusum"} and sew in (32, 64) and vl > 1:
             interval = 4 if sew == 32 else 5
             for k in range(1, vl):
+                gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
                 if k % (vlen // sew):
-                    assert (
-                        ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
-                        == interval
-                    ), context
+                    assert gap == interval, context
                     ordered_checks += 1
                     masked_ordered_checks += int(not vm)
+                else:
+                    # Result capture advances the index. The next register
+                    # needs ADDRESS, READ, optional READ2, CAPTURE, EXTRACT
+                    # and OPERANDS before LAUNCH.
+                    assert gap == interval + 6 + int(reg_data), (context, gap)
+                    register_boundary_checks += 1
         if name == "mv_v_f":
             assert activity["launches"] == 0, f"{context}: broadcast used FP arithmetic"
             registers = (vl * sew + vlen - 1) // vlen - start * sew // vlen
@@ -601,11 +647,16 @@ async def floating_point_families(dut: Any) -> None:
             )
     dut._log.info(
         "%d FP instruction/width/LMUL/rounding cases, %d directed sums and %d "
-        "directed source overlaps matched",
+        "directed source overlaps checked",
         random_count,
         len(directed),
         len(overlaps),
     )
+    if vlen == 256:
+        assert saw_half_fma_boundary, "VLEN 256 stimulus missed the half FMA boundary"
+    assert last_lane == {"wredosum", "wredusum"}
+    assert register_boundary_checks > 0
+    dut._log.info("%d sum register boundary checks", register_boundary_checks)
     assert ordered_checks > 0
     dut._log.info("%d ordered-add recurrence checks", ordered_checks)
     assert masked_ordered_checks > 0

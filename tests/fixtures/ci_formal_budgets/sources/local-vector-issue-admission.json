@@ -1,0 +1,5 @@
+{
+  "local-vector-issue-admission": {
+    "description": "Successful pinned-container group issue induction and coverage, with runner elapsed time and a conservative container memory peak bound."
+  }
+}

@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check coherent atomic faults, alias-load replay, parked service and reset."""
+"""Check coherent atomic faults, exactly-once IO reads, parked service and reset."""
 
 from collections.abc import Callable
 from typing import Any
@@ -38,13 +38,101 @@ class System(MemorySystem):
         """Keep the ordinary AXI memory and enable coherent observations."""
         super().__init__(dut, coherence=True)
 
+    def watch_atomic(self, pc: int, *, fault: bool = False) -> None:
+        """Check the integrated guard for a single straight-line cached atomic.
+
+        These programs start at reset, issue 32-bit instructions without
+        redirects up to pc, then either take the owner's fault or retire it.
+        """
+        hart = self.dut.hart
+        cpu = hart.cpu_inst
+        tag = ((pc - self.boot) // 4) % 32
+        active = retired = False
+        selected = launched = installed = released = False
+
+        def observe() -> None:
+            nonlocal active, retired, selected, launched, installed, released
+            # The debug program evicts the reserved line, forcing the SC
+            # through the home. Its U is distinct from the local write ack.
+            home_live = selected and not released
+            if not fault:
+                assert bool(cpu.i_coherent_atomic_live.value) == home_live
+            assert bool(cpu.o_coherent_atomic_protected.value) == active
+            if active:
+                assert int(cpu.coherent_atomic_tag.value) == tag
+                assert not (cpu.i_coh_admit_valid.value and cpu.o_coh_admit_ready.value)
+            if cpu.coherent_arm_valid.value or (active and not retired):
+                assert cpu.head_valid.value and int(cpu.head_tag.value) == tag
+                assert int(cpu.rob_trap_pc.value) == pc
+            if cpu.o_coherent_sc_valid.value:
+                assert active and not fault
+                assert (
+                    int(cpu.o_coherent_sc_tag.value),
+                    int(cpu.o_coherent_sc_addr.value),
+                    int(cpu.o_coherent_sc_size.value),
+                ) == (tag, 0x80000000, 3)
+                if cpu.i_coherent_sc_ready.value:
+                    assert not selected
+                    selected = True
+            if hart.data_memory_cached_byte_write_enable.value:
+                assert home_live and retired and not launched
+                assert hart.coherent_write_sc.value and hart.coherent_write_atomic.value
+                assert (
+                    int(hart.coherent_write_tag.value),
+                    int(hart.data_memory_address.value),
+                    int(hart.data_memory_cached_byte_write_enable.value),
+                    int(hart.data_memory_cached_write_data.value),
+                ) == (tag, 0x80000000, 0xFF, 99)
+                launched = True
+            if cpu.i_coherent_sc_write_done.value:
+                assert active and retired and not fault
+                assert launched and not installed and home_live
+                assert int(cpu.i_coherent_sc_write_tag.value) == tag
+                installed = True
+            if (
+                home_live
+                and hart.i_coherent_u_valid.value
+                and hart.o_coherent_u_ready.value
+            ):
+                if int(hart.i_coherent_u.value) & 0xFFFFFFFF == 0x80000000:
+                    assert installed
+                    released = True
+            if not active:
+                if cpu.coherent_arm_valid.value:
+                    assert int(cpu.coherent_arm_tag.value) == tag
+                    active = not any(
+                        int(pin.value)
+                        for pin in (
+                            cpu.flush_all,
+                            cpu.lq_router_flush_all,
+                            cpu.trap_taken,
+                            cpu.xret_taken,
+                            cpu.i_fatal_stop,
+                            cpu.step_done_set,
+                            cpu.step_done_q,
+                        )
+                    )
+                return
+            if cpu.trap_taken.value:
+                assert fault and not retired and not cpu.i_coherent_atomic_live.value
+                active = False
+            elif retired:
+                active = home_live
+            elif cpu.rob_commit_valid_raw.value:
+                assert not fault and home_live and cpu.o_coherent_sc_commit.value
+                retired = True
+
+        self.before_edge = observe
+
     async def dma(
         self,
         address: int,
         data: int | None = None,
         check: Callable[[], None] | None = None,
+        *,
+        strobe: int = 1,
     ) -> int:
-        """Hold a line request through acceptance and collect its tagged response."""
+        """Hold a sector request until accepted. Writes default to byte zero."""
         d = self.dut
         accepted = len(self.coherent_requests)
         returned = len(self.coherent_responses)
@@ -52,7 +140,7 @@ class System(MemorySystem):
         d.i_coherent_req_id.value = 3
         d.i_coherent_req_write.value = int(data is not None)
         d.i_coherent_req_wdata.value = data or 0
-        d.i_coherent_req_wstrb.value = 1 if data is not None else 0
+        d.i_coherent_req_wstrb.value = strobe if data is not None else 0
         d.i_coherent_req_valid.value = 1
         for _ in range(20000):
             await self.step()
@@ -149,6 +237,7 @@ async def amo_refill_fault_releases_selected_owner(dut: Any) -> None:
         system.memory[address] = 123
         system.error_reads.add(address)
         await system.reset()
+        system.watch_atomic(fault_pc, fault=True)
         protected = False
         for _ in range(20000):
             await system.step()
@@ -177,7 +266,15 @@ async def sc_matches_cached_address_and_size(dut: Any) -> None:
     """Check exact cached LR/SC matching and uncached doubleword matching."""
     initial = 0x1122334455667788
     for cached in (False, True):
-        for lr_size, sc_size, offset in ((2, 2, 4), (2, 3, 0), (3, 2, 0), (2, 2, 0)):
+        for lr_size, sc_size, offset in (
+            (2, 2, 4),
+            (2, 3, 0),
+            (3, 2, 0),
+            (2, 2, 0),
+            (3, 3, 0),
+            (2, 2, 8),
+            (3, 3, 8),
+        ):
             system = System(dut)
             address = 0x80000000 if cached else 0x3000
             body = literal(4, address) + [addi(7, 0, 0x99), addi(9, 4, offset)]
@@ -185,22 +282,38 @@ async def sc_matches_cached_address_and_size(dut: Any) -> None:
             body += [
                 (3 << 27) | (7 << 20) | (9 << 15) | (sc_size << 12) | (6 << 7) | 0x2F
             ]
-            body += [load(8, 4, 0, 3), 0x400005B7]
-            body += [store(6, 11, 0x10, 3), store(8, 11, 0x18, 3), 0x0000006F]
+            body += [load(8, 4, 0, 3), load(12, 4, 8, 3), 0x400005B7]
+            body += [
+                store(6, 11, 0x10, 3),
+                store(8, 11, 0x18, 3),
+                store(12, 11, 0x20, 3),
+                0x0000006F,
+            ]
             system.program(body)
             for byte in range(8):
                 system.memory[address + byte] = (initial >> (8 * byte)) & 255
+                system.memory[address + 8 + byte] = ((~initial) >> (8 * byte)) & 255
             await system.reset()
-            observed = await system.until_write(0x40000018)
-            effects = {addr: value for _, addr, value in system.effects}
-            success = not cached or (lr_size == sc_size and offset == 0)
+            neighbor = await system.until_write(0x40000020)
+            assert neighbor == (initial ^ 0xFFFFFFFFFFFFFFFF)
+            success = (not cached and offset < 8) or (
+                lr_size == sc_size and offset == 0
+            )
             mask = ((1 << (8 * (1 << sc_size))) - 1) << (8 * offset)
             expected = (
                 (initial & ~mask) | (0x99 << (8 * offset)) if success else initial
             )
             context = (cached, lr_size, sc_size, offset)
-            assert effects[0x40000010] == int(not success), context
-            assert observed == expected, context
+            reports = [
+                (addr, value)
+                for _, addr, value in system.effects
+                if 0x40000010 <= addr <= 0x40000020
+            ]
+            assert reports == [
+                (0x40000010, int(not success)),
+                (0x40000018, expected),
+                (0x40000020, initial ^ 0xFFFFFFFFFFFFFFFF),
+            ], context
 
 
 @cocotb.test()
@@ -275,6 +388,7 @@ async def debug_halt_waits_for_selected_sc(dut: Any) -> None:
     s.program(body + [0x0000006F])
     s.memory[address] = 123
     await s.reset()
+    s.watch_atomic(s.boot + 4 * (len(body) - 1))
     for _ in range(20000):
         await s.step()
         if (
@@ -371,6 +485,19 @@ async def completed_step_precedes_following_atomic(dut: Any) -> None:
                 break
         else:
             raise AssertionError("Debug setup did not resume the stepped LR")
+
+        def entry_wins() -> None:
+            # Debug entry after the stepped LR must veto every attempt to
+            # select the next atomic, even if no home transaction follows.
+            cpu = dut.hart.cpu_inst
+            assert not cpu.o_coherent_atomic_protected.value
+            assert not cpu.o_coherent_sc_valid.value
+            assert not (
+                cpu.u_tomasulo.o_lq_mem_read_en.value
+                and int(cpu.u_tomasulo.o_coherent_read_kind.value) == 2
+            )
+
+        s.before_edge = entry_wins
         retired = []
         for _ in range(2000):
             await s.step()
@@ -387,6 +514,7 @@ async def completed_step_precedes_following_atomic(dut: Any) -> None:
                 f"Completed step did not enter debug: address={address:#x}, operation={operation}, retired={retired}"
             )
         assert s.memory[address] == 123
+        s.before_edge = None
         assert retired == [stepped_pc], retired
         assert int(dut.hart.cpu_inst.csr_dpc.value) == stepped_pc + 4
         assert not int(dut.hart.cpu_inst.coherent_atomic_active.value)
@@ -837,50 +965,193 @@ async def local_amo_operators_widths_and_order_bits(dut: Any) -> None:
                 assert effects[0x40000010] == signed_old & ((1 << 64) - 1)
 
 
+def _pbmt_load_program(s: System, pbmt: int, frame: int, *, sweep: bool) -> int:
+    """Enter S mode with an Sv39 mapping for one load, returning its PC."""
+    root, level1 = 0x80002000, 0x80003000
+
+    def word(address: int, value: int) -> None:
+        for offset, byte in enumerate(value.to_bytes(8, "little")):
+            s.memory[address + offset] = byte
+
+    word(root, ((level1 >> 12) << 10) | 1)
+    word(root + 8, ((0x40000000 >> 12) << 10) | 0xC7)
+    word(level1, 0xCF)  # Ordinary executable low memory for S-mode code.
+    word(level1 + 8, ((frame >> 12) << 10) | 0xC7 | (pbmt << 61))
+    boot = literal(2, 0x1400) + [csr(0, 2, 0x305)]
+    boot += literal(2, 1 << 62) + [csr(0, 2, 0x30A)]  # menvcfg.PBMTE
+    boot += literal(2, (8 << 60) | (root >> 12))
+    boot += [csr(0, 2, 0x180), 0x12000073]
+    boot += [addi(2, 0, 8), csr(0, 2, 0x304)]  # mie.MSIE
+    boot += literal(2, (1 << 11) | (1 << 7)) + [csr(0, 2, 0x300)]
+    boot += literal(2, 0x1200) + [csr(0, 2, 0x341), 0x30200073]
+    s.program(boot)
+    body = literal(1, 0x40000000) + literal(4, 0x200000) + [addi(7, 0, 0)]
+    if not sweep:
+        # Warm the DTLB with a different register before the delayed LD.
+        body += [load(6, 4, 0x10, 3), 0x0FF0000F]  # fence iorw, iorw
+    load_pc = 0x1200 + 4 * len(body)
+    if sweep:
+        # LBU from the pop register. Wait for the handler's mcause in x7
+        # even if the interrupt arrives several cycles after retirement.
+        body += [load(3, 4, 4, 4), 0x00038063]  # beq x7, x0, .
+    else:
+        body += [load(3, 4, 0x18, 3)]
+    body += [store(3, 1, 0x28, 3), 0x0000006F]
+    s.program(body, 0x1200)
+    s.program(
+        [
+            csr(7, 0, 0x342, 2),
+            store(7, 1, 0x10, 3),
+            csr(8, 0, 0x341, 2),
+            store(8, 1, 0x18, 3),
+            0x30200073,
+        ],
+        0x1400,
+    )
+    s.program([0x0000006F], 0x17C00)
+    s.program([csr(8, 0, 0x7B1, 2), store(8, 1, 0x30, 3), 0x7B200073], 0x1600)
+    return load_pc
+
+
+async def _pbmt_interrupt_trial(
+    dut: Any, pbmt: int, frame: int, register: int, fire: int | None
+) -> tuple[int, list[int], int, int, int]:
+    """Return first router acceptance, AR cycles, retirement, resume offset and byte."""
+    s = System(dut)
+    load_pc = _pbmt_load_program(s, pbmt, frame, sweep=True)
+    s.memory[register] = 0xA5
+    await s.reset()
+    cpu = dut.hart.cpu_inst
+    commits: list[int] = []
+    launches: list[int] = []
+    reads: list[int] = []
+
+    def observe() -> None:
+        if (
+            int(cpu.o_uncached_read_enable.value)
+            and int(cpu.o_uncached_addr.value) == register
+        ):
+            launches.append(s.cycle)
+        valid = int(dut.o_debug_commit_valid.value)
+        if valid & 1 and int(dut.o_debug_commit_pc.value) == load_pc:
+            commits.append(s.cycle)
+        if valid & 2 and int(dut.o_debug_commit_2_pc.value) == load_pc:
+            commits.append(s.cycle)
+
+    s.before_edge = observe
+    for _ in range(5000):
+        if s.cycle + 1 == fire:
+            dut.i_interrupts.value = 1
+        start = len(s.transactions)
+        await s.step()
+        # System records handshakes on AR, including requests whose R beat
+        # the CPU might discard. A stalled ARVALID counts only once.
+        for cycle, kind, addr, size, _, _ in s.transactions[start:]:
+            if kind == "read" and addr <= register < addr + (1 << size):
+                assert addr == register and size == 0
+                reads.append(cycle)
+                # Model a consumed byte at the memory-backed register.
+                # The AXI model has already sampled the first value.
+                s.memory[register] = 0x5A
+        if fire is None and commits:
+            assert len(launches) == len(reads) == 1
+            assert launches[0] < reads[0] < commits[0]
+            return launches[0], reads, commits[0], 0, 0
+        if s.effects:
+            dut.i_interrupts.value = 0
+            if s.effects[-1][1] == 0x40000028:
+                break
+    else:
+        raise AssertionError((hex(register), fire, reads, s.effects[-5:]))
+    assert len(commits) == 1, commits
+    assert len(launches) == len(reads) and launches, (fire, launches, reads)
+    assert [a for _, a, _ in s.effects] == [0x40000010, 0x40000018, 0x40000028]
+    assert s.effects[0][2] == (1 << 63) | 3
+    resume = s.effects[1][2] - load_pc
+    assert resume in (0, 4), (fire, resume)
+    return launches[0], reads, commits[0], resume, s.effects[2][2]
+
+
+async def _pbmt_interrupt_sweep(dut: Any, pbmt: int) -> None:
+    name = "IO" if pbmt == 2 else "NC"
+    failures = []
+    for frame, register in (
+        (0x40000000, 0x40000004),  # Physical device control
+        (0x80000000, 0xC0000004),  # DDR uncached alias at the CPU boundary
+        (0, 4),  # Low BRAM has no alias bit
+    ):
+        # Calibrate against the actual load, including the walk and AXI stalls.
+        # Start early enough to interrupt before the router can accept it.
+        launch, accepts, retire, _, _ = await _pbmt_interrupt_trial(
+            dut, pbmt, frame, register, None
+        )
+        dut._log.info(
+            "PBMT_%s reg=%#x baseline router=%d AR=%d commit=%d",
+            name,
+            register,
+            launch,
+            accepts[0],
+            retire,
+        )
+        # PMA devices are protected even with PBMT=NC. For NC memory MSIP
+        # reaches trap entry two cycles later. Entry on the router acceptance
+        # edge cancels the read. Later entry through the commit indication
+        # requires replay. AXI backpressure changes the gap from launch to AR.
+        replayable = pbmt == 1 and frame != 0x40000000
+        seen_before = seen_after = False
+        for fire in range(accepts[0] - 20, retire + 5):
+            first, reads, commit, resume, result = await _pbmt_interrupt_trial(
+                dut, pbmt, frame, register, fire
+            )
+            seen_before |= resume == 0
+            seen_after |= resume == 4
+            dut._log.info(
+                "PBMT_%s reg=%#x irq=%d reads=%s commit=%d mepc-load=%d result=%#x",
+                name,
+                register,
+                fire,
+                reads,
+                commit,
+                resume,
+                result,
+            )
+            replay = replayable and launch < fire + 2 <= retire
+            if (
+                len(reads) != (2 if replay else 1)
+                or result != (0x5A if replay else 0xA5)
+                or (
+                    replay
+                    and (resume != 0 or first != launch or reads[0] != accepts[0])
+                )
+                or (not replay and fire >= accepts[0] and resume == 0)
+            ):
+                failures.append((hex(register), fire, reads, resume, result))
+        assert seen_before and seen_after
+    assert not failures, failures
+
+
 @cocotb.test()
-async def pbmt_alias_control_entry_replays_read(dut: Any) -> None:
-    """Check that IRQ/debug entry flushes and repeats an accepted NC/IO read."""
+async def pbmt_io_interrupt_sweep(dut: Any) -> None:
+    """Every PBMT=IO load reads exactly once across the MSIP window."""
+    await _pbmt_interrupt_sweep(dut, 2)
+
+
+@cocotb.test()
+async def pbmt_nc_interrupt_sweep(dut: Any) -> None:
+    """Only NC memory replays after MSIP, even when mapped to the same PA as IO."""
+    await _pbmt_interrupt_sweep(dut, 1)
+
+
+@cocotb.test()
+async def pbmt_alias_control_entry(dut: Any) -> None:
+    """Delay R by 500 cycles. IRQ/debug must replay NC and wait for IO retirement."""
     cpu = dut.hart.cpu_inst
     alias = 0xC0000018
-    load_va = 0x200018
     for pbmt in (1, 2):
         for entry in ("irq", "debug"):
             s = System(dut)
-            root, level1 = 0x80002000, 0x80003000
-
-            def word(address: int, value: int) -> None:
-                for offset, byte in enumerate(value.to_bytes(8, "little")):
-                    s.memory[address + offset] = byte
-
-            word(root, ((level1 >> 12) << 10) | 1)
-            word(root + 8, ((0x40000000 >> 12) << 10) | 0xC7)
-            word(level1, 0xCF)  # Ordinary executable low memory for S-mode code.
-            word(level1 + 8, ((0x80000000 >> 12) << 10) | 0xC7 | (pbmt << 61))
-            word(alias, 0x11)
-            boot = literal(2, 0x1400) + [csr(0, 2, 0x305)]
-            boot += literal(2, 1 << 62) + [csr(0, 2, 0x30A)]
-            boot += literal(2, (8 << 60) | (root >> 12))
-            boot += [csr(0, 2, 0x180), 0x12000073]
-            boot += [addi(2, 0, 8), csr(0, 2, 0x304)]
-            boot += literal(2, (1 << 11) | (1 << 7)) + [csr(0, 2, 0x300)]
-            boot += literal(2, 0x1200) + [csr(0, 2, 0x341), 0x30200073]
-            s.program(boot)
-            body = literal(1, 0x40000000) + literal(4, load_va)
-            load_pc = 0x1200 + 4 * len(body)
-            body += [load(3, 4, 0, 3), store(3, 1, 0x28, 3), 0x0000006F]
-            s.program(body, 0x1200)
-            s.program(
-                [
-                    csr(7, 0, 0x342, 2),
-                    store(7, 1, 0x10, 3),
-                    csr(8, 0, 0x341, 2),
-                    store(8, 1, 0x18, 3),
-                    0x30200073,
-                ],
-                0x1400,
-            )
-            s.program([0x0000006F], 0x17C00)
-            s.program([csr(8, 0, 0x7B1, 2), store(8, 1, 0x30, 3), 0x7B200073], 0x1600)
+            load_pc = _pbmt_load_program(s, pbmt, 0x80000000, sweep=False)
+            s.memory[alias] = 0x11
             await s.reset()
             for _ in range(20000):
                 await s.step()
@@ -896,16 +1167,28 @@ async def pbmt_alias_control_entry_replays_read(dut: Any) -> None:
                 )
             assert s.reads
             first_accept = s.cycle
-            # Hold the accepted read across control entry. Its old value must
-            # be discarded; the restarted instruction reads the new value.
+            # Change the register after AR. Only a duplicate request could
+            # read 0x22. Hold the original R beat with IRQ or halt pending.
             due, ident, value, status = s.reads[-1]
             first_reply = due + 500
             s.reads[-1] = (first_reply, ident, value, status)
-            word(alias, 0x22)
+            s.memory[alias] = 0x22
             control_cycles: list[int] = []
+            retirements: list[int] = []
 
             def observe_entry() -> None:
-                assert not int(cpu.device_read_shield_q.value)
+                if not control_cycles and not retirements:
+                    assert int(cpu.device_read_shield_q.value) == (pbmt == 2)
+                if (
+                    int(dut.o_debug_commit_valid.value) & 1
+                    and int(dut.o_debug_commit_pc.value) == load_pc
+                ):
+                    retirements.append(s.cycle)
+                if (
+                    int(dut.o_debug_commit_valid.value) & 2
+                    and int(dut.o_debug_commit_2_pc.value) == load_pc
+                ):
+                    retirements.append(s.cycle)
                 if int(cpu.trap_taken.value):
                     control_cycles.append(s.cycle)
 
@@ -914,16 +1197,18 @@ async def pbmt_alias_control_entry_replays_read(dut: Any) -> None:
                 dut.i_interrupts.value = 1
             else:
                 dut.i_dbg_haltreq.value = 1
-            for _ in range(400):
+            for _ in range(2000):
                 await s.step()
                 if control_cycles:
                     break
             else:
-                raise AssertionError(
-                    f"Control entry waited for the alias response: {entry=}"
-                )
-            assert first_accept < control_cycles[0] < first_reply
-            s.before_edge = None
+                raise AssertionError(f"Missing control entry: {pbmt=} {entry=}")
+            if pbmt == 2:
+                assert len(retirements) == 1, retirements
+                assert first_accept < first_reply <= retirements[0] < control_cycles[0]
+            else:
+                assert not retirements
+                assert first_accept < control_cycles[0] < first_reply
             dut.i_interrupts.value = 0
             if entry == "debug":
                 for _ in range(2000):
@@ -934,20 +1219,23 @@ async def pbmt_alias_control_entry_replays_read(dut: Any) -> None:
                     raise AssertionError("Debug entry did not park the CPU")
                 dut.i_dbg_haltreq.value = 0
                 await debug_go(s, 0x1600)
-            assert await s.until_write(0x40000028) == 0x22
+            assert await s.until_write(0x40000028) == (0x11 if pbmt == 2 else 0x22)
+            assert len(retirements) == 1, retirements
             reads = [item for item in s.transactions if item[1:3] == ("read", alias)]
-            assert len(reads) == 2, (pbmt, entry, len(reads), reads[-4:])
+            assert len(reads) == (1 if pbmt == 2 else 2), (pbmt, entry, reads)
             assert all(size == 3 and cache == 0 for _, _, _, size, cache, _ in reads)
             effects = {address: value for _, address, value in s.effects}
             if entry == "irq":
                 assert effects[0x40000010] == (1 << 63) | 3
-                assert effects[0x40000018] == load_pc
+                assert effects[0x40000018] == (load_pc + 4 if pbmt == 2 else load_pc)
             else:
-                assert effects[0x40000030] == load_pc
+                assert effects[0x40000030] == (load_pc + 4 if pbmt == 2 else load_pc)
             dut._log.info(
-                "PBMT_REPLAY pbmt=%d entry=%s reads=%d result=%#x",
+                "PBMT load pbmt=%d entry=%s reads=%d result=%#x commit=%d trap=%d",
                 pbmt,
                 entry,
                 len(reads),
                 effects[0x40000028],
+                retirements[0],
+                control_cycles[0],
             )

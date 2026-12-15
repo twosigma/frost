@@ -335,7 +335,7 @@ async def response_edges_and_delayed_lr(dut: Any) -> None:
             await b.step()
             b.drive_lq_mem_response(0xCAFEBABE, cached=True, slot=fresh["id"])
             cdb = await wait_for_cdb(b)
-            assert cdb.tag == following and cdb.value == 0xCAFEBABE
+            assert cdb.tag == following and cdb.value == 0xFFFFFFFFCAFEBABE
             b.clear_lq_mem_response()
 
 

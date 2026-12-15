@@ -739,6 +739,23 @@ module rs_payload_twin_formal #(
       .o_bypass_value_5(o_bypass_value_5_a),
       .i_bypass_valid_6(i_bypass_valid_6),
       .i_bypass_tag_6(i_bypass_tag_6),
+      .i_station_bypass_valid({riscv_pkg::RepairCopies{{
+        i_bypass_valid_6,
+        i_bypass_valid_5,
+        i_bypass_valid_4,
+        i_bypass_valid_3,
+        i_bypass_valid_2,
+        i_bypass_valid_1
+      }}}),
+      .i_station_bypass_tag({riscv_pkg::RepairCopies{{
+        i_bypass_tag_6,
+        i_bypass_tag_5,
+        i_bypass_tag_4,
+        i_bypass_tag_3,
+        i_bypass_tag_2,
+        i_bypass_tag_1
+      }}}),
+      .i_station_backend_recovery_hold({4{i_backend_recovery_hold}}),
       .o_bypass_value_6(o_bypass_value_6_a),
       .i_int_src1_addr(i_int_src1_addr),
       .i_int_src2_addr(i_int_src2_addr),
@@ -1099,6 +1116,23 @@ module rs_payload_twin_formal #(
       .o_bypass_value_5(o_bypass_value_5_b),
       .i_bypass_valid_6(i_bypass_valid_6),
       .i_bypass_tag_6(i_bypass_tag_6),
+      .i_station_bypass_valid({riscv_pkg::RepairCopies{{
+        i_bypass_valid_6,
+        i_bypass_valid_5,
+        i_bypass_valid_4,
+        i_bypass_valid_3,
+        i_bypass_valid_2,
+        i_bypass_valid_1
+      }}}),
+      .i_station_bypass_tag({riscv_pkg::RepairCopies{{
+        i_bypass_tag_6,
+        i_bypass_tag_5,
+        i_bypass_tag_4,
+        i_bypass_tag_3,
+        i_bypass_tag_2,
+        i_bypass_tag_1
+      }}}),
+      .i_station_backend_recovery_hold({4{i_backend_recovery_hold}}),
       .o_bypass_value_6(o_bypass_value_6_b),
       .i_int_src1_addr(i_int_src1_addr),
       .i_int_src2_addr(i_int_src2_addr),
@@ -1242,6 +1276,31 @@ module rs_payload_twin_formal #(
       .o_perf_cdb_oversubscribed(o_perf_cdb_oversubscribed_b)
   );
   always_comb c_twin_cmo_request : cover (o_cmo_valid_a && o_cmo_valid_b);
+
+`ifdef RS_FIRST_USE
+  // The qualifier is the enable of the checked equality. Do not require
+  // the payloads to agree in order for a cover to fire.
+  logic divergent_idle_q = 0;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) divergent_idle_q <= 0;
+    else if (!o_mem_rs_issue_a.valid && !o_mem_rs_issue_b.valid &&
+             o_mem_rs_issue_a != o_mem_rs_issue_b)
+      divergent_idle_q <= 1;
+  end
+  always_comb
+    if (i_rst_n) begin
+      c_use_cdb : cover (o_cdb_a.valid && o_cdb_b.valid);
+      c_use_cdb_2 : cover (o_cdb_2_a.valid && o_cdb_2_b.valid);
+      c_use_commit : cover (o_commit_comb_a.valid && o_commit_comb_b.valid);
+      c_use_commit_2 : cover (o_commit_comb_2_a.valid && o_commit_comb_2_b.valid);
+      c_use_sc : cover (o_coherent_sc_valid_a && o_coherent_sc_valid_b);
+      c_use_lr : cover (o_coherent_reservation_valid_a && o_coherent_reservation_valid_b);
+      c_use_fp : cover (o_fp_rs_issue_a.valid && o_fp_rs_issue_b.valid);
+      c_use_memory : cover (o_mem_rs_issue_a.valid && o_mem_rs_issue_b.valid);
+      c_use_after_idle :
+      cover (divergent_idle_q && o_mem_rs_issue_a.valid && o_mem_rs_issue_b.valid);
+    end
+`endif
 
   always_comb begin
     assert (o_coherent_sc_valid_a == o_coherent_sc_valid_b);

@@ -44,7 +44,10 @@ module axi_channel_skid #(
       full_q  <= o_valid && !i_ready;
       o_ready <= !o_valid || i_ready;
     end
-    if (o_ready && i_valid && !i_ready) payload_q <= i_payload;
+    // Sample the bus whenever the registered input slot is open. Only a
+    // stalled transfer sets full_q and exposes this copy on the next cycle.
+    // Downstream arbitration then drives the flags alone.
+    if (o_ready) payload_q <= i_payload;
   end
 
 `ifdef FORMAL

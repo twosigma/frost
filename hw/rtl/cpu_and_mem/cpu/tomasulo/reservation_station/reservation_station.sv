@@ -17,7 +17,7 @@
 /*
  * Parameterized reservation station. The wrapper's instances use these depths:
  *   INT_RS=16 (riscv_pkg::IntRsDepth; port 1 considers only the lowest 8),
- *   MUL_RS=4, MEM_RS=8, FP_RS=2 (riscv_pkg::FpRsDepth)
+ *   MUL_RS=4, MEM_RS=8, FP_RS=6 (riscv_pkg::FpRsDepth)
  *
  * Sources wake from either CDB lane or from done repair. A CDB match in the
  * dispatch cycle is delivered one cycle later from registered lane values,
@@ -94,9 +94,9 @@ module reservation_station #(
     // equal whenever stage2_valid is set.
     parameter bit BRANCH_PREDICATE_TAG_ANCHOR = 1'b0,
     parameter bit TRUST_DISPATCH_VALID = 1'b0,
-    // Reserve entries when reporting dispatch capacity from the previous
-    // occupancy. Zero uses exact count_next; nonzero values permit
-    // conservative registered status without current dispatch inputs.
+    // The previous occupancy can omit a two-slot allocation. Only a reserve
+    // of at least two permits registered status independent of current
+    // dispatch. Smaller reserves use the exact next occupancy.
     parameter int unsigned DISPATCH_STATUS_RESERVE = 0,
     // INT only: an independent selector, payload copy and stage2 bank serve
     // the lowest ready nonbranch entry other than port 0's pick. Branches
@@ -128,8 +128,11 @@ module reservation_station #(
     // whose tag equals i_fwd_wake_tag counts as ready; an entry issued on it
     // takes i_fwd_value, which arrives the next cycle, the cycle o_issue
     // presents it (and a held stage2 packet keeps that value). A matching
-    // entry that does not issue captures i_fwd_value on the next edge and
-    // is ready one cycle later. Requires the generic station form:
+    // entry that stays resident schedules a capture when neither flush input
+    // is asserted on the wake edge. It captures i_fwd_value on the following
+    // edge even during a flush, making the source ready. If a flush blocks
+    // the wake, a surviving entry waits for the producer's CDB broadcast.
+    // Requires the generic station form:
     // PREPARE_ISSUE_CONTROLS, CAPTURE_PRIMARY_EFFECTIVE_OPERANDS,
     // ALLOC_INDEXED_REPAIR and DUAL_ISSUE off.
     parameter bit FWD_WAKE = 1'b0,
@@ -188,8 +191,8 @@ module reservation_station #(
     input logic i_intent_1,
     output logic o_full,
     // Registered: at most one free entry, so a two-slot bundle cannot fit.
-    // With DISPATCH_STATUS_RESERVE nonzero it is computed from the previous
-    // occupancy with that many entries held back.
+    // With DISPATCH_STATUS_RESERVE >= 2, use the previous occupancy with
+    // that many entries held back.
     output logic o_full_for_2,
 
     // =========================================================================
@@ -1233,7 +1236,7 @@ module reservation_station #(
     end
   end
 
-  // Without a status reserve, precompute full flags for each dispatch width.
+  // Precompute exact full flags for each dispatch width.
   // Flush uses the count of surviving entries.
   logic dispatch_full_next;
   logic dispatch_full_for_2_next;
@@ -1351,7 +1354,7 @@ module reservation_station #(
               (dispatch_valid_2 && ((dispatch_valid && !full) ? !full_for_2 : !full)));
     end
     // Exported status must conservatively cover live occupancy for trusted
-    // valids. A reserve of one entry is insufficient for two-slot dispatch.
+    // valids, including the cycle after both slots allocate.
     if (reset_seen_q && TRUST_DISPATCH_VALID && i_rst_n
 `ifndef FORMAL
         && !$isunknown({full, full_for_2, dispatch_full_q, dispatch_full_for_2_q})
@@ -1889,6 +1892,12 @@ module reservation_station #(
         end
       end
 `ifndef SYNTHESIS
+`define FROST_CHECK_ADMISSION
+`elsif RS_SPLIT_HISTORY
+`define FROST_CHECK_ADMISSION
+`endif
+`ifdef FROST_CHECK_ADMISSION
+`undef FROST_CHECK_ADMISSION
       logic allow_reference_q;
       logic admission_initialized = 1'b0;
       always_ff @(posedge i_clk) begin
@@ -2643,9 +2652,9 @@ module reservation_station #(
       assign o_issue.predicted_target = branch_payload_rd_data[XLEN-1:0];
 
 `ifndef SYNTHESIS
-      // A dispatched ROB tag must not be live in a resident entry or stage2.
-      // Simulation permits repeated identical payloads: a live row cannot be
-      // rewritten with different data, and two slots naming one tag must agree.
+      // Formal requires dispatch tags to be distinct from live tags in resident
+      // entries and stage2. Simulation permits identical payload rewrites to
+      // live rows and requires two slots naming one tag to agree.
       // Flush cycles are exempt; the core does not dispatch then and killed
       // entries leave on that edge.
       function automatic logic branch_payload_tag_live(input logic [ReorderBufferTagWidth-1:0] tag);
@@ -2703,7 +2712,7 @@ module reservation_station #(
             assert (branch_payload_shadow[dispatch_rob_tag] == branch_payload_wr_data_1)
             else
               $error(
-                  "reservation_station: slot-1 dispatch rewrites live ROB tag %0d's row",
+                  "reservation_station: slot-1 dispatch changed live payload for ROB tag %0d",
                   dispatch_rob_tag
               );
           end
@@ -2711,7 +2720,7 @@ module reservation_station #(
             assert (branch_payload_shadow[dispatch_rob_tag_2] == branch_payload_wr_data_2)
             else
               $error(
-                  "reservation_station: slot-2 dispatch rewrites live ROB tag %0d's row",
+                  "reservation_station: slot-2 dispatch changed live payload for ROB tag %0d",
                   dispatch_rob_tag_2
               );
           end
@@ -4234,7 +4243,7 @@ module reservation_station #(
     end else begin
       if (PREPARE_ISSUE_CONTROLS) count <= coherent_count_next;
       else count <= count_next;
-      if (DISPATCH_STATUS_RESERVE == 0) begin
+      if (DISPATCH_STATUS_RESERVE < 2) begin
         dispatch_full_q       <= dispatch_full_next;
         dispatch_full_for_2_q <= dispatch_full_for_2_next;
       end else begin
@@ -5750,6 +5759,26 @@ module reservation_station #(
   endgenerate
 
 `ifdef RS_B2B_WAKEUP_PROOF
+`define FROST_CHECK_WAKE
+`endif
+`endif  // RS_STAGE2_PAYLOAD_EQUIV_LOCAL_PROOF
+`endif  // RS_PRETAG_LOCAL_PROOF
+`endif  // FORMAL
+
+`ifdef RS_SPLIT_HISTORY
+`define FROST_CHECK_WAKE
+  logic f_past_valid = 0;
+  always_ff @(posedge i_clk) f_past_valid <= 1;
+  if (DUAL_ISSUE && B2B_WAKEUP) begin : gen_split_history
+    `include "rs_fold_delivery.svh"
+    `include "rs_split.svh"
+  end
+`define FROST_WAKE_CONTRACT(pred) assert (pred)
+`else
+`define FROST_WAKE_CONTRACT(pred) assume (pred)
+`endif
+`ifdef FROST_CHECK_WAKE
+`undef FROST_CHECK_WAKE
   // Back-to-back wakeup, with i_b2b_value and i_b2b_value_2 driven by the ALU
   // shims of both ports (formal/rs_b2b_wakeup_formal.sv). The environment
   // keeps live stage-2 tags off the CDB lanes and out of allocation, as the
@@ -5762,18 +5791,24 @@ module reservation_station #(
   if (B2B_WAKEUP && DUAL_ISSUE) begin : gen_b2b_proof
     wire [ReorderBufferTagWidth-1:0] stage2b_tag = o_issue_2.rob_tag;
     always_comb begin
+`ifdef RS_SPLIT_HISTORY
+      if (i_rst_n) begin
+`endif
       if (i_cdb.valid) begin
-        assume (!(stage2_valid && i_cdb.tag == stage2_rob_tag));
-        assume (!(stage2b_valid && i_cdb.tag == stage2b_tag));
+        `FROST_WAKE_CONTRACT(!(stage2_valid && i_cdb.tag == stage2_rob_tag));
+        `FROST_WAKE_CONTRACT(!(stage2b_valid && i_cdb.tag == stage2b_tag));
       end
       if (i_cdb_2.valid) begin
-        assume (!(stage2_valid && i_cdb_2.tag == stage2_rob_tag));
-        assume (!(stage2b_valid && i_cdb_2.tag == stage2b_tag));
+        `FROST_WAKE_CONTRACT(!(stage2_valid && i_cdb_2.tag == stage2_rob_tag));
+        `FROST_WAKE_CONTRACT(!(stage2b_valid && i_cdb_2.tag == stage2b_tag));
       end
       if (dispatch_fire && !i_flush_all && !i_flush_en)
-        assume (!(stage2b_valid && dispatch_rob_tag == stage2b_tag));
+        `FROST_WAKE_CONTRACT(!(stage2b_valid && dispatch_rob_tag == stage2b_tag));
       if (dispatch_fire_2 && !i_flush_all && !i_flush_en)
-        assume (!(stage2b_valid && dispatch_rob_tag_2 == stage2b_tag));
+        `FROST_WAKE_CONTRACT(!(stage2b_valid && dispatch_rob_tag_2 == stage2b_tag));
+`ifdef RS_SPLIT_HISTORY
+      end
+`endif
     end
 
     // A source a lane wakes matches no other lane, stage 2 or CDB.
@@ -5900,12 +5935,20 @@ module reservation_station #(
   // that lane's word of the issue cycle as its operand.
   if (B2B_WAKEUP && B2B_EXTERNAL_LANES) begin : gen_b2b_external_proof
     always_comb begin
+`ifdef RS_SPLIT_HISTORY
+      if (i_rst_n) begin
+`endif
       if (i_b2b_lane_valid[0] && i_b2b_lane_valid[1])
-        assume (i_b2b_lane_tag[0] != i_b2b_lane_tag[1]);
+        `FROST_WAKE_CONTRACT(i_b2b_lane_tag[0] != i_b2b_lane_tag[1]);
       for (int k = 0; k < 2; k++) begin
-        if (i_b2b_lane_valid[k] && i_cdb.valid) assume (i_cdb.tag != i_b2b_lane_tag[k]);
-        if (i_b2b_lane_valid[k] && i_cdb_2.valid) assume (i_cdb_2.tag != i_b2b_lane_tag[k]);
+        if (i_b2b_lane_valid[k] && i_cdb.valid) `FROST_WAKE_CONTRACT(i_cdb.tag !=
+            i_b2b_lane_tag[k]);
+        if (i_b2b_lane_valid[k] && i_cdb_2.valid) `FROST_WAKE_CONTRACT(i_cdb_2.tag !=
+            i_b2b_lane_tag[k]);
       end
+`ifdef RS_SPLIT_HISTORY
+      end
+`endif
     end
     function automatic logic one_wake(
         input logic [DEPTH-1:0] lane_0, input logic [DEPTH-1:0] lane_1,
@@ -5940,9 +5983,7 @@ module reservation_station #(
   end
 `endif
 
-`endif  // RS_STAGE2_PAYLOAD_EQUIV_LOCAL_PROOF
-`endif  // RS_PRETAG_LOCAL_PROOF
-`endif  // FORMAL
+`undef FROST_WAKE_CONTRACT
 
 `ifdef RS_DISPATCH_DEFER_LOCAL_PROOF
   // Reference equations, with the ready qualification inside both CDB matches.
@@ -6103,7 +6144,15 @@ module reservation_station #(
     if (full && !i_flush_all && !i_flush_en) assume (!dispatch_valid);
     if (dispatch_valid && full_for_2 && !i_flush_all && !i_flush_en) assume (!dispatch_valid_2);
     if (!dispatch_valid && full && !i_flush_all && !i_flush_en) assume (!dispatch_valid_2);
+
+`ifdef RS_FOLD_DELIVERY
+    if (!i_flush_all && !i_flush_en) begin
+      if (dispatch_fire) assume (i_intent_1);
+      if (dispatch_fire_2) assume (i_intent_1 == dispatch_fire);
+    end
+`else
     assume (i_intent_1 == dispatch_valid);
+`endif
     if (i_rst_n) begin
       assert ($onehot0(repair_slot1_target_q));
       assert ($onehot0(repair_slot2_target_q));
@@ -6392,6 +6441,15 @@ module reservation_station #(
     end
   end
 `endif
+`endif
+
+
+`ifdef RS_FOLD_DELIVERY
+`include "rs_fold_delivery.svh"
+`endif
+
+`ifdef RS_MEM_HISTORY
+`include "rs_mem_history.svh"
 `endif
 
 endmodule

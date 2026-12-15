@@ -177,7 +177,8 @@ operands:
 | FSQRT | 58 to 59 | 79 to 80 |
 | FP-to-integer conversions | up to 31 | up to 31 |
 | Integer-to-FP conversions | 2 or 4 | 2 or 4 |
-| FCVT.S.D, FCVT.D.S | 9 | 9 |
+| FCVT.S.D, FCVT.D.S (by destination) | 9 | 7 |
+| FCVT.S.H, FCVT.D.H | 7 | 7 |
 | Compares, FMIN, FMAX | 2 | 2 |
 | FCLASS, sign injection | 2 | 2 |
 | FMV.X.*, FMV.*.X | 2 | 2 |
@@ -225,6 +226,10 @@ An improperly boxed single- or half-precision operand reads as the canonical
 NaN. FMV.X.H and FMV.X.W transfer the raw low bits with sign extension.
 
 Zfhmin supplies half-precision moves and conversions between H and S/D.
+Widening H to S or D and S to D preserves every significand bit. Once
+normalized, even a source subnormal fits in the destination exponent range.
+The engine packs the result directly after rounding preparation, skipping
+the increment and carry check. Special values still finish in decode.
 Zfa supplies FLI.S/D (and FLI.H when `VECTOR` and `VectorZvfh` are enabled),
 FMINM/FMAXM.S/D, FROUND/FROUNDNX.S/D, FLEQ/FLTQ.S/D and FCVTMOD.W.D. FLI reads
 its constant index from the RS immediate and captures the constant with its
@@ -244,7 +249,9 @@ that reads those bits must also check the count.
 
 Each shim has a cocotb target of the same name. `int_alu_shim_shift_hint` and
 `int_muldiv_shim_full_width` rerun the ALU and MUL/DIV tests with
-`USE_SHIFT_AMOUNT_HINT=1` and `SHORT_WORD_OPS=0`. The `int_muldiv_shim` formal
+`USE_SHIFT_AMOUNT_HINT=1` and `SHORT_WORD_OPS=0`. Both buffered MUL/DIV
+configurations check the unsigned tiled reduction and its valid bits on
+every cycle of a `MULHU` stream. The `int_muldiv_shim` formal
 target checks tracker alignment with the integer and carry-less multiplier
 pipelines under arbitrary flushes and back-pressure. It also checks carry-less
 tracker tags and FIFO input data, credit bounds, and divide cancellation.
@@ -254,8 +261,13 @@ cycles, mixed operations, flushes, and tag reuse against integer models.
 `int_muldiv_shim_direct_full_width` exercises direct delivery with the
 full-width MULW fallback. `mul_adapter_grant` proves the integrated acceptance
 and same-cycle flush contract with the arbiter.
-The `fp_shim` target replaces the engine with a model of arbitrary latency
-and result. `fp_shim_pipe` proves that the pipeline tracker matches a ghost
+
+The `fp_shim` cocotb bench exercises the engine alone. `fp_shim_pipe` enables
+the arithmetic pipeline and checks ROB tags, forward wake, values and FIFO
+completion against the issue history.
+
+The `fp_shim` formal target replaces the engine with a model of arbitrary
+latency and result. The `fp_shim_pipe` proof checks that the tracker matches a ghost
 issue history, a wake precedes its tail entry, and tracker and FIFO occupancy
 stay within the credit limit. `fp_engine_op_class` proves that `fp_shim`'s
 pipelined opcode classification and FP_RS's engine-gate classification agree

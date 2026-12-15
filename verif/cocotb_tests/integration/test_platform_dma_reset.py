@@ -15,7 +15,6 @@
 """Check the reset edge between the SoC's DMA bridge and the CPU's ingress."""
 
 import os
-import random
 from typing import Any
 
 import cocotb
@@ -24,12 +23,31 @@ from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.axi.axi_models import AxiSlaveMemory
+from cocotb_tests.axi.streams import Streams
 from cocotb_tests.bram_programmer import program_bram_image
+from cocotb_tests.cache_init_monitor import CacheInitMonitor
 from cocotb_tests.test_real_program import generate_divided_clock, prepare_program_start
 from encoders.instruction_encode import enc_b, enc_i, enc_i_load, enc_j, enc_lui, enc_s
 
 
 CPU_PERIOD_PS = int(os.environ.get("FROST_CPU_PERIOD_PS", "0"))
+
+
+def _check_reset_leaves(dut: Any) -> None:
+    """All CPU leaf banks must agree with the SoC's CPU reset."""
+    cpu = dut.cpu
+    reset = int(dut.soc.o_cpu_rst.value)
+    for module in (
+        cpu,
+        cpu.hart,
+        cpu.hart.cpu_inst,
+        cpu.cluster_memory,
+        cpu.cluster_memory.gen_coherent_tier.home,
+    ):
+        leaves = module.rst_leaf
+        assert int(leaves.value) == ((1 << len(leaves)) - 1 if reset else 0), leaves
+    if CPU_PERIOD_PS:
+        assert int(dut.soc.gen_cached_tier.dma_bridge.i_rst.value) == reset
 
 
 def _dma_copy_program() -> list[int]:
@@ -62,6 +80,7 @@ async def _start_dma(
     core_clk: Any,
     *,
     clock: Clock | None = None,
+    cpu_clock: Clock | None = None,
     image: list[tuple[int, int]] | None = None,
     reset_ddr: bool = False,
 ) -> AxiSlaveMemory:
@@ -106,17 +125,22 @@ async def _start_dma(
         Clock(dut.i_clk_div4, 40, unit="ns").start()
     if CPU_PERIOD_PS:
         await Timer(500, unit="ps")
-        Clock(core_clk, CPU_PERIOD_PS, unit="ps").start()
+        (cpu_clock or Clock(core_clk, CPU_PERIOD_PS, unit="ps")).start()
 
     memory = {0: 0x39}
+    # All platform DDR reset configurations use 64-byte L2 lines.
+    assert len(dut.o_ddr_axi_wstrb) == 64
+    assert len(dut.o_ddr_axi_wdata) == 512
+    assert len(dut.i_ddr_axi_rdata) == 512
     ram = AxiSlaveMemory(
         dut,
         dut.i_clk,
         "i_ddr_axi_",
         "o_ddr_axi_",
-        len(dut.o_ddr_axi_wstrb),
+        64,
         memory,
-        random.Random(21),
+        Streams("platform/dma", 21).rng("memory"),
+        unique_ids=True,
         reset=platform.soc.soc_axi_rst if reset_ddr else None,
     )
     for _ in range(4):
@@ -195,6 +219,7 @@ async def _check_restarted_copy(
     assert not int(bridge.r_id_busy_q.value) and not int(bridge.w_id_busy_q.value)
     assert not int(bridge.rbuf_valid_q.value) and not int(bridge.wbt_out_q[0].value)
     assert not int(ingress.occupied_q.value) and not int(ingress.count_q.value)
+    ram.trace.report()
     assert not ram.violations, ram.violations
     dut._log.info("Recovered request/response IDs %s, fresh UART byte 0xa5", replies)
 
@@ -204,6 +229,7 @@ async def _check_restarted_copy(
 async def independent_ddr_pulse(dut: Any, write: bool) -> None:
     """Cancel a live DMA line with a DDR pulse between independent clock edges."""
     soc, core_clk = dut.soc, dut.i_cpu_clk
+    init = CacheInitMonitor(dut, core_clk)
     bridge = soc.gen_cached_tier.dma_bridge
     ingress = dut.cpu.cluster_memory.gen_coherent_tier.gen_dma_ingress.ingress
     ram = await _start_dma(dut, core_clk, reset_ddr=True)
@@ -215,12 +241,15 @@ async def independent_ddr_pulse(dut: Any, write: bool) -> None:
     await Timer(1, unit="ps")
     assert int(soc.soc_axi_rst.value) and int(dut.cpu.i_axi_rst.value)
     assert int(ingress.i_rst.value) and int(bridge.i_rst.value)
+    _check_reset_leaves(dut)
     assert not int(soc.rst_core.value)
     dut.i_ddr_axi_rst.value = 0
 
     async def reset_samples(clock: Any, reset: Any, cpu_side: bool) -> int:
         for edge in range(32):
             await RisingEdge(clock)
+            if cpu_side:
+                _check_reset_leaves(dut)
             if not int(reset.value):
                 return edge
             await Timer(1, unit="ps")
@@ -240,6 +269,7 @@ async def independent_ddr_pulse(dut: Any, write: bool) -> None:
         "DDR-only pulse sampled on %d SoC and %d CPU edges", fabric_edges, cpu_edges
     )
     await _check_restarted_copy(dut, core_clk, bridge, ingress, ram)
+    init.check(2)
 
 
 @cocotb.test()
@@ -249,6 +279,7 @@ async def independent_ddr_pulse(dut: Any, write: bool) -> None:
 async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
     """Cancel a due coherent reply and reuse its ID and credit after release."""
     core_clk = dut.i_cpu_clk if CPU_PERIOD_PS else dut.i_clk
+    init = CacheInitMonitor(dut, core_clk)
     bridge = dut.soc.gen_cached_tier.dma_bridge
     ingress = dut.cpu.cluster_memory.gen_coherent_tier.gen_dma_ingress.ingress
     ram = await _start_dma(dut, core_clk)
@@ -269,6 +300,7 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
     if CPU_PERIOD_PS:
         await Timer(1, unit="ps")
         assert int(ingress.i_rst.value) and int(bridge.i_rst.value)
+        _check_reset_leaves(dut)
         assert not int(dut.cpu.i_axi_rst.value)
         if pulse_ps > 1:
             await Timer(pulse_ps - 1, unit="ps")
@@ -276,6 +308,7 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
         reset_edges = 0
         for _ in range(32):
             await RisingEdge(core_clk)
+            _check_reset_leaves(dut)
             assert int(ingress.i_rst.value) == int(bridge.i_rst.value)
             assert not int(dut.cpu.i_axi_rst.value)
             if not int(ingress.i_rst.value):
@@ -297,6 +330,7 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
         for edge in range(3):
             await RisingEdge(core_clk)
             await Timer(1, unit="ps")
+            _check_reset_leaves(dut)
             samples.append(
                 (
                     int(bridge.i_rst.value),
@@ -333,3 +367,4 @@ async def reset_at_response(dut: Any, write: bool, pulse_ps: int) -> None:
     assert not int(ingress.o_resp_valid.value) and not int(ingress.count_q.value)
     assert int(ingress.occupied_q.value) == 0
     await _check_restarted_copy(dut, core_clk, bridge, ingress, ram)
+    init.check(2)

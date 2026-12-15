@@ -43,7 +43,7 @@ module vec_csr_pending_formal (
     viq_wr_mask_q[8],
     input logic [31:0] e_rw_mask,
     e_wr_mask,
-    input logic head_from_push,
+    input logic fp_head_from_push,
     input logic [2:0] following_head,
     input logic [31:0] push_rd_mask,
     push_wr_mask,
@@ -127,10 +127,10 @@ module vec_csr_pending_formal (
       .i_overlap(viq_fp_overlap_q[head_q]),
       .i_rw_mask(e_rw_mask),
       .i_wr_mask(e_wr_mask),
-      .i_next_a(head_from_push),
+      .i_next_a(fp_head_from_push),
       .i_next_a_rw_mask(push_rd_mask | push_wr_mask),
       .i_next_a_wr_mask(push_wr_mask),
-      .i_next_b(pop),
+      .i_next_b(pop_fp_exec),
       .i_next_b_rw_mask(viq_rw_mask_q[following_head]),
       .i_next_b_wr_mask(viq_wr_mask_q[following_head]),
       .o_ready(ready),
@@ -179,6 +179,14 @@ module vec_csr_pending_formal (
     if (i_rst) overlap_seen_q <= 1'b0;
     else if (&contexts.valid_q) overlap_seen_q <= 1'b1;
     if (past_valid && !i_rst) begin
+
+`ifdef CSR_RING_COVER
+      c_replace_wrap :
+      cover (count_q == 8 && head_q == 7 && tail_q == 7 && push && pop_fp_exec && o_fp_flags_valid);
+      c_release_trigger :
+      cover ($past(!i_rst && non_grp_busy_q && eng_idle && !issued_non_grp_q && !pop_non_grp));
+`endif
+
       p_fp_pop : assert (pop_non_grp == pop_fp_exec && pop == pop_fp_exec);
       p_queue_count : assert (count_q <= 8);
       p_queue_ring : assert (tail_q == head_q + 3'(count_q));

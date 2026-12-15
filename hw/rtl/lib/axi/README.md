@@ -15,7 +15,7 @@ copies.
 | `axi_mux.sv` | N AXI4 slave ports onto one AXI4 master port, round-robin per burst, with the port index prefixed to ids |
 | `axi_register_slice.sv` | Five-channel AXI4 two-entry skid register slice isolating VALID, payload and READY outputs |
 | `axil_register_slice.sv` | Five-channel AXI4-Lite two-entry skid register slice isolating VALID, payload and READY outputs |
-| `axil_reg_bridge.sv` | 64-bit AXI4-Lite slave to register-file adapter with 32-bit writes, aligned 64-bit reads and optional full-dword wide writes |
+| `axil_reg_bridge.sv` | 64-bit AXI4-Lite register-file adapter with byte-strobed 32-bit writes (`o_wr_strb`), aligned 64-bit reads and optional full-dword writes |
 | `axi_checker.sv` | Simulation-only protocol monitor for one AXI4 interface |
 | `axi_mux_checker.sv` | Observes both sides of the mux to check ownership, routing and available offers |
 | `axi_bridge_checker.sv` | Matches bridge bursts to line operations, replies, data and status |
@@ -90,8 +90,9 @@ every R beat with zero data, with the code. The region's boundaries are 4 KiB
 aligned, so a legal burst that starts inside it ends inside it. The bridge
 captures AWCACHE[3] for writes and ARCACHE[2] for reads with each burst. A
 clear allocation bit marks its line requests as streaming. The coherent
-home restricts streaming miss allocations to way 0 and services hits in
-any way. AxLOCK, AxPROT and AxQOS are ignored, and an exclusive access is
+home steers streaming misses to way 0 and services hits in any way.
+If a hit pins way 0 in that set after the first lookup, subsequent retries
+can allocate in any eligible way. AxLOCK, AxPROT and AxQOS are ignored, and an exclusive access is
 performed as a normal one and answered OKAY, as AXI4 specifies for a slave without
 exclusive support.
 
@@ -255,14 +256,16 @@ In a shared system the hart can change memory independently.
 
 | Target | Coverage |
 | --- | --- |
-| `axi_coherent_bridge`, `axi_coherent_bridge_64`, `axi_coherent_bridge_32` | Random bursts of every type and size against a byte reference at 256, 64 and 32 bits, error bursts, ingress errors, out-of-order line responses with stalls, exhausted ids and tables, read starvation under writes, and reset with bursts in flight |
+| `axi_coherent_bridge`, `axi_coherent_bridge_64`, `axi_coherent_bridge_32` | Random bursts of every type and size against a byte reference at 256, 64 and 32 bits, exact ordered line segments, separate malformed-strobe cases, error bursts, ingress errors, out-of-order line responses with stalls, exhausted ids and tables, read starvation under writes, and reset with bursts in flight |
 | `coherent_axi_ingress`, `coherent_axi_ingress_64`, `coherent_axi_ingress_8` | The bridge connected to the ingress (four entries; eight, with soc_top's eight line IDs and bursts per direction, in `_8`), delayed coherent channels, full credits, B after every line release, and shared reset at each coherent stage |
-| `axi_cdc` | All channel fields, independent backpressure, full FIFOs, wraparound, reset cancellation, equal periods with phase offset and unequal periods in both directions |
-| `axi_mux` | Three masters sharing id values against a reordering slave, late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner. Directed tests check W before AW with a competing writer, sustained full rate and READY isolation on all five channels. |
-| `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random stalls, synchronous reset and individual input perturbations with all five channels empty and full |
-| `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR/reset cancellation |
-| `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and mid-read core reset cancellation |
-| `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, response stalls and reset abandonment on each channel |
+| `axi_cdc`, `axi_cdc_256` | All channel fields at 512 and 256 bits, six outstanding beats per stalled channel, independent backpressure, gapless pushes through wraparound, and ordered reset cancellation at the RAM read, skid arrival, and stalled head |
+| `axi_cdc_reset_pair` | Queued traffic in both directions with either clock stopped across a paired reset, including a second pulse during staggered release |
+| `platform_ext_dma_b_visibility` | At the real L2, B after the last Release for a four-beat write, immediate strobe-merged readback, and propagation of a final-line error |
+| `axi_mux` | Three masters sharing id values against a slave interleaving read beats, exact downstream addresses, prefixed IDs, granted W beats and byte maps, early and late write data, and reset with simultaneous AW, W and AR offers followed by a fresh W owner. Directed tests check W before AW with a competing writer, sustained full rate and READY isolation on all five channels. |
+| `axi_register_slice`, `axil_register_slice` | Full-rate streaming, random upstream/downstream stalls, full-skid backpressure, synchronous reset cancellation and individual input perturbations with all five channels empty and full |
+| `soc_ext_plugins` | `soc_top` cached build with `EXT_DMA_PORTS=2` (`EXT_DMA_ID_BITS=4`), `EXTERNAL_MAC=1`, `EXT_AXIL_WINDOW=1` and `ENABLE_1G_ETH=1`: packed two-port external DMA bursts (matching IDs across ports) contending with the internal DMA engine, write and read DECERR out-of-aperture responses, external MAC AXI4-Stream TX/RX loopback, independent one-hot TX-ready and RX-ready isolation, APLIC source 2 wired-OR sharing with the 1G NIC, and external AXI4-Lite reads/writes/SLVERR and reset cancellation of a stalled external read with one zero doubleword response |
+| `soc_ext_axil_bram` | `soc_top` BRAM-only build (`ENABLE_CACHED_TIER=0`, `EXT_AXIL_WINDOW=1`), filtered to `ext_axil_window`: external 16 KiB AXI4-Lite reads and writes across all four pages, SLVERR propagation, and core reset after external read acceptance with one zero doubleword response |
+| `axil_reg_bridge` | 32-bit and wide 64-bit register mapping across all strobes, AW/W skew, aligned 64-bit reads, concurrent read/write serialization, uninterrupted response offers through stalls, reset abandonment on each channel and bounded read service under sustained writes |
 | `axi_checker` | Cold-start history, causal stalls on all five channels, leading W bursts, narrow lanes, 256 beats, queue turnover, interleaved IDs and exclusive pairing |
 | `pytest -v -rs tests/test_axi_checker_negative.py` | Fast Python Tests runs the Verilator cases in the frost image. Each trace checks the first error or the expected warning and exit status. The four-state cases skip in that image and run when Icarus Verilog supplies both `iverilog` and `vvp` on PATH. |
 
@@ -290,7 +293,7 @@ in both memory configurations.
 ## AXI4-Lite registers
 
 `axil_reg_bridge` connects a 64-bit AXI4-Lite slave to a register file with
-32-bit writes, separate complete 64-bit writes, and an aligned 64-bit read
+byte-strobed 32-bit writes, separate complete 64-bit writes, and an aligned 64-bit read
 pair. `ADDR_BITS` selects the window offset width. `WIDE_OFFSETS` packs
 `WIDE_COUNT` aligned offsets, least-significant entry first.
 
@@ -302,15 +305,23 @@ the handshakes and register writes can stay live, and the register file and
 the requester take the same reset. A write with every strobe set at a
 listed wide offset asserts `o_wr64_en`. Other writes to those dwords have no
 effect. For other offsets, any upper-half strobe selects the upper word;
-otherwise the lower word is selected. Any set strobe asserts `o_wr_en`, and
-byte enables within the selected word do not mask its data. Reads align the
-offset down to eight bytes and capture `i_rd_pair` once.
+otherwise the lower word is selected. Any set strobe asserts `o_wr_en`.
+`o_wr_strb` carries the selected word's four byte strobes alongside
+`o_wr_data`. Reads align the offset down to eight bytes and capture
+`i_rd_pair` once.
+
+Either AWVALID or WVALID wins the first tie with ARVALID. If ARVALID is
+high when the master accepts B, the bridge selects that read at the next
+idle decision and raises ARREADY two cycles after the B handshake. Thus a
+pending read waits through at most one write response. This assumes the
+master supplies both write channels and accepts the response.
 
 `axil_checker`, instantiated by the bridge, checks held-channel stability,
 responses against accepted requests, and the AXI4-Lite response encoding in
 simulation. It accepts independent AW and W ordering. Its body is empty in
 synthesis and formal builds. `axil_reg_bridge` has formal properties for
-transaction conservation and the complete address, strobe and data mapping.
+transaction conservation, read priority after B, and the complete address,
+strobe and data mapping.
 
 ## Integrating board-level blocks
 
@@ -348,8 +359,8 @@ accelerator, to `dma_interconnect`.
   bursts return DECERR; illegal bursts (over-wide AxSIZE, invalid WRAP length
   or alignment, INCR crossing a 4 KiB boundary) return SLVERR.
 - Cache allocation hints: `AWCACHE[3] = 0` or `ARCACHE[2] = 0` marks a burst
-  as streaming (miss allocations restricted to L2 way 0, hits served from any
-  way); setting the allocation bit allows normal L2 allocation.
+  as streaming. Misses prefer L2 way 0 with the retry rule above, and hits
+  use any way. Setting the allocation bit allows normal L2 allocation.
 - Reset contract: `o_soc_rst` asserts whenever `soc_top` resets the DMA mux,
   slices and coherent bridge (including core reset, SYSRESET and `ndmreset`,
   plus DDR interconnect reset with either common or independent CPU clocks).

@@ -1,0 +1,49 @@
+[tasks]
+coh_hart_maint_cross_cover
+
+[options]
+mode cover
+depth 160
+timeout 2400
+vcd_sim on
+
+[engines]
+btor btormc
+
+[script]
+read -formal -sv riscv_pkg.sv cache_perf_pkg.sv coherence_pkg.sv
+read -sv -D COH_MAINT_OWNED ptw.sv
+read -sv -D COH_MAINT_OWNED coherence_home_engine.sv coherence_store_buffer.sv coherence_request_endpoint.sv coherence_d_arbiter.sv
+read -sv -nosynthesis -D COH_MAINT_OWNED coherence_line_bridge.sv
+read -sv coherence_cmo_agent.sv
+read -formal -D COH_MAINT_OWNED -D COH_MAINT_OWNED_COVER -D COH_MAINT_CROSS -sv coherent_hart_cache_models.sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
+hierarchy -top coherent_hart_cache_formal
+script free_undefined.ys
+prep -flatten -top coherent_hart_cache_formal
+check -assert
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 375 t:$check r:FLAVOR=assert %i
+chformal -cover -remove c:* c:*c_maint_owned_* %d
+memory_map -keepdc
+opt -keepdc
+techmap
+opt -fast -keepdc
+setundef -anyseq
+opt_clean
+select -assert-count 15 t:$check r:FLAVOR=cover %i
+[files]
+free_undefined.ys
+coherent_hart_cache_models.sv
+coherent_hart_cache_formal.sv
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/coherence_line_bridge.sv
+../hw/rtl/lib/cache/coherence_cmo_agent.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherent_hart_cache.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv

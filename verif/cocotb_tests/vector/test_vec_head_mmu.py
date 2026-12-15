@@ -160,6 +160,8 @@ async def test_translation_and_commit(dut: Any) -> None:
                     )
                     assert not launched, "duplicate descriptor"
                     launched = True
+                    assert not int(dut.o_desc_run_element.value)
+                    assert not int(dut.o_desc_run_sector.value)
                     assert int(dut.o_desc_first_elem.value) == 0
                     if fault_page < 0:
                         assert commit_at == cycle
@@ -222,10 +224,11 @@ def _reuse_walks(elements: list[list[int]], fault_vpns: set[int]) -> list[int]:
     """Predict the walks of a translated run with the head's two-entry reuse table.
 
     Each element lists its one or two 27-bit page numbers. Page 0 is looked up
-    before its check; page 1 is looked up in the cycle that resolves page 0, so
-    after a page-0 walk it sees the table from before that walk's fill. A fill
-    replaces the least recently used entry; a taken hit marks its entry used.
-    A faulting walk fills nothing and ends the run.
+    before its check. Page 1 is looked up in the cycle that resolves page 0,
+    using the entries from before any fill on that edge. Fills write the victim
+    slot. A fill or taken hit makes the opposite slot the next victim, even
+    when the hit uses an evicted frame. A faulting walk ends the run without
+    filling a slot.
     """
     entries: list[int | None] = [None, None]
     victim = 0
@@ -268,6 +271,7 @@ async def _strided_case(
     eew_log2: int,
     base: int,
     stride: int = 0,
+    rs2_zero: bool = False,
     vl: int,
     vstart: int = 0,
     mask: int | None = None,
@@ -282,9 +286,12 @@ async def _strided_case(
     ff: bool = False,
     irq_at_launch: int | None = None,
     irq_withdraw_cycles: int | None = None,
+    irq_after_fault_response: bool = False,
     leaf_of: Any = None,
     invalidate_when: Any = None,
     bus_error_elem: int | None = None,
+    bus_error_field: int = 0,
+    bus_error_upper: bool = False,
 ) -> None:
     """Run one strided or indexed instruction; check every descriptor, fault and pulse.
 
@@ -299,6 +306,9 @@ async def _strided_case(
     With nf > 1 it is a segment form (unit selects unit-stride addressing):
     each segment of nf fields is one element, and each field gets its own
     descriptor, for register group v8 + field * EMUL.
+
+    For a FOF trim interrupt, delay arming until the faulting walk has
+    responded, so the interrupt is taken in HM_RUN_TRIM.
     """
     vlen = len(dut.i_vrf_read_data)
     eew = 1 << eew_log2
@@ -316,11 +326,12 @@ async def _strided_case(
         )
         stride = nf * eew
     elif indices is None:
+        assert not rs2_zero or stride == 0
         insn = (
             ((nf - 1) << 29)
             | (2 << 26)
             | (vm << 25)
-            | (11 << 20)
+            | ((0 if rs2_zero else 11) << 20)
             | (10 << 15)
             | (width << 12)
             | (8 << 7)
@@ -337,7 +348,7 @@ async def _strided_case(
             | (8 << 7)
             | (0x27 if store else 0x07)
         )
-    regs = {10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
+    regs = {0: 0, 10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
     # The VRF as the unit reads it: v0 (the mask) and the index group v16...
     vregs = {0: ((1 << vlen) - 1) if mask is None else mask}
     if indices is not None:
@@ -378,8 +389,12 @@ async def _strided_case(
             if ((fva + eew - 1) >> 12) != (fva >> 12):
                 fpages.append((fva + eew - 1) >> 12)
             expected.append((i, fva, fpages, 8 + f * (1 << vlmul)))
-        if i == bus_error_elem:
-            fault = (i, va)
+            if i == bus_error_elem and f == bus_error_field:
+                if bus_error_upper:
+                    assert fva % 32 + eew > 32
+                fault = (i, (fva & ~31) + 32 if bus_error_upper else fva)
+                break
+        if fault is not None:
             break
     trim = None
     if ff and fault is not None and fault[0] > 0:
@@ -459,10 +474,15 @@ async def _strided_case(
     freed = False
     irq_boundary_seen = None
     irq_flushed = False
+    fault_response_seen = False
     completed_fields = 0
     for cycle in range(40 * (vl + 4) + 200):
         armed = 0
-        if irq_at_launch is not None and len(launches) >= irq_at_launch:
+        if (
+            irq_at_launch is not None
+            and len(launches) >= irq_at_launch
+            and (not irq_after_fault_response or fault_response_seen)
+        ):
             if irq_withdraw_cycles is None:
                 armed = 0 if irq_flushed else 1
             elif (
@@ -521,9 +541,16 @@ async def _strided_case(
             )
             if vpn != fault_vpn:
                 translated.add(vpn)
+            else:
+                fault_response_seen = True
             response = None
         if done_at == cycle:
-            put(dut, vmu_done=1, vmu_run_error=int(pending_error))
+            put(
+                dut,
+                vmu_done=1,
+                vmu_run_error=int(pending_error),
+                vmu_run_error_upper=int(pending_error and bus_error_upper),
+            )
             errors += int(pending_error)
             done_at = None
             completed_fields += 1
@@ -568,6 +595,7 @@ async def _strided_case(
                 last,
             )
             assert int(dut.o_desc_run_sector.value) == sector
+            assert int(dut.o_desc_run_element.value) == (not sector)
             assert int(dut.o_desc_stride2.value) == (sector and stride2)
             consumed += 1
             if sector:
@@ -590,12 +618,18 @@ async def _strided_case(
             assert int(dut.o_desc_is_store.value) == store
             assert not int(dut.o_desc_free_vmt_on_done.value)
             launches.append(last)
-            pending_error = elem == bus_error_elem
+            pending_error = elem == bus_error_elem and vd == 8 + (
+                bus_error_field << vlmul
+            )
             done_at = cycle + 6
-        valid = int(dut.o_vhead_complete.value) >> (len(dut.o_vhead_complete) - 1)
-        if valid and completion is None:
+        pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
+        if pkt["valid"] and completion is None:
             completion = cycle
             assert consumed == len(expected), (expected, launches, consumed)
+            assert pkt["exception"] == int(fault is not None)
+            if errors and fault is not None:
+                assert pkt["exc_cause"] == (7 if store else 5)
+                assert pkt["value"] == fault[1]
             if fault is None:
                 assert not int(dut.o_vmem_fault_vstart_valid.value)
             else:
@@ -615,12 +649,18 @@ async def _strided_case(
                     int(dut.o_vl_trim.value),
                     trim,
                 )
+        elif irq_after_fault_response:
+            assert not int(dut.o_vl_trim_valid.value), "unretired load trimmed vl"
+            assert not int(dut.o_vmem_head_fault.value), (
+                "FOF reported a synchronous fault"
+            )
         if int(dut.o_zero_vmt_done_valid.value):
             assert commit_at is not None and cycle == commit_at + 1
             assert int(dut.o_zero_vmt_done_idx.value) == 2
             freed = True
         if (
             irq_at_launch is not None
+            and armed
             and irq_boundary_seen is None
             and len(launches) >= irq_at_launch
             and not int(dut.o_vmem_head_shield.value)
@@ -634,6 +674,21 @@ async def _strided_case(
                 int(dut.o_vmem_fault_vstart.value),
                 last_done_elem + 1,
             )
+            if irq_after_fault_response:
+                hm_run_trim = 41  # hm_state_e in vec_head_mmu.sv
+                assert int(dut.state_q.value) == hm_run_trim, (
+                    "interrupt missed HM_RUN_TRIM"
+                )
+                assert consumed == len(expected) and last_done_elem + 1 == trim
+                assert completion is None
+                dut._log.info(
+                    "Interrupt in HM_RUN_TRIM at cycle %d after writes to elements %s; "
+                    "vstart=%d, vl=%d, no synchronous fault",
+                    cycle,
+                    launches,
+                    trim,
+                    vl,
+                )
             irq_boundary_seen = cycle
         if (
             irq_flushed
@@ -699,7 +754,21 @@ async def test_strided_runs(dut: Any) -> None:
         await _strided_case(
             dut, store=store, eew_log2=3, base=0x402010, stride=-0x1008, vl=3, vlmul=1
         )
-        await _strided_case(dut, store=store, eew_log2=0, base=0x400FFF, stride=0, vl=5)
+        # A nonzero rs2 holding zero mandates one access per active
+        # element. FROST emits the same descriptors even with rs2=x0.
+        for rs2_zero in (False, True):
+            for mask, start in ((None, 0), (0b10111, 1)):
+                await _strided_case(
+                    dut,
+                    store=store,
+                    eew_log2=0,
+                    base=0x400FFF,
+                    stride=0,
+                    rs2_zero=rs2_zero,
+                    vl=5,
+                    mask=mask,
+                    vstart=start,
+                )
         await _strided_case(
             dut,
             store=store,
@@ -852,6 +921,52 @@ async def test_fault_only_first_runs(dut: Any) -> None:
     await _strided_case(
         dut, store=0, eew_log2=1, base=0x401FF4, vl=5, nf=2, fault_vpn=0x402, ff=True
     )
+
+
+@cocotb.test()
+async def test_cached_element_errors(dut: Any) -> None:
+    """Late errors use the failing field's VA and the absolute restart index."""
+    for store in (0, 1):
+        # Field 1 of segment 1 starts at base + 12, two bytes before a
+        # sector, line or page boundary. Fail each half in turn.
+        for base in (0x400012, 0x400032, 0x400FF2):
+            for upper in (False, True):
+                await _strided_case(
+                    dut,
+                    store=store,
+                    eew_log2=2,
+                    base=base,
+                    vl=3,
+                    indices=[0, 8, 16],
+                    ieew_log2=2,
+                    nf=2,
+                    bus_error_elem=1,
+                    bus_error_field=1,
+                    bus_error_upper=upper,
+                )
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=2,
+            base=0x400010,
+            stride=12,
+            vl=4,
+            mask=0b1101,
+            vstart=1,
+            bus_error_elem=2,
+        )
+    for bad in (0, 1):
+        await _strided_case(
+            dut,
+            store=0,
+            eew_log2=2,
+            base=0x400FFC,
+            vl=3,
+            nf=2,
+            ff=True,
+            bus_error_elem=bad,
+            bus_error_field=1,
+        )
 
 
 @cocotb.test()
@@ -1011,7 +1126,7 @@ async def test_run_interrupt_boundaries(dut: Any) -> None:
             irq_withdraw_cycles=20,
         )
     # Fault-only-first: stop after element 0 before reaching faulting element 2,
-    # and yield at HM_RUN_TRIM then withdraw to retire with vl trimmed.
+    # or withdraw an interrupt between elements so the load can trim at retirement.
     await _strided_case(
         dut,
         store=0,
@@ -1033,6 +1148,31 @@ async def test_run_interrupt_boundaries(dut: Any) -> None:
         irq_at_launch=2,
         irq_withdraw_cycles=20,
     )
+    # Element 2 straddles the failing page. Arm after the walk's fault
+    # response so the interrupt takes here, after successful writes to 0 and 1.
+    await _strided_case(
+        dut,
+        store=0,
+        eew_log2=2,
+        base=0x401FF6,
+        vl=4,
+        fault_vpn=0x402,
+        ff=True,
+        irq_at_launch=2,
+        irq_after_fault_response=True,
+    )
+    # The interrupted head never trimmed vl. Restart at the recorded vstart
+    # and retire with vl=2, without relaunching either completed element.
+    await _strided_case(
+        dut,
+        store=0,
+        eew_log2=2,
+        base=0x401FF6,
+        vl=4,
+        vstart=2,
+        fault_vpn=0x402,
+        ff=True,
+    )
 
 
 async def _uncached_case(
@@ -1044,6 +1184,7 @@ async def _uncached_case(
     eew_log2: int,
     store: int,
     stride: int = 0,
+    rs2_zero: bool = False,
     vstart: int = 0,
     vlmul: int = 0,
     vsew_log2: int | None = None,
@@ -1069,7 +1210,7 @@ async def _uncached_case(
     """
     vlen = len(dut.i_vrf_read_data)
     sew_code = eew_log2 if vsew_log2 is None else vsew_log2
-    regs = {10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
+    regs = {0: 0, 10: base & ((1 << 64) - 1), 11: stride & ((1 << 64) - 1)}
     vregs: dict[int, int] = {0: ((1 << vlen) - 1) if mask is None else mask}
     if indices is not None:
         image = b"".join(v.to_bytes(1 << ieew_log2, "little") for v in indices)
@@ -1114,6 +1255,7 @@ async def _uncached_case(
         grant=0,
         vmu_done=0,
         vmu_fatal=0,
+        vmu_run_error=0,
         unc_port_ready=1,
         unc_resp_valid=0,
         unc_resp_data=0,
@@ -1126,6 +1268,8 @@ async def _uncached_case(
     unc_beats: list[dict[str, int]] = []
     cached_descs: list[dict[str, int]] = []
     vrf_writes: list[dict[str, int]] = []
+    events: list[str] = []
+    grant_stalls = 0
     vrf_pending = 0
     shield_prev = False
     bus_hold_prev = False
@@ -1171,9 +1315,8 @@ async def _uncached_case(
             and irq_boundary_seen is not None
             and cycle == irq_boundary_seen + 2
         )
-        port_rdy = int(
-            bus_hold_prev and unc_resp_at is None and (cycle % port_ready_mod == 0)
-        )
+        can_grant = bus_hold_prev and unc_resp_at is None
+        port_rdy = int(can_grant and cycle % port_ready_mod == 0)
         put(
             dut,
             walk_resp_valid=0,
@@ -1220,6 +1363,7 @@ async def _uncached_case(
             walk_resp_at = None
         if vmu_done_at == cycle:
             put(dut, vmu_done=1)
+            events.append("cached_done")
             vmu_done_at = None
         if unc_resp_at is not None and cycle == unc_resp_at[0]:
             put(
@@ -1246,11 +1390,16 @@ async def _uncached_case(
             dirty += 1
         shield = bool(int(dut.o_vmem_head_shield.value))
         bus_hold = bool(int(dut.o_unc_bus_hold.value))
+        if bus_hold and can_grant and not port_rdy and not port_rdy_prev:
+            grant_stalls += 1
 
         if int(dut.o_desc_valid.value):
             assert shield, "cached desc without shield"
             assert not bus_hold, "uncached bus hold asserted during cached desc"
             assert cycle >= 20, "cached desc before SQ drain"
+            assert int(dut.o_desc_is_store.value) == store
+            assert int(dut.o_desc_eew_log2.value) == eew_log2
+            events.append("desc")
             cached_descs.append(
                 {
                     "first": int(dut.o_desc_first_elem.value),
@@ -1258,6 +1407,9 @@ async def _uncached_case(
                     "ppn0": int(dut.o_desc_ppn0.value),
                     "off": int(dut.o_desc_page_offset.value),
                     "vd": int(dut.o_desc_vd_vs3.value),
+                    "sector": int(dut.o_desc_run_sector.value),
+                    "stride2": int(dut.o_desc_stride2.value),
+                    "mask": int(dut.o_desc_active_mask.value),
                 }
             )
             vmu_done_at = cycle + 3
@@ -1269,6 +1421,7 @@ async def _uncached_case(
             assert cycle >= 20, "uncached beat bypassed SQ drain"
             assert unc_resp_at is None, "overlapping uncached beat"
             assert not int(dut.o_desc_valid.value), "uncached beat overlapped VMU desc"
+            events.append("unc")
             beat_idx = len(unc_beats)
             addr = int(dut.o_unc_req_addr.value)
             write = int(dut.o_unc_req_write.value)
@@ -1291,6 +1444,7 @@ async def _uncached_case(
 
         if int(dut.o_vrf_write_en.value):
             assert not store, "VRF write on store"
+            events.append("write")
             vrf_writes.append(
                 {
                     "addr": int(dut.o_vrf_write_addr.value),
@@ -1299,12 +1453,17 @@ async def _uncached_case(
                 }
             )
 
+        if int(dut.o_cdb_done.value):
+            events.append("complete")
+        if int(dut.o_retire_vload.value):
+            events.append("retire")
         pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
         if pkt["valid"]:
             assert int(dut.o_vmem_head_fault.value) == int(pkt["exception"]), (
                 "o_vmem_head_fault mismatch on completion"
             )
         if pkt["valid"] and completion is None:
+            events.append("publish")
             completion = cycle
             if pkt["exception"]:
                 vs_en = int(dut.o_vmem_fault_vstart_valid.value)
@@ -1359,6 +1518,8 @@ async def _uncached_case(
         "unc_beats": unc_beats,
         "cached_descs": cached_descs,
         "vrf_writes": vrf_writes,
+        "events": events,
+        "grant_stalls": grant_stalls,
         "exc": exc_info,
         "freed": freed,
         "dirty": dirty,
@@ -1634,6 +1795,59 @@ async def test_sector_candidates_stay_exact_on_uncached(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_checked_stride_to_svpbmt_io(dut: Any) -> None:
+    """Finish a masked stride-eight sector before exact accesses to the IO page."""
+    mask = 0b1010_1011  # Cached 0, 1, 3 then IO 5, 7.
+    res = await _uncached_case(
+        dut,
+        insn=(2 << 26) | (11 << 20) | (10 << 15) | (6 << 12) | (8 << 7) | 0x07,
+        base=0x400FE0,
+        stride=8,
+        vl=8,
+        vlmul=1,  # e32,m2 holds eight words even at VLEN 128.
+        eew_log2=2,
+        store=0,
+        mask=mask,
+        translate=1,
+        page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0xC0010, "pbmt": 2}},
+        port_ready_mod=11,
+        read_fn=lambda addr, _: addr,
+    )
+    assert res["exc"] is None and res["freed"] and res["grant_stalls"] > 0
+    assert res["events"] == [
+        "desc",
+        "cached_done",
+        "unc",
+        "write",
+        "unc",
+        "write",
+        "publish",
+        "complete",
+        "retire",
+    ]
+    assert res["cached_descs"] == [
+        dict(
+            first=0,
+            last=3,
+            ppn0=0x83000,
+            off=0xFE0,
+            vd=8,
+            sector=1,
+            stride2=1,
+            mask=mask,
+        )
+    ]
+    assert [(b["addr"], b["size"]) for b in res["unc_beats"]] == [
+        (0xC0010008, 2),
+        (0xC0010018, 2),
+    ]
+    for i, wr in zip((5, 7), res["vrf_writes"], strict=True):
+        reg, byte = divmod(i * 4, len(dut.i_vrf_read_data) // 8)
+        assert wr["addr"] == 8 + reg and wr["be"] == 0xF << byte
+        assert (wr["data"] >> (8 * byte)) & 0xFFFFFFFF == 0xC0010000 + (i - 4) * 8
+
+
+@cocotb.test()
 async def test_uncached_faults_svpbmt_and_irq(dut: Any) -> None:
     """Alignment, PMA, Svpbmt, bus-error, FoF trim, and mid-run IRQ on uncached ops."""
     vle32 = (1 << 25) | (10 << 15) | (6 << 12) | (8 << 7) | 0x07
@@ -1881,8 +2095,8 @@ async def test_reuse_walk_patterns(dut: Any) -> None:
                     ieew_log2=ieew_log2,
                 )
         # Page 0 of element 2 evicts the entry its page 1 needs; page 1 uses
-        # the copy it looked up as page 0 resolved. Then a hot page with
-        # others around it, which the least recently used choice keeps.
+        # the copy it looked up as page 0 resolved. The next case interleaves
+        # repeated hits on a hot page with walks on surrounding pages.
         await _strided_case(
             dut,
             store=store,

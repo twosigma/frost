@@ -26,7 +26,8 @@ module soc_axi_slave #(
     parameter int unsigned USER_BITS = 1,
     parameter longint unsigned DDR_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned DDR_BYTES = riscv_pkg::DdrCapacityBytes,
-    parameter bit LOCAL_USER_ENABLE = 1'b0
+    parameter bit LOCAL_USER_ENABLE = 1'b0,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits
 ) (
     input  logic                                 i_clk,
     input  logic                                 i_axi_rst,
@@ -39,6 +40,7 @@ module soc_axi_slave #(
     output logic [                         63:0] o_local_wdata,
     output logic [                          7:0] o_local_wstrb,
     output logic                                 o_local_error,
+    output logic                                 o_local_fast_bram,
     input  logic                                 i_local_resp_valid,
     output logic                                 o_local_resp_ready,
     input  logic [             DATA_BYTES*8-1:0] i_local_resp_rdata,
@@ -119,8 +121,9 @@ module soc_axi_slave #(
     output logic [                USER_BITS-1:0] o_local_user
 );
   localparam int unsigned OffsetBits = $clog2(DATA_BYTES);
-  // As with the channel skids, wait for the first active edge after a
-  // fabric reset before accepting traffic. Peers cancel on the reset edge.
+  // CPU and local peers cancel on the shared reset edge and resume after
+  // the first active edge. The external DDR receiver has a separate reset.
+  // Mask its VALID and READY pins immediately, even if i_clk has stopped.
   logic active_q;
   always_ff @(posedge i_clk) begin
     if (i_axi_rst) active_q <= 1'b0;
@@ -146,7 +149,7 @@ module soc_axi_slave #(
       .o_payload({w_data, w_strb, w_last})
   );
 
-  // Decode the head offer. Keep the local address slot behind this skid so
+  // Decode the head offer. Keep the local read queue behind this skid so
   // a DDR read can still pass a waiting local read. Unused attributes are
   // ignored on both destinations, and the board issues single-beat INCR.
   logic ar_valid, ar_ready, ar_lock;
@@ -171,10 +174,16 @@ module soc_axi_slave #(
   logic [ID_BITS-1:0] aw_id_q;
   logic [ADDR_WIDTH-1:0] aw_addr_q;
   logic [2:0] aw_size_q, aw_prot_q;
-  logic ar_valid_q, ar_bad_q;
-  logic [ID_BITS-1:0] ar_id_q;
-  logic [ADDR_WIDTH-1:0] ar_addr_q;
-  logic [2:0] ar_size_q, ar_prot_q;
+  // While a DDR alias owns the local port, both fetch IDs can request BRAM.
+  // Queue both in order so neither can hold AR ahead of the alias's DDR fill.
+  typedef struct packed {
+    logic [ID_BITS-1:0] id;
+    logic [ADDR_WIDTH-1:0] addr;
+    logic [2:0] size, prot;
+    logic bad;
+  } local_ar_t;
+  local_ar_t ar_in, ar_head_q, ar_tail_q, local_ar;
+  logic ar_valid_q, ar_tail_valid_q;
   logic ar_ddr, ar_ddr_ok, aw_ddr, aw_ddr_ok;
   wire normal_instruction_line = ar_prot[2] && ar_size == 5 && ar_addr[4:0] == 0;
   assign ar_ddr = ar_addr >= ADDR_WIDTH'(DDR_BASE) && 64'(ar_addr) < DDR_BASE + DDR_BYTES;
@@ -203,16 +212,16 @@ module soc_axi_slave #(
   wire fresh_local_ar = ar_valid && !ar_valid_q && !ar_ddr_ok;
   wire fresh_local_aw = i_axi_awvalid && o_axi_awready && !aw_ddr_ok;
   wire local_aw_valid = (aw_valid_q && !aw_ddr_q) || fresh_local_aw;
-  wire [ID_BITS-1:0] local_ar_id = ar_valid_q ? ar_id_q : ar_id;
+  assign ar_in.id   = ar_id;
+  assign ar_in.addr = ar_addr;
+  assign ar_in.size = ar_size;
+  assign ar_in.prot = ar_prot;
+  assign ar_in.bad  = ar_ddr || ar_len != 0 || ar_lock || (ar_size > 3 && !normal_instruction_line);
+  assign local_ar   = ar_valid_q ? ar_head_q : ar_in;
   wire [ID_BITS-1:0] local_aw_id = aw_valid_q ? aw_id_q : i_axi_awid;
-  wire [ADDR_WIDTH-1:0] local_ar_addr = ar_valid_q ? ar_addr_q : ar_addr;
   wire [ADDR_WIDTH-1:0] local_aw_addr = aw_valid_q ? aw_addr_q : i_axi_awaddr;
-  wire [2:0] local_ar_size = ar_valid_q ? ar_size_q : ar_size;
   wire [2:0] local_aw_size = aw_valid_q ? aw_size_q : i_axi_awsize;
-  wire [2:0] local_ar_prot = ar_valid_q ? ar_prot_q : ar_prot;
   wire [2:0] local_aw_prot = aw_valid_q ? aw_prot_q : i_axi_awprot;
-  wire local_ar_bad = ar_valid_q ? ar_bad_q : ar_ddr || ar_len != 0 ||
-      ar_lock || (ar_size > 3 && !normal_instruction_line);
   wire local_aw_bad = aw_valid_q ? aw_bad_q : (aw_ddr && !aw_ddr_ok) ||
       i_axi_awlen != 0 || (!aw_ddr && i_axi_awsize > 3) || i_axi_awlock;
   assign can_read = (ar_valid_q || fresh_local_ar) && !local_r_valid_q;
@@ -223,12 +232,19 @@ module soc_axi_slave #(
       can_read && (!can_write || !prefer_write_q);
   assign o_local_valid = !local_busy_q && (can_read || can_write);
   assign o_local_write = !choose_read;
-  assign o_local_addr = choose_read ? local_ar_addr : local_aw_addr;
-  assign o_local_size = choose_read ? local_ar_size : local_aw_size;
-  assign o_local_prot = choose_read ? local_ar_prot : local_aw_prot;
+  assign o_local_addr = choose_read ? local_ar.addr : local_aw_addr;
+  assign o_local_size = choose_read ? local_ar.size : local_aw_size;
+  assign o_local_prot = choose_read ? local_ar.prot : local_aw_prot;
   assign o_local_wdata = 64'(w_data >> {local_aw_addr[OffsetBits-1:3], 6'b0});
   assign o_local_wstrb = 8'(w_strb >> {local_aw_addr[OffsetBits-1:3], 3'b0});
-  assign o_local_error = choose_read ? local_ar_bad : local_aw_bad || !w_last;
+  assign o_local_error = choose_read ? local_ar.bad : local_aw_bad || !w_last;
+  // Classify both local candidates before arbitration. The winner selects
+  // one bit for the data BRAM and debug mirror on the acceptance edge.
+  wire read_bram = !local_ar.bad && !local_ar.prot[2] && local_ar.size <= 3 &&
+      64'(local_ar.addr) < 64'(MEM_SIZE_BYTES);
+  wire write_bram = !local_aw_bad && w_last && !local_aw_prot[2] && local_aw_size <= 3 &&
+      64'(local_aw_addr) < 64'(MEM_SIZE_BYTES);
+  assign o_local_fast_bram = choose_read ? read_bram : write_bram;
   assign local_fire = o_local_valid && i_local_ready;
   assign o_local_resp_ready = local_busy_q && (local_write_q ? !local_b_valid_q : !local_r_valid_q);
   assign local_resp_fire = i_local_resp_valid && o_local_resp_ready;
@@ -236,19 +252,20 @@ module soc_axi_slave #(
   assign o_axi_awready = active_q && !aw_valid_q;
   assign w_ready = (aw_valid_q && aw_ddr_q) ? !w_sent_q && i_ddr_axi_wready :
       local_fire && !choose_read;
-  assign o_ddr_axi_awvalid = aw_valid_q && aw_ddr_q && !aw_sent_q;
+  assign o_ddr_axi_awvalid = aw_valid_q && aw_ddr_q && !aw_sent_q && !i_axi_rst;
   assign o_ddr_axi_awid = aw_id_q[4:0];
   assign o_ddr_axi_awaddr = riscv_pkg::DdrAxiAddrBits'(aw_addr_q - ADDR_WIDTH'(DDR_BASE));
   assign o_ddr_axi_awlen = 0;
   assign o_ddr_axi_awsize = aw_size_q;
   assign o_ddr_axi_awburst = 2'b01;
-  assign o_ddr_axi_wvalid = aw_valid_q && aw_ddr_q && !w_sent_q && w_valid;
+  assign o_ddr_axi_wvalid = aw_valid_q && aw_ddr_q && !w_sent_q && w_valid && !i_axi_rst;
   assign o_ddr_axi_wdata = w_data;
   assign o_ddr_axi_wstrb = w_strb;
   assign o_ddr_axi_wlast = w_last;
 
-  assign ar_ready = ar_ddr_ok ? i_ddr_axi_arready : !ar_valid_q;
-  assign o_ddr_axi_arvalid = ar_valid && ar_ddr_ok;
+  assign ar_ready = ar_ddr_ok ? i_ddr_axi_arready : !ar_tail_valid_q;
+  wire local_ar_push = ar_valid && ar_ready && !ar_ddr_ok;
+  assign o_ddr_axi_arvalid = ar_valid && ar_ddr_ok && !i_axi_rst;
   assign o_ddr_axi_arid = ar_id[4:0];
   assign o_ddr_axi_araddr = riscv_pkg::DdrAxiAddrBits'(ar_addr - ADDR_WIDTH'(DDR_BASE));
   assign o_ddr_axi_arlen = 0;
@@ -275,14 +292,14 @@ module soc_axi_slave #(
       r_local ? (local_r_valid_q ? local_r_status_q : i_local_resp_status) : i_ddr_axi_rresp;
   assign o_axi_rlast = r_local ? 1'b1 : i_ddr_axi_rlast;
   assign o_axi_ruser = '0;
-  assign o_ddr_axi_rready = active_q && !r_local && i_axi_rready;
+  assign o_ddr_axi_rready = !i_axi_rst && active_q && !r_local && i_axi_rready;
   assign o_axi_bvalid = active_q && (b_local ? local_b_available : i_ddr_axi_bvalid);
   assign o_axi_bid =
       b_local ? (local_b_valid_q ? local_b_id_q : local_id_q) : ID_BITS'(i_ddr_axi_bid);
   assign o_axi_bresp =
       b_local ? (local_b_valid_q ? local_b_status_q : i_local_resp_status) : i_ddr_axi_bresp;
   assign o_axi_buser = '0;
-  assign o_ddr_axi_bready = active_q && !b_local && i_axi_bready;
+  assign o_ddr_axi_bready = !i_axi_rst && active_q && !b_local && i_axi_bready;
 
   always_ff @(posedge i_clk) begin
     if (i_axi_rst) begin
@@ -290,6 +307,7 @@ module soc_axi_slave #(
       aw_sent_q <= 1'b0;
       w_sent_q <= 1'b0;
       ar_valid_q <= 1'b0;
+      ar_tail_valid_q <= 1'b0;
       local_busy_q <= 1'b0;
       local_r_valid_q <= 1'b0;
       local_b_valid_q <= 1'b0;
@@ -323,22 +341,28 @@ module soc_axi_slave #(
       if (aw_valid_q && aw_ddr_q && (aw_sent_q || i_ddr_axi_awready) &&
           (w_sent_q || (w_valid && i_ddr_axi_wready)))
         aw_valid_q <= 1'b0;
-      if (fresh_local_ar) begin
-        ar_valid_q <= 1'b1;
-        ar_id_q <= ar_id;
-        ar_addr_q <= ar_addr;
-        ar_size_q <= ar_size;
-        ar_prot_q <= ar_prot;
-        ar_bad_q <= ar_ddr || ar_len != 0 || ar_lock || (ar_size > 3 && !normal_instruction_line);
+      if (local_fire && choose_read) begin
+        // Promote the tail or replace a departing head. A direct transfer
+        // from an empty queue consumes the incoming address on this edge.
+        ar_head_q <= ar_tail_valid_q ? ar_tail_q : ar_in;
+        ar_valid_q <= ar_tail_valid_q || (ar_valid_q && local_ar_push);
+        ar_tail_valid_q <= 1'b0;
+      end else if (local_ar_push) begin
+        if (ar_valid_q) begin
+          ar_tail_q <= ar_in;
+          ar_tail_valid_q <= 1'b1;
+        end else begin
+          ar_head_q  <= ar_in;
+          ar_valid_q <= 1'b1;
+        end
       end
       if (local_fire) begin
         local_busy_q <= 1'b1;
         local_write_q <= !choose_read;
-        local_id_q <= choose_read ? local_ar_id : local_aw_id;
+        local_id_q <= choose_read ? local_ar.id : local_aw_id;
         local_dword_q <= o_local_addr[OffsetBits-1:3];
         prefer_write_q <= choose_read;
-        if (choose_read) ar_valid_q <= 1'b0;
-        else aw_valid_q <= 1'b0;
+        if (!choose_read) aw_valid_q <= 1'b0;
       end
       if (local_resp_fire) begin
         local_busy_q <= 1'b0;

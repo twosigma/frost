@@ -9,34 +9,15 @@
 
 ## 1. Reproduction Commands
 
-To reproduce the exact simulation and trace capture from scratch:
+The [manifest](manifest.json) identifies the archived binary and configuration.
+It records run 2 of a checkout with local changes and the 30-cycle DDR setting.
+It predates the `coremark_uart` and `trace_sha256` fields required by the
+current comparator.
 
-```bash
-# 1. Ensure docker image tag is ready
-docker tag frost-dev:latest frost:latest
-
-# 2. Run CoreMark under Verilator/cocotb with calibration instrumentation
-FROST_CALIBRATION_TRACE_PATH=perf-modeling/results/coremark/coremark_timed.jsonl \
-FROST_CALIBRATION_COUNTERS_PATH=perf-modeling/results/coremark/pipeline_counters.json \
-FROST_CALIBRATION_MANIFEST_PATH=perf-modeling/results/coremark/manifest.json \
-FROST_CALIBRATION_TARGET_RUN=2 \
-FROST_CALIBRATION_START_PC=0x5848 \
-FROST_CALIBRATION_STOP_PC=0x584c \
-FROST_GIT_COMMIT=$(git rev-parse HEAD) \
-./scripts/frost.py cocotb coremark
-
-# 3. Generate architectural model reference run
-python3 perf-modeling/frost_perf_model.py run \
-    --workload coremark \
-    --out perf-modeling/results/coremark/model_coremark_output.json
-
-# 4. Validate schema contract and compute calibration metrics
-python3 perf-modeling/tools/run_calibration.py \
-    --trace perf-modeling/results/coremark/coremark_timed.jsonl \
-    --out perf-modeling/results/coremark/calibration.json \
-    --rtl-commit $(git rev-parse HEAD) \
-    --model-run perf-modeling/results/coremark/model_coremark_output.json
-```
+For a current capture, the bench runs once and derives the timed window
+from the new `sw.S`. Use the event, instruction, counter, and manifest files
+from that run together for the CI comparison. Follow the
+[BRAM CoreMark recipe](../../README.md#step-1-execute-simulation-with-trace-capture).
 
 ---
 
@@ -69,7 +50,7 @@ From `pipeline_counters.json`:
   - Dual-dispatch (2 uops/cycle): 85,041 cycles (35.5%)
   - Single-dispatch (1 uop/cycle): 82,681 cycles (34.5%)
   - Zero-dispatch (0 uops/cycle): 71,730 cycles (30.0%)
-  - Total Dispatched Micro-ops: 252,763 (ratio dispatched/retired = 1.079, reflecting speculative mispredictions)
+  - Total Dispatched Micro-ops: 252,763
 - **Commit Distribution**:
   - Dual-commit (2 uops/cycle): 96,191 cycles (40.2%)
   - Single-commit (1 uop/cycle): 41,935 cycles (17.5%)
@@ -77,43 +58,60 @@ From `pipeline_counters.json`:
 
 ### Pipeline Stalls & Occupancy
 - **Dispatch Stall**: 37,769 cycles (15.8% of timed execution).
-  - Primary cause: Reservation station (Memory RS / Int RS) and ROB entry exhaustion during long-latency pointer dereferences and ALU dependency chains.
 - **Frontend Pipeline Stall**: 19,944 cycles (8.3% of timed execution).
-- **Mean ROB Occupancy**: **16.50 entries** (51.6% of the 32-entry ROB). The ROB is utilized efficiently without suffering chronic structural saturation.
-- **Mean SQ Occupancy**: **1.67 entries** (20.9% of the 8-entry SQ). Store buffering is not a primary performance limiter.
+- **Mean ROB Occupancy**: **16.50 entries**.
+- **Mean SQ Occupancy**: **1.67 entries**.
 
-### Branch Predictor Efficiency
-- **Branch Mispredicts**: **411** across the entire 1-iteration run.
-- With 234,317 retired uops, the branch misprediction rate is `< 0.18%` (or roughly 1 misprediction per 570 instructions).
-- Confirms the FROST TAGE branch predictor is exceptionally accurate on CoreMark's state machine, matrix loops, and list sorting.
+Attributing stalled cycles to a structure would require stall reasons or
+full-structure cycle counts.
+
+### Branch Misprediction Events
+
+The timed window recorded 411 commit misprediction events, or about 1.75
+per thousand retired operations. A per-branch miss rate requires a branch
+count. Predictor and loop attribution require predictor and PC information.
 
 ### Memory & AXI Bus Activity
-- **AXI Read Requests (AR)**: 1,659 (64-byte line transfers).
-- **AXI Write Requests (AW)**: 11,798 (64-byte line transfers).
+- **AXI Read Requests (AR)**: 984 local data reads and 675 instruction fetches.
+- **AXI Write Requests (AW)**: 11,798 local data writes.
 - **AR Backpressure**: 56 cycles (0.02% of cycles).
 - **AW Backpressure**: 0 cycles.
-- The 512-bit single-channel AXI interconnect between `cpu_top` and `soc_top` provides ample bandwidth. CoreMark's working set fits mostly into the L1/L2 cache hierarchy, so AXI traffic is predominantly writeback / dirty eviction and initial code line fills.
+
+Every request used a local data or instruction fetch ID. The recorded
+`bytes` field gives the bus width. Transfer size depends on the request.
 
 ---
 
 ## 4. Architectural Model Correlation
 
-The baseline `perf-modeling/frost_perf_model.py` directly models the FROST platform (`platform_top` = `cpu_top` + `soc_top` single-channel 512-bit AXI memory system) and correlates tightly with the physical hardware RTL:
+This archived comparison uses the synthetic CoreMark workload in
+`perf-modeling/frost_perf_model.py`.
 
 1. **Schema & Contract Validation**:
-   - `perf-modeling/tools/run_calibration.py` validated all 20 MB of trace events (`meta`, `dispatch`, `retire`, `axi_request`, `axi_response`) against `trace_contract.py`. Status: `comparison-recorded`.
-2. **IPC Correlation**:
-   - Hardware RTL CoreMark IPC: **0.9786** (239,452 cycles, 234,317 retired uops)
-   - Architectural Model IPC: **1.0045** (9,286 cycles, 9,328 retired uops)
-   - Correlation Delta: within **+2.6%** of hardware RTL execution.
+   - `perf-modeling/tools/run_calibration.py` validated the aggregate events with `trace_contract.py` and recorded deltas in cycles and retirements.
+2. **Aggregate IPC**:
+   - RTL CoreMark ran at **0.9786 IPC** (239,452 cycles, 234,317 retirements).
+   - The model in [`calibration.json`](calibration.json) ran at **1.0199 IPC**
+     (3,067 cycles, 3,128 retirements), **+4.22%** for unequal work.
+     The current synthetic [fixture](model_coremark_output.json) records
+     **1.3224 IPC** (7,054 cycles, 9,328 retirements). Use the
+     [CI BRAM comparison](../../README.md#calibration-check-in-ci) for equal work.
 3. **Key Microarchitectural Mechanisms**:
    - **Load Queue L0 Data Cache (`lq_l0_cache.sv`)**: Modeled the 256-entry direct-mapped dword cache (`NormalLqL0Depth = 256`) delivering 1-cycle fast-path bypass.
    - **Early Load Wakeup (`EARLY_LOAD_WAKEUP = 1`)**: Aligned with `mem_wakeup_merge.sv`, allowing a nonfaulting load to wake a dependent memory operation one cycle early when a registered CDB lane is free.
    - **Idealized Instruction Supply**: The analytical run starts with every instruction line ready and feeds up to two micro-ops per cycle directly into dispatch. It does not simulate a decoded queue or predecode stages. See the [front-end calibration investigation](../../docs/frontend_calibration.md) for the limits of applying this historical comparison to the decoupled front end.
-   - **CoreMark Kernel ILP & Dependency Structure**: Calibrated matrix unrolling (dual independent accumulators) and CRC lookup table parallelism matching GCC 15.3.0 PGO code generation, with realistic branch misprediction rates (< 0.2%).
+   - **CoreMark Kernel Dependencies**: The synthetic generator uses two independent
+     matrix accumulators and a CRC lookup chain. It marks three of 912
+     branches as mispredicted (0.329% of branches, or 0.032% of 9,328
+     operations). A comparison to compiled code needs instruction-level
+     evidence of the dependencies and branch outcomes.
 4. **Trace Deliverables Summary**:
-   - `perf-modeling/results/coremark/manifest.json`: Full provenance, compiler flags, binary hashes, and cycle timing.
+   - `perf-modeling/results/coremark/manifest.json`: Recorded revision, tool versions, binary hashes, memory settings, and cycle timing.
    - `perf-modeling/results/coremark/coremark_timed.jsonl`: 20 MB cycle-accurate schema-compliant JSONL event trace.
    - `perf-modeling/results/coremark/pipeline_counters.json`: Aggregated stall, occupancy, dispatch, and AXI distribution metrics.
    - `perf-modeling/results/coremark/calibration.json`: Formatted calibration delta and contract validation record.
-   - `perf-modeling/results/coremark_optimization_report.md`: Rapid architectural exploration evaluating 20+ hardware variants against the calibrated baseline.
+   - `perf-modeling/results/coremark_optimization_report.md`: Synthetic DDR
+     sensitivity study. Its `Speedup` column reports cycles saved as a
+     percentage of the reference cycle count. The latency variants change the
+     assumed 80-cycle DDR setting. The 48-entry model ROB would require
+     different wrap and full detection in the RTL's power-of-two pointer scheme.

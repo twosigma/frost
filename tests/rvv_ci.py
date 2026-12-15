@@ -15,6 +15,7 @@
 """Select, run and report the generated vector shards in CI."""
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
@@ -60,11 +62,78 @@ COMPLETE_PLANS = {
 }
 PROGRAMS_PER_WIDTH = 3017
 FORMS_PER_WIDTH = 665
+EXTRA_FP_PER_WIDTH = 1146
+CRYPTO_MNEMONICS = (
+    "vaesem",
+    "vghsh",
+    "vgmul",
+    "vsha2ms",
+    "vsha2ch",
+    "vsha2cl",
+    "vclmul",
+    "vror",
+)
 SLICE_SECONDS = 90 * 60
+RESULT_FILES = {
+    "results.jsonl",
+    "selected.txt",
+    "summary.md",
+    "shard.log",
+    "simulator.json",
+}
+
+
+def result_manifest(output: Path, vlen: int, mode: str, part: str) -> dict:
+    """Bind a successful shard's five files to its matrix selection."""
+    files = {}
+    for name in sorted(RESULT_FILES):
+        path = output / name
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise ValueError(f"missing or empty result file: {path}")
+        with path.open("rb") as stream:
+            files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"vlen": vlen, "mode": mode, "part": part, "files": files}
+
+
+def write_result_manifest(output: Path, vlen: int, mode: str, part: str) -> None:
+    """Record the result digests before the separate packaging step."""
+    manifest = result_manifest(output, vlen, mode, part)
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def verify_results(output: Path, vlen: int, mode: str, part: str) -> None:
+    """Reject missing, changed, extra or misrouted evidence."""
+    expected = result_manifest(output, vlen, mode, part)
+    manifest = output / "manifest.json"
+    if manifest.is_symlink() or json.loads(manifest.read_text()) != expected:
+        raise ValueError(f"{output}: result manifest differs")
+    if {path.name for path in output.iterdir()} != RESULT_FILES | {"manifest.json"}:
+        raise ValueError(f"{output}: unexpected result files")
+
+
+def package(
+    output: Path, archive: Path, vlen: int, mode: str, part: str, outcome: str
+) -> str:
+    """Freeze the verified results or the available diagnostics of a failed run."""
+    if outcome == "success":
+        verify_results(output, vlen, mode, part)
+    paths = sorted(path for path in output.rglob("*") if path.is_file())
+    if not paths or any(path.is_symlink() for path in paths):
+        raise ValueError(f"{output}: expected regular result files")
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as bundle:
+        for path in paths:
+            bundle.write(path, path.relative_to(output))
+    with archive.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def matrix(
-    campaign: str, run_number: int, requested: str, slices_per_run: int = 1
+    campaign: str,
+    run_number: int,
+    requested: str,
+    slices_per_run: int = 1,
+    *,
+    crypto: bool = False,
 ) -> list[dict]:
     """Return one row per runner that will simulate programs."""
     if not 1 <= slices_per_run <= SLICES:
@@ -94,15 +163,25 @@ def matrix(
     else:
         start = run_number * slices_per_run
         parts = [str((start + offset) % SLICES) for offset in range(slices_per_run)]
-    return [
+    rows = [
         {"vlen": width, "mode": "slice", "part": part}
         for width in reversed(list(COMPLETE_PLANS))
         for part in parts
     ]
+    if crypto:
+        rows.extend(
+            {"vlen": width, "mode": "crypto", "part": "all"}
+            for width in reversed(list(COMPLETE_PLANS))
+        )
+    return rows
 
 
 def shard_options(mode: str, part: str, *, root: Path = Path(".")) -> list[str]:
     """Keep slice numbering stable and balance the full selections by profile."""
+    if mode == "crypto":
+        if part != "all":
+            raise ValueError("the crypto selection runs as a single shard per width")
+        return ["--one-per-form", "--pattern", rf"^({'|'.join(CRYPTO_MNEMONICS)})\.vv$"]
     if mode == "slice":
         if part not in {str(k) for k in range(SLICES)}:
             raise ValueError("slice must be an integer from 0 to 19")
@@ -116,6 +195,86 @@ def shard_options(mode: str, part: str, *, root: Path = Path(".")) -> list[str]:
             part,
         ]
     return ["--shard-profile", str(root / COMPLETE_PROFILE), "--shard", part]
+
+
+def profile_names(profile: Path, vlen: int) -> set[str]:
+    """Read the pinned identities independently of the submitted artifacts."""
+    with (ROOT / profile).open() as stream:
+        names = [
+            row["name"] for row in csv.DictReader(stream) if int(row["vlen"]) == vlen
+        ]
+    if not names or len(set(names)) != len(names):
+        raise ValueError(f"empty or duplicate inventory in {profile} for VLEN {vlen}")
+    return set(names)
+
+
+def check_crypto_bodies(stage2: Path, names: list[str], vlen: int) -> dict[str, int]:
+    """Require unmasked, nonempty bodies followed by merged Spike checks."""
+    forms = {f"{op}_vv" for op in CRYPTO_MNEMONICS}
+    expected = {
+        n for n in profile_names(FORM_PROFILE, vlen) if n.rsplit("-", 1)[0] in forms
+    }
+    if len(names) != len(forms) or set(names) != expected:
+        raise ValueError(f"crypto selection differs from pinned forms at VLEN {vlen}")
+    counts = {}
+    for name in names:
+        mnemonic = re.escape(name.rsplit("-", 1)[0].replace("_", "."))
+        body = re.compile(
+            rf"^li t0, [1-9]\d*\nvsetvli t1, t0, [^\n]+\n{mnemonic} [^\n]+$",
+            re.M,
+        )
+        code = (stage2 / f"{name}.S").read_text().split("RVTEST_CODE_END", 1)[0]
+        count = 0
+        for case in code.split("# -------------- TEST BEGIN")[1:]:
+            match = body.search(case)
+            if (
+                match
+                and "v0.t" not in match[0]
+                and re.search(
+                    r"(?m)^[ \t]*TEST_CASE\(\d+, t0, 0x[0-9a-fA-F]+, ld t0,",
+                    case[match.end() :],
+                )
+            ):
+                count += 1
+        if not count:
+            raise ValueError(f"{name} has no checked nonzero-VL body")
+        counts[name] = count
+    return counts
+
+
+def check_campaign(rows: list[dict], vlen: int) -> int:
+    """Check a size-validated union against its profile and count additional FP splits."""
+    from test_riscv_vector_tests import instruction_class
+
+    full = profile_names(COMPLETE_PROFILE, vlen)
+    push = profile_names(FORM_PROFILE, vlen)
+    if (
+        not push <= full
+        or len(push) != FORMS_PER_WIDTH
+        or len(full) != PROGRAMS_PER_WIDTH
+    ):
+        raise ValueError(f"invalid pinned selection for VLEN {vlen}")
+    # The caller enforces the requested campaign's size before this comparison.
+    complete = len(rows) == PROGRAMS_PER_WIDTH
+    profile, expected, kind = (
+        (COMPLETE_PROFILE, full, "complete")
+        if complete
+        else (FORM_PROFILE, push, "push")
+    )
+    observed = {row["name"] for row in rows}
+    if observed != expected or len(rows) != len(expected):
+        raise ValueError(f"results differ from pinned {kind} inventory for VLEN {vlen}")
+    digest = hashlib.sha256((ROOT / profile).read_bytes()).hexdigest()
+    if any(row["profile_sha256"] != digest for row in rows):
+        raise ValueError(f"wrong {kind} profile for VLEN {vlen}")
+    if not complete:
+        return 0
+    extra = sum(instruction_class(name) == "float" for name in observed - push)
+    if extra != EXTRA_FP_PER_WIDTH:
+        raise ValueError(
+            f"expected {EXTRA_FP_PER_WIDTH} additional FP splits, got {extra}"
+        )
+    return extra
 
 
 def reproduce(vlen: int, selection: list[str]) -> str:
@@ -242,6 +401,21 @@ def save_failure(work: Path, output: Path, name: str, row: dict) -> str:
     return "No verified pass." if row else "No result recorded."
 
 
+def rotation_names(vlen: int, part: str) -> list[str]:
+    """Compute the requested slice independently of the generated Makefrag."""
+    from test_riscv_vector_tests import select_shard
+
+    with (ROOT / CYCLE_PROFILE).open() as stream:
+        weights = {
+            row["name"]: int(row["source_weight"])
+            for row in csv.DictReader(stream)
+            if int(row["vlen"]) == vlen and row["form_weight"]
+        }
+    if len(weights) != FORMS_PER_WIDTH:
+        raise ValueError(f"Incomplete rotation inventory at VLEN {vlen}")
+    return select_shard(weights, int(part) + 1, SLICES)
+
+
 def run_shard(
     vlen: int, mode: str, part: str, output: Path, prebuilt: Path | None
 ) -> int:
@@ -250,7 +424,7 @@ def run_shard(
 
     selection = shard_options(mode, part)
     seconds = SLICE_SECONDS
-    if mode != "slice":
+    if mode not in ("slice", "crypto"):
         plan = (FORM_PLANS if mode == "forms" else COMPLETE_PLANS)[vlen]
         if part not in {f"{k}/{plan.shards}" for k in range(1, plan.shards + 1)}:
             raise ValueError(f"invalid {mode} shard for VLEN {vlen}: {part}")
@@ -260,8 +434,16 @@ def run_shard(
     results = output / "results.jsonl"
     manifest = output / "simulator.json"
     selected = output / "selected.txt"
-    for old in (results, manifest, selected, *(output / "failures").glob("*.log")):
+    for old in (
+        results,
+        manifest,
+        selected,
+        output / "manifest.json",
+        *(output / "failures").glob("*.log"),
+    ):
         old.unlink(missing_ok=True)
+    if (output / "failures").is_dir():
+        (output / "failures").rmdir()
     summary = output / "summary.md"
     summary.write_text(
         f"### Generated vectors at VLEN {vlen}, {mode} {part}\n\n"
@@ -274,6 +456,7 @@ def run_shard(
         (output / "shard.log").open("w") as transcript,
     ):
         work = Path(tmp)
+        executable = prebuilt or work / "model/frost-native"
         command = [
             sys.executable,
             "-u",
@@ -286,20 +469,19 @@ def run_shard(
         ]
         try:
             if prebuilt is None:
-                prebuilt = work / "model/frost-native"
-                build = [*command, "--sim-threads", "4", "--build-sim", str(prebuilt)]
+                build = [*command, "--sim-threads", "4", "--build-sim", str(executable)]
                 if run_until(build, deadline, transcript):
                     print(
                         "\nSimulator build failed. Zero programs ran. See `shard.log`.",
                         file=log,
                     )
                     return 1
-            shutil.copyfile(f"{prebuilt}.json", manifest)
+            shutil.copyfile(f"{executable}.json", manifest)
             status = run_until(
                 [
                     *command,
                     "--prebuilt-sim",
-                    str(prebuilt),
+                    str(executable),
                     *shard_options(mode, part, root=ROOT),
                     "--results-jsonl",
                     str(results),
@@ -332,9 +514,18 @@ def run_shard(
         except (OSError, ValueError) as exc:
             read_error = f"Could not read the results: {exc}"
         ran, failed, errors = check_rows(names, rows, vlen)
+        if mode == "slice" and sorted(names) != rotation_names(vlen, part):
+            errors.append(f"Executed selection differs from rotation slice {part}")
         if read_error:
             errors.append(read_error)
         expected = PROGRAMS_PER_WIDTH if mode == "complete" else FORMS_PER_WIDTH
+        if mode == "crypto":
+            expected = len(CRYPTO_MNEMONICS)
+            try:
+                counts = check_crypto_bodies(work / "stage2", names, vlen)
+                print(f"\nChecked nonzero-VL bodies: {counts}", file=log)
+            except (OSError, ValueError) as exc:
+                errors.append(str(exc))
         try:
             count = json.loads((work / "selection.json").read_text())["selection_count"]
             if type(count) is not int or count != expected:
@@ -358,11 +549,26 @@ def run_shard(
             temp = results.with_suffix(".tmp")
             temp.write_text("".join(json.dumps(row) + "\n" for row in rows))
             temp.replace(results)
-        return int(bool(status or errors or failed))
+        if status or errors or failed:
+            return 1
+        # The suite checked the native executable against its settings and
+        # sources. Require the same manifest and binary in the saved evidence.
+        with executable.open("rb") as binary:
+            digest = hashlib.file_digest(binary, "sha256").hexdigest()
+        saved = json.loads(manifest.read_text())
+        if (
+            manifest.read_bytes() != Path(f"{executable}.json").read_bytes()
+            or not isinstance(saved, dict)
+            or saved.get("sha256") != digest
+        ):
+            raise ValueError("simulator manifest or executable digest differs")
+        return 0
 
 
-def collect(artifacts: Path, output: Path, shard_status: str = "success") -> int:
-    """Verify all complete-campaign shards and keep the merged evidence."""
+def collect(
+    artifacts: Path, output: Path, shard_status: str = "success", *, forms: bool = False
+) -> int:
+    """Verify each width's full union and keep the merged evidence."""
     from rvv_simulator import VectorSimulator, file_sha256, native_source_identity
     from test_riscv_vector_tests import DEFAULT_DDR_BYTES, SUITE_DIR, merge_results
 
@@ -370,9 +576,12 @@ def collect(artifacts: Path, output: Path, shard_status: str = "success") -> int
     for name in ("evidence.json", "summary.md"):
         (output / name).unlink(missing_ok=True)
     widths: list[dict[str, Any]] = []
-    lines = ["### Complete generated vector campaign", ""]
+    title = "One program per form" if forms else "Complete generated vector campaign"
+    lines = [f"### {title}", ""]
     sources = native_source_identity(os.environ.copy())
-    for vlen, plan in COMPLETE_PLANS.items():
+    plans = FORM_PLANS if forms else COMPLETE_PLANS
+    expected = FORMS_PER_WIDTH if forms else PROGRAMS_PER_WIDTH
+    for vlen, plan in plans.items():
         merged = output / f"v{vlen}.jsonl"
         merged.unlink(missing_ok=True)
         item: dict[str, Any] = {"vlen": vlen, "passed": False}
@@ -389,6 +598,7 @@ def collect(artifacts: Path, output: Path, shard_status: str = "success") -> int
             ran = 0
             failed = []
             errors: list[str] = []
+            remaining = {f"{i}/{plan.shards}" for i in range(1, plan.shards + 1)}
             for shard in shards:
                 manifest = json.loads((shard / "simulator.json").read_text())
                 if (
@@ -400,6 +610,12 @@ def collect(artifacts: Path, output: Path, shard_status: str = "success") -> int
                 ):
                     raise ValueError(f"{shard.name}: native simulator identity differs")
                 binaries[shard.name] = manifest["sha256"]
+                evidence = json.loads((shard / "manifest.json").read_text())
+                part = evidence.get("part") if isinstance(evidence, dict) else None
+                if not isinstance(part, str) or part not in remaining:
+                    raise ValueError(f"{shard.name}: duplicate or unexpected shard")
+                remaining.remove(part)
+                verify_results(shard, vlen, "forms" if forms else "complete", part)
                 names = (shard / "selected.txt").read_text().splitlines()
                 runs, failures, issues = check_rows(
                     names, read_rows(shard / "results.jsonl"), vlen
@@ -419,12 +635,19 @@ def collect(artifacts: Path, output: Path, shard_status: str = "success") -> int
                 errors=errors,
                 results_sha256=hashlib.sha256(merged.read_bytes()).hexdigest(),
             )
-            if status or failed or errors or len(rows) != PROGRAMS_PER_WIDTH:
+            if status or failed or errors or len(rows) != expected:
                 raise ValueError(
                     f"{len(rows)} results, {ran} ran, {len(failed)} failed"
                 )
+            extra = check_campaign(rows, vlen)
+            item["additional_fp"] = extra
             item["passed"] = True
-            lines.append(f"- VLEN {vlen} passed all {ran} programs.")
+            detail = (
+                f" including {extra:,} FP splits outside the push selection"
+                if extra
+                else ""
+            )
+            lines.append(f"- VLEN {vlen} passed all {ran} programs{detail}.")
         except (OSError, KeyError, ValueError) as exc:
             item["error"] = str(exc)
             lines.append(f"- VLEN {vlen} failed verification: {exc}")
@@ -467,29 +690,66 @@ def main() -> int:
     plan.add_argument("--run-number", type=int, required=True)
     plan.add_argument("--slices-per-run", type=int, default=1)
     plan.add_argument("--slice", default="")
+    plan.add_argument(
+        "--crypto", action="store_true", help="add the fixed PR crypto cases"
+    )
+    shard_modes = ("slice", "crypto", "forms", "complete")
     run = commands.add_parser("run")
     run.add_argument("vlen", type=int, choices=COMPLETE_PLANS)
-    run.add_argument("mode", choices=("slice", "forms", "complete"))
+    run.add_argument("mode", choices=shard_modes)
     run.add_argument("part")
     run.add_argument("--output", type=Path, default=Path("rvv-results"))
     run.add_argument("--prebuilt-sim", type=Path)
+    manifest = commands.add_parser("manifest")
+    pack = commands.add_parser("package")
+    for command in (manifest, pack):
+        command.add_argument("vlen", type=int, choices=COMPLETE_PLANS)
+        command.add_argument("mode", choices=(*shard_modes, "corners"))
+        command.add_argument("part")
+    pack.add_argument("outcome", choices=("success", "failure", "skipped", "cancelled"))
+    pack.add_argument("archive", type=Path)
     merge = commands.add_parser("collect")
     merge.add_argument("artifacts", type=Path)
     merge.add_argument("output", type=Path)
     merge.add_argument("--shard-status", default="success")
+    merge.add_argument("--forms", action="store_true")
     args = parser.parse_args()
     try:
         if args.command == "matrix":
             rows = matrix(
-                args.campaign, args.run_number, args.slice, args.slices_per_run
+                args.campaign,
+                args.run_number,
+                args.slice,
+                args.slices_per_run,
+                crypto=args.crypto,
             )
             print(json.dumps({"include": rows}, separators=(",", ":")))
             return 0
         if args.command == "collect":
-            return collect(args.artifacts, args.output, args.shard_status)
-        return run_shard(
+            return collect(
+                args.artifacts, args.output, args.shard_status, forms=args.forms
+            )
+        if args.command == "manifest":
+            write_result_manifest(Path("rvv-results"), args.vlen, args.mode, args.part)
+            return 0
+        if args.command == "package":
+            print(
+                package(
+                    Path("rvv-results"),
+                    args.archive,
+                    args.vlen,
+                    args.mode,
+                    args.part,
+                    args.outcome,
+                )
+            )
+            return 0
+        status = run_shard(
             args.vlen, args.mode, args.part, args.output, args.prebuilt_sim
         )
+        if status == 0:
+            write_result_manifest(args.output, args.vlen, args.mode, args.part)
+        return status
     except ValueError as exc:
         parser.exit(2, f"error: {exc}\n")
 

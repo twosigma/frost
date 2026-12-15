@@ -5,10 +5,12 @@
 formal specification, one instruction at a time. Its verification engine,
 QuickCheckVEngine, generates random instruction sequences from templates,
 sends each sequence to two implementations over the RVFI-DII protocol, and
-compares the trace of every retired instruction: the destination register
-and its value, the next PC, whether it trapped, the privilege mode, and for a
-store its address, byte mask, and data. By default it shrinks mismatches
-to short counterexamples.
+compares the trace of every retired instruction, including the destination
+register and value, next PC, trap state and privilege mode. For scalar
+stores the comparison includes the address, byte mask and data. The vector
+comparison clears Sail's payload for nontrapping vector stores and checks
+vector data through scalar destinations or memory readbacks in the trace.
+By default it shrinks mismatches to short counterexamples.
 
 Directed tests check the behavior their authors chose, and the torture suite
 compares end states over a fixed corpus. TestRIG instead generates new
@@ -40,9 +42,12 @@ conformance bugs fixed for
 | [`traces/ssstateen.S`](traces/ssstateen.S) | Smstateen/Ssstateen reset, shared WARL fields and M/S/U access controls, with explicit expected-value and trap assertions |
 | [`sscofpmf/controls.S`](sscofpmf/controls.S) | Deterministic Sscofpmf delegation, controls and implemented HPM aliases, replayed with `--sscofpmf` in CI |
 
-Random Zcb, Zcmop, Zimop and Zihintntl traces use `--zcb 50` ([`compressed_mops.py`](compressed_mops.py)): full-width operands, Zcb loads and stores on two
-cached-DDR bases, every C.MOP.n, MOP.R.n and MOP.RR.n, the NTL hints, integer traffic, and reserved
-neighbours that trap. A saved trace, `traces/zcb_zimop_zcmop_ntl.S`, runs every new encoding once.
+Use `--zcb 50` for random Zcb, Zcmop, Zimop and Zihintntl traces
+([`compressed_mops.py`](compressed_mops.py)). The generator uses full-width
+operands and samples Zcb loads and stores on two cached-DDR bases, MOPs,
+NTL hints, integer traffic and reserved neighbors. The directed trace
+[`traces/zcb_zimop_zcmop_ntl.S`](traces/zcb_zimop_zcmop_ntl.S) covers the
+full MOP list.
 
 Scalar cryptography traces use `--crypto 50`. The generator supplies full-width
 operands, source and destination aliases, dependencies, integer multiply and
@@ -80,10 +85,11 @@ repository root:
 ./scripts/frost.py run python3 tests/test_testrig.py --ddr-capacity-log2-bytes 37 --trace-dir verif/testrig/traces
 ```
 
-The first run builds the `rvfi_dii` simulation, and later runs reuse it
-until `tests/` is cleaned. After shared-model preparation and any stale-build
-cleanup, the runner writes `sw.mem` and `sw64.mem` before launching the
-simulation. These startup images live in `FROST_COCOTB_WORK_DIR` for a parallel
+The runner reuses a matching `rvfi_dii` build when available. Changes to
+DDR capacity, VLEN or WFI timeout can select a different model or trigger a
+clean rebuild. After model preparation the runner writes `sw.mem` and
+`sw64.mem` before launching the simulation. These startup images live in
+`FROST_COCOTB_WORK_DIR` for a parallel
 worker, or `tests/` for a serial run, and each run removes only its own images.
 Counterexamples go to
 `tests/testrig_failures/`, and the simulation log, Sail's log, and the
@@ -115,8 +121,15 @@ or a directory containing `.S` files, including subdirectories. Every replay
 file must contain at least one `.4byte` or `.2byte` instruction. All requested
 traces and instructions must be compared, and each implementation must
 return every injected instruction. Generated runs require the requested
-number of tests for each selected template; a filter or architecture that
-selects no runnable templates fails. Explicit test counts and instruction
+number of tests for each selected template. The default scalar architecture
+and filter require all 20 template names exactly once. Each block must
+compare real instructions, though individual size-zero cases are allowed.
+A filter or architecture that selects no runnable templates fails. FROST
+and Sail must both exit cleanly after the engine disconnects. The runner
+checks the fresh `frost.xml` for an executed `test_rvfi_dii` pass.
+A failed peer or invalid report returns status 2, keeping it distinct
+from the expected status 1 of an injected vector mismatch.
+Explicit test counts and instruction
 limits must be positive, including counts for every generator option.
 
 Replay paths are relative to the command's working directory. The examples
@@ -169,7 +182,7 @@ the SoC with its own DDR model timing (`FROST_DDR_MODEL_SEED`, see
 | `--vector-ext` | off | Replay the directed RVA23 vector extension traces (sets `--vlen` to 128 when omitted) |
 | `--vlen` | 128 with `--vector` / `--vector-segments` / `--vector-ext` | Build FROST with the vector unit at this vector length (128, 256 or 512) and configure Sail to match; needed to replay vector traces with `--trace` or `--trace-dir` |
 | `--seed` | random (fixed for `--vector-segments`) | Seed for `--atomics`, `--zcb`, `--fp-ext`, `--mmu`, `--cmo`, `--svinval`, `--crypto`, `--vector` and `--vector-segments`; the runner prints the one it used |
-| `--test-length` | 200 | Maximum instructions per test |
+| `--test-length` | 200 | Template generator's `-L` setting. For `--zcb` it counts cases after setup. For `--mmu` and `--cmo` it sets a minimum instruction count. |
 | `--include`, `--exclude` | see the runner | Template name regexes |
 | `--csr-include` | see the runner | CSRs the templates may access |
 | `--continue-on-fail` | off | Keep testing after a failure |
@@ -182,10 +195,11 @@ instruction to retire or trap must execute the k-th word of the sequence, at
 whatever PC the architecture reaches. A branch to itself followed by an add
 puts the branch and the add at the same address, one after the other.
 
-The `rvfi_dii` build (`FROST_RVFI_DII`, defined only by its entry in
-[`tests/test_run_cocotb.py`](../../tests/test_run_cocotb.py)) leaves the CPU
-unchanged except where noted below. It selects `frost_rvfi_platform` in place
-of the production `platform_top`. This fixture enables `VARIABLE_UNCACHED=1`
+The `rvfi_dii` system build defines `FROST_RVFI_DII` through
+[`tests/test_run_cocotb.py`](../../tests/test_run_cocotb.py). The
+`axi_behavioral_memory_dii` unit test also defines it to check memory reset.
+The system build selects `frost_rvfi_platform` in place of `platform_top`.
+This fixture enables `VARIABLE_UNCACHED=1`
 on `cpu_ooo` and connects the CPU's uncached request/response interface to
 `cpu_uncached_adapter` with `CACHE_NORMAL_MEMORY=0`, so the production
 `CACHE_NORMAL_MEMORY` parameter is not passed to it and uncached stores launch
@@ -225,19 +239,22 @@ layout changes on the clock edge where the fetch PC loads a redirect from
 | Early misprediction recovery | the redirect target | one past the branch: retired count plus the branch's distance from the ROB head |
 | PD redirect | the redirect target | one past the PD branch, found by its PC in the current layout |
 
-Branch prediction is off in this build, so fetch stays on the sequential
-path between redirects and every instruction in the front end belongs to the
-current layout. A window is computed from the layout current when it is
-presented, so a window presented after a redirect belongs to the new path.
+This build disables fast-BTB steering and masks backing-BTB and ITTAGE hits
+in PD. Bimodal and tagged direction predictions can still redirect through
+PD and update the layout. Fetch follows the layout between redirects. A
+window is computed from the layout current when it is presented, so a window
+presented after a redirect belongs to the new path.
 
 Each requested retirement, xRET, or exception produces one record: PC, next
 PC, trap, privilege, the integer destination and its value (FP destinations are not
 reported, as in Sail), and the physical address, mask and data of writes
 through the store queue and the misaligned-access engine. CSR read values arrive through delayed write-back.
-The vector unit writes through the hart line client. The runner clears
-Sail's memory payload for a retiring vector store. Committed vector-store
-traces must assert a trap or read back and assert each stored element with
-scalar loads. The instruction word records the consumed
+Cached vector stores use the hart line client. Uncached vector stores share
+the scalar uncached data port. The runner clears Sail's memory payload for a
+retiring vector store. The traces check the trap or verify the stored data
+through later memory operations. The posted-store trace checks the next
+vector load and checks pre-update words through AMO and LR results before
+scalar loads verify the final contents. The instruction word records the consumed
 stream word. The other fields expose injection errors. The
 harness also checks its own assumptions and reports a violation as a
 simulation failure.
@@ -296,7 +313,7 @@ different implementation choice:
 
 | Setting | FROST |
 |---------|-------|
-| Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only |
+| Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
 | Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
 | Misaligned accesses | Plain loads and stores to cached DDR complete in hardware (`Zicclsm` enabled in `sail_frost.json`), while plain misaligned accesses to low BRAM and device windows raise address-misaligned traps after translation and the PMA check in `ma_engine`; misaligned atomics bypass `ma_engine`, trapping before translation under Sv39 and after the PMA check in Bare mode |
@@ -315,10 +332,12 @@ different implementation choice:
 The `--sscofpmf` replay checks `mideleg`'s full WARL mask and register and
 immediate read-modify-write operations, `mhpmevent3..10` OF and inhibit fields
 (keeping event selectors disabled), `scountovf`, machine counter storage and
-user aliases 9/10. With `Zihpm` and `Sscofpmf` enabled in `sail_frost.json`,
-default random and saved-trace runs also include `mideleg`, `scountovf` and
-`hpmcounter3..31` while leaving `mhpmevent3..10` out so event selectors stay
-disabled. The [Sscofpmf specification](https://docs.riscv.org/reference/isa/v20260120/priv/sscofpmf.html)
+user aliases 9/10. Default random generation can select `mideleg` and
+`hpmcounter3..31` and leaves `mhpmevent3..10` out so event selectors stay
+disabled. The pinned QuickCheckVEngine lacks a CSR table entry for
+`scountovf` and labels its address `reserved`. The default CSR filter excludes
+that label. Saved traces replay the CSR accesses encoded in their instructions.
+The [Sscofpmf specification](https://docs.riscv.org/reference/isa/v20260120/priv/sscofpmf.html)
 assigns local counter overflow interrupt number 13 and specifies that
 `mideleg` controls its delegation to S-mode versus M-mode.
 
@@ -410,10 +429,10 @@ templates put traps and fences between LR and SC, so the default run leaves
 them out, and `--atomics N` replays N tests from
 [`atomics.py`](atomics.py) instead.
 
-Each test mixes LR, SC, and AMOs of both widths and every ordering bit with
-loads, stores, integer operations, branches, jumps, fences, `ecall`, and
-accesses that fault: misaligned ones and ones to device memory, and to unmapped
-addresses, including device-quadrant gaps. Between
+The generator samples word and doubleword LR, SC and AMOs with random
+`aq` and `rl` bits. It also draws loads, stores, integer operations,
+branches, jumps, fences, `ecall` and faulting accesses, including misaligned
+accesses, device accesses and unmapped addresses. Between
 an LR and the SC that closes it go only operations that cannot trap or flush:
 integer operations, branches, JAL and JALR, FENCE, another LR, and loads,
 stores, and AMOs to valid aligned addresses, some to the reserved line.
@@ -466,23 +485,21 @@ Its `compressed` template does not emit Zcb, Zcmop, Zimop, or Zihintntl
 encodings. `--fp-ext N` replays N tests from [`fp_ext.py`](fp_ext.py), and
 `--zcb N` replays N tests from [`compressed_mops.py`](compressed_mops.py).
 
-Each `--fp-ext` test enables `mstatus.FS` Dirty, initializes a cached-DDR base
-in `x9`, and mixes F, D, Zfhmin, and Zfa operations across corner, subnormal,
-signed-zero, infinity, NaN, and improperly NaN-boxed operands in all five
-rounding modes and `DYN`. Because neither Sail 0.16 nor FROST carries FP
-destination registers on RVFI-DII, every FP destination is moved to an integer
-register with `fmv.x.d` to compare all 64 bits including NaN boxing, `fflags`
-is read and cleared after each operation, and FP stores are checked through
-RVFI store records and integer readbacks. Each test also exercises reserved
-rounding modes, `fcvtmod.w.d` with rounding modes other than `rtz`, misaligned
-FP loads and stores, and unimplemented half-precision encodings that trap as
-illegal instructions.
+Each `--fp-ext` test sets `mstatus.FS` to Dirty and initializes a cached-DDR
+base in `x9`. The generator draws F, D, Zfhmin and Zfa operations with
+corner, subnormal, signed-zero, infinity, NaN and improperly NaN-boxed
+operands and varies static and dynamic rounding. It also samples reserved
+rounding modes, non-`rtz` `fcvtmod.w.d`, misaligned FP loads or stores, and
+illegal half-precision encodings. The observation helper moves FP results to
+integer registers with `fmv.x.d` to compare all 64 bits, including NaN boxing,
+and reads and clears `fflags`. Aligned FP stores are checked by the RVFI
+store record and an integer load. An optional misaligned store is emitted
+without a separate readback.
 
 Each `--zcb` test initializes `x1..x15` with corner and random 64-bit values
-and places two 8-byte-aligned cached-DDR bases in `x8` and `x9`. It mixes all
-RV64 Zcb loads, stores, unary transforms, and `c.mul` with every `c.mop.n`,
-`mop.r.n`, `mop.rr.n`, `ntl.*`, `c.ntl.*`, integer ALU traffic, and reserved
-neighbor encodings that trap.
+and places two 8-byte-aligned cached-DDR bases in `x8` and `x9`. The
+generator samples RV64 Zcb loads, stores, unary transforms and `c.mul`. It also draws MOPs,
+NTL hints, integer ALU operations and reserved neighbors that trap.
 
 Scalar FP and Zcb exclusions in the Sail 0.16 comparison:
 
@@ -548,7 +565,8 @@ for the same length:
 turns V on, makes `misa.V` read-only, and lets `mstatus.VS` take all four
 states.
 
-Each test enables FS and VS, zeroes v0..v31, `vxrm` and `vxsat`, runs random
+Each test enables FS and VS, seeds v0 with a mixed mask, fills v1..v31
+with distinct values, clears `vxrm` and `vxsat`, runs random
 integer vector operations (arithmetic, logic, shifts, saturation,
 multiplication, division and slides) under random SEW, LMUL and AVL values
 with tail- and mask-undisturbed policies, and then reads the state out.
@@ -558,13 +576,12 @@ because Sail does not reset the vector registers and the first `vsetvli` must
 use a non-`x0` AVL while `vtype.vill` is set; both implementations execute it.
 The read-out first reads `vl` and `vtype`, then moves every 64-bit element of
 v0..v31 into a scalar register with `vmv.x.s` and an in-place `vslidedown.vi`
-by one, then reads `vxsat` and `vlenb`. This is
-how the comparison sees vector state: RVFI-DII carries integer destinations,
-and for a vector load or store only one element of its data, so a register
-image cannot be read back through memory. The setup and the read-out are
-`.noshrink` strands. Operands are drawn so that nearly all encodings are legal;
-a small share may still trap on some register or mask combinations, which both
-implementations must report alike.
+by one, then reads `vxsat` and `vlenb`. These moves expose the vector
+register image in RVFI-DII integer destinations. FROST's trace has no load
+data field and the runner clears Sail's vector store payload for comparison.
+The setup and the read-out are `.noshrink` strands. The setup also initializes a full-width `.vx`
+scalar independently of AVL. Masked arithmetic excludes v0 as data and as
+the destination. Reserved aliases are covered by the source-width probes.
 
 The `--vector-source-widths` option adds directed integer, floating-point and
 memory traces to the same replay. They check reserved source overlaps and
@@ -747,30 +764,30 @@ faulting PTEs (`V=0`, `A=0`, `D=0`, `U=1` under `SUM=0`/`1`, `X`-only under
 `MXR=0`/`1`, reserved `W=1,R=0` and bit-54 PTEs, misaligned superpages,
 non-leaf `D/A/U`, non-leaf pointers outside cached DDR, and unmapped or
 out-of-range leaf PPNs), non-canonical virtual addresses, and the `mstatus.TVM`
-and `mstatus.TSR` trap-intercept bits. Strands run across M (`MPRV=1`), S, and
-U modes, delegate traps selectively to S-mode, read `mtval`/`stval`,
-`mepc`/`sepc`, and `mcause`/`scause` into integer registers, switch ASIDs
-without `SFENCE.VMA` while spilling the 16-entry L1 DTLB into the 256-entry S1
-4 KiB cache and the 2,048-entry L2 TLB and wrapping the 32-entry superpage side
-array, and mutate cached PTEs
-followed by all four `SFENCE.VMA` forms (`(x0, x0)`, `(va, x0)`, `(x0, asid)`,
-`(va, asid)`).
+and `mstatus.TSR` trap-intercept bits. Strands run across M (`MPRV=1`), S
+and U modes, delegate traps selectively to S-mode, and read `mtval`/`stval`,
+`mepc`/`sepc` and `mcause`/`scause` into integer registers. Every test
+includes an ASID switch without `SFENCE.VMA` while spilling the L1 DTLB into
+the S1 4 KiB cache and L2 TLB, a PTE mutation and fault strands. Across tests
+the generator varies the fence forms (`(x0, x0)`, `(va, x0)`, `(x0, asid)`
+and `(va, asid)`) and can switch roots and wrap the 32-entry superpage side
+array. An Svvptc strand retries the access before issuing a fence.
 
-Each CMO test configures `menvcfg` and `senvcfg` (`FIOM`, `CBIE` including
-reserved `10` legalization to `00`, `CBCFE`, and `CBZE`), interleaves cached
-DDR, low-BRAM, and device-window stores with `cbo.clean`, `cbo.flush`,
-`cbo.inval`, `prefetch.i`, `prefetch.r`, `prefetch.w`, `wfi` (with `TW` clear
-in M and S, and clear or set in U), `wrs.sto`, and `wrs.nto`, and checks
-`mtval`/`stval` across Bare and Sv39 permission, alignment,
-illegal-instruction, and breakpoint traps.
+Each CMO test includes setup, Bare and translated CMO strands, and Zawrs
+and Sstvala fault strands. The generator varies `menvcfg` and `senvcfg`
+settings, including reserved `CBIE` legalization. Its strands sample
+`cbo.clean`, `cbo.flush`, `cbo.inval` and prefetch hints with stores to
+cached DDR, low BRAM and the device window. They also sample `wfi`,
+`wrs.sto`, `wrs.nto` and traps where the trace checks `mtval` or `stval`.
 
 Every strand in `mmu.py` and `cmo.py` is marked `.noshrink`, so
 QuickCheckVEngine does not shrink counterexamples below whole strands. At the
 end of a `--mmu` or `--cmo` run, the runner checks each strand's RVFI record
 slice for the expected privilege mode, predicted trap or retirement, exception
-cause, and fault-value CSR readback, prints the per-strand-kind table, and
-fails the run when a predicted trap misses or a strand kind never reaches its
-target behavior across the sample.
+cause, and fault-value CSR readback. It prints the per-strand-kind table and
+fails on a missed predicted trap or an emitted strand kind that never reaches
+its target behavior. With at least 11 MMU tests or 6 CMO tests, it also
+requires every strand kind in the corresponding catalog to reach its target.
 
 Several architectural and harness rules keep the comparison deterministic:
 

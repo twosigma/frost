@@ -20,4 +20,7 @@
 # through absolute-address volatile pointers and a .ddr_rodata array, so the
 # default linker script is enough.
 SRC_C   := ../../lib/src/uart.c ddr_test.c
+# Fixed low image. Inherited build settings must not move the reset code
+# or put the program on top of a fixed DDR test address.
+BRAM_ONLY := 1
 include ../../common/common.mk

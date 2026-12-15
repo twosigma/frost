@@ -91,6 +91,8 @@ static int g_checks;
 static unsigned long g_vlenb;
 
 static volatile unsigned long g_cause;
+static volatile unsigned long g_expected_pc __attribute__((used));
+static volatile unsigned long g_traps __attribute__((used));
 static volatile unsigned long g_epc;
 static volatile unsigned long g_tval;
 static volatile unsigned long g_vstart_trap;
@@ -156,7 +158,8 @@ static void __attribute__((used, noreturn)) unexpected_trap_c(void)
  * clears); a trap with mscratch zero is unexpected. */
 __attribute__((naked, aligned(4))) static void bounce_handler(void)
 {
-    __asm__ volatile("csrr  t0, mcause\n"
+    __asm__ volatile("la t1, g_traps\n ld t0, 0(t1)\n addi t0, t0, 1\n sd t0, 0(t1)\n"
+                     "csrr  t0, mcause\n"
                      "la    t1, g_cause\n"
                      "sd    t0, 0(t1)\n"
                      "csrr  t0, mepc\n"
@@ -266,8 +269,9 @@ static void check_buf(const char *what, unsigned long ctx)
 #define VSSE(w, f7)                                                                                \
     __asm__ volatile(".insn r 0x27, " #w ", " #f7 ", x8, %0, %1" ::"r"(p), "r"(s) : "memory")
 
-static void vlse_v8(unsigned long p, long s, int width, int vm)
+static void vlse_v8(unsigned long p, long stride, int width, int vm)
 {
+    register long s __asm__("a1") = stride; /* Keep rs2 nonzero even for stride 0. */
     switch (width * 2 + vm) {
         case 0:
             VLSE(0, 0x04);
@@ -296,8 +300,9 @@ static void vlse_v8(unsigned long p, long s, int width, int vm)
     }
 }
 
-static void vsse_v8(unsigned long p, long s, int width, int vm)
+static void vsse_v8(unsigned long p, long stride, int width, int vm)
 {
+    register long s __asm__("a1") = stride; /* Keep rs2 nonzero even for stride 0. */
     switch (width * 2 + vm) {
         case 0:
             VSSE(0, 0x04);
@@ -370,7 +375,9 @@ static void run_case(int width,
     seed_v8_group(0x3Cu);
     if (!vm)
         load_mask();
-    unsigned long vl = setvl(avl, vtype);
+    const unsigned long vl = avl == ~0ul ? 8u * g_vlenb : avl;
+    unsigned long got = setvl(avl, vtype);
+    check(got == vl, "strided load vl", ctx, got, vl);
     if (vstart)
         wr_vstart(vstart);
     set_vs(VS_CLEAN);
@@ -394,11 +401,12 @@ static void run_case(int width,
     }
     g_checks++;
 
-    /* Store: the model applies the elements in element order. */
+    /* FROST applies strided stores in element order, including stride 0. */
     seed_v8_group(0xA5u);
     if (!vm)
         load_mask();
-    vl = setvl(avl, vtype);
+    got = setvl(avl, vtype);
+    check(got == vl, "strided store vl", ctx, got, vl);
     if (vstart)
         wr_vstart(vstart);
     set_vs(VS_CLEAN);
@@ -449,6 +457,22 @@ static const struct cfg g_cfgs[] = {
 static void test_geometry(void)
 {
     fill_buf();
+    /* Explicit rs2=x0. FROST still executes each element in order.
+     * The head MMU suite checks the access count for both encodings. */
+    const unsigned long off0 = 0x80u;
+    seed_v8_group(0x3cu);
+    unsigned long vl = setvl(5, 0);
+    check(vl == 5, "rs2=x0 vl", 0, vl, 5);
+    __asm__ volatile(".insn r 0x07, 0, 0x05, x8, %0, x0" : : "r"(DDR_BUF + off0) : "memory");
+    store_v8_group(vrf_io);
+    for (unsigned i = 0; i < g_vlenb; i++) {
+        uint8_t want = i < 5 ? ref[off0] : seed_byte(0x3cu, i);
+        check(vrf_io[i] == want, "rs2=x0 load", i, vrf_io[i], want);
+    }
+    seed_v8_group(0x5au);
+    __asm__ volatile(".insn r 0x27, 0, 0x05, x8, %0, x0" : : "r"(DDR_BUF + off0) : "memory");
+    ref[off0] = seed_byte(0x5au, 4);
+    check_window("rs2=x0 store", 0, off0 - 8, off0 + 9);
     /* One instruction with every element of the largest group. */
     run_case(0, 0x03, ~0ul, 0x101u, 1, 0, 1, 0xE00);
     for (unsigned c = 0; c < sizeof g_cfgs / sizeof g_cfgs[0]; c++) {
@@ -492,15 +516,25 @@ static void test_geometry(void)
 /* ========================================================================== */
 /* 3. Precise faults and resumption                                           */
 /* ========================================================================== */
+/* The bounce handler clobbers t0 and t1, so both inputs must avoid them. */
 #define RUN_TRAP_STRIDED(insn_asm, base, stride)                                                   \
     do {                                                                                           \
+        g_traps = 0;                                                                               \
+        g_epc = ~0ul;                                                                              \
         g_cause = ~0ul;                                                                            \
         g_tval = ~0ul;                                                                             \
         g_vstart_trap = ~0ul;                                                                      \
-        __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" insn_asm "\n1:\n csrw mscratch, zero\n" \
-                         :                                                                         \
-                         : "r"(base), "r"(stride)                                                  \
-                         : "t0", "memory");                                                        \
+        __asm__ volatile(                                                                          \
+            "la t0, 2f\n la t1, g_expected_pc\n sd t0, 0(t1)\n la t0, 1f\n csrw mscratch, t0\n"    \
+            "2:\n" insn_asm "\n1:\n csrw mscratch, zero\n"                                         \
+            :                                                                                      \
+            : "r"(base), "r"(stride)                                                               \
+            : "t0", "t1", "memory");                                                               \
+        check(g_traps == (g_cause != ~0ul) && (!g_traps || g_epc == g_expected_pc),                \
+              "fresh trap at vector instruction",                                                  \
+              g_traps,                                                                             \
+              g_epc,                                                                               \
+              g_expected_pc);                                                                      \
     } while (0)
 
 #define MPRV_S_ON                                                                                  \
@@ -514,13 +548,21 @@ static void test_geometry(void)
 /* vlse32/vsse32 v8 under MPRV with MPP = S or U. */
 #define MPRV_STRIDED(mprv_on, insn_asm, base, stride)                                              \
     do {                                                                                           \
+        g_traps = 0;                                                                               \
+        g_epc = ~0ul;                                                                              \
         g_cause = ~0ul;                                                                            \
         g_tval = ~0ul;                                                                             \
         g_vstart_trap = ~0ul;                                                                      \
-        __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" mprv_on insn_asm "\n" MPRV_OFF          \
+        __asm__ volatile("la t0, 2f\n la t1, g_expected_pc\n sd t0, 0(t1)\n la t0, 1f\n csrw "     \
+                         "mscratch, t0\n" mprv_on "2:\n" insn_asm "\n" MPRV_OFF                    \
                          :                                                                         \
                          : "r"(base), "r"(stride)                                                  \
                          : "t0", "t1", "memory");                                                  \
+        check(g_traps == (g_cause != ~0ul) && (!g_traps || g_epc == g_expected_pc),                \
+              "fresh trap at vector instruction",                                                  \
+              g_traps,                                                                             \
+              g_epc,                                                                               \
+              g_expected_pc);                                                                      \
     } while (0)
 
 #define VLSE32_V8 ".insn r 0x07, 6, 0x05, x8, %0, %1"
@@ -1066,6 +1108,10 @@ int main(void)
     uart_printf("vec_stride_test VLEN=%lu\n", g_vlenb * 8u);
     check(g_vlenb == 16u || g_vlenb == 32u || g_vlenb == 64u, "supported VLEN", 0, g_vlenb, 32u);
 
+#ifdef VEC_VLEN
+    check(g_vlenb == VEC_VLEN / 8, "configured VLEN", 0, g_vlenb, VEC_VLEN / 8);
+    g_vlenb = VEC_VLEN / 8;
+#endif
     test_geometry();
     uart_printf("  [1,2] geometry, masks, vstart ok\n");
     test_faults();

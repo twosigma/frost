@@ -32,6 +32,8 @@ Usage: docker run --rm -it -e COLORTERM frost-demo:local [options]
 Runs FROST's SystemVerilog CPU and SoC RTL in Verilator, clock cycle by clock
 cycle: a ray tracer that draws its picture as the simulated CPU computes it,
 then CoreMark, then a table of what the core did. A few minutes.
+The presenter checks the received picture even when it cannot draw it.
+The simulator must report final activity for both measured regions.
 
 Options:
   --quick                 The small picture (about a minute)
@@ -290,7 +292,7 @@ fi
 print_coremark_note() {
     cat <<'EOF'
 Note: Simulation compiles CoreMark for 1 CRC-checked iteration with a nominal
-20000 Hz clock constant to satisfy CoreMark's minimum-time check. The printed
+10000 Hz clock constant to satisfy CoreMark's minimum-time check. The printed
 Total time, Iterations/Sec, and CoreMark 1.0 score lines are not meaningful at
 simulation speed; Total ticks is the simulated CPU's cycle count for that
 iteration.
@@ -304,6 +306,7 @@ run_supervised() {
     "$MODEL_BIN" \
         --mem-dir "${DEMO_ROOT}/apps/${app}_${MEM_CONFIG}" \
         --threads "$ACTIVE_THREADS" \
+        --expect "$app" \
         --stop "$stop_marker" \
         --drain "$drain" \
         "${EXTRA_ARGS[@]}" &
@@ -334,6 +337,7 @@ elif [ "$TARGET_APP" = "hello_world" ]; then
     exec "$MODEL_BIN" \
         --mem-dir "${DEMO_ROOT}/apps/hello_world_${MEM_CONFIG}" \
         --threads "$ACTIVE_THREADS" \
+        --expect hello_world \
         --stop "Hello, world!" \
         --drain 10000 \
         "${EXTRA_ARGS[@]}"
@@ -344,6 +348,7 @@ elif [ "$TARGET_APP" = "coremark" ]; then
     exec "$MODEL_BIN" \
         --mem-dir "${DEMO_ROOT}/apps/coremark_${MEM_CONFIG}" \
         --threads "$ACTIVE_THREADS" \
+        --expect coremark \
         --stop "<<PASS>>" \
         --drain 0 \
         "${EXTRA_ARGS[@]}"

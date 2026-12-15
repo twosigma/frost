@@ -42,6 +42,9 @@ entry is free; dispatch checks it when both slots target the same station.
 The INT and MUL stations compute the full flags for all issue-count outcomes.
 Issue acceptance selects the result after dispatch-width decoding. Flush uses
 a separate count of surviving entries, independent of issue acceptance.
+A previous count can miss both slots of the last dispatch. Reserves of zero
+or one therefore use exact next counts. A reserve of at least two permits
+conservative flags based on the previous occupancy alone.
 
 A flush has priority over dispatch: in a flush cycle the station accepts no
 dispatch and moves no new entry into stage 2.
@@ -168,6 +171,36 @@ inputs in the final write-select LUTs. Deferred CDB delivery still takes
 priority, followed by resident CDB, resident repair and dispatch writes.
 The generic write selection and the operand capture cycle are unchanged.
 
+### Progress under low-index reuse
+
+A ready INT entry at the ROB head stops retirement until it issues and
+completes. A lower entry frees on selection into stage 2, but its ROB tag
+stays allocated. Each competing instruction can take a station slot to
+stage 2 only once. With no recovery, at most 31 other instructions can
+pass the head, counting future allocations into free ROB slots. That gives
+at most **15 lost dual-issue selections**, or **31 lost port-0 opportunities**
+if only one competitor issues at a time. The stage-2 transfer to a ready
+sink takes one further clock. Port 0 sees every row, including rows outside
+the second port's window.
+
+A partial flush prevents selection and dispatch on that edge. It can free
+younger tags, so the 31-instruction count starts afresh. Rewinds cannot
+continue forever while the same entry waits. Number younger ROB positions
+from the waiter toward the tail. The first younger position cannot be
+replaced while the waiter stays in the station. Each subsequent position
+can be replaced only by recovery from an earlier position. Each instance
+of a branch or jump can redirect early at most once, and the redirect
+retains that instruction. Induction over the finite ROB therefore bounds
+all refills. Older instructions can retire only once, and recovery that
+discards the waiter ends the wait.
+
+These bounds count competition for issue while the entry is eligible.
+They exclude operand and sink stalls. In `cpu_cdb_progress`, a multiply
+wakes all 16 rows. Dependent and independent adds refill low rows as row 15
+reaches the ROB head. The test checks the younger tags that pass it and its
+delivery to the ALU. The eight-entry unit test also recycles tags independently
+of retirement for 2,048 clocks to check the selector and drain.
+
 ## Divide gate (MUL_RS)
 
 MUL_RS feeds a pipelined multiplier and a divider that takes one operation at
@@ -201,11 +234,13 @@ one cycle before its result is in the pipeline's tail register
 CDB bypass, and an entry issued on it records a per-source forward mask in
 stage 2. In the next cycle, when `o_issue` presents the packet, the operand
 comes from `i_fwd_value`; a packet still held after that cycle uses a copy
-captured at its end. A matching entry that does not issue captures
-`i_fwd_value` on the next edge and is ready one cycle later. The wake comes
-from registers, and its producer is never squashed unless the consumer is too
-(the consumer is younger), so a stale wake cannot reach a reused tag. Entries
-that miss a wake, such as one dispatched in the wake cycle, use the surviving
+captured at its end. A matching entry that stays resident schedules a capture
+when neither flush input is asserted on the wake edge. It captures
+`i_fwd_value` on the following edge even during a flush, making the source
+ready. The wake comes from registers, and its producer is never squashed
+unless the consumer is too (the consumer is younger), so a stale wake cannot
+reach a reused tag. Entries that miss a wake, such as survivors of a flush on
+the wake edge or entries dispatched in the wake cycle, use the surviving
 producer's CDB broadcast. The station checks that each source's forward and
 CDB selects are mutually exclusive. The wrapper checks both FP station lanes
 in the wake cycle and the next cycle. `FWD_WAKE` requires the generic station form.
@@ -293,8 +328,8 @@ the memory stage-2 packet. Those stations then use normal CDB wakeup, avoiding e
 that reorder memory issues around FP stores. The admission input defaults to
 one and changes neither resident source capture nor the exported producer
 lanes. Early wakeup resumes after 16 consecutive cycles with either fewer
-than two MEM_RS rows occupied or the FP station, pipeline, engine, and result
-adapters all idle.
+than two MEM_RS rows occupied or the FP station (including its buffer and
+any held stage-2 packet), pipeline, engine, and result adapters all idle.
 Reset starts with admission enabled. With `B2B_REGISTER_ADMISSION=1`, INT_RS
 registers a separate admitted-valid copy using `i_b2b_allow_next` and the
 producer validity for that edge. Held packets are qualified again every
@@ -396,11 +431,11 @@ rule, and the wrapper formal target, which contains the real ROB, asserts it.
 
 In the cycle an entry is selected for stage 2, each station outputs its ROB
 tag and `needs_lq` bit (`o_pre_issue_rob_tag`, `o_pre_issue_needs_lq`), a
-cycle before `o_issue` presents it. Only MEM_RS's are connected: the LQ
-registers its address-update tag match from them, so the load's LQ entry is
-address-valid in the cycle MEM_RS presents the load (see the
-[load queue](../load_queue/README.md)). Under data translation the wrapper
-substitutes the data MMU's look-ahead tag.
+cycle before the earliest transfer. Only MEM_RS uses these outputs. If
+stage 2 stalls, the wrapper repeats the staged load's tag on each hold
+edge. The [load queue](../load_queue/README.md) can then use its registered
+match in the cycle MEM_RS transfers the address. Under data translation
+the wrapper substitutes the data MMU's look-ahead tag.
 
 With `PREISSUE_VALID_COFACTOR`, a one-bit register per entry keeps the load
 class alongside the payload RAM. A one-hot mask of the first ready entry
@@ -469,7 +504,7 @@ issued while another entry was also ready; the wrapper exports it for MEM_RS.
 | `PREISSUE_VALID_COFACTOR` | 0 | `EARLY_LOAD_WAKEUP` on MEM | One look-ahead winner per combination of CDB lane valids |
 | `PREISSUE_RAW_WAKEUP` | 0 | 1 on MEM | Eight look-ahead candidates (lane valids and the early-load token) instead of four |
 | `PREISSUE_READY_EXPORT` | 0 | `EARLY_LOAD_WAKEUP` on MEM | Export the candidate ready vectors and entry tags to the LQ |
-| `DISPATCH_STATUS_RESERVE` | 0 | Default everywhere | Nonzero: register the full flags from the current count with this many entries held back, instead of exactly |
+| `DISPATCH_STATUS_RESERVE` | 0 | Default everywhere | 0 or 1 uses exact next occupancy. At least 2 reserves that many rows against the previous count |
 | `FORMAL_STANDALONE_ENV` | 1 | 0 everywhere | Formal only. 1 (standalone target): assume the dispatch rules and the side-RAM tag rule, and enable covers. 0 (wrapper target): assert the tag rule against the real ROB instead |
 
 These parameters change how the logic is built for timing, not what the
@@ -498,7 +533,8 @@ station does:
 - The `reservation_station` cocotb bench builds an eight-entry station with
   dual issue, indexed repair, speculative and broadcast writes, the tag
   shadow, and the branch side RAM, and covers dispatch, deferred delivery,
-  repair, wakeup, issue, stalls, flushes, and tag reuse. The capacity case
+  repair, wakeup, issue, stalls, flushes, and tag reuse. Random flushes
+  check the surviving issue packets against the model. The capacity case
   exercises port 1 alone and both ports together. The bench leaves
   `TRUST_DISPATCH_VALID` and `ISSUE_CDB_META_ANCHORS` off.
 - The `rs_mem_broadcast` formal target compares two copies of the eight-entry

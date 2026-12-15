@@ -32,9 +32,11 @@
   it frees it, and a reused index belongs to a younger instruction.
 
   The entry's first and last 32-byte sector are captured from the queue's
-  address update, or, with DIRECT_ADDR, registered every cycle from per-entry
-  address, size and address-valid inputs (the store queue keeps those in
-  registers; cbo.zero and Zicbom use the full aligned physical block).
+  address update, with the entry's own size from the per-entry sizes (the
+  load queue holds each entry's size from allocation), or, with DIRECT_ADDR,
+  registered every cycle from per-entry address, size and address-valid
+  inputs (the store queue keeps those in registers; cbo.zero and Zicbom use
+  the full aligned physical block).
   The overlap of each (entry, table entry) pair and whether it
   is valid (entry address and table range both known) are registered together
   from the same registered sectors and known bit, so a hold never uses an
@@ -61,7 +63,8 @@ module vec_hold_rows #(
     // Table entries (riscv_pkg::VmtDepth; fewer only in proofs)
     parameter int unsigned VMT = riscv_pkg::VmtDepth,
     // DIRECT_ADDR: log2 of the block compared for cbo.zero and Zicbom when
-    // i_block_flat is set, at least 5 and at most 12
+    // i_block_flat is set. Use 5 or 6 because only the first and last 32-byte
+    // sectors of the block are compared.
     parameter int unsigned BLOCK_LSB = 6,
     localparam int unsigned IdxW = DEPTH > 1 ? $clog2(DEPTH) : 1,
     localparam int unsigned TagW = riscv_pkg::ReorderBufferTagWidth,
@@ -76,12 +79,13 @@ module vec_hold_rows #(
     input  logic [                 DEPTH*TagW-1:0] i_tag_flat,
     input  logic [                      DEPTH-1:0] i_atomic,
     input  logic [                       TagW-1:0] i_head_tag,
-    // Address update: entry index, address (physical) and log2 of the size
+    // Address update: entry index and address (physical); the size is the
+    // entry's field of i_size_flat
     input  logic                                   i_upd_valid,
     input  logic [                       IdxW-1:0] i_upd_idx,
     input  logic [                       XLEN-1:0] i_upd_addr,
-    input  logic [                            1:0] i_upd_size,
-    // DIRECT_ADDR: every entry's address, log2 size and address-valid bit
+    // Every entry's log2 size; DIRECT_ADDR: also every entry's address and
+    // address-valid bit
     input  logic [                 DEPTH*XLEN-1:0] i_addr_flat = '0,
     input  logic [                    DEPTH*2-1:0] i_size_flat = '0,
     input  logic [                      DEPTH-1:0] i_addr_valid = '0,
@@ -91,6 +95,10 @@ module vec_hold_rows #(
     input  logic [VMT*riscv_pkg::VmtEntryBits-1:0] i_vmt,
     output logic [                      DEPTH-1:0] o_hold_d
 );
+
+  if (BLOCK_LSB < 5 || BLOCK_LSB > 6) begin : gen_invalid_block_lsb
+    initial $fatal(1, "vec_hold_rows: BLOCK_LSB must be 5 or 6 (32- or 64-byte blocks)");
+  end
 
   function automatic logic is_older_than(input logic [TagW-1:0] source_tag,
                                          input logic [TagW-1:0] dest_tag,
@@ -321,14 +329,25 @@ module vec_hold_rows #(
     logic [VMT-1:0] ovl_q[DEPTH];
     logic [VMT-1:0] ovl_valid_q[DEPTH];
 
-    // Sectors of the access [addr, addr + size - 1].
-    logic [SecW-1:0] upd_lo, upd_hi;
-    // Physical-address bits only: the low bits of the sum do not depend on the
-    // high ones.
-    logic [PA-1:0] upd_last;
-    assign upd_last = i_upd_addr[PA-1:0] + PA'(size_minus1(i_upd_size));
-    assign upd_lo   = i_upd_addr[riscv_pkg::PhysAddrBits-1:5];
-    assign upd_hi   = upd_last[riscv_pkg::PhysAddrBits-1:5];
+    // Sectors of the access [addr, addr + size - 1]. An access is at most
+    // 8 bytes, so its last byte is in the first sector or the next (wrapping
+    // at the physical-address width). The update writes only its own entry,
+    // so each entry picks between the two with its own size: the update's
+    // entry index reaches the sectors only through the write enable, not
+    // through a size select and an adder. The next sector is one shared
+    // incrementer, kept apart so that no entry gets an adder of its own.
+    logic [SecW-1:0] upd_lo;
+    (* keep = "true" *) logic [SecW-1:0] upd_lo_next;
+    logic [SecW-1:0] upd_hi[DEPTH];
+    assign upd_lo = i_upd_addr[riscv_pkg::PhysAddrBits-1:5];
+    assign upd_lo_next = upd_lo + SecW'(1);
+    always_comb begin
+      for (int i = 0; i < DEPTH; i++) begin
+        logic [5:0] last_off;
+        last_off = 6'(i_upd_addr[4:0]) + 6'(size_minus1(i_size_flat[2*i+:2]));
+        upd_hi[i] = last_off[5] ? upd_lo_next : upd_lo;
+      end
+    end
 
     logic [SecW-1:0] direct_lo[DEPTH];
     logic [SecW-1:0] direct_hi[DEPTH];
@@ -399,11 +418,10 @@ module vec_hold_rows #(
         if (DIRECT_ADDR) begin
           sec_lo_q[i] <= direct_lo[i];
           sec_hi_q[i] <= direct_hi[i];
+        end else if (i_upd_valid && i_upd_idx == IdxW'(i)) begin
+          sec_lo_q[i] <= upd_lo;
+          sec_hi_q[i] <= upd_hi[i];
         end
-      end
-      if (!DIRECT_ADDR && i_upd_valid) begin
-        sec_lo_q[i_upd_idx] <= upd_lo;
-        sec_hi_q[i_upd_idx] <= upd_hi;
       end
     end
 

@@ -27,7 +27,7 @@
  *   0x00 CTRL    W: bit 0 START (ignored while busy), bit 2 ABORT (ignored
  *                while idle)
  *                R: bit 0 BUSY, bit 1 DONE, bit 2 ERROR, bit 3 IRQ pending
- *   0x04 ACK     W: any value clears DONE, ERROR and the interrupt
+ *   0x04 ACK     W: any strobed write clears DONE, ERROR and the interrupt
  *   0x08 SRC     source byte address (copy mode)
  *   0x0C DST     destination byte address
  *   0x10 LEN     transfer length in bytes (0 performs no data transfer)
@@ -46,7 +46,11 @@
  *   0x20 STATUS_VALUE the status word
  *   0x24 LINES   R: DST line writes completed in the current or last transfer
  *   0x28 ABI_CTRL R: bit 0 wide mode, bit 1 wide support; W: bit 0 selects
- *                wide mode only while idle, clearing all three addresses
+ *                legacy (0) or wide (1) mode while idle. A mode change clears
+ *                SRC, DST and STATUS_ADDR. Writing the current mode preserves
+ *                all three addresses.
+ *
+ * CTRL commands and ABI_CTRL updates require byte 0 of their word to be strobed.
  *
  * In wide mode, the legacy address registers are read-only low-word views.
  * Address programming uses aligned, complete 64-bit MMIO stores:
@@ -77,10 +81,10 @@
  * interrupt if the transfer enabled it. Requests already accepted are never
  * cancelled, so the caller must not reuse the buffers until BUSY falls. An
  * ABORT that lands in the cycle the transfer completes has no effect (the
- * transfer reports DONE): an abort can always race a completion. Reset (the
- * CPU's reset) also stops a transfer without cancelling accepted requests:
- * the engine issues nothing in reset, and a response to a request accepted
- * before reset is dropped.
+ * transfer reports DONE). Reset stops the transfer. In soc_top, the engine
+ * relies on the reset shared with its AXI path to discard pending responses
+ * to requests accepted before or on the reset edge. Completed writes can
+ * survive reset.
  */
 module dma_test_engine #(
     parameter int unsigned ADDR_WIDTH = 32,
@@ -92,12 +96,12 @@ module dma_test_engine #(
     input logic i_clk,
     input logic i_rst,
 
-    // Register interface: 32-bit lane writes and a dword read pair, the
-    // same shape the APLIC uses. i_wr_offset / i_rd_offset are byte offsets
-    // within the window (bit 2 selects the word of a dword).
+    // Register interface: byte-strobed 32-bit writes and a dword read pair.
+    // Offsets are in bytes within the window (bit 2 selects the word).
     input  logic        i_wr_en,
     input  logic [ 7:0] i_wr_offset,
     input  logic [31:0] i_wr_data,
+    input  logic [ 3:0] i_wr_strb,
     // Separate full-width transaction. It must be asserted only for an
     // aligned store with all eight byte strobes; a half-store is not a write.
     input  logic        i_wr64_en,
@@ -139,11 +143,17 @@ module dma_test_engine #(
   logic wide_mode_q;
 
   logic wr_ctrl, wr_ack;
-  assign wr_ctrl = i_wr_en && (i_wr_offset == 8'h00);
+  assign wr_ctrl = i_wr_en && i_wr_strb[0] && (i_wr_offset == 8'h00);
   assign wr_ack  = i_wr_en && (i_wr_offset == 8'h04);
   logic start_req, abort_req;
   assign start_req = wr_ctrl && i_wr_data[0] && !busy_q;
   assign abort_req = wr_ctrl && i_wr_data[2];
+
+  logic [31:0] wr_mask, wr_data;
+  for (genvar lane = 0; lane < 4; lane++) begin : gen_wr_mask
+    assign wr_mask[8*lane+:8] = {8{i_wr_strb[lane]}};
+  end
+  assign wr_data = i_wr_data & wr_mask;
 
   logic [31:0] ctrl_rd;
   assign ctrl_rd = {28'b0, irq_q, error_q, done_q, busy_q};
@@ -307,7 +317,8 @@ module dma_test_engine #(
     end else begin
       // Mode changes are accepted only at the idle activation boundary.
       // Clearing all address registers prevents a stale cross-mode address.
-      if (i_wr_en && (i_wr_offset == 8'h28) && !busy_q && (i_wr_data[0] != wide_mode_q)) begin
+      if (i_wr_en && i_wr_strb[0] && (i_wr_offset == 8'h28) && !busy_q &&
+          (i_wr_data[0] != wide_mode_q)) begin
         wide_mode_q   <= i_wr_data[0];
         src_q         <= '0;
         dst_q         <= '0;
@@ -317,13 +328,14 @@ module dma_test_engine #(
       // write during a transfer affects only the next one.
       if (i_wr_en) begin
         unique case (i_wr_offset)
-          8'h08:   if (!wide_mode_q) src_q <= {32'b0, i_wr_data};
-          8'h0c:   if (!wide_mode_q) dst_q <= {32'b0, i_wr_data};
-          8'h10:   len_q <= i_wr_data;
-          8'h14:   mode_q <= i_wr_data;
-          8'h18:   pattern_q <= i_wr_data;
-          8'h1c:   if (!wide_mode_q) status_addr_q <= {32'b0, i_wr_data};
-          8'h20:   status_value_q <= i_wr_data;
+          8'h08: if (!wide_mode_q) src_q <= {32'b0, (src_q[31:0] & ~wr_mask) | wr_data};
+          8'h0c: if (!wide_mode_q) dst_q <= {32'b0, (dst_q[31:0] & ~wr_mask) | wr_data};
+          8'h10: len_q <= (len_q & ~wr_mask) | wr_data;
+          8'h14: mode_q <= (mode_q & ~wr_mask) | wr_data;
+          8'h18: pattern_q <= (pattern_q & ~wr_mask) | wr_data;
+          8'h1c:
+          if (!wide_mode_q) status_addr_q <= {32'b0, (status_addr_q[31:0] & ~wr_mask) | wr_data};
+          8'h20: status_value_q <= (status_value_q & ~wr_mask) | wr_data;
           default: ;
         endcase
       end
@@ -428,28 +440,28 @@ module dma_test_engine #(
   end
 
 `ifndef SYNTHESIS
+  task automatic report_response_error(input string message);
+`ifdef FROST_SIM_ASSERTIONS
+    assert (1'b0)
+    else $error("%s", message);
+`else
+    $error("%s", message);
+`endif
+  endtask
+
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !i_rst && i_dma_resp_valid) begin
       if (!((state_q == S_READ_WAIT) || (state_q == S_WRITE_WAIT) || (state_q == S_STATUS_WAIT)))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("dma_test_engine: response with nothing outstanding");
+        report_response_error("dma_test_engine: response with nothing outstanding");
       if ((state_q == S_READ_WAIT) && (i_dma_resp_id != ID_BITS'(1)))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("dma_test_engine: read response carries id %0d", i_dma_resp_id);
+        report_response_error($sformatf(
+                              "dma_test_engine: read response carries id %0d", i_dma_resp_id));
       if ((state_q == S_WRITE_WAIT) && (i_dma_resp_id != ID_BITS'(2)))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("dma_test_engine: write response carries id %0d", i_dma_resp_id);
+        report_response_error($sformatf(
+                              "dma_test_engine: write response carries id %0d", i_dma_resp_id));
       if ((state_q == S_STATUS_WAIT) && (i_dma_resp_id != ID_BITS'(3)))
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("dma_test_engine: status response carries id %0d", i_dma_resp_id);
+        report_response_error($sformatf(
+                              "dma_test_engine: status response carries id %0d", i_dma_resp_id));
     end
   end
 `endif

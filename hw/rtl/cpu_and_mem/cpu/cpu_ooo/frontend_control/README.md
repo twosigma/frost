@@ -36,7 +36,7 @@ remaining parameters have module defaults `WIDTH = 32`, `SHADOW_WIDTH = 1`,
 `SPLIT_SHADOW_STALL = 0`, and `STALL_LATE_COPIES = 1`
 (`decoded_bundle_queue.sv`); `cpu_ooo.sv` overrides all four
 (`WIDTH = 2 * $bits(decoded_packet)`,
-`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 1`,
+`SHADOW_WIDTH = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 2`,
 `SPLIT_SHADOW_STALL = 1`, and
 `STALL_LATE_COPIES = riscv_pkg::FetchPaHoldCopies`). A nonzero depth must be a power of two of at least 2. Depth 0 removes the
 queue: ID feeds dispatch directly, dispatch back-pressure stalls the front
@@ -76,15 +76,25 @@ register (`o_shadow`) loaded a cycle early from ID's next-cycle value
 instead: ID's target compare sets it late in the cycle, and dispatch only
 stores it in the branch's RS entry. `cpu_ooo` keeps further copies of the shadow's
 source-register fields (from `o_shadow_next`) for the INT and FP RAT lookups
-and the register files' commit-bypass compares. The shadow also carries
+and the register files' commit-bypass compares. Alongside them a single
+bit marks an identity ADDI and a dependent integer LD. `cpu_ooo` checks
+the expanded encodings, nonzero registers and base dependency in parallel
+with ID, excluding faults, illegal parcels and bubbles. It registers the
+match with ID and the queue head, including the advancing and held outcomes
+on empty bypass. Both outcomes clear the bit on reset, even when ID stalls,
+because the queue's output shadow has no reset of its own.
+[Dispatch](../../tomasulo/dispatch/README.md#source-operands)
+uses it to select the copy's pre-rename operand. The shadow also carries
 slot 1's four vector legality classes (`vec_lmul_legality`), formed in
 `cpu_ooo` from each copy of ID's output, which dispatch uses in builds without
 the vector unit. A simulation assertion checks all four bits against the
 shadow's instruction and decode outcome. With the unit, `vec_dispatch_legality`
 instead registers the head's full arithmetic legality from the shadow's
 instruction, and vector arithmetic waits one cycle at the head for it.
-One additional instruction-only bit selects the nonzero-vstart exception
-check. Each producer copy forms it before the queue captures its shadow.
+Two instruction-only bits accompany the legality classes. One selects the
+nonzero-`vstart` exception check for slot 1. The other marks a vector
+instruction in slot 2 so dispatch can serialize it. Each producer copy
+forms both bits before the queue captures its shadow.
 Dispatch derives the vill and arithmetic-legality classes from the registered
 operation and applies the fetch-fault and illegal-instruction overrides.
 It combines these classes with the current vector state in its existing
@@ -106,7 +116,9 @@ and no producer overwrite before acceptance. The `decoded_bundle_queue` and
 `decoded_bundle_queue_depth2` cocotb targets run randomized traffic with
 bypass, wraparound, full queues, held bundles, reset, and flushes of live
 entries. Assertions in `cpu_ooo` check the integration rules in whole-core
-simulation.
+simulation. The `cpu_top_writethrough` test `reset_stalled_copy_ld_shadow`
+pulses reset for one cycle with a stalled ADDI/LD pair in ID. It checks
+the announced and bypass shadows against ID on the first cycle after reset.
 The `decoded_exception_classes` target checks the queued restart check against
 the full output packet through twelve cycles of arbitrary stalls, pops,
 flushes and producer data, with the vector unit off and on. It assumes only

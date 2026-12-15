@@ -4,7 +4,8 @@
  * Timing loops for alulat_probe. Each loop runs a0 groups of 32 dependent
  * operations between two rdcycle reads and returns the cycle count. The
  * group counter and branch are independent of the chain. sscratch carries
- * a1, the trace id of the timed window (zero outside).
+ * a1, the trace id of the timed window (zero outside). Store both results
+ * and the retired count at a2 after timing.
  */
     .option norvc
     .text
@@ -16,6 +17,7 @@
     li t4, 1
     li t5, 2
     csrw sscratch, a1
+    rdinstret t0
     rdcycle t1
 1:  .rept 32
     \op
@@ -23,7 +25,12 @@
     addi a0, a0, -1
     bnez a0, 1b
     rdcycle t2
+    rdinstret t6
     csrw sscratch, zero
+    sub t6, t6, t0
+    sd t4, 0(a2)
+    sd t5, 8(a2)
+    sd t6, 16(a2)
     sub a0, t2, t1
     ret
 .endm

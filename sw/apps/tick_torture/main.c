@@ -23,8 +23,9 @@
  *   D1: an immediate mtimecmp readback catches dropped or mispaired stores.
  *   D2: no tick for WATCHDOG_PERIODS periods past the armed deadline fails the
  *       test and dumps mip/mie/mstatus plus an mtimecmp readback.
- *   D3: periodic WFI idle phases must see a tick within WATCHDOG_PERIODS
- *       periods, checked each time WFI returns.
+ *   D3: after the first sweep and periodically thereafter, require a timer
+ *       trap with mepc immediately past WFI within WATCHDOG_PERIODS periods.
+ *   D4: recompute the DDR reduction independently after stopping the timer.
  *
  * The test keeps the parts of the M-mode Linux structure that matter here:
  * code, data and stack in DDR, a csrrw tp,mscratch,tp trap entry, a full rv64
@@ -73,8 +74,10 @@ typedef uint64_t frame_word_t;
 #define FAIL_WATCHDOG 2u
 #define FAIL_WFI_STUCK 3u
 #define FAIL_BAD_CAUSE 4u
+#define FAIL_REDUCTION 5u
 
 volatile uint32_t g_ticks;
+static volatile uintptr_t g_tick_pc;
 volatile uint32_t g_fail_seen;
 volatile uint32_t g_fail_code;
 volatile uint32_t g_next_lo, g_next_hi; /* value the handler armed */
@@ -144,6 +147,7 @@ __attribute__((noinline, used)) void tick_irq_c(frame_word_t *frame)
         record_failure(FAIL_READBACK);
     }
 
+    g_tick_pc = frame[0];
     g_ticks = g_ticks + 1u;
 }
 
@@ -203,6 +207,27 @@ __attribute__((noinline)) static uint32_t thrash_sweep(uint32_t salt)
     return acc;
 }
 
+/* Compute each line directly from its index, without reading the workset
+ * or using the rolling state of the store loop. */
+static uint32_t rotated(uint32_t value, uint32_t n)
+{
+    return (value << (n & 31u)) | (value >> ((32u - n) & 31u));
+}
+
+static uint32_t expected_acc(uint32_t sweeps)
+{
+    uint32_t acc = 0x2468ACE0u;
+    for (uint32_t s = 0; s < sweeps; s++) {
+        uint32_t salt = acc ^ s;
+        acc ^= rotated(salt, WORKSET_WORDS / 8u);
+        for (uint32_t line = 0; line < WORKSET_WORDS / 8u; line++) {
+            uint32_t v = rotated(salt, line);
+            acc ^= (v ^ (line * 64u)) + v + line * 8u;
+        }
+    }
+    return acc;
+}
+
 /* Snapshot handler-shared state with IRQs briefly masked. */
 static void snapshot(uint32_t *ticks, uint64_t *armed)
 {
@@ -239,6 +264,7 @@ static void dump_death_state(const char *tag)
 __attribute__((noreturn, noinline, used)) void main_on_ddr_stack(void)
 {
     uint32_t sweeps = 0;
+    uint32_t wakes = 0;
     uint32_t acc = 0x2468ACE0u;
 
     uart_printf("\n=== tick_torture: CLINT re-arm under DDR thrash ===\n");
@@ -275,15 +301,20 @@ __attribute__((noreturn, noinline, used)) void main_on_ddr_stack(void)
             }
         }
 
-        /* D3: WFI idle phase; check the deadline after each wake. */
-        if ((sweeps % WFI_PHASE_EVERY) == 0u) {
+        /* Even the short run can reach TARGET_TICKS in a single sweep. */
+        if (sweeps == 1u || (sweeps % WFI_PHASE_EVERY) == 0u) {
             uint32_t before = g_ticks;
             uint64_t deadline = clint_rdmtime() + (uint64_t) WATCHDOG_PERIODS * PERIOD_CYCLES;
-            while (g_ticks == before && !g_fail_seen) {
-                __asm__ volatile("wfi" ::: "memory");
+            while (!g_fail_seen) {
+                uintptr_t resume_pc;
+                __asm__ volatile("la %0, 1f\nwfi\n1:" : "=r"(resume_pc) : : "memory");
                 if (clint_rdmtime() > deadline) {
                     dump_death_state("WFI_STUCK");
                     record_failure(FAIL_WFI_STUCK);
+                    break;
+                }
+                if (g_ticks != before && g_tick_pc == resume_pc) {
+                    wakes++;
                     break;
                 }
             }
@@ -294,8 +325,20 @@ __attribute__((noreturn, noinline, used)) void main_on_ddr_stack(void)
     disable_interrupts();
     clint_set_timer_cmp(0xFFFFFFFFFFFFFFFFull);
 
-    if (!g_fail_seen && acc != 0x600DBEEFu) { /* Consume the sweep result. */
-        uart_printf("ticks=%u sweeps=%u catchups=%u acc=%08x\n", g_ticks, sweeps, g_catchups, acc);
+    if (!wakes)
+        record_failure(FAIL_WFI_STUCK);
+    uint32_t expected = expected_acc(sweeps);
+    if (acc != expected) {
+        uart_printf("acc=%08x expected=%08x\n", acc, expected);
+        record_failure(FAIL_REDUCTION);
+    }
+    if (!g_fail_seen) {
+        uart_printf("ticks=%u sweeps=%u wakes=%u catchups=%u acc=%08x\n",
+                    g_ticks,
+                    sweeps,
+                    wakes,
+                    g_catchups,
+                    acc);
         uart_printf("<<PASS>>\n");
     } else {
         if (g_fail_code == FAIL_READBACK) {
