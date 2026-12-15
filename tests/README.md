@@ -2995,13 +2995,27 @@ requests, registered completion, retirement and register writes, then repeats
 after ROB tag reuse. A handler reads the vector CSRs and destination and
 stores the full active group. The watcher checks both images against the
 group reference, along with exactly one retirement and execution per trial.
+After a pre-commit trap, the replay must win slot 6 and broadcast its own
+completion, including when it gets the original ROB tag. Hart reset clears
+the sweep and releases any timer interrupt still forced by the watcher.
+The registered variants complete one boot. The watcher requires every
+timing phase on each boot, so a changed contention schedule can make a
+manual repeat report `undecided`.
 
 The standalone `vec_cfg_recovery_test` runs at VLEN 128. An older `vsetvli`
 waits for slot 5 while both CDB lanes are busy. A mispredicted branch between
 the two configurations kills the younger `vsetvl` in the multiply-divide shim
-across ROB wrap. The watcher checks one broadcast, retirement and CSR update,
-then reuse of the discarded tag by the correct-path consumer. The program
-checks both destinations, the consumer, `vl`, `vtype`, `vstart` and VS Dirty.
+across ROB wrap. The registered build gives the older configuration tag 30,
+the branch tag 31, and the younger configuration tag 0. Placement depends on
+the startup instruction count modulo 32. Fetch slot 2 bypasses the bimodal
+direction counter. TAGE can predict the branch taken after a random startup
+match or training, so the simulation masks TAGE metadata for the branch's
+fetch window. The watcher checks the tags and the fall-through prediction at
+allocation and reports `undecided` if either precondition fails. After hart
+reset, the watcher collects fresh coverage. It requires one broadcast,
+retirement and CSR update, then reuse of the discarded tag by the
+correct-path consumer. The program checks both destinations, the consumer,
+`vl`, `vtype`, `vstart` and VS Dirty.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
 engine while six short divides fill the vector issue queue, then issue a
