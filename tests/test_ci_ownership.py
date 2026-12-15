@@ -315,6 +315,8 @@ def test_required_jobs_and_slow_owners() -> None:
     }
     assert set(cli.values()) <= jobs.keys()
     local = {
+        # Builds the scrub test module and boots the pinned RISC-V kernel in QEMU.
+        "tests/test_frost_memerr_driver.py::test_scrub_recovers_from_amo_access_fault",
         # CI compares the checked portable binary. Save/restore requires a
         # second SAVABLE build and a fourth live CoreMark run.
         "tests/test_native_sim.py::test_native_exactness_and_checkpoints",
