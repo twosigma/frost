@@ -453,6 +453,7 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb cpu_top_boundary
 ./scripts/frost.py cocotb cpu_top_custom_map
 ./scripts/frost.py cocotb cpu_top_strict_map
+./scripts/frost.py cocotb cpu_top_vec_ff_irq
 ./scripts/frost.py cocotb cpu_top_writethrough
 ./scripts/frost.py cocotb cpu_top_writethrough_custom_map
 ./scripts/frost.py cocotb cpu_top_memory_errors
@@ -480,6 +481,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | Interface requirement | Directed coverage |
 | --- | --- |
 | Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
+| Abandoned MRET refill | `cpu_top_boundary` holds one cached fill, borrows the other engine for MRET and interrupts to low memory. The cached error and the handler reply arrive together with the same local ID. The handler entry retires once without a fetch fault. |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
 | Debug data | `cpu_debug_slice_cross_page` checks narrow reads on both pages of a relocated slice. `cpu_top_writethrough` checks narrow access and a precise store fault at the last debug byte and a cacheable fill on the following page. |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
@@ -490,11 +492,13 @@ The standalone bench executes real instructions while an external AXI model vari
 | Instruction visibility | `cpu_top_boundary` warms a 32-bit instruction split across noncontiguous Sv39 frames, rewrites both halfwords, executes FENCE.I and checks the new result |
 | Indirect calls and jumps | `cpu_top_boundary` trains ITTAGE to override a taken fast BTB hit above an older link. A call must leave exactly one inner link and predict the matching RET correctly. A plain jump must leave just the older link. Both cases check the architectural link register and target sequence. |
 | Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access. `cpu_top_writethrough` checks saved CSRs, handler-visible results and both retirement slots across WFI wake, writes to interrupt controls and privilege returns |
+| Checked vector load error | `cpu_top_vec_ff_irq` holds a timer interrupt pending across a masked fault-only-first DDR read error and checks retirement, the saved PC, vector CSRs and destination bytes |
 | Debug and interrupt retirement boundaries | `cpu_top_boundary` checks DPC, DRET and the first resumed PC for a halt during reset, at reset release or with the boot fetch outstanding. It checks a timer interrupt between LR.D and SD in a predicted loop and before the WFI following a cached or uncached SC.D or AMOADD.D. |
 | Reset and boot address | `cpu_top_boundary`, `cpu_axi_master`, and `cpu_memory_fabric` distinguish queued cancellation from draining presented transactions, check retained external RAM, and boot at a new address |
 | Disabled DMA ingress | `cpu_top_boundary` checks that the disabled ingress remains inactive while outgoing traffic runs |
 | Configurable PMA | `cpu_top_custom_map` checks relocated regions. `cpu_top_boundary` and `cpu_top_strict_map` check rejection outside the device windows with both address decoders |
 | Optional Normal read caching | `cpu_top_writethrough` repeats the cases in `test_cpu_top.py` and checks FENCE.I, read faults, precise SC/AMO errors, fatal buffered writes and a device read parked behind the post-commit write buffer. `cpu_top_writethrough_custom_map` relocates the regions above 4 GiB |
+| Committed write buffer | `cpu_top_writethrough` holds L1D store credit after absorption to check fence retirement before a UART write, hashed L0 invalidation on byte-store drain, and load priority when the SQ and buffer both match |
 | Read-cache coherence and fills | `load_queue_writethrough` prevents stale responses from replacing newer store data; `lq_l0_cache_128` / `256` / `512` check byte updates and invalidation priority; `fetch_provider_direct` checks hits, conflicts, straddles, late fills and executable-region limits |
 
 When SEIP is already pending and `i_mtime` reaches `stimecmp` on SRET or
@@ -517,7 +521,7 @@ A queued SC.D or AMOADD.D can still retire before the timer interrupt that
 woke WFI. The two WFI wake tests expect that specific failure. The ADDI
 control requires the interrupt to enter before ADDI retires.
 
-The full-platform `debug_openocd_test` additionally checks halt, resume,
+The full-platform `debug_openocd_test` additionally checks halt and resume at WFI,
 single-step, breakpoints, register/memory access, privilege, and reset through
 the external Debug Module and transport. Set `FROST_REQUIRE_OPENOCD=1` when
 running it to require the OpenOCD and GDB sessions. GDB checks register and

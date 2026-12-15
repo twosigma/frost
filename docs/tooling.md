@@ -60,9 +60,10 @@ later; the image supplies its build tools.
 ```
 
 The wrapper runs the container as your user, so the files it creates stay
-yours. The image entrypoint initializes missing submodules by default. The
-`check` shortcut skips automatic initialization, so initialize the submodules
-used by lint before running it. The wrapper caches tool downloads under
+yours. The container entrypoint normally initializes missing submodules.
+Initialize the submodules used by lint before running `check`, which skips
+automatic initialization. `doctor` reports submodule status. The wrapper
+caches tool downloads under
 `$XDG_CACHE_HOME/frost/container` (by default `~/.cache/frost/container`).
 `cocotb` and `pytest` run `make clean` in `tests/` first; `pytest` runs the
 targets registered in `tests/test_run_cocotb.py`.
@@ -137,13 +138,16 @@ riscv64-linux-gcc --version
 riscv64-linux-gdb --version
 ```
 
-The Python build and load helpers look on PATH first, then in
-`linux/build-mmu/host/bin`. `RISCV_PREFIX` selects the compiler for bare-metal
-Make builds. `FROST_LINUX_CROSS_COMPILE` selects the prefix for OpenSBI,
-Debian module builds, and the Linux regression programs. Buildroot's defconfig
-pins the external compiler for its userspace. The Linux image packer uses the
-prebuilt Debian kernel by default. The VS Code extension's `frost.gdbPath`
-setting names the debugger explicitly.
+The bare-metal Python build and load helpers look on PATH first, then in
+`linux/build-mmu/host/bin`. Use `RISCV_PREFIX` for bare-metal Make builds.
+`FROST_LINUX_CROSS_COMPILE` selects the prefix for standalone OpenSBI and
+Debian module builds and the Linux regression programs. The standalone
+helpers also accept `--cross`. Buildroot's defconfig pins the external
+toolchain for its userspace. `linux_boot` prefers that toolchain for firmware
+and modules. For the boot shim, `linux_boot` tries `RISCV_PREFIX`,
+`riscv64-linux-` on PATH, then Buildroot's toolchain. The Linux image packer
+uses the prebuilt Debian kernel by default. The VS Code extension's
+`frost.gdbPath` setting names the debugger explicitly.
 
 Bare-metal programs link statically, without PIE, against FROST's own startup
 code, linker scripts, and runtime. CoreMark-PRO takes its math routines from
@@ -165,10 +169,12 @@ the language lockfiles consistent. Some constraints that are easy to break:
   setting, and Lingeling uses C17.
 - Docker and Buildroot must use the same checksummed Bootlin archive. After a
   compiler change, rebuild Buildroot in a fresh output directory.
-- `opensbi_smoke` and `linux_boot` check OpenSBI's configuration, source,
-  build options and toolchain on every `make`. A changed input or missing
-  build stamp causes a build in an empty firmware output directory.
-  `opensbi_smoke`'s `clean` keeps matching firmware; `distclean` removes it.
+- `opensbi_smoke` and a normal `linux_boot` build check OpenSBI's
+  configuration, source, build options and toolchain on every `make`. A
+  changed input or missing build stamp causes a build in an empty firmware
+  output directory. With `FROST_LINUX_PREBUILT=1`, `linux_boot` checks for
+  staged images and derives `sw64.mem` without invoking the firmware builder.
+  `opensbi_smoke`'s `clean` keeps matching firmware. `distclean` removes it.
 - The Debian kernel and its headers must match the driver modules' ABI.
 - OpenOCD is Ubuntu's package, and `OPENOCD_VERSION` is the upstream release
   it must report. The image build fails when a base-image change or an

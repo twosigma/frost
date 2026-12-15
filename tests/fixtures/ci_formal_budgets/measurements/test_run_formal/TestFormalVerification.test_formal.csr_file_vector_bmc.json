@@ -1,11 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_vector_bmc]": {
-    "seconds": 5473,
-    "source": "recorded-local",
+    "seconds": 227.989,
+    "source": "local-formal-solver-choices",
     "observations": [
       {
+        "seconds": 5473,
+        "source": "recorded-local",
+        "superseded": "Measured the original unsplit 190-assertion SMTBMC task."
+      },
+      {
         "seconds": 2596.12,
-        "source": "ci-46807564232"
+        "source": "ci-46807564232",
+        "superseded": "Measured the original unsplit 190-assertion SMTBMC task."
       }
     ]
   }

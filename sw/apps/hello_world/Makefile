@@ -12,8 +12,8 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-# Hello world: prints a greeting to the UART console once a second and reports
-# the cycle-counter delta between iterations.
+# Hello world prints a greeting to the UART console once a second by default
+# and reports the cycle-counter delta between iterations.
 SRC_C   := ../../lib/src/uart.c hello_world.c
 # This is the initial BRAM program (VCU118 boots bootrom), so the build also writes the split
 # instruction-BRAM init files that Vivado reads.

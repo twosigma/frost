@@ -2090,7 +2090,7 @@ async def test_random_dispatch_wakeup_issue(dut: Any) -> None:
 
 @cocotb.test()
 async def test_random_with_flush(dut: Any) -> None:
-    """Random operations including periodic flush events."""
+    """Check issue packets against the model across full and partial flushes."""
     cocotb.log.info("=== Test: Random with Flush ===")
     log_random_seed()
     dut_if, model = await setup_test(dut)
@@ -2111,11 +2111,7 @@ async def test_random_with_flush(dut: Any) -> None:
 
         # Compare DUT output with the previous cycle's model prediction
         # (stage2 delay).
-        issue = dut_if.read_issue()
-        if prev_model_issue is not None:
-            assert issue["valid"], f"Cycle {cycle}: model issued but DUT did not"
-        else:
-            assert not issue["valid"], f"Cycle {cycle}: DUT issued but model did not"
+        check_issue(dut_if.read_issue(), prev_model_issue, f"cycle {cycle}")
 
         if prev_model_issue_info is not None:
             model.consume_issue(prev_model_issue_info[0])
@@ -2214,9 +2210,8 @@ async def test_random_with_flush(dut: Any) -> None:
         dut_if.clear_flush_all()
         dut_if.clear_partial_flush()
 
+    check_issue(dut_if.read_issue(), prev_model_issue, "final drain")
     if prev_model_issue_info is not None:
-        issue = dut_if.read_issue()
-        assert issue["valid"], "Final drain: model issued but DUT did not"
         model.consume_issue(prev_model_issue_info[0])
 
     assert dut_if.count == model.count(), (

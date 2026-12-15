@@ -20,10 +20,12 @@ state without fences before walker reads.
 """
 
 import random
+from dataclasses import dataclass
 from typing import Any
 
 import cocotb
-from cocotb.triggers import FallingEdge, ReadOnly, Timer
+from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb_tests.cache.line_scoreboard import drained, ports
 
 from cocotb_tests.cache.test_frost_cache import (
     BASE_ADDR,
@@ -38,6 +40,7 @@ from cocotb_tests.cache.test_frost_cache import (
     _settle,
     _setup,
     evict_l1d,
+    check_window,
     l1d_tag_state,
 )
 from cocotb_tests.cache.test_frost_cache_concurrency import _Collector, _fire
@@ -62,6 +65,21 @@ RANDOM_BASE = BASE_ADDR + 0xAC0000
 L1_ALIAS = 1024  # harness L1 = 1 KiB: +1024 is the same set, another tag
 
 
+@dataclass
+class DmaOp:
+    """An accepted request owns a fresh generation until its response."""
+
+    ident: int
+    addr: int
+    write: bool
+    data: int
+    mask: int
+    start: int
+    phase: str
+    ordered: int = 0
+    finish: int = 0
+
+
 class LoadQueueStub:
     """Plays the load queue on the sequencer's handshake.
 
@@ -80,62 +98,131 @@ class LoadQueueStub:
         self.invals: list[int] = []  # slot
         self.releases: list[int] = []  # slot
         self.open_slots: dict[int, int] = {}  # slot -> address, admitted not released
+        self.history: list[DmaOp] = []
+        self.live: dict[int, DmaOp] = {}
+        self.release_due: int | None = None
         self._task = cocotb.start_soon(self._run())
 
     async def _run(self) -> None:
         dut = self._dut
-        dut.i_coh_admit_ready.value = 0
-        dut.i_coh_inval_done.value = 0
-        admit_wait = 0
-        inval_wait = 0
+        seq = dut.cache_hierarchy.cluster_cache.dma_sequencer
+        slots = range(int(dut.NUM_DMA_LOCK.value))
+        stalled_admit = None
+        stalled_inval = None
+        admit_wait = inval_wait = 0
+        cycle = ports["dma"].cycle
         while True:
-            await FallingEdge(dut.i_clk)
-            # Both handshakes fire at the rising edge after ready/done is
-            # raised; drop the strobe again so a following request of another
-            # slot re-qualifies.
-            dut.i_coh_admit_ready.value = 0
-            dut.i_coh_inval_done.value = 0
-            if int(dut.o_coh_release_valid.value) == 1:
-                slot = int(dut.o_coh_release_slot.value)
-                assert slot in self.open_slots, f"release of slot {slot} never admitted"
-                assert slot in self.invals, f"release of slot {slot} before its inval"
-                del self.open_slots[slot]
-                self.releases.append(slot)
-            await ReadOnly()
-            admit_valid = int(dut.o_coh_admit_valid.value) == 1
-            inval_valid = int(dut.o_coh_inval_valid.value) == 1
-            admit_slot = int(dut.o_coh_admit_slot.value)
-            admit_addr = int(dut.o_coh_admit_addr.value)
-            inval_slot = int(dut.o_coh_inval_slot.value)
-            await Timer(1, unit="ns")
-            if admit_valid:
-                if admit_wait >= self.admit_delay:
-                    assert admit_slot not in self.open_slots, (
-                        f"slot {admit_slot} admitted twice"
-                    )
-                    self.open_slots[admit_slot] = admit_addr
-                    self.admits.append((admit_slot, admit_addr))
-                    dut.i_coh_admit_ready.value = 1
-                    admit_wait = 0
+            dut.i_coh_admit_ready.value = int(admit_wait >= self.admit_delay)
+            dut.i_coh_inval_done.value = int(inval_wait >= self.inval_delay)
+            await RisingEdge(dut.i_clk)
+            cycle += 1
+            release = (
+                int(dut.o_coh_release_slot.value)
+                if dut.o_coh_release_valid.value
+                else None
+            )
+            assert release == self.release_due, (cycle, release, self.release_due)
+            self.release_due = None
+            if release is not None:
+                op = self.live[release]
+                assert op.phase == "release" and self.open_slots.pop(release) == op.addr
+                self.releases.append(release)
+                op.phase = "response"
+
+            if seq.o_down_req_valid.value and seq.i_down_req_ready.value:
+                rid = int(seq.o_down_req_id.value)
+                (slot,) = [
+                    k for k, request in self.live.items() if request.ident == rid
+                ]
+                op = self.live[slot]
+                assert op.phase == "issue", op
+                assert (
+                    int(seq.o_down_req_addr.value),
+                    bool(seq.o_down_req_write.value),
+                ) == (op.addr, op.write)
+                op.ordered = cycle
+                if op.write:
+                    assert (
+                        int(seq.o_down_req_wdata.value),
+                        int(seq.o_down_req_wstrb.value),
+                    ) == (op.data, op.mask)
+                    self.release_due = slot
+                    op.phase = "release"
                 else:
-                    admit_wait += 1
-            else:
-                admit_wait = 0
-            if inval_valid:
-                if inval_wait >= self.inval_delay:
-                    assert inval_slot in self.open_slots, (
-                        f"inval of slot {inval_slot} never admitted"
-                    )
-                    self.invals.append(inval_slot)
-                    dut.i_coh_inval_done.value = 1
+                    op.phase = "response"
+
+            inval = (
+                int(dut.o_coh_inval_slot.value) if dut.o_coh_inval_valid.value else None
+            )
+            assert stalled_inval is None or inval == stalled_inval
+            if inval is not None:
+                op = self.live[inval]
+                assert op.phase == "invalidate" and self.open_slots[inval] == op.addr
+                if dut.i_coh_inval_done.value:
+                    self.invals.append(inval)
+                    op.phase = "issue"
+                    stalled_inval = None
                     inval_wait = 0
                 else:
+                    stalled_inval = inval
                     inval_wait += 1
-            else:
-                inval_wait = 0
+
+            admit = (
+                (int(dut.o_coh_admit_slot.value), int(dut.o_coh_admit_addr.value))
+                if dut.o_coh_admit_valid.value
+                else None
+            )
+            assert stalled_admit is None or admit == stalled_admit
+            if admit is not None:
+                slot, addr = admit
+                op = self.live[slot]
+                assert (
+                    op.phase == "admit"
+                    and op.addr == addr
+                    and slot not in self.open_slots
+                )
+                if dut.i_coh_admit_ready.value:
+                    self.open_slots[slot] = addr
+                    self.admits.append(admit)
+                    op.phase = "invalidate"
+                    stalled_admit = None
+                    admit_wait = 0
+                else:
+                    stalled_admit = admit
+                    admit_wait += 1
+
+            if dut.o_dma_resp_valid.value:
+                rid = int(dut.o_dma_resp_id.value)
+                (slot,) = [
+                    k for k, request in self.live.items() if request.ident == rid
+                ]
+                op = self.live.pop(slot)
+                assert op.phase == "response" and op.ordered < cycle
+                op.finish = cycle
+            if dut.i_dma_req_valid.value and dut.o_dma_req_ready.value:
+                slot = min(k for k in slots if k not in self.live)
+                addr = int(dut.i_dma_req_addr.value)
+                assert all(r.addr != addr for r in self.live.values())
+                write = bool(dut.i_dma_req_write.value)
+                op = DmaOp(
+                    int(dut.i_dma_req_id.value),
+                    addr,
+                    write,
+                    int(dut.i_dma_req_wdata.value),
+                    int(dut.i_dma_req_wstrb.value),
+                    cycle,
+                    "admit" if write else "issue",
+                )
+                self.live[slot] = op
+                self.history.append(op)
+            await FallingEdge(dut.i_clk)
 
     def stop(self) -> None:
-        """Stop driving the handshake."""
+        """Every accepted request has exactly one response and all writes released."""
+        assert not self.live and not self.open_slots and self.release_due is None
+        assert all(op.finish for op in self.history)
+        writes = sum(op.write for op in self.history)
+        assert len(self.admits) == len(self.invals) == len(self.releases) == writes
         self._task.cancel()
 
 
@@ -180,6 +267,7 @@ def _l1d_tag_state(dut: Any, addr: int) -> tuple[bool, bool]:
 
 
 @cocotb.test()
+@drained
 async def test_dma_write_to_absent_line(dut: Any) -> None:
     """A DMA write to a line the L1D does not hold is visible to a CPU read."""
     await _setup(dut)
@@ -202,6 +290,7 @@ async def test_dma_write_to_absent_line(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dma_write_invalidates_clean_copy(dut: Any) -> None:
     """A clean L1D copy is invalidated by the probe; the re-read fetches new data."""
     await _setup(dut)
@@ -218,6 +307,7 @@ async def test_dma_write_invalidates_clean_copy(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dma_write_merges_with_dirty_copy(dut: Any) -> None:
     """A partial DMA write to a dirty L1D line keeps the CPU's other bytes.
 
@@ -244,6 +334,7 @@ async def test_dma_write_merges_with_dirty_copy(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dma_read_sees_dirty_cpu_data(dut: Any) -> None:
     """A DMA read of a dirty line gets the CPU's data; the copy stays valid, clean."""
     await _setup(dut)
@@ -252,6 +343,7 @@ async def test_dma_read_sees_dirty_cpu_data(dut: Any) -> None:
     addr = READ_BASE + 5 * LINE_BYTES
     await _cpu_write(dut, model, addr, _pattern(9), FULL)
     await _cpu_write(dut, model, addr, _pattern(10), 0x0000_00F0)
+    await _check_read(dut, model, addr)  # wait for the write-allocated fill
     assert _l1d_tag_state(dut, addr) == (True, True)
     await _check_dma_read(dut, model, addr)
     assert _l1d_tag_state(dut, addr) == (
@@ -267,6 +359,7 @@ async def test_dma_read_sees_dirty_cpu_data(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_probe_waits_for_fill_in_flight(dut: Any) -> None:
     """A DMA write to a line whose CPU fill is in flight orders after the fill.
 
@@ -300,6 +393,7 @@ async def test_probe_waits_for_fill_in_flight(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_lock_serves_post_write_line_to_racing_miss(dut: Any) -> None:
     """A CPU miss during a DMA write's lock must return the post-write line.
 
@@ -344,6 +438,7 @@ async def test_lock_serves_post_write_line_to_racing_miss(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_same_line_dma_requests_serialize(dut: Any) -> None:
     """Back-to-back DMA writes to one line take effect in acceptance order.
 
@@ -373,6 +468,7 @@ async def test_same_line_dma_requests_serialize(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dma_write_during_fence_writeback_all(dut: Any) -> None:
     """A DMA write racing fence.i's writeback-all completes with correct data."""
     await _setup(dut)
@@ -397,6 +493,7 @@ async def test_dma_write_during_fence_writeback_all(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dma_completes_under_cpu_miss_flood(dut: Any) -> None:
     """DMA requests under a data-side miss flood complete with correct data."""
     await _setup(dut)
@@ -433,6 +530,7 @@ async def test_dma_completes_under_cpu_miss_flood(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_concurrent_disjoint_traffic(dut: Any) -> None:
     """CPU+walker and DMA traffic on disjoint line sets, each exact against its model.
 
@@ -456,7 +554,11 @@ async def test_concurrent_disjoint_traffic(dut: Any) -> None:
             pick = r.random()
             if pick < 0.5:
                 wdata = r.getrandbits(256)
-                wstrb = FULL if r.random() < 0.5 else (0xF << (4 * r.randrange(8)))
+                wstrb = (
+                    0xFF << (8 * r.randrange(4))
+                    if r.random() < 0.5
+                    else (0xF << (4 * r.randrange(8)))
+                )
                 await _cpu_write(dut, model, addr, wdata, wstrb)
             elif pick < 0.75:
                 await _check_read(dut, model, addr)
@@ -483,58 +585,65 @@ async def test_concurrent_disjoint_traffic(dut: Any) -> None:
     ]
     for task in tasks:
         await task
+    await check_window(dut, cpu_model, DISJOINT_BASE, 64)
+    await check_window(dut, dma_model, DISJOINT_BASE + 0x10000, 64)
     lq.stop()
 
 
 @cocotb.test()
+@drained
 async def test_cpu_reads_dma_writes_in_coherence_order(dut: Any) -> None:
-    """A CPU reader of DMA-written lines sees each line's own writes, in order.
-
-    The DMA side writes an increasing sequence number, unique across lines,
-    into each line; the CPU side reads the lines concurrently, in any
-    interleaving. The DMA port initializes these lines to zero. Every value
-    the CPU observes in a line must be one the DMA side has issued to that
-    line. The sequence it observes must never go backwards within a line.
-    """
+    """Bound whole-sector versions by actual DMA issue, order and completion."""
     await _setup(dut)
     lq = LoadQueueStub(dut, inval_delay=3)
     lines = [ORDER_BASE + i * LINE_BYTES for i in range(4)]
+    model = ReferenceModel(dut)
+
+    def image(addr: int, version: int) -> int:
+        return _line_int(
+            b"".join(
+                ((addr << 32) | (lane << 24) | version).to_bytes(8, "little")
+                for lane in range(4)
+            )
+        )
+
     for addr in lines:
-        await _dma(dut, write=True, addr=addr, wdata=0, wstrb=FULL)
-    written: dict[int, set[int]] = {addr: {0} for addr in lines}
-    done = [False]
+        await _dma_write(dut, model, addr, image(addr, 0), FULL)
+    done = False
 
     async def dma_writer() -> None:
+        nonlocal done
         r = random.Random(0xC0FFEE)
         for n in range(1, 61):
             addr = lines[r.randrange(len(lines))]
-            written[addr].add(n)
-            await _dma(dut, write=True, addr=addr, wdata=n, wstrb=FULL)
-        done[0] = True
-
-    async def cpu_reader() -> None:
-        r = random.Random(0xBEEF)
-        last = {addr: 0 for addr in lines}
-        while not done[0]:
-            addr = lines[r.randrange(len(lines))]
-            seen = await _line_transaction(dut, write=False, addr=addr) & 0xFFFF_FFFF
-            assert seen in written[addr], (
-                f"line 0x{addr:08x}: saw sequence {seen}, which the DMA side "
-                "never issued to this line"
-            )
-            assert seen >= last[addr], (
-                f"line 0x{addr:08x}: saw sequence {seen} after {last[addr]}"
-            )
-            last[addr] = seen
+            await _dma_write(dut, model, addr, image(addr, n), FULL)
+        done = True
 
     writer = cocotb.start_soon(dma_writer())
-    reader = cocotb.start_soon(cpu_reader())
+    r = random.Random(0xBEEF)
+    while not done:
+        await _line_transaction(dut, write=False, addr=lines[r.randrange(len(lines))])
     await writer
-    await reader
+    last = dict.fromkeys(lines, 0)
+    overlaps = 0
+    for read in ports["up"].history:
+        addr = read.address
+        writes = [op for op in lq.history if op.addr == addr]
+        overlaps += any(
+            op.start < read.finish and read.start < op.finish for op in writes
+        )
+        low = max(i for i, op in enumerate(writes) if op.ordered < read.start)
+        high = max(i for i, op in enumerate(writes) if op.ordered <= read.finish)
+        choices = {writes[i].data: i for i in range(max(low, last[addr]), high + 1)}
+        assert read.data in choices, (read, choices)
+        last[addr] = choices[read.data]
+    assert overlaps, "no CPU read overlapped a DMA write of its own line"
+    await check_window(dut, model, ORDER_BASE, len(lines))
     lq.stop()
 
 
 @cocotb.test()
+@drained
 async def test_random_mixed_traffic_vs_model(dut: Any) -> None:
     """Sequential random CPU, DMA, and walker traffic against one model."""
     await _setup(dut)
@@ -547,7 +656,11 @@ async def test_random_mixed_traffic_vs_model(dut: Any) -> None:
         pick = rng.random()
         if pick < 0.3:
             wdata = rng.getrandbits(256)
-            wstrb = FULL if rng.random() < 0.4 else (0xF << (4 * rng.randrange(8)))
+            wstrb = (
+                0xFF << (8 * rng.randrange(4))
+                if rng.random() < 0.4
+                else (0xF << (4 * rng.randrange(8)))
+            )
             await _cpu_write(dut, model, addr, wdata, wstrb)
         elif pick < 0.5:
             await _check_read(dut, model, addr)
@@ -563,4 +676,5 @@ async def test_random_mixed_traffic_vs_model(dut: Any) -> None:
             expected = model.read_line(addr)
             got = await _port_transaction(dut, "wup", write=False, addr=addr)
             assert got == expected, f"walker read mismatch @0x{addr:08x}"
+    await check_window(dut, model, RANDOM_BASE, 256)
     lq.stop()

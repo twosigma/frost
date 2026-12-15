@@ -35,6 +35,8 @@ module fp_fma_pipe_equiv_harness #(
 
     output logic        o_done,
     output logic [31:0] o_vector_target,
+    output logic [31:0] o_near_count,
+    output logic [ 7:0] o_near_bins,
     output logic [63:0] o_vectors,
     output logic [31:0] o_mismatches,
     output logic [31:0] o_latency_errors,
@@ -103,79 +105,7 @@ module fp_fma_pipe_equiv_harness #(
     end
   endfunction
 
-  // Operand shapes, as fp_engine_equiv_harness.
-  function automatic logic [63:0] shape_fp(input logic [63:0] raw, input logic [3:0] class_sel,
-                                           input logic is_double, input logic [11:0] ref_exp,
-                                           input logic [51:0] ref_frac, input logic box_raw);
-    logic sign;
-    logic [11:0] exp_w;
-    logic [51:0] frac;
-    logic [5:0] bit_pos;
-    logic [63:0] value;
-    begin
-      sign = raw[63];
-      frac = raw[51:0];
-      bit_pos = raw[5:0];
-      exp_w = is_double ? {1'b0, raw[62:52]} : {4'b0, raw[62:55]};
-      case (class_sel)
-        4'd1: exp_w = (is_double ? 12'd1023 : 12'd127) + {{7{raw[36]}}, raw[36:32]};
-        4'd2: begin
-          exp_w = ref_exp + {{10{raw[33]}}, raw[33:32]};
-          frac  = {ref_frac[51:12], raw[11:0]} ^ ({52{raw[40]}} & {40'b0, raw[23:12]});
-        end
-        4'd3: exp_w = ref_exp + {{8{raw[35]}}, raw[35:32]};
-        4'd4: begin
-          exp_w = '0;
-          if (frac == '0) frac = 52'd1;
-        end
-        4'd5: begin
-          exp_w = '0;
-          frac  = 52'd1 << (is_double ? (bit_pos % 6'd52) : (bit_pos % 6'd23 + 6'd29));
-        end
-        4'd6: begin
-          exp_w = '0;
-          frac  = '0;
-        end
-        4'd7: begin
-          exp_w = is_double ? 12'h7FF : 12'hFF;
-          frac  = '0;
-        end
-        4'd8: begin
-          exp_w = is_double ? 12'h7FF : 12'hFF;
-          frac  = {1'b1, raw[50:0]};
-        end
-        4'd9: begin
-          exp_w = is_double ? 12'h7FF : 12'hFF;
-          frac  = {1'b0, raw[50:30], raw[29:1] | {28'b0, 1'b1}, raw[0] | !is_double};
-        end
-        4'd10: begin
-          exp_w = is_double ? 12'h7FE : 12'hFE;
-          frac  = raw[33] ? '1 : frac;
-        end
-        4'd11: begin
-          exp_w = raw[34] ? 12'd1 : 12'd2;
-          frac  = raw[33] ? '0 : frac;
-        end
-        4'd12: frac = '0;
-        4'd13: frac = {raw[51:30], raw[29] ? 30'h0 : 30'h3FFF_FFFF};
-        // Small exponents: products and sums near the subnormal range.
-        4'd14: exp_w = is_double ? {1'b0, 6'b0, raw[36:32]} + 12'd480 : {6'b0, raw[37:32]};
-        default: ;
-      endcase
-      if (is_double) begin
-        if (exp_w[11]) exp_w = 12'd1;
-        else if (exp_w > 12'h7FF) exp_w = 12'h7FE;
-        value = {sign, exp_w[10:0], frac};
-      end else begin
-        if (exp_w[11]) exp_w = 12'd1;
-        else if (exp_w > 12'hFF) exp_w = 12'hFE;
-        value = {
-          box_raw ? raw[31:0] ^ 32'h1234_5678 : 32'hFFFF_FFFF, sign, exp_w[7:0], frac[51:29]
-        };
-      end
-      shape_fp = value;
-    end
-  endfunction
+  import fp_equiv_stimulus_pkg::*;
 
   logic [63:0] rnd_a, rnd_b, rnd_c, rnd_d, rnd_e;
   always_ff @(posedge i_clk) begin
@@ -202,15 +132,23 @@ module fp_fma_pipe_equiv_harness #(
   always_comb begin
     gen_op = op_at(rnd_e[3:0]);
     gen_d = op_is_double(gen_op);
-    gen_a = shape_fp(rnd_a, rnd_e[11:8], gen_d, gen_d ? 12'd1023 : 12'd127, '0,
-                     rnd_e[30] && rnd_e[31] && rnd_e[32]);
+    gen_a = shape_fp(
+      rnd_a,
+      rnd_e[11:8],
+      gen_d,
+      gen_d ? 12'd1023 : 12'd127,
+      '0,
+      rnd_e[30] && rnd_e[31] && rnd_e[32],
+      1'b1
+    );
     gen_b = shape_fp(
       rnd_b,
       rnd_e[15:12],
       gen_d,
       gen_d ? {1'b0, gen_a[62:52]} : {4'b0, gen_a[30:23]},
       gen_d ? gen_a[51:0] : {gen_a[22:0], 29'b0},
-      rnd_e[33] && rnd_e[34] && rnd_e[35]
+      rnd_e[33] && rnd_e[34] && rnd_e[35],
+      1'b1
     );
     gen_prod_exp = gen_d ? ({1'b0, gen_a[62:52]} + {1'b0, gen_b[62:52]} - 12'd1023) :
         ({4'b0, gen_a[30:23]} + {4'b0, gen_b[30:23]} - 12'd127);
@@ -220,13 +158,32 @@ module fp_fma_pipe_equiv_harness #(
       gen_d,
       gen_prod_exp,
       gen_d ? gen_a[51:0] : {gen_a[22:0], 29'b0},
-      rnd_e[36] && rnd_e[37] && rnd_e[38]
+      rnd_e[36] && rnd_e[37] && rnd_e[38],
+      1'b1
     );
+    if (cancel_class(gen_op, rnd_e))
+      {gen_a, gen_b, gen_c} = near_cancel(gen_op, gen_d, rnd_a, rnd_b, rnd_c);
     gen_rm = (rnd_d[2:0] > 3'd4) ? {1'b0, rnd_d[4:3]} : rnd_d[2:0];
   end
 
-  logic [63:0] launched_q;
   logic gen_ready;
+  logic [7:0] near_bins;
+  assign near_bins = cancel_class(
+      gen_op, rnd_e
+  ) ? cancel_bin(
+      gen_op, gen_d, gen_a, gen_b, gen_c
+  ) : 0;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      o_near_count <= 0;
+      o_near_bins  <= 0;
+    end else if (!i_bubble && !i_ext_valid && gen_ready && |near_bins) begin
+      o_near_count <= o_near_count + 1;
+      o_near_bins  <= o_near_bins | near_bins;
+    end
+  end
+
+  logic [63:0] launched_q;
   assign gen_ready = i_gen_enable && (launched_q < 64'(VECTOR_TARGET));
 
   logic launch;

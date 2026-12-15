@@ -21,7 +21,8 @@ and checked from UART output after the required ``FROST_LOAD_COMPLETE`` line.
 A workload must print ``<<PASS>>``. Any ``ERROR``, ``<<FAIL>>``,
 ``<<TRAP>>``, or nonzero ``:fails=N`` counters fail. The summary reports
 the loader exit code and iterations per second. Each loader must exit zero
-within the workload budget for the sweep to pass.
+within the workload budget for the sweep to pass. Loader failures and timeouts
+print the captured loader tail.
 
 A complete -v0 sweep also prints the official mark: 1000 times the geometric
 mean of each iter/s result scaled against its reference score (EEMBC Symmetric
@@ -604,7 +605,7 @@ def main() -> int:
                     "or time(secs) value; UART bytes may have been lost",
                     flush=True,
                 )
-            if result["status"] == "LOAD_FAIL":
+            if result["status"] in ("LOAD_FAIL", "TIMEOUT"):
                 print("loader tail:", flush=True)
                 print("\n".join(result["loader_tail"]), flush=True)
     finally:

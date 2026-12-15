@@ -22,8 +22,8 @@
     .text
     .global ld_chain
 /* a0 = start, a1 = warm loads, a2 = timed groups of eight, a3 = trace id,
- * a4 = 1 to translate through MPRV with MPP=S. Returns cycles in a0 and the
- * final pointer in a1. */
+ * a4 = 1 to translate through MPRV with MPP=S. a5 = result buffer.
+ * Returns cycles in a0. Sample one extra link outside the timed window. */
 ld_chain:
     li t0, 0x21800
     csrc mstatus, t0
@@ -34,6 +34,7 @@ ld_chain:
     addi a1, a1, -1
     bnez a1, 1b
     csrw sscratch, a3
+    rdinstret t3
     rdcycle t1
 2:  .rept 8
     ld a0, 0(a0)
@@ -41,19 +42,25 @@ ld_chain:
     addi a2, a2, -1
     bnez a2, 2b
     rdcycle t2
+    rdinstret t4
     csrw sscratch, zero
+    ld t5, 0(a0)
     li t0, 0x20000
     csrc mstatus, t0
-    mv a1, a0
+    sub t4, t4, t3
+    sd a0, 0(a5)
+    sd t5, 8(a5)
+    sd t4, 16(a5)
     sub a0, t2, t1
     ret
 
     .global add_chain
-/* a0 = groups of 32 dependent adds, a1 = trace id. Returns cycles. */
+/* a0 = groups of 32 dependent adds, a1 = trace id. Returns cycles and instret. */
 add_chain:
     li t3, 1
     li t4, 0
     csrw sscratch, a1
+    rdinstret t5
     rdcycle t1
 1:  .rept 32
     add t4, t4, t3
@@ -61,6 +68,8 @@ add_chain:
     addi a0, a0, -1
     bnez a0, 1b
     rdcycle t2
+    rdinstret a1
     csrw sscratch, zero
+    sub a1, a1, t5
     sub a0, t2, t1
     ret
