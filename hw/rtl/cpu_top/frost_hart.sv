@@ -293,6 +293,7 @@ module frost_hart #(
   logic uncached_read_request_ready, uncached_read_enable, uncached_read_ready;
   logic uncached_read_valid, uncached_write_done, uncached_write_inflight;
   riscv_pkg::mem_size_e uncached_read_size, uncached_write_size;
+  logic uncached_read_device;
   logic [63:0] uncached_read_data;
   logic [1:0] uncached_read_status, uncached_write_status;
   logic [7:0] uncached_write_strb;
@@ -542,6 +543,7 @@ module frost_hart #(
       .o_uncached_addr(cpu_uncached_addr_xlen),
       .o_uncached_read_enable(uncached_read_enable),
       .o_uncached_read_size(uncached_read_size),
+      .o_uncached_read_device(uncached_read_device),
       .i_uncached_read_valid(uncached_read_valid),
       .o_uncached_read_ready(uncached_read_ready),
       .i_uncached_read_data(uncached_read_data),
@@ -957,29 +959,27 @@ module frost_hart #(
     assign walk_line_resp_id = '0;
     assign walk_line_resp_rdata = '0;
     assign fence_i_sync_done = fence_i_sync_req && i_imem_sync_done;
-    // With caches disabled, data reads return zero and cached instruction
-    // fetch and page-table walks are unavailable.
-    logic [riscv_pkg::CachedLoadSlots-1:0] stub_read_pending_q;
-    always_comb begin
-      data_memory_cached_resp_id = '0;
-      for (int slot = int'(riscv_pkg::CachedLoadSlots) - 1; slot >= 0; slot--) begin
-        if (stub_read_pending_q[slot])
-          data_memory_cached_resp_id = riscv_pkg::CachedLoadSlotBits'(slot);
-      end
-    end
-    assign data_memory_cached_read_valid = |stub_read_pending_q;
+    // The LQ faults a scalar DDR read before launch. Cached writes
+    // still complete locally without storing data.
+    assign data_memory_cached_resp_id = '0;
+    assign data_memory_cached_read_valid = 1'b0;
     assign data_memory_cached_read_error = 1'b0;
     assign data_memory_cached_read_data = '0;
     assign data_memory_cached_write_inflight = 1'b0;
+    logic unused_cached_read;
+    assign unused_cached_read = ^{
+      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear,
+      data_memory_cached_read_id, data_memory_cached_read_no_merge, data_memory_cached_read_ready
+    };
     always_ff @(posedge i_clk) begin
-      if (rst_self) begin
-        stub_read_pending_q <= '0;
-        data_memory_cached_write_done <= 1'b0;
-      end else begin
-        if (data_memory_cached_read_valid && data_memory_cached_read_ready)
-          stub_read_pending_q[data_memory_cached_resp_id] <= 1'b0;
-        if (data_memory_cached_read_enable) stub_read_pending_q[data_memory_cached_read_id] <= 1'b1;
+      if (rst_self) data_memory_cached_write_done <= 1'b0;
+      else begin
         data_memory_cached_write_done <= |data_memory_cached_byte_write_enable;
+`ifndef SYNTHESIS
+        if (check_reset_seen_q) begin
+          p_no_cached_read : assert (!data_memory_cached_read_enable);
+        end
+`endif
       end
     end
   end
@@ -1118,7 +1118,7 @@ module frost_hart #(
       .o_read_ready(uncached_read_request_ready),
       .i_read_addr(uncached_memory_address),
       .i_read_size(uncached_read_size),
-      .i_read_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .i_read_device(uncached_read_device),
       .o_read_valid(uncached_read_valid),
       .i_read_resp_ready(uncached_read_ready),
       .o_read_data(uncached_read_data),
