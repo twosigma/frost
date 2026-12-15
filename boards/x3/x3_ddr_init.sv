@@ -55,7 +55,7 @@ module x3_ddr_init #(
     parameter logic [ID_BITS-1:0] WRITE_ID = '0
 ) (
     input logic i_clk,
-    input logic i_rst_n,  // board clock generation is locked
+    input logic i_rst_n,  // released with the CPU-side DDR interconnect
     input logic i_start,  // DDR4 calibration reported, in this clock domain
 
     output logic o_busy,  // the write channels below are this module's
@@ -136,7 +136,9 @@ module x3_ddr_init #(
   assign o_busy = !done_q;
   assign o_done = done_q;
 
-  always_ff @(posedge i_clk) begin
+  // Drop both offers and discard all progress even if i_clk stops. The
+  // board synchronizes release with the CPU-side interconnect reset.
+  always_ff @(posedge i_clk or negedge i_rst_n) begin
     if (!i_rst_n) begin
       aw_q         <= '0;
       w_q          <= '0;

@@ -16,8 +16,7 @@
 
 Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
-writeback stop. hello_world passes on "Hello, world!". Its periodic case
-checks two greetings and the intervening cycle report. CoreMark runs one
+writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
 iteration in simulation and also requires its own validation and reference CRCs.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
@@ -25,7 +24,8 @@ Each program runs twice by default, with reset between runs.
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
 to check the TX FIFO crossing and transmitter. The two ns16550 tests use
 fixed serial transcripts. Registry entries can lower CLK_FREQ_HZ to shorten
-the simulated bit time.
+the simulated bit time. The periodic Hello World test checks two
+greetings and the intervening cycle report.
 """
 
 import functools
@@ -85,6 +85,11 @@ COMMIT_MISPREDICTION_PATH = (
 # Success/failure markers that programs print
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
+MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
+# Programs that end in a fatal writeback stop, and the line whose one failed
+# writeback must stop the CPU.
+FATAL_WRITEBACK_LINES = {"memerr_test": 0x82000000, "ecc_scrub_test": 0x80000000}
+
 HELLO_WORLD_FIRST_GREETING = "[     0 s] Frost: Hello, world!\r\n"
 HELLO_WORLD_SECOND_GREETING = "[     1 s] Frost: Hello, world!\r\n"
 NS16550_TRANSCRIPTS = {
@@ -93,11 +98,6 @@ NS16550_TRANSCRIPTS = {
     ),
     "ns16550_test": b"[ns16550 face: TX path OK]\r\n\r\n<<PASS>>\r\n",
 }
-
-MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
-# Programs that end in a fatal writeback stop, and the line whose one failed
-# writeback must stop the CPU.
-FATAL_WRITEBACK_LINES = {"memerr_test": 0x82000000, "ecc_scrub_test": 0x80000000}
 
 _OBJDUMP_RE = re.compile(r"^\s*([0-9a-f]+):\s+([0-9a-f ]+)\s+\s*.*$")
 
@@ -1437,7 +1437,7 @@ class FefuzzActivity:
 
     def sample(self) -> None:
         """Sample the transaction consumed at this CPU edge, once per acceptance."""
-        if int(self.cpu.i_rst.value):
+        if int(self.cpu.rst_self.value):
             return
         if int(self.cpu.tage_pd_accept.value):
             hits = int(self.pd.i_itt_hit.value) & int(self.pd.o_itt_eligible.value)
@@ -1478,6 +1478,88 @@ class FefuzzActivity:
         missing = [name for name, count in self.counts.items() if count < 1]
         assert not missing, (
             f"fefuzz seed {seed} run {run_number} missing {', '.join(missing)}"
+        )
+
+
+class AmoInterruptCoverage:
+    """Check AMO returns and timer overlap without adding work to the burst."""
+
+    def __init__(self, dut: Any, uart: UartMonitor) -> None:
+        """Find all copies of AMOADD.W in the compiler's unrolled burst."""
+        self.dut = dut
+        self.uart = uart
+        code = _load_symbol_machine_code("main_on_ddr_stack", "amo_irq_torture")
+        self.amo_pcs = {
+            pc
+            for pc, (insn, bits) in code.items()
+            if bits == 32 and insn & 0xF800707F == 0x202F  # AMOADD.W
+        }
+        assert self.amo_pcs, "No AMOADD.W in main_on_ddr_stack"
+        self.values: list[int] = []
+        self.clear()
+
+    def clear(self) -> None:
+        """Start a new boot with no pending timing evidence."""
+        self.values.clear()
+        self.deferred = False
+        self.overlaps = 0
+
+    async def run(self) -> None:
+        """Collect both retirement lanes and follow deferred interrupts."""
+        cpu = self.dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        while True:
+            await RisingEdge(cpu_clock(self.dut))
+            await ReadOnly()
+            if not int(self.dut.i_rst_n.value):
+                continue
+            if (
+                int(cpu.dbg_commit_valid.value)
+                and int(cpu.dbg_commit_pc.value) in self.amo_pcs
+            ):
+                self.values.append(int(cpu.dbg_commit_value.value))
+            if (
+                int(cpu.dbg_commit_2_valid.value)
+                and int(cpu.dbg_commit_2_pc.value) in self.amo_pcs
+            ):
+                self.values.append(int(cpu.dbg_commit_2_value.value))
+
+            # The AMO shield prevents a simultaneous take. Follow one
+            # continuously armed request from the unfinished AMO to its trap.
+            if not int(cpu.int_take_armed.value):
+                self.deferred = False
+            elif int(cpu.trap_taken.value):
+                if (
+                    self.deferred
+                    and int(cpu.trap_cause_internal.value) == (1 << 63) | 7
+                ):
+                    self.overlaps += 1
+                self.deferred = False
+            elif (
+                int(cpu.head_valid.value)
+                and not int(cpu.head_done.value)
+                and int(cpu.rob_trap_pc.value) in self.amo_pcs
+            ):
+                self.deferred = True
+
+    def verify(self, run_number: int) -> None:
+        """Check the round-robin sequence and require a deferred timer trap."""
+        header = re.search(
+            r"iters=(\d+) burst=(\d+) counters=(\d+)", self.uart.get_output()
+        )
+        assert header, "Missing AMO workload dimensions"
+        iters, burst, counters = map(int, header.groups())
+        assert len(self.values) == iters * burst, f"Retired {len(self.values)} AMOs"
+        for index, old in enumerate(self.values):
+            assert old == index // counters, (
+                f"AMO {index} returned {old:#x}, expected {index // counters}"
+            )
+        assert self.overlaps, (
+            f"run {run_number}: no timer trap deferred by an unfinished AMO"
+        )
+        cocotb.log.info(
+            "Checked %d AMOs, %d overlapping timer traps",
+            len(self.values),
+            self.overlaps,
         )
 
 
@@ -1633,7 +1715,7 @@ class FastBtbContractCoverage:
         while True:
             await RisingEdge(cpu_clock(self.dut))
             await ReadOnly()
-            if not int(self.dut.i_rst_n.value) or int(self.cpu.i_rst.value):
+            if not int(self.dut.i_rst_n.value) or int(self.cpu.rst_self.value):
                 continue
 
             em = int(self.cpu.early_mispredict_active.value)
@@ -1908,7 +1990,7 @@ class WfiRecoveryWatch:
         clock = cpu_clock(self.dut)
         while True:
             await FallingEdge(clock)
-            if not int(self.dut.i_rst_n.value) or int(cpu.i_rst.value):
+            if not int(self.dut.i_rst_n.value) or int(cpu.rst_self.value):
                 continue
             if not int(cpu.head_valid.value):
                 continue
@@ -2005,7 +2087,7 @@ class DelayedBranchFetchCoverage:
         pcc = f"{stage}.pc_controller_inst"
         soc = "cpu_and_memory_subsystem.soc"
         paths = {
-            "reset": f"{cpu}.i_rst",
+            "reset": f"{cpu}.rst_self",
             "local_state": f"{soc}.local_state_q",
             "instruction": f"{soc}.local_read_instruction_q",
             "instr_valid": f"{stage}.i_instr_valid",
@@ -2098,7 +2180,7 @@ class OddHalfwordPredictionCoverage:
         cpu = "cpu_and_memory_subsystem.cpu.hart.cpu_inst"
         stage = f"{cpu}.if_stage_inst"
         paths = {
-            "reset": f"{cpu}.i_rst",
+            "reset": f"{cpu}.rst_self",
             "stall": f"{cpu}.dbg_pipeline_stall",
             "f0_launch": f"{stage}.f0_launch",
             "f1_collapsed": f"{stage}.f1_collapsed_accept",
@@ -2935,13 +3017,13 @@ class NicEchoPeer:
 
 
 class EccReportDriver:
-    """Play the X3's ECC reader for memerr_test and memerr_readback.
+    """Play the X3's ECC reader for the memory error tests and ddr_walk.
 
     Hold i_ecc_present high. For memerr_test, each time the program enables
     both ECC kinds in the memory error unit's IRQ_EN, report what
     sw/apps/memerr_test/main.c expects as the reader's one-cycle pulses: 3
     corrected errors with an address, an uncorrectable error, four polls,
-    then 2 more corrected errors. For memerr_readback, only poll, every
+    then 2 more corrected errors. For memerr_readback and ddr_walk, only poll every
     POLL_GAP cycles, as a reader of a controller without errors does.
     Error reports start after the bench completes its first reset, when
     IRQ_EN reflects software writes rather than arbitrary power-up bits.
@@ -3032,8 +3114,6 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
                 app_name = parts[app_idx + 1]
 
                 if app_name == "hello_world":
-                    if "FROST_HELLO_WORLD_PERIOD_TICKS" in os.environ:
-                        return (None, HELLO_WORLD_SECOND_GREETING, False, app_name)
                     return (None, "Hello, world!", False, app_name)
                 if app_name == "uart_echo":
                     # Interactive test handled separately (UART input injection)
@@ -5753,6 +5833,12 @@ async def run_until_complete(
 
         if not output_changed:
             continue
+        if (
+            hello_world_period is not None
+            and first_greeting_cycle is None
+            and uart_monitor.contains(HELLO_WORLD_FIRST_GREETING)
+        ):
+            first_greeting_cycle = cycle
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
@@ -5761,6 +5847,15 @@ async def run_until_complete(
                         "Run %d retirement check: %s",
                         run_number,
                         mret_watch.verify(uart_monitor.get_output()),
+                    )
+                if app_name == "ddr_walk":
+                    vcu = os.getenv("FROST_DDR_CAPACITY_LOG2_BYTES") == "31"
+                    lines, patterns = (0, 0) if vcu else (4096, 192)
+                    output = uart_monitor.get_output()
+                    assert re.search(r"DDR_WALK overlap_cycles=[1-9]\d*", output)
+                    assert (
+                        f"DDR_WALK bytes=262144 zero_lines={lines} patterns={patterns} tags=256 "
+                        in output
                     )
                 if app_name == "coremark":
                     try:
@@ -5771,13 +5866,19 @@ async def run_until_complete(
                     except ValueError as error:
                         failure_reason = f"CoreMark validation failed: {error}"
                         break
+                if app_name == "print_clock_speed":
+                    hz = int(
+                        os.environ.get("FPGA_CPU_CLK_FREQ", UART_CLK_FREQ_HZ_DEFAULT)
+                    )
+                    expected_line = f"FPGA Clock Frequency: {hz} Hz\r\n"
+                    actual = uart_monitor.get_output().partition(success_marker)[0]
+                    assert actual == expected_line, (
+                        f"Expected {expected_line!r} before PASS, got {actual!r}"
+                    )
                 if app_name == "opensbi_smoke":
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
                     )
-                    check_opensbi_dbcn(uart_monitor.get_output())
-                if app_name == "call_stress":
-                    check_call_stress_printf(uart_monitor.get_output())
                 cocotb.log.info(
                     f"Run {run_number} PASSED: Program printed success marker"
                 )
@@ -5785,30 +5886,14 @@ async def run_until_complete(
                 break
         else:
             # Open-ended test: look for initial text
-            if (
-                hello_world_period is not None
-                and first_greeting_cycle is None
-                and uart_monitor.contains(HELLO_WORLD_FIRST_GREETING)
-            ):
-                first_greeting_cycle = cycle
             if initial_text and uart_monitor.contains(initial_text):
-                if hello_world_period is not None:
-                    assert first_greeting_cycle is not None, (
-                        "Missing Hello World greeting 0"
-                    )
-                    check_hello_world_period(
-                        uart_monitor.get_output(),
-                        hello_world_period,
-                        cycle - first_greeting_cycle,
-                    )
                 cocotb.log.info(
                     f"Run {run_number} PASSED: Found expected text '{initial_text}'"
                 )
                 test_passed = True
-                if hello_world_period is None:
-                    # Let the rest of the greeting come out for the smoke test.
-                    for _ in range(10000):
-                        await clock_edge
+                # Continue running a bit more to let output complete
+                for _ in range(10000):
+                    await clock_edge
                 break
 
     close_coremark_retire_trace()
@@ -5934,6 +6019,12 @@ async def run_until_complete(
                 f"'{initial_text}' within {max_cycles} cycles{suffix}"
             )
 
+    if hello_world_period is not None:
+        assert first_greeting_cycle is not None, "Missing Hello World greeting 0"
+        check_hello_world_period(
+            uart_monitor.get_output(), hello_world_period, cycle - first_greeting_cycle
+        )
+
     if coremark_if_check_enabled:
         if coremark_if_check_count == 0:
             raise AssertionError(
@@ -6026,6 +6117,9 @@ async def test_real_program(dut: Any) -> None:
 
         irq_count = len(IRQ_CASES)
     num_runs = real_program_runs(NUM_RUNS, irq_cases=irq_count)
+
+    if app_name == "hello_world" and "FROST_HELLO_WORLD_PERIOD_TICKS" in os.environ:
+        initial_text = HELLO_WORLD_SECOND_GREETING
 
     await prepare_program_start(dut)
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
@@ -6155,13 +6249,15 @@ async def test_real_program(dut: Any) -> None:
         cocotb.start_soon(cmo_watch.run())
     nic_peer = NicEchoPeer(dut, uart_monitor) if app_name == "nic_echo" else None
     ecc_driver = EccReportDriver(dut) if app_name == "memerr_test" else None
-    if app_name == "memerr_readback":
+    if app_name in ("memerr_readback", "ddr_walk"):
         cocotb.start_soon(EccReportDriver(dut).poll())
     coverage = (
         DelayedBranchFetchCoverage(dut)
         if app_name == "served_window_resteer"
         else CmoTimerCoverage(dut)
         if app_name == "cbo_mgmt_test"
+        else AmoInterruptCoverage(dut, uart_monitor)
+        if app_name == "amo_irq_torture"
         else PointerMaskingInterruptCoverage(dut)
         if app_name == "pm_test"
         else WfiRecoveryWatch(dut)
@@ -6305,6 +6401,10 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
+        if app_name == "opensbi_smoke":
+            check_opensbi_dbcn(uart_monitor.get_output())
+        elif app_name == "call_stress":
+            check_call_stress_printf(uart_monitor.get_output())
         if app_name == "vec_perf_bench":
             from vector_perf import check_output
 

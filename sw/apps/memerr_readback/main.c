@@ -34,7 +34,7 @@
 #define DDR_BYTES (4ul << 20)
 #endif
 #define DDR_BUFFER 0x81000000ul
-/* Polls to wait for; the X3 reader polls about every millisecond. */
+/* The X3 reader waits 262,144 main-clock cycles between polls. */
 #define POLLS_TO_SEE 3u
 #define WAIT_LOOPS 20000000
 

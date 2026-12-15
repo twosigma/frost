@@ -65,7 +65,8 @@ static void ns_init(void)
     NS_THR = 0x01u; /* DLL (baud divisor low, ignored by FROST) */
     NS_IER = 0x00u; /* DLM (baud divisor high) */
     NS_LCR = 0x03u; /* DLAB = 0, 8N1 */
-    NS_FCR = 0x07u; /* enable + clear RX/TX FIFOs */
+    /* Request FIFO enable and reset. FROST stores the value without clearing either FIFO. */
+    NS_FCR = 0x07u;
     NS_MCR = 0x03u; /* DTR | RTS */
 }
 static void ns_putc(char c)

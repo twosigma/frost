@@ -306,6 +306,14 @@ module lq_coherence_port #(
       end
       cover (inval_phase_q == 2'd2 && obs_pend_valid_q && (&pending_equal_chunks));
       cover (inval_phase_q == 2'd2 && obs_valid_q[0] && (&observed_equal_chunks[0]));
+`ifdef COHERENCE_REPLAY_COVER
+      cover (i_rst_n && inval_phase_q == 2 && obs_valid_q[RobDepth-1] &&
+             (&observed_equal_chunks[RobDepth-1]));
+      cover (i_rst_n && inval_phase_q == 2 && obs_valid_q[RobDepth-1] &&
+             $onehot(~observed_equal_chunks[RobDepth-1]));
+      cover (i_rst_n && inval_phase_q == 3 && o_replay_set_mask[RobDepth-1]);
+      cover (!i_rst_n && inval_phase_q == 2 && obs_valid_q[RobDepth-1]);
+`endif
       cover (!i_rst_n);
     end
   end
@@ -633,12 +641,12 @@ module lq_coherence_port #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("lq_coherence_port: invalidation for slot %0d never admitted", i_inval_slot);
+        $error("lq_coherence_port: invalidation for slot %0d with no current owner", i_inval_slot);
       if (i_release_valid && !adm_valid_q[i_release_slot])
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("lq_coherence_port: release of slot %0d never admitted", i_release_slot);
+        $error("lq_coherence_port: release of slot %0d with no current owner", i_release_slot);
     end
   end
 `endif
