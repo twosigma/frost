@@ -65,6 +65,8 @@ from xml.etree import ElementTree
 
 import pytest
 
+from coverage_report import record_run
+
 import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
 
@@ -251,6 +253,40 @@ CBO_BLOCK_BYTES = 64
 # (API) is given.
 SIM_MAX_TEST_CASES = 5000
 
+# F/D have no DDR CI tier. Review changes to these local-only exceptions.
+# Exceed the 5,000-label simulation budget.
+FD_LONG = {
+    "rv32i_m/D/src/fadd.d_b11-01.S",
+    "rv32i_m/D/src/fmadd.d_b1-01.S",
+    "rv32i_m/D/src/fmsub.d_b1-01.S",
+    "rv32i_m/D/src/fnmadd.d_b1-01.S",
+    "rv32i_m/D/src/fnmsub.d_b1-01.S",
+    "rv32i_m/D/src/fssub.d_b11-01.S",
+    "rv32i_m/F/src/fadd_b11-01.S",
+    "rv32i_m/F/src/fmadd_b1-01.S",
+    "rv32i_m/F/src/fmsub_b1-01.S",
+    "rv32i_m/F/src/fnmadd_b1-01.S",
+    "rv32i_m/F/src/fnmsub_b1-01.S",
+    "rv32i_m/F/src/fsub_b11-01.S",
+}
+# Overflowed low BRAM when linking the pinned sources in the CI image.
+FD_BRAM_OVERFLOW = {
+    "rv32i_m/D/src/fdiv.d_b9-01.S",
+    "rv32i_m/D/src/fmadd.d_b8-01.S",
+    "rv32i_m/D/src/fmsub.d_b8-01.S",
+    "rv32i_m/D/src/fmul.d_b9-01.S",
+    "rv32i_m/D/src/fnmadd.d_b8-01.S",
+    "rv32i_m/D/src/fnmsub.d_b8-01.S",
+    "rv32i_m/F/src/fadd_b8-01.S",
+    "rv32i_m/F/src/fdiv_b8-01.S",
+    "rv32i_m/F/src/fmadd_b8-01.S",
+    "rv32i_m/F/src/fmsub_b8-01.S",
+    "rv32i_m/F/src/fmul_b8-01.S",
+    "rv32i_m/F/src/fnmadd_b8-01.S",
+    "rv32i_m/F/src/fnmsub_b8-01.S",
+    "rv32i_m/F/src/fsub_b8-01.S",
+}
+
 # Per-test simulation timeout in seconds; FROST_ARCH_SIM_TIMEOUT_SEC overrides it.
 # This and the cycle budget in run_simulation cover the largest tests, the
 # fused multiply-add *_b1 sets that --no-sim-filter adds, in the ddr tier.
@@ -403,6 +439,7 @@ def compile_test(
     env = dict(os.environ)
     subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=ARCH_TEST_APP_DIR,
         capture_output=True,
         text=True,
@@ -497,7 +534,7 @@ def run_simulation(
         # different toplevel, cocotb installation, or FROST_VERILATOR_EXTRA_ARGS).
         needs_clean = runner._verilator_needs_rebuild(sim_build_dir)
         if needs_clean:
-            subprocess.run(["make", "clean"], check=False, env=env)
+            subprocess.run(["make", "clean"], check=True, env=env)
 
         for mem_name in ("sw.mem", "sw64.mem", "sw_ddr.mem"):
             mem_path = Path(mem_name)
@@ -511,6 +548,7 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
+        record_run(env)
         result = run_in_process_group(
             ["bash", "-c", cmd], env=env, timeout=ARCH_SIM_TIMEOUT_SEC
         )
@@ -724,6 +762,19 @@ def run_single_test(
         if mem_config != "ddr" and (
             "will not fit in region" in compile_out or "overflowed by" in compile_out
         ):
+            if (
+                mem_config == "bram"
+                and extension in ("F", "D")
+                and (
+                    test_src.relative_to(SUITE_ROOT).as_posix() not in FD_BRAM_OVERFLOW
+                )
+            ):
+                return TestResult(
+                    test_name,
+                    extension,
+                    "FAIL",
+                    "Unexpected overflow in the only CI tier",
+                )
             return TestResult(
                 test_name,
                 extension,
@@ -1344,18 +1395,59 @@ def test_ddr_misaligned_references() -> None:
 @pytest.mark.parametrize(
     ("mem_config", "excluded"),
     (("bram", BRAM_UNSUPPORTED_EXTENSIONS), ("ddr", {"F", "D"})),
+    ids=["bram", "ddr"],
 )
 def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> None:
     """Every supported extension reaches CI in each applicable memory tier."""
     workflow = _arch_workflow()
     jobs = workflow["jobs"]["test-arch-compliance"]["strategy"]["matrix"]["include"]
-    selected = {
-        extension
+    selected = [
+        (extension, job.get("shard"))
         for job in jobs
         if job["mem_config"] == mem_config
         for extension in job["extensions"].split()
-    }
-    assert selected == set(SUPPORTED_EXTENSIONS) - excluded
+    ]
+    extensions = set(SUPPORTED_EXTENSIONS) - excluded
+    assert Counter(selected) == Counter(
+        (ext, part)
+        for ext in extensions
+        for part in (("1/3", "2/3", "3/3") if ext in ("F", "D") else (None,))
+    )
+
+    # Fast Python can run without the submodule. The required dependency job
+    # checks its presence before invoking both parameters of this test.
+    if SUITE_ROOT.is_dir():
+        files = {ext: discover_tests(ext) for ext in extensions}
+        assert all(files.values())
+        assert sum(map(len, files.values())) == {"bram": 671, "ddr": 350}[mem_config]
+        for ext in extensions:
+            eligible = files[ext]
+            assigned = []
+            for name, shard in selected:
+                if name != ext:
+                    continue
+                if shard is None:
+                    assigned.extend(eligible)
+                else:
+                    index, total = map(int, shard.split("/"))
+                    members = select_shard(eligible, index, total)
+                    assert members
+                    assigned.extend(members)
+            assert Counter(assigned) == Counter(eligible)
+        if mem_config == "bram":
+            fd = {
+                path.relative_to(SUITE_ROOT).as_posix()
+                for ext in ("F", "D")
+                for path in files[ext]
+            }
+            unfiltered = {
+                path.relative_to(SUITE_ROOT).as_posix()
+                for ext in ("F", "D")
+                for path in discover_tests(ext, include_all=True)
+            }
+            assert unfiltered - fd == FD_LONG
+            assert FD_BRAM_OVERFLOW <= fd
+            assert (len(files["F"]), len(files["D"])) == (154, 168)
 
 
 @pytest.mark.cocotb
@@ -1521,7 +1613,7 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
     for ext in extensions:
         ext_suites = EXTENSION_SUITES.get(ext, DEFAULT_SUITES)
         if not any((SUITE_ROOT / suite / ext).is_dir() for suite in ext_suites):
-            print(f"Warning: Extension '{ext}' not found in test suite, skipping")
+            print(f"Warning: Extension '{ext}' not found in test suite")
 
     print("=" * 60)
     print("RISC-V Architecture Test Results")
@@ -1542,6 +1634,11 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
             mem_config=args.mem_config,
             shard=shard,
         )
+        if not any(r.status != "SKIP" for r in results) and not (
+            args.mem_config == "bram" and ext in BRAM_UNSUPPORTED_EXTENSIONS
+        ):
+            print(f"Error: no riscv-arch-test test ran for {ext} (shard={shard})")
+            return 1
         all_results.extend(results)
 
     # Summary

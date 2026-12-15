@@ -18,8 +18,8 @@
 # interface, from a dedicated 300 MHz clock on AN27/AN28, and has a 512-bit AXI
 # port. With ECC the controller requires its S_AXI_CTRL management port, which
 # the JTAG master and the ECC reader (ECC_AXI, boards/x3/x3_ecc_reader.sv)
-# reach at region offset 0x4000_0000. The inverted
-# ui_clk_sync_rst drives c0_ddr4_aresetn; calibration drives mem_ok. The CPU
+# reach at region offset 0x4000_0000. The UI reset drives ui_reset and, inverted,
+# c0_ddr4_aresetn. Calibration independently drives mem_ok. The CPU
 # bridge port is 512 bits wide on the CPU clock with 5-bit ids, as wide as the
 # controller's port, so the SmartConnect only crosses clocks for it; the JTAG
 # master loads DDR images. With ECC, every location must be written before it
@@ -53,6 +53,8 @@ proc create_x3_ddr_bd {} {
   set_property CONFIG.POLARITY ACTIVE_LOW $cpu_aresetn
   set jtag_aresetn [create_bd_port -dir I -type rst jtag_aresetn]
   set_property CONFIG.POLARITY ACTIVE_LOW $jtag_aresetn
+  set ui_reset [create_bd_port -dir O -type rst ui_reset]
+  set_property CONFIG.POLARITY ACTIVE_HIGH $ui_reset
   create_bd_port -dir O mem_ok
 
   # The 512-bit CPU bridge port. Its 5-bit ids carry the L2's transaction ids
@@ -156,7 +158,9 @@ proc create_x3_ddr_bd {} {
 
   # Reset and calibration sequencing.
   connect_bd_net [get_bd_ports sys_reset] [get_bd_pins ddr4_0/sys_rst]
-  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk_sync_rst] [get_bd_pins rst_inv/Op1]
+  # Report the reset that can discard an accepted request to every master.
+  connect_bd_net [get_bd_pins ddr4_0/c0_ddr4_ui_clk_sync_rst] [get_bd_pins rst_inv/Op1] \
+      [get_bd_ports ui_reset]
   connect_bd_net [get_bd_pins rst_inv/Res] [get_bd_pins ddr4_0/c0_ddr4_aresetn]
   connect_bd_net [get_bd_pins ddr4_0/c0_init_calib_complete] [get_bd_ports mem_ok]
   connect_bd_net [get_bd_ports cpu_aresetn] [get_bd_pins ddr_smc/aresetn]

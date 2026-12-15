@@ -408,11 +408,13 @@ module frost #(
   logic async_soc_reset, async_div4_reset;
   if (ASYNC_CPU_CLOCK) begin : gen_external_reset_pair
     cdc_reset_pair external_reset (
-        .i_arst (!i_rst_n),
+        .i_arst(!i_rst_n),
         .i_a_clk(i_clk),
         .i_b_clk(i_clk_div4),
         .o_a_rst(async_soc_reset),
-        .o_b_rst(async_div4_reset)
+        .o_b_rst(async_div4_reset),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
   end else begin : gen_external_reset_unused
     assign async_soc_reset  = 1'b0;

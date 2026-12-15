@@ -50,6 +50,7 @@ from test_yosys_equivalence import (
 from yosys_equivalence_shards import (
     proof_matrix,
     run_shard,
+    verify_shard_evidence,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -444,26 +445,38 @@ def changed_sources(base: str | None) -> set[str] | None:
     if base is None:
         return None
     result = subprocess.run(
-        ["git", "diff", "--name-only", base, "HEAD"],
+        ["git", "diff", "--no-renames", "-z", "--name-only", base, "HEAD", "--"],
         cwd=ROOT,
         check=True,
         capture_output=True,
         text=True,
         timeout=30,
     )
-    paths = set(result.stdout.splitlines())
+    paths = set(result.stdout.split("\0")) - {""}
     if any(
         path.endswith((".f", ".svh", ".vh"))
         or path.startswith(
             (
                 "asic/",
+                ".github/workflows/yosys-equivalence",
+                "tests/slang/",
                 "tests/yosys_slang_equiv",
                 "tests/slang_frontend",
                 "tests/yosys_equivalence_shards",
                 "tests/fixtures/ci_yosys_equivalence_shards",
             )
         )
-        or path in ("Dockerfile", "tests/test_yosys_equivalence.py")
+        or path
+        in (
+            "Dockerfile",
+            ".dockerignore",
+            "docker_entrypoint.py",
+            "scripts/frost.py",
+            "tests/test_yosys_equivalence.py",
+            "tests/test_run_yosys.py",
+            "tests/sby_config.py",
+            "tests/ci_reuse.py",
+        )
         or path.endswith("_pkg.sv")
         or (
             path.endswith((".sv", ".v"))
@@ -508,6 +521,38 @@ def select_cases(cases: list[dict[str, Any]], changed: set[str] | None) -> list[
     return [case["id"] for case in cases if case["id"] in touched]
 
 
+def empty_decision(base: str | None) -> dict[str, Any]:
+    """Bind the decision to the revision used for the incremental diff."""
+    if not base:
+        raise ValueError("A full frontend pass cannot be empty")
+    return {"include": [], "reason": "no-relevant-change", "base": base}
+
+
+def verify_plan(directory: Path, base: str | None) -> None:
+    """Recheck the diff and all five design pairs before exporting the CI matrix."""
+    matrix = json.loads((directory / "matrix.json").read_text())
+    changed = changed_sources(base)
+    if changed == set():
+        if matrix != empty_decision(base):
+            raise ValueError("Missing or inconsistent frontend no-change decision")
+        return
+    selections = {}
+    for view in VIEWS:
+        work = directory / view
+        cases = json.loads((work / "inventory.json").read_text())
+        selected = select_cases(cases, changed)
+        if not selected:
+            raise ValueError(f"{view}: expected frontend comparisons")
+        selections[view] = selected
+        for reader in ("native", "slang"):
+            for name in ("design.il", "boundaries.json", "elaborate.log"):
+                path = work / reader / name
+                if not path.is_file() or not path.stat().st_size:
+                    raise ValueError(f"Missing frontend input: {path}")
+    if matrix != proof_matrix(selections, CASE_SECONDS):
+        raise ValueError("Frontend shards differ from the selected inventory")
+
+
 def prepare(
     directory: Path, views: list[str], base: str | None, only: list[str]
 ) -> None:
@@ -515,7 +560,7 @@ def prepare(
     changed = changed_sources(base)
     directory.mkdir(parents=True, exist_ok=True)
     if changed == set() and not only:
-        (directory / "matrix.json").write_text('{"include": []}\n')
+        (directory / "matrix.json").write_text(json.dumps(empty_decision(base)) + "\n")
         return
     runner = YosysRunner()
     selections = {}
@@ -588,7 +633,10 @@ def plan_existing(directory: Path) -> None:
     matrix_path = directory / "matrix.json"
     if matrix_path.exists():
         selections: dict[str, list[str]] = {}
-        for row in json.loads(matrix_path.read_text())["include"]:
+        saved = json.loads(matrix_path.read_text())
+        if saved.get("reason") == "no-relevant-change" and not saved["include"]:
+            return
+        for row in saved["include"]:
             view = row["view"]
             if set(row["cases"]) - set(inventories.get(view, [])):
                 raise ValueError(f"{view}: selected comparison absent from inventory")
@@ -742,6 +790,9 @@ def main() -> None:
     plan.add_argument(
         "--only", nargs="+", default=[], help="local representative modules"
     )
+    verify = subparsers.add_parser("verify-plan", help="validate all CI inputs")
+    verify.add_argument("--directory", type=Path, required=True)
+    verify.add_argument("--base")
     proof = subparsers.add_parser("prove")
     proof.add_argument("--directory", type=Path, required=True)
     proof.add_argument("--view", choices=VIEWS, required=True)
@@ -754,12 +805,15 @@ def main() -> None:
     shard = subparsers.add_parser("shard", help="run one prepared comparison shard")
     shard.add_argument("--directory", type=Path, required=True)
     shard.add_argument("--shard", type=int, required=True)
+    shard.add_argument("--expected-view", choices=VIEWS, help="CI artifact view")
     shard.add_argument("--workers", type=int, help="reduce parallelism for local runs")
     args = parser.parse_args()
     if args.command == "prepare":
         prepare(
             args.directory.resolve(), args.view or list(VIEWS), args.base, args.only
         )
+    elif args.command == "verify-plan":
+        verify_plan(args.directory.resolve(), args.base)
     elif args.command == "plan":
         plan_existing(args.directory.resolve())
     elif args.command == "shard":
@@ -767,6 +821,8 @@ def main() -> None:
         selected_shard = next(
             row for row in matrix["include"] if row["shard"] == args.shard
         )
+        if args.expected_view and args.expected_view != selected_shard["view"]:
+            parser.error("downloaded frontend view differs from the requested shard")
         if args.workers is not None:
             if not 1 <= args.workers <= selected_shard["workers"]:
                 parser.error(
@@ -775,6 +831,8 @@ def main() -> None:
             selected_shard["workers"] = args.workers
         # Retain all stage allowances and allow time for Python's bookkeeping.
         run_shard(args.directory.resolve(), selected_shard, CASE_SECONDS + 60)
+        if args.expected_view:
+            verify_shard_evidence(args.directory, selected_shard)
     else:
         prove_cases(
             args.directory.resolve(),

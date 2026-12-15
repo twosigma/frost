@@ -45,12 +45,12 @@ static inline __attribute__((always_inline)) uint64_t read_timer64(void)
 }
 
 /**
- * Busy-wait for the given number of clock ticks
+ * Busy-wait for the given number of cycles. Keep mcountinhibit.CY clear.
  */
 static inline void delay_ticks(uint32_t number_of_ticks)
 {
-    uint32_t timer_start_value = read_timer();
-    while ((uint32_t) (read_timer() - timer_start_value) < number_of_ticks)
+    uint64_t timer_start_value = read_timer64();
+    while (read_timer64() - timer_start_value < number_of_ticks)
         ;
 }
 
