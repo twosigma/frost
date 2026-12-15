@@ -306,8 +306,6 @@ INTERNAL_CHECKS = (
     "case",
     (
         "passing",
-        "divided",
-        "wrong_divider",
         "debug_probes",
         "missing_debug_probes",
         "top_fallback",
@@ -324,15 +322,12 @@ INTERNAL_CHECKS = (
         "truncated",
         "mismatch",
         "unrouted",
-        "missing_tck",
-        "wrong_receiver",
-        "wrong_tck",
     ),
 )
 def test_bitstream_step_requires_bus_skew_evidence(tmp_path: Path, case: str) -> None:
-    """X3 requires complete coverage and the correct clock even with a divider."""
+    """X3 requires complete coverage and the correct clock."""
     output = _run_final_step(tmp_path, "x3", case)
-    passed = case in {"passing", "divided", "debug_probes", "top_fallback"}
+    passed = case in {"passing", "debug_probes", "top_fallback"}
     assert f"RESULT failed={int(not passed)} image={int(passed)}" in output
     assert "WARNING: VCU118" not in output
     if case in ("wrong_part", "wrong_top"):
@@ -351,10 +346,37 @@ def test_bitstream_step_requires_bus_skew_evidence(tmp_path: Path, case: str) ->
         assert (tmp_path / "image_status.txt").read_text().strip() == "probes"
     elif case == "missing_debug_probes":
         assert "Expected debug cores" in output
-    elif case == "wrong_divider":
-        assert "Expected a single x3 CPU clock" in output
     elif case == "setup":
         assert "Wrote 1 failing setup paths" in output
+
+
+@pytest.mark.parametrize("divider", (1, 2, 3, 4))
+@pytest.mark.parametrize(
+    ("case", "tck_period", "error"),
+    (
+        ("passing", 50.0, ""),
+        ("wrong_tck", 100.0, "Invalid debug clock on tck0"),
+        ("wrong_tck", 49.0, "Invalid debug clock on tck0"),
+        ("wrong_tck", 51.0, "Invalid debug clock on tck0"),
+        ("other_tck", 50.0, "Invalid debug clock on tck1"),
+        ("missing_tck", 50.0, "Invalid debug clock on tck1"),
+        ("missing_dtm_clock", 50.0, "Invalid debug clock on tck0"),
+        ("wrong_receiver", 50.0, "Missing CPU clock on debug request receiver"),
+        ("wrong_divider", 50.0, "Expected a single x3 CPU clock"),
+    ),
+)
+def test_x3_final_clocks(
+    tmp_path: Path, divider: int, case: str, tck_period: float, error: str
+) -> None:
+    """Both scan pins must share the DTM's 50 ns clock at every CPU divider."""
+    output = _run_final_step(
+        tmp_path, "x3", case, divider=divider, tck_period=tck_period
+    )
+    if error:
+        assert f"RESULT failed=1 image=0 reason={error}" in output
+    else:
+        assert "RESULT failed=0 image=1" in output
+    assert "WARNING: VCU118" not in output
 
 
 @pytest.mark.parametrize(
@@ -397,7 +419,9 @@ def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
         assert "Incomplete bus-skew report" in output
 
 
-def _run_final_step(tmp_path: Path, board: str, case: str) -> str:
+def _run_final_step(
+    tmp_path: Path, board: str, case: str, *, divider: int = 1, tck_period: float = 50.0
+) -> str:
     report = BUS_SKEW_REPORT
     if case == "violated":
         report = report.replace("Slack (MET) : 2.300", "Slack (VIOLATED) : 0.000")
@@ -410,7 +434,12 @@ def _run_final_step(tmp_path: Path, board: str, case: str) -> str:
             for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
             for pointer in ("sync_rptr", "sync_wptr")
         ] + [f"/g_events[{i}].u_count/sync_gray" for i in events]
-        period = "6.206" if case == "divided" else "3.103"
+        # Model the checkpoint's rounded CPU period independently of the
+        # divider requested at export.
+        actual = divider
+        if case == "wrong_divider":
+            actual = 2 if divider == 1 else 1
+        period = ("3.103", "6.206", "9.308", "12.411")[actual - 1]
     else:
         crossings = [f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in events]
         crossings += [
@@ -437,7 +466,8 @@ def _run_final_step(tmp_path: Path, board: str, case: str) -> str:
         MODEL_BOARD=board,
         MODEL_PART="xcux35-vsva1365-3-e" if board == "x3" else "xcvu9p-flga2104-2L-e",
         MODEL_PERIOD="4.000" if case in ("wrong_clock", "coverage_gaps") else period,
-        FROST_CPU_CLK_DIV="2" if case in ("divided", "wrong_divider") else "1",
+        MODEL_TCK_PERIOD=str(tck_period),
+        FROST_CPU_CLK_DIV=str(divider),
         FROST_VECTOR=str(int(case == "vector")),
         FROST_DEBUG_ILA=str(int(case in ("debug_probes", "missing_debug_probes"))),
         SKEW=str(fixture),
