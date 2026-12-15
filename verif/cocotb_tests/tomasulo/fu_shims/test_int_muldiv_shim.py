@@ -31,6 +31,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
+from cocotb_tests.pipeline_timing import check_valid, pulse_train
 from config import XLEN
 
 from .fp_shim_interface import _parse_instr_op_enum
@@ -136,6 +137,61 @@ async def test_reset_state(dut: Any) -> None:
     assert mul_result["valid"] is False, "mul valid should be 0 after reset"
     assert div_result["valid"] is False, "div valid should be 0 after reset"
     assert iface.read_busy() is False, "busy should be 0 after reset"
+
+
+@cocotb.test()
+async def test_tiled_mulhu_pipeline(dut: Any) -> None:
+    """Follow six unsigned partial products through every reduction and the FIFO."""
+    iface = await setup(dut)
+    iface.drive_mul_accepted()
+    tiled = dut.u_multiplier.u_tiled
+    operands = (
+        (0xFEDC_BA98_7654_3210, 0x8123_4567_89AB_CDEF),
+        (0x8000_0000_0800_0001, 0x8000_0008_0000_0003),
+        (0xFFFF_FFFF_FFFF_FFFF, 0xFFFF_FFFF_FFFF_FFFF),
+        (0x1234_5678_9ABC_DEF0, 0x7654_3210_FEDC_BA98),
+    )
+    # Operand register, four tiled stages, correction register, result FIFO.
+    for cycle, slots in enumerate(pulse_train(7)):
+        launch = slots[0]
+        if launch is None:
+            iface.clear_issue()
+        else:
+            iface.drive_issue(True, launch + 1, _op("MULHU"), *operands[launch])
+            await Timer(1, unit="ns")
+            assert not iface.read_busy(), cycle
+        await iface.step()
+
+        stages = slots[1:5]
+        check_valid("valid_pipe", cycle, int(tiled.valid_pipe.value), stages)
+        for stage, item in enumerate(stages):
+            if item is None:
+                continue
+            a, b = operands[item]
+            # Group aligned tiles directly by their span at this level.
+            tiles = [
+                (a & (((1 << 27) - 1) << i)) * (b & (((1 << 35) - 1) << j))
+                for i in (0, 27, 54)
+                for j in (0, 35)
+            ]
+            span = 1 << stage
+            for term, start in enumerate(range(0, len(tiles), span)):
+                got = int(tiled.pipe_terms[stage][term].value)
+                want = sum(tiles[start : start + span])
+                assert got == want, (cycle, stage, term, item, got, want)
+        completing = int(tiled.o_completing_next_cycle.value)
+        assert completing == (stages[-2] is not None), cycle
+        assert int(tiled.o_valid_output.value) == (stages[-1] is not None), cycle
+        if stages[-1] is not None:
+            a, b = operands[stages[-1]]
+            assert int(tiled.o_product_result.value) == a * b, cycle
+        complete = dut.o_mul_fu_complete.value
+        due = slots[-1]
+        assert int(complete[complete.left]) == (due is not None), cycle
+        if due is not None:
+            a, b = operands[due]
+            result = iface.read_mul_fu_complete()
+            assert (result["tag"], result["value"]) == (due + 1, a * b >> 64), cycle
 
 
 # ============================================================================

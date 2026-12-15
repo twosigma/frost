@@ -99,28 +99,23 @@ static void spin(void)
         ;
 }
 
-/* The read-only and machine instret aliases must retire the same number of
- * instructions. Code placement and memory latency cannot change that count. */
+/* One starting read and exactly 512 intervening instructions retire before
+ * the ending sample. No compiler-generated loop control or interrupt can
+ * contribute to this interval. Check each alias independently. */
 #define READ_LOOP_COUNT 512
-#define READ_LOOP_TOLERANCE 64
-
 static uint64_t instret_read_loop_delta(int machine)
 {
-    uint64_t start, end, scratch;
-    int i;
-
-    if (machine) {
-        __asm volatile("csrr %0, 0xB02" : "=r"(start));
-        for (i = 0; i < READ_LOOP_COUNT; i++)
-            __asm volatile("csrr %0, 0xB02" : "=r"(scratch));
-        __asm volatile("csrr %0, 0xB02" : "=r"(end));
-    } else {
-        __asm volatile("csrr %0, 0xC02" : "=r"(start));
-        for (i = 0; i < READ_LOOP_COUNT; i++)
-            __asm volatile("csrr %0, 0xC02" : "=r"(scratch));
-        __asm volatile("csrr %0, 0xC02" : "=r"(end));
-    }
-    (void) scratch;
+    uint64_t start, end;
+#define SAMPLE(csr)                                                                                \
+    __asm volatile("csrr %0, " #csr "\n.rept %c2\ncsrr t0, " #csr "\n.endr\ncsrr %1, " #csr        \
+                   : "=&r"(start), "=r"(end)                                                       \
+                   : "i"(READ_LOOP_COUNT)                                                          \
+                   : "t0")
+    if (machine)
+        SAMPLE(0xB02);
+    else
+        SAMPLE(0xC02);
+#undef SAMPLE
     return end - start;
 }
 
@@ -249,8 +244,8 @@ static void counter_tests(void)
     uart_putc(' ');
     uart_hex64(a);
     uart_puts("\r\n");
-    check("minstret reads drop no retirements",
-          a + READ_LOOP_TOLERANCE > c && a < c + READ_LOOP_TOLERANCE);
+    check("instret reads drop no retirements", c == READ_LOOP_COUNT + 1);
+    check("minstret reads drop no retirements", a == READ_LOOP_COUNT + 1);
 
     uart_puts("\r\nTest 8: a minstret write replaces the writer's own increment\r\n");
     /* Zicsr: the value an instruction writes to minstret is the value the
@@ -310,6 +305,7 @@ int main(void)
 
     /* Mask interrupt sources and start with MIE set to exercise both edges. */
     csr_write(mie, 0);
+    check("interrupt sources masked", csr_read(mie) == 0);
     csr_set(mstatus, 0x8);
     check("initial mstatus.MIE set", (csr_read(mstatus) & 0x8) == 0x8);
 
@@ -318,7 +314,7 @@ int main(void)
     uart_putc('A');
     __asm volatile("csrw mstatus, %0" ::"r"(0x00001800)); /* MPP=11, MIE=0 */
     uart_putc('B');
-    __asm volatile("csrr %0, mstatus" : "=r"(val));
+    val = csr_read(mstatus);
     check("MPP=M, MIE=0", (val & 0x1808) == 0x1800);
     uart_puts("mstatus after: ");
     uart_hex(val);
@@ -332,11 +328,14 @@ int main(void)
     __asm volatile("csrw mstatus, %0" ::"r"(0x00001808)); /* MPP=11, MIE=1 */
 
     uart_putc('D');
-    __asm volatile("csrr %0, mstatus" : "=r"(val));
+    val = csr_read(mstatus);
     check("MPP=M, MIE=1", (val & 0x1808) == 0x1808);
     uart_puts("mstatus after: ");
     uart_hex(val);
     uart_puts("\r\n");
+
+    csr_clear(mstatus, 8);
+    check("MIE clears after enable", !(csr_read(mstatus) & 8));
 
     /* Test 3: print mip after the interrupt-enable writes. */
     __asm volatile("csrr %0, mip" : "=r"(val));

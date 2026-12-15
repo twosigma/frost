@@ -14,7 +14,8 @@
 
 # Return address stack repair after a misprediction
 #
-# f_slow's branch waits for a divide and alternates direction. Wrong-path
+# f_slow's branch waits for a divide. Invert every sixteenth
+# outcome of the alternating pattern to force misses even after warmup. Wrong-path
 # fetch can pop its return address and reach the caller's next instructions:
 #   Control: FILLER ALU instructions delay the next call, so no push occurs.
 #   Repair:  g_short is called immediately, overwriting the popped entry.
@@ -84,13 +85,35 @@ _start:
     jal     ra, print_string
 
     csrr    t0, CSR_MPERFCOUNT
-    bnez    t0, have_counters
+    li      t1, PERF_FLUSH_RECOVERY
+    bgtu    t0, t1, have_counters
     la      a0, msg_no_counters
     jal     ra, print_string
     li      s9, 1
     j       finish
 
 have_counters:
+    # Return past the link PC to force recovery even with a warm predictor.
+    # Require event 3 to advance before trusting low flush counts.
+    READ_COUNTERS s7, s4
+    li      t2, 8
+3:
+    jal     ra, 4f
+    nop
+    j       5f
+4:
+    addi    ra, ra, 4
+    ret
+5:
+    addi    t2, t2, -1
+    bnez    t2, 3b
+    READ_COUNTERS s8, s5
+    bne     s8, s7, 2f
+    la      a0, msg_stuck
+    jal     ra, print_string
+    li      s9, 1
+    j       finish
+2:
     li      s3, 1                   # f_slow's divisor
 
     # Control: the filler separates f_slow's return from the call to g_short.
@@ -117,8 +140,10 @@ control_loop:
 repair_loop:
     BUNDLE_BREAK
     jal     ra, f_slow
+repair_slow_link:
     BUNDLE_BREAK
     jal     ra, g_short
+repair_short_link:
     FILL    FILLER
     addi    s1, s1, -1
     bnez    s1, repair_loop
@@ -145,11 +170,14 @@ done:
 never:
     j       never
 
-# f_slow: the loop counter's low bit passes through a divide, delaying
-# branch resolution. Both paths reach the return before the divide finishes.
+# f_slow: delay branch resolution until both paths can reach the return.
 f_slow:
-    andi    t2, s1, 1
+    andi    t2, s1, 15
+    seqz    t2, t2
+    xor     t2, t2, s1
+    andi    t2, t2, 1
     div     t0, t2, s3
+slow_branch:
     beqz    t0, f_slow_join
     addi    t1, t1, 1
 f_slow_join:
@@ -224,8 +252,10 @@ print_decimal_done:
     .section .rodata
 msg_header:
     .string "=== RAS repair bench ===\n"
+msg_stuck:
+    .string "No flush recovery during calibration\n"
 msg_no_counters:
-    .string "Profiling counters absent: build with PERF_COUNTERS=1\n"
+    .string "Flush counter absent: build with PERF_COUNTERS=1\n"
 msg_control:
     .string "Control, no push on the wrong path: "
 msg_repair:

@@ -1,0 +1,5 @@
+{
+  "local-lq-state-pins": {
+    "description": "Pinned container on a95dd9f4b with the lq_state_pins harness. One ci_parallel.py formal worker ran both tasks serially. Durations come from --memory-records and each exact cgroup memory peak includes a 10% planning margin."
+  }
+}

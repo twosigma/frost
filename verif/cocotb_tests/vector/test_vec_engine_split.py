@@ -33,7 +33,14 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge
 
-from cocotb_tests.vector.test_vec_engine import OPS, UIMM, UNARY, Model
+from cocotb_tests.vector.test_vec_engine import (
+    OPS,
+    UIMM,
+    UNARY,
+    Model,
+    check_group,
+    check_reads,
+)
 from cocotb_tests.vector.test_vec_crypto_exec import SPECS, execute as execute_crypto
 
 NAME_TO_FUNCT6: dict[str, int] = {name: f6 for f6, (name, _) in OPS.items()}
@@ -76,6 +83,8 @@ def encode_grp_op(
     imm6_hi: int = 0,
 ) -> EngineOp:
     """Encode a group-ALU instruction for vec_engine."""
+    if form == "vx" and vs1 == 0:
+        rs1 = 0
     if name in UNARY_TO_CODE:
         funct6 = 0b010010
         f3 = 0b010
@@ -110,6 +119,7 @@ def encode_grp_op(
         else:
             scalar = rs1 & ((1 << sew) - 1)
             field15 = vs1
+    check_group(name, form, vm, vs1, vs2, sew, (1 << lmul_code) if lmul_code < 4 else 1)
     insn = (
         (funct6 << 26)
         | (vm << 25)
@@ -141,6 +151,8 @@ def encode_vmacc_vv(
     sew: int, lmul_code: int, vl: int, vstart: int, vm: int, vd: int, vs1: int, vs2: int
 ) -> EngineOp:
     """Encode vmacc.vv (OPMVV, funct6=101101, funct3=010) for split i_int_valid."""
+    lm = 2 ** (lmul_code if lmul_code < 4 else lmul_code - 8)
+    check_reads(vm, (vs1, sew, lm), (vs2, sew, lm), (vd, sew, lm))
     insn = (
         (0b101101 << 26)
         | (vm << 25)
@@ -172,6 +184,8 @@ def encode_vwmacc_vv(
     sew: int, lmul_code: int, vl: int, vstart: int, vm: int, vd: int, vs1: int, vs2: int
 ) -> EngineOp:
     """Encode vwmacc.vv (OPMVV, funct6=111101, funct3=010) for split i_int_valid."""
+    lm = 2 ** (lmul_code if lmul_code < 4 else lmul_code - 8)
+    check_reads(vm, (vs1, sew, lm), (vs2, sew, lm), (vd, sew * 2, lm * 2))
     insn = (
         (0b111101 << 26)
         | (vm << 25)
@@ -446,8 +460,8 @@ def rand_grp_op(rng: random.Random, vlen: int, narrow_pool: bool) -> EngineOp:
     groups = lmul
     reg_limit = 8 if (narrow_pool and groups <= 4) else 32
     slots = max(1, reg_limit // groups)
-    vs2 = rng.randrange(slots) * groups
-    vs1 = rng.randrange(slots) * groups
+    vs2 = rng.randrange(1 - vm, slots) * groups
+    vs1 = rng.randrange(32) if form == "vx" else rng.randrange(1 - vm, slots) * groups
     if name.startswith("ms"):
         # Include v0 as a legal compare destination to stress v0 MWR hazards.
         vd = rng.randrange(reg_limit)
@@ -562,7 +576,7 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
     mixed_ops = [
         encode_grp_op("add", "vv", 32, 0, epr32, 0, 1, 0, 1, 2),
         # vmv.v.x encodes vs2=0; should not falsely stall or misread while v0 writes.
-        encode_grp_op("mv", "vx", 32, 0, epr32, 0, 1, 3, 0, 0, rs1=0x123456789ABCDEF0),
+        encode_grp_op("mv", "vx", 32, 0, epr32, 0, 1, 3, 13, 0, rs1=0x123456789ABCDEF0),
         # Unary Zvbb consumes v3 (just written by mv).
         encode_grp_op("rev8", "vv", 32, 0, epr32, 0, 1, 5, 0, 3),
         encode_grp_op("clz", "vv", 32, 0, epr32, 0, 1, 6, 0, 5),
@@ -579,6 +593,43 @@ async def test_vec_engine_split_directed(dut: Any) -> None:
         encode_grp_op("xor", "vv", 32, 0, epr32, 0, 1, 9, 18, 19),
     ]
     await run_burst(dut, model, mixed_ops, "unary_mv_and_int_handoff")
+    await run_burst(
+        dut,
+        model,
+        [
+            encode_grp_op("mv", "vx", 32, 0, epr32, 0, 1, 23, 0, 0),
+            encode_grp_op(
+                "add", "vx", 32, 3, 8 * epr32, 0, 1, 8, 31, 16, rs1=0x8215379480730259
+            ),
+        ],
+        "x0_and_unaligned_scalar",
+    )
+    # Reuse the same source image with unrelated values on the unused
+    # scalar port. Exercise signed -13 and unsigned rotate amount 51.
+    for name in ("add", "ror"):
+        for poison in (0x0123456789ABCDEF, 0xFEDCBA9876543210):
+            await run_burst(
+                dut,
+                model,
+                [
+                    encode_grp_op(
+                        name,
+                        "vi",
+                        64,
+                        0,
+                        vlen // 64,
+                        0,
+                        1,
+                        4,
+                        0,
+                        10,
+                        imm5=19,
+                        imm6_hi=int(name == "ror"),
+                        rs1=poison,
+                    ),
+                ],
+                f"{name}.vi poison={poison:#x}",
+            )
     # 6. Hand the shared VRF ports from ALU producers to every crypto family
     # and back to consumers of the active result, including its second register.
     for name, sew in (

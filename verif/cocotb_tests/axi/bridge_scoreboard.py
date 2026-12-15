@@ -18,7 +18,6 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-import cocotb
 from cocotb.triggers import FallingEdge, ReadOnly
 
 from cocotb_tests.axi.axi_models import (
@@ -26,8 +25,10 @@ from cocotb_tests.axi.axi_models import (
     LINE_BYTES,
     OKAY,
     SLVERR,
-    beat_addresses,
-    burst_is_legal,
+    FIXED,
+    INCR,
+    WRAP,
+    PAGE_BYTES,
 )
 
 
@@ -44,6 +45,7 @@ class _Burst:
     merged: dict[int, int] = field(default_factory=dict)
     # A read beat becomes eligible only after its segment's response.
     results: dict[int, tuple[int, dict[int, int]]] = field(default_factory=dict)
+    read_release: dict[int, int] = field(default_factory=dict)
 
     def extent(self, index: int) -> range:
         start = self.addresses[index]
@@ -57,22 +59,45 @@ class _Segment:
     indices: range
     data: dict[int, int] = field(default_factory=dict)
     error: bool = False
+    answered: bool = False
+
+
+def check_offer(
+    held: dict[str, tuple[int, ...]],
+    channel: str,
+    valid: int,
+    ready: int,
+    packet: tuple[int, ...],
+) -> None:
+    """Keep the first stalled offer stable through the accepting edge."""
+    if channel in held:
+        assert valid, f"{channel} withdrawn before READY"
+        assert held[channel] == packet, f"{channel} changed before READY"
+    if valid and not ready:
+        held[channel] = packet
+    else:
+        held.pop(channel, None)
 
 
 class BridgeScoreboard:
     """Track AXI inputs, the line IDs bound at issue, and replies in both directions."""
 
     def __init__(
-        self, dut: Any, bus: int, region: tuple[int, int], error_lines: set[int]
+        self,
+        dut: Any,
+        bus: int,
+        region: tuple[int, int],
+        error_lines: set[int],
+        ids: int,
     ) -> None:
         """Start an independent byte image, seeded by the fixture before traffic."""
         self.dut = dut
         self.bus = bus
+        self.ids = ids
         self.region = region
         self.error_lines = error_lines
         self.image: dict[int, int] = {}
         self._reset()
-        cocotb.start_soon(self._run())
 
     def _reset(self) -> None:
         self.aw: deque[_Burst] = deque()
@@ -81,7 +106,7 @@ class BridgeScoreboard:
         self.r: deque[_Burst] = deque()
         self.lines: dict[bool, deque[_Segment]] = {True: deque(), False: deque()}
         self.live: dict[int, _Segment] = {}
-        self.held: tuple[int, ...] | None = None
+        self.held: dict[str, tuple[int, ...]] = {}
 
     def busy(self) -> bool:
         """Include both halves of a split write and work yet to leave the bridge."""
@@ -101,13 +126,32 @@ class BridgeScoreboard:
             for name in ("addr", "len", "size", "burst", "id", "cache")
         )
         code = OKAY
-        if not burst_is_legal(addr, length, size, kind, self.bus):
+        # Derive alignment and wrapping independently of the stimulus peer.
+        count, step = length + 1, 1 << size
+        span = count * step
+        valid = step <= self.bus and kind in (FIXED, INCR, WRAP)
+        if kind == FIXED:
+            valid &= count <= 16
+        elif kind == INCR:
+            valid &= (addr // step * step) % PAGE_BYTES + span <= PAGE_BYTES
+        elif kind == WRAP:
+            valid &= count in (2, 4, 8, 16) and addr % step == 0
+        if not valid:
             code = SLVERR
         elif not self.region[0] <= addr < sum(self.region):
             code = DECERR
+        addresses = []
+        start = addr
+        for _ in range(count):
+            addresses.append(start)
+            end = (start // step + 1) * step
+            if kind == INCR:
+                start = end
+            elif kind == WRAP:
+                start = addr // span * span + end % span
         return _Burst(
             ident,
-            beat_addresses(addr, length, size, kind),
+            addresses,
             size,
             int(not (cache & (8 if ch == "aw" else 4))),
             code,
@@ -168,10 +212,12 @@ class BridgeScoreboard:
                 txn.unanswered += 1
                 txn.merged = {}
 
-    def _line(self) -> None:
+    def _line(self, reserved: set[int]) -> None:
         d = self.dut
-        if not int(d.o_line_req_valid.value):
-            assert self.held is None, "line offer withdrawn"
+        valid = int(d.o_line_req_valid.value)
+        ready = int(d.i_line_req_ready.value)
+        if not valid:
+            check_offer(self.held, "line", valid, ready, ())
             return
         write = bool(d.o_line_req_write.value)
         ident = int(d.o_line_req_id.value)
@@ -180,15 +226,16 @@ class BridgeScoreboard:
         mask = int(d.o_line_req_wstrb.value) if write else 0
         data = int(d.o_line_req_wdata.value) if write else 0
         payload = (write, ident, address, non_alloc, mask, data)
-        if self.held is not None:
-            assert payload == self.held, "stalled line changed"
+        check_offer(self.held, "line", valid, ready, payload)
         assert self.lines[write], f"extra line write={write} at {address:#x}"
         seg = self.lines[write][0]
         assert (address, non_alloc) == (seg.address, seg.owner.non_alloc), (
             f"line write={write} got {address:#x}, expected {seg.address:#x}"
         )
-        assert ident not in self.live, f"line ID {ident} reused"
-        assert ident >> (len(d.o_line_req_id) - 1) == int(not write)
+        assert ident not in reserved, f"line ID {ident} reused"
+        assert 0 <= ident < 2 * self.ids and ident // self.ids == int(not write), (
+            f"line ID {ident} has the wrong direction"
+        )
         if write:
             expected = sum(1 << (a - seg.address) for a in seg.data)
             assert mask == expected, (
@@ -196,10 +243,8 @@ class BridgeScoreboard:
             )
             for a, byte in seg.data.items():
                 assert (data >> (8 * (a - seg.address))) & 255 == byte, hex(a)
-        if not int(d.i_line_req_ready.value):
-            self.held = payload
+        if not ready:
             return
-        self.held = None
         self.live[ident] = self.lines[write].popleft()
         seg.error = seg.address in self.error_lines
         if write:
@@ -219,12 +264,16 @@ class BridgeScoreboard:
             return
         ident = int(d.i_line_resp_id.value)
         assert ident in self.live, f"unsolicited line reply {ident}"
-        seg = self.live.pop(ident)
+        seg = self.live[ident]
+        assert not seg.answered, f"duplicate line reply {ident}"
+        seg.answered = True
         assert int(d.i_line_resp_error.value) == seg.error
         if seg.indices:
+            seg.owner.read_release[seg.indices[-1]] = ident
             for n in seg.indices:
                 seg.owner.results[n] = (SLVERR if seg.error else OKAY, seg.data)
         else:
+            del self.live[ident]
             seg.owner.unanswered -= 1
             seg.owner.write_error |= seg.error
 
@@ -258,19 +307,26 @@ class BridgeScoreboard:
                 assert data == 0, "nonzero data on local error"
             assert int(d.o_axi_rresp.value) == code, f"wrong RRESP at beat {n}"
             if int(d.i_axi_rready.value):
+                if n in txn.read_release:
+                    del self.live[txn.read_release.pop(n)]
                 txn.cursor += 1
                 if last:
                     self.r.popleft()
 
-    async def _run(self) -> None:
+    def sample(self) -> None:
+        """Sample pre-edge obligations before admitting more work."""
+        reserved = set(self.live)
+        self._responses()
+        self._line_reply()
+        self._line(reserved)
+        self._requests()
+
+    async def run(self) -> None:
+        """Drive the scoreboard on settled pins and clear state at reset."""
         while True:
             await FallingEdge(self.dut.i_clk)
             await ReadOnly()
             if int(self.dut.i_rst.value):
                 self._reset()
-                continue
-            # No response may borrow a prerequisite from this edge.
-            self._responses()
-            self._line_reply()
-            self._line()
-            self._requests()
+            else:
+                self.sample()

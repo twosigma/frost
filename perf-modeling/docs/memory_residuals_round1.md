@@ -77,9 +77,9 @@ home acceptance. The summaries also retain each hint's Lookup-to-Acquire
 cycle distribution: every successful observed hint takes five cycles from
 Lookup to Acquire, consistent with the full data read. At latency 160, the
 read and copy address windows contain 16,384 and 32,764 captured recall
-probes, respectively, with a four-cycle median from capture to accepted
-reply. Those spans exclude offered-probe waiting and subsequent home work;
-they are not a fixed per-line penalty.
+probes, respectively. The median from capture to accepted reply is three
+cycles, or four samples counting both endpoints. The spans exclude
+offered-probe waiting and subsequent home work.
 
 Every recorded hint lookup has an eligible preceding Idle selection, and
 every accepted hint uses the permitted endpoints and page/window/ownership
@@ -125,11 +125,9 @@ The buffer change alone is therefore incomplete.
 The generic L2 still omits the RTL's unconditional two-sector victim recalls
 and clean-victim writeback-slot lifetime. Real recalls also consume L1D
 controller service ahead of hints and reads. The RTL can recover prefetch
-coverage through hit-triggered training; a fixed slot hold cannot reproduce
-that recovery. The previous audit records the failure of fixed clean-victim
-holds to reproduce sustained coverage; no such hold is included here.
-Resolving these home/admission and controller-service interactions is still
-required before accepting the stream correction.
+coverage through hit-triggered training. The previous study varied lookup
+timing, room sampling, and other controls. Clean-victim slot lifetime
+remains unmodeled in this study.
 
 ## Every published residual
 
@@ -248,17 +246,21 @@ claim. The default synthetic CoreMark changes from 7,054 to 7,288 cycles;
 its exploration, synthetic sweep, source audit and generated reports were
 regenerated. Synthetic fixture agreement does not waive the RTL failures.
 
-To reproduce the published comparisons in the pinned image:
+To reproduce these comparisons, use the model checkout at `9b50c2073`.
+Put outputs in a directory under the checkout so they persist after each
+container exits.
 
 ```bash
+mkdir -p tests/calibration
+results_dir=$(mktemp -d tests/calibration/l1d-lookahead.XXXXXX)
 ./scripts/frost.py run python3 perf-modeling/tools/board_calibration.py \
     --data-set perf-modeling/results/vcu118_sync10i \
-    --out /tmp/calibration.json
+    --out "$results_dir/calibration.json"
 ./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
     --data-set perf-modeling/results/vcu118_sync10i \
-    --out /tmp/residual_study.json
+    --out "$results_dir/residual_study.json"
 ./scripts/frost.py run python3 perf-modeling/tools/lookahead_validation.py \
-    --out /tmp/lookahead_validation.json
+    --out "$results_dir/lookahead_validation.json"
 ./scripts/frost.py run pytest tests/test_perf*.py tests/test_instruction_trace.py \
     tests/test_calibration_trace.py -q -p no:cacheprovider
 ```

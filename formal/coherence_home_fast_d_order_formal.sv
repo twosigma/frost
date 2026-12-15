@@ -74,7 +74,7 @@ module coherence_home_fast_d_order_formal #(
     completion.addr[31:AddressBits] = '0;
   end
 
-  logic d_ready, fast_ready, g_valid, u_valid;
+  logic d_ready, fast_ready, g_valid, c_ready, u_valid;
   coh_g_t grant_out;
   coh_u_t release_out;
 
@@ -117,7 +117,7 @@ module coherence_home_fast_d_order_formal #(
       .i_g_ready,
       .o_g(grant_out),
       .i_c_valid,
-      .o_c_ready(),
+      .o_c_ready(c_ready),
       .i_c(completion),
       .o_u_valid(u_valid),
       .i_u_ready,
@@ -144,20 +144,6 @@ module coherence_home_fast_d_order_formal #(
       .o_fatal_addr()
   );
 
-  // Fast port contract assumptions (matching coherence_home_control_harness).
-  if (FAST_D) begin : gen_fast_contract
-    always_comb
-      if (!i_rst && i_d_valid && fast_offer) begin
-        assume (demand.q.src == 2'd0 && demand.q.epoch == 1'b0 && coherence_pkg::legal_q(
-            demand.q
-        ) && coherence_pkg::legal_opcode(
-            demand.q, demand.opcode
-        ) && demand.opcode != coherence_pkg::DMAWrite && demand.addr[4:0] == 0);
-        for (int slot = 0; slot < COMPLETIONS; slot++)
-        if (home.completions.live[slot]) assume (home.completions.work_identity[slot] != demand.q);
-      end
-  end
-
   // Independent admission-edge ordering oracle.
   logic f_past_valid = 1'b0;
   logic [COMPLETIONS-1:0] f_live_q;
@@ -177,14 +163,43 @@ module coherence_home_fast_d_order_formal #(
   logic [1:0][5:0] f_eng_tid_q;
   logic [COMPLETIONS-1:0] f_slot_result_taken_q;
 
+  logic [3:0] f_opcode_q[COMPLETIONS];
+  logic [COMPLETIONS-1:0] f_granted_q, f_completed_q;
+  // Fast port contract assumptions (matching coherence_home_control_harness).
+  if (FAST_D) begin : gen_fast_contract
+    always_comb
+      if (!i_rst && i_d_valid && fast_offer) begin
+        assume (demand.q.src == 2'd0 && demand.q.epoch == 1'b0 && coherence_pkg::legal_q(
+            demand.q
+        ) && coherence_pkg::legal_opcode(
+            demand.q, demand.opcode
+        ) && demand.opcode != coherence_pkg::DMAWrite && demand.addr[4:0] == 0);
+        for (int slot = 0; slot < COMPLETIONS; slot++)
+        if (f_live_q[slot]) assume (f_q_q[slot] != demand.q);
+      end
+  end
+
   wire admit_d = i_d_valid && !fast_offer && d_ready;
   wire admit_fast = i_d_valid && fast_offer && fast_ready;
   wire admit_any = admit_d || admit_fast;
-  wire [1:0] admit_slot = admit_fast ? home.completions.main_free_index :
-      home.completions.free_slot_index;
+  // Lowest idle slot of the requester's partition, before this edge's U.
   wire admit_pf = admit_d && demand.q.src == 2'd3;
-  wire admit_cmo = coherence_pkg::is_cmo(demand.opcode);
-  wire admit_holds_line = coherence_pkg::holds_line(demand.opcode);
+  logic [1:0] admit_slot;
+  localparam int MainSlots = int'(COMPLETIONS - PREFETCH_SLOTS);
+  logic admit_room;
+  always_comb begin
+    admit_room = 1'b0;
+    admit_slot = '0;
+    for (int s = 0; s < COMPLETIONS; s++) begin
+      if (!admit_room && !f_live_q[s] && (admit_pf == (s >= MainSlots))) begin
+        admit_slot = 2'(s);
+        admit_room = 1'b1;
+      end
+    end
+  end
+  // Decode the wire opcodes independently of the home scope predicates.
+  wire admit_cmo = demand.opcode inside {4'd11, 4'd12, 4'd13};
+  wire admit_holds_line = admit_cmo || demand.opcode == 4'd10;
 
   logic [COMPLETIONS-1:0] oracle_same_block, oracle_orders, oracle_cmo_match;
   always_comb begin
@@ -198,12 +213,31 @@ module coherence_home_fast_d_order_formal #(
     end
   end
 
-  wire [COMPLETIONS-1:0] rel_fire = home.completions.release_fire;
-  wire [COMPLETIONS-1:0] res_take = home.completions.result_take_slot;
-  wire [COMPLETIONS-1:0] fwd_fire = home.completions.forwarded;
-  wire work_fire = home.completions.accept_work;
-  wire [1:0] work_slot = home.completions.work_slot_q;
-  wire work_buf = home.completions.work_buffer_q;
+  // A dispatch binds an engine to the accepted identity. Only accepted U
+  // releases its slot. DMA ordering can end sooner, at its result handoff.
+  wire work_fire = home.work_valid && home.run;
+  wire work_buf = home.work_buffer;
+  wire [1:0] work_slot = home.work_tid[1:0];
+  wire [1:0] fill_idx = home.forward_result.tid[1:0];
+  wire [1:0] grant_idx = grant_out.tid[1:0];
+  wire [1:0] done_idx = completion.tid[1:0];
+  wire [1:0] release_idx = release_out.tid[1:0];
+  logic [COMPLETIONS-1:0] rel_fire, res_take, fwd_fire;
+  coh_g_t offered[2];
+  for (genvar e = 0; e < 2; e++) begin : gen_offer
+    assign offered[e] = home.engine_result_payload[e];
+  end
+  always_comb begin
+    res_take = '0;
+    for (int e = 0; e < 2; e++) begin
+      if (home.run && home.engine_result[e]) res_take[f_eng_tid_q[e][1:0]] = 1'b1;
+    end
+    for (int s = 0; s < COMPLETIONS; s++) begin
+      rel_fire[s] = u_valid && i_u_ready && release_out.q == f_q_q[s] && f_live_q[s];
+      fwd_fire[s] = home.forward_valid && home.forward_ready &&
+          home.forward_result.q == f_q_q[s] && f_live_q[s];
+    end
+  end
 
   always_ff @(posedge i_clk) begin
     f_past_valid <= 1'b1;
@@ -220,7 +254,10 @@ module coherence_home_fast_d_order_formal #(
       f_eng_active_q <= '0;
       f_eng_offered_q <= '0;
       f_slot_result_taken_q <= '0;
+      f_granted_q <= '0;
+      f_completed_q <= '0;
       for (int s = 0; s < COMPLETIONS; s++) begin
+        f_opcode_q[s] <= '0;
         f_addr_q[s] <= '0;
         f_q_q[s] <= '0;
         f_must_follow_q[s] <= '0;
@@ -228,12 +265,15 @@ module coherence_home_fast_d_order_formal #(
       for (int e = 0; e < 2; e++) f_eng_tid_q[e] <= '0;
     end else begin
       for (int s = 0; s < COMPLETIONS; s++) begin
+        if (g_valid && i_g_ready && grant_out.tid == 6'(s)) f_granted_q[s] <= 1'b1;
+        if (i_c_valid && c_ready && completion.tid == 6'(s)) f_completed_q[s] <= 1'b1;
         if (admit_any && admit_slot == 2'(s)) begin
           f_live_q[s] <= 1'b1;
           f_handed_q[s] <= 1'b0;
           f_is_pf_q[s] <= admit_pf;
           f_is_cmo_q[s] <= admit_cmo;
           f_holds_line_q[s] <= admit_holds_line;
+          f_opcode_q[s] <= demand.opcode;
           f_addr_q[s] <= demand.addr;
           f_q_q[s] <= demand.q;
           f_after_cmo_q[s] <= |oracle_cmo_match;
@@ -243,6 +283,8 @@ module coherence_home_fast_d_order_formal #(
         end else begin
           if (rel_fire[s]) begin
             f_live_q[s] <= 1'b0;
+            f_granted_q[s] <= 1'b0;
+            f_completed_q[s] <= 1'b0;
             f_handed_q[s] <= 1'b0;
             f_must_follow_q[s] <= '0;
             f_after_cmo_q[s] <= 1'b0;
@@ -269,7 +311,7 @@ module coherence_home_fast_d_order_formal #(
           f_eng_active_q[e]  <= 1'b0;
           f_eng_offered_q[e] <= 1'b0;
         end
-        if (home.engine_result[e] && home.engine_result_ready[e]) begin
+        if (home.engine_result[e] && home.run) begin
           f_eng_active_q[e]  <= 1'b0;
           f_eng_offered_q[e] <= 1'b1;
         end
@@ -280,8 +322,47 @@ module coherence_home_fast_d_order_formal #(
       // 1. Oracle live agreement.
       p_oracle_live : assert (f_live_q == home.completions.live);
 
+      if (admit_any) begin
+        p_free : assert (admit_room);
+        for (int s = 0; s < COMPLETIONS; s++) if (f_live_q[s]) assert (demand.q != f_q_q[s]);
+      end
+      p_releases : assert (home.completions.release_fire == rel_fire);
+      p_forwards : assert (home.completions.forwarded == fwd_fire);
+      p_takes : assert (home.completions.result_take_slot == res_take);
+      p_no_collision : assert (!(|(res_take & fwd_fire)));
+      if (home.forward_valid) begin
+        p_fill_owner :
+        assert (f_live_q[fill_idx] && home.forward_result.tid == 6'(fill_idx) &&
+            home.forward_result.q == f_q_q[fill_idx] &&
+            home.forward_result.addr == f_addr_q[fill_idx]);
+      end
+      if (g_valid) begin
+        p_grant_owner :
+        assert (f_live_q[grant_idx] && f_slot_result_taken_q[grant_idx] &&
+            !f_granted_q[grant_idx] &&
+            grant_out.tid == 6'(grant_idx) && grant_out.q == f_q_q[grant_idx] &&
+            grant_out.addr == f_addr_q[grant_idx]);
+      end
+      if (i_c_valid && c_ready) begin
+        p_done_owner :
+        assert (f_live_q[done_idx] && f_granted_q[done_idx] && !f_completed_q[done_idx] &&
+            completion.tid == 6'(done_idx) && completion.q == f_q_q[done_idx] &&
+            completion.addr == f_addr_q[done_idx]);
+      end
+      if (u_valid) begin
+        p_release_owner :
+        assert (f_live_q[release_idx] && f_completed_q[release_idx] &&
+            release_out.tid == 6'(release_idx) &&
+            release_out.q == f_q_q[release_idx] && release_out.addr == f_addr_q[release_idx]);
+      end
+
       // 2. Dispatch ordering and prefetch no-fill marking.
       if (work_fire) begin
+        p_work_owner :
+        assert (f_live_q[work_slot] && !f_eng_active_q[work_buf] &&
+            !f_slot_result_taken_q[work_slot] && home.work_tid == 6'(work_slot) &&
+            home.work.q == f_q_q[work_slot] && home.work.addr == f_addr_q[work_slot] &&
+            home.work.opcode == f_opcode_q[work_slot]);
         p_oracle_no_reorder_dispatch : assert (f_must_follow_q[work_slot] == '0);
         if (f_is_pf_q[work_slot] && f_pf_must_nofill_q[work_slot])
           p_oracle_pf_nofill : assert (home.completions.o_work_nofill);
@@ -297,6 +378,9 @@ module coherence_home_fast_d_order_formal #(
       // 5. Arbiterless result acceptance: no drop, double take, or slot collision.
       for (int e = 0; e < 2; e++) begin
         if (home.engine_result[e]) begin
+          assert (offered[e].tid == f_eng_tid_q[e] &&
+              f_live_q[f_eng_tid_q[e][1:0]] && offered[e].q == f_q_q[f_eng_tid_q[e][1:0]] &&
+              offered[e].addr == f_addr_q[f_eng_tid_q[e][1:0]]);
           assert (f_eng_active_q[e] && !f_eng_offered_q[e]);
           if (home.run) assert (home.engine_result_ready[e]);
           assert (!f_slot_result_taken_q[f_eng_tid_q[e][1:0]]);

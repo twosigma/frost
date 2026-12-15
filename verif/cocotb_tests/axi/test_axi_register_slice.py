@@ -21,12 +21,13 @@ reset clearing.
 """
 
 from collections import deque
-import random
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from cocotb_tests.axi.streams import Streams, Trace
 
 
 PERIOD_PS = 3000
@@ -141,7 +142,11 @@ async def full_rate_streaming_and_random_stalls(dut: Any) -> None:
     """Stream 1 beat/cycle with zero bubbles, then stress all channels with stalls."""
     Clock(dut.i_clk, PERIOD_PS, unit="ps").start()
     channels = _channels_for(dut)
-    rng = random.Random(20261119)
+    streams = Streams("register_slice", 20261119)
+    data = {ch: streams.rng(f"{ch}/data") for ch, *_ in channels}
+    gaps = {ch: streams.rng(f"{ch}/source") for ch, *_ in channels}
+    stalls = {ch: streams.rng(f"{ch}/sink") for ch, *_ in channels}
+    traces = {ch: Trace(f"slice/{ch}") for ch, *_ in channels}
     await _reset(dut)
 
     # Phase 1: full-throughput streaming (20 beats in 20 consecutive push cycles).
@@ -156,7 +161,9 @@ async def full_rate_streaming_and_random_stalls(dut: Any) -> None:
     }
     next_payload: dict[str, tuple[int, ...]] = {}
     for ch, _, _, fields in channels:
-        next_payload[ch] = tuple(rng.randrange(1 << widths[(ch, f)]) for f in fields)
+        next_payload[ch] = tuple(
+            data[ch].randrange(1 << widths[(ch, f)]) for f in fields
+        )
 
     await RisingEdge(dut.i_clk)  # READY is now high on every channel.
     for cycle in range(stream_beats + 4):
@@ -172,14 +179,16 @@ async def full_rate_streaming_and_random_stalls(dut: Any) -> None:
             s_ready = int(getattr(dut, f"o_{src}_{ch}ready").value)
             if sent[ch] < stream_beats:
                 assert s_ready == 1, f"{ch} stalled at stream cycle {cycle}"
+                traces[ch].request(next_payload[ch])
                 expected[ch].append(next_payload[ch])
                 sent[ch] += 1
                 next_payload[ch] = tuple(
-                    rng.randrange(1 << widths[(ch, f)]) for f in fields
+                    data[ch].randrange(1 << widths[(ch, f)]) for f in fields
                 )
             if int(getattr(dut, f"o_{dst}_{ch}valid").value):
                 obs = tuple(int(getattr(dut, f"o_{dst}_{f}").value) for f in fields)
                 assert obs == expected[ch].popleft(), f"{ch} payload mismatch in stream"
+                traces[ch].transfer(cycle, obs)
                 got[ch] += 1
         await RisingEdge(dut.i_clk)
     for ch, *_ in channels:
@@ -194,22 +203,22 @@ async def full_rate_streaming_and_random_stalls(dut: Any) -> None:
     held_payload: dict[str, tuple[int, ...] | None] = {ch: None for ch, *_ in channels}
     in_valid: dict[str, bool] = {ch: False for ch, *_ in channels}
     in_payload: dict[str, tuple[int, ...]] = {
-        ch: tuple(rng.randrange(1 << widths[(ch, f)]) for f in fields)
+        ch: tuple(data[ch].randrange(1 << widths[(ch, f)]) for f in fields)
         for ch, _, _, fields in channels
     }
 
-    for _ in range(target * 6):
+    for cycle in range(target * 6):
         if all(got[ch] == target for ch, *_ in channels):
             break
         await FallingEdge(dut.i_clk)
         out_ready: dict[str, bool] = {}
         for ch, src, dst, fields in channels:
-            if not in_valid[ch] and sent[ch] < target and rng.randrange(3) != 0:
+            if not in_valid[ch] and sent[ch] < target and gaps[ch].randrange(3) != 0:
                 in_valid[ch] = True
                 in_payload[ch] = tuple(
-                    rng.randrange(1 << widths[(ch, f)]) for f in fields
+                    data[ch].randrange(1 << widths[(ch, f)]) for f in fields
                 )
-            out_ready[ch] = rng.randrange(3) != 0
+            out_ready[ch] = stalls[ch].randrange(3) != 0
             getattr(dut, f"i_{src}_{ch}valid").value = int(in_valid[ch])
             getattr(dut, f"i_{dst}_{ch}ready").value = int(out_ready[ch])
             for f, val in zip(fields, in_payload[ch], strict=True):
@@ -223,11 +232,13 @@ async def full_rate_streaming_and_random_stalls(dut: Any) -> None:
                 assert o_v, f"{ch} dropped VALID while stalled"
                 assert obs == held_payload[ch], f"{ch} mutated payload while stalled"
             if in_valid[ch] and o_r:
+                traces[ch].request(in_payload[ch])
                 expected[ch].append(in_payload[ch])
                 sent[ch] += 1
                 in_valid[ch] = False
             if o_v and out_ready[ch]:
                 assert obs == expected[ch].popleft(), f"{ch} payload mismatch"
+                traces[ch].transfer(cycle, obs)
                 got[ch] += 1
                 held_valid[ch] = False
                 held_payload[ch] = None
@@ -238,3 +249,4 @@ async def full_rate_streaming_and_random_stalls(dut: Any) -> None:
 
     for ch, *_ in channels:
         assert got[ch] == target and not expected[ch], (ch, got[ch], len(expected[ch]))
+        traces[ch].report()

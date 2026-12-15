@@ -25,7 +25,7 @@ from _pytest.mark.expression import Expression
 
 from ci_matrix import expand_matrix, workflow_jobs
 from ci_sim_models import group, settings
-from ci_verilator import job_matrix
+from ci_verilator import aperture_matrix, job_matrix
 from test_run_cocotb import (
     DDR_TIER_EXCLUDE,
     REAL_PROGRAM_TEST_PARAMS,
@@ -77,17 +77,6 @@ def registry_tests(row: dict) -> list[str]:
     return names
 
 
-def aperture_tests(capacity: int, shard: dict) -> list[str]:
-    """Select the boundary benches or the programs for this aperture."""
-    if "tests" in shard:
-        return shard["tests"].split()
-    return [
-        f"{name}_{capacity}g"
-        for name in shard["programs"].split()
-        if capacity != 1 or name not in ("pma_fault_test", "vm_test", "nic_loopback")
-    ]
-
-
 def config_for(test: CocotbRunConfig, env: dict[str, str]) -> dict[str, str]:
     """Apply the registry overrides to the environment of this job."""
     env = {**env, **dict(test.extra_env)}
@@ -103,6 +92,7 @@ def cocotb_jobs(
     full: bool = True,
     toggle: bool = False,
     event: str = "push",
+    pa_width_sweep: bool = False,
 ) -> Iterator[tuple[str, str, list[dict[str, str]]]]:
     """List the elaborations requested by each selected CI cocotb job."""
     if full or toggle:
@@ -125,7 +115,7 @@ def cocotb_jobs(
             )
     if not full:
         return
-    for row in expand_matrix(jobs["test-pa-width"]["strategy"]["matrix"]):
+    for row in aperture_matrix(sweep=pa_width_sweep)["include"]:
         capacity, shard = row["capacity_gib"], row["shard"]
         env = {
             "FROST_RANDOM_START": str(int(shard["name"] != "Unit boundaries")),
@@ -135,10 +125,7 @@ def cocotb_jobs(
         yield (
             "test-pa-width",
             f"{capacity}/{shard['name']}",
-            [
-                config_for(TEST_REGISTRY[name], env)
-                for name in aperture_tests(capacity, shard)
-            ],
+            [config_for(TEST_REGISTRY[name], env) for name in row["tests"]],
         )
     default = CocotbRunConfig("cocotb_tests.test_real_program", "frost")
     for job in (
@@ -199,6 +186,7 @@ def plan(
     *,
     toggle: bool = False,
     event: str = "push",
+    pa_width_sweep: bool = False,
     image_root: Path | None = None,
 ) -> tuple[list[dict], dict]:
     """Group repeated builds into artifacts downloaded by the same jobs."""
@@ -207,7 +195,9 @@ def plan(
     configs = {}
     consumers: dict[str, dict] = defaultdict(dict)
     counts: Counter[str] = Counter()
-    for job, label, cases in cocotb_jobs(jobs, full=full, toggle=toggle, event=event):
+    for job, label, cases in cocotb_jobs(
+        jobs, full=full, toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
+    ):
         keys = []
         for config in cases:
             # TestRIG embeds absolute HDL paths in the Verilator arguments.
@@ -239,7 +229,12 @@ def plan(
                 "shared": [key for key in keys if counts[key] > 1],
                 "local": [key for key in keys if counts[key] == 1],
             }
-    for width, count in Counter(row["vlen"] for row in vectors).items():
+    # The Spike corner shards each build an assertion-enabled simulator locally.
+    regular_counts = Counter(
+        row["vlen"] for row in vectors if row.get("mode") != "corners"
+    )
+    for width in dict.fromkeys(row["vlen"] for row in vectors):
+        count = regular_counts[width]
         key = f"rvv-{width}"
         consumers["test-rvv"][str(width)] = {
             "shared": [key] if count > 1 else [],
@@ -280,18 +275,27 @@ if __name__ == "__main__":
     parser.add_argument("--toggle", choices=["true", "false"], default="false")
     parser.add_argument("--event", default="push")
     parser.add_argument("--vectors", default="")
+    parser.add_argument("--pa-width-sweep", choices=["true", "false"], default="false")
     parser.add_argument(
         "--image-root", type=Path, help="Checkout path in the build image"
     )
     args = parser.parse_args()
+    pa_width_sweep = (
+        args.full == "true"
+        and args.event == "workflow_dispatch"
+        and args.toggle == "false"
+        and args.pa_width_sweep == "true"
+    )
     matrix, consumers = plan(
         args.full == "true",
         parse_vectors(args.vectors),
         toggle=args.toggle == "true",
         event=args.event,
+        pa_width_sweep=pa_width_sweep,
         image_root=args.image_root,
     )
     for name, value in (
+        ("pa_width_matrix", aperture_matrix(sweep=pa_width_sweep)),
         ("sim_matrix", {"include": matrix} if matrix else {}),
         ("sim_consumers", consumers),
     ):

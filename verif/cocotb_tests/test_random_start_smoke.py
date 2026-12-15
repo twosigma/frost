@@ -21,11 +21,14 @@ import cocotb
 from cocotb.handle import Immediate
 from cocotb.triggers import ClockCycles, ReadOnly, ReadWrite, RisingEdge
 
+from cocotb_tests.cpu_structs import COMMIT_FIELDS
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     RESET_CYCLES,
+    _PackedStruct,
     _load_imem_predecode_model,
     _nic_engine,
+    cpu_clock,
     generate_divided_clock,
     prepare_program_start,
     start_clocks,
@@ -91,7 +94,7 @@ def load_startup_loop(dut: Any) -> None:
 
 @cocotb.test()
 async def startup_smoke(dut: Any) -> None:
-    """Apply the program bench's reset, then run 300 system clock cycles."""
+    """Require reset exit and repeated retirement within 300 system cycles."""
     control = os.environ.get("FROST_STARTUP_ASSERTION_CONTROL")
     withheld = os.environ.get("FROST_STARTUP_WITHHOLD_ASSERTIONS") == "1"
     if control:
@@ -141,8 +144,35 @@ async def startup_smoke(dut: Any) -> None:
         target = nic.u_dma_axi if control == "bridge" else nic
         cocotb.log.info("STARTUP_ASSERTION_CONTROL %s", control)
         target.sim_assertion_probe.value = 1
+    cpu = platform.cpu.hart.cpu_inst if hasattr(platform, "soc") else platform.cpu_inst
+    dii = hasattr(platform, "u_rvfi_dii")
+    pcs: list[int] = []
+
+    async def observe_retirement() -> None:
+        # Sample on the CPU clock even when the system clock is asynchronous.
+        commit = _PackedStruct(cpu.rob_commit, COMMIT_FIELDS, "rob_commit")
+        while len(pcs) < 2:
+            await RisingEdge(cpu_clock(dut))
+            await ReadOnly()
+            if int(cpu.i_rst.value):
+                continue
+            packet = int(cpu.rob_commit.value)
+            if not commit.field(packet, "valid"):
+                continue
+            assert not commit.field(packet, "exception")
+            assert commit.field(packet, "is_compressed" if dii else "is_jal")
+            pcs.append(commit.field(packet, "pc"))
+            if dii and int(cpu.dbg_rob_commit_2_reg_valid.value):
+                pcs.append(int(cpu.dbg_rob_commit_2_reg_pc.value))
+
+    progress = cocotb.start_soon(observe_retirement()) if not control else None
     await ClockCycles(dut.i_clk, 300)
     await ReadOnly()
+    if progress is not None:
+        progress.cancel()
+        assert not int(cpu.i_rst.value), "core never left reset"
+        assert pcs[:2] == ([0, 2] if dii else [0, 0]), f"startup retirement PCs: {pcs}"
+        cocotb.log.info("Startup retirement PCs: %s", pcs[:2])
     if withheld:
         from cocotb_tests.sim_assertions import simulation_assertions_enabled
 

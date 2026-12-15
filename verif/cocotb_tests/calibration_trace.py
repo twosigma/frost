@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import cocotb
+import ddr_timing
 from sw.apps.coremark_report import parse_coremark_reports
 
 from cocotb_tests.cpu_structs import ID_TO_EX_FIELDS
@@ -65,13 +66,7 @@ RETURN_INSTRUCTIONS = frozenset({0x0000_8067, 0x8082})
 # A function's instructions in the program's sw.S, by address, as word and
 # width; the bench's _load_symbol_machine_code.
 SymbolCode = Callable[[str, str | None], dict[int, tuple[int, int]]]
-# The DDR model settings that tests/Makefile and frost.sv give a run that
-# does not set them.
-DDR_MODEL_DEFAULTS = {
-    "DDR_MODEL_LATENCY": 80,
-    "DDR_MODEL_LATENCY_JITTER": 0,
-    "DDR_MODEL_REORDER": 0,
-}
+DDR_MODEL_DEFAULTS = ddr_timing.DEFAULTS
 
 
 _SELECTIVE_OPTIONAL_SIGNALS: frozenset[str] = frozenset()
@@ -184,22 +179,10 @@ def elf_comment(path: Path) -> str | None:
 
 
 def ddr_model_settings(environment: Mapping[str, str]) -> dict[str, int]:
-    """Return the DDR model's latency, jitter, and reordering for a run.
-
-    A -G argument in FROST_VERILATOR_EXTRA_ARGS sets a parameter, the last one
-    winning as in Verilator; tests/Makefile passes DDR_MODEL_LATENCY ahead of
-    those arguments. The runner records the selected values before the Makefile
-    passes decimal DDR overrides to the simulator as plusargs.
-    """
-    settings = dict(DDR_MODEL_DEFAULTS)
-    latency = environment.get("DDR_MODEL_LATENCY", "").strip()
-    if latency:
-        settings["DDR_MODEL_LATENCY"] = int(latency, 0)
-    for argument in environment.get("FROST_VERILATOR_EXTRA_ARGS", "").split():
-        match = re.fullmatch(r"-G(\w+)=(\S+)", argument)
-        if match and match.group(1) in settings:
-            settings[match.group(1)] = int(match.group(2), 0)
-    return settings
+    """Use the runner's resolved values or resolve stand-alone pins once."""
+    if profile := environment.get("FROST_DDR_PROFILE"):
+        return dict(json.loads(profile)["timing"])
+    return ddr_timing.settings(environment)
 
 
 def timed_window(app_name: str | None, symbol_code: SymbolCode) -> tuple[int, int]:
@@ -659,6 +642,10 @@ class CalibrationTrace:
             "ddr_latency_jitter": ddr["DDR_MODEL_LATENCY_JITTER"],
             "ddr_reorder": bool(ddr["DDR_MODEL_REORDER"]),
         }
+        if profile := os.environ.get("FROST_DDR_PROFILE"):
+            service = json.loads(profile)
+            for key in ("stress", "max_stall", "seeds", "watchdog"):
+                memory[f"ddr_{key}"] = service[key]
         seed = os.environ.get("FROST_DDR_MODEL_SEED", "").strip()
         if seed:
             memory["ddr_model_seed"] = seed

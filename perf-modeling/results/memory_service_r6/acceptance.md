@@ -4,12 +4,12 @@
 
 ## Independent service constraints
 
-| Endpoint | Measured cycles | Model mean cycles | Absolute error | Half-cycle gate |
+| Endpoint | Target (cycles) | Model mean (cycles) | Model minus target (cycles) | Half-cycle gate |
 |---|---:|---:|---:|---|
 | read | 41.00984 | 41.71709 | +0.70725 | FAIL |
 | write | 28.97302 | 29.63452 | +0.66150 | FAIL |
 
-The recorded search uses only occupied-slot means. Integer-cycle response edges and deterministic refresh phase produce discontinuous means; failed constraints are retained without widening the gate or fitting jitter.
+The targets subtract the matched RTL offsets of 12 read cycles and 5 write cycles from the median counter intervals of 53.00984 and 33.97302 cycles. The half-cycle gate uses the magnitude of each difference. Integer-cycle response edges and deterministic refresh phase produce discontinuous means; failed constraints are retained without widening the gate or fitting jitter.
 
 | Contrast | Measured cycles/unit | Model cycles/unit |
 |---|---:|---:|
@@ -19,9 +19,9 @@ The recorded search uses only occupied-slot means. Integer-cycle response edges 
 The measured sampled tail above mode + 20 is 2.20947%. Its model prediction is unsupported: CSR sample interval and histogram writes are not represented.
 The endpoint-only histogram diagnostic is {"comparable_to_sampled_interval": false, "count": 16263, "mode": 41, "tail_rate": 0.02982229600934637}; it measures a different interval and is not a tail validation.
 
-## Native capture windows
+## Native capture groups
 
-| Window | Measured cycles | Model cycles | Cycle error | All capture gates |
+| Kernel group | Measured median cycles | Model cycles | Cycle error | All capture gates |
 |---|---:|---:|---:|---|
 | chase_dram | 1,280,765 | 1,170,165 | -8.64% | pass |
 | chase_dram_dirty | 1,281,835 | 1,170,700 | -8.67% | pass |
@@ -62,7 +62,7 @@ The endpoint-only histogram diagnostic is {"comparable_to_sampled_interval": fal
 | dram_timing/chase_dram | 1,280,728 | 1,170,165 | -8.63% | pass |
 | dram_timing/chase_dram_dirty | 1,281,615 | 1,170,700 | -8.65% | pass |
 
-The two `dram_timing/chase_*` rows reuse the identical scalar body and addresses from the copy application; these are 36 executions compared with all 38 measured groups. Traffic is counted after draining; the retirement snapshot is also retained in the input record. Every failed metric follows.
+The two `dram_timing/chase_*` rows reuse the identical scalar body and addresses from the copy application; these are 36 executions compared with all 38 measured groups. Traffic is counted after draining; the retirement snapshot is also retained in the input record. Failed metrics and relevant model limitations follow. Individual runs are in [measurements.jsonl](../x3_copy_pair/measurements.jsonl).
 
 - **chase_l2** — reads_per_unit: measured 0.000183105, model 0.00012207. The warmed chase emits 2 memory reads versus 3 over 16,384 hops. Preparation and counter brackets are not instruction-exact; the transaction discrepancy has not been localized. The relative traffic gate is retained rather than replacing it with an endpoint fit.
 - **copy_clean** — cycles: measured 684982, model 1.07603e+06; reads_per_unit: measured 1.74487, model 1.96899; prefetch_share: measured 0.520492, model 0.379789. Nominal L1D controller service sums to 1028120 cycles against the measured 684982 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.
@@ -89,8 +89,8 @@ The two `dram_timing/chase_*` rows reuse the identical scalar body and addresses
 - **stride16** — cycles: measured 2.60702e+06, model 3.43045e+06. Nominal L1D controller service sums to 3294141 cycles against the measured 2607016 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.
 - **stride16_dma** — cycles: measured 3.1729e+06, model 4.10868e+06; reads_per_unit: measured 1.33562, model 1.59769; writebacks_per_unit: measured 0.210632, model 0.375. Nominal L1D controller service sums to 3783412 cycles against the measured 3172903 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.
 - **stride16_dmap** — cycles: measured 2.67953e+06, model 3.44218e+06; writebacks_per_unit: measured 0.019043, model 0; prefetch_share: measured 0.635779, model 0.760976. Nominal L1D controller service sums to 3303256 cycles against the measured 2679531 cycle window. This diagnostic can include overlapping spans and is not a lower bound. Lookup/replay/probe scheduling remains approximate. The candidate retains the historical controller-based hint lookup; current RTL enables PREFETCH_PORT. Scalar instruction order and replacement policy also differ. The independently measured endpoint cannot absorb these errors.
-- **stride32_dma** — writebacks_per_unit: measured 0.125, model 0.223038. Mandatory absent-sector probes and pause are represented; DMA transport and home arbitration remain approximate. Dirty DMA-line retention and prefetch traffic also depend on victim selection: current RTL uses NRU/1-in-128 insertion, while the candidate uses historical tree-PLRU/1-in-32. Interrupt instructions are omitted. Compare the DMA pair separately; the individual traffic causes are not isolated.
-- **stride32_dmap** — writebacks_per_unit: measured 0.0141602, model 0; prefetch_share: measured 0.612429, model 0.427698. Mandatory absent-sector probes and pause are represented; DMA transport and home arbitration remain approximate. Dirty DMA-line retention and prefetch traffic also depend on victim selection: current RTL uses NRU/1-in-128 insertion, while the candidate uses historical tree-PLRU/1-in-32. Interrupt instructions are omitted. Compare the DMA pair separately; the individual traffic causes are not isolated.
+- **stride32_dma** — writebacks_per_unit: measured 0.125, model 0.223038. The model represents mandatory absent-sector probes and the prefetch pause. DMA transport and home arbitration remain approximate. The RTL L1D uses NRU with 1-in-128 bimodal insertion. The model L1D uses tree PLRU with 1-in-32 insertion. The L2 home uses tree PLRU. This kernel starts continuous DMA. The traffic totals cover their combined effects.
+- **stride32_dmap** — writebacks_per_unit: measured 0.0141602, model 0; prefetch_share: measured 0.612429, model 0.427698. The model represents mandatory absent-sector probes and the prefetch pause. DMA transport and home arbitration remain approximate. The RTL L1D uses NRU with 1-in-128 bimodal insertion. The model L1D uses tree PLRU with 1-in-32 insertion. The L2 home uses tree PLRU. This kernel starts periodic DMA. The model omits its timer-handler instructions. The traffic totals cover their combined effects.
 
 ## Pair and DMA ratios
 
@@ -186,6 +186,8 @@ The failed historical cases retain the incomplete controller/replay and home arb
 
 ## Published residual budgets
 
+The archived ceilings add five percentage points to the absolute residuals in the [earlier board study](../l1d_lookahead_r2/before.json).
+
 | Kernel | Unit | Measured | Model | Before | After | Absolute ceiling | Gate |
 |---|---|---:|---:|---:|---:|---:|---|
 | sequential_read | MB/s | 132.200 | 126.114 | -4.60% | -4.60% | 26.03% | pass |
@@ -201,4 +203,4 @@ The failed historical cases retain the incomplete controller/replay and home arb
 
 Sequential read also retains its separate 10% tolerance and passes it. Memcpy remains outside the 10% closure target; passing its regression ceiling does not close U08.
 
-The four budget failures are unchanged. Stride-64 is sensitive to the modeled shared home/replay schedule; write and memset retain historical GetM acquisition; the translated DRAM fit combines memory and unmodeled page-walk service. The new native endpoint does not isolate the old translation cost.
+The historical comparison exceeds these ceilings for stride-64, sequential write, memset, and the DRAM chase. The chase fit may include address-translation costs.
