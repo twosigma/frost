@@ -33,6 +33,7 @@ and instruction miss streams.
 | `x3/x3_nic_gty.sv` | Ethernet transceiver, MAC clocks, transceiver reset supervisor |
 | `x3/x3_cpu_clock_gty.sv` | CPU clock from a dedicated GTY transmitter |
 | `x3/constr/x3.xdc` | Pin and timing constraints |
+| `x3/constr/x3_cdc.tcl` | Linked NIC clock checks, DDR reset checks and JTAG FIFO bounds |
 | `x3/constr/cpu_clock_boundary.tcl` | Debug transport clock/CDC and optional CPU clock-boundary constraints, applied after synthesis |
 
 `x3/x3_frost.f` lists the board RTL. The Vivado flow generates the loader,
@@ -62,6 +63,9 @@ initializer, ECC reader and DDR loader and holds the CPU and SmartConnect
 in reset. SmartConnect and its CPU-side masters leave reset together on
 the CPU clock after both sources have been clear for 16 CPU/4 edges.
 The UI reset never feeds back to the controller's system reset.
+Only the UI reset path to the 16 asynchronous clears is exempt from timing.
+The CPU/4 controller reset path to those pins and the shifts that release
+the hold remain timed.
 
 After fresh calibration the initializer starts over at offset zero. The DDR
 loader leaves reset two CPU/4 edges after initialization completes. The CPU

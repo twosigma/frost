@@ -343,7 +343,8 @@ set_property IOSTANDARD LVCMOS12           [get_ports "ddr4_sdram_c0_reset_n"]  
 
 # SmartConnect and the two JTAG-AXI bridges cross independent clock trees.
 # A DDR clock group would override their IP datapath bounds. Preserve the
-# IP exceptions and constrain the late debug-hub clocks in x3_cdc.tcl.
+# IP exceptions. After linking, x3_cdc.tcl bounds the debug hub crossings
+# and cuts only the UI reset through the DDR hold chain's async clears.
 # Calibration alone enters the board through this first synchronizer D.
 # Do not backslash-escape the brackets: they are literal in a
 # `-filter {NAME =~ ...}` glob. "reg\[0\]" matches a literal backslash and

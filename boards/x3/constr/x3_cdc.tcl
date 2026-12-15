@@ -86,6 +86,35 @@ proc x3_check_nic {cpu_clk_div} {
       [expr {$cpu_clk_div <= 2 ? 4 : 2}]
 }
 
+# The independent DDR UI reset asynchronously clears the CPU/4 hold chain.
+# The same clear pins also see controller_hold_q[15] on CPU/4. Keep that
+# recovery check and all fifteen release shifts timed. The block design's
+# UI pin is available here after the DDR netlist has been linked.
+proc x3_ddr_reset {} {
+  set ui [get_pins ddr_subsystem/ddr_subsys_i/ui_reset]
+  set div [get_clocks -of_objects [get_nets divided_clock_by_4]]
+  set clears [get_pins -hierarchical -filter {NAME =~ "ddr_hold_q_reg[*]/CLR"}]
+  x3_require_count "DDR UI reset pin" $ui 1
+  x3_require_count "DDR hold clock" $div 1
+  x3_require_count "DDR hold clears" $clears 16
+  set stages [get_cells -of_objects $clears -filter {ASYNC_REG}]
+  x3_require_count "DDR hold synchronizer stages" $stages 16
+  set data [get_pins -of_objects $stages -filter {REF_PIN_NAME == D}]
+  x3_require_count "DDR UI reset crossings" \
+      [get_timing_paths -through $ui -to $clears -max_paths 16] 16
+  set_false_path -through $ui -to $clears
+  set recovery [get_timing_paths -from $div -to $clears -max_paths 16]
+  set shifts [get_timing_paths -from $div -to $data -max_paths 16]
+  x3_require_count "timed controller clears" $recovery 16
+  x3_require_count "timed DDR hold shifts" $shifts 15
+  # An explicitly queried false path can still be returned without slack.
+  foreach path [concat $recovery $shifts] {
+    if {[get_property SLACK $path] eq ""} {
+      error "X3 CDC untimed DDR hold path to [get_property ENDPOINT_PIN $path]"
+    }
+  }
+}
+
 # The hub is inserted during opt_design. When XPM runs, its clock pins
 # are still open and xpm_cdc_gray.tcl substitutes a 1000 ns source period.
 # Use the linked DDR auxiliary clock that drives the hub and the actual AXI
@@ -128,4 +157,5 @@ proc x3_jtag_pointers {} {
 }
 
 x3_check_nic $cpu_clk_div
+x3_ddr_reset
 x3_jtag_pointers
