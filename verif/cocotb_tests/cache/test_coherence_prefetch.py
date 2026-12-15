@@ -54,6 +54,7 @@ class PrefetchHome(Home):
         self.fills = len(dut.home.fill_live_q)
         self.pf: list[tuple[int, str, tuple[int, ...]]] = []
         self.live: dict[int, tuple[int, str]] = {}
+        self.tids: dict[int, int] = {}
         self.returned: dict[int, int] = {}
         self.installed: dict[int, int] = {}
         self.max_live = 0
@@ -135,12 +136,17 @@ class PrefetchHome(Home):
                     assert fields[0] == 4 and fields[4] == 0
                     # The home takes a source-3 G when it presents it.
                     assert self.get("home_g_ready")
+                    assert (
+                        fields[2] in range(20, 24)
+                        and fields[2] not in self.tids.values()
+                    )
+                    self.tids[q] = fields[2]
                     self.live[q] = (address, "G")
                     self.pf.append((self.cycle, "G", fields))
             if self.get("pf_c_valid") and self.get("c_ready") & 2:
                 fields = unpack(self.get("pf_c"), (9, 6, self.p, 2, 1))
                 q, _, address, status, write = fields
-                assert self.live[q] == (address, "G")
+                assert self.live[q] == (address, "G") and fields[1] == self.tids[q]
                 assert status in (0, 2) and write == 0
                 grant = next(
                     f for _, k, f in reversed(self.pf) if k == "G" and f[1] == q
@@ -152,6 +158,7 @@ class PrefetchHome(Home):
                 fields = unpack(self.get("home_u"), (9, 6, self.p))
                 if fields[0] >> 5 == 15:
                     assert self.live.pop(fields[0]) == (fields[2], "C")
+                    assert self.tids.pop(fields[0]) == fields[1]
                     self.pf.append((self.cycle, "U", fields))
             self.max_live = max(self.max_live, len(self.live))
             self.max_fills = max(self.max_fills, self.get("fill_live_q").bit_count())
@@ -271,14 +278,14 @@ async def demands_join_prefetch_fills(dut: Any) -> None:
     start = b.cycle
     for slot, address in enumerate(addresses):
         await b.submit(0, address, slot=slot)
-    seen = set()
+    expected = {slot << 1: addr for slot, addr in enumerate(addresses)}
     for _ in addresses:
         grant = await b.take_grant()
-        assert grant[3] in addresses and not grant[5]
-        assert grant[4] == b.expected(grant[3])
-        assert grant[3] not in seen
-        seen.add(grant[3])
+        requested = expected.pop(grant[1])
+        assert grant[3] == requested and not grant[5]
+        assert grant[4] == b.expected(requested)
         await b.complete(grant)
+    assert not expected
     await b.drain()
     assert b.reads_of(joined) == 1
     dut._log.info(

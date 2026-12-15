@@ -121,8 +121,6 @@ def _device_ok(pa: int) -> bool:
 def _expected(op: Op, leaf: Leaf) -> tuple[int, int, int]:
     """Return architectural address, fault, and MMIO classification."""
     va = op.va & XLEN_MASK
-    if op.trap_misaligned and va % (1 << op.size):
-        return va, MISALIGN, 0
     canonical = va < (1 << 38) or va >= (1 << 64) - (1 << 38)
     if not canonical:
         return va, PAGE, 0
@@ -148,6 +146,8 @@ def _expected(op: Op, leaf: Leaf) -> tuple[int, int, int]:
     mapped = (memory and not leaf.pbmt) or (not op.atomic and device)
     if not mapped:
         return va, ACCESS, 0
+    if op.trap_misaligned and va % (1 << op.size):
+        return va, MISALIGN, 0
     return pa, NONE, int(device)
 
 
@@ -277,6 +277,8 @@ def _check(dut: Any, op: Op, leaf: Leaf) -> None:
         "o_iss_out_lq_capture_valid": 1 - op.needs_sq,
         "o_iss_out_sq_capture_valid": op.needs_sq,
     }
+    if expected_fault == NONE:
+        outputs["o_iss_out_pbmt_io"] = int(leaf.pbmt == 2)
     for name, expected in outputs.items():
         actual = int(getattr(dut, name).value)
         assert actual == expected, (
@@ -339,8 +341,15 @@ async def test_hit_and_walk_resolution_matrix(dut: Any) -> None:
         (replace(base_op, needs_sq=1, store=1), replace(base_leaf, ppn=0x48000)),
         (replace(base_op, needs_sq=1, store=1), replace(base_leaf, ppn=0x481FF)),
         (replace(base_op, needs_sq=1, store=1), replace(base_leaf, ppn=0x7FFFF)),
-        # At the same unmapped PA, denied writes take a page fault and a
-        # misaligned VA traps before either the permission or the PMA check.
+        # Denied permissions beat PMA, and both beat misalignment on a hit
+        # and on a walk. Keep the unaligned VA in every fault payload.
+        (replace(base_op, va=base_op.va + 1), replace(base_leaf, ppn=0x40031)),
+        (replace(base_op, va=base_op.va + 1), replace(base_leaf, r=0)),
+        (
+            replace(base_op, va=base_op.va + 1, atomic=1),
+            replace(base_leaf, ppn=0x40000),
+        ),
+        (replace(base_op, va=base_op.va + 1), replace(base_leaf, ppn=0x40000)),
         (replace(base_op, needs_sq=1, store=1), replace(base_leaf, ppn=0x40031, w=0)),
         (
             replace(base_op, needs_sq=1, store=1, va=base_op.va + 1),
@@ -491,8 +500,8 @@ async def test_pbmt_pages_take_the_mmio_path(dut: Any) -> None:
             _check(dut, op, page)
             dut.i_walk_resp_valid.value = 0
             await _cycle(dut)
-    # Consecutive loads of a resident NC page bypass S1 and resolve as MMIO.
-    for page in (nc, bram):
+    # Both NC and IO bypass S1 and resolve as MMIO, with distinct IO bits.
+    for page in (nc, io, bram):
         page = replace(page, vpn=(load.va >> 12) & VPN_MASK)
         await _clear(dut)
         await _install(dut, page)
@@ -1425,12 +1434,15 @@ async def test_s1_cache_reach_pbmt_asid_and_flush(dut: Any) -> None:
     await _clear(dut)
     alias_ppn = 0x8_0123 | (ALIAS_OFFSET >> 12)
     nc_leaf = Leaf(vpn=0x40A, ppn=alias_ppn, pbmt=1)
+    io_leaf = replace(nc_leaf, vpn=0x40C, pbmt=2)
     ro_leaf = Leaf(vpn=0x40B, ppn=0x80010, w=0, u=1)
+    await _install(dut, io_leaf)
     await _install(dut, nc_leaf)
     await _install(dut, ro_leaf)
     for i in range(16):
         await _install(dut, Leaf(vpn=0x620 + i, ppn=0x84000 + i))
     for op, leaf in (
+        (Op(va=(io_leaf.vpn << 12) | 0x20, tag=0), io_leaf),
         (Op(va=(nc_leaf.vpn << 12) | 0x20, tag=1), nc_leaf),
         (Op(va=(nc_leaf.vpn << 12) | 0x28, tag=2, atomic=1), nc_leaf),
         (

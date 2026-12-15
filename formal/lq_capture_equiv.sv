@@ -70,6 +70,7 @@ module lq_capture_equiv #(
     input logic i_sc_clear_reservation,
     input logic i_reservation_snoop_invalidate,
     input logic i_sq_empty,
+    input logic i_sq_exclude_enable,
     input logic i_sq_committed_empty,
     input logic i_trap_misaligned_accesses,
     input logic i_amo_mem_write_done,
@@ -151,6 +152,7 @@ module lq_capture_equiv #(
       .i_sc_clear_reservation(i_sc_clear_reservation),
       .i_reservation_snoop_invalidate(i_reservation_snoop_invalidate),
       .i_sq_empty(i_sq_empty),
+      .i_sq_exclude_enable(i_sq_exclude_enable),
       .i_sq_committed_empty(i_sq_committed_empty),
       .i_trap_misaligned_accesses(i_trap_misaligned_accesses),
       .i_amo_mem_write_done(i_amo_mem_write_done),
@@ -179,6 +181,7 @@ module lq_capture_equiv #(
   (* anyseq *) logic [2:0] p_pending_copy;
   (* anyseq *) logic p_phase2;
   (* anyseq *) logic p_no_older;
+  (* anyseq *) logic p_exclude_hit;
   (* anyseq *) logic p_is_lr;
   (* anyseq *) logic p_is_amo;
   (* anyseq *) logic p_is_mmio;
@@ -299,8 +302,11 @@ module lq_capture_equiv #(
   wire reference_probe = p_probe_ok && !p_local_hold && !i_flush_all && !i_flush_en &&
       !p_drop_pending && !p_commit_block;
   wire reference_pending_next = reference_take[0] || (p_pending && !p_flushed && !reference_clear);
-  wire reference_no_older_next = reference_take[0] ? i_sq_empty : (p_no_older && !p_flushed);
-  wire reference_phase2_next = reference_take[0] ? i_sq_empty :
+  // Both the empty indication and a per-load exclusion are allowed only on take.
+  wire reference_clear_at_capture = i_sq_empty || p_exclude_hit;
+  wire reference_no_older_next = reference_take[0] ? reference_clear_at_capture :
+      (p_no_older && !p_flushed);
+  wire reference_phase2_next = reference_take[0] ? reference_clear_at_capture :
       (!p_flushed && (p_phase2 || (!reference_clear &&
        ((p_pending && i_sq_empty && !p_commit_block) || reference_probe))));
   wire [DEPTH-1:0] reference_inflight_next = reference_take[0] ? p_issue_onehot :

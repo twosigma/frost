@@ -19,8 +19,9 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+from cocotb_tests.cache.l1d_grant_watch import GrantWatch
 from cocotb_tests.cache.test_coherence_endpoints import pack
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.coherence_oracle import AgentPort, MemoryPort, unpack
 
 
 class Cluster:
@@ -32,6 +33,8 @@ class Cluster:
         self.p = len(dut.i_address)
         self.line = len(dut.i_mem_resp_data) // 8
         self.cycle = 0
+        self.mem = MemoryPort(dut.home, self.line)
+        self.agent = AgentPort(self.p)
         self.memory: dict[int, int] = {}
         self.responses: list[tuple[int, int, int, int]] = []
         self.read_delay = 7
@@ -92,11 +95,10 @@ class Cluster:
                 i_cut_admit_ready=int(self.cut_admit_age >= self.cut_admit_delay),
                 i_cut_inval_done=int(self.cut_age >= self.cut_inval_delay),
             )
-            if response:
-                self.responses.remove(response)
-                if response[1] & 16:
-                    self.memory[response[3]] = response[2]
-            if self.cut_age == self.cut_inval_delay:
+            if self.get("i_rst"):
+                self.mem.live.clear()
+                self.responses.clear()
+            if self.get("o_cut_inval_valid") and self.cut_age == self.cut_inval_delay:
                 address = self.get("o_cut_address")
                 self.cuts.append(address)
                 if self.get("i_reservation_addr") & -32 == address:
@@ -113,23 +115,29 @@ class Cluster:
                     (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1),
                 )
                 self.probe_replies.append(reply)
-            if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
-                address = self.get("o_mem_req_addr")
-                write = self.get("o_mem_req_write")
-                if not write:
-                    self.memory_reads.append(address)
-                data = (
-                    self.get("o_mem_req_data") if write else self.memory.get(address, 0)
-                )
-                self.responses.append(
-                    (
-                        self.cycle + (31 if write else self.read_delay),
-                        self.get("o_mem_req_id"),
-                        data,
-                        address,
-                    )
-                )
+            self.agent.edge(self.get)
             if not self.get("i_rst"):
+                if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
+                    addr = self.get("o_mem_req_addr")
+                    op = self.mem.accept(self.get, self.cycle, self.memory.get(addr, 0))
+                    if not op.write:
+                        self.memory_reads.append(addr)
+                    self.responses.append(
+                        (
+                            self.cycle + (31 if op.write else self.read_delay),
+                            op.ident,
+                            op.data,
+                            op.address,
+                        )
+                    )
+                if response:
+                    self.responses.remove(response)
+                    self.mem.complete(
+                        self.get,
+                        self.cycle,
+                        self.memory,
+                        bool(self.get("i_mem_resp_error")),
+                    )
                 accepted = int(self.dut.hart_d_valid.value) & int(
                     self.dut.hart_d_ready.value
                 )
@@ -152,7 +160,10 @@ class Cluster:
                 for name in ("l1d", "l2", "l2_write"):
                     events: list[int]
                     if name == "l2_write":
-                        events = list(unpack(self.get("o_l2_write_perf"), (1, 5, 1, 1)))
+                        # The original write costs occupy the low byte.
+                        events = list(
+                            unpack(self.get("o_l2_write_perf") & 0xFF, (1, 5, 1, 1))
+                        )
                     else:
                         # The two refill fields, the two combining fields and
                         # the L1D hit path's two fields precede the tag-stage
@@ -1457,3 +1468,106 @@ async def reservation_way_beside_launched_grants(dut: Any) -> None:
         dut._log.info("%s: launch counts %s", kind, b.counts)
         if b.counts["launch"]:
             assert b.counts["launch_in_set"] > 0, b.counts
+
+
+class CreditCluster(Cluster):
+    """Check the LR and ordinary read against independently seeded home lines."""
+
+    def __init__(self, dut: Any) -> None:
+        """Keep a new scoreboard for each reset."""
+        super().__init__(dut)
+        self.watch = GrantWatch(dut.hart, self.tick)
+        self.expected: dict[int, int] = {}
+        self.read_delay = 3
+
+    async def wait(self, signal: str, value: int = 1, limit: int = 256) -> None:
+        """Include private channel history on store setup timeouts."""
+        await self.watch.until(lambda: self.get(signal) == value, limit)
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample the private side of the direct links before each transfer."""
+        for _ in range(count):
+            if not self.get("i_rst"):
+                self.watch.sample()
+                if self.get("o_read_valid") and self.get("i_read_ready"):
+                    assert not self.get("o_read_error")
+                    assert self.expected.pop(self.get("o_read_id")) == self.get(
+                        "o_read_data"
+                    )
+            await super().tick()
+
+    async def issue_read(self, slot: int, address: int, kind: int) -> None:
+        """Allocate one read without waiting for its response."""
+        self.expected[slot] = dword(self, address)
+        await self.set(
+            i_read_valid=1,
+            i_address=address,
+            i_read_kind=kind,
+            i_read_id=slot,
+            i_read_size=3,
+        )
+        await self.tick()
+        await self.set(i_read_valid=0)
+
+    async def release_grant(self) -> None:
+        """Require the held GrantS to cross the link on precisely this edge."""
+        await self.set(i_hold_grant=0)
+        assert self.get("o_load_grant")
+        await self.tick()
+
+
+@cocotb.test(skip=len(getattr(getattr(cocotb, "top", None), "hart_d_valid", ())) != 4)
+async def lr_last_wb_credit_on_load_arrival(dut: Any) -> None:
+    """Check the last-slot rule with a real home grant one edge apart."""
+    base = 0x80000000
+    for early in (True, False):
+        b = CreditCluster(dut)
+        w = b.watch
+        await b.reset()
+        await b.set(i_read_ready=1)
+        for offset in (0, 128, 256, 448):
+            b.memory[base + offset] = int.from_bytes(
+                bytes(range(offset // 4, offset // 4 + 64)), "little"
+            )
+        for address, byte in ((base, 0xA5), (base + 128, 0x5A)):
+            await b.set(i_hold_wa=int(address != base))
+            await w.until(lambda: bool(b.get("o_store_ready")))
+            await b.tick()
+            await b.store(address, byte, 1)
+            await w.until(lambda: w.releases[-1:] == [address])
+        await w.until(lambda: bool(b.get("wa_valid")))
+        assert len(w.puts) == 1 and w.puts[0][3:5] == (
+            base,
+            int.from_bytes(bytes([0xA5, *range(1, 32)]), "little"),
+        )
+        assert not w.acks and not w.get("live") and not b.get("o_pending_store")
+        assert w.get("wb_live").bit_count() == 1 and w.get("wb_free")
+        await b.set(i_hold_grant=1)
+        await b.issue_read(0, base + 288, 0)
+        await w.until(lambda: bool(b.get("g_valid")))
+        await b.issue_read(1, base + 448, 1)
+        await w.lr_window(early, b.release_grant)
+        await b.set(i_hold_wa=0)
+        assert w.get("i_wa_valid") and w.get("o_wa_ready")
+        wa = w.cycle + 1
+        await w.until(
+            lambda: not b.expected and len(w.releases) == 4 and bool(w.acks), 2048
+        )
+        await b.tick(32)
+        w.drained()
+        assert w.acks == [base]
+        assert [addr for _, addr in w.grants] == [
+            base,
+            base + 128,
+            base + 288,
+            base + 448,
+        ]
+        load_turn = next(turn.cycle for turn in w.turns if turn.ep == 1)
+        dut._log.info(
+            "WA at %d, load selected at %d, load C at %d, LR C at %d",
+            wa,
+            load_turn,
+            w.completions[base + 288],
+            w.completions[base + 448],
+        )
+        assert load_turn == wa - int(early)

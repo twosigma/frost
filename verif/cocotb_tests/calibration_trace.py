@@ -50,6 +50,8 @@ from pathlib import Path
 from typing import Any, TextIO
 
 import cocotb
+import ddr_timing
+from sw.apps.coremark_report import parse_coremark_reports
 
 from cocotb_tests.cpu_structs import ID_TO_EX_FIELDS
 
@@ -64,13 +66,7 @@ RETURN_INSTRUCTIONS = frozenset({0x0000_8067, 0x8082})
 # A function's instructions in the program's sw.S, by address, as word and
 # width; the bench's _load_symbol_machine_code.
 SymbolCode = Callable[[str, str | None], dict[int, tuple[int, int]]]
-# The DDR model settings that tests/Makefile and frost.sv give a run that
-# does not set them.
-DDR_MODEL_DEFAULTS = {
-    "DDR_MODEL_LATENCY": 80,
-    "DDR_MODEL_LATENCY_JITTER": 0,
-    "DDR_MODEL_REORDER": 0,
-}
+DDR_MODEL_DEFAULTS = ddr_timing.DEFAULTS
 
 
 _SELECTIVE_OPTIONAL_SIGNALS: frozenset[str] = frozenset()
@@ -183,22 +179,10 @@ def elf_comment(path: Path) -> str | None:
 
 
 def ddr_model_settings(environment: Mapping[str, str]) -> dict[str, int]:
-    """Return the DDR model's latency, jitter, and reordering for a run.
-
-    A -G argument in FROST_VERILATOR_EXTRA_ARGS sets a parameter, the last one
-    winning as in Verilator; tests/Makefile passes DDR_MODEL_LATENCY ahead of
-    those arguments. The runner records the selected values before the Makefile
-    passes decimal DDR overrides to the simulator as plusargs.
-    """
-    settings = dict(DDR_MODEL_DEFAULTS)
-    latency = environment.get("DDR_MODEL_LATENCY", "").strip()
-    if latency:
-        settings["DDR_MODEL_LATENCY"] = int(latency, 0)
-    for argument in environment.get("FROST_VERILATOR_EXTRA_ARGS", "").split():
-        match = re.fullmatch(r"-G(\w+)=(\S+)", argument)
-        if match and match.group(1) in settings:
-            settings[match.group(1)] = int(match.group(2), 0)
-    return settings
+    """Use the runner's resolved values or resolve stand-alone pins once."""
+    if profile := environment.get("FROST_DDR_PROFILE"):
+        return dict(json.loads(profile)["timing"])
+    return ddr_timing.settings(environment)
 
 
 def timed_window(app_name: str | None, symbol_code: SymbolCode) -> tuple[int, int]:
@@ -303,6 +287,8 @@ class CalibrationTrace:
         manifest_path = os.environ.get("FROST_CALIBRATION_MANIFEST_PATH", "")
         self.counters_path = output_path(counters_path) if counters_path else None
         self.manifest_path = output_path(manifest_path) if manifest_path else None
+        if app_name == "coremark" and self.manifest_path is not None:
+            self.manifest_path.unlink(missing_ok=True)
         self.start_pc, self.stop_pc = window
         self.commit = git_commit()
         self.state = "ARMED" if self.start_pc else "ACTIVE"
@@ -417,6 +403,7 @@ class CalibrationTrace:
         self.file.write(
             f'{{"cycle":0,"event":"meta","source":"frost_perf_probe",'
             f'"rtl_commit":"{self.commit}","clock_domain":"cpu",'
+            f'"benchmark":{json.dumps(self.app_name or "program")},'
             f'"memory_configuration":"axi_behavioral_memory"}}\n'
         )
 
@@ -526,11 +513,13 @@ class CalibrationTrace:
             self.state = "DONE"
             trace.close()
             self.file = None
-            cocotb.log.info(
-                "Performance calibration: timed window finished! "
-                f"{self.timed_cycle} cycles, {counters['retired_uops']} retired uops "
-                f"-> {self.trace_path}"
-            )
+            # CoreMark's result is still pending when the timing window closes.
+            if self.app_name != "coremark":
+                cocotb.log.info(
+                    "Performance calibration: timed window finished! "
+                    f"{self.timed_cycle} cycles, {counters['retired_uops']} retired uops "
+                    f"-> {self.trace_path}"
+                )
 
     def finish(self, uart_text: str) -> None:
         """Close the trace and write the counters and the manifest.
@@ -653,17 +642,17 @@ class CalibrationTrace:
             "ddr_latency_jitter": ddr["DDR_MODEL_LATENCY_JITTER"],
             "ddr_reorder": bool(ddr["DDR_MODEL_REORDER"]),
         }
+        if profile := os.environ.get("FROST_DDR_PROFILE"):
+            service = json.loads(profile)
+            for key in ("stress", "max_stall", "seeds", "watchdog"):
+                memory[f"ddr_{key}"] = service[key]
         seed = os.environ.get("FROST_DDR_MODEL_SEED", "").strip()
         if seed:
             memory["ddr_model_seed"] = seed
         seedcrc = re.search(r"seedcrc\s*:\s*(0x[0-9a-fA-F]+)", uart_text)
         crcfinal = re.search(r"\[0\]crcfinal\s*:\s*(0x[0-9a-fA-F]+)", uart_text)
-        status = (
-            "PASS"
-            if "<<PASS>>" in uart_text or "Correct operation validated" in uart_text
-            else "UNKNOWN"
-        )
-        return {
+        status = "PASS" if "<<PASS>>" in uart_text else "UNKNOWN"
+        manifest = {
             "benchmark": self.app_name or "program",
             "run_number": self.run_number,
             "wall_time_seconds": round(wall_time_s, 3),
@@ -686,3 +675,13 @@ class CalibrationTrace:
                 "status": status,
             },
         }
+        if self.app_name == "coremark":
+            parse_coremark_reports(
+                uart_text, seed_set=os.environ.get("COREMARK_SEED_SET", "performance")
+            )
+            manifest["coremark_uart"] = uart_text
+            with self.trace_path.open("rb") as trace:
+                manifest["trace_sha256"] = hashlib.file_digest(
+                    trace, "sha256"
+                ).hexdigest()
+        return manifest

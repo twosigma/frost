@@ -58,7 +58,7 @@ admit_cover: timeout 5100
 [engines]
 write_port_bmc: abc bmc3
 store_walk_bmc: abc bmc3
-store_walk_uncached_bmc: abc bmc3
+store_walk_uncached_bmc: abc dc2; bmc3 -g
 store_walk_serial_bmc: abc bmc3
 store_inputs: abc pdr
 arith_bmc: abc bmc3
@@ -125,7 +125,9 @@ queue: chformal -assert -remove c:*p_completion_once c:*p_completion_owned c:*p_
 queue: select -assert-count 14 t:$check r:FLAVOR=assert %i
 owner: chformal -assert2assume c:*p_queue_conservation c:*p_queue_prefix c:*p_reserved_credit c:*p_published_credit c:*p_queue_capacity c:*p_retired_enqueue c:*p_selected_identity c:*p_second_identity c:*p_selected_payload_stable c:*p_retired_limit c:*p_enqueued_limit c:*p_issued_limit c:*p_armed_flush_released c:*p_armed_flush_inert
 owner: select -assert-count 17 t:$check r:FLAVOR=assert %i
-admit: select -assert-count 10 t:$check r:FLAVOR=cover %i
+contract: select -assert-count 10 t:$check r:FLAVOR=cover %i
+full: select -assert-count 10 t:$check r:FLAVOR=cover %i
+abstract: select -assert-count 14 t:$check r:FLAVOR=cover %i
 
 [files]
 vec_unit_store_walk_inputs.svh

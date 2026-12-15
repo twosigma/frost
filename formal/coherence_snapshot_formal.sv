@@ -20,7 +20,8 @@
 // waits for the second installation. The subsequent reads and masked DMA
 // write all use the same address through the production L1D and home.
 module coherence_snapshot_formal #(
-    parameter bit FREE_SCHEDULE = 1'b0
+    parameter bit COVER_LINE_STOP = 0,
+    parameter bit FREE_SCHEDULE   = 1'b0
 ) (
     input logic i_clk,
     input logic i_prime_conflict,
@@ -148,7 +149,35 @@ module coherence_snapshot_formal #(
   };
   wire installed_second = sent_q == 2 && done_q == 2 && !pending;
   wire agent_valid = FREE_SCHEDULE ? agent_offer_q : (phase_q == Demand);
+`ifdef SNAPSHOT_EDGE
+  logic first_r, wr;
+  wire r0 = transaction_q == 0 && reply_taken;
+  always_ff @(posedge i_clk)
+    if (rst) first_r <= 0;
+    else if (r0) first_r <= 1;
+  wire grant_ready = grant_ready_en && phase_q == Grant;
+  wire rewrite_ready = first_r || r0;
+  wire agent_allowed = transaction_q != 1 || installed_second;
+  wire g0 = transaction_q == 0 && agent_g_valid && grant_ready;
+  wire w2 = first_r && sent_q == 2 && wr;
+  logic [3:0] race;
+  always_ff @(posedge i_clk) begin
+    if (rst) race <= 0;
+    else if (!$past(rst)) begin
+      race <= race | {g0 && !first_held_q, $past(g0) && w2, g0 && w2, g0 && $past(w2)};
+      if (phase_q == Finished && first_byte != second_byte) begin
+        c_immediate : cover (race[3]);
+        c_before : cover (race[2]);
+        c_on : cover (race[1]);
+        c_after : cover (race[0]);
+      end
+    end
+  end
+`else
   wire grant_ready = grant_ready_en && phase_q == Grant && (transaction_q != 0 || installed_second);
+  wire rewrite_ready = first_held_q;
+  wire agent_allowed = 1;
+`endif
   wire dma_write = transaction_q == 3;
   wire [255:0] expected = {
     240'd0,
@@ -216,7 +245,7 @@ module coherence_snapshot_formal #(
             (FREE_SCHEDULE || cycle_q > 6);
       end else begin
         store_offer_q <= !store && ready && store_go &&
-            ((sent_q == 0 && (FREE_SCHEDULE || cycle_q > 6)) || (sent_q == 1 && first_held_q));
+            ((sent_q == 0 && (FREE_SCHEDULE || cycle_q > 6)) || (sent_q == 1 && rewrite_ready));
       end
       if (FREE_SCHEDULE) begin
         if (response_valid) begin
@@ -294,7 +323,8 @@ module coherence_snapshot_formal #(
       if (agent_valid && agent_ready) begin
         agent_offer_q <= 0;
         phase_q <= Grant;
-      end else if (FREE_SCHEDULE && !agent_offer_q && (phase_q == Demand) && agent_go) begin
+      end else if (FREE_SCHEDULE && !agent_offer_q && (phase_q == Demand) && agent_go &&
+          agent_allowed) begin
         agent_offer_q <= 1;
       end
       if (agent_g_valid && grant_ready) begin
@@ -327,7 +357,13 @@ module coherence_snapshot_formal #(
       end
     end
   end
-  coherence_cluster_test_harness #(
+
+  logic line_ready;
+  localparam bit CoverLineStop = COVER_LINE_STOP;
+  wire start_line_stop = phase_q == Finished;
+  `include "coherence_line_stop_cover.svh"
+
+coherence_cluster_test_harness #(
       .L1D_MISSES(1),
       .L1D_CACHE_BYTES(FREE_SCHEDULE ? 64 : 256),
       .L1D_WAYS(FREE_SCHEDULE ? 1 : 4),
@@ -340,6 +376,10 @@ module coherence_snapshot_formal #(
       // The reduced home runs without the hart's completion reserve.
       .HART_COMPLETION_RESERVE(1'b0)
   ) cluster (
+`ifdef SNAPSHOT_EDGE
+      .o_store_write(wr),
+`endif
+
       .i_clk(i_clk),
       .i_rst(rst),
       .i_cmo_valid(1'b0),
@@ -347,7 +387,7 @@ module coherence_snapshot_formal #(
       .i_cmo_addr('0),
       .o_cmo_ready(),
       .o_cmo_done(),
-      .i_fatal_stop('0),
+      .i_fatal_stop(line_stop),
       .i_read_valid(1'b0),
       .i_read_id('0),
       .i_read_kind('0),
@@ -443,33 +483,41 @@ module coherence_snapshot_formal #(
       .o_load_grant(),
       .o_fatal(fatal),
       .o_fatal_addr(),
-      // The line client stays idle in these proofs.
-      .i_line_req_valid(1'b0),
-      .o_line_req_ready(),
+      // Only cover tasks issue line reads after the normal traffic.
+      .i_line_req_valid(stop_req_valid),
+      .o_line_req_ready(line_ready),
       .i_line_req_write(1'b0),
-      .i_line_req_addr('0),
+      .i_line_req_addr(stop_req_valid ? Address : '0),
       .i_line_req_data('0),
       .i_line_req_mask('0),
-      .i_line_req_id('0),
+      .i_line_req_id(stop_req_valid ? stop_req_id : 4'd0),
+      .o_line_d_valid(line_d_valid),
+      .o_line_d_ready(line_d_ready),
       .o_line_resp_valid(),
       .o_line_resp_id(),
       .o_line_resp_data(),
       .o_line_resp_error()
   );
+`ifdef DMA_FAULT
+  `include "dma_fault.svh"
+`endif
 endmodule
 
 // Directed staggered-backpressure and live-PutM wrapper for coh_snapshot_free_bmc
 // and coh_snapshot_free_cover. Drives only external input ports of
 // coherence_snapshot_formal with FREE_SCHEDULE=1 (full per-cycle unconstrained
 // BMC at depth 350 over coherence_cluster_test_harness exceeds CI solver budgets).
-module coherence_snapshot_free_cover_wrapper (
+module coherence_snapshot_free_cover_wrapper #(
+    parameter bit COVER_LINE_STOP = 0
+) (
     input logic i_clk
 );
   logic [8:0] cyc_q = 9'd0;
   always_ff @(posedge i_clk) if (!(&cyc_q)) cyc_q <= cyc_q + 9'd1;
 
   coherence_snapshot_formal #(
-      .FREE_SCHEDULE(1'b1)
+      .COVER_LINE_STOP(COVER_LINE_STOP),
+      .FREE_SCHEDULE  (1'b1)
   ) dut (
       .i_clk(i_clk),
       .i_prime_conflict(1'b1),

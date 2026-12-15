@@ -1,25 +1,38 @@
 # Store Queue
 
-The SQ holds stores from dispatch until they are written to memory. It has
-sixteen entries (`riscv_pkg::SqDepth`) and two allocation ports. Stores write
-cached memory after commit, in program order. With `PRECISE_UNCACHED=1`
+The SQ holds stores from dispatch until their in-order acknowledgement. It
+has sixteen entries (`riscv_pkg::SqDepth`) and two allocation ports. Stores
+write cached memory after commit, in program order. With `PRECISE_UNCACHED=1`
 (as in `cpu_top`), Device and strict uncached stores execute at the ROB head
 with the interrupt and debug shield armed, and retire only after the AXI B
 response. While an interrupt take is armed, cpu_ooo keeps that shield from
-rising for a new precise store other than an SC, so the store starts only
-after the take. `CACHE_NORMAL_MEMORY=1` permits ordinary stores to the configured
+rising for a new precise store. An SC already under the atomic shield can
+still start its precise store and finish before the take. `CACHE_NORMAL_MEMORY=1` permits ordinary stores to the configured
 Normal read-cache region to commit before draining as narrow write-through
 transactions. SC and debug-page stores remain precise. The SQ also answers
 the load queue's store-to-load forwarding checks.
 
-A cached or buffered Normal entry is allocated, receives its address/data,
-commits, writes memory and frees. A precise entry waits at the ROB head, writes memory, then sends
+After allocation, a cached or buffered write-through entry receives its
+address and data, commits, writes memory and frees. A precise entry waits
+at the ROB head, writes memory, then sends
 a successful or faulting completion to the ROB; it never launches speculatively.
 
 ## Store-to-load forwarding
 
-Before a load reads memory, the LQ asks the SQ whether an older store overlaps
-it. The scan, in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv), works at
+Unless the [load queue](../load_queue/README.md#staging-and-the-sq-check)
+has already ruled out overlap, it probes the SQ for older stores at the
+load address. With probe launch enabled, an eligible cached load can
+start its read alongside the probe and the verdict decides whether to
+keep it.
+
+For the advance check, each live slot supplies the registered address bits
+`[8:3]` and whether they identify a single, naturally aligned beat. Unknown,
+conditional, Device, misaligned and block stores veto exclusion. Sent and
+committed slots count until they leave the queue. After a gap in validity,
+the slot's next store is younger than a load that tracked the previous
+owner. The advance check uses the live slots sampled at the prior edge.
+
+The scan in [`sq_forwarding_unit.sv`](sq_forwarding_unit.sv) works at
 dword granularity, following the
 [data-tier bus contract](../../../../README.md#data-tier-bus-contract): two
 accesses conflict when they fall in the same aligned dword and their byte
@@ -90,13 +103,11 @@ Addresses arrive from the early-address pipeline or from MEM_RS issue, and
 data from MEM_RS issue, matched to entries by ROB tag. Each early-address slot
 supplies two identical address copies, one for the lower half of the queue
 (`i_early_addr_update*.address`) and one for the upper half
-(`i_early_addr_hi*`). The queue groups address writes into four banks indexed
-by `{half, parity}` (four entries per bank). Dual-store dispatch bundles
-allocate consecutive tail entries on opposite parities, so fresh slot-1 and
-slot-2 early updates never share a bank. Within a bank, MEM_RS issue takes
-priority over early slot 1, which takes priority over early slot 2; a losing
-opportunistic early update is skipped and the entry receives its address at
-MEM_RS issue. With translation on,
+(`i_early_addr_hi*`). Each unresolved entry selects its own address source.
+A MEM_RS issue and both early slots can update three different entries on the
+same edge, regardless of their ring positions. When sources target the same
+entry, MEM_RS issue wins, followed by early slot 1 and early slot 2. Only a
+valid packet from the selected source makes the address visible. With translation on,
 an early address is captured only together with a successful translation.
 
 A payload can be written before its valid bit is set when a pre-kill DMMU
@@ -116,19 +127,21 @@ tracks its older-VMT row while sector derivation and range overlap run only for
 the drain cursor, and registers the hold before the drain check). The unknown
 overlap holds the cursor while its address and `is_mmio` mature; the conservative
 NC/IO hold then continues without changing the forwarding address.
-Cached and buffered Normal entries require commit; precise uncached entries require ROB-head
-permission and the shield.
+Cached and buffered write-through entries require commit. Precise uncached
+entries require ROB-head permission and the shield.
 Entry, ordering and FIFO checks prepare launch and cursor completion before
 coherent store credit arrives. Credit qualifies the cached arm last.
 Explicit store credit and precise-store permission enter the final launch and
 cursor-completion selection directly; implicit SC credit is prepared separately.
-Cached and buffered-Normal address classes are evaluated when an entry's address
-is written and held in per-entry registers. Aligned
+When the SQ writes an entry's address, it records whether the address is
+cached and whether it permits write-through. NC and IO mappings of eligible
+low BRAM retain write-through permission but exclude concurrent L0 hits. Aligned
 power-of-two cached regions use a mask comparison; other maps retain the
 general range comparison, including empty or wrapping ranges.
-Each entry prepares its cached serial, uncached serial, buffered overlap and
-precise serial decisions independently of its address class. The cursor and
-entry-specific conditions are included before the class bits select those decisions.
+Each entry checks the cursor, commitment and ordering before applying its
+address class. The queue reduces the eligible serial and overlapping writes
+separately for each completion source. FIFO space, including a slot returned
+by a simultaneous completion, qualifies each group once after reduction.
 A precise uncommitted entry is uncached and cannot use buffered overlap, so
 its permission does not pass through the overlapping launch checks. Shared
 ROB-head permission and shield checks qualify the precise arm after its
@@ -138,13 +151,15 @@ every cached launch completes its entry. These are the same launch and
 completion conditions with no added state or cycles.
 Every store is a single 64-bit beat: sub-dword data is replicated across the
 beat and the byte strobe selects the lanes. A `cbo.zero` entry keeps `rs1`
-as its address. A cached block drains as one write at the naturally aligned
-block base, with zero data, every strobe set and `o_coherent_write_zero`, which
-the L1D takes as the whole block (see the
-[cache library](../../../../lib/cache/README.md#line-scope-cbozero)); its
-launch invalidates the block's eight L0 dwords (`o_cache_invalidate_block`)
-and clears an LR reservation on either sector, and its completion frees the
-entry. An uncached (BRAM) block drains as eight zero beats with every strobe
+as its address. A cached block launches one write at the naturally aligned
+block base with zero data, every strobe set and `o_coherent_write_zero`.
+With the write buffer, its acknowledgement frees the SQ entry before the
+buffer sends the block write to the L1D. Without the buffer, the L1D
+acknowledges the SQ once it allocates the upper sector record. At the actual
+L1D write launch, the block invalidation covers all eight L0 dwords and
+clears an LR reservation on either sector. See the
+[cache library](../../../../lib/cache/README.md#line-scope-cbozero).
+An uncached (BRAM) block drains as eight zero beats with every strobe
 set, at the block base plus 0, 8, ... 56. Its entry stays the drain cursor
 through all eight launches; each beat takes a completion-FIFO slot and
 invalidates its L0 dword, and only the eighth beat's completion frees the
@@ -173,27 +188,34 @@ The ROB marks a Zicbom op done at issue wherever its block lies: cached DDR,
 low BRAM or a device window. The write outputs are registered,
 including `is_mmio` and `is_cached` flags that let the memory router steer the
 write without decoding the address again. `o_mem_write_buffered` identifies
-an ordinary Normal store that has already retired; this distinguishes its
-late fatal AXI error from a precise SC/AMO failure. Launching a write also
-invalidates its L0 dword, or updates its selected bytes when the optional
-Normal read-cache policy applies. The SQ registers the beat address and
-its write-through PMA together on every clock edge.
+an ordinary Normal store that permits concurrent L0 hits. The wrapper uses
+the registered write-through permission and SC flag to identify retired
+uncached stores for AXI error handling. This includes NC and IO mappings
+of write-through memory, which exclude concurrent L0 hits. On direct writes
+the SQ supplies the L0 address and registers its write-through PMA with it.
+Normal SC uses the same L0 byte strobes as an ordinary store. With
+`PRECISE_UNCACHED=1` it launches alone at the ROB head. The wrapper saves
+its physical address at launch. The first cycle of a precise error result
+arms a one-cycle delayed L0 invalidation in the load queue. Holding the
+result for the MEM adapter does not repeat the clear. The SC still blocks
+younger retirement. Cached writes absorbed by the buffer update or
+invalidate L0 at the buffer's drain launch.
 
 With `PRECISE_UNCACHED=0`, plain BRAM stores complete one
 cycle after launch with up to two writes in flight. In `cpu_top`, every
 Normal/Device store keeps its SQ entry until B. A precise store's
 SLVERR/DECERR becomes cause 7, whose trap value, the store's virtual
 address, the wrapper supplies; successful SC completion is likewise delayed
-until B. A failed buffered Normal store retains ownership and raises the
-tile's fatal indication. Completions carry no tag,
+until B. If a retired write-through store fails, the adapter retains
+ownership and raises the tile's fatal indication. This includes stores
+through Svpbmt NC and IO mappings of low BRAM. Completions carry no tag,
 so the memory side must return them in launch order: each one frees the
-oldest in-flight write. A cached plain store (not SC or cbo.zero) may launch
-while cached plain stores are in flight, up to two, since the L1D acknowledges
-each one in order on the cycle after its write; it never shares the pipeline
-with an uncached write, whose completion has another source. A cached SC or
-cbo.zero, or an MMIO store, launches only when no other write is in flight,
-and nothing else launches until it completes. A cached write completes once the L1D has ordered it, so a store
-miss does not hold up the drain for the line fill.
+oldest in-flight write. Up to two plain cached writes may be in flight.
+Each acknowledgement arrives in order on the cycle after the buffer takes
+the write or, on the direct path, after the L1D accepts it. A cached SC,
+cached `cbo.zero` or MMIO store launches alone, and later SQ writes wait
+for its acknowledgement. The buffer drains independently after accepting
+ordinary cached stores.
 The in-flight class resolves completion of the previous write before launch
 credit arrives. A new launch selects its class last and takes priority over
 a simultaneous completion, without adding state or cycles.
@@ -201,47 +223,55 @@ Launching the last write for an entry or draining a Zicbom operation sets
 the sent bit at the drain cursor. Either takes priority over an allocation
 that clears the previous owner's sent bit on the same edge.
 
-Each cached write carries `o_coherent_write_more` when another unsent store
-(not SC, cbo.zero or Zicbom) waits behind it, a hint that lets the L1D keep a
-record open to collect a 64-byte block. Every cycle the SQ also registers
-`o_coherent_next_same`: its next write is a committed cached plain store to the
-32-byte sector of its last write, also a cached plain store, so the L1D may
-give it credit as a combining write when all eight sector records are in use
-(see the [cache library](../../../../lib/cache/README.md#full-line-stores)).
+Each cached write carries `o_coherent_write_more` when another unsent
+plain store waits behind it. The SQ registers `o_coherent_next_same` when
+its next committed cached plain store matches the sector of its last plain
+cached write. On the direct path the L1D uses these hints for gathering and
+combining credit. With the write buffer, the L1D uses the hints from the
+buffer's drain stream. See the
+[cache library](../../../../lib/cache/README.md#full-line-stores).
 The sector match runs per entry in parallel with the cursor scan and, for an
 aligned power-of-two cached region, compares only the sector offset bits within
 the cached region. The room-qualified allocation targets and sent marks split
 each entry's claim before the cursor choices select one entry per launch
 outcome, dispatch valids apply next, and the write launch selects last.
 
-Cached ordinary stores complete when captured in one of the L1D's eight ordered
-sector records. Each scalar receives an acknowledgement, including scalars
-that combine with the youngest unsealed record. Available launch credit permits
-another cached ordinary store while accepted bytes await installation.
-Aggregate pending covers all eight records in
-committed-empty and fence, Device, trap and serializer drains. Normal/MMIO
-writes and SC wait for every buffered ordinary store to install. Cached SC
-writes carry their selected ROB tag and complete only after the conditional
-cache update. The selected context
-blocks younger retirement through that write, including flush-producing
+A plain cached write is acknowledged when the write buffer takes it, or
+when a direct write reaches one of the L1D's eight ordered sector records.
+L1D credit permits further drains while accepted bytes await installation.
+The committed-store status includes pending work in the buffer and the L1D
+for fences, Device accesses, traps and serializers. Uncached writes and SC
+wait for those stores. A cached SC carries its selected ROB tag and
+completes after the conditional cache update. The selected context blocks
+younger retirement through that write, including flush-producing
 instructions.
 
-An entry is freed when its write completes, not when it launches, and stays
-visible to forwarding until then.
+An SQ entry stays visible to forwarding until the acknowledgement. After
+handoff, the buffer and L1D preserve load ordering.
 
 ## Write buffer
 
-With the coherent hierarchy (`riscv_pkg::NormalStoreWbuf`, `tomasulo_wrapper`
-`STORE_WBUF`), the SQ's write port feeds a coalescing post-commit write buffer,
-[`store_wbuf.sv`](store_wbuf.sv), and the buffer owns the cached write port to
-the data-memory router. It extends the SQ's committed tail: its stores are
-committed and not yet written to the L1D, and it holds no coherence
-permission or line state.
+When `CACHE_NORMAL_MEMORY` and `CMO_HOME` are enabled and
+`riscv_pkg::NormalStoreWbuf` is set, the wrapper can send committed stores
+through the coalescing [write buffer](store_wbuf.sv). The buffer holds
+bytes pending handoff to L1D, which acquires coherence permissions.
 
-- **Absorb.** A cached store that is neither an SC nor MMIO, and a cached
-  `cbo.zero`, is absorbed and acknowledged on the next cycle, as the L1D
-  acknowledges a write, so the SQ entry frees one cycle after its write and
-  the SQ's in-order completion and two-write overlap are unchanged. The SQ's
+At reset the buffer owns the cached write port. At a retired FENCE with the
+SQ and buffer empty and no committed write pending, the wrapper selects the
+route for the next interval. It uses the direct SQ path if the last interval
+had vector activity or fewer than 16 eligible stores (one buffer's worth of
+dwords). Otherwise the buffer gathers the scalar stream. An interval with
+no eligible stores preserves the selection. The direct path avoids waiting
+for the last sector to close before a fence or a vector memory operation.
+It uses L1D credit, SQ lookahead, L1D completion and SQ invalidation. The
+buffer sees neither a request nor a response and passes the SQ payload
+through its idle drain mux. The wrapper enables the write port for a
+registered drain or an SQ write that goes direct or cannot be absorbed.
+Only buffered intervals use the following absorption and drain rules.
+
+- **Absorb.** The buffer acknowledges a cached plain store or cached
+  `cbo.zero` to the SQ one cycle after absorption. This frees the SQ entry
+  and preserves in-order completion and two-write overlap. The SQ's
   cached-write credit becomes the buffer's room. An absorbed write uses no
   data-port cycle, so an independent load can still launch or hit the L0.
 - **Entries.** Four entries in program order, each one 32-byte L1D sector
@@ -252,17 +282,24 @@ permission or line state.
 - **Drain.** The oldest unsent entry writes one dword per cycle (the 64-bit
   beat and strobe of the data-tier bus) under the L1D's store credit, with at
   most two writes outstanding; a zero entry writes its block alone, with
-  `o_coherent_write_zero`, and nothing follows until its done. The first write
+  `o_coherent_write_zero`, and nothing follows until its done. If the L1D
+  records are full, the zero waits for twin allocation before the L1D
+  acknowledges it. The buffer keeps the entry pending throughout. The first write
   seals the entry, and the entry frees on the L1D's done for its last write.
   `o_coherent_write_more` and `o_coherent_next_same` describe the buffer's
   next write. The youngest entry stays open while stores still merge into it
-  (until four idle cycles). The buffer yields the port for a cycle after a
-  staged load found it busy (`load_queue` `o_mem_launch_blocked`), unless it
-  holds three or more entries, its drain entry has waited 16 cycles, or a load
-  waits on it; the last two drain even an open youngest entry. Each drain
-  write invalidates or updates its L0 dword, with its L0 index bits and its
-  write-through permission registered with the beat, as the SQ registers
-  them with its own writes.
+  (normally four idle cycles). A 32-bit mask records which bytes have
+  received byte stores in the current sector. A repeated byte gets five
+  idle cycles to allow another merge. A first write to any other byte
+  still gets four. A retired fence, a sector change, a wider write or
+  a pass-through write clears the history. Age and demand overrides are
+  unchanged. The buffer yields for a cycle after a staged load
+  found the port busy (`o_mem_launch_blocked`), unless there are at least
+  three entries or a forced drain. A 16-cycle wait, a load waiting on the
+  buffer, or an uncached store, SC or Zicbom waiting at the SQ cursor forces
+  even an open youngest entry to drain when the port allows it. Each drain
+  carries its own registered L0 index bits and write-through permission.
+  The SQ registers those fields for direct writes.
 - **Pass-through.** SC, MMIO, uncached and Svpbmt NC/IO writes go straight to
   the router. The buffer's valid entries join the L1D's store records in the
   SQ's `i_coherent_store_pending`, so those writes launch only with the buffer
@@ -277,10 +314,10 @@ permission or line state.
   the capture-cycle gap before the deferred L0 invalidation. The SQ's result wins
   when it matches, since its stores are younger. A dword conflict, rather than
   byte overlap, keeps a load of other bytes of a buffered dword from reading
-  the L1D's stale dword and refilling the L0 with it. The LQ's empty-SQ
-  shortcut also requires an empty buffer. A store is visible to loads in the
-  SQ until the cycle after its write and in the buffer from that cycle, and
-  in the buffer until the L1D's done, after which the L1D's sector record
+  the L1D's stale dword and refilling the L0 with it. Both the empty-SQ
+  and per-load probe shortcuts require an empty buffer. A store is visible to
+  loads in the SQ until the cycle after its write. The buffer holds the store
+  from that cycle until the L1D's done, after which the L1D's sector record
   holds the sector.
 
 Store order is program order between entries. Within one sector entry, the
@@ -293,10 +330,10 @@ DMA access.
 
 ## Commit and flush
 
-Cached and buffered Normal stores commit through two ports, one per ROB
-commit slot. Precise uncached stores report completion before retirement
-and free their SQ owner after B. Slot 2 retires only
-plain stores; the ROB keeps SCs and AMOs on slot 1. The committed-empty
+Cached and buffered write-through stores commit through two ports, one per
+ROB commit slot. Precise uncached stores report completion before retirement
+and free their SQ owner after B. Commit slot 2 can carry a plain store,
+`cbo.zero` or Zicbom operation. SCs and AMOs retire alone. The committed-empty
 base status is a register, with copies for its distant consumers (the ROB,
 the trap unit, and the LQ). Each output is qualified with
 pending ordinary stores, the selected SC write and the registered cached
@@ -341,13 +378,21 @@ sends four identical copies of the check address (`i_sq_check_addr` and
 
 ## Verification
 
-The `store_wbuf` cocotb target checks the buffer against a byte model
-(merging, the L1D contract, forwarding and per-byte order), and
-`formal/store_wbuf.sby` checks those properties for a symbolic byte with
-bounded depths 14 and 20 and seven covers within depth 24. Its 17 assertions
-include matching a load in the absorption cycle. The standalone environment
-assumes the SQ credit contract and next-cycle L1D drain acknowledgement;
-pass-through writes and the composed wrapper are outside that proof.
+The `store_wbuf` cocotb target checks merging, forwarding and per-byte order
+against a byte model with variable in-order acknowledgement delays. Directed
+tests check the gather interval after repeated byte writes, a sector change
+and a retired fence. A waiting SQ cursor forces a drain even when a load is
+blocked. The test fills both credits, reuses a credit on the first completion
+and checks forwarding until a late final completion.
+
+`formal/store_wbuf.sby` checks a symbolic byte at depths 14 and 20, with
+23 assertions and 11 covers within depth 24. The assertions include matching
+a load in the absorption cycle. The environment assumes the SQ credit contract
+and permits the oldest outstanding beat to complete after any delay. It
+excludes pass-through writes. The `tomasulo_wrapper_wbuf` bench checks
+forwarding and drain ordering with the real SQ, LQ and ROB, including
+pass-through SC and MMIO stores.
+
 The `store_queue` cocotb target covers two-wide allocation, updates,
 forwarding, pipelined drain, flushes, and SC discard. Inline formal properties
 check live-count consistency, write prerequisites, in-flight bounds,

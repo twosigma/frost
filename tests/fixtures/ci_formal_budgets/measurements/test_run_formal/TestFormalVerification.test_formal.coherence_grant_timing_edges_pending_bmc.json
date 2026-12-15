@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_timing_edges_pending_bmc]": {
+    "seconds": 179,
+    "source": "local-formal-history",
+    "memory_peak_bytes": 3564748800
+  }
+}

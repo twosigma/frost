@@ -1,0 +1,5 @@
+{
+  "local-wrapper-deferred-l0": {
+    "description": "Wall seconds per task in tests/test_run_formal.py --target tomasulo_wbuf --verbose and individual --task runs with the same runner on 2026-12-13. The pinned frost image ran on a shared 64-thread host with a 32 GiB memory limit per container and no reuse. Other jobs ran concurrently."
+  }
+}

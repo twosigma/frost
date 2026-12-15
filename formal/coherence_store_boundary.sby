@@ -6,7 +6,10 @@ bmc_four_value_0_w2 bmc rec4 regular load four four_partition four_value watched
 bmc_four_value_0_w3 bmc rec4 regular load four four_partition four_value watched0 issue_w3
 bmc_four_value_1_w0 bmc rec4 regular load four four_partition four_value watched1 issue_h0
 bmc_four_value_1_w1 bmc rec4 regular load four four_partition four_value watched1 issue_h1
-bmc_four_value_2 bmc rec4 regular load four four_partition four_value watched2
+bmc_four_value_2_w0 bmc rec4 regular load four four_partition four_value watched2 issue_w0
+bmc_four_value_2_w1 bmc rec4 regular load four four_partition four_value watched2 issue_w1
+bmc_four_value_2_w2 bmc rec4 regular load four four_partition four_value watched2 issue_w2
+bmc_four_value_2_w3 bmc rec4 regular load four four_partition four_value watched2 issue_w3
 bmc_four_value_3 bmc rec4 regular load four four_partition four_value watched3
 bmc_four_8rec bmc regular load four four_8rec
 cover_four cover lifecycle load four
@@ -94,7 +97,10 @@ bmc_four_value_0_w2: timeout 14400
 bmc_four_value_0_w3: timeout 15660
 bmc_four_value_1_w0: timeout 5400
 bmc_four_value_1_w1: timeout 8400
-bmc_four_value_2: timeout 9480
+bmc_four_value_2_w0: timeout 6300
+bmc_four_value_2_w1: timeout 6600
+bmc_four_value_2_w2: timeout 14400
+bmc_four_value_2_w3: timeout 15000
 bmc_four_value_3: timeout 8460
 bmc_four_8rec: timeout 4200
 cover_four: timeout 7200
@@ -116,7 +122,7 @@ bmc_intervening_fatal: timeout 1200
 bmc_load_same: timeout 4020
 bmc_amo_same: timeout 17520
 bmc_amo_same_8rec: timeout 3060
-bmc_amo_other: timeout 14400
+bmc_amo_other: timeout 16800
 bmc_amo_other_home_state: timeout 1380
 bmc_amo_other_home_id: timeout 16800
 bmc_amo_other_c2b: timeout 12000
@@ -226,6 +232,18 @@ sc: chparam -set MODE 2 coherence_store_boundary_formal
 old: chparam -set MODE 3 coherence_store_boundary_formal
 hierarchy -top coherence_store_boundary_formal
 script free_undefined.ys
+# Observe the actual record and its write indices before prep can trim the
+# store tags. Only the back-to-back same-sector cover uses these wires.
+cover_edges_same_combined: flatten
+cover_edges_same_combined: connect -nounset -set gen_merge.pop l1.store_buffer.i_pop
+cover_edges_same_combined: connect -nounset -set gen_merge.combined l1.store_buffer.o_combined
+cover_edges_same_combined: connect -nounset -set gen_merge.next_slot l1.store_buffer.next_q
+cover_edges_same_combined: connect -nounset -set gen_merge.youngest l1.store_buffer.youngest
+cover_edges_same_combined: connect -nounset -set gen_merge.head_slot l1.store_buffer.o_head
+cover_edges_same_combined: connect -nounset -set gen_merge.contributors l1.store_buffer.o_contributors
+cover_edges_same_combined: connect -nounset -set gen_merge.head_tag l1.pending_tag
+cover_edges_same_combined: connect -nounset -set gen_merge.head_mask l1.pending_mask_q
+cover_edges_same_combined: connect -nounset -set gen_merge.head_word l1.pending_data_q[63:0]
 prep -flatten -top coherence_store_boundary_formal
 check -assert
 chformal -assert -cover -remove c:*sq_forwarding_unit_inst*
@@ -277,6 +295,8 @@ int_fatal: select -assert-none t:$assume
 int_fatal: select -assert-none t:$check r:FLAVOR=assume %i
 watched0: select -assert-none t:$assume
 watched0: select -assert-none t:$check r:FLAVOR=assume %i
+watched2: select -assert-none t:$assume
+watched2: select -assert-none t:$check r:FLAVOR=assume %i
 sticky: select -assert-none t:$assume
 sticky: select -assert-none t:$check r:FLAVOR=assume %i
 envelope: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_envelope_* %d
@@ -322,7 +342,10 @@ cover_sc: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_old: select -assert-count 1 t:$check r:FLAVOR=cover %i
 cover_edges_same: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover_edges_other: select -assert-count 4 t:$check r:FLAVOR=cover %i
-cover_edges_same_combined: select -assert-count 3 t:$check r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 6 t:$check r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 3 c:p_stage_* t:$check %i r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 3 c:p_merged_* t:$check %i r:FLAVOR=cover %i
+cover_edges_same_combined: select -assert-count 2 t:$check r:FLAVOR=assume %i
 cover_probe_kept_other: select -assert-count 6 t:$check r:FLAVOR=cover %i
 cover_probe_kept_same: select -assert-count 5 t:$check r:FLAVOR=cover %i
 

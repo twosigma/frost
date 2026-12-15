@@ -17,7 +17,9 @@
 from typing import Any
 
 import cocotb
+from cocotb.triggers import Timer
 
+from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import unpack_cdb_broadcast
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
 from cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_coherence import (
     LINE,
@@ -37,6 +39,7 @@ from cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper import (
     make_store_req,
     setup_test,
     wait_for_cdb,
+    wait_for_commit,
 )
 from cocotb_tests.tomasulo.tomasulo_wrapper.tomasulo_interface import TomasuloInterface
 
@@ -166,7 +169,8 @@ async def delayed_lr_cannot_reserve_or_fill_after_cut(dut: Any) -> None:
         assert fresh["addr"] == WORD
         await dut_if.step()
         dut_if.drive_lq_mem_response(0xCAFEBABE, cached=True, slot=fresh["id"])
-        await wait_for_cdb(dut_if)
+        cdb = await wait_for_cdb(dut_if)
+        assert cdb.tag == load and cdb.value == 0xFFFFFFFFCAFEBABE
         dut_if.clear_lq_mem_response()
 
 
@@ -256,7 +260,7 @@ async def responses_cross_each_cut_edge(dut: Any) -> None:
             await dut_if.step()
             dut_if.drive_lq_mem_response(0xCAFEBABE, cached=True, slot=fresh["id"])
             cdb = await wait_for_cdb(dut_if)
-            assert cdb.tag == following and cdb.value == 0xCAFEBABE
+            assert cdb.tag == following and cdb.value == 0xFFFFFFFFCAFEBABE
             dut_if.clear_lq_mem_response()
 
 
@@ -536,7 +540,7 @@ async def old_word_response_crosses_back_to_back_store_capture(dut: Any) -> None
                 break
         else:
             raise AssertionError("old load and buffered stores did not drain")
-        assert captures == [captures[0], captures[0] + 1], captures
+        assert len(captures) == 2 and captures[1] - captures[0] == 1, captures
         assert written == expected, (written, expected)
         assert returned and saw_two and saw_removal
         fresh_tag = await dut_if.dispatch(make_int_req(pc=0x8044, rd=6))
@@ -550,3 +554,92 @@ async def old_word_response_crosses_back_to_back_store_capture(dut: Any) -> None
         cdb = await wait_for_cdb(dut_if)
         assert cdb.tag == fresh_tag and cdb.value == 0x55667788
         dut_if.clear_lq_mem_response()
+
+
+@cocotb.test()
+async def adjacent_slot_returns_and_word_lanes(dut: Any) -> None:
+    """Return younger first on consecutive edges, including killed owners and LWU."""
+    b, _ = await setup_test(dut)
+    for kill, unsigned in ((False, False), (False, True), (True, False)):
+        await b.reset_dut()
+        dut.i_coherent_store_ready.value = 1
+        b.set_fu_ready(RS_MEM, True)
+        b.set_commit_hold(True)
+        for n, addr in enumerate((WORD, WORD + 36)):
+            tag = await b.dispatch(make_int_req(0x9100 + 4 * n, 10 + n))
+            assert tag == n
+            args = _mem_rs(n, OP_LW, addr)
+            args["mem_signed"] = not unsigned
+            b.drive_rs_dispatch(**args)
+            await b.step()
+            b.clear_rs_dispatch()
+            req = await request(b)
+            assert (req["tag"], req["addr"], req["size"], req["kind"]) == (
+                n,
+                addr,
+                2,
+                0,
+            )
+            await b.step()
+        assert len(b.reads) == 2
+        if kill:
+            b.drive_flush_all()
+            await b.step()
+            b.clear_flush_all()
+        beats = (0x1122334487654321, 0xCAFEBABE55443322)
+        expected = (
+            [0x87654321, 0xCAFEBABE]
+            if unsigned
+            else [0xFFFFFFFF87654321, 0xFFFFFFFFCAFEBABE]
+        )
+        seen: set[int] = set()
+        retired = 0
+        for cycle in range(42):
+            if cycle < 2:
+                owner = b.read_history[1 - cycle]
+                assert owner.dropped == kill and owner.cached
+                b.drive_lq_mem_response(
+                    beats[owner.tag], dword=True, slot=owner.slot, cached=True
+                )
+            elif cycle == 2:
+                assert not b.reads and [r.beat for r in b.read_history] == list(beats)
+                b.set_commit_hold(False)
+            await Timer(1, unit="ps")
+            for bus in (dut.o_cdb, dut.o_cdb_2):
+                cdb = unpack_cdb_broadcast(int(bus.value))
+                if cdb.valid:
+                    assert not kill and not cdb.exception and cdb.tag not in seen
+                    assert cdb.value == expected[cdb.tag]
+                    seen.add(cdb.tag)
+            for c in (b.read_commit(), b.read_commit_2()):
+                if c["valid"]:
+                    assert not kill and c["dest_valid"] and not c["exception"]
+                    assert (c["tag"], c["value"], c["dest_reg"], c["pc"]) == (
+                        retired,
+                        expected[retired],
+                        10 + retired,
+                        0x9100 + 4 * retired,
+                    )
+                    retired += 1
+            await b.step()
+        assert retired == len(seen) == (0 if kill else 2)
+    await b.reset_dut()
+    b.set_fu_ready(RS_MEM, True)
+    tag = await b.dispatch(
+        AllocationRequest(pc=0x9200, dest_reg=5, dest_valid=True, is_lr=True)
+    )
+    await issue(b, tag, OP_LR_W, WORD + 4)
+    req = await request(b)
+    assert (req["tag"], req["addr"], req["size"], req["kind"], req["no_merge"]) == (
+        0,
+        WORD + 4,
+        2,
+        1,
+        True,
+    )
+    await b.step()
+    b.drive_lq_mem_response(0xCAFEBABE12345678, dword=True, cached=True, slot=req["id"])
+    cdb = await wait_for_cdb(b)
+    assert cdb.tag == 0 and cdb.value == 0xFFFFFFFFCAFEBABE and not cdb.exception
+    commit = await wait_for_commit(b)
+    assert commit["tag"] == 0 and commit["value"] == 0xFFFFFFFFCAFEBABE

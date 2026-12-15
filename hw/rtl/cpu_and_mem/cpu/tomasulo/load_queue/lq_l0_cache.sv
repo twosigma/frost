@@ -29,17 +29,19 @@
  * MMIO addresses in the zero-extended 01 quadrant always miss; DDR is
  * cacheable even when its upper addresses share those low quadrant bits.
  *
- * i_flush_all clears every valid bit, but the LQ ties it to 0: L0 contents
- * always reflect architectural memory, so lines stay hot across pipeline
- * flushes.
+ * i_flush_all clears every valid bit. The LQ uses it for read fences
+ * when another writer can update cached Normal RAM. Lines stay hot
+ * across ordinary pipeline flushes.
+ * A precise SC can install data before its response. A failed response
+ * invalidates that dword before the handler can load it.
  *
- * Invalidation has two per-address ports, one for SQ store-write launch and
- * one for AMO completion, plus a tag-blind line port for DMA writes. A cached
- * cbo.zero's launch widens the SQ port to its 64-byte block, tag-blind. A store
- * invalidates its dword unless i_store_strb supplies committed data. Then a
- * matching cached word updates exactly those bytes; a full dword may allocate.
- * A store update owns the RAM write port over a coincident read fill. AMO and
- * DMA invalidation still win over both kinds of write.
+ * SQ launches and head-serialized operations have separate dword ports.
+ * DMA writes use a tag-blind line port. A cached cbo.zero widens the SQ
+ * port to its 64-byte block, tag-blind. A store with zero strobes
+ * invalidates its dword. Otherwise a hit updates the
+ * enabled bytes and a full dword may allocate. A store update owns the RAM
+ * write port over a coincident read fill. Port 2 and DMA invalidations win
+ * over both kinds of write.
  *
  * The index is hashed: a dword sits at index bits [2:0] = addr[5:3] ^
  * addr[T+2:T], where T = 3 + log2(DEPTH) is the lowest tag bit; the upper
@@ -49,15 +51,14 @@
  * to eight pages (DEPTH 512) takes eight different entries. Index and tag
  * still name one address. A stride of one page plus one dword maps every
  * node of up to eight pages to one entry, where addr[T-1:3] would keep them
- * apart. With PRE_INDEX the lookup, fill, store and AMO ports take those
- * three index bits from i_*_index_lo, registered by the caller beside the
- * address, so no hash logic sits on those paths.
+ * apart. With PRE_INDEX the caller supplies those three index bits on
+ * i_*_index_lo for each port.
  *
  * STORE_DEFER moves a store's RAM and valid-bit write one cycle after its
  * launch, so every store term at a LUTRAM write port or valid flop comes
  * from a register. The launch cycle reads the store's tag, compares it and
  * registers a verdict: update (a full dword, or a partial store that hits),
- * clear (the entry may hold the dword, but a same-cycle fill, AMO
+ * clear (the entry may hold the dword, but a same-cycle fill, port 2
  * invalidation or earlier store left its state unknown), or nothing (the
  * entry holds another dword or none). The next cycle applies that verdict
  * as the store port of the non-deferred design, and its lookup misses on the
@@ -81,10 +82,11 @@ module lq_l0_cache #(
 
     // Fill (write on memory response)
     input logic                              i_fill_valid,
-    // For the RAM write enables only: the fill's write without a late kill,
-    // and the kill (a store to the response's dword, or a coherent cut or
-    // DMA invalidation of its line). i_fill_write && !i_fill_kill equals
-    // i_fill_valid.
+    // The fill's write without its late kill, and the kill (a store to the
+    // response's dword, or a coherent cut or DMA invalidation of its line),
+    // for the RAM write enables, the valid bits and the deferred store's
+    // verdict, which apply the kill late. i_fill_write && !i_fill_kill
+    // equals i_fill_valid.
     input logic                              i_fill_write,
     input logic                              i_fill_kill,
     input logic [                  XLEN-1:0] i_fill_addr,
@@ -99,14 +101,12 @@ module lq_l0_cache #(
     // block at i_invalidate_addr, tag-blind, instead of its dword.
     input logic            i_invalidate_block = 1'b0,
 
-    // AMO write completion uses a separate port for timing. LQ serialization
-    // makes the two invalidate sources exclusive, but this cache does not
-    // require that.
+    // Head-serialized AMO writes, vector stores and rejected Normal SCs
+    // share a separate dword invalidation port.
     input logic            i_invalidate2_valid,
     input logic [XLEN-1:0] i_invalidate2_addr,
 
-    // Suppress same-cycle store hits. LQ serialization lets AMO completion
-    // use only the sequential invalidation above.
+    // Suppress same-cycle SQ store hits. Port 2 only clears on the edge.
     input logic            i_lookup_invalidate_valid,
     input logic [XLEN-1:0] i_lookup_invalidate_addr,
     // Suppress a same-cycle hit anywhere in that address's 64-byte block.
@@ -125,7 +125,7 @@ module lq_l0_cache #(
     input logic i_flush_all,
 
     // With PRE_INDEX: index bits [2:0] of the lookup, fill, store
-    // (i_invalidate_addr) and AMO (i_invalidate2_addr) addresses, as
+    // (i_invalidate_addr) and port 2 (i_invalidate2_addr) addresses, as
     // l0_index() forms them.
     input logic [2:0] i_lookup_index_lo = '0,
     input logic [2:0] i_fill_index_lo = '0,
@@ -231,8 +231,8 @@ module lq_l0_cache #(
   wire inv_tag_match = &inv_tag_groups;
   wire inv2_tag_match = &inv2_tag_groups;
 
-  // Known committed stores update matching L0 bytes; full
-  // dwords may allocate. A coincident response fill can be dropped safely.
+  // Write-through stores update matching L0 bytes. Full dwords may allocate.
+  // A coincident response fill can be dropped safely.
   // The store port that writes this cycle: the launch itself, or with
   // STORE_DEFER the registered verdict of the previous cycle's launch.
   // s_update writes the RAM and sets the valid bit (update or allocation);
@@ -249,24 +249,31 @@ module lq_l0_cache #(
   if (STORE_DEFER) begin : gen_store_defer
     // Launch-cycle verdict. Events on this clock edge at the store's index
     // decide it before the RAM read does: a DMA line clear leaves the entry
-    // empty; an AMO invalidation, or a fill of the store's own dword, leaves
+    // empty; a port 2 invalidation, or a fill of the store's own dword, leaves
     // it unknown (clear); another dword's fill replaces it; the previous
     // store's update leaves its own dword and a clear leaves none.
+    // Precompute both verdicts before the LQ's late fill permission and kill.
+    // Only a fill that takes the RAM port at this index replaces the entry.
+    // In that case only a full store can update it, even if the old tag hit.
     wire st_launch = i_invalidate_valid && !i_invalidate_block && !i_flush_all;
     wire st_full = &i_store_strb;
-    wire st_partial = (|i_store_strb) && !st_full;
-    wire fill_now = i_fill_valid && !s_update;
+    wire st_any = |i_store_strb;
     wire line_same = i_invalidate_line_valid && (line_index == inv_index[IndexWidth-1:2]);
     wire inv2_same = i_invalidate2_valid && (inv2_index == inv_index);
-    wire fill_same = fill_now && (fill_index == inv_index);
-    wire fill_same_dword = fill_same && (fill_tag == inv_tag);
+    (* keep = "true" *) logic fill_candidate;
+    assign fill_candidate = !s_update && (fill_index == inv_index);
     wire update_same = s_update && (s_index == inv_index);
     wire clear_same = s_clear && (s_index == inv_index);
-    wire unknown = inv2_same || fill_same_dword;
-    wire hit = !line_same && !unknown && !fill_same &&
+    wire hit_nofill = !line_same && !inv2_same &&
         (update_same ? (s_tag == inv_tag) : (!clear_same && valid[inv_index] && inv_tag_match));
-    wire update_d = st_launch && !line_same && !inv2_same && (st_full || (st_partial && hit));
-    wire clear_d = st_launch && !update_d && (unknown || hit);
+    (* keep = "true" *) logic update_nofill, update_fill, clear_nofill, clear_fill;
+    assign update_fill = st_launch && !line_same && !inv2_same && st_full;
+    assign update_nofill = update_fill || (st_launch && st_any && hit_nofill);
+    assign clear_nofill = st_launch && (inv2_same || (!st_any && hit_nofill));
+    assign clear_fill = st_launch && !update_fill && (inv2_same || (fill_tag == inv_tag));
+    wire replace_entry = fill_candidate && i_fill_write && !i_fill_kill;
+    wire update_d = replace_entry ? update_fill : update_nofill;
+    wire clear_d = replace_entry ? clear_fill : clear_nofill;
     logic update_q, clear_q;
     logic [IndexWidth-1:0] index_q;
     logic [TagWidth-1:0] tag_q;
@@ -341,8 +348,9 @@ module lq_l0_cache #(
       (STORE_DEFER && s_update && (s_index[IndexWidth-1:2] == query_line_index));
   wire ram_write = store_update || i_fill_valid;
   // The data and tag RAMs take the write through i_fill_write and the kill,
-  // which enters each write enable's last gate; the valid bits and
-  // invalidation checks keep i_fill_valid.
+  // which enters each write enable's last gate; the valid bits take them per
+  // 8-entry group (coherent_l0_flags); the invalidation checks keep
+  // i_fill_valid.
   wire fill_ram_write = i_fill_write && !i_fill_kill;
   wire ram_write_en = store_update || fill_ram_write;
   wire [IndexWidth-1:0] ram_index = store_update ? s_index : fill_index;
@@ -662,6 +670,62 @@ module lq_l0_cache #(
   end
 `endif
 `ifdef FORMAL
+`ifdef TOMASULO_WRAPPER_WBUF_PROOF
+  // Follow every dword launch at the composed L0 port, including drains
+  // with no write-through strobes. Block clears take effect at launch.
+  // Predict the action from the entry left by this edge. A previous store
+  // owns the RAM over a fill. A same-index AMO or a fill of this dword
+  // makes a partial merge unsafe, so discard the entry instead.
+  wire f_wb_launch = i_invalidate_valid && !i_invalidate_block && !i_flush_all;
+  wire f_wb_line = i_invalidate_line_valid && line_index == (inv_index >> 2);
+  wire f_wb_amo = i_invalidate2_valid && inv2_index == inv_index;
+  wire f_wb_fill = i_fill_valid && !store_update && fill_index == inv_index;
+  wire f_wb_hit = !f_wb_line && !f_wb_amo && !f_wb_fill &&
+      (store_update && s_index == inv_index ? s_tag == inv_tag :
+       !(s_clear && s_index == inv_index) && valid[inv_index] && tag_inv_rd == inv_tag);
+  wire f_wb_update = f_wb_launch && !f_wb_line && !f_wb_amo &&
+      ((&i_store_strb) || ((|i_store_strb) && f_wb_hit));
+  wire f_wb_clear = f_wb_launch && !f_wb_update &&
+      (f_wb_amo || (f_wb_fill && fill_tag == inv_tag) || f_wb_hit);
+
+  logic f_wb_update_q, f_wb_clear_q;
+  logic [IndexWidth-1:0] f_wb_index_q;
+  logic [riscv_pkg::PhysAddrBits-1:3] f_wb_dword_q;
+  logic [63:0] f_wb_data_q;
+  logic [7:0] f_wb_strb_q;
+  always_ff @(posedge i_clk) begin
+    f_wb_update_q <= i_rst_n && f_wb_update;
+    f_wb_clear_q <= i_rst_n && f_wb_clear;
+    f_wb_index_q <= l0_index(i_invalidate_addr);
+    f_wb_dword_q <= i_invalidate_addr[riscv_pkg::PhysAddrBits-1:3];
+    f_wb_data_q <= i_store_data;
+    f_wb_strb_q <= i_store_strb;
+  end
+
+  // On the deferred edge, AMO, line and block invalidations still win.
+  // A fill replacing a cleared dword with another tag may remain valid.
+  wire [TagWidth-1:0] f_wb_tag = f_wb_dword_q[riscv_pkg::PhysAddrBits-1:3+IndexWidth];
+  wire f_wb_kill = (i_invalidate2_valid && inv2_index == f_wb_index_q && inv2_tag == f_wb_tag) ||
+      (i_invalidate_line_valid && line_index == (f_wb_index_q >> 2)) ||
+      (i_invalidate_valid && i_invalidate_block && (inv_index >> 3) == (f_wb_index_q >> 3));
+  wire f_wb_replace = i_fill_valid && fill_index == f_wb_index_q && fill_tag != f_wb_tag;
+  wire f_wb_pending = (f_wb_update_q || f_wb_clear_q) &&
+      i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] == f_wb_dword_q;
+  always_comb
+    if (i_rst_n) begin
+      p_wbuf_defer_update :
+      assert (store_update == f_wb_update_q && (!f_wb_update_q ||
+              (ram_write_en && ram_index == f_wb_index_q && ram_tag == f_wb_tag &&
+               ram_data == f_wb_data_q && ram_strobe == f_wb_strb_q &&
+               gen_coherent_valid.next_valid[f_wb_index_q] == !f_wb_kill)));
+      p_wbuf_defer_clear :
+      assert (s_clear == f_wb_clear_q && (!f_wb_clear_q ||
+              (s_index == f_wb_index_q && s_tag == f_wb_tag &&
+               (f_wb_replace || !gen_coherent_valid.next_valid[f_wb_index_q]))));
+      p_wbuf_lookup_pending :
+      assert (lookup_pending == f_wb_pending && (!f_wb_pending || !o_lookup_hit));
+    end
+`else
 
   initial assume (!i_rst_n);
 
@@ -672,8 +736,19 @@ module lq_l0_cache #(
   always @(posedge i_clk) begin
     if (f_past_valid) assume (i_rst_n);
   end
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  // The LQ supplies all three fill signals and the registered indices.
+  // The interface assertion above remains active without a fill premise.
+  always_ff @(posedge i_clk)
+    if (f_past_valid && i_rst_n) begin
+      // Use an actual store, since the lookup address alone has no valid qualifier.
+      c_l0_tag_alias : cover (i_invalidate_valid && !i_invalidate_block && !i_flush_all &&
+          valid[inv_index] && inv_tag != tag_inv_rd && |inv_tag[2:0] && |tag_inv_rd[2:0]);
+    end
+`else
   // The LQ drives the fill write, less its kill, with the fill's value.
   always_comb assume ((i_fill_write && !i_fill_kill) == i_fill_valid);
+`endif
 
   // -------------------------------------------------------------------------
   // Assertions
@@ -811,6 +886,7 @@ module lq_l0_cache #(
     end
   end
 
+`endif  // TOMASULO_WRAPPER_WBUF_PROOF
 `endif  // FORMAL
 
 `ifndef SYNTHESIS
@@ -820,7 +896,7 @@ module lq_l0_cache #(
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !i_flush_all && i_fill_valid && i_invalidate_line_valid &&
       (fill_index[IndexWidth-1:2] == line_index));
-  // AMO completion invalidates a matching response fill on the same edge.
+  // Port 2 invalidates a matching response fill on the same edge.
   cover_amo_invalidation_overrides_fill :
   cover property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n)
       !i_flush_all && i_fill_valid && !store_update && invalidate2_fill_entry);

@@ -16,7 +16,10 @@
 
 /*
   Valid/ready UART receiver (8N1 by default). Verifies the start bit and samples data
-  LSB-first at each bit midpoint, then verifies the stop bit.
+  LSB-first at each bit midpoint, then verifies the stop bit. A break delivers
+  one zero byte tagged with o_break. A completed frame or break is dropped if
+  the output still holds an unaccepted byte. Clear discards that pending byte
+  while leaving serial reception running.
  */
 module uart_rx #(
     parameter int unsigned DATA_WIDTH  = 8,
@@ -25,10 +28,12 @@ module uart_rx #(
 ) (
     input logic i_clk,
     input logic i_rst,
+    input logic i_clear,
 
     input logic i_uart,
 
     output logic [DATA_WIDTH-1:0] o_data,
+    output logic                  o_break,
     output logic                  o_valid,
     input  logic                  i_ready
 );
@@ -40,6 +45,9 @@ module uart_rx #(
   localparam int unsigned HalfBitCycles = ClockCyclesPerBit / 2;
 
   // One start bit, DATA_WIDTH data bits, no parity, one stop bit.
+  localparam int unsigned FrameCycles = (DATA_WIDTH + 2) * ClockCyclesPerBit;
+  localparam int unsigned LowCountWidth = $clog2(FrameCycles + 2);
+
   typedef enum logic [1:0] {
     STATE_IDLE      = 2'b00,  // Waiting for a low start bit
     STATE_START_BIT = 2'b01,  // Verifying start bit at mid-bit
@@ -59,14 +67,32 @@ module uart_rx #(
   end
   assign uart_input_synchronized = uart_input_sync[1];
 
+  // Count every synchronized low sample, including those between bit centers.
+  // Only the first low can start a frame. The first sample beyond a full
+  // frame signals a break, then saturation prevents a repeat until mark.
+  logic [LowCountWidth-1:0] low_cycles;
+  logic start_bit, break_detected;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) low_cycles <= '0;
+    else if (uart_input_synchronized) low_cycles <= '0;
+    else if (!(&low_cycles)) low_cycles <= low_cycles + 1'b1;
+  end
+  assign start_bit = !uart_input_synchronized && low_cycles == 0;
+  assign break_detected = !uart_input_synchronized && low_cycles == LowCountWidth'(FrameCycles);
+
   logic [DATA_WIDTH-1:0] data_shift_register;  // Holds data being received
   logic [DATA_WIDTH-1:0] data_output_register;  // Holds completed received data
   logic [PrescalerCounterWidth-1:0] baud_rate_prescaler_counter;
   logic [$clog2(DATA_WIDTH+1)-1:0] bits_remaining_counter;  // Remaining DATA_WIDTH bits
   logic output_valid_registered;
+  logic good_stop, publish_frame;
 
-  assign o_data  = data_output_register;
+  assign o_data = data_output_register;
   assign o_valid = output_valid_registered;
+  assign good_stop = current_state == STATE_STOP_BIT && baud_rate_prescaler_counter == 0 &&
+      uart_input_synchronized;
+  assign publish_frame = (good_stop || break_detected) &&
+      (!output_valid_registered || i_ready || i_clear);
 
   // FSM state.
   always_ff @(posedge i_clk) begin
@@ -83,8 +109,7 @@ module uart_rx #(
 
     unique case (current_state)
       STATE_IDLE: begin
-        // A low line while the receiver is idle is the start bit.
-        if (!uart_input_synchronized) begin
+        if (start_bit) begin
           next_state = STATE_START_BIT;
         end
       end
@@ -121,24 +146,24 @@ module uart_rx #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       output_valid_registered <= 1'b0;
-    end else begin
-      if (output_valid_registered && i_ready) begin
-        output_valid_registered <= 1'b0;
-      end
-
-      if (current_state == STATE_STOP_BIT && baud_rate_prescaler_counter == 0 &&
-          uart_input_synchronized) begin
-        output_valid_registered <= 1'b1;
-      end
+    end else if (publish_frame) begin
+      output_valid_registered <= 1'b1;
+    end else if (i_ready || i_clear) begin
+      output_valid_registered <= 1'b0;
     end
   end
 
   // Datapath registers. The resettable state and output-valid controls gate
   // when these payload values are consumed, so these flops do not need reset.
   always_ff @(posedge i_clk) begin
+    if (publish_frame) begin
+      data_output_register <= break_detected ? '0 : data_shift_register;
+      o_break <= break_detected;
+    end
+
     unique case (current_state)
       STATE_IDLE: begin
-        if (!uart_input_synchronized) begin
+        if (start_bit) begin
           // The start bit begins here. Wait half a bit period so the next
           // check lands at its midpoint.
           baud_rate_prescaler_counter <= PrescalerCounterWidth'(HalfBitCycles - 1);
@@ -176,15 +201,10 @@ module uart_rx #(
       end
 
       STATE_STOP_BIT: begin
+        // Discard a bad stop. The low counter keeps running in IDLE, so
+        // this same low can qualify as a break but cannot start a frame.
         if (baud_rate_prescaler_counter > 0) begin
           baud_rate_prescaler_counter <= baud_rate_prescaler_counter - 1;
-        end else begin
-          // Publish the frame only if the stop bit is high.
-          if (uart_input_synchronized) begin
-            data_output_register <= data_shift_register;
-          end
-          // A low stop bit is a framing error. The frame is dropped and no
-          // error is reported.
         end
       end
 

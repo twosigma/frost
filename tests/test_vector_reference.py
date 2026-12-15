@@ -23,9 +23,10 @@ that passes validates its expected values without vector hardware. Source
 comments identify restart and reserved-encoding cases checked only on RTL
 because the reference simulator does not support them.
 
-Each program is built for a vector length of 128, 256 and 512 bits and run at
-that length, then the 128-bit build is run at 256 and 512 to check that the
-programs do not depend on the length they were built for.
+The programs in PROGRAMS are each built and run at 128, 256 and 512 bits.
+Each 128-bit build also runs at 256 and 512 bits to check that it works at
+wider vector lengths. The integer, floating-point and crypto
+execution suites and the reserved-memory suite run at their build widths.
 """
 
 import re
@@ -331,6 +332,22 @@ def test_fp_program_negative_control(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("program", "operation"),
+    (("vec_fp_test", "add"), ("vec_integer_test", "aaddu")),
+)
+def test_skipped_vector_operation(program: str, operation: str, tmp_path: Path) -> None:
+    """Omitting the operation on the second image must expose the old vd."""
+    with pytest.raises(AssertionError, match=f"FAIL {operation} line"):
+        build_and_run(
+            program,
+            128,
+            128,
+            tmp_path,
+            extra_cflags="-DVEC_VLEN=128 -DVEC_OMIT_OPERATION",
+        )
+
+
 @pytest.mark.parametrize("vlen", (128, 256, 512))
 def test_crypto_execution_program(vlen: int, tmp_path: Path) -> None:
     """Crypto register groups and reserved geometry agree with the reference ISA."""
@@ -344,6 +361,21 @@ def test_mem_reserved_forms_program(vlen: int, tmp_path: Path) -> None:
     """Exhaustive unit-stride legality matches Spike at each vector length."""
     output = build_and_run("vec_mem_reserved_forms_test", vlen, vlen, tmp_path)
     assert " 0 failures" in output
+
+
+def test_mem_first_pass_failure_survives_clean_replay(tmp_path: Path) -> None:
+    """Only the fast runner sees the injected illegal instruction."""
+    with pytest.raises(AssertionError, match="FAIL defined mop00") as failure:
+        build_and_run(
+            "vec_mem_reserved_forms_test",
+            128,
+            128,
+            tmp_path,
+            extra_cflags="-DVEC_NEGATIVE_CONTROL",
+        )
+    output = str(failure.value)
+    assert "case=7979" in output and "completed=214/214 mismatches=1" in output
+    assert "replay mismatches=0" in output and "<<FAIL>>" in output
 
 
 @pytest.mark.skipif(

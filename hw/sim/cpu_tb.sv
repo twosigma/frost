@@ -471,6 +471,7 @@ module cpu_tb #(
   // Coherent cache ports, MSI ingress and variable-latency completions are idle.
   cpu_ooo device_under_test (
       .o_pc(cpu_o_pc),
+      .o_fetch_split_hint(),
       .i_coherent_store_pending(1'b0),
       .i_coherent_store_ready(1'b1),
       .i_coherent_twin_push(1'b0),
@@ -521,6 +522,7 @@ module cpu_tb #(
       .o_uncached_addr(),
       .o_uncached_read_enable(),
       .o_uncached_read_size(),
+      .o_uncached_read_device(),
       .i_uncached_read_valid(1'b0),
       .o_uncached_read_ready(),
       .i_uncached_read_data('0),

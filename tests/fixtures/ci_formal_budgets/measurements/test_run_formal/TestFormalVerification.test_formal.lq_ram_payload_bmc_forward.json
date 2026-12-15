@@ -1,7 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_ram_payload_bmc_forward]": {
-    "seconds": 27.5,
-    "peak_bytes": 458002432,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 36.924,
+    "source": "local-aligned-integer-loads",
+    "observations": [
+      {
+        "seconds": 10.95,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 27.5,
+        "peak_bytes": 458002432,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

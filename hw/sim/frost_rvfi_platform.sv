@@ -24,13 +24,13 @@
 // Simulation-only RVFI platform. FROST_RVFI_DII injects instructions by
 // retirement position through the fixed-latency test interface and disables
 // prediction and cached instruction fetch. FROST_RVFI_MEMORY instead runs real
-// instruction memory with prediction and the cached provider enabled.
+// instruction memory with prediction and, when enabled, the cached provider.
 // DII device accesses use shadow RAM. Real-memory runs use the local MMIO
 // response captured when the CPU accepts a device read. NIC and DMA engine
 // AXI4-Lite ports are idle. Production builds use platform_top;
 // cpu_top's public AXI protocol is checked by the standalone integration bench.
 module frost_rvfi_platform #(
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     // Simulation mtime multiplier; use 1 for synthesis.
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     // Cached address range; requests complete with variable latency.
@@ -142,6 +142,7 @@ module frost_rvfi_platform #(
 
     output logic       o_uart_wr_en,
     output logic [7:0] o_uart_wr_data,
+    output logic       o_uart_tx_clear,
     // TX status from frost.sv: room for a burst (the transmit FIFO is not
     // almost full), and transmitter empty (nothing queued or being sent).
     input  logic       i_uart_tx_ready,
@@ -149,8 +150,10 @@ module frost_rvfi_platform #(
 
     // UART RX interface - received data from UART
     input  logic [7:0] i_uart_rx_data,
+    input  logic       i_uart_rx_break,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
+    output logic       o_uart_rx_clear,
 
     // FIFO interfaces
     output logic        o_fifo0_wr_en,
@@ -578,7 +581,7 @@ module frost_rvfi_platform #(
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
   logic fetch_pa0_is_cached;
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
-  logic fetch_pa_valid;
+  logic fetch_pa_valid, fetch_split_hint;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
@@ -607,10 +610,9 @@ module frost_rvfi_platform #(
   // translation-class CSR); invalidates the fetch provider before refetch.
   logic fence_i_flush;
 
-  // Low instruction BRAM window (imem_predecode port B outputs). In hardware
-  // cached-tier builds, imem port B stays on the direct presenter path, not
-  // behind the L1I fetch_provider, and the fetch generate below muxes these
-  // registered outputs against the high DDR provider outputs.
+  // Low instruction BRAM window (imem_predecode port B outputs). In the
+  // real-memory fixture each word selects these registered outputs or the
+  // cached DDR provider according to its translated physical address.
   logic [63:0] bram_fetch_instr;
   logic [riscv_pkg::ImemFetchSidebandWidth-1:0] bram_fetch_sideband;
   logic [7:0] bram_fetch_pc_metadata;
@@ -751,6 +753,7 @@ module frost_rvfi_platform #(
   assign uncached_memory_address = cpu_uncached_addr_xlen[riscv_pkg::PhysAddrBits-1:0];
   logic uncached_read_enable, uncached_read_valid, uncached_read_ready;
   riscv_pkg::mem_size_e uncached_read_size, uncached_write_size;
+  logic uncached_read_device;
   logic [riscv_pkg::MemDataBits-1:0] uncached_read_data;
   logic [1:0] uncached_read_status, uncached_write_status;
   logic [riscv_pkg::MemStrbBits-1:0] uncached_write_strb;
@@ -768,11 +771,12 @@ module frost_rvfi_platform #(
   logic [UncDataBytes*8-1:0] unc_alias_rdata;
   logic [riscv_pkg::MemDataBits-1:0] rvfi_dii_device_read_data;
   assign mmio_load_size = uncached_read_size;
-  typedef enum logic [1:0] {
-    UncIdle     = 2'd0,
-    UncBramResp = 2'd1,
-    UncDevResp  = 2'd2,
-    UncAlias    = 2'd3
+  typedef enum logic [2:0] {
+    UncIdle,
+    UncBramResp,
+    UncDevResp,
+    UncAlias,
+    UncDecErr
   } unc_state_e;
   unc_state_e unc_state_q;
   logic [riscv_pkg::PhysAddrBits-1:0] unc_addr_q;
@@ -785,7 +789,9 @@ module frost_rvfi_platform #(
       riscv_pkg::XLEN'(unc_req_addr)
   );
   wire unc_is_dev = !unc_is_alias && riscv_pkg::pma_device_quadrant(riscv_pkg::XLEN'(unc_req_addr));
-  wire unc_is_bram = !unc_is_alias && !unc_is_dev;
+  // Decode the full address before the BRAM port truncates it to a row.
+  // With the cached tier disabled, vector DDR beats arrive here too.
+  wire unc_is_bram = !unc_is_alias && !unc_is_dev && 64'(unc_req_addr) < 64'(MEM_SIZE_BYTES);
   assign unc_req_ready = !cpu_cache_rst && (unc_state_q == UncIdle);
   wire unc_req_fire = unc_req_valid && unc_req_ready;
   wire unc_alias_start = unc_req_fire && unc_is_alias;
@@ -833,7 +839,6 @@ module frost_rvfi_platform #(
   logic                              mmio_read_pulse;
   logic                              mmio_fifo0_read_pulse;
   logic                              mmio_fifo1_read_pulse;
-  logic                              mmio_uart_rx_ready_pulse;
 
   // Timer registers (CLINT-style)
   logic [                      63:0] mtime;  // Machine time counter
@@ -841,18 +846,35 @@ module frost_rvfi_platform #(
   logic                              msip;  // Machine software interrupt pending
 
   // ns16550a UART face register file (8-bit). DLAB = ns_lcr[7].
-  logic [7:0] ns_dll, ns_dlm, ns_ier, ns_fcr, ns_lcr, ns_mcr, ns_scr;
+  logic [7:0] ns_dll, ns_dlm, ns_ier, ns_lcr, ns_mcr, ns_scr;
+  logic ns_fifo_enabled, ns_fifo_mode_change, ns_fcr_write;
+  logic ns_break, ns_break_ack;
+  logic [7:0] ns_lsr;
+  // A break sets BI and FE for its own byte. Reading LSR acknowledges
+  // both flags without consuming the byte or the data-ready interrupt.
+  assign ns_break = i_uart_rx_valid && i_uart_rx_break && !ns_break_ack;
+  assign ns_lsr   = {1'b0, i_uart_tx_empty, i_uart_tx_ready, {2{ns_break}}, 2'b00, i_uart_rx_valid};
+  always_ff @(posedge i_clk) begin
+    if (rst_core) ns_break_ack <= 1'b0;
+    else if (o_uart_rx_ready || o_uart_rx_clear) ns_break_ack <= 1'b0;
+    else if (mmio_read_pulse && mmio_load_addr == Ns16550Lsr && ns_break) ns_break_ack <= 1'b1;
+  end
+
+  logic       ns_line_irq_pending;
   logic       ns_rx_irq_pending;
   logic       ns_tx_irq_pending;
   logic       ns_irq_pending;
   logic [7:0] ns_iir;
+  assign ns_line_irq_pending = ns_ier[2] && ns_break;
   assign ns_rx_irq_pending = ns_ier[0] && i_uart_rx_valid;
   assign ns_tx_irq_pending = ns_ier[1] && i_uart_tx_ready;
-  assign ns_irq_pending = ns_rx_irq_pending || ns_tx_irq_pending;
+  assign ns_irq_pending = ns_line_irq_pending || ns_rx_irq_pending || ns_tx_irq_pending;
   always_comb begin
-    if (ns_rx_irq_pending) ns_iir = 8'hC4;  // FIFO enabled, received data available.
-    else if (ns_tx_irq_pending) ns_iir = 8'hC2;  // FIFO enabled, THR empty.
-    else ns_iir = 8'hC1;  // FIFO enabled, no interrupt pending.
+    ns_iir[7:4] = {{2{ns_fifo_enabled}}, 2'b00};
+    if (ns_line_irq_pending) ns_iir[3:0] = 4'h6;  // Receiver line status.
+    else if (ns_rx_irq_pending) ns_iir[3:0] = 4'h4;  // Received data available.
+    else if (ns_tx_irq_pending) ns_iir[3:0] = 4'h2;  // THR empty.
+    else ns_iir[3:0] = 4'h1;  // No interrupt pending.
   end
 
   logic [0:0] aplic_meip, aplic_seip;
@@ -891,7 +913,7 @@ module frost_rvfi_platform #(
        (data_memory_byte_write_enable_registered == 8'hF0));
   logic [63:0] aplic_rd_pair;
   logic dma_engine_irq, nic_irq;
-  // Memory error unit register bus (same shape) and interrupt. The DDR
+  // Memory error register bus and interrupt. The DDR
   // bridge's error pulses come from the cached tier below, or stay low
   // without it.
   logic memerr_wr_en, memerr_wr_hi, memerr_irq;
@@ -900,7 +922,9 @@ module frost_rvfi_platform #(
   logic [1:0] ddr_rd_err_resp, ddr_wr_err_resp;
   logic [DdrAxiIdBits-1:0] ddr_rd_err_id, ddr_wr_err_id;
   assign memerr_wr_hi = |data_memory_byte_write_enable_registered[7:4];
-  assign memerr_wr_en = |data_memory_byte_write_enable_registered && memerr_sel_q;
+  // STATUS and IRQ_EN only implement fields in the selected word's low byte.
+  assign memerr_wr_en = memerr_sel_q && data_memory_byte_write_enable_registered[
+      memerr_wr_hi ? 4 : 0];
   memory_error_unit #(
       .ID_BITS(DdrAxiIdBits)
   ) memory_errors (
@@ -970,14 +994,9 @@ module frost_rvfi_platform #(
   end
   assign interrupts.mtip = mtip_registered;
 
-  // mtimecmp MMIO write pulse: a kernel/handler timer re-arm. Used by the hang
-  // triage as a "timer tick serviced" event tap.
-  logic mtimecmp_write_pulse;
-  assign mtimecmp_write_pulse = |data_memory_byte_write_enable_registered &&
-      ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(MtimecmpLowMmioAddr)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(MtimecmpHighMmioAddr)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMtimecmpLo)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMtimecmpHi)));
+  // Hang triage observes every timer compare write, including narrow re-arms.
+  logic write_hits_mtimecmp, mtimecmp_write_pulse;
+  assign mtimecmp_write_pulse = write_hits_mtimecmp && (|data_memory_byte_write_enable_registered);
   logic [5:0] cpu_debug_irq_status;
   logic [31:0] cpu_debug_commit_pc;
   logic [31:0] cpu_debug_commit_2_pc;
@@ -1073,6 +1092,7 @@ module frost_rvfi_platform #(
       .o_uncached_addr(cpu_uncached_addr_xlen),
       .o_uncached_read_enable(uncached_read_enable),
       .o_uncached_read_size(uncached_read_size),
+      .o_uncached_read_device(uncached_read_device),
       .i_uncached_read_valid(uncached_read_valid),
       .o_uncached_read_ready(uncached_read_ready),
       .i_uncached_read_data(uncached_read_data),
@@ -1134,6 +1154,7 @@ module frost_rvfi_platform #(
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
+      .o_fetch_split_hint(fetch_split_hint),
       .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(fetch_fault0_page),
       .o_fetch_fault1(fetch_fault1),
@@ -1193,7 +1214,7 @@ module frost_rvfi_platform #(
       .o_mmio_load_valid(mmio_load_valid),
       .o_mmio_fifo0_read_pulse(mmio_fifo0_read_pulse),
       .o_mmio_fifo1_read_pulse(mmio_fifo1_read_pulse),
-      .o_mmio_uart_rx_ready_pulse(mmio_uart_rx_ready_pulse),
+      .o_mmio_uart_rx_ready_pulse(),
       .i_data_mem_rd_data(data_memory_response_data),
       .o_rst_done(/*not connected*/),
       .o_vld   (commit_vld),
@@ -1353,14 +1374,19 @@ module frost_rvfi_platform #(
       end
     end
   end else if (EnableCachedFetchProvider) begin : gen_fetch_provider
-    // Register the provider select to match the memory read latency.
-    // Low overlay hits respond in one cycle; other low windows repeat once.
-    // High windows wait for L1I.
-    (* keep = "true", max_fanout = 16 *) logic fetch_high_valid_q;
-    (* keep = "true", max_fanout = 16 *) logic fetch_high_instr_q;
-    (* keep = "true", max_fanout = 16 *) logic fetch_high_sideband_q;
-    (* keep = "true", max_fanout = 16 *) logic fetch_high_pc_metadata_q;
-    logic fetch_high_transition;
+    // Keep a select per word. A mixed page pair needs the synchronous
+    // BRAM response and the cached response for the same request.
+    logic [1:0] fetch_high;
+    assign fetch_high[0] = fetch_pa0_is_cached;
+    assign fetch_high[1] = riscv_pkg::fetch_word1_cached(
+        fetch_pa0_is_cached, fetch_pa1, fetch_pa_valid, fetch_fault0, fetch_fault1
+    );
+    (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_valid_q;
+    (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_instr_q;
+    (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_sideband_q;
+    (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_pc_metadata_q;
+    wire tier_change = fetch_high_valid_q[0] != fetch_pa0_is_cached;
+    logic split_retarget_q;
     logic [63:0] cached_fetch_instr;
     logic [riscv_pkg::ImemFetchSidebandWidth-1:0] cached_fetch_sideband;
     logic [7:0] cached_fetch_pc_metadata;
@@ -1392,11 +1418,9 @@ module frost_rvfi_platform #(
     end
     assign cached_fetch_valid_local = cached_fetch_valid_local_q && !fence_i_flush;
 
-    // The low address pins (PA bits [15:0], retargeted only by
-    // i_address_retarget) may finish a held low request on a low-to-high
-    // crossing. The upper PA bits take the full retarget and mark that read
-    // high, so it can neither hit the low overlay nor match a later low
-    // response identity.
+    // Switching entirely to the cached tier can leave the low address
+    // pins on a held read. A split needs one BRAM word, so reload both
+    // halves with the cached provider on the registered retarget.
     low_bram_fetch_presenter #(
         .SEPARATE_ADDRESS_RETARGET(1'b1)
     ) u_low_bram_fetch_presenter (
@@ -1406,9 +1430,9 @@ module frost_rvfi_platform #(
         .i_response_overlay_hit(bram_fetch_window_overlay_hit),
         .i_response_claim(fetch_live_claim),
         .i_publish_hold(low_bram_pipeline_stall_q),
-        .i_owner_low(!fetch_pa0_is_cached),
-        .i_retarget(fetch_redirect || fetch_high_transition),
-        .i_address_retarget(fetch_redirect),
+        .i_owner_low(!(&fetch_high)),
+        .i_retarget(fetch_redirect || tier_change || split_retarget_q),
+        .i_address_retarget(fetch_redirect || split_retarget_q),
         .i_pc(program_counter),
         .i_pa0(fetch_pa0[31:0]),
         .i_pa1(fetch_pa1[31:0]),
@@ -1440,45 +1464,50 @@ module frost_rvfi_platform #(
     };
     always_ff @(posedge i_clk) begin
       if (rst_core) begin
-        fetch_high_valid_q       <= 1'b0;
-        fetch_high_instr_q       <= 1'b0;
-        fetch_high_sideband_q    <= 1'b0;
-        fetch_high_pc_metadata_q <= 1'b0;
+        split_retarget_q         <= 1'b0;
+        fetch_high_valid_q       <= '0;
+        fetch_high_instr_q       <= '0;
+        fetch_high_sideband_q    <= '0;
+        fetch_high_pc_metadata_q <= '0;
       end else begin
-        // The tier is a property of the physical address.
-        fetch_high_valid_q       <= fetch_pa0_is_cached;
-        fetch_high_instr_q       <= fetch_pa0_is_cached;
-        fetch_high_sideband_q    <= fetch_pa0_is_cached;
-        fetch_high_pc_metadata_q <= fetch_pa0_is_cached;
+        split_retarget_q <= (fetch_high_valid_q != fetch_high) &&
+            ((^fetch_high_valid_q) || (^fetch_high));
+        fetch_high_valid_q <= fetch_high;
+        fetch_high_instr_q <= fetch_high;
+        fetch_high_sideband_q <= fetch_high;
+        fetch_high_pc_metadata_q <= fetch_high;
       end
     end
 
-    // Suppress one delivery cycle on a tier crossing until the registered
-    // select matches the full-width cached-region decode. Otherwise a stale low-BRAM response could
-    // advance IF while the high provider still owes the target. Metadata and
-    // payload selects switch together; served tags remain provider-local.
-    assign fetch_high_transition = fetch_high_valid_q ^ fetch_pa0_is_cached;
-    assign instruction_valid = fetch_high_transition ? 1'b0 :
-                               (fetch_high_valid_q ? cached_fetch_valid_local :
-                                low_bram_response_valid);
-    assign instruction_word1_ready = !fetch_high_valid_q || cached_fetch_word1_ready;
-    assign instruction_fault0 = fetch_high_valid_q ? cached_fetch_fault0 : bram_fetch_fault0_q;
-    assign instruction_fault0_page = fetch_high_valid_q ? cached_fetch_fault0_page :
-                                                          bram_fetch_fault0_page_q;
-    assign instruction_fault1 = fetch_high_valid_q ? cached_fetch_fault1 : bram_fetch_fault1_q;
-    assign instruction_fault1_page = fetch_high_valid_q ? cached_fetch_fault1_page :
-                                                          bram_fetch_fault1_page_q;
-    assign instruction_served_high = fetch_high_valid_q;
-    assign instruction_pc_metadata_served_high = fetch_high_pc_metadata_q;
-    assign instruction = fetch_high_instr_q ? cached_fetch_instr : bram_fetch_instr;
+    // Match frost_hart on both the live transition and the reload cycle.
+    // A split needs both replies. Word 0 supplies the VA tag and bank bit.
+    assign instruction_valid = !tier_change && ((^fetch_high_valid_q) == fetch_split_hint) &&
+        !split_retarget_q &&
+        ((&fetch_high_valid_q) || low_bram_response_valid) &&
+        (!(|fetch_high_valid_q) || cached_fetch_valid_local);
+    assign instruction_word1_ready = fetch_high_valid_q[1] ? cached_fetch_word1_ready :
+        low_bram_response_valid;
+    assign instruction_fault0 = fetch_high_valid_q[0] ? cached_fetch_fault0 : bram_fetch_fault0_q;
+    assign instruction_fault0_page = fetch_high_valid_q[0] ? cached_fetch_fault0_page :
+                                                              bram_fetch_fault0_page_q;
+    assign instruction_fault1 = fetch_high_valid_q[1] ? cached_fetch_fault1 : bram_fetch_fault1_q;
+    assign instruction_fault1_page = fetch_high_valid_q[1] ? cached_fetch_fault1_page :
+                                                              bram_fetch_fault1_page_q;
+    assign instruction_served_high = fetch_high_valid_q[0];
+    assign instruction_pc_metadata_served_high = fetch_high_pc_metadata_q[0];
+    for (genvar w = 0; w < 2; w++) begin : gen_select_word
+      localparam int Sb = riscv_pkg::ImemSidebandWidth;
+      assign instruction[32*w+:32] = fetch_high_instr_q[w] ?
+          cached_fetch_instr[32*w+:32] : bram_fetch_instr[32*w+:32];
+      assign instruction_sideband[Sb*w+:Sb] = fetch_high_sideband_q[w] ?
+          cached_fetch_sideband[Sb*w+:Sb] : bram_fetch_sideband[Sb*w+:Sb];
+      assign instruction_pc_metadata[4*w+:4] = fetch_high_pc_metadata_q[w] ?
+          cached_fetch_pc_metadata[4*w+:4] : bram_fetch_pc_metadata[4*w+:4];
+    end
     assign instruction_high = cached_fetch_instr;
-    assign instruction_window_high = fetch_high_instr_q;
-    assign instruction_sideband = fetch_high_sideband_q ? cached_fetch_sideband :
-                                  bram_fetch_sideband;
-    assign instruction_pc_metadata = fetch_high_pc_metadata_q ?
-        cached_fetch_pc_metadata : bram_fetch_pc_metadata;
-    assign instruction_bank_sel_r = fetch_high_valid_q ? cached_fetch_bank_sel_r :
-                                                         bram_fetch_bank_sel_cpu_r;
+    assign instruction_window_high = fetch_high_instr_q[0];
+    assign instruction_bank_sel_r = fetch_high_valid_q[0] ? cached_fetch_bank_sel_r :
+                                                             bram_fetch_bank_sel_cpu_r;
     assign instruction_served_word_low = bram_fetch_served_word_q;
     assign instruction_served_last_word_low = bram_fetch_served_last_word_q;
     assign instruction_served_prev_word_low = bram_fetch_served_prev_word_q;
@@ -1497,15 +1526,23 @@ module frost_rvfi_platform #(
         assert (cached_fetch_valid_local == cached_fetch_valid);
         p_fetch_high_pc_metadata_select_aligned :
         assert (fetch_high_pc_metadata_q == fetch_high_valid_q);
+        if (fetch_pa_valid) begin
+          p_split_hint_exact : assert (fetch_split_hint == (^fetch_high));
+        end
+        if (instruction_valid && (^fetch_high_valid_q)) begin
+          p_split_window_aligned :
+          assert (bram_fetch_served_word_q == cached_fetch_served_word && instruction_word1_ready);
+        end
       end
     end
 `endif
 
     // Cached-code fetch buffer: two fill engines and a direct store before
-    // L1I. The low-BRAM path is independent.
+    // L1I. On mixed pages the provider contributes just the DDR word.
     fetch_provider #(
         .LINE_BYTES(L1LineBytes),
         .LINE_ID_BITS(LineIdBits),
+        .PAIRED_PROVIDER(1'b1),
         .VICTIM_LINES(64),
         .DIRECT_LOOKUP(1'b1),
         // Integrated response-error checks use the production hart.
@@ -1522,7 +1559,7 @@ module frost_rvfi_platform #(
         .i_fault1(fetch_fault1),
         .i_fault1_page(fetch_fault1_page),
         .i_line_after_ok(fetch_line_after_ok),
-        .i_retarget(fetch_cached_retarget),
+        .i_retarget(fetch_cached_retarget || split_retarget_q),
         .i_xret_retarget(fetch_xret_retarget),
         .i_fetch_replay_consume(fetch_replay_consume),
         .i_pipeline_stall(pipeline_stall),
@@ -1770,14 +1807,16 @@ module frost_rvfi_platform #(
         .o_sync (power_on_rst_core)
     );
     cdc_reset_sync u_power_on_div4 (
-        .i_clk (i_clk_div4),
+        .i_clk(i_clk_div4),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_div4)
+        .o_rst(power_on_rst_div4),
+        .o_rst_next()
     );
     cdc_reset_sync u_power_on_tck (
-        .i_clk (dtm_tck),
+        .i_clk(dtm_tck),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_tck)
+        .o_rst(power_on_rst_tck),
+        .o_rst_next()
     );
   end else begin : gen_no_power_on_reset
     assign power_on_rst_core = 1'b0;
@@ -1818,7 +1857,7 @@ module frost_rvfi_platform #(
     assign o_jtag_tdo = 1'b0;
   end
 
-  logic dmi_req_valid, dmi_resp_valid;
+  logic dmi_req_valid, dmi_resp_valid, dmi_cancel;
   logic [1:0] dmi_req_op, dmi_resp_op;
   logic [6:0] dmi_req_addr;
   logic [31:0] dmi_req_data, dmi_resp_data;
@@ -1837,6 +1876,7 @@ module frost_rvfi_platform #(
       .o_tdo_dmi(dtm_tdo_dmi),
       .i_clk(i_clk),
       .o_dmi_req_valid(dmi_req_valid),
+      .o_dmi_cancel(dmi_cancel),
       .o_dmi_req_op(dmi_req_op),
       .o_dmi_req_addr(dmi_req_addr),
       .o_dmi_req_data(dmi_req_data),
@@ -1905,6 +1945,7 @@ module frost_rvfi_platform #(
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_dmi_req_valid(dmi_req_valid),
+      .i_dmi_cancel(dmi_cancel),
       .i_dmi_req_op(dmi_req_op),
       .i_dmi_req_addr(dmi_req_addr),
       .i_dmi_req_data(dmi_req_data),
@@ -1923,6 +1964,10 @@ module frost_rvfi_platform #(
       .i_go_taken(dbg_go_taken),
       .i_core_in_reset(rst_core),
       .o_ndmreset(dbg_ndmreset),
+      .i_store_valid(dbg_debug_mode && dbg_bram_store),
+      .i_store_addr(dbg_bram_store_addr[31:3]),
+      .i_store_data(data_memory_write_data),
+      .i_store_strb(dbg_bram_store_strb),
       .o_slice_req_valid(dm_slice_req_valid),
       .o_slice_word_addr(dm_slice_word_addr),
       .o_slice_data(dm_slice_data),
@@ -1956,6 +2001,9 @@ module frost_rvfi_platform #(
       .i_clk_div4(i_clk_div4),
       .i_rst_div4(rst_div4),
       .i_port_busy(i_instr_mem_en),
+      .i_loader_word_addr(i_instr_mem_addr[MemByteAddrWidth-1:2]),
+      .i_loader_we(i_instr_mem_we),
+      .i_loader_data(i_instr_mem_wrdata),
       .o_port_a_byte_addr(slice_port_a_addr),
       .o_port_a_data(slice_port_a_data),
       .o_imem_we(slice_imem_we),
@@ -2226,7 +2274,7 @@ module frost_rvfi_platform #(
       .o_read_ready(uncached_read_request_ready),
       .i_read_addr(uncached_memory_address),
       .i_read_size(uncached_read_size),
-      .i_read_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .i_read_device(uncached_read_device),
       .o_read_valid(uncached_read_valid),
       .i_read_resp_ready(uncached_read_ready),
       .o_read_data(uncached_read_data),
@@ -2290,11 +2338,11 @@ module frost_rvfi_platform #(
               if (!unc_req_write) unc_dev_rdata_q <= mmio_read_data_reg;
 `endif
             end else begin
-              unc_state_q <= UncBramResp;
+              unc_state_q <= unc_is_bram ? UncBramResp : UncDecErr;
             end
           end
         end
-        UncBramResp, UncDevResp: begin
+        UncBramResp, UncDevResp, UncDecErr: begin
           unc_state_q <= UncIdle;
         end
         UncAlias: begin
@@ -2318,6 +2366,10 @@ module frost_rvfi_platform #(
           unc_resp_valid = 1'b1;
           unc_resp_rdata = {4{unc_dev_rdata_q}};
         end
+        UncDecErr: begin
+          unc_resp_valid  = 1'b1;
+          unc_resp_status = 2'b11;
+        end
         UncAlias: begin
           unc_resp_valid  = unc_alias_done;
           unc_resp_status = unc_alias_status;
@@ -2329,6 +2381,21 @@ module frost_rvfi_platform #(
   end
   assign unc_resp_ok = unc_resp_valid && (unc_resp_status == 2'b00);
 
+  // Keep packed DMA port arrays at module scope so Yosys read_verilog
+  // resolves the width of each port select in the cached-tier generate.
+  localparam int unsigned DmaPorts = 3;
+  localparam int unsigned DmaAxiAddrBits = 64;
+  localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
+  localparam int unsigned DmaUpIdBits = 3;
+  logic [DmaPorts-1:0][DmaUpIdBits-1:0] up_awid, up_bid, up_arid, up_rid;
+  logic [DmaPorts-1:0][DmaAxiAddrBits-1:0] up_awaddr, up_araddr;
+  logic [DmaPorts-1:0][7:0] up_awlen, up_arlen;
+  logic [DmaPorts-1:0][2:0] up_awsize, up_arsize, up_awprot, up_arprot;
+  logic [DmaPorts-1:0][1:0] up_awburst, up_arburst, up_bresp, up_rresp;
+  logic [DmaPorts-1:0][3:0] up_awcache, up_arcache, up_awqos, up_arqos;
+  logic [DmaPorts-1:0][DmaAxiDataBits-1:0] up_wdata, up_rdata;
+  logic [DmaPorts-1:0][DmaAxiDataBits/8-1:0] up_wstrb;
+
   // Cached requests pass through the hierarchy and AXI bridge. The
   // behavioral DDR model initializes from sw_ddr.mem and retains data across
   // CPU resets. Hardware exports AXI to the board's DDR controller.
@@ -2337,10 +2404,8 @@ module frost_rvfi_platform #(
     // shared home through dma_bridge. The ingress bridge zero-extends its
     // line transaction IDs.
     localparam int unsigned AliasPort = 2;
-    localparam int unsigned DmaPorts = 3;
-    localparam int unsigned DmaAxiAddrBits = 64;
-    localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
-    localparam int unsigned DmaUpIdBits = 3;
+    // Each mux input also has one AW skid ahead of these reservations.
+    localparam int unsigned DmaWriteDepth = 4;
     localparam int unsigned DmaDownIdBits = DmaUpIdBits + $clog2(DmaPorts);
     localparam int unsigned DmaLineIdBits = 3;
     logic dma_req_valid, dma_req_ready, dma_req_write;
@@ -2353,23 +2418,14 @@ module frost_rvfi_platform #(
     logic dma_resp_valid, dma_resp_error;
     logic [LineIdBits-1:0] dma_resp_id;
     logic [L1LineBytes*8-1:0] dma_resp_rdata;
-    /* verilator lint_off UNUSEDSIGNAL */  // the bridge's ids fill the low bits
+    // The bridge's IDs occupy the low bits.
     logic dma_resp_id_high_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     assign dma_req_id = LineIdBits'(dma_line_req_id);
     assign dma_resp_id_high_unused = |dma_resp_id[LineIdBits-1:DmaLineIdBits];
 
     logic [DmaPorts-1:0] up_awvalid, up_awready, up_awlock, up_wvalid, up_wready, up_wlast;
     logic [DmaPorts-1:0] up_bvalid, up_bready, up_arvalid, up_arready, up_arlock;
     logic [DmaPorts-1:0] up_rvalid, up_rready, up_rlast;
-    logic [DmaPorts-1:0][DmaUpIdBits-1:0] up_awid, up_bid, up_arid, up_rid;
-    logic [DmaPorts-1:0][DmaAxiAddrBits-1:0] up_awaddr, up_araddr;
-    logic [DmaPorts-1:0][7:0] up_awlen, up_arlen;
-    logic [DmaPorts-1:0][2:0] up_awsize, up_arsize, up_awprot, up_arprot;
-    logic [DmaPorts-1:0][1:0] up_awburst, up_arburst, up_bresp, up_rresp;
-    logic [DmaPorts-1:0][3:0] up_awcache, up_arcache, up_awqos, up_arqos;
-    logic [DmaPorts-1:0][DmaAxiDataBits-1:0] up_wdata, up_rdata;
-    logic [DmaPorts-1:0][DmaAxiDataBits/8-1:0] up_wstrb;
     logic dn_awvalid, dn_awready, dn_awlock, dn_wvalid, dn_wready, dn_wlast;
     logic dn_bvalid, dn_bready, dn_arvalid, dn_arready, dn_arlock, dn_rvalid, dn_rready, dn_rlast;
     logic [DmaDownIdBits-1:0] dn_awid, dn_bid, dn_arid, dn_rid;
@@ -2979,7 +3035,7 @@ module frost_rvfi_platform #(
         .ADDR_WIDTH(DmaAxiAddrBits),
         .DATA_WIDTH(DmaAxiDataBits),
         .UP_ID_WIDTH(DmaUpIdBits),
-        .W_DEPTH(4)
+        .W_DEPTH(DmaWriteDepth)
     ) dma_interconnect (
         .i_clk(i_clk),
         .i_rst(rst_core),
@@ -3122,12 +3178,13 @@ module frost_rvfi_platform #(
     );
 
 `ifndef SYNTHESIS
-    // Protocol checks on the two masters' ports and the bridge's.
+    // Check each mux input and the combined interface before any CDC.
     for (genvar g = 0; g < DmaPorts; g++) begin : gen_dma_port_check
       axi_checker #(
           .ADDR_WIDTH(DmaAxiAddrBits),
           .DATA_WIDTH(DmaAxiDataBits),
           .ID_WIDTH(DmaUpIdBits),
+          .MAX_PENDING_AW(DmaWriteDepth + 1),
           .PORT(g)
       ) u_check (
           .i_clk(i_clk),
@@ -3140,6 +3197,9 @@ module frost_rvfi_platform #(
           .i_awsize(up_awsize[g]),
           .i_awburst(up_awburst[g]),
           .i_awlock(up_awlock[g]),
+          .i_awcache(up_awcache[g]),
+          .i_awprot(up_awprot[g]),
+          .i_awqos(up_awqos[g]),
           .i_wvalid(up_wvalid[g]),
           .i_wready(up_wready[g]),
           .i_wdata(up_wdata[g]),
@@ -3157,6 +3217,9 @@ module frost_rvfi_platform #(
           .i_arsize(up_arsize[g]),
           .i_arburst(up_arburst[g]),
           .i_arlock(up_arlock[g]),
+          .i_arcache(up_arcache[g]),
+          .i_arprot(up_arprot[g]),
+          .i_arqos(up_arqos[g]),
           .i_rvalid(up_rvalid[g]),
           .i_rready(up_rready[g]),
           .i_rid(up_rid[g]),
@@ -3169,6 +3232,7 @@ module frost_rvfi_platform #(
         .ADDR_WIDTH(DmaAxiAddrBits),
         .DATA_WIDTH(DmaAxiDataBits),
         .ID_WIDTH(DmaDownIdBits),
+        .MAX_PENDING_AW(DmaWriteDepth),
         .PORT(DmaPorts)
     ) u_dma_bridge_check (
         .i_clk(i_clk),
@@ -3181,6 +3245,9 @@ module frost_rvfi_platform #(
         .i_awsize(dn_awsize),
         .i_awburst(dn_awburst),
         .i_awlock(dn_awlock),
+        .i_awcache(dn_awcache),
+        .i_awprot(dn_awprot),
+        .i_awqos(dn_awqos),
         .i_wvalid(dn_wvalid),
         .i_wready(dn_wready),
         .i_wdata(dn_wdata),
@@ -3198,6 +3265,9 @@ module frost_rvfi_platform #(
         .i_arsize(dn_arsize),
         .i_arburst(dn_arburst),
         .i_arlock(dn_arlock),
+        .i_arcache(dn_arcache),
+        .i_arprot(dn_arprot),
+        .i_arqos(dn_arqos),
         .i_rvalid(dn_rvalid),
         .i_rready(dn_rready),
         .i_rid(dn_rid),
@@ -3442,35 +3512,24 @@ module frost_rvfi_platform #(
     assign iup_resp_rdata = '0;
     // Fence completion waits for instruction-copy writes.
     assign fence_i_sync_done = fence_i_sync_req && slice_all_done && !slice_req_valid;
-    // With the tier disabled, cached reads return zero and writes complete
-    // without storing data. One pending bit per load slot prevents lost
-    // responses on consecutive launches. Return the lowest slot first when
-    // the router is ready.
-    logic [riscv_pkg::CachedLoadSlots-1:0] stub_read_pending_q;
-    /* verilator lint_off UNUSEDSIGNAL */  // the stub shares no line requests
-    logic stub_read_no_merge_unused;
-    logic [2:0] stub_read_split_unused;  // and takes the request unsplit
-    /* verilator lint_on UNUSEDSIGNAL */
-    assign stub_read_no_merge_unused = data_memory_cached_read_no_merge;
-    assign stub_read_split_unused = {
-      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear
+    // The LQ faults a scalar DDR read before launch. Cached writes
+    // still complete locally without storing data.
+    assign data_memory_cached_resp_id = '0;
+    assign data_memory_cached_read_valid = 1'b0;
+    logic unused_cached_read;
+    assign unused_cached_read = ^{
+      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear,
+      data_memory_cached_read_id, data_memory_cached_read_no_merge, data_memory_cached_read_ready
     };
-    always_comb begin
-      data_memory_cached_resp_id = '0;
-      for (int s = int'(riscv_pkg::CachedLoadSlots) - 1; s >= 0; s--) begin
-        if (stub_read_pending_q[s]) data_memory_cached_resp_id = riscv_pkg::CachedLoadSlotBits'(s);
-      end
-    end
-    assign data_memory_cached_read_valid = |stub_read_pending_q;
     always_ff @(posedge i_clk) begin
-      if (rst_core) begin
-        stub_read_pending_q <= '0;
-        data_memory_cached_write_done <= 1'b0;
-      end else begin
-        if (data_memory_cached_read_valid && data_memory_cached_read_ready)
-          stub_read_pending_q[data_memory_cached_resp_id] <= 1'b0;
-        if (data_memory_cached_read_enable) stub_read_pending_q[data_memory_cached_read_id] <= 1'b1;
+      if (rst_core) data_memory_cached_write_done <= 1'b0;
+      else begin
         data_memory_cached_write_done <= |data_memory_cached_byte_write_enable;
+`ifndef SYNTHESIS
+        if (reset_seen_q) begin
+          p_no_cached_read : assert (!data_memory_cached_read_enable);
+        end
+`endif
       end
     end
     assign data_memory_cached_read_data = '0;
@@ -3517,8 +3576,8 @@ module frost_rvfi_platform #(
   // an aligned dword {word at +4, word at +0}; addr[2] selects a 32-bit result
   // downstream. CLINT 64-bit reads are atomic in one beat.
   //
-  // Destructive reads decode the exact word address: UART and FIFO pops in
-  // the router, RBR pops and APLIC claims here. Merely including a neighbor in
+  // Destructive reads decode the exact word address: FIFO pops in the router,
+  // UART pops and APLIC claims here. Merely including a neighbor in
   // the other lane does not consume it. See hw/rtl/README.md,
   // "Data-tier bus contract".
   always_comb begin
@@ -3531,7 +3590,7 @@ module frost_rvfi_platform #(
     unique case ({
       mmio_load_addr[31:3], 3'b000
     })
-      // {UART RX data (read consumes byte, via the router's word pulse),
+      // {UART RX data (a read with data available consumes one byte),
       //  UART TX (write-only, reads 0)}
       {UartMmioAddr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, i_uart_rx_data}, 32'b0};
       // {FIFO1, FIFO0}
@@ -3556,14 +3615,7 @@ module frost_rvfi_platform #(
       // ns16550a UART face (aliases native UART TX/RX). DLAB selects DLL/DLM.
       {Ns16550ThrRbr[31:3], 3'b000} : mmio_read_data_comb = {ns_ier_dlm_word, ns_thr_rbr_word};
       {Ns16550IirFcr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, ns_lcr}, {24'b0, ns_iir}};
-      // LSR: TEMT from transmitter-empty (bit 6), THRE from TX-ready (bit 5),
-      // DR from RX-valid (bit 0).
-      {
-        Ns16550Mcr[31:3], 3'b000
-      } :
-      mmio_read_data_comb = {
-        {24'b0, 1'b0, i_uart_tx_empty, i_uart_tx_ready, 4'b0, i_uart_rx_valid}, {24'b0, ns_mcr}
-      };
+      {Ns16550Mcr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, ns_lsr}, {24'b0, ns_mcr}};
       {
         Ns16550Msr[31:3], 3'b000
       } :
@@ -3643,7 +3695,7 @@ module frost_rvfi_platform #(
   // UART write: the native TX at 0x4000_0000, or the ns16550 THR at
   // 0x4000_1000 when DLAB is clear. Both funnel into the same TX byte stream.
   logic cpu_uart_wr_en_next;
-  assign cpu_uart_wr_en_next = |data_memory_byte_write_enable_registered &&
+  assign cpu_uart_wr_en_next = data_memory_byte_write_enable_registered[0] &&
       ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(UartMmioAddr)) ||
        (data_memory_address_registered == riscv_pkg::PhysAddrBits'(Ns16550ThrRbr) && !ns_lcr[7]));
   always_ff @(posedge i_clk) begin
@@ -3731,78 +3783,81 @@ module frost_rvfi_platform #(
     end
   endgenerate
 
+  // FCR[0] selects the IIR FIFO bits. A mode change clears both queues.
+  // In FIFO mode, FCR bits 1 and 2 clear RX and TX independently.
+  assign ns_fcr_write = data_memory_byte_write_enable_registered[0] &&
+      data_memory_address_registered == riscv_pkg::PhysAddrBits'(Ns16550IirFcr);
+  assign ns_fifo_mode_change = ns_fifo_enabled != data_memory_write_data_registered[0];
+  assign o_uart_rx_clear = ns_fcr_write && (ns_fifo_mode_change ||
+      (data_memory_write_data_registered[0] && data_memory_write_data_registered[1]));
+  assign o_uart_tx_clear = ns_fcr_write && (ns_fifo_mode_change ||
+      (data_memory_write_data_registered[0] && data_memory_write_data_registered[2]));
+
+  always_ff @(posedge i_clk) begin
+    if (rst_core) ns_fifo_enabled <= 1'b0;
+    else if (ns_fcr_write) ns_fifo_enabled <= data_memory_write_data_registered[0];
+  end
+
   // ns16550a register-file writes. DLAB (LCR[7]) routes offsets 0/4 to the
   // baud divisor (DLL/DLM); the THR write itself transmits via o_uart_wr_en.
+  wire [7:0] ns_wr_data = data_memory_address_registered[2] ?
+      data_memory_write_data_registered[39:32] : data_memory_write_data_registered[7:0];
   always_ff @(posedge i_clk) begin
     if (rst_core) begin
       ns_dll <= 8'h01;
       ns_dlm <= 8'h00;
       ns_ier <= 8'h00;
-      ns_fcr <= 8'h00;
       ns_lcr <= 8'h00;
       ns_mcr <= 8'h00;
       ns_scr <= 8'h00;
-    end else if (|data_memory_byte_write_enable_registered) begin
+    end else if (data_memory_byte_write_enable_registered[
+        data_memory_address_registered[2] ? 4 : 0]) begin
       unique case (data_memory_address_registered)
-        riscv_pkg::PhysAddrBits'(Ns16550ThrRbr):
-        if (ns_lcr[7]) ns_dll <= data_memory_write_data_registered[7:0];
+        riscv_pkg::PhysAddrBits'(Ns16550ThrRbr): if (ns_lcr[7]) ns_dll <= ns_wr_data;
         riscv_pkg::PhysAddrBits'(Ns16550IerDlm):
-        if (ns_lcr[7]) ns_dlm <= data_memory_write_data_registered[7:0];
-        else ns_ier <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550IirFcr): ns_fcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= data_memory_write_data_registered[7:0];
+        if (ns_lcr[7]) ns_dlm <= ns_wr_data;
+        else ns_ier <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= ns_wr_data;
         default: ;
       endcase
     end
   end
 
-  // FIFO writes. FIFO registers are 32-bit-access-max (hw/rtl/README.md,
-  // "Data-tier bus contract"): the addressed word is identical in both lanes
-  // for sub-dword stores (replication).
+  // A FIFO push requires all four byte strobes of the addressed word.
   assign o_fifo0_wr_data = data_memory_write_data_registered[31:0];
-  assign o_fifo0_wr_en   = |data_memory_byte_write_enable_registered &&
+  assign o_fifo0_wr_en   = (&data_memory_byte_write_enable_registered[3:0]) &&
                             data_memory_address_registered == Fifo0PhysAddr;
-  assign o_fifo1_wr_data = data_memory_write_data_registered[31:0];
-  assign o_fifo1_wr_en   = |data_memory_byte_write_enable_registered &&
+  assign o_fifo1_wr_data = data_memory_write_data_registered[63:32];
+  assign o_fifo1_wr_en   = (&data_memory_byte_write_enable_registered[7:4]) &&
                             data_memory_address_registered == Fifo1PhysAddr;
 
-  // Linux reads received bytes through the ns16550 RBR alias. That read must
-  // consume the shared UART RX FIFO as the native FROST RX-data address does,
-  // but only when DLAB is clear; with DLAB set, offset 0 is DLL.
-  logic ns16550_rbr_read_pulse;
+  // Both RX addresses pop only the byte present when the read captures its
+  // data. With DLAB set, offset 0 of the ns16550 selects DLL instead.
   always_ff @(posedge i_clk) begin
     if (rst_core) begin
-      ns16550_rbr_read_pulse <= 1'b0;
+      o_uart_rx_ready <= 1'b0;
     end else begin
-      ns16550_rbr_read_pulse <= mmio_read_pulse && (mmio_load_addr == Ns16550ThrRbr) && !ns_lcr[7];
+      o_uart_rx_ready <= mmio_read_pulse && i_uart_rx_valid &&
+          (mmio_load_addr == UartRxDataMmioAddr ||
+           (mmio_load_addr == Ns16550ThrRbr && !ns_lcr[7]));
     end
   end
 
-  // FIFO/UART consume pulses fire one cycle after the MMIO read request is
+  // FIFO consume pulses fire one cycle after the MMIO read request is
   // accepted. The response data itself was already captured above.
-  assign o_fifo0_rd_en   = mmio_fifo0_read_pulse;
-  assign o_fifo1_rd_en   = mmio_fifo1_read_pulse;
-  assign o_uart_rx_ready = mmio_uart_rx_ready_pulse || ns16550_rbr_read_pulse;
+  assign o_fifo0_rd_en = mmio_fifo0_read_pulse;
+  assign o_fifo1_rd_en = mmio_fifo1_read_pulse;
 
-  // mtime increments each cycle except during a write. Suppress the full
-  // increment even for a partial write, or the unwritten half would change.
-  // Dword decoding lets a 64-bit store update both halves atomically.
+  // Any MTIME write suppresses that cycle's increment. Both timer registers
+  // decode the dword so a store can update any of its bytes on one edge.
   logic write_hits_mtime;
   assign write_hits_mtime =
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(MtimeLowMmioAddr & 32'hffff_fff8)) ||
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(ClintMtimeLo & 32'hffff_fff8));
-  logic writing_mtime_low, writing_mtime_high;
-  assign writing_mtime_low  = write_hits_mtime && |data_memory_byte_write_enable_registered[3:0];
-  assign writing_mtime_high = write_hits_mtime && |data_memory_byte_write_enable_registered[7:4];
-
-  // 32-bit writes replicate their word across the beat and strobe one lane;
-  // 64-bit writes strobe both lanes and update atomically. See
-  // hw/rtl/README.md, "Data-tier bus contract".
-  logic write_hits_mtimecmp;
   assign write_hits_mtimecmp =
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(MtimecmpLowMmioAddr & 32'hffff_fff8)) ||
@@ -3815,24 +3870,19 @@ module frost_rvfi_platform #(
       mtimecmp <= MtimecmpDefault;
       msip <= 1'b0;
     end else begin
-      if (writing_mtime_low || writing_mtime_high) begin
-        if (writing_mtime_low) mtime[31:0] <= data_memory_write_data_registered[31:0];
-        if (writing_mtime_high) mtime[63:32] <= data_memory_write_data_registered[63:32];
-      end else begin
+      if (!(write_hits_mtime && (|data_memory_byte_write_enable_registered)))
         mtime <= mtime + 64'(SIM_TIMER_SPEEDUP);
+
+      for (int lane = 0; lane < riscv_pkg::MemStrbBits; lane++) begin
+        if (data_memory_byte_write_enable_registered[lane]) begin
+          if (write_hits_mtime) mtime[8*lane+:8] <= data_memory_write_data_registered[8*lane+:8];
+          if (write_hits_mtimecmp)
+            mtimecmp[8*lane+:8] <= data_memory_write_data_registered[8*lane+:8];
+        end
       end
 
-      if (write_hits_mtimecmp) begin
-        if (|data_memory_byte_write_enable_registered[3:0])
-          mtimecmp[31:0] <= data_memory_write_data_registered[31:0];
-        if (|data_memory_byte_write_enable_registered[7:4])
-          mtimecmp[63:32] <= data_memory_write_data_registered[63:32];
-      end
-
-      // msip drives the software interrupt; only bit 0 is writable. It stays
-      // word-decoded: the CLINT alias is 32-bit-access for msip, and Linux
-      // writes it with sw.
-      if (|data_memory_byte_write_enable_registered &&
+      // MSIP implements bit 0 at each window's word address.
+      if (data_memory_byte_write_enable_registered[0] &&
           ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(MsipMmioAddr)) ||
            (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMsip)))) begin
         msip <= data_memory_write_data_registered[0];

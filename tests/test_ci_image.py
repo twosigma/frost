@@ -16,13 +16,20 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import subprocess
+import sys
+import tarfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml  # type: ignore[import-untyped]
+
+from ci_plan_python import planner_packages
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -78,7 +85,12 @@ def _assert_tar_producer(
 
 
 def _assert_tar_consumer(
-    job: dict[str, Any], artifact_name: str, label: str, *, compressed: bool = False
+    job: dict[str, Any],
+    artifact_name: str,
+    label: str,
+    *,
+    compressed: bool = False,
+    retry: bool = False,
 ) -> None:
     """Check that the download comes first and runs whenever the load does."""
     steps = job.get("steps", [])
@@ -88,7 +100,20 @@ def _assert_tar_consumer(
         if s.get("uses", "").startswith("actions/download-artifact@")
         and s.get("with") == {"name": artifact_name, "path": "/tmp"}
     ]
+    if retry:
+        assert not downloads and compressed and artifact_name == "frost-docker-image"
+        assert job["permissions"] == {"contents": "read", "actions": "read"}
+        downloads = [
+            s for s in steps if s.get("run") == "python3 tests/ci_transfers.py image"
+        ]
     assert len(downloads) == 1, label
+    if retry:
+        assert downloads[0]["env"] == {
+            "GH_TOKEN": "${{ github.token }}",
+            "IMAGE_SHA256": "${{ needs.build-docker.outputs.image_sha256 }}",
+        }
+        assert downloads[0]["timeout-minutes"] == 12
+        assert not downloads[0].get("continue-on-error")
     loads = [s for s in steps if "docker load" in str(s.get("run", ""))]
     assert len(loads) == 1, label
     download, load = downloads[0], loads[0]
@@ -138,11 +163,28 @@ def test_workflows_deliver_docker_image_via_tar_artifact_only() -> None:
         ci["jobs"]["build-docker"]["outputs"]["tools_id"]
         == "${{ steps.identity.outputs.tools_id }}"
     )
+    image = ci["jobs"]["build-docker"]
+    assert image["outputs"]["image_sha256"] == "${{ steps.compress.outputs.sha256 }}"
+    assert "sha256sum /tmp/frost-dev.tar.zst" in _step(image, "Compress")["run"]
+    assert _step(image, "Upload Docker")["with"]["if-no-files-found"] == "error"
     for name, job in ci["jobs"].items():
         if name in ("gate", "build-docker"):
             continue
+        if name == "test-axi-four-state":
+            assert "container" not in job and "services" not in job
+            for step in job["steps"]:
+                commands = f"{step.get('run', '')}\n{step.get('uses', '')}".lower()
+                assert all(
+                    token not in commands
+                    for token in ("docker", "frost-dev", "frost.py")
+                ), step
+            continue
         _assert_tar_consumer(
-            job, "frost-docker-image", f"ci.yml:{name}", compressed=True
+            job,
+            "frost-docker-image",
+            f"ci.yml:{name}",
+            compressed=True,
+            retry=name in ("build-sim-models", "test-testrig", "test-testrig-vector"),
         )
     for name in ("test-synthesis", "test-pa-synthesis-width", "test-formal"):
         runs = "\n".join(str(s.get("run", "")) for s in ci["jobs"][name]["steps"])
@@ -336,6 +378,62 @@ def test_image_guard_rejects_a_load_before_its_download() -> None:
     steps[first], steps[second] = load, download
     with pytest.raises(AssertionError):
         _assert_tar_consumer(job, "frost-docker-image", "verilator", compressed=True)
+
+
+def test_planner_uses_only_python_sources_from_the_exported_pip_layers(
+    tmp_path: Path,
+) -> None:
+    """Skip large unrelated layers, metadata-only history and native extensions."""
+    job = _ci_job("build-docker")
+    steps = job["steps"]
+    planner = next(step for step in steps if step.get("id") == "models")
+    assert not any("docker load" in step.get("run", "") for step in steps)
+    assert "python3 -I -S tests/ci_plan_python.py /tmp/frost-dev.tar" in planner["run"]
+    assert "tests/ci_sim_plan.py --image-root /workspace" in planner["run"]
+    assert steps.index(planner) < steps.index(_step(job, "Compress the image archive"))
+
+    def add(archive: tarfile.TarFile, name: str, data: bytes) -> None:
+        entry = tarfile.TarInfo(name)
+        entry.size = len(data)
+        archive.addfile(entry, io.BytesIO(data))
+
+    image = tmp_path / "image.tar"
+    manifest = [{"Config": "config", "Layers": ["base", "pip1", "pip2"]}]
+    history = [
+        {"created_by": "base"},
+        {"empty_layer": True, "created_by": "ARG VERSION"},
+        {"created_by": "RUN python3 -m pip install first"},
+        {"created_by": "RUN python3 -m pip install second"},
+    ]
+    with tarfile.open(image, "w") as archive:
+        add(archive, "manifest.json", json.dumps(manifest).encode())
+        add(archive, "config", json.dumps({"history": history}).encode())
+        add(archive, "base", b"should never be opened")
+        for package in ("pip1", "pip2"):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as layer:
+                root = f"usr/local/lib/python3.14/site-packages/{package}"
+                add(layer, f"{root}/__init__.py", repr(package).encode())
+                add(layer, f"{root}/native.so", b"")
+                add(layer, "usr/bin/helper.py", b"")
+            add(archive, package, data.getvalue())
+    bundle = tmp_path / "packages.zip"
+    planner_packages(image, bundle)
+    with zipfile.ZipFile(bundle) as packages:
+        assert {name: packages.read(name) for name in packages.namelist()} == {
+            "pip1/__init__.py": b"'pip1'",
+            "pip2/__init__.py": b"'pip2'",
+        }
+    script = tmp_path / "plan.py"
+    script.write_text(
+        "import pip1, pip2, sys\nprint(pip1.__doc__, pip2.__doc__, sys.argv[1:])\n"
+    )
+    launcher = ROOT / "tests" / "ci_plan_python.py"
+    result = subprocess.check_output(
+        [sys.executable, "-I", "-S", launcher, image, script, "--full", "true"],
+        text=True,
+    )
+    assert result == "pip1 pip2 ['--full', 'true']\n"
 
 
 def test_image_guard_rejects_a_compression_before_the_build() -> None:

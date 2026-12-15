@@ -18,8 +18,9 @@
  * ns16550 interrupt-driven console test. THRE drives APLIC source 1. Each
  * handler invocation claims and sends one byte; the asserted
  * level triggers the next invocation. After the message, one final claim
- * disables IER. Main then disables interrupts, checks the byte and claim
- * counts, and reports through the native UART TX register.
+ * disables IER. Main checks the trap and claim records, byte count and IER
+ * before reporting through the native UART. The bench checks the entire
+ * message and verdict on the serial pin.
  */
 
 #include <stdint.h>
@@ -49,6 +50,7 @@ static const char g_msg[] __attribute__((used)) =
     "irq-console: the quick brown fox jumps over the lazy dog\r\n";
 static volatile uint32_t g_sent;
 static volatile uint32_t g_claims;
+static volatile uint32_t g_bad_cause;
 static volatile uint32_t g_bad_claim;
 
 /* Send one byte per claim while THRE indicates FIFO space. At the end of
@@ -60,18 +62,25 @@ __attribute__((naked, aligned(4))) static void m_irq_handler(void)
                      "sd   t1, 8(sp)\n"
                      "sd   t2, 16(sp)\n"
                      "sd   t3, 24(sp)\n"
+                     "csrr t0, mcause\n"
+                     "li   t1, 0x800000000000000b\n" /* machine external interrupt */
+                     "bne  t0, t1, 4f\n"
                      "li   t1, 0x4400401c\n"
-                     "lw   t0, 0(t1)\n" /* claimi: identity in bits 25:16 */
-                     "srli t0, t0, 16\n"
+                     "lw   t0, 0(t1)\n"
                      "la   t2, g_claims\n"
                      "lw   t3, 0(t2)\n"
                      "addiw t3, t3, 1\n"
                      "sw   t3, 0(t2)\n"
-                     "li   t3, 1\n"
+                     "li   t3, 0x00010001\n" /* source 1 with priority 1 */
                      "beq  t0, t3, 1f\n"
-                     "la   t2, g_bad_claim\n" /* claim != 1: record and bail */
+                     "la   t2, g_bad_claim\n"
+                     "j    5f\n"
+                     "4:\n"
+                     "la   t2, g_bad_cause\n"
+                     "5:\n"
+                     "li   t0, 1\n" /* latch an error even for a zero claim */
                      "sw   t0, 0(t2)\n"
-                     "j    2f\n"
+                     "j    3f\n"
                      "1:\n"
                      "la   t2, g_sent\n"
                      "lw   t3, 0(t2)\n"
@@ -105,6 +114,7 @@ int main(void)
     set_trap_handler(&m_irq_handler);
     g_sent = 0;
     g_claims = 0;
+    g_bad_cause = 0;
     g_bad_claim = 0;
 
     aplic_enable_machine_source(1);
@@ -112,8 +122,10 @@ int main(void)
     enable_external_interrupt();
     enable_interrupts();
 
-    /* Wait for the handler to finish the message and disable IER. */
-    for (int i = 0; i < 4000000 && (g_sent < msg_len || NS16550_IER != 0); i++)
+    /* Wait for the final claim, or stop if the handler flags an error. */
+    for (int i = 0;
+         i < 4000000 && !g_bad_cause && !g_bad_claim && (g_sent < msg_len || NS16550_IER != 0);
+         i++)
         __asm__ volatile("nop");
 
     disable_interrupts();
@@ -121,7 +133,15 @@ int main(void)
     aplic_disable_machine_source(1);
 
     /* One claim per byte plus the final silencing claim. */
-    int ok = (g_sent == msg_len) && (g_bad_claim == 0) && (g_claims == msg_len + 1);
+    const uint32_t ier = NS16550_IER;
+    if (g_bad_cause)
+        uart_puts("Wrong machine trap cause\r\n");
+    if (g_bad_claim)
+        uart_puts("Wrong APLIC claim\r\n");
+    if (ier != 0)
+        uart_puts("THRE interrupt still enabled\r\n");
+    int ok = (g_sent == msg_len) && (g_claims == msg_len + 1) && !g_bad_cause && !g_bad_claim &&
+             (ier == 0);
     uart_puts(ok ? "\r\n<<PASS>>\r\n" : "\r\n<<FAIL>>\r\n");
     for (;;) {
     }

@@ -123,6 +123,8 @@ module dtlb #(
     output logic [NUM_ENTRIES-1:0] o_entry_load_ok,
     output logic [NUM_ENTRIES-1:0] o_entry_store_ok,
     output logic [NUM_ENTRIES-1:0] o_entry_device,
+    // Replay policy for the issue bypass is independent of the PMA verdict.
+    output logic [NUM_ENTRIES-1:0] o_entry_pbmt_io,
     output logic [NUM_ENTRIES-1:0] o_entry_atomic_ok,
     output logic [NUM_ENTRIES-1:0] o_entry_whole_leaf,
     // With FETCH_VERDICTS, check each hit before selection:
@@ -492,7 +494,7 @@ module dtlb #(
       e_vpn[repl_ptr_q] <= i_install.vpn;
       e_level[repl_ptr_q] <= i_install.level;
       e_ppn[repl_ptr_q] <= i_install.ppn[PpnBits-1:0];
-      e_ppn_hi_nonzero[repl_ptr_q] <= |i_install.ppn[riscv_pkg::PtePpnBits-1:PpnBits];
+      e_ppn_hi_nonzero[repl_ptr_q] <= |(riscv_pkg::XLEN'(i_install.ppn) >> PpnBits);
       e_r[repl_ptr_q] <= i_install.perm_r;
       e_w[repl_ptr_q] <= i_install.perm_w;
       e_x[repl_ptr_q] <= i_install.perm_x;
@@ -551,6 +553,7 @@ module dtlb #(
       assign o_entry_vpn[e]   = e_vpn[e];
       assign o_entry_level[e] = e_level[e];
       assign o_entry_ppn[e]   = e_ppn[e];
+      assign o_entry_pbmt_io[e] = e_pbmt[e] == riscv_pkg::PbmtIo;
       always_ff @(posedge i_clk) begin
         if (!i_flush.en && i_install_valid && repl_ptr_q == EntryIdxBits'(e)) begin
           o_entry_load_ok[e] <= leaf_perm_ok(1'b0, i_install.perm_r, i_install.perm_w,
@@ -575,6 +578,7 @@ module dtlb #(
     assign o_entry_load_ok = '0;
     assign o_entry_store_ok = '0;
     assign o_entry_device = '0;
+    assign o_entry_pbmt_io = '0;
     assign o_entry_atomic_ok = '0;
     assign o_entry_whole_leaf = '0;
   end

@@ -5408,7 +5408,7 @@ def run_memory_kernel(
     """Run a DDR loop body with cold data, warm fetches, and explicit dependencies.
 
     Repeated passes share cache contents. The MLP bodies assume their ring
-    is prepared and evicted. DDR bench reads assume zeroed backing memory.
+    is prepared and evicted. DDR bench reads use the prepared address pattern.
     Setup, eviction, profiling, UART, and data verification are outside the
     modeled region.
     """
@@ -5428,7 +5428,13 @@ def run_memory_kernel(
         "passes": passes,
         "initial_data_cache": "cold",
         "instruction_fetch": "warm",
-        "backing_data": "prepared_ring" if kernel.startswith("ddr_mlp_") else "zero",
+        "backing_data": (
+            "prepared_ring"
+            if kernel.startswith("ddr_mlp_")
+            else "zero"
+            if kernel == "ddr_bench_write"
+            else "address_pattern"
+        ),
     }
     result["micro_ops"] = len(builder.ops)
     return result
@@ -5947,7 +5953,7 @@ def rtl_audit() -> dict[str, Any]:
                 "source": "hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv:913-924, 964-976; hw/rtl/lib/cache/coherence_store_buffer.sv:59-75 (ade0de67)",
             },
             {
-                "fact": "The coherent L1D buffers committed stores in eight ordered 32-byte records; only the youngest unsealed record combines, a record seals at 32 contributors or when the head is selected, and every record installs at the head. Endpoint 0 carries the head's GetM and up to three load endpoints (one with three to five endpoints) are lent to younger records' GetM.",
+                "fact": "The coherent L1D buffers committed stores in eight ordered 32-byte records; only the youngest unsealed record combines, a record seals at 32 contributors or when the head is selected, and every record installs at the head. Endpoint 0 serves the head. Stores can borrow one load endpoint with three endpoints, two with four, or three with five or more. A head store can borrow while endpoint 0 awaits release when at least four endpoints are present.",
                 "source": "hw/rtl/lib/cache/coherence_store_buffer.sv; hw/rtl/lib/cache/coherence_l1d.sv; hw/rtl/lib/cache/README.md",
             },
             {

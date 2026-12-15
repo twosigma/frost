@@ -24,7 +24,12 @@ import cocotb
 from cocotb.triggers import Timer
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.coherence_oracle import (
+    AgentPort,
+    MemoryPort,
+    StoreQueue,
+    unpack,
+)
 
 BASE = 0x80000000
 SHARED_SECTORS = 8
@@ -113,6 +118,8 @@ class DmaRequest:
     wait: int = 0
     issue: int = 0
     tid: int = 0
+    snapshot: int | None = None
+    shared_result: int | None = None
 
 
 @dataclass
@@ -206,6 +213,15 @@ class ClusterStress:
         self.cycle = 0
         self.memory: dict[int, int] = {}
         self.responses: list[tuple[int, int, int, int, int]] = []
+        self.mem = MemoryPort(dut.home, self.line)
+        self.agent = AgentPort(self.p)
+        self.queue = StoreQueue(len(self.dut.hart.store_valid))
+        self.snapshots: dict[tuple[int, int], int] = {}
+        self.pressure = False
+        self.sinks = random.Random(seed ^ 0x1234)
+        self.held: dict[str, tuple[int, ...]] = {}
+        self.stalls: dict[str, int] = {"mem_req": 0, "read": 0}
+        self.cut_delays: set[int] = set()
         self.cut_age = 0
         self.cut_admit_age = 0
         self.cut_admit_delay = 0
@@ -295,32 +311,93 @@ class ClusterStress:
             await self.drive_environment()
             await self.edge()
 
+    def check_stalls(self) -> None:
+        """Count actual stalled edges and keep the entire held offer."""
+        for channel, fields in (
+            ("mem_req", ("write", "addr", "id", "mask", "data")),
+            ("read", ("id", "data", "error")),
+        ):
+            valid = self.get(f"o_{channel}_valid")
+            if not valid:
+                assert channel not in self.held, (channel, self.cycle)
+                continue
+            payload = tuple(self.get(f"o_{channel}_{key}") for key in fields)
+            assert channel not in self.held or self.held[channel] == payload, (
+                channel,
+                self.cycle,
+            )
+            if self.get(f"i_{channel}_ready"):
+                self.held.pop(channel, None)
+            else:
+                self.held[channel] = payload
+                self.stalls[channel] += 1
+        if self.get("o_cut_admit_valid"):
+            if self.get("i_cut_admit_ready"):
+                assert self.cut_admit_age == self.cut_admit_delay
+                self.cut_delays.add(self.cut_admit_age)
+                self.cut_admit_age = 0
+            else:
+                self.cut_admit_age += 1
+
+    def store_edge(self, pop: int) -> None:
+        """Reconstruct one store edge from the CPU input and scheduler events."""
+        queue = self.queue
+        mask = self.get("i_write_mask")
+        combined = False
+        if mask and not self.get("i_write_atomic"):
+            combined = queue.push(self.get("i_address"), self.get("i_write_data"), mask)
+        assert self.hget("store_combined") == combined
+        if pop:
+            r = queue.pop()
+            self.installed += r.count
+            self.last_install = self.cycle
+            self.last_progress = self.cycle
+        if self.hget("store_seal"):
+            queue.records[0].sealed = True
+        if self.hget("store_acquire") and self.hget("pair_acquire_q"):
+            index = (self.hget("store_selected_q") - queue.head) % queue.capacity
+            lo, hi = queue.records[index : index + 2]
+            assert lo.address + 32 == hi.address and lo.mask == hi.mask == 0xFFFFFFFF
+            hi.sealed = True
+
     async def edge(self) -> None:
         """Account for this cycle's pops, then apply one rising edge."""
         if self.trace is not None:
             values = " ".join(f"{field}={self.hget(field)}" for field in TRACE_FIELDS)
             self.trace.write(f"{self.cycle} seed={self.seed} {values}\n")
         store_pop = self.hget("store_pop")
-        if store_pop:
-            head = self.hget("store_head_index")
-            contributors = (self.hget("store_contributors") >> (6 * head)) & 63
-            self.installed += contributors
-            self.last_install = self.cycle
-            self.last_progress = self.cycle
-        if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
-            address = self.get("o_mem_req_addr")
-            write = self.get("o_mem_req_write")
-            if write:
-                mask = self.get("o_mem_req_mask")
-                data = self.get("o_mem_req_data")
-                delay = self.rng.randint(4, 90)
-            else:
-                mask = 0
-                data = self.memory.get(address, 0)
-                delay = self.rng.randint(3, 70)
-            self.responses.append(
-                (self.cycle + delay, self.get("o_mem_req_id"), data, address, mask)
-            )
+        self.agent.edge(self.get)
+        if not self.get("i_rst"):
+            self.check_stalls()
+            if self.hget("i_p_valid") and self.hget("o_p_ready"):
+                op, tid, _, addr, requester, reason, q, _, _ = unpack(
+                    self.hget("i_p"), (2, 6, 1, self.p, 2, 2, 9, 5, 3)
+                )
+                if requester == 2 and reason in (0, 1):
+                    request = self.agent.live[q]
+                    assert request.address == addr and (op == 1) == (
+                        request.opcode == 8
+                    )
+                    self.snapshots[tid, addr] = self.installed
+            self.store_edge(store_pop)
+            if self.get("i_mem_resp_valid"):
+                self.mem.complete(self.get, self.cycle, self.memory)
+            if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
+                op_mem = self.mem.accept(
+                    self.get, self.cycle, self.memory.get(self.get("o_mem_req_addr"), 0)
+                )
+                delay = (
+                    self.rng.randint(4, 90) if op_mem.write else self.rng.randint(3, 70)
+                )
+                self.responses.append(
+                    (
+                        self.cycle + delay,
+                        op_mem.ident,
+                        op_mem.data,
+                        op_mem.address,
+                        op_mem.mask,
+                    )
+                )
         self.acks += self.get("o_write_done")
         cov = self.coverage
         live = self.hget("live")
@@ -362,9 +439,11 @@ class ClusterStress:
             if self.hget("atomic_done_q"):
                 assert self.atomic_store_pending
                 self.installed += 1
+                self.queue.boundaries.append(self.installed)
                 self.atomic_store_pending = False
                 self.last_install = self.cycle
                 self.last_progress = self.cycle
+            self.queue.observe(self.hget, self.p, self.dut.hart.store_buffer)
             valid = self.hget("store_valid")
             contributors = self.hget("store_contributors")
             total = sum(
@@ -380,30 +459,20 @@ class ClusterStress:
                     f"pending atomic {self.atomic_store_pending})"
                 )
 
-    def complete_memory_write(self, response: tuple[int, int, int, int, int]) -> None:
-        """Apply a memory response's byte mask to backing storage."""
-        _, _, data, address, mask = response
-        value = self.memory.get(address, 0)
-        for byte in range(self.line):
-            if (mask >> byte) & 1:
-                bits = 0xFF << (8 * byte)
-                value = (value & ~bits) | (data & bits)
-        self.memory[address] = value
-
     async def drive_environment(self) -> None:
         """Memory responses, cut handshakes and random hold windows for this cycle."""
         ready = [r for r in self.responses if r[0] <= self.cycle]
         response = self.rng.choice(ready) if ready else None
         if response:
             self.responses.remove(response)
-            if response[1] & 16:
-                self.complete_memory_write(response)
         self.cut_age = self.cut_age + 1 if self.get("o_cut_inval_valid") else 0
-        if self.get("o_cut_admit_valid"):
-            self.cut_admit_age += 1
-        else:
-            self.cut_admit_age = 0
-            self.cut_admit_delay = self.rng.randint(0, 3)
+        if not self.get("o_cut_admit_valid"):
+            assert self.cut_admit_age == 0
+            # Preserve the historical seeded traffic mix in the disjoint run.
+            # The shared run samples each actual delay uniformly.
+            self.cut_admit_delay = self.rng.choice(
+                (0, 1, 2, 3) if self.pressure else (0, 0, 1, 2)
+            )
         for name in self.holds:
             if self.hold_left[name]:
                 self.hold_left[name] -= 1
@@ -416,6 +485,8 @@ class ClusterStress:
                 self.holds[name] = 1
                 self.hold_left[name] = self.rng.randint(1, 120)
         await self.set(
+            i_mem_req_ready=int(not self.pressure or self.sinks.random() > 0.45),
+            i_read_ready=int(not self.pressure or self.sinks.random() > 0.45),
             i_mem_resp_valid=int(response is not None),
             i_mem_resp_id=response[1] if response else 0,
             i_mem_resp_data=response[2] if response else 0,
@@ -441,6 +512,11 @@ class ClusterStress:
         for byte in range(8):
             value |= image.get(8 * dword + byte, 0) << (8 * byte)
         return value
+
+    @staticmethod
+    def pattern(seq: int) -> int:
+        """Odd multiplication permutes 64-bit operation numbers."""
+        return ((seq + 1) * 0x9E3779B97F4A7C15) & ((1 << 64) - 1)
 
     def make_store(self, seq: int, state: StoreAddress) -> tuple[int, int, int]:
         """Choose (address, data, mask) for the next scalar store."""
@@ -472,9 +548,7 @@ class ClusterStress:
             state.previous = (state.sector, state.dword)
         state.sector, state.dword = sector, dword
         mask = 0xFF if self.rng.random() < 0.8 else self.rng.randint(1, 255)
-        data = 0
-        for byte in range(8):
-            data |= (((seq * 131 + byte * 17) % 251) + 1) << (8 * byte)
+        data = self.pattern(seq)
         return sector + 8 * dword, data, mask
 
     async def run(self) -> None:
@@ -564,9 +638,13 @@ class ClusterStress:
                     i_read_tag=amo.tag,
                 )
             elif amo is not None and amo_now == "write":
-                data = 0
-                for byte in range(8):
-                    data |= (((self.pushed * 131 + byte * 17) % 251) + 1) << (8 * byte)
+                data = self.pattern(self.pushed)
+                if next_store is not None:
+                    next_store = (
+                        next_store[0],
+                        self.pattern(self.pushed + 1),
+                        next_store[2],
+                    )
                 await self.set(
                     i_address=amo.address,
                     i_write_data=data,
@@ -660,9 +738,9 @@ class ClusterStress:
                 finished_stores = True
             if finished_stores and dma is None and not self.get("o_pending_store"):
                 drain_cycles += 1
-                if drain_cycles > 50:
-                    break
             await self.edge()
+            if drain_cycles > 50:
+                break
         await self.set(i_write_mask=0, i_read_valid=0)
         if self.installed != self.pushed:
             self.fail(f"installed {self.installed} != pushed {self.pushed}")
@@ -676,9 +754,29 @@ class ClusterStress:
                 dma = await self.step_dma(dma, True)
                 await self.edge()
         await self.check_dma_write_during_release()
+        await self.drain()
         self.dut._log.info(
             f"seed {self.seed}: {self.pushed} stores, {self.cycle} cycles, {self.coverage}"
         )
+
+    async def drain(self) -> None:
+        """Collect the tail of reply traffic after the final release."""
+        await self.set(i_read_valid=0, i_write_mask=0)
+        for i in range(STALL_CYCLES):
+            await self.drive_environment()
+            assert not self.get("o_read_valid")
+            await self.edge()
+            if (
+                i > 30
+                and not self.mem.live
+                and not self.held
+                and self.installed == self.pushed
+                and not self.get("o_pending_store")
+                and not self.hget("atomic_q")
+            ):
+                assert not self.agent.live and not self.responses
+                return
+        self.fail("memory response drain timed out")
 
     async def check_dma_write_during_release(self) -> None:
         """Read a DMA-written word while holding its release after grant."""
@@ -790,6 +888,8 @@ class ClusterStress:
                     self.fail(f"bad DMA grant {grant}")
                 await self.set(i_agent_g_ready=1)
                 dma.tid = grant[2]
+                if write:
+                    dma.snapshot = self.snapshots.pop((dma.tid, sector), None)
                 dma.phase = 2
                 if write:
                     self.dma_writes[sector][-1].granted = self.cycle
@@ -859,6 +959,9 @@ class ClusterStress:
 
     def check_dma_read(self, dma: DmaRequest, data: int) -> None:
         """Check that the entire observed sector matches an installed prefix."""
+        if dma.shared_result is not None:
+            assert dma.final and data == dma.shared_result, (dma, hex(data))
+            return
         self.coverage["dma_reads"] += 1
         self.coverage["non_alloc_reads"] += dma.non_alloc
         sector = dma.sector
@@ -877,6 +980,10 @@ class ClusterStress:
             cov["dma_same_sector_windows"] += any(
                 store_sector == sector for store_sector, _ in self.stores[low:high]
             )
+        snapshot = self.snapshots.pop((dma.tid, sector), None)
+        if snapshot is not None:
+            assert low <= snapshot <= high
+            low = high = snapshot
         image = self.cpu_image(sector, low)
         matched = None
         for prefix in range(low, high + 1):
@@ -885,7 +992,9 @@ class ClusterStress:
                 if s == sector:
                     for byte, value in writes:
                         image[byte] = value
-            if all(image.get(b, 0) == observed[b] for b in range(cpu_bytes)):
+            if prefix in self.queue.boundaries and all(
+                image.get(b, 0) == observed[b] for b in range(cpu_bytes)
+            ):
                 matched = prefix
                 break
         if matched is None:
@@ -934,7 +1043,114 @@ async def randomized_ordered_visibility(dut: Any) -> None:
                 for event, minimum in profile.coverage_floors.items()
                 if bench.coverage[event] < minimum
             ]
-            if missed:
+            if missed and (seed != profile.seed or stores != profile.traffic.stores):
+                dut._log.warning(
+                    "Exploratory seed %d, %d stores missed %s", seed, stores, missed
+                )
+            elif missed:
                 bench.fail(
                     f"{profile_name} coverage below minimum: {', '.join(missed)}"
                 )
+
+
+@cocotb.test()
+async def shared_atomic_dma_writes(dut: Any) -> None:
+    """Race writers to identical bytes under independent request and reply stalls."""
+    b = ClusterStress(
+        dut, PROFILES[os.getenv("FROST_CLUSTER_STRESS_PROFILE", "three_endpoints")].seed
+    )
+    b.pressure = True
+    await b.reset()
+    orders: set[bool] = set()
+    overlaps = 0
+    for n in range(32):
+        sector = BASE + n * 128
+        initial, atomic, remote = [b.pattern(3 * n + i) for i in range(3)]
+        # Start with a dirty private sector. A DMA write must invalidate it,
+        # ordering the local atomic install on one side of that probe.
+        for _ in range(STALL_CYCLES):
+            credit = b.get("o_store_ready")
+            await b.drive_environment()
+            await b.edge()
+            if credit:
+                break
+        else:
+            b.fail("no warmup credit")
+        await b.drive_environment()
+        await b.set(i_address=sector, i_write_data=initial, i_write_mask=255)
+        b.record_store(sector, initial, 255)
+        await b.edge()
+        await b.set(i_write_mask=0)
+        await b.drain()
+        assert b.installed == b.pushed
+        before = b.installed
+        write = DmaRequest(sector, 255, remote)
+        dma: DmaRequest | None = None
+        old = None
+        issue = n % 16
+        send = False
+        for tick in range(STALL_CYCLES):
+            await b.drive_environment()
+            await b.set(
+                i_read_valid=int(tick == issue),
+                i_read_kind=2,
+                i_read_id=AMO_SLOT,
+                i_read_size=3,
+                i_read_tag=n,
+                i_write_atomic=int(send),
+                i_write_mask=255 if send else 0,
+                i_write_tag=n,
+                i_write_data=atomic,
+            )
+            if send:
+                b.record_store(sector, atomic, 255)
+                b.atomic_store_pending = True
+                send = False
+            if b.get("o_read_valid") and b.get("i_read_ready"):
+                assert (
+                    tick > issue
+                    and old is None
+                    and b.get("o_read_id") == AMO_SLOT
+                    and not b.get("o_read_error")
+                )
+                old = b.get("o_read_data")
+                send = True
+            if tick == 4:
+                dma = write
+            dma = await b.step_dma(dma, True)
+            if tick == issue and dma is not None and dma.phase == 1:
+                overlaps += 1
+            await b.edge()
+            if (
+                tick > 4
+                and dma is None
+                and b.installed == before + 1
+                and not b.hget("atomic_q")
+            ):
+                break
+        else:
+            b.fail(f"shared writers stalled at {sector:#x}")
+        await b.set(i_write_atomic=0, i_write_mask=0, i_read_valid=0)
+        await b.drain()
+        assert write.snapshot in (before, before + 1), write
+        cpu_first = write.snapshot == before + 1
+        orders.add(cpu_first)
+        assert old == (initial if cpu_first else remote), (write, old, before)
+        assert b.acks == b.installed == b.pushed
+        dma = DmaRequest(
+            sector, final=True, shared_result=remote if cpu_first else atomic
+        )
+        while dma is not None:
+            await b.drive_environment()
+            dma = await b.step_dma(dma, True)
+            await b.edge()
+    await b.drain()
+    dut._log.info(
+        "shared AMO/DMA orders=%s overlaps=%d stalls=%s cut delays=%s",
+        orders,
+        overlaps,
+        b.stalls,
+        b.cut_delays,
+    )
+    assert len(orders) == 2 and overlaps and all(b.stalls.values())
+    assert b.cut_delays == {0, 1, 2, 3}

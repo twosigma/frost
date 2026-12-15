@@ -288,57 +288,194 @@ def test_bus_skew_gate_checks_every_constraint_and_unrounded_status(
     assert f"RESULT {result}" in output
 
 
-@pytest.mark.parametrize("case", ("passing", "violated", "incomplete"))
+INTERNAL_CHECKS = (
+    "no_clock",
+    "constant_clock",
+    "pulse_width_clock",
+    "unconstrained_internal_endpoints",
+    "multiple_clock",
+    "generated_clocks",
+    "loops",
+    "partial_input_delay",
+    "partial_output_delay",
+    "latch_loops",
+)
+
+
+@pytest.mark.parametrize(
+    "case",
+    (
+        "passing",
+        "debug_probes",
+        "missing_debug_probes",
+        "top_fallback",
+        "violated",
+        "incomplete",
+        "omitted",
+        "wrong_part",
+        "wrong_top",
+        "wrong_clock",
+        *INTERNAL_CHECKS,
+        "setup",
+        "hold",
+        "pulse",
+        "truncated",
+        "mismatch",
+        "unrouted",
+    ),
+)
 def test_bitstream_step_requires_bus_skew_evidence(tmp_path: Path, case: str) -> None:
-    """The real build step must stop before write_bitstream on a bad skew report."""
+    """X3 requires complete coverage and the correct clock."""
+    output = _run_final_step(tmp_path, "x3", case)
+    passed = case in {"passing", "debug_probes", "top_fallback"}
+    assert f"RESULT failed={int(not passed)} image={int(passed)}" in output
+    assert "WARNING: VCU118" not in output
+    if case in ("wrong_part", "wrong_top"):
+        assert "expected xcux35" in output
+        return
+    if case in INTERNAL_CHECKS:
+        assert f"Internal timing coverage failed: 1. checking {case} (1)" in output
+    elif case == "mismatch":
+        assert "Expected 2 failing endpoints, got 1 paths" in output
+    elif case == "violated":
+        assert "bus skew failed" in output
+    elif case == "incomplete":
+        assert "Incomplete bus-skew report" in output
+    elif case == "debug_probes":
+        assert (tmp_path / "x3_frost.ltx").is_file()
+        assert (tmp_path / "image_status.txt").read_text().strip() == "probes"
+    elif case == "missing_debug_probes":
+        assert "Expected debug cores" in output
+    elif case == "setup":
+        assert "Wrote 1 failing setup paths" in output
+
+
+@pytest.mark.parametrize("divider", (1, 2, 3, 4))
+@pytest.mark.parametrize(
+    ("case", "tck_period", "error"),
+    (
+        ("passing", 50.0, ""),
+        ("wrong_tck", 100.0, "Invalid debug clock on tck0"),
+        ("wrong_tck", 49.0, "Invalid debug clock on tck0"),
+        ("wrong_tck", 51.0, "Invalid debug clock on tck0"),
+        ("other_tck", 50.0, "Invalid debug clock on tck1"),
+        ("missing_tck", 50.0, "Invalid debug clock on tck1"),
+        ("missing_dtm_clock", 50.0, "Invalid debug clock on tck0"),
+        ("wrong_receiver", 50.0, "Missing CPU clock on debug request receiver"),
+        ("wrong_divider", 50.0, "Expected a single x3 CPU clock"),
+    ),
+)
+def test_x3_final_clocks(
+    tmp_path: Path, divider: int, case: str, tck_period: float, error: str
+) -> None:
+    """Both scan pins must share the DTM's 50 ns clock at every CPU divider."""
+    output = _run_final_step(
+        tmp_path, "x3", case, divider=divider, tck_period=tck_period
+    )
+    if error:
+        assert f"RESULT failed=1 image=0 reason={error}" in output
+    else:
+        assert "RESULT failed=0 image=1" in output
+    assert "WARNING: VCU118" not in output
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "passing",
+        "vector",
+        "coverage_gaps",
+        "setup",
+        "hold",
+        "pulse",
+        "unrouted",
+        "violated",
+        "incomplete",
+    ],
+)
+def test_vcu118_final_coverage_warnings(tmp_path: Path, case: str) -> None:
+    """Missing constraints warn independently, while actual violations still stop."""
+    output = _run_final_step(tmp_path, "vcu118", case)
+    passed = case in {"passing", "vector", "coverage_gaps"}
+    assert f"RESULT failed={int(not passed)} image={int(passed)}" in output
+    if case == "coverage_gaps":
+        assert (
+            "WARNING: VCU118 require_internal_coverage failed: Internal timing coverage failed"
+            in output
+        )
+        assert (
+            "WARNING: VCU118 require_final_clocks failed: Expected a single vcu118 CPU clock"
+            in output
+        )
+        assert (
+            "WARNING: VCU118 require_skew_coverage failed: Missing bus-skew coverage"
+            in output
+        )
+    else:
+        assert "WARNING: VCU118" not in output
+    if case in {"setup", "hold", "pulse", "unrouted", "violated"}:
+        assert "Final setup, hold, pulse width, routing or bus skew failed" in output
+    elif case == "incomplete":
+        assert "Incomplete bus-skew report" in output
+
+
+def _run_final_step(
+    tmp_path: Path, board: str, case: str, *, divider: int = 1, tck_period: float = 50.0
+) -> str:
     report = BUS_SKEW_REPORT
     if case == "violated":
         report = report.replace("Slack (MET) : 2.300", "Slack (VIOLATED) : 0.000")
     elif case == "incomplete":
         report = report[: report.index("Id: 2")]
+    events = (0, 1, 2, 3, 4, 5, 8, 9, 10, 15)
+    if board == "x3":
+        crossings = [
+            f"/{fifo}/{pointer}"
+            for fifo in ("u_tx_fifo", "u_rx_fifo", "u_tx_csum_fifo")
+            for pointer in ("sync_rptr", "sync_wptr")
+        ] + [f"/g_events[{i}].u_count/sync_gray" for i in events]
+        # Model the checkpoint's rounded CPU period independently of the
+        # divider requested at export.
+        actual = divider
+        if case == "wrong_divider":
+            actual = 2 if divider == 1 else 1
+        period = ("3.103", "6.206", "9.308", "12.411")[actual - 1]
+    else:
+        crossings = [f"nic_mac/u_cdc/g_events[{i}].u_count/sync_gray" for i in events]
+        crossings += [
+            f"nic_1g_mac/u_cdc/g_events[{i}].u_count/sync_gray"
+            for i in (0, 1, 2, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20)
+        ]
+        period = "6.153" if case == "vector" else "5.000"
+    for i, dest in enumerate(crossings, 3):
+        if case in ("omitted", "coverage_gaps") and i == 4:
+            continue
+        report = report.replace(
+            "2. Bus Skew", f"{i} 10 source destination\n2. Bus Skew"
+        )
+        report += f"Id: {i}\nset_bus_skew -from src -to {dest}/stage_q_reg[0] 3.000\n"
+        report += BUS_SKEW_REPORT.splitlines()[-1] + "\n"
     fixture = tmp_path / "skew_fixture.rpt"
     fixture.write_text(report)
-    model = r"""
-cd $::env(WORK)
-proc exit {args} {}
-proc unknown {cmd args} {
-    switch -- $cmd {
-        open_checkpoint {return {}}
-        current_design {return design}
-        list_property - get_ports - get_debug_cores - get_timing_paths {return {}}
-        report_bus_skew {file copy -force $::env(SKEW) [lindex $args end]}
-        report_timing_summary {
-            set fh [open [lindex $args end] w]
-            puts $fh "WNS(ns) TNS(ns) TNS Failing Endpoints TNS Total Endpoints"
-            puts $fh "------- ------- --------------------- -------------------"
-            puts $fh "0.001 0.000 0 100"
-            close $fh
-        }
-        report_utilization - report_high_fanout_nets - report_drc - write_bitstream {
-            close [open [lindex $args end] w]
-        }
-        default {error "Unexpected command $cmd $args"}
-    }
-}
-set argv [list x3 bitstream Default input.dcp 0]
-set argc [llength $argv]
-set failed [catch {source $::env(BUILD)} result]
-puts "RESULT failed=$failed bitstream=[file exists x3_frost.bit] reason=$result"
-"""
+    model = (Path(__file__).with_name("fixtures") / "final_checkpoint.tcl").read_text()
     output = run_tcl(
         tmp_path,
         model,
         WORK=str(tmp_path),
+        CASE=case,
+        MODEL_BOARD=board,
+        MODEL_PART="xcux35-vsva1365-3-e" if board == "x3" else "xcvu9p-flga2104-2L-e",
+        MODEL_PERIOD="4.000" if case in ("wrong_clock", "coverage_gaps") else period,
+        MODEL_TCK_PERIOD=str(tck_period),
+        FROST_CPU_CLK_DIV=str(divider),
+        FROST_VECTOR=str(int(case == "vector")),
+        FROST_DEBUG_ILA=str(int(case in ("debug_probes", "missing_debug_probes"))),
         SKEW=str(fixture),
         BUILD=str(SCRIPT.with_name("build_step.tcl")),
     )
-    passed = case == "passing"
-    assert f"RESULT failed={int(not passed)} bitstream={int(passed)}" in output
-    assert (tmp_path / "final_bus_skew.rpt").read_text() == report
-    if case == "violated":
-        assert "Bus-skew constraints are not met" in output
-    elif case == "incomplete":
-        assert "Incomplete bus-skew report" in output
+    if case not in ("wrong_part", "wrong_top"):
+        assert (tmp_path / "final_bus_skew.rpt").read_text() == report
+    return output
 
 
 @pytest.mark.parametrize("rounded_zero", (False, True))

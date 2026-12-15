@@ -81,8 +81,8 @@ Short-input CI coverage
 The [performance benchmark](../vec_perf_bench/README.md) now gates 24 short
 rows at each VLEN: `strlen`, `strcpy`, search miss/first/last hit, and comparison
 equal/first/last mismatch at lengths 16, 32 and 64. Each must strictly beat
-scalar without an exception. The [baseline](../vec_perf_bench/baseline.json)
-adds their measured counts while retaining the original 53 historical rows.
+scalar without an exception. The [schema 3 baseline](../vec_perf_bench/baseline.json)
+records warmed measurements for the short-input rows and the original roster.
 The new runner and its names live after the string code, preserving original
 non-string addresses, sizes and function bodies.
 
@@ -95,11 +95,6 @@ zero-extended unsigned bytes before the full-register branch.
 The earlier [short-input counts](short_performance.json) remain an archive of
 the scratch comparison that identified the slowdown. Its `strchr_first_16`
 49/48 result predates the return-path correction and the new CI roster.
-The frozen admission counts are retained in the benchmark baseline.
-
-The current full-benchmark controls show vector/scalar cycles:
-
-| Kernel | VLEN 128 | VLEN 256 | VLEN 512 |
-|---|---:|---:|---:|
-| `strchr_first_16` | 39/47 | 44/47 | 44/47 |
-| `memcmp_first_256` | 44/48 | 44/48 | 44/48 |
+The full benchmark includes `strchr_first_16` and `memcmp_first_256` at
+each VLEN. Its gate compares the vector and scalar cycle counts from the
+current run.

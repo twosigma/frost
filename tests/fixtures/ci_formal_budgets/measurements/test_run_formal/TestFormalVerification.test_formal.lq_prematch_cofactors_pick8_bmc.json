@@ -2,6 +2,20 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_prematch_cofactors_pick8_bmc]": {
     "seconds": 117.22,
     "peak_bytes": 469508096,
-    "source": "local-eight-record-peak-refresh"
+    "source": "local-eight-record-peak-refresh",
+    "observations": [
+      {
+        "seconds": 48.1,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 51.13,
+        "source": "ci-48847619461"
+      },
+      {
+        "seconds": 103,
+        "source": "local-load-store-regression"
+      }
+    ]
   }
 }

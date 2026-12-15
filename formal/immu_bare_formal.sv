@@ -29,7 +29,8 @@ module immu_bare_formal #(
 );
   logic [riscv_pkg::PhysAddrBits-1:0] pa0, pa1;
   logic [riscv_pkg::PhysAddrBits-1:0] reference_pa1;
-  logic pa_valid, fault0, fault1, page0, page1, line_after_ok;
+  logic pa_valid, fault0, fault1, page0, page1, line_after_ok, split_tier;
+  logic fault0_early, split_tier_early;
   logic [riscv_pkg::XLEN-1:0] package_pc;
   riscv_pkg::fetch_verdict_t reference_verdict;
   logic [riscv_pkg::XLEN-1:0] next_page_pc;
@@ -52,11 +53,15 @@ module immu_bare_formal #(
       .i_pc(pc),
       .o_pa0(pa0),
       .o_pa1(pa1),
+      .o_split_hint(),
       .o_pa_valid(pa_valid),
       .o_fault0(fault0),
       .o_fault0_page(page0),
       .o_fault1(fault1),
       .o_fault1_page(page1),
+      .o_split_tier(split_tier),
+      .o_fault0_early(fault0_early),
+      .o_split_tier_early(split_tier_early),
       .o_line_after_ok(line_after_ok),
       .i_walk_req_ready(1'b0),
       .i_walk_resp_valid(1'b0),
@@ -67,6 +72,7 @@ module immu_bare_formal #(
     p_bare_pa0_matches_original : assert (pa0 == package_pc[riscv_pkg::PhysAddrBits-1:0]);
     p_bare_pa1_matches_original : assert (pa1 == reference_pa1);
     p_bare_fault0_matches_original : assert (fault0 == reference_verdict.bare_fault0);
+    p_bare_early_steering_exact : assert ({fault0_early, split_tier_early} == {fault0, split_tier});
     p_bare_fault1_matches_original : assert (fault1 == reference_verdict.bare_fault1);
     p_bare_fault1_matches_next_page_pma :
     assert (fault1 == (reference_verdict.straddle ? !riscv_pkg::pma_fetch_ok(
@@ -74,6 +80,13 @@ module immu_bare_formal #(
     ) : !riscv_pkg::pma_fetch_ok(
         package_pc
     )));
+    p_bare_split_exact :
+    assert (split_tier == (reference_verdict.straddle && !fault0 && !fault1 &&
+        (riscv_pkg::pma_cached_ok(
+        package_pc
+    ) != riscv_pkg::pma_cached_ok(
+        next_page_pc
+    ))));
     p_bare_flags_match_original : assert (pa_valid && !page0 && !page1 && line_after_ok);
   end
 endmodule

@@ -24,7 +24,7 @@ module soc_top #(
     parameter int unsigned NUM_HARTS = 1,
     parameter int unsigned AXI_ID_BITS = 6,
     parameter int unsigned AXI_USER_BITS = 1,
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
@@ -47,6 +47,7 @@ module soc_top #(
     parameter int unsigned DEBUG_JTAG_TAP = 1,
     parameter int unsigned POWER_ON_RESET_ENABLE = 1,
     parameter int unsigned CLK_FREQ_HZ = 322265625,
+    parameter bit MAC_CLOCKS_SHARED = 1'b1,
     parameter int unsigned RAW_LOOPBACK = 1,
     parameter int unsigned ENABLE_1G_ETH = 0,
     // External AXI4 DMA slave ports into dma_interconnect, each behind an
@@ -67,8 +68,10 @@ module soc_top #(
     input logic i_rst,
     input logic i_power_on_rst,
 
-    // Low-BRAM programming interface (div4 clock domain); writes go to both the
-    // instruction and data copies
+    // Low-BRAM programming interface (div4 clock domain). Whole-word writes
+    // update both copies in the code region. Drive all four byte enables or
+    // none. Any enable writes the whole instruction word. The data copy
+    // updates only the enabled bytes.
     input logic        i_instr_mem_en,
     input logic [ 3:0] i_instr_mem_we,
     input logic [31:0] i_instr_mem_addr,
@@ -76,6 +79,7 @@ module soc_top #(
 
     output logic       o_uart_wr_en,
     output logic [7:0] o_uart_wr_data,
+    output logic       o_uart_tx_clear,
     // TX status from frost.sv: room for a burst (the transmit FIFO is not
     // almost full), and transmitter empty (nothing queued or being sent).
     input  logic       i_uart_tx_ready,
@@ -83,8 +87,10 @@ module soc_top #(
 
     // UART RX interface - received data from UART
     input  logic [7:0] i_uart_rx_data,
+    input  logic       i_uart_rx_break,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
+    output logic       o_uart_rx_clear,
 
     // FIFO interfaces
     output logic        o_fifo0_wr_en,
@@ -301,6 +307,11 @@ module soc_top #(
     input logic [63:0] i_ext_axil_rdata = '0,
     input logic [1:0] i_ext_axil_rresp = '0,
     output logic o_cpu_rst,
+    // o_cpu_rst one core-clock edge ahead: it rises with o_cpu_rst (or one
+    // edge earlier on the common clock) and falls one edge earlier. cpu_top
+    // loads it into the reset copies placed beside their loads, so each copy
+    // follows o_cpu_rst on every edge.
+    output logic o_cpu_rst_next,
     output logic o_cpu_axi_rst,
     output riscv_pkg::interrupt_t o_cpu_interrupts,
     output logic [NUM_HARTS-1:0] o_cpu_msi_valid,
@@ -350,7 +361,7 @@ module soc_top #(
     input logic [2:0] i_axi_awprot,
     input logic [3:0] i_axi_awqos,
     input logic [3:0] i_axi_awregion,
-    input logic [AXI_USER_BITS-1:0] i_axi_awuser,
+    input logic [AXI_USER_BITS-1:0] i_axi_awuser,  // CPU USER is unused. The SoC tags AW below.
     input logic i_axi_wvalid,
     output logic o_axi_wready,
     input logic [L2_LINE_BYTES*8-1:0] i_axi_wdata,
@@ -398,29 +409,37 @@ module soc_top #(
   // Each domain's reset is built here from the requests that cover it.
   wire  fabric_reset_request = (USE_BEHAVIORAL_DDR != 0) ? i_rst : i_ddr_axi_rst;
   if (ASYNC_CPU_CLOCK) begin : gen_clock_resets
-    logic core_reset_cpu;
     cdc_reset_pair fabric_reset (
-        .i_arst (fabric_reset_request),
+        .i_arst(fabric_reset_request),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(soc_axi_rst),
-        .o_b_rst(o_cpu_axi_rst)
+        .o_b_rst(o_cpu_axi_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
+    // Include the fabric's paired CPU reset in the request so it holds
+    // CPU owners throughout transport reset, even if the clocks stop.
+    // One core-clock chain now drives both the DMA bridge reset and the
+    // preceding tap that asynchronously sets the distributed CPU leaves.
     cdc_reset_pair core_reset (
-        .i_arst (i_rst || dbg_ndmreset || sysreset_q || fabric_reset_request),
+        .i_arst(i_rst || dbg_ndmreset || sysreset_q || o_cpu_axi_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(reset_request_soc),
-        .o_b_rst(core_reset_cpu)
+        .o_b_rst(o_cpu_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next(o_cpu_rst_next)
     );
     cdc_reset_pair debug_reset (
-        .i_arst (i_rst),
+        .i_arst(i_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(debug_soc_rst),
-        .o_b_rst(debug_cpu_rst)
+        .o_b_rst(debug_cpu_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
-    assign o_cpu_rst = core_reset_cpu || o_cpu_axi_rst;
   end else begin : gen_common_clock_resets
     assign soc_axi_rst = fabric_reset_request;
     assign o_cpu_axi_rst = soc_axi_rst;
@@ -442,11 +461,8 @@ module soc_top #(
   // Each instruction word holds four bytes.
   localparam int unsigned MemWordAddrWidth = MemByteAddrWidth - 2;
   // The instruction copy holds only the low BRAM's code region, the part
-  // instruction fetch can reach (riscv_pkg::pma_fetch_ok): 128 KiB, or all of
-  // a smaller low BRAM.
-  localparam int unsigned ImemByteAddrWidth =
-      (MemByteAddrWidth < riscv_pkg::LowBramCodeAddrBits) ?
-      MemByteAddrWidth : riscv_pkg::LowBramCodeAddrBits;
+  // instruction fetch can reach (riscv_pkg::pma_fetch_ok).
+  localparam int unsigned ImemByteAddrWidth = riscv_pkg::LowBramCodeAddrBits;
   localparam int unsigned ImemWordAddrWidth = ImemByteAddrWidth - 2;
   // Data-memory rows are MemDataBits dwords (hw/rtl/README.md, "Data-tier bus contract").
   localparam int unsigned MemDwordAddrWidth = MemByteAddrWidth - 3;
@@ -498,17 +514,17 @@ module soc_top #(
   localparam int unsigned ClintMtimeHi = 32'h4001_BFFC;  // mtime[63:32]
 
   // DMA test engine @ 0x4002_0000, a 256-byte window of
-  // 32-bit registers (dma_test_engine.sv). It reaches the cache hierarchy's
-  // coherent DMA port through the line-port arbiter it shares with the NIC;
-  // its completion interrupt is APLIC source 3.
+  // 32-bit registers (dma_test_engine.sv). The engine and NICs reach the cache
+  // hierarchy's coherent DMA port through the AXI multiplexer, an optional
+  // clock crossing and the coherent bridge. The engine's completion
+  // interrupt is APLIC source 3.
   localparam int unsigned DmaEngineBase = 32'h4002_0000;
   // Both NICs build their RX ingress FIFO 8192 words deep (68 bits, about 16 BRAM36 each); the
   // RX_FIFO_LIMIT register picks the occupancy it reports full at.
   localparam int unsigned NicRxFifoDepth = 8192;
   // NIC @ 0x4003_0000, a 4 KiB window of 32-bit registers
   // (hw/rtl/peripherals/nic/nic_pkg.sv). It shares the coherent DMA port with
-  // the test engine through a line-port arbiter; its interrupt is APLIC
-  // source 4.
+  // the test engine. Its interrupt is APLIC source 4.
   localparam int unsigned NicBase = 32'h4003_0000;
   // Secondary 1G SGMII NIC @ 0x4002_2000 (when ENABLE_1G_ETH != 0), a 4 KiB
   // window of 32-bit registers sharing the coherent DMA port; its interrupt
@@ -560,6 +576,8 @@ module soc_top #(
   // unmapped page on both sides (the store-issue page split in
   // tomasulo_wrapper).
   initial begin
+    if (64'(MEM_SIZE_BYTES) < riscv_pkg::PmaUncachedBytes)
+      $fatal(1, "soc_top: MEM_SIZE_BYTES must cover the entire low data PMA window");
     if ((MmioAddr != {riscv_pkg::MmioFirstPage, 12'h000}) ||
         ((MmioAddr + MmioSizeBytes) != {riscv_pkg::MmioLastPage + 20'd1, 12'h000}) ||
         ({AplicWindowSel, 22'h00_0000} != {riscv_pkg::AplicFirstPage, 12'h000}) ||
@@ -583,7 +601,7 @@ module soc_top #(
         (riscv_pkg::ImsicLastPage == 20'h7_FFFF) ||
         (riscv_pkg::AplicLastPage + 20'd1 >= riscv_pkg::ImsicFirstPage) ||
         (riscv_pkg::MmioLastPage + 20'd1 >= riscv_pkg::ImsicFirstPage))
-      $fatal(1, "soc_top: IMSIC pages break the device-window layout");
+      $fatal(1, "soc_top: invalid IMSIC window layout or NUM_HARTS outside 1 through 256");
     if (EXT_DMA_PORTS > 0 && ENABLE_CACHED_TIER == 0)
       $fatal(1, "soc_top: EXT_DMA_PORTS requires ENABLE_CACHED_TIER != 0");
     if (EXT_DMA_PORTS > 0 && EXT_DMA_ID_BITS == 0)
@@ -624,18 +642,35 @@ module soc_top #(
   logic        msip;  // Machine software interrupt pending
 
   // ns16550a UART face register file (8-bit). DLAB = ns_lcr[7].
-  logic [7:0] ns_dll, ns_dlm, ns_ier, ns_fcr, ns_lcr, ns_mcr, ns_scr;
+  logic [7:0] ns_dll, ns_dlm, ns_ier, ns_lcr, ns_mcr, ns_scr;
+  logic ns_fifo_enabled, ns_fifo_mode_change, ns_fcr_write;
+  logic ns_break, ns_break_ack;
+  logic [7:0] ns_lsr;
+  // A break sets BI and FE for its own byte. Reading LSR acknowledges
+  // both flags without consuming the byte or the data-ready interrupt.
+  assign ns_break = i_uart_rx_valid && i_uart_rx_break && !ns_break_ack;
+  assign ns_lsr   = {1'b0, i_uart_tx_empty, i_uart_tx_ready, {2{ns_break}}, 2'b00, i_uart_rx_valid};
+  always_ff @(posedge i_clk) begin
+    if (rst_core) ns_break_ack <= 1'b0;
+    else if (o_uart_rx_ready || o_uart_rx_clear) ns_break_ack <= 1'b0;
+    else if (mmio_read_pulse && mmio_load_addr == Ns16550Lsr && ns_break) ns_break_ack <= 1'b1;
+  end
+
+  logic       ns_line_irq_pending;
   logic       ns_rx_irq_pending;
   logic       ns_tx_irq_pending;
   logic       ns_irq_pending;
   logic [7:0] ns_iir;
+  assign ns_line_irq_pending = ns_ier[2] && ns_break;
   assign ns_rx_irq_pending = ns_ier[0] && i_uart_rx_valid;
   assign ns_tx_irq_pending = ns_ier[1] && i_uart_tx_ready;
-  assign ns_irq_pending = ns_rx_irq_pending || ns_tx_irq_pending;
+  assign ns_irq_pending = ns_line_irq_pending || ns_rx_irq_pending || ns_tx_irq_pending;
   always_comb begin
-    if (ns_rx_irq_pending) ns_iir = 8'hC4;  // FIFO enabled, received data available.
-    else if (ns_tx_irq_pending) ns_iir = 8'hC2;  // FIFO enabled, THR empty.
-    else ns_iir = 8'hC1;  // FIFO enabled, no interrupt pending.
+    ns_iir[7:4] = {{2{ns_fifo_enabled}}, 2'b00};
+    if (ns_line_irq_pending) ns_iir[3:0] = 4'h6;  // Receiver line status.
+    else if (ns_rx_irq_pending) ns_iir[3:0] = 4'h4;  // Received data available.
+    else if (ns_tx_irq_pending) ns_iir[3:0] = 4'h2;  // THR empty.
+    else ns_iir[3:0] = 4'h1;  // No interrupt pending.
   end
 
   logic [NUM_HARTS-1:0] aplic_meip, aplic_seip;
@@ -710,7 +745,7 @@ module soc_top #(
   logic [31:0] boot_spi_ctrl_word, boot_sys_status_word;
   logic [31:0] boot_spi_rx_byte_word, boot_spi_rx_word_le;
   logic [31:0] boot_sram_addr_word, boot_sram_data_word;
-  // Memory error unit register bus (same shape) and interrupt. The DDR
+  // Memory error register bus and interrupt. The DDR
   // bridge's error pulses come from the cached tier below, or stay low
   // without it.
   logic memerr_wr_en, memerr_wr_hi, memerr_irq;
@@ -719,7 +754,9 @@ module soc_top #(
   logic [1:0] ddr_rd_err_resp, ddr_wr_err_resp;
   logic [DdrAxiIdBits-1:0] ddr_rd_err_id, ddr_wr_err_id;
   assign memerr_wr_hi = |data_memory_byte_write_enable_registered[7:4];
-  assign memerr_wr_en = |data_memory_byte_write_enable_registered && memerr_sel_q;
+  // STATUS and IRQ_EN only implement fields in the selected word's low byte.
+  assign memerr_wr_en = memerr_sel_q && data_memory_byte_write_enable_registered[
+      memerr_wr_hi ? 4 : 0];
   memory_error_unit #(
       .ID_BITS(DdrAxiIdBits)
   ) memory_errors (
@@ -761,7 +798,7 @@ module soc_top #(
   logic msi_ready;
   logic local_valid, local_ready, local_write, local_error;
   logic [AXI_USER_BITS-1:0] local_req_user;
-  logic local_debug_q, local_mirror_aborted_q;
+  logic local_debug_q, local_mirror_q, local_mirror_aborted_q;
   logic [riscv_pkg::PhysAddrBits-1:0] local_addr;
   logic [2:0] local_state_q;
   // Svpbmt: an access to the uncached alias of DDR (riscv_pkg "Svpbmt"). It
@@ -887,14 +924,9 @@ module soc_top #(
   end
   assign interrupts.mtip = mtip_registered;
 
-  // mtimecmp MMIO write pulse: a kernel/handler timer re-arm. Used by the hang
-  // triage as a "timer tick serviced" event tap.
-  logic mtimecmp_write_pulse;
-  assign mtimecmp_write_pulse = |data_memory_byte_write_enable_registered &&
-      ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(MtimecmpLowMmioAddr)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(MtimecmpHighMmioAddr)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMtimecmpLo)) ||
-       (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMtimecmpHi)));
+  // Hang triage observes every timer compare write, including narrow re-arms.
+  logic write_hits_mtimecmp, mtimecmp_write_pulse;
+  assign mtimecmp_write_pulse = write_hits_mtimecmp && (|data_memory_byte_write_enable_registered);
   logic [ 5:0] cpu_debug_irq_status;
   logic [31:0] cpu_debug_commit_pc;
   logic [31:0] cpu_debug_commit_2_pc;
@@ -906,14 +938,16 @@ module soc_top #(
   logic [63:0] dbg_data, dbg_data_wdata;
   logic dbg_bram_store;
   logic [31:0] dbg_bram_store_addr;
-  logic [7:0] dbg_bram_store_strb;
   // A fabric reset discards transport ownership, so reset CPU owners too.
   if (ASYNC_CPU_CLOCK) begin : gen_soc_cpu_reset_async
     assign soc_cpu_rst = rst_core || soc_axi_rst;
   end else begin : gen_soc_cpu_reset_common
     // Assert with the DMA bridge and keep the ingress in reset for the
     // following edge, even when the core request lasts only one cycle.
-    always_ff @(posedge i_clk) soc_cpu_rst <= rst_core_next || rst_core;
+    // o_cpu_rst_next is this register's input; cpu_top's reset copies load it
+    // too, so the hart and the ingress enter reset with the DMA bridge.
+    assign o_cpu_rst_next = rst_core_next || rst_core;
+    always_ff @(posedge i_clk) soc_cpu_rst <= o_cpu_rst_next;
   end
   if (ASYNC_CPU_CLOCK) begin : gen_cpu_controls
     cdc_sync #(
@@ -1017,14 +1051,16 @@ module soc_top #(
         .o_sync (power_on_rst_core)
     );
     cdc_reset_sync u_power_on_div4 (
-        .i_clk (i_clk_div4),
+        .i_clk(i_clk_div4),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_div4)
+        .o_rst(power_on_rst_div4),
+        .o_rst_next()
     );
     cdc_reset_sync u_power_on_tck (
-        .i_clk (dtm_tck),
+        .i_clk(dtm_tck),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_tck)
+        .o_rst(power_on_rst_tck),
+        .o_rst_next()
     );
   end else begin : gen_no_power_on_reset
     assign power_on_rst_core = 1'b0;
@@ -1065,7 +1101,7 @@ module soc_top #(
     assign o_jtag_tdo = 1'b0;
   end
 
-  logic dmi_req_valid, dmi_resp_valid;
+  logic dmi_req_valid, dmi_resp_valid, dmi_cancel;
   logic [1:0] dmi_req_op, dmi_resp_op;
   logic [6:0] dmi_req_addr;
   logic [31:0] dmi_req_data, dmi_resp_data;
@@ -1084,6 +1120,7 @@ module soc_top #(
       .o_tdo_dmi(dtm_tdo_dmi),
       .i_clk(core_clk),
       .o_dmi_req_valid(dmi_req_valid),
+      .o_dmi_cancel(dmi_cancel),
       .o_dmi_req_op(dmi_req_op),
       .o_dmi_req_addr(dmi_req_addr),
       .o_dmi_req_data(dmi_req_data),
@@ -1092,10 +1129,9 @@ module soc_top #(
       .i_dmi_resp_op(dmi_resp_op)
   );
 
-  // Slice writer requests: the Debug-Mode store mirror has priority over the
-  // debug module's own word writes. The mirror cannot wait (a refused push is
-  // a sticky command error); the module's writes can. A dword store mirrors
-  // both words: word 0 this cycle, word 1 from a one-deep hold on the next.
+  // A Debug-Mode BRAM store waits for the writer before updating port B.
+  // Its mirror has priority over debug module writes on that edge. A dword
+  // store pushes word 0 first and holds word 1 until the writer accepts it.
   logic slice_req_valid, slice_req_mirror, slice_req_ready, slice_all_done;
   logic [MemByteAddrWidth-1:2] slice_req_word_addr;
   logic [31:0] slice_req_data;
@@ -1107,18 +1143,18 @@ module soc_top #(
   logic mirror_now_valid, mirror_lo, mirror_hi, mirror_overflow;
   logic [MemByteAddrWidth-1:2] mirror_now_addr;
   wire use_incoming_payload = local_state_q == 0;
-  wire store_debug_mode = ASYNC_CPU_CLOCK ?
-      (use_incoming_payload ? local_req_user[0] : local_debug_q) : dbg_debug_mode;
-  // dbg_bram_store is the OR of dbg_bram_store_strb (cpu_ooo), so either
-  // half's strobes imply it.
-  assign mirror_lo = store_debug_mode && (|dbg_bram_store_strb[3:0]);
-  assign mirror_hi = store_debug_mode && (|dbg_bram_store_strb[7:4]);
+  // Only staged stores can carry the tag. Keep the incoming AXI payload
+  // and fast-path arbitration out of the mirror request.
+  logic staged_bram_store;
+  logic [7:0] local_wstrb;
+  logic [63:0] local_wdata;
+  wire mirror_store = staged_bram_store && local_debug_q;
+  assign mirror_lo = mirror_store && (|local_wstrb[3:0]);
+  assign mirror_hi = mirror_store && (|local_wstrb[7:4]);
   // Mirror the held word 1 first, else the new store's word 0 or lone word 1.
-  // mirror_lo || mirror_hi equals store_debug_mode && dbg_bram_store.
-  assign mirror_now_valid = mirror_hold_valid_q || (store_debug_mode && dbg_bram_store);
+  assign mirror_now_valid = mirror_hold_valid_q || mirror_lo || mirror_hi;
   assign mirror_now_addr = mirror_hold_valid_q ? mirror_hold_addr_q :
-      mirror_lo ? {dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b0} :
-                  {dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b1};
+      {local_addr[MemByteAddrWidth-1:3], !mirror_lo};
   // Overflow: the writer refused this cycle's push, or a new store arrived
   // while the hold was still occupied (a dword store needs both the slot and
   // the hold).
@@ -1140,7 +1176,7 @@ module soc_top #(
         .i_rst  (debug_soc_rst),
         .i_push (mirror_lo && mirror_hi && slice_req_ready),
         .i_pop  (slice_req_ready),
-        .i_addr ({dbg_bram_store_addr[MemByteAddrWidth-1:3], 1'b1}),
+        .i_addr ({local_addr[MemByteAddrWidth-1:3], 1'b1}),
         .o_valid(mirror_hold_valid_q),
         .o_addr (mirror_hold_addr_q)
     );
@@ -1149,6 +1185,12 @@ module soc_top #(
   logic dm_soc_valid;
   logic [MemByteAddrWidth-1:2] dm_soc_addr;
   logic [31:0] dm_soc_data;
+  // Snoop only actual Debug-Mode BRAM writes. Send the whole beat so
+  // strobes can update either or both program-buffer words in the DM.
+  logic dm_store_idle, dm_store_valid;
+  logic [31:3] dm_store_addr;
+  logic [63:0] dm_store_data;
+  logic [ 7:0] dm_store_strb;
   if (ASYNC_CPU_CLOCK) begin : gen_debug_slice_cdc
     logic waiting_q, request_valid;
     logic [MemByteAddrWidth+29:0] request_data;
@@ -1174,7 +1216,34 @@ module soc_top #(
     end
     assign dm_soc_valid = request_valid && !waiting_q;
     assign {dm_soc_addr, dm_soc_data} = request_data;
+    // The local bus waits for this acknowledgement alongside the
+    // instruction mirror. Only one debug store can be in flight.
+    cdc_mailbox #(
+        .WIDTH(29 + 64 + 8)
+    ) stores (
+        .i_src_clk  (i_clk),
+        .i_src_rst  (debug_soc_rst),
+        .i_src_data ({local_addr[31:3], local_wdata, local_wstrb}),
+        .i_src_valid(mirror_lo || mirror_hi),
+        .o_src_ready(),
+        .o_src_idle (dm_store_idle),
+        .i_dst_clk  (core_clk),
+        .i_dst_rst  (debug_cpu_rst),
+        .o_dst_data ({dm_store_addr, dm_store_data, dm_store_strb}),
+        .o_dst_valid(dm_store_valid),
+        .i_dst_ready(1'b1)
+    );
   end else begin : gen_debug_slice_direct
+    // Break the path from local arbitration to the program-buffer flops.
+    // The store reaches the DM before its response can drain at the hart.
+    assign dm_store_idle = 1'b1;
+    always_ff @(posedge i_clk) begin
+      if (debug_soc_rst) dm_store_valid <= 1'b0;
+      else dm_store_valid <= mirror_lo || mirror_hi;
+      dm_store_addr <= local_addr[31:3];
+      dm_store_data <= local_wdata;
+      dm_store_strb <= local_wstrb;
+    end
     assign dm_request_ready = slice_req_ready && !mirror_now_valid;
     assign dm_all_done = slice_all_done;
     assign dm_soc_valid = dm_slice_req_valid;
@@ -1187,16 +1256,15 @@ module soc_top #(
   wire boot_sram_slice_valid = (ENABLE_1G_ETH != 0) &&
       boot_sram_wr_req_q && !mirror_now_valid && !dm_soc_valid;
   assign slice_req_valid = mirror_now_valid || dm_soc_valid || boot_sram_slice_valid;
-  // In the asynchronous configuration each Debug-Mode store response waits
-  // for its mirror. The synchronous configuration waits at fence completion.
-  // Program-buffer writes also complete before the debug module issues GO.
-  // Registered for timing. A store requests its mirror on its write edge,
-  // before its response, and a fence starts only after the responses of
-  // older stores, so the registered value already includes their mirrors.
-  logic imem_sync_done_q;
-  always_ff @(posedge core_clk)
-    imem_sync_done_q <= ASYNC_CPU_CLOCK ? dm_all_done : slice_all_done && !slice_req_valid;
-  assign o_imem_sync_done = imem_sync_done_q;
+  // Keep the writer's counter comparison off the local access path.
+  // Include this edge's request (also the held upper word) so idle drops
+  // on the store edge, before the response state can sample it.
+  logic slice_idle_q, dm_idle_q;
+  always_ff @(posedge i_clk) slice_idle_q <= slice_all_done && !slice_req_valid;
+  always_ff @(posedge core_clk) dm_idle_q <= dm_all_done;
+  // Both clock configurations drain mirrors through the store response.
+  // The asynchronous fence sees debug module completion via its mailbox.
+  assign o_imem_sync_done = ASYNC_CPU_CLOCK ? dm_idle_q : slice_idle_q;
   assign slice_req_mirror = mirror_now_valid;
   assign slice_req_word_addr = mirror_now_valid ? mirror_now_addr :
       (ENABLE_1G_ETH == 0 || dm_soc_valid) ? dm_soc_addr : boot_sram_word_addr_q;
@@ -1209,6 +1277,7 @@ module soc_top #(
       .i_clk(core_clk),
       .i_rst(debug_cpu_rst),
       .i_dmi_req_valid(dmi_req_valid),
+      .i_dmi_cancel(dmi_cancel),
       .i_dmi_req_op(dmi_req_op),
       .i_dmi_req_addr(dmi_req_addr),
       .i_dmi_req_data(dmi_req_data),
@@ -1229,6 +1298,10 @@ module soc_top #(
       .i_core_in_reset(ASYNC_CPU_CLOCK ? o_cpu_rst : rst_core),
       .i_hart_fatal_stop(i_dbg_fatal_stop),
       .o_ndmreset(dbg_ndmreset),
+      .i_store_valid(dm_store_valid),
+      .i_store_addr(dm_store_addr),
+      .i_store_data(dm_store_data),
+      .i_store_strb(dm_store_strb),
       .o_slice_req_valid(dm_slice_req_valid),
       .o_slice_word_addr(dm_slice_word_addr),
       .o_slice_data(dm_slice_data),
@@ -1262,6 +1335,9 @@ module soc_top #(
       .i_clk_div4(i_clk_div4),
       .i_rst_div4(rst_div4),
       .i_port_busy(i_instr_mem_en),
+      .i_loader_word_addr(i_instr_mem_addr[MemByteAddrWidth-1:2]),
+      .i_loader_we(i_instr_mem_we),
+      .i_loader_data(i_instr_mem_wrdata),
       .o_port_a_byte_addr(slice_port_a_addr),
       .o_port_a_data(slice_port_a_data),
       .o_imem_we(slice_imem_we),
@@ -1364,24 +1440,26 @@ module soc_top #(
 
 
   logic local_req_write, local_req_error;
-  // debug_soc_rst drops the mirror's slice writes, so a store stops waiting for them.
-  wire debug_store_room = !ASYNC_CPU_CLOCK || !store_debug_mode || debug_soc_rst ||
-      (slice_req_ready && !mirror_hold_valid_q);
-  wire debug_store_done = !ASYNC_CPU_CLOCK || !local_debug_q || !local_write ||
-      debug_soc_rst || local_mirror_aborted_q || (slice_all_done && !mirror_hold_valid_q);
+  // Port A samples the entire dword during MirrorRead. Even a port-B write
+  // to the other half would make that read undefined. Start with an idle
+  // writer and retain the local port through completion of both words.
+  wire debug_store_done = !local_mirror_q || local_mirror_aborted_q ||
+      (slice_idle_q && dm_store_idle);
+  wire debug_store_room = !local_mirror_q || local_mirror_aborted_q ||
+      (slice_idle_q && slice_req_ready && dm_store_idle);
   logic [riscv_pkg::PhysAddrBits-1:0] local_req_addr;
   logic [2:0] local_req_size, local_req_prot;
   logic [63:0] local_req_wdata;
   logic [ 7:0] local_req_wstrb;
   logic [ 2:0] local_prot;
-  logic [63:0] local_wdata;
-  logic [ 7:0] local_wstrb;
   logic local_resp_valid, local_resp_ready;
   logic [L2_LINE_BYTES*8-1:0] local_resp_data;
   logic [1:0] local_resp_status;
   logic fast_bram_q;
-  wire fast_bram_request = !local_req_error && !local_req_prot[2] &&
-      local_req_size <= 3 && 64'(local_req_addr) < 64'(MEM_SIZE_BYTES);
+  logic narrow_bram_request;
+  // The slave supplies zero USER on reads. Stage tagged stores so writer
+  // backpressure stays off the AXI ready path.
+  wire fast_bram_request = narrow_bram_request && !local_req_user[0];
   wire fast_bram_fire = local_valid && local_ready && fast_bram_request;
   logic [1:0] local_dword_q;
   wire local_line = local_size == 5 && local_instruction && !local_error;
@@ -1399,10 +1477,9 @@ module soc_top #(
       };
   end
   // The local bus's memories and devices are not reset by soc_axi_rst.
-  assign local_ready = local_state_q == 0 && !soc_axi_rst && debug_store_room;
-  // MMIO captures the chosen request before decoding or executing it. Narrow
-  // BRAM requests can access the synchronous RAM on acceptance; their response
-  // still waits for that read/write edge. Both paths retain the payload.
+  assign local_ready = local_state_q == 0 && !soc_axi_rst;
+  // MMIO and Debug-Mode BRAM stores execute from the captured request.
+  // Other narrow BRAM accesses still reach the RAM on acceptance.
   assign local_fire = local_state_q == 4 && !soc_axi_rst && debug_store_room &&
       (!ASYNC_CPU_CLOCK || !local_imsic_pending || soc_cpu_rst || msi_ready);
   assign local_bram = 64'(local_addr) < 64'(MEM_SIZE_BYTES);
@@ -1410,7 +1487,7 @@ module soc_top #(
   assign local_device = riscv_pkg::pma_device_ok(riscv_pkg::XLEN'(local_addr)) && !local_pbmt_alias;
   assign local_alias = (ENABLE_CACHED_TIER != 0) && local_pbmt_alias;
   assign local_instruction = local_prot[2];
-  assign local_ok = !local_error &&
+  assign local_ok = !local_error && !(local_mirror_q && local_mirror_aborted_q) &&
       (local_instruction ? !local_write && 64'(local_addr) < (64'd1 << ImemByteAddrWidth) :
        local_bram || local_device || local_alias);
   wire [riscv_pkg::PhysAddrBits-1:0] local_lane_addr = local_line ?
@@ -1419,8 +1496,8 @@ module soc_top #(
   // only in state 4, so the state alone selects the payload; the enables
   // still decide whether anything is read or written.
   assign data_memory_address = use_incoming_payload ? local_req_addr : local_lane_addr;
-  // Register files take replicated word writes; AXI permits the
-  // unused lanes to be arbitrary, so reconstruct that view at this boundary.
+  // Mirror the addressed word for the local register ports. The strobes
+  // still identify the valid bytes of that word.
   assign data_memory_write_data = use_incoming_payload ? local_req_wdata[63:0] :
       (local_device && local_size <= 2) ?
       {2{local_addr[2] ? local_wdata[63:32] : local_wdata[31:0]}} : local_wdata;
@@ -1428,7 +1505,7 @@ module soc_top #(
   assign data_memory_byte_write_enable = fast_bram_fire && local_req_write ?
       local_req_wstrb[7:0] : local_register_store ? local_wstrb : '0;
   wire fast_bram_store = fast_bram_fire && local_req_write;
-  wire staged_bram_store = local_fire && local_write && local_ok && local_bram;
+  assign staged_bram_store = local_fire && local_write && local_ok && local_bram;
   assign data_memory_bram_byte_write_enable =
       ({8{fast_bram_store}} & local_req_wstrb) | ({8{staged_bram_store}} & local_wstrb);
   assign data_memory_read_enable = local_fire && !local_write && local_ok && !local_instruction &&
@@ -1449,12 +1526,10 @@ module soc_top #(
   assign mmio_load_addr = local_addr[31:0];
   assign mmio_load_valid = local_state_q != 0;
   assign mmio_read_pulse = local_fire && !local_write && local_device && local_ok && !local_axil;
-  // Reduce each strobe candidate before selecting its launch, keeping the
-  // late AXI arbitration off a byte-mux/reduction chain into the CDC FIFO.
+  // Observe both BRAM paths independently of the mirror request.
   assign dbg_bram_store = (fast_bram_store && (|local_req_wstrb)) ||
       (staged_bram_store && (|local_wstrb));
   assign dbg_bram_store_addr = use_incoming_payload ? local_req_addr[31:0] : local_addr[31:0];
-  assign dbg_bram_store_strb = data_memory_bram_byte_write_enable;
 
 `ifndef SYNTHESIS
 `ifdef FORMAL
@@ -1467,10 +1542,15 @@ module soc_top #(
 `endif
   always @(posedge i_clk) begin
     if (bram_check_armed && !soc_axi_rst) begin
+      if (local_valid)
+        p_fast_bram_decode :
+        assert (narrow_bram_request == (!local_req_error && !local_req_prot[2] &&
+            local_req_size <= 3 && 64'(local_req_addr) < 64'(MEM_SIZE_BYTES)));
       assert (data_memory_bram_byte_write_enable ==
           ((fast_bram_fire || local_bram) ? data_memory_byte_write_enable : 8'b0));
       assert (dbg_bram_store == (|data_memory_bram_byte_write_enable));
       if (dbg_bram_store) assert (dbg_bram_store_addr == data_memory_address[31:0]);
+      if (mirror_store) assert (slice_all_done && !mirror_hold_valid_q && slice_req_ready);
       if (local_fire && local_instruction)
         assert (fetch_pa_word0 == {data_memory_address[31:3], 3'b000} &&
                 fetch_pa_word1 == {data_memory_address[31:3], 3'b100});
@@ -1489,7 +1569,8 @@ module soc_top #(
     end else begin
       mmio_fifo0_read_pulse <= mmio_read_pulse && mmio_load_addr == Fifo0MmioAddr;
       mmio_fifo1_read_pulse <= mmio_read_pulse && mmio_load_addr == Fifo1MmioAddr;
-      mmio_uart_rx_ready_pulse <= mmio_read_pulse && mmio_load_addr == UartRxDataMmioAddr;
+      mmio_uart_rx_ready_pulse <= mmio_read_pulse && mmio_load_addr == UartRxDataMmioAddr &&
+          i_uart_rx_valid;
       if (local_valid && local_ready) begin
         local_state_q <= fast_bram_request ? 1 : 4;
         fast_bram_q   <= fast_bram_request;
@@ -1502,7 +1583,8 @@ module soc_top #(
         local_resp_data <= 0;
         local_write <= local_req_write;
         local_debug_q <= local_req_user[0];
-        local_mirror_aborted_q <= ASYNC_CPU_CLOCK && debug_soc_rst;
+        local_mirror_q <= narrow_bram_request && local_req_user[0];
+        local_mirror_aborted_q <= debug_soc_rst;
         local_error <= local_req_error;
         local_addr <= local_req_addr;
         local_size <= local_req_size;
@@ -1545,10 +1627,13 @@ module soc_top #(
       end
       // External reset cancels the slice writer. A discarded mirror is an
       // error, even when the data copy has already accepted the store.
-      if (ASYNC_CPU_CLOCK && local_debug_q && local_write &&
-          (local_state_q == 1 || local_state_q == 2 || local_state_q == 4)) begin
+      if (local_debug_q && (local_state_q == 1 || local_state_q == 2 || local_state_q == 4)) begin
         if (debug_soc_rst) local_mirror_aborted_q <= 1'b1;
-        if (debug_soc_rst || local_mirror_aborted_q) local_resp_status <= 2'b10;
+        // On the decode edge, local_ok describes this request before its status is latched.
+        if ((debug_soc_rst || local_mirror_aborted_q) &&
+            (local_state_q == 4 ? (local_ok || local_mirror_q) : local_resp_status != 2'b11)) begin
+          local_resp_status <= 2'b10;
+        end
       end
     end
   end
@@ -1615,14 +1700,20 @@ AxilPorts
     // DMA: the NIC (port 0) and the DMA test engine (port 1) are AXI4 masters
     // on dma_interconnect, whose one master enters the hierarchy's coherent
     // DMA port through dma_bridge (hw/rtl/lib/axi/README.md). The bus is 256
-    // bits, one beat per line. The bridge's three-bit line ids are
-    // zero-extended at the ingress. The bridge uses the CPU clock
-    // when ASYNC_CPU_CLOCK is set. Paired resets cover both DMA domains.
+    // bits, one beat per line. The bridge uses four-bit line IDs, 0-7 for
+    // writes and 8-15 for reads. Request IDs are zero-extended to the ingress
+    // port width. The bridge uses the CPU clock when ASYNC_CPU_CLOCK is set.
+    // Paired resets cover both DMA domains.
     // The common-clock profile resets all four blocks with rst_core.
     // AliasPort carries the hart's Svpbmt NC and IO accesses to DDR; any
     // external DMA ports follow it, each behind an axi_register_slice.
     localparam int unsigned BaseDmaPorts = (ENABLE_1G_ETH != 0) ? 4 : 3;
     localparam int unsigned AliasPort = BaseDmaPorts - 1;
+`ifndef SYNTHESIS
+    // Match dma_interconnect.W_DEPTH for AW checks. Allow one AW skid at
+    // each input and two more slots at each external register slice.
+    localparam int unsigned DmaWriteDepth = 4;
+`endif
     localparam int unsigned DmaPorts = BaseDmaPorts + EXT_DMA_PORTS;
     localparam int unsigned DmaAxiAddrBits = 64;
     localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
@@ -1794,8 +1885,9 @@ AxilPorts
 
     if (EXTERNAL_MAC == 0) begin : gen_nic_mac_10g
       nic_mac_10g #(
-          .RX_FIFO_DEPTH(NicRxFifoDepth),
-          .RAW_LOOPBACK (RAW_LOOPBACK)
+          .RX_FIFO_DEPTH    (NicRxFifoDepth),
+          .MAC_CLOCKS_SHARED(MAC_CLOCKS_SHARED),
+          .RAW_LOOPBACK     (RAW_LOOPBACK)
       ) nic_mac (
           .i_clk(i_clk),
           .i_rst(nic_mac_rst),
@@ -1984,9 +2076,7 @@ AxilPorts
       logic [NicMacTotalsBits-1:0] nic_1g_mac_totals;
       logic [7:0] nic_1g_gmii_txd;
       logic nic_1g_gmii_tx_en, nic_1g_gmii_tx_er, nic_1g_gmii_tx_clk_en;
-      /* verilator lint_off UNUSEDSIGNAL */
       wire nic_1g_rx_raw_unused = |i_nic_1g_rx_raw_data[63:26];
-      /* verilator lint_on UNUSEDSIGNAL */
 
       nic_engine #(
           .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
@@ -2161,9 +2251,9 @@ AxilPorts
     // orders it with every cached copy: a read collects dirty L1D data, a
     // write invalidates the L1D copies and merges its bytes, and the B or R
     // comes back only after that. AxCACHE 0000 (Device Non-bufferable) asks
-    // for streaming placement (way 0) in the L2; the hart's L0 and L1D never
-    // hold the bytes through the alias. The local bus has one access in
-    // flight, so the master has one transfer and needs one ID. rst_core
+    // for streaming placement in the L2, preferring way 0. The hart's L0
+    // and L1D never hold the bytes through the alias. The local bus has one
+    // access in flight, so the master has one transfer and needs one ID. rst_core
     // resets the DMA interconnect; a registered abort ends the local wait
     // with OKAY and zero data.
     localparam int unsigned AliasLaneLsb = 3;
@@ -2327,6 +2417,7 @@ AxilPorts
             .ADDR_WIDTH(DmaAxiAddrBits),
             .DATA_WIDTH(DmaAxiDataBits),
             .ID_WIDTH(EXT_DMA_ID_BITS),
+            .MAX_PENDING_AW(DmaWriteDepth + 1 + 2),
             .PORT(DmaPorts + 1 + p)
         ) u_ext_check (
             .i_clk(i_clk),
@@ -2339,6 +2430,9 @@ AxilPorts
             .i_awsize(i_ext_dma_awsize[p*3+:3]),
             .i_awburst(i_ext_dma_awburst[p*2+:2]),
             .i_awlock(i_ext_dma_awlock[p]),
+            .i_awcache(i_ext_dma_awcache[p*4+:4]),
+            .i_awprot(i_ext_dma_awprot[p*3+:3]),
+            .i_awqos(i_ext_dma_awqos[p*4+:4]),
             .i_wvalid(i_ext_dma_wvalid[p]),
             .i_wready(o_ext_dma_wready[p]),
             .i_wdata(i_ext_dma_wdata[p*DmaAxiDataBits+:DmaAxiDataBits]),
@@ -2356,6 +2450,9 @@ AxilPorts
             .i_arsize(i_ext_dma_arsize[p*3+:3]),
             .i_arburst(i_ext_dma_arburst[p*2+:2]),
             .i_arlock(i_ext_dma_arlock[p]),
+            .i_arcache(i_ext_dma_arcache[p*4+:4]),
+            .i_arprot(i_ext_dma_arprot[p*3+:3]),
+            .i_arqos(i_ext_dma_arqos[p*4+:4]),
             .i_rvalid(o_ext_dma_rvalid[p]),
             .i_rready(i_ext_dma_rready[p]),
             .i_rid(o_ext_dma_rid[p*EXT_DMA_ID_BITS+:EXT_DMA_ID_BITS]),
@@ -2718,19 +2815,19 @@ AxilPorts
     );
     assign o_coherent_req_id = LineIdBits'(dma_line_req_id);
     if (LineIdBits > DmaLineIdBits) begin : gen_resp_id_high
-      /* verilator lint_off UNUSEDSIGNAL */  // the bridge's ids fill the low bits
+      // The bridge's IDs occupy the low bits.
       logic dma_resp_id_high_unused;
-      /* verilator lint_on UNUSEDSIGNAL */
       assign dma_resp_id_high_unused = |i_coherent_resp_id[LineIdBits-1:DmaLineIdBits];
     end
 
 `ifndef SYNTHESIS
-    // Protocol checks on the two masters' ports and the bridge's.
+    // Check each mux input and the combined interface before any CDC.
     for (genvar g = 0; g < DmaPorts; g++) begin : gen_dma_port_check
       axi_checker #(
           .ADDR_WIDTH(DmaAxiAddrBits),
           .DATA_WIDTH(DmaAxiDataBits),
           .ID_WIDTH(DmaUpIdBits),
+          .MAX_PENDING_AW(DmaWriteDepth + 1),
           .PORT(g)
       ) u_check (
           .i_clk(i_clk),
@@ -2743,6 +2840,9 @@ AxilPorts
           .i_awsize(up_awsize[g*3+:3]),
           .i_awburst(up_awburst[g*2+:2]),
           .i_awlock(up_awlock[g]),
+          .i_awcache(up_awcache[g*4+:4]),
+          .i_awprot(up_awprot[g*3+:3]),
+          .i_awqos(up_awqos[g*4+:4]),
           .i_wvalid(up_wvalid[g]),
           .i_wready(up_wready[g]),
           .i_wdata(up_wdata[g*DmaAxiDataBits+:DmaAxiDataBits]),
@@ -2760,6 +2860,9 @@ AxilPorts
           .i_arsize(up_arsize[g*3+:3]),
           .i_arburst(up_arburst[g*2+:2]),
           .i_arlock(up_arlock[g]),
+          .i_arcache(up_arcache[g*4+:4]),
+          .i_arprot(up_arprot[g*3+:3]),
+          .i_arqos(up_arqos[g*4+:4]),
           .i_rvalid(up_rvalid[g]),
           .i_rready(up_rready[g]),
           .i_rid(up_rid[g*DmaUpIdBits+:DmaUpIdBits]),
@@ -2772,6 +2875,7 @@ AxilPorts
         .ADDR_WIDTH(DmaAxiAddrBits),
         .DATA_WIDTH(DmaAxiDataBits),
         .ID_WIDTH(DmaDownIdBits),
+        .MAX_PENDING_AW(DmaWriteDepth),
         .PORT(DmaPorts)
     ) u_dma_bridge_check (
         .i_clk(i_clk),
@@ -2784,6 +2888,9 @@ AxilPorts
         .i_awsize(dn_awsize),
         .i_awburst(dn_awburst),
         .i_awlock(dn_awlock),
+        .i_awcache(dn_awcache),
+        .i_awprot(dn_awprot),
+        .i_awqos(dn_awqos),
         .i_wvalid(dn_wvalid),
         .i_wready(dn_wready),
         .i_wdata(dn_wdata),
@@ -2801,6 +2908,9 @@ AxilPorts
         .i_arsize(dn_arsize),
         .i_arburst(dn_arburst),
         .i_arlock(dn_arlock),
+        .i_arcache(dn_arcache),
+        .i_arprot(dn_arprot),
+        .i_arqos(dn_arqos),
         .i_rvalid(dn_rvalid),
         .i_rready(dn_rready),
         .i_rid(dn_rid),
@@ -3016,20 +3126,18 @@ AxilPorts
   logic [2-1:0] mem_rresp;
   logic mem_rlast;
   logic [AXI_USER_BITS-1:0] mem_ruser;
+  // cpu_axi_master drives AWUSER to zero. Tag the first presentation of
+  // AW here, before any CDC or address buffering. Only fabric reset can
+  // cancel a stalled address, even if core reset clears Debug Mode.
   logic aw_debug_hold_q, aw_debug_q;
   wire [AXI_USER_BITS-1:0] aw_debug_user =
       AXI_USER_BITS'(aw_debug_hold_q ? aw_debug_q : i_debug_mode);
-  if (ASYNC_CPU_CLOCK) begin : gen_debug_write_tag
-    always_ff @(posedge core_clk) begin
-      if (o_cpu_axi_rst) aw_debug_hold_q <= 1'b0;
-      else begin
-        aw_debug_hold_q <= i_axi_awvalid && !o_axi_awready;
-        if (!aw_debug_hold_q) aw_debug_q <= i_debug_mode;
-      end
+  always_ff @(posedge core_clk) begin
+    if (o_cpu_axi_rst) aw_debug_hold_q <= 1'b0;
+    else begin
+      aw_debug_hold_q <= i_axi_awvalid && !o_axi_awready;
+      if (!aw_debug_hold_q) aw_debug_q <= i_debug_mode;
     end
-  end else begin : gen_debug_write_tag_unused
-    assign aw_debug_hold_q = 1'b0;
-    assign aw_debug_q = 1'b0;
   end
   if (ASYNC_CPU_CLOCK) begin : gen_memory_cdc
     axi_cdc #(
@@ -3144,7 +3252,7 @@ AxilPorts
     assign mem_awprot = '0;
     assign mem_awqos = '0;
     assign mem_awregion = '0;
-    assign mem_awuser = '0;
+    assign mem_awuser = aw_debug_user;
     assign mem_wvalid = '0;
     assign o_axi_wready = mem_wready;
     assign mem_wdata = '0;
@@ -3184,7 +3292,8 @@ AxilPorts
       .USER_BITS(AXI_USER_BITS),
       .DDR_BASE(64'(CACHED_BASE)),
       .DDR_BYTES(CACHED_SIZE_BYTES),
-      .LOCAL_USER_ENABLE(ASYNC_CPU_CLOCK)
+      .LOCAL_USER_ENABLE(1'b1),
+      .MEM_SIZE_BYTES(MEM_SIZE_BYTES)
   ) bus_slave (
       .i_clk,
       .i_axi_rst(soc_axi_rst),
@@ -3197,6 +3306,7 @@ AxilPorts
       .o_local_wdata(local_req_wdata),
       .o_local_wstrb(local_req_wstrb),
       .o_local_error(local_req_error),
+      .o_local_fast_bram(narrow_bram_request),
       .o_local_user(local_req_user),
       .i_local_resp_valid(local_resp_valid),
       .o_local_resp_ready(local_resp_ready),
@@ -3214,7 +3324,7 @@ AxilPorts
       .i_axi_awprot(ASYNC_CPU_CLOCK ? mem_awprot : i_axi_awprot),
       .i_axi_awqos(ASYNC_CPU_CLOCK ? mem_awqos : i_axi_awqos),
       .i_axi_awregion(ASYNC_CPU_CLOCK ? mem_awregion : i_axi_awregion),
-      .i_axi_awuser(ASYNC_CPU_CLOCK ? mem_awuser : i_axi_awuser),
+      .i_axi_awuser(mem_awuser),
       .i_axi_wvalid(ASYNC_CPU_CLOCK ? mem_wvalid : i_axi_wvalid),
       .o_axi_wready(mem_wready),
       .i_axi_wdata(ASYNC_CPU_CLOCK ? mem_wdata : i_axi_wdata),
@@ -3417,7 +3527,7 @@ AxilPorts
     unique case ({
       mmio_load_addr[31:3], 3'b000
     })
-      // {UART RX data (read consumes byte, via the SoC's one-shot pulse),
+      // {UART RX data (a read with data available consumes one byte),
       //  UART TX (write-only, reads 0)}
       {UartMmioAddr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, i_uart_rx_data}, 32'b0};
       // {FIFO1, FIFO0}
@@ -3442,14 +3552,7 @@ AxilPorts
       // ns16550a UART face (aliases native UART TX/RX). DLAB selects DLL/DLM.
       {Ns16550ThrRbr[31:3], 3'b000} : mmio_read_data_comb = {ns_ier_dlm_word, ns_thr_rbr_word};
       {Ns16550IirFcr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, ns_lcr}, {24'b0, ns_iir}};
-      // LSR: TEMT from transmitter-empty (bit 6), THRE from TX-ready (bit 5),
-      // DR from RX-valid (bit 0).
-      {
-        Ns16550Mcr[31:3], 3'b000
-      } :
-      mmio_read_data_comb = {
-        {24'b0, 1'b0, i_uart_tx_empty, i_uart_tx_ready, 4'b0, i_uart_rx_valid}, {24'b0, ns_mcr}
-      };
+      {Ns16550Mcr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, ns_lsr}, {24'b0, ns_mcr}};
       {
         Ns16550Msr[31:3], 3'b000
       } :
@@ -3521,7 +3624,7 @@ AxilPorts
   // UART write: the native TX at 0x4000_0000, or the ns16550 THR at
   // 0x4000_1000 when DLAB is clear. Both funnel into the same TX byte stream.
   logic cpu_uart_wr_en_next;
-  assign cpu_uart_wr_en_next = |data_memory_byte_write_enable_registered &&
+  assign cpu_uart_wr_en_next = data_memory_byte_write_enable_registered[0] &&
       ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(UartMmioAddr)) ||
        (data_memory_address_registered == riscv_pkg::PhysAddrBits'(Ns16550ThrRbr) && !ns_lcr[7]));
   always_ff @(posedge i_clk) begin
@@ -3609,41 +3712,54 @@ AxilPorts
     end
   endgenerate
 
+  // FCR[0] selects the IIR FIFO bits. A mode change clears both queues.
+  // In FIFO mode, FCR bits 1 and 2 clear RX and TX independently.
+  assign ns_fcr_write = data_memory_byte_write_enable_registered[0] &&
+      data_memory_address_registered == riscv_pkg::PhysAddrBits'(Ns16550IirFcr);
+  assign ns_fifo_mode_change = ns_fifo_enabled != data_memory_write_data_registered[0];
+  assign o_uart_rx_clear = ns_fcr_write && (ns_fifo_mode_change ||
+      (data_memory_write_data_registered[0] && data_memory_write_data_registered[1]));
+  assign o_uart_tx_clear = ns_fcr_write && (ns_fifo_mode_change ||
+      (data_memory_write_data_registered[0] && data_memory_write_data_registered[2]));
+
+  always_ff @(posedge i_clk) begin
+    if (rst_core) ns_fifo_enabled <= 1'b0;
+    else if (ns_fcr_write) ns_fifo_enabled <= data_memory_write_data_registered[0];
+  end
+
   // ns16550a register-file writes. DLAB (LCR[7]) routes offsets 0/4 to the
   // baud divisor (DLL/DLM); the THR write itself transmits via o_uart_wr_en.
+  wire [7:0] ns_wr_data = data_memory_address_registered[2] ?
+      data_memory_write_data_registered[39:32] : data_memory_write_data_registered[7:0];
   always_ff @(posedge i_clk) begin
     if (rst_core) begin
       ns_dll <= 8'h01;
       ns_dlm <= 8'h00;
       ns_ier <= 8'h00;
-      ns_fcr <= 8'h00;
       ns_lcr <= 8'h00;
       ns_mcr <= 8'h00;
       ns_scr <= 8'h00;
-    end else if (|data_memory_byte_write_enable_registered) begin
+    end else if (data_memory_byte_write_enable_registered[
+        data_memory_address_registered[2] ? 4 : 0]) begin
       unique case (data_memory_address_registered)
-        riscv_pkg::PhysAddrBits'(Ns16550ThrRbr):
-        if (ns_lcr[7]) ns_dll <= data_memory_write_data_registered[7:0];
+        riscv_pkg::PhysAddrBits'(Ns16550ThrRbr): if (ns_lcr[7]) ns_dll <= ns_wr_data;
         riscv_pkg::PhysAddrBits'(Ns16550IerDlm):
-        if (ns_lcr[7]) ns_dlm <= data_memory_write_data_registered[7:0];
-        else ns_ier <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550IirFcr): ns_fcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= data_memory_write_data_registered[7:0];
-        riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= data_memory_write_data_registered[7:0];
+        if (ns_lcr[7]) ns_dlm <= ns_wr_data;
+        else ns_ier <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Lcr): ns_lcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Mcr): ns_mcr <= ns_wr_data;
+        riscv_pkg::PhysAddrBits'(Ns16550Scr): ns_scr <= ns_wr_data;
         default: ;
       endcase
     end
   end
 
-  // FIFO writes. FIFO registers are 32-bit-access-max (hw/rtl/README.md,
-  // "Data-tier bus contract"): the addressed word is identical in both lanes
-  // for sub-dword stores (replication).
+  // A FIFO push requires all four byte strobes of the addressed word.
   assign o_fifo0_wr_data = data_memory_write_data_registered[31:0];
-  assign o_fifo0_wr_en   = |data_memory_byte_write_enable_registered &&
+  assign o_fifo0_wr_en   = (&data_memory_byte_write_enable_registered[3:0]) &&
                             data_memory_address_registered == Fifo0PhysAddr;
-  assign o_fifo1_wr_data = data_memory_write_data_registered[31:0];
-  assign o_fifo1_wr_en   = |data_memory_byte_write_enable_registered &&
+  assign o_fifo1_wr_data = data_memory_write_data_registered[63:32];
+  assign o_fifo1_wr_en   = (&data_memory_byte_write_enable_registered[7:4]) &&
                             data_memory_address_registered == Fifo1PhysAddr;
 
   if (ENABLE_1G_ETH != 0) begin : gen_boot_spi
@@ -3709,14 +3825,18 @@ AxilPorts
         end
 
         if (boot_reg_wr) begin
-          unique case (data_memory_address_registered)
+          unique case ({
+            data_memory_address_registered[riscv_pkg::PhysAddrBits-1:2], 2'b00
+          })
             riscv_pkg::PhysAddrBits'(BootSpiCtrlAddr): begin
-              spi_cs_n_q <= data_memory_write_data_registered[0];
-              if (data_memory_write_data_registered[15:8] != 8'd0)
+              if (data_memory_byte_write_enable_registered[0])
+                spi_cs_n_q <= data_memory_write_data_registered[0];
+              if (data_memory_byte_write_enable_registered[1] &&
+                  data_memory_write_data_registered[15:8] != 8'd0)
                 spi_clk_div_q <= data_memory_write_data_registered[15:8];
             end
             riscv_pkg::PhysAddrBits'(BootSpiXferByteAddr): begin
-              if (!spi_busy_q) begin
+              if (!spi_busy_q && data_memory_byte_write_enable_registered[0]) begin
                 spi_tx_shreg_q <= {data_memory_write_data_registered[7:0], 24'hFF_FFFF};
                 spi_bits_rem_q <= 6'd8;
                 spi_clk_cnt_q  <= '0;
@@ -3725,8 +3845,8 @@ AxilPorts
               end
             end
             riscv_pkg::PhysAddrBits'(BootSpiXferWordAddr): begin
-              if (!spi_busy_q) begin
-                spi_tx_shreg_q <= data_memory_write_data_registered[31:0];
+              if (!spi_busy_q && (&data_memory_byte_write_enable_registered[7:4])) begin
+                spi_tx_shreg_q <= data_memory_write_data_registered[63:32];
                 spi_bits_rem_q <= 6'd32;
                 spi_clk_cnt_q  <= '0;
                 spi_sck_q      <= 1'b0;
@@ -3734,11 +3854,16 @@ AxilPorts
               end
             end
             riscv_pkg::PhysAddrBits'(BootSramAddrReg): begin
-              boot_sram_word_addr_q <= data_memory_write_data_registered[MemByteAddrWidth-1:2];
+              for (int bit_index = 2; bit_index < MemByteAddrWidth; bit_index++) begin
+                if (data_memory_byte_write_enable_registered[bit_index/8])
+                  boot_sram_word_addr_q[bit_index] <= data_memory_write_data_registered[bit_index];
+              end
             end
             riscv_pkg::PhysAddrBits'(BootSramDataReg): begin
-              boot_sram_wdata_q  <= data_memory_write_data_registered[31:0];
-              boot_sram_wr_req_q <= 1'b1;
+              if (&data_memory_byte_write_enable_registered[7:4]) begin
+                boot_sram_wdata_q  <= data_memory_write_data_registered[63:32];
+                boot_sram_wr_req_q <= 1'b1;
+              end
             end
             default: ;
           endcase
@@ -3758,9 +3883,7 @@ AxilPorts
     assign boot_sram_addr_word = 32'({boot_sram_word_addr_q, 2'b00});
     assign boot_sram_data_word = boot_sram_wdata_q;
   end else begin : gen_no_boot_spi
-    /* verilator lint_off UNUSEDSIGNAL */
     wire boot_spi_unused = i_spi_miso ^ (|i_ddr_status);
-    /* verilator lint_on UNUSEDSIGNAL */
     assign o_spi_cs_n            = 1'b1;
     assign o_spi_sck             = 1'b0;
     assign o_spi_mosi            = 1'b0;
@@ -3775,15 +3898,16 @@ AxilPorts
     assign boot_sram_data_word   = '0;
   end
 
-  // Linux reads received bytes through the ns16550 RBR alias. That read must
-  // consume the shared UART RX FIFO as the native FROST RX-data address does,
-  // but only when DLAB is clear; with DLAB set, offset 0 is DLL.
+  // Like a native RX-data read, an RBR read pops only the byte present when
+  // the read captures its data. An empty read cannot pop a later arrival.
+  // With DLAB set, offset 0 selects DLL instead.
   logic ns16550_rbr_read_pulse;
   always_ff @(posedge i_clk) begin
     if (rst_core) begin
       ns16550_rbr_read_pulse <= 1'b0;
     end else begin
-      ns16550_rbr_read_pulse <= mmio_read_pulse && (mmio_load_addr == Ns16550ThrRbr) && !ns_lcr[7];
+      ns16550_rbr_read_pulse <= mmio_read_pulse && mmio_load_addr == Ns16550ThrRbr &&
+          !ns_lcr[7] && i_uart_rx_valid;
     end
   end
 
@@ -3793,23 +3917,14 @@ AxilPorts
   assign o_fifo1_rd_en   = mmio_fifo1_read_pulse;
   assign o_uart_rx_ready = mmio_uart_rx_ready_pulse || ns16550_rbr_read_pulse;
 
-  // mtime increments each cycle except during a write. Suppress the full
-  // increment even for a partial write, or the unwritten half would change.
-  // Dword decoding lets a 64-bit store update both halves atomically.
+  // Any MTIME write suppresses that cycle's increment. Both timer registers
+  // decode the dword so a store can update any of its bytes on one edge.
   logic write_hits_mtime;
   assign write_hits_mtime =
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(MtimeLowMmioAddr & 32'hffff_fff8)) ||
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(ClintMtimeLo & 32'hffff_fff8));
-  logic writing_mtime_low, writing_mtime_high;
-  assign writing_mtime_low  = write_hits_mtime && |data_memory_byte_write_enable_registered[3:0];
-  assign writing_mtime_high = write_hits_mtime && |data_memory_byte_write_enable_registered[7:4];
-
-  // 32-bit writes replicate their word across the beat and strobe one lane;
-  // 64-bit writes strobe both lanes and update atomically. See
-  // hw/rtl/README.md, "Data-tier bus contract".
-  logic write_hits_mtimecmp;
   assign write_hits_mtimecmp =
       ({data_memory_address_registered[riscv_pkg::PhysAddrBits-1:3], 3'b000} ==
        riscv_pkg::PhysAddrBits'(MtimecmpLowMmioAddr & 32'hffff_fff8)) ||
@@ -3822,24 +3937,19 @@ AxilPorts
       mtimecmp <= MtimecmpDefault;
       msip <= 1'b0;
     end else begin
-      if (writing_mtime_low || writing_mtime_high) begin
-        if (writing_mtime_low) mtime[31:0] <= data_memory_write_data_registered[31:0];
-        if (writing_mtime_high) mtime[63:32] <= data_memory_write_data_registered[63:32];
-      end else begin
+      if (!(write_hits_mtime && (|data_memory_byte_write_enable_registered)))
         mtime <= mtime + 64'(SIM_TIMER_SPEEDUP);
+
+      for (int lane = 0; lane < riscv_pkg::MemStrbBits; lane++) begin
+        if (data_memory_byte_write_enable_registered[lane]) begin
+          if (write_hits_mtime) mtime[8*lane+:8] <= data_memory_write_data_registered[8*lane+:8];
+          if (write_hits_mtimecmp)
+            mtimecmp[8*lane+:8] <= data_memory_write_data_registered[8*lane+:8];
+        end
       end
 
-      if (write_hits_mtimecmp) begin
-        if (|data_memory_byte_write_enable_registered[3:0])
-          mtimecmp[31:0] <= data_memory_write_data_registered[31:0];
-        if (|data_memory_byte_write_enable_registered[7:4])
-          mtimecmp[63:32] <= data_memory_write_data_registered[63:32];
-      end
-
-      // msip drives the software interrupt; only bit 0 is writable. It stays
-      // word-decoded: the CLINT alias is 32-bit-access for msip, and Linux
-      // writes it with sw.
-      if (|data_memory_byte_write_enable_registered &&
+      // MSIP implements bit 0 at each window's word address.
+      if (data_memory_byte_write_enable_registered[0] &&
           ((data_memory_address_registered == riscv_pkg::PhysAddrBits'(MsipMmioAddr)) ||
            (data_memory_address_registered == riscv_pkg::PhysAddrBits'(ClintMsip)))) begin
         msip <= data_memory_write_data_registered[0];

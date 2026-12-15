@@ -18,6 +18,7 @@ import random
 from typing import Any
 
 import cocotb
+from cocotb_tests.vector.memory_service import Command, Service
 import pytest
 from cocotb.triggers import Timer
 
@@ -38,6 +39,8 @@ def put(dut: Any, **values: int) -> None:
                 getattr(dut, "i_" + name).value = 1
         for name in (
             "run_sector",
+            "vmu_run_error",
+            "vmu_run_error_upper",
             "stride2",
             "cancel_run",
             "prepare_enable",
@@ -234,8 +237,9 @@ async def test_sectors_and_writeback(dut: Any) -> None:
 
 
 @cocotb.test()
-async def test_response_error_is_fatal(dut: Any) -> None:
-    """An errored sector cannot update the VRF or release its VMT entry."""
+@cocotb.parametrize(retired=[False, True])
+async def test_response_error_is_fatal(dut: Any, retired: bool) -> None:
+    """A retired span or first-page partial command stops on a failed response."""
     ppnbits = len(dut.i_seg0) - 15
     put(
         dut,
@@ -255,7 +259,7 @@ async def test_response_error_is_fatal(dut: Any) -> None:
         is_store=0,
         vd_vs3=8,
         vmt_idx=2,
-        free_vmt_on_done=1,
+        free_vmt_on_done=int(retired),
         seg0=(1 << (ppnbits + 14)) | (0x83000 << 14),
         seg1=0,
         xr_data=0,
@@ -347,13 +351,18 @@ async def run_program(
     # The architectural result: every command in order.
     want_regs = [bytearray(r) for r in regs]
     want_mem = dict(mem)
-    for c in cmds:
+    service = Service(regbytes)
+    commands = []
+    for gen, c in enumerate(cmds):
+        cmd = Command(gen, bool(c["store"]), bool(spans[gen]))
+        commands.append(cmd)
         for b in range(c["nbytes"]):
             reg, off = c["vd"] + b // regbytes, b % regbytes
             if c["store"]:
                 want_mem[pa_of(c, b)] = want_regs[reg][off]
             else:
                 want_regs[reg][off] = want_mem[pa_of(c, b)]
+            cmd.add(pa_of(c, b), reg * regbytes + off, want_regs[reg][off])
     put(
         dut,
         clk=0,
@@ -394,6 +403,7 @@ async def run_program(
     live: dict[int, int] = {}  # vmt index -> command index
     cur_vmt: int | None = None
     xr = 0
+    drained = False
     for cycle in range(20000):
         inputs: dict[str, int] = {
             "lc_req_ready": int(rng.random() < 0.7),
@@ -430,6 +440,15 @@ async def run_program(
         put(dut, **inputs)
         await Timer(1, unit="ns")
         # Sample before the edge: acceptance, the request, the VRF ports.
+        # A completing command can coincide with a new admission. Its
+        # service belongs to earlier edges, including the final VRF write.
+        done = bool(dut.o_done.value)
+        free = bool(dut.o_vmt_done_valid.value)
+        assert not free or done
+        if done:
+            idx = int(dut.o_vmt_done_idx.value)
+            assert idx in live and free == bool(spans[live[idx]])
+            assert service.done(idx, free) is commands[live.pop(idx)]
         if inputs["cmd_valid"] and int(dut.o_ready.value):
             c = cmds[nxt]
             if live:
@@ -452,6 +471,7 @@ async def run_program(
             if not spans[nxt]:
                 assert not live, "a serial command started beside another"
             assert cur_vmt is not None and cur_vmt not in live
+            service.start(commands[nxt], cur_vmt)
             live[cur_vmt] = nxt
             cur_vmt = None
             nxt += 1
@@ -462,13 +482,13 @@ async def run_program(
         # A live store whose source registers are already free for writers.
         if int(dut.o_store_busy.value) and int(dut.o_store_mask.value) == 0:
             stats["store_released"] += 1
-        if int(dut.o_lc_req_valid.value) and inputs["lc_req_ready"]:
-            rid = int(dut.o_lc_req_id.value)
-            addr = int(dut.o_lc_req_addr.value)
+        req = service.offer(dut, bool(inputs["lc_req_ready"]), cycle)
+        if inputs["lc_resp_valid"]:
+            service.response(inputs["lc_resp_id"], inputs["lc_resp_data"], cycle)
+        if req is not None:
+            rid, addr, write, data, mask = req
             assert all(p["id"] != rid for p in pending), "identity reused"
-            if int(dut.o_lc_req_write.value):
-                data = int(dut.o_lc_req_data.value)
-                mask = int(dut.o_lc_req_mask.value)
+            if write:
                 for b in range(32):
                     if mask >> b & 1:
                         mem[addr + b] = (data >> (8 * b)) & 255
@@ -547,18 +567,22 @@ async def run_program(
             addr = int(dut.o_xw_addr.value)
             be = int(dut.o_xw_be.value)
             data = int(dut.o_xw_data.value)
+            service.writeback(addr, be, data)
             for b in range(regbytes):
                 if be >> b & 1:
                     regs[addr][b] = (data >> (8 * b)) & 255
-        if int(dut.o_done.value):
-            idx = int(dut.o_vmt_done_idx.value)
-            assert idx in live, "completion of a command that is not live"
-            assert int(dut.o_vmt_done_valid.value) == spans[live.pop(idx)]
         await edge(dut)
-        if nxt == len(cmds) and not live and not pending and int(dut.o_idle.value):
+        if drained:
+            # Check an extra edge with no command, request, reply or owner.
+            assert int(dut.o_idle.value)
             break
+        drained = (
+            nxt == len(cmds) and not live and not pending and bool(dut.o_idle.value)
+        )
     else:
         raise AssertionError(f"program did not drain: {nxt}/{len(cmds)}, live {live}")
+    service.drain(commands)
+    assert mem.keys() == want_mem.keys()
     assert regs == want_regs, "register contents differ from in-order execution"
     for addr, value in want_mem.items():
         assert mem[addr] == value, f"memory byte {addr:#x} differs"
@@ -571,6 +595,13 @@ async def test_two_contexts_against_in_order_execution(dut: Any) -> None:
     vlen = len(dut.i_active_mask)
     regbytes = vlen // 8
     ppnbits = len(dut.i_seg0) - 15
+    # Overwrite a partial sector and cross a page with a short first
+    # fragment. A final-image check alone can miss a bad first store.
+    directed = [
+        command(regbytes, ppnbits, 1, vd, 1, offset, 0)
+        for vd, offset in ((8, 8), (10, 4093), (12, 8))
+    ]
+    await run_program(dut, random.Random(vlen), directed, [1] * len(directed))
     rng = random.Random(0xC7 + vlen)
     totals = {
         "overlapped": 0,
@@ -1283,3 +1314,240 @@ async def test_response_class_handoff(dut: Any) -> None:
         raise AssertionError(
             "alternating response classes did not reach the final fault"
         )
+
+
+@cocotb.test()
+@cocotb.parametrize(offset=[30, 62, 4094])
+async def test_split_run_responses(dut: Any, offset: int) -> None:
+    """Hold a word split across sectors, lines or pages until both replies arrive."""
+    ppnbits = len(dut.i_seg0) - 15
+    pages = (0x83000, 0x83100)
+    sector = offset // 32
+    lower = (pages[0] << 12) + sector * 32
+    addresses = [lower, pages[1] << 12 if sector == 127 else lower + 32]
+    for store in (0, 1):
+        for first in (0, 1):
+            # Errors on neither half, either half, both, then a cancelled
+            # gather or a flush after both requests have been accepted.
+            for errors, cancel in (
+                (0, None),
+                (1, None),
+                (2, None),
+                (3, None),
+                (0, 4),
+                (2, 18),
+            ):
+                put(
+                    dut,
+                    clk=0,
+                    rst=1,
+                    fatal_stop=0,
+                    cmd_valid=0,
+                    ppn0=pages[0],
+                    ppn1=pages[1],
+                    page_offset=offset,
+                    first_elem=1,
+                    last_elem=1,
+                    eew_log2=2,
+                    active_mask=2,
+                    run_sector=1,
+                    row_stride=0,
+                    row_count=1,
+                    is_store=store,
+                    vd_vs3=8,
+                    vmt_idx=2,
+                    free_vmt_on_done=0,
+                    seg0=seg_bits(ppnbits, pages[0], sector, min(sector + 1, 127)),
+                    seg1=seg_bits(ppnbits, pages[1], 0, 0) if sector == 127 else 0,
+                    xr_data=0x44332211 << 32,
+                    lc_req_ready=0,
+                    lc_resp_valid=0,
+                    lc_resp_id=2,
+                    lc_resp_error=0,
+                    lc_resp_data=0,
+                )
+                await edge(dut)
+                await edge(dut)
+                put(dut, rst=0, cmd_valid=1)
+                await edge(dut)
+                put(dut, cmd_valid=0)
+                ids: list[int] = []
+                written = 0
+                for cycle in range(60):
+                    put(
+                        dut,
+                        lc_req_ready=int(cycle >= 10),
+                        cancel_run=int(cycle == cancel),
+                        lc_resp_valid=0,
+                        lc_resp_error=0,
+                    )
+                    if cycle in (17, 30) and cancel != 4:
+                        assert len(ids) == 2
+                        half = first if cycle == 17 else 1 - first
+                        put(
+                            dut,
+                            lc_resp_valid=1,
+                            lc_resp_id=ids[half],
+                            lc_resp_error=(errors >> half) & 1,
+                            lc_resp_data=0x4433 if half else 0x2211 << 240,
+                        )
+                    await Timer(1, unit="ns")
+                    assert not int(dut.o_fatal.value) and not int(
+                        dut.o_vmt_done_valid.value
+                    )
+                    if int(dut.o_lc_req_valid.value) and int(dut.i_lc_req_ready.value):
+                        assert cancel != 4 and len(ids) < 2
+                        assert int(dut.o_lc_req_addr.value) == addresses[len(ids)]
+                        assert int(dut.o_lc_req_write.value) == store
+                        if store:
+                            assert int(dut.o_lc_req_mask.value) == (
+                                3 if ids else 3 << 30
+                            )
+                            assert int(dut.o_lc_req_data.value) == (
+                                0x4433 if ids else 0x2211 << 240
+                            )
+                        ids.append(int(dut.o_lc_req_id.value))
+                    if int(dut.o_xw_en.value):
+                        assert (
+                            cycle > 30 and not store and not errors and cancel is None
+                        )
+                        assert int(dut.o_xw_addr.value) == 8
+                        be = int(dut.o_xw_be.value)
+                        assert be in (0x30, 0xC0) and not written & be
+                        written |= be
+                        shift = 32 if be == 0x30 else 48
+                        assert (int(dut.o_xw_data.value) >> shift) & 0xFFFF == (
+                            0x2211 if be == 0x30 else 0x4433
+                        )
+                    if int(dut.o_done.value):
+                        assert cancel == 4 or cycle > 30
+                        assert int(dut.o_run_error.value) == (
+                            bool(errors) and cancel is None
+                        )
+                        if int(dut.o_run_error.value):
+                            assert int(dut.o_run_error_upper.value) == (errors == 2)
+                        assert written == (
+                            0 if store or errors or cancel is not None else 0xF0
+                        )
+                        await edge(dut)
+                        assert int(dut.o_idle.value)
+                        break
+                    await edge(dut)
+                else:
+                    raise AssertionError(
+                        f"split run did not drain: {store=} {first=} {errors=} {cancel=}"
+                    )
+
+
+@cocotb.test()
+async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
+    """Fill six slots, return ID 7 during writeback, and recycle the lower IDs."""
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    # Two disjoint five-sector loads. At VLEN 128 each inner sector
+    # spans three registers because the first byte is displaced by one.
+    cmds = [
+        command(regbytes, len(dut.i_seg0) - 15, 0, vd, 128 // regbytes, 1, i)
+        for i, vd in enumerate((8, 16))
+    ]
+    sectors = [pa_of(cmd, 0) - 1 + k * 32 for cmd in cmds for k in range(5)]
+    expected = {
+        cmd["vd"] * regbytes + i: (pa_of(cmd, i) * 13 + cmd["vd"]) & 255
+        for cmd in cmds
+        for i in range(128)
+    }
+    put(
+        dut,
+        clk=0,
+        rst=1,
+        fatal_stop=0,
+        cmd_valid=0,
+        row_stride=0,
+        row_count=1,
+        eew_log2=0,
+        first_elem=0,
+        last_elem=127,
+        active_mask=(1 << 128) - 1,
+        is_store=0,
+        free_vmt_on_done=1,
+        xr_data=0,
+        lc_req_ready=1,
+        lc_resp_valid=0,
+        lc_resp_id=2,
+        lc_resp_error=0,
+        lc_resp_data=0,
+    )
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0)
+    pending: dict[int, int] = {}
+    done: set[int] = set()
+    issued = accepted = reused = 0
+    ready = picked = -1
+    for cycle in range(2048):
+        put(dut, cmd_valid=int(accepted < 2), lc_resp_valid=0)
+        if accepted < 2:
+            cmd = cmds[accepted]
+            put(
+                dut,
+                ppn0=cmd["ppn0"],
+                ppn1=cmd["ppn1"],
+                page_offset=cmd["offset"],
+                vd_vs3=cmd["vd"],
+                vmt_idx=accepted,
+                seg0=cmd["seg0"],
+                seg1=cmd["seg1"],
+            )
+        if pending and issued >= 6:
+            rid = min(pending)
+            if 7 in pending and dut.wb_state_q.value:
+                rid = 7
+                ready = cycle + 1
+            pa = pending.pop(rid)
+            vd = 8 if pa < sectors[5] else 16
+            data = bytes(((pa + i) * 13 + vd) & 255 for i in range(32))
+            put(
+                dut,
+                lc_resp_valid=1,
+                lc_resp_id=rid,
+                lc_resp_data=int.from_bytes(data, "little"),
+            )
+        await Timer(1, unit="ns")
+        if accepted < 2 and dut.o_ready.value:
+            accepted += 1
+        if dut.o_lc_req_valid.value:
+            rid = int(dut.o_lc_req_id.value)
+            assert rid == 2 + issued % 6 and rid not in pending
+            assert int(dut.o_lc_req_addr.value) == sectors[issued]
+            pending[rid] = sectors[issued]
+            if issued >= 6 and picked < 0:
+                reused += 1
+            issued += 1
+        if 0 <= ready <= cycle and picked < 0:
+            assert int(dut.buf_ready_q.value) & 32
+            if (
+                not dut.wb_state_q.value
+                and dut.wb_pick_valid.value
+                and int(dut.wb_pick_slot.value) == 5
+            ):
+                picked = cycle
+        if dut.o_xw_en.value:
+            addr = int(dut.o_xw_addr.value) * regbytes
+            for i in range(regbytes):
+                if int(dut.o_xw_be.value) & (1 << i):
+                    assert (int(dut.o_xw_data.value) >> (8 * i)) & 255 == expected.pop(
+                        addr + i
+                    )
+        if dut.o_done.value:
+            idx = int(dut.o_vmt_done_idx.value)
+            assert dut.o_vmt_done_valid.value and idx not in done
+            done.add(idx)
+        await edge(dut)
+        if done == {0, 1} and dut.o_idle.value:
+            break
+    else:
+        raise AssertionError("Two load contexts did not drain")
+    assert not pending and not expected and issued == 10
+    dut._log.info("ID 7 ready=%d pick=%d lower ID reuses=%d", ready, picked, reused)
+    assert ready >= 0 and 0 < picked - ready <= 40
+    assert 0 < reused <= 5

@@ -11,11 +11,14 @@
  * address of the latest ECC report of each kind and raises one level
  * interrupt for the kinds enabled in IRQ_EN.
  *
- * The driver enables every kind, logs each report, clears the status bits it
- * handled, and exposes counters as read-only sysfs attributes. A new CE
- * address queues a line scrub in process context. A background patrol reads
- * RAM to find errors in idle data. A read that ends in an error response
- * still delivers its data; the kernel is not stopped.
+ * The driver samples new addresses before clearing the observed status bits,
+ * logs the reports and exposes counters as read-only sysfs attributes.
+ * Observed CE addresses queue line scrubs in process context. A background
+ * patrol reads RAM to find errors in idle data. A failed fill raises a
+ * precise load access fault (cause 5) for a CPU load or a store/AMO access
+ * fault for the scrub AMO. The scrub and patrol paths recover locally from
+ * synchronous faults. A fatal dirty writeback can stop the hart before
+ * software can respond.
  *
  * Registers are 32 bits, read with readl() and written with writel() at
  * 4-aligned offsets; the two 64-bit address registers are read with readq().
@@ -32,6 +35,7 @@
 #include <linux/ioport.h>
 #include <linux/jiffies.h>
 #include <linux/kfifo.h>
+#include <linux/limits.h>
 #include <linux/math64.h>
 #include <linux/mm.h>
 #include <linux/mmzone.h>
@@ -42,6 +46,10 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
+
+#ifdef CONFIG_RISCV
+#include <asm/asm-extable.h>
+#endif
 
 #define MEMERR_CAPS 0x00
 #define MEMERR_STATUS 0x04
@@ -98,7 +106,7 @@ struct frost_memerr {
 	u64 patrol_visited;
 	u64 patrol_start;
 	unsigned int patrol_batch;
-	/* Counts already logged; only the interrupt handler and probe touch them. */
+	/* Last counter samples, updated even when a log message is suppressed. */
 	u32 ce_logged;
 	u32 rd_logged;
 	u32 wr_logged;
@@ -123,13 +131,37 @@ static int memerr_check_ram(struct resource *res, void *arg)
 	return check->found;
 }
 
+static int memerr_scrub_word(u64 *word)
+{
+#if defined(CONFIG_RISCV) && defined(CONFIG_64BIT) && defined(CONFIG_MMU)
+	int err = 0;
+
+	/*
+	 * Keep the add-zero atomic against CPU and DMA writers. A prior load
+	 * cannot protect a later AMO fill. If the AMO faults, the exception
+	 * table resumes at label 3 and returns -EFAULT.
+	 */
+	asm volatile("1:\tamoadd.d zero, zero, %[word]\n"
+		     "\tj 2f\n"
+		     "3:\tli %[err], %[efault]\n"
+		     "2:\n"
+		     _ASM_EXTABLE(1b, 3b)
+		     : [err] "+r" (err), [word] "+A" (*word)
+		     : [efault] "i" (-EFAULT)
+		     : "memory");
+	return err;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
 static int frost_memerr_scrub_line(struct frost_memerr *me, u64 addr)
 {
 	struct memerr_ram_check check = {
 		.addr = round_down(addr, MEMERR_LINE_BYTES),
 	};
 	struct page *page;
-	atomic64_t *words;
+	u64 *words;
 	void *mapping;
 	int err = -ENXIO;
 	int i;
@@ -151,10 +183,17 @@ static int frost_memerr_scrub_line(struct frost_memerr *me, u64 addr)
 		goto skipped;
 	}
 	words = mapping + offset_in_page(check.addr);
-	/* DMA admission waits for each AMO. A load/store pair could lose a write. */
-	for (i = 0; i < MEMERR_LINE_BYTES / sizeof(*words); i++)
-		atomic64_add(0, &words[i]);
+	for (i = 0; i < MEMERR_LINE_BYTES / sizeof(*words); i++) {
+		err = memerr_scrub_word(&words[i]);
+		if (err)
+			break;
+	}
 	vunmap(mapping);
+	if (err) {
+		dev_err_ratelimited(me->dev, "scrub failed at line %#llx (%d)\n",
+				    check.addr, err);
+		goto skipped;
+	}
 	atomic64_inc(&me->scrubbed_lines);
 	return 0;
 
@@ -300,58 +339,134 @@ result:
 }
 DEFINE_SHOW_ATTRIBUTE(memerr_selftest);
 
-/* Log the reports that STATUS's bits, already cleared, announced. */
-static void frost_memerr_log(struct frost_memerr *me, u32 status)
+struct memerr_addresses {
+	u64 ce;
+	u64 ue;
+};
+
+struct memerr_snapshot {
+	struct memerr_addresses before;
+	struct memerr_addresses after;
+	u32 status;
+	u32 pending;
+	u32 ce;
+	u32 ue;
+	u32 rd;
+	u32 wr;
+	u32 axi;
+};
+
+static void memerr_read_addresses(struct frost_memerr *me, u32 status,
+				  struct memerr_addresses *addr)
 {
-	u32 ce = memerr_read(me, MEMERR_CE_COUNT);
-	u32 ue = memerr_read(me, MEMERR_UE_COUNT);
-	u32 rd = memerr_read(me, MEMERR_AXI_RD_ERRS);
-	u32 wr = memerr_read(me, MEMERR_AXI_WR_ERRS);
-	u32 axi = memerr_read(me, MEMERR_AXI_ERR);
-	u64 ue_addr = readq(me->base + MEMERR_UE_ADDR);
+	if (status & MEMERR_CE_ADDR_NEW)
+		addr->ce = readq(me->base + MEMERR_CE_ADDR);
+	if (status & MEMERR_UE_ADDR_NEW)
+		addr->ue = readq(me->base + MEMERR_UE_ADDR);
+}
 
-	if ((status & MEMERR_UE) && (status & MEMERR_UE_ADDR_NEW))
-		dev_crit(me->dev, "uncorrectable memory error at %#llx (%u so far)\n",
-			 ue_addr, ue);
-	else if (status & MEMERR_UE)
-		dev_crit(me->dev,
-			 "uncorrectable memory error, address not captured (%u so far)\n",
-			 ue);
-	else if (status & MEMERR_UE_ADDR_NEW)
-		dev_crit(me->dev, "uncorrectable memory error at %#llx\n", ue_addr);
-	if (ce != me->ce_logged)
-		dev_warn_ratelimited(me->dev, "%u corrected memory errors (%u so far)\n",
-				     ce - me->ce_logged, ce);
+static void memerr_report_addresses(struct frost_memerr *me, u32 status,
+				    const struct memerr_addresses *addr)
+{
 	if (status & MEMERR_CE_ADDR_NEW) {
-		u64 addr = readq(me->base + MEMERR_CE_ADDR);
-
 		dev_warn_ratelimited(me->dev, "corrected memory error captured at %#llx\n",
-				     addr);
-		frost_memerr_queue_scrub(me, addr);
+				     addr->ce);
+		frost_memerr_queue_scrub(me, addr->ce);
 	}
-	if (rd != me->rd_logged || wr != me->wr_logged)
+	if (status & MEMERR_UE_ADDR_NEW)
+		dev_crit_ratelimited(me->dev, "uncorrectable memory error captured at %#llx\n",
+				     addr->ue);
+}
+
+static void memerr_log_axi(struct frost_memerr *me, const char *channel,
+			    u32 count, u32 previous, bool reported)
+{
+	if (count != previous)
+		dev_err_ratelimited(me->dev, "%s%u DDR %s error responses (%u so far%s)\n",
+				    count == U32_MAX ? "at least " : "", count - previous,
+				    channel, count, count == U32_MAX ? ", saturated" : "");
+	else if (reported && count == U32_MAX)
+		dev_err_ratelimited(me->dev, "DDR %s error response (counter saturated)\n",
+				    channel);
+}
+
+static void frost_memerr_log(struct frost_memerr *me, const struct memerr_snapshot *s,
+			     bool probe)
+{
+	bool missing = (s->status & MEMERR_UE) && !(s->status & MEMERR_UE_ADDR_NEW);
+	u32 replaced = 0;
+
+	if ((s->status & MEMERR_UE) || (probe && s->ue))
+		dev_crit_ratelimited(me->dev, "uncorrectable memory error%s (%u so far%s)\n",
+				     missing ? ", address not captured" : "",
+				     s->ue, s->ue == U32_MAX ? ", saturated" : "");
+	if (s->ce != me->ce_logged)
+		dev_warn_ratelimited(me->dev, "%s%u corrected memory errors (%u so far%s)\n",
+				     s->ce == U32_MAX ? "at least " : "", s->ce - me->ce_logged,
+				     s->ce, s->ce == U32_MAX ? ", saturated" : "");
+	else if ((s->status & MEMERR_CE) && s->ce == U32_MAX)
+		dev_warn_ratelimited(me->dev, "corrected memory error (counter saturated)\n");
+
+	memerr_report_addresses(me, s->status, &s->before);
+	if (s->after.ce != s->before.ce)
+		replaced |= MEMERR_CE_ADDR_NEW;
+	if (s->after.ue != s->before.ue)
+		replaced |= MEMERR_UE_ADDR_NEW;
+	memerr_report_addresses(me, replaced & ~s->pending, &s->after);
+
+	memerr_log_axi(me, "read", s->rd, me->rd_logged, s->status & MEMERR_AXI_RD);
+	memerr_log_axi(me, "write", s->wr, me->wr_logged, s->status & MEMERR_AXI_WR);
+	if (s->rd != me->rd_logged || s->wr != me->wr_logged ||
+	    (s->status & (MEMERR_AXI_RD | MEMERR_AXI_WR)))
 		dev_err_ratelimited(me->dev,
-				    "DDR error responses: %u reads, %u writes; the latest a %s, response %lu, id %lu\n",
-				    rd - me->rd_logged, wr - me->wr_logged,
-				    (axi & MEMERR_AXI_ERR_WRITE) ? "write" : "read",
-				    FIELD_GET(MEMERR_AXI_ERR_RESP, axi),
-				    FIELD_GET(MEMERR_AXI_ERR_ID, axi));
-	me->ce_logged = ce;
-	me->rd_logged = rd;
-	me->wr_logged = wr;
+				    "latest AXI error (independent sample): %s, response %lu, id %lu\n",
+				    (s->axi & MEMERR_AXI_ERR_WRITE) ? "write" : "read",
+				    FIELD_GET(MEMERR_AXI_ERR_RESP, s->axi),
+				    FIELD_GET(MEMERR_AXI_ERR_ID, s->axi));
+	me->ce_logged = s->ce;
+	me->rd_logged = s->rd;
+	me->wr_logged = s->wr;
+}
+
+static bool frost_memerr_drain(struct frost_memerr *me, bool probe)
+{
+	struct memerr_snapshot s = {};
+
+	s.status = memerr_read(me, MEMERR_STATUS) & MEMERR_ALL;
+	if (!s.status && !probe)
+		return false;
+
+	/*
+	 * Each address register holds only the latest capture. Read it on
+	 * both sides of W1C, then check STATUS *after* the second read.
+	 * A changed address with a clear bit was overwritten before W1C.
+	 * A set bit still owns a report, even for the same address. Leave
+	 * it to the next level interrupt, bounding this entry to one clear.
+	 */
+	if (s.status) {
+		memerr_read_addresses(me, s.status, &s.before);
+		writel(s.status, me->base + MEMERR_STATUS);
+		memerr_read_addresses(me, s.status, &s.after);
+		s.pending = memerr_read(me, MEMERR_STATUS);
+	}
+
+	/*
+	 * Include increments up to the clear. Later ones can already be
+	 * visible too, so track deltas independently of addresses and IDs.
+	 * Probe also picks up counts left by an earlier driver instance.
+	 */
+	s.ce = memerr_read(me, MEMERR_CE_COUNT);
+	s.ue = memerr_read(me, MEMERR_UE_COUNT);
+	s.rd = memerr_read(me, MEMERR_AXI_RD_ERRS);
+	s.wr = memerr_read(me, MEMERR_AXI_WR_ERRS);
+	s.axi = memerr_read(me, MEMERR_AXI_ERR);
+	frost_memerr_log(me, &s, probe);
+	return true;
 }
 
 static irqreturn_t frost_memerr_irq(int irq, void *data)
 {
-	struct frost_memerr *me = data;
-	u32 status = memerr_read(me, MEMERR_STATUS) & MEMERR_ALL;
-
-	if (!status)
-		return IRQ_NONE;
-	/* Clear before reading the counts: a report after this raises it again. */
-	writel(status, me->base + MEMERR_STATUS);
-	frost_memerr_log(me, status);
-	return IRQ_HANDLED;
+	return frost_memerr_drain(data, false) ? IRQ_HANDLED : IRQ_NONE;
 }
 
 static ssize_t memerr_show32(struct device *dev, char *buf, unsigned int offset)
@@ -440,7 +555,6 @@ static int frost_memerr_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct frost_memerr *me;
-	u32 status;
 	u32 caps;
 	int irq;
 	int err;
@@ -476,9 +590,7 @@ static int frost_memerr_probe(struct platform_device *pdev)
 	if (err)
 		return err;
 	/* Report what arrived between the unit's reset and now. */
-	status = memerr_read(me, MEMERR_STATUS) & MEMERR_ALL;
-	writel(status, me->base + MEMERR_STATUS);
-	frost_memerr_log(me, status);
+	frost_memerr_drain(me, true);
 	writel(MEMERR_ALL, me->base + MEMERR_IRQ_EN);
 	me->debugfs = debugfs_create_dir(KBUILD_MODNAME, NULL);
 	debugfs_create_file_unsafe("scrub", 0200, me->debugfs, me, &memerr_scrub_fops);
@@ -519,5 +631,5 @@ module_platform_driver(frost_memerr_driver);
 
 MODULE_DESCRIPTION("FROST memory error unit driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.1");
+MODULE_VERSION("1.3");
 MODULE_LICENSE("Dual BSD/GPL");

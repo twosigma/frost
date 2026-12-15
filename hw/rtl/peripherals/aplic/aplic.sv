@@ -255,9 +255,7 @@ module aplic #(
   // Register writes
   // ---------------------------------------------------------------------------
   // Accesses are whole words, so the byte offset inside the word is unused.
-  /* verilator lint_off UNUSEDSIGNAL */
   logic [3:0] byte_offsets_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign byte_offsets_unused = {i_wr_offset[1:0], i_rd_offset[1:0]};
 
   logic wr_hit, wr_dom;
@@ -599,7 +597,6 @@ module aplic #(
         // A domain sees the bits and target of only the sources it holds.
         if (deleg_q[s] == dom) begin
           if (r == bitmap_word(SetipOff, s)) read_word[s%32] = ip_q[s];
-          if (r == bitmap_word(InClripOff, s)) read_word[s%32] = rect[s];
           if (r == bitmap_word(SetieOff, s)) read_word[s%32] = ie_q[s];
           if ((r == TargetOff + 15'(4 * s)) && (sm_q[s] != SmInactive))
             read_word = dom_dm_q[dom] ? {14'(tgt_hart_q[s]), 7'b0, tgt_eiid_q[s]} :
@@ -617,6 +614,11 @@ module aplic #(
             default: ;
           endcase
         end
+      end
+      // in_clrip occupies its own bitmap range. Select the live source
+      // levels last so they bypass the sourcecfg, target and IDC muxes.
+      for (int s = 1; s <= NUM_SOURCES; s++) begin
+        if (r == bitmap_word(InClripOff, s) && deleg_q[s] == dom) read_word[s%32] = rect[s];
       end
     end
   endfunction

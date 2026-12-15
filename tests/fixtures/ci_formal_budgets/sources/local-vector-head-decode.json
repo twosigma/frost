@@ -1,0 +1,5 @@
+{
+  "local-vector-head-decode": {
+    "description": "Successful pinned-container decode induction and admission-overlap checks, with elapsed runner time and a conservative container memory peak bound for each task."
+  }
+}

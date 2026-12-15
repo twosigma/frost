@@ -39,16 +39,20 @@ if {[llength $cpu_boundary_cells]} {
 # Debug transport clock and crossings (dtm_core.sv):
 # The X3 debug transport always connects through BSCANE2 USER3 (bscan_dtmcs) and
 # USER4 (bscan_dmi), even when ASYNC_CPU_CLOCK is 0 and gen_memory_cdc is absent.
-# Clock both primitives' INTERNAL_TCK pins at 100.0 ns (a 10 MHz ceiling above
-# the JTAG adapter rate) so u_dtm is clocked and both primitives' falling-edge
-# TDO endpoints are timed.
+# The standalone boundary assumes a 10 MHz adapter. In the board build
+# use the 20 MHz timing budget of the USER1 hub on the same physical TAP.
+# Both falling-edge TDO endpoints must have the same clock as the DTM.
+set dtm_tck_period 100.0
+if {[info exists board_name] && $board_name eq "x3"} {
+  set dtm_tck_period 50.0
+  source [file join $board_specific_directory constr x3_cdc.tcl]
+}
 #
 # Crossing bounds between cpu_dtm_tck (period T_tck) and the core clock driving
 # u_dtm (period T_cpu), with T_fast = min(T_cpu, T_tck):
-# 1. Toggle synchronizers (req_toggle_q -> req_sync1 -> req_sync2 on T_cpu, and
-#    ack_toggle_q -> ack_sync1 -> ack_sync2 on T_tck): bound each toggle-to-
-#    first-synchronizer datapath at 0.8 * T_fast so wire delay stays within one
-#    faster-domain cycle.
+# 1. Bound the request and response toggles and the cancel level and its
+#    echo to the first synchronizer flops at 0.8 * T_fast. Each of the four
+#    controls passes through two synchronizer flops in the receiving domain.
 # 2. Held payloads (req_op_q[1:0], req_addr_q[6:0], req_data_q[31:0] from TCK to
 #    the core clock, and resp_data_q[31:0], resp_op_q[1:0] from the core clock
 #    to TCK): written on the same launch edge t0 as the toggle and held constant
@@ -88,12 +92,20 @@ if {[llength $dtm_bscan_tck_pins] != 2} {
   error "Debug transport requires two BSCANE2 INTERNAL_TCK pins (found [llength $dtm_bscan_tck_pins])"
 }
 if {![llength [get_clocks -quiet -of_objects $dtm_bscan_tck_pins]]} {
-  create_clock -name cpu_dtm_tck -period 100.0 $dtm_bscan_tck_pins
+  create_clock -name cpu_dtm_tck -period $dtm_tck_period $dtm_bscan_tck_pins
 }
 set dtm_clocks [get_clocks -quiet -of_objects $dtm_tck_pins]
-set dtm_bscan_clocks [get_clocks -quiet -of_objects $dtm_bscan_tck_pins]
-if {[llength $dtm_clocks] != 1 || [llength $dtm_bscan_clocks] != 1 || $dtm_clocks ne $dtm_bscan_clocks} {
-  error "Debug transport requires one shared clock on BSCANE2 INTERNAL_TCK and u_dtm/req_toggle_q_reg/C"
+foreach pin $dtm_bscan_tck_pins {
+  set pin_clocks [get_clocks -quiet -of_objects $pin]
+  if {$dtm_tck_period == 100.0} {
+    if {[llength $dtm_clocks] != 1 || $pin_clocks ne $dtm_clocks ||
+        [get_property PERIOD $pin_clocks] != $dtm_tck_period} {
+      error "Debug transport requires the shared 100 ns clock on $pin"
+    }
+  } elseif {[llength $dtm_clocks] != 1 || $pin_clocks ne $dtm_clocks ||
+            [get_property PERIOD $pin_clocks] > $dtm_tck_period} {
+    error "Expected the DTM clock with period <= $dtm_tck_period ns on $pin and $dtm_tck_pins"
+  }
 }
 
 set dtm_req_toggle_cells [get_cells -quiet -hierarchical -filter {NAME =~ "*/u_dtm/req_toggle_q_reg"}]
@@ -103,6 +115,15 @@ set dtm_ack_sync1_pins [get_pins -quiet -hierarchical -filter {NAME =~ "*/u_dtm/
 if {[llength $dtm_req_toggle_cells] != 1 || [llength $dtm_req_sync1_pins] != 1 ||
     [llength $dtm_ack_toggle_cells] != 1 || [llength $dtm_ack_sync1_pins] != 1} {
   error "Debug transport requires one toggle flop and one sync1/D pin in each direction"
+}
+
+set dtm_cancel_cells [get_cells -quiet -hierarchical -filter {NAME =~ "*/u_dtm/cancel_q_reg"}]
+set dtm_cancel_sync1_pins [get_pins -quiet -hierarchical -filter {NAME =~ "*/u_dtm/cancel_sync1_reg/D"}]
+set dtm_cancel_echo_cells [get_cells -quiet -hierarchical -filter {NAME =~ "*/u_dtm/cancel_sync2_reg"}]
+set dtm_cancel_ack_sync1_pins [get_pins -quiet -hierarchical -filter {NAME =~ "*/u_dtm/cancel_ack_sync1_reg/D"}]
+if {[llength $dtm_cancel_cells] != 1 || [llength $dtm_cancel_sync1_pins] != 1 ||
+    [llength $dtm_cancel_echo_cells] != 1 || [llength $dtm_cancel_ack_sync1_pins] != 1} {
+  error "Debug transport requires one cancel source and one sync1/D pin in each direction"
 }
 
 set dtm_req_op_cells [get_cells -quiet -hierarchical -filter {NAME =~ "*/u_dtm/req_op_q_reg*"}]
@@ -128,6 +149,8 @@ if {$dtm_cpu_clocks ne $dtm_clocks} {
   set dtm_payload_limit [expr {1.5 * $dtm_min_period}]
   set_max_delay -datapath_only $dtm_sync_limit -from $dtm_req_toggle_cells -to $dtm_req_sync1_pins
   set_max_delay -datapath_only $dtm_sync_limit -from $dtm_ack_toggle_cells -to $dtm_ack_sync1_pins
+  set_max_delay -datapath_only $dtm_sync_limit -from $dtm_cancel_cells -to $dtm_cancel_sync1_pins
+  set_max_delay -datapath_only $dtm_sync_limit -from $dtm_cancel_echo_cells -to $dtm_cancel_ack_sync1_pins
   set_max_delay -datapath_only $dtm_payload_limit -from $dtm_req_payload_cells -to $dtm_cpu_clocks
   set_max_delay -datapath_only $dtm_payload_limit -from $dtm_resp_payload_cells -to $dtm_clocks
   set_false_path -hold -from $dtm_clocks -to $dtm_cpu_clocks

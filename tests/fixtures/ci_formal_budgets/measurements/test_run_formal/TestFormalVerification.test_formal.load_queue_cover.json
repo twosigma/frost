@@ -1,8 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover]": {
-    "seconds": 566.4,
-    "source": "local-dispatch-repair",
+    "seconds": 581,
+    "source": "local-load-store-regression",
     "observations": [
+      {
+        "seconds": 566.4,
+        "source": "local-dispatch-repair"
+      },
       {
         "seconds": 576.0,
         "source": "local-eight-record-peak-refresh",

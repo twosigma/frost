@@ -44,6 +44,7 @@ connect -nounset -set p_pending dut.sq_check_pending
 connect -nounset -set p_pending_copy dut.sq_check_pending_copy
 connect -nounset -set p_phase2 dut.sq_check_phase2
 connect -nounset -set p_no_older dut.sq_check_no_older_store_q
+connect -nounset -set p_exclude_hit dut.sq_exclude_hit
 connect -nounset -set p_is_lr dut.sq_check_is_lr_q
 connect -nounset -set p_is_amo dut.sq_check_is_amo_q
 connect -nounset -set p_is_mmio dut.sq_check_is_mmio_q

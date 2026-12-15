@@ -4,6 +4,10 @@
     "source": "local-grant-line-path-lemmas",
     "observations": [
       {
+        "seconds": 153.39,
+        "source": "ci-48847619461"
+      },
+      {
         "seconds": 218.0,
         "source": "local-eight-record-grant-port",
         "peak_bytes": 1313275904

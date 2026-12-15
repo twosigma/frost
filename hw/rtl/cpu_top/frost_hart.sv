@@ -19,6 +19,10 @@
 // data and instruction fetch use separate ports. cpu_top composes the hart
 // and the shared memory boundary.
 module frost_hart #(
+    // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
+    parameter bit RESET_LEAVES = 1'b0,
+    // With RESET_LEAVES: the leaves also set asynchronously while i_rst is high.
+    parameter bit RESET_ASYNC_SET = 1'b0,
     parameter bit CACHE_NORMAL_MEMORY = 1'b0,
     parameter int unsigned NORMAL_FETCH_LINES = 256,
     parameter int unsigned ENABLE_CACHED_TIER = 1,
@@ -54,8 +58,11 @@ module frost_hart #(
     parameter int unsigned DATA_BYTES = 64,
     parameter logic [2:0] DATA_PROT = 3'b011,
     // Request identities of the hart's line client: a power of two from 2 to
-    // coherence_pkg::HartLineIds (8 with the vector unit: 2 misaligned + 6 VMU).
+    // coherence_pkg::HartLineIds. VECTOR=1 requires at least 8 to cover IDs
+    // 0 and 1 for misaligned accesses and IDs 2 through 7 for the VMU.
     parameter int unsigned LINE_CLIENT_IDS = VECTOR ? coherence_pkg::HartLineIds : 2,
+    // A second port can update Normal RAM while the hart is running.
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0,
     // Instruction, walker and line-client requests use 32-byte lines.
     localparam int unsigned L1LineBytes = 32,
     localparam int unsigned LineIdBits = 4,
@@ -173,6 +180,42 @@ module frost_hart #(
     input logic [NormalFetchBytes*8-1:0] i_fetch_resp_data,
     input logic i_fetch_resp_error
 );
+  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each child below and this module's own registers take a
+  // register of their own from i_rst, so every replica Vivado makes of a leaf drives loads of one child; a single
+  // copy with max_fanout lets synthesis group its loads by netlist order across children placed far apart. With
+  // cpu_top's RESET_NEXT, i_rst here runs one edge ahead of cpu_top's i_rst and every leaf equals cpu_top's i_rst;
+  // without it, i_rst is cpu_top's registered copy and every consumer of the CPU reset sees the same depth, two
+  // registers after cpu_top's i_rst. A child that builds its own leaves takes i_rst itself.
+  localparam int unsigned RstLeafSelf = 0;
+  localparam int unsigned RstLeafBarrier = 1;
+  localparam int unsigned RstLeafUncachedFetch = RstLeafBarrier + 1;
+  localparam int unsigned RstLeafCachedFetch = RstLeafUncachedFetch + 1;
+  localparam int unsigned RstLeafHartCache = RstLeafCachedFetch + 1;
+  localparam int unsigned RstLeafLineClient = RstLeafHartCache + 1;
+  localparam int unsigned RstLeafUncachedAdapter = RstLeafLineClient + 1;
+  localparam int unsigned RstLeafCount = RstLeafUncachedAdapter + 1;
+  logic [RstLeafCount-1:0] rst_leaf;
+  if (RESET_LEAVES) begin : g_rst_leaves
+    /* verilator lint_off PROCASSINIT */
+    (* equivalent_register_removal = "no", shreg_extract = "no" *)
+    logic [RstLeafCount-1:0] rst_leaf_q = '1;
+    /* verilator lint_on PROCASSINIT */
+    if (RESET_ASYNC_SET) begin : g_set
+      // i_rst asserts without a clock edge (cpu_top RESET_ASYNC); the leaves follow it at once.
+      /* verilator lint_off SYNCASYNCNET */
+      always_ff @(posedge i_clk or posedge i_rst)
+        if (i_rst) rst_leaf_q <= '1;
+        else rst_leaf_q <= '0;
+      /* verilator lint_on SYNCASYNCNET */
+    end else begin : g_load
+      always_ff @(posedge i_clk) rst_leaf_q <= {RstLeafCount{i_rst}};
+    end
+    assign rst_leaf = rst_leaf_q;
+  end else begin : g_rst_direct
+    // RESET_LEAVES off: every leaf is the reset itself, as before.
+    assign rst_leaf = {RstLeafCount{i_rst}};
+  end
+  wire rst_self = rst_leaf[RstLeafSelf];
   // The line client's request port (driven by cpu_ooo's misaligned-access
   // engine) and the fatal reports joined into o_cache_fatal.
   logic line_req_valid, line_req_ready, line_req_write;
@@ -196,14 +239,19 @@ module frost_hart #(
   logic [riscv_pkg::XLEN-3:0] instruction_served_prev_word_high;
   logic instruction_served_prev_word_valid_high;
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
-  logic fetch_pa0_is_cached, fetch_pa_valid;
+  logic fetch_pa0_is_cached;
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
+  logic fetch_pa_valid, fetch_split_hint;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
   logic instruction_served_high, instruction_pc_metadata_served_high;
   logic fetch_replay_consume, fetch_live_claim, pipeline_stall;
-  logic provider_q;
+  logic [1:0] provider_sel, provider_q;
+  assign provider_sel[0] = fetch_pa0_is_cached;
+  assign provider_sel[1] = riscv_pkg::fetch_word1_cached(
+      fetch_pa0_is_cached, fetch_pa1, fetch_pa_valid, fetch_fault0, fetch_fault1
+  );
   logic [1:0] fetch_word1_ready;
   logic fetch_need_word1;
   logic fence_i_sync_req, fence_i_sync_done, fence_i_flush;
@@ -253,6 +301,7 @@ module frost_hart #(
   logic uncached_read_request_ready, uncached_read_enable, uncached_read_ready;
   logic uncached_read_valid, uncached_write_done, uncached_write_inflight;
   riscv_pkg::mem_size_e uncached_read_size, uncached_write_size;
+  logic uncached_read_device;
   logic [63:0] uncached_read_data;
   logic [1:0] uncached_read_status, uncached_write_status;
   logic [7:0] uncached_write_strb;
@@ -306,7 +355,7 @@ module frost_hart #(
   if (CACHE_NORMAL_MEMORY) begin : gen_debug_fetch_barrier
     debug_fetch_barrier barrier (
         .i_clk,
-        .i_rst,
+        .i_rst(rst_leaf[RstLeafBarrier]),
         .i_req_valid(i_dbg_go),
         .i_req_addr(i_dbg_go_addr),
         .i_go_taken(o_dbg_go_taken),
@@ -326,10 +375,10 @@ module frost_hart #(
 `else
   // Random-start initial clock edges can evaluate before reset is driven.
   logic check_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) check_reset_seen_q <= 1'b1;
+  always_ff @(posedge i_clk) if (rst_self) check_reset_seen_q <= 1'b1;
 `endif
   always_ff @(posedge i_clk) begin
-    if (check_reset_seen_q && !i_rst && o_dbg_go_taken) begin
+    if (check_reset_seen_q && !rst_self && o_dbg_go_taken) begin
       p_debug_go_uses_normal_memory :
       assert (riscv_pkg::pma_fetch_ok(
           riscv_pkg::XLEN'(debug_go_addr)
@@ -346,7 +395,10 @@ module frost_hart #(
   riscv_pkg::cmo_kind_e cmo_kind;
   logic [riscv_pkg::XLEN-1:0] cmo_addr;
   cpu_ooo #(
+      .RESET_LEAVES(RESET_LEAVES),
+      .RESET_ASYNC_SET(RESET_ASYNC_SET),
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(ENABLE_CACHED_TIER != 0),
       .MEM_BYTE_ADDR_WIDTH(riscv_pkg::LowBramAddrBits),
       .VARIABLE_UNCACHED(1'b1),
@@ -430,7 +482,7 @@ module frost_hart #(
       .i_served_prev_word_high(instruction_served_prev_word_high),
       .i_served_prev_word_valid_high(instruction_served_prev_word_valid_high),
       .i_instr_valid(instruction_valid),
-      .i_instr_word1_ready(fetch_word1_ready[provider_q]),
+      .i_instr_word1_ready(fetch_word1_ready[provider_q[1]]),
       .i_instr_fault0(instruction_fault0),
       .i_instr_fault0_page(instruction_fault0_page),
       .i_instr_fault1(instruction_fault1),
@@ -442,6 +494,7 @@ module frost_hart #(
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
+      .o_fetch_split_hint(fetch_split_hint),
       .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(fetch_fault0_page),
       .o_fetch_fault1(fetch_fault1),
@@ -500,6 +553,7 @@ module frost_hart #(
       .o_uncached_addr(cpu_uncached_addr_xlen),
       .o_uncached_read_enable(uncached_read_enable),
       .o_uncached_read_size(uncached_read_size),
+      .o_uncached_read_device(uncached_read_device),
       .i_uncached_read_valid(uncached_read_valid),
       .o_uncached_read_ready(uncached_read_ready),
       .i_uncached_read_data(uncached_read_data),
@@ -576,54 +630,69 @@ module frost_hart #(
   // and data-side requests still use the original fatal controls.
   (* dont_touch = "true" *) logic [2:0] fetch_fatal_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) fetch_fatal_q <= '0;
+    if (rst_self) fetch_fatal_q <= '0;
     else fetch_fatal_q <= {3{i_fatal_error}};
   end
   logic [1:0][riscv_pkg::XLEN-3:0] served_word, served_last, served_prev;
   logic [1:0] served_prev_valid, served_fault0, served_fault1, served_page0, served_page1;
   // Independent select copies keep drain and BTB validation input muxes local.
-  (* max_fanout = 16, keep = "true" *)logic provider_ctl_q;
-  (* max_fanout = 16, keep = "true" *)logic provider_btb_q;
+  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_ctl_q;
+  (* max_fanout = 16, keep = "true" *) logic [1:0] provider_btb_q;
+  // Register the exact owner change for the reload. Distinct split words
+  // with the same owners are on different pages. The IMMU drops PA validity
+  // on such a page change, collapsing provider_sel to a single owner before
+  // the next split. Bare has at most one boundary per direction.
+  logic split_retarget_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
-      provider_q <= 1'b0;
-      provider_ctl_q <= 1'b0;
-      provider_btb_q <= 1'b0;
+    if (rst_self) begin
+      split_retarget_q <= 1'b0;
+      provider_q <= '0;
+      provider_ctl_q <= '0;
+      provider_btb_q <= '0;
     end else begin
-      provider_q <= fetch_pa0_is_cached;
-      provider_ctl_q <= fetch_pa0_is_cached;
-      provider_btb_q <= fetch_pa0_is_cached;
+      split_retarget_q <= (provider_q != provider_sel) && ((^provider_q) || (^provider_sel));
+      provider_q <= provider_sel;
+      provider_ctl_q <= provider_sel;
+      provider_btb_q <= provider_sel;
     end
   end
-  assign instruction_valid = (provider_q == fetch_pa0_is_cached) &&
-      fetch_valid[provider_q] && !fetch_fatal_q[0];
+  // Stop F0 on the transition itself, even on an intra-page jump with
+  // uninterrupted PA validity. Otherwise the registered reload would
+  // sample the following PC and discard the request F0 just launched.
+  // During the reload, suppress any held response from the previous ask.
+  wire response_ready = fetch_valid[provider_q[0]] && fetch_valid[provider_q[1]];
+  assign instruction_valid = (provider_q[0] == fetch_pa0_is_cached) &&
+      ((^provider_q) == fetch_split_hint) && response_ready &&
+      !split_retarget_q && !fetch_fatal_q[0];
   for (genvar bit_index = 0; bit_index < 64; bit_index++) begin : gen_instruction_select
+    localparam int Word = bit_index / 32;
     if ((bit_index % 16) < 2) begin : gen_length
-      assign instruction[bit_index] = fetch_instr[provider_ctl_q][bit_index];
+      assign instruction[bit_index] = fetch_instr[provider_ctl_q[Word]][bit_index];
     end else if ((bit_index % 16) <= 6 || (bit_index % 16) >= 13) begin : gen_opcode
-      assign instruction[bit_index] = fetch_instr[provider_btb_q][bit_index];
+      assign instruction[bit_index] = fetch_instr[provider_btb_q[Word]][bit_index];
     end else begin : gen_payload
-      assign instruction[bit_index] = fetch_instr[provider_q][bit_index];
+      assign instruction[bit_index] = fetch_instr[provider_q[Word]][bit_index];
     end
   end
   assign instruction_high = fetch_instr[1];
-  assign instruction_window_high = provider_q;
+  assign instruction_window_high = provider_q[0];
   for (
       genvar bit_index = 0; bit_index < riscv_pkg::ImemFetchSidebandWidth; bit_index++
   ) begin : gen_sideband_select
+    localparam int Word = bit_index / riscv_pkg::ImemSidebandWidth;
     localparam int WordBit = bit_index % riscv_pkg::ImemSidebandWidth;
     if (WordBit == riscv_pkg::ImemSbAllowsSlot2AfterLo ||
         WordBit == riscv_pkg::ImemSbAllowsSlot2AfterHi ||
         WordBit == riscv_pkg::ImemSbSlot2StartValidLo ||
         WordBit == riscv_pkg::ImemSbSlot2StartValidHi) begin : gen_drain
-      assign instruction_sideband[bit_index] = fetch_sideband[provider_ctl_q][bit_index];
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_ctl_q[Word]][bit_index];
     end else if (WordBit == riscv_pkg::ImemSbIsCompressedLo ||
                  WordBit == riscv_pkg::ImemSbIsCompressedHi ||
                  WordBit == riscv_pkg::ImemSbIsIndirectLo ||
                  WordBit == riscv_pkg::ImemSbIsIndirectHi) begin : gen_validation
-      assign instruction_sideband[bit_index] = fetch_sideband[provider_btb_q][bit_index];
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_btb_q[Word]][bit_index];
     end else begin : gen_payload
-      assign instruction_sideband[bit_index] = fetch_sideband[provider_q][bit_index];
+      assign instruction_sideband[bit_index] = fetch_sideband[provider_q[Word]][bit_index];
     end
   end
   assign instruction_pc_metadata = {
@@ -643,30 +712,31 @@ module frost_hart #(
       fetch_pairability;
   assign {high_fetch_slot2_start_valid_lo_by_parity, bram_fetch_slot2_start_valid_lo_by_parity} =
       fetch_slot2_valid;
-  assign instruction_bank_sel_r = fetch_bank[provider_q];
-  assign instruction_pc_metadata_served_high = provider_q;
-  assign instruction_served_high = provider_q;
+  assign instruction_bank_sel_r = fetch_bank[provider_q[0]];
+  assign instruction_pc_metadata_served_high = provider_q[0];
+  assign instruction_served_high = provider_q[0];
   assign {instruction_served_word_high, instruction_served_word_low} = served_word;
   assign {instruction_served_last_word_high, instruction_served_last_word_low} = served_last;
   assign {instruction_served_prev_word_high, instruction_served_prev_word_low} = served_prev;
   assign {instruction_served_prev_word_valid_high, instruction_served_prev_word_valid_low} =
       served_prev_valid;
-  assign instruction_fault0 = served_fault0[provider_ctl_q];
-  assign instruction_fault1 = served_fault1[provider_ctl_q];
-  assign instruction_fault0_page = served_page0[provider_q];
-  assign instruction_fault1_page = served_page1[provider_q];
-  wire normal_fetch_invalidate = fence_i_flush ||
-      (CACHE_NORMAL_MEMORY ? debug_fetch_invalidate : fetch_cached_retarget);
+  assign instruction_fault0 = served_fault0[provider_ctl_q[0]];
+  assign instruction_fault1 = served_fault1[provider_ctl_q[1]];
+  assign instruction_fault0_page = served_page0[provider_q[0]];
+  assign instruction_fault1_page = served_page1[provider_q[1]];
+  // The strict uncached provider handles registered retargets locally.
+  wire normal_fetch_invalidate = fence_i_flush || debug_fetch_invalidate;
   fetch_provider #(
       .LINE_BYTES(NormalFetchBytes),
       .LINE_ID_BITS(1),
       .VICTIM_LINES(CACHE_NORMAL_MEMORY ? NORMAL_FETCH_LINES : 0),
       .DIRECT_LOOKUP(CACHE_NORMAL_MEMORY),
       .ENABLE_RESPONSE_ERRORS(1'b1),
+      .PAIRED_PROVIDER(1'b1),
       .CACHED_PROVIDER(1'b0)
   ) uncached_fetch (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafUncachedFetch]),
       .i_pc(program_counter),
       .i_pa0(fetch_pa0),
       .i_pa1(fetch_pa1),
@@ -677,7 +747,7 @@ module frost_hart #(
       .i_fault1(fetch_fault1),
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(CACHE_NORMAL_MEMORY && fetch_line_after_ok),
-      .i_retarget(fetch_cached_retarget),
+      .i_retarget(fetch_cached_retarget || split_retarget_q),
       .i_xret_retarget(1'b0),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(pipeline_stall || fetch_fatal_q[1]),
@@ -719,10 +789,11 @@ module frost_hart #(
       .VICTIM_LINES(64),
       .DIRECT_LOOKUP(1'b1),
       .ENABLE_RESPONSE_ERRORS(1'b1),
+      .PAIRED_PROVIDER(1'b1),
       .CACHED_PROVIDER(1'b1)
   ) cached_fetch (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafCachedFetch]),
       .i_pc(program_counter),
       .i_pa0(fetch_pa0),
       .i_pa1(fetch_pa1),
@@ -733,7 +804,7 @@ module frost_hart #(
       .i_fault1(fetch_fault1),
       .i_fault1_page(fetch_fault1_page),
       .i_line_after_ok(fetch_line_after_ok),
-      .i_retarget(fetch_cached_retarget),
+      .i_retarget(fetch_cached_retarget || split_retarget_q),
       .i_xret_retarget(fetch_xret_retarget),
       .i_fetch_replay_consume(fetch_replay_consume),
       .i_pipeline_stall(pipeline_stall || fetch_fatal_q[2]),
@@ -787,7 +858,7 @@ module frost_hart #(
         .WITHDRAW_ABSORBED_W(WITHDRAW_ABSORBED_W)
     ) hart_cache (
         .i_clk(i_clk),
-        .i_rst(i_rst),
+        .i_rst(rst_leaf[RstLeafHartCache]),
         .i_fatal_stop(i_fatal_stop),
         .i_read_valid(data_memory_cached_read_enable),
         .i_read_id(data_memory_cached_read_id),
@@ -915,29 +986,27 @@ module frost_hart #(
     assign walk_line_resp_id = '0;
     assign walk_line_resp_rdata = '0;
     assign fence_i_sync_done = fence_i_sync_req && i_imem_sync_done;
-    // With caches disabled, data reads return zero and cached instruction
-    // fetch and page-table walks are unavailable.
-    logic [riscv_pkg::CachedLoadSlots-1:0] stub_read_pending_q;
-    always_comb begin
-      data_memory_cached_resp_id = '0;
-      for (int slot = int'(riscv_pkg::CachedLoadSlots) - 1; slot >= 0; slot--) begin
-        if (stub_read_pending_q[slot])
-          data_memory_cached_resp_id = riscv_pkg::CachedLoadSlotBits'(slot);
-      end
-    end
-    assign data_memory_cached_read_valid = |stub_read_pending_q;
+    // The LQ faults a scalar DDR read before launch. Cached writes
+    // still complete locally without storing data.
+    assign data_memory_cached_resp_id = '0;
+    assign data_memory_cached_read_valid = 1'b0;
     assign data_memory_cached_read_error = 1'b0;
     assign data_memory_cached_read_data = '0;
     assign data_memory_cached_write_inflight = 1'b0;
+    logic unused_cached_read;
+    assign unused_cached_read = ^{
+      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear,
+      data_memory_cached_read_id, data_memory_cached_read_no_merge, data_memory_cached_read_ready
+    };
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
-        stub_read_pending_q <= '0;
-        data_memory_cached_write_done <= 1'b0;
-      end else begin
-        if (data_memory_cached_read_valid && data_memory_cached_read_ready)
-          stub_read_pending_q[data_memory_cached_resp_id] <= 1'b0;
-        if (data_memory_cached_read_enable) stub_read_pending_q[data_memory_cached_read_id] <= 1'b1;
+      if (rst_self) data_memory_cached_write_done <= 1'b0;
+      else begin
         data_memory_cached_write_done <= |data_memory_cached_byte_write_enable;
+`ifndef SYNTHESIS
+        if (check_reset_seen_q) begin
+          p_no_cached_read : assert (!data_memory_cached_read_enable);
+        end
+`endif
       end
     end
   end
@@ -963,7 +1032,7 @@ module frost_hart #(
         .SLOTS(LINE_CLIENT_IDS)
     ) line_client (
         .i_clk,
-        .i_rst,
+        .i_rst(rst_leaf[RstLeafLineClient]),
         .i_fatal_stop(i_fatal_stop),
         .i_req_valid(line_req_valid),
         .o_req_ready(line_req_ready),
@@ -1013,13 +1082,16 @@ module frost_hart #(
           1,
           "frost_hart: LINE_CLIENT_IDS must be a power of two in [2, HartLineIds]; HartLineIds must be <= 2**LineIdBits"
       );
+  end else if (VECTOR && LINE_CLIENT_IDS < 8) begin : gen_invalid_vector_line_client
+    initial
+      $fatal(1, "frost_hart: VECTOR=1 requires LINE_CLIENT_IDS >= 8 to cover IDs 0 through 7");
   end
 `ifndef SYNTHESIS
   // G and U cross on always-taken links: the client must match every one.
   logic line_reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) begin
-    if (i_rst) line_reset_seen_q <= 1'b1;
-    if (line_reset_seen_q && !i_rst && !i_fatal_stop) begin
+    if (rst_self) line_reset_seen_q <= 1'b1;
+    if (line_reset_seen_q && !rst_self && !i_fatal_stop) begin
       if (i_line_g_valid) p_line_g_taken : assert (line_g_ready);
       if (i_line_u_valid) p_line_u_taken : assert (line_u_ready);
       if (line_req_valid) p_line_id_legal : assert (int'(line_req_id) < LINE_CLIENT_IDS);
@@ -1071,12 +1143,12 @@ module frost_hart #(
       .o_fatal_error(o_uncached_fatal),
       .o_fatal_addr(o_uncached_fatal_addr),
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafUncachedAdapter]),
       .i_read_enable(uncached_read_enable && !i_fatal_error),
       .o_read_ready(uncached_read_request_ready),
       .i_read_addr(uncached_memory_address),
       .i_read_size(uncached_read_size),
-      .i_read_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .i_read_device(uncached_read_device),
       .o_read_valid(uncached_read_valid),
       .i_read_resp_ready(uncached_read_ready),
       .o_read_data(uncached_read_data),
@@ -1111,9 +1183,16 @@ module frost_hart #(
   );
 `ifndef SYNTHESIS
   always @(posedge i_clk) begin
-    if (check_reset_seen_q && i_rst)
+    if (check_reset_seen_q && rst_self)
       assert (!i_boot_addr[0])
       else $error("frost_hart: boot address must be halfword aligned");
+    if (check_reset_seen_q && !i_rst && fetch_pa_valid) begin
+      p_split_hint_exact : assert (fetch_split_hint == (^provider_sel));
+    end
+    if (check_reset_seen_q && !i_rst && instruction_valid && (^provider_q)) begin
+      p_split_window_aligned :
+      assert (served_word[0] == served_word[1] && fetch_word1_ready[provider_q[1]]);
+    end
   end
 `endif
 endmodule

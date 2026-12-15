@@ -22,7 +22,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge
 
-from .test_vec_engine import OPS, UNARY, Model, signed
+from .test_vec_engine import OPS, UNARY, Model, signed, check_reads
 
 # Mnemonic, funct6, operand class, unary selector (when present).
 SPECS: list[tuple[str, int, int, int | None]] = []
@@ -110,6 +110,45 @@ for i, name in enumerate(
 ):
     SPECS.append((name, i, 2, None))
 SPECS += [("wredsumu", 0x30, 0, None), ("wredsum", 0x31, 0, None)]
+
+
+def check_operands(
+    name: str,
+    f3: int,
+    f6: int,
+    code: int | None,
+    vm: int,
+    vd: int,
+    vs1: int,
+    vs2: int,
+    sew: int,
+    lm: float,
+) -> None:
+    """Validate the physical reads, including scalar reduction seeds."""
+    mask_logic = f3 == 2 and 0x18 <= f6 <= 0x1F
+    red = name.startswith(("red", "wred"))
+    aw = sew * (2 if name.endswith("_w") or name.startswith(("nsr", "nclip")) else 1)
+    if name.startswith(("sext", "zext")):
+        aw //= int(name[4:])
+    reads: list[tuple[int, int, float]] = []
+    if name in {"msbf", "msif", "msof", "iota"} or mask_logic:
+        reads.append((vs2, 1, 1))
+    elif name.startswith("mv") and name.endswith("r"):
+        reads.append((vs2, 8, int(name[2:-1])))
+    elif name not in {"mv_s_x", "id"}:
+        reads.append((vs2, aw, lm * aw / sew))
+    if red:
+        reads.append((vs1, sew * (2 if name.startswith("wred") else 1), 1))
+    elif mask_logic or name == "compress":
+        reads.append((vs1, 1, 1))
+    elif f3 in (0, 2) and code is None:
+        bw = 16 if name == "rgatherei16" else sew
+        reads.append((vs1, bw, lm * bw / sew))
+    if name.startswith("wmacc"):
+        reads.append((vd, 2 * sew, 2 * lm))
+    elif name in {"macc", "madd", "nmsub", "nmsac"}:
+        reads.append((vd, sew, lm))
+    check_reads(vm, *reads)
 
 
 def rounded(value: int, shift: int, rm: int) -> int:
@@ -381,7 +420,6 @@ async def integer_families(dut: Any) -> None:
     # for widening, low-half for narrowing, and in-place descending slides.
     overlap_names = {
         "wmul",
-        "wmacc",
         "wadd",
         "wadd_w",
         "wsub",
@@ -410,7 +448,17 @@ async def integer_families(dut: Any) -> None:
             )
     rng.shuffle(cases)
     checked = 0
-    for (name, f6, f3, code), sew, rm, overlap in cases:
+    # Target the last element in v15 and disambiguate signed/unsigned
+    # immediates with two unrelated values on the unused scalar port.
+    directed = [
+        (spec, 16, 0, False)
+        for spec in SPECS
+        if spec[0].startswith("wred") or (spec[2] == 3 and spec[3] is None)
+    ]
+    last_lane: set[str] = set()
+    for n, ((name, f6, f3, code), sew, rm, overlap) in enumerate(cases + directed):
+        directed_case = n >= len(cases)
+        last = directed_case and name.startswith("wred")
         width_change = name.startswith(("w", "nsr", "nclip"))
         if width_change and sew == 64:
             continue
@@ -418,7 +466,7 @@ async def integer_families(dut: Any) -> None:
             continue
         lmul_code = rng.choice([0, 1, 2, 3, 5, 6, 7])
         lm = 2 ** (lmul_code if lmul_code < 4 else lmul_code - 8)
-        if sew > 64 * lm or width_change and lm > 4:
+        if sew > 64 * lm or width_change and not name.startswith("wred") and lm > 4:
             lmul_code, lm = 0, 1
         if name == "rgatherei16" and not 0.125 <= lm * 16 / sew <= 8:
             lmul_code, lm = 0, 1
@@ -445,6 +493,8 @@ async def integer_families(dut: Any) -> None:
                 lm = int(name[4:])
                 lmul_code = lm.bit_length() - 1
                 vs2 = vd + lm - 1
+        if directed_case:
+            lmul_code, lm = 3 if last else 1, 8 if last else 2
         vm = rng.randrange(2)
         if name in {"adc", "sbc"}:
             vm = 0
@@ -458,14 +508,21 @@ async def integer_families(dut: Any) -> None:
             vm = 1
         vlmax = int(vlen // sew * lm)
         vl = rng.choice([0, 1, vlmax, rng.randrange(vlmax + 1)])
-        if overlap:
+        if overlap or directed_case:
             vl = vlmax
+        if directed_case and name != "adc":
+            vm = 1
+        check_operands(name, f3, f6, code, vm, vd, vs1, vs2, sew, lm)
         scalar = rng.getrandbits(64)
         if "slide" in name or name == "rgather":
             scalar = rng.choice([0, 1, 3, vlmax, 2**64 - 1])
         field = vs1 if code is None else code
-        if f3 == 3 and not whole:
+        if f3 in (4, 6):
             field = rng.randrange(32)
+            if not field:
+                scalar = 0
+        if f3 == 3 and not whole:
+            field = 19 if directed_case else rng.randrange(32)
             scalar = field
             if name in {"adc", "madc", "saddu", "sadd"} and field & 16:
                 scalar -= 32
@@ -479,73 +536,98 @@ async def integer_families(dut: Any) -> None:
                     sum(1 << (i + sew - 1) for i in range(0, vlen, sew)),
                 ]
             )
+            if last and (r == vs1 or 8 <= r <= 15):
+                value = (0x8001 << (vlen - sew)) if r == 15 else 0
             model.regs[r] = value
-            dut.i_xw_en.value = 1
-            dut.i_xw_addr.value = r
-            dut.i_xw_data.value = value
-            dut.i_xw_be.value = (1 << (vlen // 8)) - 1
+        inputs = model.regs.copy()
+        port_values = [scalar & ((1 << 64) - 1)]
+        if f3 == 3:
+            port_values = [0x56AAA59B33D68964, 0xA9555A64CC29769B]
+        for port in port_values:
+            model.regs = inputs.copy()
+            for r, value in enumerate(inputs):
+                dut.i_xw_en.value = 1
+                dut.i_xw_addr.value = r
+                dut.i_xw_data.value = value
+                dut.i_xw_be.value = (1 << (vlen // 8)) - 1
+                await FallingEdge(dut.i_clk)
+            dut.i_xw_en.value = 0
+            start = 0
+            if whole:
+                count = int(name[2:-1]) * vlen // sew
+                start = rng.choice([0, 1, count - 1, count, count + 1])
+            elif name == "mv_s_x":
+                start = rng.choice([0, 1, vl, vl + 1])
+            expected_sat = execute(
+                model,
+                name,
+                sew,
+                lm,
+                vl,
+                vm,
+                vd,
+                vs1,
+                vs2,
+                scalar,
+                f3 in [3, 4, 6],
+                rm,
+                start,
+            )
+            if os.environ.get("FROST_VECTOR_NEGATIVE_CONTROL") == "1" and checked == 0:
+                model.regs[vd] ^= 1
+            insn = (
+                f6 << 26
+                | vm << 25
+                | vs2 << 20
+                | field << 15
+                | f3 << 12
+                | vd << 7
+                | 0x57
+            )
+            dut.i_insn.value = insn
+            dut.i_vsew.value = sew.bit_length() - 4
+            dut.i_vlmul.value = lmul_code
+            dut.i_vl.value = vl
+            dut.i_vstart.value = start
+            dut.i_rs1.value = port
+            dut.i_vxrm.value = rm
+            dut.i_valid.value = 1
             await FallingEdge(dut.i_clk)
-        dut.i_xw_en.value = 0
-        start = 0
-        if whole:
-            count = int(name[2:-1]) * vlen // sew
-            start = rng.choice([0, 1, count - 1, count, count + 1])
-        elif name == "mv_s_x":
-            start = rng.choice([0, 1, vl, vl + 1])
-        expected_sat = execute(
-            model,
-            name,
-            sew,
-            lm,
-            vl,
-            vm,
-            vd,
-            vs1,
-            vs2,
-            scalar,
-            f3 in [3, 4, 6],
-            rm,
-            start,
-        )
-        if os.environ.get("FROST_VECTOR_NEGATIVE_CONTROL") == "1" and checked == 0:
-            model.regs[vd] ^= 1
-        insn = f6 << 26 | vm << 25 | vs2 << 20 | field << 15 | f3 << 12 | vd << 7 | 0x57
-        dut.i_insn.value = insn
-        dut.i_vsew.value = sew.bit_length() - 4
-        dut.i_vlmul.value = lmul_code
-        dut.i_vl.value = vl
-        dut.i_vstart.value = start
-        dut.i_rs1.value = scalar & ((1 << 64) - 1)
-        dut.i_vxrm.value = rm
-        dut.i_valid.value = 1
-        await FallingEdge(dut.i_clk)
-        dut.i_valid.value = 0
-        got_sat = False
-        for cycle in range(100000):
-            got_sat |= bool(int(dut.o_sat.value))
-            assert not int(dut.o_unsupported.value), name
-            if int(dut.o_idle.value):
-                break
-            await FallingEdge(dut.i_clk)
-        else:
-            raise AssertionError(f"engine timeout {name}")
-        ctx = f"{name} scalar={scalar:#x} sew={sew} lmul={lmul_code} vl={vl} vm={vm} rm={rm} f3={f3}"
-        assert got_sat == expected_sat, f"{ctx}: saturation {got_sat} != {expected_sat}"
-        for r in range(32):
-            dut.i_xr_addr.value = r
-            await FallingEdge(dut.i_clk)
-            got = int(dut.o_xr_data.value)
-            if got != model.regs[r]:
-                dut._log.error(
-                    "a=%x b=%x op=%d sum=%x result=%x",
-                    int(dut.u_int_exec.a_q.value),
-                    int(dut.u_int_exec.b_q.value),
-                    int(dut.u_int_exec.fixed_op.value),
-                    int(dut.u_int_exec.u_fixed.rounded3.value),
-                    int(dut.u_int_exec.result_q.value),
-                )
-                raise AssertionError(f"{ctx} v{r}: {got:#x} != {model.regs[r]:#x}")
-        checked += 1
+            dut.i_valid.value = 0
+            got_sat = False
+            for cycle in range(100000):
+                got_sat |= bool(int(dut.o_sat.value))
+                assert not int(dut.o_unsupported.value), name
+                if int(dut.o_idle.value):
+                    break
+                await FallingEdge(dut.i_clk)
+            else:
+                raise AssertionError(f"engine timeout {name}")
+            ctx = f"{name} scalar={scalar:#x} sew={sew} lmul={lmul_code} vl={vl} vm={vm} rm={rm} f3={f3}"
+            assert got_sat == expected_sat, (
+                f"{ctx}: saturation {got_sat} != {expected_sat}"
+            )
+            for r in range(32):
+                dut.i_xr_addr.value = r
+                await FallingEdge(dut.i_clk)
+                got = int(dut.o_xr_data.value)
+                if got != model.regs[r]:
+                    dut._log.error(
+                        "a=%x b=%x op=%d sum=%x result=%x",
+                        int(dut.u_int_exec.a_q.value),
+                        int(dut.u_int_exec.b_q.value),
+                        int(dut.u_int_exec.fixed_op.value),
+                        int(dut.u_int_exec.u_fixed.rounded3.value),
+                        int(dut.u_int_exec.result_q.value),
+                    )
+                    raise AssertionError(f"{ctx} v{r}: {got:#x} != {model.regs[r]:#x}")
+            checked += 1
+        if last:
+            assert model.elem(vd, 0, 32) == (
+                0x8001 if name == "wredsumu" else 0xFFFF8001
+            )
+            last_lane.add(name)
+    assert last_lane == {"wredsum", "wredsumu"}
     dut._log.info("%d instruction/width/rounding cases matched", checked)
 
 

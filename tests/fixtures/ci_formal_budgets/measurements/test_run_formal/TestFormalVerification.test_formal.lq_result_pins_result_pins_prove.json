@@ -1,7 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_pins_result_pins_prove]": {
-    "seconds": 5.35,
-    "peak_bytes": 264298496,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 7,
+    "source": "local-load-store-regression",
+    "observations": [
+      {
+        "seconds": 1.19,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 5.35,
+        "peak_bytes": 264298496,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

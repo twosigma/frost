@@ -7,6 +7,14 @@
       {
         "seconds": 38,
         "source": "recorded-local-grant"
+      },
+      {
+        "seconds": 60.0,
+        "source": "recorded-merge-closure-coherence_l1d-7bec8132d",
+        "memory_peak_bytes": 1319771341,
+        "memory_source": "ci-48847619461",
+        "as_run_allowance_seconds": 120,
+        "run": "closure-formal-199"
       }
     ]
   }

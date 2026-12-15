@@ -237,9 +237,10 @@ module sc_pending_unit #(
       (sct_head_tag_q == head_tag) && (sct_head_idx_q == sct_hit_idx);
 
   logic sct_hit_resv_match;
-  assign sct_hit_resv_match = sct_head_is_cached ?
-      (lq_reservation_addr == sct_head_addr_q && i_reservation_size == sct_head_size_q) :
-      (lq_reservation_addr[riscv_pkg::XLEN-1:3] == sct_head_addr_q[riscv_pkg::XLEN-1:3]);
+  // The 32-byte sector controls invalidation. An SC also needs the
+  // exact physical address and W/D size recorded by LR in either tier.
+  assign sct_hit_resv_match = lq_reservation_addr == sct_head_addr_q &&
+      i_reservation_size == sct_head_size_q;
 
   assign o_sc_head_is_cached = sct_head_is_cached;
   assign o_sc_head_query_match = sct_head_ready &&
@@ -393,8 +394,6 @@ module sc_pending_unit #(
   // cycle would compare the VA against the PA-domain reservation, and it would
   // beat the MMU's fault delivery for an SC whose translation is refused.
   assign sc_can_fire = sct_head_ready && sq_committed_empty;
-  // Coherent cached SC matches the exact physical address and W/D size.
-  // Other SCs match the reserved doubleword by comparing address[XLEN-1:3].
   assign sc_success  = lq_reservation_valid && sct_hit_resv_match;
   // Wait for coherence permission and an idle MEM adapter input. A live store
   // fault is registered first; next cycle it takes priority over the SC result,

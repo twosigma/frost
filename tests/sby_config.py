@@ -91,6 +91,9 @@ OPTION_SPECS: dict[str, re.Pattern[str]] = {
     "skip": POS_INT,
 }
 
+# The runner pins witness generation to the CSR vector satisfiability task.
+CSR_VECTOR_PRESAT_ENGINE = ("smtbmc", "boolector", "--", "-g")
+
 # Closed [engines] forms mapped to the [options] modes in which each may run.
 ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("smtbmc", "boolector"): frozenset({"bmc", "prove", "cover"}),
@@ -99,6 +102,7 @@ ENGINE_FORMS: dict[tuple[str, ...], frozenset[str]] = {
     ("smtbmc", "boolector", "--", "-t", "0:5:5"): frozenset({"prove"}),
     ("smtbmc", "--nopresat", "boolector"): frozenset({"bmc"}),
     ("smtbmc", "--nopresat", "boolector", "--", "--noincr"): frozenset({"prove"}),
+    CSR_VECTOR_PRESAT_ENGINE: frozenset({"bmc"}),
     ("btor", "btormc"): frozenset({"bmc", "cover"}),
     ("abc", "bmc3"): frozenset({"bmc"}),
     ("abc", "bmc3", "-c"): frozenset({"bmc"}),

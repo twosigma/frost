@@ -75,9 +75,9 @@ module pd_stage #(
     output logic [XLEN-1:0] o_pd_redirect_target,
     // ID applies this redirect to slot 2's effective prediction.
     output logic o_pd_redirect_slot2,
-    // A backing call, return or coroutine swap pushes, pops or exchanges
-    // the stack top. An indirect-target call can also push its link. IF
-    // applies the operation once per redirected instruction.
+    // IF restores the pre-window stack and applies the redirecting slot's
+    // operation once. Both backing and ITTAGE calls push their link.
+    // A backing return pops and a coroutine swap exchanges the stack top.
     output logic o_pd_redirect_ras_push,
     output logic o_pd_redirect_ras_pop,
     output logic [XLEN-1:0] o_pd_redirect_ras_link,
@@ -715,14 +715,10 @@ module pd_stage #(
   // fields are its native word's or its RV64C expansion's
   // (rvc_extra_predecoded).
   //
-  // Slot 1's conditional branch owns the shared target registers first, then
-  // a slot-1 jump (for its backing BTB target), then slot 2's conditional
-  // branch, and otherwise the backing target (serving slot 2's backing hit).
-  // A control-flow slot 1 ends the bundle in IF, so a valid non-faulting slot 2
-  // follows a slot 1 that is neither a branch nor a jump; keeping slot 1's jump
-  // decode ahead of slot 2's branch also preserves priority when slot 2's
-  // unused parcel behind a jump decodes as a branch. pd_redirect_next forms
-  // these selects from the decode terms; the copies here serve the checks.
+  // The live path registers each slot's branch candidates, backing BTB target
+  // and ITTAGE target separately. It selects the redirect target after the
+  // register edge. pd_redirect_next is a standalone reference exercised by
+  // pd_redirect_next_equiv.
   function automatic logic is_jalr(input logic [31:0] instruction);
     is_jalr = (instruction[6:0] == riscv_pkg::OPC_JALR) && (instruction[14:12] == 3'b000);
   endfunction
@@ -1260,12 +1256,11 @@ module pd_stage #(
   assign pd_registered_call_2 = is_call(o_from_pd_to_id_2.instruction);
   assign pd_registered_return = is_return(o_from_pd_to_id.instruction);
   assign pd_registered_return_2 = is_return(o_from_pd_to_id_2.instruction);
-  // An indirect call the BTB predicted taken has had its push from IF.
+  // Restoring the checkpoint discards even a correct fast-BTB push when
+  // ITTAGE changes the target. Replay the call once from that checkpoint.
   assign o_pd_redirect_ras_push =
-      ((pd_backing_redirect_r ||
-        (pd_itt_redirect_r && !o_from_pd_to_id.btb_predicted_taken)) && pd_registered_call) ||
-      ((pd_backing_redirect_2_r ||
-        (pd_itt_redirect_2_r && !o_from_pd_to_id_2.btb_predicted_taken)) && pd_registered_call_2);
+      ((pd_backing_redirect_r || pd_itt_redirect_r) && pd_registered_call) ||
+      ((pd_backing_redirect_2_r || pd_itt_redirect_2_r) && pd_registered_call_2);
   assign o_pd_redirect_ras_pop = (pd_backing_redirect_r && pd_registered_return) ||
                                  (pd_backing_redirect_2_r && pd_registered_return_2);
   assign o_pd_backing_refresh = pd_backing_redirect_r || pd_backing_redirect_2_r;
@@ -2031,6 +2026,7 @@ module pd_stage #(
               {instruction_non_nop[21], instruction_non_nop[17:16]});
       assume (i_from_if_to_pd.rs1_rest_predecoded ==
               {instruction_non_nop[19:18], instruction_non_nop[15]});
+      a_slot1_rs2 :
       assume (i_from_if_to_pd.bits24_20_predecoded == instruction_non_nop[24:20]);
     end
     if (!i_from_if_to_pd_2.sel_nop && !i_from_if_to_pd_2.fetch_fault) begin
@@ -2044,6 +2040,7 @@ module pd_stage #(
       assume (i_from_if_to_pd_2.source_hot_predecoded ==
               {instruction_non_nop_2[21], instruction_non_nop_2[17:16]});
       assume (source_reg_1_2 == instruction_non_nop_2[19:15]);
+      a_slot2_rs2 :
       assume (source_reg_2_2 == instruction_non_nop_2[24:20]);
       assume (source_reg_1_2[2:1] == i_from_if_to_pd_2.source_hot_predecoded[1:0]);
     end
@@ -2245,6 +2242,10 @@ module pd_stage #(
         p_formal_slot1_indirect_payload :
         assert (o_pd_redirect && o_pd_redirect_taken && !o_pd_redirect_slot2 &&
                 o_pd_redirect_target == formal_itt_slot_target_q[0]);
+        p_formal_slot1_itt_ras :
+        assert (!o_pd_redirect_ras_pop && (o_pd_redirect_ras_push ==
+                ((o_from_pd_to_id.instruction[11:7] == 5'd1) ||
+                 (o_from_pd_to_id.instruction[11:7] == 5'd5))));
         p_formal_slot1_itt_redirect_is_its_jalr :
         assert (is_jalr(
             o_from_pd_to_id.instruction
@@ -2254,6 +2255,10 @@ module pd_stage #(
         p_formal_slot2_indirect_payload :
         assert (o_pd_redirect && o_pd_redirect_taken && o_pd_redirect_slot2 &&
                 o_pd_redirect_target == formal_itt_slot_target_q[1]);
+        p_formal_slot2_itt_ras :
+        assert (!o_pd_redirect_ras_pop && (o_pd_redirect_ras_push ==
+                ((o_from_pd_to_id_2.instruction[11:7] == 5'd1) ||
+                 (o_from_pd_to_id_2.instruction[11:7] == 5'd5))));
         p_formal_slot2_itt_redirect_is_its_jalr :
         assert (is_jalr(
             o_from_pd_to_id_2.instruction

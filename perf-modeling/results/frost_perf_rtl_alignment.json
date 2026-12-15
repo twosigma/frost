@@ -70,7 +70,7 @@
       "source": "hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv:913-924, 964-976; hw/rtl/lib/cache/coherence_store_buffer.sv:59-75 (ade0de67)"
     },
     {
-      "fact": "The coherent L1D buffers committed stores in eight ordered 32-byte records; only the youngest unsealed record combines, a record seals at 32 contributors or when the head is selected, and every record installs at the head. Endpoint 0 carries the head's GetM and up to three load endpoints (one with three to five endpoints) are lent to younger records' GetM.",
+      "fact": "The coherent L1D buffers committed stores in eight ordered 32-byte records; only the youngest unsealed record combines, a record seals at 32 contributors or when the head is selected, and every record installs at the head. Endpoint 0 serves the head. Stores can borrow one load endpoint with three endpoints, two with four, or three with five or more. A head store can borrow while endpoint 0 awaits release when at least four endpoints are present.",
       "source": "hw/rtl/lib/cache/coherence_store_buffer.sv; hw/rtl/lib/cache/coherence_l1d.sv; hw/rtl/lib/cache/README.md"
     },
     {

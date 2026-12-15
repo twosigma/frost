@@ -69,13 +69,12 @@
 
 static inline void spi_cs_select(void)
 {
-    /* Use the board SPI divider. */
-    BOOT_SPI_CTRL_REG = SPI_CTRL_CLK_DIV(6);
+    BOOT_SPI_CTRL_REG = SPI_CTRL_CLK_DIV(flash_spi_min_div(FPGA_CPU_CLK_FREQ));
 }
 
 static inline void spi_cs_deselect(void)
 {
-    BOOT_SPI_CTRL_REG = SPI_CTRL_CLK_DIV(6) | SPI_CTRL_CS_N;
+    BOOT_SPI_CTRL_REG = SPI_CTRL_CLK_DIV(flash_spi_min_div(FPGA_CPU_CLK_FREQ)) | SPI_CTRL_CS_N;
 }
 
 static uint8_t spi_xfer_byte(uint8_t tx)

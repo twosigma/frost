@@ -405,3 +405,49 @@ async def test_random_traffic(dut: Any) -> None:
         assert bench.delivered > 500
         joined_on_response += bench.joined_on_response
     assert joined_on_response > 0, "no read joined a group on its response's cycle"
+
+
+@cocotb.test()
+async def test_sparse_openings_recycle_low_group(dut: Any) -> None:
+    """Verify lowest-group priority under sparse openings and launch of group 7 once free."""
+    b = AdapterBench(dut, seed=0)
+    await b.start()
+    b.drive_request(True)
+    dut.i_read_id.value = 7
+    dut.i_req_addr.value = CACHED_BASE
+    await FallingEdge(dut.i_clk)
+    for cycle in range(2048):
+        phase = cycle % 4
+        b.drive_request(phase == 0)
+        dut.i_read_id.value = 0
+        dut.i_req_addr.value = CACHED_BASE + LINE_BYTES
+        dut.i_line_req_ready.value = int(phase == 1)
+        dut.i_line_resp_valid.value = int(phase == 2)
+        dut.i_line_resp_rdata.value = cycle
+        await ReadOnly()
+        assert dut.o_line_req_valid.value and not dut.o_line_req_write.value
+        if phase == 1:
+            assert int(dut.o_line_req_id.value) == 0
+            assert int(dut.o_line_req_addr.value) == CACHED_BASE + LINE_BYTES
+        else:
+            assert int(dut.o_line_req_id.value) == 7
+        assert bool(dut.o_read_valid.value) == (phase == 3)
+        if phase == 3:
+            assert (
+                int(dut.o_read_id.value) == 0
+                and int(dut.o_read_data.value) == cycle - 1
+            )
+        await FallingEdge(dut.i_clk)
+    dut.i_line_req_ready.value = 1
+    assert int(dut.o_line_req_addr.value) == CACHED_BASE
+    await FallingEdge(dut.i_clk)
+    dut.i_line_resp_valid.value = 1
+    dut.i_line_resp_id.value = 7
+    dut.i_line_resp_rdata.value = 0xCAFE
+    await FallingEdge(dut.i_clk)
+    assert dut.o_read_valid.value and int(dut.o_read_id.value) == 7
+    assert int(dut.o_read_data.value) == 0xCAFE
+    dut.i_line_resp_valid.value = 0
+    await FallingEdge(dut.i_clk)
+    assert not dut.o_read_valid.value and not dut.o_line_req_valid.value
+    dut._log.info("Group 7 launched and returned after 512 sparse group 0 cycles")

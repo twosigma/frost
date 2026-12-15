@@ -12,17 +12,34 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise the SoC's MMIO and AXI4-Lite windows through its public AXI port."""
+"""Exercise local registers and Debug-Mode BRAM stores through the SoC AXI port."""
 
 import os
-import random
 
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
-from cocotb.triggers import FallingEdge, ReadWrite, RisingEdge, Timer, with_timeout
+from cocotb.triggers import (
+    FallingEdge,
+    ReadOnly,
+    ReadWrite,
+    RisingEdge,
+    Timer,
+    with_timeout,
+)
+
+from cocotb_tests.axi.streams import Streams, Trace
+from cocotb_tests.axi.timer import MASK32, MTIME, MTIMECMP, TimerModel
+from cocotb_tests.debug.jtag_dtm import (
+    DM_DMCONTROL,
+    DMCONTROL_DMACTIVE,
+    DMCONTROL_NDMRESET,
+    DebugModule,
+    Dtm,
+    JtagDriver,
+)
 
 from cocotb_tests.test_real_program import fail_on_nic_access
 
@@ -85,18 +102,36 @@ class Bench:
                 axi_arid=1,
             )
 
-    async def address(self, channel: str, addr: int, size: int) -> None:
+    def set_debug_mode(self, value: int) -> None:
+        """Drive i_debug_mode on the SoC debug interface."""
+        self.dut.i_debug_mode.value = value
+
+    async def address(
+        self,
+        channel: str,
+        addr: int,
+        size: int,
+        prot: int = 0,
+        user: int = 0,
+    ) -> None:
         """Send one address and wait for its handshake."""
+        extra: dict[str, int] = {f"axi_{channel}prot": prot}
+        if channel == "aw":
+            extra["axi_awuser"] = user
         for _ in range(50):
             s = await self.step(
                 **{
                     f"axi_{channel}valid": 1,
                     f"axi_{channel}addr": addr,
                     f"axi_{channel}size": size,
+                    **extra,
                 }
             )
             if s[f"{channel}ready"]:
                 getattr(self.dut, f"i_axi_{channel}valid").value = 0
+                if channel == "aw":
+                    self.dut.i_axi_awuser.value = 0
+                getattr(self.dut, f"i_axi_{channel}prot").value = 0
                 return
         raise AssertionError("CPU AXI address timed out")
 
@@ -109,11 +144,23 @@ class Bench:
         reset_delay: int | None = None,
         status: int = 0,
         reset_after_response: bool = False,
+        *,
+        replicate: bool = False,
+        awuser: int = 0,
+        debug_mode: int | None = None,
     ) -> None:
         """Complete a write, holding B and optionally resetting its slave."""
-        await self.address("aw", addr, size)
+        if debug_mode is not None:
+            self.set_debug_mode(debug_mode)
+        await self.address("aw", addr, size, user=awuser)
         lane = addr & (self.bus_bytes - 1)
-        data <<= lane * 8
+        if replicate:
+            width = 1 << size
+            data = int.from_bytes(
+                data.to_bytes(width, "little") * (self.bus_bytes // width), "little"
+            )
+        else:
+            data <<= lane * 8
         strobe = (((1 << (1 << size)) - 1) if strb is None else strb) << lane
         for _ in range(50):
             s = await self.step(axi_wvalid=1, axi_wdata=data, axi_wstrb=strobe)
@@ -131,9 +178,10 @@ class Bench:
         status: int = 0,
         reset_delay: int | None = None,
         reset_after_response: bool = False,
+        prot: int = 0,
     ) -> int:
         """Read a register pair and hold the response under CPU backpressure."""
-        await self.address("ar", addr, size)
+        await self.address("ar", addr, size, prot=prot)
         s = await self.response("r", status, reset_delay, reset_after_response)
         return (s["rdata"] >> (8 * (addr & (self.bus_bytes - 1)))) & (
             (1 << (8 << size)) - 1
@@ -247,7 +295,11 @@ async def fifo_reads(dut: Any) -> None:
     """Mask empty lanes and capture the last word before its one-shot pop."""
     b = Bench(dut)
     await b.reset()
-    rng = random.Random(os.environ.get("FROST_RANDOM_START_SEED", "fifo_reads"))
+    streams = Streams(
+        "soc/fifo_reads", os.environ.get("FROST_RANDOM_START_SEED", "fifo_reads")
+    )
+    rng, empty = streams.rng("words"), streams.rng("empty")
+    trace = Trace("soc/fifo_reads")
     queues: list[list[int]] = [[], []]
     pops = [0, 0]
 
@@ -255,14 +307,17 @@ async def fifo_reads(dut: Any) -> None:
         for lane in range(2):
             getattr(dut, f"i_fifo{lane}_empty").value = int(not queues[lane])
             getattr(dut, f"i_fifo{lane}_rd_data").value = (
-                queues[lane][0] if queues[lane] else rng.getrandbits(32) | 1
+                queues[lane][0] if queues[lane] else empty.getrandbits(32) | 1
             )
 
     async def pop() -> None:
+        cycle = 0
         while True:
             await RisingEdge(dut.i_clk)
+            cycle += 1
             for lane in range(2):
                 if int(getattr(dut, f"o_fifo{lane}_rd_en").value):
+                    trace.transfer(cycle, lane)
                     pops[lane] += 1
                     if queues[lane]:
                         queues[lane].pop(0)
@@ -291,12 +346,285 @@ async def fifo_reads(dut: Any) -> None:
                             if size == 3
                             else expected[lane]
                         )
+                        trace.request(addr, size, expected)
                         before = pops.copy()
                         assert await b.read(addr, size) == value
                         assert pops[lane] == before[lane] + 1
                         assert pops[1 - lane] == before[1 - lane]
     finally:
+        trace.report()
         task.cancel()
+
+
+@cocotb.test()
+@cocotb.parametrize(timer=["mtimecmp", "mtime"], size=[0, 1])
+async def timer_narrow_store(dut: Any, timer: str, size: int) -> None:
+    """Preserve unselected timer bytes across the native and CLINT aliases."""
+    b = Bench(dut)
+    await b.reset()
+    # Check mtime's high word so normal ticks cannot change the readback.
+    if timer == "mtime":
+        clint, native, shift = 0x4001_BFF8, 0x4000_0010, 32
+    else:
+        clint, native, shift = 0x4001_4000, 0x4000_0018, 0
+    write, read = (clint, native) if size == 0 else (native, clint)
+    await b.write(write, 0x1234_5678 << shift, size=3)
+    assert (await b.read(read, size=3)) >> shift == 0x1234_5678
+    assert not (int(dut.o_cpu_interrupts.value) & 0b010)
+
+    offset, expected = (1, 0x1234_0078) if size == 0 else (2, 0x0000_5678)
+    addr = write + shift // 8 + offset
+    await b.write(addr, 0, size=size)
+    actual = (await b.read(read, size=3)) >> shift
+    dut._log.info(
+        "%s write zero at %#x size=%d read=%#010x expected=%#010x MTIP=%d",
+        timer,
+        addr,
+        size,
+        actual,
+        expected,
+        (int(dut.o_cpu_interrupts.value) >> 1) & 1,
+    )
+    assert actual == expected
+    assert not (int(dut.o_cpu_interrupts.value) & 0b010)
+
+
+@cocotb.test()
+async def timer_write_timing(dut: Any) -> None:
+    """Check the tick, compare writes, triage pulse and registered MTIP."""
+    b = Bench(dut)
+    await b.reset()
+    time_native, time_clint = 0x4000_0010, 0x4001_BFF8
+    cmp_native, cmp_clint = 0x4000_0018, 0x4001_4000
+    seen: set[tuple[int, int]] = set()
+
+    async def check_edges() -> None:
+        while True:
+            await FallingEdge(dut.i_clk)
+            await ReadOnly()
+            addr = int(dut.data_memory_address_registered.value) & ~7
+            strb = int(dut.data_memory_byte_write_enable_registered.value)
+            data = int(dut.data_memory_write_data_registered.value)
+            time = int(dut.mtime.value)
+            compare = int(dut.mtimecmp.value)
+            compare_write = bool(strb and addr in (cmp_native, cmp_clint))
+            assert int(dut.mtimecmp_write_pulse.value) == compare_write
+            mask = sum(0xFF << (8 * lane) for lane in range(8) if strb & (1 << lane))
+            if strb and addr in (time_native, time_clint, cmp_native, cmp_clint):
+                seen.add((addr, strb))
+            expected_time = (
+                (time & ~mask) | (data & mask)
+                if strb and addr in (time_native, time_clint)
+                else (time + 1) & ((1 << 64) - 1)
+            )
+            expected_compare = (
+                (compare & ~mask) | (data & mask) if compare_write else compare
+            )
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            assert int(dut.mtime.value) == expected_time
+            assert int(dut.mtimecmp.value) == expected_compare
+            assert int(dut.mtip_registered.value) == (time >= compare)
+
+    monitor = cocotb.start_soon(check_edges())
+    try:
+        await b.write(cmp_clint, 0x0000_0001_0000_0000, size=3)
+        await b.write(time_native, 0x0000_0000_FFFF_FFFF, size=3)
+        await b.write(time_clint + 4, 0x1122_3344)
+        await b.write(time_native + 1, 0x96, size=0, replicate=True)
+        await b.write(cmp_native, 0x9876_5432)
+        await b.write(cmp_native + 1, 0xAB, size=0, replicate=True)
+        await b.write(cmp_clint + 6, 0x1234, size=1, replicate=True)
+        assert seen == {
+            (cmp_clint, 0xFF),
+            (time_native, 0xFF),
+            (time_clint, 0xF0),
+            (time_native, 0x02),
+            (cmp_native, 0x0F),
+            (cmp_native, 0x02),
+            (cmp_clint, 0xC0),
+        }
+    finally:
+        monitor.cancel()
+
+
+@cocotb.test()
+async def memory_error_narrow_store(dut: Any) -> None:
+    """STATUS clears and IRQ_EN updates require the low byte's strobe."""
+    b = Bench(dut)
+    await b.reset()
+    base = 0x4002_1000
+    status, irq_en = base + 4, base + 8
+    await b.write(irq_en, 3)
+    for _ in range(4 if b.cpu_period else 1):
+        await b.step(ecc_ce_valid=1, ecc_ce_count=1, ecc_ue_valid=1)
+    await b.step(ecc_ce_valid=0, ecc_ue_valid=0)
+    assert await b.read(status) == 3
+    assert int(dut.memerr_irq.value)
+
+    for offset, size in ((1, 0), (2, 1)):
+        await b.write(status + offset, 3, size=size, replicate=True)
+        await b.write(irq_en + offset, 0, size=size, replicate=True)
+        assert await b.read(status) == 3
+        assert await b.read(irq_en) == 3
+        assert int(dut.memerr_irq.value)
+
+    await b.write(status, 1, size=0, replicate=True)
+    assert await b.read(status) == 2
+    await b.write(irq_en, 1, size=1, replicate=True)
+    assert await b.read(irq_en) == 1
+    assert not int(dut.memerr_irq.value)
+    await b.write(base, 2 << 32, size=3)
+    assert await b.read(status) == 0
+
+
+@cocotb.test()
+async def dma_narrow_store(dut: Any) -> None:
+    """Legacy DMA configuration keeps unwritten lanes and gates command bits."""
+    b = Bench(dut)
+    await b.reset()
+    base = 0x4002_0000
+    for offset in range(8, 0x24, 4):
+        addr = base + offset
+        await b.write(addr, 0x1234_5678)
+        await b.write(addr + 1, 0x9A, size=0, replicate=True)
+        assert await b.read(addr) == 0x1234_9A78, hex(addr)
+        await b.write(addr + 2, 0xBCDE, size=1, replicate=True)
+        assert await b.read(addr) == 0xBCDE_9A78, hex(addr)
+        await b.write(addr, 0xA1B2_C3D4, strb=0b0101)
+        assert await b.read(addr) == 0xBCB2_9AD4, hex(addr)
+
+    await b.write(base + 1, 1, size=0, replicate=True)
+    assert await b.read(base) == 0
+    await b.write(base + 0x2A, 1, size=1, replicate=True)
+    assert await b.read(base + 0x28) == 2
+    assert await b.read(base + 8) == 0xBCB2_9AD4
+
+
+@cocotb.test()
+async def nic_narrow_store(dut: Any) -> None:
+    """NIC configuration and interrupt registers honor each writable byte."""
+    b = Bench(dut)
+    await b.reset()
+    base = 0x4003_0000
+    # MAC_LO, RX/TX_BASE, RX/TX_COALESCE and TICK.
+    for offset, seed, expected in (
+        (0x0C, 0x1234_5678, 0x1234_9A78),
+        (0x20, 0x8123_4560, 0x8123_9A60),
+        (0x30, 0x8123_4560, 0x8123_9A60),
+        (0x48, 0x0012_3456, 0x0012_9A56),
+        (0x4C, 0x0012_3456, 0x0012_9A56),
+        (0x50, 0x1234_5678, 0x1234_9A78),
+    ):
+        addr = base + offset
+        await b.write(addr, seed)
+        await b.write(addr + 1, 0x9A, size=0, replicate=True)
+        assert await b.read(addr) == expected, hex(offset)
+        await b.write(addr, 0xA1B2_C3E0, strb=0b0101)
+        merged = (expected & 0xFF00_FF00) | 0x00B2_00E0
+        assert await b.read(addr) == merged, hex(offset)
+        if offset in (0x48, 0x4C):
+            await b.write(addr + 3, 1, size=0, replicate=True)
+            assert await b.read(addr) == merged, hex(offset)
+
+    # MAC_HI, RX/TX_TAIL and PAUSE_INTERVAL.
+    for offset in (0x10, 0x28, 0x38, 0x138):
+        addr = base + offset
+        await b.write(addr, 0x1234)
+        await b.write(addr + 1, 0x56, size=0, replicate=True)
+        assert await b.read(addr) == 0x5634, hex(offset)
+        await b.write(addr, 0xABCD_1278, strb=0b0001)
+        assert await b.read(addr) == 0x5678, hex(offset)
+        for byte_offset, size in ((2, 0), (3, 0), (2, 1)):
+            await b.write(addr + byte_offset, 1, size=size, replicate=True)
+            assert await b.read(addr) == 0x5678, (hex(offset), byte_offset, size)
+
+    # RX_FIFO_LIMIT and PAUSE_HIGH/LOW_WATER merge before the range check.
+    for offset in (0x14, 0x130, 0x134):
+        addr = base + offset
+        await b.write(addr, 0x134)
+        await b.write(addr, 0x78, size=0, replicate=True)
+        assert await b.read(addr) == 0x178, hex(offset)
+        await b.write(addr, 0xABCD_0279, strb=0b0010)
+        assert await b.read(addr) == 0x278, hex(offset)
+        for byte_offset, size in ((2, 0), (3, 0), (2, 1)):
+            await b.write(addr + byte_offset, 1, size=size, replicate=True)
+            assert await b.read(addr) == 0x278, (hex(offset), byte_offset, size)
+
+    # Writes above the implemented bits leave the configuration alone.
+    for offset, seed in ((0x1C, 2), (0x24, 8), (0x34, 8), (0x64, 1), (0x6C, 4)):
+        await b.write(base + offset, seed)
+        before = await b.read(base + offset)
+        assert before & seed
+        await b.write(base + offset + 2, 1, size=1, replicate=True)
+        assert await b.read(base + offset) == before, hex(offset)
+
+    # An invalid RX enable sets DESC_ERR. Use it to check W1C and mask writes.
+    ctrl, irq_status, irq_mask = base + 4, base + 0x40, base + 0x44
+    await b.write(base + 0x24, 0)
+    await b.write(ctrl, 5)
+    assert await b.read(ctrl) & 4
+    await b.write(ctrl + 2, 1, size=0, replicate=True)
+    assert await b.read(ctrl) & 4
+    assert await b.read(irq_status) & 0x10
+    await b.write(irq_mask, 0x10)
+    await b.write(irq_status + 1, 0x10, size=0, replicate=True)
+    await b.write(irq_mask + 1, 0, size=0, replicate=True)
+    await b.write(base + 0x55, 1, size=0, replicate=True)  # IRQ_MASK_SET
+    await b.write(base + 0x59, 0x10, size=0, replicate=True)  # IRQ_MASK_CLR
+    assert await b.read(irq_status) & 0x10
+    assert await b.read(irq_mask) == 0x10
+    await b.write(irq_status, 0x10, size=0, replicate=True)
+    assert not (await b.read(irq_status) & 0x10)
+
+
+@cocotb.test()
+async def local_narrow_commands(dut: Any) -> None:
+    """UART and MSIP require their data byte, and a FIFO push requires a word."""
+    b = Bench(dut)
+    await b.reset()
+    uart_bytes: list[int] = []
+    fifo_words: list[list[int]] = [[], []]
+
+    async def capture_writes() -> None:
+        while True:
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_uart_wr_en.value):
+                uart_bytes.append(int(dut.o_uart_wr_data.value))
+            if int(dut.o_fifo0_wr_en.value):
+                fifo_words[0].append(int(dut.o_fifo0_wr_data.value))
+            if int(dut.o_fifo1_wr_en.value):
+                fifo_words[1].append(int(dut.o_fifo1_wr_data.value))
+
+    monitor = cocotb.start_soon(capture_writes())
+    try:
+        for addr, byte in ((0x4000_0000, 0x42), (0x4000_1000, 0x43)):
+            await b.write(addr, 0x4141, strb=2)
+            await b.write(addr, byte, size=0)
+        assert uart_bytes == [0x42, 0x43]
+
+        scratch = 0x4000_101C
+        await b.write(scratch, 0xA5)
+        await b.write(scratch, 0x0101, strb=2)
+        assert await b.read(scratch) == 0xA5
+        await b.write(scratch, 0x5A, size=0)
+        assert await b.read(scratch) == 0x5A
+
+        for addr in (0x4000_0020, 0x4001_0000):
+            await b.write(addr, 0x0101, strb=2)
+            assert await b.read(addr) == 0
+            await b.write(addr, 1, size=0)
+            assert await b.read(addr) == 1
+            await b.write(addr, 0)
+
+        for addr in (0x4000_0008, 0x4000_000C):
+            await b.write(addr, 0x75, size=0, replicate=True)
+            await b.write(addr, 0x9687, size=1, replicate=True)
+        await b.write(0x4000_0008, 0x1234_5678_ABCD_EF01, size=3)
+        await b.write(0x4000_000C, 0x2345_6789)
+        assert fifo_words == [[0xABCD_EF01], [0x2345_6789]]
+    finally:
+        monitor.cancel()
 
 
 @cocotb.test()
@@ -697,3 +1025,727 @@ async def pbmt_alias_accepted_reset_and_recovery(dut: Any) -> None:
             )
         finally:
             responder.cancel()
+
+
+async def _run_debug_gap_bresp_case(
+    dut: Any, *, debug: bool, apply_reset: bool
+) -> None:
+    """Write to SoC map gap 0x4003_1000 and check single stalled BRESP across reset."""
+    b = Bench(dut)
+    await b.reset()
+
+    async def drive_div4() -> None:
+        level = 0
+        dut.i_clk_div4.value = Immediate(0)
+        while True:
+            await RisingEdge(dut.i_clk)
+            await RisingEdge(dut.i_clk)
+            level ^= 1
+            dut.i_clk_div4.value = level
+
+    div4_task = cocotb.start_soon(drive_div4())
+    for _ in range(20):
+        await b.step(power_on_rst=1, rst=1, ddr_axi_rst=1)
+    for _ in range(20):
+        await b.step(power_on_rst=0, rst=0, ddr_axi_rst=0)
+
+    assert not int(dut.i_instr_mem_en.value)
+    assert not int(dut.power_on_rst_div4.value) and not int(dut.rst_div4.value)
+    assert not int(dut.local_state_q.value)
+    assert not int(dut.reg_axil_awvalid.value) and not int(dut.slice_req_valid.value)
+
+    saw_state4 = False
+    saw_state1 = False
+    saw_state2 = False
+    soc_done = False
+
+    async def watch_soc() -> None:
+        nonlocal saw_state4, saw_state1, saw_state2, soc_done
+        in_state2 = False
+        for _ in range(200):
+            await RisingEdge(dut.i_clk)
+            assert not int(dut.soc_axi_rst.value) and not int(dut.i_ddr_axi_rst.value)
+            assert not int(dut.reg_axil_awvalid.value)
+            assert not int(dut.reg_axil_wvalid.value)
+            assert not int(dut.reg_axil_arvalid.value)
+            assert not int(dut.slice_req_mirror.value)
+            assert not int(dut.mirror_hold_valid_q.value)
+            assert not int(dut.slice_imem_we.value) and not int(dut.slice_dmem_we.value)
+            state_pre = int(dut.local_state_q.value)
+            fire_pre = int(dut.local_fire.value)
+            addr_pre = int(dut.local_addr.value)
+            write_pre = int(dut.local_write.value)
+            ok_pre = int(dut.local_ok.value)
+            dbg_pre = int(dut.local_debug_q.value)
+
+            await Timer(1, unit="ps")
+            assert not int(dut.reg_axil_awvalid.value)
+            assert not int(dut.reg_axil_wvalid.value)
+            assert not int(dut.reg_axil_arvalid.value)
+            assert not int(dut.slice_req_mirror.value)
+            assert not int(dut.mirror_hold_valid_q.value)
+            assert not int(dut.slice_imem_we.value) and not int(dut.slice_dmem_we.value)
+            state_post = int(dut.local_state_q.value)
+
+            if fire_pre:
+                assert state_pre == 4 and addr_pre == 0x40031000 and write_pre
+                assert not ok_pre
+                assert dbg_pre == int(debug)
+                assert state_post == 1 and int(dut.local_resp_status.value) == 3
+                saw_state4 = True
+                saw_state1 = True
+                if apply_reset:
+                    dut.i_rst.value = 1
+                    assert not int(dut.i_ddr_axi_rst.value)
+                continue
+
+            if saw_state1 and state_pre == 1 and state_post == 2:
+                saw_state2 = True
+                in_state2 = True
+                if apply_reset:
+                    assert int(dut.debug_soc_rst.value)
+                    assert not int(dut.i_ddr_axi_rst.value)
+                else:
+                    assert not int(dut.debug_soc_rst.value)
+                    assert not int(dut.local_mirror_aborted_q.value)
+            elif in_state2 and state_post != 2:
+                assert state_post in (0, 3)
+                in_state2 = False
+                if apply_reset:
+                    assert int(dut.debug_soc_rst.value)
+                    dut.i_rst.value = 0
+                soc_done = True
+                if not apply_reset or (
+                    not int(dut.rst_core.value) and not int(dut.debug_soc_rst.value)
+                ):
+                    return
+            elif (
+                soc_done
+                and not int(dut.rst_core.value)
+                and not int(dut.debug_soc_rst.value)
+            ):
+                return
+        raise AssertionError(
+            f"SoC gap write FSM did not finish (s4={saw_state4}, s1={saw_state1}, s2={saw_state2}, done={soc_done}, state={int(dut.local_state_q.value)})"
+        )
+
+    watcher = cocotb.start_soon(watch_soc())
+    try:
+        for _ in range(50):
+            s = await b.step(
+                axi_awvalid=1,
+                axi_awid=32,
+                axi_awaddr=0x40031000,
+                axi_awsize=2,
+                axi_awburst=1,
+                axi_awlen=0,
+                axi_bready=0,
+                debug_mode=int(debug),
+            )
+            if s["awready"]:
+                dut.i_axi_awvalid.value = 0
+                dut.i_debug_mode.value = 0
+                break
+        else:
+            raise AssertionError("Debug gap AW timed out")
+
+        for _ in range(50):
+            s = await b.step(
+                axi_wvalid=1,
+                axi_wdata=0xDEADBEEF,
+                axi_wstrb=0xF,
+                axi_wlast=1,
+                axi_bready=0,
+            )
+            if s["wready"]:
+                dut.i_axi_wvalid.value = 0
+                break
+        else:
+            raise AssertionError("Debug gap W timed out")
+
+        bresp: int | None = None
+        for _ in range(100):
+            s = await b.step(axi_bready=0)
+            if s["bvalid"]:
+                assert s["bid"] == 32
+                bresp = s["bresp"]
+                break
+        else:
+            raise AssertionError("No B reply for SoC gap write")
+
+        # Keep B backpressured for three cycles and check stable BID/BRESP, then accept.
+        for _ in range(3):
+            s = await b.step(axi_bready=0)
+            assert s["bvalid"] and s["bid"] == 32 and s["bresp"] == bresp
+        s = await b.step(axi_bready=1)
+        assert s["bvalid"] and s["bid"] == 32 and s["bresp"] == bresp
+        for _ in range(6):
+            s = await b.step(axi_bready=0)
+            assert not s["bvalid"]
+
+        await watcher
+        assert saw_state4 and saw_state1 and saw_state2 and soc_done
+        assert not int(dut.rst_core.value) and not int(dut.local_state_q.value)
+        assert bresp == 3, (
+            f"Expected DECERR (3) for gap write "
+            f"(debug={debug}, reset={apply_reset}, async={bool(b.cpu_period)}), "
+            f"got BRESP={bresp}"
+        )
+    finally:
+        dut.i_rst.value = 0
+        dut.i_debug_mode.value = 0
+        watcher.cancel()
+        div4_task.cancel()
+
+
+@cocotb.test()
+async def debug_gap_bresp_no_reset_control(dut: Any) -> None:
+    """Debug write to SoC gap 0x4003_1000 without reset must return DECERR (3)."""
+    await _run_debug_gap_bresp_case(dut, debug=True, apply_reset=False)
+
+
+@cocotb.test()
+async def debug_gap_bresp_tag_clear_control(dut: Any) -> None:
+    """Non-debug write to SoC gap 0x4003_1000 across state 1/2 reset must return DECERR (3)."""
+    await _run_debug_gap_bresp_case(dut, debug=False, apply_reset=True)
+
+
+@cocotb.test()
+async def debug_gap_bresp_during_core_reset(dut: Any) -> None:
+    """Debug write to SoC gap 0x4003_1000 latched DECERR must stay DECERR across state 1/2 reset."""
+    await _run_debug_gap_bresp_case(dut, debug=True, apply_reset=True)
+
+
+async def _drive_div4(dut: Any) -> None:
+    """Toggle i_clk_div4 every second rising edge of i_clk."""
+    level = 0
+    edges = 0
+    while True:
+        await RisingEdge(dut.i_clk)
+        edges += 1
+        if edges % 2 == 0:
+            level ^= 1
+            dut.i_clk_div4.value = level
+
+
+async def _run_with_soc_clock(b: Bench, coro: Any) -> Any:
+    """Pump b.step() while awaiting a JTAG coroutine."""
+    stop = False
+
+    async def pump() -> None:
+        while not stop:
+            await b.step()
+
+    task = cocotb.start_soon(pump())
+    try:
+        return await coro
+    finally:
+        stop = True
+        await task
+
+
+async def _reset_with_writer(b: Bench) -> None:
+    """Clock both sides of the slice writer through reset and release."""
+    await b.reset()
+    for _ in range(12):
+        await b.step(rst=1, power_on_rst=1)
+    for _ in range(16):
+        await b.step(rst=0, power_on_rst=0)
+
+
+@cocotb.test(skip=bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")))
+async def debug_store_stalled_aw(dut: Any) -> None:
+    """Each store keeps its Debug-Mode bit from the first AWVALID cycle."""
+    b = Bench(dut)
+    div4_task = cocotb.start_soon(_drive_div4(dut))
+    monitor_task: Any = None
+    first, second = 0x1E040, 0x1E080
+    writer = dut.u_slice_writer
+    mirror_pushes = 0
+
+    async def count_mirror_pushes() -> None:
+        nonlocal mirror_pushes
+        while True:
+            await FallingEdge(dut.i_clk)
+            await ReadOnly()
+            if (
+                int(writer.i_req_valid.value)
+                and int(writer.o_req_ready.value)
+                and int(writer.i_req_mirror.value)
+            ):
+                mirror_pushes += 1
+
+    try:
+        await _reset_with_writer(b)
+        # Leave the CPU's AWUSER at zero throughout, as in cpu_axi_master.
+        await b.write(first, 1, debug_mode=1)
+        await b.write(second, 1, debug_mode=1)
+        monitor_task = cocotb.start_soon(count_mirror_pushes())
+        for stalled_debug_mode, first_data, second_data in ((0, 2, 3), (1, 4, 5)):
+            pushes_before = mirror_pushes
+            b.set_debug_mode(0)
+            await b.address("aw", first, size=2)
+            # The first store holds the AW slot while the second asserts AWVALID.
+            sample = await b.step(
+                debug_mode=stalled_debug_mode,
+                axi_awvalid=1,
+                axi_awaddr=second,
+                axi_awsize=2,
+            )
+            assert not sample["awready"]
+            # Toggle Debug Mode with AW still stalled. W releases the AW slot
+            # on this edge so the second address can handshake on the next.
+            sample = await b.step(
+                debug_mode=1 - stalled_debug_mode,
+                axi_wvalid=1,
+                axi_wdata=first_data,
+                axi_wstrb=0xF,
+            )
+            assert not sample["awready"] and sample["wready"]
+            assert int(dut.aw_debug_hold_q.value) == 1
+            assert int(dut.aw_debug_q.value) == stalled_debug_mode
+            sample = await b.step(axi_wvalid=0)
+            assert sample["awready"]
+            dut.i_axi_awvalid.value = 0
+            await b.response("b", 0, None, False)
+            sample = await b.step(axi_wvalid=1, axi_wdata=second_data, axi_wstrb=0xF)
+            assert sample["wready"]
+            dut.i_axi_wvalid.value = 0
+            await b.response("b", 0, None, False)
+            assert await b.read(first) == first_data
+            assert await b.read(first, prot=4) == 1
+            assert await b.read(second) == second_data
+            assert await b.read(second, prot=4) == (
+                second_data if stalled_debug_mode else 1
+            )
+            assert mirror_pushes - pushes_before == stalled_debug_mode
+    finally:
+        b.set_debug_mode(0)
+        if monitor_task is not None:
+            monitor_task.cancel()
+        div4_task.cancel()
+
+
+async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> None:
+    """Accept AW with i_debug_mode high and CPU AWUSER zero, then send W."""
+    b = Bench(dut)
+    div4_task = cocotb.start_soon(_drive_div4(dut))
+    monitor_task: Any = None
+    fetch_line_addr = 0x1E000
+    target_addr = 0x1E040
+    target_word_addr = target_addr >> 2
+    old_word = 0x00100293
+    new_word = 0x01100293
+
+    try:
+        await _reset_with_writer(b)
+        jtag = JtagDriver(dut, half_period=4 if b.cpu_period else 1)
+        dm = DebugModule(Dtm(jtag, idle_cycles=2 if b.cpu_period else 0), cocotb.log)
+        await _run_with_soc_clock(b, jtag.reset())
+        await _run_with_soc_clock(b, dm.activate())
+
+        # Seed both BRAM lines cleanly with Debug-Mode stores and confirm OLD_WORD in both copies.
+        await b.write(fetch_line_addr, 0x00000013, awuser=0, debug_mode=1)
+        await b.write(target_addr, old_word, awuser=0, debug_mode=1)
+        b.set_debug_mode(0)
+        for _ in range(64):
+            await b.step()
+            if int(dut.slice_all_done.value) and not int(dut.slice_req_valid.value):
+                break
+        else:
+            raise RuntimeError("slice_writer did not drain initial seed writes")
+
+        if await b.read(target_addr, prot=0) != old_word:
+            raise RuntimeError("initial data copy seed failed")
+        if await b.read(target_addr, prot=4) != old_word:
+            raise RuntimeError("initial instruction copy seed failed")
+
+        events: dict[str, Any] = {
+            "mirror_pushes": 0,
+            "aw_while_busy": False,
+            "aw_saw_empty_skid": False,
+            "aw_local_w_blocked": False,
+            "w_beats": 0,
+            "aw_saw_debug_mode": False,
+            "aw_saw_user": False,
+            "core_reset_high": False,
+            "core_reset_cleared": False,
+            "saw_debug_soc_rst": False,
+            "saw_soc_axi_rst": False,
+            "w_debug_mode": None,
+        }
+
+        async def monitor() -> None:
+            writer = dut.u_slice_writer
+            slave = dut.bus_slave
+
+            def snap() -> dict[str, int]:
+                return {
+                    "debug_soc_rst": int(dut.debug_soc_rst.value),
+                    "soc_axi_rst": int(dut.soc_axi_rst.value),
+                    "rst_core": int(dut.rst_core.value),
+                    "req_valid": int(writer.i_req_valid.value),
+                    "req_ready": int(writer.o_req_ready.value),
+                    "req_mirror": int(writer.i_req_mirror.value),
+                    "req_word": int(writer.i_req_word_addr.value),
+                    "awvalid": int(slave.i_axi_awvalid.value),
+                    "awready": int(slave.o_axi_awready.value),
+                    "local_busy": int(slave.local_busy_q.value),
+                    "local_state": int(dut.local_state_q.value),
+                    "local_insn": int(dut.local_instruction.value),
+                    "wready": int(slave.o_axi_wready.value),
+                    "skid_valid": int(slave.w_valid.value),
+                    "local_w_ready": int(slave.w_ready.value),
+                    "debug_mode": int(dut.i_debug_mode.value),
+                    "awuser": int(slave.i_axi_awuser.value),
+                    "wvalid": int(slave.i_axi_wvalid.value),
+                    "local_user": int(dut.local_req_user.value),
+                }
+
+            while True:
+                await FallingEdge(dut.i_clk)
+                await ReadOnly()
+                pre = snap()
+                if (
+                    pre["req_valid"]
+                    and pre["req_ready"]
+                    and pre["req_mirror"]
+                    and pre["req_word"] == target_word_addr
+                ):
+                    events["mirror_pushes"] += 1
+
+                if pre["awvalid"] and pre["awready"]:
+                    if pre["local_busy"] == 1 and (
+                        pre["local_state"] != 0 and pre["local_insn"] == 1
+                    ):
+                        events["aw_while_busy"] = True
+                    # The CPU can send W into an empty skid even when the
+                    # local read blocks its output. Hold W off until after AW.
+                    events["aw_saw_empty_skid"] = (
+                        pre["wready"] == 1
+                        and not pre["wvalid"]
+                        and not pre["skid_valid"]
+                    )
+                    events["aw_local_w_blocked"] = pre["local_w_ready"] == 0
+                    events["aw_saw_debug_mode"] = pre["debug_mode"] == 1
+                    events["aw_saw_user"] = pre["awuser"] == 1
+
+                if pre["wvalid"] and pre["wready"]:
+                    events["w_beats"] += 1
+                    events["w_debug_mode"] = pre["debug_mode"]
+                    events["w_user"] = pre["local_user"] & 1
+
+                await RisingEdge(dut.i_clk)
+                await ReadOnly()
+                now = snap()
+                if now["debug_soc_rst"]:
+                    events["saw_debug_soc_rst"] = True
+                if now["soc_axi_rst"]:
+                    events["saw_soc_axi_rst"] = True
+                if now["rst_core"]:
+                    events["core_reset_high"] = True
+                elif events["core_reset_high"]:
+                    events["core_reset_cleared"] = True
+
+        monitor_task = cocotb.start_soon(monitor())
+        await b.step()
+
+        # 1. Occupy local port with an instruction-line read (size=5, arprot[2]=1), hold R.
+        dut.i_axi_rready.value = 0
+        await b.address("ar", fetch_line_addr, size=5, prot=4)
+        if not b.cpu_period:
+            for _ in range(20):
+                if int(dut.bus_slave.local_busy_q.value) == 1:
+                    break
+                await b.step()
+            else:
+                raise RuntimeError(
+                    "instruction-line read did not occupy bus_slave.local_busy_q"
+                )
+
+        # 2. Let i_debug_mode tag the store to the other BRAM line. Accept AW
+        # with CPU AWUSER zero, as in cpu_axi_master, and hold W.
+        b.set_debug_mode(1)
+        dut.i_axi_wvalid.value = 0
+        await b.address("aw", target_addr, size=2, prot=0, user=0)
+        for _ in range(20):
+            if int(dut.bus_slave.aw_valid_q.value) == 1:
+                break
+            await b.step()
+        else:
+            raise RuntimeError("bus_slave did not latch accepted AW")
+
+        # Drain the instruction-line read response while keeping W held off.
+        for _ in range(50):
+            s = await b.step(axi_rready=1)
+            if s["rvalid"]:
+                assert s["rresp"] == 0
+                assert s["rlast"]
+                dut.i_axi_rready.value = 0
+                break
+        else:
+            raise RuntimeError("instruction-line R did not complete")
+
+        if int(dut.bus_slave.aw_valid_q.value) != 1:
+            raise RuntimeError("AW slot dropped before core reset phase")
+
+        # 3. Either drop i_debug_mode + pulse core reset as ndmreset does, or hold i_debug_mode=1 (control).
+        if pulse_core_reset:
+            b.set_debug_mode(0)
+            await _run_with_soc_clock(
+                b, dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_NDMRESET)
+            )
+            for _ in range(16):
+                await b.step()
+            await _run_with_soc_clock(b, dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE))
+            for _ in range(16):
+                await b.step()
+                if events["core_reset_cleared"] and not int(dut.o_cpu_rst.value):
+                    break
+        else:
+            for _ in range(16):
+                await b.step()
+
+        # 4. Now present W of NEW_WORD and capture B.
+        lane = target_addr & (b.bus_bytes - 1)
+        for _ in range(50):
+            s = await b.step(
+                axi_wvalid=1,
+                axi_wdata=new_word << (8 * lane),
+                axi_wstrb=0xF << lane,
+            )
+            if s["wready"]:
+                dut.i_axi_wvalid.value = 0
+                break
+        else:
+            raise RuntimeError("W handshake timed out")
+
+        bresp: int | None = None
+        for _ in range(64):
+            s = await b.step(axi_bready=1)
+            if s["bvalid"]:
+                bresp = s["bresp"]
+                dut.i_axi_bready.value = 0
+                break
+        else:
+            raise RuntimeError("B response did not arrive")
+
+        b.set_debug_mode(0)
+        for _ in range(64):
+            await b.step()
+            if int(dut.slice_all_done.value) and not int(dut.slice_req_valid.value):
+                break
+        else:
+            raise RuntimeError("slice_writer failed to settle after W")
+
+        data_val = await b.read(target_addr, prot=0)
+        insn_val = await b.read(target_addr, prot=4)
+
+        cocotb.log.info(
+            "SOC_AXIL_DEBUG_RESET pulse=%s async=%d pushes=%d bresp=%s "
+            "data=%#x insn=%#x events=%s",
+            pulse_core_reset,
+            bool(b.cpu_period),
+            events["mirror_pushes"],
+            bresp,
+            data_val,
+            insn_val,
+            events,
+        )
+
+        # Check the busy read and both handshakes independently of BRAM data.
+        if not events["aw_while_busy"]:
+            raise RuntimeError(
+                "AW was not accepted while instruction-line read occupied local_busy_q"
+            )
+        if not events["aw_saw_empty_skid"] or events["w_beats"] != 1:
+            raise RuntimeError(f"expected one W beat strictly after AW ({events})")
+        if not events["aw_local_w_blocked"]:
+            raise RuntimeError(
+                "local write path was ready while the read held the port"
+            )
+        if not events["aw_saw_debug_mode"] or not events["aw_saw_user"]:
+            raise RuntimeError(
+                f"AW was missing Debug Mode or its internal tag ({events})"
+            )
+        if pulse_core_reset:
+            if not (events["core_reset_high"] and events["core_reset_cleared"]):
+                raise RuntimeError(f"core reset did not pulse ({events})")
+            if events["saw_debug_soc_rst"] or events["saw_soc_axi_rst"]:
+                raise RuntimeError(
+                    f"ndmreset unexpectedly asserted debug/axi reset ({events})"
+                )
+            if events["w_debug_mode"] != 0:
+                raise RuntimeError(
+                    f"W did not arrive after i_debug_mode dropped ({events})"
+                )
+        elif events["w_debug_mode"] != 1:
+            raise RuntimeError(
+                f"no-reset control dropped i_debug_mode before W ({events})"
+            )
+
+        assert bresp == 0, f"unexpected AXI BRESP {bresp}"
+        assert events["w_user"] == 1, f"lost AW tag at W acceptance: {events}"
+        assert events["mirror_pushes"] == 1, f"expected one mirror push: {events}"
+        assert data_val == new_word and insn_val == new_word, (
+            f"expected patched BRAM copies, data={data_val:#x} insn={insn_val:#x}"
+        )
+    finally:
+        b.set_debug_mode(0)
+        if monitor_task is not None:
+            monitor_task.cancel()
+        div4_task.cancel()
+
+
+@cocotb.test()
+async def debug_store_aw_before_w_no_reset(dut: Any) -> None:
+    """With Debug Mode high through AW and W, the store updates both copies."""
+    await _run_debug_store_aw_before_w(dut, pulse_core_reset=False)
+
+
+@cocotb.test(skip=bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")))
+async def debug_store_aw_before_w_core_reset_sync(dut: Any) -> None:
+    """Check the common-clock Debug-Mode AW tag through core reset."""
+    await _run_debug_store_aw_before_w(dut, pulse_core_reset=True)
+
+
+@cocotb.test(skip=not bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")))
+async def debug_store_aw_before_w_core_reset_async(dut: Any) -> None:
+    """Asynchronous-clock control: AW-tagged user keeps mirror coherent across core reset."""
+    await _run_debug_store_aw_before_w(dut, pulse_core_reset=True)
+
+
+@cocotb.test(skip=bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")))
+async def timer_alias_atomic_rollover(dut: Any) -> None:
+    """Place a carry inside held R and B responses on the common clock."""
+    b = Bench(dut)
+    # Reset the divided-clock completion count left by earlier debug stores.
+    div4_task = cocotb.start_soon(_drive_div4(dut))
+    try:
+        await _reset_with_writer(b)
+    finally:
+        div4_task.cancel()
+    timer = TimerModel()
+    stalls: dict[str, list[int]] = {"r": [], "b": []}
+
+    async def monitor() -> None:
+        while True:
+            await RisingEdge(dut.i_clk)
+            edge = len(timer.history)
+            if int(dut.o_axi_rvalid.value) and not int(dut.i_axi_rready.value):
+                stalls["r"].append(edge)
+            if int(dut.o_axi_bvalid.value) and not int(dut.i_axi_bready.value):
+                stalls["b"].append(edge)
+            # A single application pulse per accepted store, even while B
+            # is held. Also check the selected halves and resulting state.
+            store = timer.pending
+            addr = int(dut.data_memory_address_registered.value)
+            strobes = int(dut.data_memory_byte_write_enable_registered.value)
+            expected_strobes = 0
+            if store and store.addr & ~7 in MTIME:
+                expected_strobes = ((1 << (1 << store.size)) - 1) << (store.addr & 7)
+            assert (strobes if addr & ~7 in MTIME else 0) == expected_strobes
+            assert int(dut.mtimecmp_write_pulse.value) == bool(
+                store and store.addr & ~7 in MTIMECMP
+            )
+            timer.sample(dut)
+
+    async def write(addr: int, value: int, size: int = 3) -> int:
+        count = len(timer.stores)
+        stalls["b"].clear()
+        await b.write(addr, value, size)
+        assert len(timer.stores) == count + 1
+        assert timer.stores[-1][1:] == (addr, size, value)
+        # The local request stages the write for the following edge.
+        return timer.stores[-1].edge + 1
+
+    async def read(addr: int, size: int = 3) -> int:
+        count = len(timer.loads)
+        stalls["r"].clear()
+        result = await b.read(addr, size)
+        assert len(timer.loads) == count + 1
+        assert timer.loads[-1][1:] == (addr, size, result)
+        return result
+
+    def cover_carry(channel: str) -> None:
+        held = stalls[channel]
+        carries = [
+            edge
+            for edge in held
+            if edge + 1 in held
+            and timer.history[edge][0] & MASK32 == MASK32
+            and timer.history[edge + 1][0] == timer.history[edge][0] + 1
+        ]
+        assert len(carries) == 1, (
+            f"undecided: no carry during stalled {channel} at {held}"
+        )
+        cocotb.log.info(
+            "Carry at edge %d while %s held over %s", carries[0], channel, held
+        )
+
+    task = cocotb.start_soon(monitor())
+    try:
+        # Measure the bus latency with the same sequence used below.
+        # The first post-write sample is one edge after application.
+        high = 0x91234567
+        seed = (high << 32) | MASK32
+        first = await write(MTIME[0], 0)
+        second = await write(MTIME[1], 0)
+        await read(MTIME[0])
+        b_delay = stalls["b"][1] - (second + 1)
+        r_delay = stalls["r"][1] - (second + 1)
+        half_delay = second - (first + 1)
+
+        for source, target in (MTIME, MTIME[::-1]):
+            await write(source, seed - b_delay)
+            cover_carry("b")
+            await write(source, seed - r_delay)
+            snapshot = await read(target)
+            cover_carry("r")
+            capture = timer.loads[-1].edge
+            assert snapshot == timer.history[capture][0]
+            assert snapshot >> 32 == high and timer.time >> 32 == high + 1
+
+            for offset, value in ((4, 0xABCDEF12), (0, 0x87654321)):
+                await write(source, seed - half_delay)
+                update = await write(target + offset, value, 2)
+                assert timer.history[update][0] == seed, (
+                    "undecided: missed carry boundary"
+                )
+                expected = ((value << 32) | MASK32) if offset else (high << 32) | value
+                assert timer.history[update + 1][0] == expected
+                await read(source)
+
+            # Force a carry between the two high-word reads, then retry
+            # without a rewrite. Matching highs bracket the low sample.
+            await write(source, seed - r_delay)
+            for attempt in range(2):
+                before = await read(target + 4, 2)
+                low = await read(target, 2)
+                middle = timer.loads[-1].edge
+                after = await read(target + 4, 2)
+                if before == after:
+                    assert attempt == 1, "undecided: first pair of highs matched"
+                    assert (after << 32) | low == timer.history[middle][0]
+                    break
+            else:
+                raise AssertionError("high/low/high retry never stabilized")
+
+        for source, target in (MTIMECMP, MTIMECMP[::-1]):
+            for order in ((0, 4), (4, 0)):
+                await write(source, 0x0123456789ABCDEF)
+                await read(target)
+                for offset in order:
+                    await write(
+                        source + offset, 0xABCDEF12 if offset else 0x87654321, 2
+                    )
+                    await read(target + offset, 2)
+                    await read(target)
+        cocotb.log.info(
+            "Checked %d edges, %d stores and %d captures",
+            len(timer.history),
+            len(timer.stores),
+            len(timer.loads),
+        )
+    finally:
+        task.cancel()

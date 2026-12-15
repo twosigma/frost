@@ -36,12 +36,18 @@ module coherence_grant_history_formal #(
     parameter int unsigned CHECK_CYCLE = 380,
     parameter bit COVER_MODE = 0
 ) (
+
+`ifdef GRANT_TIMING
+    input logic [5:0] i_delay,
+    input logic [1:0] i_skew38,
+`endif
     input logic i_clk,
     input logic [7:0] i_warm_choice,
     input logic [7:0] i_pair_choice,
     input logic [1:0] i_word_choice
 );
   localparam int unsigned AddrWidth = 32;
+  localparam bit FourWaySC = HISTORY == 7 && WAYS == 4;
   localparam int unsigned LineWords = LINE_BYTES / 8;
   localparam int unsigned ReadCount = HISTORY == 0 ? WAYS + 2 :
       HISTORY == 1 ? 3 : HISTORY == 2 ? 5 : HISTORY == 3 ? 4 :
@@ -59,21 +65,29 @@ module coherence_grant_history_formal #(
   // Under the one-way, 512-byte home's L2 set hash (bits 9, 10, 11 XOR into
   // 8, 7, 6; bits 9-12 into 8-5 for 32-byte lines), keep Warm's sets apart
   // from Head, Spacer and Pair, keep Pair at Head + 128 in one 4 KiB page, and
-  // fold Spacer (Head ^ 0x480) onto Head's hashed set, apart from Pair's.
+  // fold Spacer onto Head's set with XOR 0x480 (0x840 for the alternate sets).
   localparam logic [31:0] Warm   = 32'h80000000;
+
+`ifdef GRANT_ALTERNATE_SETS
+  localparam logic [31:0] Head = 32'h80002140;
+  localparam logic [31:0] Spacer = Head ^ 32'h840;
+  localparam logic [31:0] Pair = Head + 128;
+`else
   localparam logic [31:0] Head   = 32'h80002040;
   localparam logic [31:0] Spacer = 32'h800024c0;
   localparam logic [31:0] Pair   = 32'h800020c0;
+`endif
   logic past_q = 0;
   wire  rst = !past_q;
   // Capture arbitrary primary inputs on reset so choices stay fixed in every frontend.
   logic [7:0] warm_choice, pair_choice;
-  logic [  1:0] word_choice;
-  wire  [  7:0] warm_value = COVER_MODE ? 8'h35 : rst ? i_warm_choice : warm_choice;
-  wire  [  7:0] pair_value = COVER_MODE ? 8'ha6 : rst ? i_pair_choice : pair_choice;
-  wire  [  1:0] watch_word = COVER_MODE ? 2'd0 : rst ? i_word_choice : word_choice;
+  logic [1:0] word_choice;
+  wire [7:0] warm_value = COVER_MODE ? 8'h35 : rst ? i_warm_choice : warm_choice;
+  wire [7:0] pair_value = COVER_MODE ? 8'ha6 : rst ? i_pair_choice : pair_choice;
+  wire  [  1:0] watch_word = COVER_MODE ? (FourWaySC ? 2'd2 : 2'd0) :
+      rst ? i_word_choice : word_choice;
   logic [511:0] pair_reference_q;
-  logic [  9:0] cycle_q;
+  logic [9:0] cycle_q;
   logic [2:0] stage_q, warm_sent_q;
   logic [3:0] stores_sent_q;
   wire write_more = HISTORY == 0 && stage_q == 1 && stores_sent_q < 10;
@@ -89,11 +103,11 @@ module coherence_grant_history_formal #(
   logic ready, ready_q, pending, done, fatal;
   logic sc_ready, sc_result, sc_success, sc_error, sc_done;
   logic [2:0] dma_phase_q;
-  logic [4:0] sc_age_q;
   logic sc_seen_q, absorbed_q, withdrawn_q, dma_returned_q, sc_written_q;
-  logic held_offer_seen_q;
-  wire sc_history_complete = dma_returned_q && sc_seen_q && sc_written_q &&
-      absorbed_q && held_offer_seen_q && (LINK_STAGES == 0 || withdrawn_q);
+  logic held_offer_seen_q, checked_sc_q, peer_read_q;
+  wire sc_history_complete = dma_returned_q && dma_phase_q == 6 && sc_seen_q && sc_written_q &&
+      absorbed_q && held_offer_seen_q && (LINK_STAGES == 0 || withdrawn_q) &&
+      (!FourWaySC || (checked_sc_q && peer_read_q));
   logic [1:0] held_offer_pending_q;
   coh_w_t outgoing_write;
   assign outgoing_write = cluster.hart.o_w;
@@ -118,6 +132,7 @@ module coherence_grant_history_formal #(
       cluster.hart.atomic_q && cluster.hart.atomic_granted_q &&
       !cluster.hart.atomic_written_q && !cluster.hart.atomic_write_q;
   wire [31:0] watched_address = Pair + 32'(watch_word * 8);
+  wire [31:0] sc_address = FourWaySC ? watched_address : Pair;
   wire atomic_write = sc_write || amo_write;
   logic read_response, read_error;
   logic [2:0] response_read_id;
@@ -159,7 +174,7 @@ module coherence_grant_history_formal #(
   wire [63:0] cpu_write_data = atomic_write ? data_word(
       HISTORY == 7 ? warm_value ^ 8'ha5 : warm_value
   ) : arrival_offer ? 64'd0 : write_data;
-  wire [31:0] cpu_address = atomic_write ? (HISTORY == 7 ? Pair : watched_address) :
+  wire [31:0] cpu_address = atomic_write ? (HISTORY == 7 ? sc_address : watched_address) :
       arrival_offer ? Pair : address;
   wire [31:0] training_response_address =
       (reads_received_q < 3 ? Head + 32'(reads_received_q * 32) : Pair + 32) +
@@ -181,7 +196,7 @@ module coherence_grant_history_formal #(
           pair_value ^ 8'((line_index(
             training_response_address) * 8 + int'(training_response_address[5:3])) * 17)
         );
-      7: if (watch_word == 0) expected_response = data_word(warm_value ^ 8'ha5);
+      7: if (FourWaySC || watch_word == 0) expected_response = data_word(warm_value ^ 8'ha5);
       8:
       expected_response = READ_KIND == 2 && reads_received_q == 1 ? data_word(warm_value) :
           data_word(pair_word(int'(watch_word)));
@@ -206,6 +221,15 @@ module coherence_grant_history_formal #(
         data_word(after_write && word_i == int'(watch_word) ? warm_value : pair_word(word_i));
     return result;
   endfunction
+  // Dirty word zero changes after the DMA snapshot. Give the other three
+  // words distinct backing data so a misplaced SC or lost recall is visible.
+  wire  [255:0] sc_recalled = FourWaySC ? atomic_image(1'b0) : {192'd0, data_word(pair_value)};
+  wire  [255:0] sc_snapshot = {sc_recalled[255:64], data_word(warm_value)};
+  logic [255:0] sc_installed;
+  always_comb begin
+    sc_installed = sc_recalled;
+    sc_installed[64*sc_address[4:3]+:64] = data_word(warm_value ^ 8'ha5);
+  end
   function automatic integer line_index(input logic [31:0] addr);
     integer result;
     result = -1;
@@ -216,6 +240,10 @@ module coherence_grant_history_formal #(
     if (addr[31:6] == (Head + 64) >> 6) result = WAYS + 11;
     return result;
   endfunction
+
+`ifdef GRANT_TIMING
+`include "grant_timing.svh"
+`endif
   always_ff @(posedge i_clk) begin
     past_q  <= 1;
     ready_q <= ready && !rst;
@@ -226,13 +254,14 @@ module coherence_grant_history_formal #(
       pair_reference_q <= 0;
       dma_phase_q <= 0;
       dma_completion_q <= '0;
-      sc_age_q <= 0;
       sc_seen_q <= 0;
       absorbed_q <= 0;
       withdrawn_q <= 0;
       dma_returned_q <= 0;
       sc_written_q <= 0;
       held_offer_seen_q <= 0;
+      checked_sc_q <= 0;
+      peer_read_q <= 0;
       held_offer_pending_q <= 0;
       atomic_written_seen_q <= 0;
       cycle_q <= 0;
@@ -293,7 +322,13 @@ module coherence_grant_history_formal #(
       if (read_valid)
         p_history_read_credit :
         assert (!cluster.hart.rd_valid_q[read_id] &&
-            (!read_response || response_read_id != read_id));
+            (
+`ifdef GRANT_TIMING
+             !raw_response ||
+`else
+             !read_response ||
+`endif
+             response_read_id != read_id));
       claim_q <= next_same;
       if (next_same) p_history_claim_scalar : assert (|write_mask || scalar_seen_q);
       if (|write_mask) begin
@@ -315,7 +350,7 @@ module coherence_grant_history_formal #(
           2:
           if (dma_g_valid) begin
             p_history_dma_snapshot_bytes :
-            assert (!dma_grant.error && dma_grant.data == {192'd0, data_word(warm_value)});
+            assert (!dma_grant.error && dma_grant.data == sc_snapshot);
             dma_returned_q <= 1;
             dma_completion_q <= '0;
             dma_completion_q.q <= dma_grant.q;
@@ -324,7 +359,10 @@ module coherence_grant_history_formal #(
             dma_completion_q.status <= coherence_pkg::Consumed;
             dma_phase_q <= 3;
           end
-          3: if (sc_seen_q && sc_age_q >= 5 + LINK_STAGES) dma_phase_q <= 4;
+          // The snapshot hands off sector order at its result but still blocks
+          // W until Release. Hold Done until the SC probe reaches the hart so
+          // a queued SC cannot lose the dirty offer to an ordinary writeback.
+          3: if (sc_seen_q && cluster.hart.i_p_valid && cluster.hart.o_p_ready) dma_phase_q <= 4;
           4: if (dma_c_ready) dma_phase_q <= 5;
           5: if (dma_u_valid) dma_phase_q <= 6;
           default: begin
@@ -353,19 +391,48 @@ module coherence_grant_history_formal #(
           3:
           if (write_mask == 0 && ready && !pending && !(|live_stores)) begin
             write_mask <= '1;
-            write_data <= data_word(warm_value ^ 8'h55);
-            address <= Spacer;
-            stage_q <= 4;
+            // Fill the three other ways, then hit each one. All four NRU
+            // bits are set, so Spacer must evict the first way (Pair).
+            if (FourWaySC && warm_sent_q < 6) begin
+              address <= Warm + 32'((warm_sent_q % 3) * 128);
+              write_data <= data_word(warm_value ^ 8'(warm_sent_q * 29));
+              warm_sent_q <= warm_sent_q + 1'b1;
+            end else begin
+              write_data <= data_word(warm_value ^ 8'h55);
+              address <= Spacer;
+              stage_q <= 4;
+            end
           end
           4: if (write_mask == 0 && !pending && !(|live_stores)) stage_q <= 5;
           5: if (sc_offer) sc_seen_q <= 1;
+          6:
+          if (FourWaySC && reads_received_q == 1 && line_ready) begin
+            line_valid <= 1;
+            stage_q <= 7;
+          end
           default: begin
           end
         endcase
-        if (sc_seen_q && !(&sc_age_q)) sc_age_q <= sc_age_q + 1'b1;
         if (sc_result) p_history_sc_success : assert (sc_success && !sc_error);
-        if (cluster.hart.active && cluster.hart.phase_q == 7 && cluster.hart.absorb_go)
+        if (FourWaySC && sc_result) begin
+          p_history_sc_checked :
+          assert (!checked_sc_q && cluster.hart.sc_checked_q && cluster.hart.sc_home_q &&
+              cluster.hart.atomic_addr_q == sc_address && withdrawn_q);
+          checked_sc_q <= 1;
+        end
+        if (FourWaySC && line_response) begin
+          p_history_sc_peer_bytes :
+          assert (stage_q == 7 && !peer_read_q && !line_error && line_data == sc_installed);
+          peer_read_q <= 1;
+        end
+        if (cluster.hart.active && cluster.hart.phase_q == 7 && cluster.hart.absorb_go) begin
+          if (FourWaySC)
+            p_history_sc_absorbed_bytes :
+            assert (cluster.hart.o_w_valid && !cluster.hart.i_w_ready && held_offer_seen_q &&
+                outgoing_write.put_id == cluster.hart.probe_put_q && outgoing_write.addr == Pair &&
+                outgoing_write.data == sc_recalled);
           absorbed_q <= 1;
+        end
         if (LINK_STAGES != 0 && cluster.hart.active && cluster.hart.wb_selected_q &&
             cluster.hart.wb_valid[cluster.hart.wb_select_q] &&
             held_offer_pending_q[cluster.hart.wb_select_q] &&
@@ -376,17 +443,13 @@ module coherence_grant_history_formal #(
             p_history_sc_grant_bytes :
             assert (cluster.hart.update_mask_q == '1 &&
                 cluster.hart.state_q == coherence_pkg::Modified &&
-                cluster.hart.image_q == {192'd0, data_word(
-                sc_seen_q ? pair_value : warm_value
-            )});
+                cluster.hart.image_q == (sc_seen_q ? sc_recalled : sc_snapshot));
             installed_q[sc_seen_q ? 1 : 0] <= 1;
           end
           if (cluster.hart.operation_q == 5) begin
             p_history_sc_install_bytes :
             assert (cluster.hart.state_q == coherence_pkg::Modified &&
-                cluster.hart.image_q == {192'd0, data_word(
-                warm_value ^ 8'ha5
-            )});
+                cluster.hart.image_q == sc_installed);
             sc_written_q <= 1;
           end
         end
@@ -668,10 +731,22 @@ module coherence_grant_history_formal #(
             assert (cluster.hart.array_state == coherence_pkg::Modified &&
                   cluster.hart.probe_state == coherence_pkg::Modified);
             coherence_pkg::ProbeRead: begin
+`ifdef GRANT_TIMING
+              c38_down: cover (last38 && cluster.hart.array_state == coherence_pkg::Modified);
+              if (ProbeRace && CleanRace == 1'b1)
+                for (int skew = 0; skew < 3; skew++)
+                  cover (last38 && order38[skew]);
+`endif
               p_history_downgrade : assert (cluster.hart.probe_state == coherence_pkg::Shared);
               downgraded_q <= 1;
             end
             coherence_pkg::ProbeInvalidate: begin
+`ifdef GRANT_TIMING
+              c38_inv:  cover (last38 && cluster.hart.array_state == coherence_pkg::Shared);
+              if (ProbeRace && CleanRace == 1'b0)
+                for (int skew = 0; skew < 3; skew++)
+                  cover (last38 && order38[skew]);
+`endif
               p_history_invalidate : assert (cluster.hart.probe_state == coherence_pkg::Invalid);
               invalidated_q <= 1;
             end
@@ -728,6 +803,17 @@ module coherence_grant_history_formal #(
         end
       end
       if (read_response) begin
+`ifdef GRANT_TIMING
+        if (HISTORY == 0 || HISTORY == 1 || HISTORY == 4)
+          c38_id0: cover (last38 && response_read_id == 0);
+        if (HISTORY == 0 || HISTORY == 1 || HISTORY == 4)
+          c38_id1: cover (last38 && response_read_id == 1);
+        if (HISTORY == 1) c38_id2: cover (last38 && response_read_id == 2);
+        if (HISTORY == 2 || HISTORY == 3 || HISTORY == 6)
+          c38_id3: cover (last38 && response_read_id == 3);
+        if (HISTORY == 2 || HISTORY == 6)
+          c38_id4: cover (last38 && response_read_id == 4);
+`endif
         p_history_response_owner :
         assert ((HISTORY == 0 ? stage_q == 2 :
             HISTORY == 1 ? (stage_q == 2 || stage_q == 3) :
@@ -779,6 +865,37 @@ module coherence_grant_history_formal #(
         end
         if ((HISTORY == 1 || HISTORY == 2 || HISTORY == 6) && (cluster.hart.operation_q == OpTwin ||
             (cluster.hart.operation_q == OpGrant && cluster.hart.selected_grant_store))) begin
+`ifdef GRANT_TIMING
+`ifdef GRANT_PENDING_FREEZE
+          // A full lower-sector replacement can write on the victim freeze
+          // edge. The original history still asks for the later Update edge.
+          c38_zero_lo_freeze: cover (last38 && !upper38 && freeze38 &&
+              cluster.hart.operation_q == OpGrant);
+`else
+          c38_zero_lo: cover (last38 && upper38 == 0 && normal38 &&
+              cluster.hart.operation_q == OpGrant);
+`endif
+          if (ProbeRace)
+            for (int skew = 0; skew < 3; skew++)
+              cover (last38 && upper38 == 0 && normal38 && cluster.hart.operation_q == OpGrant &&
+                  order38[skew] && written_ep == ep38);
+          if (HISTORY == 1) begin
+            c38_zero_upper: cover (last38 && upper38 == 1 && normal38 &&
+                cluster.hart.operation_q == OpGrant);
+            if (ProbeRace)
+              for (int skew = 0; skew < 3; skew++)
+                cover (last38 && upper38 == 1 && normal38 && cluster.hart.operation_q == OpGrant &&
+                    order38[skew] && written_ep == ep38);
+          end
+          if (HISTORY != 1) begin
+            c38_zero_twin: cover (last38 && upper38 == 1 && normal38 &&
+                cluster.hart.operation_q == OpTwin);
+            if (ProbeRace)
+              for (int skew = 0; skew < 3; skew++)
+                cover (last38 && upper38 == 1 && normal38 && cluster.hart.operation_q == OpTwin &&
+                    order38[skew] && written_ep == ep38);
+          end
+`endif
           p_history_zero_state : assert (cluster.hart.state_q == coherence_pkg::Modified);
           p_history_zero_bytes :
           assert (cluster.hart.image_q == 0 && cluster.hart.update_mask_q == '1);
@@ -787,6 +904,13 @@ module coherence_grant_history_formal #(
         if (HISTORY == 3 && cluster.hart.operation_q == OpGrant &&
             cluster.hart.grant_ep_q == prefetch_ep_q &&
             cluster.hart.update_addr_q == Pair + 32) begin
+`ifdef GRANT_TIMING
+          c38_attach: cover (last38 && normal38 && cluster.hart.grant_prefetch_q &&
+              demand_attached_q);
+          if (ProbeRace)
+            for (int skew = 0; skew < 3; skew++)
+              cover (last38 && order38[skew] && cluster.hart.grant_ep_q == ep38);
+`endif
           p_history_attached_state :
           assert (demand_attached_q && cluster.hart.state_q == coherence_pkg::Shared);
           p_history_attached_mask : assert (cluster.hart.update_mask_q == '1);
@@ -801,6 +925,50 @@ module coherence_grant_history_formal #(
              (LINE_BYTES == 64 ? cluster.hart.grant_q.opcode == coherence_pkg::GrantMZero :
               cluster.hart.selected_grant_store &&
               cluster.hart.store_full[cluster.hart.store_head_index])))) begin
+`ifdef GRANT_TIMING
+          if (WAYS == 4) begin
+            c38_pair_lo: cover (last38 && upper38 == 0 && normal38 &&
+                cluster.hart.operation_q == OpGrant);
+            if (ProbeRace)
+              for (int skew = 0; skew < 3; skew++)
+                cover (last38 && upper38 == 0 && normal38 && cluster.hart.operation_q == OpGrant &&
+                    order38[skew] && written_ep == ep38);
+          end
+          if (WAYS == 1) begin
+            c38_pair_lo_dirty: cover (last38 && upper38 == 0 && freeze38 &&
+                cluster.hart.operation_q ==
+                OpGrant);
+            if (ProbeRace)
+              for (int skew = 0; skew < 3; skew++)
+                cover (last38 && upper38 == 0 && freeze38 && cluster.hart.operation_q == OpGrant &&
+                    order38[skew] && written_ep == ep38);
+          end
+          if (LINE_BYTES == 64 && !BusyRead) begin
+            c38_pair_twin_dirty: cover (last38 && upper38 == 1 && freeze38 &&
+                cluster.hart.operation_q == OpTwin);
+            if (ProbeRace)
+              for (int skew = 0; skew < 3; skew++)
+                cover (last38 && upper38 == 1 && freeze38 && cluster.hart.operation_q == OpTwin &&
+                    order38[skew] && written_ep == ep38);
+          end
+          if (LINE_BYTES == 32) begin
+            c38_pair_upper_dirty: cover (last38 && upper38 == 1 && freeze38 &&
+                cluster.hart.operation_q == OpGrant);
+            if (ProbeRace)
+              for (int skew = 0; skew < 3; skew++)
+                cover (last38 && upper38 == 1 && freeze38 && cluster.hart.operation_q == OpGrant &&
+                    order38[skew] && written_ep == ep38);
+          end
+          if (BusyRead) begin
+            c38_pair_delayed: cover (last38 && upper38 == 1 && normal38 &&
+                cluster.hart.operation_q ==
+                OpTwin);
+            if (ProbeRace)
+              for (int skew = 0; skew < 3; skew++)
+                cover (last38 && upper38 == 1 && normal38 && cluster.hart.operation_q == OpTwin &&
+                    order38[skew] && written_ep == ep38);
+          end
+`endif
           p_history_install_state : assert (cluster.hart.state_q == coherence_pkg::Modified);
           p_history_pair_mask : assert (cluster.hart.update_mask_q == '1);
           for (int word_i = 0; word_i < 4; word_i++)
@@ -883,7 +1051,34 @@ module coherence_grant_history_formal #(
   logic response_valid;
   logic [4:0] response_id;
   logic [LINE_BYTES*8-1:0] response_data;
+`ifdef GRANT_PENDING_SKEW
+  logic [1:0] skew38;
+  logic [5:0] prior38;
+  always_ff @(posedge i_clk)
+    if (rst) begin
+      skew38 <= i_skew38;
+      prior38 <= 0;
+    end else prior38 <= {prior38[4:0], cluster.hart.stream_consume &&
+                                           cluster.hart.stream_addr == Pair};
+  wire due38 = prior38[3'd2 + {1'b0,skew38}] || cycle_q >= 10'd200;
+
+`endif
   always_comb begin
+`ifdef GRANT_PENDING_SKEW
+    response_id = 0;
+    response_valid = 0;
+    for (int id = 0; id < 32; id++)
+      if (memory_pending_q[id] && !(id < 16 && memory_held_q[id])) begin
+        response_id = 5'(id);
+        response_valid = cycle_q[1:0] == 3;
+      end
+    for (int id = 0; id < 16; id++)
+      if (memory_pending_q[id] && memory_held_q[id] && due38) begin
+        response_id = 5'(id);
+        response_valid = 1;
+      end
+
+`else
     response_id = 0;
     response_valid = 0;
     for (int id = 0; id < 32; id++)
@@ -891,11 +1086,27 @@ module coherence_grant_history_formal #(
       response_id = 5'(id);
       response_valid = cycle_q[1:0] == 3;
     end
+`endif
+
     response_data = '0;
     for (int word_i = 0; word_i < LineWords; word_i++)
     response_data[64*word_i+:64] = memory_reply_q[response_id][9*word_i+8] ?
         data_word(memory_reply_q[response_id][9*word_i+:8]) : 64'b0;
   end
+
+`ifdef GRANT_PENDING_SKEW
+  // Relate the returned warm ID to the actual twin-hint decision.
+  wire warm38 = response_valid && !response_id[4] && memory_held_q[response_id];
+  wire hint38 = stage_q == 4 && cluster.hart.store_twin_pending &&
+      cluster.hart.store_twin_addr == Pair + 32 && cluster.hart.hint_valid_q &&
+      !cluster.hart.hint_checked_q && !cluster.hart.prefetch_busy &&
+      cluster.hart.hint_addr_q == Pair + 32;
+  always_ff @(posedge i_clk) if (!rst && !$past(rst) && last38) begin
+    c38_early: cover ($past(warm38) && hint38);
+    c38_same:  cover (warm38 && hint38);
+    c38_late:  cover ($past(hint38) && warm38);
+  end
+`endif
   always_ff @(posedge i_clk) begin
     if (rst) begin
       memory_pending_q <= 0;
@@ -903,9 +1114,15 @@ module coherence_grant_history_formal #(
       for (int word_i = 0; word_i < (1 << LineBits) * 8; word_i++)
       memory_word_q[word_i] <= HISTORY == 2 || HISTORY == 3 || HISTORY == 6 ?
           {1'b1, pair_value ^ 8'(word_i * 17)} :
-          (HISTORY == 1 || HISTORY == 8) && word_i / 8 == WAYS + 2 ? {1'b1, pair_word(
+          (HISTORY == 1 || HISTORY == 8 || (FourWaySC && word_i % 8 != 0)) &&
+          word_i / 8 == WAYS + 2 ? {1'b1, pair_word(
           word_i % 8
       )} : 9'd0;
+
+`ifdef GRANT_TIMING
+      if (ExtraRead)
+        memory_word_q[(BusyRead ? WAYS + 11 : WAYS)*8 + 4 + int'(watch_word)] <= {1'b1,pair_value};
+`endif
       for (int id = 0; id < 32; id++) memory_reply_q[id] <= 0;
     end else begin
       if (response_valid) memory_pending_q[response_id] <= 0;
@@ -931,7 +1148,14 @@ module coherence_grant_history_formal #(
       end
     end
   end
-  coherence_cluster_test_harness #(
+
+  localparam bit CoverLineStop = COVER_MODE;
+  // Let the four-way peer read finish before starting the stop traffic.
+  wire start_line_stop = reads_received_q == ReadCount &&
+      (HISTORY == 3 ? installed_q[1] : &installed_q) && (!FourWaySC || peer_read_q);
+  `include "coherence_line_stop_cover.svh"
+
+coherence_cluster_test_harness #(
       .LINE_BYTES(LINE_BYTES),
       .TAG_BITS(2),
       .L1D_MISSES(8),
@@ -946,8 +1170,13 @@ module coherence_grant_history_formal #(
       // Four completions (six for the pending history) keep the model small,
       // below the ten that the hart's completion reserve needs with eight
       // endpoints, so the reserve is off.
+`ifdef GRANT_PROBE_RACE
+      .HOME_COMPLETIONS(6),
+      .HOME_RESULTS(3),
+`else
       .HOME_COMPLETIONS(HISTORY == 6 ? 6 : 4),
       .HOME_RESULTS(HISTORY == 6 ? 3 : HISTORY == 7 ? 2 : 1),
+`endif
       // Eight endpoints lend up to three lookahead stores, each of which can
       // hold a home fill until the head store completes, so the home needs
       // 1 + coherence_pkg::borrowed_store_limit(8) = 4 fills.
@@ -960,19 +1189,36 @@ module coherence_grant_history_formal #(
   ) cluster (
       .i_clk(i_clk),
       .i_rst(rst),
+
+`ifdef GRANT_TIMING
+      .i_cmo_valid(send_cmo),
+`else
       .i_cmo_valid(cmo_valid),
+`endif
       .i_cmo_kind(cmo_kind),
       .i_cmo_addr(Pair),
       .o_cmo_ready(cmo_ready),
       .o_cmo_done(cmo_done),
-      .i_fatal_stop('0),
+      .i_fatal_stop(line_stop),
+
+`ifdef GRANT_TIMING
+      .i_read_valid(read_valid || issue_aux),
+      .i_read_id(issue_aux ? 3'd7 : read_id),
+`else
       .i_read_valid(read_valid),
       .i_read_id(read_id),
+`endif
       .i_read_kind(HISTORY == 8 && stage_q == 1 ? 2'(READ_KIND) : 2'd0),
       .i_read_size(3'd3),
       .i_read_tag('0),
+
+`ifdef GRANT_TIMING
+      .i_address(issue_aux ? aux_address : cpu_address),
+      .o_read_valid(raw_response),
+`else
       .i_address(cpu_address),
       .o_read_valid(read_response),
+`endif
       .i_read_ready(1'b1),
       .o_read_id(response_read_id),
       .o_read_data(read_data),
@@ -996,7 +1242,7 @@ module coherence_grant_history_formal #(
       .i_atomic_protected(HISTORY == 7 || HISTORY == 8),
       .i_sc_valid(sc_offer),
       .o_sc_ready(sc_ready),
-      .i_sc_address(Pair),
+      .i_sc_address(sc_address),
       .i_sc_size(3'd3),
       .i_sc_tag('0),
       .i_sc_commit(atomic_commit),
@@ -1007,7 +1253,7 @@ module coherence_grant_history_formal #(
       .o_sc_write_done(sc_done),
       .o_sc_write_tag(),
       .i_reservation_valid(HISTORY == 7),
-      .i_reservation_addr(Pair),
+      .i_reservation_addr(sc_address),
       .i_reservation_size(3'd3),
       .i_maint_valid('0),
       .i_maint_line('0),
@@ -1023,7 +1269,12 @@ module coherence_grant_history_formal #(
       // Preserve the offer at the L1D boundary until the probe absorbs it.
       // Otherwise an empty credit link accepts it before withdrawal is possible.
       .i_hold_write(HISTORY == 7 && LINK_STAGES != 0 && !absorbed_q),
+
+`ifdef GRANT_TIMING
+      .i_hold_grant(hold_grant || side_hold),
+`else
       .i_hold_grant(hold_grant),
+`endif
       .i_hold_wa(HISTORY == 5 && !wb_released_q),
       .i_hold_release(1'b0),
       .i_agent_valid(dma_phase_q == 1),
@@ -1057,13 +1308,26 @@ module coherence_grant_history_formal #(
       .o_load_grant(load_grant),
       .o_fatal(fatal),
       .o_fatal_addr(),
-      .i_line_req_valid(line_valid),
+
+`ifdef GRANT_TIMING
+      .i_line_req_valid(line_valid || send_line),
+      .o_line_req_ready(line_ready),
+      .i_line_req_write(LineRace),
+      .i_line_req_addr(LineRace ? Other38 : Pair),
+      .i_line_req_data(LineRace ? {4{data_word(warm_value)}} : '0),
+      .i_line_req_mask(LineRace ? '1 : '0),
+
+`else
+      .i_line_req_valid(line_valid || stop_req_valid),
       .o_line_req_ready(line_ready),
       .i_line_req_write(1'b0),
       .i_line_req_addr(Pair),
       .i_line_req_data('0),
       .i_line_req_mask('0),
-      .i_line_req_id('0),
+`endif
+      .i_line_req_id(stop_req_valid ? stop_req_id : 4'd0),
+      .o_line_d_valid(line_d_valid),
+      .o_line_d_ready(line_d_ready),
       .o_line_resp_valid(line_response),
       .o_line_resp_id(),
       .o_line_resp_data(line_data),

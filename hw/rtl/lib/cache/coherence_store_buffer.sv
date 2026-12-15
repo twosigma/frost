@@ -621,6 +621,35 @@ module coherence_store_buffer #(
       ) && o_count == CountBits'(RECORDS) && merge);
     end
   end
+
+  // Follow one merged byte through sealing, a different write and pop.
+`ifdef FV115_BYTE
+  logic [2:0] fv_step;
+  wire fv_partial = i_push && merge && write_index == o_head &&
+      i_addr[4:3] == f_byte[4:3] && i_mask != 8'hff && i_mask[f_byte[2:0]] &&
+      i_data[8*f_byte[2:0]+:8] != 0 && o_head_tag != 0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) fv_step <= 0;
+    else begin
+      c_sealed_byte :
+      cover (fv_step == 4 && i_pop && o_valid[o_head] &&
+          o_sealed[o_head] && o_head_mask[f_byte] &&
+          o_head_data[8*f_byte+:8] != 0 && o_head_tag != 0);
+      if (i_pop) fv_step <= 0;
+      else
+        case (fv_step)
+          0: if (fv_partial && !i_seal) fv_step <= 1;
+          1: fv_step <= (i_seal && i_seal_index == o_head && !i_push) ? 2 : 0;
+          2:
+          fv_step <= (i_push && write_index != o_head &&
+               i_addr[ADDR_WIDTH-1:5] != o_addr[o_head][ADDR_WIDTH-1:5] &&
+               |i_mask && !i_zero) ? 3 : 0;
+          3: fv_step <= !i_push ? 4 : 0;
+          default: fv_step <= 0;
+        endcase
+    end
+  end
+`endif
 `endif
 `ifdef BUFFER_CONTRACT
   // The controller's side of the interface contract that the proofs above

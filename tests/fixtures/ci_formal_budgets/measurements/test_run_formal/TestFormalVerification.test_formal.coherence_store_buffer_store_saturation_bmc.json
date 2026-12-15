@@ -1,7 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_buffer_store_saturation_bmc]": {
-    "seconds": 30.03,
-    "peak_bytes": 404414464,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 33,
+    "source": "local-load-store-regression",
+    "observations": [
+      {
+        "seconds": 16.02,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 30.03,
+        "peak_bytes": 404414464,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

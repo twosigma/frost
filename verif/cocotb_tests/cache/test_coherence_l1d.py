@@ -33,7 +33,14 @@ class Private:
         self.acknowledged = 0
         self.installed = 0
         self.cycles = 0
+        self._reset_perf()
+
+    def _reset_perf(self) -> None:
         self.perf_owed = [0, 0]
+        self.perf_peak = [0, 0]
+        self.perf_hits = self.perf_misses = 0
+        self.perf_preemptions = 0
+        self.hit_context: list[bool] = []
         self.perf_previous = 0
 
     def get(self, name: str) -> int:
@@ -47,40 +54,40 @@ class Private:
         await Timer(1, unit="ns")
 
     def perf_reference(self) -> int:
-        """Model the original direct serializer, then delay its complete output.
+        """Model the direct serializer, then delay its complete output.
 
-        Mask with the current slot generation's seen flags only at capture.
-        The Python credits have no slot identity and survive slot reuse; reset
-        discards both those credits and the delayed output.
+        Keep one miss-context bit per deferred hit. Slot reuse preserves
+        these bits. Reset discards them along with the delayed output.
         """
         if self.get("i_rst"):
-            self.perf_owed = [0, 0]
-            self.perf_previous = 0
+            self._reset_perf()
             return 0
         raw = self.get("perf_raw")
         access, hit = (raw >> 11) & 1, (raw >> 10) & 1
         outstanding = (raw >> 3) & 31
-        emit = [0, 0]
-        if not access:
-            if self.perf_owed[1]:
-                emit[1] = 1
-            elif self.perf_owed[0]:
-                emit[0] = 1
+        emit_miss = not access and self.perf_owed[1] != 0
+        emit_hit = not access and not emit_miss and bool(self.hit_context)
+        emit_under = emit_hit and any(self.hit_context)
+        if access:
+            self.perf_preemptions += int(any(self.perf_owed))
         unseen = ~self.get("perf_read_seen_q") & 255
-        for index, value in enumerate(
-            (
-                self.get("merge_hit_slots"),
-                self.get("merge_attach_slots") | self.get("path_attach_slots"),
-            )
-        ):
-            self.perf_owed[index] += (value & unseen).bit_count()
-            assert self.perf_owed[index] <= 15, "Original pre-debit credit bound"
-            self.perf_owed[index] -= emit[index]
+        hits = self.get("merge_hit_slots") & unseen
+        attached = self.get("merge_attach_slots") | self.get("path_attach_slots")
+        self.hit_context.extend([bool(outstanding)] * hits.bit_count())
+        self.perf_owed[0] = len(self.hit_context)
+        self.perf_owed[1] += (attached & unseen).bit_count()
+        for index, count in enumerate(self.perf_owed):
+            self.perf_peak[index] = max(self.perf_peak[index], count)
+            assert count <= 15, "Original pre-debit credit bound"
+        if emit_hit:
+            self.hit_context.remove(emit_under)
+        self.perf_owed[0] = len(self.hit_context)
+        self.perf_owed[1] -= emit_miss
         result = raw & ~((1 << 11) | (1 << 10) | (1 << 9) | (1 << 2))
-        result |= (access | emit[0] | emit[1]) << 11
-        result |= (hit | emit[0]) << 10
-        result |= (((raw >> 9) & 1) | emit[1]) << 9
-        result |= int(bool(hit | emit[0]) and bool(outstanding)) << 2
+        result |= (access | emit_hit | emit_miss) << 11
+        result |= (hit | emit_hit) << 10
+        result |= (((raw >> 9) & 1) | emit_miss) << 9
+        result |= int((hit and outstanding != 0) or emit_under) << 2
         expected, self.perf_previous = self.perf_previous, result
         return expected
 
@@ -93,10 +100,21 @@ class Private:
             expected_perf = self.perf_reference()
             await self.set(i_clk=1)
             await self.set(i_clk=0)
-            assert self.get("o_perf_events") == expected_perf, (
+            perf = self.get("o_perf_events")
+            assert perf == expected_perf, (
                 f"Performance stream at cycle {self.cycles}: "
-                f"{self.get('o_perf_events'):#06x} != {expected_perf:#06x}"
+                f"{perf:#06x} != {expected_perf:#06x}"
             )
+            # Main hit, hit-port answer and store combination can coincide.
+            self.perf_hits += (perf >> 10 & 1) + (perf >> 13 & 1) + (perf >> 15 & 1)
+            self.perf_misses += perf >> 9 & 1
+
+    def check_merge_drain(self, hits: int, misses: int) -> None:
+        """Compare exported pulses with the workload and check both serializer stages."""
+        assert (self.perf_hits, self.perf_misses) == (hits, misses)
+        assert self.perf_owed == [0, 0]
+        assert not self.get("perf_merge_hit_q") and not self.get("perf_merge_miss_q")
+        assert not self.get("perf_owed_hit_q") and not self.get("perf_owed_miss_q")
 
     async def wait(self, name: str, value: int = 1) -> None:
         """Bound a protocol wait."""
@@ -1729,6 +1747,81 @@ async def write_stage_load_blocks_on_valid_store_record(dut: Any) -> None:
 
 
 @cocotb.test()
+async def l1d_merge_credit_drain(dut: Any) -> None:
+    """Reuse all eight IDs as their merged row answers leave the cache."""
+    base = 0x80004000
+    bursts = 16
+    for gap in (True, False):
+        b = Private(dut)
+        await b.reset()
+        await store(b, base, 0x1234)
+        await getm(b, base, 0)
+        await b.wait("o_pending_store", 0)
+        # Hold an unrelated probe reply so the hit port cannot take any of
+        # the eight loads before the controller sees the entire row.
+        probe = pack(
+            (2, 0),
+            (6, 1),
+            (1, 0),
+            (b.p, base + 128),
+            (2, 2),
+            (2, 0),
+            (9, 0),
+            (5, 0),
+            (3, 0),
+        )
+        await b.set(i_address=base, i_read_size=3, i_read_ready=1, i_p=probe)
+        reused = 0
+        for burst in range(bursts):
+            if gap or burst == 0:
+                await b.set(i_p_valid=1)
+                await b.wait("o_p_ready")
+                await b.tick()
+                for slot in range(8):
+                    await b.set(i_p_valid=0, i_read_valid=1, i_read_id=slot)
+                    await b.tick()
+                await b.set(i_read_valid=0)
+            await b.wait("o_r_valid")
+            await b.set(i_r_ready=1)
+            await b.tick()
+            await b.set(i_r_ready=0)
+            await b.wait("merge_hit")
+            peers = b.get("merge_hit_slots")
+            assert peers.bit_count() == 7
+            await b.tick()
+            await b.wait("o_read_valid")
+
+            # Capture the next probe alongside the first response. The CPU
+            # presents each returned ID again on the very next edge.
+            recycle = not gap and burst + 1 < bursts
+            await b.set(i_p_valid=int(recycle))
+            assert not recycle or b.get("o_p_ready")
+            received = 0
+            for _ in range(8):
+                assert b.get("o_read_valid") and not b.get("o_read_error")
+                slot = b.get("o_read_id")
+                assert b.get("o_read_data") == 0x1234
+                received |= 1 << slot
+                await b.tick()
+                await b.set(i_p_valid=0, i_read_valid=int(recycle), i_read_id=slot)
+                if recycle and peers >> slot & 1 and b.perf_owed[0]:
+                    reused += 1
+            assert received == 0xFF
+            if recycle:
+                await b.tick()
+                await b.set(i_read_valid=0)
+            else:
+                await b.tick(16)
+                b.check_merge_drain(8 * (burst + 1), 1)  # One initial GetM.
+        assert not b.get("o_fatal") and not b.get("rd_valid_q")
+        assert gap or reused
+        dut._log.info(
+            f"row bursts gap={gap} hits={b.perf_hits} misses={b.perf_misses} "
+            f"pre-debit peak={b.perf_peak} peer reuses while owed={reused}"
+        )
+
+
+@cocotb.test()
 async def fast_hits_leave_controller_available(dut: Any) -> None:
     """Answer hits beside a held store miss without redundant lookups."""
     b = Private(dut)
@@ -2040,3 +2133,159 @@ async def miss_burst_restores_early_shadow_lookup_beside_store_miss(dut: Any) ->
     await getm(b, missing_store, 0)
     await b.wait("o_pending_store", 0)
     assert await collect_modified(b, missing_store) == 0xCAFEBABE12345678
+
+
+async def _lookup_pressure(dut: Any, depth: int, phase: int | None) -> int:
+    """Count clocks from accepting ID 7 until its first controller lookup."""
+    b = Private(dut)
+    await b.reset()
+    hot = 0x8000_0000
+    cold = hot + 128
+    for i in range(4):
+        await store(b, hot + i * 32, 100 + i)
+        await getm(b, hot + i * 32, 0)
+        await b.wait("o_pending_store", 0)
+    await b.wait("phase_q", 0)
+    await b.tick(4)
+    credit = bool(b.get("o_store_ready"))
+    writes = hits = pops = masked = continuations = peak = 0
+    live: set[int] = set()
+    waited = -1
+    for cycle in range(2100):
+        pressure = cycle < 2052 and waited < 0
+        write = pressure and credit and b.get("store_count") < depth and cycle != 3
+        # Store hits take six clocks. Present an earlier slot one or two
+        # clocks before the sample that controls the next continuation.
+        hit = pressure and not write and cycle > 3 and cycle % 6 == phase
+        rid = 7 if cycle == 3 else hits % 7
+        addr = hot + 32 * (1 + writes % 3) if write else cold if cycle == 3 else hot
+        await b.set(
+            i_address=addr,
+            i_write_mask=255 if write else 0,
+            i_write_data=writes + 1,
+            i_read_valid=int(hit or cycle == 3),
+            i_read_id=rid,
+            i_read_ready=1,
+        )
+        if hit:
+            assert rid not in live
+            live.add(rid)
+            hits += 1
+        writes += int(write)
+        if b.get("o_read_valid"):
+            live.remove(b.get("o_read_id"))
+            assert b.get("o_read_data") == 100 and not b.get("o_read_error")
+        if cycle > 3 and waited < 0:
+            assert b.get("rd_valid_q") & 128 and b.get("rd_rr_q") == 0
+            pops += b.get("store_pop")
+            if b.get("store_pop") and b.get("store_continue"):
+                assert not b.get("read_waiting_q")
+                continuations += 1
+            if (
+                b.get("rd_pick") < 7
+                and b.get("read_path_active")
+                and not b.get("path_store_defer")
+            ):
+                assert not b.get("read_service_waiting")
+                masked += 1
+            peak = max(peak, b.get("waiting_store_selections_q"))
+            if b.get("phase_q") == 1 and b.get("operation_q") == 0:
+                assert b.get("selected_read_q") == 7
+                waited = cycle - 4
+        if b.get("o_d_valid"):
+            break
+        credit = bool(b.get("o_store_ready"))
+        await b.tick()
+    assert waited >= 0 and not live
+    demand = unpack(b.get("o_d"), (4, 9, b.p, 5, 3, 32, 1, 1, 1, 256))
+    assert demand[0] == 0 and demand[2] == cold
+    await b.set(i_read_valid=0, i_write_mask=0, i_d_ready=1)
+    await b.tick()
+    await b.set(
+        i_d_ready=0,
+        i_g_valid=1,
+        i_g=pack((3, 1), (9, demand[1]), (6, 0), (b.p, cold), (256, 0xC01D), (1, 0)),
+    )
+    await b.wait("o_g_ready")
+    await b.tick()
+    await b.set(i_g_valid=0)
+    await b.wait("o_read_valid")
+    assert (
+        b.get("o_read_id") == 7
+        and b.get("o_read_data") == 0xC01D
+        and not b.get("o_read_error")
+    )
+    await b.set(i_c_ready=1)
+    await b.wait("o_c_valid")
+    await b.tick()
+    await b.set(i_u_valid=1, i_u=pack((9, demand[1]), (6, 0), (b.p, cold)))
+    await b.wait("o_u_ready")
+    await b.tick()
+    await b.set(i_u_valid=0)
+    await b.wait("o_pending_store", 0)
+    assert b.installed == b.acknowledged == writes + 4
+    dut._log.info(
+        "depth=%d phase=%s wait=%d pops=%d hits=%d masked=%d continuations=%d peak=%d",
+        depth,
+        phase,
+        waited,
+        pops,
+        hits,
+        masked,
+        continuations,
+        peak,
+    )
+    return waited
+
+
+@cocotb.test()
+@cocotb.parametrize(phase=[4, 5])
+async def test_lookup_behind_hit_traffic(dut: Any, phase: int) -> None:
+    """Align either hit stage with the store arbiter's demand sample."""
+    waited = await _lookup_pressure(dut, 3, phase)
+    assert waited < 128, f"Read 7 waited {waited} clocks for lookup"
+
+
+@cocotb.test()
+async def test_lookup_pressure_controls(dut: Any) -> None:
+    """Remove the fresh hits or keep all four stores resident."""
+    assert await _lookup_pressure(dut, 3, None) < 32
+    assert await _lookup_pressure(dut, 4, 5) < 32
+
+
+@cocotb.test()
+async def test_eight_ready_replies_under_hits(dut: Any) -> None:
+    """All eight IDs must leave within eight openings even with fresh hits."""
+    b = Private(dut)
+    await b.reset()
+    base = 0x8000_0000
+    await store(b, base, 123)
+    await getm(b, base, 0)
+    await b.wait("o_pending_store", 0)
+    await b.wait("phase_q", 0)
+    await b.tick(4)
+    # The held output owns one of the eight IDs. Reuse only after handshake.
+    for rid in range(8):
+        await b.set(i_read_valid=1, i_read_id=rid, i_address=base)
+        await b.tick()
+    await b.set(i_read_valid=0)
+    await b.wait("o_read_valid")
+    held = b.get("o_read_id")
+    for _ in range(31):
+        assert b.get("o_read_valid") and b.get("o_read_id") == held
+        assert b.get("o_read_data") == 123 and not b.get("o_read_error")
+        await b.tick()
+    assert b.get("rd_ready_q") == 255 ^ (1 << held)
+    returned: list[int] = []
+    for opening in range(16):
+        await b.set(
+            i_read_ready=1,
+            i_read_valid=int(1 <= opening <= 8),
+            i_read_id=returned[-1] if returned else 0,
+        )
+        assert b.get("o_read_valid") and not b.get("o_read_error")
+        assert b.get("o_read_data") == 123
+        returned.append(b.get("o_read_id"))
+        await b.tick()
+    assert sorted(returned[:8]) == sorted(returned[8:]) == list(range(8))
+    assert not b.get("o_read_valid") and not b.get("rd_valid_q")

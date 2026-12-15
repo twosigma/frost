@@ -61,7 +61,8 @@ module xilinx_frost_subsystem #(
     // The NIC's raw TX-to-RX loopback (see frost.sv): 1 when the board drives
     // one clock on both MAC clock ports, 0 with independent TX and RX clocks.
     parameter int unsigned RAW_LOOPBACK = 1,
-    // Optional secondary 1G SGMII NIC @ 0x4002_2000 (VCU118); 0 omits it.
+    // Enable the VCU118 secondary 1G SGMII NIC at 0x4002_2000 and
+    // the boot SPI controller at 0x4002_3000. Zero omits both.
     parameter int unsigned ENABLE_1G_ETH = 0
 ) (
     input logic i_clk,       // Main CPU clock
@@ -285,9 +286,10 @@ module xilinx_frost_subsystem #(
       .bram_we_a    (instruction_memory_write_enable),
       .bram_addr_a  (instruction_memory_address),
       .bram_wrdata_a(instruction_memory_write_data),
+      // The JTAG AXI master, BRAM controller and programming port A share
+      // i_clk_div4, so the programming path stays in one clock domain.
       // TODO: support JTAG reads of instruction memory as well as writes.
-      // That needs a bidirectional FIFO for the clock-domain crossing.
-      .bram_rddata_a('0)                                 // Reads are not supported
+      .bram_rddata_a('0)                                 // Reads return zero
   );
 
   // Hold the CPU while JTAG writes the image. Each write restarts the 27-bit
@@ -347,6 +349,12 @@ module xilinx_frost_subsystem #(
       .TDO(bscan_dmi_tdo)
   );
 
+  // The CPU and SoC share i_clk here, so the DMA bridge resets with
+  // soc_top's registered rst_core. With separate CPU and SoC clocks,
+  // dma_cdc uses rst_core on the SoC side and o_cpu_rst from the core
+  // pair's synchronized CPU peer chain on the CPU side. The fabric's
+  // o_cpu_axi_rst holds the core pair asserted, and the preceding peer
+  // tap sets the CPU reset leaves asynchronously.
   frost #(
       .CLK_FREQ_HZ(CLK_FREQ_HZ),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),

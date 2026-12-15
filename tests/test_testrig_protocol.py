@@ -80,6 +80,7 @@ def test_server_ports_survive_immediate_reuse(monkeypatch: pytest.MonkeyPatch) -
             {
                 "ASYNC_CPU_CLOCK",
                 "CACHE_NORMAL_MEMORY",
+                "MAC_CLOCKS_SHARED",
                 "NORMAL_FETCH_LINES",
                 "BOOT_ADDR",
             },
@@ -115,8 +116,8 @@ def test_platform_interface_matches_testrig_fixture(
         interfaces.append(interface)
     production, fixture = interfaces
     # TestRIG injects instructions at reset, uses a single CPU clock, and fixes
-    # CACHE_NORMAL_MEMORY=0 without a Normal instruction cache. These controls
-    # belong to platform_top.
+    # CACHE_NORMAL_MEMORY=0 without a Normal instruction cache. Only the ASIC
+    # sets MAC_CLOCKS_SHARED at platform_top, outside the shared frost interface.
     for name in production_only:
         production.pop(name)
     assert fixture == production
@@ -405,7 +406,7 @@ def test_wfi_short_trace_diagnoses_missing_wake(
 
 
 def test_default_csr_view_keeps_absent_hpm_aliases() -> None:
-    """Default generation includes Zihpm user aliases, stimecmp, scountovf and mideleg."""
+    """The default CSR regex matches Zihpm user aliases, stimecmp, scountovf and mideleg."""
     include = re.compile(test_testrig.DEFAULT_CSR_INCLUDE)
     for counter in range(3, 32):
         assert include.fullmatch(f"hpmcounter{counter}")

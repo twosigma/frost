@@ -37,7 +37,8 @@
  * SC on it are access faults. A PMA leaf over the alias window is an access
  * fault (the window is outside the PMA map). An NC or IO leaf over low BRAM
  * keeps its PA and is MMIO by its field. The DTLB's per-entry checks apply
- * this on a hit, the walk-response checks here on a walk.
+ * this on a hit, the walk-response checks here on a walk. The load queue
+ * also receives the IO attribute separately so NC memory remains replayable.
  */
 module dmmu (
     input logic i_clk,
@@ -49,8 +50,9 @@ module dmmu (
     input logic i_mxr,
     input logic i_eff_priv_u, // effective data privilege == U
 
-    // Misaligned accesses trap only while this is set (mtvec's base is
-    // nonzero). The LQ and wrapper alignment checks use the same input.
+    // Enable VA alignment checks before translation. The LQ and wrapper use
+    // the same setting. AXI and TestRIG keep the checks enabled regardless of
+    // mtvec. The legacy standalone path can disable them with a zero mtvec base.
     input logic i_trap_misaligned,
 
     // Translation changed: an SFENCE.VMA window, or the CSR file's
@@ -96,6 +98,7 @@ module dmmu (
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_iss_out_rob_tag,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_addr,  // PA, or VA on fault
     output logic o_iss_out_is_mmio,
+    output logic o_iss_out_pbmt_io,  // Leaf attribute for a successful translation
     output riscv_pkg::data_fault_kind_e o_iss_out_fault,
     output logic o_iss_out_needs_sq,
     output logic o_iss_out_is_sc,
@@ -397,7 +400,8 @@ module dmmu (
   assign s1c_unc   = s1c_way_hit[0] ? s1c_way_unc[0] : s1c_way_unc[1];
   assign s1c_clean = s1c_way_hit[0] ? s1c_way_clean[0] : s1c_way_clean[1];
 
-  logic walk_unc, walk_device_page, walk_atomic_page;
+  logic walk_unc, walk_device_page, walk_atomic_page, walk_hi_nonzero;
+  assign walk_hi_nonzero = |(riscv_pkg::XLEN'(i_walk_resp.ppn) >> PpnBits);
   assign walk_unc = i_walk_resp.pbmt != riscv_pkg::PbmtPma;
   assign walk_device_page = riscv_pkg::pma_device_ok(
       walk_pa
@@ -433,9 +437,7 @@ module dmmu (
               i_walk_resp.perm_d
           )) begin
         walk_fault = riscv_pkg::DFAULT_PAGE;
-      end else if ((|i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits]) || !leaf_pma_ok(
-              walk_atomic_page, walk_device_page
-          )) begin
+      end else if (walk_hi_nonzero || !leaf_pma_ok(walk_atomic_page, walk_device_page)) begin
         walk_fault = riscv_pkg::DFAULT_ACCESS;
       end
     end
@@ -458,28 +460,33 @@ module dmmu (
       i_walk_resp.perm_x,
       i_walk_resp.perm_u,
       i_walk_resp.perm_d
-  ) && !(|i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits]) && !s1_q.atomic && walk_device_page;
+  ) && !walk_hi_nonzero && !s1_q.atomic && walk_device_page;
   logic resolve_is_mmio;
 
   // Resolution select, in architectural priority order:
-  //   1. Misalignment, when i_trap_misaligned is set. It is checked on the VA
-  //      before translation, so an access that traps as misaligned never
-  //      walks.
-  //   2. A non-canonical VA: page fault, no walk.
-  //   3. A DTLB hit (or an S1 4 KiB cache hit on a DTLB miss): the permission
+  //   1. A non-canonical VA: page fault, no walk.
+  //   2. A DTLB hit (or an S1 4 KiB cache hit on a DTLB miss): the permission
   //      check with the current SUM, MXR, and effective privilege, then the
   //      PMA check on the PA, where a leaf outside the map is an access fault,
   //      and so is an AMO, LR, or SC onto the device quadrant. Loads need R,
   //      or X with MXR. Stores, SC, and AMOs need W and D (Svade: a store to
   //      a D=0 page is a page fault). A U page accessed from S needs SUM, and
   //      an S page accessed from U faults.
-  //   4. A walk response for S1's VPN, matched by the VPN echo because the op
+  //   3. A walk response for S1's VPN, matched by the VPN echo because the op
   //      that asked may have been flushed and replaced. A leaf goes
   //      through the same checks; a fault-free walk installs in the DTLB (and
   //      level-0 leaves also install in the S1 cache). A no-alias NC/IO leaf
   //      checks permissions before its PMA refusal. Other refused walks
   //      resolve as their faults.
+  //   4. Only an otherwise permitted access can trap for misalignment.
+  //      Keep the VA for the trap or the head's misaligned-access assist.
   // Otherwise the op waits in S1 and asks for a walk (o_walk_req_valid).
+  logic clean_without_tlb, clean_translation;
+  assign clean_without_tlb = s1c_hit ? s1c_clean :
+      (walk_resp_for_s1 && walk_fault == riscv_pkg::DFAULT_NONE);
+  assign clean_translation = !s1_noncanonical &&
+      (tlb_hit[0] ? tlb_fault == riscv_pkg::DFAULT_NONE : clean_without_tlb);
+
   logic resolve_now;
   riscv_pkg::data_fault_kind_e resolve_fault;
   logic [riscv_pkg::XLEN-1:0] resolve_addr;
@@ -489,7 +496,7 @@ module dmmu (
     resolve_addr = s1_q.va;
     resolve_is_mmio = riscv_pkg::pma_device_quadrant(s1_q.va);
     if (s1_valid_q) begin
-      if (i_trap_misaligned && s1_misaligned) begin
+      if (clean_translation && i_trap_misaligned && s1_misaligned) begin
         resolve_now = 1'b1;
         resolve_fault = riscv_pkg::DFAULT_MISALIGN;
         resolve_is_mmio = 1'b0;
@@ -521,10 +528,7 @@ module dmmu (
   // timing.
   logic resolve_pa;
   logic [PpnBits-1:0] resolve_ppn;
-  assign resolve_pa = s1_valid_q && !(i_trap_misaligned && s1_misaligned) && !s1_noncanonical &&
-      (tlb_hit[0] ? (tlb_fault == riscv_pkg::DFAULT_NONE) :
-       s1c_hit    ? s1c_clean :
-                    (walk_resp_for_s1 && (walk_fault == riscv_pkg::DFAULT_NONE)));
+  assign resolve_pa  = s1_valid_q && clean_translation && !(i_trap_misaligned && s1_misaligned);
   assign resolve_ppn = tlb_hit[0] ? tlb_ppn[0] : (s1c_hit ? s1c_ppn : walk_ppn);
 
   // ---------------------------------------------------------------------------
@@ -538,10 +542,8 @@ module dmmu (
   (* keep = "true" *)logic s1_move_no_s1c;
   (* keep = "true" *)logic s1_can_load_early;
   assign s1_live = s1_valid_q && !s1_killed;
-  assign s1_move_no_s1c = s1_live && ((i_trap_misaligned && s1_misaligned) ||
-      s1_noncanonical || tlb_hit[0] || walk_resp_for_s1);
-  assign s1_can_load_early = !s1_live || (i_trap_misaligned && s1_misaligned) ||
-      s1_noncanonical || walk_resp_for_s1;
+  assign s1_move_no_s1c = s1_live && (s1_noncanonical || tlb_hit[0] || walk_resp_for_s1);
+  assign s1_can_load_early = !s1_live || s1_noncanonical || walk_resp_for_s1;
 
   logic s1_resolved, s1_move;
   assign s1_resolved = s1_valid_q && resolve_now;
@@ -558,7 +560,7 @@ module dmmu (
   // Match the issue operands against the resident DTLB entries.
   // ---------------------------------------------------------------------------
   logic [Entries-1:0] entry_valid, entry_high, entry_load_ok, entry_store_ok;
-  logic [Entries-1:0] entry_device, entry_atomic, entry_whole;
+  logic [Entries-1:0] entry_device, entry_pbmt_io, entry_atomic, entry_whole;
   logic [Entries-1:0][riscv_pkg::Sv39VpnBits-1:0] entry_vpn;
   logic [Entries-1:0][1:0] entry_level;
   logic [Entries-1:0][PpnBits-1:0] entry_ppn;
@@ -621,17 +623,47 @@ module dmmu (
   logic [PpnBits-1:0] bypass_ppn;
   logic [3*PpnBits-1:0] bypass_ppn_group;
   logic [2:0] bypass_ppn_select;
+  logic [2:0] bypass_pbmt_io_group;
   if (Entries == 16) begin : gen_bypass_tree_16
     (* keep = "true" *) logic [7:0] p_any;
     (* keep = "true" *) logic [7:0] p_clean;
     (* keep = "true" *) logic [7:0] p_dev;
+    (* keep = "true" *) logic [7:0] p_io;
     (* keep = "true" *) logic [8*PpnBits-1:0] p_ppn;
     for (genvar p = 0; p < 8; p++) begin : gen_pair
       assign p_any[p] = issue_match[2*p] || issue_match[2*p+1];
+`ifdef FROST_XILINX_PRIMS
+      // The late VPN matches also select PPN and IO payloads. Keep the
+      // permissions independent of those matches until a single LUT per
+      // verdict. The even entry wins even when its permission is false.
+      // I0 ? I1 : (I2 && I3).
+      (* dont_touch = "true" *)
+      LUT4 #(
+          .INIT(16'hD888)
+      ) u_pair_clean (
+          .I0(issue_match[2*p]),
+          .I1(entry_clean[2*p]),
+          .I2(issue_match[2*p+1]),
+          .I3(entry_clean[2*p+1]),
+          .O (p_clean[p])
+      );
+      (* dont_touch = "true" *)
+      LUT4 #(
+          .INIT(16'hD888)
+      ) u_pair_device (
+          .I0(issue_match[2*p]),
+          .I1(entry_device[2*p]),
+          .I2(issue_match[2*p+1]),
+          .I3(entry_device[2*p+1]),
+          .O (p_dev[p])
+      );
+`else
       assign p_clean[p] = issue_match[2*p] ? entry_clean[2*p] :
           (issue_match[2*p+1] && entry_clean[2*p+1]);
       assign p_dev[p] = issue_match[2*p] ? entry_device[2*p] :
           (issue_match[2*p+1] && entry_device[2*p+1]);
+`endif
+      assign p_io[p] = issue_match[2*p] ? entry_pbmt_io[2*p] : entry_pbmt_io[2*p+1];
       assign p_ppn[p*PpnBits+:PpnBits] =
           issue_match[2*p] ? entry_eff_ppn[2*p] : entry_eff_ppn[2*p+1];
     end
@@ -659,6 +691,9 @@ module dmmu (
     assign bypass_ppn = grp_any[0] ? grp_ppn[0*PpnBits+:PpnBits] :
         (grp_any[1] ? grp_ppn[1*PpnBits+:PpnBits] : grp_ppn[2*PpnBits+:PpnBits]);
     assign bypass_ppn_group = grp_ppn;
+    assign bypass_pbmt_io_group[0] = p_any[0] ? p_io[0] : (p_any[1] ? p_io[1] : p_io[2]);
+    assign bypass_pbmt_io_group[1] = p_any[3] ? p_io[3] : (p_any[4] ? p_io[4] : p_io[5]);
+    assign bypass_pbmt_io_group[2] = p_any[6] ? p_io[6] : p_io[7];
     // The final group owns the default PPN even when no entry matches.
     assign bypass_ppn_select = {!(grp_any[0] || grp_any[1]), !grp_any[0] && grp_any[1], grp_any[0]};
   end else begin : gen_bypass_tree_generic
@@ -676,6 +711,7 @@ module dmmu (
     assign bypass_ppn = selected_ppn;
     assign bypass_ppn_group = {{(2 * PpnBits) {1'b0}}, selected_ppn};
     assign bypass_ppn_select = 3'b001;
+    assign bypass_pbmt_io_group = {2'b0, |(issue_winner & entry_pbmt_io)};
     assign iss_bypass_clean_hit = |(issue_winner & entry_clean);
     assign iss_bypass_device_hit = |(issue_winner & entry_device);
   end
@@ -835,18 +871,23 @@ module dmmu (
   always_comb begin
     s2_fault_without_leaf = riscv_pkg::DFAULT_NONE;
     if (s1_valid_q) begin
-      if (i_trap_misaligned && s1_misaligned) s2_fault_without_leaf = riscv_pkg::DFAULT_MISALIGN;
+      if (!s1_noncanonical && clean_without_tlb && i_trap_misaligned && s1_misaligned)
+        s2_fault_without_leaf = riscv_pkg::DFAULT_MISALIGN;
       else if (s1_noncanonical) s2_fault_without_leaf = riscv_pkg::DFAULT_PAGE;
       else if (s1c_hit) s2_fault_without_leaf = s1c_fault;
       else if (walk_resp_for_s1) s2_fault_without_leaf = walk_fault;
     end
-    s2_leaf_fault = riscv_pkg::DFAULT_NONE;
+    s2_leaf_fault = (i_trap_misaligned && s1_misaligned) ?
+        riscv_pkg::DFAULT_MISALIGN : riscv_pkg::DFAULT_NONE;
     if (!tlb_perm_ok[0]) s2_leaf_fault = riscv_pkg::DFAULT_PAGE;
     else if (tlb_hi_nonzero[0] || !(tlb_atomic_page[0] || (tlb_device_page[0] && !s1_q.atomic)))
       s2_leaf_fault = riscv_pkg::DFAULT_ACCESS;
   end
+  // A misaligned hit participates in fault selection but cannot replace
+  // the faulting VA with a PA or start a speculative DTLB refill.
   assign s2_leaf_applies = s1_valid_q && !(i_trap_misaligned && s1_misaligned) && !s1_noncanonical;
-  assign s2_fault_next   = s2_leaf_applies && tlb_hit[0] ? s2_leaf_fault : s2_fault_without_leaf;
+  assign s2_fault_next = s1_valid_q && !s1_noncanonical && tlb_hit[0] ?
+      s2_leaf_fault : s2_fault_without_leaf;
 
   // The DTLB and S1 cache each compute clean data-access verdicts in parallel
   // with VPN matching. Select the pre-evaluated verdict directly instead of
@@ -912,6 +953,17 @@ module dmmu (
     s2_ppn_select_q  <= {s1_move, bypass_ppn_select & {3{!s1_move}}};
   end
 
+  // Select IO in parallel with the PPN. The registered group select gives
+  // overlapping DTLB hits the same priority as the address, without adding
+  // logic to the bypass decision. S1 uses the winning TLB, cache or walk leaf.
+  logic [3:0] s2_pbmt_io_q;
+  logic s1_pbmt_io;
+  assign s1_pbmt_io = tlb_hit[0] ? tlb_pbmt[0] == riscv_pkg::PbmtIo :
+      s1c_way_hit[0] ? s1c_rd0.pbmt == riscv_pkg::PbmtIo :
+      s1c_way_hit[1] ? s1c_rd1.pbmt == riscv_pkg::PbmtIo :
+      i_walk_resp.pbmt == riscv_pkg::PbmtIo;
+  always_ff @(posedge i_clk) s2_pbmt_io_q <= {s1_pbmt_io, bypass_pbmt_io_group};
+
   // S2 holds an operation for one cycle and its readers wait for s2_valid_q, so
   // the payload loads every cycle and only the valid bit reads the bypass.
   always_ff @(posedge i_clk) begin
@@ -976,6 +1028,7 @@ module dmmu (
   assign o_iss_out_rob_tag = s2_tag_q;
   assign o_iss_out_addr = s2_pa_q ? riscv_pkg::XLEN'({s2_ppn_q, s2_va_q[11:0]}) : s2_va_q;
   assign o_iss_out_is_mmio = s2_is_mmio_q;
+  assign o_iss_out_pbmt_io = |(s2_ppn_select_q & s2_pbmt_io_q);
   assign o_iss_out_fault = s2_fault_q;
   assign o_iss_out_needs_sq = s2_needs_sq_q;
   assign o_iss_out_is_sc = s2_is_sc_q;
@@ -991,11 +1044,11 @@ module dmmu (
   assign o_pre_rob_tag = pre_from_s1 ? s1_q.tag : iss_in.tag;
   assign o_pre_needs_lq = pre_from_s1 ? !s1_q.needs_sq : (i_iss_valid && !iss_in.needs_sq);
 
-  // Request a walk once for a live, canonical S1 miss with no trapping
-  // misalignment or matching response. Hold valid until accepted. Suppress
+  // Request a walk once for a live, canonical S1 miss with no matching
+  // response, even for a misaligned VA. Hold valid until accepted. Suppress
   // requests during invalidate; responses are matched by VPN.
   (* keep = "true" *) logic s1_walk_eligible;
-  assign s1_walk_eligible = s1_valid_q && !(i_trap_misaligned && s1_misaligned) &&
+  assign s1_walk_eligible = s1_valid_q &&
       !s1_noncanonical && !walk_resp_for_s1 && !s1_walk_asked_q &&
       !s1_killed && !i_tlb_invalidate;
   assign o_walk_req_valid = s1_walk_eligible && !tlb_hit[0] && !s1c_hit;
@@ -1077,8 +1130,8 @@ module dmmu (
 
   // Pipeline S1 cache fills by one cycle so walk-response valid drives only a
   // local capture register instead of the distributed RAM write enables and
-  // valid array. A flush or invalidation before the write edge cancels the
-  // queued fill; the leaf is already in the 16-entry DTLB.
+  // valid array. Invalidation blocks a new capture. A captured fill writes
+  // with its saved ASID on the next edge unless i_tlb_flush.en cancels it.
   logic s1c_fill_cap;
   assign s1c_fill_cap = i_active && i_walk_resp_valid &&
       (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) && !i_tlb_invalidate &&
@@ -1089,7 +1142,7 @@ module dmmu (
     s1c_cap_data.asid = i_asid;
     s1c_cap_data.tag = i_walk_resp.vpn[riscv_pkg::Sv39VpnBits-1:S1cIdxBits];
     s1c_cap_data.ppn = i_walk_resp.ppn[PpnBits-1:0];
-    s1c_cap_data.hi_nonzero = |i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits];
+    s1c_cap_data.hi_nonzero = walk_hi_nonzero;
     s1c_cap_data.pbmt = i_walk_resp.pbmt;
     s1c_cap_data.r = i_walk_resp.perm_r;
     s1c_cap_data.w = i_walk_resp.perm_w;
@@ -1203,9 +1256,8 @@ module dmmu (
     s1c_refill_leaf = '0;
     s1c_refill_leaf.fault_kind = riscv_pkg::DFAULT_NONE;
     s1c_refill_leaf.vpn = s1c_refill_vpn_q;
-    s1c_refill_leaf.ppn = {
-      {(riscv_pkg::PtePpnBits - PpnBits - 1) {1'b0}}, s1c_refill_rd.hi_nonzero, s1c_refill_rd.ppn
-    };
+    // At full width hi_nonzero is always zero and the cast drops it.
+    s1c_refill_leaf.ppn = riscv_pkg::PtePpnBits'({s1c_refill_rd.hi_nonzero, s1c_refill_rd.ppn});
     s1c_refill_leaf.level = 2'd0;
     s1c_refill_leaf.pbmt = s1c_refill_rd.pbmt;
     s1c_refill_leaf.perm_r = s1c_refill_rd.r;
@@ -1271,6 +1323,7 @@ module dmmu (
       .o_entry_load_ok(entry_load_ok),
       .o_entry_store_ok(entry_store_ok),
       .o_entry_device(entry_device),
+      .o_entry_pbmt_io(entry_pbmt_io),
       .o_entry_atomic_ok(entry_atomic),
       .o_entry_whole_leaf(entry_whole),
       // The instruction MMU's leaf checks; the data side uses its own.
@@ -1369,12 +1422,13 @@ module dmmu (
   logic [Entries-1:0] f_match;
   logic [riscv_pkg::XLEN-1:0] f_va, f_pa;
   logic [PpnBits-1:0] f_ppn;
-  logic f_leaf_ok, f_mmio, f_take;
+  logic f_leaf_ok, f_mmio, f_pbmt_io, f_take;
   assign f_va = i_iss_base + i_iss_offset;
   always_comb begin
     f_ppn = '0;
     f_leaf_ok = 1'b0;
     f_mmio = 1'b0;
+    f_pbmt_io = 1'b0;
     // Later assignments give the lowest matching index S1's priority.
     for (int e = Entries - 1; e >= 0; e--) begin
       case (entry_level[e])
@@ -1390,6 +1444,7 @@ module dmmu (
           default: ;
         endcase
         f_mmio = !i_iss_atomic && entry_device[e];
+        f_pbmt_io = entry_pbmt_io[e];
         f_leaf_ok = entry_whole[e] && (i_iss_store_perms ? entry_store_ok[e] : entry_load_ok[e]) &&
             !entry_high[e] && (entry_atomic[e] || f_mmio);
       end
@@ -1413,6 +1468,8 @@ module dmmu (
           f_pa
       ) && o_iss_out_fault == riscv_pkg::DFAULT_NONE && o_iss_out_is_mmio == $past(
           f_mmio
+      ) && o_iss_out_pbmt_io == $past(
+          f_pbmt_io
       ));
     end
   end
@@ -1438,7 +1495,8 @@ module dmmu (
       p_replay_s1_result :
       assert (s2_valid_q && !s1_valid_q && tlb_hit[0] &&
           o_iss_out_fault == tlb_fault && o_iss_out_addr == tlb_resolve_addr &&
-          o_iss_out_is_mmio == tlb_is_mmio);
+          o_iss_out_is_mmio == tlb_is_mmio &&
+          o_iss_out_pbmt_io == (tlb_pbmt[0] == riscv_pkg::PbmtIo));
       // Without winner priority the second PPN would set an extra PA bit.
       c_replay_overlapping_leaves :
       cover (s2_valid_q && tlb_hit[0] && $past(

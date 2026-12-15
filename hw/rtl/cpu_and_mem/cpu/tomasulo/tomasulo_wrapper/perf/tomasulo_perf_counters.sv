@@ -23,7 +23,9 @@
  */
 
 module tomasulo_perf_counters #(
-    parameter int unsigned INT_RS_DEPTH = riscv_pkg::IntRsDepth
+    parameter int unsigned INT_RS_DEPTH = riscv_pkg::IntRsDepth,
+    // Reset the counters through the local reset tree below (two registers, so two cycles later)
+    parameter bit LocalResetCopy = 1'b0
 ) (
     input logic i_clk,
     input logic i_rst_n,
@@ -42,7 +44,7 @@ module tomasulo_perf_counters #(
     input logic i_o_fp_rs_empty,
 
     // Memory disambiguation / SQ-LQ status.
-    input logic i_sq_check_valid,
+    input logic i_sq_check_result_valid,
     input logic i_sq_all_older_addrs_known,
     input logic i_sq_committed_empty,
     input logic i_o_sq_mem_write_en,
@@ -98,7 +100,7 @@ module tomasulo_perf_counters #(
   riscv_pkg::fu_complete_t mem_fu_to_adapter;
   logic mem_adapter_result_pending;
   logic fp_rs_fu_ready, o_fp_rs_empty;
-  logic sq_check_valid, sq_all_older_addrs_known, sq_committed_empty;
+  logic sq_check_result_valid, sq_all_older_addrs_known, sq_committed_empty;
   logic o_sq_mem_write_en, o_lq_mem_read_en;
   logic [riscv_pkg::ReorderBufferTagWidth:0] o_rob_count;
   logic [$clog2(riscv_pkg::LqDepth+1)-1:0] o_lq_count;
@@ -123,7 +125,7 @@ module tomasulo_perf_counters #(
   assign mem_adapter_result_pending        = i_mem_adapter_result_pending;
   assign fp_rs_fu_ready                    = i_fp_rs_fu_ready;
   assign o_fp_rs_empty                     = i_o_fp_rs_empty;
-  assign sq_check_valid                    = i_sq_check_valid;
+  assign sq_check_result_valid             = i_sq_check_result_valid;
   assign sq_all_older_addrs_known          = i_sq_all_older_addrs_known;
   assign sq_committed_empty                = i_sq_committed_empty;
   assign o_sq_mem_write_en                 = i_o_sq_mem_write_en;
@@ -227,6 +229,33 @@ module tomasulo_perf_counters #(
   logic [63:0] perf_snapshot[WrapperPerfCounterCount];
   logic [63:0] perf_inc[WrapperPerfCounterCount];
   logic [63:0] perf_inc_q[WrapperPerfCounterCount];
+  // Counter reset tree (LocalResetCopy; see perf_counter_aggregator). One registered copy takes the core's reset
+  // and each counter takes its own register from that copy, so every leaf drives the live, snapshot and increment
+  // registers of a single counter and can be placed beside it. A single copy with max_fanout would instead group
+  // its loads by netlist order, so one replica could drive bits of counters placed far apart. The extra leaf
+  // register also lets the placer split a long route over two cycles. Counting starts two cycles after the core
+  // leaves reset and the counters clear two cycles after it enters, all counters and the capture registers on the
+  // same cycle; the counters are profiling state. The tree is active high, as the registers' R pins: with an
+  // active-low tree synthesis shares one inverter between all the leaves and keeps a single leaf.
+  logic rst_perf_q;
+  logic [WrapperPerfCounterCount-1:0] rst_counter_q;
+  if (LocalResetCopy) begin : g_rst_copy
+    /* verilator lint_off PROCASSINIT */
+    (* equivalent_register_removal = "no", shreg_extract = "no" *) logic rst_copy_q = 1'b1;
+    (* equivalent_register_removal = "no", shreg_extract = "no" *)
+    logic [WrapperPerfCounterCount:0] rst_leaf_q = '1;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge i_clk) begin
+      rst_copy_q <= !i_rst_n;
+      rst_leaf_q <= {(WrapperPerfCounterCount + 1) {rst_copy_q}};
+    end
+    assign rst_counter_q = rst_leaf_q[WrapperPerfCounterCount-1:0];
+    assign rst_perf_q = rst_leaf_q[WrapperPerfCounterCount];
+  end else begin : g_rst_direct
+    // LocalResetCopy off: every counter takes the reset itself, as before.
+    assign rst_counter_q = {WrapperPerfCounterCount{!i_rst_n}};
+    assign rst_perf_q = !i_rst_n;
+  end
   localparam int unsigned PerfSnapshotBankSpan = (WrapperPerfCounterCount + 3) / 4;
   // Register capture per bank for fanout. The snapshot lands one cycle after
   // the mperfctl write commits, before CSR serialization allows the first
@@ -236,7 +265,7 @@ module tomasulo_perf_counters #(
   (* max_fanout = 768 *)logic perf_snapshot_capture_bank2;
   (* max_fanout = 768 *)logic perf_snapshot_capture_bank3;
   always_ff @(posedge i_clk) begin
-    if (!i_rst_n) begin
+    if (rst_perf_q) begin
       perf_snapshot_capture_bank0 <= 1'b0;
       perf_snapshot_capture_bank1 <= 1'b0;
       perf_snapshot_capture_bank2 <= 1'b0;
@@ -275,7 +304,7 @@ module tomasulo_perf_counters #(
     };
     perf_inc[PerfFpBackpressure] = {{63{1'b0}}, (!fp_rs_fu_ready && !o_fp_rs_empty)};
     perf_inc[PerfMemDisambiguationWait] = {
-      {63{1'b0}}, (sq_check_valid && !sq_all_older_addrs_known)
+      {63{1'b0}}, (sq_check_result_valid && !sq_all_older_addrs_known)
     };
     perf_inc[PerfSqCommittedPending] = {{63{1'b0}}, !sq_committed_empty};
     perf_inc[PerfSqMemWriteFire] = {{63{1'b0}}, o_sq_mem_write_en};
@@ -375,14 +404,12 @@ module tomasulo_perf_counters #(
   end
 
   always_ff @(posedge i_clk) begin
-    if (!i_rst_n) begin
-      for (int i = 0; i < WrapperPerfCounterCount; i++) begin
+    for (int i = 0; i < WrapperPerfCounterCount; i++) begin
+      if (rst_counter_q[i]) begin
         perf_inc_q[i] <= '0;
         perf_live[i] <= '0;
         perf_snapshot[i] <= '0;
-      end
-    end else begin
-      for (int i = 0; i < WrapperPerfCounterCount; i++) begin
+      end else begin
         perf_inc_q[i] <= perf_inc[i];
         perf_live[i]  <= perf_live[i] + perf_inc_q[i];
         if (i < PerfSnapshotBankSpan) begin

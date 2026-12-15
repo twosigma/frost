@@ -15,12 +15,9 @@
  */
 
 /* Floating-point arithmetic through retirement, including active-only flags.
- * Register images are initialized and observed through scalar moves.
+ * Scalar splats and slides initialize register images for scalar readback.
  */
-#include "../vec_common/vec_test.h"
-#ifndef VEC_VLEN
-#define VEC_VLEN 256
-#endif
+#include "../vec_common/vec_image.h"
 struct test_case {
     const char *name;
     unsigned vt, vd, regs, rm, flags;
@@ -2698,9 +2695,6 @@ static const struct test_case cases[] = {
 };
 #endif
 
-#define OPV(f, m, a, b, t, d)                                                                      \
-    (((uint32_t) (f) << 26) | ((m) << 25) | ((a) << 20) | ((b) << 15) | ((t) << 12) | ((d) << 7) | \
-     0x57)
 #define EMIT(word) __asm__ volatile(".word %0" ::"i"(word) : "memory")
 #define ILLEGAL(word)                                                                              \
     do {                                                                                           \
@@ -2739,6 +2733,11 @@ static void fs_changes(unsigned long status)
     VT_EQ(VT_CSR_READ(fflags), 0, "these raise no flag");
     FS_CHECK(base, OPV(0x00, 1, 8, 8, 1, 16), 2, 3, "a raised flag dirties FS");
     VT_EQ(VT_CSR_READ(fflags), 16, "the signaling NaN raised invalid");
+    VT_CSR_WRITE(fflags, 16);
+    FS_CHECK(base, OPV(0x00, 1, 12, 12, 1, 16), 2, 2, "exact add with sticky NV leaves FS Clean");
+    VT_EQ(VT_CSR_READ(fflags), 16, "exact add preserves sticky NV");
+    FS_CHECK(base, OPV(0x00, 1, 8, 8, 1, 16), 2, 3, "raising NV again dirties FS");
+    VT_EQ(VT_CSR_READ(fflags), 16, "raising NV again preserves sticky flags");
     FS_CHECK(base, OPV(0x10, 1, 12, 0, 1, 13), 2, 3, "vfmv.f.s dirties FS");
     VT_CSR_WRITE(fflags, 0);
     VT_CSR_WRITE(mstatus, status);
@@ -2870,6 +2869,188 @@ static void check_fli_h(unsigned long status)
     ILLEGAL(FLI_H_WORD(16, 7, 11));
 }
 
+static void expect_v16(uint64_t expected, const char *what)
+{
+    setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+    for (unsigned word = 0; word < VEC_VLEN / 64; word++)
+        VT_EQ(extract(16), expected, what);
+}
+
+#define ILLEGAL_FP_VD(word, vl)                                                                    \
+    do {                                                                                           \
+        setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));                                                   \
+        splat(16, 0x5555555555555555ull);                                                          \
+        VT_EQ(setvl(vl, VT_VTYPE(VT_E32, VT_M1, 0)), vl, "illegal FP test length");                \
+        VT_CSR_WRITE(fflags, 8);                                                                   \
+        ILLEGAL(word);                                                                             \
+        VT_EQ(VT_CSR_READ(fflags), 8, "illegal FP instruction preserves fflags");                  \
+        expect_v16(0x5555555555555555ull, "illegal FP instruction preserves v16");                 \
+    } while (0)
+
+#ifndef VT_SPIKE
+static void reserved_vector_rounding_modes(void)
+{
+    /* The core rejects reserved frm even for FP operations with fixed rounding
+     * or no rounding, and even when the body is empty. */
+    setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+    splat(8, 0x7f8000017f800001ull);
+    __asm__ volatile("fmv.w.x fa0, %0" : : "r"(0x40000000u) : "fa0");
+    for (unsigned rm = 5; rm <= 7; rm++) {
+        VT_CSR_WRITE(frm, rm);
+        for (unsigned vl = 0; vl <= 2; vl += 2) {
+            ILLEGAL_FP_VD(OPV(0x00, 1, 8, 8, 1, 16), vl);  /* vfadd.vv */
+            ILLEGAL_FP_VD(OPV(0x12, 1, 8, 7, 1, 16), vl);  /* vfcvt.rtz.x.f.v */
+            ILLEGAL_FP_VD(OPV(0x08, 1, 8, 8, 1, 16), vl);  /* vfsgnj.vv */
+            ILLEGAL_FP_VD(OPV(0x17, 1, 0, 10, 5, 16), vl); /* vfmv.v.f */
+            ILLEGAL_FP_VD(OPV(0x18, 1, 8, 8, 1, 16), vl);  /* vmfeq.vv */
+        }
+    }
+    VT_CSR_WRITE(frm, 0);
+    VT_CSR_WRITE(fflags, 0);
+}
+#endif
+
+#define RESERVED_FP_UNARY(funct6, vs1) ILLEGAL_FP_VD(OPV(funct6, 1, 12, vs1, 1, 16), 2)
+
+static void reserved_vector_fp_unary(void)
+{
+    const unsigned long e32m1 = VT_VTYPE(VT_E32, VT_M1, 0);
+    setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+    splat(12, 0x4080000040800000ull); /* +4.0f */
+
+    /* V's VFUNARY0 holes. Zvfbfmin assigns 13 and 29; this core omits it. */
+    RESERVED_FP_UNARY(0x12, 4);
+    RESERVED_FP_UNARY(0x12, 5);
+    RESERVED_FP_UNARY(0x12, 13);
+    RESERVED_FP_UNARY(0x12, 24);
+    RESERVED_FP_UNARY(0x12, 25);
+    RESERVED_FP_UNARY(0x12, 26);
+    RESERVED_FP_UNARY(0x12, 27);
+    RESERVED_FP_UNARY(0x12, 28);
+    RESERVED_FP_UNARY(0x12, 29);
+    RESERVED_FP_UNARY(0x12, 30);
+    RESERVED_FP_UNARY(0x12, 31);
+    setvl(~0ul, e32m1);
+    vt_trap_clear();
+    EMIT(OPV(0x12, 1, 12, 6, 1, 16)); /* vfcvt.rtz.xu.f.v */
+    VT_EQ(vt_trap_count, 0, "neighbouring conversion retires");
+    VT_EQ(VT_CSR_READ(fflags), 8, "exact conversion preserves fflags");
+    expect_v16(0x0000000400000004ull, "conversion of +4.0f");
+
+    /* VFUNARY1 assigns only 0, 4, 5 and 16. */
+    RESERVED_FP_UNARY(0x13, 1);
+    RESERVED_FP_UNARY(0x13, 2);
+    RESERVED_FP_UNARY(0x13, 3);
+    RESERVED_FP_UNARY(0x13, 6);
+    RESERVED_FP_UNARY(0x13, 7);
+    RESERVED_FP_UNARY(0x13, 8);
+    RESERVED_FP_UNARY(0x13, 9);
+    RESERVED_FP_UNARY(0x13, 10);
+    RESERVED_FP_UNARY(0x13, 11);
+    RESERVED_FP_UNARY(0x13, 12);
+    RESERVED_FP_UNARY(0x13, 13);
+    RESERVED_FP_UNARY(0x13, 14);
+    RESERVED_FP_UNARY(0x13, 15);
+    RESERVED_FP_UNARY(0x13, 17);
+    RESERVED_FP_UNARY(0x13, 18);
+    RESERVED_FP_UNARY(0x13, 19);
+    RESERVED_FP_UNARY(0x13, 20);
+    RESERVED_FP_UNARY(0x13, 21);
+    RESERVED_FP_UNARY(0x13, 22);
+    RESERVED_FP_UNARY(0x13, 23);
+    RESERVED_FP_UNARY(0x13, 24);
+    RESERVED_FP_UNARY(0x13, 25);
+    RESERVED_FP_UNARY(0x13, 26);
+    RESERVED_FP_UNARY(0x13, 27);
+    RESERVED_FP_UNARY(0x13, 28);
+    RESERVED_FP_UNARY(0x13, 29);
+    RESERVED_FP_UNARY(0x13, 30);
+    RESERVED_FP_UNARY(0x13, 31);
+    setvl(~0ul, e32m1);
+    vt_trap_clear();
+    EMIT(OPV(0x13, 1, 12, 16, 1, 16)); /* vfclass.v */
+    VT_EQ(vt_trap_count, 0, "neighbouring classify retires");
+    VT_EQ(VT_CSR_READ(fflags), 8, "classify preserves fflags");
+    expect_v16(0x0000004000000040ull, "classify positive normal");
+
+    const uint32_t malformed = OPV(0x10, 1, 12, 1, 1, 10);
+    const uint64_t sentinel = 0xffffffff3f800000ull;
+    uint64_t value;
+    setvl(2, e32m1);
+    vt_trap_clear();
+    __asm__ volatile("fmv.d.x fa0, %1\n\t.word %2\n\tfmv.x.d %0, fa0"
+                     : "=r"(value)
+                     : "r"(sentinel), "i"(malformed)
+                     : "fa0", "memory");
+    VT_EQ(vt_trap_count, 1, "vfmv.f.s with nonzero vs1 traps once");
+    VT_EQ(vt_trap_cause, 2, "illegal-instruction cause");
+    VT_EQ(vt_trap_tval, malformed, "illegal instruction word");
+    VT_EQ(value, sentinel, "trapped vfmv.f.s preserves fa0");
+    VT_EQ(VT_CSR_READ(fflags), 8, "trapped vfmv.f.s preserves fflags");
+
+    vt_trap_clear();
+    __asm__ volatile(".word %1\n\tfmv.x.d %0, fa0"
+                     : "=r"(value)
+                     : "i"(OPV(0x10, 1, 12, 0, 1, 10))
+                     : "fa0", "memory");
+    VT_EQ(vt_trap_count, 0, "vfmv.f.s with zero vs1 retires");
+    VT_EQ(value, 0xffffffff40800000ull, "vfmv.f.s returns boxed +4.0f");
+    VT_EQ(VT_CSR_READ(fflags), 8, "vfmv.f.s preserves fflags");
+    VT_CSR_WRITE(fflags, 0);
+}
+
+#undef RESERVED_FP_UNARY
+#undef ILLEGAL_FP_VD
+
+static void masked_compare_v0(void)
+{
+    const unsigned capacity = VEC_VLEN / 8; /* e32,m4 */
+    const unsigned vl = capacity - 3;
+    const uint64_t predicate = 0x5555555555555555ull;
+    const uint64_t body = (1ull << vl) - 1;
+    const uint64_t quiet_bit = 1ull << (vl - 1);
+    uint32_t lhs[capacity], rhs[capacity];
+    for (unsigned i = 0; i < capacity; i++) {
+        lhs[i] = i % 2 ? 0x7f800001u : 0x3f800000u; /* sNaN only on disabled lanes */
+        rhs[i] = i % 4 == 0 ? 0x40000000u : 0x3f800000u;
+    }
+    lhs[vl - 1] = 0x7fc00000u;
+
+    VT_CSR_WRITE(frm, 0);
+    setvl(capacity, VT_VTYPE(VT_E32, VT_M4, 0));
+    __asm__ volatile(".option push\n\t.option arch, +v\n\tvle32.v v8, (%0)\n\t"
+                     "vle32.v v12, (%1)\n\t.option pop"
+                     :
+                     : "r"(lhs), "r"(rhs)
+                     : "memory");
+    for (unsigned ordered = 0; ordered <= 1; ordered++) {
+        setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+        splat(0, predicate);
+        VT_EQ(setvl(vl, VT_VTYPE(VT_E32, VT_M4, 0)), vl, "masked compare length");
+        VT_CSR_WRITE(fflags, 0);
+        vt_trap_clear();
+        if (ordered)
+            EMIT(OPV(0x1b, 0, 8, 12, 1, 0)); /* vmflt.vv v0, v8, v12, v0.t */
+        else
+            EMIT(OPV(0x1c, 0, 8, 12, 1, 0)); /* vmfne.vv v0, v8, v12, v0.t */
+        VT_EQ(vt_trap_count, 0, "masked FP compare can write v0");
+        VT_EQ(VT_CSR_READ(fflags), ordered ? 16 : 0, "masked compare NaN flags");
+        setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+        uint64_t expected_body = body & 0x1111111111111111ull;
+        if (ordered)
+            expected_body &= ~quiet_bit;
+        uint64_t result = extract(0);
+        VT_EQ(result & body, expected_body, "masked compare merges v0 body bits");
+#ifndef VT_SPIKE
+        /* Mask tails are architecturally agnostic. FROST preserves the neighbours. */
+        VT_EQ(result & ~body, predicate & ~body, "masked compare preserves partial-byte tail");
+        for (unsigned word = 1; word < VEC_VLEN / 64; word++)
+            VT_EQ(extract(0), predicate, "masked compare preserves later mask words");
+#endif
+    }
+    VT_CSR_WRITE(fflags, 0);
+}
+
 static void special_cases(void)
 {
     uint64_t value;
@@ -2935,6 +3116,10 @@ static void special_cases(void)
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16));
     ILLEGAL(OPV(0, 1, 8, 8, 5, 16)); /* Reserved dynamic rounding mode. */
     VT_CSR_WRITE(frm, 0);
+#ifndef VT_SPIKE
+    reserved_vector_rounding_modes();
+#endif
+    reserved_vector_fp_unary();
     setvl(~0ul, 0);
     ILLEGAL(OPV(0, 1, 8, 8, 1, 16)); /* FP add has no eight-bit format. */
     setvl(~0ul, 24);
@@ -2966,6 +3151,23 @@ static void special_cases(void)
                      : "f11", "memory");
     VT_EQ(value, 0xffffffff7f800001ull, "FP scalar extract ignores nonzero vstart");
     VT_EQ(VT_CSR_READ(vstart), 0, "FP scalar extract clears vstart");
+
+    for (unsigned start = 0; start <= 2; start++) {
+        setvl(~0ul, VT_VTYPE(VT_E32, VT_M1, 0));
+        splat(8, 7);
+        VT_EQ(setvl(2, VT_VTYPE(VT_E32, VT_M1, 0)), 2, "scalar insert length");
+        vt_trap_clear();
+        __asm__ volatile("fmv.w.x fa0, %0\n\tcsrw vstart, %1\n\t.word %2"
+                         :
+                         : "r"(42u), "r"(start), "i"(OPV(0x10, 1, 0, 10, 5, 8))
+                         : "fa0", "memory");
+        VT_EQ(VT_CSR_READ(vstart), 0, "FP scalar insert clears vstart");
+        VT_EQ(vt_trap_count, 0, "FP scalar insert accepts vstart");
+        setvl(~0ul, VT_VTYPE(VT_E64, VT_M1, 0));
+        VT_EQ(extract(8), (7ull << 32) | (start < 2 ? 42 : 7), "FP scalar insert at vstart");
+        for (unsigned word = 1; word < VEC_VLEN / 64; word++)
+            VT_EQ(extract(8), (7ull << 32) | 7, "FP scalar insert preserves tail");
+    }
 #endif
     vt_trap_clear();
 }
@@ -3200,6 +3402,126 @@ static void inference_numerics(void)
     VT_CSR_WRITE(fflags, 0);
 }
 
+/* Encode small, exactly representable integers without using the FP unit
+ * or its rounding mode. Even the longest reduction fits exactly in half. */
+static uint64_t fp_integer(int value, unsigned width)
+{
+    if (!value)
+        return 0;
+    unsigned mag = value < 0 ? -value : value;
+    unsigned exp = 31 - __builtin_clz(mag);
+    unsigned fraction = width == 16 ? 10 : width == 32 ? 23 : 52;
+    unsigned bias = width == 16 ? 15 : width == 32 ? 127 : 1023;
+    return ((uint64_t) (value < 0) << (width - 1)) | ((uint64_t) (bias + exp) << fraction) |
+           ((uint64_t) (mag - (1u << exp)) << (fraction - exp));
+}
+
+/* Re-exercise the forms whose original image can equal the old vd. Use
+ * integral operands, so that all results (including the FMAs) are exact. */
+static int second_image(unsigned k, const struct test_case *t)
+{
+    struct image image;
+    init_image(&image);
+    unsigned sew = 8u << (t->vt >> 3);
+    unsigned vl = (VEC_VLEN / sew) << (t->vt & 7);
+    unsigned width = (k == 52 || k == 58) ? 2 * sew : sew;
+    int sum = 1; /* v3[0] for vfredusum */
+    for (unsigned i = 0; i < vl; i++) {
+        int a = 1 + i % 5;
+        int b = 2 + i % 3;
+        if (k == 12 && !(i & 1))
+            b = -b;
+        if (k == 14)
+            b = a + 2 * !(i & 1);
+        if (k == 18)
+            b = a + (i & 1);
+        put_lane(image.vs2, i, sew, fp_integer(a, sew));
+        put_lane(image.vs1, i, sew, fp_integer(b, sew));
+        int seed = -7 - (int) (i % 7);
+        if (k == 30 || k == 52 || k == 58) {
+            put_lane(image.old, i, width, fp_integer(seed, width));
+            put_lane(image.want, i, width, fp_integer(seed, width));
+        }
+        if (k != 15 && k != 65 && !enabled(&image, i))
+            continue;
+        int result;
+        switch (k) {
+            case 0:
+                result = a + b;
+                break;
+            case 6:
+                result = a > b ? a : b;
+                break;
+            case 12:
+                result = b < 0 ? -a : a;
+                break; /* vfsgnjx */
+            case 14:
+                put_lane(image.want, i, 1, a == b);
+                continue;
+            case 15:
+                put_lane(image.want, i, 1, a == 2);
+                continue;
+            case 18:
+                put_lane(image.want, i, 1, a < b);
+                continue;
+            case 24:
+                result = a * b;
+                break;
+            case 30:
+                result = seed * b - a;
+                break; /* vfmsub */
+            case 52:
+                result = seed + a * b;
+                break; /* vfwmacc */
+            case 58:
+                result = seed - a * b;
+                break; /* vfwnmsac */
+            case 64:
+                put_lane(image.want, i, 1, a > 2);
+                continue;
+            case 65:
+                put_lane(image.want, i, 1, a >= 2);
+                continue;
+            case 72:
+                sum += a;
+                continue;
+            case 78:
+                put_lane(image.want, i, sew, a);
+                continue; /* vfcvt.xu.f */
+            default:
+                return 0;
+        }
+        /* Exact cancellation in vfwmacc is negative zero under RDN. */
+        uint64_t bits = fp_integer(result, width);
+        if (k == 52 && result == 0 && t->rm == 2)
+            bits = 1ull << (width - 1);
+        put_lane(image.want, i, width, bits);
+    }
+    if (k == 72) {
+        put_lane(image.vs1, 0, sew, fp_integer(1, sew));
+        put_lane(image.want, 0, sew, fp_integer(sum, sew));
+    }
+    uint64_t scalar = fp_integer(2, sew) | ~(UINT64_MAX >> (64 - sew)); /* NaN-boxed */
+    VT_EQ(setvl(~0ul, 24), IMAGE_WORDS, "image setup vl");
+    load_image(&image, t->vd);
+    VT_EQ(setvl(~0ul, t->vt), vl, "second FP image vl");
+    VT_CSR_WRITE(frm, t->rm);
+    VT_CSR_WRITE(fflags, 0);
+#ifdef VEC_OMIT_OPERATION
+    if (k != 0)
+#endif
+        operation(k, scalar);
+    VT_EQ(VT_CSR_READ(fflags), 0, t->name);
+    VT_EQ(VT_CSR_READ(vstart), 0, "second image clears vstart");
+    setvl(~0ul, 24);
+    return check_image(&image, t->vd, t->regs, t->name, extract);
+}
+
+static uint64_t original_word(unsigned r)
+{
+    return r == 0 ? 0x5555555555555555ull : 0x3fc000003f800000ull + r * 0x0001000000010000ull;
+}
+
 int main(void)
 {
     vt_enable_vector();
@@ -3209,9 +3531,8 @@ int main(void)
         const struct test_case *t = &cases[k];
         setvl(~0ul, 24);
         for (unsigned r = 0; r < 32; r++)
-            splat(r,
-                  r == 0 ? 0x5555555555555555ull
-                         : 0x3fc000003f800000ull + r * 0x0001000000010000ull);
+            splat(r, original_word(r));
+        int distinguishes = t->flags != 0;
         setvl(~0ul, t->vt);
         VT_CSR_WRITE(frm, t->rm);
         VT_CSR_WRITE(fflags, 0);
@@ -3224,6 +3545,7 @@ int main(void)
         for (unsigned r = 0; r < t->regs; r++)
             for (unsigned word = 0; word < VEC_VLEN / 64; word++) {
                 uint64_t expected = t->expected[r * (VEC_VLEN / 64) + word];
+                distinguishes |= expected != original_word(t->vd + r);
 #ifdef VEC_NEGATIVE_CONTROL
                 if (k == 0 && r == 0 && word == 0)
                     expected ^= 1;
@@ -3231,8 +3553,11 @@ int main(void)
                 VT_EQ(extract(t->vd + r), expected, t->name);
             }
         VT_EQ(vt_trap_count, 0, "legal floating point does not trap");
+        distinguishes |= second_image(k, t);
+        VT_TRUE(distinguishes, "instruction needs a changed image or flag");
     }
     special_cases();
+    masked_compare_v0();
 #ifndef VT_SPIKE
     broadcast_restart_bounds();
 #endif

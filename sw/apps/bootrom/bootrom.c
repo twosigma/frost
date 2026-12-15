@@ -68,14 +68,12 @@
 
 static inline void spi_cs_select(void)
 {
-    /* Assert CS# with the board SPI divider. */
-    BOOT_SPI_CTRL_REG = SPI_CTRL_CLK_DIV(6);
+    BOOT_SPI_CTRL_REG = SPI_CTRL_CLK_DIV(flash_spi_min_div(FPGA_CPU_CLK_FREQ));
 }
 
 static inline void spi_cs_deselect(void)
 {
-    /* Deassert CS# (high), clock divider = 6 */
-    BOOT_SPI_CTRL_REG = SPI_CTRL_CLK_DIV(6) | SPI_CTRL_CS_N;
+    BOOT_SPI_CTRL_REG = SPI_CTRL_CLK_DIV(flash_spi_min_div(FPGA_CPU_CLK_FREQ)) | SPI_CTRL_CS_N;
 }
 
 static uint8_t spi_xfer_byte(uint8_t tx)
@@ -105,7 +103,7 @@ static void spi_flash_init(uint32_t *jedec_id_out)
     (void) spi_xfer_byte(0xFFu);
     (void) spi_xfer_byte(0xFFu);
 
-    /* Release any continuous read / deep power-down state */
+    /* Send one FFh byte with CS# low before the first command. */
     spi_cs_select();
     (void) spi_xfer_byte(0xFFu);
     spi_cs_deselect();
@@ -162,6 +160,9 @@ static void spi_flash_load_sram(uint32_t flash_offset, uint32_t sram_addr, uint3
         }
         /* Write both imem_predecode and data_memory via slice writer */
         BOOT_SRAM_DATA_REG = w;
+        /* Let the programming FIFO drain before the CPU writes the same word. */
+        while (BOOT_SYS_STATUS_REG & SYS_STATUS_SRAM_BUSY) {
+        }
         /* Also store via CPU D-side so write-through L0/L1D stays coherent */
         sram_ptr[i] = w;
     }

@@ -29,15 +29,18 @@ from pathlib import Path
 from typing import Any
 
 import cocotb
-from cocotb.triggers import ClockCycles, ReadOnly, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.debug.jtag_dtm import (
+    ABSTRACTCS_BUSY,
+    ABSTRACTCS_CMDERR_MASK,
     CMDERR_EXCEPTION,
     CMDERR_NOT_SUPPORTED,
     CSR_DPC,
     CSR_DSCRATCH0,
     CSR_MEPC,
     CSR_MISA,
+    CSR_MSTATUS,
     CSR_MTVEC,
     DCSR_CAUSE_EBREAK,
     DCSR_CAUSE_HALTREQ,
@@ -48,16 +51,25 @@ from cocotb_tests.debug.jtag_dtm import (
     DCSR_EBREAKS,
     DCSR_EBREAKU,
     DCSR_PRV_MASK,
+    DCSR_STEP,
     DM_ABSTRACTAUTO,
+    DM_COMMAND,
     DM_DATA0,
     DM_DATA1,
     DM_DMCONTROL,
     DM_HARTINFO,
+    DM_PROGBUF0,
     DM_SBCS,
     DMCONTROL_DMACTIVE,
+    DMCONTROL_HALTREQ,
     DMCONTROL_HARTSELHI_MASK,
     DMCONTROL_HARTSELLO_MASK,
     DMCONTROL_HASEL,
+    DMCONTROL_NDMRESET,
+    DMCONTROL_RESUMEREQ,
+    DMI_OP_NOP,
+    DMI_OP_WRITE,
+    DMI_STATUS_OK,
     DMSTATUS_ALLHALTED,
     DMSTATUS_ALLHAVERESET,
     DMSTATUS_ALLRESUMEACK,
@@ -72,9 +84,12 @@ from cocotb_tests.debug.jtag_dtm import (
     Dtm,
     JtagDriver,
     addi,
+    csrr,
+    csrw,
     load,
     store,
 )
+from cocotb_tests.sim_assertions import simulation_assertions_enabled
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     RESET_CYCLES,
@@ -85,6 +100,11 @@ from cocotb_tests.test_real_program import (
     start_cpu_clock,
     takes_last_edge,
     wait_for_power_on_reset,
+    wait_for_uart_text,
+)
+from cocotb_tests.tomasulo.dispatch.dispatch_interface import (
+    pack_instr_t,
+    unpack_rob_alloc_req,
 )
 
 BANNER_START = "debug_target: start"
@@ -95,12 +115,20 @@ MTIME_LO_ADDR = 0x4000_0010
 # The DDR build places the whole program at 0x8000_0000 and up, so a scratch
 # address near the image would corrupt it.
 DDR_SCRATCH_ADDR = 0x8010_0000
+TRIGGER_CSR_FIRST = 0x7A0
+CSR_MCAUSE = 0x342
+CSR_MTVAL = 0x343
+CSR_SEPC = 0x141
+CSR_SCAUSE = 0x142
+CSR_STVAL = 0x143
 
 
 def _expected_misa() -> int:
     """Return the ISA register value selected by the simulation build."""
-    return 0x8000_0000_0014_112F | (
-        int(os.environ.get("FROST_EXPECT_MISA_V", "0")) << 21
+    return (
+        0x8000_0000_0014_112F
+        | (int(os.environ.get("FROST_EXPECT_MISA_V", "0")) << 21)
+        | (int(os.environ.get("FROST_EXPECT_MISA_X", "0")) << 23)
     )
 
 
@@ -136,6 +164,43 @@ async def _wait_text(
     )
 
 
+async def _watch_park(dut: Any, monitor: UartMonitor, pc: int) -> bool:
+    """Observe a waiting WFI at the post-PASS halt request and again after DRET."""
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    while not monitor.contains(BANNER_PASS):
+        await ClockCycles(clock, 32)
+
+    def waiting() -> bool:
+        return (
+            bool(cpu.head_valid.value)
+            and bool(cpu.rob_head_is_wfi.value)
+            and int(cpu.rob_trap_pc.value) == pc
+            and not int(cpu.rob_commit_valid_raw.value)
+            and not int(cpu.interrupt_pending.value)
+        )
+
+    # Require a sustained wait right up to HALTREQ. A single cycle at the
+    # head could be a WFI about to retire normally.
+    cycles = 0
+    while True:
+        await FallingEdge(clock)
+        if int(cpu.i_dbg_haltreq.value):
+            break
+        cycles = cycles + 1 if waiting() else 0
+    if cycles < 2:
+        return False
+    await RisingEdge(cpu.csr_debug_mode)
+    await FallingEdge(cpu.csr_debug_mode)
+    cycles = 0
+    while not int(cpu.i_rst.value):
+        await FallingEdge(clock)
+        cycles = cycles + 1 if waiting() else 0
+        if cycles >= 2:
+            return True
+    return False
+
+
 async def _reset(dut: Any) -> None:
     dut.i_instr_mem_en.value = 0
     dut.i_rst_n.value = 0
@@ -149,6 +214,55 @@ async def _reset(dut: Any) -> None:
 
 def _cause(dcsr: int) -> int:
     return (dcsr & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT
+
+
+async def _halt_waiting_wfi(dut: Any, dm: DebugModule, pc: int) -> None:
+    """Hold haltreq across entry and check that WFI completes exactly once."""
+    clock = cpu_clock(dut)
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    pins = dut.cpu_and_memory_subsystem.soc.u_debug_module
+    for _ in range(8):
+        await FallingEdge(clock)
+        assert int(cpu.wfi_resume_seed.value) and int(cpu.rob_trap_pc.value) == pc
+        assert not int(cpu.interrupt_pending.value) and not int(
+            cpu.csr_debug_mode.value
+        )
+        assert not int(cpu.dbg_commit_valid.value)
+
+    async def observe() -> int:
+        held = entries = 0
+        was_halted = False
+        for _ in range(4000):
+            await FallingEdge(clock)
+            halted = bool(int(cpu.csr_debug_mode.value))
+            if not held:
+                assert not halted and int(cpu.rob_trap_pc.value) == pc
+                assert not int(cpu.interrupt_pending.value)
+            entries += int(halted and not was_halted)
+            was_halted = halted
+            if entries:
+                assert halted and int(pins.i_parked.value), "hart left park"
+            if int(cpu.i_dbg_haltreq.value):
+                held += 1
+            elif held:
+                assert entries == 1
+                return held
+        raise AssertionError("haltreq did not rise and fall")
+
+    watcher = cocotb.start_soon(observe())
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+    # The two scans per write account for most of the requested interval.
+    await ClockCycles(clock, 200)
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    held = await watcher
+    assert held >= 900, f"haltreq lasted only {held} cycles"
+    dcsr = await dm.read_dcsr()
+    dpc = await dm.read_dpc()
+    cocotb.log.info(
+        "WFI pc=%#x held=%d entries=1 dpc=%#x dcsr=%#x", pc, held, dpc, dcsr
+    )
+    assert dpc == pc + 4 and _cause(dcsr) == DCSR_CAUSE_HALTREQ
+    assert dcsr & DCSR_PRV_MASK == 3
 
 
 async def _misaligned_steps(dm: DebugModule, patch_addr: int, resume_pc: int) -> None:
@@ -249,6 +363,7 @@ async def test_debug(dut: Any) -> None:
         "table",
         "bp_target",
         "bp_target_rvc",
+        "park_forever",
         "u_loop",
         "u_ecall_site",
         "u_loop_end",
@@ -566,26 +681,27 @@ async def test_debug(dut: Any) -> None:
     assert dcsr & DCSR_PRV_MASK in (0, 3), f"dcsr {dcsr:#x}"
 
     # ---- PASS gate: flag = 2, then a halt out of the wfi loop ----------------
+    park = syms["park_forever"]
+    watch = cocotb.start_soon(_watch_park(dut, monitor, park))
     await dm.write_mem(syms["flag"], 8, 2)
     await dm.resume()
     await _wait_text(monitor, dut, BANNER_PASS)
     await ClockCycles(dut.i_clk, 500)
-    await dm.halt()
-    dcsr = await dm.read_dcsr()
-    assert _cause(dcsr) == DCSR_CAUSE_HALTREQ and dcsr & DCSR_PRV_MASK == 3, (
-        f"wfi halt dcsr={dcsr:#x}"
-    )
-    log.info(f"halted out of wfi at dpc={await dm.read_dpc():#x}")
+    await _halt_waiting_wfi(dut, dm, park)
     await dm.resume()
+    assert watch.done() and watch.result(), (
+        "expected waiting WFI at halt and after resume"
+    )
 
     # ---- ndmreset / havereset ------------------------------------------------
-    monitor.clear()
+    # Keep any failure emitted after PASS, but require a fresh start banner.
+    reset_offset = len(monitor.get_output())
     await dm.ndmreset(True)
     await ClockCycles(dut.i_clk, 50)
     status = await dm.dmstatus()
     assert status & DMSTATUS_ALLUNAVAIL, f"dmstatus during ndmreset {status:#x}"
     await dm.ndmreset(False)
-    await _wait_text(monitor, dut, BANNER_START)
+    await wait_for_uart_text(dut, monitor, BANNER_START, 400000, reset_offset)
     status = await dm.dmstatus()
     assert status & DMSTATUS_ALLHAVERESET and status & DMSTATUS_ALLRUNNING, (
         f"after ndmreset {status:#x}"
@@ -604,6 +720,217 @@ async def test_debug(dut: Any) -> None:
         "expected the sticky-busy protocol to be exercised at idle=0"
     )
     assert "<<FAIL>>" not in monitor.get_output()
+
+
+async def _halt_for_trigger_probe(dut: Any) -> DebugModule:
+    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+    start_cpu_clock(dut)
+    cocotb.start_soon(generate_divided_clock(dut))
+    await _reset(dut)
+    jtag = JtagDriver(dut, half_period=4)
+    await jtag.reset()
+    dm = DebugModule(Dtm(jtag, idle_cycles=1), cocotb.log)
+    await dm.activate()
+    await dm.halt()
+    return dm
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_absent_trigger_abstract_access(dut: Any) -> None:
+    """Each absent trigger CSR rejects an abstract 64-bit register transfer."""
+    dm = await _halt_for_trigger_probe(dut)
+    for csr in range(TRIGGER_CSR_FIRST, TRIGGER_CSR_FIRST + 5):
+        await dm.command(
+            dm.access_register(csr, write=False), expect=CMDERR_NOT_SUPPORTED
+        )
+        await dm.clear_cmderr()
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_absent_trigger_program_buffer(dut: Any) -> None:
+    """The illegal CSR read ends the buffer and leaves the halted hart intact."""
+    dm = await _halt_for_trigger_probe(dut)
+    trap_csrs = (CSR_MEPC, CSR_MCAUSE, CSR_MTVAL, CSR_SEPC, CSR_SCAUSE, CSR_STVAL)
+    for csr, seed in zip(trap_csrs, (0x100, 5, 0x180, 0x200, 13, 0x280), strict=True):
+        await dm.write_csr(csr, seed)
+    saved_trap = [await dm.read_csr(csr) for csr in trap_csrs]
+    dpc = await dm.read_dpc()
+    dcsr = await dm.read_dcsr()
+    await dm.write_gpr(6, 0x5A5A)
+    await dm.write_gpr(7, 0x23)
+
+    marker = addi(7, 7, 1)
+    await dm.exec_progbuf([csrr(6, TRIGGER_CSR_FIRST), marker], expect=CMDERR_EXCEPTION)
+    assert await dm.is_halted(), "program-buffer exception released the hart"
+    await dm.clear_cmderr()
+    assert (await dm.read_gpr(6), await dm.read_gpr(7)) == (0x5A5A, 0x23)
+    assert (await dm.read_dpc(), await dm.read_dcsr()) == (dpc, dcsr)
+    for csr, expected in zip(trap_csrs, saved_trap, strict=True):
+        actual = await dm.read_csr(csr)
+        assert actual == expected, (
+            f"CSR {csr:#x}: got {actual:#x}, expected {expected:#x}"
+        )
+
+    await dm.exec_progbuf([marker])
+    assert await dm.read_gpr(7) == 0x24
+    pc = 0x1E000
+    await dm.write_mem(pc, 8, marker | (INSN_EBREAK << 32))
+    await dm.write_dpc(pc)
+    await dm.set_step(False)
+    await dm.resume(wait_halted=True)
+    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+    assert (await dm.read_dpc(), await dm.read_gpr(7)) == (pc + 4, 0x25)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_absent_trigger_step(dut: Any) -> None:
+    """Step to the probe, then take its illegal-instruction trap before halting."""
+    dm = await _halt_for_trigger_probe(dut)
+    pc = 0x1E000
+    probe_pc = pc + 8
+    handler = pc + 16
+    probe = csrr(6, TRIGGER_CSR_FIRST)
+    marker = addi(7, 7, 1)
+    await dm.write_mem(pc, 8, 0x0080_006F | (marker << 32))  # jal zero, +8
+    await dm.write_mem(probe_pc, 8, probe | (marker << 32))
+    await dm.write_mem(handler, 8, marker | (INSN_EBREAK << 32))
+    await dm.write_csr(CSR_MTVEC, handler)
+    await dm.write_gpr(6, 0x5A5A)
+    await dm.write_gpr(7, 0x23)
+    await dm.write_dpc(pc)
+    await dm.set_step(True)
+    trap_csrs = (CSR_MCAUSE, CSR_MEPC, CSR_MTVAL)
+    saved_trap = [await dm.read_csr(csr) for csr in trap_csrs]
+
+    assert await dm.step() == probe_pc
+    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_STEP
+    assert [await dm.read_csr(csr) for csr in trap_csrs] == saved_trap
+    assert await dm.read_gpr(7) == 0x23
+
+    dpc = await dm.step()
+    dcsr = await dm.read_dcsr()
+    trap = [await dm.read_csr(csr) for csr in trap_csrs]
+    assert (dpc, _cause(dcsr), dcsr & DCSR_PRV_MASK, trap) == (
+        handler,
+        DCSR_CAUSE_STEP,
+        3,
+        [2, probe_pc, probe],
+    ), f"dpc={dpc:#x}, dcsr={dcsr:#x}, mcause/mepc/mtval={tuple(map(hex, trap))}"
+    assert (await dm.read_gpr(6), await dm.read_gpr(7)) == (0x5A5A, 0x23)
+
+    assert await dm.step() == handler + 4
+    assert await dm.read_gpr(7) == 0x24
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_absent_trigger_probe_order(dut: Any) -> None:
+    """A probe waits for an older store, and a wrong-path probe is discarded."""
+    dm = await _halt_for_trigger_probe(dut)
+    pc = 0x1E000
+    handler = pc + 0x40
+    marker_addr = pc + 0x200
+    data = 0x1234_5678_9ABC_DEF0
+    probe = csrr(6, TRIGGER_CSR_FIRST)
+    probe_pc = pc + 4
+    branch_pc = pc + 20
+
+    def divu(source: int) -> int:
+        return pack_instr_t(1, 21, source, 5, 19, 0x33)
+
+    program = [
+        store(6, 5, 8),  # Cold cached DDR store, followed by the illegal read.
+        probe,
+        store(6, 8, 8),
+        divu(20),
+        divu(19),
+        (22 << 20) | (19 << 15) | 0x463,  # beq x19, x22, +8
+        probe,
+        addi(9, 9, 1),  # Branch target.
+        INSN_EBREAK,
+        0x0000_0013,  # nop
+    ]
+    trap_program = [
+        load(10, 5, 8),
+        load(11, 8, 8),
+        addi(7, 7, 1),  # Count handler entries.
+        csrr(12, CSR_MEPC),
+        addi(12, 12, 4),
+        csrw(CSR_MEPC, 12),
+        0x3020_0073,  # mret
+        0x0000_0013,  # nop
+    ]
+    for address, words in ((pc, program), (handler, trap_program)):
+        for n in range(0, len(words), 2):
+            await dm.write_mem(
+                address + n * 4, 8, words[n] | (words[n + 1] << 32), fence=False
+            )
+    await dm.fence_i()
+    await dm.write_csr(CSR_MTVEC, handler)
+    await dm.write_mem(marker_addr, 8, 0)
+    dividend = 0x6000_0000_0000_0000
+    for reg, value in (
+        (5, DDR_SCRATCH_ADDR),
+        (6, data),
+        (7, 0),
+        (8, marker_addr),
+        (9, 0),
+        (20, dividend),
+        (21, 3),
+        (22, dividend // 9),
+    ):
+        await dm.write_gpr(reg, value)
+    await dm.write_dpc(pc)
+    await dm.set_step(False)
+
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+
+    async def observe_precision() -> None:
+        wait_cycles = 0
+        taken = False
+        wrong_path_allocated = False
+        for _ in range(10000):
+            await RisingEdge(cpu_clock(dut))
+            await ReadOnly()
+            if int(cpu.trap_pc_internal.value) == probe_pc:
+                if int(cpu.trap_drain_wait.value) and not int(
+                    cpu.sq_committed_empty.value
+                ):
+                    wait_cycles += 1
+                if int(cpu.trap_save_m.value):
+                    taken = True
+            for signal in (cpu.rob_alloc_req, cpu.rob_alloc_req_2):
+                req = unpack_rob_alloc_req(int(signal.value))
+                wrong_path_allocated |= bool(
+                    req["alloc_valid"] and req["pc"] == branch_pc + 4
+                )
+            if (
+                int(cpu.early_mispredict_active.value)
+                and int(cpu.early_mispredict_pc.value) == branch_pc
+            ):
+                assert taken and wait_cycles > 0, (
+                    f"probe trap={taken}, store-drain wait={wait_cycles}"
+                )
+                assert wrong_path_allocated, (
+                    "the wrong-path probe did not reach allocation"
+                )
+                return
+        raise AssertionError("the branch did not squash the probe")
+
+    observer = cocotb.start_soon(observe_precision())
+    await dm.resume(wait_halted=True)
+    await observer
+    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+    assert await dm.read_dpc() == pc + 32
+    assert await dm.read_csr(CSR_MCAUSE) == 2
+    assert await dm.read_csr(CSR_MEPC) == probe_pc + 4  # Handler advanced mepc.
+    assert await dm.read_csr(CSR_MTVAL) == probe
+    assert (await dm.read_gpr(7), await dm.read_gpr(9)) == (1, 1)
+    assert (await dm.read_gpr(10), await dm.read_gpr(11)) == (data, 0)
+    assert await dm.read_mem(marker_addr, 8) == data
 
 
 @cocotb.test()
@@ -714,3 +1041,912 @@ async def test_return_stack_after_older_fault(dut: Any) -> None:
     assert await dm.read_gpr(6) == fault_address
     assert await dm.read_gpr(1) == 0x987
     assert await dm.read_gpr(7) == 40
+
+
+PARK = 0x17C00
+DRET = PARK + 0x38
+CODE = 0x1E000
+MPRV = 1 << 17
+C_ADDI = 0x0285  # c.addi t0, 1
+JUMP_HERE = 0x0000_006F
+
+
+async def _start_debug(dut: Any) -> DebugModule:
+    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
+    start_cpu_clock(dut)
+    cocotb.start_soon(generate_divided_clock(dut))
+    await _reset(dut)
+    jtag = JtagDriver(dut, half_period=1)
+    await jtag.reset()
+    return DebugModule(Dtm(jtag, idle_cycles=6))
+
+
+async def _park(dut: Any) -> DebugModule:
+    dm = await _start_debug(dut)
+    await dm.activate()
+    await dm.halt()
+    pins = dut.cpu_and_memory_subsystem.soc.u_debug_module
+    assert int(pins.i_parked.value) and int(pins.slice_clean.value)
+    return dm
+
+
+def _retired(cpu: Any) -> list[int]:
+    pcs = []
+    if int(cpu.dbg_commit_valid.value):
+        pcs.append(int(cpu.dbg_commit_pc.value))
+    if int(cpu.dbg_commit_2_valid.value):
+        pcs.append(int(cpu.dbg_commit_2_pc.value))
+    return pcs
+
+
+async def _resume_to_halt(dut: Any, dm: DebugModule, prv: int) -> list[int]:
+    """Sample ack before re-entry even if both bits are high by the first DMI poll."""
+    pins = dut.cpu_and_memory_subsystem.soc.u_debug_module
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+
+    async def observe() -> list[int]:
+        pcs = []
+        ack = bool(int(pins.dmstatus.value) & DMSTATUS_ALLRESUMEACK)
+        ack_cycle = -1
+        acks = returns = 0
+        running = False
+        for cycle in range(4000):
+            await FallingEdge(cpu_clock(dut))
+            status = int(pins.dmstatus.value)
+            new_ack = bool(status & DMSTATUS_ALLRESUMEACK)
+            if new_ack and not ack:
+                assert status & DMSTATUS_ALLRUNNING
+                ack_cycle = cycle
+                acks += 1
+            ack = new_ack
+            if int(cpu.dret_taken.value):
+                assert bool(int(cpu.csr_mstatus.value) & MPRV) == (prv != 3)
+                returns += 1
+            commits = _retired(cpu)
+            assert DRET + 4 not in commits
+            assert not (
+                int(cpu.trap_taken.value) and int(cpu.rob_trap_pc.value) == DRET + 4
+            )
+            if status & DMSTATUS_ALLRUNNING:
+                running = True
+                assert int(cpu.csr_priv.value) == prv
+                assert not int(cpu.csr_mstatus.value) & MPRV
+                pcs.extend(commits)
+            elif running and status & DMSTATUS_ALLHALTED:
+                assert ack and acks == returns == 1 and ack_cycle < cycle
+                cocotb.log.info(
+                    "DRET prv=%d ack@%d halted@%d retired=%s",
+                    prv,
+                    ack_cycle,
+                    cycle,
+                    [hex(pc) for pc in pcs],
+                )
+                return pcs
+        raise AssertionError("no running to halted transition")
+
+    watcher = cocotb.start_soon(observe())
+    await dm.resume(wait_halted=True)
+    return await watcher
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_resume_rewritten_pc_and_privilege(dut: Any) -> None:
+    """Return below M to a halfword boundary and break after the first instruction."""
+    dm = await _park(dut)
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    await dm.write_mem(CODE, 8, INSN_C_EBREAK | (C_ADDI << 16) | (INSN_C_EBREAK << 32))
+    for prv in (1, 0):
+        await dm.write_gpr(5, 40)
+        await dm.write_dpc(CODE + 2)
+        await dm.write_dcsr(DCSR_EBREAKS | DCSR_EBREAKU | prv)
+        await dm.write_csr(CSR_MSTATUS, MPRV)
+        assert int(cpu.csr_mstatus.value) & MPRV
+        assert await dm.read_dpc() == CODE + 2
+        assert (await dm.read_dcsr()) & DCSR_PRV_MASK == prv
+        assert await _resume_to_halt(dut, dm, prv) == [CODE + 2]
+        assert await dm.read_gpr(5) == 41
+        assert await dm.read_dpc() == CODE + 4
+        dcsr = await dm.read_dcsr()
+        assert _cause(dcsr) == DCSR_CAUSE_EBREAK and dcsr & DCSR_PRV_MASK == prv
+        assert not (await dm.read_csr(CSR_MSTATUS)) & MPRV
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_step_control_flow_and_fault(dut: Any) -> None:
+    """Step a taken BEQ, compressed add, WFI and faulting LD up to trap entry."""
+    dm = await _park(dut)
+    bad = 0x0010_0000
+    handler = CODE + 24
+    marker = addi(7, 7, 1)
+    for n, pair in enumerate(
+        (
+            (0x0000_0463, marker),  # beq zero, zero, +8
+            (C_ADDI | (INSN_C_EBREAK << 16), 0x1050_0073),  # WFI
+            (load(5, 6, 8), marker),
+            (marker, JUMP_HERE),
+        )
+    ):
+        await dm.write_mem(CODE + n * 8, 8, pair[0] | (pair[1] << 32), fence=False)
+    await dm.fence_i()
+    await dm.write_csr(CSR_MTVEC, handler)
+    await dm.write_gpr(5, 0)
+    await dm.write_gpr(6, bad)
+    await dm.write_gpr(7, 0)
+    await dm.set_step(True)
+    assert (await dm.read_dcsr()) & DCSR_STEP
+    for offset, expected in (
+        (0, CODE + 8),
+        (8, CODE + 10),
+        (12, CODE + 16),
+        (16, handler),
+    ):
+        await dm.write_dpc(CODE + offset)
+        pcs = await _resume_to_halt(dut, dm, 3)
+        dpc = await dm.read_dpc()
+        dcsr = await dm.read_dcsr()
+        cocotb.log.info(
+            "step pc=%#x dpc=%#x cause=%d", CODE + offset, dpc, _cause(dcsr)
+        )
+        assert dpc == expected and _cause(dcsr) == DCSR_CAUSE_STEP
+        assert pcs == ([] if expected == handler else [CODE + offset])
+    trap = (
+        await dm.read_csr(0x342),
+        await dm.read_csr(CSR_MEPC),
+        await dm.read_csr(0x343),
+    )
+    cocotb.log.info("mcause=%d mepc=%#x mtval=%#x", *trap)
+    assert trap == (5, CODE + 16, bad)
+    assert await dm.read_gpr(5) == 1 and await dm.read_gpr(7) == 0
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_reset_immediately_after_resume(dut: Any) -> None:
+    """Send ndmreset in the next JTAG scan and locate the ack relative to DRET."""
+    dm = await _park(dut)
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    soc = dut.cpu_and_memory_subsystem.soc
+    pins = soc.u_debug_module
+    assert not int(pins.dmstatus.value) & DMSTATUS_ALLRESUMEACK
+    assert not int(soc.o_cpu_rst.value)
+
+    async def observe() -> None:
+        taken = dret = ack = -1
+        for cycle in range(1000):
+            await FallingEdge(cpu_clock(dut))
+            if int(pins.i_go_taken.value):
+                assert taken == -1 and int(pins.o_go_addr.value) == DRET
+                taken = cycle
+            if int(cpu.dret_taken.value):
+                assert dret == -1
+                dret = cycle
+            status = int(pins.dmstatus.value)
+            if status & DMSTATUS_ALLRESUMEACK and ack == -1:
+                assert status & DMSTATUS_ALLRUNNING
+                ack = cycle
+            if int(soc.o_cpu_rst.value):
+                assert int(pins.o_ndmreset.value)
+                cocotb.log.info(
+                    "resume GO@%d DRET@%d ack@%d reset@%d", taken, dret, ack, cycle
+                )
+                assert 0 <= taken < dret < ack < cycle
+                return
+        raise AssertionError("ndmreset did not reach the core")
+
+    watcher = cocotb.start_soon(observe())
+    # Pipeline the two writes, capturing each reply in the following scan.
+    for request in (DMCONTROL_RESUMEREQ, DMCONTROL_NDMRESET):
+        reply = await dm.dtm.dmi_scan(
+            DMI_OP_WRITE, DM_DMCONTROL, DMCONTROL_DMACTIVE | request
+        )
+        assert reply[0] == DMI_STATUS_OK
+    assert (await dm.dtm.dmi_scan(DMI_OP_NOP, DM_DMCONTROL, 0))[0] == DMI_STATUS_OK
+    await watcher
+    await dm.ndmreset(False)
+    status = await dm.wait_status(DMSTATUS_ALLRUNNING)
+    assert status & DMSTATUS_ALLRESUMEACK and status & DMSTATUS_ALLHAVERESET
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_deactivation_does_not_reset_core(dut: Any) -> None:
+    """Follow the mixed deactivation write from the DM outputs to core reset."""
+    dm = await _start_debug(dut)
+    await dm.activate()
+    soc = dut.cpu_and_memory_subsystem.soc
+    pins = soc.u_debug_module
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    assert int(pins.dmactive_q.value) and int(pins.dmstatus.value) & DMSTATUS_ALLRUNNING
+    assert not int(soc.o_cpu_rst.value)
+
+    async def observe() -> None:
+        inactive = False
+        for _ in range(1600):
+            await FallingEdge(cpu_clock(dut))
+            assert not int(cpu.i_dbg_haltreq.value), "halt pulse during deactivation"
+            assert not int(pins.o_ndmreset.value), "ndmreset pulse during deactivation"
+            assert not int(pins.o_go.value)
+            assert not int(soc.o_cpu_rst.value), "deactivation reset the running hart"
+            if not int(pins.dmactive_q.value):
+                inactive = True
+            elif inactive:
+                return
+        raise AssertionError("missing dmactive transition")
+
+    watcher = cocotb.start_soon(observe())
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_HALTREQ | DMCONTROL_NDMRESET)
+    assert await dm.dtm.read(DM_DMCONTROL) == 0
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    await watcher
+    assert await dm.dtm.read(DM_DMCONTROL) == DMCONTROL_DMACTIVE
+    assert (await dm.dmstatus()) & DMSTATUS_ALLRUNNING
+    assert not int(cpu.i_dbg_haltreq.value) and not int(pins.o_go.value)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_resume_with_core_reset(dut: Any) -> None:
+    """Combine resume and ndmreset, then request an independent halt after boot."""
+    dm = await _park(dut)
+    soc = dut.cpu_and_memory_subsystem.soc
+    pins = soc.u_debug_module
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    assert simulation_assertions_enabled()
+    assert int(cpu.csr_debug_mode.value) and not int(pins.o_go.value)
+
+    async def drive() -> None:
+        await dm.dtm.write(
+            DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_RESUMEREQ | DMCONTROL_NDMRESET
+        )
+        await ClockCycles(clock, 8)
+        assert int(soc.o_cpu_rst.value) and not int(cpu.csr_debug_mode.value)
+        await dm.ndmreset(False)
+        assert not int(soc.o_cpu_rst.value)
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+        await ClockCycles(clock, 128)
+
+    writes = cocotb.start_soon(drive())
+    events: dict[str, int] = {}
+    for cycle in range(2000):
+        await FallingEdge(clock)
+        mode = int(cpu.csr_debug_mode.value)
+        reset = int(soc.o_cpu_rst.value)
+        go = int(pins.o_go.value)
+        if go:
+            assert int(pins.o_go_addr.value) == DRET
+        for event, seen in (
+            ("reset", reset),
+            ("boot", "reset" in events and not reset),
+            ("halt", "boot" in events and mode),
+            ("taken", int(pins.i_go_taken.value)),
+            ("dret", int(cpu.dret_taken.value)),
+        ):
+            if seen and event not in events:
+                events[event] = cycle
+                cocotb.log.info(
+                    "%s@%d reset=%d mode=%d go=%d", event, cycle, reset, mode, go
+                )
+        assert not go or mode, f"GO outside Debug Mode at {cycle}"
+        assert not int(pins.dmstatus.value) & DMSTATUS_ALLRESUMEACK
+        if "boot" in events:
+            assert not go, "GO survived reset"
+        if writes.done():
+            await writes
+            break
+    else:
+        raise AssertionError("reset and re-halt sequence timed out")
+
+    assert events["reset"] < events["boot"] < events["halt"]
+    cocotb.log.info("reset and re-halt %s parked=%d", events, int(pins.i_parked.value))
+    assert "taken" not in events and "dret" not in events
+    assert int(pins.i_parked.value) and not int(pins.o_go.value)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_progbuf_sysreset_repark(dut: Any) -> None:
+    """Finish a program-buffer SYSRESET command by halting the rebooted hart."""
+    dm = await _park(dut)
+    soc = dut.cpu_and_memory_subsystem.soc
+    pins = soc.u_debug_module
+    await dm.ack_havereset()
+    assert not (await dm.dmstatus()) & DMSTATUS_ALLHAVERESET
+    await dm.write_gpr(5, 0x4002_F000)
+    await dm.write_gpr(6, 0x7777)
+    program = [store(6, 5, 2), INSN_EBREAK] + [addi(0, 0, i) for i in range(2, 8)]
+    await dm.write_progbuf(program)
+    assert await dm.abstractcs() & ABSTRACTCS_BUSY == 0
+    assert not int(soc.o_cpu_rst.value) and not int(soc.sysreset_q.value)
+
+    async def execute() -> None:
+        cmd = dm.access_register(0, write=False, transfer=False, postexec=True)
+        await dm.dtm.write(DM_COMMAND, cmd)
+        status = await dm.wait_status(DMSTATUS_ALLRUNNING)
+        assert status & DMSTATUS_ALLHAVERESET
+        assert await dm.dtm.read(DM_DMCONTROL) == DMCONTROL_DMACTIVE
+        cs = await dm.abstractcs()
+        busy = bool(cs & ABSTRACTCS_BUSY)
+        assert not (cs & ABSTRACTCS_CMDERR_MASK), f"cmderr before re-park: {cs:#x}"
+        assert busy, "SYSRESET command completed before re-park"
+        await dm.halt()
+        assert int(pins.i_parked.value)
+        err = await dm.wait_command()
+        assert err == 0, f"SYSRESET completed with cmderr={err}"
+        assert [await dm.dtm.read(DM_PROGBUF0 + i) for i in range(8)] == program
+        # Exercise W1C on a real error, separately from SYSRESET completion.
+        await dm.command(
+            dm.access_register(0x0300, write=False), expect=CMDERR_NOT_SUPPORTED
+        )
+        await dm.clear_cmderr()
+        assert await dm.cmderr() == 0
+        assert await dm.dtm.read(DM_DATA0) == 0x7777
+        assert await dm.read_gpr(0) == 0
+        assert (await dm.dmstatus()) & DMSTATUS_ALLHAVERESET
+        cocotb.log.info("SYSRESET busy on boot=%d parked=1 cmderr=%d x0=0", busy, err)
+
+    command = cocotb.start_soon(execute())
+    stores = resets = request_cycles = 0
+    in_reset = False
+    while not command.done():
+        await FallingEdge(dut.i_clk)
+        assert int(pins.dmactive_q.value) and not int(pins.o_ndmreset.value)
+        if int(soc.sysreset_write.value):
+            assert not in_reset and not int(pins.i_parked.value)
+            stores += 1
+        request_cycles += int(soc.sysreset_q.value)
+        reset = bool(int(soc.o_cpu_rst.value))
+        if reset and not in_reset:
+            assert stores == 1 and request_cycles
+            resets += 1
+        if resets and not reset:
+            assert int(pins.dmstatus.value) & DMSTATUS_ALLHAVERESET
+        in_reset = reset
+    await command
+    cocotb.log.info(
+        "SYSRESET stores=%d request=%d resets=%d", stores, request_cycles, resets
+    )
+    assert (stores, request_cycles, resets) == (1, 64, 1)
+    await dm.ack_havereset()
+    assert not (await dm.dmstatus()) & DMSTATUS_ALLHAVERESET
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_first_halt_before_park_write(dut: Any) -> None:
+    """Assert haltreq on first activation while the loader stalls the programming port."""
+    dm = await _start_debug(dut)
+    soc = dut.cpu_and_memory_subsystem.soc
+    pins = soc.u_debug_module
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    for _ in range(2000):
+        await FallingEdge(clock)
+        if int(cpu.dbg_commit_valid.value):
+            break
+    else:
+        raise AssertionError("hart did not retire before activation")
+    assert not int(pins.dmactive_q.value) and not int(cpu.csr_debug_mode.value)
+    assert not int(cpu.i_dbg_haltreq.value) and not int(pins.i_parked.value)
+
+    dut.i_instr_mem_we.value = 0
+    dut.i_instr_mem_en.value = 1
+    await FallingEdge(clock)
+    assert int(pins.slice_clean.value) and int(soc.slice_all_done.value)
+
+    async def request_halt() -> None:
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+
+    # Let both scans finish, then hold the port for another bounded interval.
+    # Waiting for Debug Mode here would deadlock a correctly deferred halt.
+    writes = cocotb.start_soon(request_halt())
+    try:
+        for _ in range(2000):
+            await FallingEdge(clock)
+            assert not int(cpu.i_dbg_haltreq.value) and not int(
+                cpu.csr_debug_mode.value
+            )
+            if writes.done():
+                await writes
+                break
+        else:
+            raise AssertionError("initial halt write timed out")
+        for _ in range(64):
+            await FallingEdge(clock)
+            assert int(pins.dmactive_q.value) and not int(soc.slice_all_done.value)
+            assert not int(pins.slice_clean.value) and not int(pins.i_parked.value)
+            assert not int(cpu.i_dbg_haltreq.value) and not int(
+                cpu.csr_debug_mode.value
+            )
+    finally:
+        dut.i_instr_mem_en.value = 0
+
+    front = cpu.if_stage_inst
+    published = halt = entry = fetch = decode = -1
+    for cycle in range(200):
+        await FallingEdge(clock)
+        if int(soc.slice_all_done.value) and int(pins.slice_clean.value):
+            if published < 0:
+                published = cycle
+        if int(cpu.i_dbg_haltreq.value) and halt < 0:
+            assert published >= 0, "halt before park publication"
+            halt = cycle
+        if int(cpu.csr_debug_mode.value):
+            assert halt >= 0
+            if entry < 0:
+                entry = cycle
+            assert not int(cpu.trap_taken.value), (
+                f"trap at {int(cpu.rob_trap_pc.value):#x} cause={int(cpu.rob_trap_cause.value)}"
+            )
+            assert all(pc == PARK for pc in _retired(cpu))
+        if int(front.s1_valid.value) and int(front.s1_pc.value) == PARK and fetch < 0:
+            assert entry >= 0 and int(front.s1_instr.value) == JUMP_HERE
+            fetch = cycle
+        if (
+            int(cpu.dbg_id_valid.value)
+            and int(cpu.dbg_id_pc.value) == PARK
+            and decode < 0
+        ):
+            assert fetch >= 0 and int(cpu.dbg_id_instr.value) == JUMP_HERE
+            decode = cycle
+        assert not int(pins.o_go.value), "unexpected GO before the first command"
+        if decode >= 0:
+            break
+    else:
+        raise AssertionError(
+            f"no park decode after release: {published=} {halt=} {entry=} {fetch=}"
+        )
+    assert 0 <= published <= halt <= entry <= fetch <= decode
+    cocotb.log.info(
+        "Park published@%d halt@%d entry@%d fetch@%d decode@%d",
+        published,
+        halt,
+        entry,
+        fetch,
+        decode,
+    )
+    # Give the div4 FIFO drain and the trap-free interval separate budgets.
+    for _ in range(64):
+        await FallingEdge(clock)
+        assert int(pins.i_parked.value) and int(soc.slice_all_done.value)
+        assert not int(pins.o_go.value) and not int(cpu.trap_taken.value)
+        assert all(pc == PARK for pc in _retired(cpu))
+    await dm.wait_status(DMSTATUS_ALLHALTED)
+    await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+    await dm.write_gpr(5, 0x1234_5678_9ABC_DEF0)
+    assert await dm.read_gpr(5) == 0x1234_5678_9ABC_DEF0
+    assert await dm.read_gpr(0) == 0
+    for _ in range(32):
+        await FallingEdge(clock)
+        assert not int(cpu.trap_taken.value), "park loop still trapped after command GO"
+
+
+def _blt(rs1: int, rs2: int, offset: int) -> int:
+    """Encode blt rs1, rs2, offset."""
+    imm = offset & 0x1FFF
+    return (
+        (((imm >> 12) & 0x1) << 31)
+        | (((imm >> 5) & 0x3F) << 25)
+        | (rs2 << 20)
+        | (rs1 << 15)
+        | (4 << 12)
+        | (((imm >> 1) & 0xF) << 8)
+        | (((imm >> 11) & 0x1) << 7)
+        | 0x63
+    )
+
+
+def _amoadd_d(rd: int, rs2: int, rs1: int) -> int:
+    """Encode amoadd.d rd, rs2, (rs1)."""
+    return (rs2 << 20) | (rs1 << 15) | (3 << 12) | (rd << 7) | 0x2F
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_halt_precise_with_outstanding_memory(dut: Any) -> None:
+    """Halt with delayed cold DDR store, AMO, or device read from M, S, and U."""
+    dm = await _park(dut)
+    soc = dut.cpu_and_memory_subsystem.soc
+    ddr_model = soc.gen_behavioral_ddr.ddr_model
+    pins = soc.u_debug_module
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    cache = dut.cpu_and_memory_subsystem.cpu.hart.gen_coherent_tier.hart_cache.l1d
+    clock = cpu_clock(dut)
+    fifo0_addr = 0x4000_0008
+
+    async def _run_case(kind: str, prv: int, slot: int) -> None:
+        is_ddr = kind in ("sd", "amo")
+        addr = (
+            (0x8020_0000 if kind == "sd" else 0x8021_0000) + slot * 0x1000
+            if is_ddr
+            else fifo0_addr
+        )
+        first_fifo = 0x1010_0001 | (prv << 8)
+        second_fifo = 0x2020_0002 | (prv << 8)
+        value = 0xDEAD_BEEF_C001_0000 | prv
+        delta = 0x1111_2222_3333_4400 | prv
+        loop_bound = 5000
+
+        if kind == "sd":
+            insns = [
+                store(6, 5, 8),
+                addi(10, 10, 1),
+                _blt(10, 28, -4),
+                addi(11, 11, 1),
+                INSN_EBREAK,
+            ]
+            ebreak_pc = CODE + 16
+        elif kind == "amo":
+            insns = [
+                _amoadd_d(6, 7, 5),
+                addi(10, 10, 1),
+                addi(10, 10, 1),
+                addi(10, 10, 1),
+                addi(10, 10, 1),
+                INSN_EBREAK,
+            ]
+            ebreak_pc = CODE + 20
+        else:
+            insns = [
+                load(6, 5, 4),
+                addi(10, 10, 1),
+                addi(10, 10, 1),
+                addi(10, 10, 1),
+                addi(10, 10, 1),
+                INSN_EBREAK,
+            ]
+            ebreak_pc = CODE + 20
+
+        for idx in range(0, len(insns), 2):
+            lo = insns[idx]
+            hi = insns[idx + 1] if idx + 1 < len(insns) else 0x0000_0013
+            await dm.write_mem(CODE + idx * 4, 8, lo | (hi << 32), fence=False)
+        await dm.fence_i()
+        if kind == "device_read":
+            await dm.write_mem(fifo0_addr, 4, first_fifo, fence=False)
+            await dm.write_mem(fifo0_addr, 4, second_fifo, fence=False)
+
+        await dm.write_dcsr(DCSR_EBREAKM | DCSR_EBREAKS | DCSR_EBREAKU | prv)
+        await dm.write_dpc(CODE)
+        await dm.write_gpr(5, addr)
+        await dm.write_gpr(6, value if kind == "sd" else 0xAAAA)
+        await dm.write_gpr(7, delta)
+        await dm.write_gpr(10, 0)
+        await dm.write_gpr(11, 0)
+        await dm.write_gpr(28, loop_bound)
+        assert int(cpu.csr_debug_mode.value) and int(pins.i_parked.value)
+        assert (await dm.read_dcsr()) & DCSR_PRV_MASK == prv
+        assert not int(soc.axi_arvalid.value) and not int(soc.mmio_read_pulse.value)
+
+        # One refill can serve multiple updates to the same line. Count both
+        # the store input and installation through the second Debug Mode entry,
+        # including the interval spent reading registers while parked.
+        pushes = pops = launches = installs = 0
+        sq = cpu.u_tomasulo.u_sq
+        halt_cycle = -1
+
+        async def watch_updates() -> None:
+            nonlocal pushes, pops, launches, installs
+            width = len(cache.i_address)
+            while True:
+                await FallingEdge(clock)
+                if int(cache.store_push.value):
+                    assert kind == "sd" and halt_cycle < 0
+                    assert not int(cpu.csr_debug_mode.value)
+                    assert int(cache.i_address.value) == addr
+                    assert int(cache.i_write_mask.value) == 0xFF
+                    pushes += 1
+                if int(cache.store_pop.value):
+                    # Sample the retiring head before its pointer advances.
+                    head = int(cache.store_head_index.value)
+                    addresses = int(cache.store_addr.value)
+                    popped = (addresses >> (width * head)) & ((1 << width) - 1)
+                    assert kind == "sd" and halt_cycle < 0
+                    assert popped == (addr & ~0x1F), (hex(popped), hex(addr))
+                    pops += 1
+                    installs += 1
+                if int(sq.o_mem_write_en.value) and int(sq.o_mem_write_is_cached.value):
+                    assert kind == "sd" and halt_cycle < 0
+                    launches += 1
+                if int(cache.atomic_done_q.value):
+                    assert kind == "amo" and halt_cycle < 0
+                    assert int(cache.atomic_addr_q.value) == addr
+                    assert not int(cache.atomic_sc_q.value)
+                    installs += 1
+
+        updates = cocotb.start_soon(watch_updates())
+        latency = int(ddr_model.latency.value)
+        if is_ddr:
+            ddr_model.latency.value = 2400
+        response_held = False
+        try:
+            op_seen = False
+            op_done = False
+            read_id = -1
+            amo_old = 0
+            halt_while_outstanding = False
+            op_count = 0
+            shield_at_halt = False
+            sq_nonempty_at_halt = False
+            sq_empty_at_entry = True
+            release_at = -1
+            halt_sent = False
+            pre_halt_retired: list[int] = []
+            parked_retired: list[int] = []
+            running = False
+
+            res_task = cocotb.start_soon(dm.resume())
+            halt_task = None
+            for cycle in range(10000):
+                await FallingEdge(clock)
+                mode = int(cpu.csr_debug_mode.value)
+                commits = _retired(cpu)
+                if not mode:
+                    running = True
+                    assert int(cpu.csr_priv.value) == prv
+                    # rob_commit_comb is pre-flush; trap_taken raises flush_all on
+                    # the next edge, cancelling commits on the trap-entry cycle in
+                    # commit_bus_pipeline before commit_actions retires them.
+                    if not int(cpu.trap_taken.value):
+                        pre_halt_retired.extend(commits)
+                if is_ddr:
+                    if (
+                        running
+                        and int(soc.axi_arvalid.value)
+                        and int(soc.axi_arready.value)
+                        and int(soc.axi_araddr.value) == addr - 0x8000_0000
+                    ):
+                        read_id = int(soc.axi_arid.value)
+                        op_seen = True
+                        op_count += 1
+                    if (
+                        op_seen
+                        and int(soc.axi_rvalid.value)
+                        and int(soc.axi_rready.value)
+                        and int(soc.axi_rid.value) == read_id
+                    ):
+                        assert int(soc.axi_rresp.value) == 0 and not op_done
+                        op_done = bool(int(soc.axi_rlast.value))
+                        if kind == "amo":
+                            # The cold, line-aligned operand is the first dword
+                            # of this refill. Random start also randomizes DDR.
+                            assert op_done
+                            amo_old = int(soc.axi_rdata.value) & ((1 << 64) - 1)
+                            if not os.environ.get("FROST_RANDOM_START_SEED"):
+                                assert amo_old == 0
+                else:
+                    if (
+                        running
+                        and int(soc.mmio_read_pulse.value)
+                        and int(soc.mmio_load_addr.value) == fifo0_addr
+                    ):
+                        op_seen = True
+                        op_count += 1
+                    # Delay only the valid bit of the registered FIFO reply.
+                    # Sample on falling edges, before the ready/valid handshake.
+                    # The SoC retains the payload until we restore valid.
+                    if response_held:
+                        assert not int(soc.local_resp_valid.value)
+                        assert (
+                            int(soc.local_resp_data.value) & 0xFFFF_FFFF == first_fifo
+                        )
+                        if cycle == release_at:
+                            assert int(soc.local_resp_ready.value)
+                            soc.local_resp_valid.value = 1
+                            response_held = False
+                            op_done = True
+                    elif op_seen and not op_done and int(soc.local_resp_valid.value):
+                        assert (
+                            int(soc.local_resp_data.value) & 0xFFFF_FFFF == first_fifo
+                        )
+                        soc.local_resp_valid.value = 0
+                        response_held = True
+                if (
+                    not mode
+                    and int(cpu.i_dbg_haltreq.value)
+                    and not halt_while_outstanding
+                ):
+                    assert op_seen and not op_done and installs == 0
+                    halt_while_outstanding = True
+                    sq_nonempty_at_halt = not int(cpu.sq_committed_empty.value)
+                    assert sq_nonempty_at_halt == (kind == "sd")
+                    assert bool(cpu.trap_amo_shield.value) == (kind == "amo")
+                    assert bool(cpu.device_read_shield_q.value) == (
+                        kind == "device_read"
+                    )
+                    if kind == "sd":
+                        assert sq_nonempty_at_halt and pushes == 1
+                        assert int(cache.o_pending_store.value)
+                    elif kind == "amo":
+                        shield_at_halt = bool(int(cpu.trap_amo_shield.value))
+                        assert shield_at_halt, "AMO unprotected at halt"
+                        assert int(cache.o_atomic_live.value)
+                    else:
+                        shield_at_halt = bool(int(cpu.device_read_shield_q.value))
+                        assert shield_at_halt and response_held, (
+                            "device read unprotected at halt"
+                        )
+                        release_at = cycle + 16
+                if not halt_sent and op_seen and res_task.done():
+                    await res_task
+                    halt_task = cocotb.start_soon(
+                        dm.dtm.write(
+                            DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ
+                        )
+                    )
+                    halt_sent = True
+                if running and mode:
+                    if halt_cycle == -1:
+                        halt_cycle = cycle
+                        assert op_done and installs == int(is_ddr)
+                        assert not int(cache.o_pending_store.value)
+                        assert not int(cache.o_atomic_live.value)
+                        assert not int(cpu.trap_amo_shield.value)
+                        assert not int(cpu.device_read_shield_q.value)
+                        assert (pushes, pops, launches) == (int(kind == "sd"),) * 3
+                        sq_empty_at_entry = bool(int(cpu.sq_committed_empty.value))
+                        parked_retired.extend(commits)
+                    else:
+                        parked_retired.extend(commits)
+                        if (
+                            cycle - halt_cycle >= 64
+                            and halt_task is not None
+                            and halt_task.done()
+                        ):
+                            await halt_task
+                            break
+            else:
+                raise AssertionError(f"{kind} prv={prv}: timed out waiting for halt")
+
+            await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+            await dm.wait_status(DMSTATUS_ALLHALTED)
+            assert int(pins.i_parked.value)
+            assert op_seen and halt_while_outstanding and op_done and op_count == 1, (
+                f"{kind} prv={prv}: op_seen={op_seen} out={halt_while_outstanding} "
+                f"done={op_done} cnt={op_count}"
+            )
+            assert sq_empty_at_entry, (
+                f"{kind} prv={prv}: committed SQ not empty on Debug Mode entry"
+            )
+            parked_non_park = [pc for pc in parked_retired if pc != PARK]
+            assert not parked_non_park, (
+                f"{kind} prv={prv}: retired while parked "
+                f"{[hex(pc) for pc in parked_non_park]}"
+            )
+
+            dcsr = await dm.read_dcsr()
+            dpc = await dm.read_dpc()
+            cocotb.log.info(
+                "halt %s prv=%d cause=%d dcsr_prv=%d dpc=%#x op=%d out=%d "
+                "done=%d cnt=%d tail=%s sq_ne=%d shield=%d",
+                kind,
+                prv,
+                _cause(dcsr),
+                dcsr & DCSR_PRV_MASK,
+                dpc,
+                int(op_seen),
+                int(halt_while_outstanding),
+                int(op_done),
+                op_count,
+                [hex(pc) for pc in pre_halt_retired[-4:]],
+                int(sq_nonempty_at_halt),
+                int(shield_at_halt),
+            )
+            assert _cause(dcsr) == DCSR_CAUSE_HALTREQ, f"dcsr={dcsr:#x}"
+            assert (dcsr & DCSR_PRV_MASK) == prv, f"dcsr={dcsr:#x} expected prv={prv}"
+
+            if kind == "sd":
+                if not pre_halt_retired:
+                    expected_dpc = CODE
+                elif pre_halt_retired[-1] == CODE:
+                    expected_dpc = CODE + 4
+                elif pre_halt_retired[-1] == CODE + 4:
+                    expected_dpc = CODE + 8
+                elif pre_halt_retired[-1] == CODE + 8:
+                    expected_dpc = (
+                        CODE + 4
+                        if pre_halt_retired.count(CODE + 4) < loop_bound
+                        else CODE + 12
+                    )
+                else:
+                    raise AssertionError(f"unexpected tail {pre_halt_retired[-4:]}")
+                assert pre_halt_retired.count(CODE) <= 1
+                assert await dm.read_gpr(10) == pre_halt_retired.count(CODE + 4)
+                assert await dm.read_gpr(11) == 0
+            else:
+                expected_seq = [CODE + 4 * i for i in range(len(pre_halt_retired))]
+                assert (
+                    pre_halt_retired == expected_seq and len(pre_halt_retired) <= 4
+                ), f"{kind} prv={prv}: unexpected retired={pre_halt_retired}"
+                expected_dpc = CODE + 4 * len(pre_halt_retired)
+                if pre_halt_retired:
+                    expected_rd = amo_old if kind == "amo" else first_fifo
+                    assert await dm.read_gpr(6) == expected_rd
+                    assert await dm.read_gpr(10) == len(pre_halt_retired) - 1
+            assert dpc == expected_dpc, (
+                f"{kind} prv={prv}: dpc={dpc:#x} expected {expected_dpc:#x} retired={pre_halt_retired[-4:]}"
+            )
+
+            ddr_model.latency.value = latency
+            resumed_pcs: list[int] = []
+            mmio_post_count = 0
+
+            async def watch_resume() -> None:
+                nonlocal mmio_post_count
+                in_run = False
+                for _ in range(12000):
+                    await FallingEdge(clock)
+                    mode = int(cpu.csr_debug_mode.value)
+                    status = int(pins.dmstatus.value)
+                    if not mode:
+                        in_run = True
+                        assert int(cpu.csr_priv.value) == prv
+                        if not int(cpu.trap_taken.value):
+                            resumed_pcs.extend(_retired(cpu))
+                        if (
+                            kind == "device_read"
+                            and int(soc.mmio_read_pulse.value)
+                            and int(soc.mmio_load_addr.value) == fifo0_addr
+                        ):
+                            mmio_post_count += 1
+                    elif in_run and mode and (status & DMSTATUS_ALLHALTED):
+                        return
+                raise AssertionError(f"{kind} prv={prv}: resume to ebreak timed out")
+
+            rw = cocotb.start_soon(watch_resume())
+            await dm.resume()
+            await rw
+
+            assert resumed_pcs and resumed_pcs[0] == expected_dpc, (
+                f"{kind} prv={prv}: first resumed pc={resumed_pcs[:2]} expected {expected_dpc:#x}"
+            )
+            post_dcsr = await dm.read_dcsr()
+            assert _cause(post_dcsr) == DCSR_CAUSE_EBREAK
+            assert (post_dcsr & DCSR_PRV_MASK) == prv
+            assert await dm.read_dpc() == ebreak_pc
+            assert (pushes, pops, launches) == (int(kind == "sd"),) * 3
+            assert (pushes, installs) == (int(kind == "sd"), int(is_ddr)), (
+                f"{kind} prv={prv} accepted stores={pushes} cache updates={installs}"
+            )
+            if kind == "sd":
+                assert await dm.read_gpr(10) == loop_bound
+                assert await dm.read_gpr(11) == 1
+                assert await dm.read_mem(addr, 8) == value
+            elif kind == "amo":
+                assert await dm.read_gpr(6) == amo_old
+                assert await dm.read_gpr(10) == 4
+                assert await dm.read_mem(addr, 8) == (amo_old + delta) & ((1 << 64) - 1)
+            else:
+                assert mmio_post_count == 0, (
+                    f"second device pop on resume ({mmio_post_count})"
+                )
+                assert await dm.read_gpr(6) == first_fifo
+                assert await dm.read_gpr(10) == 4
+                assert await dm.read_mem(fifo0_addr, 4) == second_fifo
+
+            cocotb.log.info(
+                "%s prv=%d dpc=%#x tail=%s first_res=%#x sq_ne=%d shield=%d pushes=%d installs=%d",
+                kind,
+                prv,
+                dpc,
+                [hex(pc) for pc in pre_halt_retired[-3:]],
+                resumed_pcs[0],
+                int(sq_nonempty_at_halt),
+                int(shield_at_halt),
+                pushes,
+                installs,
+            )
+        finally:
+            updates.cancel()
+            if response_held:
+                soc.local_resp_valid.value = 1
+            ddr_model.latency.value = latency
+
+    slot = 0
+    for kind in ("sd", "amo", "device_read"):
+        for prv in (3, 1, 0):
+            await _run_case(kind, prv, slot)
+            slot += 1

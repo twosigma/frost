@@ -32,6 +32,8 @@ from types import SimpleNamespace
 import pytest
 import yaml  # type: ignore[import-untyped]
 
+from ci_required import AXIL_CHECKER_VIOLATIONS
+
 ROOT = Path(__file__).resolve().parents[1]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 VISIBILITY_FILE = ROOT / "hw" / "sim" / "frost_cocotb_visibility.vlt"
@@ -252,6 +254,52 @@ def check_dead_rules(
     return dead
 
 
+def _is_frost_toplevel_check(node: ast.AST) -> bool | None:
+    """Evaluate a direct comparison against the active simulation top."""
+    if (
+        isinstance(node, ast.Compare)
+        and len(node.ops) == 1
+        and len(node.comparators) == 1
+        and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+    ):
+        left_src = ast.unparse(node.left)
+        right = node.comparators[0]
+        if (
+            left_src
+            in (
+                "os.environ.get('COCOTB_TOPLEVEL')",
+                "os.environ['COCOTB_TOPLEVEL']",
+                "os.getenv('COCOTB_TOPLEVEL')",
+            )
+            and isinstance(right, ast.Constant)
+            and isinstance(right.value, str)
+        ):
+            is_eq = isinstance(node.ops[0], ast.Eq)
+            return (right.value == "frost") if is_eq else (right.value != "frost")
+    return None
+
+
+def _frost_bench_tree(path: Path) -> ast.Module:
+    """Resolve module-level top selection before following imports and DUT paths."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+
+    def active_statements(statements: list[ast.stmt]) -> list[ast.stmt]:
+        active: list[ast.stmt] = []
+        for stmt in statements:
+            if isinstance(stmt, ast.If):
+                selected = _is_frost_toplevel_check(stmt.test)
+                if selected is not None:
+                    active.extend(
+                        active_statements(stmt.body if selected else stmt.orelse)
+                    )
+                    continue
+            active.append(stmt)
+        return active
+
+    tree.body = active_statements(tree.body)
+    return tree
+
+
 @functools.cache
 def _discover_frost_benches_and_helpers() -> tuple[
     tuple[Path, ...], tuple[tuple[Path, tuple[str, ...]], ...]
@@ -287,7 +335,7 @@ def _discover_frost_benches_and_helpers() -> tuple[
         if not py_path.is_file():
             continue
         visited.add(mod_name)
-        tree = ast.parse(py_path.read_text(encoding="utf-8"))
+        tree = _frost_bench_tree(py_path)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
                 target_py = ROOT / "verif" / (node.module.replace(".", "/") + ".py")
@@ -352,7 +400,7 @@ def forced_full_visibility_files() -> set[Path]:
         path for path, _ in discover_frost_shared_helpers()
     }
     for path in sources:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        for node in ast.walk(_frost_bench_tree(path)):
             if isinstance(node, ast.Import):
                 candidates.difference_update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
@@ -414,8 +462,7 @@ def extract_bench_dut_paths(
     only_functions: tuple[str, ...] | None = None,
 ) -> tuple[tuple[tuple[int, str, bool], ...], tuple[str, ...]]:
     """Extract (line, path, written) accesses and unresolvable f-string fields."""
-    src = py_path.read_text(encoding="utf-8")
-    tree = ast.parse(src)
+    tree = _frost_bench_tree(py_path)
     found: list[tuple[int, str, bool]] = []
     unresolved: set[str] = set()
     hierarchy = build_rtl_hierarchy()
@@ -423,24 +470,6 @@ def extract_bench_dut_paths(
     for top in ("frost", *FROST_PLATFORMS, *SHARED_ALT_TOPS):
         dut_roots.update(hierarchy[top]["inst"])  # type: ignore[arg-type]
         dut_roots.update(hierarchy[top]["gen"])  # type: ignore[arg-type]
-
-    def _is_frost_toplevel_check(node: ast.AST) -> bool | None:
-        if (
-            isinstance(node, ast.Compare)
-            and len(node.ops) == 1
-            and len(node.comparators) == 1
-            and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
-        ):
-            left_src = ast.unparse(node.left)
-            right = node.comparators[0]
-            if (
-                "COCOTB_TOPLEVEL" in left_src
-                and isinstance(right, ast.Constant)
-                and isinstance(right.value, str)
-            ):
-                is_eq = isinstance(node.ops[0], ast.Eq)
-                return (right.value == "frost") if is_eq else (right.value != "frost")
-        return None
 
     module_bool_consts: dict[str, bool] = {}
     for stmt in tree.body:
@@ -527,7 +556,7 @@ def extract_bench_dut_paths(
             mod_py = ROOT / "verif" / (stmt.module.replace(".", "/") + ".py")
             if not mod_py.is_file():
                 continue
-            mod_tree = ast.parse(mod_py.read_text(encoding="utf-8"))
+            mod_tree = _frost_bench_tree(mod_py)
             wanted = {
                 alias.name: (alias.asname or alias.name)
                 for alias in stmt.names
@@ -2055,6 +2084,33 @@ def test_visibility_resolver_allows_readonly_reads(tmp_path: Path) -> None:
     ) == ([], [])
 
 
+def test_visibility_resolver_selects_module_imports_and_tests(tmp_path: Path) -> None:
+    """A shared module can import another bus driver only on its standalone top."""
+    bench = tmp_path / "shared.py"
+    bench.write_text(
+        'if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":\n'
+        "    import tile_driver\n"
+        'elif os.getenv("COCOTB_TOPLEVEL") != "frost":\n'
+        "    import standalone_driver\n"
+        "    def standalone(dut):\n"
+        "        dut.i_axi_rst.value = 1\n"
+        "else:\n"
+        "    import soc_driver\n"
+        "    def soc_test(dut):\n"
+        "        dut.i_rst_n.value = 1\n",
+        encoding="utf-8",
+    )
+    assert [
+        node.names[0].name
+        for node in ast.walk(_frost_bench_tree(bench))
+        if isinstance(node, ast.Import)
+    ] == ["soc_driver"]
+    paths, errors = extract_bench_dut_paths(bench)
+    assert not errors
+    assert {path for _, path, _ in paths} == {"i_rst_n"}
+    assert (10, "i_rst_n", True) in paths
+
+
 def test_visibility_resolver_checks_only_active_shared_top_branches(
     tmp_path: Path,
 ) -> None:
@@ -2425,6 +2481,7 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
         "test-testrig",
         "test-testrig-vector",
         "test-native",
+        "test-required",
     )
     for job_id in expected_jobs:
         job = jobs[job_id]
@@ -2454,7 +2511,9 @@ def test_ci_workflow_verilator_threads_bounded() -> None:
                 )
 
 
-def _run_negative_probe(tmp_path: Path, test_name: str) -> tuple[int, str]:
+def _run_negative_probe(
+    tmp_path: Path, test_name: str, *, env_overrides: dict[str, str] | None = None
+) -> tuple[int, str]:
     """Execute one negative probe through test_run_cocotb.py into a log file."""
     env = os.environ.copy()
     for key in (
@@ -2466,20 +2525,19 @@ def _run_negative_probe(tmp_path: Path, test_name: str) -> tuple[int, str]:
         "COCOTB_TEST_FILTER",
     ):
         env.pop(key, None)
+    if env_overrides is not None:
+        env.update(env_overrides)
     log_path = tmp_path / f"{test_name}.log"
     with log_path.open("w", encoding="utf-8") as log_file:
-        subprocess.run(
-            ["make", "clean"],
-            cwd=ROOT / "tests",
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            timeout=60,
-            check=True,
-        )
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tests" / "test_run_cocotb.py"), test_name],
-            cwd=ROOT / "tests",
+            [
+                "bash",
+                "-c",
+                'cd tests && make clean && ./test_run_cocotb.py "$1"',
+                "bash",
+                test_name,
+            ],
+            cwd=ROOT,
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=log_file,
@@ -2525,16 +2583,16 @@ def test_device_shield_stall_trips_the_shield_check(tmp_path: Path) -> None:
     """A device store never answered trips cpu_ooo's shield check after drain.
 
     The store first waits for cached stores held by the L2 reset sweep, which
-    counts toward the longer drain bound, then holds the shield with nothing
-    left to drain until the 4096-cycle service bound fires.
+    counts toward the longer drain budget, then holds the shield with nothing
+    left to drain until it exceeds the service budget of 4096 qualifying samples.
     """
     returncode, output = _run_negative_probe(tmp_path, "device_shield_stall_probe")
     assert returncode != 0, output
     assert (
-        "cpu_ooo: device-read interrupt shield held for 4096 cycles "
-        "(forward progress lost)" in output
+        "cpu_ooo: device interrupt shield exceeded service budget of 4096 qualifying samples"
+        in output
     ), output
-    assert "interrupt shield waited" not in output, output
+    assert "device interrupt shield exceeded drain budget" not in output, output
     assert "the external window store completed" not in output, output
 
 
@@ -2548,3 +2606,94 @@ def test_completion_owner_catches_dropped_dispatch(tmp_path: Path, phase: str) -
     assert f"COMPLETION DROP {phase}:" in output, output
     assert "p_live_incomplete_has_owner" in output, output
     assert "cpu_ooo: completion owner missing tag=" in output, output
+
+
+def _require_axil_checker_assertion(returncode: int, output: str, pin: str) -> None:
+    """Require the selected pin change and exactly its fatal RTL assertion."""
+    assert returncode != 0, f"AXI-Lite violation on {pin} exited cleanly\n{output}"
+    marker = f"Injecting held AXI-Lite change on {pin}\n"
+    assert output.count(marker) == 1, output
+    assert "Traceback (most recent call last):" not in output, output
+    before, after = output.split(marker)
+    assert "%Error:" not in before, output
+    errors = re.findall(r"^(?:\[\d+\] )?%Error: .+$", after, re.MULTILINE)
+    assert errors, output
+    channel = pin.split(".")[0].upper()
+    diagnostic = f"axil_checker: {channel} withdrawn or changed before {channel}READY"
+    match = re.fullmatch(
+        r"\[\d+\] %Error: axil_checker\.sv:(\d+): Assertion failed in axil_checker: "
+        + re.escape(diagnostic),
+        errors[0],
+    )
+    assert match is not None, output
+    # Verilator can report the following $stop action at the same source line.
+    assert len(errors) == 1 or (
+        len(errors) == 2
+        and re.fullmatch(
+            rf"%Error: (?:.*/)?axil_checker\.sv:{match[1]}: Verilog \$stop", errors[1]
+        )
+    ), output
+
+
+@pytest.mark.cocotb
+@pytest.mark.slow
+@pytest.mark.parametrize("pin", AXIL_CHECKER_VIOLATIONS)
+def test_axil_checker_rejects_held_change(tmp_path: Path, pin: str) -> None:
+    """Each held VALID or payload change trips its channel's stability assertion."""
+    returncode, output = _run_negative_probe(
+        tmp_path,
+        "axil_checker_violation",
+        env_overrides={"FROST_AXIL_CHECKER_VIOLATION": pin},
+    )
+    _require_axil_checker_assertion(returncode, output, pin)
+
+
+_AXIL_AW_ASSERTION_LOG = (
+    "15.00ns INFO cocotb.axil_checker Injecting held AXI-Lite change on aw.addr\n"
+    "[15000] %Error: axil_checker.sv:71: Assertion failed in axil_checker: "
+    "axil_checker: AW withdrawn or changed before AWREADY\n"
+    "%Error: /rtl/axil_checker.sv:71: Verilog $stop\n"
+)
+
+
+def test_axil_checker_wrapper_accepts_assertion() -> None:
+    """Accept the selected stability diagnostic and its simulator stop action."""
+    _require_axil_checker_assertion(1, _AXIL_AW_ASSERTION_LOG, "aw.addr")
+
+
+@pytest.mark.parametrize(
+    ("returncode", "output"),
+    (
+        pytest.param(0, _AXIL_AW_ASSERTION_LOG, id="clean-exit"),
+        pytest.param(
+            1,
+            "ModuleNotFoundError: No module named 'cocotb_tests'\n",
+            id="import-error",
+        ),
+        pytest.param(
+            1, _AXIL_AW_ASSERTION_LOG.replace("aw.addr", "aw.prot"), id="wrong-pin"
+        ),
+        pytest.param(
+            1,
+            _AXIL_AW_ASSERTION_LOG.replace("before AWREADY", "before WREADY"),
+            id="wrong-rule",
+        ),
+        pytest.param(
+            1,
+            _AXIL_AW_ASSERTION_LOG.replace("axil_checker.sv", "other.sv"),
+            id="wrong-source",
+        ),
+        pytest.param(
+            1,
+            _AXIL_AW_ASSERTION_LOG
+            + "[15000] %Error: other.sv:1: Assertion failed in other: bad\n",
+            id="additional-assertion",
+        ),
+    ),
+)
+def test_axil_checker_wrapper_rejects_other_outcomes(
+    returncode: int, output: str
+) -> None:
+    """Reject outcomes that fail to demonstrate the selected stability assertion."""
+    with pytest.raises(AssertionError):
+        _require_axil_checker_assertion(returncode, output, "aw.addr")

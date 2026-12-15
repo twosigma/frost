@@ -1,7 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_prematch_cofactors_pick4_prove]": {
-    "seconds": 42.0,
-    "peak_bytes": 467554304,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 53,
+    "source": "local-load-store-regression",
+    "observations": [
+      {
+        "seconds": 17.33,
+        "source": "ci-46098319719"
+      },
+      {
+        "seconds": 42.0,
+        "peak_bytes": 467554304,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

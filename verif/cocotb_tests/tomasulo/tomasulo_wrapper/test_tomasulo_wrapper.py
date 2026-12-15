@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Tomasulo wrapper integration tests using i_rs_dispatch (SPLIT_RS_DISPATCH=0)."""
+"""Tomasulo wrapper integration tests for unified and split RS dispatch."""
 
 import os
 import random
@@ -22,8 +22,10 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
 from config import MASK32, MASK_XLEN, XLEN
+from models.fp_model import fmadd_d
 
 from .tomasulo_interface import (
     TomasuloInterface,
@@ -33,6 +35,7 @@ from .tomasulo_interface import (
     RS_FP,
 )
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
+    pack_fu_complete,
     unpack_cdb_broadcast,
 )
 from .tomasulo_model import TomasuloModel
@@ -40,7 +43,9 @@ from .fence_dispatch import check_fence_retirement
 
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
     CdbBroadcast,
+    FuComplete,
     FU_ALU,
+    FU_ALU2,
     FU_MUL,
     FU_DIV,
     FU_MEM,
@@ -148,7 +153,7 @@ OP_SUB = _INSTR_OPS["SUB"]
 OP_MUL = _INSTR_OPS["MUL"]
 OP_CLMUL = _INSTR_OPS["CLMUL"]
 OP_DIVU = _INSTR_OPS["DIVU"]
-OP_LW = _INSTR_OPS["LOAD"]
+OP_LW = _INSTR_OPS["LOAD"]  # W with mem_signed=True, LWU with False
 OP_SH = _INSTR_OPS["STORE"]
 OP_SW = _INSTR_OPS["STORE"]
 OP_SD = _INSTR_OPS["STORE"]
@@ -485,6 +490,7 @@ async def exercise_fp_pending_done_repair(
         # Recovery hold suppresses dispatch routing as well as dequeue, so
         # assert it only after the packet is resident in the buffer.
         dut_if.dut.i_backend_recovery_hold.value = 1
+        dut_if.dut.i_station_backend_recovery_hold.value = 0xF
 
     # These are the registered responses produced one cycle after dispatch.
     # They arrive in E1, where the repair-window block defers the dequeue; a
@@ -521,6 +527,7 @@ async def exercise_fp_pending_done_repair(
             f"{RS_NAMES[rs_type]}: recovery hold did not retain repaired packet"
         )
         dut_if.dut.i_backend_recovery_hold.value = 0
+        dut_if.dut.i_station_backend_recovery_hold.value = 0
         await Timer(1, unit="ps")
 
     assert int(dequeue.value), f"{RS_NAMES[rs_type]}: E2 dequeue not presented"
@@ -690,6 +697,7 @@ async def exercise_fp_late_same_tag_repair_is_ignored(
     # Hold the pending packet and provide no aligned E1 query, so the
     # one-shot phase expires with both sources still unresolved.
     dut_if.dut.i_backend_recovery_hold.value = 1
+    dut_if.dut.i_station_backend_recovery_hold.value = 0xF
     await dut_if.step()
     assert not int(repair_capture.value)
 
@@ -705,6 +713,7 @@ async def exercise_fp_late_same_tag_repair_is_ignored(
     # The unresolved packet must remain blocked in the RS; accepting the
     # late repair would issue stale_value.
     dut_if.dut.i_backend_recovery_hold.value = 0
+    dut_if.dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(rs_type, True)
     await dut_if.step()
     assert not dut_if.rs_issue_valid_for(rs_type), (
@@ -1935,189 +1944,300 @@ async def test_rob_entry_read_with_rs_state(dut: Any) -> None:
     cocotb.log.info("=== Test Passed ===")
 
 
-@cocotb.test()
-async def test_random_dispatch_execute_commit(dut: Any) -> None:
-    """Constrained random: dispatch, RS dispatch, CDB, issue, commit, flush."""
-    cocotb.log.info("=== Test: Random Dispatch/Execute/Commit ===")
+def _check_rs_issue(
+    dut_if: TomasuloInterface,
+    rs_type: int,
+    expected: dict | None,
+    cycle: int,
+) -> int | None:
+    """Check the previous cycle's ready selection and return the observed tag."""
+    issue = dut_if.read_rs_issue_for(rs_type)
+    where = f"Cycle {cycle} {RS_NAMES[rs_type]}"
+    assert issue["valid"] == (expected is not None), (
+        f"{where} issue valid={issue['valid']} tag={issue['rob_tag']}, expected {expected}"
+    )
+    if expected is None:
+        return None
+    fields = ["rob_tag", "op", "src1_value", "src2_value"]
+    if rs_type == RS_FP:
+        fields.append("src3_value")
+    for field in fields:
+        assert issue[field] == expected[field], (
+            f"{where} issue {field}={issue[field]:#x}, expected {expected[field]:#x}"
+        )
+    return int(issue["rob_tag"])
+
+
+def _check_commit_lanes(
+    actual: tuple[dict, dict], expected: list[dict | None], cycle: int
+) -> None:
+    """Compare both retirement slots in program order, including idle slots."""
+    for lane, (got, want) in enumerate(zip(actual, expected, strict=True), 1):
+        where = f"Cycle {cycle} commit lane {lane}"
+        assert got["valid"] == (want is not None), (
+            f"{where} valid={got['valid']} tag={got['tag']}, expected {want}"
+        )
+        if want is not None:
+            for field in (
+                "tag",
+                "pc",
+                "dest_valid",
+                "dest_rf",
+                "dest_reg",
+                "value",
+                "exception",
+            ):
+                assert got[field] == want[field], (
+                    f"{where} {field}={got[field]:#x}, expected {want[field]:#x}"
+                )
+
+
+async def _random_dispatch_execute_commit(
+    dut: Any, stations: tuple[int, ...], cycles: int
+) -> None:
+    """Check manual MEM completions and the integrated FP pipeline in either order."""
     seed = log_random_seed()
     dut_if, model = await setup_test(dut)
-
-    # Use MEM_RS for random testing: INT_RS and MUL_RS have integrated FU
-    # pipelines that auto-complete entries, which conflicts with manual CDB
-    # drives.
-    dut_if.set_fu_ready(RS_MEM, True)
-    await Timer(1, unit="ps")  # Let fu_ready propagate
-    # Match RTL slot reuse: a consumed entry is available on the next tick.
-    # Identical slot indices are required for lowest-index issue tie-breaking.
+    dut_if.set_all_fu_ready(True)
+    dut_if.set_widen_commit_ok(True)
+    await Timer(1, unit="ps")
+    # A slot consumed by the lowest-index selector is reusable next cycle.
     model.set_strict_alloc_timing(True)
+    pending: set[int] = set()  # MEM tags eligible for an external completion
+    fp_results: dict[int, int] = {}
+    mem_cdb = CdbBroadcast()
+    fp_cdb = CdbBroadcast()
+    fp_pending: dict[str, Any] | None = None
+    fp_insert_cycle = 0
+    cycle = 0
     num_dispatches = 0
-    prev_was_flush = False
-    pending_tags: set[int] = set()  # Track valid ROB tags for safe CDB
-    # Tags that may still appear on the MEM_RS issue output. Kept separate
-    # from pending_tags because this synthetic test can mark a ROB entry done
-    # before its manually-dispatched RS entry has issued.
-    rs_live_tags: set[int] = set()
-    # Compare issue order through a FIFO; the CDB register changes latency
-    # relative to the model.
-    deferred_cdb: tuple[int, int] | None = None
-    expected_issues: list[int] = []  # ROB tags the model expects DUT to issue
 
-    def consume_model_rs_tag(tag: int) -> None:
-        rs = model.get_rs(RS_MEM)
-        for idx, entry in enumerate(rs.entries):
-            if entry.valid and entry.rob_tag == tag:
-                rs.consume_issue(idx)
-                return
-
-    for cycle in range(200):
-        # tick() delivers dispatch-cycle CDB matches one edge after dispatch.
+    async def step(
+        dispatch: int | None = None,
+        complete: int | None = None,
+        *,
+        ready: bool = False,
+        flush: bool = False,
+    ) -> set[int]:
+        nonlocal mem_cdb, fp_cdb, fp_pending, fp_insert_cycle, cycle, num_dispatches
         model.tick()
-        # Apply last cycle's CDB result and keep it for dispatch snooping.
-        # A new entry must see this broadcast or it could wait forever.
-        live_cdb: tuple[int, int] | None = None
-        if deferred_cdb is not None:
-            live_cdb = deferred_cdb
-            model.cdb_write_and_snoop(tag=deferred_cdb[0], value=deferred_cdb[1])
-            deferred_cdb = None
-
-        dut_rob_full = dut_if.rob_full
-        dut_rs_full = dut_if.rs_full_for(RS_MEM)
-
-        if not prev_was_flush:
-            issue = dut_if.read_rs_issue_for(RS_MEM)
-            model_issue = None
-            if issue["valid"]:
-                if expected_issues:
-                    expected_tag = expected_issues.pop(0)
-                else:
-                    # Accept same-cycle issue when the model first becomes ready.
-                    # This test is order-based rather than cycle-exact.
-                    model_issue = model.rs_try_issue(rs_type=RS_MEM, fu_ready=True)
-                    if model_issue is not None:
-                        expected_tag = model_issue["rob_tag"]
-                    else:
-                        assert issue["rob_tag"] in rs_live_tags, (
-                            f"Cycle {cycle}: DUT issued unknown tag {issue['rob_tag']}"
-                        )
-                        expected_tag = issue["rob_tag"]
-                        consume_model_rs_tag(expected_tag)
-                assert issue["rob_tag"] == expected_tag, (
-                    f"Cycle {cycle}: DUT issued tag {issue['rob_tag']} but model expected {expected_tag}"
-                )
-                rs_live_tags.discard(issue["rob_tag"])
-            if model_issue is None:
-                model_issue = model.rs_try_issue(rs_type=RS_MEM, fu_ready=True)
-            if model_issue is not None:
-                if not issue["valid"] or issue["rob_tag"] != model_issue["rob_tag"]:
-                    expected_issues.append(model_issue["rob_tag"])
-        else:
-            # Flush clears pending issues
-            expected_issues.clear()
-            rs_live_tags.clear()
-            model.rs_try_issue(rs_type=RS_MEM, fu_ready=True)  # keep model in sync
-
-        # Auto-commit ROB head if done (one per cycle, matching DUT rate)
-        c = model.try_commit()
-        if c is not None and c["valid"]:
-            pending_tags.discard(c["tag"])
-
-        r = random.random()
-        prev_was_flush = False
-
-        # Dispatch + RS dispatch (~35%)
-        # Drive ROB alloc + RAT rename + RS dispatch all before a single
-        # clock edge so the DUT processes them atomically (avoids the extra
-        # edge that dut_if.dispatch() would introduce).
-        if r < 0.35 and not dut_rob_full and not dut_rs_full:
-            ready, tag, _ = dut_if.read_alloc_response()
-            if ready:
-                rd = random.randint(1, 31)
-                req = make_int_req(pc=0x1000 + num_dispatches * 4, rd=rd)
-
-                dut_if.drive_alloc_request(req)
-                if req.dest_valid:
-                    dut_if.drive_rat_rename(req.dest_rf, req.dest_reg, tag)
-                model.dispatch(req)
-                pending_tags.add(tag)
-
-                src1_ready = random.choice([True, False])
-                src2_ready = random.choice([True, False])
-                src1_tag = random.randint(0, 31)
-                src2_tag = random.randint(0, 31)
-                src1_value = random.getrandbits(64) if src1_ready else 0
-                src2_value = random.getrandbits(64) if src2_ready else 0
-
-                dut_if.drive_rs_dispatch(
-                    rs_type=RS_MEM,
-                    rob_tag=tag,
-                    op=0,
-                    src1_ready=src1_ready,
-                    src1_tag=src1_tag,
-                    src1_value=src1_value,
-                    src2_ready=src2_ready,
-                    src2_tag=src2_tag,
-                    src2_value=src2_value,
-                    src3_ready=True,
-                )
-                model.rs_dispatch(
-                    rs_type=RS_MEM,
-                    rob_tag=tag,
-                    op=0,
-                    src1_ready=src1_ready,
-                    src1_tag=src1_tag,
-                    src1_value=src1_value,
-                    src2_ready=src2_ready,
-                    src2_tag=src2_tag,
-                    src2_value=src2_value,
-                    src3_ready=True,
-                    cdb_valid=live_cdb is not None,
-                    cdb_tag=live_cdb[0] if live_cdb else 0,
-                    cdb_value=live_cdb[1] if live_cdb else 0,
-                )
-                rs_live_tags.add(tag)
-                await dut_if.step()
-                dut_if.clear_alloc_request()
-                dut_if.clear_rat_rename()
-                dut_if.clear_rs_dispatch()
-                num_dispatches += 1
-            else:
-                await dut_if.step()
-
-        # CDB broadcast to a valid ROB entry (~30%)
-        elif r < 0.65 and pending_tags:
-            cdb_tag = random.choice(list(pending_tags))
-            cdb_value = random.getrandbits(64)
-            dut_if.drive_cdb(tag=cdb_tag, value=cdb_value)
-            # Defer model CDB update by 1 cycle to match registered CDB pipeline
-            deferred_cdb = (cdb_tag, cdb_value)
-            pending_tags.discard(cdb_tag)  # An instruction completes only once
-            await dut_if.step()
-            dut_if.clear_cdb()
-
-        # Flush all (~5%)
-        elif r < 0.70:
-            prev_was_flush = True
-            deferred_cdb = None  # Flush cancels any pending CDB
+        if flush:
             dut_if.drive_flush_all()
             model.flush_all()
-            pending_tags.clear()
-            rs_live_tags.clear()
-            await dut_if.step()
-            dut_if.clear_flush_all()
-
+            pending.clear()
+            fp_results.clear()
+            fp_pending = None
         else:
-            await dut_if.step()
+            # Registered fanout wakes residents and can retire the head by bypass.
+            for bus in (mem_cdb, fp_cdb):
+                if bus.valid:
+                    model.cdb_write_and_snoop(tag=bus.tag, value=bus.value)
 
-    # Final: flush and verify clean state
-    dut_if.drive_flush_all()
-    model.flush_all()
-    await dut_if.step()
-    dut_if.clear_flush_all()
+        # These register writes can retire on either lane.
+        commits = []
+        for _ in range(2):
+            pc = model.rob.head_entry.pc
+            commit = model.try_commit()
+            if commit is not None:
+                commit.update(pc=pc, exception=False)
+            commits.append(commit)
 
+        fp_full = model.fp_rs.is_full()
+        issues = {rs: model.rs_try_issue(rs) for rs in stations}
+
+        def insert(rs: int, packet: dict[str, Any]) -> None:
+            slot = model.rs_dispatch(
+                rs_type=rs,
+                **packet,
+                cdb_valid=mem_cdb.valid,
+                cdb_tag=mem_cdb.tag,
+                cdb_value=mem_cdb.value,
+            )
+            assert slot is not None, f"Cycle {cycle} {RS_NAMES[rs]} overflow"
+
+        if fp_pending is not None:
+            if cycle >= fp_insert_cycle and not fp_full:
+                insert(RS_FP, fp_pending)
+                fp_pending = None
+            elif mem_cdb.valid:
+                # A held packet snoops broadcasts before station insertion.
+                for src in ("src1", "src2", "src3"):
+                    if (
+                        not fp_pending[src + "_ready"]
+                        and fp_pending[src + "_tag"] == mem_cdb.tag
+                    ):
+                        fp_pending[src + "_ready"] = True
+                        fp_pending[src + "_value"] = mem_cdb.value
+
+        if dispatch is not None:
+            accepted, tag, _ = dut_if.read_alloc_response()
+            assert accepted and not dut_if.rs_full_for(dispatch)
+            make_req = make_fp_req if dispatch == RS_FP else make_int_req
+            req = make_req(0x1000 + num_dispatches * 4, random.randint(1, 31))
+            expected_tag = model.dispatch(req)
+            assert expected_tag == tag, (
+                f"Cycle {cycle} allocation tag {tag}, expected {expected_tag}"
+            )
+            dut_if.drive_alloc_request(req)
+            dut_if.drive_rat_rename(req.dest_rf, req.dest_reg, tag)
+
+            # Both stations can wait for older MEM results. MEM can also capture
+            # this cycle's broadcast on insertion. FP first enters a buffer.
+            producers = sorted(pending)
+            if dispatch == RS_MEM and mem_cdb.valid:
+                producers.append(mem_cdb.tag)
+            packet: dict[str, Any] = {
+                "rob_tag": tag,
+                "op": OP_FMADD_D if dispatch == RS_FP else 0,
+            }
+            for src in ("src1", "src2", "src3"):
+                available = (
+                    ready
+                    or not producers
+                    or (src == "src3" and dispatch == RS_MEM)
+                    or random.choice([True, False])
+                )
+                packet[src + "_ready"] = available
+                packet[src + "_tag"] = 0 if available else random.choice(producers)
+                packet[src + "_value"] = random.getrandbits(64) if available else 0
+            dut_if.drive_rs_dispatch(rs_type=dispatch, **packet)
+            if dispatch == RS_FP:
+                # Unresolved FP packets wait through the E1 repair window.
+                assert fp_pending is None
+                fp_pending = packet
+                resolved = all(
+                    packet[src + "_ready"] for src in ("src1", "src2", "src3")
+                )
+                fp_insert_cycle = cycle + (1 if resolved else 2)
+            else:
+                insert(dispatch, packet)
+                pending.add(tag)
+            num_dispatches += 1
+
+        value = 0
+        if complete is not None:
+            pending.remove(complete)
+            value = random.getrandbits(64)
+            dut_if.drive_cdb(tag=complete, value=value)
+
+        await Timer(1, unit="ps")
+        # A real FP result and a synthetic MEM result can occupy either lane.
+        # The FP pipeline is the only source of completions for its issued tags.
+        mem_cdb = CdbBroadcast()
+        fp_cdb = CdbBroadcast()
+        for bus in _read_cdb_lanes(dut):
+            if flush or not bus.valid:
+                continue
+            assert not bus.exception
+            if bus.fu_type == FU_FP_ADD:  # drive_cdb injection port
+                assert (
+                    not mem_cdb.valid and bus.tag == complete and bus.value == value
+                ), f"Cycle {cycle} wrong external broadcast {bus}"
+                mem_cdb = bus
+            else:
+                expected_value = fp_results.pop(bus.tag, None)
+                assert not fp_cdb.valid and bus.value == expected_value, (
+                    f"Cycle {cycle} FP result {bus}, expected {expected_value}"
+                )
+                fp_cdb = bus
+        assert mem_cdb.valid == (complete is not None), (
+            f"Cycle {cycle} missing external broadcast"
+        )
+        _check_commit_lanes(
+            (dut_if.read_commit(), dut_if.read_commit_2()), commits, cycle
+        )
+        await dut_if.step()
+        dut_if.clear_alloc_request()
+        dut_if.clear_rat_rename()
+        dut_if.clear_rs_dispatch()
+        dut_if.clear_cdb()
+        dut_if.clear_flush_all()
+        await Timer(1, unit="ps")
+        _check_commit_lanes(
+            (
+                unpack_commit(int(dut.o_commit.value)),
+                unpack_commit(int(dut.o_commit_2.value)),
+            ),
+            commits,
+            cycle,
+        )
+        cycle += 1
+        issued = set()
+        for rs, expected in issues.items():
+            observed_tag = _check_rs_issue(dut_if, rs, expected, cycle)
+            if observed_tag is not None:
+                issued.add(observed_tag)
+        fp = issues.get(RS_FP)
+        if fp is not None:
+            fp_results[fp["rob_tag"]] = fmadd_d(
+                fp["src1_value"], fp["src2_value"], fp["src3_value"]
+            )
+        return issued
+
+    for _ in range(cycles):
+        r = random.random()
+        if r < 0.35 and not dut_if.rob_full:
+            station = random.choice(stations)
+            await step(None if dut_if.rs_full_for(station) else station)
+        elif r < 0.65:
+            # External completion can precede issue. It never counts as execution.
+            await step(complete=random.choice(sorted(pending)) if pending else None)
+        elif r < 0.70:
+            await step(flush=True)
+        else:
+            await step()
+
+    # Complete all surviving random work without a flush, then let both the
+    # ROB and the stations empty. A stalled request must fail within the bound.
+    for _ in range(2 * model.rob.depth + 4):
+        await step(complete=min(pending) if pending else None)
+        if (
+            model.rob.empty
+            and fp_pending is None
+            and not any(model.get_rs(rs).count() for rs in stations)
+        ):
+            break
+    else:
+        raise AssertionError(f"Seed {seed} random work did not drain")
+    assert not pending and not fp_results
+    assert dut_if.rob_empty and all(dut_if.rs_empty_for(rs) for rs in stations)
+
+    # Require an observed issue before completing either ready request. Finish
+    # the younger one first so both must retire together, even in the MEM test.
+    older = model.rob.tail_idx
+    issued = await step(stations[0], ready=True)
+    younger = model.rob.tail_idx
+    issued.update(await step(stations[-1], ready=True))
+    for _ in range(8):
+        if issued == {older, younger}:
+            break
+        issued.update(await step())
+    assert issued == {older, younger}, f"Seed {seed} missing issues, saw {issued}"
+    if stations[-1] == RS_FP:
+        for _ in range(32):
+            if model.rob.entries[younger].done:
+                break
+            await step()
+        assert model.rob.entries[younger].done, f"Seed {seed} missing FP completion"
+    else:
+        await step(complete=younger)
+    await step(complete=older)
+    await step()
+    assert not pending and not fp_results
+    assert model.rob.empty and dut_if.rob_empty, f"Seed {seed} missing retirement"
+    assert all(dut_if.rs_empty_for(rs) for rs in stations)
+
+    await step(flush=True)
     assert dut_if.rob_empty
-    assert dut_if.rs_empty_for(RS_MEM)
-
+    for rs in ALL_RS_TYPES:
+        assert dut_if.rs_empty_for(rs), f"{RS_NAMES[rs]} not empty after final flush"
     cocotb.log.info(f"=== Test Passed ({num_dispatches} dispatches, seed={seed}) ===")
+
+
+@cocotb.test()
+async def test_random_dispatch_execute_commit(dut: Any) -> None:
+    """Check MEM issue and dual retirement through CDB wakes, flushes and drain."""
+    await _random_dispatch_execute_commit(dut, (RS_MEM,), 200)
 
 
 # =============================================================================
@@ -2514,6 +2634,7 @@ async def test_fp_pending_captures_both_cdb_lanes_while_held(dut: Any) -> None:
     # Retain the packet beyond its one-shot done-repair phase, then put one
     # matching completion on each registered CDB lane.
     dut.i_backend_recovery_hold.value = 1
+    dut.i_station_backend_recovery_hold.value = 0xF
     dut_if.drive_fu_complete(FU_FP_DIV, tag=producer_tags[0], value=producer_values[0])
     dut_if.drive_fu_complete(FU_FP_MUL, tag=producer_tags[1], value=producer_values[1])
     await dut_if.step()
@@ -2529,6 +2650,7 @@ async def test_fp_pending_captures_both_cdb_lanes_while_held(dut: Any) -> None:
     # Registered broadcasts update pending on this edge.
     await dut_if.step()
     dut.i_backend_recovery_hold.value = 0
+    dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(RS_FP, True)
     await dut_if.step()
 
@@ -2570,6 +2692,7 @@ async def test_fp_pending_src3_ignores_late_same_tag_repair(dut: Any) -> None:
 
     # Expire E1 with no query while recovery retains the unresolved packet.
     dut.i_backend_recovery_hold.value = 1
+    dut.i_station_backend_recovery_hold.value = 0xF
     await dut_if.step()
     assert not int(dut.fp_pending_repair_capture_q.value)
 
@@ -2580,6 +2703,7 @@ async def test_fp_pending_src3_ignores_late_same_tag_repair(dut: Any) -> None:
     dut_if.clear_dispatch_bypasses()
 
     dut.i_backend_recovery_hold.value = 0
+    dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(RS_FP, True)
     await dut_if.step()
     await Timer(1, unit="ps")
@@ -3295,169 +3419,8 @@ async def test_mixed_dispatch_and_issue_across_rs(dut: Any) -> None:
 
 @cocotb.test()
 async def test_random_multi_rs_dispatch_execute_commit(dut: Any) -> None:
-    """Constrained random dispatch to MEM_RS and FP_RS with CDB wakeups and flushes."""
-    cocotb.log.info("=== Test: Random Multi-RS Dispatch/Execute/Commit ===")
-    seed = log_random_seed()
-    dut_if, model = await setup_test(dut)
-
-    dut_if.set_all_fu_ready(True)
-    await Timer(1, unit="ps")
-    num_dispatches = 0
-    pending_tags: set[int] = set()
-    random_manual_cdb_rs_types = [RS_MEM, RS_FP]
-    # Deferred CDB for the wrapper's registered fanout. Keep ROB completion
-    # bookkeeping separate from RS liveness: this synthetic test can externally
-    # complete a tag while its manually-dispatched RS entry is still resident.
-    deferred_cdb: tuple[int, int] | None = None
-    rs_live_tags: dict[int, set[int]] = {
-        rs_type: set() for rs_type in random_manual_cdb_rs_types
-    }
-
-    def consume_model_rs_tag(rs_type: int, tag: int) -> None:
-        rs = model.get_rs(rs_type)
-        for idx, entry in enumerate(rs.entries):
-            if entry.valid and entry.rob_tag == tag:
-                rs.consume_issue(idx)
-                return
-
-    for cycle in range(300):
-        model.tick()
-        # Apply last cycle's CDB result to resident entries and dispatch snoops.
-        live_cdb: tuple[int, int] | None = None
-        if deferred_cdb is not None:
-            live_cdb = deferred_cdb
-            model.cdb_write_and_snoop(tag=deferred_cdb[0], value=deferred_cdb[1])
-            deferred_cdb = None
-
-        dut_rob_full = dut_if.rob_full
-
-        # Check each dispatched station. Flush clears rs_live_tags, so any
-        # later issue from a flushed entry fails here.
-        for rs_type in random_manual_cdb_rs_types:
-            issue = dut_if.read_rs_issue_for(rs_type)
-            if issue["valid"]:
-                assert issue["rob_tag"] in rs_live_tags[rs_type], (
-                    f"Cycle {cycle}: {RS_NAMES[rs_type]} DUT issued unknown tag {issue['rob_tag']}"
-                )
-                rs_live_tags[rs_type].discard(issue["rob_tag"])
-                consume_model_rs_tag(rs_type, issue["rob_tag"])
-
-        # Auto-commit ROB head
-        c = model.try_commit()
-        if c is not None and c["valid"]:
-            pending_tags.discard(c["tag"])
-
-        r = random.random()
-
-        # Dispatch to a random RS type (~35%). INT_RS and MUL_RS are skipped
-        # because their FU pipelines auto-complete.
-        if r < 0.35 and not dut_rob_full:
-            rs_type = random.choice(random_manual_cdb_rs_types)
-            if dut_if.rs_full_for(rs_type):
-                await dut_if.step()
-                continue
-
-            ready, tag, _ = dut_if.read_alloc_response()
-            if ready:
-                rd = random.randint(1, 31)
-                req = make_int_req(pc=0x1000 + num_dispatches * 4, rd=rd)
-
-                dut_if.drive_alloc_request(req)
-                if req.dest_valid:
-                    dut_if.drive_rat_rename(req.dest_rf, req.dest_reg, tag)
-                model.dispatch(req)
-                pending_tags.add(tag)
-
-                src1_ready = random.choice([True, False])
-                src2_ready = random.choice([True, False])
-                src3_ready = random.choice([True, False])
-                src1_tag = random.randint(0, 31)
-                src2_tag = random.randint(0, 31)
-                src3_tag = random.randint(0, 31)
-                src1_value = random.getrandbits(64) if src1_ready else 0
-                src2_value = random.getrandbits(64) if src2_ready else 0
-                src3_value = random.getrandbits(64) if src3_ready else 0
-
-                dut_if.drive_rs_dispatch(
-                    rs_type=rs_type,
-                    rob_tag=tag,
-                    op=0,
-                    src1_ready=src1_ready,
-                    src1_tag=src1_tag,
-                    src1_value=src1_value,
-                    src2_ready=src2_ready,
-                    src2_tag=src2_tag,
-                    src2_value=src2_value,
-                    src3_ready=src3_ready,
-                    src3_tag=src3_tag,
-                    src3_value=src3_value,
-                )
-                model.rs_dispatch(
-                    rs_type=rs_type,
-                    rob_tag=tag,
-                    op=0,
-                    src1_ready=src1_ready,
-                    src1_tag=src1_tag,
-                    src1_value=src1_value,
-                    src2_ready=src2_ready,
-                    src2_tag=src2_tag,
-                    src2_value=src2_value,
-                    src3_ready=src3_ready,
-                    src3_tag=src3_tag,
-                    src3_value=src3_value,
-                    cdb_valid=live_cdb is not None,
-                    cdb_tag=live_cdb[0] if live_cdb else 0,
-                    cdb_value=live_cdb[1] if live_cdb else 0,
-                )
-                rs_live_tags[rs_type].add(tag)
-                await dut_if.step()
-                dut_if.clear_alloc_request()
-                dut_if.clear_rat_rename()
-                dut_if.clear_rs_dispatch()
-                num_dispatches += 1
-            else:
-                await dut_if.step()
-
-        # CDB broadcast to a valid ROB entry (~30%)
-        elif r < 0.65 and pending_tags:
-            cdb_tag = random.choice(list(pending_tags))
-            cdb_value = random.getrandbits(64)
-            dut_if.drive_cdb(tag=cdb_tag, value=cdb_value)
-            # Defer model CDB update by 1 cycle to match registered CDB pipeline
-            deferred_cdb = (cdb_tag, cdb_value)
-            pending_tags.discard(cdb_tag)
-            await dut_if.step()
-            dut_if.clear_cdb()
-
-        # Flush all (~5%)
-        elif r < 0.70:
-            deferred_cdb = None  # Flush cancels any pending CDB
-            dut_if.drive_flush_all()
-            model.flush_all()
-            pending_tags.clear()
-            for tags in rs_live_tags.values():
-                tags.clear()
-            await dut_if.step()
-            dut_if.clear_flush_all()
-
-        else:
-            await dut_if.step()
-
-    # Final: flush and verify all RS are clean
-    dut_if.drive_flush_all()
-    model.flush_all()
-    await dut_if.step()
-    dut_if.clear_flush_all()
-
-    assert dut_if.rob_empty
-    for rs_type in ALL_RS_TYPES:
-        assert dut_if.rs_empty_for(rs_type), (
-            f"{RS_NAMES[rs_type]}: not empty after final flush"
-        )
-
-    cocotb.log.info(
-        f"=== Test Passed ({num_dispatches} dispatches across 2 RS, seed={seed}) ==="
-    )
+    """Check MEM and FP issue, dual retirement, flushes and a bounded drain."""
+    await _random_dispatch_execute_commit(dut, (RS_MEM, RS_FP), 300)
 
 
 @cocotb.test()
@@ -3964,20 +3927,230 @@ async def test_integrated_fu_partial_flush_inflight(dut: Any) -> None:
 # =============================================================================
 
 
+async def snapshot_sq_wait_counters(dut_if: TomasuloInterface) -> dict[int, int]:
+    """Capture the wrapper counters and return them by profiling index."""
+    dut = dut_if.dut
+    dut.i_perf_snapshot_capture.value = 1
+    await dut_if.step()
+    dut.i_perf_snapshot_capture.value = 0
+    await dut_if.step()
+
+    counters = {}
+    for index in (63, 85, 86, 90, 92, 93):
+        dut.i_perf_counter_select.value = index - 42
+        await Timer(1, unit="ps")
+        counters[index] = int(dut.o_perf_counter_data.value)
+    return counters
+
+
+async def dispatch_sq_wait_load(dut_if: TomasuloInterface, addr: int, rd: int) -> int:
+    """Allocate and dispatch a load that the ROB classifies as MEM_RS."""
+    tag = await dut_if.dispatch(
+        AllocationRequest(
+            pc=0x3000 + 4 * rd, rs_type=RS_MEM, dest_reg=rd, dest_valid=True
+        )
+    )
+    dut_if.drive_rs_dispatch(
+        rs_type=RS_MEM,
+        rob_tag=tag,
+        op=OP_LW,
+        src1_ready=True,
+        src1_value=addr,
+        src2_ready=True,
+        src3_ready=True,
+        use_imm=True,
+        mem_size=2,
+        mem_signed=False,
+    )
+    await dut_if.step()
+    dut_if.clear_rs_dispatch()
+    return tag
+
+
+@cocotb.test()
+@cocotb.parametrize(trial=["known", "back_to_back", "empty", "resumed"])
+async def test_sq_wait_perf_known(dut: Any, trial: str) -> None:
+    """Known older addresses yield zero disambiguation waits."""
+    dut_if, _ = await setup_test(dut)
+    dut_if.set_fu_ready(RS_MEM, True)
+    store_addr = 0x2000
+    if trial != "empty":
+        store_tag = await dut_if.dispatch(make_store_req())
+        await issue_sw_via_mem_rs(dut_if, store_tag, store_addr, store_data=1)
+        commit = await wait_for_commit(dut_if)
+        assert commit["tag"] == store_tag
+        for _ in range(12):
+            write = dut_if.read_sq_mem_write()
+            if write["en"]:
+                assert write["addr"] == store_addr
+                break
+            await dut_if.step()
+        else:
+            raise TimeoutError("committed store did not launch")
+        # Withhold write completion so the retired non-aliasing store remains
+        # in the SQ while the load is at the ROB head.
+        await dut_if.step()
+        assert dut_if.sq_count == 1 and not dut_if.sq_committed_empty
+        assert int(dut.u_sq.sq_addr_valid.value) != 0
+
+    assert not dut.sq_check_capture_valid.value
+    before = await snapshot_sq_wait_counters(dut_if)
+    assert not dut.sq_all_older_addrs_known.value, "SQ check port must start idle"
+
+    # Queue the loads before enabling MEM_RS issue.
+    dut_if.set_fu_ready(RS_MEM, False)
+    addrs = [0x3000, 0x3100] if trial == "back_to_back" else [0x3000]
+    tags = [
+        await dispatch_sq_wait_load(dut_if, addr, rd)
+        for rd, addr in enumerate(addrs, 5)
+    ]
+    dut_if.set_fu_ready(RS_MEM, True)
+
+    phase1 = []
+    requests = []
+    for _ in range(30):
+        await Timer(1, unit="ps")
+        if dut.sq_check_valid.value and not dut.u_lq.sq_check_phase2.value:
+            probe_tag = int(dut.u_lq.sq_check_rob_tag_q.value)
+            phase1.append((probe_tag, bool(dut.sq_all_older_addrs_known.value)))
+            if probe_tag == tags[0]:
+                assert int(dut.o_head_tag.value) == probe_tag
+            if trial == "resumed":
+                # Stop the probe after phase 2 arms but before the load
+                # launches. An idle capture edge clears the SQ result.
+                await dut_if.step()
+                assert dut.u_lq.sq_check_phase2.value
+                assert dut.sq_all_older_addrs_known.value
+                dut.i_slow_write_inflight.value = 1
+                await Timer(1, unit="ps")
+                assert not dut.sq_check_capture_valid.value
+                await dut_if.step()
+                assert dut.u_lq.sq_check_phase2.value
+                assert not dut.sq_all_older_addrs_known.value
+                dut.i_slow_write_inflight.value = 0
+                await Timer(1, unit="ps")
+                assert dut.sq_check_valid.value
+
+        request = dut_if.read_lq_mem_request()
+        await dut_if.step()
+        dut_if.clear_lq_mem_response()
+        if request["en"]:
+            requests.append(request["addr"])
+            dut_if.drive_lq_mem_response(0x1234)
+        if dut_if.rob_empty:
+            break
+    assert dut_if.rob_empty and requests == addrs
+    assert dut_if.sq_count == int(trial != "empty")
+    expected_phase1 = [] if trial == "empty" else [(tags[0], False)]
+    if trial == "back_to_back":
+        expected_phase1.append((tags[1], True))
+    assert phase1 == expected_phase1, f"phase-1 probes (tag, previous result): {phase1}"
+
+    after = await snapshot_sq_wait_counters(dut_if)
+    delta = {index: after[index] - before[index] for index in before}
+    cocotb.log.info("%s counter deltas %s", trial, delta)
+    assert delta[86] == delta[90] + delta[92] + delta[93], delta
+    sq_wait_cycles = {"empty": 0, "resumed": 2}.get(trial, 1)
+    assert (delta[63], delta[85], delta[92]) == (0, 0, sq_wait_cycles), delta
+
+
+@cocotb.test()
+async def test_sq_wait_perf_delayed(dut: Any) -> None:
+    """Charge one cycle per unknown result captured for the waiting load."""
+    dut_if, _ = await setup_test(dut)
+    dut_if.set_fu_ready(RS_MEM, True)
+    dut_if.set_commit_hold(True)
+    producer = await dut_if.dispatch(make_int_req(rd=1))
+    store_tag = await dut_if.dispatch(make_store_req(pc=0x1004))
+    dut_if.drive_rs_dispatch(
+        rs_type=RS_MEM,
+        rob_tag=store_tag,
+        op=OP_SW,
+        src1_ready=False,
+        src1_tag=producer,
+        src2_ready=True,
+        src2_value=1,
+        src3_ready=True,
+        use_imm=True,
+        mem_size=2,
+        mem_signed=False,
+    )
+    await dut_if.step()
+    dut_if.clear_rs_dispatch()
+    before = await snapshot_sq_wait_counters(dut_if)
+    assert dut_if.sq_count == 1 and not int(dut.u_sq.sq_addr_valid.value)
+
+    load_addr = 0x3000
+    load_tag = await dispatch_sq_wait_load(dut_if, load_addr, rd=5)
+    for _ in range(12):
+        if dut.sq_check_valid.value:
+            break
+        await dut_if.step()
+    else:
+        raise TimeoutError("load did not start its SQ check")
+    assert int(dut.u_lq.sq_check_rob_tag_q.value) == load_tag
+    assert not dut.u_lq.sq_check_phase2.value
+    await dut_if.step()
+
+    # The first probe sampled an unresolved store. Subsequent probes sample the
+    # SQ entry's address-valid bit, which becomes visible to the LQ one edge later.
+    addr_known_at_capture = False
+    unknown_cycles = 0
+    for cycle in range(24):
+        request = dut_if.read_lq_mem_request()
+        if request["en"]:
+            assert addr_known_at_capture and request["addr"] == load_addr
+            break
+        assert not addr_known_at_capture and dut.sq_check_valid.value
+        assert dut.u_lq.sq_check_phase2.value
+        unknown_cycles += 1
+        if cycle == 4:
+            dut_if.drive_cdb_broadcast(tag=producer, value=0x2000)
+        addr_known_at_capture = bool(int(dut.u_sq.sq_addr_valid.value))
+        await dut_if.step()
+        dut_if.clear_cdb_broadcast()
+    else:
+        raise TimeoutError("load did not launch after the store address resolved")
+    assert unknown_cycles >= 5
+    await dut_if.step()
+    dut_if.drive_lq_mem_response(0x1234)
+    cdb = await wait_for_cdb(dut_if)
+    dut_if.clear_lq_mem_response()
+    assert cdb.tag == load_tag and cdb.value == 0x1234
+
+    after = await snapshot_sq_wait_counters(dut_if)
+    delta = {index: after[index] - before[index] for index in before}
+    cocotb.log.info(
+        "delayed counter deltas %s, %d unknown cycles", delta, unknown_cycles
+    )
+    assert (delta[63], delta[85], delta[92]) == (unknown_cycles, 0, 0), (
+        f"counter deltas {delta}, expected {unknown_cycles} unknown cycles"
+    )
+
+
 @cocotb.test()
 async def test_lq_end_to_end_lw(dut: Any) -> None:
-    """Full LW flow: ROB alloc -> MEM_RS dispatch -> RS issue -> LQ addr -> mem -> CDB -> commit."""
-    cocotb.log.info("=== Test: LQ End-to-End LW ===")
+    """LW sign-extends a word with bit 31 set on the CDB and at commit."""
+    await _check_lq_word_extension(dut, signed=True)
+
+
+@cocotb.test()
+async def test_lq_end_to_end_lwu(dut: Any) -> None:
+    """LWU zero-extends a word with bit 31 set on the CDB and at commit."""
+    await _check_lq_word_extension(dut, signed=False)
+
+
+async def _check_lq_word_extension(dut: Any, *, signed: bool) -> None:
     dut_if, model = await setup_test(dut)
 
     dut_if.set_fu_ready(RS_MEM, True)
 
-    # Dispatch LW to ROB (rd=5, dest_valid=True)
+    # Dispatch the load to the ROB (rd=5, dest_valid=True)
     req = make_int_req(pc=0x2000, rd=5)
     tag = await dut_if.dispatch(req)
     model.dispatch(req)
 
-    # Dispatch to MEM_RS as LW with src1 ready (base address) and immediate
+    # Dispatch to MEM_RS with src1 ready (base address) and immediate
     base_addr = 0x1000
     imm = 0x10
     dut_if.drive_rs_dispatch(
@@ -3991,7 +4164,7 @@ async def test_lq_end_to_end_lw(dut: Any) -> None:
         imm=imm,
         use_imm=True,
         mem_size=2,  # MEM_SIZE_WORD
-        mem_signed=False,
+        mem_signed=signed,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -4004,7 +4177,7 @@ async def test_lq_end_to_end_lw(dut: Any) -> None:
         imm=imm,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=signed,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -4036,21 +4209,67 @@ async def test_lq_end_to_end_lw(dut: Any) -> None:
     assert mem_req["en"], "LQ should issue memory read"
     assert mem_req["addr"] == expected_addr
 
-    # Start polling with the response: stepping first could miss the load's
-    # one-cycle combinational CDB broadcast.
+    # Accept the request, then pulse the response while polling for CDB.
     mem_data = 0xDEAD_BEEF
+    await dut_if.step()
     dut_if.drive_lq_mem_response(mem_data)
     cdb = await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
+    expected_value = sext_word_to_xlen(mem_data) if signed else mem_data
     assert cdb.tag == tag, f"CDB tag={cdb.tag} expected={tag}"
-    assert cdb.value == mem_data, f"CDB value={cdb.value:#x} expected={mem_data:#x}"
+    assert cdb.value == expected_value, (
+        f"CDB value={cdb.value:#x} expected={expected_value:#x}"
+    )
 
     commit = await wait_for_commit(dut_if)
     assert commit["tag"] == tag
-    assert commit["value"] == mem_data
+    assert commit["value"] == expected_value
     assert dut_if.rob_empty
 
     cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
+async def test_held_load_and_immediate_refill(dut: Any) -> None:
+    """Repeat the stalled tag, then announce the next load on release."""
+    iface, _ = await setup_test(dut)
+    iface.set_fu_ready(RS_MEM)
+    for tag in range(2):
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=tag,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=0x8000_1000 + 64 * tag,
+            src2_ready=True,
+            src3_ready=True,
+            use_imm=True,
+            mem_size=2,
+            mem_signed=True,
+        )
+        req = AllocationRequest(
+            pc=4 * tag, rs_type=RS_MEM, dest_valid=True, dest_reg=tag + 1
+        )
+        assert await iface.dispatch(req) == tag
+    iface.clear_rs_dispatch()
+    iface.set_fu_ready(RS_MEM, False)
+    lq = dut.u_lq
+    for _ in range(4):
+        await Timer(1, unit="ps")
+        assert not iface.rs_issue_valid_for(RS_MEM)
+        assert lq.i_pre_issue_needs_lq.value and int(lq.i_pre_issue_rob_tag.value) == 0
+        assert int(lq.addr_update_pre_match_q.value) == 1
+        await iface.step()
+    iface.set_fu_ready(RS_MEM)
+    await Timer(1, unit="ps")
+    assert iface.rs_issue_valid_for(RS_MEM)
+    assert int(lq.addr_update_pre_match_q.value) == 1 and lq.sq_check_capture.value
+    assert int(lq.issue_mem_rob_tag.value) == 0
+    assert lq.i_pre_issue_needs_lq.value and int(lq.i_pre_issue_rob_tag.value) == 1
+    await iface.step()
+    assert iface.rs_issue_valid_for(RS_MEM)
+    assert iface.read_rs_issue_for(RS_MEM)["rob_tag"] == 1
+    assert int(lq.addr_update_pre_match_q.value) == 2
 
 
 @cocotb.test()
@@ -4152,7 +4371,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         imm=imm,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -4165,7 +4384,7 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
         imm=imm,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -4187,11 +4406,14 @@ async def test_lq_load_after_store_drain_through_wrapper(dut: Any) -> None:
     assert mem_req["en"], "LQ should issue after the store drains"
     assert mem_req["addr"] == expected_addr
 
+    await dut_if.step()
     dut_if.drive_lq_mem_response(store_data)
     cdb = await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
     assert cdb.tag == tag_lw, f"CDB tag={cdb.tag} expected={tag_lw}"
-    assert cdb.value == store_data, f"CDB value={cdb.value:#x} expected={store_data:#x}"
+    assert cdb.value == sext_word_to_xlen(store_data), (
+        f"CDB value={cdb.value:#x} expected={store_data:#x}"
+    )
 
     for _ in range(20):
         if dut_if.rob_empty:
@@ -4370,7 +4592,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -4557,7 +4779,7 @@ async def test_sq_commit_scan_flush_race_capture_then_kill(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -4638,7 +4860,7 @@ async def test_lq_flush_all_clears_lq(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -4651,7 +4873,7 @@ async def test_lq_flush_all_clears_lq(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -4698,7 +4920,7 @@ async def test_lq_cdb_arbitration(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -4711,7 +4933,7 @@ async def test_lq_cdb_arbitration(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -5249,18 +5471,118 @@ async def test_fp_explicit_rm_unchanged(dut: Any) -> None:
 # =============================================================================
 
 
+def _apply_byte_en(beat: int, data: int, byte_en: int) -> int:
+    """Apply the enabled bytes of a bus write to one aligned memory beat."""
+    mask = sum(0xFF << (8 * i) for i in range(8) if byte_en & (1 << i))
+    return (beat & ~mask) | (data & mask)
+
+
+_LR_BEAT = 0x7654_3210_DEAD_BEEF
+
+
+async def _watch_sq(dut_if: TomasuloInterface, writes: list[dict]) -> None:
+    """Sample every SQ transfer, including any before commit or after failed SC."""
+    while True:
+        await RisingEdge(dut_if.clock)
+        write = dut_if.read_sq_mem_write()
+        if write["en"]:
+            writes.append(write)
+
+
+async def _complete_sq_write(dut_if: TomasuloInterface, writes: list[dict]) -> None:
+    """Acknowledge only an observed transfer, then require a bounded drain."""
+    for _ in range(10):
+        if writes:
+            break
+        await dut_if.step()
+    assert len(writes) == 1, f"expected one SQ transfer, got {writes}"
+    dut_if.drive_sq_mem_write_done()
+    await dut_if.step()
+    dut_if.clear_sq_mem_write_done()
+    for _ in range(10):
+        await dut_if.step()
+        if dut_if.sq_empty and dut_if.sq_committed_empty:
+            return
+    raise AssertionError("SQ did not drain after write completion")
+
+
+def _check_word_store(writes: list[dict], addr: int, data: int) -> None:
+    """Exactly one low-word store must update memory and preserve the neighbor."""
+    assert len(writes) == 1, f"expected one SQ transfer, got {writes}"
+    write = writes[0]
+    assert write["addr"] == addr and write["byte_en"] == 0x0F, write
+    memory = _apply_byte_en(_LR_BEAT, write["data"], write["byte_en"])
+    assert memory == (_LR_BEAT & ~MASK32) | data, f"wrong final memory: {memory:#x}"
+
+
+async def _check_sc_arm_at_reset(dut: Any) -> None:
+    """Clock inconsistent SC completion state before the first reset edge."""
+    TomasuloInterface(dut)._init_inputs()
+    # Drive these before the first RTL evaluation when startup is randomized.
+    dut.i_clk.value = Immediate(0)
+    dut.i_rst_n.value = Immediate(1)
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0
+
+    # Make the completion-valid copies disagree at the first clock edge.
+    dut.sc_valid_issue_q.value = 1 - int(dut.sc_valid_adapter_q.value)
+    await Timer(1, unit="ns")
+    assert int(dut.sc_valid_issue_q.value) != int(dut.sc_valid_adapter_q.value)
+    dut.i_clk.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0
+
+    dut.i_clk.value = 0
+    dut.i_rst_n.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0, "reset must be sampled"
+    dut.i_clk.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 1, "first reset edge must arm the checker"
+    dut.i_clk.value = 0
+    await Timer(1, unit="ns")
+    cocotb.log.info(
+        "SC checker stayed disarmed through pre-reset traffic and armed on reset"
+    )
+
+
+async def _corrupt_sc_result(dut_if: TomasuloInterface) -> None:
+    """Change the value in a live SC completion before its broadcast edge."""
+    dut = dut_if.dut
+    for _ in range(30):
+        if int(dut.sc_valid_adapter_q.value):
+            break
+        await dut_if.step()
+    else:
+        raise AssertionError("SC completion did not reach the MEM adapter")
+
+    value_bit = pack_fu_complete(FuComplete(value=1))
+    bad_packet = int(dut.sc_fu_complete_reg.value) ^ value_bit
+    dut.sc_fu_complete_reg.value = bad_packet
+    await Timer(1, unit="ns")
+    assert int(dut.sc_fu_complete_reg.value) == bad_packet
+    cocotb.log.info("Corrupted the live SC completion value")
+    await dut_if.step()
+    raise AssertionError("Corrupted SC escaped the payload checker")
+
+
 @cocotb.test()
 async def test_lr_sc_success_flow(dut: Any) -> None:
-    """LR sets the reservation and a matching SC succeeds with value 0.
+    """LR.W sign-extends and a matching SC.W returns 0 and stores one word.
 
     After MEM_RS issues SC, the wrapper holds it until it reaches the ROB
     head and the SQ has no committed stores. Its result then goes to CDB.
+    The SC checker probe also covers arming and can corrupt the live result.
     """
     cocotb.log.info("=== Test: LR/SC Success Flow ===")
+    if os.environ.get("FROST_SC_CHECKER_STARTUP") == "1":
+        await _check_sc_arm_at_reset(dut)
     dut_if, model = await setup_test(dut)
 
     dut_if.set_fu_ready(RS_MEM, True)
     addr = 0x1000
+    writes: list[dict] = []
+    cocotb.start_soon(_watch_sq(dut_if, writes))
 
     # --- Phase 1: Dispatch and complete LR.W ---
     req_lr = AllocationRequest(
@@ -5283,7 +5605,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -5296,7 +5618,7 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -5323,17 +5645,17 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
     assert mem_req["addr"] == addr
 
     # The LR response sets the reservation and produces a CDB result.
-    lr_data = 0xDEAD_BEEF
-    dut_if.drive_lq_mem_response(lr_data)
+    await dut_if.step()
+    dut_if.drive_lq_mem_response(_LR_BEAT, dword=True)
     cdb = await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
     assert cdb.tag == tag_lr
-    assert cdb.value == lr_data
+    assert cdb.value == 0xFFFF_FFFF_DEAD_BEEF
 
     # LR commits (CDB wrote done; capture before dispatching SC)
     commit_lr = await wait_for_commit(dut_if)
     assert commit_lr["tag"] == tag_lr
-    assert commit_lr["value"] == lr_data
+    assert commit_lr["value"] == 0xFFFF_FFFF_DEAD_BEEF
 
     # --- Phase 2: Dispatch SC.W (after LR committed, reservation is set) ---
     store_data = 0xAABBCCDD
@@ -5385,6 +5707,10 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
 
     dut_if.set_fu_ready(RS_MEM, True)
 
+    issue = await wait_for_rs_issue(dut_if, RS_MEM, max_cycles=5)
+    assert issue["rob_tag"] == tag_sc
+    if "frost_corrupt_sc_result" in cocotb.plusargs:
+        await _corrupt_sc_result(dut_if)
     cdb = await wait_for_cdb(dut_if)
     assert cdb.tag == tag_sc
     assert cdb.value == 0, f"SC should succeed (value=0), got {cdb.value}"
@@ -5394,26 +5720,8 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
     assert commit_sc["value"] == 0
 
     dut_if.set_fu_ready(RS_MEM, False)
-    sq_write_captured = False
-    for _ in range(10):
-        sq_write = dut_if.read_sq_mem_write()
-        if sq_write["en"]:
-            sq_write_captured = True
-            break
-        if int(dut.u_sq.write_inflight_cnt.value) != 0:
-            sq_write_captured = True
-            break
-        await dut_if.step()
-    assert sq_write_captured, "SQ should write SC data"
-
-    # Drive done only once the write is in flight (write_inflight_cnt != 0)
-    if not (int(dut.u_sq.write_inflight_cnt.value) != 0):
-        await dut_if.step()
-    dut_if.drive_sq_mem_write_done()
-    await dut_if.step()
-    dut_if.clear_sq_mem_write_done()
-    await dut_if.step()
-
+    await _complete_sq_write(dut_if, writes)
+    _check_word_store(writes, addr, store_data)
     assert dut_if.rob_empty, "ROB should be empty after LR/SC"
 
     cocotb.log.info("=== Test Passed ===")
@@ -5421,12 +5729,14 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
 
 @cocotb.test()
 async def test_lr_sc_failure_flow(dut: Any) -> None:
-    """A store to the LR address invalidates the reservation, so SC returns 1."""
+    """Check signed LR.W, then an intervening SW and a failed SC.W with no write."""
     cocotb.log.info("=== Test: LR/SC Failure Flow ===")
     dut_if, model = await setup_test(dut)
 
     dut_if.set_fu_ready(RS_MEM, True)
     addr = 0x1000
+    writes: list[dict] = []
+    cocotb.start_soon(_watch_sq(dut_if, writes))
 
     # --- Phase 1: Dispatch and complete LR.W (sets reservation) ---
     req_lr = AllocationRequest(
@@ -5449,7 +5759,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -5462,7 +5772,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -5473,6 +5783,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
             break
         await dut_if.step()
     assert issue["valid"], "MEM_RS should issue LR"
+    assert issue["rob_tag"] == tag_lr
 
     # Step to register addr update, then immediately serve memory request
     await dut_if.step()
@@ -5483,15 +5794,18 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
             break
         await dut_if.step()
     assert mem_req["en"], "LQ should issue LR memory read"
+    assert mem_req["addr"] == addr
 
-    lr_data = 0xDEAD_BEEF
-    dut_if.drive_lq_mem_response(lr_data)
+    await dut_if.step()
+    dut_if.drive_lq_mem_response(_LR_BEAT, dword=True)
     cdb = await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
     assert cdb.tag == tag_lr
+    assert cdb.value == 0xFFFF_FFFF_DEAD_BEEF
 
     commit_lr = await wait_for_commit(dut_if)
     assert commit_lr["tag"] == tag_lr
+    assert commit_lr["value"] == 0xFFFF_FFFF_DEAD_BEEF
 
     # --- Phase 2: Dispatch SW to same address, commit, drain SQ ---
     req_sw = make_store_req(pc=0x9004)
@@ -5529,12 +5843,8 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
     await dut_if.step()
     dut_if.clear_rs_dispatch()
 
-    # Wait for SW issue (SQ gets address)
-    for _ in range(5):
-        issue = dut_if.read_rs_issue_for(RS_MEM)
-        if issue["valid"]:
-            break
-        await dut_if.step()
+    issue = await wait_for_rs_issue(dut_if, RS_MEM, max_cycles=5)
+    assert issue["rob_tag"] == tag_sw
 
     # Also inject the store completion through external CDB.
     dut_if.drive_fu_complete(FU_FP_ADD, tag=tag_sw, value=0)
@@ -5545,19 +5855,8 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
     assert commit_sw["tag"] == tag_sw
 
     # The SW write invalidates the reservation at the same address.
-    for _ in range(10):
-        sq_write = dut_if.read_sq_mem_write()
-        if sq_write["en"]:
-            break
-        await dut_if.step()
-    assert sq_write["en"], "SQ should write SW data"
-
-    # Step to let the in-flight counter register the write, then drive done.
-    await dut_if.step()
-    dut_if.drive_sq_mem_write_done()
-    await dut_if.step()
-    dut_if.clear_sq_mem_write_done()
-    await dut_if.step()
+    await _complete_sq_write(dut_if, writes)
+    _check_word_store(writes, addr, 0x1111_2222)
 
     # --- Phase 3: SC.W fails with an invalid reservation ---
     # SC is CDB-driven: pends until ROB head + SQ committed-empty.
@@ -5602,6 +5901,7 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
             break
         await dut_if.step()
     assert issue["valid"], "MEM_RS should issue SC"
+    assert issue["rob_tag"] == tag_sc
 
     # SC fires on CDB with value=1 (failure: reservation was invalidated)
     cdb = await wait_for_cdb(dut_if)
@@ -5617,9 +5917,8 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
     dut_if.set_fu_ready(RS_MEM, False)
     for _ in range(10):
         await dut_if.step()
-        if dut_if.rob_empty:
-            break
-    assert dut_if.rob_empty
+    assert dut_if.rob_empty and dut_if.sq_empty and dut_if.sq_committed_empty
+    _check_word_store(writes, addr, 0x1111_2222)
 
     cocotb.log.info("=== Test Passed ===")
 
@@ -5627,107 +5926,14 @@ async def test_lr_sc_failure_flow(dut: Any) -> None:
 @cocotb.test()
 async def test_amo_swap_integration(dut: Any) -> None:
     """AMOSWAP.W writes rs2 and returns the sign-extended old word."""
-    cocotb.log.info("=== Test: AMOSWAP Integration ===")
-    dut_if, model = await setup_test(dut)
-
-    dut_if.set_fu_ready(RS_MEM, True)
-    addr = 0x2000
-    rs2_val = 0xCAFE_1234
-    old_val = 0xDEAD_BEEF
-    expected_old_value = sext_word_to_xlen(old_val)
-
-    # --- Dispatch AMOSWAP.W ---
-    req = AllocationRequest(
-        pc=0xA000,
-        dest_reg=8,
-        dest_valid=True,
-        is_amo=True,
+    await _run_amo_test(
+        dut,
+        OP_AMOSWAP_W,
+        "AMOSWAP",
+        old_val=0xDEAD_BEEF,
+        rs2_val=0xCAFE_1234,
+        expected_write=0xCAFE_1234,
     )
-    tag = await dut_if.dispatch(req)
-    model.dispatch(req)
-
-    dut_if.drive_rs_dispatch(
-        rs_type=RS_MEM,
-        rob_tag=tag,
-        op=OP_AMOSWAP_W,
-        src1_ready=True,
-        src1_value=addr,
-        src2_ready=True,
-        src2_value=rs2_val,
-        src3_ready=True,
-        imm=0,
-        use_imm=True,
-        mem_size=2,
-        mem_signed=False,
-    )
-    model.rs_dispatch(
-        rs_type=RS_MEM,
-        rob_tag=tag,
-        op=OP_AMOSWAP_W,
-        src1_ready=True,
-        src1_value=addr,
-        src2_ready=True,
-        src2_value=rs2_val,
-        src3_ready=True,
-        imm=0,
-        use_imm=True,
-        mem_size=2,
-        mem_signed=False,
-    )
-    await dut_if.step()
-    dut_if.clear_rs_dispatch()
-
-    for _ in range(5):
-        issue = dut_if.read_rs_issue_for(RS_MEM)
-        if issue["valid"]:
-            break
-        await dut_if.step()
-    assert issue["valid"], "MEM_RS should issue AMOSWAP"
-
-    # Step to register addr update, then immediately serve memory request
-    await dut_if.step()
-    dut_if.set_fu_ready(RS_MEM, False)
-
-    # The AMO is at the ROB head and committed stores have drained.
-    for _ in range(5):
-        mem_req = dut_if.read_lq_mem_request()
-        if mem_req["en"]:
-            break
-        await dut_if.step()
-    assert mem_req["en"], "LQ should issue AMO memory read"
-    assert mem_req["addr"] == addr
-
-    # Keep the memory response driven across two cycles so mem_outstanding
-    # is set (cycle 1) before the response is captured (cycle 2).
-    dut_if.drive_lq_mem_response(old_val)
-    await dut_if.step()  # Cycle 1: mem_outstanding set via NB
-    await dut_if.step()  # Cycle 2 captures the response and enters AMO_COMPUTE.
-    dut_if.clear_lq_mem_response()
-    assert not dut_if.read_amo_mem_write()["en"], "AMOSWAP skipped COMPUTE"
-    await dut_if.step()  # The registered AMO result starts AMO_WRITE_ACTIVE.
-
-    amo_write = dut_if.read_amo_mem_write()
-    assert amo_write["en"], "AMO should request memory write"
-    assert amo_write["addr"] == addr
-    assert amo_write["data"] == wbeat(rs2_val), (
-        f"AMOSWAP should write rs2 beat {wbeat(rs2_val):#x}, got {amo_write['data']:#x}"
-    )
-
-    # Completing the AMO write sends the old value to CDB.
-    dut_if.drive_amo_mem_write_done()
-    cdb = await wait_for_cdb(dut_if)
-    dut_if.clear_amo_mem_write_done()
-    assert cdb.tag == tag
-    assert cdb.value == expected_old_value, (
-        f"CDB should carry old value {expected_old_value:#x}, got {cdb.value:#x}"
-    )
-
-    commit = await wait_for_commit(dut_if)
-    assert commit["tag"] == tag
-    assert commit["value"] == expected_old_value
-    assert dut_if.rob_empty
-
-    cocotb.log.info("=== Test Passed ===")
 
 
 @cocotb.test()
@@ -5760,7 +5966,7 @@ async def test_mmio_load_integration(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -5773,7 +5979,7 @@ async def test_mmio_load_integration(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -5831,11 +6037,11 @@ async def test_mmio_load_integration(dut: Any) -> None:
     cdb = await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
     assert cdb.tag == tag_mmio
-    assert cdb.value == mmio_data
+    assert cdb.value == sext_word_to_xlen(mmio_data)
 
     commit_mmio = await wait_for_commit(dut_if)
     assert commit_mmio["tag"] == tag_mmio
-    assert commit_mmio["value"] == mmio_data
+    assert commit_mmio["value"] == sext_word_to_xlen(mmio_data)
     assert dut_if.rob_empty
 
     cocotb.log.info("=== Test Passed ===")
@@ -5876,7 +6082,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -5889,7 +6095,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     dut_if.set_fu_ready(RS_MEM, True)
     await dut_if.step()
@@ -5913,6 +6119,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         await dut_if.step()
     assert mem_req["en"], "LQ should issue LR memory read"
 
+    await dut_if.step()
     dut_if.drive_lq_mem_response(0xDEAD_BEEF)
     cdb = await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
@@ -5945,7 +6152,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -5958,7 +6165,7 @@ async def test_sc_pending_does_not_block_older_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -6055,7 +6262,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -6068,7 +6275,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     dut_if.set_fu_ready(RS_MEM, True)
     await dut_if.step()
@@ -6091,6 +6298,7 @@ async def test_partial_flush_preserves_older_sc_pending(dut: Any) -> None:
         await dut_if.step()
     assert mem_req["en"]
 
+    await dut_if.step()
     dut_if.drive_lq_mem_response(0xBEEF)
     await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
@@ -6194,7 +6402,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -6207,7 +6415,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     dut_if.set_fu_ready(RS_MEM, True)
     await dut_if.step()
@@ -6230,6 +6438,7 @@ async def test_partial_flush_clears_younger_sc_pending(dut: Any) -> None:
         await dut_if.step()
     assert mem_req["en"]
 
+    await dut_if.step()
     dut_if.drive_lq_mem_response(0xBEEF)
     await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
@@ -6513,17 +6722,57 @@ async def _run_amo_test(
     rs2_val: int,
     expected_write: int,
 ) -> None:
-    """Run one AMO.W opcode through dispatch, memory read, write, and commit.
+    """Exercise both W lanes, the untouched neighbor, and independent ack delays."""
+    b, _ = await setup_test(dut)
+    for offset in (0, 4):
+        await b.reset_dut()
+        await _amo_beat(
+            b, op, op_name, old_val, rs2_val, expected_write, 0x2000 + offset, 2, offset
+        )
 
-    Serves the memory read with old_val, then checks that the memory write
-    carries expected_write and the CDB carries old_val sign-extended to the
-    architectural XLEN.
-    """
-    dut_if, model = await setup_test(dut)
 
+@cocotb.test()
+async def test_amo_dword_and_cached_lanes(dut: Any) -> None:
+    """Check the cached tier, both negative W lanes and a full-width swap."""
+    b, _ = await setup_test(dut)
+    for offset, size in ((4, 2), (0, 2), (0, 3)):
+        await b.reset_dut()
+        new = 0xDEADBEA7 if size == 2 else 0xABCD0123456789EF
+        old = 0x80000001 if size == 2 else 0x8112233445566778
+        await _amo_beat(
+            b,
+            OP_AMOSWAP_W,
+            "AMOSWAP",
+            old,
+            new,
+            new,
+            0x80002000 + offset,
+            size,
+            2 + size,
+        )
+
+
+async def _amo_beat(
+    dut_if: TomasuloInterface,
+    op: int,
+    op_name: str,
+    old_val: int,
+    rs2_val: int,
+    expected_write: int,
+    addr: int,
+    size: int,
+    delay: int,
+) -> None:
+    """Act as a byte-addressed memory and check both post-update LW reads."""
+    model = TomasuloModel()
     dut_if.set_fu_ready(RS_MEM, True)
-    addr = 0x2000
-    expected_old_value = sext_word_to_xlen(old_val)
+    expected_old_value = old_val if size == 3 else sext_word_to_xlen(old_val)
+    lane = addr & 7
+    width = 1 << size
+    memory = bytearray.fromhex("f1e2d3c48596a7b8")
+    memory[lane : lane + width] = old_val.to_bytes(width, "little")
+    expected = memory.copy()
+    expected[lane : lane + width] = expected_write.to_bytes(width, "little")
 
     req = AllocationRequest(
         pc=0xA100,
@@ -6532,7 +6781,7 @@ async def _run_amo_test(
         is_amo=True,
     )
     tag = await dut_if.dispatch(req)
-    model.dispatch(req)
+    assert tag == model.dispatch(req) == 0
 
     dut_if.drive_rs_dispatch(
         rs_type=RS_MEM,
@@ -6545,7 +6794,7 @@ async def _run_amo_test(
         src3_ready=True,
         imm=0,
         use_imm=True,
-        mem_size=2,
+        mem_size=size,
         mem_signed=False,
     )
     model.rs_dispatch(
@@ -6559,7 +6808,7 @@ async def _run_amo_test(
         src3_ready=True,
         imm=0,
         use_imm=True,
-        mem_size=2,
+        mem_size=size,
         mem_signed=False,
     )
     await dut_if.step()
@@ -6571,6 +6820,7 @@ async def _run_amo_test(
             break
         await dut_if.step()
     assert issue["valid"], f"MEM_RS should issue {op_name}"
+    assert issue["rob_tag"] == tag
 
     await dut_if.step()
     dut_if.set_fu_ready(RS_MEM, False)
@@ -6584,34 +6834,113 @@ async def _run_amo_test(
     assert mem_req["en"], f"LQ should issue {op_name} memory read"
     assert mem_req["addr"] == addr
 
-    dut_if.drive_lq_mem_response(old_val)
-    await dut_if.step()  # mem_outstanding set
+    assert (mem_req["size"], mem_req["no_merge"], mem_req["kind"], mem_req["tag"]) == (
+        size,
+        True,
+        2,
+        tag,
+    )
+    await dut_if.step()  # accept the request
+    dut_if.drive_lq_mem_response(int.from_bytes(memory, "little"), dword=True)
     await dut_if.step()  # response captures operands; MIN/MAX write immediately
     dut_if.clear_lq_mem_response()
     if op not in (OP_AMOMIN_W, OP_AMOMAX_W, OP_AMOMINU_W, OP_AMOMAXU_W):
         assert not dut_if.read_amo_mem_write()["en"], f"{op_name} skipped COMPUTE"
         await dut_if.step()  # The registered AMO result starts AMO_WRITE_ACTIVE.
 
-    amo_write = dut_if.read_amo_mem_write()
-    assert amo_write["en"], f"{op_name} should request memory write"
-    assert amo_write["addr"] == addr
-    assert amo_write["data"] == wbeat(expected_write), (
-        f"{op_name} write: expected beat {wbeat(expected_write):#x}, "
-        f"got {amo_write['data']:#x}"
-    )
-
-    # Completing the AMO write sends the old value to CDB.
+    # The write is one held offer, accepted exactly on done.
+    for cycle in range(delay + 1):
+        amo_write = dut_if.read_amo_mem_write()
+        assert amo_write == dict(
+            en=True,
+            addr=addr,
+            tag=tag,
+            cached=addr >= 0x80000000,
+            dword=size == 3,
+            data=expected_write if size == 3 else wbeat(expected_write),
+        ), (op_name, amo_write)
+        assert not dut_if.read_lq_mem_request()["en"]
+        if cycle < delay:
+            assert not dut_if.read_cdb_output().valid
+            await dut_if.step()
+    start = amo_write["addr"] & 7
+    n = 8 if amo_write["dword"] else 4
+    memory[start : start + n] = amo_write["data"].to_bytes(8, "little")[
+        start : start + n
+    ]
+    assert memory == expected
     dut_if.drive_amo_mem_write_done()
-    cdb = await wait_for_cdb(dut_if)
+    await dut_if.step()
     dut_if.clear_amo_mem_write_done()
-    assert cdb.tag == tag
+    assert not dut_if.read_amo_mem_write()["en"]
+    cdb = dut_if.read_cdb_output()
+    if not cdb.valid:
+        cdb = await wait_for_cdb(dut_if)
+    assert cdb.tag == tag and not cdb.exception
     assert cdb.value == expected_old_value, (
         f"{op_name} CDB: expected old_val={expected_old_value:#x}, got {cdb.value:#x}"
     )
 
     commit = await wait_for_commit(dut_if)
-    assert commit["tag"] == tag
+    assert commit["tag"] == tag and commit["dest_valid"] and not commit["exception"]
+    assert (
+        commit["value"] == expected_old_value
+        and commit["dest_reg"] == 8
+        and commit["pc"] == 0xA100
+    )
     assert dut_if.rob_empty
+    dut_if.set_fu_ready(RS_MEM, True)
+    for off in (0, 4):
+        address = (addr & ~7) + off
+        rd = 10 + off
+        t = await dut_if.dispatch(make_int_req(pc=0xA104 + off, rd=rd))
+        assert t == 1 + off // 4
+        dut_if.drive_rs_dispatch(
+            rs_type=RS_MEM,
+            rob_tag=t,
+            op=OP_LW,
+            src1_ready=True,
+            src1_value=address,
+            src2_ready=True,
+            src3_ready=True,
+            imm=0,
+            use_imm=True,
+            mem_size=2,
+            mem_signed=True,
+        )
+        await dut_if.step()
+        dut_if.clear_rs_dispatch()
+        served = False
+        for _ in range(30):
+            assert not dut_if.read_amo_mem_write()["en"]
+            response = dut_if.read_cdb_output()
+            if response.valid:
+                break
+            read = dut_if.read_lq_mem_request()
+            await dut_if.step()
+            if read["en"]:
+                assert not served
+                assert (read["addr"], read["size"], read["tag"], read["no_merge"]) == (
+                    address,
+                    2,
+                    t,
+                    False,
+                )
+                dut_if.drive_lq_mem_response(
+                    int.from_bytes(memory, "little"), dword=True
+                )
+                served = True
+        else:
+            raise AssertionError("AMO neighbor read timed out")
+        value = sext_word_to_xlen(int.from_bytes(expected[off : off + 4], "little"))
+        assert response.tag == t and not response.exception and response.value == value
+        retired = await wait_for_commit(dut_if)
+        assert (
+            retired["pc"] == 0xA104 + off
+            and retired["dest_valid"]
+            and not retired["exception"]
+        )
+        assert (retired["tag"], retired["dest_reg"], retired["value"]) == (t, rd, value)
 
     cocotb.log.info(f"=== {op_name} Passed ===")
 
@@ -6753,6 +7082,290 @@ def _read_cdb_lanes(dut: Any) -> list[CdbBroadcast]:
         unpack_cdb_broadcast(int(dut.o_cdb.value)),
         unpack_cdb_broadcast(int(dut.o_cdb_2.value)),
     ]
+
+
+class _CdbDeliveries:
+    """Track each producer by allocation, checking its registered copy separately."""
+
+    def __init__(self, interface: TomasuloInterface) -> None:
+        self.interface = interface
+        self.generation: dict[int, int] = {}
+        self.due: dict[tuple[int, int], CdbBroadcast] = {}
+        self.delivered: dict[tuple[int, int], int] = {}
+
+    def allocate(self, tag: int, packet: CdbBroadcast | None = None) -> None:
+        generation = self.generation.get(tag, 0) + 1
+        self.generation[tag] = generation
+        if packet is not None:
+            self.due[tag, generation] = packet
+
+    def kill(self, tag: int) -> None:
+        # A held result must still owe its transfer when the flush arrives.
+        del self.due[tag, self.generation[tag]]
+
+    async def step(self) -> None:
+        dut = self.interface.dut
+        await Timer(1, unit="ps")
+        lanes = _read_cdb_lanes(dut)
+        if all(p.valid for p in lanes):
+            assert lanes[0].tag != lanes[1].tag
+        for lane, packet in enumerate(lanes):
+            if packet.valid:
+                key = packet.tag, self.generation[packet.tag]
+                assert self.due.pop(key, None) == packet, (key, packet, self.delivered)
+                self.delivered[key] = lane
+        await self.interface.step()
+        signals = (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified)
+        for before, signal in zip(lanes, signals, strict=True):
+            after = unpack_cdb_broadcast(int(signal.value))
+            assert before.valid == after.valid
+            if before.valid:
+                assert after == before
+
+
+def _add_pair(tags: tuple[int, int], base: int) -> tuple[CdbBroadcast, CdbBroadcast]:
+    return (
+        CdbBroadcast(valid=True, tag=tags[0], value=base + tags[0], fu_type=FU_ALU),
+        CdbBroadcast(valid=True, tag=tags[1], value=base + tags[1], fu_type=FU_ALU2),
+    )
+
+
+async def _issue_adds(
+    score: _CdbDeliveries, adds: tuple[CdbBroadcast, CdbBroadcast]
+) -> None:
+    """Queue both real ADDs before letting the integer station issue."""
+    interface = score.interface
+    interface.set_rs_fu_ready(False)
+    for packet in adds:
+        interface.drive_split_rs_dispatch(
+            op=OP_ADD,
+            rob_tag=packet.tag,
+            src1_ready=True,
+            src1_value=packet.value - packet.tag,
+            src2_ready=True,
+            src2_value=packet.tag,
+            src3_ready=True,
+        )
+        await score.step()
+    interface.clear_split_rs_dispatch()
+    interface.set_rs_fu_ready()
+    await score.step()
+    issues = interface.read_rs_issue(), interface.read_int_rs_issue_2()
+    assert [i["rob_tag"] for i in issues if i["valid"]] == [p.tag for p in adds]
+    assert (
+        interface.dut.alu_value_is_live.value and interface.dut.alu2_value_is_live.value
+    )
+
+
+async def _flush_held_adds(
+    interface: TomasuloInterface, recovery: str, first: int, tags: tuple[int, int]
+) -> _CdbDeliveries:
+    """Return on the first allocation cycle after flushing two waiting ALUs.
+
+    Use unwrapped indices through the cut. The first free index is the
+    successor of the branch or, for a full flush, the old head.
+    """
+    dut = interface.dut
+    await interface.reset_dut()
+    score = _CdbDeliveries(interface)
+    early = recovery == "early"
+    commit = recovery == "commit"
+    cut = first - 1
+    if early:
+        # Keep MUL and MEM immediately before the surviving ADD or branch.
+        head = cut - 2 - int(tags[0] == 30)
+        blockers = head, head + 1
+    else:
+        head = cut if commit else first
+        blockers = tags[1] + 1, tags[1] + 2
+    adds = _add_pair(tags, 0xA000)
+    packets = {p.tag: p for p in adds}
+    for fu, tag in zip((FU_MUL, FU_MEM), blockers, strict=True):
+        packets[tag] = CdbBroadcast(valid=True, tag=tag, value=0xB000 + tag, fu_type=fu)
+
+    for i in range(head):
+        await interface.dispatch(AllocationRequest(pc=4 * i, is_fence=True))
+    for _ in range(3):
+        await interface.step()
+    assert interface.rob_empty and interface.head_tag == head & 31
+    interface.set_commit_hold()
+    cp = interface.checkpoint_alloc_id
+    last = 32 + (tags[1] if early else blockers[1])
+    for index in range(head, last + 1):
+        tag = index & 31
+        branch = index == cut and (early or commit)
+        req = AllocationRequest(pc=0x4000 + 4 * index, is_branch=branch)
+        assert await interface.dispatch(req, checkpoint_save=branch) == tag
+        score.allocate(tag, packets.get(tag))
+    assert interface.head_tag == head & 31
+
+    update = BranchUpdate(tag=cut, taken=True, target=0x8000, mispredicted=True)
+    if commit:
+        interface.drive_branch_update(update)
+        await score.step()
+        interface.clear_branch_update()
+    await _issue_adds(score, adds)
+    for tag in blockers:
+        p = packets[tag]
+        interface.drive_fu_complete(p.fu_type, tag, p.value)
+    if early:
+        interface.drive_branch_update(update)
+        dut.i_early_recovery_en.value = 1
+        dut.i_early_recovery_tag.value = cut
+    elif commit:
+        interface.set_commit_hold(False)
+    await Timer(1, unit="ps")
+    assert interface.read_cdb_grant() == (1 << FU_MUL) | (1 << FU_MEM), (
+        "undecided: MUL and MEM did not occupy both lanes"
+    )
+    if commit:
+        retiring = interface.read_commit()
+        assert (
+            retiring["valid"] and retiring["tag"] == cut and retiring["misprediction"]
+        )
+    await score.step()
+    interface.set_commit_hold()
+    interface.clear_all_fu_completes()
+    interface.clear_branch_update()
+    dut.i_early_recovery_en.value = 0
+    await Timer(1, unit="ps")
+    assert (
+        dut.alu_adapter_result_pending.value and dut.alu2_adapter_result_pending.value
+    )
+    assert _read_cdb_lanes(dut) == list(adds), "undecided: expected both held results"
+
+    if early or commit:
+        dut.i_flush_en.value = 1
+        dut.i_flush_tag.value = cut
+        dut.i_early_recovery_flush.value = int(early)
+        dut.i_flush_after_head_commit.value = int(commit)
+        interface.drive_checkpoint_restore(cp)
+    else:
+        interface.drive_flush_all()
+    for tag in tags:
+        if not early or (tag - head) & 31 > cut - head:
+            score.kill(tag)
+    await score.step()
+    interface.clear_flush_all()
+    interface.clear_flush_en()
+    interface.clear_checkpoint_restore()
+    dut.i_flush_after_head_commit.value = 0
+    await Timer(1, unit="ps")
+    assert interface.read_alloc_response()[:2] == (True, first & 31)
+    assert not score.due, score.due
+    cocotb.log.info(
+        f"{recovery} head={head & 31} held={tags} first={first & 31} "
+        f"deliveries={score.delivered}"
+    )
+    return score
+
+
+@cocotb.test(skip=os.getenv("FROST_TEST_SHARED_LINK") != "1")
+async def test_cdb_exactly_once_wrap_and_reuse(dut: Any) -> None:
+    """Only surviving ADDs may broadcast after the two higher priority grants."""
+    interface, _ = await setup_test(dut)
+    for recovery in ("early", "full", "commit"):
+        first = 32 if recovery == "early" else 30
+        score = await _flush_held_adds(interface, recovery, first, (30, 0))
+        new = _add_pair((0, 1) if first == 32 else (30, 0), 0xC000)
+        last = 32 + new[1].tag
+        for index in range(first, last + 1):
+            tag = index & 31
+            interface.drive_alloc_request(
+                AllocationRequest(pc=0x8000 + 4 * index, is_fence=tag == 31)
+            )
+            assert interface.read_alloc_response()[:2] == (True, tag)
+            score.allocate(tag, next((p for p in new if p.tag == tag), None))
+            await score.step()
+            interface.record_allocated_tags(tag)
+        interface.clear_alloc_request()
+        await _issue_adds(score, new)
+        for _ in range(6):
+            await score.step()
+        assert not score.due, score.due
+        for packet in new:
+            assert interface.rob_entry_done(packet.tag)
+            assert await interface.read_rob_entry_value(packet.tag) == packet.value
+        cocotb.log.info(f"{recovery} after reuse {score.delivered}")
+
+
+@cocotb.test(skip=os.getenv("FROST_TEST_SHARED_LINK") != "1")
+async def test_rob_reuse_after_flush_cdb_drain(dut: Any) -> None:
+    """The first new allocation can give tag zero to a JAL in either slot."""
+    interface, _ = await setup_test(dut)
+    for recovery in ("early", "full", "commit"):
+        for slot, tags in ((1, (0, 1)), (2, (31, 0)), (2, (0, 1)), (1, (30, 0))):
+            if tags == (30, 0) and recovery != "early":
+                # Rewinding to zero on a full or commit flush excludes old tag 30.
+                continue
+            # Tag zero is the unwrapped allocation index 32.
+            first = 32 - (slot - 1)
+            score = await _flush_held_adds(interface, recovery, first, tags)
+            pc = 0x8000 + 4 * (slot - 1)
+            jal = AllocationRequest(
+                pc=pc,
+                dest_valid=True,
+                dest_reg=1,
+                is_branch=True,
+                is_jal=True,
+                predicted_taken=True,
+                predicted_target=pc + 16,
+                branch_target=pc + 16,
+            )
+            if slot == 2:
+                interface.drive_alloc_request(AllocationRequest(pc=pc - 4))
+                interface.drive_alloc_request_2(jal)
+                interface.drive_rat_rename_2(0, 1, 0)
+                assert interface.read_alloc_response_2()[:2] == (True, 0)
+                score.allocate(
+                    31, CdbBroadcast(valid=True, tag=31, value=99, fu_type=FU_ALU)
+                )
+            else:
+                interface.drive_alloc_request(jal)
+                interface.drive_rat_rename(0, 1, 0)
+            score.allocate(0)
+            await score.step()
+            interface.record_allocated_tags(*(i & 31 for i in range(first, 33)))
+            interface.clear_alloc_requests()
+            interface.clear_rat_rename()
+            interface.clear_rat_rename_2()
+            interface.drive_dispatch_bypass(6, 0)
+            await Timer(1, unit="ps")
+            assert interface.rob_entry_done(0) and dut.done_repair_valid_6.value
+            for signal, enable in (
+                (dut.cdb_bus, dut.u_rob.cdb_ram_wr_en),
+                (dut.cdb_bus_2, dut.u_rob.cdb_ram_wr_en_2),
+            ):
+                assert (
+                    not enable.value or unpack_cdb_broadcast(int(signal.value)).tag != 0
+                )
+            assert int(dut.o_bypass_value_6.value) == pc + 4
+            await score.step()
+            assert (
+                dut.done_repair_valid_6.value
+                and int(dut.o_bypass_value_6.value) == pc + 4
+            )
+            interface.clear_dispatch_bypasses()
+            if slot == 2:
+                interface.drive_fu_complete(FU_ALU, 31, 99)
+                await score.step()
+                interface.clear_all_fu_completes()
+            await score.step()
+            interface.set_commit_hold(False)
+            for _ in range(12):
+                await Timer(1, unit="ps")
+                retiring = interface.read_commit()
+                await score.step()
+                if retiring["valid"] and retiring["tag"] == 0:
+                    assert retiring["is_jal"] and retiring["pc"] == pc
+                    assert retiring["dest_valid"] and retiring["value"] == pc + 4
+                    break
+            else:
+                raise AssertionError("reallocated JAL did not retire")
+            assert interface.rob_empty and not score.due
+            cocotb.log.info(
+                f"{recovery} slot={slot} repair and commit link={pc + 4:#x}"
+            )
 
 
 async def _drive_mispredict_partial_flush(
@@ -7039,7 +7652,7 @@ async def test_mem_single_delivery_misalign_collision(dut: Any) -> None:
             imm=0x10,
             use_imm=True,
             mem_size=2,
-            mem_signed=False,
+            mem_signed=True,
         )
         await dut_if.step()
         # Misaligned SW (addr = 0x3002, word store): src1 pending on the
@@ -7311,7 +7924,7 @@ def _pending_load_kwargs(rob_tag: int) -> dict[str, Any]:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
 
 
@@ -7634,7 +8247,7 @@ async def test_sc_fire_yields_to_colliding_store_fault(dut: Any) -> None:
             imm=0,
             use_imm=True,
             mem_size=2,
-            mem_signed=False,
+            mem_signed=True,
         )
         await dut_if.step()
         dut_if.clear_rs_dispatch()
@@ -7813,7 +8426,7 @@ async def test_sc_completion_release_under_cdb_contention(dut: Any) -> None:
             imm=0,
             use_imm=True,
             mem_size=2,
-            mem_signed=False,
+            mem_signed=True,
         )
         await dut_if.step()
         dut_if.clear_rs_dispatch()
@@ -8284,7 +8897,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -8302,7 +8915,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -8333,7 +8946,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -8370,7 +8983,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -8398,7 +9011,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
             imm=0,
             use_imm=True,
             mem_size=2,
-            mem_signed=False,
+            mem_signed=True,
         )
         await dut_if.step()
         dut_if.clear_rs_dispatch()
@@ -8419,7 +9032,7 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=True,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -8485,12 +9098,170 @@ async def test_mmio_stores_do_not_starve_older_ready_load(dut: Any) -> None:
     cdb_old = await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
     assert cdb_old.tag == tag_l_old
-    assert cdb_old.value == 0xCAFE_6666
+    assert cdb_old.value == sext_word_to_xlen(0xCAFE_6666)
     cocotb.log.info("=== Test Passed ===")
 
 
 @cocotb.test()
 async def test_fences_retain_retirement_ordering(dut: Any) -> None:
-    """Shared fence issue preserves store draining and instruction synchronization."""
+    """Shared dispatch preserves fence store draining and instruction synchronization."""
     dut_if, _ = await setup_test(dut)
     await check_fence_retirement(dut_if, split=False)
+
+
+@cocotb.test()
+async def test_sc_behind_load_returns(dut: Any) -> None:
+    """Move a failed SC to the head in a burst of disjoint cached replies."""
+    port, _ = await setup_test(dut)
+    port.set_fu_ready(RS_MEM, True)
+    blocker = await port.dispatch(make_int_req(rd=1))
+    sc = await port.dispatch(
+        AllocationRequest(
+            pc=0x1004, dest_reg=2, dest_valid=True, is_sc=True, is_store=True
+        )
+    )
+    loads = [await port.dispatch(make_int_req(0x1008 + 4 * i, 3 + i)) for i in range(8)]
+    slots = {}
+    for cycle in range(80):
+        if cycle <= len(loads):
+            port.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=loads[cycle - 1] if cycle else sc,
+                op=OP_LW if cycle else OP_SC_W,
+                src1_ready=True,
+                src1_value=0x8000_0000 + 64 * cycle if cycle else 0x1000,
+                src2_ready=True,
+                src2_value=0xCAFE,
+                src3_ready=True,
+                imm=0,
+                use_imm=True,
+                mem_size=2,
+                mem_signed=False,
+            )
+        else:
+            port.clear_rs_dispatch()
+        await Timer(1, unit="ns")
+        req = port.read_lq_mem_request()
+        if req["en"]:
+            tag = loads[(req["addr"] - 0x8000_0000) // 64 - 1]
+            assert req["id"] not in slots
+            slots[req["id"]] = tag
+        await port.step()
+        if len(slots) == len(loads):
+            break
+    assert len(slots) == len(loads), slots
+    port.clear_rs_dispatch()
+    # Allow the final probe verdict before returning that slot. A reply
+    # during its verdict requests a replay in the probe-launch configuration.
+    await port.step()
+    assert dut.sc_pending.value
+    expected = {tag: 100 + tag for tag in loads}
+    expected[sc] = 1
+    port.drive_fu_complete(FU_ALU, blocker, 42)
+    pending = dut.sc_pending_unit_inst
+    losses = fires = 0
+    for cycle in range(64):
+        if cycle:
+            port.clear_fu_complete(FU_ALU)
+        if slots:
+            slot, tag = slots.popitem()
+            port.drive_lq_mem_response(100 + tag, cached=True, slot=slot)
+        else:
+            port.clear_lq_mem_response()
+        await Timer(1, unit="ns")
+        if pending.sc_can_fire.value:
+            busy = bool(int(dut.lq_fu_complete.value) >> (len(dut.lq_fu_complete) - 1))
+            assert bool(pending.sc_slot_ready.value) == (not busy)
+            assert bool(pending.sc_fire_now.value) == (not busy)
+            losses += int(busy)
+            fires += int(not busy)
+        for lane in _read_cdb_lanes(dut):
+            if lane.valid and lane.tag != blocker:
+                assert not lane.exception and lane.value == expected.pop(lane.tag)
+        await port.step()
+    dut._log.info("Head SC lost %d load returns, %d resolutions", losses, fires)
+    assert 1 <= losses <= len(loads) and fires == 1
+    assert not expected and port.rob_empty and port.lq_empty and port.sq_empty
+
+
+@cocotb.test()
+async def test_slot_six_vector_and_queued_fp(dut: Any) -> None:
+    """Only a grant owned by the FP pipeline may advance its queued results."""
+    from cocotb_tests.tomasulo.fu_shims.fp_shim_interface import unpack_fu_complete
+
+    port, _ = await setup_test(dut)
+    fp = [await port.dispatch(make_fp_req(0x1000 + 4 * i, i + 1)) for i in range(4)]
+    vector = [
+        await port.dispatch(make_int_req(0x1010 + 4 * i, i + 1)) for i in range(6)
+    ]
+    high = [await port.dispatch(make_int_req(0x1028 + 4 * i, i + 7)) for i in range(3)]
+    port.set_fu_ready(RS_FP)
+    for i, tag in enumerate(fp):
+        value = (1023 + i) << 52
+        port.drive_rs_dispatch(
+            rs_type=RS_FP,
+            rob_tag=tag,
+            op=OP_FADD_D,
+            src1_ready=True,
+            src1_value=value,
+            src2_ready=True,
+            src2_value=value,
+            src3_ready=True,
+        )
+        await port.step()
+    port.clear_rs_dispatch()
+    for _ in range(64):
+        if unpack_fu_complete(int(dut.fp_pipe_adapter_to_arbiter.value))["valid"]:
+            break
+        await port.step()
+    else:
+        raise AssertionError("No pipelined add reached slot 6")
+
+    # Three external grants, a hole with two competing winners, then
+    # a hole with just MUL. Alternate the owners for the remaining adds.
+    owners = [
+        *vector[:3],
+        None,
+        fp[0],
+        vector[3],
+        fp[1],
+        vector[4],
+        fp[2],
+        vector[5],
+        fp[3],
+    ]
+    seen: list[int] = []
+    for turn, owner in enumerate(owners):
+        if owner in vector:
+            port.drive_fu_complete(FU_FP_DIV, owner, 0xC000 + owner)
+        if turn == 3:
+            port.drive_fu_complete(FU_MUL, high[0], 42)
+            port.drive_fu_complete(FU_MEM, high[1], 43)
+        if turn == 4:
+            port.drive_fu_complete(FU_MUL, high[2], 44)
+        await Timer(1, unit="ns")
+        result = unpack_fu_complete(int(dut.fp_pipe_adapter_to_arbiter.value))
+        assert result["valid"] and result["tag"] == fp[len(seen)]
+        assert result["value"] == (1024 + len(seen)) << 52
+        assert bool(port.read_cdb_grant() & (1 << FU_FP_DIV)) == (owner is not None)
+        lanes = [lane for lane in _read_cdb_lanes(dut) if lane.valid]
+        if owner is None:
+            assert [lane.tag for lane in lanes] == high[:2]
+        else:
+            assert [lane.tag for lane in lanes] == (
+                [high[2], owner] if turn == 4 else [owner]
+            )
+            assert lanes[-1].fu_type == FU_FP_DIV
+            if owner in fp:
+                assert lanes[-1].value == result["value"]
+                seen.append(owner)
+            else:
+                assert lanes[-1].value == 0xC000 + owner
+        await port.step()
+        port.clear_all_fu_completes()
+    assert seen == fp
+    for _ in range(16):
+        await Timer(1, unit="ns")
+        assert not port.read_cdb_grant()
+        await port.step()
+    assert port.rob_empty

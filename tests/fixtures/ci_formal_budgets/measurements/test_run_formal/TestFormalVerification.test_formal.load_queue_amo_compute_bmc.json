@@ -1,7 +1,21 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_amo_compute_bmc]": {
-    "seconds": 103.7,
-    "peak_bytes": 444702720,
-    "source": "local-eight-record-peak-refresh"
+    "seconds": 117,
+    "source": "local-load-store-regression",
+    "observations": [
+      {
+        "seconds": 73.28,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 76.58,
+        "source": "ci-48847619461"
+      },
+      {
+        "seconds": 103.7,
+        "peak_bytes": 444702720,
+        "source": "local-eight-record-peak-refresh"
+      }
+    ]
   }
 }

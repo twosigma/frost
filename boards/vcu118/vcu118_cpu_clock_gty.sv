@@ -97,17 +97,16 @@ module vcu118_cpu_clock_gty #(
 
   logic userclk_inactive;
   cdc_reset_sync u_userclk_active (
-      .i_clk (usrclk),
+      .i_clk(usrclk),
       .i_arst(userclk_clear_q),
-      .o_rst (userclk_inactive)
+      .o_rst(userclk_inactive),
+      .o_rst_next()
   );
 
   logic reset_all_q = 1'b0;
-  /* verilator lint_off UNUSEDSIGNAL */
   logic [19:0] rx_word_unused;
   logic rx_done_unused, rx_cdr_stable_unused, rxoutclk_unused, rx_pma_done_unused;
   logic tx_pma_done_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   vcu118_cpu_clock_gty_wiz u_wiz (
       .gtwiz_userclk_tx_reset_in         (userclk_clear_q),
@@ -205,9 +204,10 @@ module vcu118_cpu_clock_gty #(
   if (DriveCpuClocks) begin : gen_locked
     logic cpu_clock_reset;
     cdc_reset_sync u_locked_reset (
-        .i_clk (o_clk),
+        .i_clk(o_clk),
         .i_arst(!clock_ok_q),
-        .o_rst (cpu_clock_reset)
+        .o_rst(cpu_clock_reset),
+        .o_rst_next()
     );
     assign o_locked = !cpu_clock_reset;
   end else begin : gen_no_locked

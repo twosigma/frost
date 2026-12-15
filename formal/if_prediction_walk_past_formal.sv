@@ -330,6 +330,7 @@ module if_prediction_walk_past_formal (
       .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(),
       .o_fetch_pa1(),
+      .o_fetch_split_hint(),
       .o_fetch_pa_valid(fetch_pa_valid),
       .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(),
@@ -663,7 +664,7 @@ module if_prediction_walk_past_formal (
   assign f_early_cached_weak_ret_interior_fire =
       u_if_stage.pc_update_en && !u_if_stage.pc_controller_inst.use_pd_redir &&
       !u_if_stage.pc_controller_inst.use_f0_btb && !u_if_stage.pc_controller_inst.early_recovery &&
-      (u_if_stage.pc_controller_inst.i_span_btb_fire ||
+      (u_if_stage.pc_controller_inst.span_btb_fire ||
        u_if_stage.pc_controller_inst.collapsed_taken) &&
       u_if_stage.pc_is_cached && u_if_stage.early_pred_jump && u_if_stage.early_pred_ret &&
       !u_if_stage.call_recovery_q && !u_if_stage.early_pred_strong &&
@@ -730,7 +731,6 @@ module if_prediction_walk_past_formal (
   `undef FETCH_QUEUE_SOURCE_CHECKS
 endmodule : if_prediction_walk_past_formal
 
-// verilog_lint: waive module-filename
 module fetch_btb_2w #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned BTB_INDEX_BITS = 8,
@@ -835,7 +835,6 @@ module fetch_btb_2w #(
   assign o_w1_link_hw          = f_pos[0] ^ f_comp;
 endmodule : fetch_btb_2w
 
-// verilog_lint: waive module-filename
 module fetch_dir_4b #(
     parameter int unsigned XLEN     = riscv_pkg::XLEN,
     parameter int unsigned BIM_BITS = riscv_pkg::BpDirIdxBits
@@ -853,7 +852,6 @@ module fetch_dir_4b #(
   assign o_taken = f_taken;
 endmodule : fetch_dir_4b
 
-// verilog_lint: waive module-filename
 module return_address_stack #(
     parameter int unsigned RAS_DEPTH = 8,
     parameter int unsigned RAS_PTR_BITS = $clog2(RAS_DEPTH)
@@ -886,7 +884,6 @@ module return_address_stack #(
 endmodule : return_address_stack
 
 `ifndef PREDICTOR_FETCH_CONTRACT
-// verilog_lint: waive module-filename
 module backing_btb #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned ENTRIES = riscv_pkg::BackingBtbEntries,
@@ -939,7 +936,6 @@ module backing_btb #(
 endmodule : backing_btb
 `endif
 
-// verilog_lint: waive module-filename
 module tage_predictor #(
     parameter int unsigned HIST_BITS = riscv_pkg::TageDirHistBits,
     parameter int unsigned TABLES = riscv_pkg::TageTables,
@@ -975,7 +971,6 @@ module tage_predictor #(
   assign o_bank1 = f_b1;
 endmodule : tage_predictor
 
-// verilog_lint: waive module-filename
 module ittage_predictor #(
     parameter int unsigned HIST_BITS = riscv_pkg::TageHistBits,
     parameter int unsigned HIST1 = riscv_pkg::IttHist1Bits,
@@ -1014,7 +1009,6 @@ module ittage_predictor #(
   assign o_target = f_target;
 endmodule : ittage_predictor
 
-// verilog_lint: waive module-filename
 module immu #(
     parameter int unsigned XLEN = riscv_pkg::XLEN,
     parameter int unsigned NUM_ENTRIES = 16,
@@ -1032,12 +1026,16 @@ module immu #(
     input  logic                  [                   XLEN-1:0] i_pc,
     output logic                  [riscv_pkg::PhysAddrBits-1:0] o_pa0,
     output logic                  [riscv_pkg::PhysAddrBits-1:0] o_pa1,
+    output logic                                                o_split_hint,
     output logic                                                o_pa_valid,
     output logic                  [        PA_VALID_COPIES-1:0] o_pa_valid_copy,
     output logic                                                o_fault0,
     output logic                                                o_fault0_page,
     output logic                                                o_fault1,
     output logic                                                o_fault1_page,
+    output logic                                                o_split_tier,
+    output logic                                                o_fault0_early,
+    output logic                                                o_split_tier_early,
     output logic                                                o_line_after_ok,
     output logic                                                o_walk_req_valid,
     input  logic                                                i_walk_req_ready,
@@ -1048,15 +1046,27 @@ module immu #(
   (* anyseq *) logic [riscv_pkg::PhysAddrBits-1:0] f_pa0, f_pa1;
   (* anyseq *) logic f_pa_valid, f_fault0, f_fault0_page, f_fault1, f_fault1_page, f_line_ok;
   (* anyseq *) logic f_walk_req;
+  (* anyseq *) logic f_stale_fault, f_stale_split;
   (* anyseq *) logic [riscv_pkg::Sv39VpnBits-1:0] f_walk_vpn;
   assign o_pa0 = f_pa0;
   assign o_pa1 = f_pa1;
+  assign o_split_hint = 1'b0;  // Unused by this single-provider harness.
   assign o_pa_valid = f_pa_valid;
   assign o_pa_valid_copy = {PA_VALID_COPIES{PA_COPY_HOLD ? !f_pa_valid : f_pa_valid}};
   assign o_fault0 = f_fault0;
   assign o_fault0_page = f_fault0_page;
   assign o_fault1 = f_fault1;
   assign o_fault1_page = f_fault1_page;
+  // The real IMMU checks this relation in the page-offset proof.
+  assign o_split_tier = (&i_pc[11:2]) && f_pa_valid && !f_fault0 && !f_fault1 &&
+      (riscv_pkg::pma_cached_ok(
+      riscv_pkg::XLEN'(f_pa0)
+  ) != riscv_pkg::pma_cached_ok(
+      riscv_pkg::XLEN'(f_pa1)
+  ));
+  // Outside a valid translation neither early candidate is constrained.
+  assign o_fault0_early = f_pa_valid ? f_fault0 : f_stale_fault;
+  assign o_split_tier_early = f_pa_valid ? o_split_tier : f_stale_split;
   assign o_line_after_ok = f_line_ok;
   assign o_walk_req_valid = f_walk_req;
   assign o_walk_vpn = f_walk_vpn;

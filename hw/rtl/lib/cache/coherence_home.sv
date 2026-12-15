@@ -20,6 +20,10 @@
 // Independent completions pin their L2 ways through Release. A fill overlaps
 // victim recalls. Detached dirty blocks own their addresses until B.
 module coherence_home #(
+    // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
+    parameter bit RESET_LEAVES = 1'b0,
+    // With RESET_LEAVES: the leaves also set asynchronously while i_rst is high.
+    parameter bit RESET_ASYNC_SET = 1'b0,
     parameter int unsigned ADDR_WIDTH = 32,
     parameter bit PERF_COUNTERS = 1'b0,
     parameter int unsigned LINE_BYTES = 64,
@@ -113,6 +117,44 @@ module coherence_home #(
     output logic o_fatal,
     output logic [ADDR_WIDTH-1:0] o_fatal_addr
 );
+  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each child below and this module's own registers take a
+  // register of their own from i_rst, so every replica Vivado makes of a leaf drives loads of one child; a single
+  // copy with max_fanout lets synthesis group its loads by netlist order across children placed far apart. With
+  // cpu_top's RESET_NEXT, i_rst here runs one edge ahead of cpu_top's i_rst and every leaf equals cpu_top's i_rst;
+  // without it, i_rst is cpu_top's registered copy and every consumer of the CPU reset sees the same depth, two
+  // registers after cpu_top's i_rst. A child that builds its own leaves takes i_rst itself.
+  localparam int unsigned RstLeafSelf = 0;
+  localparam int unsigned RstLeafCompletions = 1;
+  localparam int unsigned RstLeafService = RstLeafCompletions + 1;
+  localparam int unsigned RstLeafTagArbiter = RstLeafService + RESULTS;
+  localparam int unsigned RstLeafReadArbiter = RstLeafTagArbiter + 1;
+  localparam int unsigned RstLeafUpdateArbiter = RstLeafReadArbiter + 1;
+  localparam int unsigned RstLeafProbeArbiter = RstLeafUpdateArbiter + 1;
+  localparam int unsigned RstLeafAckArbiter = RstLeafProbeArbiter + 1;
+  localparam int unsigned RstLeafArray = RstLeafAckArbiter + 1;
+  localparam int unsigned RstLeafCount = RstLeafArray + 1;
+  logic [RstLeafCount-1:0] rst_leaf;
+  if (RESET_LEAVES) begin : g_rst_leaves
+    /* verilator lint_off PROCASSINIT */
+    (* equivalent_register_removal = "no", shreg_extract = "no" *)
+    logic [RstLeafCount-1:0] rst_leaf_q = '1;
+    /* verilator lint_on PROCASSINIT */
+    if (RESET_ASYNC_SET) begin : g_set
+      // i_rst asserts without a clock edge (cpu_top RESET_ASYNC); the leaves follow it at once.
+      /* verilator lint_off SYNCASYNCNET */
+      always_ff @(posedge i_clk or posedge i_rst)
+        if (i_rst) rst_leaf_q <= '1;
+        else rst_leaf_q <= '0;
+      /* verilator lint_on SYNCASYNCNET */
+    end else begin : g_load
+      always_ff @(posedge i_clk) rst_leaf_q <= {RstLeafCount{i_rst}};
+    end
+    assign rst_leaf = rst_leaf_q;
+  end else begin : g_rst_direct
+    // RESET_LEAVES off: every leaf is the reset itself, as before.
+    assign rst_leaf = {RstLeafCount{i_rst}};
+  end
+  wire rst_self = rst_leaf[RstLeafSelf];
 `ifndef SYNTHESIS
   // Registers power up arbitrary and the reset can reach this module a few
   // cycles after the first edge, so the simulation checks begin at the first
@@ -123,7 +165,7 @@ module coherence_home #(
   wire sim_reset_seen_q = 1'b1;
 `else
   logic sim_reset_seen_q = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) sim_reset_seen_q <= 1'b1;
+  always_ff @(posedge i_clk) if (rst_self) sim_reset_seen_q <= 1'b1;
 `endif
 `endif
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
@@ -219,8 +261,10 @@ module coherence_home #(
   logic [ TokenBits-1:0] array_req_token;
 `ifndef SYNTHESIS
   logic f_array_busy_q, f_other_tag_valid, f_direct_array_ready;
+  logic put_busy;
 `endif
-  coh_d_t work;
+  coh_d_t work, engine_work;
+  logic work_repinned;
   logic [5:0] work_tid;
   logic [ResultBits-1:0] work_buffer;
   logic [BufferBits-1:0] image_index;
@@ -235,7 +279,7 @@ module coherence_home #(
   logic [WAYS-1:0] completion_exclude, array_exclude;
   logic [WAYS-1:0] streaming_exclude;
   (* keep = "true" *) logic [WAYS-1:0] owner_exclude;
-  logic put_busy;
+  logic put_issued;
   coh_w_t incoming_put, selected_put_q;
   logic put_selected_q, put_key_match, put_blocked;
   coh_r_t reply;
@@ -544,7 +588,7 @@ module coherence_home #(
     if (fill_phase_q[fill] == FillFatal) fatal_event = 1'b1;
   end
   always_ff @(posedge i_clk) begin
-    if (i_rst) run <= 1'b1;
+    if (rst_self) run <= 1'b1;
     else run <= !i_fatal_stop && !o_fatal && !fatal_event;
   end
   assign incoming_put = i_w;
@@ -568,7 +612,7 @@ module coherence_home #(
       .RESULT_BY_ENGINE(1'b1)
   ) completions (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafCompletions]),
       .i_fatal_stop(!run),
       .i_d_valid,
       .o_d_ready,
@@ -583,6 +627,7 @@ module coherence_home #(
       .o_work_buffer(work_buffer),
       .o_work_error(work_error),
       .o_work_counted(work_counted),
+      .o_work_repinned(work_repinned),
       .o_work_nofill(work_nofill),
       .o_work_addr(work_addr_out),
       .o_work_prefetch(work_prefetch),
@@ -616,7 +661,12 @@ module coherence_home #(
       .i_query_addr(array_query),
       .o_exclude(completion_exclude),
       .i_next_put_addr(held_put_next),
+`ifndef SYNTHESIS
       .o_put_busy(put_busy),
+`else
+      .o_put_busy(),
+`endif
+      .o_put_issued(put_issued),
       .i_result_valid(result_valid && run),
       .o_result_ready(result_ready),
       .o_result_match(result_match),
@@ -653,6 +703,13 @@ module coherence_home #(
       .o_u
   );
 
+  // Sample the placement policy at dispatch, before tag selection. A new
+  // way-zero hit in the set after a failed lookup lets the retry use normal
+  // replacement. All completion, fill and put exclusions still apply.
+  always_comb begin
+    engine_work = work;
+    engine_work.non_alloc = work.non_alloc && !work_repinned;
+  end
   for (genvar engine = 0; engine < RESULTS; engine++) begin : gen_engine
     logic engine_lookup_ready;
     coherence_home_engine #(
@@ -661,10 +718,10 @@ module coherence_home #(
         .WAYS(WAYS)
     ) service (
         .i_clk,
-        .i_rst,
+        .i_rst(rst_leaf[RstLeafService + engine]),
         .i_stop(!run),
         .i_work_valid(work_valid && work_buffer == ResultBits'(engine)),
-        .i_work(work),
+        .i_work(engine_work),
         .i_tid(work_tid),
         .i_work_error(work_error),
         .o_idle(engine_idle[engine]),
@@ -726,7 +783,7 @@ module coherence_home #(
       wire engine_direct_lookup = direct_tag_valid && work_buffer == ResultBits'(engine);
       assign engine_lookup_ready = tag_ready[engine] || engine_direct_lookup;
       always_ff @(posedge i_clk) begin
-        if (i_rst) begin
+        if (rst_self) begin
           engine_counted_q[engine]  <= 1'b0;
           engine_prefetch_q[engine] <= 1'b0;
           engine_no_spec_q[engine]  <= 1'b0;
@@ -748,7 +805,7 @@ module coherence_home #(
     end else begin : gen_engine_base
       assign engine_lookup_ready = tag_ready[engine];
       always_ff @(posedge i_clk) begin
-        if (i_rst) begin
+        if (rst_self) begin
           engine_counted_q[engine]  <= 1'b0;
           engine_prefetch_q[engine] <= 1'b0;
           engine_no_spec_q[engine]  <= 1'b0;
@@ -812,7 +869,7 @@ module coherence_home #(
       .HOLD_VALID(1)
   ) tag_arbiter (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafTagArbiter]),
       .i_valid(tag_valid),
       .o_ready(tag_ready),
       .i_payload(tag_payload),
@@ -830,7 +887,7 @@ module coherence_home #(
   ) read_arbiter (
       .i_clk,
       // A stop clears this arbiter at run time, as a reset does.
-      .i_rst(i_rst || !run),
+      .i_rst(rst_leaf[RstLeafReadArbiter] || !run),
       .i_valid(read_valid),
       .o_ready(read_ready),
       .i_payload(read_payload),
@@ -851,7 +908,7 @@ module coherence_home #(
       .IDLE_PAYLOAD_LOAD(1)
   ) update_arbiter (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafUpdateArbiter]),
       .i_valid(update_valid),
       .o_ready(update_ready),
       .i_payload(update_payload),
@@ -869,7 +926,7 @@ module coherence_home #(
       .HOLD_VALID(1)
   ) probe_arbiter (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafProbeArbiter]),
       .i_valid(probe_valid),
       .o_ready(probe_ready),
       .i_payload(probe_payload),
@@ -887,7 +944,7 @@ module coherence_home #(
       .HOLD_VALID(1)
   ) ack_arbiter (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafAckArbiter]),
       .i_valid(ack_valid),
       .o_ready(ack_ready),
       .i_payload(ack_payload),
@@ -916,7 +973,7 @@ module coherence_home #(
     (* keep = "true" *) logic direct_ready_node, direct_not_ready_node;
     (* keep = "true" *) logic [RESULTS-1:0] engine_work_target_node;
     always_ff @(posedge i_clk) begin
-      if (i_rst) array_busy_q <= 1'b0;
+      if (rst_self) array_busy_q <= 1'b0;
       else if (array_req_valid && tag_request_ready) array_busy_q <= 1'b1;
       else if (array_response && run) array_busy_q <= 1'b0;
     end
@@ -983,7 +1040,7 @@ module coherence_home #(
       .SIM_FAST_MAINT(SIM_FAST_MAINT)
   ) array (
       .i_clk,
-      .i_rst,
+      .i_rst(rst_leaf[RstLeafArray]),
       .o_init_done(array_init_done),
       .i_req_valid(array_req_valid),
       .o_req_ready(tag_request_ready),
@@ -1040,7 +1097,7 @@ module coherence_home #(
 
   if (FAST_TAG_LAUNCH) begin : gen_lookup_meta_fast
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
+      if (rst_self) begin
         lookup_prefetch_q <= 1'b0;
         lookup_fill_q <= 1'b0;
         lookup_cmo_q <= 1'b0;
@@ -1068,7 +1125,7 @@ module coherence_home #(
     end
   end else begin : gen_lookup_meta_base
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
+      if (rst_self) begin
         lookup_prefetch_q <= 1'b0;
         lookup_fill_q <= 1'b0;
         lookup_cmo_q <= 1'b0;
@@ -1267,7 +1324,7 @@ module coherence_home #(
   // An engine whose offer the tag arbiter holds is in Lookup with its lookup
   // unsent (the control invariant, checked in simulation too).
   always_ff @(posedge i_clk)
-    if (sim_reset_seen_q && !i_rst)
+    if (sim_reset_seen_q && !rst_self)
       for (int engine = 0; engine < RESULTS; engine++)
         if (tag_selected[engine]) assert (!engine_idle[engine] && (engine_lookup[engine] || !run));
 `endif
@@ -1276,7 +1333,7 @@ module coherence_home #(
   // offered again from Lookup and wins while another client's lookup waits.
   logic [RESULTS-1:0] f_dispatch_q, f_lost_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       f_dispatch_q <= '0;
       f_lost_q <= '0;
     end else begin
@@ -1298,12 +1355,12 @@ module coherence_home #(
   // The seat proof checks only its own combinational equalities.
 `elsif FORMAL
   `define HOME_DECISION_CHECKS
-  wire decision_reset_seen = !i_rst;
+  wire decision_reset_seen = !rst_self;
 `elsif SYNTHESIS
 `else
   `define HOME_DECISION_CHECKS
   logic decision_reset_seen = 1'b0;
-  always_ff @(posedge i_clk) if (i_rst) decision_reset_seen <= 1'b1;
+  always_ff @(posedge i_clk) if (rst_self) decision_reset_seen <= 1'b1;
 `endif
 `ifdef HOME_DECISION_CHECKS
 `ifdef FORMAL
@@ -1549,7 +1606,7 @@ module coherence_home #(
     put_query_q  <= same_block(array_query, held_put_next);
     put_victim_q <= same_block(array_addr, held_put_next);
     put_owner_q  <= |put_owners;
-    if (i_rst) begin
+    if (rst_self) begin
       fill_allocated_q   <= 1'b0;
       victim_allocated_q <= 1'b0;
     end else begin
@@ -1571,7 +1628,10 @@ module coherence_home #(
   assign put_held_blocked = put_owner_q || (fill_allocated_q && put_query_q) ||
       (victim_allocated_q && put_victim_q);
   assign put_blocked = put_held_blocked || (put_victim_match && decision_fill);
-  assign w_ready_early = run && put_selected_q && !put_busy && !put_held_blocked &&
+  // A waiting slot owns no service yet. W may even win beside dispatch:
+  // the put blocks the later tag decision through WA. An issued slot masks
+  // W throughout probe service, and a parked fill has its own block lock.
+  assign w_ready_early = run && put_selected_q && !put_issued && !put_held_blocked &&
       !put_busy_q[selected_put_q.put_id];
   // One kept LUT of six kept signals, with decision_fill written out, so the
   // readiness reaches the L1D from a fixed depth.
@@ -1581,18 +1641,20 @@ module coherence_home #(
 `ifndef SYNTHESIS
 `ifdef FORMAL
   always_comb
-    if (sim_reset_seen_q && !i_rst)
-      assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
+    if (sim_reset_seen_q && !rst_self)
+      assert ((!put_issued || put_busy) && o_w_ready ==
+          (run && put_selected_q && put_key_match && !put_issued &&
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
 `else
   always @(posedge i_clk)
-    if (sim_reset_seen_q && !i_rst)
-      assert (o_w_ready == (run && put_selected_q && put_key_match && !put_busy &&
+    if (sim_reset_seen_q && !rst_self)
+      assert ((!put_issued || put_busy) && o_w_ready ==
+          (run && put_selected_q && put_key_match && !put_issued &&
           !put_blocked && put_phase_q[selected_put_q.put_id] == PutFree));
 `endif
 `endif
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       put_selected_q <= 1'b0;
       selected_put_q <= '0;
     end else begin
@@ -1640,7 +1702,7 @@ module coherence_home #(
       ack.tid = PutTid + 6'(put);
     end
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
+      if (rst_self) begin
         put_phase_q[put] <= PutFree;
         put_busy_q[put] <= 1'b0;
         put_q[put] <= '0;
@@ -1741,7 +1803,7 @@ module coherence_home #(
     assign image_take = i_mem_resp_valid && i_mem_resp_id == 5'(fill);
     logic [8*LINE_BYTES-1:0] image_next;
     always_ff @(posedge i_clk)
-      if (i_rst) zero_clear_q[fill] <= 1'b0;
+      if (rst_self) zero_clear_q[fill] <= 1'b0;
       else zero_clear_q[fill] <= fill_zero_alloc[fill];
 `ifdef FROST_XILINX_PRIMS
     for (genvar bit_idx = 0; bit_idx < 8 * LINE_BYTES; bit_idx++) begin : gen_image_bit
@@ -1761,18 +1823,18 @@ module coherence_home #(
 `else
     assign image_next = zero_clear_q[fill] ? '0 : image_take ? i_mem_resp_data : fill_image_q[fill];
 `endif
-    always_ff @(posedge i_clk) if (!i_rst) fill_image_q[fill] <= image_next;
+    always_ff @(posedge i_clk) if (!rst_self) fill_image_q[fill] <= image_next;
 `ifdef HOME_SEAT_NEXT_LOCAL_PROOF
     // The image's reference next state: the response, then the registered
     // zero clear, held through reset.
     logic [8*LINE_BYTES-1:0] f_image_next;
     always_comb begin
       f_image_next = fill_image_q[fill];
-      if (!i_rst) begin
+      if (!rst_self) begin
         if (i_mem_resp_valid && i_mem_resp_id == 5'(fill)) f_image_next = i_mem_resp_data;
         if (zero_clear_q[fill]) f_image_next = '0;
       end
-      if (!i_rst) assert (image_next == f_image_next);
+      if (!rst_self) assert (image_next == f_image_next);
     end
 `endif
     // The fill enters FillInstall on this edge.
@@ -1840,7 +1902,7 @@ module coherence_home #(
 `endif
     end
     always_ff @(posedge i_clk) begin
-      if (i_rst) fill_seats_q[fill] <= '0;
+      if (rst_self) fill_seats_q[fill] <= '0;
       else fill_seats_q[fill] <= seats_next;
     end
 `ifdef HOME_SEAT_NEXT_LOCAL_PROOF
@@ -1945,13 +2007,13 @@ module coherence_home #(
     assign fill_update_armed = run && update_selected[Client] &&
         (fill_invalidate_q || fill_install_q);
     always_ff @(posedge i_clk) begin
-      if (i_rst) fill_phase_q[fill] <= FillFree;
+      if (rst_self) fill_phase_q[fill] <= FillFree;
       else if (update_request_ready && fill_update_armed) fill_phase_q[fill] <= fill_phase_updated;
       else if (allocate) fill_phase_q[fill] <= fill_phase_allocated;
       else fill_phase_q[fill] <= fill_phase_hold;
     end
     always_ff @(posedge i_clk) begin
-      if (i_rst || (update_request_ready && fill_update_armed) || allocate) begin
+      if (rst_self || (update_request_ready && fill_update_armed) || allocate) begin
         fill_install_q    <= 1'b0;
         fill_invalidate_q <= 1'b0;
       end else begin
@@ -1961,7 +2023,7 @@ module coherence_home #(
     end
 `ifndef SYNTHESIS
     always_ff @(posedge i_clk) begin
-      if (sim_reset_seen_q && !i_rst) begin
+      if (sim_reset_seen_q && !rst_self) begin
         // The flags equal their phase decodes.
         assert (fill_install_q == (fill_phase_q[fill] == FillInstall));
         assert (fill_invalidate_q == (fill_phase_q[fill] == FillInvalidate));
@@ -2036,13 +2098,13 @@ module coherence_home #(
         (lookup_cmo_q ? !array_hit : array_state == coherence_pkg::Invalid) :
         fill_read_sent_q[fill];
     always_ff @(posedge i_clk) begin
-      if (i_rst) fill_read_sent_q[fill] <= 1'b0;
+      if (rst_self) fill_read_sent_q[fill] <= 1'b0;
       else
         fill_read_sent_q[fill] <= fill_read_sent_hold ||
             (run && read_valid[Client] && read_ready[Client]);
     end
     always_ff @(posedge i_clk) begin
-      if (i_rst) begin
+      if (rst_self) begin
         fill_live_q[fill] <= 1'b0;
         fill_blocking_q[fill] <= 1'b0;
         recall_phase_q[fill] <= RecallDone;
@@ -2243,7 +2305,7 @@ module coherence_home #(
       .o_pick_next(forward_pick_next)
   );
   always_ff @(posedge i_clk) begin
-    if (i_rst) forward_pick_q <= '0;
+    if (rst_self) forward_pick_q <= '0;
     else forward_pick_q <= forward_pick_next;
   end
   assign forward_pick = forward_pick_q;
@@ -2275,7 +2337,7 @@ module coherence_home #(
   assign forward_accept = forward_valid && forward_ready;
   always_ff @(posedge i_clk) begin
     if (forward_accept) forward_data_q <= forward_data;
-    if (i_rst) forward_later_q <= '1;
+    if (rst_self) forward_later_q <= '1;
     else if (forward_accept) forward_later_q <= forward_after(forward_pick);
   end
 
@@ -2309,7 +2371,7 @@ module coherence_home #(
     if (!memory_after) memory_pick = memory_first;
   end
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       memory_out_valid <= 1'b0;
       memory_next_q <= '0;
     end else begin
@@ -2353,14 +2415,14 @@ module coherence_home #(
   // Reset may recur at any point; comparison starts after its first edge.
   logic [MemoryBits-1:0] f_capture_memory_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       f_capture_reset_seen_q <= 1'b1;
       f_capture_memory_q <= '0;
     end else if (!memory_out_valid && run && memory_found)
       f_capture_memory_q <= memory_payload[memory_pick];
-    if (f_capture_reset_seen_q && !i_rst && o_mem_req_valid)
+    if (f_capture_reset_seen_q && !rst_self && o_mem_req_valid)
       p_capture_memory : assert (memory_out == f_capture_memory_q);
-    if (f_capture_reset_seen_q && !i_rst) begin
+    if (f_capture_reset_seen_q && !rst_self) begin
       p_capture_install : assert (f_capture_install == f_capture_decode_install);
       p_capture_invalidate : assert (f_capture_invalidate == f_capture_decode_invalidate);
     end
@@ -2401,15 +2463,15 @@ module coherence_home #(
 `else
       assign captured = take_reply ? reply.data : array_or_held;
 `endif
-      always_ff @(posedge i_clk) if (!i_rst) wb_data_q[wb][sector*256+:256] <= captured;
+      always_ff @(posedge i_clk) if (!rst_self) wb_data_q[wb][sector*256+:256] <= captured;
     end
   end
   // The AXI bridge can keep running through a CPU reset.
-  assign o_mem_req_valid = memory_out_valid && !i_rst;
+  assign o_mem_req_valid = memory_out_valid && !rst_self;
   assign {o_mem_req_write, o_mem_req_addr, o_mem_req_data, o_mem_req_id} = memory_out;
   assign o_mem_req_mask = {LINE_BYTES{o_mem_req_write}};
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       wb_valid_q  <= '0;
       wb_frozen_q <= '0;
       wb_sent_q   <= '0;
@@ -2447,7 +2509,7 @@ module coherence_home #(
   end
 
   always_ff @(posedge i_clk) begin
-    if (i_rst) begin
+    if (rst_self) begin
       o_fatal <= 1'b0;
       o_fatal_addr <= '0;
     end else begin
@@ -2491,7 +2553,7 @@ module coherence_home #(
   always_ff @(posedge i_clk) begin
     o_perf_events <= '0;
     o_write_perf_events <= '0;
-    if (!i_rst) begin
+    if (!rst_self) begin
       if (PERF_COUNTERS) begin
         o_write_perf_events.wb_sent <= cache_perf_pkg::MissOutstandingBits'($countones(wb_sent_q));
         o_write_perf_events.wb_valid <=
@@ -2521,8 +2583,9 @@ module coherence_home #(
       // until completion; zero fills send no read.
       o_perf_events.fill <= |(memory_ready[0+:FILLS] & ~fill_prefetch_q);
       o_perf_events.fill_prefetch <= |(memory_ready[0+:FILLS] & fill_prefetch_q);
-      o_perf_events.slot_full_stall <= run && array_response && decision_retry && !retry_park;
-      o_perf_events.conflict_stall <= run && array_response && decision_blocked;
+      o_perf_events.slot_full_stall <= retry_valid && !retry_park && !perf_maintenance;
+      o_perf_events.conflict_stall <= run && array_response &&
+          (decision_blocked || (fill_pre && victim_blocked));
       o_write_perf_events.write_fill <= run && array_response && decision_fill &&
           decision_opcode == coherence_pkg::DMAWrite;
     end
@@ -2631,16 +2694,17 @@ module coherence_home #(
   logic [FILLS-1:0] reference_woken_q;
   always_ff @(posedge i_clk)
     for (int fill = 0; fill < FILLS; fill++)
-      if (i_rst || (run && array_response && decision_fill && fill_free_index == FillBits'(fill)))
+      if (rst_self ||
+          (run && array_response && decision_fill && fill_free_index == FillBits'(fill)))
         reference_woken_q[fill] <= 1'b0;
       else if (fill_wake[fill] && !fill_error_q[fill]) reference_woken_q[fill] <= 1'b1;
   always_ff @(posedge i_clk) begin
-    reference_ready_q <= !i_rst;
+    reference_ready_q <= !rst_self;
     reference_held_put_q <= held_put_next;
     reference_put_owner_q <= reference_put_owner_next;
     held_put_exact_q <= put_selected_q || i_w_valid;
     // The completion table compares live sectors with held_put_next.
-    if (sim_reset_seen_q && !i_rst && reference_ready_q) begin
+    if (sim_reset_seen_q && !rst_self && reference_ready_q) begin
       if (held_put_exact_q) assert (selected_put_q.addr == reference_held_put_q);
       if (put_selected_q) assert (held_put_exact_q);
     end
@@ -2655,7 +2719,7 @@ module coherence_home #(
          (i_r_valid && fill_r_ready[fill] && reply.data_valid));
   end
   always_ff @(posedge i_clk)
-    if (sim_reset_seen_q && !i_rst && run)
+    if (sim_reset_seen_q && !rst_self && run)
       for (int wb = 0; wb < NUM_WB; wb++) assert ($onehot0(reference_wb_writers[wb]));
   logic [WAYS-1:0] reference_exclude;
   logic exclude_matched_q;
@@ -2680,7 +2744,7 @@ module coherence_home #(
   logic [RESULTS-1:0] f_spec_wait_valid_q;
   logic [3:0] f_spec_wait_q[RESULTS];
   always_ff @(posedge i_clk) begin
-    if (i_rst) f_spec_wait_valid_q <= '0;
+    if (rst_self) f_spec_wait_valid_q <= '0;
     else
       for (int engine = 0; engine < RESULTS; engine++) begin
         if (f_spec_wait_valid_q[engine]) begin
@@ -2695,14 +2759,14 @@ module coherence_home #(
           f_spec_wait_q[engine] <= '0;
         end
       end
-    if (!i_rst && !ULTRA) assert (f_spec_wait_valid_q == '0);
+    if (!rst_self && !ULTRA) assert (f_spec_wait_valid_q == '0);
   end
   // The prefetch flags of the lookup belong to its owner from the tag port's
   // acceptance through the decision. An engine whose offer the tag arbiter
   // holds is in Lookup with its lookup not yet sent: a dispatch-cycle offer
   // is held from the cycle the engine enters Lookup.
   always_ff @(posedge i_clk)
-    if (!i_rst) begin
+    if (!rst_self) begin
       if (FAST_TAG_LAUNCH) begin
         assert (f_array_busy_q == |f_tag_owner);
         if (f_array_busy_q) assert (array_init_done);
@@ -2722,7 +2786,7 @@ module coherence_home #(
   // While the array selects or responds, the query has held since the edge
   // before and no excluding owner changed its address on that edge.
   always_ff @(posedge i_clk)
-    if (!i_rst && f_query_held) begin
+    if (!rst_self && f_query_held) begin
       for (int fill = 0; fill < FILLS; fill++)
       if (fill_phase_q[fill] != FillFree)
         assert (fill_set_q[fill] == same_set(fill_addr_q[fill], array_query));
@@ -2737,7 +2801,7 @@ module coherence_home #(
   // carries the same exemption as the formal check below.
   logic [RESULTS-1:0] sim_engine_done_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) sim_engine_done_q <= '0;
+    if (rst_self) sim_engine_done_q <= '0;
     else if (run) sim_engine_done_q <= engine_result & engine_result_ready;
   end
 `endif
@@ -2745,13 +2809,13 @@ module coherence_home #(
     // Checked on each response for the response and selection cycles.
     exclude_matched_q <= array_exclude ==
         (completion_exclude | reference_exclude | streaming_exclude);
-    if (sim_reset_seen_q && !i_rst && array_response && reference_ready_q) begin
+    if (sim_reset_seen_q && !rst_self && array_response && reference_ready_q) begin
       assert (exclude_matched_q);
       assert (array_exclude == (completion_exclude | reference_exclude | streaming_exclude));
     end
   end
   always_ff @(posedge i_clk)
-    if (sim_reset_seen_q && !i_rst) begin
+    if (sim_reset_seen_q && !rst_self) begin
       // Every current conflict blocks W; any further hold follows a conflict
       // of the cycle before.
       if (reference_ready_q && held_put_exact_q && reference_put_blocked) assert (put_blocked);
@@ -3078,7 +3142,7 @@ module coherence_home #(
       if (i_mem_resp_valid && i_mem_resp_id == 5'(fill))
         f_fill_byte_q[fill] <= i_mem_resp_data[8*f_byte+:8];
       if (run && fill_zero_alloc[fill]) f_fill_byte_q[fill] <= '0;
-      if (!i_rst && fill_done_q[fill] && !zero_clear_q[fill]) begin
+      if (!rst_self && fill_done_q[fill] && !zero_clear_q[fill]) begin
         assert (fill_image_q[fill][8*f_byte+:8] == f_fill_byte_q[fill]);
         if (forward_pick[fill] &&
             (LINE_BYTES != 64 || f_byte[OffsetBits-1] == fill_primary_upper_q[fill]))
@@ -3087,14 +3151,14 @@ module coherence_home #(
     end
 `ifdef COHERENCE_HOME_WB_COVER
   always_ff @(posedge i_clk) begin
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_wb_forward_nonzero_upper :
       cover (fill_done_q[0] && !zero_clear_q[0] && forward_pick[0] &&
              fill_primary_upper_q[0] && f_byte[OffsetBits-1] && f_fill_byte_q[0] != 8'h00);
       c_wb_zero_fill_done :
       cover (fill_done_q[0] && zero_clear_q[0] && f_fill_byte_q[0] == 8'h00);
     end
-    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+    if (f_past_valid && !rst_self && !$past(rst_self)) begin
       c_wb_frozen_nonzero_hold :
       cover (wb_valid_q[0] && wb_frozen_q[0] && $past(wb_frozen_q[0]) &&
              (wb_data_q[0][8*f_byte+:8] != 8'h00));
@@ -3108,7 +3172,7 @@ module coherence_home #(
 `ifdef COHERENCE_HOME_COVER
   logic [2:0] f_seen_q;
   always_ff @(posedge i_clk) begin
-    if (i_rst) f_seen_q <= '0;
+    if (rst_self) f_seen_q <= '0;
     else
       f_seen_q <= f_seen_q | {(|wb_frozen_q), (|wb_sent_q),
         (run && array_response && decision_blocked)};
@@ -3118,32 +3182,32 @@ module coherence_home #(
     f_past_valid <= 1'b1;
 `ifdef L1D_HOME_PROOF
     // The connected L1D model discharges the standalone home contracts first.
-    if (!f_past_valid) p_env_home_reset : assert (i_rst);
-    if (f_past_valid && !$past(i_rst) && $past(i_fatal_stop))
-      p_env_home_stop : assert (i_fatal_stop || i_rst);
+    if (!f_past_valid) p_env_home_reset : assert (rst_self);
+    if (f_past_valid && !$past(rst_self) && $past(i_fatal_stop))
+      p_env_home_stop : assert (i_fatal_stop || rst_self);
 `else
-    if (!f_past_valid) assume (i_rst);
-    if (f_past_valid && !$past(i_rst) && $past(i_fatal_stop)) assume (i_fatal_stop || i_rst);
+    if (!f_past_valid) assume (rst_self);
+    if (f_past_valid && !$past(rst_self) && $past(i_fatal_stop)) assume (i_fatal_stop || rst_self);
 `endif
-    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+    if (f_past_valid && !rst_self && !$past(rst_self)) begin
       p_refill_read_count :
       assert ((o_perf_events.fill || o_perf_events.fill_prefetch) == $past(
           o_mem_req_valid && i_mem_req_ready && !o_mem_req_write
       ));
       p_refill_read_kind : assert (!(o_perf_events.fill && o_perf_events.fill_prefetch));
     end
-    if (!i_rst) begin
+    if (!rst_self) begin
       p_stop_held : assert (run || i_fatal_stop || o_fatal);
       p_fatal_stops : assert (!(run && o_fatal));
     end
-    if (!i_rst && i_w_valid)
+    if (!rst_self && i_w_valid)
 `ifdef L1D_HOME_PROOF
       p_env_home_put :
       assert (incoming_put.hart == 0 && incoming_put.epoch == 0 && incoming_put.addr[4:0] == 0);
 `else
       assume (incoming_put.hart == 0 && incoming_put.epoch == 0 && incoming_put.addr[4:0] == 0);
 `endif
-    if (i_rst) f_memory_pending_q <= '0;
+    if (rst_self) f_memory_pending_q <= '0;
     else begin
       if (o_mem_req_valid && i_mem_req_ready) begin
         assert (!f_memory_pending_q[o_mem_req_id]);
@@ -3167,7 +3231,7 @@ module coherence_home #(
         end else assert (!f_memory_pending_q[id]);
       end
     end
-    if (!i_rst) begin
+    if (!rst_self) begin
       assert ((wb_frozen_q & ~wb_valid_q) == 0);
       assert ((wb_sent_q & ~wb_frozen_q) == 0);
       assert ((fill_done_q & ~fill_sent_q) == 0);
@@ -3207,7 +3271,7 @@ module coherence_home #(
         end
       end
     end
-    if (!i_rst) begin
+    if (!rst_self) begin
 `ifndef COHERENCE_HOME_WB_PROOF
       if (pin_valid) assert (array_hit && !decision_blocked);
       if (array_claim && !array_hit) assert (!array_exclude[array_way]);
@@ -3243,7 +3307,7 @@ module coherence_home #(
       assert (o_write_perf_events.write_fill_outstanding <= o_perf_events.miss_outstanding);
 `endif
     end
-    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+    if (f_past_valid && !rst_self && !$past(rst_self)) begin
 `ifdef COHERENCE_HOME_CONTROL
       if ($past(f_local_fatal)) assert (o_fatal);
 `endif
@@ -3271,7 +3335,7 @@ module coherence_home #(
       end
     end
 `ifdef COHERENCE_HOME_PREFETCH_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       // A prefetch's fill installs with no seat, gains a demand seat, and
       // fails. Prefetches never reach the highest fill indices (lowest-free
       // allocation and the reserve), so these cover any fill.
@@ -3291,7 +3355,7 @@ module coherence_home #(
 `ifdef COHERENCE_HOME_FILL_COVER
     // Fill phase interleavings reachable with the control harness's free
     // inputs. Fill 0 stands for each fill.
-    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+    if (f_past_valid && !rst_self && !$past(rst_self)) begin
       // A successful response in FillMemory installs from the next cycle.
       cover ($past(
           run && fill_phase_q[0] == FillMemory && !fill_done_q[0] && i_mem_resp_valid &&
@@ -3314,7 +3378,7 @@ module coherence_home #(
     // A Zicbom request's GrantAck leaves a fill that wrote its dirty line to
     // memory and received B, one that wrote nothing, and an inval of a dirty
     // line; and a CMO of a line the L2 lacks completes.
-    if (!i_rst) begin
+    if (!rst_self) begin
       cover (run && forward_accept && forward_pick[0] && fill_phase_q[0] == FillCmoGrant &&
              fill_dirty_q[0] && !fill_cmo_inval_q[0]);
       cover (run && forward_accept && forward_pick[0] && fill_phase_q[0] == FillCmoGrant &&
@@ -3329,7 +3393,7 @@ module coherence_home #(
     // Direct tag launch fires for data-reading demands, prefetches, DMAWrites
     // and CMOs, and yields to the tag arbiter when another client or a tag
     // write holds it.
-    if (!i_rst) begin
+    if (!rst_self) begin
       cover (direct_tag_valid && array_req_spec);
       cover (direct_tag_valid && work_prefetch && !array_req_spec);
       cover (direct_tag_valid && work.opcode == coherence_pkg::DMAWrite && !array_req_spec);
@@ -3339,7 +3403,7 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_CTL_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_ctl_put_update :
       cover (run && (put_phase_q[0] == PutUpdateWait || put_phase_q[1] == PutUpdateWait));
       c_ctl_put_ack :
@@ -3351,7 +3415,7 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_PARTITION_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_part_prefetch_admit : cover (run && i_d_valid && o_d_ready &&
                                      (request_opcode(i_d) == coherence_pkg::Prefetch));
       c_part_main_and_prefetch_live :
@@ -3364,7 +3428,7 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_WAYS4_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_prefetch_alloc_reachable :
       cover (run && array_response && decision_fill && lookup_prefetch_q && array_two_available);
       c_streaming_exclude_nonzero :
@@ -3375,7 +3439,7 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_BMC4_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
       c_control4_resident_hit_spec :
       cover (run && array_response && decision_hit && (ULTRA ? |engine_take_spec : pin_valid));
       c_control4_put_update :
@@ -3385,11 +3449,11 @@ module coherence_home #(
     end
 `endif
 `ifdef COHERENCE_HOME_COVER
-    if (!i_rst) begin
+    if (!rst_self) begin
 `ifdef COHERENCE_HOME_COVER_ERROR
       cover (o_fatal && |wb_sent_q && &f_seen_q);
 `else
-      cover (&f_seen_q && f_past_valid && $past(!i_rst && wb_sent_q[0] && i_mem_resp_valid &&
+      cover (&f_seen_q && f_past_valid && $past(!rst_self && wb_sent_q[0] && i_mem_resp_valid &&
                                                 i_mem_resp_id == 16 && !i_mem_resp_error) &&
              !wb_valid_q[0]);
 `endif
@@ -3399,7 +3463,7 @@ module coherence_home #(
 `ifdef COHERENCE_HOME_CTL_COVER
   if (LINE_BYTES == 64) begin : gen_ctl64_cover
     always_ff @(posedge i_clk)
-      if (!i_rst)
+      if (!rst_self)
         c_ctl_forward_upper_64 :
         cover (run && forward_accept && forward_pick[0] && fill_primary_upper_q[0]);
   end
@@ -3407,7 +3471,7 @@ module coherence_home #(
 `ifdef COHERENCE_HOME_BMC4_COVER
   if (ULTRA) begin : gen_bmc4_ultra_cover
     always_ff @(posedge i_clk)
-      if (!i_rst) begin
+      if (!rst_self) begin
         c_control4_ultra_spec_wait : cover (run && (|f_spec_wait_valid_q));
         c_control4_ultra_excl :
         cover (run && array_response && (streaming_exclude != '0) && decision_fill);

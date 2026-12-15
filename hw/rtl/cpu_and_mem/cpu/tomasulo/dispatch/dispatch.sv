@@ -74,6 +74,8 @@ module dispatch #(
     input logic                            i_vec_vstart_nonzero = 1'b0,
     // Registered slot-2 vector marker carried beside the decoded queue shadow
     input logic                            i_slot2_is_vector = 1'b0,
+    // Registered identity ADDI / dependent LD match, including exception and x0 vetoes.
+    input logic                            i_copy_ld = 1'b0,
     // Bundle-valid candidate, not yet qualified by flush. Dispatch applies
     // i_flush (below) as the only recovery qualification.
     input logic                            i_valid,
@@ -178,6 +180,11 @@ module dispatch #(
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_5,
     output logic                                        o_bypass_valid_6,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_6,
+    // Per-station register copies of the six requests above (index
+    // riscv_pkg::RepairCopy*; element k is channel k+1): same D, same cycle.
+    output logic [riscv_pkg::RepairCopies-1:0][5:0]     o_station_bypass_valid,
+    output logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+        o_station_bypass_tag,
 
     // =========================================================================
     // RS Dispatch (to tomasulo_wrapper)
@@ -1079,6 +1086,10 @@ module dispatch #(
     // decoded queue carry both fields together, clearing source 3 use on
     // reset and flush.
     if (i_from_id_to_ex_2.uses_fp_rs3) assume (rs_type_2 == riscv_pkg::RS_FP);
+`ifdef ROB_DISPATCH_PROOF
+    p_rob_port1 : assert (!i_rob_full || !o_rob_alloc_req.alloc_valid);
+    p_rob_port2 : assert (!i_rob_full_for_2 || !o_rob_alloc_req_2.alloc_valid);
+`endif
     p_slot1_station_full :
     assert (rs_full == ((rs_type == riscv_pkg::RS_INT && i_int_rs_full) ||
                         (rs_type == riscv_pkg::RS_MUL && i_mul_rs_full) ||
@@ -1241,8 +1252,8 @@ module dispatch #(
   riscv_pkg::rat_lookup_t fp_src3_2_eff;
 
   // Repair channels 4 and 5 use the bypassed tags. An intra-bundle RAW uses
-  // slot 1's new ROB tag, which is not done at the repair read; other sources
-  // use the RAT tag.
+  // slot 1's new ROB tag, which is not done at the repair read. For a
+  // copy/LD pair channel 4 instead follows the original producer, as does 1.
   always_comb begin
     bypass_valid_4_next = 1'b0;
     bypass_tag_4_next   = '0;
@@ -1333,6 +1344,56 @@ module dispatch #(
   assign o_bypass_tag_5 = bypass_tag_5_q;
   assign o_bypass_tag_6 = bypass_tag_6_q;
 
+  // Per-station copies of the repair requests: the same D as the valid bits
+  // and tags above, one copy per capturing station. Keep and
+  // equivalent_register_removal hold them apart, so each station's done
+  // lookup and entry compares start from a register placed beside it.
+  logic [5:0] station_bypass_valid_next;
+  logic [5:0][riscv_pkg::ReorderBufferTagWidth-1:0] station_bypass_tag_next;
+  assign station_bypass_valid_next = {
+    slot2_can_fire && bypass_valid_6_next,
+    slot2_can_fire && bypass_valid_5_next,
+    slot2_can_fire && bypass_valid_4_next,
+    dispatch_fire && bypass_valid_3_next,
+    dispatch_fire && bypass_valid_2_next,
+    dispatch_fire && bypass_valid_1_next
+  };
+  assign station_bypass_tag_next = {
+    bypass_tag_6_next,
+    bypass_tag_5_next,
+    bypass_tag_4_next,
+    bypass_tag_3_next,
+    bypass_tag_2_next,
+    bypass_tag_1_next
+  };
+  (* keep = "true", equivalent_register_removal = "no", max_fanout = 48 *)
+  logic [riscv_pkg::RepairCopies-1:0][5:0] station_bypass_valid_q;
+  (* keep = "true", equivalent_register_removal = "no", max_fanout = 48 *)
+  logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+      station_bypass_tag_q;
+  always_ff @(posedge i_clk) begin
+    for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
+      if (!i_rst_n) station_bypass_valid_q[copy] <= '0;
+      else station_bypass_valid_q[copy] <= station_bypass_valid_next;
+      station_bypass_tag_q[copy] <= station_bypass_tag_next;
+    end
+  end
+  assign o_station_bypass_valid = station_bypass_valid_q;
+  assign o_station_bypass_tag   = station_bypass_tag_q;
+`ifdef FORMAL
+  // The valid copies share reset with the requests. The first edge establishes
+  // equality for both the valid bits and the unreset tags.
+  always_comb
+    for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
+      if (!$initstate) begin
+        assert (station_bypass_valid_q[copy] == {o_bypass_valid_6, o_bypass_valid_5,
+            o_bypass_valid_4, o_bypass_valid_3, o_bypass_valid_2, o_bypass_valid_1});
+        assert (station_bypass_tag_q[copy] == {bypass_tag_6_q, bypass_tag_5_q,
+            bypass_tag_4_q, bypass_tag_3_q, bypass_tag_2_q, bypass_tag_1_q});
+      end
+    end
+`endif
+
   // Renamed sources wait for CDB or registered done-repair wakeup. Each RS
   // packet selects the INT or FP source family it consumes.
   always_comb begin
@@ -1371,6 +1432,9 @@ module dispatch #(
   // If a slot-2 source matches slot 1's destination register and family,
   // replace its RAT result with an unready source using slot 1's new ROB tag.
   // The RAT result precedes the rename and may describe an older producer.
+  // Exception: an LD behind an identity ADDI can consume the copy's input
+  // itself. ID registered the exact pair so this is just another local mux
+  // input alongside the RAW tag, off both admission and issue selection.
 
   // has_dest excludes INT x0 but allows every FP register.
   logic slot1_dest_int;
@@ -1394,7 +1458,9 @@ module dispatch #(
   assign intra_bundle_fp_src3_2 = slot1_dest_fp && (dest_reg == i_fp_rs3_addr_2);
 
   always_comb begin
-    if (intra_bundle_int_src1_2) begin
+    if (i_copy_ld) begin
+      int_src1_2_eff = i_int_src1;
+    end else if (intra_bundle_int_src1_2) begin
       int_src1_2_eff.renamed = 1'b1;
       int_src1_2_eff.tag     = i_rob_alloc_resp.alloc_tag;
       int_src1_2_eff.value   = '0;
@@ -1470,27 +1536,27 @@ module dispatch #(
   // INT source values for the per-RS packets
   // ---------------------------------------------------------------------------
   // Each INT packet value is masked by source use, the x0 check, and, in
-  // slot 2, the absence of an intra-bundle RAW. A RAW value arrives from
-  // slot 1's result. RAW_INT_RF_VALUES combines these masks for timing.
+  // slot 2, the absence of a RAW waiting for slot 1's result. A paired LD
+  // takes slot 1's bypassed RF read under the same select as its RAT tag.
   logic [riscv_pkg::FLEN-1:0] int_src1_read, int_src2_read;
   logic [riscv_pkg::FLEN-1:0] int_src1_2_read, int_src2_2_read;
   assign int_src1_read = RAW_INT_RF_VALUES ?
       {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs1_data} : i_int_src1.value;
   assign int_src2_read = RAW_INT_RF_VALUES ?
       {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs2_data} : i_int_src2.value;
-  assign int_src1_2_read = RAW_INT_RF_VALUES ?
+  assign int_src1_2_read = i_copy_ld ? int_src1_read : RAW_INT_RF_VALUES ?
       {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs1_data_2} : i_int_src1_2.value;
   assign int_src2_2_read = RAW_INT_RF_VALUES ?
       {{(riscv_pkg::FLEN - riscv_pkg::XLEN) {1'b0}}, i_int_rf_rs2_data_2} : i_int_src2_2.value;
 
-  // Read qualifiers: for slot 2, no RAW on slot 1's destination, and with
+  // Read qualifiers: for slot 2, no wait for slot 1, and with
   // RAW_INT_RF_VALUES a nonzero source register (the lookup value already
   // reads x0 as zero).
   logic int_src1_read_ok, int_src2_read_ok, int_src1_2_read_ok, int_src2_2_read_ok;
   assign int_src1_read_ok = !RAW_INT_RF_VALUES || (i_rs1_addr != '0);
   assign int_src2_read_ok = !RAW_INT_RF_VALUES || (i_rs2_addr != '0);
   assign int_src1_2_read_ok = (!RAW_INT_RF_VALUES || (i_rs1_addr_2 != '0)) &&
-                              !intra_bundle_int_src1_2;
+                              (i_copy_ld || !intra_bundle_int_src1_2);
   assign int_src2_2_read_ok = (!RAW_INT_RF_VALUES || (i_rs2_addr_2 != '0)) &&
                               !intra_bundle_int_src2_2;
 
@@ -2199,6 +2265,15 @@ module dispatch #(
                o_int_rs_dispatch_2.src1_tag == int_src1_2_tag) &&
               (o_int_rs_dispatch_2.src2_ready ||
                o_int_rs_dispatch_2.src2_tag == int_src2_2_tag));
+      if (i_copy_ld && o_mem_rs_dispatch_2.valid) begin
+        p_copy_ld_source_exact :
+        assert (intra_bundle_int_src1_2 && o_int_rs_dispatch.valid &&
+                o_mem_rs_dispatch_2.src1_ready == o_int_rs_dispatch.src1_ready &&
+                o_mem_rs_dispatch_2.src1_value == o_int_rs_dispatch.src1_value &&
+                o_mem_rs_dispatch_2.src1_tag == o_int_rs_dispatch.src1_tag &&
+                bypass_valid_4_next == bypass_valid_1_next &&
+                bypass_tag_4_next == bypass_tag_1_next);
+      end
       p_mem_rs_unready_base_tags_exact :
       assert ((o_mem_rs_dispatch.src1_ready || o_mem_rs_dispatch.src1_tag == int_src1_tag) &&
               (o_mem_rs_dispatch_2.src1_ready ||

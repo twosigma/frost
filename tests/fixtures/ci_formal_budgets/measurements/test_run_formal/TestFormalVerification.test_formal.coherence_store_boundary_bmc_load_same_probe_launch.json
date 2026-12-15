@@ -2,6 +2,22 @@
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_boundary_bmc_load_same_probe_launch]": {
     "seconds": 3887.31,
     "peak_bytes": 1471520768,
-    "source": "local-r3-merge-refresh"
+    "source": "local-r3-merge-refresh",
+    "observations": [
+      {
+        "seconds": 1628.87,
+        "source": "ci-46749865194"
+      },
+      {
+        "seconds": 1748.94,
+        "source": "ci-48847619461"
+      },
+      {
+        "seconds": 3324.761,
+        "source": "local-store-boundary-2c",
+        "memory_peak_bytes": 1403435828,
+        "memory_source": "local-store-boundary-2c"
+      }
+    ]
   }
 }

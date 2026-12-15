@@ -38,7 +38,7 @@
  * across all nine combinations of the CBO and load mappings. Older integer
  * divisions delay retirement while the cache holds data newer than DDR.
  * A last pass dirties each line again and evicts it with conflicting stores;
- * every eviction window must write its line back to DDR.
+ * every eviction must write back the marked word and preserve the full line on reload.
  */
 
 #include <stdint.h>
@@ -250,6 +250,11 @@ static volatile unsigned long *const root = (volatile unsigned long *) PT_ROOT;
 static volatile unsigned long *const l1 = (volatile unsigned long *) PT_L1;
 static volatile unsigned long *const l0 = (volatile unsigned long *) PT_L0;
 
+/* Standalone builds default to ordinary invalidation. */
+#ifndef EXPECT_CBIE
+#define EXPECT_CBIE 3
+#endif
+
 int main(void)
 {
     int ok = 1;
@@ -272,7 +277,9 @@ int main(void)
     fence_all();
     /* A CBO_INVAL_AS_FLUSH build stores CBIE 11 as 01: cbo.inval flushes. */
     csr_write(0x30A, ENVCFG_CBIE(3));
-    int inval_flushes = ((csr_read(0x30A) >> 4) & 3) == 1;
+    unsigned long cbie = (csr_read(0x30A) >> 4) & 3;
+    ok &= check(cbie == EXPECT_CBIE, "configured CBIE", 0, VIEW_PMA, cbie, EXPECT_CBIE);
+    const int inval_flushes = EXPECT_CBIE == 1;
     uart_printf("cbo.inval %s\r\n", inval_flushes ? "executes as flush" : "invalidates");
     csr_write(0x30A, ENVCFG_CBZE | MENVCFG_PBMTE);
     __asm__ volatile("csrw satp, %0\n sfence.vma" : : "r"(SATP_SV39 | (PT_ROOT >> 12)));
@@ -344,7 +351,11 @@ int main(void)
     for (unsigned int l = 0; l < line; l++) {
         uintptr_t pa = FRAME + (unsigned long) l * 64;
         volatile uint64_t *lp = (volatile uint64_t *) pa;
-        lp[2] = 0xE71C000000000000ul | l;
+        uint64_t expected[8];
+        for (int i = 0; i < 8; i++)
+            expected[i] = lp[i];
+        expected[2] = 0xE71C000000000000ul | l;
+        lp[2] = expected[2];
         fence_all();
         open_window(EXPECT_EVICTION, pa);
         for (unsigned long k = 1; k <= 16; k++) {
@@ -352,6 +363,14 @@ int main(void)
             ((volatile uint64_t *) alias)[0] = k + l;
         }
         close_window();
+        for (int i = 0; i < 8; i++) {
+            uint64_t got = lp[i];
+            if (got != expected[i]) {
+                ok = 0;
+                uart_printf(
+                    "[FAIL] eviction line %u word %d got=%lx want=%lx\r\n", l, i, got, expected[i]);
+            }
+        }
     }
     __asm__ volatile("csrw satp, zero\n sfence.vma");
     csr_write(0x30A, 0);

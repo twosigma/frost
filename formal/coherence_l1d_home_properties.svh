@@ -621,7 +621,7 @@ always_ff @(posedge i_clk)
     assert(sc_freeze_tag[ScTagBits+:2]==coherence_pkg::Modified &&
         sc_freeze_tag[ScTagBits-1:0]==hart.freeze_addr_q[31:6]);
 
-// The held put's sampled comparison names the current live completions.
+// Check both the live matches and the issued subset that masks W.
 // A release cannot name a completion that is still live on the following edge.
 logic [2:0] sc_put_completions;
 coh_w_t sc_selected_put;
@@ -638,7 +638,10 @@ always_ff @(posedge i_clk)
     p_sc_released_not_live :
     assert ((foundation.home.completions.released_q & foundation.home.completions.live) == 0);
     if (foundation.home.put_selected_q)
-      p_sc_put_busy_exact : assert (foundation.home.put_busy == (|sc_put_completions));
+      p_sc_put_busy_exact :
+      assert (foundation.home.put_busy == (|sc_put_completions) &&
+        foundation.home.put_issued ==
+        (|(sc_put_completions & foundation.home.completions.issued_q)));
   end
 
 // With a valid look-ahead sample, every older record has kept its address.

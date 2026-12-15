@@ -68,7 +68,8 @@ struct driver { const char *name; int id; const struct udevice_id *of_match;
 static inline void *dev_get_priv(struct udevice *d) {return d->priv;}
 static inline void *dev_get_plat(struct udevice *d) {return d->plat;}
 static inline uintptr_t dev_read_addr(struct udevice *d) {return d->addr;}
-static inline u32 dev_read_u32_default(struct udevice *d,const char *n,u32 v) {return 200000000;}
+static u32 clock_hz=200000000;
+static inline u32 dev_read_u32_default(struct udevice *d,const char *n,u32 v) {return clock_hz;}
 static unsigned allocations, frees, fail_allocation;
 static void *test_memalign(size_t alignment,size_t size) {
  return ++allocations == fail_allocation ? NULL : aligned_alloc(alignment,size);
@@ -129,7 +130,8 @@ def test_rx_error_recycles_and_allocation_failure_cleans_up(tmp_path: Path) -> N
         r"""
 int main(void) {
  u32 regs[128]={0}; struct frost_desc ring[16]={0};
- struct frost_net10g_priv priv={.base=regs,.rx_ring=ring,.rx_tail=15};
+ struct frost_net10g_priv priv={.base=regs,.rx_ring=ring,.rx_tail=15,.running=1};
+ regs[NET10G_STATUS/4]=NET10G_READY;
  struct udevice dev={.priv=&priv,.addr=(uintptr_t)regs}; uchar *packet;
  u32 errors[]={NET10G_DESC_ERR,NET10G_DESC_ABORT,NET10G_DESC_TRUNC};
  for (unsigned i=0;i<3;i++) {
@@ -155,23 +157,80 @@ int main(void) {
     )
 
 
+def test_mac_recovery_and_dma_ownership(tmp_path: Path) -> None:
+    """A lost enable needs repair and a failed drain must retain all DMA storage."""
+    compile_and_run(
+        tmp_path,
+        "frost_net10g_uboot.c",
+        r"""
+int main(void) {
+ u32 regs[128]={NET10G_ID_VALUE};
+ struct frost_net10g_priv priv={0};
+ struct eth_pdata pdata={0};
+ struct udevice dev={.priv=&priv,.plat=&pdata,.addr=(uintptr_t)regs,.name="test"};
+ uchar data[64]={0}, *packet;
+ assert(!frost_net10g_probe(&dev));
+ regs[NET10G_STATUS/4]=NET10G_READY;
+ assert(frost_net10g_start(&dev)==-ENETDOWN);
+ assert(regs[NET10G_CTRL/4]==NET10G_CTRL_RESET && !priv.running);
+ regs[NET10G_LINK/4]=NET10G_LINK_CARRIER;
+ regs[NET10G_STATUS/4]|=NET10G_STATUS_CFG_ERR;
+ assert(frost_net10g_start(&dev)==-EIO && !priv.running);
+ regs[NET10G_STATUS/4]=NET10G_READY;
+ assert(!frost_net10g_start(&dev));
+ regs[NET10G_STATUS/4]=NET10G_STATUS_TX_READY;
+ regs[NET10G_CTRL/4]=NET10G_CTRL_TX_EN;
+ assert(frost_net10g_recv(&dev,0,&packet)==-EAGAIN);
+ assert(regs[NET10G_CTRL/4]==NET10G_CTRL_TX_EN);
+ regs[NET10G_STATUS/4]=NET10G_READY;
+ assert(frost_net10g_recv(&dev,0,&packet)==-EAGAIN);
+ assert((regs[NET10G_CTRL/4]&NET10G_ENABLE)==NET10G_ENABLE);
+ assert(frost_net10g_send(&dev,data,sizeof(data))==-ETIMEDOUT);
+ for (int i=0;i<32;i++)
+  assert(frost_net10g_send(&dev,data,sizeof(data))==-ENETDOWN);
+ assert(priv.tx_head==1 && !priv.running);
+ regs[NET10G_STATUS/4]=NET10G_STATUS_RESET_BUSY;
+ assert(frost_net10g_start(&dev)==-ETIMEDOUT);
+ assert(frost_net10g_remove(&dev)==-ETIMEDOUT && !frees);
+ regs[NET10G_STATUS/4]=NET10G_READY;
+ assert(!frost_net10g_start(&dev) && priv.tx_head==0);
+ assert(!frost_net10g_remove(&dev) && frees==4);
+ return 0;
+}
+""",
+    )
+
+
 def test_spi_select_speed_mode_and_timeout(tmp_path: Path) -> None:
-    """CS follows transaction flags, rates are bounded, and failures deselect flash."""
+    """Match the ROM and FSBL dividers and check bus selection and timeout handling."""
     compile_and_run(
         tmp_path,
         "frost_spi.c",
+        f'#include "{ROOT / "sw/lib/include/flash_boot.h"}"\n'
         r"""
 int main(void) {
- u32 regs[8]={0}; struct frost_spi_priv priv={.regs=regs,.clk_div=6,.clock_hz=200000000};
- struct udevice bus={.priv=&priv}; struct udevice dev={.parent=&bus}; u8 tx=0x9f;
+ const u32 hz[]={100000000,162500000,200000000,240000000,250000000,280000000};
+ const u32 min_div[]={6,7,8,9,10,11};
+ for (unsigned i=0; i<sizeof(hz)/sizeof(hz[0]); ++i) {
+  assert(flash_spi_min_div(hz[i])==min_div[i]);
+  assert(frost_spi_min_div(hz[i])==min_div[i]);
+ }
+ u32 regs[8]={0}; struct frost_spi_priv priv={0}; struct frost_spi_plat plat={.regs=regs};
+ struct udevice bus={.priv=&priv,.plat=&plat}; struct udevice dev={.parent=&bus}; u8 tx=0x9f;
+ assert(frost_spi_probe(&bus)==0 && priv.clk_div==8 && regs[0]==0x801);
  assert(frost_spi_claim_bus(&dev)==0 && (regs[0]&1));
  assert(frost_spi_set_mode(&bus,0)==0);
  assert(frost_spi_set_mode(&bus,1)==-EINVAL);
  assert(frost_spi_set_speed(&bus,0)==-EINVAL);
  assert(frost_spi_set_speed(&bus,1000)==-EINVAL);
  assert(frost_spi_set_speed(&bus,10000000)==0 && priv.clk_div==10);
- assert(frost_spi_set_speed(&bus,20000000)==0 && priv.clk_div==6);
+ assert(frost_spi_set_speed(&bus,20000000)==0 && priv.clk_div==8 && regs[0]==0x801);
+ clock_hz=162500000;
+ assert(frost_spi_probe(&bus)==0 && priv.clk_div==7 && regs[0]==0x701);
+ assert(frost_spi_set_speed(&bus,10000000)==0 && priv.clk_div==9);
+ assert(frost_spi_set_speed(&bus,20000000)==0 && priv.clk_div==7 && regs[0]==0x701);
  assert(frost_spi_xfer(&dev,8,&tx,NULL,SPI_XFER_BEGIN)==0 && !(regs[0]&1));
+ assert(regs[0]==0x700);
  assert(frost_spi_xfer(&dev,0,NULL,NULL,SPI_XFER_END)==0 && (regs[0]&1));
  regs[1]=SYS_STATUS_SPI_BUSY;
  assert(frost_spi_xfer(&dev,8,&tx,NULL,SPI_XFER_BEGIN)==-ETIMEDOUT && (regs[0]&1));

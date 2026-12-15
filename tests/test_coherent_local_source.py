@@ -12,12 +12,62 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Keep formal completion and retirement excerpts tied to production logic."""
+"""Check the wrapper's completion assertions and the local atomic proof excerpts."""
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
+WRAPPER = ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv"
+
+
+def test_sc_checker_lints_with_multidriven_enabled(tmp_path: Path) -> None:
+    """Check the elaborated wrapper for conflicting procedural writers."""
+    verilator = shutil.which("verilator")
+    if verilator is None:
+        pytest.skip("Verilator is required to lint the SC checker")
+
+    source = WRAPPER.read_text()
+    # Strip inline waivers from the lint input so conflicting writers stay visible.
+    unwaived = re.sub(
+        r"/\*\s*verilator\s+lint_(?:off|on)\s+MULTIDRIVEN\s*\*/", "", source
+    )
+    top = tmp_path / WRAPPER.name
+    top.write_text(unwaived)
+    filelist = tmp_path / "tomasulo_wrapper.f"
+    wrapper_entry = f"$(ROOT)/{WRAPPER.relative_to(ROOT)}"
+    sources = WRAPPER.with_suffix(".f").read_text()
+    assert wrapper_entry in sources
+    filelist.write_text(sources.replace(wrapper_entry, str(top)))
+
+    result = subprocess.run(
+        [
+            verilator,
+            "--lint-only",
+            "--assert",
+            "-Werror-MULTIDRIVEN",
+            "-Wno-UNOPTFLAT",
+            "-Wno-MODDUP",
+            "--top-module",
+            "tomasulo_wrapper",
+            "-GENABLE_DISPATCH_DONE_REPAIR=1",
+            "-f",
+            str(filelist),
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "ROOT": str(ROOT)},
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert source == unwaived, "Keep MULTIDRIVEN enabled in the wrapper source"
 
 
 def tokens(text: str) -> str:
@@ -28,9 +78,7 @@ def tokens(text: str) -> str:
 
 def test_local_completion_uses_production_excerpts() -> None:
     """Check the SC register, MEM priority, LQ handoff and adapter configuration."""
-    source = (
-        ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv"
-    ).read_text()
+    source = WRAPPER.read_text()
     proof = tokens((ROOT / "formal/coherent_local_atomic_formal.sv").read_text())
     boundaries = (
         ("  function automatic logic is_younger(", "\n  endfunction"),
@@ -59,12 +107,14 @@ def test_local_retirement_uses_production_gate() -> None:
     begin = source.index("  logic trap_mret_commit_hold_q;")
     end = source.index(";", source.index("  assign trap_mret_commit_hold_q =", begin))
     assert tokens(source[begin : end + 1]) in proof
-    start = source.index(
-        "  always_ff @(posedge i_clk) begin\n"
-        "    if (i_rst || flush_all) trap_mret_commit_hold_causes_q"
-    )
-    excerpt = source[start : source.index("\n\n", start)]
-    assert tokens(excerpt) in proof
+    # With RESET_LEAVES disabled, the local reset is the proof's i_rst.
+    for register in ("trap_mret_commit_hold_causes_q", "atomic_retire_hold_q"):
+        start = source.index(
+            "  always_ff @(posedge i_clk) begin\n"
+            f"    if (rst_self || flush_all) {register}"
+        )
+        excerpt = source[start : source.index("\n\n", start)]
+        assert tokens(re.sub(r"\brst_self\b", "i_rst", excerpt)) in proof
     begin = source.index("  assign coherent_head_protected =")
     assert tokens(source[begin : source.index(";", begin) + 1]) in proof
     begin = source.index("  assign coherent_retire_hold =")
@@ -75,9 +125,7 @@ def test_local_retirement_uses_production_gate() -> None:
 
 def test_local_reservation_uses_production_clear_and_discard() -> None:
     """Check successful SC retirement, installation and failed-SC disposal."""
-    source = (
-        ROOT / "hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv"
-    ).read_text()
+    source = WRAPPER.read_text()
     proof = tokens((ROOT / "formal/coherent_local_atomic_formal.sv").read_text())
     for signal in (
         "sc_clear_reservation",

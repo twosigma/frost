@@ -1,12 +1,20 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result_plain_prove]": {
-    "seconds": 22.77,
-    "peak_bytes": 446803968,
-    "source": "local-eight-record-peak-refresh",
+    "seconds": 24,
+    "source": "local-load-store-regression",
     "observations": [
       {
         "seconds": 7.83,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 12.201,
+        "source": "local-integrated-l0-buffer"
+      },
+      {
+        "seconds": 22.77,
+        "peak_bytes": 446803968,
+        "source": "local-eight-record-peak-refresh"
       }
     ]
   }

@@ -18,6 +18,7 @@
 becomes ready one cycle after the entry is written.
 """
 
+import os
 import random
 import re
 from pathlib import Path
@@ -28,7 +29,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import Timer
 from config import MASK_XLEN
 
-from .rs_interface import RSInterface, MASK_TAG
+from .rs_interface import RSInterface, MASK_TAG, unpack_rs_issue
 from .rs_model import RSModel
 
 RS_DEPTH = 8  # Default parameter
@@ -149,6 +150,89 @@ def check_issue(dut_issue: dict, model_issue: dict | None, label: str) -> None:
 # =============================================================================
 # Basic Tests
 # =============================================================================
+
+
+@cocotb.test(skip=os.getenv("FROST_TEST_FP_RS") != "1")
+async def rs_fp_forward_partial_survivor(dut: Any) -> None:
+    """Check that a partial flush suppresses a new wake and preserves a due capture."""
+    rs, _ = await setup_test(dut)
+    fma = _parse_op_value("FMADD_D")
+    word = 0x4008_0000_0000_0030
+
+    for tag, cut_delay in ((31, None), (31, 0), (31, 1), (1, 0), (1, 1)):
+        await rs.reset_dut()
+        dut.i_rob_head_tag.value = 30
+        dut.i_fwd_wake_valid.value = 0
+        dut.i_fwd_wake_tag.value = 30
+        dut.i_fwd_value.value = 0
+        rs.drive_dispatch(
+            rob_tag=tag, op=fma, src1_ready=True, src2_ready=True, src3_tag=30
+        )
+        await rs.step()
+        rs.clear_dispatch()
+        assert rs.count == 1 and not rs.issue_valid
+        dut.i_fwd_wake_valid.value = 1
+        if cut_delay == 0:
+            rs.set_fu_ready()
+            rs.drive_partial_flush(0, 30)
+        await Timer(1, unit="ns")
+        assert dut.i_rob_head_tag.value == 30 and dut.i_flush_tag.value == 0
+        assert int(dut.i_flush_en.value) == int(cut_delay == 0)
+        assert dut.src3_fwd_wake.value == 1 and not dut.issue_fire.value, (
+            "undecided: the FMA must match the forward wake while resident"
+        )
+        await rs.step()
+        assert not rs.issue_valid
+        pending = int(dut.src3_fwd_pend.value)
+        assert pending == int(cut_delay != 0)
+
+        dut.i_fwd_wake_valid.value = 0
+        dut.i_fwd_value.value = word
+        rs.set_fu_ready()
+        if cut_delay == 1:
+            rs.drive_partial_flush(0, 30)
+        else:
+            rs.clear_partial_flush()
+        await Timer(1, unit="ns")
+        assert int(dut.i_flush_en.value) == int(cut_delay == 1)
+        await rs.step()
+        rs.clear_partial_flush()
+        dut.i_fwd_value.value = word ^ MASK_XLEN
+        assert not dut.src3_fwd_pend.value
+        assert not rs.issue_valid
+        assert rs.count == int(tag == 31)
+        if tag == 31:
+            assert int(dut.rs_src3_ready.value) & 1 == pending
+        else:
+            # Reuse row zero with a distinct ready operand before the late CDB.
+            rs.drive_dispatch(
+                rob_tag=2,
+                op=fma,
+                src1_ready=True,
+                src2_ready=True,
+                src3_ready=True,
+                src3_value=123,
+            )
+
+        issues = []
+        for cycle in range(9):
+            if cycle == 4:
+                rs.drive_cdb(30, word)
+            await rs.step()
+            rs.clear_dispatch()
+            rs.clear_cdb()
+            issue = rs.read_issue()
+            if issue["valid"]:
+                assert issue["op"] == fma
+                issues.append((cycle, issue["rob_tag"], issue["src3_value"]))
+        cocotb.log.info(f"tag={tag} cut={cut_delay} pending={pending} issues={issues}")
+        # A simultaneous flush defers issue to the CDB. The other survivors
+        # use the captured word on the first cycle after its arrival.
+        if tag == 31:
+            expected = (4 if cut_delay == 0 else 0, 31, word)
+        else:
+            expected = (1, 2, 123)
+        assert issues == [expected] and rs.empty
 
 
 @cocotb.test()
@@ -2090,7 +2174,7 @@ async def test_random_dispatch_wakeup_issue(dut: Any) -> None:
 
 @cocotb.test()
 async def test_random_with_flush(dut: Any) -> None:
-    """Random operations including periodic flush events."""
+    """Check issue packets against the model across full and partial flushes."""
     cocotb.log.info("=== Test: Random with Flush ===")
     log_random_seed()
     dut_if, model = await setup_test(dut)
@@ -2111,11 +2195,7 @@ async def test_random_with_flush(dut: Any) -> None:
 
         # Compare DUT output with the previous cycle's model prediction
         # (stage2 delay).
-        issue = dut_if.read_issue()
-        if prev_model_issue is not None:
-            assert issue["valid"], f"Cycle {cycle}: model issued but DUT did not"
-        else:
-            assert not issue["valid"], f"Cycle {cycle}: DUT issued but model did not"
+        check_issue(dut_if.read_issue(), prev_model_issue, f"cycle {cycle}")
 
         if prev_model_issue_info is not None:
             model.consume_issue(prev_model_issue_info[0])
@@ -2214,9 +2294,8 @@ async def test_random_with_flush(dut: Any) -> None:
         dut_if.clear_flush_all()
         dut_if.clear_partial_flush()
 
+    check_issue(dut_if.read_issue(), prev_model_issue, "final drain")
     if prev_model_issue_info is not None:
-        issue = dut_if.read_issue()
-        assert issue["valid"], "Final drain: model issued but DUT did not"
         model.consume_issue(prev_model_issue_info[0])
 
     assert dut_if.count == model.count(), (
@@ -2487,3 +2566,61 @@ async def test_capacity_with_second_port_and_dual_issue(dut: Any) -> None:
     dut.i_flush_all.value = 1
     await dut_if.step()
     capacity(0)
+
+
+@cocotb.test()
+@cocotb.parametrize(recycle=[False, True])
+async def test_low_entry_reuse_under_dual_issue(dut: Any, recycle: bool) -> None:
+    """Refill low rows from one ROB of tags or recycle them independently of retirement."""
+    rs, _ = await setup_test(dut)
+    live: set[int] = set()
+
+    def packet(tag: int) -> dict[str, int]:
+        assert tag not in live
+        live.add(tag)
+        return dict(
+            rob_tag=tag,
+            op=OP_ADD,
+            src1_ready=True,
+            src2_ready=True,
+            src3_ready=True,
+            src1_value=tag + 1,
+            src2_value=1,
+        )
+
+    for tag in range(RS_DEPTH):
+        rs.drive_dispatch(**packet(tag))
+        await rs.step()
+    rs.clear_dispatch()
+    assert rs.full
+    rs.set_fu_ready()
+    dut.i_fu_ready_2.value = 1
+    # Two clocks open four low holes. Each subsequent pair consumes
+    # two more tags until the ROB fills or the synthetic stream stops.
+    free_tags = MASK_TAG + 1 - RS_DEPTH
+    stop = 2048 if recycle else 2 + free_tags // 2
+    waited = -1
+    for cycle in range(stop + 10):
+        if 2 <= cycle < stop:
+            assert not rs.full_for_2
+            tag = RS_DEPTH + (2 * (cycle - 2)) % free_tags
+            rs.drive_dispatch(**packet(tag))
+            rs.drive_dispatch_2(intent_1=True, **packet(tag + 1))
+        else:
+            rs.clear_dispatch()
+            rs.clear_dispatch_2()
+        await Timer(1, unit="ns")
+        for op in (rs.read_issue(), unpack_rs_issue(int(dut.o_issue_2.value))):
+            assert bool(op["valid"]) == (1 <= cycle <= stop + 2)
+            if op["valid"]:
+                tag = int(op["rob_tag"])
+                assert op["src1_value"] == tag + 1
+                live.remove(tag)
+                if tag == RS_DEPTH - 1:
+                    waited = cycle
+        await rs.step()
+    assert not live and rs.empty
+    dut._log.info("recycle=%s entry 7 delivered at clock %d", recycle, waited)
+    # Delivery follows selection by one stage. With no tag reuse the
+    # other 31 instructions can win at most 15 complete issue pairs.
+    assert waited == (stop + 2 if recycle else MASK_TAG // 2 + 1)

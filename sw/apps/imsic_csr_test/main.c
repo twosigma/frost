@@ -19,7 +19,10 @@
 #include "trap.h"
 #include "uart.h"
 
-static volatile unsigned long illegal_count, unexpected_count;
+static volatile unsigned long illegal_count, illegal_pc, unexpected_count;
+static volatile unsigned long ecall_count, ecall_pc, ecall_cause;
+static unsigned long expected_illegals, expected_ecalls;
+#define POISON 0xbadc0ffee1234567ul
 static unsigned int checks, failures;
 static void check(const char *name, unsigned long got, unsigned long want)
 {
@@ -34,34 +37,81 @@ static void check(const char *name, unsigned long got, unsigned long want)
  * to its M-mode continuation. All probes preserve the rest of the registers. */
 __attribute__((naked, aligned(4))) static void handler(void)
 {
-    __asm__ volatile("addi sp, sp, -32\n sd t0, 0(sp)\n sd t1, 8(sp)\n sd t2, 16(sp)\n"
-                     "csrr t0, mcause\n li t1, 2\n bne t0, t1, 2f\n"
-                     "la t1, illegal_count\n ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
-                     "csrr t0, mepc\n addi t0, t0, 4\n csrw mepc, t0\n j 4f\n"
-                     "2: li t1, 8\n beq t0, t1, 3f\n li t1, 9\n beq t0, t1, 3f\n"
-                     "la t1, unexpected_count\n ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
-                     "3: csrr t0, mscratch\n csrw mepc, t0\n li t0, 0x1800\n csrs mstatus, t0\n"
-                     "4: ld t0, 0(sp)\n ld t1, 8(sp)\n ld t2, 16(sp)\n addi sp, sp, 32\n mret\n");
+    __asm__ volatile(
+        "addi sp, sp, -32\n sd t0, 0(sp)\n sd t1, 8(sp)\n sd t2, 16(sp)\n"
+        "csrr t0, mcause\n li t1, 2\n bne t0, t1, 2f\n"
+        "la t1, illegal_count\n ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
+        "csrr t0, mepc\n la t1, illegal_pc\n sd t0, 0(t1)\n addi t0, t0, 4\n csrw mepc, t0\n j 4f\n"
+        "2: li t1, 8\n beq t0, t1, 3f\n li t1, 9\n beq t0, t1, 3f\n"
+        "la t1, unexpected_count\n ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
+        "3: la t1, ecall_cause\n sd t0, 0(t1)\n csrr t0, mepc\n"
+        "la t1, ecall_pc\n sd t0, 0(t1)\n la t1, ecall_count\n"
+        "ld t2, 0(t1)\n addi t2, t2, 1\n sd t2, 0(t1)\n"
+        "csrr t0, mscratch\n csrw mepc, t0\n li t0, 0x1800\n csrs mstatus, t0\n"
+        "4: ld t0, 0(sp)\n ld t1, 8(sp)\n ld t2, 16(sp)\n addi sp, sp, 32\n mret\n");
 }
-static void at_priv(void (*fn)(void), unsigned long mpp)
+
+/* Check one instruction per transition. A second fault cannot compensate for
+ * a missed one, and even a correct cause must be attributed to this PC. */
+static void fault_result(unsigned long before, unsigned long pc, int fault, unsigned long rd)
 {
+    expected_illegals += fault;
+    check("fault count", illegal_count - before, fault);
+    if (fault) {
+        check("fault PC", illegal_pc, pc);
+        check("fault preserves rd", rd, POISON);
+    }
+}
+
+typedef void (*probe_t)(void);
+static void at_priv(probe_t fn, unsigned long mpp, int fault)
+{
+    unsigned long before = illegal_count, calls = ecall_count, rd = POISON;
     __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n li t0, 0x1888\n csrc mstatus, t0\n"
-                     "csrs mstatus, %1\n csrw mepc, %0\n mret\n 1:\n"
-                     :
+                     "csrs mstatus, %2\n csrw mepc, %1\n mv t0, %0\n mret\n 1: mv %0, t0\n"
+                     : "+r"(rd)
                      : "r"(fn), "r"(mpp)
                      : "t0", "t1", "t2", "memory");
+    fault_result(before, (unsigned long) fn, fault, rd);
+    expected_ecalls++;
+    check("ECALL count", ecall_count - calls, 1);
+    check("ECALL privilege", ecall_cause, mpp ? 9 : 8);
+    check("ECALL PC", ecall_pc, (unsigned long) fn + 4);
 }
-__attribute__((naked)) static void s_indirect(void)
-{
-    __asm__ volatile("csrr t0, 0x151\n ecall\n");
-}
-__attribute__((naked)) static void lower_csrs(void)
-{
-    __asm__ volatile("csrr t0, 0x350\n csrr t0, 0x351\n csrr t0, 0x35c\n"
-                     "csrr t0, 0xfb0\n csrr t0, 0x308\n csrr t0, 0x309\n"
-                     "csrr t0, 0x150\n csrr t0, 0x151\n csrr t0, 0x15c\n"
-                     "csrr t0, 0xdb0\n ecall\n");
-}
+
+#define PROBE(csr)                                                                                 \
+    __attribute__((naked)) static void read_##csr(void)                                            \
+    {                                                                                              \
+        __asm__ volatile("csrr t0, " #csr "\n ecall\n");                                           \
+    }
+PROBE(0x350)
+PROBE(0x351)
+PROBE(0x35c)
+PROBE(0xfb0)
+PROBE(0x308)
+PROBE(0x309)
+PROBE(0x150)
+PROBE(0x151)
+PROBE(0x15c)
+PROBE(0xdb0)
+
+/* The early-clobber PC register cannot overwrite the poisoned destination. */
+#define ACCESS(instruction, fault)                                                                 \
+    ({                                                                                             \
+        unsigned long before = illegal_count, pc, rd = POISON;                                     \
+        __asm__ volatile("la %0, 1f\n 1: " instruction : "=&r"(pc), "+r"(rd) : : "memory");        \
+        fault_result(before, pc, (fault), rd);                                                     \
+        rd;                                                                                        \
+    })
+#define READ_CSR(csr, fault) ACCESS("csrr %1, " #csr, fault)
+/* Exercise the original write-only form too. Its rd=x0 suppresses the
+ * implicit CSR read, so check it independently of the swap. */
+#define WRITE_ZERO(csr, fault)                                                                     \
+    do {                                                                                           \
+        ACCESS("csrw " #csr ", x0", fault);                                                        \
+        ACCESS("csrrw %1, " #csr ", x0", fault);                                                   \
+    } while (0)
+
 static int legal(unsigned int sel)
 {
     return (sel >= 0x30 && sel < 0x40 && !(sel & 1)) || (sel >= 0x70 && sel < 0x80) ||
@@ -96,22 +146,16 @@ int main(void)
         for (unsigned int sel = 0; sel < 512; sel++) {
             imsic_select(level, sel);
             check("select readback", level ? csr_read(0x150) : csr_read(0x350), sel);
-            unsigned long before = illegal_count;
-            unsigned long value = level ? csr_read(0x151) : csr_read(0x351);
-            check("indirect read legality", illegal_count - before, !legal(sel));
-            if (legal(sel) && sel != IMSIC_EIDELIVERY)
+            int fault = !legal(sel);
+            unsigned long value = level ? READ_CSR(0x151, fault) : READ_CSR(0x351, fault);
+            if (!fault && sel != IMSIC_EIDELIVERY)
                 check("reset indirect value", value, 0);
-            before = illegal_count;
             if (level)
-                csr_write(0x151, 0ul);
+                WRITE_ZERO(0x151, fault);
             else
-                csr_write(0x351, 0ul);
-            check("indirect write legality", illegal_count - before, !legal(sel));
-            if (level) {
-                before = illegal_count;
-                at_priv(s_indirect, 0x800);
-                check("S indirect legality", illegal_count - before, !legal(sel));
-            }
+                WRITE_ZERO(0x351, fault);
+            if (level)
+                at_priv(read_0x151, 0x800, fault);
         }
         imsic_select(level, ~0ul);
         check("select saturates", level ? csr_read(0x150) : csr_read(0x350), 0x1ff);
@@ -192,26 +236,32 @@ int main(void)
     csr_clear(0x30a, 1ul << 63);
     check("mvip STCE write preserves dormant STIP", csr_read(0x309), 0x20);
     csr_write(0x309, 0ul);
-    unsigned long before = illegal_count;
-    csr_write(0xfb0, 0ul);
-    csr_write(0xdb0, 0ul);
-    check("topi read-only", illegal_count - before, 2);
-    before = illegal_count;
-    (void) csr_read(0x352);
-    (void) csr_read(0x356);
-    (void) csr_read(0x152);
-    (void) csr_read(0x156);
-    (void) csr_read(0x359);
-    (void) csr_read(0x159);
-    check("unimplemented aliases", illegal_count - before, 6);
+    WRITE_ZERO(0xfb0, 1);
+    WRITE_ZERO(0xdb0, 1);
+    READ_CSR(0x352, 1);
+    READ_CSR(0x356, 1);
+    READ_CSR(0x152, 1);
+    READ_CSR(0x156, 1);
+    READ_CSR(0x359, 1);
+    READ_CSR(0x159, 1);
     imsic_select(0, IMSIC_EIDELIVERY);
     imsic_select(1, IMSIC_EIDELIVERY);
-    before = illegal_count;
-    at_priv(lower_csrs, 0x800);
-    check("S privilege", illegal_count - before, 6);
-    before = illegal_count;
-    at_priv(lower_csrs, 0);
-    check("U privilege", illegal_count - before, 10);
+    const probe_t probes[] = {read_0x350,
+                              read_0x351,
+                              read_0x35c,
+                              read_0xfb0,
+                              read_0x308,
+                              read_0x309,
+                              read_0x150,
+                              read_0x151,
+                              read_0x15c,
+                              read_0xdb0};
+    for (unsigned i = 0; i < 10; ++i) {
+        at_priv(probes[i], 0x800, i < 6);
+        at_priv(probes[i], 0, 1);
+    }
+    check("all illegal traps accounted for", illegal_count, expected_illegals);
+    check("all ECALLs accounted for", ecall_count, expected_ecalls);
     check("no unexpected traps", unexpected_count, 0);
     uart_printf("IMSIC CSR checks: %u passed, %u failed\n", checks - failures, failures);
     uart_puts(failures ? "<<FAIL>>\n" : "<<PASS>>\n");

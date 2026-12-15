@@ -16,12 +16,14 @@
 
 from dataclasses import dataclass
 from typing import Any
+import os
 import random
 
 import cocotb
 from cocotb.triggers import FallingEdge, ReadOnly
 
 from cocotb_tests.axi.axi_models import LineIngress
+from cocotb_tests.axi.bridge_scoreboard import check_offer
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
@@ -41,6 +43,7 @@ class HomeRequest:
     due: int = 0
     data: int = 0
     error: int = 0
+    granted: int | None = None
 
 
 class CoherentHome(LineIngress):
@@ -65,9 +68,14 @@ class CoherentHome(LineIngress):
         self.violations: list[str] = []
         self.outstanding: dict[int, int] = {}
         # The ingress's credit count bounds what the home can hold.
-        self.slots = len(dut.ingress.c_valid)
+        self.slots = int(dut.INGRESS_SLOTS.value)
+        assert self.slots == int(os.environ.get("FROST_INGRESS_SLOTS", self.slots)), (
+            "wrong instantiated credit count"
+        )
+        self._coherent_holds: dict[str, tuple[int, ...]] = {}
+        self._after_reset = False
         self.accepted: dict[int, tuple[int, int, int, int, int]] = {}
-        self.released: dict[int, tuple[int, int, int]] = {}
+        self.released: dict[int, int] = {}
         # A read may respond after its G, before its Release; a record retires
         # at the later of the two.
         self.responded: set[int] = set()
@@ -81,6 +89,59 @@ class CoherentHome(LineIngress):
         self.pause: str | None = None
         self._task = cocotb.start_soon(self._run())
 
+    def busy(self) -> bool:
+        """Include accepted lines before D and reads waiting for Release."""
+        return bool(
+            self.outstanding
+            or self.accepted
+            or self.issue_order
+            or self.pending
+            or self.released
+            or self.responded
+            or self._coherent_holds
+            or int(self._dut.o_d_valid.value)
+            or int(self._dut.o_c_valid.value)
+            or int(self._dut.i_g_valid.value)
+            or int(self._dut.i_u_valid.value)
+        )
+
+    def _check_response(self) -> None:
+        dut = self._dut
+        valid = int(dut.i_line_resp_valid.value)
+        rid = int(dut.i_line_resp_id.value)
+        for due_id, edge in self.released.items():
+            assert self.cycle == edge + 1 and valid and rid == due_id, (
+                f"cycle {self.cycle}: missing U+1 pulse for {due_id} released at {edge}"
+            )
+        early = {
+            pending_id
+            for pending_id, req in self.pending.items()
+            if req.opcode == 7
+            and req.granted is not None
+            and self.cycle >= req.granted + 2
+            and pending_id not in self.responded
+        }
+        if not valid:
+            assert not early, f"cycle {self.cycle}: missing eligible read from {early}"
+            return
+        assert rid in self.pending and rid not in self.responded, (
+            f"unexpected response {rid}"
+        )
+        req = self.pending[rid]
+        if req.opcode == 8:
+            assert rid in self.released, "write response preceded Release"
+        else:
+            assert req.granted is not None and self.cycle >= req.granted + 2, (
+                f"cycle {self.cycle}: read {rid} before G+2 (G at {req.granted})"
+            )
+            if not req.error:
+                assert int(dut.i_line_resp_rdata.value) == req.data
+        assert int(dut.i_line_resp_error.value) == req.error
+        self.responded.add(rid)
+        self.completions += 1
+        if rid in self.released:
+            self._retire(rid)
+
     def _retire(self, rid: int) -> None:
         del self.outstanding[rid]
         del self.accepted[rid]
@@ -93,7 +154,8 @@ class CoherentHome(LineIngress):
         width = len(dut.o_line_req_addr)
         grant_slot: int | None = None
         release_slot: int | None = None
-        tid = order = 0
+        order = 0
+        tid = 18  # Exercise main slot 19 even on a short run.
         while True:
             await FallingEdge(self._clk)
             self.cycle += 1
@@ -141,9 +203,13 @@ class CoherentHome(LineIngress):
                 req = self.pending[release_slot]
                 dut.i_u.value = pack((9, req.q), (6, req.tid), (width, req.address))
             await ReadOnly()
+            if self._after_reset:
+                assert not int(dut.o_line_req_valid.value), "line request after reset"
+            self._after_reset = bool(reset)
             if reset:
-                self.phase = "d"
+                self._coherent_holds.clear()
                 self.outstanding.clear()
+                self.phase = "d"
                 self.accepted.clear()
                 self.released.clear()
                 self.responded.clear()
@@ -151,24 +217,25 @@ class CoherentHome(LineIngress):
                 self.issue_order.clear()
                 grant_slot = release_slot = None
                 continue
-            if int(dut.i_line_resp_valid.value):
-                rid = int(dut.i_line_resp_id.value)
-                req = self.pending[rid]
-                assert rid not in self.responded, "second external response"
-                if req.opcode == 8:
-                    assert rid in self.released, "write response preceded Release"
-                else:
-                    assert req.phase in ("c", "u", "released"), (
-                        "read response preceded G"
-                    )
-                if rid in self.released:
-                    assert self.cycle > self.released[rid][2]
-                assert int(dut.i_line_resp_rdata.value) == req.data
-                assert int(dut.i_line_resp_error.value) == req.error
-                self.responded.add(rid)
-                self.completions += 1
-                if rid in self.released:
-                    self._retire(rid)
+            check_offer(
+                self._coherent_holds,
+                "D",
+                int(dut.o_d_valid.value),
+                int(dut.i_d_ready.value),
+                (int(dut.o_d.value),),
+            )
+            check_offer(
+                self._coherent_holds,
+                "C",
+                int(dut.o_c_valid.value),
+                int(dut.i_c_ready.value),
+                (int(dut.o_c.value),),
+            )
+            # Admission uses pre-edge state even on a response or release.
+            if len(self.outstanding) == self.slots:
+                assert not int(dut.i_line_req_ready.value), (
+                    "READY with all credits held"
+                )
             if int(dut.o_line_req_valid.value) and int(dut.i_line_req_ready.value):
                 rid = int(dut.o_line_req_id.value)
                 address = int(dut.o_line_req_addr.value)
@@ -194,6 +261,7 @@ class CoherentHome(LineIngress):
                 )
                 self.max_occupied = max(self.max_occupied, len(self.outstanding))
                 assert len(self.outstanding) <= self.slots
+            self._check_response()
             if int(dut.o_d_valid.value) and int(dut.i_d_ready.value):
                 op, q, addr, offset, size, mask, aq, non_alloc, maintenance, value = (
                     unpack(int(dut.o_d.value), (4, 9, width, 5, 3, 32, 1, 1, 1, 256))
@@ -214,9 +282,9 @@ class CoherentHome(LineIngress):
                     req.tid for req in self.pending.values() if req.phase != "released"
                 }
                 tid = next(
-                    (tid + step) % 19
-                    for step in range(1, 20)
-                    if (tid + step) % 19 not in live_tids
+                    (tid + step) % 20
+                    for step in range(1, 21)
+                    if (tid + step) % 20 not in live_tids
                 )
                 self.pending[rid] = HomeRequest(
                     op, q, tid, addr, mask, value, accepted_order
@@ -226,6 +294,7 @@ class CoherentHome(LineIngress):
                 assert grant_slot is not None
                 req = self.pending[grant_slot]
                 assert req.phase == "g"
+                req.granted = self.cycle
                 req.phase = "c"
                 self.grant_order.append(req.order)
                 grant_slot = None
@@ -242,13 +311,13 @@ class CoherentHome(LineIngress):
                     1,
                 )
                 req.phase = "u"
-                req.due = self.cycle + self.rng.randint(2, self.max_latency)
+                req.due = self.cycle + self.rng.randint(1, self.max_latency)
             if int(dut.i_u_valid.value) and int(dut.o_u_ready.value):
                 assert release_slot is not None
                 req = self.pending[release_slot]
                 assert req.phase == "u"
                 req.phase = "released"
-                self.released[release_slot] = (req.data, req.error, self.cycle)
+                self.released[release_slot] = self.cycle
                 self.release_order.append(req.order)
                 if release_slot in self.responded:
                     self._retire(release_slot)
@@ -273,9 +342,9 @@ class CoherentHome(LineIngress):
                 req.error = int(req.address in self.error_lines)
                 req.phase = "g"
                 delay = (
-                    64 if req.order % 4 == 0 else self.rng.randint(2, self.max_latency)
+                    64 if req.order % 4 == 0 else self.rng.randint(1, self.max_latency)
                 )
-                req.due = max(self.cycle, 80) + delay
+                req.due = self.cycle + delay
             phases = {req.phase for req in self.pending.values()}
             self.phase = (
                 self.pause

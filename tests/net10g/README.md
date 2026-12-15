@@ -3,7 +3,7 @@
 The 10GBASE-R Ethernet MAC and PCS in
 [`hw/rtl/net10g`](../../hw/rtl/net10g/README.md) have their own cocotb
 benches and a portable synthesis check. The benches compile only the
-`net10g` modules, the two-flop synchronizer they take from `hw/rtl/lib/cdc`
+`net10g` modules, the level synchronizer they take from `hw/rtl/lib/cdc`
 (`cdc_sync.sv`), the `sdp_block_ram_dc_init` RAM wrapper, and the harnesses
 in this directory. The SRAM targets also compile the generated macro models
 in `asic/sram`. They do not depend on
@@ -32,7 +32,10 @@ target. Random seeds are fixed.
 
 `mac_rx_60` and `mac_rx_124` rerun the receive tests with `MAX_FRAME_BYTES`
 set to 60 and 124, which brings the MAC's storage limits within a few frames.
-Cases that cannot occur at those limits are skipped.
+Cases that cannot occur at those limits are skipped. The runner counts only
+executed tests as passes and rejects reports with failures, errors or no
+executed cases. If `COCOTB_TEST_FILTER` is set, at least one executed case
+must match it.
 
 | Target | Coverage |
 | --- | --- |
@@ -43,13 +46,13 @@ Cases that cannot occur at those limits are skipped.
 | `gearbox` | Independent bit queues, all packing phases, randomized slips, sparse input and reset, continuous TX output |
 | `link` | Exact block-lock thresholds and windows; signal loss; BER thresholds and the physical-clock timer; local and remote fault qualification and timeout |
 | `tx_reconcile` | Midframe faults and reset, local fault priority, link-ready deassertion during reset, paused enable and recovery at an idle boundary |
-| `mac_tx` | Independent XGMII and FCS checking; lengths, padding, and termination lanes; AXIS back-pressure; malformed, oversized, and aborted packets; resets |
-| `mac_rx` | Independent XGMII source and zlib FCS; both start lanes, including across enable gaps; malformed frames at every preamble position and termination lane; stalls and overflow; data and descriptor wraparound and rollback; mixed sizes; restart after early drops; clock-exact handshake release and final-beat credit; reset of the decode stage and output register |
+| `mac_tx` | Independent XGMII and FCS checking, lengths, padding, termination lanes, AXIS backpressure, malformed and aborted packets, oversize and resets. Tagged PAUSE packets pass one or two held packets with checksum offload. The gap test fills the last bank and releases the hold during a control packet. |
+| `mac_rx` | Independent XGMII source and zlib FCS; both start lanes, including across enable gaps; malformed frames at every preamble position and termination lane; stalls and overflow predicted from data and descriptor capacity and accepted beats, with a complete output drain; commit tags through stalls; data and descriptor wraparound and rollback; mixed sizes; restart after early drops; clock-exact handshake release and final-beat credit; reset of the decode stage and output register |
 | `mac_rx_60`, `mac_rx_124` | The `mac_rx` cases at small frame limits, plus a frame that runs past the limit and out of space at once (reported as overlength) and admission with an empty output register |
-| `integration` | Independent raw-bitstream peers in both directions; AXIS stalls from startup; every receive bit phase; invalid termination lookahead; CRC rejection; PMA loss midframe and relock |
+| `integration` | TX startup with RX parked, clocked once or locked. A second TX reset with RX parked after a healthy link checks fault signaling and backpressure. Independent 64b/66b peers in both directions check AXIS stalls from startup, every receive bit phase, invalid termination lookahead, CRC rejection and lock before midframe PMA loss. They check lock loss and reacquisition after valid headers and bound the drain of both directions to catch partial or extra frames. |
 | `mac_tx_sram_macros`, `mac_rx_sram_macros`, `integration_sram_macros` | The MAC and integration cases with the ASIC flow's SRAM models, including writes at falling edges, held TX reads, and undefined read data between accesses |
 
-The integration bench runs the transmit and receive clocks at the same period
+Apart from the parked RX startup cases, the integration bench runs the transmit and receive clocks at the same period
 with different phases, so it does not test metastability or board clocking.
 Packet clock-domain crossing belongs to the enclosing
 [NIC](../../hw/rtl/peripherals/nic/README.md), not the MAC/PCS.
