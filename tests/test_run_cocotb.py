@@ -7379,7 +7379,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.misaligned.test_ma_engine",
         hdl_toplevel_module="ma_engine",
         description=(
-            "Misaligned-access engine against a reference: faults and trap values, "
+            "Misaligned-access engine against a reference: traps and failing sector addresses, "
             "split sector requests and backpressure, terminal ordering, writebacks, stored bytes "
             "and concurrent hart stop with write failure"
         ),
@@ -8562,7 +8562,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
 TEST_REGISTRY["cpu_top_memory_errors"] = replace(
     TEST_REGISTRY["cpu_top_writethrough"],
     python_test_module="cocotb_tests.integration.test_cpu_top_memory_errors",
-    description="AXI errors on Normal SC, cached vector loads, indexed segment stores and split stores",
+    description=(
+        "AXI errors on Normal SC, cached vector loads, indexed segment stores and "
+        "split-store fatal addresses"
+    ),
     verilator_extra_args=(
         *TEST_REGISTRY["cpu_top_writethrough"].verilator_extra_args,
         "--assert",
