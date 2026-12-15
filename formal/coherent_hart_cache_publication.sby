@@ -1,0 +1,76 @@
+[tasks]
+bmc finite safety
+cover finite
+bmc_free_channels safety
+
+[options]
+safety: mode bmc
+bmc_free_channels: aigsmt boolector
+bmc: vcd_sim on
+cover: mode cover
+cover: skip 199
+cover: vcd_sim on
+safety: depth 200
+cover: depth 240
+timeout 1800
+
+[engines]
+bmc_free_channels: abc bmc3 -g
+bmc: btor btormc
+cover: btor btormc
+
+[script]
+read -sv riscv_pkg.sv cache_perf_pkg.sv coherence_pkg.sv
+read -sv coherence_read_stream.sv
+read -sv ptw.sv coherence_request_endpoint.sv coherence_home_endpoint.sv coherence_put_endpoint.sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv coherence_grant_select.sv coherence_read_select.sv coherence_read_payload.sv coherence_store_buffer.sv coherence_array.sv coherence_l1d.sv coherence_d_arbiter.sv coherence_cmo_agent.sv coherence_home_engine.sv frost_cache.sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+read -sv -nosynthesis coherence_line_bridge.sv
+read -formal -D COH_MAINT_COVER -D COH_MAINT_FOUR -D COH_MAINT_PRODUCTION -D COH_PUBLICATION_WITNESS -sv coherent_hart_cache.sv coherent_hart_cache_formal.sv
+finite: chparam -set COVER_MODE 1 coherent_hart_cache_formal
+chparam -set COMPETING_DMA 1 coherent_hart_cache_formal
+hierarchy -check -top coherent_hart_cache_formal
+script free_undefined.ys
+prep -flatten -top coherent_hart_cache_formal
+check -assert
+select -assert-none t:$check r:FLAVOR=assume %i
+finite: select -assert-count 97 t:$check r:FLAVOR=assert %i
+bmc_free_channels: select -assert-min 96 t:$check r:FLAVOR=assert %i
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_publish_* %d
+cover: select -assert-count 11 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -keepdc
+bmc_free_channels: techmap
+bmc_free_channels: opt -fast -keepdc
+setundef -anyseq
+opt_clean
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+free_undefined.ys
+coherent_hart_cache_formal.sv
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/coherence_line_bridge.sv
+../hw/rtl/lib/cache/coherence_cmo_agent.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherent_hart_cache.sv
+../hw/rtl/lib/cache/frost_cache.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_types.svh

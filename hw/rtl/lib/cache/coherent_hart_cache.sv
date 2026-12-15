@@ -32,6 +32,13 @@ module coherent_hart_cache #(
     parameter int unsigned SIM_FAST_MAINT = 0,
     parameter bit WITHDRAW_ABSORBED_W = 1'b0
 ) (
+
+`ifdef COH_MAINT_CROSS_PROD
+    output logic o_final_write,
+    o_sweep_start,
+    o_early_if,
+    output logic [7:0] o_store_byte,
+`endif
     input logic i_clk,
     input logic i_rst,
     input logic i_fatal_stop,
@@ -302,6 +309,11 @@ module coherent_hart_cache #(
       .WITHDRAW_ABSORBED_W(WITHDRAW_ABSORBED_W),
       .SIM_FAST_MAINT(SIM_FAST_MAINT)
   ) l1d (
+
+`ifdef COH_MAINT_CROSS_PROD
+      .o_final_write,
+      .o_store_byte,
+`endif
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_fatal_stop(i_fatal_stop),
@@ -415,6 +427,10 @@ module coherent_hart_cache #(
       .FLASH_INVALIDATE(1'b1),
       .SIM_FAST_MAINT(SIM_FAST_MAINT)
   ) l1i (
+
+`ifdef COH_MAINT_CROSS_PROD
+      .o_sweep_start,
+`endif
       .i_clk(i_clk),
       .i_rst(i_rst),
       .o_fatal_error(l1i_fatal),
@@ -766,4 +782,9 @@ module coherent_hart_cache #(
         p_maint_if_fence_finished : assert (!l1i_busy);
     end
 `endif
+
+`ifdef COH_MAINT_CROSS_PROD
+  assign o_early_if = if_resp_valid;
+`endif
+
 endmodule

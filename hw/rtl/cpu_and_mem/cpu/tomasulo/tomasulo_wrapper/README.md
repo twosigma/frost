@@ -64,6 +64,7 @@ adapter wiring.
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
 | `L0_STORE_DEFER` | 0 | Deferred LQ L0 store write (load queue README, L0 cache); FROST sets it with Normal read caching |
+| `CACHED_TIER_EN` | 1 | Pass the hart's cached-tier availability to the load queue for its DDR access check |
 | `CACHED_BASE`, `CACHED_SIZE_BYTES` | `0x8000_0000`, `0x4000_0000` | Cached (DDR) region, for LQ and SQ tier tagging |
 | `PERF_COUNTERS` | 1 | 0 leaves out `tomasulo_perf_counters`; `o_perf_counter_data` then reads zero |
 | `VECTOR` | 0 | 1 enables vector CSR legality at ROB allocation while `mstatus.VS` is not Off, runs `vsetvli`/`vsetivli`/`vsetvl` in `int_muldiv_shim` through `u_vcfg_adapter` on CDB slot 5, exports `o_vcfg_commit` and `o_vcfg_in_flight`, and passes `VECTOR` to `load_queue` for vector low-BRAM store invalidations (`i_vec_inval_*`) |
@@ -446,6 +447,14 @@ registered fault strobe kills its table entry before it can fire. Each SC
 result must reach the CDB exactly once, since a second broadcast could land on
 a reused ROB tag; simulation assertions check this, and they are also part of
 the wrapper formal target.
+
+The SC completion checker starts disarmed and arms on the first rising edge
+that samples reset. Run the local probe with
+`./scripts/frost.py cocotb tomasulo_wrapper_sc_checker`. It clocks inconsistent
+completion state before reset and then runs a successful LR/SC sequence with
+assertions enabled. Set `FROST_RANDOM_START_SEED` to exercise randomized startup.
+Set `COCOTB_PLUSARGS=+frost_corrupt_sc_result` to corrupt the live SC value and
+trip `p_sc_completion_payload_exact`.
 
 A pending uncached-store completion also inhibits early load wakeup: the
 early token may only announce the load selected for the actual MEM broadcast.

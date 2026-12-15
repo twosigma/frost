@@ -475,6 +475,10 @@ module coherence_sc_wa_general_formal #(
   wire wb1_same_grant = hart.wb_live[1] &&
       (hart.wb_addr[1][AddrWidth-1:5] == home_g.addr[AddrWidth-1:5]);
 
+`ifdef SC_WA_OVERLAP
+  `include "coherence_sc_wa_overlap.svh"
+`endif
+
   logic read_seen_q, zero_seen_q, dma_wr_seen_q, err_seen_q, multi_ep_seen_q;
   logic lr_amo_seen_q, maint_seen_q, full_line_hint_seen_q, bp_seen_q;
   always_ff @(posedge i_clk) begin

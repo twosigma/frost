@@ -138,8 +138,6 @@ module aplic_imsic_test_harness #(
       .o_seip
   );
 
-  /* verilator lint_off UNUSEDSIGNAL */
   logic unused_illegal;
   assign unused_illegal = |{m_illegal, s_illegal};
-  /* verilator lint_on UNUSEDSIGNAL */
 endmodule

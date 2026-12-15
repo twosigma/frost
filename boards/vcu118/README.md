@@ -127,11 +127,13 @@ to every address in the region to establish its ECC bits.
 The address and data channels hold their payloads until accepted and insert
 an idle cycle after each transfer. The CPU and JTAG loader wait for the
 entire sweep, including the last OKAY write response. A write error holds
-them in reset until the next controller reset starts another sweep. Once
-initialization and synchronized calibration are ready, the wrapper releases
-the subsystem reset input after four CPU clocks and the DDR JTAG reset after
-two CPU/4 clocks. Core release also waits for the subsystem synchronizer, the
-65,536-cycle CPU/4 startup delay and any BRAM load to finish.
+them in reset until the next controller reset starts another sweep. The
+wrapper releases the subsystem reset input after 20 consecutive CPU clocks
+with initialization complete and synchronized calibration high. Each bad
+sample restarts the full interval and clears both DDR JTAG release stages.
+The loader leaves reset two CPU/4 edges after the subsystem input rises.
+Core release also waits for the subsystem synchronizer, the 65,536-cycle
+CPU/4 startup delay and any BRAM load to finish.
 
 Loss of calibration alone holds the core and JTAG loader in reset. It
 preserves the completed sweep and leaves the transport and its write mux
@@ -161,8 +163,10 @@ this PHY exposes no FCS error count; use the MAC's `rx_mac_bad_fcs` instead. See
 
 The boot controller at `0x40023000` provides SPI transfers through STARTUPE3,
 DDR status and an instruction-SRAM programming port. The initial BRAM
-application loads an FSBL from flash into executable SRAM. The FSBL loads
-OpenSBI, a device tree and U-Boot into DDR after checking their checksums.
+application loads an FSBL from flash into executable SRAM. For each of
+OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
+copies the payload into DDR and checks the CRC-32 over the loaded bytes.
+A CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
 With this flash boot path, Linux `reboot` requests SYSRESET, re-enters the
 surviving BRAM ROM and reloads these stages before U-Boot follows its boot
 command; `poweroff` halts with power still applied.

@@ -126,8 +126,7 @@ module coherence_home #(
   localparam int unsigned RstLeafSelf = 0;
   localparam int unsigned RstLeafCompletions = 1;
   localparam int unsigned RstLeafService = RstLeafCompletions + 1;
-  localparam int unsigned RstLeafResultArbiter = RstLeafService + RESULTS;
-  localparam int unsigned RstLeafTagArbiter = RstLeafResultArbiter + 1;
+  localparam int unsigned RstLeafTagArbiter = RstLeafService + RESULTS;
   localparam int unsigned RstLeafReadArbiter = RstLeafTagArbiter + 1;
   localparam int unsigned RstLeafUpdateArbiter = RstLeafReadArbiter + 1;
   localparam int unsigned RstLeafProbeArbiter = RstLeafUpdateArbiter + 1;
@@ -2564,8 +2563,9 @@ module coherence_home #(
       // until completion; zero fills send no read.
       o_perf_events.fill <= |(memory_ready[0+:FILLS] & ~fill_prefetch_q);
       o_perf_events.fill_prefetch <= |(memory_ready[0+:FILLS] & fill_prefetch_q);
-      o_perf_events.slot_full_stall <= run && array_response && decision_retry && !retry_park;
-      o_perf_events.conflict_stall <= run && array_response && decision_blocked;
+      o_perf_events.slot_full_stall <= retry_valid && !retry_park && !perf_maintenance;
+      o_perf_events.conflict_stall <= run && array_response &&
+          (decision_blocked || (fill_pre && victim_blocked));
       o_write_perf_events.write_fill <= run && array_response && decision_fill &&
           decision_opcode == coherence_pkg::DMAWrite;
     end

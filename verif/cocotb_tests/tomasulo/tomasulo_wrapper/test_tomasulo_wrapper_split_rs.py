@@ -1149,7 +1149,6 @@ async def test_split_fp_pending_done_repair_survives_recovery_hold(dut: Any) -> 
     dut_if.clear_dispatch_bypasses()
 
     dut.i_backend_recovery_hold.value = 0
-
     dut.i_station_backend_recovery_hold.value = 0
     issue = None
     for _ in range(8):
