@@ -361,6 +361,11 @@ module vec_fp_exec #(
   assign broadcast_grant = broadcast_pending_q && !stream_we_q;
   assign broadcast_enqueue = state == BCAST_FORMAT && broadcast_live_q &&
       (!broadcast_pending_q || broadcast_grant);
+  // Across an equal-width register boundary, each data port advances
+  // exactly one word. Keep the general address stage for mixed widths
+  // and for a context whose ports may already be preparing another head.
+  wire step_registers = LANES * 64 <= VLEN && aw == dw && bw == dw && !mask_dest &&
+      !forwardable_q[context_q];
   assign final_stream = state == STREAM && stream_step && following_idx >= limit_q;
   assign producer_available = state == IDLE || (broadcast_enqueue && broadcast_last);
   assign o_ready = producer_available && context_ready &&
@@ -422,6 +427,9 @@ module vec_fp_exec #(
 
   logic ordered_valid, ordered_launch, ordered_continue, serial_start;
   logic ordered_feedback;
+  // A non-final reduction has no element write to retire. Advance the
+  // source index with the accumulator, including at a register boundary.
+  wire  reduction_more = reduce_op && following_idx < limit_q;
   logic [63:0] ordered_result, ordered_next_a_q;
   logic [4:0] ordered_flags;
   logic ordered_next_active_q, ordered_more_q;
@@ -642,15 +650,17 @@ module vec_fp_exec #(
         OPERANDS: state <= stream_q ? STREAM : LAUNCH;
         LAUNCH: state <= (scalar_move || merge_op || slide_op) ? FORMAT : WAIT_RESULT;
         WAIT_RESULT:
-        if (lane_valid && !ordered_continue)
-          state <= reduce_op && following_idx < limit_q ? ADVANCE : FORMAT;
+        if (lane_valid && !ordered_continue) begin
+          if (reduction_more) state <= group_end ? ADDRESS : EXTRACT;
+          else state <= FORMAT;
+        end
         FORMAT: state <= WRITE;
         WRITE: state <= reduce_op ? IDLE : ADVANCE;
-        ADVANCE: state <= reduce_op && !group_end && following_idx < limit_q ? EXTRACT : ADDRESS;
+        ADVANCE: state <= ADDRESS;
         STREAM:
         if (stream_step) begin
           if (final_stream) state <= IDLE;
-          else if (group_end) state <= ADDRESS;
+          else if (group_end) state <= step_registers ? READ : ADDRESS;
           else if (!operands_ready) state <= EXTRACT;
         end
         BCAST_FORMAT: begin
@@ -737,7 +747,7 @@ module vec_fp_exec #(
   // Operands are captured in EXTRACT for beat_idx and on each STREAM step for
   // following_idx once forwarded operands are ready. The byte offsets of the
   // next capture are registered on the edge before it: fast_accept, SNAP
-  // (first_snapshot_q), CAPTURE and ADVANCE precede EXTRACT; EXTRACT and
+  // (first_snapshot_q), CAPTURE and WAIT_RESULT precede EXTRACT; EXTRACT and
   // OPERANDS precede STREAM without moving idx_q; a ready STREAM step advances
   // idx_q and loads the following beat's offsets, while a stall back to EXTRACT
   // retains the current following_idx offsets as the next EXTRACT beat_idx.
@@ -745,7 +755,7 @@ module vec_fp_exec #(
   logic [15:0] capture_next_idx;
   always_comb begin
     if (state == SNAP || state == CAPTURE) capture_next_idx = beat_idx;
-    else if (state == ADVANCE) capture_next_idx = following_idx & ~(16'(LANES - 1));
+    else if (state == WAIT_RESULT) capture_next_idx = following_idx & ~(16'(LANES - 1));
     else if (state == EXTRACT) capture_next_idx = following_idx;
     else capture_next_idx = following_idx + 16'(LANES);
   end
@@ -758,7 +768,7 @@ module vec_fp_exec #(
           ByteBits'(16'(l) << prepare_sew_q)
         };
       end
-    end else if (state == SNAP || state == CAPTURE || state == ADVANCE ||
+    end else if (state == SNAP || state == CAPTURE || state == WAIT_RESULT ||
                  (state == EXTRACT && (!stream_q || operands_ready)) ||
                  (state == STREAM && stream_step && operands_ready)) begin
       for (int l = 0; l < LANES; l++) begin
@@ -776,12 +786,12 @@ module vec_fp_exec #(
     end
   end
 
-  // idx_done_q is idx_q >= limit_q, registered on every edge that moves either.
+  // idx_done_q tracks idx_q >= limit_q. A reduction moves only when
+  // following_idx < limit_q, so its index advance leaves this bit clear.
   always_ff @(posedge i_clk) begin
     if (accept_instruction) idx_done_q <= i_vstart >= i_vl;
     else if (state == SNAP && scalar_move) idx_done_q <= idx_q >= vl_q;
-    else if (ordered_continue || stream_step || state == ADVANCE)
-      idx_done_q <= following_idx >= limit_q;
+    else if (stream_step || state == ADVANCE) idx_done_q <= following_idx >= limit_q;
   end
 
   // Reset-free datapath registers (no i_rst fanout on wide datapath flops).
@@ -864,9 +874,11 @@ module vec_fp_exec #(
       end
       WAIT_RESULT:
       if (lane_valid) begin
-        if (ordered_continue) begin
+        if (reduction_more) begin
           idx_q <= following_idx;
           source_idx_q <= following_idx;
+        end
+        if (ordered_continue) begin
           a_q <= ordered_next_a_q;
           active_q <= ordered_next_active_q;
           write_q <= following_idx + 16'd1 == limit_q;
@@ -893,6 +905,10 @@ module vec_fp_exec #(
       STREAM:
       if (stream_step) begin
         idx_q <= following_idx;
+        if (group_end && step_registers && !final_stream) begin
+          source_idx_q <= following_idx;
+          for (int r = 0; r < 3; r++) raddr_q[r] <= raddr_q[r] + 5'd1;
+        end
         for (int l = 0; l < LANES; l++) begin
           stream_active_q[l] <= lane_active(following_idx + 16'(l), 16'd0);
         end
@@ -1029,6 +1045,11 @@ module vec_fp_exec #(
   always_ff @(posedge i_clk) begin
     if (sim_reset_seen_q && !i_rst) begin
       if (state != IDLE) assert (idx_done_q == (idx_q >= limit_q));
+      if (state == READ && stream_q) begin
+        assert (raddr_q[0] == vs2 + 5'(abyte_addr >> ByteBits));
+        assert (raddr_q[1] == vs1 + 5'(bbyte >> ByteBits));
+        assert (raddr_q[2] == (mask_dest ? vd : vd + 5'(dbyte >> ByteBits)));
+      end
       if (state == STREAM) begin
         assert (lane_ready_q == lane_readies);
         assert (order_ok_q == (lane_latency == 0 || lane_latency >= return_remaining_q));

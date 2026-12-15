@@ -117,6 +117,7 @@ async def test_wide_copy_status_and_range(dut: Any) -> None:
         "i_dma_resp_rdata",
     ):
         getattr(dut, name).value = 0
+    dut.i_wr_strb.value = 0xF
     dut.i_rst.value = 1
     for _ in range(3):
         await RisingEdge(dut.i_clk)

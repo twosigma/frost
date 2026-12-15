@@ -63,10 +63,10 @@ module l0_store_boundary #(
   wire [63:0] sq_cache_invalidate_addr;
   wire [ 7:0] effective_store_strb;
   `include "tomasulo_wrapper.sv"
-  // The state cut frees address and permission independently. Their D
-  // inputs are compared unconditionally and establish this relation on
-  // every rising edge, including reset and flush.
-  assign o_port_strb = (sq_cache_store_writethrough == riscv_pkg::pma_writethrough_ok(
+  // The D inputs establish the exact address PMA on every edge. The cut
+  // frees the Q inputs independently. Also check for zero strobes when
+  // permission is low despite an eligible address.
+  assign o_port_strb = (!sq_cache_store_writethrough || riscv_pkg::pma_writethrough_ok(
       o_port_addr
   )) ? effective_store_strb : 8'b0;
 endmodule

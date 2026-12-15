@@ -35,8 +35,11 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+
+from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
+
 from cocotb_tests.cache.line_scoreboard import LinePort, drained, ports
-from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 CLOCK_PERIOD_NS = 10
 LINE_BYTES = 32
@@ -66,6 +69,7 @@ WALK_BASE = BASE_ADDR + 0x340000
 WALK2_BASE = BASE_ADDR + 0x380000
 WALK3_BASE = BASE_ADDR + 0x3C0000
 LATENCY_BASE = BASE_ADDR + 0xD80000
+RESPONSE_BASE = BASE_ADDR + 0xDC0000
 
 # Eviction aliases (see evict_l1d and evict_l2): lines that are only ever
 # read, each at most once per run, in the top MiB of the harness's memory,
@@ -827,6 +831,35 @@ async def test_dirty_eviction_roundtrip(dut: Any) -> None:
         await _line_transaction(dut, write=True, addr=addr, wdata=wdata, wstrb=full)
     for addr in addrs:
         await _check_read(dut, model, addr)
+
+
+@cocotb.test()
+async def test_write_response_ownership(dut: Any) -> None:
+    """Check B prerequisites and faulty replay controls on one dirty eviction."""
+    await _setup(dut)
+    trace: list[WriteEdge] = []
+
+    async def record() -> None:
+        while True:
+            await FallingEdge(dut.i_clk)
+            await ReadOnly()
+            edge = WriteEdge.sample(dut, "axi_", "axi_")
+            if edge.aw is not None:
+                assert int(dut.axi_awaddr.value) == RESPONSE_BASE - BASE_ADDR
+            if edge.active:
+                trace.append(edge)
+
+    monitor = cocotb.start_soon(record())
+    data = _line_int(bytes(range(LINE_BYTES)))
+    await _line_transaction(
+        dut, write=True, addr=RESPONSE_BASE, wdata=data, wstrb=(1 << LINE_BYTES) - 1
+    )
+    await evict_l1d(dut, RESPONSE_BASE)
+    await evict_l2(dut, RESPONSE_BASE)
+    await _settle(dut)
+    assert await _line_transaction(dut, write=False, addr=RESPONSE_BASE) == data
+    monitor.cancel()
+    check_single_write(trace)
 
 
 @cocotb.test()

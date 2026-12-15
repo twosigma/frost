@@ -21,6 +21,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.coherence_oracle import Demand, unpack
 
@@ -61,6 +62,7 @@ class ClusterMemoryBench:
         self.dma_live: dict[int, tuple[int, int | None]] = {}
         self.axi_reads: list[tuple[int, int]] = []
         self.axi_writes: list[tuple[int, int]] = []
+        self.write_trace: list[WriteEdge] = []
         self._r_queue: list[tuple[int, int, int]] = []
         self._b_queue: list[tuple[int, int]] = []
         self._aw_pending: deque[tuple[int, int]] = deque()
@@ -249,6 +251,11 @@ class ClusterMemoryBench:
                 break
         assert int(self.tier.home.array_init_done.value)
 
+    def queue_read(self, arid: int, araddr: int) -> None:
+        """Schedule the reply to an accepted read in flat memory."""
+        data = self.memory.get(araddr, self.initial_line(araddr))
+        self._r_queue.append((self.cycle + self.axi_read_delay, arid, data))
+
     async def tick(self, count: int = 1) -> None:
         """Advance clocks while answering AXI4, probes, and queued completions."""
         for _ in range(count):
@@ -280,6 +287,10 @@ class ClusterMemoryBench:
                 self.check_requests()
             if self.before_edge is not None:
                 self.before_edge()
+            if not self.get("i_axi_rst"):
+                edge = WriteEdge.sample(self.dut, "o_axi_", "i_axi_")
+                if edge.active:
+                    self.write_trace.append(edge)
             if r_item is not None and self.get("o_axi_rready"):
                 self._r_queue.remove(r_item)
             if b_item is not None and self.get("o_axi_bready"):
@@ -296,8 +307,7 @@ class ClusterMemoryBench:
                 araddr = self.get("o_axi_araddr")
                 assert self.get("o_axi_arlen") == 0
                 self.axi_reads.append((self.cycle, araddr))
-                data = self.memory.get(araddr, self.initial_line(araddr))
-                self._r_queue.append((self.cycle + self.axi_read_delay, arid, data))
+                self.queue_read(arid, araddr)
 
             if self.get("o_axi_awvalid") and self.get("i_axi_awready"):
                 assert self.get("o_axi_awlen") == 0
@@ -741,6 +751,99 @@ async def fatal_ingress_after_read_grant(dut: Any) -> None:
 async def fatal_ingress_on_write_release(dut: Any) -> None:
     """Require one write response one cycle after U coincides with fatal stop."""
     await _fatal_ingress(dut, "on U", True)
+
+
+@cocotb.test()
+async def alias_drain_holds_both_cached_hart_sources(dut: Any) -> None:
+    """Service a late coherent read before either new hart demand can enter."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    target = 0x80000000
+    alias = target | (1 << (30 if b.p == 32 else b.p - 1))
+    await b.set(i_data_req_valid=1, i_data_req_addr=alias, i_data_req_prot=3)
+    assert b.get("o_data_req_ready")
+    await b.tick()
+    await b.set(i_data_req_valid=0)
+    await b.tick(2)
+    # Replace the flat memory reply with one from the coherent ingress.
+    assert [addr for _, addr in b.axi_reads] == [alias]
+    assert b._r_queue.pop()[1] == 32
+    await b.set(i_rst=1)
+    await b.tick(2)
+    hart_addr, line_addr = target + 0x400, target + 0x800
+    _, hart = b.hart_d_packet(GET_S, hart_addr)
+    _, line = b.line_d_packet(DMA_READ, line_addr)
+    await b.set(
+        i_rst=0,
+        i_coherent_d_valid=1,
+        i_coherent_d=hart,
+        i_line_d_valid=1,
+        i_line_d=line,
+    )
+    sector = await b.dma_read(target, req_id=8)
+    assert sector == b.expected_sector(target)
+    assert not b.fast_admits and not b.hart_pops
+    assert [addr for _, _, addr in b.d_admits] == [target]
+    assert not b.get("o_coherent_d_ready") and not b.get("o_line_d_ready")
+    b._r_queue.append((b.cycle, 32, sector & 0xFF))
+    await b.tick()
+    assert not b.get("o_data_resp_valid")
+    for _ in range(200):
+        hart_ready, line_ready = b.get("o_coherent_d_ready"), b.get("o_line_d_ready")
+        await b.tick()
+        if hart_ready:
+            await b.set(i_coherent_d_valid=0)
+        if line_ready:
+            await b.set(i_line_d_valid=0)
+        if b.hart_releases and b.line_releases:
+            break
+    assert len(b.hart_grants) == len(b.line_grants) == 1
+    assert b.hart_grants[0][4] == b.expected_sector(hart_addr)
+    assert b.line_grants[0][4] == b.expected_sector(line_addr)
+    assert len(b.hart_releases) == len(b.line_releases) == 1
+
+
+@cocotb.test()
+@cocotb.parametrize(lead=("aw", "wlast"))
+async def test_write_response_ownership(dut: Any, lead: str) -> None:
+    """Keep a Device write live across split transfers and delayed B."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    addr = 0x40000000
+    data = 0x8877665544332211
+    b.axi_write_delay = 7
+    await b.set(
+        i_data_req_valid=1,
+        i_data_req_write=1,
+        i_data_req_addr=addr,
+        i_data_req_size=3,
+        i_data_req_wdata=data,
+        i_data_req_wstrb=0xFF,
+        i_axi_awready=int(lead == "aw"),
+        i_axi_wready=int(lead == "wlast"),
+    )
+    assert b.get("o_data_req_ready")
+    await b.tick()
+    await b.set(i_data_req_valid=0)
+    for cycle in range(40):
+        if cycle == 8:
+            assert len(b.write_trace) == 1
+            assert b.write_trace[0].aw == (32 if lead == "aw" else None)
+            assert b.write_trace[0].wlast == (True if lead == "wlast" else None)
+            await b.set(i_axi_awready=1, i_axi_wready=1)
+        if b.get("o_data_resp_valid"):
+            assert b.get("o_data_resp_ok") and b.get("o_data_resp_status") == 0
+            break
+        assert not b.get("o_axi_idle")
+        await b.tick()
+    else:
+        raise AssertionError("no Device write response")
+    check_single_write(b.write_trace)
+    assert b.write_trace[-1].bid == 32
+    assert len(b.axi_writes) == 1 and b.axi_writes[0][1] == addr
+    assert b.memory[addr] & ((1 << 64) - 1) == data
+    await b.tick()
+    assert b.get("o_axi_idle") and not b.get("o_data_resp_valid")
 
 
 @cocotb.test()
