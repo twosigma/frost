@@ -36,6 +36,24 @@ _start:
     // enabled. Hints signatures require the Spike reference's initial zero;
     // establish it explicitly rather than depending on reset GPR contents.
 4:  li   a4, 0
+#ifdef FROST_COUNT_ZVK
+    // The masked ACT macros clear vd with vxor.vv vd,vd,vd. Before the
+    // first write, randomized VRF read-port copies can disagree. Establish
+    // Spike's zero initial contents in every byte, including mask bits.
+    li   t1, 0x600
+    csrs mstatus, t1
+    vsetvli t0, zero, e8, m8, ta, ma
+    vmv.v.i v0, 0
+    vmv.v.i v8, 0
+    vmv.v.i v16, 0
+    vmv.v.i v24, 0
+    // The retire trace records the ALU result, whereas the CSR instruction
+    // itself retires before its value reaches the integer register file.
+    csrr t0, vlenb
+frost_zvk_vlen:
+    slli t0, t0, 3
+    csrc mstatus, t1
+#endif
     // Far jump to the DDR-resident framework entry point
     ld   t0, 32(t2)         // rvtest_init
     jr   t0
