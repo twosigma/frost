@@ -18,11 +18,11 @@
  * Memory error unit register interface (hw/rtl/cpu_and_mem/memory_error_unit.sv).
  *
  * The unit counts the DDR controller's corrected (CE) and uncorrectable (UE)
- * ECC errors, which a board's reader reports (the X3's polls the controller
- * about every millisecond), and the error responses the cache hierarchy's
- * AXI bridge receives from DDR. Its 256-byte window at MEMORY_ERROR_BASE
- * holds 32-bit registers; the 64-bit address registers also read with one
- * 64-bit load. STATUS bits are cleared by writing ones, and the unit's
+ * ECC errors, which a board's reader reports, and the error responses the
+ * cache hierarchy's AXI bridge receives from DDR. The X3 reader waits 262,144
+ * main-clock cycles between polls. The unit's 256-byte window at
+ * MEMORY_ERROR_BASE holds 32-bit registers. The 64-bit address registers read
+ * with one 64-bit load. STATUS bits are cleared by writing ones, and the unit's
  * interrupt (APLIC source 5) is STATUS & IRQ_EN. STATUS also flags a new
  * CE_ADDR or UE_ADDR, so software can tell a report with an address from one
  * without.
@@ -31,10 +31,16 @@
  * the 64-byte line of the latest report of each kind that had one. On the X3
  * the controller captures one corrected-error address per poll interval and
  * one uncorrectable-error address until its UE status is cleared over JTAG,
- * and a capture that a clear overlapped leaves its error without an address;
- * every uncorrectable read the CPU makes also returns an AXI error, counted
- * in AXI_RD_ERRS. A read that ends in an AXI error still delivers its data.
+ * and a capture that a clear overlapped leaves its error without an address.
+ * Each accepted DDR read error response increments AXI_RD_ERRS up to its
+ * maximum value. A failed fill leaves the line out of the cache, and loads
+ * waiting for it take a load access fault.
  * ECC_POLLS stops advancing when the reader stops.
+ *
+ * The reader reports a UE when a poll finds the bit set after a clear
+ * sample (assumed clear at reset). The reader leaves the bit set. If a poll
+ * saw it set and a JTAG clear and a new UE occur before the next poll,
+ * the next poll still sees a set bit and reports no new UE.
  */
 #ifndef MEMORY_ERROR_H
 #define MEMORY_ERROR_H

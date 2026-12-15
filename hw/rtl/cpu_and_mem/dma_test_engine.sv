@@ -46,7 +46,9 @@
  *   0x20 STATUS_VALUE the status word
  *   0x24 LINES   R: DST line writes completed in the current or last transfer
  *   0x28 ABI_CTRL R: bit 0 wide mode, bit 1 wide support; W: bit 0 selects
- *                wide mode only while idle, clearing all three addresses
+ *                legacy (0) or wide (1) mode while idle. A mode change clears
+ *                SRC, DST and STATUS_ADDR. Writing the current mode preserves
+ *                all three addresses.
  *
  * In wide mode, the legacy address registers are read-only low-word views.
  * Address programming uses aligned, complete 64-bit MMIO stores:
@@ -77,10 +79,10 @@
  * interrupt if the transfer enabled it. Requests already accepted are never
  * cancelled, so the caller must not reuse the buffers until BUSY falls. An
  * ABORT that lands in the cycle the transfer completes has no effect (the
- * transfer reports DONE): an abort can always race a completion. Reset (the
- * CPU's reset) also stops a transfer without cancelling accepted requests:
- * the engine issues nothing in reset, and a response to a request accepted
- * before reset is dropped.
+ * transfer reports DONE). Reset stops the transfer. In soc_top, the engine
+ * relies on the reset shared with its AXI path to discard pending responses
+ * to requests accepted before or on the reset edge. Completed writes can
+ * survive reset.
  */
 module dma_test_engine #(
     parameter int unsigned ADDR_WIDTH = 32,
