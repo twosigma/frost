@@ -53,26 +53,24 @@
  * the address-set rule.
  *
  * Zyhybrid. In Integer Pointer Mode (which a clear Y enable implies) the
- * CSRs RVY widens (the code-pointer and scratch CSRs) are accessed at XLEN:
- * a read gives the address with zero metadata and no tag, and every write,
- * CSRRW included, sets the address by the address-set rule, an odd mepc,
- * sepc or dpc address included (the Sail's handle_csr_op and
- * xepc_xlen_write_is_integer). The CSRs RVY and Zyhybrid add (the thread
- * identifiers, the debug root and ddc) stay capabilities, and so does
- * ddata, the debug
- * module's data registers, which is not an architectural CSR: abstract
- * commands move a whole capability through it in either mode, and Debug
- * Mode runs in Integer Pointer Mode. dpc, dscratch0 and dscratch1 also
- * stay capabilities in both modes, read and written whole. This departs
- * deliberately from the Sail's rule, which widens them like the other
- * code-pointer and scratch CSRs: they are reachable only in Debug Mode,
- * which runs in Integer Pointer Mode until Debug Mode takes its mode from
- * the debug root, so the Sail's rule would leave a debugger no way to read
- * or restore the capability state it must preserve. The mode changes only
- * at a flush, so it is the same at the head and at commit.
+ * CSRs RVY widens (the code-pointer and scratch CSRs, the Debug Mode ones
+ * included) are accessed at XLEN: a read gives the address with zero
+ * metadata and no tag, and every write, CSRRW included, sets the address by
+ * the address-set rule, an odd mepc, sepc or dpc address included (the
+ * Sail's handle_csr_op and xepc_xlen_write_is_integer). The CSRs RVY and
+ * Zyhybrid add (the thread identifiers, the debug root, ddc and dddc) stay
+ * capabilities in both modes, and so does ddata, the debug module's data
+ * registers, which is not an architectural CSR: abstract commands move a
+ * whole capability through it in either mode. Debug Mode runs in the mode
+ * of drootc's P bit, Integer Pointer Mode from reset; a YMODESW in Debug
+ * Mode changes both (debug-integration.adoc, "Integrating Zyhybrid with
+ * Sdext"), so a debugger that needs dpc or the scratch CSRs whole switches
+ * Debug Mode to Capability Pointer Mode once. The mode changes only at a
+ * flush, so it is the same at the head and at commit.
  *
  * ddc (Zyhybrid) authorises data accesses in Integer Pointer Mode; this
- * module also gives its decode for that check, registered.
+ * module also gives its decode for that check, registered. dddc holds it
+ * in Debug Mode, whose entry gives ddc the root at the same address.
  *
  * The write arms and their priority are those of csr_file's address
  * registers: i_storage_csr_write and i_debug_csr_write are its write
@@ -164,7 +162,17 @@ module rvy_csr_caps #(
     // in that cycle.
     output riscv_pkg::yacc_t  o_ddc_acc,
     output riscv_pkg::yauth_t o_ddc_yauth,
-    output logic              o_ddc_settling
+    output logic              o_ddc_settling,
+    // Debug Mode (debug-integration.adoc, "Integrating Zyhybrid with
+    // Sdext"): Debug Mode is active, DRET leaves it, and the registered
+    // commit of a YMODESW with the mode it names (1 for Integer Pointer
+    // Mode). o_drootc_int is the P bit of drootc, the mode Debug Mode runs
+    // in from its entry.
+    input  logic              i_debug_mode,
+    input  logic              i_dret,
+    input  logic              i_modesw_commit,
+    input  logic              i_modesw_int,
+    output logic              o_drootc_int
 `endif
 );
 
@@ -178,9 +186,9 @@ module rvy_csr_caps #(
   riscv_pkg::ypcc_t dpc_cap_q, dscratch0_cap_q, dscratch1_cap_q;
   logic [XLEN-1:0] mtidc_q, stidc_q, utidc_q;
 `ifdef FROST_RVY_HYBRID
-  // Zyhybrid: ddc, held whole like the thread identifiers.
-  riscv_pkg::ypcc_t ddc_cap_q;
-  logic [XLEN-1:0] ddc_q;
+  // Zyhybrid: ddc and dddc, held whole like the thread identifiers.
+  riscv_pkg::ypcc_t ddc_cap_q, dddc_cap_q;
+  logic [XLEN-1:0] ddc_q, dddc_q;
 `endif
 
   riscv_pkg::ypcc_t pcc;
@@ -249,9 +257,9 @@ module rvy_csr_caps #(
   // twelve written capability CSRs, which a one-hot names (drootc and
   // drootcsel ignore writes and are not in it).
 `ifdef FROST_RVY_HYBRID
-  // With Zyhybrid, ddc is the thirteenth.
-  localparam int unsigned NCaps = 13;
-  localparam int unsigned KDdc = 12;
+  // With Zyhybrid, ddc and dddc are the thirteenth and fourteenth.
+  localparam int unsigned NCaps = 14;
+  localparam int unsigned KDdc = 12, KDddc = 13;
 `else
   localparam int unsigned NCaps = 12;
 `endif
@@ -276,6 +284,7 @@ module rvy_csr_caps #(
       riscv_pkg::CsrUtidc: cap_onehot[KUtidc] = 1'b1;
 `ifdef FROST_RVY_HYBRID
       riscv_pkg::CsrDdc: cap_onehot[KDdc] = 1'b1;
+      riscv_pkg::CsrDddc: cap_onehot[KDddc] = 1'b1;
 `endif
       default: ;
     endcase
@@ -325,7 +334,8 @@ module rvy_csr_caps #(
         ({riscv_pkg::YPccW{s0_hot[KStidc]}} & stidc_cap_q) |
         ({riscv_pkg::YPccW{s0_hot[KUtidc]}} & utidc_cap_q);
 `ifdef FROST_RVY_HYBRID
-    c1_old_cap = c1_old_cap | ({riscv_pkg::YPccW{s0_hot[KDdc]}} & ddc_cap_q);
+    c1_old_cap = c1_old_cap | ({riscv_pkg::YPccW{s0_hot[KDdc]}} & ddc_cap_q) |
+        ({riscv_pkg::YPccW{s0_hot[KDddc]}} & dddc_cap_q);
 `endif
     c1_old_addr = ({XLEN{s0_hot[KMtvec]}} & i_mtvec) | ({XLEN{s0_hot[KStvec]}} & i_stvec) |
         ({XLEN{s0_hot[KMepc]}} & i_mepc) | ({XLEN{s0_hot[KSepc]}} & i_sepc) |
@@ -334,13 +344,13 @@ module rvy_csr_caps #(
         ({XLEN{s0_hot[KDscratch1]}} & i_dscratch1) | ({XLEN{s0_hot[KMtidc]}} & mtidc_q) |
         ({XLEN{s0_hot[KStidc]}} & stidc_q) | ({XLEN{s0_hot[KUtidc]}} & utidc_q);
 `ifdef FROST_RVY_HYBRID
-    c1_old_addr = c1_old_addr | ({XLEN{s0_hot[KDdc]}} & ddc_q);
+    c1_old_addr = c1_old_addr | ({XLEN{s0_hot[KDdc]}} & ddc_q) | ({XLEN{s0_hot[KDddc]}} & dddc_q);
 `endif
 
 `ifdef FROST_RVY_HYBRID
     c1_ylen = (s0_op == riscv_pkg::CSR_RW) &&
         (!i_int_mode || s0_hot[KMtidc] || s0_hot[KStidc] || s0_hot[KUtidc] || s0_hot[KDdc] ||
-         s0_hot[KDpc] || s0_hot[KDscratch0] || s0_hot[KDscratch1]);
+         s0_hot[KDddc]);
 `else
     c1_ylen = (s0_op == riscv_pkg::CSR_RW);
 `endif
@@ -379,7 +389,7 @@ module rvy_csr_caps #(
     s1_rep_pre <= rep_pre(c1_from, c1_cap.drv);
     s1_vector <= c1_vector;
 `ifdef FROST_RVY_HYBRID
-    s1_odd <= c1_epc && c1_rmw[0] && (!i_int_mode || s0_hot[KDpc]);
+    s1_odd <= c1_epc && c1_rmw[0] && !i_int_mode;
 `else
     s1_odd <= c1_epc && c1_rmw[0];
 `endif
@@ -483,6 +493,14 @@ module rvy_csr_caps #(
   // the access's addresses (riscv_pkg::yaccess_range_ok).
   logic ddc_write;
   assign ddc_write = i_storage_csr_write && i_csr_write_intent && s1_hot[KDdc];
+  //
+  // Debug Mode entry saves ddc in dddc and sets ddc to the root with its
+  // address unchanged (the Infinite capability, the only root, which every
+  // address leaves representable); DRET restores ddc from dddc, which the
+  // debugger may have rewritten. dddc is written like ddc and resets to a
+  // null capability.
+  logic dddc_write;
+  assign dddc_write = i_debug_csr_write && i_csr_write_intent && s1_hot[KDddc];
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       ddc_cap_q <= riscv_pkg::YPccRoot;
@@ -490,15 +508,49 @@ module rvy_csr_caps #(
     end else if (ddc_write) begin
       ddc_q     <= s1_to;
       ddc_cap_q <= csr_wr;
+    end else if (i_trap_enter_d) begin
+      ddc_cap_q <= riscv_pkg::YPccRoot;
+    end else if (i_dret) begin
+      ddc_cap_q <= dddc_cap_q;
+      ddc_q     <= dddc_q;
     end
+  end
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      dddc_cap_q <= riscv_pkg::YPccNull;
+      dddc_q     <= '0;
+    end else if (dddc_write) begin
+      dddc_q     <= s1_to;
+      dddc_cap_q <= csr_wr;
+    end else if (i_trap_enter_d) begin
+      dddc_cap_q <= ddc_cap_q;
+      dddc_q     <= ddc_q;
+    end
+  end
+
+  // drootc's P bit: the pointer mode Debug Mode enters in, Integer Pointer
+  // Mode from reset. Only a YMODESW committing in Debug Mode changes it,
+  // together with the current mode (rvy_pcc installs the PCC with the same
+  // P); Debug Mode then keeps that mode on every later entry.
+  logic drootc_int_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) drootc_int_q <= 1'b1;
+    else if (i_modesw_commit && i_debug_mode) drootc_int_q <= i_modesw_int;
+  end
+  assign o_drootc_int = drootc_int_q;
+  riscv_pkg::ypcc_t drootc_cap;
+  always_comb begin
+    drootc_cap = riscv_pkg::YPccRoot;
+    drootc_cap.meta[riscv_pkg::YMetaP] = drootc_int_q;
   end
 
   // The data access check's view of ddc, decoded from the registers above
   // a cycle later, so that the decode is not in series with the access
   // check. In that cycle no data access issues: a CSR instruction holds
   // dispatch until it commits (cpu_ooo, csr_in_flight), so nothing younger
-  // is in MEM_RS when it writes ddc; tomasulo_wrapper asserts it with
-  // o_ddc_settling.
+  // is in MEM_RS when it writes ddc. Debug Mode entry and DRET, which also
+  // change ddc, flush everything in that cycle. tomasulo_wrapper asserts it
+  // with o_ddc_settling.
   riscv_pkg::yval_t ddc_val;
   assign ddc_val = {ddc_cap_q.drv ^ riscv_pkg::YDrvZero, ddc_cap_q.ctag, ddc_cap_q.meta, ddc_q};
   riscv_pkg::yacc_t ddc_acc_q;
@@ -507,7 +559,7 @@ module rvy_csr_caps #(
   always_ff @(posedge i_clk) begin
     ddc_acc_q <= riscv_pkg::yaccess_decode(ddc_val);
     ddc_yauth_q <= riscv_pkg::yauth_of(ddc_cap_q.meta, ddc_cap_q.drv.malformed);
-    ddc_settling_q <= i_rst || ddc_write;
+    ddc_settling_q <= i_rst || ddc_write || i_trap_enter_d || i_dret;
   end
   assign o_ddc_acc = ddc_acc_q;
   assign o_ddc_yauth = ddc_yauth_q;
@@ -565,6 +617,10 @@ module rvy_csr_caps #(
           read_cap  = ddc_cap_q;
           read_addr = ddc_q;
         end
+        riscv_pkg::CsrDddc: begin
+          read_cap  = dddc_cap_q;
+          read_addr = dddc_q;
+        end
 `endif
         default: ;
       endcase
@@ -572,9 +628,9 @@ module rvy_csr_caps #(
       if (i_int_mode && (i_csr_address != riscv_pkg::CsrMtidc) &&
           (i_csr_address != riscv_pkg::CsrStidc) && (i_csr_address != riscv_pkg::CsrUtidc) &&
           (i_csr_address != riscv_pkg::CsrDrootc) && (i_csr_address != riscv_pkg::CsrDdata) &&
-          (i_csr_address != riscv_pkg::CsrDpc) && (i_csr_address != riscv_pkg::CsrDscratch0) &&
-          (i_csr_address != riscv_pkg::CsrDscratch1) && (i_csr_address != riscv_pkg::CsrDdc))
+          (i_csr_address != riscv_pkg::CsrDdc) && (i_csr_address != riscv_pkg::CsrDddc))
         read_cap = riscv_pkg::YPccNull;
+      if (i_csr_address == riscv_pkg::CsrDrootc) read_cap = drootc_cap;
 `endif
     end
   end
@@ -671,12 +727,12 @@ module rvy_csr_caps #(
   assign ylen_write = (i_csr_op == riscv_pkg::CSR_RW) &&
       (!f_int || (i_csr_address == riscv_pkg::CsrMtidc) ||
        (i_csr_address == riscv_pkg::CsrStidc) || (i_csr_address == riscv_pkg::CsrUtidc) ||
-       (i_csr_address == riscv_pkg::CsrDpc) || (i_csr_address == riscv_pkg::CsrDscratch0) ||
-       (i_csr_address == riscv_pkg::CsrDscratch1)
 `ifdef FROST_RVY_HYBRID
-       || (i_csr_address == riscv_pkg::CsrDdc)
+       (i_csr_address == riscv_pkg::CsrDdc) || (i_csr_address == riscv_pkg::CsrDddc));
+`else
+       (i_csr_address == riscv_pkg::CsrDpc) || (i_csr_address == riscv_pkg::CsrDscratch0) ||
+       (i_csr_address == riscv_pkg::CsrDscratch1));
 `endif
-      );
   always_comb begin
     unique case (i_csr_op[1:0])
       2'b01: begin
@@ -747,6 +803,7 @@ module rvy_csr_caps #(
       p_utidc_wellformed : assert (f_wellformed(utidc_cap_q));
 `ifdef FROST_RVY_HYBRID
       p_ddc_wellformed : assert (f_wellformed(ddc_cap_q));
+      p_dddc_wellformed : assert (f_wellformed(dddc_cap_q));
 `endif
       // A read value is well formed too, so it may be written to a register,
       // and it keeps the CSRs' invariant: its tag implies integrity.
@@ -765,15 +822,14 @@ module rvy_csr_caps #(
     end
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
       // An odd write to mepc, sepc or dpc clears the capability tag, in both
-      // forms of the write, in Capability Pointer Mode (for dpc, in both
-      // modes).
+      // forms of the write, in Capability Pointer Mode.
       if ($past(f_wr_s && !f_int && (i_csr_address == riscv_pkg::CsrMepc) &&
                 (ylen_write ? wr_yval.addr[0] : f_mepc_new[0])))
         p_mepc_odd_untagged : assert (!mepc_cap_q.ctag);
       if ($past(f_wr_s && !f_int && (i_csr_address == riscv_pkg::CsrSepc) &&
                 (ylen_write ? wr_yval.addr[0] : f_sepc_new[0])))
         p_sepc_odd_untagged : assert (!sepc_cap_q.ctag);
-      if ($past(f_wr_d && (i_csr_address == riscv_pkg::CsrDpc) &&
+      if ($past(f_wr_d && !f_int && (i_csr_address == riscv_pkg::CsrDpc) &&
                 (ylen_write ? wr_yval.addr[0] : f_dpc_new[0])))
         p_dpc_odd_untagged : assert (!dpc_cap_q.ctag);
 `ifdef FROST_RVY_HYBRID
@@ -788,18 +844,33 @@ module rvy_csr_caps #(
         p_int_mscratch_address_only :
         assert ((mscratch_cap_q.meta == $past(mscratch_cap_q.meta)) &&
                 (!mscratch_cap_q.ctag || $past(mscratch_cap_q.ctag)));
-      // dpc stays a capability in Integer Pointer Mode: an even whole
-      // write keeps the metadata written.
-      if ($past(f_wr_d && f_int && (i_csr_address == riscv_pkg::CsrDpc) && ylen_write &&
-                !wr_yval.addr[0]))
-        p_int_dpc_whole_write :
-        assert (dpc_cap_q.meta == $past(wr_yval.meta));
-      // ddc is a capability in both modes: a whole write keeps the value
-      // as written, its tag too unless its metadata fails integrity.
+      // So is dpc, the Debug Mode CSRs being widened like the rest.
+      if ($past(f_wr_d && f_int && (i_csr_address == riscv_pkg::CsrDpc)))
+        p_int_dpc_address_only :
+        assert ((dpc_cap_q.meta == $past(dpc_cap_q.meta)) &&
+                (!dpc_cap_q.ctag || $past(dpc_cap_q.ctag)));
+      // ddc and dddc are capabilities in both modes: a whole write of a
+      // value that passes integrity keeps it as written.
       if ($past(f_wr_s && (i_csr_address == riscv_pkg::CsrDdc) && ylen_write))
         p_ddc_whole_write :
         assert ((ddc_cap_q.meta == $past(wr_yval.meta)) && (ddc_q == $past(wr_yval.addr)) &&
                 (ddc_cap_q.ctag == $past(wr_yval.ctag && !riscv_pkg::ymalformed(wr_yval.meta))));
+      if ($past(f_wr_d && (i_csr_address == riscv_pkg::CsrDddc) && ylen_write))
+        p_dddc_whole_write :
+        assert ((dddc_cap_q.meta == $past(wr_yval.meta)) && (dddc_q == $past(wr_yval.addr)));
+      // Debug Mode entry saves ddc in dddc and gives ddc the root at the
+      // same address; DRET restores it.
+      if ($past(i_trap_enter_d && !i_storage_csr_write && !i_debug_csr_write))
+        p_debug_entry_ddc :
+        assert ((dddc_cap_q == $past(ddc_cap_q)) && (dddc_q == $past(ddc_q)) &&
+                (ddc_cap_q == riscv_pkg::YPccRoot) && (ddc_q == $past(ddc_q)));
+      if ($past(i_dret && !i_storage_csr_write && !i_trap_enter_d))
+        p_dret_restores_ddc :
+        assert ((ddc_cap_q == $past(dddc_cap_q)) && (ddc_q == $past(dddc_q)));
+      // drootc's P changes only by a YMODESW in Debug Mode.
+      if (drootc_int_q != $past(drootc_int_q))
+        p_drootc_p_by_modesw :
+        assert ($past(i_modesw_commit && i_debug_mode) && (drootc_int_q == $past(i_modesw_int)));
       // The access check's view of ddc is its decode a cycle later.
       p_ddc_acc_decode :
       assert (ddc_acc_q == riscv_pkg::yaccess_decode($past(ddc_val)));
@@ -856,14 +927,24 @@ module rvy_csr_caps #(
     if (i_int_mode && i_csr_read_enable &&
         ((i_csr_address == riscv_pkg::CsrMtvec) || (i_csr_address == riscv_pkg::CsrStvec) ||
          (i_csr_address == riscv_pkg::CsrMepc) || (i_csr_address == riscv_pkg::CsrSepc) ||
-         (i_csr_address == riscv_pkg::CsrMscratch) || (i_csr_address == riscv_pkg::CsrSscratch)))
+         (i_csr_address == riscv_pkg::CsrMscratch) || (i_csr_address == riscv_pkg::CsrSscratch) ||
+         (i_csr_address == riscv_pkg::CsrDpc) || (i_csr_address == riscv_pkg::CsrDscratch0) ||
+         (i_csr_address == riscv_pkg::CsrDscratch1)))
       p_int_widened_reads_xlen :
       assert (o_csr_read_value == riscv_pkg::ValW'(i_csr_read_addr));
 `endif
     if (i_csr_read_enable && (i_csr_address == riscv_pkg::CsrDrootc)) begin
       assume (i_csr_read_addr == '0);
+`ifdef FROST_RVY_HYBRID
+      // With Zyhybrid its P bit is the mode Debug Mode enters in.
+      p_drootc_reads_root :
+      assert (o_csr_read_value == (riscv_pkg::ValW'(riscv_pkg::YRootVal) ^
+                                   (riscv_pkg::ValW'(!drootc_int_q) <<
+                                    (riscv_pkg::XLEN + riscv_pkg::YMetaP))));
+`else
       p_drootc_reads_root :
       assert (o_csr_read_value == riscv_pkg::ValW'(riscv_pkg::YRootVal));
+`endif
     end
   end
 

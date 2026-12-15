@@ -105,6 +105,8 @@ module rvy_pcc #(
     input logic                       i_modesw_commit,
     input logic                       i_modesw_int,
     input logic                       i_y_enabled,
+    // drootc's P bit: Debug Mode's PCC, the root, takes its mode from it.
+    input logic                       i_debug_int,
 `endif
 
     output riscv_pkg::ypcc_t                       o_pcc,
@@ -179,6 +181,11 @@ module rvy_pcc #(
     end
 
     trap_pcc = i_debug_install ? riscv_pkg::YPccRoot : (i_trap_to_s ? i_stvec_cap : i_mtvec_cap);
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: Debug Mode runs in the mode of drootc's P bit (the root
+    // grants X, so P is the mode; P is not among the derived fields).
+    if (i_debug_install) trap_pcc.meta[riscv_pkg::YMetaP] = i_debug_int;
+`endif
     xret_pcc = i_dret ? i_dpc_cap : (i_sret ? i_sepc_cap : i_mepc_cap);
     xret_pcc.meta[riscv_pkg::YMetaCT] = 1'b0;
   end
@@ -362,6 +369,9 @@ module rvy_pcc #(
   always_ff @(posedge i_clk) if (f_past_valid) assume (f_tag == $past(f_tag));
   logic f_written;
   jalr_ent_t f_ent;
+`ifdef FROST_RVY_HYBRID
+  localparam logic [riscv_pkg::YMetaW-1:0] FPMetaBit = riscv_pkg::YMetaW'(1) << riscv_pkg::YMetaP;
+`endif
   always_ff @(posedge i_clk) begin
     if (i_rst) f_written <= 1'b0;
     else if (i_jalr_wr && (i_jalr_wr_tag == f_tag)) f_written <= 1'b1;
@@ -406,7 +416,15 @@ module rvy_pcc #(
                         (addr_q == $past(i_trap_target)));
       end
       if ($past(i_debug_install)) begin
+`ifdef FROST_RVY_HYBRID
+        // The root but for P, which p_debug_mode_from_drootc checks.
+        p_debug_installs_root :
+        `RVY_PCC_LEMMA ((pcc_q.ctag == riscv_pkg::YPccRoot.ctag) &&
+                        (pcc_q.drv == riscv_pkg::YPccRoot.drv) &&
+                        ((pcc_q.meta | FPMetaBit) == (riscv_pkg::YPccRoot.meta | FPMetaBit)));
+`else
         p_debug_installs_root : `RVY_PCC_LEMMA (pcc_q == riscv_pkg::YPccRoot);
+`endif
       end
       if ($past((i_mret || i_sret || i_dret) && !i_trap_install && !i_debug_install)) begin
         p_xret_unseals :
@@ -456,6 +474,10 @@ module rvy_pcc #(
                                 (pcc_q.meta[riscv_pkg::YMetaP] != i_modesw_int)) ?
                               (riscv_pkg::YMetaW'(1) << riscv_pkg::YMetaP) : '0)));
       end
+      // Debug Mode's root takes its mode from drootc's P bit.
+      if ($past(i_debug_install && !i_rst))
+        p_debug_mode_from_drootc :
+        `RVY_PCC_LEMMA (pcc_q.meta[riscv_pkg::YMetaP] == $past(i_debug_int));
       // The mode is the PCC's (P with X on metadata that passes integrity,
       // the Sail's getCapMode) while the Y enable is set, and integer
       // otherwise, a cycle later.

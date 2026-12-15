@@ -5902,9 +5902,10 @@ module tomasulo_wrapper #(
         riscv_pkg::yauth_of(mem_authority_cap.meta, mem_authority_drv.malformed);
 `ifndef SYNTHESIS
     // ddc's decoded view is a cycle behind ddc; no access issues in that
-    // cycle (rvy_csr_caps).
+    // cycle (rvy_csr_caps). Debug Mode entry and DRET change ddc with a full
+    // flush in that cycle, whose consumers discard a packet still presented.
     always_ff @(posedge i_clk) begin
-      if (i_rst_n && i_rvy_int_mode && i_rvy_ddc_settling)
+      if (i_rst_n && !i_flush_all && i_rvy_int_mode && i_rvy_ddc_settling)
         p_rvy_ddc_settled_at_issue : assert (!o_mem_rs_issue.valid);
     end
 `endif

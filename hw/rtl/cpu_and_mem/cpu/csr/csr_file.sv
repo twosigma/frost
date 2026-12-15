@@ -288,6 +288,11 @@ module csr_file #(
     output riscv_pkg::yacc_t o_rvy_ddc_acc,
     output riscv_pkg::yauth_t o_rvy_ddc_yauth,
     output logic o_rvy_ddc_settling,
+    // Debug Mode: the registered commit of a YMODESW and the mode it names,
+    // and drootc's P bit, the mode Debug Mode runs in from its entry.
+    input logic i_rvy_modesw_commit = 1'b0,
+    input logic i_rvy_modesw_int = 1'b0,
+    output logic o_rvy_drootc_int,
 `endif
 
     // Entry enables from the trap unit, at most one set, built for timing.
@@ -3075,7 +3080,12 @@ module csr_file #(
         .i_int_mode(i_rvy_int_mode),
         .o_ddc_acc(o_rvy_ddc_acc),
         .o_ddc_yauth(o_rvy_ddc_yauth),
-        .o_ddc_settling(o_rvy_ddc_settling)
+        .o_ddc_settling(o_rvy_ddc_settling),
+        .i_debug_mode(debug_mode_q),
+        .i_dret(i_dret_taken),
+        .i_modesw_commit(i_rvy_modesw_commit),
+        .i_modesw_int(i_rvy_modesw_int),
+        .o_drootc_int(o_rvy_drootc_int)
 `endif
     );
   end else begin : gen_no_rvy_csrs
@@ -3744,7 +3754,7 @@ module csr_file #(
             (i_csr_address != riscv_pkg::CsrMtidc) && (i_csr_address != riscv_pkg::CsrStidc) &&
             (i_csr_address != riscv_pkg::CsrUtidc) && (i_csr_address != riscv_pkg::CsrDrootc) &&
 `ifdef FROST_RVY_HYBRID
-            (i_csr_address != riscv_pkg::CsrDdc) &&
+            (i_csr_address != riscv_pkg::CsrDdc) && (i_csr_address != riscv_pkg::CsrDddc) &&
 `endif
             (i_csr_address != riscv_pkg::CsrDdata))
           p_rvy_scalar_csr_read : assert (riscv_pkg::val_is_scalar(rvy_read_value));

@@ -485,8 +485,8 @@ module reorder_buffer #(
         (addr == riscv_pkg::CsrUtidc) || (addr == riscv_pkg::CsrDrootcsel) ||
         (addr == riscv_pkg::CsrDrootc);
 `ifdef FROST_RVY_HYBRID
-    // Zyhybrid adds ddc.
-    csr_is_rvy = csr_is_rvy || (addr == riscv_pkg::CsrDdc);
+    // Zyhybrid adds ddc and, in Debug Mode, dddc.
+    csr_is_rvy = csr_is_rvy || (addr == riscv_pkg::CsrDdc) || (addr == riscv_pkg::CsrDddc);
 `endif
   endfunction
 

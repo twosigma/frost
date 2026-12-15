@@ -28,8 +28,9 @@ smtbmc boolector
 # in a JALR's install cycle saves the JALR's PCC, and the core stays in
 # Capability Pointer Mode. The hybrid tasks build it with Zyhybrid
 # (FROST_RVY_HYBRID=1): a committing YMODESW also installs, setting P alone,
-# and the pointer mode is the PCC's while the Y enable is set and Integer
-# Pointer Mode otherwise, a cycle later.
+# the pointer mode is the PCC's while the Y enable is set and Integer
+# Pointer Mode otherwise, a cycle later, and Debug Mode's root takes P from
+# drootc.
 ~hybrid: read_slang --top rvy_pcc --single-unit -DFORMAL -DFROST_RVY=1 -GTAG_W=3 riscv_pkg.sv rvy_pcc.sv
 hybrid: read_slang --top rvy_pcc --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 -GTAG_W=3 riscv_pkg.sv rvy_pcc.sv
 hierarchy -top rvy_pcc
@@ -40,9 +41,9 @@ bmc: select -assert-count 13 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 13 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
-hybrid_bmc: select -assert-count 14 t:$check r:FLAVOR=assert %i
+hybrid_bmc: select -assert-count 15 t:$check r:FLAVOR=assert %i
 hybrid_bmc: select -assert-count 6 t:$check r:FLAVOR=cover %i
-hybrid_cover: select -assert-count 14 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 15 t:$check r:FLAVOR=assert %i
 hybrid_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
 
 [files]

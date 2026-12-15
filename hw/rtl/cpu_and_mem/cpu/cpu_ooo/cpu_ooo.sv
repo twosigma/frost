@@ -703,6 +703,8 @@ module cpu_ooo #(
   riscv_pkg::yacc_t rvy_ddc_acc;
   riscv_pkg::yauth_t rvy_ddc_yauth;
   logic rvy_ddc_settling;
+  // drootc's P bit (csr_file): the mode Debug Mode runs in.
+  logic rvy_drootc_int;
 `endif
   logic [riscv_pkg::YPccW-1:0] rvy_mtvec_cap, rvy_stvec_cap, rvy_mepc_cap, rvy_sepc_cap;
   logic [riscv_pkg::YPccW-1:0] rvy_dpc_cap;
@@ -5856,6 +5858,7 @@ module cpu_ooo #(
         .i_modesw_commit(rvy_modesw_commit),
         .i_modesw_int(rvy_modesw_int),
         .i_y_enabled(csr_rvy_y_enabled),
+        .i_debug_int(rvy_drootc_int),
 `endif
         .o_pcc(rvy_arch_pcc),
         .o_pcc_addr(rvy_pcc_addr),
@@ -6025,6 +6028,9 @@ module cpu_ooo #(
       .o_rvy_ddc_acc(rvy_ddc_acc),
       .o_rvy_ddc_yauth(rvy_ddc_yauth),
       .o_rvy_ddc_settling(rvy_ddc_settling),
+      .i_rvy_modesw_commit(rvy_modesw_commit),
+      .i_rvy_modesw_int(rvy_modesw_int),
+      .o_rvy_drootc_int(rvy_drootc_int),
 `endif
       .i_mret_taken(mret_taken),
       .i_sret_taken(sret_taken),

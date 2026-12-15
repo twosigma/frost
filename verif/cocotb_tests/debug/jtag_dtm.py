@@ -109,6 +109,8 @@ CSR_DSCRATCH1 = 0x7B3
 CSR_DDATA = 0x7B4
 CSR_DROOTCSEL = 0x7BD  # RVY
 CSR_DROOTC = 0x7BE  # RVY
+CSR_DDC = 0x03F  # Zyhybrid
+CSR_DDDC = 0x7BF  # Zyhybrid
 CSR_MSCRATCH = 0x340
 CSR_MISA = 0x301
 CSR_MSTATUS = 0x300
@@ -123,6 +125,9 @@ FROST_IDCODE = 0x1F057093
 # Instruction encoders (the handful the progbuf paths need)
 # --------------------------------------------------------------------------
 INSN_EBREAK = 0x00100073
+# Zyhybrid YMODESW: ymodeswy enters Capability Pointer Mode, ymodeswi Integer.
+INSN_YMODESWY = 0x5600007B
+INSN_YMODESWI = 0x5610007B
 INSN_NOP = 0x00000013
 INSN_FENCE_I = 0x0000100F
 INSN_FENCE = 0x0FF0000F

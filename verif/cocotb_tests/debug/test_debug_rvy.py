@@ -24,8 +24,19 @@ checking the address, the metadata and the capability tag each time
 specification describes: a capability-wide transfer of a temporary register
 and csrrw in the program buffer.
 
+In the hybrid build (FROST_RVY_HYBRID=1) Debug Mode runs in the pointer mode
+of drootc's P bit, Integer Pointer Mode from reset, where the widened CSRs
+(dpc, the scratch CSRs) are read and written at XLEN. The bench checks that
+view, switches Debug Mode to Capability Pointer Mode with a YMODESW in the
+program buffer, as a CHERI debugger does once, and then makes the checks of
+the purecap build. It also checks that the mode persists across Debug Mode
+entries, that Debug Mode entry saves ddc in dddc and DRET restores it, and
+that an entry from Integer Pointer Mode (a halt at reset) saves a dpc with P
+set.
+
 The program in memory does not matter and no memory access is made: every
-instruction the hart runs in Debug Mode is a CSR instruction.
+instruction the hart runs in Debug Mode is a CSR instruction or, in the
+hybrid build, a YMODESW.
 """
 
 from __future__ import annotations
@@ -35,12 +46,14 @@ from typing import Any
 
 import cocotb
 
-from config import RVY
+from config import RVY, RVY_HYBRID
 from models.rvy_cap_model import ROOT_META as _ROOT_META
 
 from cocotb_tests.debug.jtag_dtm import (
     CMDERR_NOT_SUPPORTED,
     CSR_DCSR,
+    CSR_DDC,
+    CSR_DDDC,
     CSR_DPC,
     CSR_DROOTC,
     CSR_DROOTCSEL,
@@ -56,10 +69,16 @@ from cocotb_tests.debug.jtag_dtm import (
     DM_DATA3,
     DM_DATA10,
     DM_HARTINFO,
+    DMCONTROL_DMACTIVE,
+    DMCONTROL_HALTREQ,
+    DMCONTROL_NDMRESET,
+    DM_DMCONTROL,
     DMSTATUS_ALLHALTED,
     DMSTATUS_ALLRUNNING,
     FROST_IDCODE,
     GPR_REGNO_BASE,
+    INSN_YMODESWI,
+    INSN_YMODESWY,
     DebugModule,
     Dtm,
     JtagDriver,
@@ -88,6 +107,9 @@ MALFORMED_META = ROOT_META | (1 << 53)
 # start-up code enters capability pointer mode first, so P (bit 44) is clear;
 # it is clear in the root of the purecap build too.
 PROGRAM_PCC_META = ROOT_META & ~((1 << 46) | (1 << 52) | (1 << 44))
+# The root in Capability Pointer Mode (P clear), which drootc exposes once
+# Debug Mode has switched to that mode.
+ROOT_CAP_META = ROOT_META & ~(1 << 44)
 ADDR_A = 0x0000_0000_8000_1230
 ADDR_B = 0x0000_0012_3456_7898
 S0, S1 = DebugModule.S0, DebugModule.S1
@@ -188,6 +210,9 @@ if RVY:
             await dm.clear_cmderr()
 
         # ---- dpc: the program counter capability saved at entry ---------------
+        if RVY_HYBRID:
+            await _hybrid_debug_entry(dm)
+
         dcsr = await _read_int_csr(dm, CSR_DCSR)
         assert (dcsr & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT == DCSR_CAUSE_HALTREQ, (
             f"dcsr {dcsr:#x}"
@@ -221,9 +246,12 @@ if RVY:
         await dm.write_cap_csr(CSR_DSCRATCH0, ADDR_A, ROOT_META, 0)
         assert await dm.read_cap_csr(CSR_DSCRATCH0) == (ADDR_A, ROOT_META, 0)
         # drootc is the root of the debugger's authority; writes are ignored.
-        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_META, 1)
+        # In the hybrid build Debug Mode now runs in Capability Pointer Mode,
+        # so drootc's P is clear.
+        droot_meta = ROOT_CAP_META if RVY_HYBRID else ROOT_META
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, droot_meta, 1)
         await dm.write_cap_csr(CSR_DROOTC, ADDR_A, NO_ASR_META, 1)
-        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_META, 1)
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, droot_meta, 1)
         assert await _read_int_csr(dm, CSR_DROOTCSEL) == 0
         await _write_int_csr(dm, CSR_DROOTCSEL, 1)
         assert await _read_int_csr(dm, CSR_DROOTCSEL) == 0
@@ -279,7 +307,79 @@ if RVY:
         )
         assert again[1] == PROGRAM_PCC_META and again[2] == 1
         assert (await dm.abstractcs()) & (7 << 8) == 0
+        if RVY_HYBRID:
+            await _hybrid_debug_exit_and_reset(dm, again)
         await dm.resume()
+
+    async def _hybrid_debug_entry(dm: DebugModule) -> None:
+        """At the first halt, check Integer Pointer Mode, then leave it."""
+        log = cocotb.log
+        # Debug Mode runs in Integer Pointer Mode from reset: drootc, which
+        # Zyhybrid keeps a capability, has P set.
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_META, 1)
+        # dpc and dscratch0 are widened CSRs, read at XLEN: the address alone.
+        dpc_int = await dm.read_cap_csr(CSR_DPC)
+        assert dpc_int[1:] == (0, 0) and dpc_int[0] & 1 == 0, f"dpc {dpc_int}"
+        # ddc and dddc are capabilities in both modes. Entry saved the
+        # program's ddc (the reset root) in dddc and set ddc to the root at
+        # the same address.
+        assert await dm.read_cap_csr(CSR_DDDC) == (0, ROOT_META, 1)
+        assert await dm.read_cap_csr(CSR_DDC) == (0, ROOT_META, 1)
+        # A YMODESW in the program buffer switches Debug Mode, now and at
+        # later entries.
+        await dm.exec_progbuf([INSN_YMODESWY])
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_CAP_META, 1)
+        dpc = await dm.read_cap_csr(CSR_DPC)
+        log.info(f"hybrid: dpc read whole: {dpc[0]:#x} meta {dpc[1]:#x} tag {dpc[2]}")
+        assert dpc == (dpc_int[0], PROGRAM_PCC_META, 1), f"dpc {dpc}"
+
+    async def _hybrid_debug_exit_and_reset(
+        dm: DebugModule, dpc: tuple[int, int, int]
+    ) -> None:
+        """DRET restores ddc from dddc; the XLEN view; entry at reset."""
+        log = cocotb.log
+        # The debugger rewrites dddc; DRET gives it to ddc, and the next
+        # entry saves it again and gives ddc the root at its address.
+        saved_dddc = await dm.read_cap_csr(CSR_DDDC)
+        await dm.write_cap_csr(CSR_DDDC, ADDR_B, NO_ASR_META, 1)
+        assert await dm.read_cap_csr(CSR_DDDC) == (ADDR_B, NO_ASR_META, 1)
+        await dm.resume()
+        await dm.halt()
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_CAP_META, 1)
+        assert await dm.read_cap_csr(CSR_DDDC) == (ADDR_B, NO_ASR_META, 1)
+        assert await dm.read_cap_csr(CSR_DDC) == (ADDR_B, ROOT_META, 1)
+        await dm.write_cap_csr(CSR_DDDC, *saved_dddc)
+        # Back to Integer Pointer Mode: an integer debugger's csrw of dpc sets
+        # the address and keeps the metadata and tag of the saved PCC.
+        here = await dm.read_cap_csr(CSR_DPC)
+        assert here[1:] == (PROGRAM_PCC_META, 1), f"dpc {here}"
+        await dm.exec_progbuf([INSN_YMODESWI])
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_META, 1)
+        assert await dm.read_cap_csr(CSR_DPC) == (here[0], 0, 0)
+        await _write_int_csr(dm, CSR_DPC, here[0] + 4)
+        assert await _read_int_csr(dm, CSR_DPC) == here[0] + 4
+        await _write_int_csr(dm, CSR_DPC, here[0])
+        await dm.exec_progbuf([INSN_YMODESWY])
+        assert await dm.read_cap_csr(CSR_DPC) == here
+        # Entry from Integer Pointer Mode: halt the hart at reset, where it
+        # runs under the root with P set. The reset puts Debug Mode back in
+        # Integer Pointer Mode; switched, it reads dpc whole, P included.
+        await dm.dtm.write(
+            DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ | DMCONTROL_NDMRESET
+        )
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE | DMCONTROL_HALTREQ)
+        await dm.wait_status(DMSTATUS_ALLHALTED)
+        await dm.dtm.write(DM_DMCONTROL, DMCONTROL_DMACTIVE)
+        await dm.ack_havereset()
+        assert await dm.read_cap_csr(CSR_DROOTC) == (0, ROOT_META, 1)
+        await dm.exec_progbuf([INSN_YMODESWY])
+        reset_dpc = await dm.read_cap_csr(CSR_DPC)
+        log.info(
+            f"hybrid: dpc at a halt at reset: {reset_dpc[0]:#x} "
+            f"meta {reset_dpc[1]:#x} tag {reset_dpc[2]}"
+        )
+        assert reset_dpc[1:] == (ROOT_META, 1), f"dpc {reset_dpc}"
+        assert dpc[1] == PROGRAM_PCC_META
 
 else:
 

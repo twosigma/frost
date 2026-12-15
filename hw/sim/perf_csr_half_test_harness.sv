@@ -288,6 +288,13 @@ module perf_csr_half_test_harness #(
         .o_rvy_mepc_cap(),
         .o_rvy_sepc_cap(),
         .o_rvy_dpc_cap(),
+`ifdef FROST_RVY_HYBRID
+        .o_rvy_y_enabled(),
+        .o_rvy_ddc_acc(),
+        .o_rvy_ddc_yauth(),
+        .o_rvy_ddc_settling(),
+        .o_rvy_drootc_int(),
+`endif
         .i_trap_taken(i_trap),
         .i_trap_to_s('0),
         .i_trap_pc('0),
