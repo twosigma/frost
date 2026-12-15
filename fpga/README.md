@@ -268,6 +268,9 @@ FROST_LINUX_IP=192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off
 ./fpga/hw_regression.py --board x3 copy_pair dram_timing  # opt-in measurements
 ```
 
+Use the standalone loader and the interactive fixture procedure for the
+[ECC demand-read diagnostic](../sw/apps/x3_ue_each_ddr_read/README.md).
+
 When `linux_boot` is selected, the runner needs local access to the export,
 write access to its `usr/local/bin`, and a Linux cross compiler
 (`FROST_LINUX_CROSS_COMPILE` overrides discovery). It boots the pinned Debian

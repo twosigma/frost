@@ -104,6 +104,7 @@ VALID_APPS = [
     "linux_irq_stack_slot_test",
     "lq_stale_slot_probe",
     "memerr_readback",
+    "x3_ue_each_ddr_read",
     "memory_test",
     "misaligned_test",
     "mispen_probe",
@@ -174,6 +175,7 @@ VEC_VLEN_APPS = frozenset(
     {
         "vec_arith_test",
         "vec_crypto_exec_test",
+        "vec_ff_test",
         "vec_fp_test",
         "vec_index_test",
         "vec_stride_test",
@@ -213,6 +215,7 @@ BOARD_SPECIFIC_APPS = {
     "vec_vsetvl_test": frozenset({"x3"}),
     "vec_vstart_reload_test": frozenset({"x3"}),
     "vec_vtype_handoff_test": frozenset({"x3"}),
+    "x3_ue_each_ddr_read": frozenset({"x3"}),
 }
 
 # Clock frequency in Hz and default CoreMark iteration counts.
@@ -1432,6 +1435,8 @@ def main() -> None:
         )
     if args.software_app == "bootrom" and args.ddr:
         parser.error("bootrom requires VCU118 and BRAM execution")
+    if args.software_app == "x3_ue_each_ddr_read" and args.ddr:
+        parser.error("x3_ue_each_ddr_read requires BRAM execution")
     if args.expected_build_config_sha256 is not None:
         if not args.skip_build:
             parser.error("--expected-build-config-sha256 requires --skip-build")

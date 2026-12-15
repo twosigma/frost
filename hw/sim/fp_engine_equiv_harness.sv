@@ -25,11 +25,11 @@
   operands exercise cancellation, and conversions to half precision draw
   operands around the half range and its rounding ties.
 
-  With i_kill_enable, run each vector once for cancellation, then replay it for
-  comparison to detect leftover state. i_kill_delay selects the kill-wait count,
-  starting at zero after launch. Zero requests a random delay for generated
-  vectors; directed vectors use zero directly. After a kill the engine must
-  be idle with no completion on the next cycle.
+  With i_kill_enable, cancel with kill or unit reset i_kill_delay cycles
+  after start (zero is first decode, or a random 0..31 for generated vectors).
+  Check any already-visible completion, launch a distinguishable sentinel
+  at the first idle sample, drain, then replay. Change live inputs immediately
+  after every start. Only the unit holding the request may pulse done.
 
   Counters report results; o_fail_* holds the first mismatch and o_max_latency
   the longest observed engine latency.
@@ -59,6 +59,7 @@ module fp_engine_equiv_harness #(
     output logic        o_ext_ready,
 
     input logic       i_kill_enable,
+    input logic       i_use_reset,
     input logic [9:0] i_kill_delay,
 
     output logic        o_done,
@@ -71,9 +72,18 @@ module fp_engine_equiv_harness #(
     output logic [31:0] o_mismatches,
     output logic [31:0] o_timeouts,
     output logic [31:0] o_kills,
+    output logic [31:0] o_resets,
+    output logic [31:0] o_visible_done,
+    output logic [31:0] o_early_done,
+    output logic [31:0] o_sentinels,
+    output logic [63:0] o_starts,
+    output logic [63:0] o_completions,
+    output logic [ 7:0] o_last_kill_op,
+    output logic [ 9:0] o_last_kill_delay,
     output logic [31:0] o_kill_leaks,
     output logic [31:0] o_kill_stuck,
     output logic [31:0] o_max_latency,
+    output logic [31:0] o_last_latency,
 
     output logic        o_fail_valid,
     output logic [ 7:0] o_fail_op,
@@ -400,43 +410,34 @@ module fp_engine_equiv_harness #(
     SEQ_IDLE,
     SEQ_LAUNCH,
     SEQ_WAIT,
-    SEQ_COMPARE,
-    SEQ_KILL_WAIT,
-    SEQ_KILL_CHECK
+    SEQ_DRAIN,
+    SEQ_FINISH
   } seq_state_e;
+  typedef enum logic [1:0] {
+    NORMAL,
+    CANCEL,
+    SENTINEL,
+    REPLAY
+  } phase_e;
+  typedef struct packed {
+    riscv_pkg::instr_op_e op;
+    logic [2:0] rm;
+    logic [63:0] a, b, c;
+  } request_t;
 
+  // Cover the whole single-vector latency budget before a killed result
+  // could be indistinguishable from the replay.
+  localparam int unsigned DrainCycles = 400;
   seq_state_e seq_state;
-
-  riscv_pkg::instr_op_e cur_op;
-  logic [2:0] cur_rm;
-  logic [63:0] cur_a, cur_b, cur_c;
-
-  logic [63:0] vectors_q;
-  logic [31:0] mismatches_q;
-  logic [31:0] timeouts_q;
-  logic [31:0] kills_q;
-  logic [31:0] kill_leaks_q;
-  logic [31:0] kill_stuck_q;
-  logic [31:0] max_latency_q;
+  phase_e phase;
+  request_t cur, original;
   logic [31:0] wait_count;
-  logic [9:0] kill_count;
   logic [9:0] kill_delay_q;
-  logic kill_armed;
-  logic replay_q;
-
-  logic gen_ready;
-  assign gen_ready = i_gen_enable && (vectors_q < 64'(VECTOR_TARGET));
+  logic use_reset_q;
 
   assign o_vector_target = 32'(VECTOR_TARGET);
-  assign o_ext_ready = (seq_state == SEQ_IDLE) && !replay_q;
-  assign o_done = (vectors_q >= 64'(VECTOR_TARGET)) && (seq_state == SEQ_IDLE) && !replay_q;
-  assign o_vectors = vectors_q;
-  assign o_mismatches = mismatches_q;
-  assign o_timeouts = timeouts_q;
-  assign o_kills = kills_q;
-  assign o_kill_leaks = kill_leaks_q;
-  assign o_kill_stuck = kill_stuck_q;
-  assign o_max_latency = max_latency_q;
+  assign o_ext_ready = seq_state == SEQ_IDLE;
+  assign o_done = (o_vectors >= 64'(VECTOR_TARGET)) && o_ext_ready;
 
   // Generated vector
   riscv_pkg::instr_op_e gen_op;
@@ -529,140 +530,185 @@ module fp_engine_equiv_harness #(
     end
   end
 
-  // Engine and reference outputs
-  logic eng_idle, eng_done;
-  logic [63:0] eng_result;
-  riscv_pkg::fp_flags_t eng_flags;
-  logic eng_start, eng_kill;
+  // Pick a different opcode on the same unit. Change both result and flags
+  // with respect to the original SoftFloat answer, even for NaNs and zeros.
+  function automatic request_t sentinel_for(input riscv_pkg::instr_op_e op,
+                                            input logic [63:0] result, input logic [4:0] flags);
+    request_t req;
+    req = '0;
+    if (DIV_UNIT && op == riscv_pkg::FDIV_D) begin
+      // Opposite precision, opposite result sign. Divide by zero iff the
+      // original was exact and flag-free.
+      req.op = riscv_pkg::FDIV_S;
+      req.a  = {32'hFFFF_FFFF, ~result[31], 31'h3F80_0000};
+      req.b  = (flags == 0) ? 64'hFFFF_FFFF_0000_0000 : 64'hFFFF_FFFF_3F80_0000;
+    end else if (DIV_UNIT && op == riscv_pkg::FDIV_S) begin
+      req.op = riscv_pkg::FDIV_D;
+      req.a  = {~result[63], 63'h3FF0_0000_0000_0000};
+      req.b  = (flags == 0) ? '0 : 64'h3FF0_0000_0000_0000;
+    end else if (flags != 0) begin
+      req.op = (op == riscv_pkg::FCLASS_D) ? riscv_pkg::FCLASS_S : riscv_pkg::FCLASS_D;
+      // +0 -> 16, +1 -> 64, no flags.
+      if (req.op == riscv_pkg::FCLASS_S)
+        req.a = (result == 16) ? 64'hFFFF_FFFF_3F80_0000 : 64'hFFFF_FFFF_0000_0000;
+      else req.a = (result == 16) ? 64'h3FF0_0000_0000_0000 : '0;
+    end else if (result == 0) begin
+      // Converting infinity gives INT_MAX and NV.
+      req.op = (op == riscv_pkg::FCVT_W_D) ? riscv_pkg::FCVT_W_S : riscv_pkg::FCVT_W_D;
+      req.a  = (req.op == riscv_pkg::FCVT_W_S) ? 64'hFFFF_FFFF_7F80_0000 : 64'h7FF0_0000_0000_0000;
+    end else begin
+      // Ordered comparison with a signalling NaN gives zero and NV.
+      req.op = (op == riscv_pkg::FLT_D) ? riscv_pkg::FLT_S : riscv_pkg::FLT_D;
+      req.a  = (req.op == riscv_pkg::FLT_S) ? 64'hFFFF_FFFF_7F80_0001 : 64'h7FF0_0000_0000_0001;
+      req.b  = (req.op == riscv_pkg::FLT_S) ? 64'hFFFF_FFFF_0000_0000 : '0;
+    end
+    return req;
+  endfunction
 
-  logic dut_seen;
-  logic [63:0] dut_res, ref_res;
-  logic [4:0] dut_flg, ref_flg;
-  logic ref_known;
+  logic e_idle, e_done, d_idle, d_done;
+  logic [63:0] e_result, d_result, eng_result, ref_res;
+  riscv_pkg::fp_flags_t e_flags, d_flags, eng_flags;
+  logic [4:0] ref_flg;
+  logic ref_known, is_div_op, eng_idle, eng_start, eng_done, cancel_now, eng_kill, unit_rst_n;
 
-  logic launch;
-  assign launch = (seq_state == SEQ_LAUNCH);
-
-  assign eng_start = launch;
-  assign eng_kill = (seq_state == SEQ_KILL_WAIT) && (kill_count == kill_delay_q);
+  assign is_div_op  = DIV_UNIT && (cur.op == riscv_pkg::FDIV_S || cur.op == riscv_pkg::FDIV_D);
+  assign eng_idle   = e_idle && d_idle;
+  assign eng_start  = seq_state == SEQ_LAUNCH && eng_idle;
+  assign eng_done   = is_div_op ? d_done : e_done;
+  assign eng_result = is_div_op ? d_result : e_result;
+  assign eng_flags  = is_div_op ? d_flags : e_flags;
+  assign cancel_now = seq_state == SEQ_WAIT && phase == CANCEL && wait_count == 32'(kill_delay_q);
+  assign eng_kill   = cancel_now && !use_reset_q;
+  // Reset only the units. The outstanding request and verdict survive.
+  assign unit_rst_n = i_rst_n && !(cancel_now && use_reset_q);
 
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
-      seq_state     <= SEQ_IDLE;
-      vectors_q     <= '0;
-      mismatches_q  <= '0;
-      timeouts_q    <= '0;
-      kills_q       <= '0;
-      kill_leaks_q  <= '0;
-      kill_stuck_q  <= '0;
-      max_latency_q <= '0;
-      wait_count    <= '0;
-      dut_seen      <= 1'b0;
-      o_fail_valid  <= 1'b0;
-      kill_count    <= '0;
-      kill_delay_q  <= '0;
-      kill_armed    <= 1'b0;
-      replay_q      <= 1'b0;
+      seq_state <= SEQ_IDLE;
+      phase <= NORMAL;
+      o_vectors <= '0;
+      o_mismatches <= '0;
+      o_timeouts <= '0;
+      o_kills <= '0;
+      o_resets <= '0;
+      o_visible_done <= '0;
+      o_early_done <= '0;
+      o_sentinels <= '0;
+      o_starts <= '0;
+      o_completions <= '0;
+      o_kill_leaks <= '0;
+      o_kill_stuck <= '0;
+      o_max_latency <= '0;
+      o_last_latency <= '0;
+      o_fail_valid <= 1'b0;
+      wait_count <= '0;
     end else begin
+      // WAIT starts only on start && idle and ends on the first response
+      // or cancellation. This also rejects collisions and repeated pulses.
+      if ((e_done && (seq_state != SEQ_WAIT || is_div_op)) ||
+          (d_done && (seq_state != SEQ_WAIT || !is_div_op)))
+        o_kill_leaks <= o_kill_leaks + 1;
+      if ((seq_state != SEQ_WAIT && !eng_idle) ||
+          (seq_state == SEQ_WAIT && (is_div_op ? (d_idle || !e_idle) : (e_idle || !d_idle))))
+        o_kill_stuck <= o_kill_stuck + 1;
+
       case (seq_state)
         SEQ_IDLE: begin
-          dut_seen   <= 1'b0;
-          wait_count <= '0;
-          kill_count <= '0;
-          if (replay_q) begin
-            replay_q   <= 1'b0;
-            kill_armed <= 1'b0;
-            seq_state  <= SEQ_LAUNCH;
-          end else if (i_ext_valid) begin
-            cur_op       <= riscv_pkg::instr_op_e'(i_ext_op);
-            cur_rm       <= i_ext_rm;
-            cur_a        <= i_ext_a;
-            cur_b        <= i_ext_b;
-            cur_c        <= i_ext_c;
-            kill_armed   <= i_kill_enable;
-            kill_delay_q <= i_kill_delay;
-            seq_state    <= SEQ_LAUNCH;
-          end else if (gen_ready) begin
-            cur_op       <= gen_op;
-            // Choose static rounding modes 0..4, favoring 0..3.
-            cur_rm       <= (rnd_d[2:0] > 3'd4) ? {1'b0, rnd_d[4:3]} : rnd_d[2:0];
-            cur_a        <= gen_a;
-            cur_b        <= gen_b;
-            cur_c        <= gen_c;
-            kill_armed   <= i_kill_enable;
-            kill_delay_q <= (i_kill_delay == '0) ? rnd_d[14:5] : i_kill_delay;
-            seq_state    <= SEQ_LAUNCH;
+          if (i_ext_valid || (i_gen_enable && o_vectors < 64'(VECTOR_TARGET))) begin
+            phase <= i_kill_enable ? CANCEL : NORMAL;
+            use_reset_q <= i_use_reset;
+            kill_delay_q <= (!i_ext_valid && i_kill_delay == 0) ? 10'(rnd_d[9:5]) : i_kill_delay;
+            if (i_ext_valid) begin
+              cur <= '{riscv_pkg::instr_op_e'(i_ext_op), i_ext_rm, i_ext_a, i_ext_b, i_ext_c};
+            end else begin
+              cur.op <= gen_op;
+              cur.rm <= (rnd_d[2:0] > 3'd4) ? {1'b0, rnd_d[4:3]} : rnd_d[2:0];
+              cur.a  <= gen_a;
+              cur.b  <= gen_b;
+              cur.c  <= gen_c;
+            end
+            seq_state <= SEQ_LAUNCH;
           end
         end
 
         SEQ_LAUNCH: begin
-          if (!kill_armed) begin
+          if (eng_start) begin
             longint unsigned r;
             int f;
             ref_known <= fp_softfloat_ref(
-                cur_op.name(), int'(cur_rm), cur_a, cur_b, cur_c, r, f
+                cur.op.name(), int'(cur.rm), cur.a, cur.b, cur.c, r, f
             ) != 0;
+            if (phase == SENTINEL && (r == ref_res || 5'(f) == ref_flg || cur.op == original.op))
+              $fatal(1, "Indistinguishable cancellation sentinel");
             ref_res <= r;
             ref_flg <= 5'(f);
+            o_starts <= o_starts + 1;
+            wait_count <= '0;
+            seq_state <= SEQ_WAIT;
           end
-          seq_state <= kill_armed ? SEQ_KILL_WAIT : SEQ_WAIT;
-        end
-
-        // Killed run: the engine alone. A completion before the kill is
-        // legal; one after it is a leak.
-        SEQ_KILL_WAIT: begin
-          kill_count <= kill_count + 10'd1;
-          if (eng_kill) begin
-            kills_q   <= kills_q + 32'd1;
-            seq_state <= SEQ_KILL_CHECK;
-          end else if (eng_done) begin
-            // Completed before the kill point: nothing to kill.
-            replay_q  <= 1'b1;
-            seq_state <= SEQ_IDLE;
-          end
-        end
-
-        SEQ_KILL_CHECK: begin
-          if (eng_done) kill_leaks_q <= kill_leaks_q + 32'd1;
-          if (!eng_idle) kill_stuck_q <= kill_stuck_q + 32'd1;
-          replay_q  <= 1'b1;
-          seq_state <= SEQ_IDLE;
         end
 
         SEQ_WAIT: begin
-          wait_count <= wait_count + 32'd1;
-          if (eng_done && !dut_seen) begin
-            dut_seen <= 1'b1;
-            dut_res  <= eng_result;
-            dut_flg  <= eng_flags;
-            if (wait_count + 32'd1 > max_latency_q) max_latency_q <= wait_count + 32'd1;
+          wait_count <= wait_count + 1;
+          // DONE is already visible on the edge sampling a late kill/reset.
+          // Compare it exactly as a completion before that edge.
+          if (eng_done) begin
+            o_completions  <= o_completions + 1;
+            o_last_latency <= wait_count + 1;
+            if (wait_count + 1 > o_max_latency) o_max_latency <= wait_count + 1;
+            if (!ref_known || eng_result !== ref_res || eng_flags !== ref_flg) begin
+              o_mismatches <= o_mismatches + 1;
+              if (!o_fail_valid) begin
+                o_fail_valid <= 1'b1;
+                o_fail_op <= 8'(cur.op);
+                o_fail_rm <= cur.rm;
+                o_fail_a <= cur.a;
+                o_fail_b <= cur.b;
+                o_fail_c <= cur.c;
+                o_fail_dut <= eng_result;
+                o_fail_ref <= ref_res;
+                o_fail_dut_flags <= eng_flags;
+                o_fail_ref_flags <= ref_flg;
+              end
+            end
           end
-          if (dut_seen || eng_done) begin
-            seq_state <= SEQ_COMPARE;
-          end else if (wait_count >= 32'(WAIT_LIMIT)) begin
-            timeouts_q <= timeouts_q + 32'd1;
-            vectors_q  <= vectors_q + 64'd1;
-            seq_state  <= SEQ_IDLE;
+          if (phase == CANCEL && (cancel_now || eng_done)) begin
+            if (eng_done) begin
+              if (cancel_now) o_visible_done <= o_visible_done + 1;
+              else o_early_done <= o_early_done + 1;
+            end else begin
+              o_last_kill_op <= 8'(cur.op);
+              o_last_kill_delay <= wait_count[9:0];
+              if (use_reset_q) o_resets <= o_resets + 1;
+              else o_kills <= o_kills + 1;
+            end
+            original <= cur;
+            cur <= sentinel_for(cur.op, ref_res, ref_flg);
+            phase <= SENTINEL;
+            seq_state <= SEQ_LAUNCH;
+          end else if (eng_done && phase == SENTINEL) begin
+            o_sentinels <= o_sentinels + 1;
+            wait_count  <= '0;
+            seq_state   <= SEQ_DRAIN;
+          end else if (eng_done) begin
+            seq_state <= SEQ_FINISH;
+          end else if (wait_count >= WAIT_LIMIT) begin
+            o_timeouts <= o_timeouts + 1;
+            seq_state  <= SEQ_FINISH;
           end
         end
 
-        SEQ_COMPARE: begin
-          vectors_q <= vectors_q + 64'd1;
-          if (!ref_known || (dut_res != ref_res) || (dut_flg != ref_flg)) begin
-            mismatches_q <= mismatches_q + 32'd1;
-            if (!o_fail_valid) begin
-              o_fail_valid     <= 1'b1;
-              o_fail_op        <= 8'(cur_op);
-              o_fail_rm        <= cur_rm;
-              o_fail_a         <= cur_a;
-              o_fail_b         <= cur_b;
-              o_fail_c         <= cur_c;
-              o_fail_dut       <= dut_res;
-              o_fail_ref       <= ref_res;
-              o_fail_dut_flags <= dut_flg;
-              o_fail_ref_flags <= ref_flg;
-            end
+        SEQ_DRAIN: begin
+          wait_count <= wait_count + 1;
+          if (wait_count == DrainCycles - 1) begin
+            cur <= original;
+            phase <= REPLAY;
+            seq_state <= SEQ_LAUNCH;
           end
+        end
+
+        SEQ_FINISH: begin
+          o_vectors <= o_vectors + 1;
           seq_state <= SEQ_IDLE;
         end
 
@@ -671,25 +717,30 @@ module fp_engine_equiv_harness #(
     end
   end
 
-  // ===========================================================================
-  // Units
-  // ===========================================================================
-  logic is_div_op;
-  assign is_div_op = DIV_UNIT && (cur_op == riscv_pkg::FDIV_S || cur_op == riscv_pkg::FDIV_D);
-  logic e_idle, e_done, d_idle, d_done;
-  logic [63:0] e_result, d_result;
-  riscv_pkg::fp_flags_t e_flags, d_flags;
+  // Drive unrelated live inputs from the first decode cycle onward.
+  // The request used for routing and the reference remains immutable.
+  request_t live;
+  always_comb begin
+    live = cur;
+    if (!eng_start) begin
+      live.op = (cur.op == riscv_pkg::FADD_S) ? riscv_pkg::FMUL_D : riscv_pkg::FADD_S;
+      live.rm = (cur.rm == 4) ? 0 : cur.rm + 1'b1;
+      live.a  = ~cur.a;
+      live.b  = ~cur.b;
+      live.c  = ~cur.c;
+    end
+  end
 
   fp_engine u_engine (
       .i_clk      (i_clk),
-      .i_rst_n    (i_rst_n),
+      .i_rst_n    (unit_rst_n),
       .i_start    (eng_start && !is_div_op),
-      .i_op       (cur_op),
-      .i_rm       (cur_rm),
-      .i_src1     (cur_a),
-      .i_src2     (cur_b),
-      .i_src3     (cur_c),
-      .i_fli_index(cur_a[4:0]),
+      .i_op       (live.op),
+      .i_rm       (live.rm),
+      .i_src1     (live.a),
+      .i_src2     (live.b),
+      .i_src3     (live.c),
+      .i_fli_index(live.a[4:0]),
       .i_kill     (eng_kill),
       .o_idle     (e_idle),
       .o_done     (e_done),
@@ -700,12 +751,12 @@ module fp_engine_equiv_harness #(
   if (DIV_UNIT) begin : g_div_unit
     fp_div_unit u_div (
         .i_clk   (i_clk),
-        .i_rst_n (i_rst_n),
+        .i_rst_n (unit_rst_n),
         .i_start (eng_start && is_div_op),
-        .i_op    (cur_op),
-        .i_rm    (cur_rm),
-        .i_src1  (cur_a),
-        .i_src2  (cur_b),
+        .i_op    (live.op),
+        .i_rm    (live.rm),
+        .i_src1  (live.a),
+        .i_src2  (live.b),
         .i_kill  (eng_kill),
         .o_idle  (d_idle),
         .o_done  (d_done),
@@ -718,10 +769,5 @@ module fp_engine_equiv_harness #(
     assign d_result = '0;
     assign d_flags  = '0;
   end
-
-  assign eng_idle   = e_idle && d_idle;
-  assign eng_done   = e_done || d_done;
-  assign eng_result = d_done ? d_result : e_result;
-  assign eng_flags  = d_done ? d_flags : e_flags;
 
 endmodule : fp_engine_equiv_harness

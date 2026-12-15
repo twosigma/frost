@@ -45,23 +45,23 @@ extern const uint32_t res_whole_table_end[];
 extern const uint32_t def_whole_table[];
 extern const uint32_t def_whole_table_end[];
 extern char def_whole_exec[];
-extern char fast_trap_reserved[];
-extern char fast_trap_skip[];
-extern char fast_trap_replay[];
+/* RV64 field offsets shared with the runners in sweep_tables.S. */
+struct sweep_log {
+    unsigned long mismatches, first_case, epc, cause, tval;
+};
 extern unsigned long run_reserved_table(uintptr_t dispatch_pc,
                                         unsigned long base,
                                         const uint32_t *table,
                                         const uint32_t *table_end,
                                         volatile uint32_t *case_log,
                                         unsigned case_base,
-                                        unsigned long *fail_out,
-                                        unsigned long *first_fail_case_out);
+                                        struct sweep_log *log);
 extern unsigned long run_defined_table(uintptr_t exec_pc,
                                        unsigned long base,
                                        const uint32_t *table,
                                        volatile uint32_t *case_log,
                                        unsigned case_base,
-                                       unsigned long *first_fail_case_out);
+                                       struct sweep_log *log);
 
 /* Active encoding and 1-based case index recorded before each encoding runs so
  * the test bench can report the encoding if a run times out or fails without
@@ -93,13 +93,15 @@ __asm__(".pushsection .text.mem_trap,\"ax\"\n"
         ".balign 4\n.globl mem_trap_entry\nmem_trap_entry:\n"
         "csrrw t6, mscratch, t6\n"
         "sd t0, 0(t6)\nsd t1, 8(t6)\n"
+        "la t1, vt_trap_count\nld t0, 0(t1)\naddi t0, t0, 1\nsd t0, 0(t1)\n"
+        "addi t0, t0, -1\nbnez t0, 1f\n"
         "csrr t0, mcause\nla t1, vt_trap_cause\nsd t0, 0(t1)\n"
         "csrr t0, mtval\nla t1, vt_trap_tval\nsd t0, 0(t1)\n"
         "csrr t0, vstart\nla t1, vt_trap_vstart\nsd t0, 0(t1)\n"
         "csrr t0, mstatus\nsrli t0, t0, 9\nandi t0, t0, 3\n"
         "la t1, mem_trap_vs\nsd t0, 0(t1)\n"
-        "la t1, vt_trap_count\nld t0, 0(t1)\naddi t0, t0, 1\nsd t0, 0(t1)\n"
         "csrr t0, mepc\nla t1, vt_trap_epc\nsd t0, 0(t1)\n"
+        "1: csrr t0, mepc\n"
         "addi t0, t0, 4\ncsrw mepc, t0\n"
         "ld t0, 0(t6)\nld t1, 8(t6)\n"
         "csrrw t6, mscratch, t6\nmret\n.popsection\n");
@@ -249,82 +251,57 @@ static int unit_stride_defined(
     }
 }
 
-static void record_sweep_mismatch(const char *tag,
-                                  uint32_t insn,
-                                  int expect_defined,
-                                  unsigned long trapped,
-                                  unsigned long cause,
-                                  unsigned long tval)
+/* Execute the word at a known PC with the ordinary trap log armed. */
+static void run_stub(uint32_t insn)
 {
-    vt_failures++;
-    if (vt_failures <= VT_FAIL_LIMIT) {
-        vt_puts("FAIL ");
-        vt_puts(tag);
-        vt_puts(" insn=");
-        vt_hex(insn);
-        vt_puts(" def=");
-        vt_dec((uint64_t) expect_defined);
-        vt_puts(" trap=");
-        vt_dec(trapped);
-        vt_puts(" cause=");
-        vt_hex(cause);
-        vt_puts(" tval=");
-        vt_hex(tval);
-        vt_puts("\r\n");
-    }
+    code_buf[0] = insn;
+    code_buf[1] = INSN_RET;
+    __asm__ volatile("fence.i" ::: "memory");
+    register unsigned long a0_ __asm__("a0") = BUF_ADDR;
+    register unsigned long t0_ __asm__("t0") = (uintptr_t) code_buf;
+    __asm__ volatile("jalr ra, t0, 0" : : "r"(a0_), "r"(t0_) : "ra", "t6", "memory");
 }
 
-/* Slow per-encoding replay via 2-word code_buf stub; entered only if a fast
- * table sweep detects a mismatch, starting from the first mismatching entry. */
-static void replay_table_verbose(const char *tag,
-                                 const uint32_t *table,
-                                 unsigned n,
-                                 int expect_def,
-                                 unsigned start_idx,
-                                 unsigned case_base)
+static void print_fault(unsigned long epc, unsigned long cause, unsigned long tval)
 {
-    uint32_t first_bad_insn = 0u;
-    unsigned first_bad_case = 0u;
-    int have_bad = 0;
+    vt_puts(" pc=");
+    vt_hex(epc);
+    vt_puts(" cause=");
+    vt_hex(cause);
+    vt_puts(" tval=");
+    vt_hex(tval);
+    vt_puts("\r\n");
+}
 
-    if (start_idx > n)
-        start_idx = 0u;
-    vt_checks += start_idx;
-
-    __asm__ volatile("csrw mtvec, %0" : : "r"(fast_trap_replay));
-    uintptr_t stub_pc = (uintptr_t) code_buf;
-    for (unsigned i = start_idx; i < n; i++) {
+/* The fast verdict is final. Replay through the fenced stub only to diagnose
+ * the failing suffix, then leave the original case in the bench's log. */
+static void replay_table_verbose(
+    const uint32_t *table, unsigned n, int defined, unsigned start, unsigned case_base)
+{
+    unsigned before = vt_failures;
+    for (unsigned i = start; i < n; i++) {
         uint32_t insn = table[i];
-        unsigned case_num = case_base + i;
-        record_active_case(insn, case_num);
-        code_buf[0] = insn;
-        code_buf[1] = INSN_RET;
-        __asm__ volatile("fence.i" ::: "memory");
-        register unsigned long a0_ __asm__("a0") = BUF_ADDR;
-        register unsigned long t0_ __asm__("t0") = (unsigned long) stub_pc;
-        register unsigned long t1_ __asm__("t1") = 0;
-        register unsigned long t2_ __asm__("t2") = 0;
-        register unsigned long t3_ __asm__("t3") = 0;
-        __asm__ volatile("jalr ra, t0, 0"
-                         : "+r"(t1_), "+r"(t2_), "+r"(t3_)
-                         : "r"(a0_), "r"(t0_)
-                         : "ra", "memory");
+        record_active_case(insn, case_base + i);
+        vt_trap_clear();
+        run_stub(insn);
         vt_checks++;
-        int bad =
-            expect_def ? (t1_ != 0ul) : (t1_ != 1ul || t2_ != 2ul || t3_ != (unsigned long) insn);
-        if (bad) {
-            if (!have_bad) {
-                first_bad_insn = insn;
-                first_bad_case = case_num;
-                have_bad = 1;
-            }
-            record_sweep_mismatch(tag, insn, expect_def, t1_, t2_, t3_);
+        if (vt_trap_count != (defined ? 0ul : 1ul) ||
+            (!defined && (vt_trap_epc != (uintptr_t) code_buf || vt_trap_cause != 2ul ||
+                          vt_trap_tval != insn))) {
+            vt_fail_head("replay", __LINE__);
+            vt_puts(" insn=");
+            vt_hex(insn);
+            vt_puts(" traps=");
+            vt_dec(vt_trap_count);
+            print_fault(vt_trap_epc, vt_trap_cause, vt_trap_tval);
             if (vt_failures >= VT_FAIL_LIMIT)
                 break;
         }
     }
-    if (have_bad)
-        record_active_case(first_bad_insn, first_bad_case);
+    vt_puts("replay mismatches=");
+    vt_dec(vt_failures - before);
+    vt_puts("\r\n");
+    record_active_case(table[start], case_base + start);
 }
 
 /* Cross-check every instruction word in sweep_tables.S against the C
@@ -361,6 +338,8 @@ static void verify_tables_against_oracle(void)
             }
         }
     }
+    VT_EQ(res_n, res_idx, "reserved mop=00 table length");
+    VT_EQ(def_n, def_idx, "defined mop=00 table length");
     VT_EQ(res_idx, 7978u, "mop=00 reserved table count");
     VT_EQ(def_idx, 214u, "mop=00 defined table count");
     VT_EQ(res_idx + def_idx, 8192u, "mop=00 total encodings");
@@ -389,6 +368,8 @@ static void verify_tables_against_oracle(void)
             }
         }
     }
+    VT_EQ(res_n, res_idx, "misaligned table length");
+    VT_EQ(def_n, def_idx, "aligned table length");
     VT_EQ(res_idx, 136u, "whole-reg misaligned count");
     VT_EQ(def_idx, 120u, "whole-reg aligned count");
     VT_EQ(res_idx + def_idx, 256u, "whole-reg total encodings");
@@ -401,6 +382,44 @@ static void verify_tables_against_oracle(void)
 #define CASE_BASE_DEF_WHOLE 8329u
 #define CASE_BASE_STATE 8449u
 
+static void sweep_table(const char *tag,
+                        uintptr_t entry,
+                        const uint32_t *table,
+                        unsigned expected,
+                        unsigned case_base,
+                        int defined)
+{
+    VT_EQ(vt_trap_count, 0, "no trap during legal table setup");
+    /* The assembly runner initializes the log with scalar stores. GCC can
+     * lower an aggregate initializer to vsetvli + vse8.v at VLEN 512. */
+    struct sweep_log log;
+    unsigned long completed =
+        defined ? run_defined_table(entry, BUF_ADDR, table, case_log_ptr(), case_base, &log)
+                : run_reserved_table(
+                      entry, BUF_ADDR, table, table + expected, case_log_ptr(), case_base, &log);
+    vt_checks += completed;
+    if (completed == expected && log.mismatches == 0)
+        return;
+
+    /* Even a completely clean replay must leave this failure visible. */
+    vt_fail_head(tag, __LINE__);
+    unsigned long index = log.first_case - case_base;
+    if (index >= expected)
+        index = completed < expected ? completed : 0;
+    vt_puts(" case=");
+    vt_dec(case_base + index);
+    vt_puts(" insn=");
+    vt_hex(table[index]);
+    vt_puts(" completed=");
+    vt_dec(completed);
+    vt_puts("/");
+    vt_dec(expected);
+    vt_puts(" mismatches=");
+    vt_dec(log.mismatches);
+    print_fault(log.epc, log.cause, log.tval);
+    replay_table_verbose(table, expected, defined, (unsigned) index, case_base);
+}
+
 /* Exhaustive 8,192-encoding sweep of unit-stride-class (mop = 00) loads and
  * stores. Under SEW = 64, LMUL = 1, vl = 1, vd/vs3 = v8 and v0 = 0xFF:
  *   - EMUL for EEW in {8, 16, 32, 64} is {1/8, 1/4, 1/2, 1}, all in [1/8, 8];
@@ -409,101 +428,44 @@ static void verify_tables_against_oracle(void)
  *     and disjoint from v0 (legal when vm = 0). */
 static void sweep_unit_stride_space(void)
 {
-    unsigned res_n = (unsigned) (res_mop00_table_end - res_mop00_table);
-    unsigned def_n = (unsigned) (def_mop00_table_end - def_mop00_table);
-    volatile uint32_t *slot = case_log_ptr();
-    unsigned long fails = 0, first_fail_case = CASE_BASE_RES_MOP00;
-
     setup();
     EMIT(VSETI(1u, E64M1));
-
-    __asm__ volatile("csrw mtvec, %0" : : "r"(fast_trap_reserved));
-    unsigned long ok = run_reserved_table((uintptr_t) res_mop00_dispatch,
-                                          BUF_ADDR,
-                                          res_mop00_table,
-                                          res_mop00_table_end,
-                                          slot,
-                                          CASE_BASE_RES_MOP00,
-                                          &fails,
-                                          &first_fail_case);
-    if (ok == (unsigned long) res_n && fails == 0ul) {
-        vt_checks += res_n;
-    } else {
-        unsigned start_idx = (first_fail_case >= CASE_BASE_RES_MOP00)
-                                 ? (unsigned) (first_fail_case - CASE_BASE_RES_MOP00)
-                                 : 0u;
-        replay_table_verbose("mop00", res_mop00_table, res_n, 0, start_idx, CASE_BASE_RES_MOP00);
-        return;
-    }
-
-    EMIT(VSETI(1u, E64M1));
-    __asm__ volatile("csrw mtvec, %0" : : "r"(fast_trap_skip));
-    first_fail_case = CASE_BASE_DEF_MOP00;
-    unsigned long traps = run_defined_table((uintptr_t) def_mop00_exec,
-                                            BUF_ADDR,
-                                            def_mop00_table,
-                                            slot,
-                                            CASE_BASE_DEF_MOP00,
-                                            &first_fail_case);
-    if (traps == 0ul) {
-        vt_checks += def_n;
-    } else {
-        unsigned start_idx = (first_fail_case >= CASE_BASE_DEF_MOP00)
-                                 ? (unsigned) (first_fail_case - CASE_BASE_DEF_MOP00)
-                                 : 0u;
-        replay_table_verbose("mop00", def_mop00_table, def_n, 1, start_idx, CASE_BASE_DEF_MOP00);
+    sweep_table("reserved mop00",
+                (uintptr_t) res_mop00_dispatch,
+                res_mop00_table,
+                7978,
+                CASE_BASE_RES_MOP00,
+                0);
+    if (vt_failures == 0) {
+        EMIT(VSETI(1u, E64M1));
+        sweep_table("defined mop00",
+                    (uintptr_t) def_mop00_exec,
+                    def_mop00_table,
+                    214,
+                    CASE_BASE_DEF_MOP00,
+                    1);
     }
 }
 
-/* Exhaustive 256-encoding sweep of whole-register alignment across all 32
- * register numbers and all four defined nf values (0, 1, 3, 7) under vill = 1. */
+/* All 32 register numbers and all four whole-register group sizes under vill. */
 static void sweep_whole_reg_alignment_vill(void)
 {
-    unsigned res_n = (unsigned) (res_whole_table_end - res_whole_table);
-    unsigned def_n = (unsigned) (def_whole_table_end - def_whole_table);
-    volatile uint32_t *slot = case_log_ptr();
-    unsigned long fails = 0, first_fail_case = CASE_BASE_RES_WHOLE;
-
     setup();
     EMIT(VSETMAX(VTYPE_ILL));
-
-    __asm__ volatile("csrw mtvec, %0" : : "r"(fast_trap_reserved));
-    unsigned long ok = run_reserved_table((uintptr_t) res_whole_dispatch,
-                                          BUF_ADDR,
-                                          res_whole_table,
-                                          res_whole_table_end,
-                                          slot,
-                                          CASE_BASE_RES_WHOLE,
-                                          &fails,
-                                          &first_fail_case);
-    if (ok == (unsigned long) res_n && fails == 0ul) {
-        vt_checks += res_n;
-    } else {
-        unsigned start_idx = (first_fail_case >= CASE_BASE_RES_WHOLE)
-                                 ? (unsigned) (first_fail_case - CASE_BASE_RES_WHOLE)
-                                 : 0u;
-        replay_table_verbose(
-            "whole_align", res_whole_table, res_n, 0, start_idx, CASE_BASE_RES_WHOLE);
-        return;
-    }
-
-    EMIT(VSETMAX(VTYPE_ILL));
-    __asm__ volatile("csrw mtvec, %0" : : "r"(fast_trap_skip));
-    first_fail_case = CASE_BASE_DEF_WHOLE;
-    unsigned long traps = run_defined_table((uintptr_t) def_whole_exec,
-                                            BUF_ADDR,
-                                            def_whole_table,
-                                            slot,
-                                            CASE_BASE_DEF_WHOLE,
-                                            &first_fail_case);
-    if (traps == 0ul) {
-        vt_checks += def_n;
-    } else {
-        unsigned start_idx = (first_fail_case >= CASE_BASE_DEF_WHOLE)
-                                 ? (unsigned) (first_fail_case - CASE_BASE_DEF_WHOLE)
-                                 : 0u;
-        replay_table_verbose(
-            "whole_align", def_whole_table, def_n, 1, start_idx, CASE_BASE_DEF_WHOLE);
+    sweep_table("misaligned whole",
+                (uintptr_t) res_whole_dispatch,
+                res_whole_table,
+                136,
+                CASE_BASE_RES_WHOLE,
+                0);
+    if (vt_failures == 0) {
+        EMIT(VSETMAX(VTYPE_ILL));
+        sweep_table("aligned whole",
+                    (uintptr_t) def_whole_exec,
+                    def_whole_table,
+                    120,
+                    CASE_BASE_DEF_WHOLE,
+                    1);
     }
 }
 
@@ -523,12 +485,7 @@ static void check_reserved_state(unsigned vtype, uint32_t insn, const char *what
     VT_CSR_WRITE(mstatus, (VT_CSR_READ(mstatus) & ~(3ul << 9)) | (2ul << 9));
     VT_EQ(vt_trap_count, 0, "no trap during legal state setup");
     record_active_case(insn, case_num);
-    code_buf[0] = insn;
-    code_buf[1] = INSN_RET;
-    __asm__ volatile("fence.i" ::: "memory");
-    register unsigned long a0_ __asm__("a0") = BUF_ADDR;
-    register unsigned long t0_ __asm__("t0") = (unsigned long) (uintptr_t) code_buf;
-    __asm__ volatile("jalr ra, t0, 0" : : "r"(a0_), "r"(t0_) : "ra", "t6", "memory");
+    run_stub(insn);
 
     unsigned long vs = (VT_CSR_READ(mstatus) >> 9) & 3ul;
     unsigned long vstart_after = VT_CSR_READ(vstart);
@@ -729,7 +686,8 @@ int main(void)
         return vt_finish("vec_mem_reserved_forms_test");
     }
     verify_tables_against_oracle();
-    sweep_unit_stride_space();
+    if (vt_failures == 0)
+        sweep_unit_stride_space();
     if (vt_failures == 0)
         sweep_whole_reg_alignment_vill();
     if (vt_failures == 0)

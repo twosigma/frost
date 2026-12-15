@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check both i_rst_n reset paths in the default FROST clock configuration."""
+"""Check both i_rst_n reset paths and a cached load after release."""
 
 from typing import Any
 
@@ -20,6 +20,10 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
 from cocotb.utils import get_sim_time
+
+from cocotb_tests.bram_programmer import program_bram_image
+from cocotb_tests.cache_init_monitor import CacheInitMonitor
+from encoders.instruction_encode import enc_i, enc_i_load, enc_j, enc_lui, enc_s
 
 EXPECTED_SYNC_STAGES = 3
 
@@ -61,9 +65,9 @@ async def _check_release(
     cocotb.log.info(result)
 
 
-@cocotb.test(timeout_time=2000, timeout_unit="ns")
+@cocotb.test(timeout_time=110, timeout_unit="us")
 async def test_frost_reset_release(dut: Any) -> None:
-    """Check the release edge and levels at the outputs and consumer ports."""
+    """Check release edges, then complete a cached load from BRAM firmware."""
     stages = int(dut.NumResetSyncStages.value)
     assert stages == EXPECTED_SYNC_STAGES, (
         f"NumResetSyncStages is {stages}, expected {EXPECTED_SYNC_STAGES}"
@@ -74,6 +78,11 @@ async def test_frost_reset_release(dut: Any) -> None:
     dut.i_power_on_rst.value = 1
     dut.i_ddr_axi_rst_n.value = 0
     dut.i_jtag_trst_n.value = 0
+    dut.i_instr_mem_en.value = 0
+    dut.i_instr_mem_we.value = 0
+    dut.i_uart_rx.value = 1
+    platform = dut.cpu_and_memory_subsystem
+    init = CacheInitMonitor(platform, dut.i_clk)
     await Timer(1, unit="ns")
     Clock(dut.i_clk, 10, unit="ns").start()
     # Separate the rising edges so a release on the wrong clock is visible.
@@ -81,6 +90,19 @@ async def test_frost_reset_release(dut: Any) -> None:
     Clock(dut.i_clk_div4, 40, unit="ns").start()
     await ClockCycles(dut.i_clk_div4, 5)
     await Timer(1, unit="ns")
+    dut.i_power_on_rst.value = 0
+    await ClockCycles(dut.i_clk_div4, 5)
+    # Load from cached DDR and send a marker once that load has retired.
+    words = (
+        enc_i(1, 0, 0, 5),
+        enc_i(31, 5, 1, 5),
+        enc_i_load(0, 5, 3, 6),
+        enc_lui(7, 0x40000),
+        enc_i(0x5A, 0, 0, 6),
+        enc_s(6, 7, 0, 0),
+        enc_j(0, 0),
+    )
+    await program_bram_image(dut, [(4 * pc, word) for pc, word in enumerate(words)])
 
     main_resets = (
         dut.reset_synchronized,
@@ -110,6 +132,7 @@ async def test_frost_reset_release(dut: Any) -> None:
     # Release shortly before the next divided-clock rise, with main reset held.
     await FallingEdge(dut.i_clk_div4)
     await Timer(12, unit="ns")
+    dut.i_ddr_axi_rst_n.value = 1
     reset_in_n.value = 1
     await RisingEdge(reset_in_n)
     input_release_time = get_sim_time(unit="ps")
@@ -126,3 +149,14 @@ async def test_frost_reset_release(dut: Any) -> None:
     )
     for check in checks:
         await check
+
+    for _ in range(init.sets + 1024):
+        await RisingEdge(dut.i_clk)
+        if int(platform.o_uart_wr_en.value):
+            assert int(platform.o_uart_wr_data.value) == 0x5A
+            break
+    else:
+        raise AssertionError("BRAM firmware did not finish its cached load after reset")
+    init.check(1)
+    if init.expected_walk > 1:
+        assert init.home_offers, "cover: cached demand reached the L2 during its walk"

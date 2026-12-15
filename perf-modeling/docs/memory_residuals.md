@@ -1,206 +1,141 @@
 # Memory residual audit
 
-**U08 is recorded as an explained discrepancy. `origin/main`'s default model is
-unchanged.** All default `ModelConfig` numerical outputs and checked-in
-default artifacts (`FROST_perf_model_report.md`, `frost_perf_sweep.json`,
-`coremark/model_coremark_output.json`, `coremark_exploration.json`,
-`coremark_optimization_report.md`, `frost_perf_rtl_alignment.json`,
-`frost_perf_selftest.json`, and `vcu118_sync10i/calibration.json`) are
-byte-identical to `origin/main`; `ci_baseline.json` and
-`vcu118_sync10i/residual_study.json` differ only in their refreshed
-implementation SHA-256 source fingerprints, and freshly run
-`board_calibration.py`, `residual_study.py`, and `sweep_memory.py` preserve
-`origin/main`'s emitted `"write_latency_cycles": null` schema. Every
-look-ahead, home, recall, full-line, DDR4-service, coherent-DMA, and
-measured-DDR extension is opt-in (selecting `l2_coherent_home=true` requires
-`l1d_recall_controller=true` so replacement recalls can complete).
+The [archived DDR profile evaluation](../results/measured_ddr_profile/evaluation.json)
+uses the sources and data at `38bcbab5f`. The later hashed L2 index changed
+the `faas_cold` eviction counts and the RTL alignment record, and changed
+the model and residual-study source hashes. The archived CoreMark and VCU118
+cycle and throughput results still apply to their recorded configurations.
 
-Under the measurement-derived opt-in profile
-[`configs/vcu118_sync10i_measured_ddr.json`](../configs/vcu118_sync10i_measured_ddr.json)
-(`ddr.latency_cycles = 115`, `ddr.write_latency_cycles = 81`, with opt-in
-`l1d_lookahead_hints`, `l1d_recall_controller`, `l2_coherent_home`,
-`l2_lookup_interval_cycles = 10`, and `l2_prefetch_room_delay_cycles = 2`),
-**25.50 of the 34.68 excess cycles/line (73.5%)** in U08 (exact ledger:
-25.49393 of 34.67831 cycles/line, 73.52%, with 25.50 from the rounded
-183.26 - 157.76 difference) come from the measurement-derived DDR read and
-write latencies, reducing `memcpy` error from **-18.92%** (139.70 MB/s,
-183.26 cycles/line) to **-5.82%** (162.27 MB/s, 157.76 cycles/line against
-172.3 MB/s / 148.58 cycles/line). The remaining **9.18 cycles/line (26.5%,
-exact 9.18439)** are attributed to the home and L1D scheduling differences
-observed on constant-DDR RTL in
-[`schedule_L160_copy.json`](../results/l1d_lookahead_r3/schedule_L160_copy.json).
+Stream look-ahead hints, the recall controller, the coherent home, full-line
+stores, and the experimental DDR and DMA mechanisms are opt-in. The coherent
+home requires the recall controller. Store look-ahead is enabled by default
+and can lend a load endpoint to a younger record.
 
-Because the opt-in profile passes **9 of 10** published `vcu118_sync10i`
-budgets (failing `dram_chase` at **-12.02%** against its **5.20%** ceiling
-because the model has no Sv39 page walker) and **7 of 10** historical
-`699b7068` RTL comparisons within 5% (failing three controls because of the
-remaining constant-DDR home/L1D scheduling gap), the default model is not
-changed.
+## Copy throughput on VCU118
 
-## U08: explained discrepancy (34.68 cycles/line)
+On `vcu118_sync10i` the CPU runs at 200 MHz and the home at 100 MHz. A
+64-byte copied line moves 128 bytes.
 
-On `vcu118_sync10i` (200 MHz CPU, 100 MHz L2 home, 128 moved bytes per 64-byte
-copied line):
+- Hardware `memcpy` measures 172.3 MB/s (148.58 cycles/line). The scalar
+  integer-copy sibling measures 171.5 MB/s (149.27 cycles/line).
+- With the restored default configuration, the model predicts 94.1 MB/s
+  (-45.36%).
+- With stream hints, recalls, and the coherent home at 148-cycle DDR read
+  and write latency, the model predicts 139.70 MB/s (-18.92%). This is
+  183.26 cycles/line, or 34.678 excess cycles/line. The archived model
+  counters record 383 dirty L2 evictions, 383 clean recall allocations,
+  and 383 completed L2 writebacks.
 
-- Hardware `memcpy` measures **172.3 MB/s** (**148.58 cycles/line**, exact
-  148.57806); the scalar integer-copy sibling measures **171.5 MB/s**
-  (**149.27 cycles/line**, a 0.69 cycles/line difference).
-- Default `origin/main` (`CacheLevel`, `l1d_lookahead_hints=False`,
-  `rd = wr = 148`) models **94.1 MB/s** (**-45.36%**).
-- Opt-in R1+R2 home/recall/look-ahead (`CoherentHome`, `l1d_recall_controller`,
-  `l1d_lookahead_hints`, `l2_lookup_interval_cycles = 10`,
-  `l2_prefetch_room_delay_cycles = 2`) at the archived symmetric `rd = wr = 148`
-  models **139.70 MB/s** (**-18.92%**, **183.26 cycles/line**, exact
-  183.25638) — an unexplained excess of **34.68 cycles/line** (exact 34.67831).
-  In that state the store queue is full **99.1%** of cycles, destination misses
-  occur on **0.78/line** (mean 183.70 cycles/line), L2 writeback slots are
-  occupied **196.93 slot-cycles/line** (173.17 dirty + 24.55 clean), L1D is
-  busy **67.0%** of cycles, and L2 prefetch supplies **20.2%** of fills.
+### Measurement-derived DDR read and write inputs
 
-### 1. Measurement-derived DDR read and write latencies: 25.50 of 34.68 cycles/line (73.5%)
+The [opt-in profile](../configs/vcu118_sync10i_measured_ddr.json) uses 115
+CPU cycles for reads and 81 for writes. It retains the stream hints,
+recalls, coherent home, ten-cycle lookup interval, and two-cycle room
+sampling delay used in the 148-cycle comparison.
 
-Two measurement-derived parameters (a throughput-bound inference for `rd` and
-a write/read ratio transferred from X3, rather than direct endpoint
-measurements of both latencies on VCU118) account for three-quarters of the
-gap with **no per-kernel fitting**:
+The VCU118 `stride_128` run covers 1,108 MB of buffer per second (23.10 CPU
+cycles per access), with 3,320 DTLB misses for 2,097,152 loads. The
+Little's-Law estimate of a 115-cycle read input assumes seven active L1D
+load endpoints and negligible prefetch, writeback, and translation effects.
+At 148 cycles, the opt-in model predicts 918.7 MB/s (-17.08%). At 115 cycles
+with the new write input, it predicts 1,107.1 MB/s (-0.08%).
 
-1. **Read latency `ddr.latency_cycles = 115` (from `stride_128` Little's-Law bound)**:
-   `vcu118_sync10i` `stride_128` (1,108.0 MB/s, 23.10 CPU cycles/access) has
-   zero prefetch, zero stores or writebacks, seven active L1D load endpoints,
-   and only **0.0016 DTLB misses/line** — isolating physical DDR read service
-   without virtual-memory translation contamination. At `rd = 148`, opt-in R1+R2
-   underpredicts `stride_128` by **-17.08%** (27.86 vs 23.10 cycles/access).
-   Lowering `rd` from `148` to `115` removes two distinct biases baked into the
-   archived `dram_chase`-fitted `148`:
-   - **12.0 cycles** of `CoherentHome` latency overshoot (+6 home cycles x 2
-     CPU/home ratio), and
-   - **~21 cycles** of Sv39 DTLB page-walk latency absorbed into `dram_chase`'s
-     single scalar latency fit (`dram_chase` drops by -19.68 CPU cycles/hop =
-     -98.4 ns, which divided by its 0.5392 DTLB walks/hop equals 36.5
-     cycles/walk — matching `l2_chain`'s 36.4 CPU cycles/hop).
-   At `rd = 115`, `stride_128` moves from **-17.08%** to **-0.08%** (1,107.1 vs
-   1,108.0 MB/s).
+The X3 `copy_pair/chase_dram` and `copy_pair/read_dirty` windows give
+median counter intervals of 53.00984 and 33.97302 cycles. Subtracting the
+RTL control offsets of 12 and 5 gives read and write parameter estimates
+of 41.00984 and 28.97302 cycles. Their ratio of 0.70649 gives
+`round(115 * 0.70649) = 81` for the VCU118 write input.
+[`service_calibration.json`](../results/x3_copy_pair/service_calibration.json)
+records the counter and control values.
 
-2. **Write latency `ddr.write_latency_cycles = 81` (from X3 write/read ratio)**:
-   The qualified X3 endpoint captures
-   ([`service_calibration.json`](../results/x3_copy_pair/service_calibration.json))
-   measure read service at **41.00984 cycles** and write service at
-   **28.97302 cycles**, a write/read ratio of **0.70649** (`0.706`) because AXI
-   write responses (`B`) complete at the DDR controller write buffer rather
-   than waiting for DRAM read return. Scaling `rd = 115` by that measured ratio
-   gives `wr = round(115 * 0.70649) = 81` (equivalently `round(115 * 0.706) =
-   81`). Because `memcpy`, `sequential_write`, and `memset` are throttled by
-   dirty writeback slot residence (173.17 dirty slot-cycles/line on `memcpy`),
-   charging `148` instead of `81` on writes starved the store queue.
+Changing the two DDR inputs moves `memcpy` to 162.27 MB/s (-5.82%), or
+157.76 cycles/line. The difference of 25.494 cycles/line leaves 9.184 of
+the original 34.678 excess cycles/line.
 
-Combining `rd = 115` and `wr = 81` in
-[`configs/vcu118_sync10i_measured_ddr.json`](../configs/vcu118_sync10i_measured_ddr.json)
-moves `memcpy` from **183.26** to **157.76 cycles/line** (**162.27 MB/s**,
-**-5.82%**), removing **25.49393 cycles/line (25.50 c/l, 73.52%)** of the
-34.67831-cycle gap and bringing every write and strided bandwidth kernel except
-`stride_32` inside 6% of hardware.
+### Remaining copy error and scheduling evidence
 
-### 2. Remaining 9.18 cycles/line (26.5%): home and L1D scheduling differences
+The remaining 9.184 cycles/line are unassigned. The fixed-latency RTL
+controls at `699b7068` identify home and L1D scheduling as possible
+contributors.
 
-Subtracting the 25.50 cycles/line DDR share leaves **9.18 cycles/line** (exact
-9.18439, **26.48%**). The constant-DDR historical RTL controls (`699b7068`,
-[`lookahead_validation.py`](../tools/lookahead_validation.py)) support
-attributing this remaining excess to home and L1D scheduling differences
-independent of physical DDR and page walks:
+- The modeled `copy_steady_h2` takes 25.77 more cycles/line at L80
+  (+18.39%) and 24.30 more at L160 (+11.87%). At L80, `read_steady_h2`
+  takes 15.60% more cycles than RTL. At L160, the modeled L2 prefetch fill
+  share is 96.9% for the read stream and 1.5% for the copy stream.
+- The [L160 schedule probe](../results/l1d_lookahead_r3/schedule_L160_copy.json)
+  shows primary grants forwarding one to seven home cycles before the L2
+  finishes its array update. The model holds primary grants until the update.
+  The probe also shows home writeback taking 14–42 edges from W to WA in
+  parallel with fill forwarding.
+- For 16,384 destination sectors, the model allocates 19,785 store records at
+  L80 and 17,728 at L160. Nominal controller service totals equal 81.4% and
+  58.2% of those respective model windows. These totals can count overlapping
+  work. The RTL probe reports scheduling events separately.
+- The VCU118 model schedules L1D endpoint release eight CPU cycles after
+  installation. The historical L160 RTL probe observed two home edges from
+  C to U and six to eight from L1D installation to U.
 
-- At fixed symmetric DDR (`L = 80` and `L = 160`), `copy_steady_h2` still runs
-  **+25.77 cycles/line (+18.39%)** slow at `L = 80` and **+24.30 cycles/line
-  (+11.87%)** slow at `L = 160` (+18.60 and +18.11 cycles/line even after
-  removing the 6-cycle `CoherentHome` overshoot seen on `chase_dram`), while
-  `read_steady_h2` at `L = 80` is **+15.60%** slow (with equal ~1% L2 prefetch
-  share at `L = 160`).
-- Direct RTL probe measurements in
-  [`schedule_L160_copy.json`](../results/l1d_lookahead_r3/schedule_L160_copy.json)
-  identify four concrete home and L1D scheduling differences present in the
-  copy window:
-  1. **Early primary forwarding**: all **31,484** observed primary `G` grants
-     forward **1–7 home cycles before** L2 array update finishes
-     (`memory_to_forward = 1` edge, `forward_to_primary_G = 2–3` edges),
-     whereas the model holds primary grants until update completion.
-  2. **Store-record over-sealing and L1D arbitration**: the model seals
-     **19,785** store records at L80 and **17,728** at L160 versus **16,384**
-     ideal and serializes lookup/install/writeback arbitration (`L1D busy =
-     67.0%`).
-  3. **Shorter release span**: RTL measures `C -> U = 2` home cycles versus `4`
-     (`coherence_release_cycles = 8` CPU cycles) in the model.
-  4. **Parallel home completion and separate writeback path**: home writeback
-     `W`-to-`WA` spans **14–42** home edges in parallel with fill forwarding.
+### Controls on possible copy effects
 
-These controls and probes establish scheduling discrepancies on another
-workload/configuration, not a closed decomposition on VCU118: a
-corrected-model replay implementing these four mechanisms on the `115/81`
-VCU118 configuration has not yet been run, so their exact combined share of
-the 9.18439-cycle remainder has not been closed directly.
-
-### 3. Ruled-out causes for U08
-
-| Candidate mechanism | Measured / modeled effect on U08 | Disposition |
+| Candidate mechanism | Measured or modeled effect | Scope |
 |---|---|---|
-| DDR4 row hits and row conflicts | X3 `row_conflicts - row_hits = 4.459` c/hop; shifting copy placement (`copy_offset_h2` vs `copy_steady_h2`) moves `RdLat` by `-0.87` c and slows copy by `+0.34` c/l; `Ddr4Service` row modeling alone slows `memcpy` by **`+3.70` c/l**. | **Ruled out** (wrong sign) |
-| DDR4 bank parallelism and R/W turnaround | X3 `one_bank - seven_banks = 1.022` c/load (`~0.68` c/load already appears in constant-service RTL controls, leaving `<=0.34` c/load physical); `read_dirty` slows reads `+7.49` c/l; `Ddr4Service` turnaround gives **`0.00` c/l** speedup on `memcpy`. | **Ruled out** (small / wrong sign) |
-| DDR4 refresh cadence | X3 sampled tail above `mode + 20` is `2.209%` (`tRFC / tREFI = 4.49%`); `Ddr4Service` refresh slows `memcpy` by **`+2.66` c/l**. | **Ruled out** (wrong sign) |
-| Periodic DMA prefetch pause (U04) | Periodic DMA slows X3 `copy_dmap_h2` by **`+1.06%`** and `read_dmap_h2` by **`+8.28%`**. | **Ruled out** (wrong sign) |
-| Full-line `GetMZero` / `PREFETCH_PORT` / destination page edges | Both `GetMZero` and `PREFETCH_PORT` are absent from `699b7068` ([`rule_scope.json`](../results/memory_service_r6/rule_scope.json)); the 4 KiB page stop already matches RTL. On the newer `cf4736435` window, 384 extra destination reads (`914` model vs `530` RTL, `1,024` source reads in both) stem from `mod 64 == 0, 1` seeding L2 destination prefetch, and replaying all 43,019 recorded instructions removes only 2,342 of 49,567 cycles (**4.72%**). | **Ruled out** for historical U08 |
-| Loop shape / `libc` vs `int-copy` / priming | `172.3` vs `171.5 MB/s` is only **`0.69` c/l (2.00%)**; random 50% dirty (`185.4–187.5` c/l), `+64B` offset (`188.1` c/l), and 8-load/8-store (`191.8` c/l) are all slower than `183.26` c/l. | **Ruled out** (negligible / wrong sign) |
+| DDR4 row hits and row conflicts | X3 `row_conflicts - row_hits = 4.459` c/hop; shifting copy placement (`copy_offset_h2` vs `copy_steady_h2`) moves `RdLat` by `-0.87` c and slows copy by `+0.34` c/l; `Ddr4Service` row modeling alone slows `memcpy` by **`+3.70` c/l**. | Opposite sign in this experiment |
+| DDR4 bank parallelism and R/W turnaround | The X3 one-bank penalty is 1.022 cycles/load. The interpolated fixed-latency RTL control gives 0.680 cycles/load, leaving an estimated 0.342 cycles/load beyond that control; `read_dirty` slows reads `+7.49` c/l; `Ddr4Service` turnaround gives **`0.00` c/l** speedup on `memcpy`. | Small or opposite-sign effect in these controls |
+| DDR4 refresh cadence | X3 sampled tail above `mode + 20` is `2.209%` (`tRFC / tREFI = 4.49%`); `Ddr4Service` refresh slows `memcpy` by **`+2.66` c/l**. | Opposite sign in this experiment |
+| Periodic DMA prefetch pause | Periodic DMA raises cycle counts by 1.06% for X3 `copy_dmap_h2` and 8.28% for `read_dmap_h2`. | Opposite sign in this experiment |
+| Full-line `GetMZero` / `PREFETCH_PORT` / destination page edges | The historical `699b7068` protocol predates `GetMZero` and `PREFETCH_PORT`. Its 4 KiB page stop matches the model. On the newer `cf4736435` window, replay has 914 destination reads at retirement and RTL has 530, with 1,024 source reads in each. The model accepts one more destination read while draining. The region counts leave prefetch causes unmeasured. Replaying the recorded instructions removes 2,342 of 49,567 excess cycles (4.72%). | Separate revisions and windows |
+| Loop shape / `libc` vs `int-copy` / priming | `172.3` vs `171.5 MB/s` is only **`0.69` c/l (2.00%)**; random 50% dirty (`185.4–187.5` c/l), `+64B` offset (`188.1` c/l), and 8-load/8-store (`191.8` c/l) are all slower than `183.26` c/l. | Small or opposite-sign effect in these controls |
 
-## U04: periodic DMA pause slows the board (wrong sign for U08)
+## Periodic DMA
 
-U04 is measured across 30 qualified periodic-DMA windows on X3
-([`results/x3_copy_pair/README.md`](../results/x3_copy_pair/README.md)):
+The [X3 capture](../results/x3_copy_pair/README.md) gives cycle increases of
+8.28% for `read_dmap_h2`, 8.20% for `read_dmap_h1`, and 1.06% for
+`copy_dmap_h2`. These comparisons combine contention, cache effects,
+prefetch pause, and interrupts. The median ratios of pause counts to timed
+cycles range from 8.68% to 9.46%. The pause counter includes work outside
+the timed interval.
 
-- **Effect on U08 — wrong sign**: periodic DMA **slows** the board rather than
-  speeding it up: `+8.28%` (`+8.2793%`) on `read_dmap_h2`, `+8.20%` on
-  `read_dmap_h1`, and `+1.06%` on `copy_dmap_h2`, with L2 prefetch paused for
-  **8.68–9.46%** of the cycle bracket.
-- **Interrupt overhead is bounded and small**: firmware interrupt overhead has
-  a measured **maximum per-kernel median upper bound of 0.219%** (**0.165%**
-  overall median across periodic captures; qualification gate `< 0.5%` per
-  window and `<= 0.4%` per complete period), too small to account for the
-  `+8.28%` read penalty.
-- **Opt-in model status**: `CoherentDma` (`memory_service.py`) implements the
-  seven-quiet-edge prefetch pause and mandatory absent-sector probes
-  (`dma_probes`), but underpredicts native periodic-read slowdown (`-0.10%` /
-  `+0.43%` vs `+8.28%` / `+8.20%` measured; `26.52` vs `97.78` pause cycles per
-  accepted request on `copy_dmap_h1`). It remains opt-in and restricted to
-  disjoint DMA buffers.
+The firmware deadline-to-resume bound has a 0.165% median across periodic
+windows and a 0.219% maximum per-kernel median. Qualification requires the
+sum of the bounds to be below 0.5% of each window and at most 0.4% of
+`interrupts × 131072` cycles. The second limit averages across the
+interrupts in that window.
 
-## U07: DDR4 banks, turnaround and refresh measured (small or wrong sign for U08)
+The opt-in `CoherentDma` adapter represents the seven-quiet-edge prefetch
+pause and mandatory absent-sector probes. It predicts +0.43% and -0.10%
+periodic-read cycle changes for the two halves against measured increases
+of 8.20% and 8.28%. The first copy half predicts 26.52 pause cycles per
+accepted request against 97.78 measured. Use disjoint CPU and DMA buffers.
 
-U07 is measured across 160 qualified non-periodic windows on X3
-([`service_calibration.json`](../results/x3_copy_pair/service_calibration.json)):
+## DDR4 service controls
 
-| Observable | Measured (X3) | `Ddr4Service` model | Contribution to U08 |
+The [X3 service calibration](../results/x3_copy_pair/service_calibration.json)
+compares derived service parameters and captures of row, bank, direction,
+and refresh effects.
+
+| Observable | X3 capture or derived target | `Ddr4Service` model | Comparison |
 |---|---:|---:|---|
-| Read / write endpoint means | **41.010 / 28.973 cycles** (`Wr/Rd = 0.70649`) | 41.717 / 29.635 (+0.707 / +0.662) | **Wr/Rd = 0.706** supplies Rank 2 (`wr = 81`) |
-| Row-conflict contrast | **4.459 cycles/hop** | 6.299 cycles/hop | Slows `memcpy` **`+3.70` c/l** (wrong sign) |
-| One-bank vs seven-bank contrast | **1.022 cycles/load** (`~0.68` c/load in constant-DDR RTL, `<=0.34` physical) | 0.000 cycles/load | Small (`<=0.34` c/load) |
-| Bus direction turnaround | `read_dirty` slows reads `+7.49` c/l | `0.00` c/l speedup on `memcpy` | Wrong sign / negligible |
-| Sampled refresh tail (`> mode + 20`) | **2.209%** (`tRFC / tREFI = 4.49%`) | Unsupported (`2.982%` endpoint interval differs from CSR loop) | Slows `memcpy` **`+2.66` c/l** (wrong sign) |
+| Read / write parameter estimates | 41.010 / 28.973 cycles | 41.717 / 29.635 | +0.707 / +0.662 cycles (model minus target) |
+| Row-conflict contrast | 4.459 cycles/hop | 6.299 cycles/hop | Row modeling adds 3.70 cycles per copied line |
+| One-bank vs seven-bank contrast | 1.022 cycles/load | 0.000 cycles/load | 0.342 cycles/load above the interpolated fixed-latency control |
+| Bus direction turnaround | `read_dirty` adds 7.49 cycles/load | 0.00 cycles/line in modeled `memcpy` | Different workloads |
+| Sampled refresh tail above mode + 20 | 2.209% | Unsupported in the model | Refresh modeling adds 2.66 cycles per copied line |
 
-Except for the **0.706** write/read endpoint ratio (captured directly by
-`ddr.write_latency_cycles = 81` in the opt-in profile), physical DDR4 bank,
-row, turnaround, and refresh effects are **small or wrong sign** for U08.
-[`configs/ddr4_service_experiment.json`](../configs/ddr4_service_experiment.json)
-remains opt-in while its endpoint means (+0.707 / +0.662 cycles vs 0.5-cycle
-fit gate), zero bank contrast, and unmodeled refresh postponement stay open.
+The [DDR4 service experiment](../configs/ddr4_service_experiment.json)
+exceeds the half-cycle parameter gates. Its one-bank contrast is zero and
+its model omits full command scheduling and refresh postponement.
 
 ## Evaluation of `configs/vcu118_sync10i_measured_ddr.json`
 
-### Published `vcu118_sync10i` budgets (9 of 10 pass; 8 of 10 within 10%)
+### Published `vcu118_sync10i` budgets
 
-Ceilings are `origin/main`'s published regression budgets
-(`|origin/main residual| + 5%`, from
-[`results/vcu118_sync10i/residual_study.json`](../results/vcu118_sync10i/residual_study.json)):
+This evaluation adds five percentage points to the absolute residuals
+of the restored default [board study](../results/vcu118_sync10i/residual_study.json).
 
-| Benchmark | Unit | Board | `origin/main` default | Opt-in R1+R2 (`148/148`) | Opt-in `measured_ddr` (`115/81`) | Residual | Ceiling | Budget | <=10% |
+| Benchmark | Unit | Board | Restored default | Opt-in (`148/148`) | Opt-in `measured_ddr` (`115/81`) | Residual | Ceiling | Budget | <=10% |
 |---|---|---:|---:|---:|---:|---:|---:|:---:|:---:|
 | `sequential_read` | MB/s | 132.2 | 129.7 (-1.93%) | 126.1 (-4.60%) | **137.8** | **+4.22%** | 6.93% | **PASS** | **PASS** |
-| `stride_16` | MB/s | 209.4 | 249.9 (+19.34%) | 192.2 (-8.23%) | **207.1** | **-1.12%** | 24.34% | **PASS** | **PASS** |
+| `stride_16` | MB/s | 209.4 | 249.9 (+19.34%) | 192.2 (-8.23%) | **207.0** | **-1.12%** | 24.34% | **PASS** | **PASS** |
 | `stride_32` | MB/s | 327.5 | 462.3 (+41.16%) | 266.4 (-18.64%) | **280.6** | **-14.32%** | 46.16% | **PASS** | FAIL |
 | `stride_64` | MB/s | 518.1 | 524.2 (+1.18%) | 429.6 (-17.08%) | **505.1** | **-2.52%** | 6.18% | **PASS** | **PASS** |
 | `stride_128` | MB/s | 1108.0 | 868.2 (-21.64%) | 918.7 (-17.08%) | **1107.1** | **-0.08%** | 26.64% | **PASS** | **PASS** |
@@ -210,11 +145,14 @@ Ceilings are `origin/main`'s published regression budgets
 | `dram_chase` | ns/ld | 818.6 | 820.2 (+0.20%) | 880.2 (+7.53%) | **720.2** | **-12.02%** | 5.20% | **FAIL** | **FAIL** |
 | `l2_chain` | ns/ld | 181.9 | 182.0 (+0.07%) | 184.5 (+1.44%) | **184.0** | **+1.15%** | 5.07% | **PASS** | **PASS** |
 
-Only `dram_chase` fails its published budget (-12.02% vs 5.20%) because the
-model has no Sv39 page walker (`-98.4 ns = -19.68 CPU cycles/hop`, matching
-`0.5392 DTLB walks/hop x 36.5 cycles/walk`).
+Changing the opt-in input from 148/148 to 115/81 reduces `dram_chase`
+from 880.22 to 720.18 ns per load, a 160.04 ns change (32.01 CPU cycles).
+The new result is 98.42 ns per load below the board (19.68 CPU cycles,
+12.02%, beyond the 5.20% ceiling). Unmodeled address translation is one
+possible contributor. It would take 36.5 additional cycles per DTLB miss
+to account for the full difference at the observed miss rate.
 
-### Historical `699b7068` RTL comparisons (7 of 10 pass within 5%)
+### Historical `699b7068` RTL comparisons
 
 On the constant-DDR `699b7068` RTL suite (`lookahead_validation.py`), the ten
 controls test the opt-in structural mechanisms (`CoherentHome` +
@@ -237,11 +175,9 @@ latencies against a symmetric stub):
 
 ## Disposition and archive references
 
-- **Default model**: unchanged (`== origin/main`). Promoted defaults require
-  every published comparison and budget to pass — which in turn requires an
-  Sv39 page walker (for `dram_chase`) and the remaining home/L1D scheduling
-  rules (early primary forwarding, store-record sealing, `C -> U`, parallel
-  writeback arbitration).
+- **Accuracy limits.** The `dram_chase` budget and the historical
+  `copy_steady_h2` and L80 `read_steady_h2` comparisons remain outside
+  their recorded tolerances.
 - **Opt-in mechanisms**: selectable via configuration files
   ([`vcu118_sync10i_measured_ddr.json`](../configs/vcu118_sync10i_measured_ddr.json),
   [`l1d_full_line_experiment.json`](../configs/l1d_full_line_experiment.json),
@@ -251,9 +187,13 @@ latencies against a symmetric stub):
   `l1d_recall_controller=true`], `l2_lookup_interval_cycles`,
   `l2_prefetch_room_delay_cycles`, `l1d_full_line_stores`, `ddr.controller`,
   `ddr.write_latency_cycles`).
-- **Reproducible evaluation**: [`tools/measured_ddr_evaluation.py`](../tools/measured_ddr_evaluation.py)
-  and [`results/measured_ddr_profile/evaluation.json`](../results/measured_ddr_profile/evaluation.json);
-  automated checks in `tests/test_perf_measured_ddr.py`.
+- **Evaluation sources.** Use `38bcbab5f` with
+  [`tools/measured_ddr_evaluation.py`](../tools/measured_ddr_evaluation.py)
+  to match the archived
+  [evaluation fingerprints](../results/measured_ddr_profile/evaluation.json).
+  The current automated checks in `tests/test_perf_measured_ddr.py` compare
+  board predictions against tolerances.
+
 - **Archived round audits**:
   [R6](memory_residuals_round6.md),
   [R5](memory_residuals_round5.md),

@@ -15,9 +15,9 @@
 """Generate self-checking fixed-point/divide corner programs with Spike results.
 
 The data explicitly includes min*min, min/-1, division by zero, rounding ties
-and maximum shifts. Each form runs at e64,m1 and e8,mf8, with masked and
-unmasked operations. Narrowing clips use e32,m1 with 64-bit sources because
-128-bit source elements are outside ELEN. Expected register bytes and vxsat
+and maximum shifts. The two geometries are e64,m1 and e8,mf8, with masked and
+unmasked operations. Narrowing clips use e32,m1 with 64-bit sources and
+e8,mf8 with 16-bit sources. Expected register bytes and vxsat
 come from the riscv-vector-tests patcher and merger, never a Python result
 model. Heterogeneous lanes also check active-only saturation and sticky vxsat
 against literal values before the recording point.
@@ -29,9 +29,10 @@ to -GVECTOR=1 -GVLEN=<width> for the requested --vlen. Use a separate
 --work-dir per width and selection. With --rtl --resume, --negative-control
 reruns the first program with one flipped expected bit.
 
-The integer_corners workflow dispatch uses --ci-matrix to select these
-shards for test-rvv. Each width builds its own model and runs its selected
-programs followed by the control. Fast Python checks the control here
+The integer_corners workflow dispatch uses --ci-matrix to select separate
+averaging-subtract and signed-clip shards for test-rvv. Each shard builds its
+own model and runs its selected programs followed by the control. Fast Python
+checks the control here
 and the matrix and references in test_riscv_vector_tests.py. Select both
 with pytest tests/test_{riscv_vector_tests,vector_integer_corners}.py -k integer_corner.
 """
@@ -64,6 +65,14 @@ CI_SHARDS = {
         "vasubu_vv_fractional",
         "vasubu_vx_wide",
         "vasubu_vx_fractional",
+    ],
+    "signed-clip": [
+        "vnclip_wi_wide",
+        "vnclip_wi_fractional",
+        "vnclip_wv_wide",
+        "vnclip_wv_fractional",
+        "vnclip_wx_wide",
+        "vnclip_wx_fractional",
     ],
 }
 
@@ -278,10 +287,10 @@ def source(form: str, vlen: int, fractional: bool) -> tuple[str, dict[str, objec
     }
 
 
-def check_subtractions(path: Path, form: str, fractional: bool, vlen: int) -> None:
+def check_rounding_results(
+    path: Path, form: str, vlen: int, geometry: str, operand: str
+) -> None:
     """Require 12 complete Spike comparisons per rounding and mask combination."""
-    geometry = "e8,mf8" if fractional else "e64,m1"
-    operand = "v16" if form.endswith(".vv") else "a3"
     check = r"\s*TEST_CASE\(\d+, t0, 0x[0-9a-fA-F]+, "
     word = check + r"ld t0, 0\(a0\); addi a0, a0, 8\)"
     block = (
@@ -292,12 +301,27 @@ def check_subtractions(path: Path, form: str, fractional: bool, vlen: int) -> No
         r"la a0, resultdata\nvs1r\.v v24, \(a0\)\n"
         rf"(?:{word}){{{vlen // 64}}}{check}csrr t0, vxsat\)"
     )
-    observed = Counter(re.findall(block, path.read_text()))
+    text = path.read_text()
+    observed = Counter(re.findall(block, text))
     expected = {(str(rm), mask): 12 for rm in range(4) for mask in ("", ", v0.t")}
-    if observed != expected:
+    if observed != expected or text.count("TEST_CASE(") != 96 * (vlen // 64 + 1):
         raise ValueError(
             f"{path.stem}: incomplete Spike checks for v24 and vxsat: {observed}"
         )
+
+
+def check_subtractions(path: Path, form: str, fractional: bool, vlen: int) -> None:
+    """Require complete Spike checks for an averaging subtraction program."""
+    geometry = "e8,mf8" if fractional else "e64,m1"
+    operand = "v16" if form.endswith(".vv") else "a3"
+    check_rounding_results(path, form, vlen, geometry, operand)
+
+
+def check_signed_clips(path: Path, form: str, fractional: bool, vlen: int) -> None:
+    """Require complete Spike checks for a signed narrowing clip program."""
+    geometry = "e8,mf8" if fractional else "e32,m1"
+    operand = {"i": r"\d+", "v": "v16", "x": "a3"}[form[-1]]
+    check_rounding_results(path, form, vlen, geometry, operand)
 
 
 def prepare(work: Path, vlen: int, tests: list[str] | None = None) -> list[str]:
@@ -308,6 +332,7 @@ def prepare(work: Path, vlen: int, tests: list[str] | None = None) -> list[str]:
     work.mkdir(parents=True, exist_ok=True)
     for directory in suite.PIPELINE_DIRECTORIES:
         (work / directory).mkdir(exist_ok=True)
+    # The merger walks the entire input directory. Exclude old selections.
     generated = programs()
     for directory, pattern in (
         ("stage1", "*.S"),
@@ -332,8 +357,11 @@ def prepare(work: Path, vlen: int, tests: list[str] | None = None) -> list[str]:
         )
     suite.merge_stage2(work)
     for name, (form, fractional) in selected.items():
+        path = work / "stage2" / f"{name}.S"
         if form.startswith(("vasub.", "vasubu.")):
-            check_subtractions(work / "stage2" / f"{name}.S", form, fractional, vlen)
+            check_subtractions(path, form, fractional, vlen)
+        elif form.startswith("vnclip."):
+            check_signed_clips(path, form, fractional, vlen)
     (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return list(selected)
 
@@ -452,6 +480,7 @@ def main() -> None:
             output = (result.stdout or "") + (result.stderr or "")
             (work / "negative.log").write_text(output)
             check_execution(report, output, result.returncode, int(match[1]))
+            (work / "negative.xml").write_bytes(report.read_bytes())
             status, message = check_pass_fail(result)
             assert status == "FAIL" and "<<FAIL>>" in output, message
             print(
@@ -489,6 +518,7 @@ def main() -> None:
         cycles = None
         if status == "PASS":
             cycles = check_execution(report, output, result.returncode)
+            (work / f"{name}.xml").write_bytes(report.read_bytes())
         elapsed = round(time.monotonic() - start, 3)
         results.append(
             {
