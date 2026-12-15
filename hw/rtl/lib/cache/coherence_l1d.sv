@@ -3397,11 +3397,9 @@ module coherence_l1d #(
 `endif
   end
 
-  // ====================================================================`endif
-
+  // ===========================================================================
   // Hit path
-  // ====================================================================`endif
-
+  // ===========================================================================
   // A new load is offered to the array's hit port in the cycle after it
   // arrives (stage 1), from registers. The port reads a copy of the tags and
   // every way's row of the load's set on one edge, so a hit answers from one
