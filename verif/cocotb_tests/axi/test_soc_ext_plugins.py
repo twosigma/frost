@@ -1070,6 +1070,7 @@ async def ext_axil_window(dut: Any) -> None:
     regs: dict[int, int] = {}
     stall_mode = {"stall_resp": False, "delay": 2}
     seen_addrs: list[int] = []
+    stalled_reads: list[int] = []
 
     async def axil_slave() -> None:
         dut.i_ext_axil_awready.value = 0
@@ -1146,6 +1147,7 @@ async def ext_axil_window(dut: Any) -> None:
                 await Timer(1, unit="ns")
                 dut.i_ext_axil_arready.value = 0
                 if stall_mode["stall_resp"]:
+                    stalled_reads.append(raddr)
                     continue
                 for _ in range(stall_mode["delay"]):
                     await RisingEdge(dut.i_clk)
@@ -1198,39 +1200,47 @@ async def ext_axil_window(dut: Any) -> None:
         await bus.write(EXT_AXIL_BASE + 0x3FF8, 0xBAD0_0001, size=2, expect_resp=2)
         assert await bus.read(EXT_AXIL_BASE + 0x3FF8, size=2, expect_resp=2) == 0
 
-        # Reset cancellation: stall slave response, assert i_rst (which drives o_soc_rst),
-        # confirm the CPU AXI read finishes with OKAY/0, then verify recovery.
+        # Cancel a doubleword read only after the external slave has accepted
+        # it. This address selects the low eight bytes of the CPU bus.
         stall_mode["stall_resp"] = True
-        lane = 0
         dut.i_axi_arvalid.value = 1
         dut.i_axi_araddr.value = EXT_AXIL_BASE + 0x0000
         dut.i_axi_arsize.value = 3
         for _ in range(40):
             await RisingEdge(dut.i_clk)
-            if int(dut.o_axi_arready.value):
+            if int(dut.i_axi_arvalid.value) and int(dut.o_axi_arready.value):
                 await Timer(1, unit="ns")
                 dut.i_axi_arvalid.value = 0
                 break
+        else:
+            raise AssertionError("CPU AR timed out before reset cancellation")
         for _ in range(6):
             await RisingEdge(dut.i_clk)
+            assert not int(dut.o_axi_rvalid.value), "Read answered before reset"
         await Timer(1, unit="ns")
+        assert stalled_reads == [0], (
+            f"Expected one stalled external AR at offset 0, got {stalled_reads}"
+        )
         dut.i_rst.value = 1
         dut.i_axi_rready.value = 1
-        saw_reset_resp = False
         for _ in range(30):
             await RisingEdge(dut.i_clk)
             if int(dut.o_axi_rvalid.value):
                 assert int(dut.o_axi_rresp.value) == 0
-                assert ((int(dut.o_axi_rdata.value) >> (8 * lane)) & 0xFFFF_FFFF) == 0
-                saw_reset_resp = True
+                assert int(dut.o_axi_rlast.value) == 1
+                assert int(dut.o_axi_rid.value) == int(dut.i_axi_arid.value)
+                data = int(dut.o_axi_rdata.value) & 0xFFFF_FFFF_FFFF_FFFF
+                assert data == 0, f"Cancelled read returned {data:#018x}"
                 break
-        assert saw_reset_resp, "External AXI4-Lite read did not cancel on rst_core"
+        else:
+            raise AssertionError("External AXI4-Lite read did not cancel on rst_core")
         await Timer(1, unit="ns")
-        dut.i_axi_rready.value = 0
         dut.i_rst.value = 0
         stall_mode["stall_resp"] = False
         for _ in range(6):
             await RisingEdge(dut.i_clk)
+            assert not int(dut.o_axi_rvalid.value), "Duplicate cancellation response"
+        dut.i_axi_rready.value = 0
         assert int(dut.o_soc_rst.value) == 0
 
         # Post-reset transaction works cleanly.

@@ -510,6 +510,70 @@ static void check_reserved_state(unsigned vtype, uint32_t insn, const char *what
     vt_trap_clear();
 }
 
+/* Separate register and memory images. One full register of guard space
+ * on either side of the largest possible store also catches shifted writes. */
+#define GUARD 64u
+#define WINDOW (BUF_BYTES + 2u * GUARD)
+#define TARGET (BUF_ADDR + GUARD)
+
+static uint8_t pattern(unsigned i)
+{
+    return (uint8_t) (0x35u + 37u * i + 11u * (i / 16u));
+}
+
+static void prepare_transfer(unsigned n)
+{
+    for (unsigned i = 0; i < 8 * n; i++)
+        out[i] = pattern(i);
+    RUN_AT(VMEM(7u, 1u, UMOP_WHOLE, 0u, 0u, LD), OUT_ADDR);
+    RUN_AT(VMEM(7u, 1u, UMOP_WHOLE, 0u, 8u, LD), OUT_ADDR);
+    RUN_AT(VMEM(0u, 1u, UMOP_WHOLE, 0u, 16u, LD), OUT_ADDR + 2 * n);
+    for (unsigned i = 0; i < WINDOW; i++)
+        buf[i] = (uint8_t) ~pattern(i - GUARD);
+}
+
+static void check_memory(unsigned count)
+{
+    unsigned bad = 0;
+    for (unsigned i = 0; i < WINDOW; i++) {
+        unsigned offset = i - GUARD;
+        uint8_t expected = pattern(offset);
+        if (offset >= count)
+            expected = (uint8_t) ~expected;
+        bad += buf[i] != expected;
+    }
+    VT_EQ(bad, 0, "store extent and guards");
+}
+
+static void check_load(unsigned n, unsigned count, int whole)
+{
+    unsigned bad = 0;
+    for (unsigned i = 0; i < 10 * n; i++) {
+        unsigned reg = 7 + i / n;
+        unsigned offset = i - (whole ? n : 2 * n);
+        uint8_t expected = offset < count ? (uint8_t) ~pattern(offset)
+                                          : pattern((reg == 16 ? 2 : reg % 8) * n + i % n);
+        out[i] = expected ^ (expected == 0x7f ? 1u : 0x80u);
+    }
+    STORE_REG1(7u, OUT_ADDR);
+    STORE_GROUP8(8u, OUT_ADDR + n);
+    STORE_REG1(16u, OUT_ADDR + 9 * n);
+    for (unsigned i = 0; i < 10 * n; i++) {
+        unsigned reg = 7 + i / n;
+        unsigned offset = i - (whole ? n : 2 * n);
+        uint8_t expected = pattern((reg == 16 ? 2 : reg % 8) * n + i % n);
+        if (offset < count)
+            expected = (uint8_t) ~pattern(offset);
+        /* Mask loads have an agnostic tail. No tail update is permitted
+         * when vl=0. The two neighbor registers must always be intact. */
+        else if (!whole && reg == 9 && count && out[i] == 0xff)
+            continue;
+        bad += out[i] != expected;
+    }
+    VT_EQ(bad, 0, "load bytes, tail and neighboring registers");
+    VT_EQ(vt_trap_count, 0, "register dump did not trap");
+}
+
 static void check_state_preservation_and_data(void)
 {
     __asm__ volatile("csrw mtvec, %0" : : "r"(mem_trap_entry));
@@ -550,49 +614,51 @@ static void check_state_preservation_and_data(void)
     check_reserved_state(E8M1, VMEM_RAW(0u, 1u, 0u, 1u, UMOP_MASK, 0u, 8u, ST), "vsm mew=1", 0);
     check_reserved_state(VTYPE_ILL, VMEM(0u, 1u, UMOP_MASK, 0u, 8u, ST), "vsm vill=1", 0);
 
-    /* Legal data-transfer checks: whole-register under vill = 1 and mask forms under LMUL 8. */
-    setup();
+    /* Keep both legal whole-register transfers under vill. */
+    unsigned n = vlenb_val();
+    if (n != 16 && n != 32 && n != 64) {
+        VT_EQ(n, 32, "unsupported VLEN for guarded transfers");
+        return;
+    }
+    prepare_transfer(n);
     EMIT(VSETMAX(VTYPE_ILL));
+    VT_EQ(VT_CSR_READ(vtype) >> 63, 1, "vill for whole-register load");
     record_active_case(VMEM(7u, 1u, UMOP_WHOLE, 7u, 8u, LD), state_case_num++);
-    RUN(VMEM(7u, 1u, UMOP_WHOLE, 7u, 8u, LD));
+    RUN_AT(VMEM(7u, 1u, UMOP_WHOLE, 7u, 8u, LD), TARGET);
     VT_EQ(vt_trap_count, 0ul, "vl8re64 v8 vill=1 no trap");
-    STORE_GROUP8(8u, OUT_ADDR);
-    unsigned bad = 0;
-    for (unsigned i = 0; i < 8u * vlenb_val(); i++)
-        bad += out[i] != 0xA5u;
-    VT_EQ(bad, 0u, "vl8re64 v8 vill=1 loaded 8 registers");
+    check_load(n, 8 * n, 1);
+    check_memory(0);
 
-    setup();
+    prepare_transfer(n);
     EMIT(VSETMAX(VTYPE_ILL));
+    VT_EQ(VT_CSR_READ(vtype) >> 63, 1, "vill for whole-register store");
     record_active_case(VMEM(0u, 1u, UMOP_WHOLE, 0u, 8u, ST), state_case_num++);
-    RUN(VMEM(0u, 1u, UMOP_WHOLE, 0u, 8u, ST));
+    RUN_AT(VMEM(0u, 1u, UMOP_WHOLE, 0u, 8u, ST), TARGET);
     VT_EQ(vt_trap_count, 0ul, "vs1r v8 vill=1 no trap");
-    bad = 0;
-    for (unsigned i = 0; i < vlenb_val(); i++)
-        bad += buf[i] != (uint8_t) i;
-    VT_EQ(bad, 0u, "vs1r v8 vill=1 stored v8");
+    check_memory(n);
 
-    unsigned evl = vlenb_val(); /* VLMAX(e8,m8) = 8 * vlenb -> ceil(vl / 8) = vlenb */
-    setup();
-    EMIT(VSETMAX(E8M8));
-    record_active_case(VMEM(0u, 1u, UMOP_MASK, 0u, 9u, LD), state_case_num++);
-    RUN(VMEM(0u, 1u, UMOP_MASK, 0u, 9u, LD));
-    VT_EQ(vt_trap_count, 0ul, "vlm v9 no trap");
-    STORE_REG1(9u, OUT_ADDR);
-    bad = 0;
-    for (unsigned i = 0; i < evl; i++)
-        bad += out[i] != 0xA5u;
-    VT_EQ(bad, 0u, "vlm v9 loaded evl bytes");
+    const unsigned lengths[] = {0, 1, 7, 8, 9, 8 * n - 8, 8 * n - 1, 8 * n};
+    for (unsigned k = 0; k < sizeof(lengths) / sizeof(lengths[0]); k++) {
+        unsigned long vl = lengths[k], got;
+        unsigned bytes = (vl + 7) / 8;
+        prepare_transfer(n);
+        __asm__ volatile(".insn r 0x57, 7, 0x40, %0, %1, %2"
+                         : "=r"(got)
+                         : "r"(vl), "r"(E8M8)
+                         : "memory");
+        VT_EQ(got, vl, "mask transfer vl");
+        record_active_case(VMEM(0u, 1u, UMOP_MASK, 0u, 9u, LD), state_case_num++);
+        RUN_AT(VMEM(0u, 1u, UMOP_MASK, 0u, 9u, LD), TARGET);
+        VT_EQ(vt_trap_count, 0ul, "vlm v9 no trap");
+        check_load(n, bytes, 0);
+        check_memory(0);
 
-    setup();
-    EMIT(VSETMAX(E8M8));
-    record_active_case(VMEM(0u, 1u, UMOP_MASK, 0u, 0u, ST), state_case_num++);
-    RUN(VMEM(0u, 1u, UMOP_MASK, 0u, 0u, ST));
-    VT_EQ(vt_trap_count, 0ul, "vsm v0 no trap");
-    bad = 0;
-    for (unsigned i = 0; i < evl; i++)
-        bad += buf[i] != 0xFFu;
-    VT_EQ(bad, 0u, "vsm v0 stored mask bytes");
+        VT_EQ(VT_CSR_READ(vl), vl, "vl preserved through mask load");
+        record_active_case(VMEM(0u, 1u, UMOP_MASK, 0u, 0u, ST), state_case_num++);
+        RUN_AT(VMEM(0u, 1u, UMOP_MASK, 0u, 0u, ST), TARGET);
+        VT_EQ(vt_trap_count, 0ul, "vsm v0 no trap");
+        check_memory(bytes);
+    }
 }
 
 int main(void)

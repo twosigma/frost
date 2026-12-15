@@ -63,7 +63,7 @@ class VectorMemoryWatch:
         while True:
             await RisingEdge(cpu_clock(self.dut))
             await ReadOnly()
-            if int(c.i_rst.value):
+            if int(c.rst_self.value):
                 self.clear()
                 continue
             if not int(c.vec_vmem_quiet.value):

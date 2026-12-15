@@ -34,4 +34,14 @@ module coherence_c_payload #(
     if (!i_rst) p_c_payload_exact : assert (o_payload == reference_payload);
   end
 `endif
+
+`ifdef COHERENCE_HELPER_COVER
+  for (genvar k = 0; k < 3; k++) begin : g_data68
+    always_comb begin
+      cover (!i_rst && i_selected == (3'd1 << k) &&
+        o_payload == i_payload[k*WIDTH+:WIDTH] && o_payload[WIDTH-1]);
+    end
+  end
+`endif
+
 endmodule

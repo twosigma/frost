@@ -23,9 +23,10 @@ that passes validates its expected values without vector hardware. Source
 comments identify restart and reserved-encoding cases checked only on RTL
 because the reference simulator does not support them.
 
-Each program is built for a vector length of 128, 256 and 512 bits and run at
-that length, then the 128-bit build is run at 256 and 512 to check that the
-programs do not depend on the length they were built for.
+The programs in PROGRAMS are each built and run at 128, 256 and 512 bits.
+Each 128-bit build also runs at 256 and 512 bits to check that it works at
+wider vector lengths. The integer, floating-point and crypto
+execution suites and the reserved-memory suite run at their build widths.
 """
 
 import re
