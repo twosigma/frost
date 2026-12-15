@@ -138,7 +138,7 @@ withdraw_w4_l32_s2_bmc: select -assert-count 1 c:p_history_sc_absorbed_bytes t:$
 withdraw_w4_l32_s2_bmc: select -assert-count 1 c:p_history_sc_checked t:$check %i r:FLAVOR=assert %i
 withdraw_w4_l32_s2_bmc: select -assert-count 1 c:p_history_sc_peer_bytes t:$check %i r:FLAVOR=assert %i
 covers: chformal -assert -remove
-covers: select -assert-count 1 t:$check r:FLAVOR=cover %i
+covers: select -assert-count 4 t:$check r:FLAVOR=cover %i
 select -clear
 setattr -unset keep
 opt_clean -purge
@@ -157,6 +157,7 @@ opt_clean -purge
 check -assert
 
 [files]
+coherence_line_stop_cover.svh
 ../hw/rtl/lib/cache/coherence_l2_index.svh
 coherence_grant_history_formal.sv
 ../hw/rtl/lib/cache/cache_perf_pkg.sv
