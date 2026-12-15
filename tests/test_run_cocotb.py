@@ -8592,7 +8592,6 @@ UNIT_TESTS_IN_JOB_C = frozenset(
 # sweep in each.
 UNIT_TESTS_IN_JOB_D = frozenset(
     {
-        "frost_reset_release_vcu118",
         "frost_reset_release_x3",
         "nic_pause_gmii",
         "platform_asic_bram",
@@ -8604,6 +8603,7 @@ UNIT_TESTS_IN_JOB_D = frozenset(
 )
 UNIT_TESTS_IN_JOB_E = frozenset(
     {
+        "frost_reset_release_vcu118",
         "perf_vector_and_store_accounting",
         "pmu_accounting",
         "vec_fp_exec_reg_v512",

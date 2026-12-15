@@ -675,9 +675,9 @@
     "Unit Tests B": 9733,
     "Unit Tests C": 9575,
 
-    "Unit Tests D": 8886,
+    "Unit Tests D": 8242,
 
-    "Unit Tests E": 8036
+    "Unit Tests E": 9024
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",

@@ -4438,15 +4438,15 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 458 benches, with 237 in A, 194 in B, 15 in C, eight in D
-and four in E. A includes `cpu_top_writethrough` to keep the expanded
-coverage run within budget. C contains the other five `cpu_top_*` cases,
-the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases,
-`cpu_cdb_progress`, `directed_traps` and `vec_integer_exec_v256`. D and E split
-the four VLEN 256 and 512 vector FP executor benches. D also runs the two
-external-DDR reset variants, `platform_asic_bram`, `platform_no_cached_tier`
-and `rvfi_no_cached_tier`, along with `nic_pause_gmii`. E pairs
-`pmu_accounting` with `perf_vector_and_store_accounting`.
+Job A includes `cpu_top_writethrough` to keep the expanded coverage run
+within budget. Job C runs the CPU boundary and map cases listed in
+`UNIT_TESTS_IN_JOB_C`, the platform DMA and external-DDR reset cases,
+the three `coherence_stale_line*` cases, `cpu_cdb_progress`, `directed_traps`
+and `vec_integer_exec_v256`. Jobs D and E split the four VLEN 256 and 512
+vector FP executor benches. They also run `frost_reset_release_x3`,
+`frost_reset_release_vcu118`, `platform_asic_bram`,
+`platform_no_cached_tier`, `rvfi_no_cached_tier` and `nic_pause_gmii`.
+E pairs `pmu_accounting` with `perf_vector_and_store_accounting`.
 The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
