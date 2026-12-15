@@ -172,6 +172,7 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
+    "cpu_top_vec_ff_irq": 1440,
 
     "cpu_top_writethrough": 960,
     "cpu_top_writethrough_custom_map": 480,
@@ -712,15 +713,15 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9423,
+    "Unit Tests A": 9810,
 
     "Unit Tests B": 9808,
 
-    "Unit Tests C": 9749,
+    "Unit Tests C": 9610,
 
-    "Unit Tests D": 8466,
+    "Unit Tests D": 9597,
 
-    "Unit Tests E": 9501
+    "Unit Tests E": 9723
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -752,6 +753,7 @@
   },
   "memory_budget_bytes": 11500000000,
   "case_memory_peak_bytes": {
+    "cpu_top_vec_ff_irq": 9000000000,
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {

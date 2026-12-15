@@ -453,6 +453,7 @@ Run tests in the pinned repository container:
 ./scripts/frost.py cocotb cpu_top_boundary
 ./scripts/frost.py cocotb cpu_top_custom_map
 ./scripts/frost.py cocotb cpu_top_strict_map
+./scripts/frost.py cocotb cpu_top_vec_ff_irq
 ./scripts/frost.py cocotb cpu_top_writethrough
 ./scripts/frost.py cocotb cpu_top_writethrough_custom_map
 ./scripts/frost.py cocotb cpu_top_memory_errors
@@ -491,6 +492,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | Instruction visibility | `cpu_top_boundary` warms a 32-bit instruction split across noncontiguous Sv39 frames, rewrites both halfwords, executes FENCE.I and checks the new result |
 | Indirect calls and jumps | `cpu_top_boundary` trains ITTAGE to override a taken fast BTB hit above an older link. A call must leave exactly one inner link and predict the matching RET correctly. A plain jump must leave just the older link. Both cases check the architectural link register and target sequence. |
 | Interrupts | `cpu_top_boundary` asserts an interrupt during side-effecting reads and writes and checks that it waits for completion without replaying the access. `cpu_top_writethrough` checks saved CSRs, handler-visible results and both retirement slots across WFI wake, writes to interrupt controls and privilege returns |
+| Checked vector load error | `cpu_top_vec_ff_irq` holds a timer interrupt pending across a masked fault-only-first DDR read error and checks retirement, the saved PC, vector CSRs and destination bytes |
 | Debug and interrupt retirement boundaries | `cpu_top_boundary` checks DPC, DRET and the first resumed PC for a halt during reset, at reset release or with the boot fetch outstanding. It checks a timer interrupt between LR.D and SD in a predicted loop and before the WFI following a cached or uncached SC.D or AMOADD.D. |
 | Reset and boot address | `cpu_top_boundary`, `cpu_axi_master`, and `cpu_memory_fabric` distinguish queued cancellation from draining presented transactions, check retained external RAM, and boot at a new address |
 | Disabled DMA ingress | `cpu_top_boundary` checks that the disabled ingress remains inactive while outgoing traffic runs |

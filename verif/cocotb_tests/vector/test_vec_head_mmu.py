@@ -1199,6 +1199,7 @@ async def _uncached_case(
         grant=0,
         vmu_done=0,
         vmu_fatal=0,
+        vmu_run_error=0,
         unc_port_ready=1,
         unc_resp_valid=0,
         unc_resp_data=0,
@@ -1211,6 +1212,8 @@ async def _uncached_case(
     unc_beats: list[dict[str, int]] = []
     cached_descs: list[dict[str, int]] = []
     vrf_writes: list[dict[str, int]] = []
+    events: list[str] = []
+    grant_stalls = 0
     vrf_pending = 0
     shield_prev = False
     bus_hold_prev = False
@@ -1256,9 +1259,8 @@ async def _uncached_case(
             and irq_boundary_seen is not None
             and cycle == irq_boundary_seen + 2
         )
-        port_rdy = int(
-            bus_hold_prev and unc_resp_at is None and (cycle % port_ready_mod == 0)
-        )
+        can_grant = bus_hold_prev and unc_resp_at is None
+        port_rdy = int(can_grant and cycle % port_ready_mod == 0)
         put(
             dut,
             walk_resp_valid=0,
@@ -1305,6 +1307,7 @@ async def _uncached_case(
             walk_resp_at = None
         if vmu_done_at == cycle:
             put(dut, vmu_done=1)
+            events.append("cached_done")
             vmu_done_at = None
         if unc_resp_at is not None and cycle == unc_resp_at[0]:
             put(
@@ -1331,11 +1334,16 @@ async def _uncached_case(
             dirty += 1
         shield = bool(int(dut.o_vmem_head_shield.value))
         bus_hold = bool(int(dut.o_unc_bus_hold.value))
+        if bus_hold and can_grant and not port_rdy and not port_rdy_prev:
+            grant_stalls += 1
 
         if int(dut.o_desc_valid.value):
             assert shield, "cached desc without shield"
             assert not bus_hold, "uncached bus hold asserted during cached desc"
             assert cycle >= 20, "cached desc before SQ drain"
+            assert int(dut.o_desc_is_store.value) == store
+            assert int(dut.o_desc_eew_log2.value) == eew_log2
+            events.append("desc")
             cached_descs.append(
                 {
                     "first": int(dut.o_desc_first_elem.value),
@@ -1343,6 +1351,9 @@ async def _uncached_case(
                     "ppn0": int(dut.o_desc_ppn0.value),
                     "off": int(dut.o_desc_page_offset.value),
                     "vd": int(dut.o_desc_vd_vs3.value),
+                    "sector": int(dut.o_desc_run_sector.value),
+                    "stride2": int(dut.o_desc_stride2.value),
+                    "mask": int(dut.o_desc_active_mask.value),
                 }
             )
             vmu_done_at = cycle + 3
@@ -1354,6 +1365,7 @@ async def _uncached_case(
             assert cycle >= 20, "uncached beat bypassed SQ drain"
             assert unc_resp_at is None, "overlapping uncached beat"
             assert not int(dut.o_desc_valid.value), "uncached beat overlapped VMU desc"
+            events.append("unc")
             beat_idx = len(unc_beats)
             addr = int(dut.o_unc_req_addr.value)
             write = int(dut.o_unc_req_write.value)
@@ -1376,6 +1388,7 @@ async def _uncached_case(
 
         if int(dut.o_vrf_write_en.value):
             assert not store, "VRF write on store"
+            events.append("write")
             vrf_writes.append(
                 {
                     "addr": int(dut.o_vrf_write_addr.value),
@@ -1384,12 +1397,17 @@ async def _uncached_case(
                 }
             )
 
+        if int(dut.o_cdb_done.value):
+            events.append("complete")
+        if int(dut.o_retire_vload.value):
+            events.append("retire")
         pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
         if pkt["valid"]:
             assert int(dut.o_vmem_head_fault.value) == int(pkt["exception"]), (
                 "o_vmem_head_fault mismatch on completion"
             )
         if pkt["valid"] and completion is None:
+            events.append("publish")
             completion = cycle
             if pkt["exception"]:
                 vs_en = int(dut.o_vmem_fault_vstart_valid.value)
@@ -1444,6 +1462,8 @@ async def _uncached_case(
         "unc_beats": unc_beats,
         "cached_descs": cached_descs,
         "vrf_writes": vrf_writes,
+        "events": events,
+        "grant_stalls": grant_stalls,
         "exc": exc_info,
         "freed": freed,
         "dirty": dirty,
@@ -1716,6 +1736,59 @@ async def test_sector_candidates_stay_exact_on_uncached(dut: Any) -> None:
                     ]
                     assert all(b["size"] == 2 for b in res["unc_beats"])
                     assert len(res["vrf_writes"]) == len(elements)
+
+
+@cocotb.test()
+async def test_checked_stride_to_svpbmt_io(dut: Any) -> None:
+    """Finish a masked stride-eight sector before exact accesses to the IO page."""
+    mask = 0b1010_1011  # Cached 0, 1, 3 then IO 5, 7.
+    res = await _uncached_case(
+        dut,
+        insn=(2 << 26) | (11 << 20) | (10 << 15) | (6 << 12) | (8 << 7) | 0x07,
+        base=0x400FE0,
+        stride=8,
+        vl=8,
+        vlmul=1,  # e32,m2 holds eight words even at VLEN 128.
+        eew_log2=2,
+        store=0,
+        mask=mask,
+        translate=1,
+        page_map={0x400: {"ppn": 0x83000}, 0x401: {"ppn": 0xC0010, "pbmt": 2}},
+        port_ready_mod=11,
+        read_fn=lambda addr, _: addr,
+    )
+    assert res["exc"] is None and res["freed"] and res["grant_stalls"] > 0
+    assert res["events"] == [
+        "desc",
+        "cached_done",
+        "unc",
+        "write",
+        "unc",
+        "write",
+        "publish",
+        "complete",
+        "retire",
+    ]
+    assert res["cached_descs"] == [
+        dict(
+            first=0,
+            last=3,
+            ppn0=0x83000,
+            off=0xFE0,
+            vd=8,
+            sector=1,
+            stride2=1,
+            mask=mask,
+        )
+    ]
+    assert [(b["addr"], b["size"]) for b in res["unc_beats"]] == [
+        (0xC0010008, 2),
+        (0xC0010018, 2),
+    ]
+    for i, wr in zip((5, 7), res["vrf_writes"], strict=True):
+        reg, byte = divmod(i * 4, len(dut.i_vrf_read_data) // 8)
+        assert wr["addr"] == 8 + reg and wr["be"] == 0xF << byte
+        assert (wr["data"] >> (8 * byte)) & 0xFFFFFFFF == 0xC0010000 + (i - 4) * 8
 
 
 @cocotb.test()

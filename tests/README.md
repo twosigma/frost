@@ -2068,19 +2068,24 @@ The `vec_vmu_v*` and `vec_head_mmu_v*` unit benches check sector byte masks,
 response reordering, backpressure, stalled VRF read grants, optional mask-read
 suppression, fatal errors on retired and partial spans, two-page translation,
 split element responses in both orders across sectors, lines and pages,
-cached field faults and partial-fault descriptors, including an enabled
-suffix whose first element straddles the faulting page, strided, indexed
-and segment runs (one descriptor per cached element, segment field or
-checked sector in order, index reads, precise faults with the faulting
-element's `vstart` and the address of the failing part, pointer masking and
-the VS-dirty report), and uncached element runs
-(`test_uncached_all_forms_and_widths` and
-`test_uncached_faults_svpbmt_and_irq`: unit-stride, whole-register, mask,
-strided, indexed and mixed cached/uncached segment beats across widths,
-requiring `i_unc_port_ready` in the cycle before every beat, alignment/PMA/Svpbmt
-NC/IO and bus-error faults with exact `xtval` and `vstart`, fault-only-first
-trimming, pending head-fault flag behavior (`o_vmem_head_fault`), and mid-run interrupt boundaries checking `vstart == last_beat_elem +
-1`). `test_walk_fault_cause_and_latency` checks page/access fault priority,
+cached field faults and partial-fault descriptors, including an enabled suffix whose first element straddles the faulting page.
+For strided, indexed and segment runs, they check descriptor order (one per
+checked sector, individual cached element or segment field), index reads,
+precise faults with the faulting element's `vstart` and failing-part address, pointer
+masking and the VS-dirty report.
+
+`test_uncached_all_forms_and_widths` and `test_uncached_faults_svpbmt_and_irq`
+cover unit-stride, whole-register, mask, strided, indexed and mixed
+cached/uncached segment beats across widths. They require `i_unc_port_ready`
+in the cycle before every beat and check alignment, PMA, Svpbmt NC/IO and
+bus-error faults with exact `xtval` and `vstart`, fault-only-first trimming,
+the pending head-fault flag (`o_vmem_head_fault`) and mid-run interrupt
+boundaries (`vstart == last_beat_elem + 1`).
+`test_checked_stride_to_svpbmt_io` follows a masked stride-eight load
+from the last cached sector of one page to a Svpbmt IO page. It stalls the
+uncached grant and checks the two active IO words' addresses, widths, register
+bytes and order through a single completion and retirement.
+`test_walk_fault_cause_and_latency` checks page/access fault priority,
 load/store causes, `xtval`, `vstart`, and a single decision edge after a
 registered walker response on either page, including straddling elements and
 partial execution. It covers walker-rejected leaves, permissions, PPN range,
@@ -2157,8 +2162,22 @@ request counts at four offsets. Cancellation covers descriptor handoff,
 queued requests, pending responses and the first write. A retired span after
 cancellation waits for the checked response to drain, including an error on
 that discarded response, then publishes every expected byte and one VMT
-release. The VMU and head benches cover sector mapping, masks, restart,
-odd-word gathers, permission boundaries and uncached fallbacks at every VLEN.
+release. In a separate case a checked stride-eight load reuses the cancelled
+load's ROB tag and VMT index while the old response is pending. The bench
+returns the old error, then checks the new data, one completion and one VMT
+release at retirement. The VMU and head benches cover sector mapping, masks,
+restart, odd-word gathers, permission boundaries and uncached fallbacks at
+every VLEN.
+
+`cpu_top_vec_ff_irq` runs a masked `vle32ff.v` at VLEN 256. The second
+cached DDR sector receives an AXI read error with a machine timer interrupt
+pending under the shield. The test checks that the trim retires first, the
+handler reads the successor PC, `vl=10` and `vstart=0`, and all 16 destination
+words retain the expected values, including the entire failed sector.
+Job D runs this bench with a 1,440-second allowance and a 9.0 GB reservation.
+A clean local toggle coverage run with four compile jobs took 646.75 seconds
+and peaked at 8.34 GB. Job C runs `nic_pause_gmii`, D also runs
+`coherence_home_progress_full` and E runs `vec_integer_exec_v256`.
 
 `vec_debug_partial` runs in the Vector programs,
 memory and strides CI shard in both BRAM and DDR tiers. It checks that partial unit-stride and
@@ -5099,18 +5118,16 @@ logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
 The registry assigns each unit bench to one of five jobs. A includes
-`debug_conformance` and `axil_checker`. B runs `nic_mac_cdc` with the other
-NIC unit tests. C includes the CPU boundary and map cases,
-platform DMA reset cases, `coherence_stale_line_prefetch_l2`,
-`coherence_stale_line_pressure`, both `coherence_home_progress*` cases, the
-two fence retirement tests, `cpu_cdb_progress`, `directed_traps`,
-and `vec_integer_exec_v256`. D and E split the four VLEN
-256 and 512 vector FP executor benches. D also runs `cpu_top_writethrough`,
-`frost_cache_l2_lines_ways1`, `coherence_stale_line`,
-the external-DDR reset variants listed in `UNIT_TESTS_IN_JOB_D`,
-`nic_pause_gmii` and `rvfi_no_cached_tier`. E runs `platform_asic_bram` and
-`platform_no_cached_tier` alongside `pmu_accounting`,
-`perf_vector_and_store_accounting` and the `fp_shim_pipe` stage timing bench.
+`debug_conformance`, `axil_checker` and `platform_asic_bram`. B runs
+`nic_mac_cdc` with the other
+NIC unit tests. Jobs C through E cover the CPU boundary and map cases,
+platform DMA and DDR reset, the three `coherence_stale_line*` cases, both
+`coherence_home_progress*` configurations, both fence retirement tests,
+`cpu_cdb_progress`, `directed_traps`, `nic_pause_gmii` and
+`rvfi_no_cached_tier`. D and E split the VLEN 256 and 512 FP sweeps.
+D runs `cpu_top_writethrough` and `cpu_top_vec_ff_irq`. E runs
+`platform_no_cached_tier`, `pmu_accounting`,
+`perf_vector_and_store_accounting` and the `fp_shim_pipe` timing bench.
 The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs

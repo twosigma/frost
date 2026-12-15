@@ -967,6 +967,9 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
             assert pk == measured_tops[top]["planned_peak_bytes"], (top, entry)
         else:
             assert top not in measured_tops, (top, "measured toplevel marked assumed")
+    for name, entry in budgets.get("case_memory_peak_bytes", {}).items():
+        pk = entry["bytes"] if isinstance(entry, dict) else entry
+        assert name in nodeids and type(pk) is int and pk > 0, (name, entry)
     peak_bytes_by_node = _cocotb_memory_peaks(list(nodeids.values()))
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
     toggle_unit_rows = {

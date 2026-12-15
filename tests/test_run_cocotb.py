@@ -4794,7 +4794,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, cached FF/stride-8 sector groups, mid-run interrupts, uncached runs (all forms, "
+            "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
+            "mid-run interrupts, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races) "
             "at VLEN 128"
@@ -4806,7 +4807,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, cached FF/stride-8 sector groups, mid-run interrupts, uncached runs (all forms, "
+            "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
+            "mid-run interrupts, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races) "
             "at VLEN 256"
@@ -4818,7 +4820,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_head_mmu",
         description=(
             "Head vector translation, walk-fault cause and latency, commit shield, "
-            "partial faults, cached FF/stride-8 sector groups, mid-run interrupts, uncached runs (all forms, "
+            "partial faults, cached FF/stride-8 sectors, masked stride-8 DDR to IO transitions, "
+            "mid-run interrupts, uncached runs (all forms, "
             "registered grant, Svpbmt NC/IO, faults and IRQ vstart), and translation reuse "
             "(walks against a table model, superpage frames, canonicality, invalidation races) "
             "at VLEN 512"
@@ -4957,7 +4960,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 f"FP CSR ownership across posted stores "
                 f"and a full flush, a full retired queue across flush, and a load response "
                 f"error on the edge another load is accepted, checked-sector handoff and "
-                f"retired spans after checked-sector cancellation, at VLEN {vlen}"
+                f"retired spans and ROB/VMT slot reuse after sector cancellation, at VLEN {vlen}"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -7092,6 +7095,25 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GMEM_RESPONSE_ERRORS=1",
         ),
     ),
+    "cpu_top_vec_ff_irq": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_cpu_top_vec_ff_irq",
+        unit_shard="d",
+        hdl_toplevel_module="cpu_top",
+        description=(
+            "Masked fault-only-first load trims on a checked DDR sector error "
+            "before taking a pending timer interrupt at VLEN 256"
+        ),
+        verilator_extra_args=(
+            "--assert",
+            "-GVECTOR=1",
+            "-GVLEN=256",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "cpu_top_writethrough": CocotbRunConfig(
         unit_shard="d",
         python_test_module=(
@@ -9030,7 +9052,6 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_ext_ddr_reset",
         "platform_ext_ddr_reset_link",
         "test_memerr_decerr_rd_preserved_retry",
-        "vec_integer_exec_v256",
     }
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
@@ -9052,9 +9073,9 @@ UNIT_TESTS_IN_JOB_E = frozenset(
         "tomasulo_wrapper_wbuf",
         "perf_vector_and_store_accounting",
         "pmu_accounting",
-        "platform_asic_bram",
         "platform_no_cached_tier",
         "vec_fp_exec_reg_v512",
+        "vec_integer_exec_v256",
         "vec_fp_exec_v256",
     }
 )
