@@ -34,8 +34,8 @@ no `make size` target. Only the initial BRAM program (`hello_world`; VCU118 boot
 `bootrom`) needs `GENERATE_IMEM_INIT=1`, which writes the split instruction-BRAM init
 files that Vivado reads.
 
-`build_all_apps.py` builds any directory with a Makefile. To run the app
-elsewhere, register it:
+`build_all_apps.py` looks for a Makefile in each non-hidden directory
+directly under `sw/apps`. To run the app elsewhere, register it:
 
 | To run it in | Register it in |
 |--------------|----------------|
@@ -66,13 +66,18 @@ limits in the header, add an application that tests it, and list it in the
   FROST's runtime and nothing else (plus `libgcc` with `-lgcc`). C++
   exceptions and RTTI are not supported.
 - Access MMIO through `volatile` pointers and keep loads and stores naturally
-  aligned. Misaligned accesses trap once a trap vector is installed (a nonzero
-  `mtvec` base); before that, the hardware does not check alignment.
+  aligned. The AXI hart checks alignment even when `mtvec` is zero. With
+  `MISALIGNED_HW` enabled, hardware can complete misaligned plain loads and
+  stores to cached DDR. MMIO, LR, SC, and AMOs require natural alignment.
+  The legacy fixed-latency scalar interface uses a nonzero `mtvec` base to
+  enable the check.
 - Low BRAM gives a program 95 KiB for code and read-only data and 160 KiB for
   data and stack, of which the linker reserves 112 KiB for the stack (see the
   [memory map](README.md#memory-map)). `make size` reports a C build's usage.
 - Put large objects in `.ddr_*` sections or allocate them from the DDR heap.
-  `MEM_CONFIG=ddr` moves the whole program to cached DDR.
+  `MEM_CONFIG=ddr` links the application's code and data into cached DDR.
+  A boot stub stays in low BRAM. With the common C rules the stack defaults
+  to low BRAM, and an ISA with `v` or a `zve` subset selects a DDR stack.
 - Build for the clock of the bitstream you load (`FPGA_CPU_CLK_FREQ`, which
   the FPGA loader sets). Debug builds change code generation and must not
   produce benchmark scores.
@@ -98,8 +103,9 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world   # simulate f
 ./scripts/frost.py check                                            # lint and fast Python tests
 ```
 
-The build sweep skips the compliance and torture suites and `linux_boot`; use
-their [runners](../tests/README.md) when you change them. Board tools run
+The build sweep skips `arch_test`, `riscv_tests`, and `riscv_torture`. Use
+their [runners](../tests/README.md) when you change them. Add
+`--include-linux-boot` to build `linux_boot` in the sweep. Board tools run
 natively:
 
 ```bash

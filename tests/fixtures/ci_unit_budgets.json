@@ -277,6 +277,7 @@
     "load_queue": 35,
     "load_queue_axi_errors": 34,
     "load_queue_no_prepare_busy": 34,
+    "load_queue_probe_inval": 50,
     "load_queue_probe_launch": 34,
     "load_queue_sq_forward": 35,
     "load_queue_writethrough": 33,
@@ -327,6 +328,7 @@
     "platform_dma_reset": 532,
     "platform_dma_reset_async": 553,
     "platform_ext_ddr_reset": 509,
+    "platform_ext_ddr_reset_async": 553,
     "platform_ext_ddr_reset_link": 505,
     "platform_no_cached_tier": 560,
     "pmu_accounting": 840,
@@ -595,6 +597,15 @@
       "allowance_multiplier": 2.2
     },
     {
+      "base_commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
+      "description": "Clean container runs with build time included. Use the slowest platform reset case as the split-clock DMA budget floor.",
+      "measured_seconds": {
+        "load_queue_probe_inval": 18.377,
+        "platform_ext_ddr_reset_async": 113.364
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
       "commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
       "description": "Clean single-bench runs with assertions and line, branch, cover-point and toggle coverage in the pinned frost image on a shared host. The commit is the base of the write-buffer verification change. Planned seconds retain earlier floors and allow at least 2.2 times the complete local container wall time.",
       "measured_seconds": {
@@ -679,7 +690,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9477,
+    "Unit Tests A": 9681,
 
     "Unit Tests B": 9772,
 

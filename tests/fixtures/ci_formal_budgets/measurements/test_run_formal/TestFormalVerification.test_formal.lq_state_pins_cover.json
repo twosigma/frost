@@ -1,0 +1,8 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_state_pins_cover]": {
+    "seconds": 34.363,
+    "source": "local-lq-state-pins",
+    "memory_peak_bytes": 1121466368,
+    "memory_source": "local-lq-state-pins"
+  }
+}

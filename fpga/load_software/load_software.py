@@ -174,6 +174,7 @@ VECTOR_UNIT_APPS = frozenset(
 VEC_VLEN_APPS = frozenset(
     {
         "vec_crypto_exec_test",
+        "vec_ff_test",
         "vec_fp_test",
         "vec_integer_test",
         "vec_source_eew_test",
