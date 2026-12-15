@@ -53,8 +53,8 @@ The unit provides no atomic snapshot across registers. Addresses and the
 latest AXI direction, response code and ID are separate observations, so an
 ID can already describe a later transaction than the counts in the log.
 A failed DDR read fill leaves the line out of the cache and a CPU load
-waiting for the data takes an access fault. A failed dirty writeback can
-stop the hart.
+waiting for the data takes an access fault (cause 5). A failed dirty
+writeback can stop the hart.
 
 Each observed corrected-error address queues a scrub in a work item. The driver
 maps its page with `vmap(..., PAGE_KERNEL)` and performs an `atomic64_add(0)`

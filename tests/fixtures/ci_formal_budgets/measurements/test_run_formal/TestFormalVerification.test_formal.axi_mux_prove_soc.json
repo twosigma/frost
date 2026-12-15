@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[axi_mux_prove_soc]": {
-    "seconds": 10.86,
-    "source": "ci-46098319719"
+    "seconds": 119,
+    "cpu_seconds": 119,
+    "source": "local-deferred-l0-and-axi",
+    "observations": [
+      {
+        "seconds": 10.86,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }
