@@ -804,7 +804,9 @@ def extract_timing_from_report(timing_rpt_path: Path) -> TimingSummary:
 # its reset PCC and trap vectors are capabilities and an integer program
 # faults at its first jump, so it takes the purecap build (FROST_PURECAP=1,
 # sw/common/purecap.mk). A design without RVY has no capability instructions
-# and takes the integer build.
+# and takes the integer build. A Zyhybrid design (--rvy-hybrid) leaves reset
+# in Integer Pointer Mode and runs the integer build, with the RV64Y
+# predecode images of its instruction memory (below).
 BRAM_PROGRAM_BUILDS = ("integer", "purecap")
 # The RVY LLVM that builds purecap programs: FROST_RVY_LLVM names its install
 # prefix (sw/apps/compile_app.py).
@@ -812,28 +814,41 @@ RVY_LLVM_VARIABLE = "FROST_RVY_LLVM"
 
 
 def resolve_bram_program_build(
-    rvy: bool, requested: str | None, environment: Mapping[str, str]
+    rvy: bool,
+    requested: str | None,
+    environment: Mapping[str, str],
+    hybrid: bool = False,
 ) -> str:
     """Return the BRAM program's build for a design, "integer" or "purecap".
 
-    ``rvy`` is ``--rvy`` and ``requested`` is ``--bram-program`` (None takes
-    the design's build). A request for the other build is an error, and so is
-    an inherited FROST_RVY or FROST_PURECAP that names a different design or
-    program than the command line: neither variable may change what a build
-    produces. Empty and "0" mean off, as in the software makefiles.
+    ``rvy`` is ``--rvy``, ``hybrid`` is ``--rvy-hybrid`` and ``requested`` is
+    ``--bram-program`` (None takes the design's build). A request for the
+    other build is an error, and so is an inherited FROST_RVY, FROST_PURECAP
+    or FROST_RVY_HYBRID that names a different design or program than the
+    command line: none of them may change what a build produces. Empty and
+    "0" mean off, as in the software makefiles.
     """
-    build = "purecap" if rvy else "integer"
+    build = "purecap" if rvy and not hybrid else "integer"
     if requested is not None and requested != build:
+        if hybrid:
+            raise ValueError(
+                f"--bram-program {requested} does not match a Zyhybrid design "
+                "(--rvy-hybrid), which leaves reset in Integer Pointer Mode and "
+                "takes the integer program"
+            )
         design = "an RVY design (--rvy)" if rvy else "a design without RVY"
         raise ValueError(
             f"--bram-program {requested} does not match {design}, which runs "
             f"{build} code only; an RVY bitstream takes the purecap program and "
             "any other the integer program"
         )
-    for name, enabled, option in (
+    checks = [
         ("FROST_RVY", rvy, "--rvy"),
         ("FROST_PURECAP", build == "purecap", "--bram-program"),
-    ):
+    ]
+    if hybrid or environment.get("FROST_RVY_HYBRID", "") not in ("", "0"):
+        checks.append(("FROST_RVY_HYBRID", hybrid, "--rvy-hybrid"))
+    for name, enabled, option in checks:
         inherited = environment.get(name, "")
         if inherited not in ("", "0", "1"):
             raise ValueError(f"{name} must be 0 or 1 (got {inherited!r})")
@@ -880,7 +895,9 @@ def compile_hello_world(
 
     FROST_RVY=1 and FROST_PURECAP=1 in the environment, which main() sets
     together from the design, select the RV64Y predecode images and the RVY
-    purecap build of the application; one without the other is refused.
+    purecap build of the application; one without the other is refused, but
+    for a Zyhybrid design (FROST_RVY_HYBRID=1 as well), which takes the
+    integer application with the RV64Y images.
     """
     app_dir = project_root / "sw" / "apps" / app_name
 
@@ -930,7 +947,16 @@ def compile_hello_world(
     env["MEM_CONFIG"] = "bram"
     purecap = env.get("FROST_PURECAP") == "1"
     rvy = env.get("FROST_RVY") == "1"
-    if rvy != purecap:
+    hybrid = env.get("FROST_RVY_HYBRID") == "1"
+    if hybrid and (not rvy or purecap):
+        print(
+            f"Error: FROST_RVY_HYBRID=1 with FROST_RVY={int(rvy)} and "
+            f"FROST_PURECAP={int(purecap)}: a Zyhybrid design takes the integer "
+            "program with RV64Y predecode images (FROST_RVY=1, FROST_PURECAP=0)",
+            file=sys.stderr,
+        )
+        return False
+    if rvy != purecap and not hybrid:
         print(
             f"Error: FROST_RVY={int(rvy)} with FROST_PURECAP={int(purecap)}: an RVY "
             "design takes the purecap program with RV64Y predecode images, and "
@@ -943,6 +969,10 @@ def compile_hello_world(
     # instruction memory (IMEM_INIT_RVY_FLAG, the generator's --rvy).
     env["FROST_PURECAP"] = "1" if purecap else "0"
     env["FROST_RVY"] = "1" if rvy else "0"
+    if hybrid:
+        env["FROST_RVY_HYBRID"] = "1"
+    else:
+        env.pop("FROST_RVY_HYBRID", None)
     # The generator would otherwise take its mode from a simulation's
     # FROST_VERILATOR_EXTRA_ARGS; a bitstream's images follow its own design.
     env.pop("FROST_VERILATOR_EXTRA_ARGS", None)
@@ -1673,6 +1703,7 @@ def require_x3_netlist_configuration(
     fp_switches: Mapping[str, int] | None = None,
     gty_rx_eq: str | None = None,
     rvy: bool = False,
+    rvy_hybrid: bool = False,
 ) -> dict[str, Any] | None:
     """Return the synthesis settings if they match all requested resume options."""
     if fp_switches is None:
@@ -1685,6 +1716,7 @@ def require_x3_netlist_configuration(
             or config["ddr_capacity_log2_bytes"] != ddr_capacity_log2_bytes
             or config["normal_fetch_lines"] != normal_fetch_lines
             or config["rvy"] != int(rvy)
+            or config["rvy_hybrid"] != int(rvy_hybrid)
         ):
             raise ValueError("checkpoint configuration differs from the X3 build")
         if perf_counters is not None and config["perf_counters"] != perf_counters:
@@ -4190,6 +4222,14 @@ Examples:
         "RVY LLVM (FROST_RVY_LLVM) (default: off)",
     )
     parser.add_argument(
+        "--rvy-hybrid",
+        action="store_true",
+        help="With --rvy, build the Zyhybrid design: synthesis also defines "
+        "FROST_RVY_HYBRID=1, and the BRAM program is the integer build with RV64Y "
+        "predecode images (the design leaves reset in Integer Pointer Mode) "
+        "(default: off)",
+    )
+    parser.add_argument(
         "--bram-program",
         choices=BRAM_PROGRAM_BUILDS,
         default=None,
@@ -4319,6 +4359,15 @@ Examples:
     os.environ["FROST_CPU_CLK_DIV"] = str(args.cpu_clock_div)
     os.environ["FROST_JOBS"] = str(args.jobs)
     vcu118_vector = board_name == "vcu118" and bool(args.vector)
+    # Zyhybrid is an extension of the RVY design, and has no vector unit
+    # either.
+    if args.rvy_hybrid and not args.rvy:
+        parser.error("--rvy-hybrid needs --rvy: Zyhybrid extends the RVY design")
+    if args.rvy_hybrid and args.vector:
+        parser.error(
+            "--rvy-hybrid cannot be combined with --vector: an RVY design has no "
+            "vector unit"
+        )
     # The vector unit has no capability rules yet: an RVY design has none, so
     # on x3 --rvy selects --no-vector.
     if args.rvy and args.vector:
@@ -4451,6 +4500,7 @@ Examples:
             fp_switches=fp_switches,
             gty_rx_eq=gty_rx_eq,
             rvy=args.rvy,
+            rvy_hybrid=args.rvy_hybrid,
         )
         if config is None:
             sys.exit(1)
@@ -4549,7 +4599,7 @@ Examples:
     # names a different design.
     try:
         bram_program = resolve_bram_program_build(
-            args.rvy, args.bram_program, os.environ
+            args.rvy, args.bram_program, os.environ, args.rvy_hybrid
         )
     except ValueError as error:
         parser.error(str(error))
@@ -4559,6 +4609,11 @@ Examples:
         # build_step.tcl defines FROST_RVY only for the value 1; the design
         # is RVY whenever the macro is defined at all.
         os.environ.pop("FROST_RVY", None)
+    # The same for FROST_RVY_HYBRID: defined only as 1, for --rvy-hybrid.
+    if args.rvy_hybrid:
+        os.environ["FROST_RVY_HYBRID"] = "1"
+    else:
+        os.environ.pop("FROST_RVY_HYBRID", None)
     os.environ["FROST_PURECAP"] = "1" if bram_program == "purecap" else "0"
     if functional_policy.cpu_clock_div != 1:
         # The Vivado steps (synthesis generic, block-design clock rates) and

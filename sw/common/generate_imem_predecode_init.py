@@ -40,8 +40,8 @@ An RVY build decodes 16-bit instructions in RV64Y capability mode
 (riscv-cheri, "Zca"), so its images differ: ``--rvy`` selects them here, and
 a simulation bench that imports this module gets the mode of its build from
 the ``FROST_RVY`` define in ``FROST_VERILATOR_EXTRA_ARGS`` (``CAP_MODE``). A
-Zyhybrid build (the ``FROST_RVY_HYBRID`` define: ``HYBRID``) also keeps its mode
-switch, YMODESW, from pairing.
+Zyhybrid build (``--rvy-hybrid``, or the ``FROST_RVY_HYBRID`` define: ``HYBRID``)
+also keeps its mode switch, YMODESW, from pairing.
 """
 
 from __future__ import annotations
@@ -987,10 +987,19 @@ def main() -> int:
             "FROST_VERILATOR_EXTRA_ARGS)"
         ),
     )
+    parser.add_argument(
+        "--rvy-hybrid",
+        action="store_true",
+        help=(
+            "write the images of a Zyhybrid build (implies --rvy; default: "
+            "FROST_RVY_HYBRID in FROST_VERILATOR_EXTRA_ARGS)"
+        ),
+    )
     args = parser.parse_args()
-    if args.rvy:
-        global CAP_MODE
+    global CAP_MODE, HYBRID
+    if args.rvy or args.rvy_hybrid:
         CAP_MODE = True
+        HYBRID = HYBRID or args.rvy_hybrid
 
     words = parse_verilog_hex(args.sw_mem)
     even_words, odd_words = split_words(words, args.depth_words, args.image_words)

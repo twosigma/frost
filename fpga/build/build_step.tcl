@@ -1284,6 +1284,29 @@ if {$step eq "synth"} {
             error "FROST_RVY=1 cannot be built with FROST_MOV_LOAD_STEER=1"
         }
     }
+    # build.py --rvy-hybrid also exports FROST_RVY_HYBRID=1 for the Zyhybrid
+    # design, defined like FROST_RVY: only as 1, and only with FROST_RVY.
+    set rvy_hybrid [getenv_default FROST_RVY_HYBRID 0]
+    if {$rvy_hybrid ne "0" && $rvy_hybrid ne "1"} {
+        error "FROST_RVY_HYBRID must be 1 or unset (got '$rvy_hybrid')"
+    }
+    if {$rvy_hybrid eq "1" && $rvy ne "1"} {
+        error "FROST_RVY_HYBRID=1 needs FROST_RVY=1"
+    }
+    foreach existing_define $current_verilog_defines {
+        if {[string match FROST_RVY_HYBRID=* $existing_define] ||
+            $existing_define eq "FROST_RVY_HYBRID"} {
+            if {$rvy_hybrid ne "1" || $existing_define ne "FROST_RVY_HYBRID=1"} {
+                error "Vivado already has a conflicting FROST_RVY_HYBRID define"
+            }
+        }
+    }
+    if {$rvy_hybrid eq "1"} {
+        if {[lsearch -exact $current_verilog_defines FROST_RVY_HYBRID=1] < 0} {
+            lappend current_verilog_defines FROST_RVY_HYBRID=1
+        }
+        puts "Zyhybrid design (define FROST_RVY_HYBRID=1)"
+    }
     # build.py --debug-ila compiles the fetch ILA mirrors in.
     if {[getenv_default FROST_DEBUG_ILA 0] eq "1" &&
         [lsearch -exact $current_verilog_defines FROST_DEBUG_FETCH_ILA] < 0} {

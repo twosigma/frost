@@ -97,12 +97,22 @@ def test_x3_board_view_reads_the_scalar_build() -> None:
 
 
 def test_rvy_board_view_is_the_x3_view_with_rvy_and_without_vector() -> None:
-    """The X3 RVY view differs from the X3 vector view only in FROST_RVY and VECTOR."""
+    """The X3 RVY views differ from the X3 vector view only in their defines and VECTOR.
+
+    The RVY view adds FROST_RVY=1; the Zyhybrid view adds FROST_RVY_HYBRID=1.
+    """
     (x3,) = (c for c in slang.vector_cases() if c.name.endswith("vector-x3/frost"))
-    (rvy,) = slang.rvy_board_cases()
-    assert rvy.name.startswith("synthesis/")
+    rvy, hybrid = slang.rvy_board_cases()
+    assert rvy.name == "synthesis/xilinx/rvy-x3/frost"
+    assert hybrid.name == "synthesis/xilinx/rvy-hybrid-x3/frost"
     assert rvy.units[0].options == (*x3.units[0].options, "-DFROST_RVY=1")
-    assert dict(rvy.parameters) == {**dict(x3.parameters), "VECTOR": "0"}
+    assert hybrid.units[0].options == (
+        *x3.units[0].options,
+        "-DFROST_RVY=1",
+        "-DFROST_RVY_HYBRID=1",
+    )
+    for case in (rvy, hybrid):
+        assert dict(case.parameters) == {**dict(x3.parameters), "VECTOR": "0"}
 
 
 def test_formal_read_sets_preserve_task_defines_and_parameters(tmp_path: Path) -> None:

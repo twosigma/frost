@@ -291,6 +291,7 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
     config.setdefault("debug_ila", False)
     config.setdefault("vector", True)
     config.setdefault("rvy", 0)
+    config.setdefault("rvy_hybrid", 0)
     for key in (
         "cpu_base_clock_hz",
         "cpu_clock_div",
@@ -300,8 +301,9 @@ def read_x3_netlist_config(main_work: Path) -> dict[str, Any]:
     ):
         if type(config.get(key)) is not int:
             raise ValueError(f"X3 netlist configuration requires an integer {key}")
-    if type(config["rvy"]) is not int or config["rvy"] not in (0, 1):
-        raise ValueError("X3 rvy must be 0 or 1")
+    for key in ("rvy", "rvy_hybrid"):
+        if type(config[key]) is not int or config[key] not in (0, 1):
+            raise ValueError(f"X3 {key} must be 0 or 1")
     if config["perf_counters"] not in (0, 1):
         raise ValueError("X3 perf_counters must be 0 or 1")
     if not isinstance(config["debug_ila"], bool):
@@ -340,6 +342,7 @@ def is_reference_x3_netlist(main_work: Path) -> bool:
         and not config["debug_ila"]
         # An RVY netlist is not the reference design.
         and config["rvy"] == 0
+        and config["rvy_hybrid"] == 0
     )
 
 

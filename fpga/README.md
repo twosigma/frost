@@ -311,6 +311,15 @@ program explicitly and the wrong pairing is refused, as is a `FROST_RVY` or
 `FROST_PURECAP` in the environment that disagrees with the command line. Both
 settings are fixed at synthesis.
 
+`--rvy --rvy-hybrid` builds the Zyhybrid design: synthesis also defines
+`FROST_RVY_HYBRID=1`. That design leaves reset in Integer Pointer Mode, so its
+BRAM program is the integer build, the same as without RVY; the predecode
+images are still the RV64Y ones (`common.mk` with `FROST_RVY_HYBRID=1`), since
+its instruction memory holds the capability-mode fields and the core expands
+16-bit instructions again in Integer Pointer Mode. `--rvy-hybrid` is refused
+without `--rvy` and with `--vector`, and an X3 checkpoint records it
+(`rvy_hybrid` in the netlist configuration).
+
 The RVY design does not yet close timing at the VCU118's 200 MHz. On that
 board `--cpu-clock-hz 100000000` builds the scalar design for the MMCM's slower
 setting (the board top's `CPU_CLK_HZ`, the block design's CPU and JTAG clock
