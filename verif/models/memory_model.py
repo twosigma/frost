@@ -15,7 +15,7 @@
 """Little-endian, byte-addressable model initialized from DUT data memory.
 
 Pass a MemoryModel instance to the load models. ``driver_and_monitor``
-checks DUT stores against the expected queues.
+checks each DUT store against one expected address, beat and byte mask.
 
     mem_model = MemoryModel(dut)
 
@@ -164,10 +164,9 @@ class MemoryModel:
 
     async def driver_and_monitor(
         self,
-        write_data_expected_queue: list[int],
-        write_address_expected_queue: list[int],
+        expected_writes: list[tuple[int, int, int]],
     ) -> None:
-        """Check DUT writes after reset against the expected address and data queues.
+        """Check DUT writes after reset against queued (address, data, mask) tuples.
 
         An unexpected write or a mismatch raises AssertionError. This coroutine
         neither updates the software memory model nor drives CPU read data.
@@ -187,12 +186,11 @@ class MemoryModel:
                 # Store data is replicated across the beat (hw/rtl/README.md,
                 # "Data-tier bus contract"). Callers queue the replicated beat
                 # from replicate_store_data_for_beat, so all 64 bits compare.
-                wr_addr = int(self.dut.o_data_mem_addr.value) & MASK32
+                wr_addr = int(self.dut.o_data_mem_addr.value)
                 wr_data = int(self.dut.o_data_mem_wr_data.value) & MASK64
 
-                if write_address_expected_queue:
-                    exp_addr = write_address_expected_queue.pop(0)
-                    exp_data = write_data_expected_queue.pop(0)
+                if expected_writes:
+                    exp_addr, exp_data, exp_mask = expected_writes[0]
 
                     assert wr_addr == exp_addr, (
                         f"Memory-write address mismatch: got 0x{wr_addr:08X}, "
@@ -205,6 +203,11 @@ class MemoryModel:
                         f"got 0x{wr_data:016X}, expected 0x{exp_data:016X}, "
                         f"RANDOM_SEED {cocotb.RANDOM_SEED}"
                     )
+                    assert wr_mask == exp_mask, (
+                        f"Memory-write strobes at {wr_addr:#x}: got {wr_mask:#04x}, "
+                        f"expected {exp_mask:#04x}, RANDOM_SEED {cocotb.RANDOM_SEED}"
+                    )
+                    expected_writes.pop(0)
                 else:
                     raise AssertionError(
                         f"Unexpected memory write: addr 0x{wr_addr:08X}, "

@@ -15,18 +15,20 @@
 """Compare fp_engine values and flags bit for bit with Berkeley SoftFloat.
 
 The harness computes references through DPI-C. Drive directed vectors
-through its injection port, run its random generator, and kill operations
-in flight.
+through its injection port, run its random generator, and kill
+or reset operations in flight. Check unit ownership, a distinct sentinel,
+a quiet drain and replay for each cancellation attempt.
 """
 
 import os
 import random
 import struct
+from collections import Counter
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, with_timeout
 
 from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
 
@@ -34,7 +36,7 @@ CLOCK_PERIOD_NS = 10
 
 # Longest engine latency plus the harness's launch and compare cycles.
 VECTOR_CYCLES = 400
-# A killed vector runs twice.
+# Two original requests, a sentinel and the 400-cycle quiet drain.
 KILL_VECTOR_CYCLES = 900
 # Cycles the random sweep may take per vector, on average.
 SWEEP_CYCLES_PER_VECTOR = 200
@@ -209,6 +211,7 @@ def _init_inputs(dut: Any) -> None:
     dut.i_ext_c.value = 0
     dut.i_kill_enable.value = 0
     dut.i_kill_delay.value = 0
+    dut.i_use_reset.value = 0
 
 
 async def setup(dut: Any, seed: int = 0x0123_4567_89AB_CDEF) -> None:
@@ -258,6 +261,7 @@ class Injector:
     ) -> None:
         """Inject one vector and wait until the harness has compared it."""
         dut = self.dut
+        assert int(dut.o_ext_ready.value), f"{op} presented while harness busy"
         start = int(dut.o_vectors.value)
         dut.i_ext_op.value = op_value(op)
         dut.i_ext_rm.value = rm
@@ -290,8 +294,15 @@ def _check_counters(dut: Any, expected_vectors: int | None = None) -> None:
     assert timeouts == 0, f"{timeouts} of {vectors} vectors never completed"
     leaks = int(dut.o_kill_leaks.value)
     stuck = int(dut.o_kill_stuck.value)
-    assert leaks == 0, f"{leaks} killed operations still produced a completion"
-    assert stuck == 0, f"{stuck} killed operations left the engine busy"
+    assert leaks == 0, f"{leaks} unsolicited or wrong-unit completions"
+    assert stuck == 0, f"{stuck} cycles with incorrect idle/busy state"
+    starts = int(dut.o_starts.value)
+    completed = int(dut.o_completions.value)
+    dropped = int(dut.o_kills.value) + int(dut.o_resets.value)
+    attempts = dropped + int(dut.o_visible_done.value) + int(dut.o_early_done.value)
+    assert attempts == int(dut.o_sentinels.value)
+    assert starts == vectors + 2 * attempts
+    assert completed + dropped == starts, (starts, completed, dropped)
     assert expected_vectors is None or vectors == expected_vectors, (
         f"expected {expected_vectors} vectors, harness counted {vectors}"
     )
@@ -636,41 +647,26 @@ async def test_latency_table(dut: Any) -> None:
     """Report engine cycles per operation and hold them under LATENCY_LIMITS."""
     await setup(dut)
 
-    async def harness_cycles(op: str, a: int, b: int = 0, c: int = 0) -> int:
-        start = int(dut.o_vectors.value)
-        dut.i_ext_op.value = op_value(op)
-        dut.i_ext_rm.value = 0
-        dut.i_ext_a.value = a & MASK64
-        dut.i_ext_b.value = b & MASK64
-        dut.i_ext_c.value = c & MASK64
-        dut.i_ext_valid.value = 1
-        await RisingEdge(dut.i_clk)
-        dut.i_ext_valid.value = 0
-        cycles = 1
-        while int(dut.o_vectors.value) == start:
-            await RisingEdge(dut.i_clk)
-            cycles += 1
-            assert cycles < VECTOR_CYCLES, f"{op} did not complete"
-        await ClockCycles(dut.i_clk, 2)
-        return cycles
-
+    inj = Injector(dut)
     operands = {
         "H": (box16(hp(1.375)), 0, 0),
         "S": (box(sp(1.375)), box(sp(3.0625)), box(sp(-0.75))),
         "D": (dp(1.375), dp(3.0625), dp(-0.75)),
     }
-    # FSGNJ takes 2 engine cycles: the harness overhead is the rest.
+    # Measure at the unit ports, independently of any other instruction.
     da, db, _ = operands["D"]
-    overhead = await harness_cycles("FSGNJ_D", da, db) - 2
+    await inj.run("FSGNJ_D", 0, da, db)
+    assert int(dut.o_last_latency.value) == 2
     rows = []
     for op in LATENCY_LIMITS:
         a, b, c = operands[op[-1]]
-        engine = await harness_cycles(op, a, b, c) - overhead
+        await inj.run(op, 0, a, b, c)
+        engine = int(dut.o_last_latency.value)
         rows.append(f"{op} {engine}")
         assert engine <= LATENCY_LIMITS[op], (
             f"{op}: {engine} cycles > {LATENCY_LIMITS[op]}"
         )
-    _check_counters(dut)
+    _check_counters(dut, inj.count)
     dut._log.info("engine cycles: %s", ", ".join(rows))
 
 
@@ -748,7 +744,9 @@ async def test_kill_leaves_no_residue(dut: Any) -> None:
 
     vectors = [
         ("FDIV_D", DP_CORNERS[13], DP_CORNERS[12], 0),
+        ("FDIV_S", box(sp(1.0)), box(sp(3.0)), 0),
         ("FSQRT_S", box(sp(2.0)), 0, 0),
+        ("FSQRT_D", dp(2.0), 0, 0),
         ("FMADD_D", dp(1.5), dp(3.0), dp(-4.5)),
         ("FMUL_S", box(sp(1.5)), box(0x0000_0003), 0),
         ("FADD_D", DP_CORNERS[2], dp(-1.0), 0),
@@ -762,13 +760,82 @@ async def test_kill_leaves_no_residue(dut: Any) -> None:
         ("FROUNDNX_D", dp(-2.5), 0, 0),
         ("FCVTMOD_W_D", dp(2.0**70 + 2.0**40), 0, 0),
     ]
-    for delay in (0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144):
-        dut.i_kill_delay.value = delay
+    # Include every original delay, all intervening cycles through DONE on
+    # the long divides and roots, and a late point after ordinary completion.
+    for use_reset in (False, True):
+        dut.i_use_reset.value = int(use_reset)
+        action = "reset" if use_reset else "kill"
+        counter = dut.o_resets if use_reset else dut.o_kills
         for op, a, b, c in vectors:
-            await inj.run(op, 0, a, b, c, cycles=KILL_VECTOR_CYCLES)
+            dropped: list[int] = []
+            visible: list[int] = []
+            for delay in (*range(90), 144):
+                dut.i_kill_delay.value = delay
+                before = int(counter.value)
+                done = int(dut.o_visible_done.value)
+                await inj.run(op, 0, a, b, c, cycles=KILL_VECTOR_CYCLES)
+                if int(counter.value) != before:
+                    assert int(counter.value) == before + 1
+                    assert int(dut.o_last_kill_op.value) == op_value(op)
+                    assert int(dut.o_last_kill_delay.value) == delay
+                    dropped.append(delay)
+                if int(dut.o_visible_done.value) != done:
+                    visible.append(delay)
+            _check_counters(dut, inj.count)
+            assert (
+                len(visible) == 1 and dropped and dropped == list(range(visible[0]))
+            ), (action, op, dropped, visible)
+            dut._log.info(
+                "%s %s: %d in flight (delays 0..%d), visible DONE at %d",
+                action,
+                op,
+                len(dropped),
+                dropped[-1],
+                visible[0],
+            )
 
-    dut.i_kill_enable.value = 0
-    _check_counters(dut, inj.count)
-    kills = int(dut.o_kills.value)
-    assert kills > 0, "no operation was killed"
-    dut._log.info("kill vectors: %d, kills: %d", inj.count, kills)
+    assert int(dut.o_sentinels.value) == inj.count
+    assert int(dut.o_early_done.value) > 0
+    dut._log.info(
+        "cancellation vectors: %d, kills: %d, resets: %d, early completions: %d",
+        inj.count,
+        int(dut.o_kills.value),
+        int(dut.o_resets.value),
+        int(dut.o_early_done.value),
+    )
+
+
+@cocotb.test()
+async def test_random_kill_sweep(dut: Any) -> None:
+    """Exercise bounded random kill delays separately from the full clean sweep."""
+    seed = int(os.environ.get("FROST_FP_EQUIV_SEED", "0x20260926"), 0)
+    await setup(dut, seed=seed)
+    target = min(int(dut.o_vector_target.value), 1024)
+    dut.i_kill_enable.value = 1
+    dut.i_gen_enable.value = 1
+    hits: Counter[tuple[str, int]] = Counter()
+    names = {value: name for name, value in _INSTR_OPS.items()}
+    kills = 0
+    for _ in range(target):
+        await with_timeout(
+            RisingEdge(dut.o_ext_ready), KILL_VECTOR_CYCLES * CLOCK_PERIOD_NS, "ns"
+        )
+        await FallingEdge(dut.i_clk)
+        if int(dut.o_kills.value) != kills:
+            kills += 1
+            assert int(dut.o_kills.value) == kills
+            delay = int(dut.o_last_kill_delay.value)
+            assert 0 <= delay < 32
+            hits[names[int(dut.o_last_kill_op.value)], delay] += 1
+    dut.i_gen_enable.value = 0
+    await ClockCycles(dut.i_clk, 10)
+    _check_counters(dut, target)
+    assert int(dut.o_sentinels.value) == target
+    assert kills > 0, f"no random in-flight kills, seed={seed:#x}"
+    dut._log.info(
+        "random kill sweep seed=%#x vectors=%d kills=%d op/delay hits=%s",
+        seed,
+        target,
+        kills,
+        dict(sorted(hits.items())),
+    )

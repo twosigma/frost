@@ -20,7 +20,7 @@ import cocotb
 import pytest
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.coherence_oracle import Demand, StoreQueue, unpack
 from cocotb_tests.cache.test_coherence_l1d import (
     Private,
     collect_modified,
@@ -48,6 +48,160 @@ class StreamPrivate(Private):
         self.resident_hints_while_held: list[int] = []
         self.install_touches: list[int] = []
 
+        self.next_tid = 11
+        self.clients: dict[int, tuple[int, int, int]] = {}
+        self.reserved: dict[int, int] = {}
+        self.owners: dict[int, Demand] = {}
+        self.history: list[Demand] = []
+        self.held_d: dict[int, int] = {}
+        self.held_c: dict[int, int] = {}
+        self.stores = StoreQueue()
+        self.sc: tuple[int, int] | None = None
+        self.training: set[int] = set()
+        self.hints: set[int] = set()
+
+    def tid(self, ep: int) -> int:
+        """Return the independently reserved home identity for this endpoint."""
+        return self.reserved[ep]
+
+    def accept_request(self, ep: int, bits: int) -> None:
+        """Select a legal owner from local reads, store records or a trained stream."""
+        op = Demand.decode(bits, self.p)
+        assert op.q == ep << 1 and ep not in self.owners and op.address % 32 == 0, (
+            ep,
+            op,
+        )
+        if op.opcode in (1, 10):
+            candidates = [r for r in self.stores.records if r.address == op.address]
+            assert candidates, (op, self.stores.records)
+            if op.opcode == 10:
+                assert op.address % 64 == 0 and candidates[0].mask == 0xFFFFFFFF
+                assert any(
+                    r.address == op.address + 32 and r.mask == 0xFFFFFFFF
+                    for r in self.stores.records
+                )
+        elif op.opcode == 4:
+            assert ep == 0 and self.sc == (op.address + op.offset, op.size), (
+                op,
+                self.sc,
+            )
+            self.sc = None
+        else:
+            assert op.opcode in (0, 2, 3) and (op.opcode == 0 or ep == 0)
+            eligible = (
+                op.opcode,
+                op.address + op.offset,
+                op.size,
+            ) in self.clients.values()
+            hint = ep > 0 and op.opcode == op.offset == 0 and op.address in self.hints
+            assert eligible or hint, (ep, op, self.clients, self.hints)
+            if hint:
+                self.hints.remove(op.address)
+        for _ in range(20):
+            tid = self.next_tid
+            self.next_tid = (tid + 1) % 20
+            if tid not in self.reserved.values() and tid not in (ep, 17):
+                break
+        else:
+            raise AssertionError("no free home identity")
+        self.reserved[ep] = tid
+        self.owners[ep] = op
+        self.history.append(op)
+        self.requests.append((ep, unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))))
+
+    def peer_edge(self) -> None:
+        """Observe even manually interleaved G, C and U handshakes."""
+        if self.get("i_u_valid") and self.get("o_u_ready"):
+            u = unpack(self.get("i_u"), (9, 6, self.p))
+            ep = u[0] >> 1
+            self.owners.pop(ep).release(u)
+            del self.reserved[ep]
+        for ep in range(self.endpoints):
+            valid = self.get("o_c_valid") >> ep & 1
+            width = self.p + 18
+            bits = self.get("o_c") >> (width * ep) & ((1 << width) - 1)
+            if ep in self.held_c:
+                assert valid and bits == self.held_c[ep]
+            if valid:
+                op = self.owners[ep]
+                c = unpack(bits, (9, 6, self.p, 2, 1))
+                written = not op.error and (
+                    op.opcode in (1, 3, 10) or op.sc_success is True
+                )
+                assert op.tid is not None and not op.done
+                assert c == (op.q, op.tid, op.address, 2 if op.error else 0, written), (
+                    op,
+                    c,
+                )
+                if self.get("i_c_ready") >> ep & 1:
+                    op.complete(c, written)
+                    self.held_c.pop(ep, None)
+                else:
+                    self.held_c[ep] = bits
+        if self.get("i_g_valid") and self.get("o_g_ready"):
+            g = unpack(self.get("i_g"), (3, 9, 6, self.p, 256, 1))
+            ep = g[1] >> 1
+            op = self.owners[ep]
+            assert g[2] == self.tid(ep)
+            op.check_grant(g, 64)
+            op.tid = self.tid(ep)
+        for ep in range(self.endpoints):
+            valid = self.get("o_d_valid") >> ep & 1
+            width = self.p + 312
+            bits = self.get("o_d") >> (width * ep) & ((1 << width) - 1)
+            if ep in self.held_d:
+                assert valid and bits == self.held_d[ep]
+            if valid:
+                if self.get("i_d_ready") >> ep & 1:
+                    self.accept_request(ep, bits)
+                    self.held_d.pop(ep, None)
+                else:
+                    self.held_d[ep] = bits
+
+    def client_edge(self) -> None:
+        """Track eligible CPU clients independently of the endpoint payload."""
+        if self.get("o_read_valid") and self.get("i_read_ready"):
+            del self.clients[self.get("o_read_id")]
+        address = self.get("i_address")
+        if self.get("i_read_valid"):
+            slot = self.get("i_read_id")
+            assert slot not in self.clients
+            opcode = (0, 2, 3)[self.get("i_read_kind")]
+            self.clients[slot] = (opcode, address, self.get("i_read_size"))
+            if opcode == 0:
+                # Lookup and hit reports may be reordered. Allow each page-local
+                # look-ahead window justified by three adjacent CPU demands.
+                line = address & -32
+                self.training.add(line)
+                for frontier in (line, line + 32, line + 64):
+                    if {
+                        frontier - 64,
+                        frontier - 32,
+                        frontier,
+                    } <= self.training and frontier % 4096 >= 64:
+                        self.hints.update(
+                            x
+                            for x in range(frontier + 32, frontier + 257, 32)
+                            if x // 4096 == frontier // 4096
+                        )
+        if self.get("i_sc_valid") and self.get("o_sc_ready"):
+            self.sc = (self.get("i_sc_address"), self.get("i_sc_size"))
+        queue = self.stores
+        if self.get("i_write_mask") and not self.get("i_write_atomic"):
+            if self.get("i_write_zero"):
+                for addr in (address & -64, (address & -64) + 32):
+                    queue.push(addr, 0, 0xFFFFFFFF)
+                    queue.records[-1].sealed = True
+            else:
+                queue.push(address, self.get("i_write_data"), self.get("i_write_mask"))
+        if self.get("store_pop"):
+            queue.pop()
+        if self.get("store_seal"):
+            queue.records[0].sealed = True
+        if self.get("store_acquire") and self.get("pair_acquire_q"):
+            index = (self.get("store_selected_q") - queue.head) % 4
+            queue.records[index + 1].sealed = True
+
     async def tick(self, count: int = 1) -> None:
         """Record handshakes before each active edge."""
         for _ in range(count):
@@ -69,14 +223,8 @@ class StreamPrivate(Private):
                     and not self.get("i_read_ready")
                 ):
                     self.resident_hints_while_held.append(self.get("hint_addr_q"))
-                for ep in range(self.endpoints):
-                    if (self.get("o_d_valid") & self.get("i_d_ready")) >> ep & 1:
-                        bits = (self.get("o_d") >> (ep * (self.p + 312))) & (
-                            (1 << (self.p + 312)) - 1
-                        )
-                        self.requests.append(
-                            (ep, unpack(bits, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256)))
-                        )
+                self.peer_edge()
+                self.client_edge()
                 if self.get("o_read_valid") and self.get("i_read_ready"):
                     self.responses.append(
                         (
@@ -89,6 +237,15 @@ class StreamPrivate(Private):
 
     async def reset(self) -> None:
         """Reset all protocol peers and enable request acceptance."""
+        self.owners.clear()
+        self.held_d.clear()
+        self.held_c.clear()
+        self.clients.clear()
+        self.reserved.clear()
+        self.stores = StoreQueue()
+        self.sc = None
+        self.training.clear()
+        self.hints.clear()
         await super().reset()
         self.requests.clear()
         self.responses.clear()
@@ -137,13 +294,20 @@ class StreamPrivate(Private):
     async def send_grant(self, index: int, error: bool = False) -> None:
         """Transfer G into an endpoint without waiting for local service."""
         ep, request = self.requests[index]
-        data = sum(self.word(request[2] + 8 * word) << (64 * word) for word in range(4))
+        self.owners[ep].error = error
+        data = (
+            0
+            if error
+            else sum(
+                self.word(request[2] + 8 * word) << (64 * word) for word in range(4)
+            )
+        )
         await self.set(
             i_g_valid=1,
             i_g=pack(
                 (3, 2 if request[0] in (1, 3, 4) else 0),
                 (9, request[1]),
-                (6, ep),
+                (6, self.tid(ep)),
                 (self.p, request[2]),
                 (256, data),
                 (1, int(error)),
@@ -186,7 +350,7 @@ class StreamPrivate(Private):
         await self.set(
             i_c_ready=0,
             i_u_valid=1,
-            i_u=pack((9, request[1]), (6, ep), (self.p, request[2])),
+            i_u=pack((9, request[1]), (6, self.tid(ep)), (self.p, request[2])),
         )
         await self.wait("o_u_ready")
         await self.tick()
@@ -226,6 +390,7 @@ class StreamPrivate(Private):
         ep, request = self.requests[index]
         assert ep == 0 and not self.get("live") & ~1
         if sc:
+            self.owners[ep].sc_success = True
             await self.set(
                 i_reservation_valid=1,
                 i_reservation_addr=request[2],
@@ -235,22 +400,22 @@ class StreamPrivate(Private):
                 request[2],
                 opcode=2,
                 check_q=request[1],
-                tid=ep,
+                tid=self.tid(ep),
                 requester=request[1] >> 7,
             )
             reply = unpack(
                 self.get("o_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
             )
-            assert reply[0] == 2 and reply[1] == ep and reply[4] == request[2]
+            assert reply[0] == 2 and reply[1] == self.tid(ep) and reply[4] == request[2]
             assert reply[12] and not reply[13]
             await self.set(i_r_ready=1)
             await self.tick()
             await self.set(i_r_ready=0)
-            await self.probe(request[2], tid=ep, requester=request[1] >> 7)
+            await self.probe(request[2], tid=self.tid(ep), requester=request[1] >> 7)
             reply = unpack(
                 self.get("o_r"), (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1)
             )
-            assert reply[1] == ep and reply[4] == request[2] and not reply[13]
+            assert reply[1] == self.tid(ep) and reply[4] == request[2] and not reply[13]
             await self.set(i_r_ready=1)
             await self.tick()
             await self.set(i_r_ready=0)
@@ -279,7 +444,7 @@ class StreamPrivate(Private):
         await self.tick()
         await self.set(i_write_mask=0)
         await self.wait("o_c_valid")
-        expected = (request[1], ep, request[2], 0, 1)
+        expected = (request[1], self.tid(ep), request[2], 0, 1)
         for _ in range(12):
             assert self.completion(index) == expected and self.get("o_c_valid") == 1
             assert self.get("live") == 1 and self.get("atomic_q")
@@ -467,6 +632,9 @@ class AttachedMemory(StreamPrivate):
     ) -> None:
         """Return home bytes without pre-applying a pending cache store."""
         ep, request = self.requests[index]
+        self.owners[ep].error = error
+        if self.owners[ep].opcode == 4:
+            self.owners[ep].sc_success = opcode != 5
         if opcode is None:
             opcode = 2 if request[0] in (1, 3, 4) else 0
         await self.set(
@@ -474,9 +642,9 @@ class AttachedMemory(StreamPrivate):
             i_g=pack(
                 (3, opcode),
                 (9, request[1]),
-                (6, ep),
+                (6, self.tid(ep)),
                 (self.p, request[2]),
-                (256, self.image(request[2], 32, home=True)),
+                (256, 0 if error else self.image(request[2], 32, home=True)),
                 (1, int(error)),
             ),
         )
@@ -1976,7 +2144,7 @@ async def atomic_admission_on_hint_acceptance(dut: Any) -> None:
             assert b.requests[2][1][2] == base + 64
             await b.grant(2, error=error)
             ep, request = b.requests[2]
-            expected = (request[1], ep, request[2], 2 if error else 0, 0)
+            expected = (request[1], b.tid(ep), request[2], 2 if error else 0, 0)
             for _ in range(20):
                 assert b.completion(2) == expected and b.get("o_c_valid") & accepted
                 assert b.get("live") & b.get("ld_prefetch_q") == accepted
@@ -2693,7 +2861,11 @@ async def atomic_admission_with_attached_loads(dut: Any) -> None:
         assert [slot for slot, _, _ in b.responses] == [0, 1, 2, 3]
         if sc:
             await b.probe(
-                base, opcode=2, check_q=request[1], tid=ep, requester=request[1] >> 7
+                base,
+                opcode=2,
+                check_q=request[1],
+                tid=b.tid(ep),
+                requester=request[1] >> 7,
             )
             reply = unpack(b.get("o_r"), (2, 6, 1, 1, b.p, 2, 1, 1, 256, 1, 1, 1, 1, 1))
             assert reply[0] == 2 and reply[12] == success and not reply[13]
@@ -2701,7 +2873,7 @@ async def atomic_admission_with_attached_loads(dut: Any) -> None:
             await b.tick()
             await b.set(i_r_ready=0)
             if success:
-                await b.probe(base, tid=ep, requester=request[1] >> 7)
+                await b.probe(base, tid=b.tid(ep), requester=request[1] >> 7)
                 await b.set(i_r_ready=1)
                 await b.tick()
                 await b.set(i_r_ready=0)
@@ -3115,7 +3287,7 @@ async def _drive_sustained_grant_contention(
                 i_g=pack(
                     (3, opcode),
                     (9, req[1]),
-                    (6, ep),
+                    (6, b.tid(ep)),
                     (b.p, req[2]),
                     (256, b.image(req[2], 32, home=True)),
                     (1, 0),
@@ -3140,7 +3312,7 @@ async def _drive_sustained_grant_contention(
             ep, req = b.requests[pending_u[0]]
             await b.set(
                 i_u_valid=1,
-                i_u=pack((9, req[1]), (6, ep), (b.p, req[2])),
+                i_u=pack((9, req[1]), (6, b.tid(ep)), (b.p, req[2])),
             )
             u_sent = bool(b.get("o_u_ready"))
         else:

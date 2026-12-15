@@ -1,7 +1,13 @@
 # Branch prediction test: self-checking control-flow cases.
 #
-# Each pattern checks its step count. s1 and s2 count passes and failures;
-# the summary prints <<PASS>> when s2 is zero and <<FAIL>> otherwise.
+# Each pattern checks its step count. Require all 45 cases to pass exactly
+# once. The bitmap catches a skipped case balanced by a duplicate pass.
+
+    .equ    CASE_COUNT, 45
+    .macro  record_pass number
+    addi    s1, s1, 1
+    bseti   s7, s7, (\number - 1)
+    .endm
 
     .section .init
     .option push
@@ -19,6 +25,7 @@ _start:
     # Result counters.
     li      s1, 0           # Test pass counter
     li      s2, 0           # Test fail counter
+    li      s7, 0           # One bit per passing case
 
     la      a0, msg_header
     jal     ra, print_string
@@ -40,7 +47,7 @@ test1_skip:
     beq     t0, t2, test1_pass
     j       test1_fail
 test1_pass:
-    addi    s1, s1, 1       # Increment pass counter
+    record_pass 1
     la      a0, msg_ok
     jal     ra, print_string
     j       test2_start
@@ -69,7 +76,7 @@ test2_skip:
     beq     t0, t2, test2_pass
     j       test2_fail
 test2_pass:
-    addi    s1, s1, 1
+    record_pass 2
     la      a0, msg_ok
     jal     ra, print_string
     j       test3_start
@@ -97,7 +104,7 @@ test3_loop:
     beq     t0, t2, test3_pass
     j       test3_fail
 test3_pass:
-    addi    s1, s1, 1
+    record_pass 3
     la      a0, msg_ok
     jal     ra, print_string
     j       test4_start
@@ -123,7 +130,7 @@ test4_start:
     beq     t0, t2, test4_pass
     j       test4_fail
 test4_pass:
-    addi    s1, s1, 1
+    record_pass 4
     la      a0, msg_ok
     jal     ra, print_string
     j       test5_start
@@ -157,7 +164,7 @@ test5_loop:
     beq     t0, t2, test5_pass
     j       test5_fail
 test5_pass:
-    addi    s1, s1, 1
+    record_pass 5
     la      a0, msg_ok
     jal     ra, print_string
     j       test6_start
@@ -185,7 +192,7 @@ test6_start:
     beq     t0, t2, test6_pass
     j       test6_fail
 test6_pass:
-    addi    s1, s1, 1
+    record_pass 6
     la      a0, msg_ok
     jal     ra, print_string
     j       test7_start
@@ -224,7 +231,7 @@ test7_inner:
     beq     t0, t2, test7_pass
     j       test7_fail
 test7_pass:
-    addi    s1, s1, 1
+    record_pass 7
     la      a0, msg_ok
     jal     ra, print_string
     j       test8_start
@@ -262,7 +269,7 @@ test8_br3:
     beq     t0, t2, test8_pass
     j       test8_fail
 test8_pass:
-    addi    s1, s1, 1
+    record_pass 8
     la      a0, msg_ok
     jal     ra, print_string
     j       test9_start
@@ -302,7 +309,7 @@ test9_skip2:
     beq     t0, t2, test9_pass
     j       test9_fail
 test9_pass:
-    addi    s1, s1, 1
+    record_pass 9
     la      a0, msg_ok
     jal     ra, print_string
     j       test10_start
@@ -331,7 +338,7 @@ test10_loop:
     beq     t0, t2, test10_pass
     j       test10_fail
 test10_pass:
-    addi    s1, s1, 1
+    record_pass 10
     la      a0, msg_ok
     jal     ra, print_string
     j       test11_start
@@ -364,7 +371,7 @@ test11_target:
     ret
 
 test11_pass:
-    addi    s1, s1, 1
+    record_pass 11
     la      a0, msg_ok
     jal     ra, print_string
     j       test12_start
@@ -394,7 +401,7 @@ test12_loop:
     beq     t0, t2, test12_pass
     j       test12_fail
 test12_pass:
-    addi    s1, s1, 1
+    record_pass 12
     la      a0, msg_ok
     jal     ra, print_string
     j       test13_start
@@ -429,7 +436,7 @@ test13_verify:
     beq     t0, t2, test13_pass
     j       test13_fail
 test13_pass:
-    addi    s1, s1, 1
+    record_pass 13
     la      a0, msg_ok
     jal     ra, print_string
     j       test14_start
@@ -470,7 +477,7 @@ test14_func2:
     ret
 
 test14_pass:
-    addi    s1, s1, 1
+    record_pass 14
     la      a0, msg_ok
     jal     ra, print_string
     j       test15_start
@@ -502,7 +509,7 @@ test15_loop:
     beq     t0, t2, test15_pass
     j       test15_fail
 test15_pass:
-    addi    s1, s1, 1
+    record_pass 15
     la      a0, msg_ok
     jal     ra, print_string
     j       test16_start
@@ -536,7 +543,7 @@ test16_helper:
     ret
 
 test16_pass:
-    addi    s1, s1, 1
+    record_pass 16
     la      a0, msg_ok
     jal     ra, print_string
     j       test17_start
@@ -593,7 +600,7 @@ test17_D:
     ret
 
 test17_pass:
-    addi    s1, s1, 1
+    record_pass 17
     la      a0, msg_ok
     jal     ra, print_string
     j       test18_start
@@ -632,7 +639,7 @@ test18_continue:
     j       test18_pass
 
 test18_pass:
-    addi    s1, s1, 1
+    record_pass 18
     la      a0, msg_ok
     jal     ra, print_string
     j       test19_start
@@ -674,7 +681,7 @@ test19_verify:
     j       test19_fail
 
 test19_pass:
-    addi    s1, s1, 1
+    record_pass 19
     la      a0, msg_ok
     jal     ra, print_string
     j       test20_start
@@ -709,7 +716,7 @@ test20_skip:
     beq     t0, t2, test20_pass
     j       test20_fail
 test20_pass:
-    addi    s1, s1, 1
+    record_pass 20
     la      a0, msg_ok
     jal     ra, print_string
     j       test21_start
@@ -742,7 +749,7 @@ test21_loop:
     beq     t0, t2, test21_pass
     j       test21_fail
 test21_pass:
-    addi    s1, s1, 1
+    record_pass 21
     la      a0, msg_ok
     jal     ra, print_string
     j       test22_start
@@ -789,7 +796,7 @@ test22_loop3:
     beq     t0, t2, test22_pass
     j       test22_fail
 test22_pass:
-    addi    s1, s1, 1
+    record_pass 22
     la      a0, msg_ok
     jal     ra, print_string
     j       test23_start
@@ -816,7 +823,7 @@ test23_loop:
     beq     t0, t2, test23_pass
     j       test23_fail
 test23_pass:
-    addi    s1, s1, 1
+    record_pass 23
     la      a0, msg_ok
     jal     ra, print_string
     j       test24_start
@@ -854,7 +861,7 @@ test24_helper:
     ret
 
 test24_pass:
-    addi    s1, s1, 1
+    record_pass 24
     la      a0, msg_ok
     jal     ra, print_string
     j       test25_start
@@ -889,7 +896,7 @@ test25_verify:
     beq     t0, t2, test25_pass
     j       test25_fail
 test25_pass:
-    addi    s1, s1, 1
+    record_pass 25
     la      a0, msg_ok
     jal     ra, print_string
     j       test26_start
@@ -930,7 +937,7 @@ test26_base:
     ret
 
 test26_pass:
-    addi    s1, s1, 1
+    record_pass 26
     la      a0, msg_ok
     jal     ra, print_string
     j       test27_start
@@ -964,7 +971,7 @@ test27_verify:
     beq     t0, t2, test27_pass
     j       test27_fail
 test27_pass:
-    addi    s1, s1, 1
+    record_pass 27
     la      a0, msg_ok
     jal     ra, print_string
     j       test28_start
@@ -996,7 +1003,7 @@ test28_verify:
     beq     t0, t2, test28_pass
     j       test28_fail
 test28_pass:
-    addi    s1, s1, 1
+    record_pass 28
     la      a0, msg_ok
     jal     ra, print_string
     j       test29_start
@@ -1028,7 +1035,7 @@ test29_loop:
     beq     t0, t2, test29_pass
     j       test29_fail
 test29_pass:
-    addi    s1, s1, 1
+    record_pass 29
     la      a0, msg_ok
     jal     ra, print_string
     j       test30_start
@@ -1067,7 +1074,7 @@ test30_fn:
     ret
 
 test30_pass:
-    addi    s1, s1, 1
+    record_pass 30
     la      a0, msg_ok
     jal     ra, print_string
     j       test31_start
@@ -1114,7 +1121,7 @@ test31_fn3:
     ret
 
 test31_pass:
-    addi    s1, s1, 1
+    record_pass 31
     la      a0, msg_ok
     jal     ra, print_string
     j       test32_start
@@ -1173,7 +1180,7 @@ test32_loop5:
     beq     t0, t2, test32_pass
     j       test32_fail
 test32_pass:
-    addi    s1, s1, 1
+    record_pass 32
     la      a0, msg_ok
     jal     ra, print_string
     j       test33_start
@@ -1202,7 +1209,7 @@ test33_loop:
     j       test33_pass
 
 test33_pass:
-    addi    s1, s1, 1
+    record_pass 33
     la      a0, msg_ok
     jal     ra, print_string
     j       test34_start
@@ -1240,7 +1247,7 @@ test34_done:
     beq     t0, t3, test34_pass
     j       test34_fail
 test34_pass:
-    addi    s1, s1, 1
+    record_pass 34
     la      a0, msg_ok
     jal     ra, print_string
     j       test35_start
@@ -1284,7 +1291,7 @@ test35_target_addr:
     .dword test35_target
 
 test35_pass:
-    addi    s1, s1, 1
+    record_pass 35
     la      a0, msg_ok
     jal     ra, print_string
     j       test36_start
@@ -1322,7 +1329,7 @@ test36_target_addr:
     .dword test36_target
 
 test36_pass:
-    addi    s1, s1, 1
+    record_pass 36
     la      a0, msg_ok
     jal     ra, print_string
     j       test37_start
@@ -1381,7 +1388,7 @@ test37_case2:
     ret
 
 test37_pass:
-    addi    s1, s1, 1
+    record_pass 37
     la      a0, msg_ok
     jal     ra, print_string
     j       test38_start
@@ -1426,7 +1433,7 @@ test38_target:
     ret
 
 test38_pass:
-    addi    s1, s1, 1
+    record_pass 38
     la      a0, msg_ok
     jal     ra, print_string
     j       test39_start
@@ -1491,7 +1498,7 @@ test39_loop_entry:
     j       test39_fail
 
 test39_pass:
-    addi    s1, s1, 1
+    record_pass 39
     la      a0, msg_ok
     jal     ra, print_string
     j       test40_start
@@ -1554,7 +1561,7 @@ test40_loop_entry:
     j       test40_fail
 
 test40_pass:
-    addi    s1, s1, 1
+    record_pass 40
     la      a0, msg_ok
     jal     ra, print_string
     j       test41_start
@@ -1606,7 +1613,7 @@ test41_loop_entry:
     j       test41_fail
 
 test41_pass:
-    addi    s1, s1, 1
+    record_pass 41
     la      a0, msg_ok
     jal     ra, print_string
     j       test42_start
@@ -1673,7 +1680,7 @@ test42_done:
     j       test42_fail
 
 test42_pass:
-    addi    s1, s1, 1
+    record_pass 42
     la      a0, msg_ok
     jal     ra, print_string
     j       test43_start
@@ -1727,7 +1734,7 @@ test43_done:
     j       test43_fail
 
 test43_pass:
-    addi    s1, s1, 1
+    record_pass 43
     la      a0, msg_ok
     jal     ra, print_string
     j       test44_start
@@ -1827,7 +1834,7 @@ test44_print_entry:
     j       test44_pass
 
 test44_pass:
-    addi    s1, s1, 1
+    record_pass 44
     la      a0, msg_ok
     jal     ra, print_string
     j       test45_start
@@ -1909,7 +1916,7 @@ test45_safety_exit:
 
 test45_pass:
     .option norvc
-    addi    s1, s1, 1
+    record_pass 45
     la      a0, msg_ok
     jal     ra, print_string
     j       tests_done
@@ -1940,6 +1947,10 @@ tests_done:
     jal     ra, print_string
 
     bnez    s2, all_failed
+    li      t0, CASE_COUNT
+    bne     s1, t0, all_failed
+    li      t0, (1 << CASE_COUNT) - 1
+    bne     s7, t0, all_failed
     la      a0, msg_all_pass
     jal     ra, print_string
     la      a0, msg_pass_marker
@@ -1974,13 +1985,17 @@ print_string:
     ret
 
 # =========================================
-# Helper: Print decimal number
-# Input: a0 = number to print
+# Helper: Print the pass or fail count (0 through 45)
 # =========================================
     .balign 4
 print_decimal:
-    # Prints a0 + '0' as one byte, a decimal digit only for a0 <= 9.
-    # The harness uses the <<PASS>>/<<FAIL>> markers, not this count.
+    li      t0, 10
+    bltu    a0, t0, 1f
+    divu    t1, a0, t0
+    remu    a0, a0, t0
+    addi    t1, t1, '0'
+    sb      t1, 0(s0)
+1:
     addi    t1, a0, '0'
     sb      t1, 0(s0)
     ret
