@@ -157,13 +157,10 @@ in a complete scheduler.
 
 ## Every published residual
 
-The repository's calibration and complete ten-case residual study were
-rerun. Their output is identical to the published
-[calibration](../results/vcu118_sync10i/calibration.json) and
-[study](../results/vcu118_sync10i/residual_study.json).
-Round-3 minus round-2 residual change is **zero for every kernel**.
-The table retains the round-one comparison so existing budget failures
-remain visible; the R2 columns also give R3's unchanged results.
+The model checkout at `f81a08b22` contains the rerun `calibration.json` and
+`residual_study.json` under `perf-modeling/results/vcu118_sync10i/`. The
+table uses those parameters and the previous study at `4da7ca95d`. The
+current dataset files use the restored defaults.
 
 | Kernel | Measured | R1 model | R2 model | R1 error | R2 error | Absolute-error change, points |
 |---|---:|---:|---:|---:|---:|---:|
@@ -204,8 +201,11 @@ parameters. Completing the scheduler remains useful, but declaring the
 combined RTL and published-residual gates passed under the present
 calibration would conceal this conflict.
 
-The new analysis is reproducible with `tools/summarize_schedule.py` on each
-archived capture, then `tools/schedule_bound.py` on the two resulting JSON
-files. The [check record](../results/l1d_lookahead_r3/checks.json) records the
-reruns and verification results. Passing software tests does not waive any
-failed accuracy gate.
+Recalculate the bound with `tools/schedule_bound.py`, passing
+[`schedule_L80_stream.json`](../results/l1d_lookahead_r3/schedule_L80_stream.json)
+and [`schedule_L160_copy.json`](../results/l1d_lookahead_r3/schedule_L160_copy.json)
+and an `--out` path. Rebuilding a summary with `tools/summarize_schedule.py`
+requires the raw `schedule_home`, `schedule_l1d`, and `home_probe` logs for
+that run. The archive retains their hashes. Its
+[check record](../results/l1d_lookahead_r3/checks.json) records reruns and
+verification results.

@@ -1,6 +1,13 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_l0_cache_bmc_256_defer]": {
-    "seconds": 781,
-    "source": "local-l0-index-write-buffer"
+    "seconds": 926,
+    "cpu_seconds": 923,
+    "source": "local-deferred-l0-and-axi",
+    "observations": [
+      {
+        "seconds": 781,
+        "source": "local-l0-index-write-buffer"
+      }
+    ]
   }
 }

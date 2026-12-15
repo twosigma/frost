@@ -77,9 +77,15 @@ def compile_partition_selections(
     tmp_path: Path,
     baseline: dict[str, list[str]],
     configs: dict[str, sby_config.TaskConfig],
+    group_engines: dict[str, list[str]] | None = None,
 ) -> dict[str, dict[str, set[str]]]:
     """Elaborate a common model and apply each task's assertion selection."""
-    suffixes = {name: partition_suffix(cfg, baseline) for name, cfg in configs.items()}
+    suffixes = {}
+    for name, cfg in configs.items():
+        expected = baseline
+        if group_engines and name in group_engines:
+            expected = {**baseline, "[engines]": group_engines[name]}
+        suffixes[name] = partition_suffix(cfg, expected)
     representative = next(iter(configs.values()))
     for dest, relative in representative.files.items():
         staged = tmp_path / dest
@@ -133,7 +139,11 @@ def test_control_partition_assertion_union(target: str, tmp_path: Path) -> None:
     assert {name for name in source.tasks if name.startswith(prefix)} == set(groups)
     configs = {name: source.task(name) for name in groups}
     selections = compile_partition_selections(
-        proof, tmp_path, contract["original_config"], configs
+        proof,
+        tmp_path,
+        contract["original_config"],
+        configs,
+        contract.get("group_engines"),
     )
     original = selections["original"]
     for kind, cells in original.items():
@@ -244,3 +254,15 @@ def test_control_partition_rejects_changed_model(
         )
     with pytest.raises(AssertionError):
         partition_suffix(cfg, baseline)
+
+
+def test_queue_partition_rejects_original_engine() -> None:
+    """Catch a return to the solver that exceeds the queue task's budget."""
+    contract = CONTRACTS["load_queue"]
+    task = "bmc_core_config_queue"
+    cfg = sby_config.source(ROOT / "formal/load_queue.sby").task(task)
+    baseline = contract["original_config"]
+    expected = {**baseline, "[engines]": contract["group_engines"][task]}
+    original = [line.split() for line in baseline["[engines]"]]
+    with pytest.raises(AssertionError, match="engines"):
+        partition_suffix(replace(cfg, engines=original), expected)

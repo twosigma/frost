@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_normal_fill_policy_bmc_strict]": {
-    "seconds": 10.77,
-    "source": "ci-46098319719"
+    "seconds": 34,
+    "source": "local-load-store-regression",
+    "observations": [
+      {
+        "seconds": 10.77,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }

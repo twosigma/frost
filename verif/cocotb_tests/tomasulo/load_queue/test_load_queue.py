@@ -19,8 +19,8 @@ but must never overstate free capacity. SWAP, ADD, XOR, AND, and OR AMOs spend
 one cycle in AMO_COMPUTE; MIN and MAX skip it.
 
 Memory responses are aligned 64-bit beats; addr[2:0] selects the lane
-(hw/rtl/README.md, "Data-tier bus contract"). drive_mem_response replicates
-a word into both lanes unless dword=True.
+(hw/rtl/README.md, "Data-tier bus contract"). Word fixtures put distinct
+data in the neighboring lane.
 """
 
 import os
@@ -35,6 +35,9 @@ from config import MASK32, MASK64, MASK_XLEN
 from .lq_interface import CACHED_BASE, LQInterface
 from .lq_model import (
     LQModel,
+    CACHED_SLOTS,
+    cached as cached_address,
+    FAST,
     FuComplete,
     SQForwardResult,
     MEM_SIZE_BYTE,
@@ -80,7 +83,7 @@ async def setup(dut: Any) -> tuple[LQInterface, LQModel]:
     """Start clock, reset DUT, and return interface and model."""
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     dut_if = LQInterface(dut)
-    model = LQModel()
+    model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
     await dut_if.reset_dut()
     return dut_if, model
 
@@ -97,7 +100,7 @@ async def alloc_and_addr(
 ) -> None:
     """Allocate an entry, step, then update its address and step."""
     dut_if.drive_alloc(rob_tag, is_fp=is_fp, size=size, sign_ext=sign_ext)
-    model.alloc(rob_tag, is_fp, size, sign_ext)
+    assert model.alloc(rob_tag, is_fp, size, sign_ext)
     await dut_if.step()
     dut_if.clear_alloc()
 
@@ -140,20 +143,22 @@ async def wait_for_sq_check(
 
 
 async def wait_for_mem_request(
-    dut_if: LQInterface, max_cycles: int = 4
+    dut_if: LQInterface, max_cycles: int = 4, *, quiet_cdb: bool = False
 ) -> dict[str, int | bool]:
     """Poll the memory read request for up to `max_cycles` cycles.
 
-    Returns the first request with `en` set, or the last sample on timeout.
+    Return the first enabled request or the last sample on timeout. For a
+    single planned miss, reject any completion before it can receive data.
     """
     await Timer(1, unit="ns")
-    mem_req = dut_if.read_mem_request()
-    for _ in range(max_cycles):
-        if mem_req["en"]:
+    for cycle in range(max_cycles + 1):
+        if quiet_cdb:
+            assert not dut_if.read_fu_complete().valid, "completion before request"
+        mem_req = dut_if.read_mem_request()
+        if mem_req["en"] or cycle == max_cycles:
             return mem_req
         await dut_if.step()
-        mem_req = dut_if.read_mem_request()
-    return mem_req
+    raise ValueError("negative request timeout")
 
 
 async def accept_fu_complete(dut_if: LQInterface) -> None:
@@ -183,6 +188,7 @@ async def complete_prepared_amo(
     expect_equal_relation: bool = False,
     is_minmax: bool = False,
     response_beat: int | None = None,
+    model: LQModel | None = None,
 ) -> None:
     """Run an allocated, addressed AMO at the ROB head through to its CDB result.
 
@@ -201,16 +207,26 @@ async def complete_prepared_amo(
     assert mem_req["addr"] == address, (
         f"{description}: expected read address 0x{address:08x}, got 0x{mem_req['addr']:08x}"
     )
+    assert mem_req["size"] == size
+    if cached_address(address):
+        assert mem_req["id"] == 0
+    assert int(dut_if.dut.o_coherent_read_tag.value) == rob_tag
+    assert int(dut_if.dut.o_coherent_read_kind.value) == 2
+    if model is not None:
+        check_read(dut_if, model, mem_req, head=rob_tag)
     await dut_if.step()
-
-    dut_if.drive_mem_response(
-        old_value if response_beat is None else response_beat,
-        dword=is_dword or response_beat is not None,
-    )
+    if response_beat is None:
+        response_beat = old_value if is_dword else word_image(address, old_value)
+    dut_if.drive_mem_response(response_beat, cached=cached_address(address))
+    if model is not None:
+        model.mem_response(response_beat)
+        assert model.candidate(rob_tag) is None
     await dut_if.step()
     dut_if.clear_mem_response()
     if not is_minmax:
         await advance_normal_amo_compute(dut_if)
+        if model is not None:
+            model.amo_compute_complete()
 
     await Timer(1, unit="ns")
     amo_write = dut_if.read_amo_mem_write()
@@ -244,6 +260,12 @@ async def complete_prepared_amo(
     # Hold the write request until write-done. Its data uses captured operands
     # and the captured MIN/MAX relation, not live entry state.
     for stall_cycle in range(stall_cycles):
+        if model is not None:
+            assert model.candidate(rob_tag) is None
+            assert (
+                not dut_if.read_mem_request()["en"]
+                and not dut_if.read_fu_complete().valid
+            )
         await dut_if.step()
         stalled_write = dut_if.read_amo_mem_write()
         assert stalled_write == amo_write, (
@@ -252,6 +274,8 @@ async def complete_prepared_amo(
         )
 
     dut_if.drive_amo_mem_write_done(True)
+    if model is not None:
+        model.amo_write_done()
     await dut_if.step()
     dut_if.drive_amo_mem_write_done(False)
 
@@ -267,87 +291,127 @@ async def complete_prepared_amo(
         f"{description}: expected CDB old value 0x{expected_old_value:x}, "
         f"got 0x{result.value:016x}"
     )
+    assert result == FuComplete(True, rob_tag, expected_old_value)
+    if model is not None:
+        assert result == model.get_fu_complete()
+        model.free_cdb_entry()
     await accept_fu_complete(dut_if)
+
+
+def word_image(address: int, word: int) -> int:
+    """Place a word in its addressed lane and poison the other lane."""
+    word &= MASK32
+    other = MASK32 ^ word
+    return (word << 32 | other) if address & 4 else (other << 32 | word)
+
+
+def check_read(
+    dut_if: LQInterface,
+    model: LQModel,
+    request: dict[str, int | bool],
+    head: int = 0,
+    *,
+    parked: bool = False,
+    drained: bool = True,
+) -> int:
+    """Match a launch against the allocation stream before admitting a reply."""
+    entry = model.candidate(head, drained)
+    assert entry is not None, ("unexpected read", request)
+    assert request["en"] and (request["addr"], request["size"]) == (
+        entry.address,
+        entry.size,
+    ), (entry, request)
+    dut = dut_if.dut
+    assert int(dut.o_coherent_read_tag.value) == entry.rob_tag, (entry, request)
+    assert int(dut.o_coherent_read_kind.value) == (
+        2 if entry.is_amo else int(entry.is_lr)
+    )
+    assert int(dut.o_mem_read_no_merge.value) == (entry.is_lr or entry.is_amo)
+    prediction = model.issue_to_memory(
+        True,
+        SQForwardResult(),
+        rob_head_tag=head,
+        sq_committed_empty=drained,
+        parked=parked,
+    )
+    assert prediction is not None, ("ineligible read", entry, model.reads)
+    key = next(k for k, owner in model.reads.items() if owner.entry is entry)
+    if key != FAST:
+        assert request["id"] == key, (entry, request, key)
+    return key
+
+
+def drive_reply(
+    dut_if: LQInterface,
+    model: LQModel,
+    key: int,
+    beat: int,
+    *,
+    partial_flush: tuple[int, int] | None = None,
+) -> None:
+    """Return a full beat on the predicted tracker and consume its debt."""
+    dut_if.drive_mem_response(beat, cached=key != FAST, slot=max(0, key))
+    model.mem_response(beat, key=key, partial_flush=partial_flush)
+
+
+async def checked_completion(dut_if: LQInterface, model: LQModel) -> FuComplete:
+    """Compare the entire completion and release that generation exactly once."""
+    expected = model.get_fu_complete()
+    assert expected.valid
+    for _ in range(5):
+        await Timer(1, unit="ns")
+        assert not dut_if.read_mem_request()["en"], (
+            "extra read while waiting for result"
+        )
+        result = dut_if.read_fu_complete()
+        if result.valid:
+            assert result == expected, (expected, result)
+            await accept_fu_complete(dut_if)
+            model.free_cdb_entry()
+            assert not dut_if.read_fu_complete().valid, (
+                "duplicate completion",
+                expected,
+            )
+            return result
+        await dut_if.step()
+    raise AssertionError(f"missing completion {expected}")
 
 
 async def complete_load_no_forward(
     dut_if: LQInterface,
     model: LQModel,
-    mem_data: int,
+    memory: dict[int, int],
     rob_head_tag: int = 0,
 ) -> FuComplete:
-    """Disambiguate with no SQ match, issue to memory, respond, and read CDB."""
+    """Check the planned miss and return the addressed aligned memory beat."""
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
     dut_if.drive_rob_head_tag(rob_head_tag)
-
-    mem_req = await wait_for_mem_request(dut_if)
-    assert mem_req["en"], "Expected memory read to be issued"
-
-    # Step to register the issue
+    request = await wait_for_mem_request(dut_if, quiet_cdb=True)
+    key = check_read(dut_if, model, request, rob_head_tag)
+    address = model.reads[key].entry.address
+    beat = memory[address & ~7]
     await dut_if.step()
-
-    dut_if.drive_mem_response(mem_data)
-    model.mem_response(mem_data)
+    assert not dut_if.read_fu_complete().valid, "completion on miss launch"
+    await step_past_probe_verdict(dut_if, address)
+    assert not dut_if.read_fu_complete().valid, "completion before reply"
+    drive_reply(dut_if, model, key, beat)
     await dut_if.step()
     dut_if.clear_mem_response()
-
-    # Clear SQ signals to avoid issuing next candidate prematurely
     dut_if.drive_sq_all_older_known(False)
     dut_if.clear_sq_forward()
+    return await checked_completion(dut_if, model)
 
-    result = await wait_for_fu_complete(dut_if)
-    if result.valid:
-        await accept_fu_complete(dut_if)
+
+async def complete_warm_load(dut_if: LQInterface, model: LQModel) -> FuComplete:
+    """Predict a hit from a previous fill before looking at either DUT output."""
+    assert model.cache_hit_complete(
+        True, SQForwardResult(), rob_head_tag=model.rob_head_tag
+    )
+    result = await checked_completion(dut_if, model)
+    dut_if.drive_sq_all_older_known(False)
+    dut_if.clear_sq_forward()
     return result
-
-
-async def complete_load_fast_path_or_memory(
-    dut_if: LQInterface,
-    model: LQModel,
-    mem_data: int,
-    expected_addr: int,
-) -> tuple[FuComplete, bool]:
-    """Complete a disambiguated load from an L0 hit or, on a miss, from memory.
-
-    Returns the result and whether it came from the L0.
-    """
-    await Timer(1, unit="ns")
-    result = dut_if.read_fu_complete()
-    mem_req = dut_if.read_mem_request()
-
-    for _ in range(6):
-        if mem_req["en"]:
-            assert mem_req["addr"] == expected_addr
-            await dut_if.step()
-            dut_if.drive_mem_response(mem_data)
-            model.mem_response(mem_data)
-            await dut_if.step()
-            dut_if.clear_mem_response()
-            dut_if.drive_sq_all_older_known(False)
-            dut_if.clear_sq_forward()
-            result = await wait_for_fu_complete(dut_if)
-            if result.valid:
-                await accept_fu_complete(dut_if)
-            return result, False
-
-        if result.valid:
-            model.cache_hit_complete()
-            _ = model.get_fu_complete()
-            model.free_cdb_entry()
-            model.advance_head()
-            dut_if.drive_sq_all_older_known(False)
-            dut_if.clear_sq_forward()
-            await accept_fu_complete(dut_if)
-            return result, True
-
-        await dut_if.step()
-        result = dut_if.read_fu_complete()
-        mem_req = dut_if.read_mem_request()
-
-    dut_if.drive_sq_all_older_known(False)
-    dut_if.clear_sq_forward()
-    return result, False
 
 
 # ============================================================================
@@ -416,7 +480,9 @@ async def test_single_cycle_reset_during_traffic(dut: Any) -> None:
 
     fresh = LQModel()
     await alloc_and_addr(dut_if, fresh, 4, 0x4000)
-    result = await complete_load_no_forward(dut_if, fresh, 0x1234_5678, rob_head_tag=4)
+    result = await complete_load_no_forward(
+        dut_if, fresh, {0x4000: 0x8765_4321_1234_5678}, rob_head_tag=4
+    )
     assert result.valid and result.tag == 4
     assert result.value == 0x1234_5678
 
@@ -457,7 +523,9 @@ async def test_alloc_slot2_only(dut: Any) -> None:
     await dut_if.step()
     dut_if.clear_addr_update()
 
-    result = await complete_load_no_forward(dut_if, model, mem_data=0x1234_5678)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x1060: word_image(0x1060, 0x1234_5678)}
+    )
 
     assert result.valid, "Slot-2-only load should complete"
     assert result.tag == 6, f"Expected tag=6, got {result.tag}"
@@ -493,13 +561,14 @@ async def test_alloc_slot1_slot2_pair_completes_in_order(dut: Any) -> None:
     await dut_if.step()
     dut_if.clear_addr_update()
 
-    first = await complete_load_no_forward(dut_if, model, mem_data=0xAAAA_0001)
+    memory = {0x1100: 0xDEAD_1100_AAAA_0001, 0x1108: 0xFACE_1108_BBBB_0002}
+    first = await complete_load_no_forward(dut_if, model, memory)
     assert first.valid and first.tag == 10, (
         f"Expected first completion tag=10, got {first}"
     )
     assert first.value == 0xAAAA_0001
 
-    second = await complete_load_no_forward(dut_if, model, mem_data=0xBBBB_0002)
+    second = await complete_load_no_forward(dut_if, model, memory)
     assert second.valid and second.tag == 11, (
         f"Expected second completion tag=11, got {second}"
     )
@@ -723,19 +792,27 @@ async def test_addr_update(dut: Any) -> None:
 
 
 # ============================================================================
-# Simple LW flow
+# LWU and LW from different lanes
 # ============================================================================
 @cocotb.test()
 async def test_simple_lw(dut: Any) -> None:
-    """Full LW flow: alloc -> addr -> disambig -> mem issue -> mem resp -> CDB."""
+    """Check a negative word with LWU in the low lane and LW in the high lane."""
     dut_if, model = await setup(dut)
 
     await alloc_and_addr(dut_if, model, rob_tag=7, address=0x2000)
-    result = await complete_load_no_forward(dut_if, model, mem_data=0xDEAD_BEEF)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x2000: word_image(0x2000, 0xDEAD_BEEF)}
+    )
 
     assert result.valid, "CDB should be valid"
     assert result.tag == 7, f"Expected tag=7, got {result.tag}"
     assert result.value == 0xDEAD_BEEF, f"Expected 0xDEADBEEF, got 0x{result.value:x}"
+
+    await alloc_and_addr(dut_if, model, rob_tag=8, address=0x200C, sign_ext=True)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x2008: word_image(0x200C, 0xDEAD_BEEF)}
+    )
+    assert result.tag == 8 and result.value == 0xFFFF_FFFF_DEAD_BEEF
 
 
 # ============================================================================
@@ -750,7 +827,9 @@ async def test_lb_signed(dut: Any) -> None:
     await alloc_and_addr(
         dut_if, model, rob_tag=1, address=0x1001, size=MEM_SIZE_BYTE, sign_ext=True
     )
-    result = await complete_load_no_forward(dut_if, model, mem_data=0x0000_8000)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x1000: word_image(0x1000, 0x0000_8000)}
+    )
 
     assert result.valid
     # Byte at offset 1 is 0x80, sign-extended to architectural XLEN.
@@ -770,7 +849,9 @@ async def test_lbu_unsigned(dut: Any) -> None:
     await alloc_and_addr(
         dut_if, model, rob_tag=2, address=0x1001, size=MEM_SIZE_BYTE, sign_ext=False
     )
-    result = await complete_load_no_forward(dut_if, model, mem_data=0x0000_8000)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x1000: word_image(0x1000, 0x0000_8000)}
+    )
 
     assert result.valid
     # Byte at offset 1 is 0x80, zero-extended to 0x00000080
@@ -790,7 +871,9 @@ async def test_lh_signed(dut: Any) -> None:
     await alloc_and_addr(
         dut_if, model, rob_tag=3, address=0x1002, size=MEM_SIZE_HALF, sign_ext=True
     )
-    result = await complete_load_no_forward(dut_if, model, mem_data=0x8001_0000)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x1000: word_image(0x1000, 0x8001_0000)}
+    )
 
     assert result.valid
     expected = sign_extend_to_xlen(0x8001, 16)
@@ -809,7 +892,9 @@ async def test_lhu_unsigned(dut: Any) -> None:
     await alloc_and_addr(
         dut_if, model, rob_tag=4, address=0x1002, size=MEM_SIZE_HALF, sign_ext=False
     )
-    result = await complete_load_no_forward(dut_if, model, mem_data=0x8001_0000)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x1000: word_image(0x1000, 0x8001_0000)}
+    )
 
     assert result.valid
     expected = 0x8001
@@ -833,7 +918,14 @@ async def test_sq_forward(dut: Any) -> None:
 
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=True, can_forward=True, data=0xCAFE_BABE)
-    model.apply_forward(SQForwardResult(match=True, can_forward=True, data=0xCAFE_BABE))
+    assert (
+        model.apply_forward(
+            SQForwardResult(match=True, can_forward=True, data=0xCAFE_BABE),
+            all_older_known=True,
+            rob_head_tag=0,
+        )
+        == SQ_FORWARD_FAST_PATH
+    )
     sq_check = await wait_for_sq_check(dut_if)
     assert sq_check["valid"], "Expected forwarded load to reach SQ check stage"
 
@@ -858,6 +950,7 @@ async def test_sq_forward(dut: Any) -> None:
         mem_req = await wait_for_mem_request(dut_if)
         assert mem_req["en"], "Expected memory read once SQ conflict is released"
         assert mem_req["addr"] == 0x3000
+        check_read(dut_if, model, mem_req)
         await dut_if.step()
         dut_if.drive_mem_response(0xCAFE_BABE)
         model.mem_response(0xCAFE_BABE)
@@ -869,9 +962,54 @@ async def test_sq_forward(dut: Any) -> None:
         dut_if.clear_sq_forward()
         dut_if.drive_sq_all_older_known(False)
 
+    assert result == model.get_fu_complete()
     assert result.valid, "Load should complete via SQ fast path or memory fallback"
     assert result.tag == 10
     assert result.value == 0xCAFE_BABE, f"Expected 0xCAFEBABE, got 0x{result.value:x}"
+
+
+@cocotb.test()
+async def test_forwarded_subloads_of_wider_store(dut: Any) -> None:
+    """An SQ match supplies one full beat for signed, unsigned and boxed subloads."""
+    dut_if, model = await setup(dut)
+    beat = 0x1122_8044_D566_7788
+    for tag, (size, offset, signed, fp, value) in enumerate(
+        (
+            (MEM_SIZE_BYTE, 5, True, False, 0xFFFF_FFFF_FFFF_FF80),
+            (MEM_SIZE_BYTE, 5, False, False, 0x80),
+            (MEM_SIZE_HALF, 4, True, False, 0xFFFF_FFFF_FFFF_8044),
+            (MEM_SIZE_HALF, 4, False, False, 0x8044),
+            (MEM_SIZE_HALF, 6, False, True, 0xFFFF_FFFF_FFFF_1122),
+            (MEM_SIZE_WORD, 0, True, False, 0xFFFF_FFFF_D566_7788),
+            (MEM_SIZE_WORD, 4, False, True, 0xFFFF_FFFF_1122_8044),
+            (MEM_SIZE_DOUBLE, 0, False, False, beat),
+        )
+    ):
+        addr = 0x3100 + 8 * tag + offset
+        await alloc_and_addr(
+            dut_if, model, tag, addr, is_fp=fp, size=size, sign_ext=signed
+        )
+        dut_if.drive_sq_forward(match=True, can_forward=True, data=beat)
+        dut_if.drive_sq_all_older_known(True)
+        verdict = SQForwardResult(match=True, can_forward=True, data=beat)
+        assert (
+            model.apply_forward(verdict, all_older_known=True, rob_head_tag=0)
+            == SQ_FORWARD_FAST_PATH
+        )
+        check = await wait_for_sq_check(dut_if)
+        assert check["valid"] and check["addr"] == addr and check["rob_tag"] == tag
+        if SQ_FORWARD_FAST_PATH:
+            result = await checked_completion(dut_if, model)
+        else:
+            for _ in range(3):
+                assert not dut_if.read_fu_complete().valid
+                assert not dut_if.read_mem_request()["en"]
+                await dut_if.step()
+            dut_if.clear_sq_forward()
+            result = await complete_load_no_forward(dut_if, model, {addr & ~7: beat})
+        assert result.value == value
+        dut_if.clear_sq_forward()
+        dut_if.drive_sq_all_older_known(False)
 
 
 # ============================================================================
@@ -994,13 +1132,7 @@ async def test_mmio_handoff_obeys_router_pending_feedback(dut: Any) -> None:
     assert mem_req["addr"] == mmio_addr
     assert not bool(dut.i_sq_committed_empty.value)
 
-    model_req = model.issue_to_memory(
-        True,
-        SQForwardResult(),
-        rob_head_tag=5,
-        sq_committed_empty=False,
-    )
-    assert model_req is not None and model_req["addr"] == mmio_addr
+    check_read(dut_if, model, mem_req, head=5, parked=True, drained=False)
 
     # Model the parked request with pending and bus-busy. The younger load
     # must wait despite having no SQ conflict.
@@ -1021,6 +1153,7 @@ async def test_mmio_handoff_obeys_router_pending_feedback(dut: Any) -> None:
     dut_if.drive_mem_request_pending(False)
     dut_if.drive_mem_bus_busy(False)
     dut_if.drive_mem_response(0xA55A_1234)
+    model.accept_parked(FAST)
     model.mem_response(0xA55A_1234)
     await Timer(1, unit="ns")
     # The staged younger load may launch in the response cycle itself. Sample
@@ -1029,6 +1162,7 @@ async def test_mmio_handoff_obeys_router_pending_feedback(dut: Any) -> None:
     younger_seen = release_request["en"]
     if younger_seen:
         assert release_request["addr"] == younger_addr
+        check_read(dut_if, model, release_request, head=5)
     await dut_if.step()
     dut_if.clear_mem_response()
     dut_if.drive_sq_committed_empty(False)
@@ -1040,11 +1174,13 @@ async def test_mmio_handoff_obeys_router_pending_feedback(dut: Any) -> None:
         mem_req = dut_if.read_mem_request()
         if mem_req["en"]:
             assert mem_req["addr"] == younger_addr
+            check_read(dut_if, model, mem_req, head=5, drained=False)
             younger_seen = True
         if result.valid and younger_seen:
             break
         await dut_if.step()
         result = dut_if.read_fu_complete()
+    assert result == model.get_fu_complete()
     assert result.valid and result.tag == 5
     assert result.value == 0xA55A_1234
 
@@ -1052,6 +1188,12 @@ async def test_mmio_handoff_obeys_router_pending_feedback(dut: Any) -> None:
     # low-BRAM loads never wait for committed stores to drain; for device
     # reads the router applies that wait.
     assert younger_seen
+    await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
+    drive_reply(dut_if, model, FAST, word_image(younger_addr, 0xB66B_2345))
+    await dut_if.step()
+    dut_if.clear_mem_response()
+    await checked_completion(dut_if, model)
 
 
 @cocotb.test()
@@ -1070,6 +1212,7 @@ async def test_mmio_full_flush_cancels_router_pending_without_response_debt(
 
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"] and mem_req["addr"] == mmio_addr
+    check_read(dut_if, model, mem_req, head=5, parked=True)
     await dut_if.step()
     mem_outstanding_after_handoff = dut_if.mem_outstanding
     assert mem_outstanding_after_handoff
@@ -1087,6 +1230,7 @@ async def test_mmio_full_flush_cancels_router_pending_without_response_debt(
     dut_if.drive_mem_bus_busy(False)
     assert dut_if.empty
     assert not dut_if.mem_outstanding
+    assert not model.mem_outstanding
 
     await alloc_and_addr(dut_if, model, rob_tag=1, address=replacement_addr)
     dut_if.drive_rob_head_tag(1)
@@ -1118,7 +1262,7 @@ async def test_cached_full_flush_after_accept_drains_stale_response(
 
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"] and mem_req["addr"] == cached_addr
-    stale_slot = mem_req["id"]
+    stale_slot = check_read(dut_if, model, mem_req, head=5)
     await dut_if.step()
     # With the write port free, the router accepts a cached request in the
     # cycle it arrives, so the pending bit stays low; the response may take
@@ -1143,18 +1287,21 @@ async def test_cached_full_flush_after_accept_drains_stale_response(
     mem_req = await wait_for_mem_request(dut_if, max_cycles=8)
     assert mem_req["en"], "replacement blocked by another slot's stale response"
     assert mem_req["addr"] == replacement_addr
+    check_read(dut_if, model, mem_req, head=1)
     await dut_if.step()
     # The fast-tier replacement answers next cycle and completes normally.
     dut_if.drive_mem_response(0x0123_4567)
-    model.mem_response(0x0123_4567)
+    model.mem_response(0x0123_4567, key=FAST)
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 1 and result.value == 0x0123_4567
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
     # Now the stale cached response lands: drained, not completed, no L0 fill.
-    dut_if.drive_mem_response(0xDEAD_BEEF, cached=True, slot=stale_slot)
+    drive_reply(dut_if, model, stale_slot, 0xDEAD_BEEF)
     await Timer(1, unit="ns")
     assert not dut_if.read_fu_complete().valid
     assert not bool(dut.o_l0_fill.value), "stale cached response must not refill L0"
@@ -1179,6 +1326,7 @@ async def test_mmio_response_coincident_with_full_flush_drains_immediately(
 
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"] and mem_req["addr"] == mmio_addr
+    check_read(dut_if, model, mem_req, head=5, parked=True)
     await dut_if.step()
     mem_outstanding_after_handoff = dut_if.mem_outstanding
     assert mem_outstanding_after_handoff
@@ -1191,8 +1339,9 @@ async def test_mmio_response_coincident_with_full_flush_drains_immediately(
     dut_if.drive_mem_request_pending(False)
     dut_if.drive_mem_bus_busy(False)
     dut_if.drive_flush_all()
+    model.accept_parked(FAST)
     model.flush_all()
-    dut_if.drive_mem_response(0x1234_5678)
+    drive_reply(dut_if, model, FAST, 0x1234_5678)
     await Timer(1, unit="ns")
     assert not dut_if.read_fu_complete().valid
     assert not bool(dut.o_l0_fill.value)
@@ -1201,6 +1350,7 @@ async def test_mmio_response_coincident_with_full_flush_drains_immediately(
     dut_if.clear_flush_all()
     assert dut_if.empty
     assert not dut_if.mem_outstanding
+    assert not model.mem_outstanding
 
     await alloc_and_addr(dut_if, model, rob_tag=1, address=replacement_addr)
     dut_if.drive_rob_head_tag(1)
@@ -1347,12 +1497,12 @@ async def test_fld_single_beat(dut: Any) -> None:
     assert mem_req["addr"] == 0x6000, (
         f"FLD addr should be 0x6000, got 0x{mem_req['addr']:x}"
     )
-
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     # One response carries the whole aligned dword
     fld_beat = 0xCCCC_DDDD_AAAA_BBBB
-    dut_if.drive_mem_response(fld_beat, dword=True)
+    dut_if.drive_mem_response(fld_beat)
     model.mem_response(fld_beat)
     await dut_if.step()
     dut_if.clear_mem_response()
@@ -1364,6 +1514,8 @@ async def test_fld_single_beat(dut: Any) -> None:
     assert result.value == fld_beat, (
         f"Expected 0x{fld_beat:016x}, got 0x{result.value:016x}"
     )
+    assert result == model.get_fu_complete()
+    model.free_cdb_entry()
     await accept_fu_complete(dut_if)
 
 
@@ -1395,10 +1547,15 @@ async def test_dword_response_bypass(dut: Any) -> None:
             dut_if.drive_sq_forward(match=False, can_forward=False)
             request = await wait_for_mem_request(dut_if)
             assert request["en"] and request["addr"] == address
+            assert request["size"] == MEM_SIZE_DOUBLE
+            if cached:
+                assert request["id"] == 0
+            assert int(dut.o_coherent_read_tag.value) == 3
+            assert int(dut.o_coherent_read_kind.value) == (kind == "lr.d")
             await dut_if.step()
             if kind != "lr.d":
                 await step_past_probe_verdict(dut_if, address)
-            dut_if.drive_mem_response(value, dword=True)
+            dut_if.drive_mem_response(value, cached=cached)
             await dut_if.step()
             dut_if.clear_mem_response()
 
@@ -1437,31 +1594,31 @@ async def test_dword_response_backpressure_and_reordering(dut: Any) -> None:
         dut_if.drive_sq_forward(match=False, can_forward=False)
         request = await wait_for_mem_request(dut_if)
         assert request["en"]
-        requests.append(request)
+        requests.append(check_read(dut_if, model, request))
         await dut_if.step()
-        await step_past_probe_verdict(dut_if, request["addr"])
-    assert requests[0]["id"] != requests[1]["id"]
+        await step_past_probe_verdict(dut_if, 0x8000_7000 + tag * 8)
+    assert requests[0] != requests[1]
 
-    dut_if.drive_mem_response(
-        values[2], dword=True, cached=True, slot=int(requests[1]["id"])
-    )
+    drive_reply(dut_if, model, requests[1], values[2])
     await dut_if.step()
     dut_if.clear_mem_response()
     result = dut_if.read_fu_complete()
+    assert result == model.get_fu_complete()
     assert result.valid and result.tag == 2 and result.value == values[2]
 
-    dut_if.drive_mem_response(
-        values[1], dword=True, cached=True, slot=int(requests[0]["id"])
-    )
+    drive_reply(dut_if, model, requests[0], values[1])
     await dut_if.step()
     dut_if.clear_mem_response()
     for _ in range(3):
         assert dut_if.read_fu_complete() == result, "response overwrote held CDB result"
         await dut_if.step()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 1 and result.value == values[1]
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
     for _ in range(5):
         await dut_if.step()
         assert not dut_if.read_fu_complete().valid, "response completed twice"
@@ -1475,29 +1632,34 @@ async def test_dword_response_flush_boundary(dut: Any) -> None:
     for cached in (False, True):
         for flush in ("full", "younger", "older"):
             await dut_if.reset_dut()
-            model = LQModel()
+            model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
             address = (0x8000_0000 if cached else 0) + 0x7400
             await alloc_and_addr(dut_if, model, 4, address, size=MEM_SIZE_DOUBLE)
             dut_if.drive_sq_all_older_known(True)
             dut_if.drive_sq_forward(match=False, can_forward=False)
             request = await wait_for_mem_request(dut_if)
             assert request["en"]
+            key = check_read(dut_if, model, request)
             await dut_if.step()
             await step_past_probe_verdict(dut_if, address)
             if flush == "full":
                 dut_if.drive_flush_all()
+                model.flush_all()
             else:
                 dut_if.drive_partial_flush(
                     2 if flush == "younger" else 6, early_recovery=True
                 )
             value = 0x9876_5432_10FE_DCBA
-            dut_if.drive_mem_response(value, dword=True)
+            partial = None if flush == "full" else (2 if flush == "younger" else 6, 0)
+            drive_reply(dut_if, model, key, value, partial_flush=partial)
             await dut_if.step()
             dut_if.clear_mem_response()
             dut_if.clear_flush_all()
             dut_if.clear_partial_flush()
             result = await wait_for_fu_complete(dut_if)
+            assert result.valid == model.get_fu_complete().valid
             if flush == "older":
+                assert result == model.get_fu_complete()
                 assert result.valid and result.tag == 4 and result.value == value
                 await accept_fu_complete(dut_if)
             else:
@@ -1529,7 +1691,7 @@ async def test_lr_d_response_dma_invalidation(dut: Any) -> None:
     dut.i_coh_inval_valid.value = 1
     dut.i_coh_inval_addr.value = address
     value = 0xABCD_EF01_2345_6789
-    dut_if.drive_mem_response(value, dword=True)
+    dut_if.drive_mem_response(value, cached=True)
     await dut_if.step()
     dut_if.clear_mem_response()
     dut.i_coh_inval_valid.value = 0
@@ -1554,7 +1716,9 @@ async def test_flw_nan_boxing(dut: Any) -> None:
     await alloc_and_addr(
         dut_if, model, rob_tag=15, address=0x7000, is_fp=True, size=MEM_SIZE_WORD
     )
-    result = await complete_load_no_forward(dut_if, model, mem_data=0x3F80_0000)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x7000: word_image(0x7000, 0x3F80_0000)}
+    )
 
     assert result.valid
     expected = 0xFFFF_FFFF_3F80_0000
@@ -1751,6 +1915,7 @@ async def test_cdb_backpressure(dut: Any) -> None:
     dut_if.drive_sq_forward(match=False, can_forward=False)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "Expected memory read before response"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     dut_if.drive_mem_response(0x1234_5678)
@@ -1759,12 +1924,14 @@ async def test_cdb_backpressure(dut: Any) -> None:
     dut_if.clear_mem_response()
 
     result = await wait_for_fu_complete(dut_if)
+    assert result == model.get_fu_complete()
     assert result.valid, "Staged completion should appear once ready"
     assert result.value == 0x1234_5678
 
     # Without acceptance, the staged result must remain visible.
     await dut_if.step()
     held = dut_if.read_fu_complete()
+    assert held == model.get_fu_complete()
     assert held.valid, "Completion should stay asserted until accepted"
     assert held.value == 0x1234_5678
 
@@ -1785,7 +1952,9 @@ async def test_back_to_back_loads(dut: Any) -> None:
     await alloc_and_addr(dut_if, model, rob_tag=20, address=0xA000)
     await alloc_and_addr(dut_if, model, rob_tag=21, address=0xA004)
 
-    result = await complete_load_no_forward(dut_if, model, mem_data=0x1111_1111)
+    result = await complete_load_no_forward(
+        dut_if, model, {0xA000: word_image(0xA000, 0x1111_1111)}
+    )
     assert result.valid and result.tag == 20
 
     # Clear SQ signals before stepping to avoid second load issuing prematurely
@@ -1801,6 +1970,8 @@ async def test_back_to_back_loads(dut: Any) -> None:
     sq_check = dut_if.read_sq_check()
     assert sq_check["valid"], "Second load should be ready"
     assert sq_check["rob_tag"] == 21
+    result = await complete_warm_load(dut_if, model)
+    assert result.tag == 21 and result.value == 0xEEEE_EEEE
 
 
 # ============================================================================
@@ -1825,14 +1996,15 @@ async def test_empty_sq_skips_disambiguation_query(dut: Any) -> None:
         "Load should issue once the staged empty-SQ candidate reaches phase 2"
     )
     assert mem_req["addr"] == 0xA100
-
+    key = check_read(dut_if, model, mem_req)
     await dut_if.step()
-    dut_if.drive_mem_response(0x1234_5678)
+    drive_reply(dut_if, model, key, word_image(0xA100, 0x1234_5678))
     await dut_if.step()
     dut_if.clear_mem_response()
     dut_if.drive_sq_empty(False)
 
     result = await wait_for_fu_complete(dut_if)
+    assert result == model.get_fu_complete()
     assert result.valid, "Load should complete after the memory response"
     assert result.tag == 22
     assert result.value == 0x1234_5678
@@ -1843,77 +2015,276 @@ async def test_empty_sq_skips_disambiguation_query(dut: Any) -> None:
 # ============================================================================
 # Constrained random
 # ============================================================================
+async def random_loads(dut_if: LQInterface, model: LQModel, base: int) -> None:
+    """Exercise one memory tier with independently delayed reads and CDB grants."""
+    rng = random.Random(cocotb.RANDOM_SEED + base)
+    cycles = 1800
+    # Each generation gets a cold dword. Shuffling the aligned offsets in
+    # rounds keeps narrow loads and the upper lane reachable for every seed.
+    lanes = [(size, offset) for size in range(4) for offset in range(0, 8, 1 << size)]
+    choices: list[tuple[int, int]] = []
+    memory: dict[int, int] = {}
+    pending_address: tuple[int, int] | None = None
+    # Keep generation numbers in dispatch order even when cached replies
+    # reorder. ROB head skips retired generations and never laps live ones.
+    live: dict[int, int] = {}
+    killed: set[int] = set()
+    completed: dict[int, FuComplete] = {}
+    due: dict[int, int] = {}
+    launched: dict[int, int] = {}
+    offsets: set[tuple[int, int]] = set()
+    latencies: set[int] = set()
+    held: set[int] = set()
+    stall = 0
+    flushed_live_read = False
+    reordered = False
+    dut_if.drive_sq_empty(True)
+    dut_if.drive_sq_all_older_known(True)
+    dut_if.drive_sq_forward(match=False, can_forward=False)
+
+    for cycle in range(cycles + 160):
+        draining = cycle >= cycles
+        generation = model.next_generation
+        oldest = next(iter(live), generation)
+        head = oldest % 32
+        dut_if.drive_rob_head_tag(head)
+        model.rob_head_tag = head
+        # Decide all inputs from the independent ledger before sampling outputs.
+        flush = not draining and rng.random() < 0.035
+        accept = (
+            model.cdb_stage.valid and not flush and (draining or rng.random() < 0.55)
+        )
+        busy = FAST in due or (not draining and rng.random() < 0.22)
+        dut_if.drive_mem_bus_busy(busy)
+        dut_if.drive_result_accepted(accept)
+        if flush:
+            dut_if.drive_flush_all()
+        if pending_address is not None and not flush:
+            dut_if.drive_addr_update(*pending_address)
+        dispatch = (
+            not draining
+            and not flush
+            and not model.full
+            and generation - oldest < 24
+            and rng.random() < 0.6
+        )
+        if dispatch:
+            if not choices:
+                choices = lanes.copy()
+                rng.shuffle(choices)
+            size, offset = choices.pop()
+            fp = size != MEM_SIZE_BYTE and rng.random() < 0.2
+            signed = not fp and size != MEM_SIZE_DOUBLE and rng.choice((True, False))
+            tag = generation % 32
+            dut_if.drive_alloc(tag, is_fp=fp, size=size, sign_ext=signed)
+            address = base + 8 * generation + offset
+            low = rng.getrandbits(32)
+            high = low ^ rng.randint(1, MASK32)
+            memory[address & ~7] = (high << 32) | low
+
+        ready = [key for key, deadline in due.items() if deadline <= cycle]
+        response = rng.choice(ready) if ready else None
+        if response is not None:
+            read = model.reads[response]
+            beat = memory[read.entry.address & ~7]
+            dut_if.drive_mem_response(
+                beat, cached=response != FAST, slot=max(0, response)
+            )
+            latencies.add(cycle - launched[read.entry.generation])
+            reordered |= (
+                any(
+                    o.entry.generation < read.entry.generation and not o.drop
+                    for o in model.reads.values()
+                )
+                and not read.drop
+            )
+
+        await Timer(1, unit="ns")
+        context = (base, cycle, head, live)
+        assert (dut_if.count, dut_if.empty, dut_if.full, dut_if.full_for_2) == (
+            model.count,
+            model.empty,
+            model.full,
+            model.count >= LQ_DEPTH - 1,
+        ), context
+        assert dut_if.mem_outstanding == any(
+            key != FAST or not owner.drop for key, owner in model.reads.items()
+        ), context
+        actual = dut_if.read_fu_complete()
+        expected = model.cdb_stage
+        assert actual.valid == expected.valid, (context, expected, actual)
+        if expected.valid:
+            assert actual == expected, (context, expected, actual)
+        req = dut_if.read_mem_request()
+        if req["en"]:
+            assert not busy and not flush, (context, req)
+            key = check_read(dut_if, model, req, head)
+            entry = model.reads[key].entry
+            assert entry.generation in live and entry.generation not in launched
+            launched[entry.generation] = cycle
+            offsets.add((entry.size, entry.address & 7))
+            due[key] = cycle + rng.randint(3 if base >= CACHED_BASE else 1, 11)
+        if response is not None:
+            expected_fill = not flush and not model.reads[response].drop
+            assert bool(dut_if.dut.o_l0_fill.value) == expected_fill, (
+                context,
+                response,
+                expected_fill,
+            )
+
+        if flush:
+            flushed_live_read |= any(not owner.drop for owner in model.reads.values())
+            killed.update(live)
+            live.clear()
+            pending_address = None
+            model.flush_all()
+            stall = 0
+        else:
+            if accept:
+                owner_id = model.cdb_generation
+                assert owner_id is not None and owner_id not in completed
+                assert live.pop(owner_id) == actual.tag
+                completed[owner_id] = actual
+                model.free_cdb_entry()
+                held.add(stall)
+                stall = 0
+            elif expected.valid:
+                stall += 1
+            # Buffered results arbitrate before a same-edge response bypass.
+            model.get_fu_complete()
+            if pending_address is not None:
+                model.addr_update(*pending_address)
+                pending_address = None
+            if dispatch:
+                assert model.alloc(tag, fp, size, signed)
+                live[generation] = tag
+                pending_address = tag, address
+        if response is not None:
+            del due[response]
+            model.mem_response(beat, key=response)
+            model.get_fu_complete()
+
+        await dut_if.step()
+        dut_if.clear_mem_response()
+        dut_if.clear_result_accepted()
+        dut_if.clear_alloc()
+        dut_if.clear_addr_update()
+        dut_if.clear_flush_all()
+
+    assert not live and not due and not model.reads and not model.cdb_stage.valid
+    assert (
+        dut_if.empty
+        and not dut_if.mem_outstanding
+        and not dut_if.read_fu_complete().valid
+    )
+    assert completed.keys().isdisjoint(killed)
+    assert completed.keys() | killed == set(range(model.next_generation))
+    assert completed and completed.keys() <= launched.keys()
+    assert offsets == set(lanes) and flushed_live_read
+    assert len(latencies) >= 5 and min(latencies) <= 3 and max(latencies) >= 9, (
+        latencies
+    )
+    assert {0, 1} <= held and max(held) >= 3, held
+    assert base < CACHED_BASE or reordered
+    cocotb.log.info(
+        "base=%x completed=%d killed=%d delays=%s stalls=%s",
+        base,
+        len(completed),
+        len(killed),
+        sorted(latencies),
+        sorted(held),
+    )
+
+
 @cocotb.test()
 async def test_constrained_random(dut: Any) -> None:
-    """Random allocations, memory traffic, and full flushes; check count/full/empty."""
-    dut_if, _model = await setup(dut)
-    dut_if.drive_sq_empty(True)
+    """Check cold fast and cached loads through stalls, flushes and final drain."""
+    dut_if, model = await setup(dut)
+    await random_loads(dut_if, model, 0x1000)
+    await dut_if.reset_dut()
+    model.reset()
+    await random_loads(dut_if, model, CACHED_BASE + 0x1000)
 
-    rng = random.Random(cocotb.RANDOM_SEED)
-    num_cycles = 200
-    next_tag = 0
 
-    for cycle in range(num_cycles):
-        action = rng.random()
-
-        # Drain staged results first. Response and cache bypasses free entries
-        # as they stage results; check interface invariants without modeling
-        # each bypass cycle.
-        dut_cdb = dut_if.read_fu_complete()
-        if dut_cdb.valid:
-            dut_if.drive_result_accepted(True)
+@cocotb.test()
+async def test_flush_reuses_slot_and_tag_before_response(dut: Any) -> None:
+    """The killed generation still owns its reply through immediate slot reuse."""
+    dut_if, model = await setup(dut)
+    for full in (False, True):
+        for base in (0x1800, CACHED_BASE + 0x1800):
+            await dut_if.reset_dut()
+            model.reset()
+            dut_if.drive_sq_empty(True)
+            dut_if.drive_sq_all_older_known(True)
+            if not full:
+                # Seven surviving, unresolved loads leave exactly one hole.
+                for tag in range(LQ_DEPTH - 1):
+                    dut_if.drive_alloc(tag)
+                    assert model.alloc(tag, False, MEM_SIZE_WORD, False)
+                    await dut_if.step()
+                    dut_if.clear_alloc()
+            await alloc_and_addr(dut_if, model, 8, base)
+            key = check_read(dut_if, model, await wait_for_mem_request(dut_if))
+            old = model.reads[key].entry
+            slot = model.entries.index(old)
             await dut_if.step()
-            dut_if.clear_result_accepted()
-
-        # Priority 2: Provide memory response if outstanding
-        elif bool(dut.mem_outstanding.value):
-            data = rng.randint(0, MASK32)
-            dut_if.drive_mem_response(data)
+            await step_past_probe_verdict(dut_if, base)
+            if full:
+                dut_if.drive_flush_all()
+                model.flush_all()
+            else:
+                dut_if.drive_partial_flush(7)
+                model.partial_flush(7, 0)
+            await dut_if.step()
+            dut_if.clear_flush_all()
+            dut_if.clear_partial_flush()
+            assert model.reads[key].drop
+            assert dut_if.count == model.count
+            replacement = base + 12
+            await alloc_and_addr(dut_if, model, 8, replacement)
+            assert (
+                model.entries[slot].valid
+                and model.entries[slot].generation != old.generation
+            )
+            assert dut_if.count == model.count
+            if key == FAST:
+                # The untagged bus cannot carry another read until the drop.
+                assert not dut_if.read_mem_request()["en"]
+            else:
+                new_key = check_read(dut_if, model, await wait_for_mem_request(dut_if))
+                assert new_key != key
+                await dut_if.step()
+                await step_past_probe_verdict(dut_if, replacement)
+            drive_reply(dut_if, model, key, 0x5555_0000_FFFF_AAAA)
+            await Timer(1, unit="ns")
+            assert not dut_if.read_fu_complete().valid and not bool(dut.o_l0_fill.value)
             await dut_if.step()
             dut_if.clear_mem_response()
-
-        # Priority 3: Random action
-        elif action < 0.05:
+            assert not dut_if.read_fu_complete().valid and dut_if.count == model.count
+            fresh = 0xA1B2_C3D4_0123_4567
+            if key == FAST:
+                result = await complete_load_no_forward(
+                    dut_if, model, {replacement & ~7: fresh}
+                )
+            else:
+                drive_reply(dut_if, model, new_key, fresh)
+                await dut_if.step()
+                dut_if.clear_mem_response()
+                result = await checked_completion(dut_if, model)
+            assert result.tag == 8 and result.value == 0xA1B2_C3D4
+            assert not model.reads and not dut_if.mem_outstanding
+            for _ in range(3):
+                assert (
+                    dut_if.count == model.count and not dut_if.read_fu_complete().valid
+                )
+                assert not dut_if.read_mem_request()["en"]
+                await dut_if.step()
+            # Squash any unresolved placeholders.
+            model.flush_all()
             dut_if.drive_flush_all()
             await dut_if.step()
             dut_if.clear_flush_all()
-
-        elif action < 0.35 and not dut_if.full:
-            tag = next_tag % 32
-            next_tag += 1
-            size = rng.choice([MEM_SIZE_BYTE, MEM_SIZE_HALF, MEM_SIZE_WORD])
-            sign_ext = rng.random() < 0.5
-            dut_if.drive_alloc(rob_tag=tag, size=size, sign_ext=sign_ext)
-            await dut_if.step()
-            dut_if.clear_alloc()
-
-            addr = rng.randint(0, 0xFFFF) & ~0x3
-            dut_if.drive_addr_update(tag, addr)
-            await dut_if.step()
-            dut_if.clear_addr_update()
-
-        else:
-            # Try to issue a memory read
-            dut_if.drive_sq_all_older_known(True)
-            dut_if.drive_sq_forward(match=False, can_forward=False)
-            await Timer(1, unit="ns")
-
-            await dut_if.step()
-            dut_if.drive_sq_all_older_known(False)
-            dut_if.clear_sq_forward()
-
-        # Check DUT-visible queue invariants.
-        assert 0 <= dut_if.count <= LQ_DEPTH, (
-            f"cycle {cycle}: invalid count {dut_if.count}"
-        )
-        assert dut_if.full == (dut_if.count == LQ_DEPTH), (
-            f"cycle {cycle}: full/count mismatch"
-        )
-        assert dut_if.empty == (dut_if.count == 0), (
-            f"cycle {cycle}: empty/count mismatch"
-        )
-
-    cocotb.log.info(f"=== Constrained random test passed ({num_cycles} cycles) ===")
+            assert dut_if.empty
 
 
 # ============================================================================
@@ -1932,7 +2303,7 @@ async def test_stale_response_after_partial_flush(dut: Any) -> None:
     dut_if.drive_sq_forward(match=False, can_forward=False)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "Should issue to memory"
-    model.issue_to_memory(True, SQForwardResult())
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
     dut_if.drive_sq_all_older_known(False)
     dut_if.clear_sq_forward()
@@ -1949,7 +2320,7 @@ async def test_stale_response_after_partial_flush(dut: Any) -> None:
 
     # The late memory response is drained, not completed
     dut_if.drive_mem_response(0xDEAD_BEEF)
-    model.mem_response_drain(0xDEAD_BEEF)
+    model.mem_response(0xDEAD_BEEF)
     await Timer(1, unit="ns")
     assert not bool(dut.o_l0_fill.value), "Late stale response refilled L0"
     assert not dut_if.read_fu_complete().valid, (
@@ -1996,17 +2367,16 @@ async def test_partial_flush_coincident_response_fills_l0_only(dut: Any) -> None
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "Expected the soon-to-be-flushed load to issue"
     assert mem_req["addr"] == addr
-    model_req = model.issue_to_memory(True, SQForwardResult())
-    assert model_req is not None and model_req["addr"] == addr
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     # Tag 5 is younger than the tag-2 flush boundary. Present its response in
     # the same cycle as the flush: the cache fill pulse must fire, while the
     # LQ response-accept path remains suppressed.
     dut_if.drive_partial_flush(flush_tag=2, early_recovery=True)
-    dut_if.drive_mem_response(returned_word)
-    model.partial_flush(2, 0)
-    model.mem_response_drain(returned_word)
+    drive_reply(
+        dut_if, model, FAST, word_image(addr, returned_word), partial_flush=(2, 0)
+    )
     await Timer(1, unit="ns")
     assert bool(dut.o_l0_fill.value), (
         "Safe ordinary response did not fill L0 on the coincident partial flush"
@@ -2032,10 +2402,7 @@ async def test_partial_flush_coincident_response_fills_l0_only(dut: Any) -> None
     await alloc_and_addr(dut_if, model, rob_tag=6, address=addr)
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
-    result, used_fast_path = await complete_load_fast_path_or_memory(
-        dut_if, model, mem_data=returned_word, expected_addr=addr
-    )
-    assert used_fast_path, "Coincident partial-flush response did not warm L0"
+    result = await complete_warm_load(dut_if, model)
     assert result.valid and result.tag == 6
     assert result.value == returned_word
 
@@ -2141,12 +2508,14 @@ async def test_tail_retraction_non_contiguous_hole(dut: Any) -> None:
 # ============================================================================
 @cocotb.test()
 async def test_cache_hit_bypasses_memory(dut: Any) -> None:
-    """A repeated load uses the L0 fast path or falls back to memory."""
+    """A repeated load must use the line installed by the previous read."""
     dut_if, model = await setup(dut)
 
     # First load: fill the cache via memory
     await alloc_and_addr(dut_if, model, rob_tag=1, address=0x2000)
-    result = await complete_load_no_forward(dut_if, model, mem_data=0xAAAA_BBBB)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x2000: word_image(0x2000, 0xAAAA_BBBB)}
+    )
     assert result.valid and result.tag == 1
     assert result.value == 0xAAAA_BBBB
 
@@ -2158,16 +2527,11 @@ async def test_cache_hit_bypasses_memory(dut: Any) -> None:
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
 
-    result, used_fast_path = await complete_load_fast_path_or_memory(
-        dut_if, model, mem_data=0xAAAA_BBBB, expected_addr=0x2000
-    )
-    assert result.valid, "Second load should complete from cache or memory fallback"
+    result = await complete_warm_load(dut_if, model)
+    assert result.valid, "Second load should complete from cache"
     assert result.tag == 2
     assert result.value == 0xAAAA_BBBB, f"Expected 0xAAAABBBB, got 0x{result.value:x}"
-    if used_fast_path:
-        assert not dut_if.read_mem_request()["en"], (
-            "Fast-path cache hit should skip memory"
-        )
+    assert not dut_if.read_mem_request()["en"], "Fast-path cache hit should skip memory"
 
 
 @cocotb.test()
@@ -2186,7 +2550,9 @@ async def test_cache_hit_blocked_while_mem_bus_busy(dut: Any) -> None:
     # Fill L0 with the old value.
     dut_if.drive_sq_empty(True)
     await alloc_and_addr(dut_if, model, rob_tag=1, address=addr)
-    result = await complete_load_no_forward(dut_if, model, mem_data=stale_word)
+    result = await complete_load_no_forward(
+        dut_if, model, {addr: word_image(addr, stale_word)}
+    )
     assert result.valid and result.value == stale_word
     await dut_if.step()
 
@@ -2239,7 +2605,9 @@ async def test_cache_hit_blocked_until_delayed_store_invalidation(dut: Any) -> N
     # Fill L0 with the old value.
     dut_if.drive_sq_empty(True)
     await alloc_and_addr(dut_if, model, rob_tag=1, address=addr)
-    result = await complete_load_no_forward(dut_if, model, mem_data=stale_word)
+    result = await complete_load_no_forward(
+        dut_if, model, {addr: word_image(addr, stale_word)}
+    )
     assert result.valid and result.value == stale_word
     await dut_if.step()
 
@@ -2259,6 +2627,7 @@ async def test_cache_hit_blocked_until_delayed_store_invalidation(dut: Any) -> N
     # Store launch: busy and same-cycle L0 invalidation both suppress hits.
     dut_if.drive_mem_bus_busy(True)
     dut_if.drive_cache_invalidate(addr)
+    model.invalidate(addr)
     await Timer(1, unit="ns")
     assert not bool(dut.o_l0_hit.value), (
         "L0 fast path fired while SQ write owned the bus"
@@ -2284,15 +2653,15 @@ async def test_cache_hit_blocked_until_delayed_store_invalidation(dut: Any) -> N
         "Load completed from stale L0 in the write-flight gap"
     )
     mem_req = dut_if.read_mem_request()
-    await dut_if.step()
-
     if not mem_req["en"]:
+        await dut_if.step()
         mem_req = await wait_for_mem_request(dut_if, max_cycles=3)
     assert mem_req["en"], "Load should issue to memory after the launch invalidation"
     assert mem_req["addr"] == addr
+    key = check_read(dut_if, model, mem_req)
+    await dut_if.step()
 
-    dut_if.drive_mem_response(fresh_word)
-    model.mem_response(fresh_word)
+    drive_reply(dut_if, model, key, word_image(addr, fresh_word))
     await dut_if.step()
     dut_if.clear_mem_response()
 
@@ -2305,7 +2674,9 @@ async def test_cache_hit_blocked_until_delayed_store_invalidation(dut: Any) -> N
 
     dut_if.drive_sq_all_older_known(False)
     dut_if.clear_sq_forward()
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
 
 @cocotb.test()
@@ -2333,17 +2704,18 @@ async def test_cached_response_after_invalidate_does_not_refill_l0(dut: Any) -> 
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "Expected first cached load to issue"
     assert mem_req["addr"] == addr
+    key = check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     # A store write invalidates the load's dword while its read is in flight.
     dut_if.drive_cache_invalidate(addr)
+    model.invalidate(addr)
     await dut_if.step()
     dut_if.clear_cache_invalidate()
 
     # The load still completes with the value its read returned.
     await dut_if.step()
-    dut_if.drive_mem_response(stale_word)
-    model.mem_response(stale_word)
+    drive_reply(dut_if, model, key, word_image(addr, stale_word))
     await dut_if.step()
     dut_if.clear_mem_response()
 
@@ -2351,7 +2723,9 @@ async def test_cached_response_after_invalidate_does_not_refill_l0(dut: Any) -> 
     assert result.valid, "Delayed cached load should still complete"
     assert result.tag == 1
     assert result.value == stale_word
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
     # A later load to the same word must miss L0 and fetch the post-store value.
     await alloc_and_addr(dut_if, model, rob_tag=2, address=addr)
@@ -2365,10 +2739,10 @@ async def test_cached_response_after_invalidate_does_not_refill_l0(dut: Any) -> 
     mem_req = await wait_for_mem_request(dut_if, max_cycles=4)
     assert mem_req["en"], "Later load should miss L0 and issue to memory"
     assert mem_req["addr"] == addr
+    key = check_read(dut_if, model, mem_req)
     await dut_if.step()
 
-    dut_if.drive_mem_response(fresh_word)
-    model.mem_response(fresh_word)
+    drive_reply(dut_if, model, key, word_image(addr, fresh_word))
     await dut_if.step()
     dut_if.clear_mem_response()
 
@@ -2379,7 +2753,9 @@ async def test_cached_response_after_invalidate_does_not_refill_l0(dut: Any) -> 
 
     dut_if.drive_sq_all_older_known(False)
     dut_if.clear_sq_forward()
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
 
 @cocotb.test()
@@ -2401,13 +2777,14 @@ async def test_cached_response_during_flush_all_does_not_refill_l0(dut: Any) -> 
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "Expected cached load to issue"
     assert mem_req["addr"] == addr
+    key = check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     # The response arrives in the same cycle as trap/MRET-style full flush.
     # It must not complete the killed load and must not refill the persistent L0.
     dut_if.drive_flush_all()
     model.flush_all()
-    dut_if.drive_mem_response(stale_word)
+    drive_reply(dut_if, model, key, word_image(addr, stale_word))
     await Timer(1, unit="ns")
     assert not bool(dut.o_l0_fill.value), "Full-flush response filled L0"
     await dut_if.step()
@@ -2427,10 +2804,10 @@ async def test_cached_response_during_flush_all_does_not_refill_l0(dut: Any) -> 
     mem_req = await wait_for_mem_request(dut_if, max_cycles=4)
     assert mem_req["en"], "Later load should miss L0 and issue to memory"
     assert mem_req["addr"] == addr
+    key = check_read(dut_if, model, mem_req)
     await dut_if.step()
 
-    dut_if.drive_mem_response(fresh_word)
-    model.mem_response(fresh_word)
+    drive_reply(dut_if, model, key, word_image(addr, fresh_word))
     await dut_if.step()
     dut_if.clear_mem_response()
 
@@ -2441,7 +2818,9 @@ async def test_cached_response_during_flush_all_does_not_refill_l0(dut: Any) -> 
 
     dut_if.drive_sq_all_older_known(False)
     dut_if.clear_sq_forward()
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
 
 # ============================================================================
@@ -2454,7 +2833,9 @@ async def test_cache_miss_fills_cache(dut: Any) -> None:
 
     # First load at 0x3000 misses the cold cache and goes to memory
     await alloc_and_addr(dut_if, model, rob_tag=3, address=0x3000)
-    result = await complete_load_no_forward(dut_if, model, mem_data=0x1234_5678)
+    result = await complete_load_no_forward(
+        dut_if, model, {0x3000: word_image(0x3000, 0x1234_5678)}
+    )
     assert result.valid and result.value == 0x1234_5678
     await dut_if.step()
 
@@ -2464,13 +2845,10 @@ async def test_cache_miss_fills_cache(dut: Any) -> None:
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
 
-    result, used_fast_path = await complete_load_fast_path_or_memory(
-        dut_if, model, mem_data=0x1234_5678, expected_addr=0x3000
-    )
+    result = await complete_warm_load(dut_if, model)
     assert result.valid, "Second load should complete after warm-cache lookup"
     assert result.tag == 4
     assert result.value == 0x1234_5678
-    assert used_fast_path, "Second load should hit the line the first load filled"
 
 
 # ============================================================================
@@ -2485,7 +2863,9 @@ async def test_cache_hit_lbu_uses_fast_path(dut: Any) -> None:
     raw_word = 0x80FE_AA55
 
     await alloc_and_addr(dut_if, model, rob_tag=5, address=base_addr)
-    result = await complete_load_no_forward(dut_if, model, mem_data=raw_word)
+    result = await complete_load_no_forward(
+        dut_if, model, {base_addr: word_image(base_addr, raw_word)}
+    )
     assert result.valid and result.value == raw_word
     await dut_if.step()
 
@@ -2500,16 +2880,10 @@ async def test_cache_hit_lbu_uses_fast_path(dut: Any) -> None:
 
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
-    result, used_fast_path = await complete_load_fast_path_or_memory(
-        dut_if,
-        model,
-        mem_data=raw_word,
-        expected_addr=base_addr + 1,
-    )
+    result = await complete_warm_load(dut_if, model)
     assert result.valid, "Warm-cache LBU should complete"
     assert result.tag == 6
     assert result.value == 0xAA
-    assert used_fast_path, "Warm-cache LBU should bypass memory"
 
 
 # ============================================================================
@@ -2524,7 +2898,9 @@ async def test_cache_hit_halfword_uses_fast_path(dut: Any) -> None:
     raw_word = 0x8001_7F22
 
     await alloc_and_addr(dut_if, model, rob_tag=7, address=base_addr)
-    result = await complete_load_no_forward(dut_if, model, mem_data=raw_word)
+    result = await complete_load_no_forward(
+        dut_if, model, {base_addr: word_image(base_addr, raw_word)}
+    )
     assert result.valid and result.value == raw_word
     await dut_if.step()
 
@@ -2539,16 +2915,10 @@ async def test_cache_hit_halfword_uses_fast_path(dut: Any) -> None:
 
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
-    result, used_fast_path = await complete_load_fast_path_or_memory(
-        dut_if,
-        model,
-        mem_data=raw_word,
-        expected_addr=base_addr + 2,
-    )
+    result = await complete_warm_load(dut_if, model)
     assert result.valid, "Warm-cache LH should complete"
     assert result.tag == 0
     assert result.value == sign_extend_to_xlen(0x8001, 16)
-    assert used_fast_path, "Warm-cache LH should bypass memory"
     await dut_if.step()
 
     await alloc_and_addr(
@@ -2562,16 +2932,10 @@ async def test_cache_hit_halfword_uses_fast_path(dut: Any) -> None:
 
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
-    result, used_fast_path = await complete_load_fast_path_or_memory(
-        dut_if,
-        model,
-        mem_data=raw_word,
-        expected_addr=base_addr + 2,
-    )
+    result = await complete_warm_load(dut_if, model)
     assert result.valid, "Warm-cache LHU should complete"
     assert result.tag == 1
     assert result.value == 0x8001
-    assert used_fast_path, "Warm-cache LHU should bypass memory"
 
 
 # ============================================================================
@@ -2620,9 +2984,10 @@ async def test_fld_cache_fill_both_words(dut: Any) -> None:
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "FLD should issue"
     assert mem_req["addr"] == base_addr
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
-    dut_if.drive_mem_response(fld_beat, dword=True)
+    dut_if.drive_mem_response(fld_beat)
     model.mem_response(fld_beat)
     await dut_if.step()
     dut_if.clear_mem_response()
@@ -2632,6 +2997,8 @@ async def test_fld_cache_fill_both_words(dut: Any) -> None:
     result = await wait_for_fu_complete(dut_if)
     assert result.valid, "FLD CDB should be valid"
     assert result.tag == 1
+    assert result == model.get_fu_complete()
+    model.free_cdb_entry()
     await accept_fu_complete(dut_if)
 
     # -- LW at base_addr: should hit L0 cache with low_word --
@@ -2639,11 +3006,8 @@ async def test_fld_cache_fill_both_words(dut: Any) -> None:
 
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
-    result, used_fast_path = await complete_load_fast_path_or_memory(
-        dut_if, model, mem_data=low_word, expected_addr=base_addr
-    )
+    result = await complete_warm_load(dut_if, model)
     assert result.valid, "LW at base_addr should complete"
-    assert used_fast_path, "LW at base_addr should hit the line the FLD filled"
     assert result.tag == 2
     assert result.value == low_word, (
         f"LW at base_addr: expected 0x{low_word:08x}, got 0x{result.value:08x} "
@@ -2655,11 +3019,8 @@ async def test_fld_cache_fill_both_words(dut: Any) -> None:
 
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
-    result, used_fast_path = await complete_load_fast_path_or_memory(
-        dut_if, model, mem_data=high_word, expected_addr=base_addr + 4
-    )
+    result = await complete_warm_load(dut_if, model)
     assert result.valid, "LW at base_addr+4 should complete"
-    assert used_fast_path, "LW at base_addr+4 should hit the line the FLD filled"
     assert result.tag == 3
     assert result.value == high_word, (
         f"LW at base_addr+4: expected 0x{high_word:08x}, got 0x{result.value:08x}"
@@ -2717,7 +3078,7 @@ async def test_lr_waits_for_rob_head(dut: Any) -> None:
     dut_if, model = await setup(dut)
 
     dut_if.drive_alloc(rob_tag=5, size=MEM_SIZE_WORD, is_lr=True)
-    model.alloc(5, False, MEM_SIZE_WORD, False, is_lr=True)
+    model.alloc(5, False, MEM_SIZE_WORD, True, is_lr=True)
     await dut_if.step()
     dut_if.clear_alloc()
 
@@ -2754,7 +3115,7 @@ async def test_lr_waits_for_sq_committed_empty(dut: Any) -> None:
     dut_if, model = await setup(dut)
 
     dut_if.drive_alloc(rob_tag=5, size=MEM_SIZE_WORD, is_lr=True)
-    model.alloc(5, False, MEM_SIZE_WORD, False, is_lr=True)
+    model.alloc(5, False, MEM_SIZE_WORD, True, is_lr=True)
     await dut_if.step()
     dut_if.clear_alloc()
 
@@ -2794,7 +3155,7 @@ async def test_lr_sets_reservation(dut: Any) -> None:
     )
 
     dut_if.drive_alloc(rob_tag=0, size=MEM_SIZE_WORD, is_lr=True)
-    model.alloc(0, False, MEM_SIZE_WORD, False, is_lr=True)
+    model.alloc(0, False, MEM_SIZE_WORD, True, is_lr=True)
     await dut_if.step()
     dut_if.clear_alloc()
 
@@ -2810,6 +3171,7 @@ async def test_lr_sets_reservation(dut: Any) -> None:
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "LR should issue"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     dut_if.drive_mem_response(0xDEADBEEF)
@@ -2820,6 +3182,76 @@ async def test_lr_sets_reservation(dut: Any) -> None:
     await Timer(1, unit="ns")
     assert dut_if.read_reservation_valid(), "Reservation should be valid after LR"
     assert dut_if.read_reservation_addr() == 0x2000, "Reservation addr should match"
+    result = await checked_completion(dut_if, model)
+    assert result.value == 0xFFFF_FFFF_DEAD_BEEF
+
+
+@cocotb.test()
+async def test_lr_coherence_cut_around_response(dut: Any) -> None:
+    """A matching sector cut can suppress LR.W or LR.D without losing its data."""
+    dut_if, model = await setup(dut)
+    beat = 0x8F01_2345_DEAD_BEEF
+    sector = CACHED_BASE + 0x3800
+    for size, offset, value in (
+        (MEM_SIZE_WORD, 0, 0xFFFF_FFFF_DEAD_BEEF),
+        (MEM_SIZE_WORD, 4, 0xFFFF_FFFF_8F01_2345),
+        (MEM_SIZE_DOUBLE, 0, beat),
+    ):
+        address = sector + offset
+        for cut in (sector + 24, sector + 32):
+            for cut_cycle in (-1, 0, 1):
+                await dut_if.reset_dut()
+                model.reset()
+                dut_if.drive_rob_head_tag(31)
+                dut_if.drive_sq_empty(True)
+                dut_if.drive_sq_all_older_known(True)
+                dut_if.drive_sq_committed_empty(True)
+                dut_if.drive_alloc(31, size=size, is_lr=True)
+                assert model.alloc(31, False, size, size == MEM_SIZE_WORD, is_lr=True)
+                await dut_if.step()
+                dut_if.clear_alloc()
+                dut_if.drive_addr_update(31, address)
+                model.addr_update(31, address)
+                await dut_if.step()
+                dut_if.clear_addr_update()
+                key = check_read(
+                    dut_if, model, await wait_for_mem_request(dut_if), head=31
+                )
+                await dut_if.step()
+                for cycle in range(-2, 4):
+                    dut.i_coh_inval_valid.value = cycle == cut_cycle
+                    dut.i_coh_inval_addr.value = cut
+                    if cycle == cut_cycle:
+                        model.coherence_cut(cut)
+                    if cycle == 0:
+                        drive_reply(dut_if, model, key, beat)
+                    await dut_if.step()
+                    dut_if.clear_mem_response()
+                    assert not dut_if.read_mem_request()["en"]
+                    if cycle >= 0:
+                        assert dut_if.read_fu_complete() == model.get_fu_complete()
+                    else:
+                        assert not dut_if.read_fu_complete().valid
+                    expected = cycle >= 0 and (cut == sector + 32 or cycle < cut_cycle)
+                    assert (
+                        dut_if.read_reservation_valid()
+                        == model.reservation_valid
+                        == expected
+                    ), (size, offset, cut, cut_cycle, cycle)
+                    if expected:
+                        assert (
+                            dut_if.read_reservation_addr()
+                            == model.reservation_addr
+                            == address
+                        )
+                        assert (
+                            int(dut.o_reservation_size.value)
+                            == model.reservation_size
+                            == size
+                        )
+                result = await checked_completion(dut_if, model)
+                assert result.value == value
+                assert not dut_if.read_fu_complete().valid and not model.reads
 
 
 # ============================================================================
@@ -2846,9 +3278,14 @@ async def test_lr_reservation_clear_at_response_boundary(dut: Any) -> None:
                 dut_if.drive_sq_all_older_known(True)
                 dut_if.drive_sq_forward(match=False, can_forward=False)
                 request = await wait_for_mem_request(dut_if)
-                assert request["en"]
+                assert request["en"] and request["addr"] == address
+                assert request["size"] == MEM_SIZE_WORD
+                if cached:
+                    assert request["id"] == 0
+                assert int(dut.o_coherent_read_tag.value) == 0
+                assert int(dut.o_coherent_read_kind.value) == 1
                 await dut_if.step()
-                dut_if.drive_mem_response(0x1234)
+                dut_if.drive_mem_response(0x1234, cached=cached)
                 for cycle in range(6):
                     clearing = cycle == clear_delay
                     dut_if.drive_sc_clear_reservation(clearing and clear_kind == "sc")
@@ -2872,7 +3309,7 @@ async def test_lr_reservation_cleared_by_flush(dut: Any) -> None:
 
     # Set up LR and get reservation
     dut_if.drive_alloc(rob_tag=0, size=MEM_SIZE_WORD, is_lr=True)
-    model.alloc(0, False, MEM_SIZE_WORD, False, is_lr=True)
+    model.alloc(0, False, MEM_SIZE_WORD, True, is_lr=True)
     await dut_if.step()
     dut_if.clear_alloc()
 
@@ -2887,6 +3324,7 @@ async def test_lr_reservation_cleared_by_flush(dut: Any) -> None:
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "LR should issue before reservation is set"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     dut_if.drive_mem_response(0x1234)
@@ -2911,7 +3349,7 @@ async def test_lr_reservation_cleared_by_flush(dut: Any) -> None:
 async def set_reservation(dut_if: LQInterface, model: LQModel, address: int) -> None:
     """Run an LR.W with ROB tag 0 at the head and accept its result."""
     dut_if.drive_alloc(rob_tag=0, size=MEM_SIZE_WORD, is_lr=True)
-    model.alloc(0, False, MEM_SIZE_WORD, False, is_lr=True)
+    model.alloc(0, False, MEM_SIZE_WORD, True, is_lr=True)
     await dut_if.step()
     dut_if.clear_alloc()
 
@@ -2926,11 +3364,10 @@ async def set_reservation(dut_if: LQInterface, model: LQModel, address: int) -> 
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "LR should issue"
-    assert model.issue_to_memory(True, SQForwardResult()) is not None
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
-    dut_if.drive_mem_response(0x1234)
-    model.mem_response(0x1234)
+    drive_reply(dut_if, model, FAST, word_image(address, 0x1234))
     await dut_if.step()
     dut_if.clear_mem_response()
 
@@ -2986,8 +3423,6 @@ async def test_amo_write_cancels_reservation_on_its_line(dut: Any) -> None:
             rob_tag, False, MEM_SIZE_WORD, False, is_amo=True, amo_op=AMOADD_W
         )
         model.addr_update(rob_tag, address, amo_rs2=1)
-        request = model.issue_to_memory(True, SQForwardResult(), rob_head_tag=rob_tag)
-        assert request is not None and request["addr"] == address
         dut_if.drive_alloc(
             rob_tag=rob_tag, size=MEM_SIZE_WORD, is_amo=True, amo_op=AMOADD_W
         )
@@ -3000,16 +3435,11 @@ async def test_amo_write_cancels_reservation_on_its_line(dut: Any) -> None:
             dut_if,
             rob_tag=rob_tag,
             address=address,
+            model=model,
             old_value=0x40,
             expected_write=0x41,
             description=f"AMOADD.W at 0x{address:x}",
         )
-        model.mem_response(wbeat(0x40))
-        model.amo_compute_complete()
-        model.amo_write_done()
-        result = model.get_fu_complete()
-        assert result.valid and result.tag == rob_tag and result.value == 0x40
-        model.free_cdb_entry()
         assert dut_if.read_reservation_valid() == model.reservation_valid == kept, (
             f"AMO at 0x{address:x}: reservation valid should be {kept}"
         )
@@ -3025,7 +3455,7 @@ async def test_lr_reservation_cleared_by_sc(dut: Any) -> None:
 
     # Set up LR and get reservation
     dut_if.drive_alloc(rob_tag=0, size=MEM_SIZE_WORD, is_lr=True)
-    model.alloc(0, False, MEM_SIZE_WORD, False, is_lr=True)
+    model.alloc(0, False, MEM_SIZE_WORD, True, is_lr=True)
     await dut_if.step()
     dut_if.clear_alloc()
 
@@ -3040,6 +3470,7 @@ async def test_lr_reservation_cleared_by_sc(dut: Any) -> None:
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "LR should issue before reservation is set"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     dut_if.drive_mem_response(0x5678)
@@ -3068,7 +3499,7 @@ async def test_lr_reservation_cleared_by_snoop(dut: Any) -> None:
 
     # Set up LR and get reservation
     dut_if.drive_alloc(rob_tag=0, size=MEM_SIZE_WORD, is_lr=True)
-    model.alloc(0, False, MEM_SIZE_WORD, False, is_lr=True)
+    model.alloc(0, False, MEM_SIZE_WORD, True, is_lr=True)
     await dut_if.step()
     dut_if.clear_alloc()
 
@@ -3083,6 +3514,7 @@ async def test_lr_reservation_cleared_by_snoop(dut: Any) -> None:
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "LR should issue before reservation is set"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     dut_if.drive_mem_response(0x9ABC)
@@ -3315,7 +3747,7 @@ async def test_amo_write_fence_evicts_staged_load_for_head_amo(dut: Any) -> None
 @cocotb.test()
 async def test_younger_load_waits_for_every_older_amo_dependency(dut: Any) -> None:
     """Completing one of two older AMOs must not release a younger load."""
-    dut_if, _ = await setup(dut)
+    dut_if, model = await setup(dut)
 
     from .lq_interface import AMOSWAP_W
 
@@ -3323,6 +3755,9 @@ async def test_younger_load_waits_for_every_older_amo_dependency(dut: Any) -> No
     # an address so it cannot issue after AMO 0 completes. The younger load is
     # otherwise fully ready, making any lost dependency visible as a read.
     for rob_tag in (0, 1):
+        assert model.alloc(
+            rob_tag, False, MEM_SIZE_WORD, True, is_amo=True, amo_op=AMOSWAP_W
+        )
         dut_if.drive_alloc(
             rob_tag=rob_tag,
             size=MEM_SIZE_WORD,
@@ -3332,13 +3767,16 @@ async def test_younger_load_waits_for_every_older_amo_dependency(dut: Any) -> No
         await dut_if.step()
         dut_if.clear_alloc()
 
+    assert model.alloc(2, False, MEM_SIZE_WORD, False)
     dut_if.drive_alloc(rob_tag=2, size=MEM_SIZE_WORD)
     await dut_if.step()
     dut_if.clear_alloc()
 
+    model.addr_update(0, 0xC000, amo_rs2=0x1234)
     dut_if.drive_addr_update(rob_tag=0, address=0xC000, amo_rs2=0x1234)
     await dut_if.step()
     dut_if.clear_addr_update()
+    model.addr_update(2, 0xC008)
     dut_if.drive_addr_update(rob_tag=2, address=0xC008)
     await dut_if.step()
     dut_if.clear_addr_update()
@@ -3350,11 +3788,14 @@ async def test_younger_load_waits_for_every_older_amo_dependency(dut: Any) -> No
         old_value=0xAAAA_5555,
         expected_write=0x1234,
         description="first of two older AMOs",
+        model=model,
+        stall_cycles=4,
     )
 
     dut_if.drive_rob_head_tag(1)
     for _ in range(6):
         await Timer(1, unit="ns")
+        assert model.candidate(1) is None
         assert not dut_if.mem_outstanding, (
             "Younger load launched after only one of two older AMOs completed"
         )
@@ -3702,6 +4143,7 @@ async def test_amo_swap(dut: Any) -> None:
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "AMO should issue memory read"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     # Memory response: old value
@@ -3735,6 +4177,8 @@ async def test_amo_swap(dut: Any) -> None:
     assert result.value == expected_old_value, (
         f"Expected 0x{expected_old_value:x}, got 0x{result.value:x}"
     )
+    assert result == model.get_fu_complete()
+    model.free_cdb_entry()
     await accept_fu_complete(dut_if)
 
 
@@ -3767,6 +4211,7 @@ async def test_amo_add(dut: Any) -> None:
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "AMOADD should issue memory read"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     dut_if.drive_mem_response(old_val)
@@ -3797,6 +4242,8 @@ async def test_amo_add(dut: Any) -> None:
     result = await wait_for_fu_complete(dut_if)
     assert result.valid, "CDB should be valid"
     assert result.value == old_val, f"Expected {old_val}, got {result.value}"
+    assert result == model.get_fu_complete()
+    model.free_cdb_entry()
     await accept_fu_complete(dut_if)
 
 
@@ -3836,6 +4283,7 @@ async def test_slot2_only_amo_uses_compact_staged_kind(dut: Any) -> None:
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "Slot-2-only AMO should issue its memory read"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     dut_if.drive_mem_response(old_val)
@@ -3869,6 +4317,8 @@ async def test_slot2_only_amo_uses_compact_staged_kind(dut: Any) -> None:
     assert result.valid, "Slot-2-only AMO should complete on the CDB"
     assert result.tag == 0
     assert result.value == old_val
+    assert result == model.get_fu_complete()
+    model.free_cdb_entry()
     await accept_fu_complete(dut_if)
 
 
@@ -4453,6 +4903,7 @@ async def test_amo_write_invalidates_l0_cache(dut: Any) -> None:
     dut_if.drive_sq_committed_empty(True)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "LW should issue to memory"
+    check_read(dut_if, model, mem_req)
     await dut_if.step()
 
     # Memory response fills L0 cache
@@ -4464,6 +4915,8 @@ async def test_amo_write_invalidates_l0_cache(dut: Any) -> None:
     # Accept the staged LW completion
     result = await wait_for_fu_complete(dut_if)
     assert result.valid, "CDB should broadcast LW result"
+    assert result == model.get_fu_complete()
+    model.free_cdb_entry()
     await accept_fu_complete(dut_if)
 
     # --- Step 2: AMOSWAP at same address ---
@@ -4480,6 +4933,7 @@ async def test_amo_write_invalidates_l0_cache(dut: Any) -> None:
     dut_if.drive_rob_head_tag(1)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "AMO should issue memory read"
+    check_read(dut_if, model, mem_req, head=1)
     await dut_if.step()
 
     # Memory response for AMO read
@@ -4495,6 +4949,8 @@ async def test_amo_write_invalidates_l0_cache(dut: Any) -> None:
     await Timer(1, unit="ns")
     amo_write = dut_if.read_amo_mem_write()
     assert amo_write["en"], "AMO write should be active"
+    assert amo_write["addr"] == addr and amo_write["data"] == wbeat(amo_rs2)
+    assert not amo_write["is_dword"]
 
     # AMO write done invalidates the L0 line at addr
     dut_if.drive_amo_mem_write_done(True)
@@ -4505,6 +4961,8 @@ async def test_amo_write_invalidates_l0_cache(dut: Any) -> None:
     # Accept the staged AMO completion
     result = await wait_for_fu_complete(dut_if)
     assert result.valid, "CDB should broadcast AMO result"
+    assert result == model.get_fu_complete()
+    model.free_cdb_entry()
     await accept_fu_complete(dut_if)
 
     # --- Step 3: new LW at same address must miss the L0 cache ---
@@ -4524,6 +4982,13 @@ async def test_amo_write_invalidates_l0_cache(dut: Any) -> None:
     # taking the fast path
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], "LW after AMO should miss L0 cache and issue to memory"
+    key = check_read(dut_if, model, mem_req, head=2)
+    await dut_if.step()
+    drive_reply(dut_if, model, key, word_image(addr, amo_rs2))
+    await dut_if.step()
+    dut_if.clear_mem_response()
+    result = await checked_completion(dut_if, model)
+    assert result.tag == 2 and result.value == amo_rs2
 
 
 # ============================================================================
@@ -4589,17 +5054,40 @@ async def test_head_mmio_preempts_younger_fenced_hog(dut: Any) -> None:
 # Overlapped cached-tier loads (one slot each)
 # ============================================================================
 async def _launch_cached(
-    dut_if: LQInterface, model: LQModel, rob_tag: int, address: int
-) -> dict[str, int | bool]:
-    """Allocate, resolve and launch one cached-tier load; return its launch."""
+    dut_if: LQInterface,
+    model: LQModel,
+    rob_tag: int,
+    address: int,
+    *,
+    head: int = 1,
+    parked: bool = False,
+) -> int:
+    """Check one cached launch and return its predicted response slot."""
     await alloc_and_addr(dut_if, model, rob_tag=rob_tag, address=address)
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
     mem_req = await wait_for_mem_request(dut_if)
     assert mem_req["en"], f"cached load tag {rob_tag} did not launch"
     assert mem_req["addr"] == address
+    key = check_read(dut_if, model, mem_req, head=head, parked=parked)
+    assert key != FAST
     await dut_if.step()
-    return mem_req
+    return key
+
+
+async def drain_cached_loads(dut_if: LQInterface, model: LQModel) -> None:
+    """Finish outstanding reads one at a time, including killed generations."""
+    for key, owner in list(model.reads.items()):
+        beat = 0xC0DE_0000_4321_0000 + owner.entry.generation
+        drive_reply(dut_if, model, key, beat)
+        await dut_if.step()
+        dut_if.clear_mem_response()
+        if owner.drop:
+            assert not dut_if.read_fu_complete().valid
+        else:
+            await checked_completion(dut_if, model)
+    assert dut_if.empty and not dut_if.mem_outstanding and not model.reads
+    assert not dut_if.read_fu_complete().valid
 
 
 @cocotb.test()
@@ -4612,22 +5100,26 @@ async def test_two_cached_loads_overlap_and_complete_out_of_order(dut: Any) -> N
 
     first = await _launch_cached(dut_if, model, rob_tag=1, address=0x8000_1000)
     second = await _launch_cached(dut_if, model, rob_tag=2, address=0x8000_2000)
-    assert first["id"] != second["id"], "both loads took the same cached slot"
+    assert first != second, "both loads took the same cached slot"
 
     # The younger load's response lands first and completes it.
-    dut_if.drive_mem_response(0x2222_2222, cached=True, slot=int(second["id"]))
+    drive_reply(dut_if, model, second, word_image(0, 0x2222_2222))
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 2 and result.value == 0x2222_2222
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
-    dut_if.drive_mem_response(0x1111_1111, cached=True, slot=int(first["id"]))
+    drive_reply(dut_if, model, first, word_image(0, 0x1111_1111))
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 1 and result.value == 0x1111_1111
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
     await dut_if.step()
     assert dut_if.empty
 
@@ -4645,12 +5137,13 @@ async def test_partial_flush_kills_only_the_younger_cached_slot(dut: Any) -> Non
 
     # Flush everything younger than tag 3: tag 6 dies, tag 1 survives.
     dut_if.drive_partial_flush(flush_tag=3, early_recovery=True)
+    model.partial_flush(3, 1)
     await dut_if.step()
     dut_if.clear_partial_flush()
     await dut_if.step()
 
     # The dead slot's response is drained without a completion.
-    dut_if.drive_mem_response(0x6666_6666, cached=True, slot=int(younger["id"]))
+    drive_reply(dut_if, model, younger, word_image(0, 0x6666_6666))
     await Timer(1, unit="ns")
     assert not dut_if.read_fu_complete().valid
     await dut_if.step()
@@ -4658,12 +5151,14 @@ async def test_partial_flush_kills_only_the_younger_cached_slot(dut: Any) -> Non
     assert not (await wait_for_fu_complete(dut_if, max_cycles=2)).valid
 
     # The survivor completes normally.
-    dut_if.drive_mem_response(0x1234_5678, cached=True, slot=int(older["id"]))
+    drive_reply(dut_if, model, older, word_image(0, 0x1234_5678))
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 1 and result.value == 0x1234_5678
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
 
 @cocotb.test()
@@ -4687,12 +5182,14 @@ async def test_flush_cycle_cached_response_does_not_hide_fast_kill(dut: Any) -> 
     dut_if.drive_sq_forward(match=False, can_forward=False)
     fast_req = await wait_for_mem_request(dut_if)
     assert fast_req["en"] and fast_req["addr"] == 0x0000_1100
+    check_read(dut_if, model, fast_req, head=1)
     await dut_if.step()
 
     # Same cycle: flush everything younger than tag 3 (kills tag 6) while the
     # older cached slot answers.
     dut_if.drive_partial_flush(flush_tag=3, early_recovery=True)
-    dut_if.drive_mem_response(0x1111_1111, cached=True, slot=int(older["id"]))
+    model.partial_flush(3, 1)
+    drive_reply(dut_if, model, older, word_image(0, 0x1111_1111))
     await dut_if.step()
     dut_if.clear_partial_flush()
     dut_if.clear_mem_response()
@@ -4706,10 +5203,12 @@ async def test_flush_cycle_cached_response_does_not_hide_fast_kill(dut: Any) -> 
     )
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 1 and result.value == 0x1111_1111
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
     # The flushed fast load's response lands later and must be drained.
-    dut_if.drive_mem_response(0x6666_6666, cached=False)
+    drive_reply(dut_if, model, FAST, word_image(0, 0x6666_6666))
     await Timer(1, unit="ns")
     assert not dut_if.read_fu_complete().valid, (
         "stale fast-tier response completed a flushed load"
@@ -4731,13 +5230,16 @@ async def test_full_flush_frees_the_router_canceled_cached_slot(dut: Any) -> Non
     dut_if.drive_sq_empty(True)
     dut_if.drive_mem_request_pending(False)
 
-    parked = await _launch_cached(dut_if, model, rob_tag=1, address=0x8000_1500)
+    parked = await _launch_cached(
+        dut_if, model, rob_tag=1, address=0x8000_1500, parked=True
+    )
     # The router holds the request unaccepted (as when a write holds the port)
     # and reports it pending.
     dut_if.drive_mem_request_pending(True)
     await dut_if.step()
     dut_if.drive_flush_all()
     model.flush_all()
+    assert not model.reads
     await dut_if.step()
     dut_if.clear_flush_all()
     dut_if.drive_mem_request_pending(False)
@@ -4750,9 +5252,10 @@ async def test_full_flush_frees_the_router_canceled_cached_slot(dut: Any) -> Non
         launch = await _launch_cached(
             dut_if, model, rob_tag=k + 1, address=0x8000_6000 + k * 0x100
         )
-        ids.add(int(launch["id"]))
+        ids.add(launch)
     assert ids == {0, 1, 2, 3}, f"cached slots after the flush: {sorted(ids)}"
-    assert int(parked["id"]) in ids
+    assert parked in ids
+    await drain_cached_loads(dut_if, model)
 
 
 @cocotb.test()
@@ -4799,27 +5302,32 @@ async def test_store_invalidation_guards_only_the_hit_slot(dut: Any) -> None:
 
     # A store write hits the first load's dword while both loads are in flight.
     dut_if.drive_cache_invalidate(0x8000_1300)
+    model.invalidate(0x8000_1300)
     await dut_if.step()
     dut_if.clear_cache_invalidate()
 
     # The clean slot's response fills L0; the hit slot's response must not.
-    dut_if.drive_mem_response(0xC1EA_0000, cached=True, slot=int(clean["id"]))
+    drive_reply(dut_if, model, clean, word_image(0, 0xC1EA_0000))
     await Timer(1, unit="ns")
     assert bool(dut.o_l0_fill.value), "unaffected slot's response did not fill L0"
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 2
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
-    dut_if.drive_mem_response(0x0BAD_0000, cached=True, slot=int(hit["id"]))
+    drive_reply(dut_if, model, hit, word_image(0, 0x0BAD_0000))
     await Timer(1, unit="ns")
     assert not bool(dut.o_l0_fill.value), "stale line filled L0 after a store hit it"
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 1 and result.value == 0x0BAD_0000
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
 
 @cocotb.test()
@@ -4836,7 +5344,8 @@ async def test_cached_slots_full_blocks_launch_until_a_response(dut: Any) -> Non
     dut_if.drive_sq_empty(True)
     dut_if.drive_mem_request_pending(False)
 
-    slots = 1 << len(dut.o_mem_read_id)
+    slots = CACHED_SLOTS
+    assert 1 << len(dut.o_mem_read_id) == slots
     launches = []
     for k in range(slots):
         launches.append(
@@ -4844,7 +5353,7 @@ async def test_cached_slots_full_blocks_launch_until_a_response(dut: Any) -> Non
                 dut_if, model, rob_tag=k + 1, address=0x8000_4000 + k * 0x100
             )
         )
-    assert len({int(m["id"]) for m in launches}) == slots, "slot ids not distinct"
+    assert len(set(launches)) == slots, "slot ids not distinct"
 
     if LQ_DEPTH <= slots:
         # Keep tags 1..slots-1 and flush the youngest load.
@@ -4865,15 +5374,19 @@ async def test_cached_slots_full_blocks_launch_until_a_response(dut: Any) -> Non
 
     # Free one slot: the waiting load launches into it (before its completion
     # is even drained from the CDB stage).
-    dut_if.drive_mem_response(0xAAAA_0000, cached=True, slot=int(launches[2]["id"]))
+    drive_reply(dut_if, model, launches[2], word_image(0, 0xAAAA_0000))
     await dut_if.step()
     dut_if.clear_mem_response()
     mem_req = await wait_for_mem_request(dut_if, max_cycles=6)
     assert mem_req["en"] and mem_req["addr"] == 0x8000_5000
-    assert int(mem_req["id"]) == int(launches[2]["id"]), "freed slot was not reused"
+    assert int(mem_req["id"]) == launches[2], "freed slot was not reused"
+    check_read(dut_if, model, mem_req, head=1)
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 3
+    assert result == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
+    await drain_cached_loads(dut_if, model)
 
 
 async def enter_normal_amo_compute(
@@ -4895,7 +5408,7 @@ async def enter_normal_amo_compute(
     request = await wait_for_mem_request(dut_if, max_cycles=8)
     assert request["en"] and request["addr"] == address
     await dut_if.step()
-    dut_if.drive_mem_response(0xFFFF_FFFE_1234_5678, dword=True)
+    dut_if.drive_mem_response(0xFFFF_FFFE_1234_5678, cached=cached_address(address))
     await dut_if.step()
     dut_if.clear_mem_response()
     assert int(dut_if.dut.amo_state.value) == 2
@@ -4980,7 +5493,7 @@ async def test_amo_compute_retains_coherence_and_ignores_premature_done(
     # Repeat the already-consumed response with hostile data and an early done.
     # Neither has an active response tracker or write request, so neither
     # may retire this AMO.
-    dut_if.drive_mem_response(0x1111_2222_3333_4444, dword=True)
+    dut_if.drive_mem_response(0x1111_2222_3333_4444, cached=True)
     dut_if.drive_amo_mem_write_done(True)
     await dut_if.step()
     dut_if.clear_mem_response()
@@ -5111,12 +5624,14 @@ async def test_cached_response_with_zero_block_does_not_fill_l0(dut: Any) -> Non
     # The adjacent block is a control: its response must still fill.
     for offset in (32, 0, 8, 16, 24, 40, 48, 56, 64):
         await dut_if.reset_dut()
-        model = LQModel()
+        model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
         dut_if.drive_sq_empty(True)
         dut_if.drive_mem_request_pending(False)
-        request = await _launch_cached(dut_if, model, 1, block + offset)
+        key = await _launch_cached(dut_if, model, 1, block + offset, head=0)
         dut_if.drive_cache_invalidate(block, block=True)
-        dut_if.drive_mem_response(0x1234_5678, cached=True, slot=int(request["id"]))
+        for dword in range(block, block + 64, 8):
+            model.invalidate(dword)
+        drive_reply(dut_if, model, key, word_image(0, 0x1234_5678))
         await Timer(1, unit="ns")
         keep = offset == 64
         assert bool(dut.o_l0_fill.value) == keep
@@ -5129,7 +5644,9 @@ async def test_cached_response_with_zero_block_does_not_fill_l0(dut: Any) -> Non
         dut_if.clear_mem_response()
         result = await wait_for_fu_complete(dut_if)
         assert result.valid and result.tag == 1 and result.value == 0x1234_5678
+        assert result == model.get_fu_complete()
         await accept_fu_complete(dut_if)
+        model.free_cdb_entry()
 
 
 @cocotb.test()
@@ -5140,7 +5657,7 @@ async def test_flh_memory_and_l0_boxing(dut: Any) -> None:
     for cached in (False, True):
         for offset in (0, 2, 4, 6):
             await dut_if.reset_dut()
-            model = LQModel()
+            model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
             address = (0x8000_7000 if cached else 0x7000) + offset
             expected = (MASK64 ^ 0xFFFF) | ((beat >> (8 * offset)) & 0xFFFF)
             await alloc_and_addr(
@@ -5155,13 +5672,16 @@ async def test_flh_memory_and_l0_boxing(dut: Any) -> None:
             dut_if.drive_sq_forward(match=False, can_forward=False)
             request = await wait_for_mem_request(dut_if)
             assert request["en"] and request["addr"] == address
+            key = check_read(dut_if, model, request)
             await dut_if.step()
             await step_past_probe_verdict(dut_if, address)
-            dut_if.drive_mem_response(beat, dword=True)
+            drive_reply(dut_if, model, key, beat)
             await dut_if.step()
             dut_if.clear_mem_response()
             result = await wait_for_fu_complete(dut_if)
             assert result.valid and result.value == expected, (cached, offset, result)
+            assert result == model.get_fu_complete()
+            model.free_cdb_entry()
             await accept_fu_complete(dut_if)
             if not cached:
                 await alloc_and_addr(
@@ -5173,11 +5693,8 @@ async def test_flh_memory_and_l0_boxing(dut: Any) -> None:
                     size=MEM_SIZE_HALF,
                 )
                 dut_if.drive_sq_all_older_known(True)
-                result, fast = await complete_load_fast_path_or_memory(
-                    dut_if, model, mem_data=beat, expected_addr=address
-                )
-                assert fast and result.value == expected, (offset, result)
-                await accept_fu_complete(dut_if)
+                result = await complete_warm_load(dut_if, model)
+                assert result.value == expected, (offset, result)
 
 
 @cocotb.test()
@@ -5191,7 +5708,7 @@ async def test_half_forwarding_and_queued_boxing(dut: Any) -> None:
         for offset in (0, 2, 4, 6):
             for kind in ("fp", "signed", "unsigned"):
                 await dut_if.reset_dut()
-                model = LQModel()
+                model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
                 if blocked:
                     await alloc_and_addr(dut_if, model, rob_tag=0, address=0x6000)
                     dut_if.drive_sq_all_older_known(True)
@@ -5253,7 +5770,7 @@ async def stage_probed_dword_load(
     dut_if: LQInterface, rob_tag: int, address: int = PROBE_ADDRESS
 ) -> None:
     """Stage a dword load and step to its first probe cycle."""
-    model = LQModel()
+    model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
     await alloc_and_addr(dut_if, model, rob_tag, address, size=MEM_SIZE_DOUBLE)
     check = await wait_for_sq_check(dut_if)
     assert check["valid"] and check["rob_tag"] == rob_tag
@@ -5282,11 +5799,12 @@ async def test_probe_launch_clean_verdict_keeps_read(dut: Any) -> None:
         request = dut_if.read_mem_request()
         assert request["en"], "the read launches in the verdict cycle"
     assert request["addr"] == PROBE_ADDRESS
+    assert request["size"] == MEM_SIZE_DOUBLE and request["id"] == 0
     # Answer two cycles after the launch, as the L1D does at the earliest.
     await dut_if.step()
     await dut_if.step()
     value = 0x1357_9BDF_2468_ACE0
-    dut_if.drive_mem_response(value, dword=True, cached=True, slot=request["id"])
+    dut_if.drive_mem_response(value, cached=True, slot=0)
     await dut_if.step()
     dut_if.clear_mem_response()
     result = dut_if.read_fu_complete()
@@ -5308,15 +5826,16 @@ async def test_probe_launch_forward_drops_read(dut: Any) -> None:
     await stage_probed_dword_load(dut_if, rob_tag=6)
     request = dut_if.read_mem_request()
     assert request["en"] == PROBE_LAUNCH
+    if PROBE_LAUNCH:
+        assert request["addr"] == PROBE_ADDRESS
+        assert request["size"] == MEM_SIZE_DOUBLE and request["id"] == 0
     await dut_if.step()
     result = await wait_for_fu_complete(dut_if)
     assert result.valid and result.tag == 6 and result.value == forwarded
     dut_if.clear_sq_forward()
     if PROBE_LAUNCH:
         # The dropped read's response must not replace or repeat the result.
-        dut_if.drive_mem_response(
-            0xDEAD_BEEF_DEAD_BEEF, dword=True, cached=True, slot=request["id"]
-        )
+        dut_if.drive_mem_response(0xDEAD_BEEF_DEAD_BEEF, cached=True, slot=0)
         await dut_if.step()
         dut_if.clear_mem_response()
         assert dut_if.read_fu_complete() == result
@@ -5334,23 +5853,25 @@ async def test_probe_launch_block_relaunches(dut: Any) -> None:
     await stage_probed_dword_load(dut_if, rob_tag=7)
     request = dut_if.read_mem_request()
     assert request["en"] == PROBE_LAUNCH
+    if PROBE_LAUNCH:
+        assert request["addr"] == PROBE_ADDRESS
+        assert request["size"] == MEM_SIZE_DOUBLE and request["id"] == 0
     await dut_if.step()
     if PROBE_LAUNCH:
         # After the verdict cycle, the response of the dropped read arrives
         # while the load waits.
         await expect_no_completion(dut_if, 1)
-        dut_if.drive_mem_response(
-            0xDEAD_BEEF_DEAD_BEEF, dword=True, cached=True, slot=request["id"]
-        )
+        dut_if.drive_mem_response(0xDEAD_BEEF_DEAD_BEEF, cached=True, slot=0)
         await dut_if.step()
         dut_if.clear_mem_response()
     await expect_no_completion(dut_if, 4)
     dut_if.drive_sq_forward(match=False, can_forward=False)
     relaunch = await wait_for_mem_request(dut_if)
     assert relaunch["en"] and relaunch["addr"] == PROBE_ADDRESS
+    assert relaunch["size"] == MEM_SIZE_DOUBLE and relaunch["id"] == 0
     await dut_if.step()
     value = 0x2468_ACE0_1357_9BDF
-    dut_if.drive_mem_response(value, dword=True, cached=True, slot=relaunch["id"])
+    dut_if.drive_mem_response(value, cached=True, slot=0)
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)
@@ -5370,20 +5891,20 @@ async def test_probe_launch_verdict_cycle_response_is_drained(dut: Any) -> None:
     dut_if.drive_sq_forward(match=False, can_forward=False)
     await stage_probed_dword_load(dut_if, rob_tag=8)
     request = dut_if.read_mem_request()
-    assert request["en"]
+    assert request["en"] and request["addr"] == PROBE_ADDRESS
+    assert request["size"] == MEM_SIZE_DOUBLE and request["id"] == 0
     await dut_if.step()
-    dut_if.drive_mem_response(
-        0xDEAD_BEEF_DEAD_BEEF, dword=True, cached=True, slot=request["id"]
-    )
+    dut_if.drive_mem_response(0xDEAD_BEEF_DEAD_BEEF, cached=True, slot=0)
     await dut_if.step()
     dut_if.clear_mem_response()
     assert not dut_if.read_fu_complete().valid, "the drained response completed"
     relaunch = await wait_for_mem_request(dut_if, max_cycles=6)
     assert relaunch["en"] and relaunch["addr"] == PROBE_ADDRESS
+    assert relaunch["size"] == MEM_SIZE_DOUBLE and relaunch["id"] == 0
     await dut_if.step()
     await dut_if.step()
     value = 0x1111_2222_3333_4444
-    dut_if.drive_mem_response(value, dword=True, cached=True, slot=relaunch["id"])
+    dut_if.drive_mem_response(value, cached=True, slot=0)
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)
@@ -5423,7 +5944,7 @@ async def test_probe_launch_excludes_uncached_and_lr(dut: Any) -> None:
         request = dut_if.read_mem_request()
         assert request["en"] and request["addr"] == address, kind
         await dut_if.step()
-        dut_if.drive_mem_response(0x5555_6666_7777_8888, dword=True)
+        dut_if.drive_mem_response(0x5555_6666_7777_8888, cached=kind != "uncached")
         await dut_if.step()
         dut_if.clear_mem_response()
         result = await wait_for_fu_complete(dut_if)
@@ -5460,25 +5981,30 @@ async def test_hole_reuse_does_not_starve_older_ready_load(dut: Any) -> None:
 
     # Complete and free tag 3 (slot 1) so slot 1 is the sole free hole.
     dut_if.drive_addr_update(rob_tag=3, address=0x1000)
+    model.addr_update(3, 0x1000)
     await dut_if.step()
     dut_if.clear_addr_update()
     dut_if.drive_sq_all_older_known(True)
     dut_if.drive_sq_forward(match=False, can_forward=False)
     mem_req = await wait_for_mem_request(dut_if, max_cycles=8)
     assert mem_req["en"] and mem_req["addr"] == 0x1000
+    key = check_read(dut_if, model, mem_req, head=1)
     await dut_if.step()
-    dut_if.drive_mem_response(0x1111_2222)
+    drive_reply(dut_if, model, key, word_image(0x1000, 0x1111_2222))
     await dut_if.step()
     dut_if.clear_mem_response()
     res = await wait_for_fu_complete(dut_if, max_cycles=8)
     assert res.valid and res.tag == 3
+    assert res == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
     assert int(dut.lq_valid.value) == 0b1111_1101
 
     # Stage younger load tag 6 (slot 3) and block it on an unresolved older store.
     dut_if.drive_sq_all_older_known(False)
     dut_if.drive_sq_forward(match=False, can_forward=False)
     dut_if.drive_addr_update(rob_tag=6, address=0x3000)
+    model.addr_update(6, 0x3000)
     await dut_if.step()
     dut_if.clear_addr_update()
     sq_check = await wait_for_sq_check(dut_if, max_cycles=6)
@@ -5486,16 +6012,19 @@ async def test_hole_reuse_does_not_starve_older_ready_load(dut: Any) -> None:
 
     # Reuse the hole in slot 1 for an even younger ready load (tag 7).
     dut_if.drive_alloc(rob_tag=7, size=MEM_SIZE_WORD)
+    assert model.alloc(7, False, MEM_SIZE_WORD, False)
     await dut_if.step()
     dut_if.clear_alloc()
     assert int(dut.lq_valid.value) == 0xFF
     assert int(dut.lq_rob_tag[1].value) == 7
     dut_if.drive_addr_update(rob_tag=7, address=0x4000)
+    model.addr_update(7, 0x4000)
     await dut_if.step()
     dut_if.clear_addr_update()
 
     # Resolve the older load (tag 4 in slot 2). ROB head remains at tag 1.
     dut_if.drive_addr_update(rob_tag=4, address=0x2000)
+    model.addr_update(4, 0x2000)
     await dut_if.step()
     dut_if.clear_addr_update()
 
@@ -5516,14 +6045,17 @@ async def test_hole_reuse_does_not_starve_older_ready_load(dut: Any) -> None:
     dut_if.drive_sq_all_older_known(True)
     mem_req = await wait_for_mem_request(dut_if, max_cycles=6)
     assert mem_req["en"] and mem_req["addr"] == 0x2000
+    key = check_read(dut_if, model, mem_req, head=1)
     await dut_if.step()
     dut_if.drive_sq_all_older_known(False)
-    dut_if.drive_mem_response(0xCAFE_4444)
+    drive_reply(dut_if, model, key, word_image(0x2000, 0xCAFE_4444))
     await dut_if.step()
     dut_if.clear_mem_response()
     res = await wait_for_fu_complete(dut_if, max_cycles=6)
     assert res.valid and res.tag == 4 and res.value == 0xCAFE_4444
+    assert res == model.get_fu_complete()
     await accept_fu_complete(dut_if)
+    model.free_cdb_entry()
 
 
 @cocotb.test()
@@ -5546,7 +6078,7 @@ async def test_nc_io_vector_alias_hold(dut: Any) -> None:
         (0x8000_1040, False, False),
     ):
         await dut_if.reset_dut()
-        model = LQModel()
+        model = LQModel(forwarding=SQ_FORWARD_FAST_PATH)
         dut.i_vmt.value = entry(not younger, 6 if younger else 0)
         dut_if.drive_rob_head_tag(5)
         dut_if.drive_sq_all_older_known(True)
@@ -5582,8 +6114,9 @@ async def test_delayed_head_fault_under_cached_returns(dut: Any) -> None:
     slots = {}
     for n in range(1, LQ_DEPTH):
         tag = (head + n) % 32
-        req = await _launch_cached(port, model, tag, CACHED_BASE + n * 64)
-        slots[tag] = int(req["id"])
+        slots[tag] = await _launch_cached(
+            port, model, tag, CACHED_BASE + n * 64, head=head
+        )
     assert len(set(slots.values())) == 7
     fault = 0x4011_8000  # outside the device windows
     port.drive_addr_update(head, fault, is_mmio=True)
