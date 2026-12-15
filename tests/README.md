@@ -792,8 +792,11 @@ The Tomasulo coherence fixture models CPU atomic protection and home SC
 results through tagged write completion. Admission races cover both probe-first
 and atomic-first ordering. The CPU and cache benches exercise the guard and
 home hardware that implement those fixture handshakes.
-The FENCE.I program checks dirty-code visibility through home probes. The AMO interrupt
-workload uses 256 bursts of 64 AMOs.
+The FENCE.I program checks dirty-code visibility through home probes.
+`amo_irq_torture_sim` runs 256 bursts of 64 AMOs. Each of 2,048 counters
+must reach eight with its padding intact. Cocotb checks the old value at
+each AMO retirement and requires an armed interrupt to overlap an unfinished
+AMO at the ROB head and remain armed through a machine timer trap.
 
 ```bash
 ./scripts/frost.py cocotb --list-tests                                        # every target, with a description
@@ -1105,6 +1108,12 @@ the first nonzero and last interrupted iterations against UART, requiring
 delivery during iterations 1–4,999 and 15,000–19,999. Each handler must
 return to the interrupted PC. The final loop index must be 19,999 and the
 accumulator must be `0x16f3eb0a`.
+
+`irq_mie_window` requires one pending timer
+trap at the clear of a single MIE pulse with MPIE set. `tick_torture_sim`
+checks for a timer trap returning past WFI after the first DDR sweep,
+even if that sweep reached the tick target. It recomputes the expected
+reduction from the completed sweep count.
 
 | Entries that run once | Reason |
 | --- | --- |
@@ -2724,8 +2733,10 @@ audit](../docs/vector-retirement.md) explains which effects require a wait.
 
 ### `test_riscv_torture.py`
 
-Runs a committed corpus of random RV64IMAFDC programs and compares each
-program's register dump with a Spike reference.
+Runs a committed corpus of random RV64IMAFDC programs. A full run requires
+one Spike reference per source and rejects orphan references. A selected
+case with no reference fails. Generation keeps the old pairs if compilation
+or Spike fails.
 
 ```bash
 ./scripts/frost.py run python3 tests/test_riscv_torture.py --all
@@ -2733,12 +2744,18 @@ program's register dump with a Spike reference.
 ./scripts/frost.py run python3 tests/test_riscv_torture.py --all --mem-config ddr --paged
 ```
 
-`bram` is the default tier. `--paged` needs DDR: it runs each program and its
-register dump in S-mode through an Sv39 identity map of BRAM, the devices,
-and DDR. Translation does not change register state, so the same Spike
-references apply. FP registers must match exactly. The integer comparison
-skips `sp`, `gp`, `x30` (the AMO address register), and `x31` (the memory
-base), which hold layout-dependent addresses.
+`bram` is the default tier. `--paged` requires DDR and runs in S-mode
+under Sv39. A load at `0x18000` must read a marker at `0x80018000` despite
+zero at the physical BRAM address. The program and devices stay identity
+mapped and the probe runs before register initialization, so all tiers use
+the same Spike reference.
+
+Each UART signature contains 387 little-endian 32-bit words. Words 0–63
+hold GPRs, including the original `x5`, and 64–127 hold FPRs. Only `sp`,
+`gp`, `x30` and `x31` are excluded as layout-dependent addresses. Word 128
+holds the final FCSR. Words 129 and 130 check clean flags after exact
+division and a sticky divide-by-zero flag after a fused operation.
+Words 131–386 cover the full 1 KiB mutable data block.
 
 To regenerate the corpus and references with the pinned compiler and Spike
 (the committed corpus uses seed 20260803):

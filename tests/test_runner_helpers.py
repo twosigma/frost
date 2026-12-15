@@ -18,6 +18,7 @@ import importlib.util
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -283,6 +284,105 @@ def test_arch_missing_reference_fails_the_run(
     monkeypatch.setattr(sys, "argv", ["test_arch_compliance.py", "--extensions", "F"])
 
     assert test_arch_compliance.main() == 1
+
+
+def _torture_generator() -> ModuleType:
+    path = test_riscv_torture.TORTURE_APP_DIR / "generate_tests.py"
+    spec = importlib.util.spec_from_file_location("generate_tests", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(
+    not shutil.which("spike") or not shutil.which("riscv64-linux-gcc"),
+    reason="needs Spike and the RISC-V compiler",
+)
+def test_torture_footer(tmp_path: Path) -> None:
+    """Exercise the shared footer independently of the generated references."""
+    source = tmp_path / "sentinel.S"
+    source.write_text(
+        """
+        .section .text.init
+        .globl _start
+    _start:
+        li t0, 0x6000
+        csrs mstatus, t0
+        csrwi fflags, 1
+        li x5, 0x123456789abcdef0
+        j _torture_test_end
+        .data
+        .align 3
+    _torture_data:
+        .word 0x01020304
+        .space 1016
+        .word 0xfedcba98
+    #include "frost_footer.S"
+    """
+    )
+    _, status, message = _torture_generator().generate_one_reference(
+        source, output_dir=tmp_path
+    )
+    assert status == "OK", message
+    signature = test_riscv_torture.load_reference(
+        tmp_path / "sentinel.reference_output"
+    )
+    assert signature[10:12] == ["9abcdef0", "12345678"]
+    assert signature[128:132] == ["00000001", "00000000", "00000008", "01020304"]
+    assert signature[386] == "fedcba98"
+    assert test_riscv_torture.compare_signatures(signature, signature)[0]
+    for i in (10, 11, 128, 129, 130, 131, 386):
+        wrong = signature.copy()
+        wrong[i] = "aaaaaaaa"
+        assert not test_riscv_torture.compare_signatures(wrong, signature)[0]
+
+
+def test_torture_incomplete_roster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing source or reference must fail the batch before simulation."""
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_TESTS_DIR", tmp_path)
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_REFERENCES_DIR", tmp_path)
+    (tmp_path / "paired.S").touch()
+    (tmp_path / "paired.reference_output").touch()
+    missing = tmp_path / "missing.S"
+    missing.touch()
+    (tmp_path / "orphan.reference_output").touch()
+    assert test_riscv_torture.run_single_test(missing, "verilator").status == "FAIL"
+    results = test_riscv_torture.run_all_tests("verilator")
+    assert [(r.test_name, r.status) for r in results] == [
+        ("missing", "FAIL"),
+        ("orphan", "FAIL"),
+    ]
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_torture_generation_failure_preserves_pair(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, timeout: bool
+) -> None:
+    """A compiler failure or a Spike timeout must leave the old pair intact."""
+    generator = _torture_generator()
+    for name in ("SCRIPT_DIR", "TESTS_DIR", "REFERENCES_DIR"):
+        monkeypatch.setattr(generator, name, tmp_path)
+    src = tmp_path / "test_001.S"
+    ref = tmp_path / "test_001.reference_output"
+    src.write_text("old source")
+    ref.write_text("old reference")
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "spike":
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return subprocess.CompletedProcess(cmd, 0 if timeout else 1, "", "bad input")
+
+    monkeypatch.setattr(shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(
+        sys, "argv", ["generate_tests.py", "--generate", "--count", "1"]
+    )
+    assert generator.main() == 1
+    assert src.read_text() == "old source"
+    assert ref.read_text() == "old reference"
 
 
 def test_torture_timeout_is_a_failure(
