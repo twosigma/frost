@@ -484,10 +484,10 @@ module frost_cache #(
         assert ((mstate_q == M_SWEEP) && (sweep_idx_q == {SetBits{1'b1}}));
     end
 `endif
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The per-set valid flops supply lookup validity in this mode.
     logic ram_valid_unused;
     assign ram_valid_unused = ^tag_ram_valid;
-    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : gen_ram_valid
     assign tag_rdata_valid = tag_ram_valid;
   end
@@ -603,10 +603,10 @@ module frost_cache #(
   end else begin : gen_no_plru
     assign plru_rdata = '0;
     assign fill_touch = 1'b1;
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // A direct-mapped cache has no PLRU state to update.
     logic plru_unused;
     assign plru_unused = plru_we ^ (^plru_waddr) ^ (^plru_wdata);
-    /* verilator lint_on UNUSEDSIGNAL */
   end
 
   // ===========================================================================
@@ -681,10 +681,10 @@ module frost_cache #(
     logic [LineBits-1:0] data_rdata_q;
     always_ff @(posedge i_clk) data_rdata_q <= bank_rdata[rd_way_q[DATA_READ_LATENCY-2]];
     assign data_rdata = data_rdata_q;
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The per-way RAMs read by set, leaving the shared row address idle.
     logic data_raddr_unused;
     assign data_raddr_unused = data_re ^ (^data_raddr);
-    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : gen_data_array
     // W issues reads from registers. A read never meets a same-edge write of
     // its row: W reads a valid way or the victim it is taking, and no fill
@@ -710,10 +710,10 @@ module frost_cache #(
         .i_raddr(data_raddr),
         .o_rdata(data_rdata)
     );
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The shared RAM reads by row, leaving the per-way read controls idle.
     logic data_rset_unused;
     assign data_rset_unused = (^data_rset) ^ rp_push_used ^ (^rp_push_way);
-    /* verilator lint_on UNUSEDSIGNAL */
   end
 
   // ===========================================================================
