@@ -661,9 +661,58 @@ def ci_job_scopes() -> list[
             CAMPAIGN_JOBS,
         ),
         ("workflow_dispatch", {"slice": "0", "reprove": True}, (), VECTOR_JOBS),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True},
+            (),
+            REGULAR_CI | {"test-cocotb-extended"},
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "slice": "0"},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "toggle_coverage": True},
+            (),
+            TOGGLE_JOBS,
+        ),
         ("workflow_dispatch", {"slice": "19"}, (), VECTOR_JOBS),
         ("workflow_dispatch", {}, (), REGULAR_CI),
         ("workflow_dispatch", {"reprove": True}, (), REGULAR_CI),
+        ("workflow_dispatch", {"pa_width_sweep": True}, (), REGULAR_CI),
+        (
+            "workflow_dispatch",
+            {"pa_width_sweep": True, "slice": "0"},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"pa_width_sweep": True, "integer_corners": True},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"pa_width_sweep": True, "campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"pa_width_sweep": True, "toggle_coverage": True},
+            (),
+            TOGGLE_JOBS,
+        ),
         (
             "workflow_dispatch",
             {"aplic_msi_mutations": True},
@@ -778,15 +827,21 @@ def test_ci_job_scope(
             str(value).lower() if isinstance(value, bool) else value
         )
     group = workflow["concurrency"]["group"]
-    _, toggle_group, vector_group = group.rsplit("${{", 2)
+    _, toggle_group, vector_group, aperture_group = group.rsplit("${{", 3)
     toggle_guard, toggle_suffix = toggle_group.rsplit("&&", 1)
     vector_guard, vector_suffix = vector_group.rsplit("&& format", 1)
+    aperture_guard, aperture_suffix = aperture_group.rsplit("&&", 1)
     assert toggle_suffix == " '-toggle' || '' }}"
     assert vector_suffix == "('-rvv-{0}', github.run_id) || '' }}"
+    assert aperture_suffix == " '-pa-sweep' || '' }}"
     assert job_condition(toggle_guard, context) == (expected == TOGGLE_JOBS)
     assert job_condition(vector_guard, context) == (
         expected in (VECTOR_JOBS, CAMPAIGN_JOBS)
     )
+    aperture_sweep = event == "workflow_dispatch" and (
+        "test-pa-width" in expected and inputs.get("pa_width_sweep") is True
+    )
+    assert job_condition(aperture_guard, context) == aperture_sweep
     enabled: set[str] = set()
     for name in TopologicalSorter(needs).static_order():
         guard = jobs[name].get("if", "")
@@ -815,6 +870,9 @@ def test_ci_job_scope(
             )["full"]
         if runs and name == "build-docker":
             steps = {s.get("id"): s for s in jobs[name]["steps"]}
+            assert job_condition(steps["models"]["env"]["PA_WIDTH_SWEEP"], context) == (
+                aperture_sweep
+            )
             has_verilator = job_condition(steps["verilator"]["if"], context)
             assert has_verilator == ("test-verilator" in expected)
             assert job_condition(steps["rvv"]["if"], context) == (

@@ -35,14 +35,9 @@ GROUPS = {
         for case in NEGATIVE_PROBES.values()
     ],
     "reference": [
-        f"tests/test_vector_legality_reference.py::test_{kind}_legality_reference{width}"
-        for kind, width in [
-            ("integer", ""),
-            ("fp", ""),
-            ("crypto", "[128]"),
-            ("crypto", "[256]"),
-            ("crypto", "[512]"),
-        ]
+        f"tests/test_vector_legality_reference.py::test_{kind}_legality_reference[{width}]"
+        for kind in ("integer", "fp", "crypto")
+        for width in (128, 256, 512)
     ]
     + [
         f"tests/test_riscv_vector_tests.py::test_complete_rtl_inventory[{width}]"

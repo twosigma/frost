@@ -48,6 +48,10 @@ on:
         description: Run only the toggle coverage shards, the image build and the coverage report
         type: boolean
         default: false
+      extended_cocotb:
+        description: Run extra BRAM Cocotb configurations alongside regular CI
+        type: boolean
+        default: false
       integer_corners:
         description: Run only the Spike integer corner shards at VLEN 128, 256 and 512
         type: boolean
@@ -56,6 +60,10 @@ on:
         description: Run only one vector slice (0 to 19)
         type: string
         required: false
+      pa_width_sweep:
+        description: Check CPU access, Sv39 fetch, DMA and NIC at 2, 4, 8, 16 and 32 GiB alongside regular CI
+        type: boolean
+        default: false
       campaign:
         description: Select complete to run only the vector campaign
         type: choice
@@ -65,6 +73,10 @@ on:
           - complete
       arch_zvk:
         description: Add DDR Zvk bit operations, AES, GCM and SHA at VLEN 128, 256 and 512 to regular CI
+        type: boolean
+        default: false
+      arch_ddr:
+        description: Check all 26 long or BRAM-overflowing F/D architecture tests in DDR
         type: boolean
         default: false
 
@@ -81,7 +93,7 @@ permissions:
 # label other than run-ci starts a run in a group of its own, so it does not
 # cancel the pull request's run. Each manual vector replay, integer corner run
 # or complete campaign has its own group so it can finish alongside a main
-# run. Toggle coverage runs have a separate group per ref.
+# run. Toggle coverage and manual aperture sweeps have separate groups per ref.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
@@ -90,7 +102,10 @@ concurrency:
     github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && '-toggle' || '' }}${{
     github.event_name == 'workflow_dispatch' && !inputs.toggle_coverage &&
     (inputs.campaign == 'complete' || inputs.slice != '' || inputs.integer_corners)
-    && format('-rvv-{0}', github.run_id) || '' }}
+    && format('-rvv-{0}', github.run_id) || '' }}${{
+    github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep &&
+    !inputs.toggle_coverage && !inputs.integer_corners && inputs.campaign != 'complete' && inputs.slice == ''
+    && '-pa-sweep' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -217,7 +232,9 @@ jobs:
       image_sha256: ${{ steps.compress.outputs.sha256 }}
       formal_rosters: ${{ steps.formal.outputs.rosters }}
       verilator_matrix: ${{ steps.verilator.outputs.matrix }}
+      extended_cocotb_matrix: ${{ steps.extended-cocotb.outputs.matrix }}
       rvv_matrix: ${{ steps.rvv.outputs.matrix }}
+      pa_width_matrix: ${{ steps.models.outputs.pa_width_matrix }}
       sim_matrix: ${{ steps.models.outputs.sim_matrix }}
       sim_consumers: ${{ steps.models.outputs.sim_consumers }}
     steps:
@@ -235,6 +252,15 @@ jobs:
           rows = json.load(sys.stdin)["include"]
           if not isinstance(rows, list) or not rows:
               sys.exit("Missing Cocotb matrix")' <<< "$matrix"
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+      - name: Select extended Cocotb shards
+        id: extended-cocotb
+        if: >-
+          ${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
+          needs.gate.outputs.full == 'true' }}
+        run: |
+          matrix=$(python3 tests/ci_verilator.py --extended)
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
       - name: Select generated vector shards
@@ -298,6 +324,7 @@ jobs:
         env:
           FULL: ${{ needs.gate.outputs.full || 'false' }}
           TOGGLE: ${{ github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && 'true' || 'false' }}
+          PA_WIDTH_SWEEP: ${{ github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep && needs.gate.outputs.full == 'true' }}
           EVENT: ${{ github.event_name }}
           VECTORS: ${{ steps.rvv.outputs.matrix }}
         # Import the planner's Python dependencies from this exact export.
@@ -306,7 +333,7 @@ jobs:
           python3 -I -S tests/ci_plan_python.py /tmp/frost-dev.tar \
             tests/ci_sim_plan.py --image-root /workspace \
             --full "$FULL" --toggle "$TOGGLE" --event "$EVENT" --vectors "$VECTORS" \
-            >> "$GITHUB_OUTPUT"
+            --pa-width-sweep "$PA_WIDTH_SWEEP" >> "$GITHUB_OUTPUT"
 
       - name: Compute expected formal selections from the budget inventory
         id: formal
@@ -600,7 +627,8 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # Exercise configured DDR apertures at their software-visible edges.
+  # Regular CI runs the boundary rows. Manual aperture sweeps add two shards
+  # per intermediate capacity, each pairing a CPU check with an I/O check.
   test-pa-width:
     name: Physical address aperture (${{ matrix.capacity_gib }} GiB / ${{ matrix.shard.name }})
     permissions:
@@ -609,44 +637,13 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
+    timeout-minutes: ${{ matrix.shard.timeout_minutes || 360 }}
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'push' && 2 || 256 }}
-      matrix:
-        capacity_gib: [1, 64, 128]
-        shard:
-          # A shard's coverage field lists the capacities at which it collects
-          # coverage (tests/README.md#coverage).
-          - name: Bare access
-            programs: pa_width_test pma_fault_test
-            coverage: [1]
-          - name: Translation and fetch
-            programs: pa_vm_fetch_test vm_test itlb_test
-            coverage: []
-          - name: DMA
-            programs: pa_dma_test dma_torture
-            coverage: [128]
-          - name: NIC
-            programs: pa_nic_mmio_test pa_nic_packet_test nic_loopback
-            coverage: [128]
-        include:
-          - capacity_gib: 1
-            shard:
-              name: Unit boundaries
-              coverage: [1]
-              tests: >-
-                line_port_axi_bridge_1g data_mem_request_router_1g dmmu_1g immu_1g
-                tomasulo_wrapper_1g frost_cache frost_cache_dma dma_test_engine_wide_1g
-          - capacity_gib: 64
-            shard:
-              name: Unit boundaries
-              coverage: []
-              tests: line_port_axi_bridge_wide frost_cache_wide_addr dma_test_engine_wide_64g
-          - capacity_gib: 128
-            shard:
-              name: Unit boundaries
-              coverage: []
-              tests: line_port_axi_bridge_128g dma_test_engine_wide_128g
+      max-parallel: >-
+        ${{ (github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep)) && 2 || 256 }}
+      matrix: ${{ fromJSON(needs.build-docker.outputs.pa_width_matrix) }}
     # The aperture checks use only sources in this checkout.
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
@@ -673,9 +670,9 @@ jobs:
 
       - name: Run aperture checks
         env:
-          PA_CAPACITY_GIB: ${{ matrix.capacity_gib }}
-          PA_PROGRAMS: ${{ matrix.shard.programs }}
-          PA_TESTS: ${{ matrix.shard.tests }}
+          PA_TESTS: ${{ join(matrix.tests, ' ') }}
+          PA_WORKERS: ${{ matrix.shard.workers || 4 }}
+          FROST_COCOTB_MEM_CONFIG: bram
           # Cover the hardware reset sweep with the job's randomized start.
           SIM_FAST_MAINT: ${{ matrix.capacity_gib == 1 && matrix.shard.name == 'Bare access' && '0' || '1' }}
           FROST_COVERAGE: ${{ contains(matrix.shard.coverage, matrix.capacity_gib) && '1' || '0' }}
@@ -685,19 +682,9 @@ jobs:
           FROST_STARTUP_SEED_BASE: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
           FROST_RANDOM_START_SEED: ${{ matrix.shard.name != 'Unit boundaries' && format('{0}-{1}-{2}', github.run_id, github.job, strategy.job-index) || '' }}
         run: |
-          tests="$PA_TESTS"
-          for program in $PA_PROGRAMS; do
-            case "${program}_${PA_CAPACITY_GIB}g" in
-              # At the default 1 GiB aperture these are the programs that the
-              # Real Programs jobs already run.
-              pma_fault_test_1g|vm_test_1g|nic_loopback_1g) continue ;;
-            esac
-            tests="$tests ${program}_${PA_CAPACITY_GIB}g"
-          done
-          # Run independent aperture checks concurrently across the runner's cores;
-          # shared and job-local simulator builds are reused across workers.
+          read -r -a tests <<< "$PA_TESTS"
           ./scripts/frost.py --image frost-dev:latest run \
-            python3 tests/ci_parallel.py cocotb-names --workers 4 -- $tests
+            python3 tests/ci_parallel.py cocotb-names --workers "$PA_WORKERS" -- "${tests[@]}"
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && contains(matrix.shard.coverage, matrix.capacity_gib) }}
@@ -776,8 +763,8 @@ jobs:
             tests/net10g/sim_build/synthesis/synthesis.ys
 
   # Architecture tests: bram puts code, data, and signatures in low BRAM; ddr
-  # puts them in cached DDR to exercise instruction and data caches. Each job
-  # runs a group of extensions in one tier, at most about an hour of tests.
+  # puts them in cached DDR to exercise instruction and data caches. Regular
+  # manual runs can add one shard of long or oversized F/D tests to each DDR job.
   # Local-only ``icache`` (code in DDR, data/signature in BRAM) isolates fetch;
   # it is diagnostic, not a compliance target.
   test-arch-compliance:
@@ -786,7 +773,8 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ matrix.timeout_minutes || (inputs.arch_zvk && matrix.zvk_vlen && 165) || 120 }}
+    # Add the budgets for both optional steps when they share a DDR row.
+    timeout-minutes: ${{ matrix.timeout_minutes || (github.event_name == 'workflow_dispatch' && inputs.arch_ddr && matrix.fd_ddr_shard != '' && ((inputs.arch_zvk && matrix.zvk_vlen && 360) || 315)) || (inputs.arch_zvk && matrix.zvk_vlen && 165) || 120 }}
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
     strategy:
@@ -795,8 +783,8 @@ jobs:
       matrix:
         # Zcf is RV32-only; its C.FLW/C.FSW slots encode C.LD/C.SD on RV64.
         # Zifencei self-modifying code needs cached DDR. Low BRAM is Harvard:
-        # ordinary CPU stores update only the data copy. F and D run only in
-        # BRAM, split by --shard K/N. Only the first group collects coverage
+        # ordinary CPU stores update only the data copy. The regular F and D
+        # groups run in BRAM, split by --shard K/N. Only I B C collects coverage
         # (tests/README.md#coverage).
         # Start with the F/D shards in the first two slots on main.
         include:
@@ -805,15 +793,20 @@ jobs:
           - {extensions: F D, mem_config: bram, shard: 3/3, coverage: 0, timeout_minutes: 136}
           - {extensions: I B C, mem_config: bram, coverage: 1, timeout_minutes: 123}
           # On arch_zvk dispatches the disjoint shards share one build per width.
-          - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 128}
+          - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 128, fd_ddr_shard: 1/3}
           - {extensions: M A K Zicond privilege D_Zcd hints CMO Zimop, mem_config: bram, coverage: 0}
-          - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 256}
+          - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 256, fd_ddr_shard: 2/3}
           - {extensions: F_Zfa D_Zfa Zfh, mem_config: bram, coverage: 0}
-          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 512}
+          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 512, fd_ddr_shard: 3/3}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+      FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+      FROST_COVERAGE: ${{ matrix.coverage }}
+      FROST_VERILATOR_THREADS: "1"
+      FROST_ARCH_SIM_TIMEOUT_SEC: "1200"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -857,20 +850,22 @@ jobs:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run arch compliance tests (${{ matrix.extensions }} / ${{ matrix.mem_config }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
-        env:
-          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          # Line and branch coverage and the cover points (tests/README.md#coverage).
-          FROST_COVERAGE: ${{ matrix.coverage }}
-          FROST_VERILATOR_THREADS: "1"
-          # Fail a hung test after 20 minutes, well before the job timeout.
-          FROST_ARCH_SIM_TIMEOUT_SEC: "1200"
         run: |
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_arch_compliance.py --extensions ${{ matrix.extensions }} \
               --mem-config ${{ matrix.mem_config }} \
               ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
+
+      - name: Check long and oversized F/D signatures in DDR (${{ matrix.fd_ddr_shard }})
+        if: github.event_name == 'workflow_dispatch' && inputs.arch_ddr && matrix.fd_ddr_shard
+        timeout-minutes: 195
+        env:
+          FROST_ARCH_SIM_TIMEOUT_SEC: "3600"
+        run: |
+          docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
+            -v ${{ github.workspace }}:/workspace frost-dev:latest \
+            python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard ${{ matrix.fd_ddr_shard }}
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && matrix.coverage == 1 }}
@@ -2286,18 +2281,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 340
             pytest_filter: "(coherence_home_coh_home_ and (not fast_d or coh_home_control_fast_d_bmc)) and not (test_formal[coherence_home_coh_home_cmo_cover] or test_formal[coherence_home_coh_home_cmo_fast_cover] or test_formal[coherence_home_coh_home_control4_bmc] or test_formal[coherence_home_coh_home_control4_prove] or test_formal[coherence_home_coh_home_control4_ultra_bmc] or test_formal[coherence_home_coh_home_control4_ultra_cover] or test_formal[coherence_home_coh_home_control4_ultra_fast_bmc] or test_formal[coherence_home_coh_home_control4_ultra_fast_prove] or test_formal[coherence_home_coh_home_control64_prove] or test_formal[coherence_home_coh_home_control_partition_cover] or test_formal[coherence_home_coh_home_control_partition_fast_prove] or test_formal[coherence_home_coh_home_control_prove] or test_formal[coherence_home_coh_home_control_ultra_fast_prove] or test_formal[coherence_home_coh_home_control_ways4_cover] or test_formal[coherence_home_coh_home_control_ways4_prove] or test_formal[coherence_home_coh_home_error_cover] or test_formal[coherence_home_coh_home_fill_cover])"
-          - shard: Vector 1d
-            memory_index: 76
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 305
-            pytest_filter: "(csr_file_vector_bmc)"
           - shard: Vector 2b
             memory_index: 79
             workers: 1
             budget_convention: measured
             timeout_minutes: 330
-            pytest_filter: "test_formal[vec_vmu_ctx_v512_bmc] or test_formal[vec_vmu_ctx_route_bmc] or test_formal[vec_vmu_ctx_route_v512_bmc] or test_formal[vec_vmu_ctx_ctx_bmc] or (vec_scalar_boundary) or (vec_unit_csr_memory) or test_vec_vmu_context_rejects_planted_bug[completion] or test_vec_vmu_context_rejects_planted_bug[early_completion] or (csr_file_vector and not csr_file_vector_bmc) or test_formal[vec_vmu_ctx_err_cover]"
+            pytest_filter: "test_formal[vec_vmu_ctx_v512_bmc] or test_formal[vec_vmu_ctx_route_bmc] or test_formal[vec_vmu_ctx_route_v512_bmc] or test_formal[vec_vmu_ctx_ctx_bmc] or (vec_scalar_boundary) or (vec_unit_csr_memory) or test_vec_vmu_context_rejects_planted_bug[completion] or test_vec_vmu_context_rejects_planted_bug[early_completion] or (csr_file_vector_cover) or test_formal[vec_vmu_ctx_err_cover]"
           - shard: Tomasulo and ROB 2
             memory_index: 68
             workers: 1
@@ -2412,6 +2401,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 85
             pytest_filter: "coherence_home_coh_home_ and fast_d and not coh_home_control_fast_d_bmc"
+          - shard: Vector 1d
+            memory_index: 76
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 305
+            pytest_filter: "(csr_file_vector_bmc or csr_file_vector_rmw_prove or csr_file_vector_presat_bmc)"
           - shard: Coherence grant ownership
             memory_index: 89
             workers: 1
@@ -2619,6 +2614,61 @@ jobs:
           path: |
             sim_build/aplic_msi_mutations_*/**/*.log
             sim_build/aplic_msi_mutations_*/**/results.xml
+          if-no-files-found: error
+          retention-days: 3
+
+  test-cocotb-extended:
+    name: Extended Cocotb (${{ matrix.shard }} / ${{ matrix.mem_config }})
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate]
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
+      needs.gate.outputs.full == 'true' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.build-docker.outputs.extended_cocotb_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Run the selected Cocotb cases
+        env:
+          FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
+          FROST_SKIP_SUBMODULE_INIT: "1"
+          CASES: ${{ matrix.cases }}
+        run: |
+          set -o pipefail
+          mkdir -p tests/results/extended-cocotb
+          status=0
+          for key in $CASES; do
+            COCOTB_RESULTS_FILE="results/extended-cocotb/$key.xml" \
+              ./scripts/frost.py --image frost-dev:latest cocotb "$key" 2>&1 \
+              | tee "tests/results/extended-cocotb/$key.log" || status=1
+          done
+          exit "$status"
+
+      - name: Save extended Cocotb results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: extended-cocotb-${{ matrix.shard }}
+          path: |
+            tests/results/extended-cocotb/
+            tests/results/l2_slots_*.json
           if-no-files-found: error
           retention-days: 3
 
@@ -2943,12 +2993,16 @@ jobs:
               all(.[]; .vlen == $width and .status == "PASS" and .cycles > 0)
             ' "$work/results.json"
             "${frost[@]}" "${corners[@]}" --resume --negative-control | tee -a rvv-results/shard.log
+            test -s "$work/negative.xml"
+            grep -Fq "Negative control detected the corrupted expectation in ${names[0]} check " rvv-results/shard.log
             jq -c '.[]' "$work/results.json" > rvv-results/results.jsonl
             jq -n --arg args "$FROST_VERILATOR_EXTRA_ARGS" --arg seed "$FROST_DDR_MODEL_SEED" \
               '{simulator:"verilator", args:$args, ddr_seed:$seed}' > rvv-results/simulator.json
             jq -r '.[] | "- \(.name) at VLEN \(.vlen) passed in \(.wall_seconds)s"' \
               "$work/results.json" > rvv-results/summary.md
             echo "- Detected the flipped Spike expectation in ${names[0]}" >> rvv-results/summary.md
+            # Save the case manifest, UART logs and XML with the shard log.
+            cat "$work"/manifest.json "$work"/*.log "$work"/*.xml >> rvv-results/shard.log
             # Failed shards keep the work directory for the diagnostic archive.
             mv "$work" "$RUNNER_TEMP/"
             python3 tests/rvv_ci.py manifest "$VLEN" "$MODE" "$PART"

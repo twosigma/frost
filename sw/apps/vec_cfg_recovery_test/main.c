@@ -19,10 +19,11 @@ int main(void)
 {
     vt_enable_vector();
     unsigned long t0, t1, consumer;
-    /* The jump aligns the instruction stream and places A and B on either
-     * side of ROB wrap. Two multiply widths and independent ALU results
-     * occupy both CDB lanes while the branch waits for a5. The bench
-     * checks the timing, including the tag of the recovered consumer.
+    /* The jump aligns the branch in fetch slot 2. The startup instruction
+     * count and skipped padding place A and B on either side of ROB wrap in
+     * the registered build. The bench masks TAGE for the branch's fetch window
+     * and checks placement and fall-through. Two multiply widths and independent
+     * ALU results occupy both CDB lanes while the branch waits for a5.
      */
     __asm__ volatile(".option push\n.option norvc\n"
                      "li t1, 0x55\n"
@@ -39,7 +40,7 @@ int main(void)
                      "mul a4,t2,t2\nmulw a4,t2,t2\nmulw a4,t2,t2\n"
                      /* vsetvli t0,x0,e16,m1,tu,mu */
                      "cfg_a: .insn i 0x57,7,t0,x0,8\n"
-                     "bnez a5, cfg_target\n"
+                     "cfg_branch: bnez a5, cfg_target\n"
                      /* Wrong path vsetvl t1,t2,t3 would set vill and clear t1. */
                      "cfg_b: .insn r 0x57,7,0x40,t1,t2,t3\n"
                      ".option rvc\n.rept 24\nc.li a4,1\n.endr\n.option norvc\n"
