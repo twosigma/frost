@@ -162,10 +162,14 @@ store with two fill engines in front of the L1I. See the
 writes, invalidates the L1I, and flushes the fetch buffer before refetch.
 The home probes L1D for instruction refills and PTE reads, so dirty data can
 remain in L1D. Reset invalidates the caches.
-With `ENABLE_CACHED_TIER=0` there is no hierarchy: cached-region loads return
-zero, stores complete without effect, fetch uses low BRAM only, and the NIC
-and DMA test engine windows read zero. `USE_BEHAVIORAL_DDR=0` connects the
-DDR bridge to the board's `o_ddr_axi_*` ports.
+
+With `ENABLE_CACHED_TIER=0`, fetch uses low BRAM only. The load queue
+rejects DDR loads and LR with a load access fault (cause 5) and AMOs with
+a store/AMO access fault (cause 7). Vector DDR loads and stores fault on
+DECERR from the uncached port. Plain scalar DDR stores complete without
+writing data. The NIC and DMA test engine windows read zero. With the
+cached tier enabled, `USE_BEHAVIORAL_DDR=0` connects the DDR bridge to the
+board's `o_ddr_axi_*` ports.
 
 MMIO registers:
 
@@ -173,8 +177,8 @@ MMIO registers:
 |---------|------|-------------|
 | `0x4000_0000` | UART_TX | UART transmit write |
 | `0x4000_0004` | UART_RX_DATA | UART receive read, pops one byte |
-| `0x4000_0008` | FIFO0 | MMIO FIFO channel 0 |
-| `0x4000_000C` | FIFO1 | MMIO FIFO channel 1 |
+| `0x4000_0008` | FIFO0 | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
+| `0x4000_000C` | FIFO1 | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
 | `0x4000_0010` | MTIME_LO | Machine timer low word |
 | `0x4000_0014` | MTIME_HI | Machine timer high word |
 | `0x4000_0018` | MTIMECMP_LO | Timer compare low word |
@@ -191,6 +195,14 @@ MMIO registers:
 | `0x4002_4000`–`7FFF` | External AXI4-Lite window | Optional 16 KiB board peripheral window (`EXT_AXIL_WINDOW=1`) behind an `axil_register_slice` ([AXI integration guide](lib/axi/README.md#integrating-board-level-blocks)) |
 | `0x4002_F000` | SYSRESET | Stores at this address with both low byte strobes set and low 16 bits `0x7777` reset the core domain like `ndmreset`, including doubleword stores; upper data bits are ignored and reads return zero. The CPU restarts at the boot address. BRAM and DDR storage survive, but dirty cache lines are discarded. OpenSBI uses it through `syscon-reboot` (see [reset contract](soc_top/README.md)). |
 | `0x4003_0000`–`0FFF` | NIC | 4 KiB window: control and status, station address, rings, link and PHY, 64-bit counters (`peripherals/nic/nic_pkg.sv`, `sw/lib/include/nic.h`) |
+
+Byte, halfword and word stores at a FIFO's register address each push one
+32-bit word. Byte and halfword values repeat across the word. A doubleword
+store at FIFO0 pushes only the low word into FIFO0.
+Each FIFO holds 512 words and exposes no full flag to software. A store to a
+full FIFO overwrites the oldest word and increments the count past capacity.
+Further stores can wrap the count to zero. Software must keep at most 512
+words queued in each FIFO.
 
 The UART console runs at 115200 baud, 8N1. For Linux, the same UART also
 appears as an ns16550a at `0x4000_1000` (word stride: device tree
@@ -341,9 +353,11 @@ asynchronous boundary, a FIFO carries the MSI stores to that decoder.
 MMIO is strongly ordered: accesses from one hart complete in program order
 without fences. Uncached stores retire only after B; reads wait for R. Errors
 raise precise access faults. Failed cached reads do not fill caches, and late
-errors on buffered cached stores stop the CPU with a sticky fatal indication. A device read waits for committed stores to drain and is
-shielded from interrupt replay, so a destructive read (the UART RX pop, a
-APLIC claim) happens exactly once. See the
+errors on buffered cached stores stop the CPU with a sticky fatal indication.
+Scalar reads of physical devices and Svpbmt IO pages wait for committed
+stores to drain. The interrupt and debug shield stays up from before
+acceptance through retirement, so a UART RX pop or an APLIC claim happens
+exactly once. NC memory loads remain replayable. See the
 [load queue guide](cpu_and_mem/cpu/tomasulo/load_queue/README.md).
 
 ## Debug
@@ -397,10 +411,13 @@ A debugger write of the SYSRESET key executes through the program buffer and
 can leave its abstract command busy across the reset; halt the hart so it
 parks again and completes the command.
 
-`debug_slice_writer` writes the module's words into the slice through the
-BRAM programming port. It also mirrors Debug-Mode stores to the low BRAM's
-code region into the instruction copy, so software breakpoints and debugger
-writes to BRAM code are fetched. FENCE.I waits for the mirror completion
+[`debug_slice_writer`](cpu_and_mem/debug/README.md) programs the module's
+words through the BRAM programming port. It also mirrors Debug-Mode stores
+to the low BRAM's code region into the instruction copy, so software
+breakpoints and debugger writes to BRAM code are fetched. A mirror at the
+FIFO head can read and write in isolated openings between loader accesses.
+It captures the word one clock after the read and writes on the first free
+edge after capture. FENCE.I waits for the mirror completion
 before invalidating fetch state. With asynchronous CPU and SoC clocks, the
 store response waits for the mirror, so the committed-store drain supplies
 that ordering. For code in DDR, OpenOCD executes `fence.i`; refills obtain
@@ -530,7 +547,7 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `SIM_FAST_MAINT` | `0` | Simulation only: 1 clears coherent-array tags, states and replacement bits in one cycle and bulk-clears the L1I tag and replacement RAMs on reset and every invalidate-all; 0 keeps the per-set reset sweep. L1I invalidate-all clears valid flip-flops in one cycle in either mode |
 | `frost.sv` | `FETCH_VALID_FUZZ` | `0` | Simulation only: 1 delays local instruction AXI responses to exercise variable fetch latency |
 | `frost.sv` | `L1D_NUM_MSHR` | `8` | L1D request endpoints, 1 to 8. Endpoint 0 serves stores and atomics and also loads when it is the only endpoint. Nonzero endpoints serve load misses and optional stream prefetches. Look-ahead stores can borrow one with at least three endpoints. With at least four, a head store can also borrow one while endpoint 0 releases its request. |
-| `frost.sv` | `PERF_COUNTERS` | `0` | 1 builds the `mperf*` profiling counters |
+| `frost.sv` | `PERF_COUNTERS` | `0` | 1 builds the `mperf*` profiling counters and sets `misa.X` |
 | `frost.sv` | `VECTOR` / `VLEN` | `0` / `256` | 1 builds the RV64V vector unit (VRF, integer, floating-point and crypto execution units, VIQ, VMT, VMU, `vec_cfg_unit`, legality checks, `mstatus.VS` and vector CSRs); `VLEN` is the vector register width, 128, 256 or 512 bits ([CPU README](cpu_and_mem/cpu/README.md#vector-state)) |
 | `frost.sv` | `VECTOR_ADVERTISE` | `0` | 1 requires `VECTOR=1` and sets `misa.V`; X3 enables both with `VLEN=256`, and VCU118 enables both with `--vector`. Software enables the vector state through `mstatus.VS` |
 | `frost.sv` | `MISALIGNED_HW` | `0` | Enables hardware completion of plain misaligned loads and stores to cached DDR. Requires `ENABLE_CACHED_TIER`. The X3, VCU118 and simulation defaults enable it ([CPU README](cpu_and_mem/cpu/README.md#misaligned-accesses)) |

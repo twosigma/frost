@@ -52,10 +52,17 @@ _start:
 #ifdef FROST_PAGED
     // Run the body and signature dump in S-mode through Sv39 1 GiB leaves.
     // The root table must be in cached DDR, the only memory the walker reads.
-    // Identity-map low memory RWX, devices RW and DDR RWX. Set A and D to
-    // avoid Svade faults. medeleg=0 keeps traps in M-mode.
+    // Poison low BRAM at its first RAM word. Map the low GiB to DDR,
+    // keeping devices and the DDR program identity mapped. Set A and D
+    // to avoid Svade faults. medeleg=0 keeps traps in M-mode.
+    li t0, 0x18000
+    sd zero, 0(t0)
+    li t0, 0x80018000
+    li t1, 0x51a5
+    sd t1, 0(t0)
+    fence rw, rw
     la t0, _frost_torture_root_pt
-    li t1, 0xCF                                   // V|R|W|X|A|D, PPN 0
+    li t1, ((0x80000000 >> 12) << 10) | 0xC7      // V|R|W|A|D (no X)
     sd t1, 0(t0)
     li t1, ((0x40000000 >> 12) << 10) | 0xC7      // V|R|W|A|D (no X)
     sd t1, 8(t0)
@@ -71,12 +78,19 @@ _start:
     csrc mstatus, t1
     li t1, 0x0800                                 // MPP = S
     csrs mstatus, t1
-    la t0, _torture_test_begin
+    la t0, _frost_torture_probe
     csrw mepc, t0
     mret
-#else
-    j _torture_test_begin
+_frost_torture_probe:
+    // M-mode or a bypassed translation reads the poison instead.
+    li t0, 0x18000
+    ld t1, 0(t0)
+    li t2, 0x51a5
+    beq t1, t2, 1f
+    ebreak
+1:
 #endif
+    j _torture_test_begin
 
     // Trap handler: print mcause/mepc, then <<FAIL>>, then halt
     .align 2
