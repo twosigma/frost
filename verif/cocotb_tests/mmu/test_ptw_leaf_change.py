@@ -329,7 +329,7 @@ def install_programs(
     new_pte: int,
     warm_leaf: bool,
     div_steps: int,
-) -> int:
+) -> tuple[int, int]:
     """Install M-mode bootstrap, M-mode trap logger, Sv39 tables, and S-mode workload."""
     # M-mode trap handler at TRAP_PA: record cause, epc, tval and stop.
     trap_prog = [encode_lui(T6, DEVICE_BASE >> 12)] + [
@@ -410,6 +410,7 @@ def install_programs(
     s_prog.append(encode_xor(T0, T0, S1))
 
     branch_point_idx = len(s_prog)
+    branch_pc = s_code_va + branch_point_idx * 4
     s_prog.append(ENCODE_NOP)  # beq T0, X0, L (forward, cold predictor -> not-taken)
 
     if scenario == "cross":
@@ -456,7 +457,7 @@ def install_programs(
         f"S-mode program grew past L2 warmup ({len(s_prog) * 4}B)"
     )
     system.program(s_prog, s_code_va)
-    return s_code_va
+    return s_code_va, branch_pc
 
 
 class LatencySystem(System):
@@ -500,6 +501,7 @@ class WalkTrace:
     inv_end_cycle: int | None = None
     sfence_flush_seen: bool = False
     ptw_walks_started: int = 0
+    wp_requester_cycle: int | None = None
     wp_walk_started_cycle: int | None = None
     wp_requester_seen: bool = False
     dmmu_s1_cancelled: int = 0
@@ -563,7 +565,7 @@ async def run_one_case(
     s = LatencySystem(dut, ar_hold_lines=watched_lines, ar_delay=ar_delay)
     s.memory.update(temp_mem)
     s_code_va = alloc_s_code_va()
-    div_start_pc = install_programs(
+    div_start_pc, branch_pc = install_programs(
         s,
         s_code_va=s_code_va,
         scenario=scenario,
@@ -633,11 +635,12 @@ async def run_one_case(
             imem_hold_remaining = 0
         prev_inv = inv
 
-        if trace.early_recovery_cycle is None and int(
-            cpu.early_mispredict_active.value
+        if (
+            trace.early_recovery_cycle is None
+            and int(cpu.early_mispredict_active.value)
+            and int(cpu.early_mispredict_pc.value) == branch_pc
         ):
-            if trace.wp_walk_started_cycle is not None:
-                trace.early_recovery_cycle = s.cycle
+            trace.early_recovery_cycle = s.cycle
 
         if int(dmmu.s1_killed.value):
             trace.dmmu_s1_cancelled += 1
@@ -647,6 +650,21 @@ async def run_one_case(
             and trace.inv_start_cycle is None
         ):
             trace.immu_wp_walks += 1
+
+        if trace.wp_requester_cycle is None and trace.inv_start_cycle is None:
+            if scenario == "cross":
+                if (
+                    int(immu.o_walk_req_valid.value)
+                    and int(immu.i_walk_req_ready.value)
+                    and int(immu.o_walk_vpn.value) == target_vpn
+                ):
+                    trace.wp_requester_cycle = s.cycle
+            elif (
+                int(dmmu.o_walk_req_valid.value)
+                and int(dmmu.i_walk_req_ready.value)
+                and int(dmmu.o_walk_vpn.value) == target_vpn
+            ):
+                trace.wp_requester_cycle = s.cycle
 
         if (
             int(ptw.i_req_valid.value)
@@ -663,13 +681,31 @@ async def run_one_case(
                 trace.wp_walk_started_cycle = s.cycle
                 if scenario == "cross":
                     trace.wp_requester_seen = bool(
-                        int(immu.walk_outstanding_q.value)
-                        or int(immu.o_walk_req_valid.value)
+                        trace.wp_requester_cycle is not None
+                        and trace.wp_requester_cycle <= s.cycle
+                        and (
+                            (
+                                int(immu.o_walk_req_valid.value)
+                                and int(immu.o_walk_vpn.value) == target_vpn
+                            )
+                            or (
+                                int(immu.walk_outstanding_q.value)
+                                and int(immu.walk_vpn_q.value) == target_vpn
+                            )
+                        )
                     )
                 else:
                     trace.wp_requester_seen = bool(
-                        int(dmmu.o_walk_req_valid.value)
-                        or trace.wp_walk_started_cycle is not None
+                        trace.wp_requester_cycle is not None
+                        and trace.wp_requester_cycle <= s.cycle
+                        and (
+                            int(dmmu.o_walk_req_valid.value)
+                            or (
+                                int(dmmu.s1_valid_q.value)
+                                and int(dmmu.s1_walk_asked_q.value)
+                            )
+                        )
+                        and int(dmmu.o_walk_vpn.value) == target_vpn
                     )
 
         if int(ptw.discard_q.value):
@@ -795,8 +831,22 @@ def assert_common_preconditions(
     assert trace.result_val == expected_val, (
         f"{scenario}: expected reload={expected_val:#x}, got {trace.result_val:#x}"
     )
+    assert trace.early_recovery_cycle is not None, (
+        f"{scenario}: workload BEQ recovery did not occur"
+    )
+    assert trace.wp_requester_cycle is not None, (
+        f"{scenario}: wrong-path MMU walk request never handshaked"
+    )
     assert trace.wp_walk_started_cycle is not None and trace.wp_requester_seen, (
         f"{scenario}: wrong-path walk never started before sfence"
+    )
+    assert (
+        trace.wp_requester_cycle
+        <= trace.wp_walk_started_cycle
+        < trace.early_recovery_cycle
+    ), (
+        f"{scenario}: expected requester ({trace.wp_requester_cycle}) <= walk start "
+        f"({trace.wp_walk_started_cycle}) < BEQ recovery ({trace.early_recovery_cycle})"
     )
     assert trace.ptw_line_accepts, f"{scenario}: no PTW line request accepted"
     if scenario in ("4k", "2m"):
@@ -804,6 +854,10 @@ def assert_common_preconditions(
     if need_sfence:
         assert trace.sfence_flush_seen and trace.inv_start_cycle is not None, (
             f"{scenario}: targeted sfence.vma did not execute"
+        )
+        assert trace.early_recovery_cycle < trace.inv_start_cycle, (
+            f"{scenario}: BEQ recovery ({trace.early_recovery_cycle}) did not precede "
+            f"sfence invalidate ({trace.inv_start_cycle})"
         )
         assert (
             trace.inv_end_cycle is not None
@@ -1020,10 +1074,24 @@ async def test_plain_branch_recovery_keeps_clean_fill(dut: Any) -> None:
         base_r_delay=base_r,
         div_steps=5,
     )
+    dut._log.info(
+        f"[plain fast] req={tr_fast.wp_requester_cycle} "
+        f"walk={tr_fast.wp_walk_started_cycle} resp={tr_fast.ptw_walk_resps} "
+        f"recovery={tr_fast.early_recovery_cycle} walks={tr_fast.ptw_walks_started} "
+        f"dmmu_killed={tr_fast.dmmu_s1_cancelled}"
+    )
     assert_common_preconditions(
         tr_fast, scenario="plain", expected_val=OLD_4K_VAL, need_sfence=False
     )
     assert tr_fast.inv_start_cycle is None
+    assert len(tr_fast.ptw_walk_resps) == 1, (
+        f"expected single fast walk response, got {tr_fast.ptw_walk_resps}"
+    )
+    assert tr_fast.early_recovery_cycle is not None
+    assert tr_fast.ptw_walk_resps[0] < tr_fast.early_recovery_cycle, (
+        f"expected fast walk response ({tr_fast.ptw_walk_resps[0]}) strictly before "
+        f"BEQ recovery ({tr_fast.early_recovery_cycle})"
+    )
     assert tr_fast.ptw_walks_started == 1, (
         f"expected retained clean fill without second PTW walk, got {tr_fast.ptw_walks_started}"
     )
@@ -1033,12 +1101,29 @@ async def test_plain_branch_recovery_keeps_clean_fill(dut: Any) -> None:
         dut,
         scenario="plain",
         warm_leaf=True,
-        ar_delay=8,
-        r_delay=25,
+        ar_delay=16,
+        r_delay=90,
         base_r_delay=base_r,
         div_steps=4,
+    )
+    dut._log.info(
+        f"[plain slow] req={tr_slow.wp_requester_cycle} "
+        f"walk={tr_slow.wp_walk_started_cycle} resp={tr_slow.ptw_walk_resps} "
+        f"recovery={tr_slow.early_recovery_cycle} walks={tr_slow.ptw_walks_started} "
+        f"dmmu_killed={tr_slow.dmmu_s1_cancelled}"
     )
     assert_common_preconditions(
         tr_slow, scenario="plain", expected_val=OLD_4K_VAL, need_sfence=False
     )
     assert tr_slow.inv_start_cycle is None
+    assert len(tr_slow.ptw_walk_resps) == 1, (
+        f"expected single slow walk response, got {tr_slow.ptw_walk_resps}"
+    )
+    assert tr_slow.early_recovery_cycle is not None
+    assert tr_slow.ptw_walk_resps[0] > tr_slow.early_recovery_cycle, (
+        f"expected slow walk response ({tr_slow.ptw_walk_resps[0]}) strictly after "
+        f"BEQ recovery ({tr_slow.early_recovery_cycle})"
+    )
+    assert tr_slow.ptw_walks_started == 1, (
+        f"expected retained clean fill without second PTW walk, got {tr_slow.ptw_walks_started}"
+    )
