@@ -331,6 +331,12 @@ class Harness:
         self.note("aux_beside_memory", bool(int(dut.pop_non_grp.value)) and vmu_busy)
         self.note("group_beside_memory", bool(int(dut.pop_grp.value)) and vmu_busy)
         self.note(
+            "group_beside_waiting_descriptor",
+            bool(int(dut.pop_grp.value))
+            and bool(int(dut.vmem_desc_valid_q.value))
+            and not s["cmd_accept"],
+        )
+        self.note(
             "memory_beside_arith",
             bool(int(dut.vmu_accept.value)) and not int(dut.eng_idle.value),
         )
@@ -535,12 +541,14 @@ async def check_program(
     *,
     lmul: int = 1,
     mem: dict[int, int] | None = None,
+    response_delay: int | None = None,
 ) -> dict[str, int]:
     """Run program on the DUT and against the reference; return overlap counts."""
     Clock(dut.i_clk, 10, unit="ns").start()
     rng = random.Random(seed)
     init_mem = dict(mem) if mem is not None else initial_memory(rng)
     h = Harness(dut, rng, init_mem)
+    h.response_delay = response_delay
     await h.bench.reset()
     await h.run(program, lmul=lmul)
     ref = Reference(h.vlen, init_mem, lmul=lmul)
@@ -629,6 +637,24 @@ async def test_loads_share_the_memory_unit(dut: Any) -> None:
     events = await check_program(dut, 0x2B2 + vlen, program)
     dut._log.info(f"VLEN={vlen} overlap events {events}")
     assert events.get("two_memory_commands", 0) > 0, events
+
+
+@cocotb.test()
+async def test_group_issues_beside_waiting_load(dut: Any) -> None:
+    """A disjoint add issues while a third load waits. Its consumer sees the loaded bytes."""
+    r = stride(len(dut.u_engine.o_xr_data))
+    program = [
+        Op("vmv", vd=8, scalar=31),
+        Op("vle", vd=1, addr=BASE),
+        Op("vle", vd=2, addr=BASE + r),
+        Op("vle", vd=3, addr=BASE + 2 * r),
+        Op("vadd", vd=8, vs2=8, scalar=9),
+        Op("vadd", vd=9, vs2=3, scalar=7),
+        Op("vse", vd=8, addr=BASE + 4096),
+        Op("vse", vd=9, addr=BASE + 4096 + r),
+    ]
+    events = await check_program(dut, 0x2C7, program, response_delay=180)
+    assert events.get("group_beside_waiting_descriptor", 0) > 0, events
 
 
 @cocotb.test()

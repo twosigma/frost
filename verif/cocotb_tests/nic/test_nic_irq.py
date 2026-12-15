@@ -53,6 +53,7 @@ async def _setup(dut: Any) -> None:
         dut.i_desc_err,
     ):
         sig.value = 0
+    dut.i_wr_strb.value = 0xF
     dut.i_rst.value = 1
     for _ in range(3):
         await RisingEdge(dut.i_clk)

@@ -68,7 +68,17 @@
                 .if \with_step
                   jal ra, def_step
                 .endif
+#ifdef VEC_NEGATIVE_CONTROL
+                /* Trap only in the first legal execution slot. Its packed
+                 * table entry (used for replay) is still the legal word. */
+                .if \with_step && (\_st == 0) && (_umop == 0) && (_nf == 0) && (\_mew == 0) && (\_w == 0) && (\_vm == 0)
+                  .word 0xffffffff
+                .else
+#endif
                 .word (_nf << 29) | (\_mew << 28) | (\_vm << 25) | (_umop << 20) | (10 << 15) | (\_w << 12) | (8 << 7) | _opc
+#ifdef VEC_NEGATIVE_CONTROL
+                .endif
+#endif
               .endif
             .endr
           .endr
@@ -114,7 +124,7 @@
 /*
  * Reserved mop = 00 dispatch + packed table.
  * Each slot A[i] executes `jal ra, B[i]`, pushing &A[i+1] onto the return
- * stack; fast_trap_reserved verifies mcause/mtval against *s2, records the
+ * stack; fast_trap_reserved verifies mepc and mcause/mtval against s2 and *s2, records the
  * next encoding and case index in *s7, and returns directly to A[i+1].
  */
 .balign 4
@@ -208,16 +218,30 @@ def_step:
   addi s8, s8, 1
   ret
 
+/* First failure fields of struct sweep_log in main.c. */
+.macro clear_fault
+  sd zero, 16(s11)
+  sd zero, 24(s11)
+  sd zero, 32(s11)
+.endm
+
+.macro save_fault
+  sd t5, 16(s11)
+  sd t2, 24(s11)
+  sd t3, 32(s11)
+.endm
+
 /* Sentinel tail reached only if the last slot of a reserved table does not trap. */
 .balign 4
 fast_notrap_tail:
   bnez s5, 1f
   mv s10, s8
+  /* No trap record. The other fields remain zero. */
 1:
   addi s5, s5, 1
   ret
 
-/* Register-only M-mode trap handler for reserved-table sweeps:
+/* M-mode trap handler for reserved-table sweeps:
  *   s2  = expected uint32_t encoding pointer (advances by 4 per trap)
  *   s3  = expected mcause (2)
  *   s4  = verified-trap counter
@@ -226,15 +250,17 @@ fast_notrap_tail:
  *   s8  = 1-based case index of the encoding just checked
  *   s9  = table end pointer
  *   s10 = 1-based case index of the first mismatch
+ *   s11 = sweep log (preserve the first fault across the entire run)
  * Returns directly to ra (the next dispatch slot); M-mode with MIE = 0 needs
  * no mepc/mret round trip. */
 .balign 4
 .globl fast_trap_reserved
 fast_trap_reserved:
   lwu t4, 0(s2)
-  addi s2, s2, 4
   csrr t2, mcause
   csrr t3, mtval
+  csrr t5, mepc
+  bne t5, s2, 1f
   bne t2, s3, 1f
   bne t3, t4, 1f
   addi s4, s4, 1
@@ -242,9 +268,11 @@ fast_trap_reserved:
 1:
   bnez s5, 3f
   mv s10, s8
+  save_fault
 3:
   addi s5, s5, 1
 2:
+  addi s2, s2, 4
   addi s8, s8, 1
   bgeu s2, s9, 4f
   lwu t4, 0(s2)
@@ -259,27 +287,21 @@ fast_trap_reserved:
 .balign 4
 .globl fast_trap_skip
 fast_trap_skip:
+  csrr t5, mepc
   bnez t1, 1f
   addi s10, s8, -1
+  csrr t2, mcause
+  csrr t3, mtval
+  save_fault
 1:
   addi t1, t1, 1
-  csrr t0, mepc
-  addi t0, t0, 4
+  addi t0, t5, 4
   csrw mepc, t0
   mret
 
-/* Register-only trap handler for verbose failure replay via code_buf. */
-.balign 4
-.globl fast_trap_replay
-fast_trap_replay:
-  addi t1, t1, 1
-  csrr t2, mcause
-  csrr t3, mtval
-  ret
-
 /* Call a reserved dispatch table:
  *   a0 = dispatch_pc, a1 = base, a2 = table, a3 = table_end,
- *   a4 = case_log, a5 = case_base, a6 = fail_out, a7 = first_fail_case_out.
+ *   a4 = case_log, a5 = case_base, a6 = sweep_log.
  * Returns verified-trap count. */
 .balign 4
 .globl run_reserved_table
@@ -291,7 +313,6 @@ run_reserved_table:
   sd s3, 24(sp)
   sd s4, 32(sp)
   sd s5, 40(sp)
-  sd s6, 48(sp)
   sd s7, 56(sp)
   sd s8, 64(sp)
   sd s9, 72(sp)
@@ -303,22 +324,25 @@ run_reserved_table:
   mv s9, a3
   mv s7, a4
   mv s8, a5
-  mv s6, a6
-  mv s11, a7
+  mv s11, a6
   li s3, 2
   li s4, 0
   li s5, 0
-  mv s10, s8
+  clear_fault
+  li s10, 0
   lwu t4, 0(s2)
   sw t4, 0(s7)
   sw s8, 4(s7)
+  la t6, fast_trap_reserved
+  csrrw a7, mtvec, t6
   jal s1, 2f
   j 1f
 2:
   jr t0
 1:
-  sd s5, 0(s6)
-  sd s10, 0(s11)
+  csrw mtvec, a7
+  sd s5, 0(s11)
+  sd s10, 8(s11)
   mv a0, s4
   ld ra, 0(sp)
   ld s1, 8(sp)
@@ -326,7 +350,6 @@ run_reserved_table:
   ld s3, 24(sp)
   ld s4, 32(sp)
   ld s5, 40(sp)
-  ld s6, 48(sp)
   ld s7, 56(sp)
   ld s8, 64(sp)
   ld s9, 72(sp)
@@ -337,8 +360,8 @@ run_reserved_table:
 
 /* Call a defined-table runner:
  *   a0 = exec_pc, a1 = base, a2 = table, a3 = case_log,
- *   a4 = case_base, a5 = first_fail_case_out.
- * Returns unexpected-trap count. */
+ *   a4 = case_base, a5 = sweep_log.
+ * Returns the number of executed slots (def_step advances s8 once per slot). */
 .balign 4
 .globl run_defined_table
 run_defined_table:
@@ -356,15 +379,20 @@ run_defined_table:
   mv s7, a3
   mv s8, a4
   mv s11, a5
-  mv s10, s8
+  clear_fault
+  li s10, 0
   li t1, 0
+  la t6, fast_trap_skip
+  csrrw a7, mtvec, t6
   jal s1, 2f
   j 1f
 2:
   jr t0
 1:
-  sd s10, 0(s11)
-  mv a0, t1
+  csrw mtvec, a7
+  sd t1, 0(s11)
+  sd s10, 8(s11)
+  sub a0, s8, a4
   ld ra, 0(sp)
   ld s1, 8(sp)
   ld s2, 16(sp)
