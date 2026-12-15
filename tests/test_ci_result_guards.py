@@ -261,7 +261,7 @@ def test_arch_ddr_shard_rejects_other_filters(
     ("outcome", "detail"),
     [
         ("pass", ""),
-        ("skip", "SKIP  (exceeds low-BRAM capacity)"),
+        ("skip", "SKIP   (exceeds low-BRAM capacity)"),
         ("wrong-name", "unrelated-01"),
         ("corrupt", "Signature mismatch in run 1"),
         ("truncated", "Signature mismatch in run 1"),
@@ -290,11 +290,20 @@ def test_arch_ddr_shard_requires_every_signature(
         sys, "argv", ["arch", "--mem-config", "ddr", "--fd-ddr-shard", shard]
     )
     first = Path(names[0]).stem
+    seen: list[str] = []
+    linked_signature: list[str] = []
 
-    def simulate(coverage_label: str) -> subprocess.CompletedProcess[str]:
-        _, ext, stem = coverage_label.split("_", 2)
-        ref = arch.REFERENCES_DIR / "rv32i_m" / ext / f"{stem}.reference_output"
+    def simulate(
+        coverage_label: str, vector_half: bool
+    ) -> subprocess.CompletedProcess[str]:
+        name = seen[-1]
+        source = Path(name)
+        ext, stem = source.parts[-3], source.stem
+        assert coverage_label == f"arch_{ext}_{name.replace('/', '_')}"
+        assert not vector_half
+        ref = arch.REFERENCES_DIR / source.parent.parent / f"{stem}.reference_output"
         words = ref.read_text().split()
+        linked_signature[:] = ["a5a5a5a5"] * len(words)
         if stem == first and outcome == "corrupt":
             words[-1] = f"{int(words[-1], 16) ^ 1:08x}"
         if stem == first and outcome == "truncated":
@@ -305,7 +314,6 @@ def test_arch_ddr_shard_requires_every_signature(
         return subprocess.CompletedProcess(["make"], code, "<<PASS>>", "")
 
     run = arch.run_single_test
-    seen = []
 
     def check(src: Path, ext: str, tier: str) -> arch.TestResult:
         seen.append(src.relative_to(arch.SUITE_ROOT).as_posix())
@@ -318,12 +326,13 @@ def test_arch_ddr_shard_requires_every_signature(
 
     monkeypatch.setattr(arch, "run_single_test", check)
     monkeypatch.setattr(arch, "compile_test", lambda *_: (True, ""))
+    monkeypatch.setattr(arch, "initial_signature", lambda _elf: linked_signature)
     monkeypatch.setattr(arch, "run_simulation", simulate)
     assert arch.main() == (0 if outcome == "pass" else 1)
     assert seen == list(names)
     output = capsys.readouterr().out
     for name in names[1:]:
-        assert f"{Path(name).stem:40s} PASS" in output
+        assert f"{name:40s} PASS" in output
     if detail:
         assert detail in output
         assert f"missing ['{names[0]}']" in output
@@ -358,11 +367,16 @@ def test_arch_ddr_checks_last_word(
     ):
         count = 6_768
     assert len(words) == count
+    monkeypatch.setattr(arch, "initial_signature", lambda _elf: ["a5a5a5a5"] * count)
     signature = tmp_path / "signature"
     monkeypatch.setattr(arch, "SIGNATURE_FILE", signature)
     monkeypatch.setattr(arch, "compile_test", lambda *_: (True, ""))
 
-    def simulate(coverage_label: str) -> subprocess.CompletedProcess[str]:
+    def simulate(
+        coverage_label: str, vector_half: bool
+    ) -> subprocess.CompletedProcess[str]:
+        assert coverage_label == f"arch_{extension}_{name.replace('/', '_')}"
+        assert not vector_half
         signature.write_text(" ".join(words) + "\n")
         return subprocess.CompletedProcess([coverage_label], 0, "<<PASS>>")
 

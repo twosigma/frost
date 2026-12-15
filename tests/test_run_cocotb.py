@@ -18,6 +18,8 @@
 
     ./scripts/frost.py cocotb hello_world
     ./scripts/frost.py cocotb reorder_buffer
+    ./scripts/frost.py cocotb arch_compliance --extensions b15 --mem-config ddr
+    ./scripts/frost.py cocotb riscv_tests --suites rv64uzfh --mem-config ddr
     ./scripts/frost.py cocotb --list-tests
     ./scripts/frost.py pytest
     ./scripts/frost.py pytest -k programs
@@ -10596,6 +10598,12 @@ def run_seed_sweep(
 def main() -> None:
     """Run cocotb simulation from command line."""
     import argparse
+
+    # The suite runners own the per-image build, oracle and simulator reuse.
+    # Forward arguments unchanged and preserve their exit status.
+    if sys.argv[1:2] in (["arch_compliance"], ["riscv_tests"]):
+        script = Path(__file__).with_name(f"test_{sys.argv[1]}.py")
+        os.execv(sys.executable, [sys.executable, str(script), *sys.argv[2:]])
 
     test_choices = sorted(TEST_REGISTRY.keys())
 

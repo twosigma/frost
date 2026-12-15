@@ -874,6 +874,10 @@ def _workflow_runtime_cases(
             }
             if "coverage" in row:
                 env["FROST_COVERAGE"] = str(row["coverage"])
+            if row.get("extensions") == "Zfa_H":
+                env["FROST_VERILATOR_EXTRA_ARGS"] = (
+                    "-GVECTOR=1 -GVLEN=256 -GVECTOR_ADVERTISE=1"
+                )
             yield job_name, str(index), [(default, env)]
     tr_threads = _workflow_job_threads(jobs["test-testrig"])
     for index, row in enumerate(

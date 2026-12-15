@@ -57,7 +57,7 @@ INCLUDES = -Ienv_v -I. -Iriscv-tests/isa/macros/scalar -Iriscv-tests/env/p -Iris
 # ENTROPY seeds the demand pager's frame order per test.
 ENV_SRC = env_v/entry.S env_v/vm.c env_v/string.c
 ENV_HEADER = env_v/riscv_test.h
-ENV_CFLAGS = -std=gnu99 -O2 -DENTROPY=$(ENTROPY) -Wno-implicit-function-declaration
+ENV_CFLAGS = -std=gnu99 -O2 -DENTROPY=$(ENTROPY) -Wno-implicit-function-declaration $(TEST_CFLAGS)
 ENTROPY ?= 0x$(shell printf '%s' '$(TEST_SRC)' | cksum | cut -d' ' -f1 | xargs printf '%x')
 # The pinned FP tests leave their last case number in gp. Require that
 # specific case at the paged exit, even for tests with nonconsecutive IDs.

@@ -222,15 +222,18 @@ def test_suite_requires_guest_verdict(
     def simulate(
         *_: object, env: dict[str, str], **__: object
     ) -> subprocess.CompletedProcess[str]:
+        pass_line = "<<PASS>>" if torture else "#00000002 <<PASS>>"
         verdict = {
             "no pass": "",
-            "pass then fail": "<<PASS>>\n<<FAIL>> test 7",
-            "fail then pass": "<<FAIL>>\n<<PASS>>",
-            "duplicate verdict": "<<PASS>>\n<<PASS>>",
-            "quoted verdict": "Expected behavior: success_marker=<<PASS>>",
-        }.get(evidence, "<<PASS>>")
+            "pass then fail": f"{pass_line}\n<<FAIL>> test 7",
+            "fail then pass": f"<<FAIL>>\n{pass_line}",
+            "duplicate verdict": f"{pass_line}\n{pass_line}",
+            "quoted verdict": f"Expected behavior: success_marker={pass_line}",
+        }.get(evidence, pass_line)
         uart = signature + verdict
         log = "Expected behavior: success_marker=<<PASS>>\n"
+        if not torture:
+            log += "#ffffffff <<PASS>>\n"
         if evidence != "banner only":
             log += (
                 uart.replace("00000001", "0000INFO cocotb: progress\n0001")
@@ -262,6 +265,9 @@ def test_suite_requires_guest_verdict(
         else test_riscv_tests.run_single_isa_test(source, "rv64ui", "verilator")
     )
     assert result.status == ("PASS" if evidence == "good" else "FAIL"), result
+    if evidence == "good" and not torture:
+        assert isinstance(result, test_riscv_tests.TestResult)
+        assert result.body == "TESTNUM=2"
 
 
 def test_arch_timeout_is_a_failure(
@@ -315,6 +321,9 @@ def test_arch_checks_the_signature_the_bench_read(
         test_arch_compliance, "get_reference_path", lambda *_: reference
     )
     monkeypatch.setattr(test_arch_compliance, "SIGNATURE_FILE", signature_file)
+    monkeypatch.setattr(
+        test_arch_compliance, "initial_signature", lambda _: ["deadbeef"]
+    )
     monkeypatch.setattr(
         test_arch_compliance, "compile_test", lambda *_, **__: (True, "")
     )
@@ -558,7 +567,7 @@ def test_arch_reference_paths_keep_the_suite() -> None:
         (src / "fadd_b1-01.S", refs / "fadd_b1-01.reference_output"),
         (
             src / "fmadd_b15" / "fmadd_b15-001.S",
-            refs / "fmadd_b15-001.reference_output",
+            refs / "fmadd_b15" / "fmadd_b15-001.reference_output",
         ),
     ):
         assert test_arch_compliance.get_reference_path(test) == reference

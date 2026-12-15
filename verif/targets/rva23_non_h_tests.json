@@ -35,6 +35,9 @@
     "gitlink": "9c3efe3a3c7f7856443db07746fade4814d48a15",
     "memory_config": "ddr",
     "suites": [
+      "b15",
+      "vm_sv39",
+      "Zfa_H",
       "I",
       "M",
       "A",
@@ -55,7 +58,7 @@
       "Zimop"
     ],
     "include_large": true,
-    "nested_fp": "not discovered by the pinned runner",
+    "nested_fp": "732 b15 sources inventoried, eight full programs plus a directed rounding and flags companion selected by b15",
     "vector_reference_vlen": 128,
     "vector_target_usable": false,
     "assembler_subset_reason": "Keep per-test scalar assembly and link layout equal to committed signatures; enabling V in the DUT does not require vector instructions in each scalar test.",
