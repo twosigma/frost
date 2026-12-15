@@ -5856,7 +5856,7 @@ module load_queue #(
         $error("LQ: phase-identical SQ address anchors diverged");
       // Flush-cycle requests are legal; allocation gates reject them like the ROB.
       if (i_alloc_2.valid && i_alloc.valid && full_for_2)
-        $warning("LQ: slot-2 alloc attempted when full_for_2 (and slot-1 firing)");
+        $warning("LQ: slot-2 alloc offered with full_for_2 set and slot-1 valid");
       if (i_alloc_2.valid && !i_alloc.valid && full)
         $warning("LQ: slot-2 alloc attempted alone when full");
       if (i_flush_all && accept_mem_response)
@@ -6152,7 +6152,7 @@ module load_queue #(
   else $error("LQ: normal AMO compute/result boundary changed");
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n || i_flush_all)
       (amo_state == AMO_COMPUTE && amo_compute_owner_killed) |=> (amo_state == AMO_IDLE))
-  else $error("LQ: killed compute owner launched an AMO write");
+  else $error("LQ: killed AMO compute owner failed to return to IDLE");
 `endif
 `endif
 
@@ -7650,6 +7650,9 @@ module load_queue #(
     end
   end
 `endif  // F_LQ_PORT1_AMO_PROOF
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  `include "load_queue_boundary.svh"
+`endif
 `ifdef F_LQ_CACHED_SLOTS_PROOF
   // Unbounded proof that cached-slot exhaustion arms cached_launch_hold_q,
   // blocking memory handoff and ensuring every cached handoff claims a free

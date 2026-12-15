@@ -559,6 +559,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("tomasulo_wbuf", "wbuf_bmc"): 2880,
     ("tomasulo_wbuf", "wbuf_cover"): 2640,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
@@ -847,6 +848,60 @@ class FormalTarget:
         """Short name derived from the .sby filename."""
         return Path(self.sby_file).stem
 
+
+# Store and cache boundaries and packet use. These checks run only with an explicit --target.
+LOCAL_FORMAL_TARGETS.extend(
+    [
+        FormalTarget(
+            "store_wbuf_responses.sby",
+            "Delayed zero and serial pass-through responses, errors and high address aliases",
+        ),
+        FormalTarget(
+            "coherence_l1d_boundary.sby",
+            "CPU protocol triggers at a single L1D endpoint",
+            tasks=("cover", "cover_sc_pressure"),
+        ),
+        FormalTarget(
+            "coherence_l1d_cut_wait.sby",
+            "Hold a probe over unbounded cut latency with a competing read",
+        ),
+        FormalTarget(
+            "coherence_l1d_arbitration.sby",
+            "Pending reply pairs through the burst deadlines with free channel arbitration",
+        ),
+        FormalTarget(
+            "coherent_hart_cache_publication.sby",
+            "Four-record publication for all PTE RSW values with competing DMA and PTW errors",
+            tasks=(
+                "bmc",
+                "cover",
+                "bmc_free_channels",
+            ),
+        ),
+        FormalTarget(
+            "coherence_sc_wa_overlap.sby",
+            "Unscripted multi-endpoint SC writeback exclusion and overlapping ownership with DMA",
+        ),
+        FormalTarget(
+            "rs_payload_first_use.sby",
+            "Packet comparison enables on both payload twins at the original depths",
+            tasks=(
+                "cover",
+                "cover_depth6",
+            ),
+        ),
+        FormalTarget(
+            "tomasulo_memory_boundary.sby",
+            "Coherent write buffer, external L0 indices and flush-cycle response owners",
+            tasks=(
+                "bmc",
+                "cover_wbuf",
+                "cover_recovery",
+                "cover_l0",
+            ),
+        ),
+    ]
+)
 
 # Registry of formal verification targets.
 # Each entry maps to an .sby file in the formal/ directory.
@@ -3751,6 +3806,13 @@ SBY_TASKS = [
     ("onehot_bmc", "Memory one-hot index candidate checks"),
     ("onehot_prove", "Memory one-hot index candidate induction"),
     (
+        "cover_sc_pressure",
+        "SC acceptance and ordinary store pressure under the CPU contract",
+    ),
+    ("cover_wbuf", "Younger SQ overlap, buffer forwarding, delayed zero and fence"),
+    ("cover_recovery", "Owned replies on recovery and translated reissue"),
+    ("cover_l0", "Cut, fill, drain, AMO and colliding tags on registered indices"),
+    (
         "s1_env_prove",
         "Prove the connected home input contracts with one link stage.",
     ),
@@ -4255,6 +4317,7 @@ SBY_TASKS = [
         "arrival_bmc",
         "Check prefetch refusal, zero installation and returned bytes at zero arrival.",
     ),
+    ("bmc_free_channels", "Production maintenance with per-cycle channel choices"),
     ("bmc_bits0", "Production cache maintenance with PTE RSW bits 0"),
     ("bmc_bits1", "Production cache maintenance with PTE RSW bits 1"),
     ("bmc_bits2", "Production cache maintenance with PTE RSW bits 2"),
@@ -6665,7 +6728,7 @@ SBY_TASKS = [
     ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
     (
         "wbuf_bmc",
-        "Write buffer at wrapper level: ordering, L0 coherence and drain properties",
+        "Write buffer at wrapper level: ordering, deferred L0 writes, lookup suppression and drains",
     ),
     (
         "drain_bmc",
@@ -6681,7 +6744,7 @@ SBY_TASKS = [
     ),
     (
         "wbuf_cover_drain",
-        "Write buffer at wrapper level: a drained buffer and the drain-progress state reached",
+        "Write buffer at wrapper level: SQ pass-through, a drained buffer and drain progress reached",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
@@ -7604,6 +7667,9 @@ SBY_TASK_MODE_OVERRIDES: dict[str, str] = {
 
 SKIP_PINNED: dict[tuple[str, str], int] = {
     ("coherence_l1d_progress", "progress_cover"): 112,
+    ("coherence_l1d_arbitration", "cover"): 158,
+    ("coherent_hart_cache_publication", "cover"): 199,
+    ("coherence_sc_wa_overlap", "cover"): 70,
     # Preserve every transition from reset and query the final cover frame.
     ("tomasulo_wrapper", "cover_b2b_reopen"): 23,
     ("coherence_l1d_link", "s1_line_cover"): 320,
@@ -10329,6 +10395,10 @@ DONT_CARE_OPEN: dict[str, tuple[str, dict[str, list[str]]]] = {
             "bmc prove onehot_bmc onehot_prove": ["opt"],
         },
     ),
+    "rs_payload_first_use": (
+        "match the equal zero initialization of the bounded rs_payload_twin comparisons",
+        {"cover cover_depth6": ["setundef -zero -init"]},
+    ),
     "rs_payload_twin": (
         "both copies start from the same zero state, as its harness states",
         {
@@ -11133,7 +11203,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
         ),
-        registers=111,
+        registers=112,
         clock="i_clk",
         gold_only_free=250,
         gate_only_free=250,
@@ -11153,7 +11223,7 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
-        registers=120,
+        registers=121,
         clock="i_clk",
         gold_only_free=250,
         gate_only_free=250,
@@ -16148,7 +16218,7 @@ def test_rs_payload_twin_assertion_groups(
     if not source:
         hashes = {
             "rs_payload_twin.sby": "5e9ff01430f6d350a125d19526dad8c17764ec9affae388811f8feda7a2c2924",
-            "rs_payload_twin_formal.sv": "c0958c255ef55afb18d56a47cc144e7651050bcca4b3e14f2044233e56bcf6c3",
+            "rs_payload_twin_formal.sv": "42c27d9a223b876f6e80a3d43a301a1943054fb8bc2a0608ad468c61caf5f8cb",
             "free_undefined.ys": "d9383d13eaa8e490ab3671853c1390d92160abbfa19ca0d93fdf40138549e7d6",
         }
         procedure = (

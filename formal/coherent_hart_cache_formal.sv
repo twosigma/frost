@@ -84,7 +84,12 @@ module coherent_hart_cache_formal #(
   logic [255:0] snapshot_image_q;
   wire  [  1:0] stored_bits = arbitrary_stored_bits;
 `elsif COH_MAINT_PRODUCTION
+`ifdef COH_PUBLICATION_WITNESS
+  wire [1:0] stored_bits = arbitrary_stored_bits;
+  (* anyconst *) logic inject_walk_error;
+`else
   wire [1:0] stored_bits = PTE_BITS;
+`endif
 `elsif COH_MAINT_FREE_COVER
   wire [1:0] stored_bits = arbitrary_stored_bits;
 `else
@@ -185,7 +190,11 @@ module coherent_hart_cache_formal #(
       fetch_sector = 0;
       fetch = fence_seen_q && !after_fetch_q;
       walk = fence_seen_q && !walked_q;
+`ifdef COH_PUBLICATION_WITNESS
+      read_error = inject_walk_error;
+`else
       read_error = 0;
+`endif
       discard = 0;
 `endif
 `else
@@ -992,6 +1001,45 @@ module coherent_hart_cache_formal #(
   end
 `endif
   logic [1:0] competitors_q;
+`ifdef COH_PUBLICATION_WITNESS
+  // A line beat and an architectural response are separate obligations.
+  // The target word is in IF sector zero. Track only requests made after
+  // the fence, including an access-fault exit on a failing walk.
+  logic [7:0] publication_cycle_q = 0;
+  logic saw_if_q = 0, saw_line_q = 0, saw_exit_q = 0;
+  always_ff @(posedge i_clk) begin
+    publication_cycle_q <= publication_cycle_q + 1'b1;
+    if (fence_seen_q && four_records_seen_q) begin
+      if (if_resp && !if_response_id[0] && if_after_q[0] && !if_error) saw_if_q <= 1;
+      if (line_resp && walk_after_q && line_error == inject_walk_error) saw_line_q <= 1;
+      if (walk_resp && saw_line_q && translation.fault_kind ==
+          (inject_walk_error ? riscv_pkg::DFAULT_ACCESS : riscv_pkg::DFAULT_NONE))
+        saw_exit_q <= 1;
+    end
+  end
+  // Check the final frame itself. A clocked check of frame 199 could be
+  // observed one step beyond a 200-frame BMC. Only the finite driver
+  // promises bounded service.
+  always_comb begin
+    if (COVER_MODE && publication_cycle_q == 199)
+      p_publication_deadline : assert (saw_if_q && saw_line_q && saw_exit_q);
+    // Preserve a reference trace showing how far the contended schedule
+    // gets even if the complete publication goals remain unreachable.
+    c_publish_four : cover (four_records_seen_q && stored_bits == 1 && !inject_walk_error);
+    c_publish_dma : cover (four_records_seen_q && &competitors_q);
+    c_publish_fence : cover (four_records_seen_q && &competitors_q && fence_seen_q);
+    if (saw_if_q && saw_line_q && saw_exit_q && &competitors_q) begin
+      c_publish_success_0 : cover (stored_bits == 0 && !inject_walk_error);
+      c_publish_fault_0 : cover (stored_bits == 0 && inject_walk_error);
+      c_publish_success_1 : cover (stored_bits == 1 && !inject_walk_error);
+      c_publish_fault_1 : cover (stored_bits == 1 && inject_walk_error);
+      c_publish_success_2 : cover (stored_bits == 2 && !inject_walk_error);
+      c_publish_fault_2 : cover (stored_bits == 2 && inject_walk_error);
+      c_publish_success_3 : cover (stored_bits == 3 && !inject_walk_error);
+      c_publish_fault_3 : cover (stored_bits == 3 && inject_walk_error);
+    end
+  end
+`endif
   logic delayed_g_q, delayed_c_q, delayed_u_q, absorbed_q;
   logic ptw_owned, ptw_tail;
   always_comb begin

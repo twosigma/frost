@@ -57,7 +57,7 @@ class ConfigWatch:
         cycle = 0
         while True:
             await FallingEdge(self.hart.i_clk)
-            if int(self.hart.i_rst.value):
+            if int(self.hart.rst_self.value):
                 continue
             cycle += 1
             if int(r.alloc_en.value):

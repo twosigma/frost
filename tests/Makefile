@@ -597,7 +597,7 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_behavioral_memory)
 COMPILE_ARGS := \
-        $(ROOT)/hw/rtl/lib/cache/axi_behavioral_memory.sv
+        $(ROOT)/hw/sim/axi_behavioral_memory.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ddr_init)
 # X3 power-up DDR4 region writer unit bench (AXI write master only)
@@ -699,6 +699,19 @@ VERILOG_SOURCES := \
 else
 # frost.sv is already listed in frost.f, so it is not repeated here
 VERILOG_SOURCES :=
+endif
+endif
+
+# Check the complete DDR request channels before the memory drops sidebands.
+# RVFI uses the same line bridge as the component harnesses.
+ifneq ($(filter frost platform_top frost_cache_test_harness line_port_arbiter_test_harness,$(TOPLEVEL)),)
+VERILOG_SOURCES += $(ROOT)/hw/sim/ddr_line_monitor.sv
+ifneq ($(filter frost platform_top,$(TOPLEVEL)),)
+ifeq ($(filter +define+FROST_RVFI_DII +define+FROST_RVFI_MEMORY,$(FROST_VERILATOR_EXTRA_ARGS)),)
+COMPILE_ARGS += +define+FROST_DDR_SOC
+endif
+else ifeq ($(TOPLEVEL),line_port_arbiter_test_harness)
+COMPILE_ARGS += +define+FROST_DDR_PARTIAL
 endif
 endif
 
