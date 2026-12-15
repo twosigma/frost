@@ -213,7 +213,7 @@ the profiling check.
 
 | Component | Role |
 |-----------|------|
-| `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queues |
+| `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queue |
 | `DUTInterface` | Signal access through `DUTSignalPaths` |
 | Memory monitor | Checks each store's address, replicated beat and exact byte mask against the expected queue. The monitor leaves reads and reference memory updates to the driver |
 

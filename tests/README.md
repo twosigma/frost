@@ -5166,7 +5166,9 @@ builds. The four X3 reset
 benches allow 40 seconds each and the expanded VCU118 reset bench allows
 36 seconds pending hosted measurements. The memory-order
 benches at VLEN 128, 256 and 512 each allow 120 seconds, against local runs
-of 27.4, 36.2 and 41.5 seconds. The page-reuse unit bench has a provisional
+of 27.4, 36.2 and 41.5 seconds. The 256-entry `lq_l0_cache_256_pre_index`
+bench has a provisional 90-second allowance for deferred stores, caller-supplied
+index bits and upper DDR addresses. The page-reuse unit bench has a provisional
 60-second allowance pending hosted measurements. `vec_integer_exec_v128`, `_v256` and `_v512` allowances (380, 680 and 1,820
 seconds) are at least 2.2 times their local times with packed mask logic, also
 pending hosted measurements. Each `coherence_home_progress` cluster

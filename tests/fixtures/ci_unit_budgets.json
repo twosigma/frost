@@ -297,6 +297,7 @@
     "low_bram_fetch_presenter": 14,
     "lq_l0_cache_128": 20,
     "lq_l0_cache_256": 21,
+    "lq_l0_cache_256_pre_index": 90,
     "lq_l0_cache_512": 22,
     "lq_l0_cache_8": 19,
     "ma_engine": 18,
