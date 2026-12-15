@@ -41,11 +41,12 @@ package nic_pkg;
   localparam logic [11:0] MacLoOffset = 12'h00C;  // bytes 0..3, byte 0 in bits 7:0
   localparam logic [11:0] MacHiOffset = 12'h010;  // bytes 4..5 in bits 15:0
 
-  // RX ingress FIFO (in 68-bit words of up to 8 frame bytes). RX_FIFO_LIMIT is the occupancy at
-  // which the MAC side reports the FIFO full: it reads back the value in effect, resets to
-  // RxFifoLimitDefault (or the built depth, if smaller), and a write is clamped to
-  // RxFifoLimitMin..RX_FIFO_DEPTH. It is writable only while RX is disabled and idle. RX_FIFO_DEPTH
-  // reads the built depth.
+  // RX ingress FIFO (in 68-bit words of up to 8 frame bytes). The writer stops two words below
+  // RX_FIFO_LIMIT. The register resets to RxFifoLimitDefault (or the built depth, if smaller).
+  // A write is clamped to RxFifoLimitMin..RX_FIFO_DEPTH. A CSR read confirms the clamped
+  // programmed value immediately. The FIFO applies the cap one RX clock edge after mailbox
+  // delivery. RX_FIFO_LIMIT is writable only while RX is disabled and idle. RX_FIFO_DEPTH reads
+  // the built depth.
   localparam logic [11:0] RxFifoLimitOffset = 12'h014;
   localparam logic [11:0] RxFifoDepthOffset = 12'h018;
   localparam int unsigned RxFifoLimitMin = 8;
@@ -137,8 +138,9 @@ package nic_pkg;
   // rx_er bursts inside a frame (dv = 1).
   localparam int unsigned CntRxGmiiPreambleDrop = 16;
   localparam int unsigned CntRxGmiiRxEr = 17;
-  // 802.3x: PAUSE frames received (consumed, not delivered), PAUSE frames sent (pause requests, refresh and
-  // release), and TX MAC clock cycles spent paused by a received PAUSE.
+  // Received PAUSE frames are consumed locally and counted. The TX PAUSE counter increments
+  // when the last beat of a request, refresh or release enters the stage before the TX MAC.
+  // The paused cycle counter counts TX MAC clock cycles spent paused by a received PAUSE.
   localparam int unsigned CntRxPauseFrames = 18;
   localparam int unsigned CntTxPauseFrames = 19;
   localparam int unsigned CntTxPausedCycles = 20;

@@ -68,8 +68,10 @@ module soc_top #(
     input logic i_rst,
     input logic i_power_on_rst,
 
-    // Low-BRAM programming interface (div4 clock domain); writes go to both the
-    // instruction and data copies
+    // Low-BRAM programming interface (div4 clock domain). Whole-word writes
+    // update both copies in the code region. Drive all four byte enables or
+    // none. Any enable writes the whole instruction word. The data copy
+    // updates only the enabled bytes.
     input logic        i_instr_mem_en,
     input logic [ 3:0] i_instr_mem_we,
     input logic [31:0] i_instr_mem_addr,
@@ -2007,9 +2009,7 @@ AxilPorts
       logic [NicMacTotalsBits-1:0] nic_1g_mac_totals;
       logic [7:0] nic_1g_gmii_txd;
       logic nic_1g_gmii_tx_en, nic_1g_gmii_tx_er, nic_1g_gmii_tx_clk_en;
-      /* verilator lint_off UNUSEDSIGNAL */
       wire nic_1g_rx_raw_unused = |i_nic_1g_rx_raw_data[63:26];
-      /* verilator lint_on UNUSEDSIGNAL */
 
       nic_engine #(
           .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
@@ -2741,9 +2741,8 @@ AxilPorts
     );
     assign o_coherent_req_id = LineIdBits'(dma_line_req_id);
     if (LineIdBits > DmaLineIdBits) begin : gen_resp_id_high
-      /* verilator lint_off UNUSEDSIGNAL */  // the bridge's ids fill the low bits
+      // The bridge's IDs occupy the low bits.
       logic dma_resp_id_high_unused;
-      /* verilator lint_on UNUSEDSIGNAL */
       assign dma_resp_id_high_unused = |i_coherent_resp_id[LineIdBits-1:DmaLineIdBits];
     end
 
@@ -3781,9 +3780,7 @@ AxilPorts
     assign boot_sram_addr_word = 32'({boot_sram_word_addr_q, 2'b00});
     assign boot_sram_data_word = boot_sram_wdata_q;
   end else begin : gen_no_boot_spi
-    /* verilator lint_off UNUSEDSIGNAL */
     wire boot_spi_unused = i_spi_miso ^ (|i_ddr_status);
-    /* verilator lint_on UNUSEDSIGNAL */
     assign o_spi_cs_n            = 1'b1;
     assign o_spi_sck             = 1'b0;
     assign o_spi_mosi            = 1'b0;
