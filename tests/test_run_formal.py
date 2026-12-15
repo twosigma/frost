@@ -3725,6 +3725,82 @@ FORMAL_TARGETS = [
     ),
 ]
 
+# Producer contracts and vector traffic. These checks run only with an explicit --target.
+LOCAL_FORMAL_TARGETS.extend(
+    [
+        FormalTarget(
+            "diagnostics/lq_identity.sby",
+            "Preissue identity without the selected MEM station tag premise",
+            tasks=("bmc",),
+        ),
+        FormalTarget(
+            "diagnostics/lq_holders.sby",
+            "Registered sector match on holder turnover and a returning cached ID at a cut",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/sector_mask.sby",
+            "Both sector programs with all four boundary mask bits free and all 85 checks",
+            tasks=("mask_ff_bmc", "mask_stride_bmc"),
+        ),
+        FormalTarget(
+            "diagnostics/store_walk_clients.sby",
+            "Individual VRF clients and contention during the certified store and walk",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/head_grant.sby",
+            "Indexed mid-run mismatch and resumption with arbitrary VRF grants",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/head_cancellation.sby",
+            "Coincident invalidate, cancelled reply and uncached acceptance at the prepared head",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "diagnostics/vmu_data.sby",
+            "Live byte routing, overwrite, grant delay and store wait at and beyond the safety bounds",
+            tasks=(
+                "byte_cover",
+                "wide_byte_cover",
+                "denied_cover",
+                "overwrite_cover",
+                "overwrite_long_cover",
+                "route_long_bmc",
+                "overwrite_program_cover",
+                "overwrite_program_bmc",
+                "error_wait_cover",
+            ),
+        ),
+        FormalTarget(
+            "diagnostics/fp_owners.sby",
+            "Queued FP and memory overlap with a second segment, mask, head or error",
+            tasks=("owner_cover", "fixed_inputs_cover", "gather_cover"),
+        ),
+        FormalTarget(
+            "diagnostics/array_lane.sby",
+            "Masked writes and held same-row data comparisons with and without a watched lane",
+            tasks=("nolane_cover", "bram_cover", "uram_cover", "hit_port_cover"),
+        ),
+        FormalTarget(
+            "diagnostics/pd_operands.sby",
+            "Independent early operands in the backing and slot-two redirect checks",
+            tasks=("backing_bmc", "pd_source_bmc"),
+        ),
+        FormalTarget(
+            "diagnostics/csr_enables.sby",
+            "CSR entry controls independent of trap destination",
+            tasks=("bmc",),
+        ),
+        FormalTarget(
+            "diagnostics/bridge_address.sby",
+            "Independent early grant address, identity reuse and DMA write acceptance",
+            tasks=("bmc", "reuse_cover", "dma_write_cover"),
+        ),
+    ]
+)
+
 # SymbiYosys task types (for CLI --task filter and pytest parametrize)
 SBY_TASKS = [
     ("onehot_bmc", "Memory one-hot index candidate checks"),
@@ -6497,6 +6573,43 @@ SBY_TASKS = [
         "Head translation reuse rules from arbitrary state: checked takes, both-page restart, "
         "matched fills and invalidation drops, depth 2.",
     ),
+    ("mask_ff_bmc", "Fault-only-first with symbolic boundary mask bits."),
+    ("mask_stride_bmc", "Stride two with symbolic boundary mask bits."),
+    ("byte_cover", "A new nonzero byte routed through the VMU."),
+    ("wide_byte_cover", "The two-command 512-bit route with a changed byte."),
+    ("denied_cover", "A denied VMU read followed by service."),
+    ("overwrite_cover", "Two loads to the watched byte followed by a dependent store."),
+    ("route_long_bmc", "All route checks at the extended overwrite search depth."),
+    (
+        "overwrite_program_cover",
+        "Two aligned loads and a store with eager service and free data.",
+    ),
+    ("overwrite_program_bmc", "All route checks for the aligned overwrite program."),
+    (
+        "fixed_inputs_cover",
+        "Mask, head access, flush or error with the queue bindings.",
+    ),
+    (
+        "overwrite_long_cover",
+        "Search past the route bound for a dependent store after two loads.",
+    ),
+    ("error_wait_cover", "A line error while the dependent store waits."),
+    (
+        "owner_cover",
+        "Conflict beyond the first register, v0, head access or recovery during promotion.",
+    ),
+    ("gather_cover", "A promoted store gathers a register beside an FP write."),
+    ("nolane_cover", "A data comparison in the metadata-only configuration."),
+    ("bram_cover", "Held hit after a masked block RAM write."),
+    ("uram_cover", "Held hit after a masked UltraRAM write."),
+    ("hit_port_cover", "Held hit after a masked write with the extra hit port."),
+    ("backing_bmc", "Backing redirect with a free slot-one source slice."),
+    (
+        "pd_source_bmc",
+        "PD to ID redirect with an independent second source in slot two.",
+    ),
+    ("reuse_cover", "Early grant after identity reuse at a different address."),
+    ("dma_write_cover", "Accepted DMA write request."),
     ("bmc", "Check assertions up to the configured depth"),
     (
         "queue_bmc",
@@ -7633,6 +7746,9 @@ FATAL_START_FRAME_TASKS: frozenset[tuple[str, str]] = frozenset(
 FATAL_START_FRAME_ENGINE = ("abc", "bmc3", "-c", "-S", "139")
 
 ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
+    "store_walk_clients": frozenset(
+        {"free_undefined.ys", "vec_unit_store_walk_bindings.ys"}
+    ),
     "dmmu_ppn_equiv": frozenset({"free_undefined.ys", "dmmu_ppn_equiv_observe.ys"}),
     "axi_coherent_bridge": frozenset(
         {"free_undefined.ys", "axi_coherent_bridge_groups.ys"}
@@ -11911,6 +12027,52 @@ def test_registered_formal_input_contracts() -> None:
     assert not HIGH_IMPEDANCE_PENDING, (
         "registered proofs require an empty predicate exemption list"
     )
+
+
+def test_local_formal_targets() -> None:
+    """Check the extra removal and assertion-count rules for contract diagnostics."""
+    directory = Path(__file__).resolve().parents[1] / FORMAL_DIR / "diagnostics"
+    for target in LOCAL_FORMAL_TARGETS:
+        if Path(target.sby_file).parent.name != "diagnostics":
+            continue
+        source = sby_config.source(directory.parent / target.sby_file)
+        assert list(source.tasks) == list(target.tasks)
+        assert set(target.tasks) <= {name for name, _ in SBY_TASKS}
+        for task in target.tasks:
+            cfg = source.task(task)
+            assert not registered_task_config_gaps(target.name, task, cfg, directory)
+            assert (
+                0
+                < int(cfg.options["timeout"])
+                <= formal_task_timeout_s(target.name, task)
+            )
+            check_formal_input_contract(target.name, task, directory, cfg)
+            script = cfg.sections(directory)["[script]"]
+            assert all(
+                line.startswith("chformal -cover -remove ")
+                or line.startswith("chformal -assume -remove c:*a_")
+                for line in script
+                if line.startswith("chformal ")
+            )
+            assert any(
+                re.fullmatch(
+                    r"select -assert-count [1-9]\d* t:\$check r:FLAVOR=assert %i", line
+                )
+                for line in script
+            )
+
+
+def test_diagnostic_task_requires_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A task filter alone must never schedule a local counterexample search."""
+
+    def unexpected_tool(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Local diagnostics must require --target before invoking a tool")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_tool)
+    monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--task", "mask_ff_bmc"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
 
 
 def test_formal_define_input_membership() -> None:

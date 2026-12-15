@@ -2323,7 +2323,9 @@ module vec_head_mmu #(
 `ifndef VEC_HEAD_MMU_RUN_HOLD_PROOF
   always_comb assume (i_vrf_read_grant);
 `elsif VEC_HEAD_MMU_RUN_HOLD_COVER_PROOF
+`ifndef VEC_HEAD_MMU_GRANT_WITNESS
   always_comb assume (i_vrf_read_grant);
+`endif
 `endif
 `ifndef VEC_HEAD_MMU_PREPARE_PROOF
 `ifndef VEC_HEAD_MMU_RUN_HOLD_PROOF
@@ -4067,6 +4069,21 @@ module vec_head_mmu #(
         end
       end
 
+`ifdef VEC_HEAD_MMU_GRANT_WITNESS
+      // The second index is requested after a real first element. Lose the
+      // head for one cycle, regain it without a grant, then service the read.
+      c_witness_idx_resume :
+      cover (!fc_ever_flushed_q && fc_elem0_ok_q && !flush_q && !fatal_q &&
+             state_q == HM_RUN_IDX && head_matches_q && o_vrf_read_req && i_vrf_read_grant &&
+             $past(
+          !i_rst && !flush_q && !fatal_q && state_q == HM_RUN_IDX &&
+                   run_started_q && head_matches_q && o_vrf_read_req && !i_vrf_read_grant
+      ) && $past(
+          !i_rst && !flush_q && !fatal_q && state_q == HM_RUN_IDX &&
+                   run_started_q && !head_matches_q && o_vrf_read_req && !i_vrf_read_grant,
+          2
+      ));
+`endif
       c_hold_launch_resume_complete :
       cover (fc_held_launch_q && !fc_ever_flushed_q && fc_elem0_ok_q && fc_elem1_ok_q &&
              (fc_launches_q == 3'd2) && (fc_dones_q == 3'd2) && fc_cdb_done_ok_q && commit_hit);
@@ -4581,6 +4598,18 @@ module vec_head_mmu #(
       c_retire : cover (o_desc_valid && i_commit_valid);
       c_admitted_arm : cover (f_past_valid && $rose(shield_q) && !$past(i_vec_idle));
       c_uncached_fallback : cover (f_uncached && state_q == HM_RUN_ADDR && !preparing_q);
+`ifdef VEC_HEAD_MMU_CANCEL_WITNESS
+      c_witness_invalidate_reply : cover (f_pending_q && i_tlb_invalidate && i_walk_resp_valid);
+      c_witness_late_reply :
+      cover (f_past_valid && $past(
+          !i_rst && prepare_cancel && f_pending_q && !i_walk_resp_valid && !i_tlb_invalidate
+      ) && f_pending_q && i_walk_resp_valid);
+      // HM_RUN_UNC_PRE samples the grant one cycle before the request pulse.
+      c_witness_uncached_request :
+      cover (f_translated && f_uncached && !f_fault && o_unc_req_valid && $past(
+          !i_rst && state_q == HM_RUN_UNC_PRE && i_unc_port_ready
+      ));
+`endif
     end
   end
 `endif

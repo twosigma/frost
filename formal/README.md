@@ -1544,6 +1544,12 @@ including its logs and counterexample traces, when the task ends. Formal
 values are two-state, so these checks do not cover X or Z behavior in
 simulation.
 
+## Producer contract diagnostics
+
+The [contract checks](diagnostics/README.md) in `formal/diagnostics/`
+probe premises and cover gaps. An unreached goal or a failing assertion
+can be the expected result. The normal solver exit status is preserved.
+
 ## Two kinds of target
 
 Property targets check a module's own assertions, usually with `bmc` from
@@ -2801,7 +2807,7 @@ it does not expand the fixed scenario above.
 
 ### Vector memory allowance audit
 
-Every task whose source list reads `vec_head_mmu.sv`, `vec_vmu.sv` or
+Every CI task whose source list reads `vec_head_mmu.sv`, `vec_vmu.sv` or
 `vec_unit.sv` is recorded in `vec_memory_measurements.json`. The fast guard
 requires its allowance to be at least 2.2 times its recorded duration and
 agrees with the runner's backstop. Measurements retain the larger historical

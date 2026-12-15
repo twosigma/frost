@@ -2883,8 +2883,11 @@ module csr_file #(
     assume (!(i_trap_taken && i_trap_to_d && debug_mode_q));
     // The trap unit builds the entry enables from the same take as the trap
     // inputs.
+    a_trap_save_m :
     assume (i_trap_save_m == (i_trap_taken && !i_trap_to_d && !i_trap_to_s));
+    a_trap_save_s :
     assume (i_trap_save_s == (i_trap_taken && !i_trap_to_d && i_trap_to_s));
+    a_trap_enter_d :
     assume (i_trap_enter_d == (i_trap_taken && i_trap_to_d));
     assume (!(i_mret_taken && i_sret_taken));
     assume (!(i_trap_taken && i_csr_write_enable));
