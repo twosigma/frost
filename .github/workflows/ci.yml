@@ -224,7 +224,7 @@ jobs:
           key: main-run-count-${{ github.run_id }}
           lookup-only: true
 
-  # Shared image for all jobs.
+  # Shared image for containerized jobs.
   build-docker:
     name: Build Docker Image
     runs-on: ubuntu-26.04
@@ -2863,6 +2863,23 @@ jobs:
             frost-dev:latest \
             pytest tests \
               -m "not cocotb and not synthesis and not formal and not slow" -v
+
+  test-axi-four-state:
+    name: AXI Checker Four-State
+    runs-on: ubuntu-26.04
+    needs: [gate]
+    if: ${{ needs.gate.outputs.full == 'true' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Icarus Verilog and pytest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends iverilog python3-pytest
+
+      - name: Require all eight four-state cases to pass
+        run: /usr/bin/python3 tests/ci_required.py axi-four-state
 
   # Keep expected failures outside the positive registry. Each group verifies
   # the node IDs that passed, including opt-in tests and submodule checks.

@@ -59,6 +59,19 @@ NEGATIVE_PROBES = {
 }
 
 GROUPS = {
+    "axi-four-state": [
+        f"tests/test_axi_checker_negative.py::test_axi_monitor[four_state_unknown_{case}]"
+        for case in (
+            "unstrobed_wdata",
+            "strobed_wdata",
+            "active_rdata",
+            "wlast",
+            "awcache",
+            "awready",
+            "bresp",
+            "rlast",
+        )
+    ],
     "negative": [
         f"tests/test_frost_signal_visibility.py::{case}"
         for cases in NEGATIVE_PROBES.values()
@@ -126,14 +139,19 @@ class Passes:
         """Start with no successful calls."""
         self.ids: list[str] = []
         self.collected: list[str] = []
+        self.skipped: list[str] = []
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         """Record the selected cases for suites run by file."""
         self.collected = [item.nodeid for item in session.items]
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        """Track actual call passes, excluding expected failures."""
-        if report.when == "call" and report.passed and not hasattr(report, "wasxfail"):
+        """Track skips from any phase and actual call passes."""
+        if report.skipped:
+            self.skipped.append(report.nodeid)
+        elif (
+            report.when == "call" and report.passed and not hasattr(report, "wasxfail")
+        ):
             self.ids.append(report.nodeid)
 
 
@@ -156,16 +174,19 @@ def main() -> int:
     if Path.cwd() != Path(__file__).resolve().parents[1]:
         raise SystemExit("Run from the repository root")
     passes = Passes()
-    status = pytest.main(["-v", *paths], plugins=[passes])
+    status = pytest.main(["-v", "-rs", *paths], plugins=[passes])
     if status:
         return int(status)
     required = passes.collected if group == "bridge" else paths
     if (
         not required
         or len(set(required)) != len(required)
+        or passes.skipped
         or Counter(passes.ids) != Counter(required)
     ):
-        raise SystemExit(f"Required {required}, passed {passes.ids}")
+        raise SystemExit(
+            f"Required {required}, passed {passes.ids}, skipped {passes.skipped}"
+        )
     return 0
 
 

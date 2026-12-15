@@ -9,9 +9,11 @@ support pytest. Run `test_vector_reference.py`, `test_fplat_probe.py`, and
 The other listed `test_*.py` runners also have command-line entry points.
 Other test modules cover the repository's scripts and tooling (see
 [Fast checks](#fast-checks)).
-Run everything from the repository root through the pinned `frost` image (see
-[tooling setup](../docs/tooling.md)). Vivado builds and the hardware
-regression run [natively](../fpga/README.md#hardware-regression) instead.
+Run the tests from the repository root through the pinned `frost` image
+(see [tooling setup](../docs/tooling.md)). The AXI checker four-state
+cases use [host Icarus Verilog](#ci-integration). For native Vivado
+builds and FPGA regression, see the
+[FPGA guide](../fpga/README.md#hardware-regression).
 
 | Runner | Checks |
 |--------|--------|
@@ -5006,9 +5008,9 @@ or start one at the end of the module, and add a row here.
 
 ## CI Integration
 
-The [CI workflow](../.github/workflows/ci.yml) runs these checks in the
-pinned Docker image. The ASIC flow runs in its own
-[workflow](../.github/workflows/asic.yml) and its own image:
+The [CI workflow](../.github/workflows/ci.yml) uses the pinned Docker
+image for most jobs. The ASIC flow uses its own image in a separate
+[workflow](../.github/workflows/asic.yml).
 
 A pull request starts no run by itself. Adding the `run-ci` label runs the CI
 workflow, and `run-asic` the ASIC flow's synthesis and floorplanning, on the
@@ -5028,6 +5030,18 @@ Its outer main queue preserves an active run and the latest waiting run, and
 pull requests cancel earlier runs on the same label. Main CI and ASIC also retain
 one running and one waiting main run. `./scripts/frost.py check` runs the Lint
 and Fast Python Tests jobs locally.
+
+The AXI Checker Four-State job runs on Ubuntu in regular CI. It installs
+`iverilog` (which supplies `iverilog` and `vvp`) and `python3-pytest`.
+Run the same eight required cases from the repository root with both
+simulator commands on `PATH`.
+
+```bash
+python3 tests/ci_required.py axi-four-state
+```
+
+The required runner checks for one executed pass per case and rejects
+any skip. Fast Python skips the cases when an Icarus command is absent.
 
 Regular CI also runs `tests/ci_required.py` in the image. The `negative`
 group requires all 19 expected failures, including the 14 AXI4-Lite checker

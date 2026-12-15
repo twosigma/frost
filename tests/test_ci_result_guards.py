@@ -31,10 +31,21 @@ from test_run_cocotb import TEST_REGISTRY, check_simulation_report
 import test_yosys_equivalence as equivalence
 
 
-@pytest.mark.parametrize("group", ["controls", "bridge"])
+@pytest.mark.parametrize("group", ["controls", "bridge", "axi-four-state"])
 @pytest.mark.parametrize(
     "problem",
-    ["missing", "duplicate", "skipped", "xfail", "xpass", "setup", "teardown", "empty"],
+    [
+        "missing",
+        "duplicate",
+        "skipped",
+        "setup_skip",
+        "teardown_skip",
+        "xfail",
+        "xpass",
+        "setup",
+        "teardown",
+        "empty",
+    ],
 )
 def test_required_passes(
     monkeypatch: pytest.MonkeyPatch, group: str, problem: str
@@ -47,27 +58,37 @@ def test_required_passes(
     def run(args: list[str], plugins: list[Any]) -> int:
         (plugin,) = plugins
         selected = nodes if outcome != "empty" else []
+        assert args[:2] == ["-v", "-rs"]
         if group == "bridge":
-            assert args[1:] == ["tools/vscode-frost/test/test_serial_bridge.py"]
+            assert args[2:] == ["tools/vscode-frost/test/test_serial_bridge.py"]
         else:
-            assert args[1:] == nodes
+            assert args[2:] == nodes
         plugin.pytest_collection_finish(
             SimpleNamespace(items=[SimpleNamespace(nodeid=node) for node in selected])
         )
+        phases = {"setup": "setup", "setup_skip": "setup", "teardown": "teardown"}
         for index, node in enumerate(selected):
             state = outcome if index == 0 else "pass"
             if state == "missing":
                 continue
+            skipped = state in ("skipped", "setup_skip", "xfail")
             report = SimpleNamespace(
                 nodeid=node,
-                when=state if state in ("setup", "teardown") else "call",
-                passed=state not in ("skipped", "xfail"),
+                when=phases.get(state, "call"),
+                passed=not skipped,
+                skipped=skipped,
             )
             if state in ("xfail", "xpass"):
                 report.wasxfail = "known failure"
             plugin.pytest_runtest_logreport(report)
             if state == "duplicate":
                 plugin.pytest_runtest_logreport(report)
+            if state == "teardown_skip":
+                plugin.pytest_runtest_logreport(
+                    SimpleNamespace(
+                        nodeid=node, when="teardown", passed=False, skipped=True
+                    )
+                )
         return 1 if outcome == "failed" else 0
 
     monkeypatch.setattr(pytest, "main", run)
