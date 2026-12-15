@@ -6178,6 +6178,16 @@ SBY_TASKS = [
         "per direction, paired with prove_soc_held",
     ),
     ("prove_soc_held", "Four-burst AXI bridge B-channel stability partition"),
+    ("bmc_backpressure", "Check the filled ROB with free request valids"),
+    ("cover_backpressure", "Offer a pair at full and one remaining entry"),
+    ("cover_replace", "Reach a changed PTE with one-entry walk caches"),
+    ("cover_nopwc", "Reach a changed PTE without a walk cache"),
+    ("bmc_geometry", "Bounded safety at the production L2 TLB geometry"),
+    (
+        "cover_geometry",
+        "Reach invalidation and retry at the production L2 TLB geometry",
+    ),
+    ("cover_soc4", "Reach four-port AXI traffic at the former response debt limit"),
     ("bmc_soc", "Bounded check with SoC burst and line-ID capacities"),
     ("prove_soc4", "Unbounded proof of the four-port SoC AXI mux"),
     (
@@ -7580,6 +7590,92 @@ SBY_TASKS = [
         "Unbounded proof of 16-entry store-queue vector-hold new-index updates.",
     ),
 ]
+
+# Execution, ownership, translation and retirement. These checks run only with an explicit --target.
+LOCAL_FORMAL_TARGETS.extend(
+    [
+        FormalTarget(
+            "pd_history_legacy_reach.sby",
+            "Can the PD twin candidate save the history of a decoded JAL?",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "pd_history_reach.sby",
+            "Enabled JAL recovery with an independent reference for saved and retired history",
+            tasks=("bmc", "cover"),
+        ),
+        FormalTarget(
+            "axi_coherent_bridge_reach.sby",
+            "Same-byte read pair with a write, out-of-order line replies and a stalled R channel",
+            tasks=("cover",),
+        ),
+        FormalTarget(
+            "coherent_local_owners_reach.sby",
+            "Failed SC and waiting DMA probe at the L1D and home, with stable or raw observer index",
+            tasks=("bmc", "cover", "bmc_raw"),
+        ),
+        FormalTarget(
+            "reorder_buffer_reach.sby",
+            "Flush-free ring fill, full and one-free requests, commit, wrapped refill and dispatch capacity",
+            tasks=(
+                "bmc",
+                "cover",
+                "bmc_backpressure",
+                "cover_backpressure",
+                "bmc_queued_vector",
+            ),
+        ),
+        FormalTarget(
+            "rob_retire_successor_reach.sby",
+            "Two live older entries at early redirect through recovered branch and first redirected retirement",
+            tasks=("bmc", "cover"),
+        ),
+        FormalTarget(
+            "divider_reach.sby",
+            "64-bit radix-4 digit arithmetic, maximum recurrence, fast exits, kills and reset recovery",
+            tasks=("prove", "cover"),
+        ),
+        FormalTarget(
+            "ptw_reach.sby",
+            "Changed root pointer at the same PTE address after discard and late replies from the old image",
+            tasks=(
+                "bmc",
+                "cover",
+                "bmc_replace",
+                "cover_replace",
+                "bmc_nopwc",
+                "cover_nopwc",
+            ),
+        ),
+        FormalTarget(
+            "l2tlb_reach.sby",
+            "First retry after invalidation, global survival, consecutive hits and discarded walks",
+            tasks=("cover", "bmc_geometry", "cover_geometry"),
+        ),
+        FormalTarget(
+            "mul_adapter_grant_reach.sby",
+            "Tag distances across wrap and contested grants from the two-lane CDB arbiter",
+            tasks=(
+                "prove_always_mul",
+                "cover_always_mul",
+                "prove_always_mem",
+                "cover_always_mem",
+            ),
+        ),
+        FormalTarget(
+            "axi_mux_reach.sby",
+            "AXI mux accepts new debt and simultaneous paydown at the old limit on the last port",
+            tasks=(
+                "prove",
+                "cover",
+                "prove_soc",
+                "cover_soc",
+                "prove_soc4",
+                "cover_soc4",
+            ),
+        ),
+    ]
+)
 
 # Explicit mode assignments for registered task names whose underscore-separated
 # words do not carry a single bmc*, prove*, or cover* token.
@@ -9348,6 +9444,33 @@ def test_formal_cli_rejects_empty_selection(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(SystemExit) as error:
         main()
     assert error.value.code == 2
+
+
+def test_reach_targets_are_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reachability variants must stay out of default and task-only runs."""
+    expected = frozenset(
+        {
+            "axi_coherent_bridge_reach",
+            "axi_mux_reach",
+            "coherent_local_owners_reach",
+            "divider_reach",
+            "l2tlb_reach",
+            "mul_adapter_grant_reach",
+            "pd_history_legacy_reach",
+            "pd_history_reach",
+            "ptw_reach",
+            "reorder_buffer_reach",
+            "rob_retire_successor_reach",
+        }
+    )
+    assert expected == {
+        t.name for t in all_formal_targets() if t.name.endswith("_reach")
+    }
+    assert expected <= {t.name for t in LOCAL_FORMAL_TARGETS}
+    monkeypatch.setattr(sys, "argv", ["test_run_formal.py", "--task", "bmc_geometry"])
+    with pytest.raises(SystemExit) as local_error:
+        main()
+    assert local_error.value.code == 2
 
 
 def formal_task_timeout_s(target: str, task: str) -> int:

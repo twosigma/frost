@@ -1084,6 +1084,10 @@ module dispatch #(
     // decoded queue carry both fields together, clearing source 3 use on
     // reset and flush.
     if (i_from_id_to_ex_2.uses_fp_rs3) assume (rs_type_2 == riscv_pkg::RS_FP);
+`ifdef ROB_DISPATCH_PROOF
+    p_rob_port1 : assert (!i_rob_full || !o_rob_alloc_req.alloc_valid);
+    p_rob_port2 : assert (!i_rob_full_for_2 || !o_rob_alloc_req_2.alloc_valid);
+`endif
     p_slot1_station_full :
     assert (rs_full == ((rs_type == riscv_pkg::RS_INT && i_int_rs_full) ||
                         (rs_type == riscv_pkg::RS_MUL && i_mul_rs_full) ||

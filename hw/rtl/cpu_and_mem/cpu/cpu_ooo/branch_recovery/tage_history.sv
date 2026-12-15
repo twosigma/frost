@@ -886,6 +886,86 @@ module tage_history #(
       cover (pd_accept_q && i_pd_q_cf == 2'b10 && o_lookup_dir_hist[0]);
     end
   end
+
+`ifdef TAGE_JAL_HISTORY_PROOF
+  // Single-entry reference carried from PD, independent of the FTQ read
+  // address and payload. Recognize the input sequence passively. It must
+  // allocate in the decoded slot, redirect and retire the same ROB tag,
+  // then restore the retired path. No other history entry may intervene.
+  logic [3:0] f_jal_step;
+  logic f_jal_slot, f_jal_bit;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] f_jal_tag;
+  logic [HIST_BITS-1:0] f_jal_path;
+  logic [DIR_BITS-1:0] f_jal_dir;
+  logic [PATH_BITS-1:0] f_jal_target;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) f_jal_step <= 1;
+    else if (f_past_valid && f_jal_step != 0) begin
+      f_jal_step <= 0;
+      if ((!i_flush_full || f_jal_step == 8) && i_pd_accept == (f_jal_step == 1) &&
+          i_early_active == (f_jal_step == 5) && (f_jal_step == 4 || i_alloc_q == 0) &&
+          (f_jal_step == 7 || i_commit_valid == 0)) begin
+        case (f_jal_step)
+          1: begin
+            f_jal_path <= i_tage_lookup_hist;
+            f_jal_dir  <= o_lookup_dir_hist;
+            f_jal_step <= 2;
+          end
+          2:
+          if ($onehot(i_pd_q_cf) && i_pd_q_cond_branch == 0 && i_pd_q_jalr == 0) begin
+            f_jal_slot <= i_pd_q_cf[1];
+            f_jal_step <= 3;
+            p_jal_write :
+            assert (pd_entry_pending && pd_branch_slot == i_pd_q_cf[1] &&
+                    !pd_entry.lookup_valid && !pd_entry.itt_valid);
+          end
+          3:
+          if (i_alloc_jal == (2'b01 << f_jal_slot) &&
+              i_alloc_cond_branch == 0 && i_alloc_jalr == 0) begin
+            f_jal_tag  <= i_alloc_tag[f_jal_slot];
+            f_jal_step <= 4;
+          end
+          4:
+          if (i_alloc_q == (f_jal_slot ? 2'b11 : 2'b01)) begin
+            f_jal_step <= 5;
+            p_jal_allocate : assert (alloc_branch && alloc_branch_tag == f_jal_tag);
+          end
+          5:
+          if (i_early_tag == f_jal_tag && i_early_taken) begin
+            f_jal_bit  <= i_early_dir_bit;
+            f_jal_step <= 6;
+            p_jal_save :
+            assert (early_ftq_idx == 0 && ftq_read_early.hist == f_jal_path &&
+                    ftq_read_early.dir_hist == f_jal_dir);
+          end
+          6:
+          if (i_hist_restore_arm == 4'b0100 && i_fetch_pc_path_bits[0] == f_jal_bit) begin
+            f_jal_target <= i_fetch_pc_path_bits;
+            f_jal_step   <= 7;
+            p_jal_redirect :
+            assert (o_lookup_hist == {f_jal_path[HIST_BITS-PATH_BITS-1:0], i_fetch_pc_path_bits} &&
+                    o_lookup_dir_hist == {f_jal_dir[DIR_BITS-2:0], f_jal_bit});
+          end
+          7:
+          if (i_commit_valid == 1 && i_commit_jal[0] && i_commit_cf[0] &&
+                 i_commit_taken_cf[0] && !i_commit_jalr[0] && !i_commit_cond_branch[0] &&
+                 i_commit_tag[0] == f_jal_tag && i_commit_target_bits[0] == f_jal_target)
+            f_jal_step <= 8;
+          8:
+          if (i_hist_restore_arm == 4'b0001) begin
+            p_jal_retired :
+            assert (ftq_commit_ptr == 1 && !o_train_valid && !o_itt_train_valid &&
+                    o_lookup_hist == HIST_BITS'(f_jal_target) &&
+                    o_lookup_dir_hist == DIR_BITS'(f_jal_bit));
+            c_jal_first : cover (!f_jal_slot && f_jal_bit && f_jal_path != 0);
+            c_jal_second : cover (f_jal_slot && f_jal_bit && f_jal_path != 0);
+          end
+          default: ;
+        endcase
+      end
+    end
+  end
+`endif
 `endif
 
 endmodule : tage_history
