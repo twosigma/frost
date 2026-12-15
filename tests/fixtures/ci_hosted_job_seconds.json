@@ -154,6 +154,7 @@
     }
   },
   "estimated": {
+    "Harness reachability": "New shard without a hosted sample. Estimate uses half its 165-minute timeout.",
     "Coherence L1D 5a": "Run 48847619461 with the five serial calls replaced by the longest of two longest-first queues times 1.10. The job limit and task allowances are unchanged.",
     "Coherence L1D grant line A": "Run 48847619461, job 150207785342. The two pytest calls took 3134.31 s. Add 150 s for setup and round up.",
     "Coherence L1D grant line B": "Run 48847619461, job 150207785342. The other seven pytest calls took 1826.19 s. Add 150 s for setup and round up.",
@@ -223,6 +224,7 @@
     "Floating-point": 3073,
     "Frontend and fetch 1": 3357,
     "Frontend and fetch 2": 1101,
+    "Harness reachability": 4950,
     "Line client links": 1892,
     "Load queue": 5726,
     "Load queue overflow": 4924,
