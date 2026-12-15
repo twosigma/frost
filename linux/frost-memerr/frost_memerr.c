@@ -14,9 +14,11 @@
  * The driver samples new addresses before clearing the observed status bits,
  * logs the reports and exposes counters as read-only sysfs attributes.
  * Observed CE addresses queue line scrubs in process context. A background
- * patrol reads RAM to find errors in idle data. A failed fill can fault the
- * scrub AMO or patrol load. Both paths recover locally from synchronous faults.
- * A fatal dirty writeback can stop the hart before software can respond.
+ * patrol reads RAM to find errors in idle data. A failed fill raises a
+ * precise load access fault (cause 5) for a CPU load or a store/AMO access
+ * fault for the scrub AMO. The scrub and patrol paths recover locally from
+ * synchronous faults. A fatal dirty writeback can stop the hart before
+ * software can respond.
  *
  * Registers are 32 bits, read with readl() and written with writel() at
  * 4-aligned offsets; the two 64-bit address registers are read with readq().

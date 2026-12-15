@@ -64,8 +64,8 @@ Only lines wholly within System RAM with an online `struct page` are touched.
 Other addresses, including reserved firmware outside System RAM, are skipped.
 
 An OKAY fill can deliver corrected data. A SLVERR or DECERR read fill leaves
-the line out of the cache and raises a load access fault for a load or a
-store/AMO access fault for the scrub. When Linux receives the synchronous
+the line out of the cache and raises a precise load access fault (cause 5)
+for a CPU load or a store/AMO access fault for the scrub. When Linux receives the synchronous
 fault, a RISC-V exception table entry on the AMO itself returns `-EFAULT`.
 The driver stops at the first fault, unmaps the page, logs the physical line
 address subject to rate limiting, and counts the request once in

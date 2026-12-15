@@ -429,6 +429,117 @@ async def cpu_reset_cancels_queue_but_drains_presented_write(dut: Any) -> None:
 
 
 @cocotb.test()
+@cocotb.parametrize(write=[False, True])
+async def alias_drain_waits_for_writeback_but_passes_stale_fetch(
+    dut: Any, write: bool
+) -> None:
+    """Hold the boot fetch while the home services an older alias access."""
+    b = Bench(dut)
+    await b.reset()
+    width = len(dut.i_data_addr)
+    alias = 0x80000020 | (1 << (30 if width == 32 else width - 1))
+    s = await b.step(
+        axi_awready=1,
+        axi_wready=1,
+        axi_arready=1,
+        cache_valid=1,
+        cache_write=1,
+        cache_id=17,
+        cache_addr=0x80000080,
+        cache_wstrb=(1 << 64) - 1,
+    )
+    assert s["cache_ready"]
+    s = await b.step(
+        cache_valid=0,
+        data_valid=1,
+        data_addr=alias,
+        data_size=3,
+        data_write=int(write),
+        data_wdata=0x39 << 256,
+        data_wstrb=0xFF << 32,
+    )
+    assert s["data_ready"]
+    s = await b.step(data_valid=0, fetch_valid=1, fetch_addr=0x1000)
+    assert s["axi_awvalid"] and s["axi_wvalid"] and s["axi_awid"] == 17
+    if write:
+        # The writeback occupies AW/W for one more edge. Hold the alias
+        # data beat across reset after its address has transferred.
+        assert not s["fetch_ready"]
+        s = await b.step(axi_wready=0)
+    assert s["fetch_ready"]
+    s = await b.step(fetch_valid=0)
+    if write:
+        assert s["axi_awvalid"] and s["axi_awid"] == 32 and s["axi_awaddr"] == alias
+        assert s["axi_wvalid"] and s["axi_wstrb"] == 0xFF << 32
+    await b.step()
+    await b.step()
+    assert b.read_requests == ([] if write else [(32, alias)]) + [(34, 0x1000)]
+    await b.step(rst=1)
+    await b.step()
+    s = await b.step(rst=0, fetch_valid=1, fetch_addr=0, axi_wready=1)
+    assert not s["fetch_ready"] and not s["idle"]
+    if write:
+        assert (
+            not s["axi_awvalid"] and s["axi_wvalid"] and s["axi_wdata"] == 0x39 << 256
+        )
+    s = await b.step(cache_valid=1, cache_write=0, cache_id=0, cache_addr=0x80000000)
+    assert s["cache_ready"] and not s["fetch_ready"]
+    for _ in range(4):
+        s = await b.step(cache_valid=0)
+        assert not s["axi_arvalid"] and not s["fetch_ready"]
+    s = await b.step(axi_bvalid=1, axi_bid=17)
+    assert s["axi_bready"] and not s["axi_arvalid"]
+    s = await b.step(axi_bvalid=0, axi_arready=0)
+    assert not s["cache_resp_valid"] and not s["fetch_ready"]
+    for ready in (0, 0, 1):
+        s = await b.step(axi_arready=ready)
+        assert s["axi_arvalid"] and s["axi_arid"] == 0 and not s["fetch_ready"]
+    s = await b.step(axi_rvalid=1, axi_rid=0, axi_rdata=0xA5)
+    assert s["axi_rready"]
+    if write:
+        s = await b.step(axi_rvalid=0, axi_bvalid=1, axi_bid=32)
+        assert s["axi_bready"]
+    else:
+        s = await b.step(axi_rid=32, axi_rdata=0xBAD)
+        assert s["axi_rready"]
+    assert s["cache_resp_valid"] and s["cache_resp_data"] == 0xA5
+    assert not s["fetch_ready"]
+    s = await b.step(axi_bvalid=0, axi_rvalid=1, axi_rid=34)
+    assert not s["data_resp_valid"] and s["axi_rready"] and s["fetch_ready"]
+    s = await b.step(axi_rvalid=0, fetch_valid=0)
+    assert not s["fetch_resp_valid"] and not s["axi_arvalid"]
+    s = await b.step()
+    assert s["axi_arvalid"] and s["axi_arid"] == 34 and s["axi_araddr"] == 0
+    await b.step(axi_rvalid=1, axi_rid=34, axi_rdata=0x1234)
+    s = await b.step(axi_rvalid=0)
+    assert s["fetch_resp_valid"] and s["fetch_resp_data"] == 0x1234
+    assert (await b.step())["idle"]
+
+    # The same data ID can next carry an ordinary read. Its reset drain
+    # must block even the home until the old reply transfers.
+    s = await b.step(data_valid=1, data_write=0, data_addr=0x40000000)
+    assert s["data_ready"]
+    await b.step(data_valid=0)
+    await b.step()
+    assert b.read_requests[-1] == (32, 0x40000000)
+    await b.step(rst=1)
+    await b.step()
+    assert (await b.step(rst=0, cache_valid=1))["cache_ready"]
+    for _ in range(4):
+        assert not (await b.step(cache_valid=0))["axi_arvalid"]
+    s = await b.step(axi_rvalid=1, axi_rid=32)
+    assert s["axi_rready"] and not s["axi_arvalid"]
+    s = await b.step(axi_rvalid=0)
+    assert not s["data_resp_valid"]
+    s = await b.step()
+    assert s["axi_arvalid"] and s["axi_arid"] == 0
+    await b.step(axi_rvalid=1, axi_rid=0, axi_rdata=0x2468)
+    s = await b.step(axi_rvalid=0)
+    assert s["cache_resp_valid"] and s["cache_resp_data"] == 0x2468
+    assert (await b.step())["idle"]
+
+
+@cocotb.test()
 async def fabric_reset_clears_both_request_stages(dut: Any) -> None:
     """Remove the parked AXI write and queued request when both sides reset."""
     b = Bench(dut)
