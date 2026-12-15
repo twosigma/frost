@@ -5978,7 +5978,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
         python_test_module="cocotb_tests.cache.test_coherence_store_pressure",
         hdl_toplevel_module="coherence_cluster_test_harness",
-        description="Concurrent stores, frozen victims, delayed releases and probing DMA",
+        description="Store and demand progress with frozen victims, borrowed endpoints, "
+        "delayed acknowledgements and competing DMA",
     ),
     "coherence_dma_ingress": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_coherence_dma_ingress",
@@ -6487,6 +6488,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         verilator_extra_args=("-GL1D_WAYS=1", "-GL1I_WAYS=1", "-GL2_WAYS=1"),
     ),
     "frost_cache_l2_lines_ways1": CocotbRunConfig(
+        unit_shard="d",
         python_test_module="cocotb_tests.cache.test_frost_cache_l2_lines",
         hdl_toplevel_module="frost_cache_test_harness",
         description="64-byte L2 lines with direct-mapped caches",
@@ -7091,18 +7093,22 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         ),
     ),
     "cpu_top_writethrough": CocotbRunConfig(
+        unit_shard="d",
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top_interrupts,"
             "cocotb_tests.integration.test_cpu_top,"
             "cocotb_tests.integration.test_cpu_top_store_amo,"
-            "cocotb_tests.integration.test_cpu_top_writethrough"
+            "cocotb_tests.integration.test_cpu_top_writethrough,"
+            "cocotb_tests.integration.test_cpu_top_wbuf"
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
-        "Svpbmt BRAM accesses and interrupt entry",
+        "Svpbmt BRAM accesses and interrupt entry, "
+        "write-buffer ordering, L0 invalidation and forwarding",
         verilator_extra_args=(
             "--assert",
+            "../verif/cocotb_tests/integration/cpu_top_wbuf.vlt",
             "-GCACHE_NORMAL_MEMORY=1",
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
@@ -8854,7 +8860,6 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_line_client_link1",
         "coherence_prefetch",
         "coherence_prefetch_contention_off",
-        "coherence_store_pressure_link1",
         "coherence_stream_dirty",
         "coherent_axi_ingress",
         "coherent_axi_ingress_64",

@@ -150,8 +150,8 @@
     "coherence_stale_line_prefetch_l2": 1101,
     "coherence_stale_line_pressure": 1684,
     "coherence_store_buffer": 18,
-    "coherence_store_pressure": 5,
-    "coherence_store_pressure_link1": 7,
+    "coherence_store_pressure": 185,
+    "coherence_store_pressure_link1": 168,
     "coherence_stream_dirty": 35,
     "coherent_axi_ingress": 44,
     "coherent_axi_ingress_64": 24,
@@ -173,7 +173,7 @@
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
 
-    "cpu_top_writethrough": 839,
+    "cpu_top_writethrough": 960,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
     "cpu_writethrough_adapter": 16,
@@ -626,6 +626,16 @@
         "cpu_top_writethrough": 380.972
       },
       "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
+      "description": "Clean coverage runs with the committed-buffer and borrowed-endpoint cases. Allow at least 2.2 times the measured build and test durations.",
+      "measured_seconds": {
+        "cpu_top_writethrough": 436.099,
+        "coherence_store_pressure_link1": 76.169,
+        "coherence_store_pressure": 83.806
+      },
+      "allowance_multiplier": 2.2
     }
   ],
   "vec_fp_exec_refresh": {
@@ -702,13 +712,13 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9812,
+    "Unit Tests A": 9423,
 
-    "Unit Tests B": 9810,
+    "Unit Tests B": 9808,
 
     "Unit Tests C": 9749,
 
-    "Unit Tests D": 9686,
+    "Unit Tests D": 8466,
 
     "Unit Tests E": 9501
   },

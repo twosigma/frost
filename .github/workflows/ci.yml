@@ -2357,7 +2357,7 @@ jobs:
             memory_index: 88
             workers: 3
             budget_convention: measured
-            timeout_minutes: 105
+            timeout_minutes: 120
             pytest_filter: "coherence_grant_history"
           - shard: Coherence store and links 3
             memory_index: 63

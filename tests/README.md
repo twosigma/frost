@@ -4741,7 +4741,7 @@ initramfs validation logic with fixtures.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A through D at 3 workers and Unit Tests E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei runs in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -5099,18 +5099,19 @@ logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
 The registry assigns each unit bench to one of five jobs. A includes
-`cpu_top_writethrough`, `debug_conformance` and `axil_checker`. B runs `nic_mac_cdc` with
-the other NIC unit tests. C includes the CPU boundary and map cases,
+`debug_conformance` and `axil_checker`. B runs `nic_mac_cdc` with the other
+NIC unit tests. C includes the CPU boundary and map cases,
 platform DMA reset cases, `coherence_stale_line_prefetch_l2`,
 `coherence_stale_line_pressure`, both `coherence_home_progress*` cases, the
 two fence retirement tests, `cpu_cdb_progress`, `directed_traps`,
 and `vec_integer_exec_v256`. D and E split the four VLEN
-256 and 512 vector FP executor benches. D also runs `coherence_stale_line`,
+256 and 512 vector FP executor benches. D also runs `cpu_top_writethrough`,
+`frost_cache_l2_lines_ways1`, `coherence_stale_line`,
 the external-DDR reset variants listed in `UNIT_TESTS_IN_JOB_D`,
 `nic_pause_gmii` and `rvfi_no_cached_tier`. E runs `platform_asic_bram` and
 `platform_no_cached_tier` alongside `pmu_accounting`,
-`perf_vector_and_store_accounting` and the `fp_shim_pipe` stage timing bench. The shard checks require each unit
-bench to appear once.
+`perf_vector_and_store_accounting` and the `fp_shim_pipe` stage timing bench.
+The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
@@ -5120,6 +5121,10 @@ transfer benches also record local clean-build measurements, with a
 2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases and clean coverage
 runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
+The expanded `cpu_top_writethrough`, `coherence_store_pressure` and
+`coherence_store_pressure_link1` take allowances of 960, 185 and 168 seconds
+from their clean coverage measurements. Unit Tests A runs both store-pressure
+variants.
 Each job also receives ten minutes for setup and coverage uploads, more
 than the observed overhead in any of the five jobs. The service counter bench
 uses 120 seconds based on the other home variants. The initial allowances
@@ -5158,8 +5163,8 @@ current plan is in `shard_planned_seconds` in
 | Five-way split (448 benches, 3/2 workers, 11.5 GB cap) | 163.0 | 162.9 | 161.2 | 78.5 | 133.9 |
 | Five-way split (464 benches, 3/2 workers, 11.5 GB cap) | 158.0 | 162.9 | 157.8 | 158.9 | 158.4 |
 
-Unit Tests A, B and C run up to three unit benches concurrently and Unit Tests D
-and E run two concurrently per runner via `tests/ci_parallel.py` under an 11.5 GB
+Unit Tests A through D run up to three unit benches concurrently. Unit Tests E
+runs up to two concurrently via `tests/ci_parallel.py` under an 11.5 GB
 concurrent memory budget (`--memory-budget-bytes 11500000000`). Heavy
 full-core/platform Verilator builds (`frost`, `platform_top`, `cpu_top`, `cpu_tb`,
 peaking at 5.0-8.7 GB with toggle coverage) serialize on all four runner cores via
