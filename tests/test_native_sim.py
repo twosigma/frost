@@ -38,7 +38,14 @@ from typing import Any
 import pytest
 import yaml  # type: ignore[import-untyped]
 
-from native_result import (
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TESTS_DIR = REPO_ROOT / "tests"
+# Support both direct script and module execution.
+for path in (REPO_ROOT, TESTS_DIR):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+from native_result import (  # noqa: E402
     CAPTURE_SUMMARY,
     CAPTURE_UART,
     RESET_PREFIX,
@@ -50,12 +57,6 @@ from native_result import (
     read_summary,
     require,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-# Direct script execution needs the repository root to import the CoreMark parser.
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
 from sw.apps.coremark_report import parse_coremark_simulation_reports  # noqa: E402
 
 
@@ -67,7 +68,6 @@ NATIVE_MAKEFILE = NATIVE_DIR / "Makefile"
 NATIVE_VLT = NATIVE_DIR / "frost_native.vlt"
 SIM_ASSERTIONS_CPP = REPO_ROOT / "hw" / "sim" / "sim_assertions.cpp"
 REMOVED_BASELINE_PATH = NATIVE_DIR / "exactness_baseline.json"
-TESTS_DIR = REPO_ROOT / "tests"
 TESTS_MAKEFILE = TESTS_DIR / "Makefile"
 DEMO_DOCKERFILE = REPO_ROOT / "demo" / "Dockerfile"
 DEMO_SCRIPT = REPO_ROOT / "demo" / "run_demo.sh"

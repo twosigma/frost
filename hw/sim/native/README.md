@@ -31,9 +31,10 @@ CoreMark against live unseeded cocotb runs of this tree. It compares the
 three staged memory images by SHA-256, the measured cycle total, CoreMark
 ticks and each byte written by the CPU in Run 1. It also checks the program's
 verdict and summary. These checks do not compare individual retirements or
-establish when the last serial bit left the TX pin. `test-demo-image` runs
-the packaged demo. The local `python3 tests/test_native_sim.py --all` suite
-also compares DDR CoreMark and exercises checkpoint restores.
+establish when the last serial bit left the TX pin. `test-demo-image` builds
+and runs the packaged demo container. The full local suite adds DDR CoreMark
+and BRAM `hello_world` checkpoint replay. See
+[Verification and Portability](#verification-and-portability).
 
 Both [`tests/Makefile`](../../../tests/Makefile) (`TOPLEVEL=frost`) and
 `hw/sim/native/Makefile` (`ASSERTIONS=1`, the default) build
@@ -162,8 +163,12 @@ runner cannot observe writes after the window.
 A UART failure, HDL error, early HDL `$finish` or timeout before a required
 stop and its checks exits nonzero. The default limit is 5,000,000 cycles
 including any restored prefix and observation cycles. Use `0` for unlimited.
-Applications with a custom UART completion string can
-be run through `make -C hw/sim/native` inside the `frost` image:
+Use `--stop ""` for a limit-only run. A limit-only run or a successful
+checkpoint save with `--save-at` equal to `--max-cycles` can exit zero with
+`"passed": false` in the JSON summary.
+
+Applications with a custom UART completion string can be run through
+`make -C hw/sim/native` inside the `frost` image:
 
 ```bash
 ./scripts/frost.py run make -C hw/sim/native run \
@@ -393,15 +398,18 @@ private copy of the checkpoint.
   `passed` and `failed` are both false.
 - With `--save`, omitting `--save-at` or setting it to zero saves at a clean
   stop, including a diagnostic run with `--stop ""`. The checkpoint records
-  the measured endpoint. After the UART observation window confirms the
-  verdict, the runner renames the unique temporary file into place. A missing
-  marker, unfinished drain or failed verdict leaves the destination unchanged.
-- `--uart-out` includes the saved prefix. Only new UART bytes are echoed.
-  Use fresh `--retire-trace` and `--stats` paths because these files restart
-  on restore. A checked result requires `passed`, positive `advanced_cycles`,
-  armed assertions and `unchecked_prefix=false`. Resuming a prefix that ran
-  past the arming boundary without checks requires the same disabled settings
-  and reports `unchecked_prefix=true`.
+  the measured endpoint. After the stop and its verdict checks complete,
+  the runner renames the unique temporary file in the destination directory
+  into place. A missing marker, unfinished drain or failed verdict leaves
+  the destination unchanged.
+- `--uart-out` includes the saved prefix followed by newly emitted UART bytes.
+  Standard output shows only the new bytes. Use fresh `--retire-trace` and
+  `--stats` paths. The runner truncates existing files at those paths on
+  restore and starts recording again from the checkpoint.
+- A checked result requires `passed`, positive `advanced_cycles`, armed
+  assertions and `unchecked_prefix=false`. Resuming a prefix that ran past
+  the arming boundary without checks requires the same disabled settings and
+  reports `unchecked_prefix=true`.
 
 Save the checkpoint under the mounted build directory so it is available to
 the restore command in a separate container.
@@ -425,8 +433,8 @@ parameters and differs from `tests/Makefile`'s Verilator flags only by the
 documented native runner options. A scripted test exercises assertion arming,
 HDL `$finish`, split markers, changed stops, stop and drain timeouts, failed
 saves, incompatible checkpoints and UART ordering through a delayed container
-log relay. Both simulation modes use live references without stored cycle
-counts, tick counts or output hashes.
+log relay. That test runs in both comparison modes, including a synthetic
+`SAVABLE=1` run that must fail when a `<<FAIL>>` marker spans save and restore.
 
 Each live run writes binary `cpu.uart` and a single `summary.json` into a fresh
 `FROST_NATIVE_CAPTURE` directory. No console text is filtered or decoded to
@@ -462,7 +470,7 @@ under optimized Python.
   save and restore against the live BRAM `hello_world` run:
 
 ```bash
-./scripts/frost.py run python3 tests/test_native_sim.py --all
+./scripts/frost.py run python3 -m tests.test_native_sim --all
 ```
 
 Portability scope:

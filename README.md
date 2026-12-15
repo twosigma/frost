@@ -119,8 +119,9 @@ compares BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded
 cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
 and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
 its workload's completion and validation checks.
-Run `./scripts/frost.py run python3 tests/test_native_sim.py --all` for the
-full comparison, which adds DDR CoreMark and checkpoint save and restore.
+Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the
+full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
+replay.
 
 ```bash
 ./scripts/frost.py native hello_world
@@ -132,7 +133,7 @@ With the `frost` development image built first (`docker build -t frost .`, see
 [Quick Start](#quick-start)) and the CoreMark submodule initialized,
 `demo/Dockerfile` packages baseline x86-64 simulator binaries (`1`, `4`, and `8`
 threads) and prebuilt programs into a small standalone runtime container
-(`frost-demo:local`), which CI builds and runs in `test-demo-image`:
+(`frost-demo:local`). On full CI runs, `test-demo-image` builds and runs it.
 
 ```bash
 git submodule update --init --recursive sw/apps/coremark/coremark
@@ -270,7 +271,7 @@ through the configured VLEN.
 | **Svade**        | Software-managed accessed and dirty bits: an access that needs one set raises a page fault |
 | **Svinval**      | Fine-grained address-translation cache invalidation (`sinval.vma`, `sfence.w.inval`, `sfence.inval.ir`) |
 | **Svnapot**      | 64 KiB NAPOT leaf PTEs (N = 1, PPN[3:0] = 1000 at level 0): each page translates with PPN[3:0] = VA[15:12] and fills the TLBs as a 4 KiB entry; every other N encoding is a page fault |
-| **Svpbmt**       | PTE bits 62:61 under `menvcfg.PBMTE`: NC and IO loads use the uncached path at the ROB head; DDR mappings require a configured alias into the coherent DMA port. The VCU118's 2 GiB map has no alias, so NC/IO DDR mappings raise access faults and the VCU118 device tree omits `svpbmt`; device mappings are unaffected. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults |
+| **Svpbmt**       | With `menvcfg.PBMTE` enabled, PTE bits 62:61 select the memory type. Scalar NC and IO loads issue uncached at the ROB head. Interrupts and debug halts wait for an accepted IO load to retire. They can interrupt and replay an NC memory load. DDR mappings require a configured alias into the coherent DMA port. The VCU118's 2 GiB map has no alias, so NC/IO DDR mappings raise access faults and the VCU118 device tree omits `svpbmt`; device mappings are unaffected. AMO/LR/SC, `cbo.zero` and fetch on NC or IO pages are access faults |
 | **Svvptc**       | A PTE changed from invalid to valid becomes visible to the walker without `sfence.vma` |
 | **Zic64b, Ziccif, Ziccrse, Ziccamoa, Zicclsm, Za64rs, Zkt, Ssccptr, Sstvecd, Sscounterenw** | RVA22 profile properties: 64-byte cache blocks, instruction fetch, LR/SC, AMOs and misaligned loads and stores in cached memory (performed in hardware by default on the X3 and VCU118), reservation sets of at most 64 bytes, data-independent latency for the Zkt instructions, page-table walks of cached memory, direct-mode `stvec`, and a writable `scounteren` bit for each counter that is not read-only zero |
 | **User Mode**    | U-mode privilege and system calls |
@@ -432,8 +433,9 @@ extra simulation and artifact handling time. See the
 
 Every started main push checks a vector program for each instruction form,
 and pull requests labeled `run-ci` and regular manual runs check a slice.
-A manual vector run can replay a chosen slice or run the complete campaign,
-as described in the [test guide](tests/README.md#generated-vector-programs-in-ci).
+A manual vector run can replay a chosen slice, run the complete campaign,
+or compare directed averaging subtraction cases against Spike. See the
+[test guide](tests/README.md#generated-vector-programs-in-ci).
 
 ### Building Software
 

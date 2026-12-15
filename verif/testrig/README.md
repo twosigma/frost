@@ -239,10 +239,11 @@ layout changes on the clock edge where the fetch PC loads a redirect from
 | Early misprediction recovery | the redirect target | one past the branch: retired count plus the branch's distance from the ROB head |
 | PD redirect | the redirect target | one past the PD branch, found by its PC in the current layout |
 
-Branch prediction is off in this build, so fetch stays on the sequential
-path between redirects and every instruction in the front end belongs to the
-current layout. A window is computed from the layout current when it is
-presented, so a window presented after a redirect belongs to the new path.
+This build disables fast-BTB steering and masks backing-BTB and ITTAGE hits
+in PD. Bimodal and tagged direction predictions can still redirect through
+PD and update the layout. Fetch follows the layout between redirects. A
+window is computed from the layout current when it is presented, so a window
+presented after a redirect belongs to the new path.
 
 Each requested retirement, xRET, or exception produces one record: PC, next
 PC, trap, privilege, the integer destination and its value (FP destinations are not
@@ -312,7 +313,7 @@ different implementation choice:
 
 | Setting | FROST |
 |---------|-------|
-| Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only |
+| Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
 | Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
 | Misaligned accesses | Plain loads and stores to cached DDR complete in hardware (`Zicclsm` enabled in `sail_frost.json`), while plain misaligned accesses to low BRAM and device windows raise address-misaligned traps after translation and the PMA check in `ma_engine`; misaligned atomics bypass `ma_engine`, trapping before translation under Sv39 and after the PMA check in Bare mode |
@@ -331,10 +332,12 @@ different implementation choice:
 The `--sscofpmf` replay checks `mideleg`'s full WARL mask and register and
 immediate read-modify-write operations, `mhpmevent3..10` OF and inhibit fields
 (keeping event selectors disabled), `scountovf`, machine counter storage and
-user aliases 9/10. With `Zihpm` and `Sscofpmf` enabled in `sail_frost.json`,
-default random and saved-trace runs also include `mideleg`, `scountovf` and
-`hpmcounter3..31` while leaving `mhpmevent3..10` out so event selectors stay
-disabled. The [Sscofpmf specification](https://docs.riscv.org/reference/isa/v20260120/priv/sscofpmf.html)
+user aliases 9/10. Default random generation can select `mideleg` and
+`hpmcounter3..31` and leaves `mhpmevent3..10` out so event selectors stay
+disabled. The pinned QuickCheckVEngine lacks a CSR table entry for
+`scountovf` and labels its address `reserved`. The default CSR filter excludes
+that label. Saved traces replay the CSR accesses encoded in their instructions.
+The [Sscofpmf specification](https://docs.riscv.org/reference/isa/v20260120/priv/sscofpmf.html)
 assigns local counter overflow interrupt number 13 and specifies that
 `mideleg` controls its delegation to S-mode versus M-mode.
 
