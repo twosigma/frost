@@ -977,6 +977,8 @@ The `load_queue` cocotb suite tests the queue in isolation,
 `load_queue_no_prepare_busy` reruns it with `PREPARE_LOAD_WHILE_BUSY=0`, and
 `load_queue_sq_forward` with `ENABLE_SQ_FORWARD_FAST_PATH=1`, as in the core,
 and `load_queue_probe_launch` with that and `PROBE_LAUNCH=1`.
+Random low-BRAM traffic checks occupancy across flushes, request addresses
+and sizes, and the completing tags and extended values against the model.
 `lq_l0_cache_8`, `lq_l0_cache_128`, `lq_l0_cache_256` and `lq_l0_cache_512`
 test the L0 alone, including a tag-blind `cbo.zero` block clear against every
 word's concurrent lookup and fill. The eight-word case covers an L0 whose

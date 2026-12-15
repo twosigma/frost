@@ -16,13 +16,13 @@
 
 /*
  * FreeRTOS demo for FROST. A producer and a higher-priority consumer pass
- * NUM_ITEMS values through a depth-3 queue, sharing the UART under a mutex,
- * while two worker tasks hammer one counter with amoadd.w and yield every 64
- * iterations; the 1 ms tick also time-slices the equal-priority tasks. Each
- * demo task checks that it starts with a 16-byte aligned stack pointer. The
- * consumer then checks that a tick taken inside a critical section defers its
- * task switch to the end of that section, checks both tallies, and prints
- * <<PASS>> or <<FAIL>>.
+ * NUM_ITEMS values through a depth-3 queue and verify their order. The first
+ * send wakes the consumer while the producer owns the UART mutex, so the
+ * consumer must wait before it can enter the protected section. Two worker
+ * tasks hammer one counter with amoadd.w and yield every 64 iterations. Each
+ * demo task checks its 16-byte stack alignment. The consumer also checks
+ * that a tick inside a critical section defers the task switch until that
+ * section ends.
  */
 
 #include "FreeRTOS.h"
@@ -45,6 +45,7 @@ extern void freertos_risc_v_trap_handler(void);
 static QueueHandle_t xDataQueue = NULL;
 static SemaphoreHandle_t xUartMutex = NULL;
 static TaskHandle_t xConsumerTaskHandle = NULL;
+static TaskHandle_t volatile xUartOwner = NULL;
 
 static volatile uint32_t ulProducerCount = 0;
 static volatile uint32_t ulConsumerCount = 0;
@@ -70,12 +71,38 @@ static void prvCheckStackAlignment(void)
 /*-----------------------------------------------------------*/
 /* UART output under the mutex */
 
+static _Noreturn void prvFail(const char *msg)
+{
+    portDISABLE_INTERRUPTS();
+    uart_puts(msg);
+    uart_puts("\r\nFAIL\r\n<<FAIL>>\r\n");
+    for (;;) {
+    }
+}
+
+static void prvUartLock(void)
+{
+    if (xSemaphoreTake(xUartMutex, portMAX_DELAY) != pdTRUE)
+        prvFail("UART mutex take failed\r\n");
+    if (xUartOwner != NULL)
+        prvFail("UART mutex already has an owner\r\n");
+    xUartOwner = xTaskGetCurrentTaskHandle();
+}
+
+static void prvUartUnlock(void)
+{
+    if (xUartOwner != xTaskGetCurrentTaskHandle())
+        prvFail("UART mutex owner changed in the protected section\r\n");
+    xUartOwner = NULL;
+    if (xSemaphoreGive(xUartMutex) != pdTRUE)
+        prvFail("UART mutex give failed\r\n");
+}
+
 static void safe_print(const char *msg)
 {
-    if (xSemaphoreTake(xUartMutex, portMAX_DELAY) == pdTRUE) {
-        uart_puts(msg);
-        xSemaphoreGive(xUartMutex);
-    }
+    prvUartLock();
+    uart_puts(msg);
+    prvUartUnlock();
 }
 
 /*-----------------------------------------------------------*/
@@ -90,30 +117,33 @@ static void vProducerTask(void *pvParameters)
     safe_print("[Producer] Task started\r\n");
 
     for (ulValue = 1; ulValue <= NUM_ITEMS; ulValue++) {
-        if (xSemaphoreTake(xUartMutex, portMAX_DELAY) == pdTRUE) {
-            uart_puts("[Producer] Sending item ");
-            uart_putchar('0' + ulValue);
-            uart_puts(" to queue...\r\n");
-            xSemaphoreGive(xUartMutex);
-        }
+        prvUartLock();
+        uart_puts("[Producer] Sending item ");
+        uart_putchar('0' + ulValue);
+        uart_puts(" to queue...\r\n");
+        /* The first send is to an empty queue. Keep the mutex across that
+         * send so the higher-priority consumer tries to take it while held. */
+        if (ulValue != 1)
+            prvUartUnlock();
 
-        /* Count before sending: the higher-priority consumer may preempt as soon as the
-         * item lands. The send blocks while the queue is full. */
+        if (xQueueSend(xDataQueue, &ulValue, portMAX_DELAY) != pdPASS)
+            prvFail("[Producer] Queue send failed\r\n");
         ulProducerCount++;
-        if (xQueueSend(xDataQueue, &ulValue, portMAX_DELAY) == pdPASS) {
-            if (xSemaphoreTake(xUartMutex, portMAX_DELAY) == pdTRUE) {
-                uart_puts("[Producer] Item ");
-                uart_putchar('0' + ulValue);
-                uart_puts(" sent (queue may wake consumer)\r\n");
-                xSemaphoreGive(xUartMutex);
-            }
-        }
+        if (ulValue == 1)
+            prvUartUnlock();
+
+        prvUartLock();
+        uart_puts("[Producer] Item ");
+        uart_putchar('0' + ulValue);
+        uart_puts(" sent (queue may wake consumer)\r\n");
+        prvUartUnlock();
 
         /* Give the same-priority atomic workers a turn between items */
         taskYIELD();
     }
 
     safe_print("[Producer] All items sent, task exiting\r\n");
+    xTaskNotifyGive(xConsumerTaskHandle);
     vTaskDelete(NULL);
 }
 
@@ -247,6 +277,7 @@ static void vConsumerTask(void *pvParameters)
     BaseType_t xQueueOk;
     BaseType_t xAtomicOk;
     BaseType_t xStackOk;
+    BaseType_t xOk;
     TickCheckResult_t eTickCheck;
     const uint32_t ulAtomicExpected = ATOMIC_WORKER_TASKS * ATOMIC_ITERATIONS_PER_WORKER;
 
@@ -256,22 +287,26 @@ static void vConsumerTask(void *pvParameters)
     while (ulConsumerCount < NUM_ITEMS) {
         safe_print("[Consumer] Waiting for queue data...\r\n");
 
-        /* Receive from queue - blocks if empty */
-        if (xQueueReceive(xDataQueue, &ulReceived, portMAX_DELAY) == pdPASS) {
-            ulConsumerCount++;
-            if (xSemaphoreTake(xUartMutex, portMAX_DELAY) == pdTRUE) {
-                uart_puts("[Consumer] Received item ");
-                uart_putchar('0' + ulReceived);
-                uart_puts(" from queue\r\n");
-                xSemaphoreGive(xUartMutex);
-            }
-        }
+        if (xQueueReceive(xDataQueue, &ulReceived, portMAX_DELAY) != pdPASS)
+            prvFail("[Consumer] Queue receive failed\r\n");
+        if (ulReceived != ulConsumerCount + 1U)
+            prvFail("[Consumer] Queue item out of order\r\n");
+        if (ulConsumerCount == 0 && xUartOwner == NULL)
+            prvFail("[Consumer] First item did not contend for the UART mutex\r\n");
+        ulConsumerCount++;
+
+        prvUartLock();
+        uart_puts("[Consumer] Received item ");
+        uart_putchar('0' + ulReceived);
+        uart_puts(" from queue\r\n");
+        prvUartUnlock();
     }
 
-    safe_print("[Consumer] Waiting for atomic worker completion...\r\n");
-    /* pdFALSE takes one notification per call, so both workers count even if
-     * both notified before the first take. */
-    for (i = 0; i < ATOMIC_WORKER_TASKS; i++) {
+    safe_print("[Consumer] Waiting for producer and atomic workers to complete...\r\n");
+    /* The last receive can preempt the producer before the send returns.
+     * Count its completion separately from the atomic workers. pdFALSE
+     * takes one notification per call, including notifications already sent. */
+    for (i = 0; i < ATOMIC_WORKER_TASKS + 1U; i++) {
         (void) ulTaskNotifyTake(pdFALSE, portMAX_DELAY);
     }
 
@@ -281,39 +316,34 @@ static void vConsumerTask(void *pvParameters)
     xQueueOk = (ulProducerCount == NUM_ITEMS) && (ulConsumerCount == NUM_ITEMS);
     xAtomicOk = (ulAtomicCounter == ulAtomicExpected);
     xStackOk = (ulStackMisaligned == 0U);
+    xOk = xQueueOk && xAtomicOk && eTickCheck == eTickCheckDeferred && xStackOk;
 
-    if (xSemaphoreTake(xUartMutex, portMAX_DELAY) == pdTRUE) {
-        uart_puts("\r\n");
-        uart_puts("=== Demo Complete ===\r\n");
-        uart_printf("Producer sent: %lu items\r\n", (unsigned long) ulProducerCount);
-        uart_printf("Consumer received: %lu items\r\n", (unsigned long) ulConsumerCount);
-        uart_printf("Atomic counter: %lu/%lu\r\n",
-                    (unsigned long) ulAtomicCounter,
-                    (unsigned long) ulAtomicExpected);
-        uart_printf("Ticks: %lu\r\n", (unsigned long) xTaskGetTickCount());
-        uart_puts("Tick in a critical section: ");
-        if (eTickCheck == eTickCheckDeferred) {
-            uart_puts("switch deferred\r\n");
-        } else if (eTickCheck == eTickCheckLost) {
-            uart_puts("switch lost\r\n");
-        } else {
-            uart_puts("not run\r\n");
-        }
-        uart_puts("Task stacks: ");
-        uart_puts(xStackOk == pdTRUE ? "16-byte aligned\r\n" : "misaligned\r\n");
-        uart_puts("All checks: ");
-        if (xQueueOk == pdTRUE && xAtomicOk == pdTRUE && eTickCheck == eTickCheckDeferred &&
-            xStackOk == pdTRUE) {
-            uart_puts("Working!\r\n");
-            uart_puts("\r\nPASS\r\n");
-            uart_puts("<<PASS>>\r\n");
-        } else {
-            uart_puts("FAILED\r\n");
-            uart_puts("\r\nFAIL\r\n");
-            uart_puts("<<FAIL>>\r\n");
-        }
-        xSemaphoreGive(xUartMutex);
+    prvUartLock();
+    uart_puts("\r\n");
+    uart_puts("=== Demo Complete ===\r\n");
+    uart_printf("Producer sent: %lu items\r\n", (unsigned long) ulProducerCount);
+    uart_printf("Consumer received: %lu items\r\n", (unsigned long) ulConsumerCount);
+    uart_printf("Atomic counter: %lu/%lu\r\n",
+                (unsigned long) ulAtomicCounter,
+                (unsigned long) ulAtomicExpected);
+    uart_printf("Ticks: %lu\r\n", (unsigned long) xTaskGetTickCount());
+    uart_puts("Tick in a critical section: ");
+    if (eTickCheck == eTickCheckDeferred) {
+        uart_puts("switch deferred\r\n");
+    } else if (eTickCheck == eTickCheckLost) {
+        uart_puts("switch lost\r\n");
+    } else {
+        uart_puts("not run\r\n");
     }
+    uart_puts("Task stacks: ");
+    uart_puts(xStackOk == pdTRUE ? "16-byte aligned\r\n" : "misaligned\r\n");
+    uart_puts("All checks: ");
+    uart_puts(xOk ? "Working!\r\n" : "FAILED\r\n");
+    prvUartUnlock();
+
+    /* The producer has finished printing. Publish the verdict after the
+     * final ownership and release checks. */
+    uart_puts(xOk ? "\r\nPASS\r\n<<PASS>>\r\n" : "\r\nFAIL\r\n<<FAIL>>\r\n");
 
     __asm volatile("csrci mstatus, 0x08");
     for (;;) {

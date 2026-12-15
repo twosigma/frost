@@ -27,16 +27,23 @@ from cocotb_tests.cache.test_coherence_cluster_stress import (
 
 
 def take_response[Reply: tuple[int, ...]](
-    responses: list[Reply], cycle: int, hold_reads: bool, address: int | None = None
+    responses: list[Reply],
+    cycle: int,
+    hold_reads: bool,
+    address: int | None = None,
+    *,
+    is_write: Callable[[int], bool] | None = None,
 ) -> Reply | None:
     """Return one due reply, bypassing held reads without blocking writes.
 
     Both cluster models queue (due cycle, ID, data, address) with an
-    optional write mask. ID bit 4 selects a write response.
+    optional write mask. By default ID bit 4 selects a write response.
+    A request scoreboard can supply its recorded direction instead.
     """
     for index, response in enumerate(responses):
         due, ident, _, addr = response[:4]
-        held = hold_reads and not ident & 16 and (address is None or address == addr)
+        write = bool(ident & 16) if is_write is None else is_write(ident)
+        held = hold_reads and not write and (address is None or address == addr)
         if due <= cycle and not held:
             return responses.pop(index)
     return None
@@ -55,9 +62,12 @@ class FillCycle(ClusterStress):
 
     async def drive_environment(self) -> None:
         """Deliver ready memory responses unless a read is held."""
-        response = take_response(self.responses, self.cycle, self.hold_reads)
-        if response and response[1] & 16:
-            self.complete_memory_write(response)
+        response = take_response(
+            self.responses,
+            self.cycle,
+            self.hold_reads,
+            is_write=lambda ident: self.mem.live[ident].write,
+        )
         self.cut_age = self.cut_age + 1 if self.get("o_cut_inval_valid") else 0
         if self.get("o_mem_req_valid") and not self.get("o_mem_req_write"):
             self.read_addresses.add(self.get("o_mem_req_addr"))

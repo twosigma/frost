@@ -15,7 +15,9 @@
 """Capture invariants: physical geometry, dependency chains and optional service."""
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 import subprocess
 import sys
@@ -130,18 +132,93 @@ def test_write_response_service_is_independent(
 
 
 def test_capture_registry_is_opt_in() -> None:
-    """Long capture programs neither join the default sweep nor reset twice."""
+    """Require an individual BRAM verdict for each independent mask."""
     from test_run_cocotb import TEST_REGISTRY
 
-    entries = [
-        entry
-        for entry in TEST_REGISTRY.values()
+    entries = {
+        name: entry
+        for name, entry in TEST_REGISTRY.items()
         if entry.app_name in {"copy_pair", "dram_timing"}
-    ]
-    assert len(entries) == 10
-    assert all(
-        not entry.include_in_pytest and not entry.rerun_after_reset for entry in entries
+    }
+    assert entries.keys() == results.MASKS.keys()
+    for name, entry in entries.items():
+        app = name.split("_main_")[0]
+        assert entry.app_name == app
+        assert not entry.include_in_pytest and not entry.rerun_after_reset
+        assert entry.required_cases == ("test_real_program",)
+        env = dict(entry.extra_env)
+        assert env["FROST_COCOTB_MEM_CONFIG"] == "bram"
+        assert env["COCOTB_MAX_CYCLES"] == "120000000"
+        assert env["FROST_CAPTURE_SERVICE_CHECK"] == "1"
+        assert env["FROST_CAPTURE_REQUIRE_DMA"] == str(int("_main_dma_" in name))
+        macro = app.upper()
+        assert env["EXTRA_CFLAGS"] == (
+            f"-D{macro}_SHIFT=3 -D{macro}_KERNELS=0x{results.MASKS[name]:03x}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        (None, None),
+        ("pending_writeback", "earlier writeback survived quiescence"),
+        ("second_drain_missing", "capture window has no preceding drain"),
+        ("pause_shifted", "prefetch pause event lost or shifted"),
+        ("second_end_missing", "incomplete capture"),
+    ],
+)
+def test_service_monitor_requires_each_window_to_drain(
+    monkeypatch: pytest.MonkeyPatch, fault: str | None, message: str | None
+) -> None:
+    """Drive retired markers and independently corrupt one monitor input."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "verif"))
+    from cocotb_tests.capture_service import CaptureServiceMonitor
+
+    monkeypatch.delenv("FROST_CAPTURE_REQUIRE_DMA", raising=False)
+    symbols = {"capture_quiescent": 4, "pair_window_begin": 8, "pair_window_end": 16}
+    commit_pc = SimpleNamespace(value=0)
+    cpu = SimpleNamespace(
+        dbg_commit_valid=SimpleNamespace(value=1),
+        dbg_commit_pc=commit_pc,
+        dbg_commit_2_valid=SimpleNamespace(value=0),
+        dbg_commit_2_pc=SimpleNamespace(value=0),
     )
+    writebacks = SimpleNamespace(value=0)
+    events = SimpleNamespace(value=0)
+    cluster = SimpleNamespace(
+        gen_coherent_tier=SimpleNamespace(
+            pf_pause=SimpleNamespace(value=0),
+            home=SimpleNamespace(wb_valid_q=writebacks),
+        ),
+        o_l2_write_perf_events=events,
+    )
+    dut = SimpleNamespace(
+        cpu_and_memory_subsystem=SimpleNamespace(
+            cpu=SimpleNamespace(
+                cluster_memory=cluster, hart=SimpleNamespace(cpu_inst=cpu)
+            )
+        )
+    )
+
+    def symbol_code(name: str, app: str) -> dict[int, tuple[int, int]]:
+        assert app == "dram_timing"
+        return {symbols[name]: (0x8082, 16)} if name in symbols else {}
+
+    monitor = CaptureServiceMonitor(dut, "dram_timing", symbol_code)
+    # Two drains for the first window cannot substitute for one in the second.
+    retirements = [4, 4, 8, 12, 16, 4, 8, 12, 16]
+    with pytest.raises(AssertionError, match=message) if message else nullcontext():
+        for cycle, pc in enumerate(retirements):
+            if cycle == 5 and fault == "second_drain_missing":
+                continue
+            if cycle == 8 and fault == "second_end_missing":
+                continue
+            writebacks.value = int(fault == "pending_writeback" and cycle == 5)
+            events.value = (1 << 9) if fault == "pause_shifted" and cycle == 1 else 0
+            commit_pc.value = pc
+            monitor.sample(cycle)
+        monitor.finish()
+        assert len(monitor.windows) == 2 and monitor.quiescent_checks == 3
 
 
 def _capture_log(
@@ -523,3 +600,57 @@ def test_simulation_requires_observed_window_and_quiescence(tmp_path: Path) -> N
     path.write_text(text.replace("framing=2", "framing=1") + observations)
     with pytest.raises(ValueError, match="framing=2"):
         results.read_capture(path)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "diagnostic"),
+    [
+        ("CAPTURE_QUIESCENT checks=6\n", "", "incomplete quiescence"),
+        ("CAPTURE_WINDOW window=3 instret=200000\n", "", "incomplete quiescence"),
+        ("moved=1048576", "moved=524288", "wrong payload or movement"),
+        ("instret=200000", "instret=100", "too few retirements"),
+        ("dma_lines=64", "dma_lines=0", "no DMA progress or pause"),
+        (
+            "CAPTURE_SERVICE paused=200",
+            "CAPTURE_SERVICE paused=0",
+            "wrong prefetch pause",
+        ),
+        ("timer_handler=0", "timer_handler=1", "wrong timer handler"),
+    ],
+)
+def test_service_report_checks_work_drain_and_dma(
+    tmp_path: Path, before: str, after: str, diagnostic: str
+) -> None:
+    """Damage a valid report while keeping the program's success marker."""
+    path = tmp_path / "simulator.log"
+    text = "CAPTURE pc_count=141 framing=2\nCOPY_PAIR shift=3 kernels=40\n"
+    counters = "0," * 139 + "200,0"
+    for kernel, moved in (
+        ("copy_dma_h1", 1048576),
+        ("copy_dma_h2", 1048576),
+        ("read_dma_h1", 524288),
+        ("read_dma_h2", 524288),
+        ("stride16_dma", 262144),
+        ("stride32_dma", 131072),
+    ):
+        text += (
+            f"PAIR kernel={kernel} bytes=524288 moved={moved} cycles=220000 "
+            "instret=200000 hpm3=1 hpm4=0 hpm5=2 hpm6=3 hpm7=4 hpm8=5 "
+            f"dma_lines=64 dma_busy_end=1 isr_cycles=0 refused_starts=0 pc={counters}\n"
+        )
+    text += "<<PASS>>\nCAPTURE_SERVICE paused=200 unpaused=200 timer_handler=0\n"
+    text += "CAPTURE_QUIESCENT checks=6\n" + "".join(
+        f"CAPTURE_WINDOW window={i} instret=200000\n" for i in range(6)
+    )
+    case = "copy_pair_main_dma_cont"
+    path.write_text(text)
+    capture_result = results.read_capture(path, service_case=case)
+    assert len(capture_result["records"]) == 6
+    assert results.assess([capture_result], 1)["exit_code"] == 0
+    with pytest.raises(ValueError, match="wrong simulation group or scale"):
+        results.read_capture(path, service_case="copy_pair_main_steady")
+    # Keep the two retirement reports in agreement when testing the work floor.
+    count = -1 if before == "instret=200000" else 1
+    path.write_text(text.replace(before, after, count))
+    with pytest.raises(ValueError, match=diagnostic):
+        results.read_capture(path, service_case=case)

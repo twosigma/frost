@@ -149,6 +149,7 @@ class ReceiveBench:
         self.bad_frames = 0
         self.bad_fcs = 0
         self.overflows = 0
+        self.released_words = 0
 
     def reset_observation(self) -> None:
         """Clear the scoreboard after DUT reset."""
@@ -159,6 +160,7 @@ class ReceiveBench:
         self.bad_frames = 0
         self.bad_fcs = 0
         self.overflows = 0
+        self.released_words = 0
 
     def events(self) -> tuple[int, int, int]:
         """Return the bad-frame, FCS and overflow event counts."""
@@ -202,7 +204,11 @@ class ReceiveBench:
                 if not last:
                     assert keep == 0xFF
                 self.partial.extend(data.to_bytes(8, "little")[: keep.bit_count()])
+                # Each accepted beat frees one word. The final beat also
+                # frees a separate FCS word when the FCS did not fit.
+                self.released_words += 1
                 if last:
+                    self.released_words += int(keep.bit_count() > 4)
                     self.received.append(bytes(self.partial))
                     self.partial.clear()
         else:
@@ -468,11 +474,12 @@ async def descriptor_full_and_post_terminate_noise(dut: Any) -> None:
 
 @cocotb.test()
 async def random_backpressure_and_overflow(dut: Any) -> None:
-    """Preserve packet order and bytes through concurrent stalls, drops and reuse."""
+    """Predict capacity drops from wire lengths and output handshakes."""
     bench = ReceiveBench(dut)
     await bench.reset()
     rng = random.Random(0xC0111DE)
-    expected = []
+    expected: list[bytes] = []
+    committed_words = 0
     for index in range(250):
         if index % 9 == 0:
             length = MAX_FRAME_BYTES
@@ -480,23 +487,39 @@ async def random_backpressure_and_overflow(dut: Any) -> None:
             length = min(rng.randrange(60, 600), MAX_FRAME_BYTES)
         packet = rng.randbytes(length)
         corrupt = index % 23 == 4
-        before_bad, before_overflow = bench.bad_frames, bench.overflows
-        for word in pack_symbols(frame_symbols(packet, 4 * (index % 2), corrupt)):
+        bad, fcs, overflows = bench.events()
+        overflow = False
+        words = frame_symbols(packet, 4 * (index % 2), corrupt)
+        for pos, word in enumerate(pack_symbols(words)):
             if rng.randrange(4) == 0:
                 await bench.step(enable=False, ready=rng.randrange(2) == 0)
+            # Decisions for this word see releases on earlier clocks only.
+            # On both alignments word 0 carries /S/, then words 1..N each
+            # start a storage word (on lane 0 or 4). /T/ needs no space.
+            free = MEMORY_WORDS - (committed_words - bench.released_words)
+            if pos == 0:
+                overflow = (
+                    free == 0 or len(expected) - len(bench.received) == DESCRIPTOR_SLOTS
+                )
+            elif pos <= storage_words(length) and pos > free:
+                overflow = True
             await bench.step(word, ready=rng.randrange(2) == 0)
         await bench.step(ready=rng.randrange(2) == 0)
         await bench.step(ready=rng.randrange(2) == 0)
-        if corrupt:
-            assert bench.bad_frames == before_bad + 1
-        elif bench.overflows == before_overflow:
-            assert bench.bad_frames == before_bad
+        assert bench.events() == (
+            bad + int(corrupt or overflow),
+            fcs + int(corrupt and not overflow),
+            overflows + int(overflow),
+        ), f"packet {index}, length {length}, predicted overflow {overflow}"
+        if not corrupt and not overflow:
             expected.append(packet)
-        else:
-            assert bench.overflows == before_overflow + 1
-            assert bench.bad_frames == before_bad + 1
+            committed_words += storage_words(length)
     await bench.drain(MEMORY_WORDS + 64)
     assert bench.received == expected
+    assert (
+        not bench.partial and bench.stalled is None and not int(dut.m_axis_tvalid.value)
+    )
+    assert bench.released_words == committed_words
     assert bench.overflows > 0
     assert len(expected) > 30
 
