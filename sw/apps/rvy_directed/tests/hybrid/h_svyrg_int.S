@@ -85,7 +85,3 @@
     CHECK_EQ "U: ly, YRG = UYRG: tag kept", a4, 1
     csrw    CSR_SATP, zero
     TEST_END
-
-    .bss
-    .balign 4096
-pt_root: .zero 4096

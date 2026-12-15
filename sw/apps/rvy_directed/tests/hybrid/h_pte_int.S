@@ -29,7 +29,7 @@
     // 1 GiB leaves, user pages (S reaches them with SUM): 0 and
     // 0x4000_0000 with Y, 0x8000_0000 identity without Y,
     // 0xc000_0000 -> 0x8000_0000 with Y.
-    lla     s1, pt_root
+    PT_AT   s1
     li      t2, PTE_U | PTE_Y
     sd      t2, 0(s1)
     li      t2, (0x40000 << 10) | PTE_U | PTE_Y
@@ -111,7 +111,3 @@ s_code:
     TO_MMODE
     csrw    CSR_SATP, zero
     TEST_END
-
-    .bss
-    .balign 4096
-pt_root: .zero 4096
