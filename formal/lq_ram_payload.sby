@@ -39,7 +39,7 @@ setundef -undriven -anyseq
 opt
 prep -top load_queue
 select -assert-none t:$assume a:init
-select -assert-count 6 t:$check r:FLAVOR=assert %i
+select -assert-count 8 t:$check r:FLAVOR=assert %i
 select -assert-count 4 t:$check r:FLAVOR=cover %i
 select -assert-none t:$check r:FLAVOR=assume %i
 
