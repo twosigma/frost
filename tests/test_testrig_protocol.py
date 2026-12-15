@@ -406,7 +406,7 @@ def test_wfi_short_trace_diagnoses_missing_wake(
 
 
 def test_default_csr_view_keeps_absent_hpm_aliases() -> None:
-    """Default generation includes Zihpm user aliases, stimecmp, scountovf and mideleg."""
+    """The default CSR regex matches Zihpm user aliases, stimecmp, scountovf and mideleg."""
     include = re.compile(test_testrig.DEFAULT_CSR_INCLUDE)
     for counter in range(3, 32):
         assert include.fullmatch(f"hpmcounter{counter}")

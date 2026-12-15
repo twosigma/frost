@@ -36,12 +36,13 @@
       head (dispatch gives every instruction one ROB entry, in order);
     - PD redirect: the target and one past the PD branch, found by its PC in
       the current layout.
-  frost_rvfi_platform disables branch prediction in this build, so fetch never leaves
-  the current layout on its own and every instruction in IF, PD, and ID was
-  fetched from it. Responses take one cycle and are computed from the layout
-  current when they are presented, so a response presented after a redirect
-  can only belong to the new path, and IF discards one whose served tag does
-  not match.
+  frost_rvfi_platform disables fast-BTB steering and masks backing-BTB and
+  ITTAGE hits in PD. Bimodal and tagged direction predictions can still
+  redirect through PD, updating the layout as above. Fetch follows the
+  current layout between redirects. Responses take one cycle and are computed
+  from the layout current when they are presented, so a response presented
+  after a redirect can only belong to the new path, and IF discards one whose
+  served tag does not match.
 
   Retirement records. Each cycle's events, in program order: a slot-1
   commit, a slot-2 commit, an xRET take, an exception take, or a

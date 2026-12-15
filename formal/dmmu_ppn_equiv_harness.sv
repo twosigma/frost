@@ -81,6 +81,8 @@ module dmmu_ppn_equiv_harness (
   wire [15:0] g_f_match, c_f_match;
   wire [31:0] g_f_level, c_f_level;
   wire [0:0] g_f_install, c_f_install;
+  wire [21:0] g_f_leaf, c_f_leaf;
+  wire c_o_iss_out_pbmt_io;
   gold g (
       .i_clk(i_clk),
       .i_rst_n(i_rst_n),
@@ -144,6 +146,7 @@ module dmmu_ppn_equiv_harness (
       .f_s1_move(g_f_s1_move),
       .f_match(g_f_match),
       .f_level(g_f_level),
+      .f_leaf(g_f_leaf),
       .f_install(g_f_install)
   );
   gate c (
@@ -177,6 +180,7 @@ module dmmu_ppn_equiv_harness (
       .o_iss_out_rob_tag(c_o_iss_out_rob_tag),
       .o_iss_out_addr(c_o_iss_out_addr),
       .o_iss_out_is_mmio(c_o_iss_out_is_mmio),
+      .o_iss_out_pbmt_io(c_o_iss_out_pbmt_io),
       .o_iss_out_needs_sq(c_o_iss_out_needs_sq),
       .o_iss_out_is_sc(c_o_iss_out_is_sc),
       .o_iss_out_is_cmo(c_o_iss_out_is_cmo),
@@ -209,8 +213,28 @@ module dmmu_ppn_equiv_harness (
       .f_s1_move(c_f_s1_move),
       .f_match(c_f_match),
       .f_level(c_f_level),
+      .f_leaf(c_f_leaf),
       .f_install(c_f_install)
   );
+  // The original DMMU has no IO output. Read PBMT from its stored leaves
+  // and select the lowest matching entry independently of the PPN tree.
+  // Without an issue match the tree carries the last entry's payload.
+  wire  [31:0] entry_pbmt = {g_f_state[17579:17568], g_f_state[17547:17528]};
+  logic [ 1:0] leaf_pbmt;
+  always_comb begin
+    leaf_pbmt = entry_pbmt[31:30];
+    if (g_f_s1_move) begin
+      leaf_pbmt = i_walk_resp[82:81];
+      if (g_f_leaf[17]) leaf_pbmt = g_f_leaf[21:20];
+      if (g_f_leaf[16]) leaf_pbmt = g_f_leaf[19:18];
+    end
+    for (int e = 15; e >= 0; e--) begin
+      if (g_f_s1_move ? g_f_leaf[e] : g_f_match[e]) leaf_pbmt = entry_pbmt[2*e+:2];
+    end
+  end
+  reg expected_pbmt_io;
+  always @(posedge i_clk) expected_pbmt_io <= leaf_pbmt == 2'd2;
+
   reg past_valid = 1'b0;
   initial assume (!i_rst_n);
   // Pair arbitrary initial payload and RAM contents; choose no data values.
@@ -227,6 +251,8 @@ module dmmu_ppn_equiv_harness (
       p_o_iss_out_rob_tag : assert (g_o_iss_out_rob_tag == c_o_iss_out_rob_tag);
       p_o_iss_out_addr : assert (g_o_iss_out_addr == c_o_iss_out_addr);
       p_o_iss_out_is_mmio : assert (g_o_iss_out_is_mmio == c_o_iss_out_is_mmio);
+      p_leaf_sources : assert (g_f_leaf == c_f_leaf);
+      p_o_iss_out_pbmt_io : assert (expected_pbmt_io == c_o_iss_out_pbmt_io);
       p_o_iss_out_needs_sq : assert (g_o_iss_out_needs_sq == c_o_iss_out_needs_sq);
       p_o_iss_out_is_sc : assert (g_o_iss_out_is_sc == c_o_iss_out_is_sc);
       p_o_iss_out_is_cmo : assert (g_o_iss_out_is_cmo == c_o_iss_out_is_cmo);

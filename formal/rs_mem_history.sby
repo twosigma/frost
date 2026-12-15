@@ -1,0 +1,42 @@
+[tasks]
+mem_onehot_history_bmc
+mem_onehot_history_cover
+
+[options]
+mem_onehot_history_bmc: mode bmc
+mem_onehot_history_cover: mode cover
+depth 20
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv riscv_pkg.sv sdp_dist_ram.sv mwp_dist_ram.sv mwp_dist_ram_ohread.sv rs_issue2_selector.sv
+read -sv coherent_rs_capacity.sv coherent_rs_issue2_selector.sv coherent_rs_payload_store.sv
+read -formal -D SYNTHESIS -D RS_ONEHOT_INDEX_PROOF -D RS_MEM_HISTORY -D RS_STAGE2_PAYLOAD_EQUIV_LOCAL_PROOF -sv reservation_station.sv
+chparam -set DEPTH 8 -set ONEHOT_INDEX_ISSUE 1 -set DUAL_ISSUE 0 -set HAS_SRC3 0 -set DISPATCH_REPAIR_BYPASS 0 -set ISSUE_REPAIR_BYPASS 0 -set ALLOC_INDEXED_REPAIR 1 -set SPECULATIVE_DATA_WRITES 1 -set BROADCAST_FREE_SOURCE_VALUES 1 -set TRUST_DISPATCH_VALID 1 -set PREISSUE_VALID_COFACTOR 1 -set PREISSUE_RAW_WAKEUP 1 -set PREISSUE_READY_EXPORT 1 -set B2B_WAKEUP 1 -set B2B_EXTERNAL_LANES 1 reservation_station
+hierarchy -top reservation_station
+script free_undefined.ys
+setundef -undriven -anyseq
+prep -top reservation_station -flatten
+select -assert-min 13 t:$check r:FLAVOR=assert %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
+
+[files]
+rs_mem_history.svh
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/wakeup/mem_wakeup_merge.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/reservation_station.sv
+rs_raw_pretag_equiv.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_capacity.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_issue2_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reservation_station/coherent_rs_payload_store.sv
+free_undefined.ys
+../hw/rtl/cpu_and_mem/cpu/ex_stage/alu/alu.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/int_alu_shim.sv
+rs_b2b_wakeup_formal.sv

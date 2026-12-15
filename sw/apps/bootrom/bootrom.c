@@ -105,7 +105,7 @@ static void spi_flash_init(uint32_t *jedec_id_out)
     (void) spi_xfer_byte(0xFFu);
     (void) spi_xfer_byte(0xFFu);
 
-    /* Release any continuous read / deep power-down state */
+    /* Send one FFh byte with CS# low before the first command. */
     spi_cs_select();
     (void) spi_xfer_byte(0xFFu);
     spi_cs_deselect();

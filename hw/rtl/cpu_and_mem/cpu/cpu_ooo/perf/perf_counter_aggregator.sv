@@ -253,10 +253,9 @@ module perf_counter_aggregator #(
   // Counter reset tree (LocalResetCopy). The counters sit far from the core's reset source, each beside its event
   // source. One registered copy takes the core's reset and each counter takes its own register from that copy, so
   // every leaf drives the registers of a single counter and can be placed beside it; one more leaf serves the
-  // selector, capture, read data and HPM registers. A single copy with max_fanout would instead let synthesis group
-  // its loads by netlist order, so one replica could drive counters placed far apart. Counting starts two cycles
-  // after the core leaves reset and the counters clear two cycles after it enters, all on the same cycle; the
-  // counters are profiling state, and the CSR half register (o_perf_counter_csr_half_q) keeps the core's own reset.
+  // selector, snapshot capture, 64-bit read data and HPM event registers (rst_perf_q). Counting starts two cycles
+  // after the core leaves reset, and the counters clear two cycles after it enters. The preselected CSR half
+  // register (o_perf_counter_csr_half_q) takes i_rst to stay aligned with the CSR commit address.
   localparam int unsigned RstLeafCount = PerfTopCounterCount + PerfCacheCounterCount + 1;
   logic rst_perf_q;
   logic [PerfTopCounterCount-1:0] rst_top_q;
@@ -423,9 +422,8 @@ module perf_counter_aggregator #(
     perf_cache_inc[PerfCacheL1iFetchMissStall] = {
       {63{1'b0}}, i_cache_perf_events.l1i_fetch_miss_stall
     };
-    // miss_outstanding is the number of miss-status slots in use, not counting
-    // maintenance (cache_perf_pkg::MissOutstandingBits wide), so the sums
-    // integrate slot occupancy over time.
+    // Sum each cycle's unresolved L1D misses and occupied L2 fill controls
+    // independently of any deferred hit pulses.
     perf_cache_inc[PerfCacheL1dMissCyclesSum] =
         64'(i_cache_perf_events.hierarchy.l1d.miss_outstanding);
     perf_cache_inc[PerfCacheL2MissCyclesSum] =
@@ -565,7 +563,7 @@ module perf_counter_aggregator #(
     end
   end
 
-  // Register the selected counter for timing; CSR serialization hides latency.
+  // Register the 64-bit read data on the profiling reset. CSR serialization hides the read latency.
   always_ff @(posedge i_clk) begin
     if (rst_perf_q) begin
       perf_counter_data_q <= '0;
@@ -574,9 +572,8 @@ module perf_counter_aggregator #(
     end
   end
 
-  // The commit bus registers this CSR address with perf_counter_data_q, so
-  // preselect the half on that edge. csr_file still qualifies and registers
-  // the read, preserving the sampled snapshot and read latency.
+  // Preselect the half on the edge that registers the CSR commit address.
+  // csr_file qualifies and registers the selected half on the next edge.
   if (PreselectCsrHalf) begin : gen_csr_half
     always_ff @(posedge i_clk) begin
       if (i_rst) o_perf_counter_csr_half_q <= '0;
