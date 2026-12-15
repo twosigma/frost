@@ -126,12 +126,16 @@ async def _start_dma(
         Clock(core_clk, CPU_PERIOD_PS, unit="ps").start()
 
     memory = {0: 0x39}
+    # All platform DDR reset configurations use 64-byte L2 lines.
+    assert len(dut.o_ddr_axi_wstrb) == 64
+    assert len(dut.o_ddr_axi_wdata) == 512
+    assert len(dut.i_ddr_axi_rdata) == 512
     ram = AxiSlaveMemory(
         dut,
         dut.i_clk,
         "i_ddr_axi_",
         "o_ddr_axi_",
-        len(dut.o_ddr_axi_wstrb),
+        64,
         memory,
         bus_rng(21),
         unique_ids=True,

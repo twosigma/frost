@@ -76,4 +76,18 @@ module coherent_atomic_select_formal #(
       if (active[0]) p_active_tag_exact : assert (tag[0] == tag[1]);
     end
   end
+
+`ifdef ATOMIC_PAIR_COVER
+  // coherent_atomic_select_formal
+  wire start68 = !(|active) && arm_valid && i_head_valid && arm_tag == i_head_tag && !i_entry_wins;
+  wire trap68 = i_own_fault && i_entry_wins;
+  wire both68 = &active && tag[0] == tag[1];
+  wire fresh68 = both68 && !(|retired);
+  wire done68 = both68 && (&retired);
+  wire idle68 = !(|active);
+  wire [TAG_BITS-1:0] tag68 = tag[1], request68 = arm_tag;
+
+  `include "atomic_release.svh"
+`endif
+
 endmodule

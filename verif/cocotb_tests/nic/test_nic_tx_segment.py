@@ -480,6 +480,33 @@ async def test_invalid_frames_are_dropped(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_ipv4_header_consistency(dut: Any) -> None:
+    """Drop inconsistent IPv4 offsets and accept the largest legal IHL after each group."""
+    bench = await setup(dut, 10, 0.2, 0.3)
+    expected: list[tuple[bytes, int]] = []
+    for vlan in (False, True):
+        pkt = Packet(bench.rng, vlan=vlan, payload_len=128, mss=64)
+        # Keep the frame total exact. Even a legal 24-byte length disagrees with IHL=5.
+        for ip_bytes in (22, 24, 64):
+            cfg = pkt.config()
+            cfg["l4off2"] = (pkt.l3 + ip_bytes) // 2
+            cfg["payload"] -= ip_bytes - pkt.ip_len
+            bench.queue_frame(pkt.frame, cfg)
+        # Wrong version with matching IHL. The last input beat ends in the header.
+        header = bytearray(pkt.header)
+        header[pkt.l3] = 0x65
+        bench.queue_frame(bytes(header), pkt.config())
+
+        good = Packet(bench.rng, vlan=vlan, ip_opt_words=10, payload_len=97, mss=48)
+        bench.queue_frame(good.frame, good.config())
+        expected.extend((s, good.csum_request()) for s in good.segments())
+
+    await bench.run(len(expected))
+    check_frames(bench, expected)
+    assert bench.errs == 8
+
+
+@cocotb.test()
 async def test_payload_shorter_than_declared_is_padded(dut: Any) -> None:
     """The declared payload is honoured: the shortfall goes out as zeros and the error pulses."""
     bench = await setup(dut, 11, 0.0, 0.0)

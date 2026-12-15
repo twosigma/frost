@@ -24,8 +24,8 @@
  * raises the device interrupt shield at the ROB head and waits several
  * thousand cycles for them before it launches; a device read behind a
  * second batch waits for their misses. The simulation's shield check counts
- * these waits toward its drain bound, and only the cycles after them toward
- * its 4096-cycle service bound.
+ * these waits toward its drain budget and counts cycles with the drain empty
+ * toward its service budget of 4096 qualifying samples.
  *
  * A machine timer interrupt comes due during the store's wait. Interrupts
  * wait for older stores to drain with or without the shield, so it is taken
@@ -33,14 +33,14 @@
  *
  * Last, with interrupts off, device stores back to back for well over 4096
  * cycles keep the shield up from one store to the next. The shield check
- * counts each access on its own, so they must not trip its service bound.
+ * counts each access on its own, so each store stays within the service budget.
  *
  * With STALL_EXTERNAL_WINDOW defined, the device store goes to the external
  * AXI4-Lite window instead (EXT_AXIL_WINDOW=1), which the bench never
  * answers. Once the stores ahead of it drain, the shield stays up with
  * nothing left to wait for, and the shield check must stop the simulation
- * 4096 cycles later (the device_shield_stall_probe negative probe, run by
- * tests/test_frost_signal_visibility.py).
+ * when it exceeds the service budget (the device_shield_stall_probe negative
+ * probe, run by tests/test_frost_signal_visibility.py).
  */
 
 #include <stdint.h>

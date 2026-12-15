@@ -21,7 +21,8 @@
  * (0x0200000F), must still wait for committed stores.
  *
  * Check the assembler encoding, drain behavior and retirement. The drain
- * check needs PERF_COUNTERS=1 and reports SKIP if counters are absent.
+ * check needs PERF_COUNTERS=1. The cocotb entry requires all eight checks.
+ * Standalone builds can skip them on hardware without profiling counters.
  */
 
 #include <stdint.h>
@@ -30,8 +31,12 @@
 
 #define PAUSE_WORD 0x0100000Fu
 #define STORES_PER_LOOP 16
+#ifndef PAUSE_REQUIRE_COUNTERS
+#define PAUSE_REQUIRE_COUNTERS 0
+#endif
 
 static int g_ok = 1;
+static int g_drain_checks;
 static volatile uint64_t g_store_slot;
 
 static void report(const char *name, int ok)
@@ -67,6 +72,7 @@ static uint64_t fence_blocked_cycles(void)
 static void report_drain(const char *insn, uint64_t blocked, int drains)
 {
     int ok = drains ? blocked != 0 : blocked == 0;
+    g_drain_checks++;
     if (!ok)
         g_ok = 0;
     uart_printf("%s B %s %s stores (fence-blocked cycles: %u)\n",
@@ -100,8 +106,11 @@ int main(void)
 
     /* B: PAUSE never waits for committed stores to drain; the FENCE words
      * do. fence w,w comes from the mnemonic, the rest are C's words. */
-    if (csr_read_imm(CSR_MPERFCOUNT) <= TOMASULO_PERF_COMMIT_BLOCKED_FENCE) {
+    uint64_t count = csr_read_imm(CSR_MPERFCOUNT);
+    if (count == 0 && !PAUSE_REQUIRE_COUNTERS) {
         uart_printf("[SKIP] B needs the profiling counters (PERF_COUNTERS=1)\n");
+    } else if (count <= TOMASULO_PERF_COMMIT_BLOCKED_FENCE) {
+        report("B missing COMMIT_BLOCKED_FENCE counter", 0);
     } else {
         uint64_t blocked;
         BLOCKED_AFTER_STORES_THEN(".word 0x0100000F", blocked);
@@ -120,6 +129,7 @@ int main(void)
         report_drain("pred=W succ=0 rd=x1", blocked, 1);
         BLOCKED_AFTER_STORES_THEN(".word 0x0100800F", blocked);
         report_drain("pred=W succ=0 rs1=x1", blocked, 1);
+        report("B completed all eight drain checks", g_drain_checks == 8);
     }
 
     /* C: each word retires. fence r,0 differs from PAUSE only in pred. */
