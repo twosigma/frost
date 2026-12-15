@@ -2446,6 +2446,14 @@ consume artifacts in the pinned frost image.
 `FROST_DDR_MODEL_SEED` selects the system bench's repeatable latency, jitter
 and reordering settings in both backends. Give every shard the build job's
 DDR settings. Native simulations use synchronous clocks and a cold reset.
+
+Native counts through the marker and observes 32 more cycles within the
+limit to catch an immediate failure. A pass requires a fresh binary CPU
+UART capture containing exactly `<<PASS>>` and the guest's newline, one
+successful marker summary with positive progress and armed assertions, and a
+clean exit. See the [native runner](../hw/sim/native/README.md) for the hello
+and CoreMark comparisons.
+
 `--results-jsonl` writes one line per completed test. Each line identifies
 the name, class, VLEN, simulator, SHA-256 of the three memory files,
 verdict, program cycles, process wall seconds and observed assertion state.
@@ -2455,9 +2463,7 @@ The cycle count starts at reset release and includes the final UART marker.
 Fields unavailable on a build or simulator failure are null. A failed or
 empty run exits nonzero.
 
-Both simulators stop on the first UART verdict marker. A program that prints
-`<<PASS>>` before a later failing check therefore passes in both. Generated
-programs must print the pass marker after their last check.
+Generated programs must print the pass marker after their last check.
 
 #### Generated vector programs in CI
 
