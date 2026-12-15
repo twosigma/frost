@@ -1277,6 +1277,31 @@ module rs_payload_twin_formal #(
   );
   always_comb c_twin_cmo_request : cover (o_cmo_valid_a && o_cmo_valid_b);
 
+`ifdef RS_FIRST_USE
+  // The qualifier is the enable of the checked equality. Do not require
+  // the payloads to agree in order for a cover to fire.
+  logic divergent_idle_q = 0;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) divergent_idle_q <= 0;
+    else if (!o_mem_rs_issue_a.valid && !o_mem_rs_issue_b.valid &&
+             o_mem_rs_issue_a != o_mem_rs_issue_b)
+      divergent_idle_q <= 1;
+  end
+  always_comb
+    if (i_rst_n) begin
+      c_use_cdb : cover (o_cdb_a.valid && o_cdb_b.valid);
+      c_use_cdb_2 : cover (o_cdb_2_a.valid && o_cdb_2_b.valid);
+      c_use_commit : cover (o_commit_comb_a.valid && o_commit_comb_b.valid);
+      c_use_commit_2 : cover (o_commit_comb_2_a.valid && o_commit_comb_2_b.valid);
+      c_use_sc : cover (o_coherent_sc_valid_a && o_coherent_sc_valid_b);
+      c_use_lr : cover (o_coherent_reservation_valid_a && o_coherent_reservation_valid_b);
+      c_use_fp : cover (o_fp_rs_issue_a.valid && o_fp_rs_issue_b.valid);
+      c_use_memory : cover (o_mem_rs_issue_a.valid && o_mem_rs_issue_b.valid);
+      c_use_after_idle :
+      cover (divergent_idle_q && o_mem_rs_issue_a.valid && o_mem_rs_issue_b.valid);
+    end
+`endif
+
   always_comb begin
     assert (o_coherent_sc_valid_a == o_coherent_sc_valid_b);
     if (o_coherent_sc_valid_a) assert (o_coherent_sc_addr_a == o_coherent_sc_addr_b);

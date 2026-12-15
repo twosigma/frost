@@ -56,11 +56,9 @@ else
 $(error MEM_CONFIG must be one of: bram, ddr (got '$(MEM_CONFIG)'))
 endif
 
-# tests/test_riscv_torture.py selects PAGED=1 for S-mode under an Sv39 identity
-# map with 1 GiB leaves. The test and signature dump use the ITLB, DTLB and PTW.
-# The root table lives in .data, so MEM_CONFIG=ddr is required: the PTW reads
-# only cached DDR. Identity translation preserves the register state captured
-# in the signature, so the Spike references apply unchanged.
+# PAGED=1 probes a nonidentity alias in S-mode before the test and signature
+# dump run from identity-mapped DDR under Sv39. The root table lives in
+# .data, so MEM_CONFIG=ddr is required because the PTW reads only cached DDR.
 PAGED ?= 0
 ifeq ($(PAGED),1)
 ifneq ($(MEM_CONFIG),ddr)

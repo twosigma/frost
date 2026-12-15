@@ -645,7 +645,7 @@ module frost_cluster_cache #(
   );
 
 `ifndef SYNTHESIS
-  // Dump the links if the L1D's port remains refused for 2048 cycles.
+  // Dump the links if the L1D downstream path stays blocked for more than 2048 clock edges.
   int unsigned down_stall_cnt;
   always_ff @(posedge i_clk) begin
     if (!reset_seen_q || i_rst || !(i_l1d_down_req_valid && !o_l1d_down_req_ready)) begin
@@ -664,7 +664,7 @@ module frost_cluster_cache #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("frost_cluster_cache: data L1 refused downstream for 2048 cycles");
+        $error("frost_cluster_cache: downstream L1D path blocked for more than 2048 clock edges");
       end
     end
   end
