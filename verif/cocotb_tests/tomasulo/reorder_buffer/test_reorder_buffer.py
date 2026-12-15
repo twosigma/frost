@@ -41,7 +41,6 @@ from .reorder_buffer_model import (
     BranchUpdate,
     ExpectedCommit,
     REORDER_BUFFER_DEPTH,
-    MASK32,
     MASK64,
 )
 from .reorder_buffer_interface import ReorderBufferInterface
@@ -2865,182 +2864,168 @@ async def test_trap_insn_follows_reallocated_head(dut: Any) -> None:
 # =============================================================================
 
 
+async def checked_rob_step(
+    dut_if: ReorderBufferInterface,
+    model: ReorderBufferModel,
+    req: AllocationRequest | None = None,
+    cdb: CDBWrite | None = None,
+) -> None:
+    """Sample both retirement slots, including a same-edge CDB bypass."""
+    if req is not None:
+        dut_if.drive_alloc_request(req)
+    if cdb is not None:
+        dut_if.drive_cdb_write(cdb)
+        model.cdb_write(cdb)
+
+    await RisingEdge(dut_if.clock)
+    if req is not None:
+        ready, tag, full = dut_if.read_alloc_response()
+        assert ready and not full, f"Allocation rejected at {req.pc:#x}"
+        assert tag == model.allocate(req)
+
+    first, second = dut_if.read_commit(), dut_if.read_commit_2()
+    assert first["valid"] or not second["valid"], "Slot 2 retired alone"
+    for packet in (first, second):
+        if packet["valid"]:
+            assert model.can_commit(), f"Unexpected retirement: {packet}"
+            expected = model.commit()
+            for field in (
+                "tag",
+                "pc",
+                "dest_valid",
+                "dest_rf",
+                "dest_reg",
+                "is_branch",
+            ):
+                assert packet[field] == getattr(expected, field), (
+                    field,
+                    packet,
+                    expected,
+                )
+            if expected.dest_valid:
+                assert packet["value"] == expected.value, (packet, expected)
+
+    await FallingEdge(dut_if.clock)
+    dut_if.clear_alloc_request()
+    dut_if.clear_cdb_write()
+    valid = sum(1 << i for i, entry in enumerate(model.entries) if entry.valid)
+    assert int(dut_if.dut.o_entry_valid.value) == valid
+    assert dut_if.head_ptr == model.head_ptr
+    assert dut_if.tail_ptr == model.tail_ptr
+    assert dut_if.count == model.count
+
+
 @cocotb.test()
 async def test_random_allocation_commit(dut: Any) -> None:
-    """Random allocation, completion and idle cycles.
-
-    No model: the test tracks the pending tags and checks that the buffer is
-    empty once every one of them has been completed.
-    """
-    cocotb.log.info("=== Test: Random Allocation and Commit ===")
+    """Check ordered, exactly-once retirement after out-of-order completions."""
     log_random_seed()
+    dut_if, model = await setup_test(dut)
 
-    dut_if, _ = await setup_test(dut)
+    # Always exercise a younger completion waiting behind a different result.
+    for i in range(2):
+        await checked_rob_step(
+            dut_if, model, make_simple_alloc_request(0x1000 + 4 * i, i + 1)
+        )
+    for tag in (1, 0):
+        await checked_rob_step(dut_if, model, cdb=CDBWrite(tag=tag, value=0x1234 + tag))
 
-    num_operations = 200
     pending_tags: set[int] = set()
-    total_allocated = 0
-
-    for op in range(num_operations):
+    for _ in range(200):
         _, _, full = dut_if.read_alloc_response()
-
         action = random.choices(
-            ["allocate", "complete", "idle"],
-            weights=[0.5, 0.4, 0.1],
+            ["allocate", "complete", "idle"], weights=[0.5, 0.4, 0.1]
         )[0]
-
         if action == "allocate" and not full:
-            pc = random.randint(0, 0xFFFFFFFF) & ~3  # Aligned
-            rd = random.randint(0, 31)
-            is_fp = random.random() < 0.2  # 20% FP
-
-            req = make_simple_alloc_request(pc=pc, rd=rd, is_fp=is_fp)
-            dut_if.drive_alloc_request(req)
-
-            await RisingEdge(dut_if.clock)
-            ready, alloc_tag, _ = dut_if.read_alloc_response()
-            if ready:
-                pending_tags.add(alloc_tag)
-                total_allocated += 1
-
-            await FallingEdge(dut_if.clock)
-            dut_if.clear_alloc_request()
-
+            req = make_simple_alloc_request(
+                pc=random.getrandbits(32) & ~3,
+                rd=random.randint(0, 31),
+                is_fp=random.random() < 0.2,
+            )
+            pending_tags.add(model.tail_idx)
+            await checked_rob_step(dut_if, model, req)
         elif action == "complete" and pending_tags:
             tag = random.choice(list(pending_tags))
-            value = random.randint(0, MASK64)
-
-            cdb = CDBWrite(tag=tag, value=value)
-            dut_if.drive_cdb_write(cdb)
-            pending_tags.discard(tag)
-
-            await RisingEdge(dut_if.clock)
-            await FallingEdge(dut_if.clock)
-            dut_if.clear_cdb_write()
-
+            pending_tags.remove(tag)
+            await checked_rob_step(
+                dut_if, model, cdb=CDBWrite(tag=tag, value=random.getrandbits(64))
+            )
         else:
-            await RisingEdge(dut_if.clock)
-            await FallingEdge(dut_if.clock)
+            await checked_rob_step(dut_if, model)
 
-    while pending_tags:
-        tag = pending_tags.pop()
-        cdb = CDBWrite(tag=tag, value=random.randint(0, MASK64))
-        dut_if.drive_cdb_write(cdb)
-        await RisingEdge(dut_if.clock)
-        await FallingEdge(dut_if.clock)
-        dut_if.clear_cdb_write()
+    for tag in pending_tags:
+        await checked_rob_step(
+            dut_if, model, cdb=CDBWrite(tag=tag, value=random.getrandbits(64))
+        )
+    for _ in range(REORDER_BUFFER_DEPTH + 10):
+        await checked_rob_step(dut_if, model)
 
-    await ClockCycles(dut_if.clock, REORDER_BUFFER_DEPTH + 10)
-    await FallingEdge(dut_if.clock)
-
-    assert dut_if.empty, (
-        f"Buffer should be empty after draining all entries (count={dut_if.count})"
-    )
-
-    cocotb.log.info(f"Completed {total_allocated} allocations")
-    cocotb.log.info("=== Test Passed ===")
+    assert dut_if.empty and model.empty
+    assert model.total_commits == model.total_allocations > 2
+    cocotb.log.info(f"Checked {model.total_commits} retirements")
 
 
 @cocotb.test()
 async def test_random_branch_flush(dut: Any) -> None:
-    """Random branches with some mispredictions causing flushes."""
-    cocotb.log.info("=== Test: Random Branch Flush ===")
+    """Check survivors, tag reuse and retirement order after partial flushes."""
     log_random_seed()
-
-    dut_if, _ = await setup_test(dut)
-
-    num_sequences = 20
-    total_mispredictions = 0
-
-    for seq in range(num_sequences):
-        # Allocate a sequence of instructions with a branch in the middle
-        seq_len = random.randint(3, 8)
-        branch_pos = random.randint(1, seq_len - 1)
-        branch_tag = None
-        allocated_tags: list[int] = []
-        pending_tags: set[int] = set()
-
+    dut_if, model = await setup_test(dut)
+    killed = 0
+    for seq in range(20):
+        # Start with a guaranteed wrong-path instruction and keep the older
+        # ALU pending until recovery so the branch cannot retire before flush.
+        seq_len = 3 if seq == 0 else random.randint(3, 8)
+        branch_pos = 1 if seq == 0 else random.randint(1, seq_len - 1)
+        mispredicted = seq == 0 or random.random() < 0.3
+        predicted_taken = random.random() < 0.5
+        target = random.getrandbits(16) << 2
+        tags = []
         for i in range(seq_len):
-            if i == branch_pos:
-                predicted_taken = random.random() < 0.5
-                predicted_target = random.randint(0, 0xFFFF) << 2
-                req = make_branch_request(
-                    pc=0x1000 + i * 4,
-                    predicted_taken=predicted_taken,
-                    predicted_target=predicted_target,
-                )
-            else:
-                req = make_simple_alloc_request(
-                    pc=0x1000 + i * 4,
-                    rd=(i % 31) + 1,
-                )
+            pc = 0x1000 + 4 * i
+            req = (
+                make_branch_request(pc, predicted_taken, target)
+                if i == branch_pos
+                else make_simple_alloc_request(pc, rd=i + 1)
+            )
+            tags.append(model.tail_idx)
+            await checked_rob_step(dut_if, model, req)
 
-            dut_if.drive_alloc_request(req)
-            await RisingEdge(dut_if.clock)
-            _, tag, _ = dut_if.read_alloc_response()
-            allocated_tags.append(tag)
-            if i == branch_pos:
-                branch_tag = tag
-            else:
-                pending_tags.add(tag)
-            await FallingEdge(dut_if.clock)
-            dut_if.clear_alloc_request()
-
-        # Complete the entries older than the branch.
-        for i in range(branch_pos):
-            tag = allocated_tags[i]
-            if tag in pending_tags:
-                cdb = CDBWrite(tag=tag, value=random.randint(0, MASK32))
-                dut_if.drive_cdb_write(cdb)
-                pending_tags.discard(tag)
-                await RisingEdge(dut_if.clock)
-                await FallingEdge(dut_if.clock)
-                dut_if.clear_cdb_write()
-
-        mispredicted = random.random() < 0.3  # 30% misprediction rate
-        actual_taken = random.random() < 0.5
-        actual_target = random.randint(0, 0xFFFF) << 2
-
-        assert branch_tag is not None, "Branch tag should have been set"
+        branch_tag = tags[branch_pos]
         update = BranchUpdate(
             tag=branch_tag,
-            taken=actual_taken,
-            target=actual_target,
+            taken=predicted_taken ^ mispredicted,
+            target=target,
             mispredicted=mispredicted,
         )
         dut_if.drive_branch_update(update)
-        await RisingEdge(dut_if.clock)
-        await FallingEdge(dut_if.clock)
+        model.branch_update(update)
+        await checked_rob_step(dut_if, model)
         dut_if.clear_branch_update()
 
         if mispredicted:
-            total_mispredictions += 1
-            await dut_if.partial_flush(branch_tag)
-            # The flushed entries never complete; drop them from the set.
-            for i in range(branch_pos + 1, seq_len):
-                pending_tags.discard(allocated_tags[i])
-            await FallingEdge(dut_if.clock)
+            dut_if.drive_partial_flush(branch_tag)
+            killed += model.flush_partial(branch_tag)
+            await checked_rob_step(dut_if, model)
+            dut_if.clear_partial_flush()
+            if branch_pos + 1 < seq_len:
+                # Same tag, distinct PC and destination from the squashed ALU.
+                assert model.tail_idx == tags[branch_pos + 1]
+                tags = tags[: branch_pos + 2]
+                await checked_rob_step(
+                    dut_if, model, make_simple_alloc_request(0x2000, rd=20)
+                )
 
-        for tag in list(pending_tags):
-            cdb = CDBWrite(tag=tag, value=random.randint(0, MASK32))
-            dut_if.drive_cdb_write(cdb)
-            await RisingEdge(dut_if.clock)
-            await FallingEdge(dut_if.clock)
-            dut_if.clear_cdb_write()
-        pending_tags.clear()
+        for tag in tags:
+            if tag != branch_tag:
+                await checked_rob_step(
+                    dut_if, model, cdb=CDBWrite(tag=tag, value=random.getrandbits(32))
+                )
+        for _ in range(seq_len + 5):
+            await checked_rob_step(dut_if, model)
+        assert dut_if.empty and model.empty, f"Sequence {seq} did not drain"
 
-        await ClockCycles(dut_if.clock, seq_len + 5)
-
-        # Full flush before the next sequence.
-        await FallingEdge(dut_if.clock)
-        await dut_if.full_flush()
-        await RisingEdge(dut_if.clock)
-        await FallingEdge(dut_if.clock)
-
-    cocotb.log.info(
-        f"Tested {num_sequences} sequences, {total_mispredictions} mispredictions"
-    )
-    cocotb.log.info("=== Test Passed ===")
+    assert killed > 0
+    assert model.total_commits == model.total_allocations - killed
+    cocotb.log.info(f"Checked {model.total_commits} retirements, {killed} squashed")
 
 
 @cocotb.test()

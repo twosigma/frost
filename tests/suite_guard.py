@@ -12,12 +12,14 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Make a suite from a submodule fail when its checkout is missing or it runs nothing.
+"""Reject missing checkouts, empty runs and incomplete required file lists.
 
 CI jobs fetch only the submodules they build against, so a job whose checkout
 step skipped a suite must not pass by running zero tests.
 """
 
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 
@@ -37,3 +39,18 @@ def no_tests_ran(suite: str, passed: int, failed: int) -> str | None:
     if passed + failed:
         return None
     return f"Error: no {suite} test ran, so nothing was checked"
+
+
+def required_passes(
+    suite: str, expected: Sequence[str], passed: Sequence[str]
+) -> str | None:
+    """Require exactly one pass for each named test in a nonempty selection."""
+    if not expected or len(set(expected)) != len(expected):
+        return f"Error: empty or duplicate {suite} selection: {list(expected)}"
+    wanted, actual = Counter(expected), Counter(passed)
+    if wanted != actual:
+        return (
+            f"Error: incomplete {suite} results: missing {list((wanted - actual).elements())}, "
+            f"unexpected {list((actual - wanted).elements())}"
+        )
+    return None

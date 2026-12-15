@@ -15,11 +15,10 @@
 """Back-to-back issue of operations that depend on single-cycle integer results.
 
 INT_RS port 0, MEM_RS and MUL_RS wake from both of INT_RS's stage-2 registers.
-Each program waits on external results that the DIV slot broadcasts at chosen
-cycles. Every issued operand and every broadcast integer result is checked
-against a model of the program, and each test checks the cycles and ports of
-the issues: "int0" and "int1" for INT_RS's ports, "mem" and "mul" for the
-other stations.
+The program runner schedules external results on the DIV slot and checks
+operands, broadcasts, issue cycles and ports against the program model.
+The guard tests also exercise a live MUL/ADD/XOR chain while FP and memory
+activity changes the availability of the early lanes.
 """
 
 from dataclasses import dataclass
@@ -31,15 +30,18 @@ from cocotb.triggers import Timer
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
     unpack_cdb_broadcast,
 )
+from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
 
 from .test_tomasulo_wrapper import (
     FU_DIV,
     FU_MEM,
     FU_MUL,
+    RS_FP,
     RS_INT,
     RS_MEM,
     RS_MUL,
     _parse_instr_op_enum,
+    make_fp_req,
     make_int_req,
     make_store_req,
     setup_test,
@@ -449,8 +451,6 @@ async def test_fp_memory_overlap_keeps_cdb_wakeup_and_restores_early_issue(
     dut: Any,
 ) -> None:
     """FP activity with two resident memory rows defers lanes but retains CDB delivery."""
-    from .test_tomasulo_wrapper import RS_FP, make_fp_req
-
     iface, _ = await setup_test(dut)
     iface.set_commit_hold(True)
     iface.set_fu_ready(RS_FP, True)
@@ -542,8 +542,6 @@ async def test_fp_memory_overlap_keeps_cdb_wakeup_and_restores_early_issue(
 @cocotb.test()
 async def test_fp_guard_reopens_below_two_memory_rows(dut: Any) -> None:
     """FP stays queued through zero, one, two and one resident memory rows."""
-    from .test_tomasulo_wrapper import RS_FP, make_fp_req
-
     iface, _ = await setup_test(dut)
     iface.set_commit_hold(True)
     producer = await iface.dispatch(make_int_req(rd=1))
@@ -596,6 +594,126 @@ async def test_fp_guard_reopens_below_two_memory_rows(dut: Any) -> None:
         assert not bool(dut.o_fp_rs_empty.value)
         assert iface.rs_count_for(RS_MEM) == 1
         assert bool(dut.int_b2b_allow_q.value) == (quiet_cycles >= 16)
+
+
+@cocotb.test()
+@cocotb.parametrize(renew=(15, 16, 17))
+async def test_live_integer_wake_at_fp_guard_reopen(dut: Any, renew: int) -> None:
+    """Restore the second MEM_RS row just before, on or after the reopening edge."""
+    iface, _ = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_all_fu_ready()
+    fp = await iface.dispatch(
+        AllocationRequest(
+            rs_type=RS_FP,
+            is_fp_instruction=True,
+            has_fp_flags=True,
+            dest_valid=True,
+            dest_rf=1,
+            dest_reg=1,
+        )
+    )
+    fsd = AllocationRequest(rs_type=RS_MEM, is_fp_store=True, is_fp_instruction=True)
+    first = await iface.dispatch(fsd)
+    ready = await iface.dispatch(fsd)
+    mul = await iface.dispatch(
+        AllocationRequest(rs_type=RS_MUL, dest_valid=True, dest_reg=1)
+    )
+    producer = await iface.dispatch(make_int_req(rd=2))
+    consumer = await iface.dispatch(make_int_req(rd=3))
+    second = await iface.dispatch(fsd)
+
+    def store(tag: int) -> None:
+        iface.drive_rs_dispatch(
+            RS_MEM,
+            rob_tag=tag,
+            op=OPS["STORE_FP"],
+            mem_size=3,
+            src1_ready=True,
+            src1_value=0x2000 + 8 * tag,
+            src2_ready=tag == ready,
+            src2_tag=fp,
+            src3_ready=True,
+            use_imm=True,
+        )
+
+    # The square root stays busy throughout. Only the store with independent
+    # data leaves MEM_RS, starting the quiet interval with one row occupied.
+    iface.drive_rs_dispatch(
+        RS_FP,
+        rob_tag=fp,
+        op=OPS["FSQRT_D"],
+        src1_ready=True,
+        src1_value=0x4000_0000_0000_0000,
+        src2_ready=True,
+        src3_ready=True,
+    )
+    await iface.step()
+    for tag in (first, ready):
+        store(tag)
+        await iface.step()
+    iface.clear_rs_dispatch()
+    assert iface.rs_count_for(RS_MEM) == 2
+    await iface.step()
+    assert iface.rs_count_for(RS_MEM) == 1 and not dut.int_b2b_allow_q.value
+    assert int(dut.b2b_quiet_count_q.value) == 0
+
+    # MUL issues on edge 8. Its six-stage result reaches the registered CDB
+    # on edge 15, putting ADD on a live lane on edge 16 with XOR waiting.
+    chain = {
+        7: (RS_MUL, mul, "MUL", None, 3),
+        8: (RS_INT, producer, "ADD", mul, 7),
+        9: (RS_INT, consumer, "XOR", producer, 0x55),
+    }
+    product = EXTERNAL[1] * 3
+    value = product + 7
+    issues = []
+    results = []
+    for edge in range(1, 25):
+        if edge in chain:
+            station, tag, op, source, constant = chain[edge]
+            iface.drive_rs_dispatch(
+                station,
+                rob_tag=tag,
+                op=OPS[op],
+                src1_ready=source is None,
+                src1_tag=source or 0,
+                src1_value=EXTERNAL[1] if source is None else 0,
+                src2_ready=True,
+                src2_value=constant,
+                src3_ready=True,
+            )
+        if edge == renew:
+            store(second)
+        await iface.step()
+        iface.clear_rs_dispatch()
+        assert dut.fp_busy.value
+        assert iface.rs_count_for(RS_MEM) == 1 + (edge >= renew)
+        # The guard samples the resident count before the edge.
+        assert bool(dut.int_b2b_allow_q.value) == (16 <= edge <= renew), edge
+        if edge == 16:
+            assert iface.rs_count == 1
+            assert int(dut.int_b2b_lane_valid.value) & 1
+            assert bool(int(dut.int_b2b_lane_admitted.value) & 1) == (renew >= 16)
+        for issue in (iface.read_rs_issue(), iface.read_int_rs_issue_2()):
+            if issue["valid"]:
+                issues.append((edge, issue["rob_tag"]))
+                if issue["rob_tag"] == consumer:
+                    assert (issue["src1_value"], issue["src2_value"]) == (value, 0x55)
+        for signal in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified):
+            packet = unpack_cdb_broadcast(int(signal.value))
+            if packet.valid:
+                assert not packet.exception
+                results.append((packet.tag, packet.value))
+    assert [tag for _, tag in issues] == [producer, consumer], issues
+    assert issues[0][0] == 16, issues
+    assert iface.rs_empty
+    assert results == [(mul, product), (producer, value), (consumer, value ^ 0x55)], (
+        results
+    )
+    dut._log.info(
+        "MEM_RS renewed on edge %d, issues %s, results %s", renew, issues, results
+    )
 
 
 @cocotb.test()
