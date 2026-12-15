@@ -7050,6 +7050,8 @@ def test_step_timeout_signal_kills_launcher_group_and_exits_nonzero(
         ("many_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
         ("zero_req_sync1", False, "one toggle flop and one sync1/D pin"),
         ("many_ack_sync1", False, "one toggle flop and one sync1/D pin"),
+        ("zero_cancel_sync1", False, "one cancel source and one sync1/D pin"),
+        ("many_cancel_ack_sync1", False, "one cancel source and one sync1/D pin"),
         ("missing_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
         ("extra_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
         ("missing_resp_payload", False, "32 resp_data_q cells"),
@@ -7146,6 +7148,16 @@ add_flop "$dtm/ack_toggle_q_reg" cpu_clk
 add_flop "$dtm/ack_sync1_reg" ""
 if {$case_name eq "many_ack_sync1"} {
     add_flop "dup/u_dtm/ack_sync1_reg" ""
+}
+
+add_flop "$dtm/cancel_q_reg" ""
+if {$case_name ne "zero_cancel_sync1"} {
+    add_flop "$dtm/cancel_sync1_reg" cpu_clk
+}
+add_flop "$dtm/cancel_sync2_reg" cpu_clk
+add_flop "$dtm/cancel_ack_sync1_reg" ""
+if {$case_name eq "many_cancel_ack_sync1"} {
+    add_flop "dup/u_dtm/cancel_ack_sync1_reg" ""
 }
 
 for {set i 0} {$i < 2} {incr i} { add_flop "$dtm/req_op_q_reg\[$i\]" "" }
@@ -7285,6 +7297,15 @@ source $target_tcl
             in result.stdout
         )
         assert "MAX_DELAY 2.4824 FROM_N=1 TO_N=1" in result.stdout
+        for src, dst in (
+            ("cancel_q", "cancel_sync1"),
+            ("cancel_sync2", "cancel_ack_sync1"),
+        ):
+            dtm = "sub/frost/soc/u_dtm"
+            assert (
+                f"MAX_DELAY 2.4824 FROM_N=1 TO_N=1 FROM={dtm}/{src}_reg "
+                f"TO={dtm}/{dst}_reg/D"
+            ) in result.stdout
         assert "MAX_DELAY 4.6545 FROM_N=41 TO_N=1" in result.stdout
         assert "FALSE_PATH -hold -from cpu_dtm_tck -to cpu_clk" in result.stdout
         assert "FALSE_PATH -hold -from cpu_clk -to cpu_dtm_tck" in result.stdout

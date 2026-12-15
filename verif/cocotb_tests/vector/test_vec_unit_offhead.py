@@ -31,6 +31,8 @@ Covers:
     off-head read of its destination until it writes the loaded value.
   - A store waiting in the second retired descriptor entry holds a younger
     instruction's page-table walk until its write is acknowledged.
+  - Consecutive scalar results admit the next tag on the current grant while
+    preserving the stalled result and pausing admission on a partial flush.
   - A full store group drains before a masked head store and a waiting
     scalar extraction read port 4.
 """
@@ -1780,3 +1782,51 @@ async def test_queued_store_holds_translated_walk(dut: Any) -> None:
         f"VLEN={b.vlen}: walk waited {queued_store_wait} cycles behind a store in "
         "the second retired entry"
     )
+
+
+@cocotb.test()
+async def test_consecutive_scalar_result_admission(dut: Any) -> None:
+    """A granted result hands off to the next operand check without an idle cycle."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = VecUnitBench(dut)
+    await b.reset()
+    await b.write_vreg_splat(8, 0x87654321, sew=32)
+    b.set_state(i_head_tag=4, i_rob_empty=0, i_grant=0)
+    for tag in (5, 6, 7):
+        await b.tick(
+            i_alloc=1,
+            i_alloc_tag=tag,
+            i_alloc_is_vtox=1,
+            i_alloc_vtype=make_vtype(32),
+            i_alloc_insn=enc_vmv_xs(8, rd=tag),
+        )
+    for _ in range(80):
+        sample = await b.tick()
+        if sample["comp"]["valid"]:
+            break
+    else:
+        raise AssertionError("first scalar result did not complete")
+    first = sample["comp"]
+    assert first["tag"] == 5 and first["value"] == 0xFFFFFFFF87654321
+    for _ in range(3):
+        sample = await b.tick()
+        assert sample["comp"] == first, "stalled result changed before its grant"
+        assert int(dut.ov_pend_q.value) & (1 << 6)
+    # A partial flush preserving all three tags pauses the CDB and admission.
+    sample = await b.tick(i_flush_en=1, i_flush_tag=7, i_grant=1)
+    assert not sample["comp"]["valid"]
+    assert int(dut.ov_state_q.value) == OV_OUT
+    grants = []
+    for cycle in range(30):
+        sample = await b.tick()
+        if sample["comp"]["valid"]:
+            tag = sample["comp"]["tag"]
+            assert sample["comp"]["value"] == first["value"]
+            grants.append((tag, cycle))
+            if tag != 7:
+                assert int(dut.ov_state_q.value) == OV_CHK
+                assert int(dut.ov_tag_q.value) == tag + 1
+            else:
+                break
+    assert [tag for tag, _ in grants] == [5, 6, 7], grants
+    assert [grants[i + 1][1] - grants[i][1] for i in range(2)] == [3, 3], grants

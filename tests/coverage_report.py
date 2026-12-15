@@ -467,7 +467,7 @@ def verilator_coverage(arguments: Sequence[str]) -> None:
 def merge(
     inputs: Sequence[Path], output: Path, *, require_runs: bool = False
 ) -> list[Path]:
-    """Merge the coverage files that inputs name into output; return them."""
+    """Merge each distinct coverage file that inputs name and return those files."""
     if any(path.resolve() == output.resolve() for path in inputs):
         raise ValueError("Use a separate merged coverage output")
     output.unlink(missing_ok=True)
@@ -479,6 +479,10 @@ def merge(
             raise ValueError("Give one coverage run directory")
         check_runs(inputs[0], files)
     counts: dict[str, int] = defaultdict(int)
+    files_by_path: dict[Path, Path] = {}
+    for path in files:
+        files_by_path.setdefault(path.resolve(), path)
+    files = list(files_by_path.values())
     for path in files:
         valid = False
         with path.open("rb") as stream:
