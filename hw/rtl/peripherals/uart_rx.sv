@@ -16,7 +16,9 @@
 
 /*
   Valid/ready UART receiver (8N1 by default). Verifies the start bit and samples data
-  LSB-first at each bit midpoint, then verifies the stop bit.
+  LSB-first at each bit midpoint, then verifies the stop bit. A completed frame
+  is dropped if the output still holds an unaccepted byte. Clear discards that
+  pending byte while leaving serial reception running.
  */
 module uart_rx #(
     parameter int unsigned DATA_WIDTH  = 8,
@@ -25,6 +27,7 @@ module uart_rx #(
 ) (
     input logic i_clk,
     input logic i_rst,
+    input logic i_clear,
 
     input logic i_uart,
 
@@ -64,9 +67,12 @@ module uart_rx #(
   logic [PrescalerCounterWidth-1:0] baud_rate_prescaler_counter;
   logic [$clog2(DATA_WIDTH+1)-1:0] bits_remaining_counter;  // Remaining DATA_WIDTH bits
   logic output_valid_registered;
+  logic publish_frame;
 
-  assign o_data  = data_output_register;
+  assign o_data = data_output_register;
   assign o_valid = output_valid_registered;
+  assign publish_frame = current_state == STATE_STOP_BIT && baud_rate_prescaler_counter == 0 &&
+      uart_input_synchronized && (!output_valid_registered || i_ready || i_clear);
 
   // FSM state.
   always_ff @(posedge i_clk) begin
@@ -121,21 +127,18 @@ module uart_rx #(
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       output_valid_registered <= 1'b0;
-    end else begin
-      if (output_valid_registered && i_ready) begin
-        output_valid_registered <= 1'b0;
-      end
-
-      if (current_state == STATE_STOP_BIT && baud_rate_prescaler_counter == 0 &&
-          uart_input_synchronized) begin
-        output_valid_registered <= 1'b1;
-      end
+    end else if (publish_frame) begin
+      output_valid_registered <= 1'b1;
+    end else if (i_ready || i_clear) begin
+      output_valid_registered <= 1'b0;
     end
   end
 
   // Datapath registers. The resettable state and output-valid controls gate
   // when these payload values are consumed, so these flops do not need reset.
   always_ff @(posedge i_clk) begin
+    if (publish_frame) data_output_register <= data_shift_register;
+
     unique case (current_state)
       STATE_IDLE: begin
         if (!uart_input_synchronized) begin
@@ -178,13 +181,6 @@ module uart_rx #(
       STATE_STOP_BIT: begin
         if (baud_rate_prescaler_counter > 0) begin
           baud_rate_prescaler_counter <= baud_rate_prescaler_counter - 1;
-        end else begin
-          // Publish the frame only if the stop bit is high.
-          if (uart_input_synchronized) begin
-            data_output_register <= data_shift_register;
-          end
-          // A low stop bit is a framing error. The frame is dropped and no
-          // error is reported.
         end
       end
 

@@ -246,6 +246,7 @@ module frost_cluster_memory #(
 `endif
   localparam int unsigned DdrAxiIdBits = 5;
 
+  logic alias_drain;
   logic dma_req_ready, dma_resp_valid, dma_resp_error;
   logic [LineIdBits-1:0] dma_resp_id;
   logic [L1LineBytes*8-1:0] dma_resp_rdata;
@@ -390,18 +391,24 @@ module frost_cluster_memory #(
     // one cycle (D_DATA_LATE).
     logic home_fast_valid, home_fast_ready;
     coh_d_t home_fast_d;
+    // During alias drain only the coherent ingress can start new demand
+    // traffic. Hold both cached hart sources as well as the uncached ports
+    // held by the fabric, so a DDR boot cannot enter through the home.
+    logic hart_ready, line_ready;
+    assign o_coherent_d_ready = hart_ready && !alias_drain;
+    assign o_line_d_ready = line_ready && !alias_drain;
     coherence_d_fast_path #(
         .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
         .OTHERS(3)
     ) demands (
         .i_clk(i_clk),
         .i_rst(rst_leaf[RstLeafDemands]),
-        .i_hart_valid(i_coherent_d_valid),
-        .o_hart_ready(o_coherent_d_ready),
+        .i_hart_valid(i_coherent_d_valid && !alias_drain),
+        .o_hart_ready(hart_ready),
         .i_hart(i_coherent_d),
         .i_hart_fast(1'b1),
-        .i_valid({i_line_d_valid, pf_d_valid, dma_d_valid}),
-        .o_ready({o_line_d_ready, pf_d_ready, dma_d_ready}),
+        .i_valid({i_line_d_valid && !alias_drain, pf_d_valid, dma_d_valid}),
+        .o_ready({line_ready, pf_d_ready, dma_d_ready}),
         .i_payload({i_line_d, pf_d, dma_d}),
         .o_d_valid(home_d_valid),
         .i_d_ready(home_d_ready),
@@ -626,6 +633,7 @@ module frost_cluster_memory #(
       .i_clk,
       .i_rst(rst_leaf[RstLeafFabric]),
       .i_axi_rst,
+      .o_alias_drain(alias_drain),
       .i_cache_valid(f_req_valid),
       .o_cache_ready(f_req_ready),
       .i_cache_write(f_req_write),

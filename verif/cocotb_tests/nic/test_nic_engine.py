@@ -14,10 +14,10 @@
 
 """Exercise nic_engine standalone against a Python AXI4-Stream MAC model.
 
-Proves that nic_engine operates across its core-clock 64-bit AXI4-Stream and
-sideband boundary with no MAC RTL attached: frame TX/RX across every TKEEP
-termination lane, TX checksum and segmentation metadata, descriptor errors
-and accounting, MAC sideband controls and counters, and RESET restart pulses.
+Check every TKEEP termination lane, TX checksum and segmentation metadata,
+abort signalling, MAC sideband controls and counters, and RESET restart pulses.
+Trace ring progress, completions and interrupts after descriptor and status
+errors, and check TX readiness loss around the final merge transfer.
 """
 
 from collections import deque
@@ -26,7 +26,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, RisingEdge, with_timeout
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, with_timeout
 
 from cocotb_tests.axi.axil_model import AxilMaster
 from cocotb_tests.nic.dma_model import (
@@ -34,6 +34,9 @@ from cocotb_tests.nic.dma_model import (
     DONE,
     ERR,
     FIRST,
+    KIND_DATA,
+    KIND_DESC,
+    KIND_STATUS,
     LAST,
     PARAM,
     Memory,
@@ -44,6 +47,7 @@ from cocotb_tests.nic.test_nic_top import (
     ABI_CTRL,
     ABI_RX_CSUM,
     CNT_RX_BYTES,
+    CNT_RX_DESC_ERR,
     CNT_RX_FRAMES,
     CNT_TX_ABORTED,
     CNT_TX_BYTES,
@@ -56,12 +60,15 @@ from cocotb_tests.nic.test_nic_top import (
     CTRL_RESET,
     CTRL_RX_EN,
     CTRL_TX_EN,
+    DECERR,
     ID,
     IRQ_DESC_ERR,
     IRQ_LINK,
     IRQ_MASK,
+    IRQ_RX,
     IRQ_STATUS,
     IRQ_TX,
+    LINE,
     LINK,
     LINK_CARRIER,
     MAC_HI,
@@ -76,12 +83,14 @@ from cocotb_tests.nic.test_nic_top import (
     PHY_STATUS,
     RX_BASE,
     RX_BUF,
+    RX_COALESCE,
     RX_FIFO_LIMIT,
     RX_HEAD,
     RX_RING,
     RX_SIZE,
     RX_SIZE_LOG2,
     RX_TAIL,
+    SLVERR,
     STATION,
     ST_RESET_BUSY,
     ST_RX_IDLE,
@@ -118,6 +127,7 @@ class _AxisMacModel:
         self.rng = random.Random(seed)
         self.loopback = True
         self.stall_tx = True
+        self.hold_tx = False
         self.tx_frames: list[tuple[bytes, int, bool]] = []
         self.rx_queue: deque[bytes] = deque()
         self.restarts = 0
@@ -148,7 +158,9 @@ class _AxisMacModel:
             dut.i_mac_totals.value = self.pack_totals()
             dut.i_mac_rx_fifo_limit_busy.value = int(self._limit_busy > 0)
 
-            tx_ready = 0 if (self.stall_tx and self.rng.randrange(4) == 0) else 1
+            tx_ready = int(
+                not self.hold_tx and (not self.stall_tx or self.rng.randrange(4) != 0)
+            )
             dut.i_mac_tx_tready.value = tx_ready
 
             if not rx_beats and self.rx_queue:
@@ -217,7 +229,7 @@ class _EngineBench:
         self.dut = dut
         self.seed = seed
         self.mem = Memory()
-        self.dma: _AxiPort | None = None
+        self.dma: _AxiPort
         self.regs = AxilMaster(dut, "reg_axil")
         self.mac = _AxisMacModel(dut, seed + 17)
         self.tasks: list[Any] = []
@@ -654,7 +666,7 @@ async def axis_loopback_all_keep_lanes(dut: Any) -> None:
         assert got == frame, (length, got[:16], frame[:16])
         total_bytes += length
 
-    # Status writes apply on request acceptance; counters increment when B returns.
+    # Status writes apply on request acceptance. Completion counters wait for B.
     await bench.cycles(30)
     assert await bench.rd64(_counter_offset(CNT_TX_FRAMES)) == len(lengths)
     assert await bench.rd64(_counter_offset(CNT_RX_FRAMES)) == len(lengths)
@@ -777,3 +789,449 @@ async def sideband_controls_counters_and_reset(dut: Any) -> None:
     )
     assert await bench.tx_counters() == (2, len(good_seg) + 64, 0, 1)
     bench.stop()
+
+
+class _RingBench(_EngineBench):
+    """Exercise one four-entry ring with no loopback, coalescing or random MAC stalls."""
+
+    def __init__(self, dut: Any, tx: bool) -> None:
+        super().__init__(dut, seed=303)
+        self.tx = tx
+        self.engine = dut.u_tx if tx else dut.u_rx
+        self.ring = TX_RING if tx else RX_RING
+        self.head = TX_HEAD if tx else RX_HEAD
+        self.tail = TX_TAIL if tx else RX_TAIL
+        self.enable = CTRL_TX_EN if tx else CTRL_RX_EN | CTRL_PROMISC
+        self.irq = IRQ_TX if tx else IRQ_RX
+        self.idle = ST_TX_IDLE if tx else ST_RX_IDLE
+        self.pulses: list[tuple[int, int]] = []
+        self.failed_kinds: list[int] = []
+
+    async def start(self) -> None:
+        await super().start()
+        self.mac.loopback = self.mac.stall_tx = False
+        await self.wr(TX_BASE if self.tx else RX_BASE, self.ring)
+        await self.wr(TX_SIZE if self.tx else RX_SIZE, 2)
+        await self.wr(TX_COALESCE if self.tx else RX_COALESCE, 0)
+        await self.wr(CTRL, self.enable)
+        await self.wr(IRQ_STATUS, 0x1F)
+        await self.wr(IRQ_MASK, self.irq | IRQ_DESC_ERR)
+        assert await self.rd(CTRL) == self.enable
+        self.dma.single_shot = True
+
+    def post(self, slot: int, length: int) -> int:
+        """Prepare a frame and its descriptor before ringing the doorbell."""
+        buf = (TX_BUF if self.tx else RX_BUF) + slot * 64
+        frame = STATION + bytes([slot]) * (length - len(STATION))
+        if self.tx:
+            self.mem.write_bytes(buf, frame)
+        else:
+            self.mac.rx_queue.append(frame)
+        post_desc(
+            self.mem, self.ring, slot, buf, length | (FIRST | LAST if self.tx else 0)
+        )
+        return buf
+
+    async def doorbell(self, tail: int, first_line: int, resp: int = 0) -> None:
+        """Trace the posted work and wait for its first descriptor response."""
+        self.dma.trace = []
+        self.tasks.append(cocotb.start_soon(self._monitor()))
+        await self.wr(self.tail, tail)
+        for _ in range(256):
+            if self.dma.trace:
+                break
+            await RisingEdge(self.dut.i_clk)
+        assert self.dma.trace, "no descriptor response"
+        fetch = self.dma.trace[0]
+        assert (fetch.channel, fetch.addr, fetch.resp) == ("r", first_line, resp)
+
+    async def _monitor(self) -> None:
+        eng = self.engine
+        while True:
+            await RisingEdge(self.dut.i_clk)
+            assert not int(eng.i_stop.value)
+            if int(eng.i_resp_valid.value):
+                kind = int(eng.i_resp_kind.value)
+                error = int(eng.i_resp_error.value)
+                self.dut._log.info("DMA kind=%d error=%d", kind, error)
+                if kind == KIND_STATUS:
+                    self.dut._log.info(
+                        "saved flags=%d", int(eng.o_complete_flags.value)
+                    )
+                if error:
+                    self.failed_kinds.append(kind)
+            if int(eng.o_complete.value):
+                pulse = (
+                    int(eng.o_complete_bytes.value),
+                    int(eng.o_complete_flags.value),
+                )
+                self.pulses.append(pulse)
+                self.dut._log.info("completion bytes=%d flags=%d", *pulse)
+
+    async def reports(self) -> tuple[int, int, int]:
+        irq = await self.rd(IRQ_STATUS)
+        errors = await self.rd64(
+            _counter_offset(CNT_TX_DESC_ERR if self.tx else CNT_RX_DESC_ERR)
+        )
+        frames = await self.rd64(
+            _counter_offset(CNT_TX_FRAMES if self.tx else CNT_RX_FRAMES)
+        )
+        self.dut._log.info(
+            "IRQ_STATUS=%02x IRQ=%d desc_err_count=%d frames=%d pulses=%s",
+            irq,
+            int(self.dut.o_irq.value),
+            errors,
+            frames,
+            self.pulses,
+        )
+        assert int(self.dut.o_irq.value) == bool(irq & (self.irq | IRQ_DESC_ERR))
+        return irq, errors, frames
+
+
+async def _descriptor_read(dut: Any, tx: bool, fail: bool) -> None:
+    bench = _RingBench(dut, tx)
+    await bench.start()
+    bench.post(0, 64)
+    if fail:
+        bench.dma.error_ranges.append((bench.ring, bench.ring + LINE))
+    await bench.doorbell(1, bench.ring, SLVERR if fail else 0)
+    await bench.cycles(256)
+    assert bench.failed_kinds == ([KIND_DESC] if fail else [])
+    head, tail = await bench.rd(bench.head), await bench.rd(bench.tail)
+    status = desc_status(bench.mem, bench.ring, 0)
+    csr = await bench.rd(STATUS)
+    reports = await bench.reports()
+    cursor = int(bench.engine.u_desc.cursor_q.value)
+    dut._log.info(
+        "HEAD=%d TAIL=%d cursor=%d status=%08x STATUS=%02x requests=%d",
+        head,
+        tail,
+        cursor,
+        status,
+        csr,
+        bench.dma.requests,
+    )
+    assert await bench.rd(CTRL) == bench.enable and tail == 1
+    assert csr & bench.idle and not (csr & ST_RESET_BUSY)
+    clean = DONE if tx else DONE | 64
+    assert head == cursor == tail and status == clean
+    assert reports == (bench.irq | (IRQ_DESC_ERR if fail else 0), int(fail), 1)
+    assert bench.pulses == [(64, 0)]
+    assert bench.dma.trace is not None
+    assert [
+        e.resp for e in bench.dma.trace if e.channel == "r" and e.addr == bench.ring
+    ] == ([SLVERR, 0] if fail else [0])
+    if tx:
+        assert bench.mac.tx_frames == [(bench.mem.read_bytes(TX_BUF, 64), 0, False)]
+    else:
+        assert bench.mem.read_bytes(RX_BUF, 64) == STATION + bytes(64 - len(STATION))
+    bench.stop()
+
+
+@cocotb.test()
+@cocotb.parametrize(tx=[False, True])
+async def test_posted_descriptor_completes(dut: Any, tx: bool) -> None:
+    """One posted descriptor advances HEAD and raises the direction's IRQ."""
+    await _descriptor_read(dut, tx, fail=False)
+
+
+@cocotb.test()
+@cocotb.parametrize(tx=[False, True])
+async def test_descriptor_read_error_retries_posted_slot(dut: Any, tx: bool) -> None:
+    """Report the SLVERR and complete once without a second doorbell or enable."""
+    await _descriptor_read(dut, tx, fail=True)
+
+
+async def _status_at_wrap(
+    dut: Any, tx: bool, resp: int, bad_data: bool = False
+) -> None:
+    bench = _RingBench(dut, tx)
+    await bench.start()
+    # Reach the last slot through ordinary completions, then reclaim slot 0.
+    for slot in range(3):
+        bench.post(slot, 64)
+    await bench.wr(bench.tail, 3)
+    await bench.wait_desc(bench.ring, 2)
+    await bench.wait_status(bench.idle, bench.idle)
+    assert await bench.rd(bench.head) == 3
+    await bench.wr(IRQ_STATUS, 0x1F)
+    assert await bench.reports() == (0, 0, 3)
+
+    buf = bench.post(3, 64)
+    bench.post(0, 60)
+    last_line = bench.ring + LINE
+    await bench.doorbell(1, last_line)
+    # Slot 3's fetch already succeeded. Only its status uses this line again.
+    if bad_data:
+        bench.dma.error_ranges.append((buf + LINE, buf + 2 * LINE))
+    if resp:
+        bench.dma.error_resp = resp
+        bench.dma.error_ranges.append((last_line, last_line + LINE))
+        if bad_data:
+            # The data error must already be visible with the first B held.
+            bench.dma.hold_b = True
+            await bench.cycles(100)
+            assert bench.failed_kinds == [KIND_DATA] and not bench.pulses
+            assert await bench.reports() == (IRQ_DESC_ERR, 1, 3)
+            await bench.wr(IRQ_STATUS, IRQ_DESC_ERR)
+            bench.dma.hold_b = False
+        for _ in range(256):
+            await RisingEdge(dut.i_clk)
+            if KIND_STATUS in bench.failed_kinds:
+                break
+        else:
+            raise AssertionError("the failed status response never arrived")
+        # Hold the retry response while the next slot is admitted. The
+        # failed B alone must set DESC_ERR, without a completion or RX_DROP.
+        bench.dma.hold_b = True
+        await bench.cycles(100)
+        assert await bench.rd(bench.head) == 1
+        assert not (await bench.rd(STATUS) & bench.idle)
+        assert desc_status(bench.mem, bench.ring, 0) == 0 and not bench.pulses
+        assert await bench.reports() == (IRQ_DESC_ERR, 1 + int(bad_data), 3)
+        bench.dma.hold_b = False
+    await bench.wait_desc(bench.ring, 0)
+    await bench.wait_status(bench.idle, bench.idle)
+    await bench.cycles(32)
+    assert await bench.rd(bench.head) == 1
+    assert await bench.rd(CTRL) == bench.enable
+    reports = await bench.reports()
+    if tx:
+        # Count acknowledged descriptors and their full lengths, even on ERR.
+        assert await bench.tx_counters() == (
+            5,
+            4 * 64 + 60,
+            int(bool(resp)) + int(bad_data),
+            0,
+        )
+    words = [desc_status(bench.mem, bench.ring, i) for i in (3, 0)]
+    dut._log.info("HEAD=1 status[3,0]=%08x,%08x", *words)
+    bench.stop()
+
+    first = (DONE if tx else DONE | 64) | (ERR if bad_data else 0)
+    second = DONE if tx else DONE | 60
+    assert bench.dma.trace is not None
+    writes = [
+        e
+        for e in bench.dma.trace
+        if e.channel == "b" and e.addr in (last_line, bench.ring)
+    ]
+    expected = [(last_line, 0x0F000000, 0), (bench.ring, 0x00000F00, 0)]
+    if resp:
+        expected.insert(0, (last_line, 0x0F000000, resp))
+        assert writes[0].data == writes[1].data
+    assert [(e.addr, e.strb, e.resp) for e in writes] == expected
+    assert (writes[0].data >> (24 * 8)) & 0xFFFFFFFF == first
+    assert (writes[-1].data >> (8 * 8)) & 0xFFFFFFFF == second
+    assert [
+        (e.addr, e.resp) for e in bench.dma.trace if e.channel == "r" and e.resp
+    ] == ([(buf + LINE, SLVERR)] if bad_data else [])
+    assert bench.failed_kinds == ([KIND_DATA] if bad_data else []) + (
+        [KIND_STATUS] if resp else []
+    )
+    assert words == [first, second]
+    assert bench.pulses == [(64, (first >> 17) & 7), (60, 0)]
+    assert reports == (
+        bench.irq | (IRQ_DESC_ERR if resp or bad_data else 0),
+        int(bool(resp)) + int(bad_data),
+        5,
+    )
+
+
+@cocotb.test()
+@cocotb.parametrize(tx=[False, True])
+async def test_status_writes_complete_in_order_at_wrap(dut: Any, tx: bool) -> None:
+    """Both slots complete and report success across ring wrap."""
+    await _status_at_wrap(dut, tx, 0)
+
+
+@cocotb.test()
+@cocotb.parametrize(tx=[False, True], resp=[SLVERR, DECERR])
+async def test_status_write_error_retries_in_order(
+    dut: Any, tx: bool, resp: int
+) -> None:
+    """A failed status B must not leave an unreported gap before the next DONE."""
+    await _status_at_wrap(dut, tx, resp)
+
+
+@cocotb.test()
+async def test_tx_status_reports_payload_error(dut: Any) -> None:
+    """A successful status write publishes the earlier TX read error."""
+    await _status_at_wrap(dut, True, 0, bad_data=True)
+
+
+@cocotb.test()
+async def test_tx_status_retry_preserves_payload_error(dut: Any) -> None:
+    """Retry the original DONE|ERR and count both the read and write failures."""
+    await _status_at_wrap(dut, True, SLVERR, bad_data=True)
+
+
+@cocotb.test()
+async def test_reset_stops_persistent_status_retries(dut: Any) -> None:
+    """Disable allows a pending write to retry. RESET drains it without replaying TX."""
+    bench = _RingBench(dut, tx=True)
+    await bench.start()
+    bench.post(0, 64)
+    await bench.wr(TX_TAIL, 1)
+    for _ in range(256):
+        await RisingEdge(dut.i_clk)
+        if TX_RING in bench.dma.seen_addrs:
+            break
+    else:
+        raise AssertionError("no descriptor read")
+    bench.dma.single_shot = False
+    bench.dma.error_ranges.append((TX_RING, TX_RING + LINE))
+    await bench.cycles(128)
+    attempts = bench.dma.writes
+    assert attempts >= 2 and await bench.rd(TX_HEAD) == 1
+    await bench.wr(CTRL, 0)
+    await bench.cycles(128)
+    assert bench.dma.writes > attempts
+    assert not (await bench.rd(STATUS) & ST_TX_IDLE)
+    irq, errors, frames = await bench.reports()
+    assert irq == IRQ_DESC_ERR and errors >= attempts and frames == 0
+    assert desc_status(bench.mem, TX_RING, 0) == 0
+    assert bench.mac.tx_frames == [(bench.mem.read_bytes(TX_BUF, 64), 0, False)]
+
+    await bench.wr(CTRL, CTRL_RESET)
+    await bench.wait_status(ST_RESET_BUSY | ST_TX_IDLE, ST_TX_IDLE)
+    attempts = bench.dma.writes
+    await bench.cycles(64)
+    assert bench.dma.writes == attempts and await bench.rd(TX_HEAD) == 0
+    assert await bench.rd64(_counter_offset(CNT_TX_DESC_ERR)) == 0
+    assert not (await bench.rd(IRQ_STATUS) & (IRQ_TX | IRQ_DESC_ERR))
+    bench.stop()
+
+
+@cocotb.test()
+async def test_tx_read_error_closes_stalled_prefix(dut: Any) -> None:
+    """A failed continuation preserves a stalled offer and aborts only its frame."""
+    bench = _RingBench(dut, tx=True)
+    await bench.start()
+    bench.mac.hold_tx = True
+    prefix = bytes(range(8))
+    bench.mem.write_bytes(TX_BUF, prefix)
+    post_desc(bench.mem, TX_RING, 0, TX_BUF, FIRST | len(prefix))
+    post_desc(bench.mem, TX_RING, 1, TX_BUF + LINE, LAST | LINE)
+    successor = bench.post(2, 60)
+    await bench.doorbell(1, TX_RING)
+    assert await bench.wait_desc(TX_RING, 0) == DONE
+    bench.dma.error_ranges.append((TX_BUF + LINE, TX_BUF + 2 * LINE))
+    bench.dma.error_rdata = (1 << (8 * LINE)) - 1
+    await bench.wr(TX_TAIL, 3)
+    assert await bench.wait_desc(TX_RING, 1) == DONE | ERR
+    for _ in range(16):
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_mac_tx_tvalid.value) and not int(dut.o_mac_tx_tlast.value)
+        assert int(dut.o_mac_tx_tdata.value) == int.from_bytes(prefix, "little")
+    bench.mac.hold_tx = False
+    assert await bench.wait_desc(TX_RING, 2) == DONE
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    assert bench.failed_kinds == [KIND_DATA]
+    assert bench.mac.tx_frames == [
+        (prefix + b"\0", 0, True),
+        (bench.mem.read_bytes(successor, 60), 0, False),
+    ]
+    assert await bench.reports() == (IRQ_TX | IRQ_DESC_ERR, 1, 3)
+    assert await bench.tx_counters() == (3, len(prefix) + LINE + 60, 1, 0)
+    bench.stop()
+
+
+class _LostFinalBeatError(AssertionError):
+    """The MAC lost its held final beat but the pending status stayed clean."""
+
+
+async def _tx_ready_at_merge(dut: Any, drop: str) -> None:
+    bench = _RingBench(dut, tx=True)
+    await bench.start()
+    tx = bench.engine
+    bench.dma.hold_b = True
+    bench.post(0, 16)
+    second_buf = bench.post(1, 8)
+    await bench.doorbell(2, TX_RING)
+
+    # The second frame has one beat. Sample before the falling edge so the
+    # MAC can stall it or withdraw READY before the next rising edge.
+    for _ in range(256):
+        await RisingEdge(dut.i_clk)
+        await ReadOnly()
+        if (
+            int(tx.o_head.value) == 2
+            and int(tx.unpack_fire.value)
+            and int(tx.up_beat_last.value)
+        ):
+            break
+    else:
+        raise AssertionError("second frame did not reach the merge input")
+    assert int(tx.u_completion.inflight_q.value) and len(bench.mac.tx_frames) == 1
+    bench.mac.hold_tx = True
+    if drop == "before":
+        bench.mac.ready_bits &= ~1
+    await RisingEdge(dut.i_clk)
+    assert int(tx.unpack_fire.value) == (drop != "before")
+    dut._log.info(
+        "final merge fire=%d READY=%d",
+        int(tx.unpack_fire.value),
+        int(dut.i_mac_ready.value) & 1,
+    )
+    if drop != "before":
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_mac_tx_tvalid.value) and int(dut.o_mac_tx_tlast.value)
+        assert not int(dut.i_mac_tx_tready.value)
+        assert int(dut.o_mac_tx_tdata.value) == int.from_bytes(
+            bench.mem.read_bytes(second_buf, 8), "little"
+        )
+        dut._log.info("final MAC beat stalled with first B held")
+        if drop == "after":
+            bench.mac.ready_bits &= ~1
+    assert int(tx.u_completion.inflight_q.value) and bench.dma.writes == 1
+    assert desc_status(bench.mem, TX_RING, 1) == 0
+    bench.mac.hold_tx = False
+    await RisingEdge(dut.i_clk)
+    assert int(tx.i_abort.value) == (drop != "never")
+    assert int(dut.o_mac_tx_tvalid.value) == (drop == "never")
+    dut._log.info(
+        "MAC release valid=%d READY=%d",
+        int(dut.o_mac_tx_tvalid.value),
+        int(dut.i_mac_ready.value) & 1,
+    )
+    bench.dma.hold_b = False
+    status = await bench.wait_desc(TX_RING, 1)
+    await bench.wait_status(ST_TX_IDLE, ST_TX_IDLE)
+    await bench.cycles(8)
+    reports = await bench.reports()
+    assert await bench.tx_counters() == (2, 24, 0, int(bool(status & ABORT)))
+    dut._log.info(
+        "READY loss=%s status[1]=%08x MAC frames=%d",
+        drop,
+        status,
+        len(bench.mac.tx_frames),
+    )
+    bench.stop()
+    assert not bench.failed_kinds and bench.dma.writes == 2
+    assert desc_status(bench.mem, TX_RING, 0) == DONE
+    assert len(bench.mac.tx_frames) == (2 if drop == "never" else 1)
+    assert bench.pulses == [(16, 0), (8, (status >> 17) & 7)]
+    # Losing TX readiness also drops carrier, independently of status timing.
+    irq = IRQ_TX | (IRQ_LINK if drop != "never" else 0)
+    if drop == "after" and status == DONE and reports == (irq, 0, 2):
+        raise _LostFinalBeatError(
+            "READY loss cancelled the held MAC beat without ABORT"
+        )
+    aborted = drop != "never"
+    assert status == (DONE | ERR | ABORT if aborted else DONE)
+    assert reports == (irq | (IRQ_DESC_ERR if aborted else 0), 0, 2)
+
+
+@cocotb.test()
+@cocotb.parametrize(drop=["before", "never"])
+async def test_tx_ready_at_final_merge(dut: Any, drop: str) -> None:
+    """Loss before the merge aborts. Sustained READY delivers both frames."""
+    await _tx_ready_at_merge(dut, drop)
+
+
+@cocotb.xfail(raises=_LostFinalBeatError)
+@cocotb.test()
+async def test_tx_ready_loss_after_merge_drops_beat_without_abort(dut: Any) -> None:
+    """Check the still-unissued status when READY drops on a held final offer."""
+    await _tx_ready_at_merge(dut, "after")
