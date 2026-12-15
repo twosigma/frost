@@ -22,13 +22,9 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly
 
 
-class InstructionWalkStarvedError(AssertionError):
-    """Only an idle data selection can save priority for an instruction walk."""
-
-
-@cocotb.test(expect_error=InstructionWalkStarvedError)
+@cocotb.test()
 async def test_data_walk_train(dut: Any) -> None:
-    """A held I walk sees true D requests at each ready sample, then one D gap."""
+    """Verify D priority on back-to-back D requests and I handover after one idle D gap."""
     dut.i_rst.value = 1
     dut.i_invalidate.value = 0
     dut.i_i_valid.value = dut.i_d_valid.value = 0
@@ -56,6 +52,4 @@ async def test_data_walk_train(dut: Any) -> None:
         assert bool(dut.o_i_ready.value) == (cycle == 3) and not dut.o_d_ready.value
         await FallingEdge(dut.i_clk)
     assert dut.o_owner_i.value
-    raise InstructionWalkStarvedError(
-        "2048 D walks, one idle select and three stalls before I acceptance"
-    )
+    dut._log.info("Instruction walk acquired port after 2048 D walks and 1 idle gap")

@@ -43,6 +43,7 @@ from cocotb_tests.cache.test_frost_cache import (
     evict_l1d,
     evict_l2,
     fresh_aliases,
+    l1d_tag_state,
     l2_line_bytes,
     make_l1d_next_victim,
     make_l2_next_victim,
@@ -73,6 +74,7 @@ TURNS_BASE = BASE_ADDR + 0x700000
 FILL_TURNS_BASE = BASE_ADDR + 0x740000
 READ_HITS_BASE = BASE_ADDR + 0x780000
 STORE_HITS_BASE = BASE_ADDR + 0x7C0000
+PROBE_ACK_BASE = BASE_ADDR + 0xEC0000
 # Offset of a test's eviction reads inside its region.
 EVICT_OFFSET = 0x30000
 RESP_TIMEOUT_CYCLES = 5_000
@@ -1413,3 +1415,259 @@ async def test_random_outstanding_traffic(dut: Any) -> None:
     for col in cols.values():
         col.stop()
     await check_window(dut, dmodel, RANDOM_BASE, window_lines)
+
+
+async def _measure_probe_writeback_delay(dut: Any, probe_addr: int) -> int:
+    """Measure cycles from wup request fire to L1D probe writeback ack arrival."""
+    l1 = dut.cache_hierarchy.hart_cache.l1_cache
+    await FallingEdge(dut.i_clk)
+    wup_id = _ids.take("wup")
+    dut.i_wup_req_valid.value = 1
+    dut.i_wup_req_write.value = 0
+    dut.i_wup_req_addr.value = probe_addr
+    dut.i_wup_req_id.value = wup_id
+    await ReadOnly()
+    assert int(dut.o_wup_req_ready.value) == 1, "walker port busy before calibration"
+
+    wb_delay: int | None = None
+    wup_done = False
+    for cycle in range(1, 200):
+        await FallingEdge(dut.i_clk)
+        dut.i_wup_req_valid.value = 0
+        await ReadOnly()
+        if int(l1.resp_is_wb.value) == 1:
+            assert wb_delay is None, "unexpected duplicate writeback ack during probe"
+            wb_delay = cycle
+        if int(dut.o_wup_resp_valid.value) == 1:
+            assert int(dut.o_wup_resp_id.value) == wup_id
+            wup_done = True
+            break
+    assert wb_delay is not None and wup_done, "probe writeback calibration failed"
+    assert wb_delay >= 6, f"probe writeback delay too short ({wb_delay})"
+    await _settle(dut, 20)
+    return wb_delay
+
+
+async def _run_probe_ack_sequence(
+    dut: Any,
+    *,
+    hot: list[int],
+    store_b: int,
+    store_c: int,
+    probe_addr: int,
+    wb_delay: int,
+    idle_after_c: bool,
+    stream_cycles: int = 512,
+) -> tuple[int, int, int, int, int]:
+    """Run probe writeback aligned with read hit, store B, read hit, store C, then hits.
+
+    Returns (probe_ack_rel, b_ack_rel, c_ack_rel, hits_stopped_rel, blocked_cycles).
+    """
+    l1 = dut.cache_hierarchy.hart_cache.l1_cache
+    num_ids = 1 << int(dut.UP_ID_BITS.value)
+    read_ids = [i for i in range(2, num_ids)]
+    id_b = 1
+    id_c = 0
+    read_idx = 0
+
+    await FallingEdge(dut.i_clk)
+    wup_id = _ids.take("wup")
+    dut.i_wup_req_valid.value = 1
+    dut.i_wup_req_write.value = 0
+    dut.i_wup_req_addr.value = probe_addr
+    dut.i_wup_req_id.value = wup_id
+    dut.i_up_req_valid.value = 0
+    await ReadOnly()
+    assert int(dut.o_wup_req_ready.value) == 1
+
+    live: dict[int, tuple[int, bool]] = {}
+    probe_ack_rel: int | None = None
+    b_ack_rel: int | None = None
+    c_ack_rel: int | None = None
+    wup_done = False
+    wb_seen = False
+    blocked = 0
+    stalls = 0
+    end_step = 3 + stream_cycles
+
+    for cycle in range(1, wb_delay + 2 * stream_cycles + 64):
+        rel = cycle - wb_delay + 2
+        # Advance the request sequence only on a handshake. In particular,
+        # keep the last read stable if ready falls at the end of the stream.
+        step = rel - stalls
+        await FallingEdge(dut.i_clk)
+        dut.i_wup_req_valid.value = 0
+
+        if step in (-1, 1) or (
+            3 <= step < end_step and not (idle_after_c and step == 3)
+        ):
+            req_id = read_ids[read_idx % len(read_ids)]
+            addr = hot[read_idx % len(hot)]
+            assert req_id not in live, f"id {req_id} still active at rel={rel}"
+            dut.i_up_req_valid.value = 1
+            dut.i_up_req_write.value = 0
+            dut.i_up_req_addr.value = addr
+            dut.i_up_req_wstrb.value = 0
+            dut.i_up_req_id.value = req_id
+        elif step == 0:
+            assert id_b not in live
+            dut.i_up_req_valid.value = 1
+            dut.i_up_req_write.value = 1
+            dut.i_up_req_addr.value = store_b
+            dut.i_up_req_wdata.value = store_b
+            dut.i_up_req_wstrb.value = 0xFF
+            dut.i_up_req_id.value = id_b
+        elif step == 2:
+            assert id_c not in live
+            dut.i_up_req_valid.value = 1
+            dut.i_up_req_write.value = 1
+            dut.i_up_req_addr.value = store_c
+            dut.i_up_req_wdata.value = store_c
+            dut.i_up_req_wstrb.value = 0xFF
+            dut.i_up_req_id.value = id_c
+        else:
+            dut.i_up_req_valid.value = 0
+
+        await ReadOnly()
+        req_valid_now = int(dut.i_up_req_valid.value)
+        if req_valid_now and int(dut.o_up_req_ready.value):
+            live[int(dut.i_up_req_id.value)] = (
+                int(dut.i_up_req_addr.value),
+                bool(dut.i_up_req_write.value),
+            )
+            if not int(dut.i_up_req_write.value):
+                read_idx += 1
+        elif req_valid_now:
+            stalls += 1
+
+        if int(l1.resp_is_wb.value) == 1:
+            assert rel == 2, f"probe writeback ack arrived at rel={rel}, expected 2"
+            wb_seen = True
+
+        if int(l1.probe_ack_fire.value) == 1:
+            assert probe_ack_rel is None
+            probe_ack_rel = rel
+
+        hit = int(l1.resp_data_now.value)
+        queued = int(l1.ack_nonempty.value)
+        pop = int(l1.ack_pop.value)
+        if probe_ack_rel == rel:
+            assert queued and not hit and not pop, "probe did not displace a store"
+        if int(dut.o_up_resp_valid.value) == 1:
+            assert not int(dut.o_up_resp_error.value)
+            rid = int(dut.o_up_resp_id.value)
+            target, is_write = live.pop(rid)
+            if is_write:
+                assert queued and pop and not hit, f"invalid store pop at rel={rel}"
+            if rid == id_b:
+                b_ack_rel = rel
+            elif rid == id_c:
+                assert b_ack_rel is not None, "store C acknowledged before B"
+                c_ack_rel = rel
+            else:
+                assert int(dut.o_up_resp_rdata.value) == target
+                # B has popped and C is the only outstanding store. Count
+                # actual read responses, including the pipeline drain.
+                if (
+                    b_ack_rel is not None
+                    and id_c in live
+                    and queued
+                    and hit
+                    and not pop
+                ):
+                    blocked += 1
+
+        if -1 <= rel <= 8 or end_step - 2 <= step <= end_step + 6:
+            dut._log.info(
+                f"{'ctrl' if idle_after_c else 'main'} rel={rel} "
+                f"req={req_valid_now}:{int(dut.i_up_req_id.value) if req_valid_now else '-'} "
+                f"wb={int(l1.resp_is_wb.value)} p_fire={int(l1.probe_ack_fire.value)} "
+                f"ack_ne={int(l1.ack_nonempty.value)} ack_pop={int(l1.ack_pop.value)} "
+                f"hit={int(l1.resp_data_now.value)} "
+                f"resp={int(dut.o_up_resp_valid.value)}:{int(dut.o_up_resp_id.value)}"
+            )
+
+        if int(dut.o_wup_resp_valid.value) == 1:
+            assert int(dut.o_wup_resp_id.value) == wup_id
+            wup_done = True
+
+        if step >= end_step and wup_done and not live:
+            break
+    else:
+        raise AssertionError(
+            f"probe or upstream traffic failed to drain: {live=}, {stalls=}"
+        )
+
+    await FallingEdge(dut.i_clk)
+    dut.i_up_req_valid.value = 0
+    await _settle(dut, 20)
+    assert wb_seen and wup_done
+    assert probe_ack_rel is not None and b_ack_rel is not None and c_ack_rel is not None
+    return probe_ack_rel, b_ack_rel, c_ack_rel, end_step + stalls, blocked
+
+
+@cocotb.test()
+async def test_cache_store_ack_after_probe(dut: Any) -> None:
+    """Require bounded, ordered store acks under continuous read offers after a probe."""
+    await _setup(dut)
+    l1 = dut.cache_hierarchy.hart_cache.l1_cache
+    col = _Collector(dut, "up")
+    # Distinct L1 sets (mod 8 and mod 32) and separated L2 lines to keep hits gap-free.
+    hot = [PROBE_ACK_BASE + k * LINE_BYTES for k in (0, 4, 14)]
+    store_b = PROBE_ACK_BASE + 9 * LINE_BYTES
+    store_c = PROBE_ACK_BASE + 11 * LINE_BYTES
+    probe_calib = PROBE_ACK_BASE + 18 * LINE_BYTES
+    probe_main = PROBE_ACK_BASE + 21 * LINE_BYTES
+    probe_ctrl = PROBE_ACK_BASE + 23 * LINE_BYTES
+
+    for addr in (probe_ctrl, probe_main, probe_calib):
+        await _transaction(dut, "up", col, write=False, addr=addr)
+    for addr in (*hot, store_b, store_c, probe_calib, probe_main, probe_ctrl):
+        await _transaction(
+            dut, "up", col, write=True, addr=addr, wdata=addr, wstrb=FULL
+        )
+    col.stop()
+    await _settle(dut, 20)
+    for addr in (*hot, store_b, store_c, probe_calib, probe_main, probe_ctrl):
+        assert l1d_tag_state(dut, addr) == (True, True), (
+            f"0x{addr:08x} not dirty in L1D"
+        )
+
+    wb_delay = await _measure_probe_writeback_delay(dut, probe_calib)
+
+    ctrl_probe, ctrl_b, ctrl_c, ctrl_stop, ctrl_blocked = await _run_probe_ack_sequence(
+        dut,
+        hot=hot,
+        store_b=store_b,
+        store_c=store_c,
+        probe_addr=probe_ctrl,
+        wb_delay=wb_delay,
+        idle_after_c=True,
+    )
+    assert ctrl_probe < ctrl_b < ctrl_c <= 16, (
+        f"control responses: {ctrl_probe=}, {ctrl_b=}, {ctrl_c=}"
+    )
+    assert ctrl_blocked == 0, (
+        f"read hits displaced C after B in control: {ctrl_blocked}"
+    )
+
+    main_probe, main_b, main_c, main_stop, blocked = await _run_probe_ack_sequence(
+        dut,
+        hot=hot,
+        store_b=store_b,
+        store_c=store_c,
+        probe_addr=probe_main,
+        wb_delay=wb_delay,
+        idle_after_c=False,
+    )
+    dut._log.info(
+        f"probe={main_probe} b_ack={main_b} c_ack={main_c} "
+        f"hits_stop={main_stop} blocked={blocked} "
+        f"(ctrl probe={ctrl_probe} b_ack={ctrl_b} c_ack={ctrl_c} "
+        f"hits_stop={ctrl_stop} blocked={ctrl_blocked})"
+    )
+    assert int(l1.ack_nonempty.value) == 0
+    assert main_probe < main_b < main_c <= 16, (
+        f"responses under continuous read offers: {main_probe=}, {main_b=}, {main_c=}"
+    )
+    assert blocked == 0, f"read hits displaced C after B: {blocked}"

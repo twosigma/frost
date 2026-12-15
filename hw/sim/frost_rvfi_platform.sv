@@ -150,6 +150,7 @@ module frost_rvfi_platform #(
 
     // UART RX interface - received data from UART
     input  logic [7:0] i_uart_rx_data,
+    input  logic       i_uart_rx_break,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
     output logic       o_uart_rx_clear,
@@ -580,7 +581,7 @@ module frost_rvfi_platform #(
   logic [riscv_pkg::PhysAddrBits-1:0] fetch_pa0, fetch_pa1;
   logic fetch_pa0_is_cached;
   assign fetch_pa0_is_cached = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(fetch_pa0));
-  logic fetch_pa_valid;
+  logic fetch_pa_valid, fetch_split_hint;
   logic fetch_fault0, fetch_fault0_page, fetch_fault1, fetch_fault1_page;
   logic fetch_line_after_ok, fetch_redirect, fetch_cached_retarget, fetch_xret_retarget;
   logic instruction_fault0, instruction_fault0_page, instruction_fault1, instruction_fault1_page;
@@ -609,10 +610,9 @@ module frost_rvfi_platform #(
   // translation-class CSR); invalidates the fetch provider before refetch.
   logic fence_i_flush;
 
-  // Low instruction BRAM window (imem_predecode port B outputs). In hardware
-  // cached-tier builds, imem port B stays on the direct presenter path, not
-  // behind the L1I fetch_provider, and the fetch generate below muxes these
-  // registered outputs against the high DDR provider outputs.
+  // Low instruction BRAM window (imem_predecode port B outputs). In the
+  // real-memory fixture each word selects these registered outputs or the
+  // cached DDR provider according to its translated physical address.
   logic [63:0] bram_fetch_instr;
   logic [riscv_pkg::ImemFetchSidebandWidth-1:0] bram_fetch_sideband;
   logic [7:0] bram_fetch_pc_metadata;
@@ -848,16 +848,31 @@ module frost_rvfi_platform #(
   // ns16550a UART face register file (8-bit). DLAB = ns_lcr[7].
   logic [7:0] ns_dll, ns_dlm, ns_ier, ns_lcr, ns_mcr, ns_scr;
   logic ns_fifo_enabled, ns_fifo_mode_change, ns_fcr_write;
+  logic ns_break, ns_break_ack;
+  logic [7:0] ns_lsr;
+  // A break sets BI and FE for its own byte. Reading LSR acknowledges
+  // both flags without consuming the byte or the data-ready interrupt.
+  assign ns_break = i_uart_rx_valid && i_uart_rx_break && !ns_break_ack;
+  assign ns_lsr   = {1'b0, i_uart_tx_empty, i_uart_tx_ready, {2{ns_break}}, 2'b00, i_uart_rx_valid};
+  always_ff @(posedge i_clk) begin
+    if (rst_core) ns_break_ack <= 1'b0;
+    else if (o_uart_rx_ready || o_uart_rx_clear) ns_break_ack <= 1'b0;
+    else if (mmio_read_pulse && mmio_load_addr == Ns16550Lsr && ns_break) ns_break_ack <= 1'b1;
+  end
+
+  logic       ns_line_irq_pending;
   logic       ns_rx_irq_pending;
   logic       ns_tx_irq_pending;
   logic       ns_irq_pending;
   logic [7:0] ns_iir;
+  assign ns_line_irq_pending = ns_ier[2] && ns_break;
   assign ns_rx_irq_pending = ns_ier[0] && i_uart_rx_valid;
   assign ns_tx_irq_pending = ns_ier[1] && i_uart_tx_ready;
-  assign ns_irq_pending = ns_rx_irq_pending || ns_tx_irq_pending;
+  assign ns_irq_pending = ns_line_irq_pending || ns_rx_irq_pending || ns_tx_irq_pending;
   always_comb begin
     ns_iir[7:4] = {{2{ns_fifo_enabled}}, 2'b00};
-    if (ns_rx_irq_pending) ns_iir[3:0] = 4'h4;  // Received data available.
+    if (ns_line_irq_pending) ns_iir[3:0] = 4'h6;  // Receiver line status.
+    else if (ns_rx_irq_pending) ns_iir[3:0] = 4'h4;  // Received data available.
     else if (ns_tx_irq_pending) ns_iir[3:0] = 4'h2;  // THR empty.
     else ns_iir[3:0] = 4'h1;  // No interrupt pending.
   end
@@ -1139,6 +1154,7 @@ module frost_rvfi_platform #(
       .o_fetch_pa0(fetch_pa0),
       .o_fetch_pa1(fetch_pa1),
       .o_fetch_pa_valid(fetch_pa_valid),
+      .o_fetch_split_hint(fetch_split_hint),
       .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(fetch_fault0_page),
       .o_fetch_fault1(fetch_fault1),
@@ -1358,14 +1374,19 @@ module frost_rvfi_platform #(
       end
     end
   end else if (EnableCachedFetchProvider) begin : gen_fetch_provider
-    // Register the provider select to match the memory read latency.
-    // Low overlay hits respond in one cycle; other low windows repeat once.
-    // High windows wait for L1I.
-    (* keep = "true", max_fanout = 16 *) logic fetch_high_valid_q;
-    (* keep = "true", max_fanout = 16 *) logic fetch_high_instr_q;
-    (* keep = "true", max_fanout = 16 *) logic fetch_high_sideband_q;
-    (* keep = "true", max_fanout = 16 *) logic fetch_high_pc_metadata_q;
-    logic fetch_high_transition;
+    // Keep a select per word. A mixed page pair needs the synchronous
+    // BRAM response and the cached response for the same request.
+    logic [1:0] fetch_high;
+    assign fetch_high[0] = fetch_pa0_is_cached;
+    assign fetch_high[1] = riscv_pkg::fetch_word1_cached(
+        fetch_pa0_is_cached, fetch_pa1, fetch_pa_valid, fetch_fault0, fetch_fault1
+    );
+    (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_valid_q;
+    (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_instr_q;
+    (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_sideband_q;
+    (* keep = "true", max_fanout = 16 *) logic [1:0] fetch_high_pc_metadata_q;
+    wire tier_change = fetch_high_valid_q[0] != fetch_pa0_is_cached;
+    logic split_retarget_q;
     logic [63:0] cached_fetch_instr;
     logic [riscv_pkg::ImemFetchSidebandWidth-1:0] cached_fetch_sideband;
     logic [7:0] cached_fetch_pc_metadata;
@@ -1397,11 +1418,9 @@ module frost_rvfi_platform #(
     end
     assign cached_fetch_valid_local = cached_fetch_valid_local_q && !fence_i_flush;
 
-    // The low address pins (PA bits [15:0], retargeted only by
-    // i_address_retarget) may finish a held low request on a low-to-high
-    // crossing. The upper PA bits take the full retarget and mark that read
-    // high, so it can neither hit the low overlay nor match a later low
-    // response identity.
+    // Switching entirely to the cached tier can leave the low address
+    // pins on a held read. A split needs one BRAM word, so reload both
+    // halves with the cached provider on the registered retarget.
     low_bram_fetch_presenter #(
         .SEPARATE_ADDRESS_RETARGET(1'b1)
     ) u_low_bram_fetch_presenter (
@@ -1411,9 +1430,9 @@ module frost_rvfi_platform #(
         .i_response_overlay_hit(bram_fetch_window_overlay_hit),
         .i_response_claim(fetch_live_claim),
         .i_publish_hold(low_bram_pipeline_stall_q),
-        .i_owner_low(!fetch_pa0_is_cached),
-        .i_retarget(fetch_redirect || fetch_high_transition),
-        .i_address_retarget(fetch_redirect),
+        .i_owner_low(!(&fetch_high)),
+        .i_retarget(fetch_redirect || tier_change || split_retarget_q),
+        .i_address_retarget(fetch_redirect || split_retarget_q),
         .i_pc(program_counter),
         .i_pa0(fetch_pa0[31:0]),
         .i_pa1(fetch_pa1[31:0]),
@@ -1445,45 +1464,50 @@ module frost_rvfi_platform #(
     };
     always_ff @(posedge i_clk) begin
       if (rst_core) begin
-        fetch_high_valid_q       <= 1'b0;
-        fetch_high_instr_q       <= 1'b0;
-        fetch_high_sideband_q    <= 1'b0;
-        fetch_high_pc_metadata_q <= 1'b0;
+        split_retarget_q         <= 1'b0;
+        fetch_high_valid_q       <= '0;
+        fetch_high_instr_q       <= '0;
+        fetch_high_sideband_q    <= '0;
+        fetch_high_pc_metadata_q <= '0;
       end else begin
-        // The tier is a property of the physical address.
-        fetch_high_valid_q       <= fetch_pa0_is_cached;
-        fetch_high_instr_q       <= fetch_pa0_is_cached;
-        fetch_high_sideband_q    <= fetch_pa0_is_cached;
-        fetch_high_pc_metadata_q <= fetch_pa0_is_cached;
+        split_retarget_q <= (fetch_high_valid_q != fetch_high) &&
+            ((^fetch_high_valid_q) || (^fetch_high));
+        fetch_high_valid_q <= fetch_high;
+        fetch_high_instr_q <= fetch_high;
+        fetch_high_sideband_q <= fetch_high;
+        fetch_high_pc_metadata_q <= fetch_high;
       end
     end
 
-    // Suppress one delivery cycle on a tier crossing until the registered
-    // select matches the full-width cached-region decode. Otherwise a stale low-BRAM response could
-    // advance IF while the high provider still owes the target. Metadata and
-    // payload selects switch together; served tags remain provider-local.
-    assign fetch_high_transition = fetch_high_valid_q ^ fetch_pa0_is_cached;
-    assign instruction_valid = fetch_high_transition ? 1'b0 :
-                               (fetch_high_valid_q ? cached_fetch_valid_local :
-                                low_bram_response_valid);
-    assign instruction_word1_ready = !fetch_high_valid_q || cached_fetch_word1_ready;
-    assign instruction_fault0 = fetch_high_valid_q ? cached_fetch_fault0 : bram_fetch_fault0_q;
-    assign instruction_fault0_page = fetch_high_valid_q ? cached_fetch_fault0_page :
-                                                          bram_fetch_fault0_page_q;
-    assign instruction_fault1 = fetch_high_valid_q ? cached_fetch_fault1 : bram_fetch_fault1_q;
-    assign instruction_fault1_page = fetch_high_valid_q ? cached_fetch_fault1_page :
-                                                          bram_fetch_fault1_page_q;
-    assign instruction_served_high = fetch_high_valid_q;
-    assign instruction_pc_metadata_served_high = fetch_high_pc_metadata_q;
-    assign instruction = fetch_high_instr_q ? cached_fetch_instr : bram_fetch_instr;
+    // Match frost_hart on both the live transition and the reload cycle.
+    // A split needs both replies. Word 0 supplies the VA tag and bank bit.
+    assign instruction_valid = !tier_change && ((^fetch_high_valid_q) == fetch_split_hint) &&
+        !split_retarget_q &&
+        ((&fetch_high_valid_q) || low_bram_response_valid) &&
+        (!(|fetch_high_valid_q) || cached_fetch_valid_local);
+    assign instruction_word1_ready = fetch_high_valid_q[1] ? cached_fetch_word1_ready :
+        low_bram_response_valid;
+    assign instruction_fault0 = fetch_high_valid_q[0] ? cached_fetch_fault0 : bram_fetch_fault0_q;
+    assign instruction_fault0_page = fetch_high_valid_q[0] ? cached_fetch_fault0_page :
+                                                              bram_fetch_fault0_page_q;
+    assign instruction_fault1 = fetch_high_valid_q[1] ? cached_fetch_fault1 : bram_fetch_fault1_q;
+    assign instruction_fault1_page = fetch_high_valid_q[1] ? cached_fetch_fault1_page :
+                                                              bram_fetch_fault1_page_q;
+    assign instruction_served_high = fetch_high_valid_q[0];
+    assign instruction_pc_metadata_served_high = fetch_high_pc_metadata_q[0];
+    for (genvar w = 0; w < 2; w++) begin : gen_select_word
+      localparam int Sb = riscv_pkg::ImemSidebandWidth;
+      assign instruction[32*w+:32] = fetch_high_instr_q[w] ?
+          cached_fetch_instr[32*w+:32] : bram_fetch_instr[32*w+:32];
+      assign instruction_sideband[Sb*w+:Sb] = fetch_high_sideband_q[w] ?
+          cached_fetch_sideband[Sb*w+:Sb] : bram_fetch_sideband[Sb*w+:Sb];
+      assign instruction_pc_metadata[4*w+:4] = fetch_high_pc_metadata_q[w] ?
+          cached_fetch_pc_metadata[4*w+:4] : bram_fetch_pc_metadata[4*w+:4];
+    end
     assign instruction_high = cached_fetch_instr;
-    assign instruction_window_high = fetch_high_instr_q;
-    assign instruction_sideband = fetch_high_sideband_q ? cached_fetch_sideband :
-                                  bram_fetch_sideband;
-    assign instruction_pc_metadata = fetch_high_pc_metadata_q ?
-        cached_fetch_pc_metadata : bram_fetch_pc_metadata;
-    assign instruction_bank_sel_r = fetch_high_valid_q ? cached_fetch_bank_sel_r :
-                                                         bram_fetch_bank_sel_cpu_r;
+    assign instruction_window_high = fetch_high_instr_q[0];
+    assign instruction_bank_sel_r = fetch_high_valid_q[0] ? cached_fetch_bank_sel_r :
+                                                             bram_fetch_bank_sel_cpu_r;
     assign instruction_served_word_low = bram_fetch_served_word_q;
     assign instruction_served_last_word_low = bram_fetch_served_last_word_q;
     assign instruction_served_prev_word_low = bram_fetch_served_prev_word_q;
@@ -1502,15 +1526,23 @@ module frost_rvfi_platform #(
         assert (cached_fetch_valid_local == cached_fetch_valid);
         p_fetch_high_pc_metadata_select_aligned :
         assert (fetch_high_pc_metadata_q == fetch_high_valid_q);
+        if (fetch_pa_valid) begin
+          p_split_hint_exact : assert (fetch_split_hint == (^fetch_high));
+        end
+        if (instruction_valid && (^fetch_high_valid_q)) begin
+          p_split_window_aligned :
+          assert (bram_fetch_served_word_q == cached_fetch_served_word && instruction_word1_ready);
+        end
       end
     end
 `endif
 
     // Cached-code fetch buffer: two fill engines and a direct store before
-    // L1I. The low-BRAM path is independent.
+    // L1I. On mixed pages the provider contributes just the DDR word.
     fetch_provider #(
         .LINE_BYTES(L1LineBytes),
         .LINE_ID_BITS(LineIdBits),
+        .PAIRED_PROVIDER(1'b1),
         .VICTIM_LINES(64),
         .DIRECT_LOOKUP(1'b1),
         // Integrated response-error checks use the production hart.
@@ -1527,7 +1559,7 @@ module frost_rvfi_platform #(
         .i_fault1(fetch_fault1),
         .i_fault1_page(fetch_fault1_page),
         .i_line_after_ok(fetch_line_after_ok),
-        .i_retarget(fetch_cached_retarget),
+        .i_retarget(fetch_cached_retarget || split_retarget_q),
         .i_xret_retarget(fetch_xret_retarget),
         .i_fetch_replay_consume(fetch_replay_consume),
         .i_pipeline_stall(pipeline_stall),
@@ -3566,14 +3598,7 @@ module frost_rvfi_platform #(
       // ns16550a UART face (aliases native UART TX/RX). DLAB selects DLL/DLM.
       {Ns16550ThrRbr[31:3], 3'b000} : mmio_read_data_comb = {ns_ier_dlm_word, ns_thr_rbr_word};
       {Ns16550IirFcr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, ns_lcr}, {24'b0, ns_iir}};
-      // LSR: TEMT from transmitter-empty (bit 6), THRE from TX-ready (bit 5),
-      // DR from RX-valid (bit 0).
-      {
-        Ns16550Mcr[31:3], 3'b000
-      } :
-      mmio_read_data_comb = {
-        {24'b0, 1'b0, i_uart_tx_empty, i_uart_tx_ready, 4'b0, i_uart_rx_valid}, {24'b0, ns_mcr}
-      };
+      {Ns16550Mcr[31:3], 3'b000} : mmio_read_data_comb = {{24'b0, ns_lsr}, {24'b0, ns_mcr}};
       {
         Ns16550Msr[31:3], 3'b000
       } :

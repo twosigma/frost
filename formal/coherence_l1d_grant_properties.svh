@@ -19,6 +19,7 @@
 // Endpoint ownership lasts through installation. C and U may follow an
 // installation that has already made the sector Modified.
 logic [MISSES-1:0] f_go_pending;
+logic [MISSES-1:0] f_go_zero;
 logic [ADDR_WIDTH-6:0] f_go_sector[MISSES];
 logic [MISSES-1:0] f_go_distinct, f_go_pending_ok, f_go_acquire_ok;
 logic [FArrEntryBits-1:0] f_go_entry;
@@ -37,6 +38,7 @@ for (genvar ep = 0; ep < MISSES; ep++) begin : gen_grant_owner
   coh_d_t request;
   assign request = o_d[ep];
   assign f_go_sector[ep] = request.addr[ADDR_WIDTH-1:5];
+  assign f_go_zero[ep] = HOME_LINE_BYTES == 64 && request.opcode == coherence_pkg::GetMZero;
   assign f_go_pending[ep] = live[ep] &&
       ((|f_ep_phase[ep][3:1]) ||
        (operation_q == GrantOp && grant_ep_q == EpBits'(ep) &&
@@ -81,7 +83,8 @@ always_comb begin
       f_go_acquire_owners = 1'b0;
     if (live[ep] && (operation_q == ReadOp || operation_q == LookaheadOp) &&
         (phase_q == LookupWait || phase_q == LocalCheck || phase_q == Acquire) &&
-        same_line_q[ep] != (f_go_sector[ep] == lookup_addr_q[ADDR_WIDTH-1:5]))
+        same_line_q[ep] != (f_go_sector[ep][ADDR_WIDTH-6:1] == lookup_addr_q[ADDR_WIDTH-1:6] &&
+                            (f_go_sector[ep][0] == lookup_addr_q[5] || f_go_zero[ep])))
       f_go_compared_owners = 1'b0;
     for (int other = ep + 1; other < MISSES; other++)
     if (live[ep] && live[other] && f_go_sector[ep] == f_go_sector[other]) f_go_distinct[ep] = 1'b0;

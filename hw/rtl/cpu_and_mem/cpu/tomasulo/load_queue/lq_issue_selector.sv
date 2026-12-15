@@ -21,8 +21,8 @@
 // (breaking equal-age ties by physical index), with a separate ROB-head
 // priority path. issue_cdb_idx selects the LQ data LUTRAM read.
 //
-// load_queue registers each entry's ROB-head-relative age and older-AMO block
-// vector in physical entry order. A freed or flushed entry can retain a stale
+// load_queue registers each entry's ROB-head-relative age and combined AMO,
+// vector and read fence hold. A freed or flushed entry can retain a stale
 // block bit for its first invalid cycle; lq_valid masks it here, and
 // load_queue clears it before reuse. A head AMO or LR requires
 // i_sq_committed_empty.

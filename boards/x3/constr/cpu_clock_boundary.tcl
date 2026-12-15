@@ -39,9 +39,14 @@ if {[llength $cpu_boundary_cells]} {
 # Debug transport clock and crossings (dtm_core.sv):
 # The X3 debug transport always connects through BSCANE2 USER3 (bscan_dtmcs) and
 # USER4 (bscan_dmi), even when ASYNC_CPU_CLOCK is 0 and gen_memory_cdc is absent.
-# Clock both primitives' INTERNAL_TCK pins at 100.0 ns (a 10 MHz ceiling above
-# the JTAG adapter rate) so u_dtm is clocked and both primitives' falling-edge
-# TDO endpoints are timed.
+# The standalone boundary assumes a 10 MHz adapter. In the board build
+# use the 20 MHz timing budget of the USER1 hub on the same physical TAP.
+# Both falling-edge TDO endpoints must have the same clock as the DTM.
+set dtm_tck_period 100.0
+if {[info exists board_name] && $board_name eq "x3"} {
+  set dtm_tck_period 50.0
+  source [file join $board_specific_directory constr x3_cdc.tcl]
+}
 #
 # Crossing bounds between cpu_dtm_tck (period T_tck) and the core clock driving
 # u_dtm (period T_cpu), with T_fast = min(T_cpu, T_tck):
@@ -87,18 +92,19 @@ if {[llength $dtm_bscan_tck_pins] != 2} {
   error "Debug transport requires two BSCANE2 INTERNAL_TCK pins (found [llength $dtm_bscan_tck_pins])"
 }
 if {![llength [get_clocks -quiet -of_objects $dtm_bscan_tck_pins]]} {
-  create_clock -name cpu_dtm_tck -period 100.0 $dtm_bscan_tck_pins
+  create_clock -name cpu_dtm_tck -period $dtm_tck_period $dtm_bscan_tck_pins
 }
 set dtm_clocks [get_clocks -quiet -of_objects $dtm_tck_pins]
-set dtm_bscan_clocks [get_clocks -quiet -of_objects $dtm_bscan_tck_pins]
-if {[llength $dtm_clocks] != 1 || [llength $dtm_bscan_clocks] != 1 || $dtm_clocks ne $dtm_bscan_clocks} {
-  error "Debug transport requires one shared clock on BSCANE2 INTERNAL_TCK and u_dtm/req_toggle_q_reg/C"
-}
-
 foreach pin $dtm_bscan_tck_pins {
-  if {[get_clocks -quiet -of_objects $pin] ne $dtm_clocks ||
-      [get_property PERIOD $dtm_clocks] != 100.0} {
-    error "Debug transport requires the shared 100 ns clock on $pin"
+  set pin_clocks [get_clocks -quiet -of_objects $pin]
+  if {$dtm_tck_period == 100.0} {
+    if {[llength $dtm_clocks] != 1 || $pin_clocks ne $dtm_clocks ||
+        [get_property PERIOD $pin_clocks] != $dtm_tck_period} {
+      error "Debug transport requires the shared 100 ns clock on $pin"
+    }
+  } elseif {[llength $dtm_clocks] != 1 || $pin_clocks ne $dtm_clocks ||
+            [get_property PERIOD $pin_clocks] > $dtm_tck_period} {
+    error "Expected the DTM clock with period <= $dtm_tck_period ns on $pin and $dtm_tck_pins"
   }
 }
 

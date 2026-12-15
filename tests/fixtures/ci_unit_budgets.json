@@ -92,6 +92,7 @@
     "coherence_cluster_fast_tag": 19,
     "coherence_cluster_fill_cycle_2": 87,
     "coherence_cluster_fill_cycle_4": 5,
+    "coherence_cluster_lr_credit": 120,
     "coherence_cluster_misses": 19,
     "coherence_cluster_misses_link1": 19,
     "coherence_cluster_stream": 136,
@@ -130,12 +131,15 @@
     "coherence_home_rowread": 114,
     "coherence_home_service_counters": 120,
     "coherence_l1d": 33,
+    "coherence_l1d_grant_pressure": 60,
     "coherence_l1d_store_stream": 33,
     "coherence_l1d_stream_1": 32,
     "coherence_l1d_stream_2": 34,
     "coherence_l1d_stream_3": 36,
     "coherence_l1d_stream_4": 38,
     "coherence_l1d_stream_8": 42,
+    "coherence_l1d_zero_two_set": 42,
+    "coherence_l1d_zero_two_set_store": 42,
     "coherence_line_client": 9,
     "coherence_line_client_link1": 117,
     "coherence_local_atomics": 31,
@@ -274,6 +278,7 @@
     "int_muldiv_shim_full_width": 22,
     "interrupt_boundaries": 720,
     "ittage_predictor": 18,
+    "l1d_lookup_cpu": 850,
     "l2_slots_4x2": 61,
     "l2_stream_prefetcher": 17,
     "l2_stream_prefetcher_8": 17,
@@ -351,11 +356,13 @@
     "platform_no_cached_tier": 560,
     "pmu_accounting": 840,
     "ptw_errors": 16,
+    "ptw_leaf_change": 625,
     "ptw_walk_cache": 17,
     "register_alias_table": 17,
     "reorder_buffer": 37,
     "reorder_buffer_sfence": 60,
     "reservation_station": 24,
+    "reservation_station_fp": 24,
     "return_address_stack": 15,
     "rob_link_value_ram": 17,
     "rob_link_value_ram_onehot": 18,
@@ -401,6 +408,7 @@
     "tomasulo_wrapper_no_early_load": 157,
     "tomasulo_wrapper_no_perf": 145,
     "tomasulo_wrapper_probe_launch": 155,
+    "tomasulo_wrapper_shared_link": 144,
     "tomasulo_wrapper_split_rs": 144,
     "tomasulo_wrapper_wbuf": 256,
     "trap_unit": 17,
@@ -736,14 +744,10 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9810,
-
-    "Unit Tests B": 9808,
-
-    "Unit Tests C": 9417,
-
-    "Unit Tests D": 9435,
-
+    "Unit Tests A": 9770,
+    "Unit Tests B": 9714,
+    "Unit Tests C": 9656,
+    "Unit Tests D": 9648,
     "Unit Tests E": 9622
   },
   "parallel_benchmark": {

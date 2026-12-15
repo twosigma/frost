@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check NRU insertion sampling and hit-port touches beside no-op writes."""
+"""Check NRU insertions and hit-port touches before and beside controller writes."""
 
 from typing import Any
 
@@ -298,3 +298,28 @@ async def promoted_full_set_clear_preserves_target_way_load_touch(dut: Any) -> N
     # Set 0 ways 1..3 were still cleared to 0 while way 0 stayed 1 (victim is 1).
     hit, set0_victim, _ = await arr.lookup(arr.addr(0, 10))
     assert (hit, set0_victim) == (0, 1)
+
+
+@cocotb.test()
+async def promotion_after_hit_port_touch(dut: Any) -> None:
+    """Count an intervening same-set hit when promoting the selected victim."""
+    for hit_set in (0, 1):
+        arr = NruPortArray(dut)
+        await arr.reset()
+        await arr.populate_two_sets()
+        for way in (2, 3):
+            assert await arr.lookup(arr.addr(0, way + 1)) == (1, way, 3)
+        new = arr.addr(0, 9)
+        assert await arr.lookup(new, skip=False, no_bank=False) == (0, 0, 3)
+        assert arr.get("o_hp_ready")
+        await arr.drive(i_hp_valid=1, i_hp_addr=arr.addr(hit_set, 2))
+        await arr.tick()
+        await arr.drive(i_hp_valid=0)
+        await arr.tick()
+        assert arr.get("o_hp_hit")
+        await arr.tick()
+        await arr.write_line(new, 0, insert=1, touch=1)
+        # The new line must survive. Only a same-set hit clears ways 2 and 3.
+        assert await arr.lookup(arr.addr(0, 10)) == (0, 1, 3)
+        _, victim, _ = await arr.lookup(arr.addr(0, 10), exclude=0b1010)
+        assert victim == (2 if hit_set == 0 else 0)

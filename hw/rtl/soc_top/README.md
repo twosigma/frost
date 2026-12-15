@@ -2,7 +2,7 @@
 
 `platform_top` composes [cpu_top](../cpu_top/README.md) and `soc_top`. `frost` supplies the UART, FIFOs, board-facing signals and clock/reset synchronization. `soc_top` owns low instruction/data BRAM, the programming port, Debug Module/transport, timers, APLIC, UART register faces, memory-error registers, NIC and DMA test engine.
 
-`soc_axi_slave` receives the CPU's full physical-address AXI master. Cached DDR addresses go to the board DDR port after base subtraction. That private port is five ID bits wide and uses whole-line beats; requests that cannot be represented there are rejected instead of truncating an ID or address. Other requests pass through a local request/response interface. Each local access executes once, with response buffering independent of AXI backpressure. `LOCAL_USER_ENABLE=1` carries the captured AWUSER field with local writes. The default value is zero and the local user output is zero. A request rejected by the decoder or an instruction fetch to device memory produces no peripheral side effect.
+`soc_axi_slave` receives the CPU's full physical-address AXI master. Cached DDR addresses go to the board DDR port after base subtraction. That private port is five ID bits wide and uses whole-line beats; requests that cannot be represented there are rejected instead of truncating an ID or address. Other requests pass through a local request/response interface. Each local access executes once, with response buffering independent of AXI backpressure. `soc_top` sets `LOCAL_USER_ENABLE=1` in both clock configurations to carry AWUSER with local writes. Reads return zero on the local user output. The standalone slave defaults to disabling this field. A request rejected by the decoder or an instruction fetch to device memory produces no peripheral side effect.
 
 The CPU port accepts AW, W and AR independently. AWREADY reflects the
 address slot. WREADY and ARREADY come from separate one-entry
@@ -31,7 +31,52 @@ The SoC instantiates the instruction memory in data-only mode.
 The CPU performs fetch predecode after the AXI response. Normal CPU
 stores do not silently rewrite the separate instruction copy.
 
-`soc_top` captures the debug mirror address while its hold slot is empty.
+The low data BRAM has two write ports. Port B takes stores from the
+CPU's local AXI requests. Port A selects the image loader
+or `debug_slice_writer`. The X3 and VCU118 wrappers assert CPU reset on
+each programming write. Integrations that drive `platform_top` directly
+must hold the CPU in reset while loading an image. The Debug Module writes
+its reserved execution slice through port A. Its program buffer runs memory
+commands on the halted hart, and mirroring a store only writes the
+instruction copy. There is no independent debug system bus master.
+
+On VCU118 (`ENABLE_1G_ETH=1`), the boot controller also uses
+`debug_slice_writer`. A hart store to `0x40023010` selects a byte address.
+A word store to `0x40023014` queues a write there and the address advances
+by four on acceptance. The writer updates the data copy throughout low RAM
+and the instruction copy in the code region. It runs on the divided clock
+while the hart executes. Bit 1 of `0x40023004` stays high until the writer
+drains. The boot ROM also stores each word through the CPU data path to
+keep L0 current. Software reading data written through the boot port
+can wait for bit 1 to clear, then execute `FENCE I,R` before loading
+the programmed data. The platform enables `NORMAL_MEMORY_WRITER` with
+this controller. The fence holds younger loads and clears L0.
+
+The DMA test engine, both NICs, optional external DMA ports and the CPU's
+Svpbmt DDR alias share the bridge to cached DDR. None has a route to
+either BRAM port. The `soc_ext_plugins` test writes a DDR line through
+external DMA, then checks that the engine reports an error for a low RAM
+destination, external DMA reads and writes return DECERR, and CPU reads
+still see the original words.
+
+The CPU drives AWUSER to zero. On the first cycle of AWVALID, `soc_top`
+tags the address with `i_debug_mode` in AWUSER bit 0 before the optional
+clock crossing. The tag stays stable under AW backpressure. The local slave
+retains the tag until the local port accepts the write. If `ndmreset`
+clears Debug Mode after AW acceptance, the tag survives whether W is
+already buffered or arrives after reset.
+
+A tagged BRAM store uses the registered local request path. It waits for an
+idle slice writer before writing data memory on port B and requesting a
+mirror. The writer reads a 64-bit row on port A and copies the addressed
+32-bit word into instruction memory in the code region. A write to either
+half during that read would make the row undefined. The local port stays
+busy until all requested words are visible to fetch, then returns OKAY.
+An external reset that cancels the mirror while AXI remains live returns
+SLVERR. A core-only reset leaves the mirror running.
+
+For a store that touches both words, `soc_top` requests the lower word
+first and captures the upper word's address in a hold slot.
 An occupied slot holds its address until the slice writer accepts it. The held
 address is selected only while the slot is valid. The debug module
 computes dirty-word updates for both debug-request acceptance outcomes. Request
@@ -88,7 +133,7 @@ software RESET leaves the AXI4-Lite transaction intact. Subsystem reset
 clears both register slaves and the master's pending channels; an access
 waiting on a reset slave completes with OKAY and zero read data.
 
-FROST enables `cpu_top.CACHE_NORMAL_MEMORY` for BRAM read caching and narrow write-through stores. The local slave also accepts aligned 32-byte instruction reads, assembled from four BRAM dwords before one AXI response. After the first synchronous RAM read, the serializer captures one dword per clock while requesting the next. Wide Device accesses and wide writes are rejected. Narrow BRAM requests access RAM on acceptance and complete after the RAM edge; Device requests go through the registered side-effect sequence. A completed local response can pass directly to AXI when its response slot is empty. AXI backpressure or a previously selected DDR response instead captures it in that slot; neither case repeats the access. The private local read response is as wide as the outgoing AXI data bus, while local writes are a 64-bit value with eight byte strobes.
+FROST enables `cpu_top.CACHE_NORMAL_MEMORY` for BRAM read caching and narrow write-through stores. The local slave also accepts aligned 32-byte instruction reads, assembled from four BRAM dwords before one AXI response. After the first synchronous RAM read, the serializer captures one dword per clock while requesting the next. Wide Device accesses and wide writes are rejected. Narrow BRAM data reads and ordinary stores access RAM on acceptance and complete after the RAM edge. Device requests and Debug-Mode BRAM stores use the registered side-effect sequence. A completed local response can pass directly to AXI when its response slot is empty. AXI backpressure or a previously selected DDR response instead captures it in that slot; neither case repeats the access. The private local read response is as wide as the outgoing AXI data bus, while local writes are a 64-bit value with eight byte strobes.
 
 A core-only reset leaves the AXI decoder running so it can drain transactions from the old CPU epoch. Fabric reset clears the decoder and its response buffers and also asserts CPU reset, so the CPU cannot retain requests that the fabric has discarded. The behavioral DDR model also takes the fabric reset and keeps its memory contents. All clock crossings for programming, debug transport, NIC, board I/O and
 the optional CPU clock are outside `cpu_top`.
@@ -165,14 +210,8 @@ and can release independently. The
 CPU clock runs while power-on reset is held. The [RTL guide](../README.md#build-and-simulation)
 describes the power-on contract.
 
-Debug CSR operations run beside the CPU. Debug-mode metadata accompanies
-each AXI write through AWUSER bit 0; the adapter holds that bit while AW
-waits. A debug store to low BRAM receives OKAY only after the slice writer has
-mirrored its words into the instruction copy. An external reset that
-cancels a pending mirror returns SLVERR while the memory transport drains.
-The local slave carries the AWUSER value with its request. CPU-generated
-USER values have no other platform meaning.
-
+An unmapped debug write retains its DECERR response across an external
+reset. CPU-generated USER values have no other platform meaning.
 When `ASYNC_CPU_CLOCK=1`, `boards/x3/constr/cpu_clock_boundary.tcl` and
 `asic/constraint.sdc` bound CPU/SoC crossing delays (Gray-pointer skew and
 held payloads) at 0.8 of the faster clock's period. On the X3,

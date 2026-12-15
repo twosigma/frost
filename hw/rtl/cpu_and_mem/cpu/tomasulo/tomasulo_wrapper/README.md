@@ -60,6 +60,7 @@ adapter wiring.
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
 | `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
+| `NORMAL_MEMORY_WRITER` | 0 | A second port can update Normal data during execution. Enable the read fence hold and clear L0 on these fences when Normal caching is enabled. |
 | `CMO_HOME` | 0 | Route cached-DDR Zicbom CMOs to the coherent hierarchy (`store_queue` `CMO_HOME`) |
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
@@ -98,7 +99,13 @@ wrapper excludes it from both MEM_RS slots and from slot-1 intent, leaving
 the first free entry for a paired slot-2 operation. `FENCE.I` still takes a
 row and its retirement flushes any remaining work. `SFENCE.VMA` delivers
 its address and ASID operands through MEM_RS to the ROB.
-The shared and split dispatch tests check store draining, instruction sync,
+
+With strict Normal reads or an independent Normal writer, both dispatch
+lanes record the read fence class by ROB tag. The ROB valid vector removes
+retired and flushed entries. The wrapper selects the lowest live fence tag
+at or above the head, wrapping to the lowest live fence tag when needed.
+The [load queue](../load_queue/README.md#read-fences)
+holds younger loads while an older read fence is live.The shared and split dispatch tests check store draining, instruction sync,
 SFENCE operand capture, and mixed fence/store pairs at MEM_RS capacity.
 
 ## Flush coordination
@@ -390,8 +397,10 @@ requires a known physical address, an empty committed-store drain including
 the write buffer and L1D, and a quiet VMT. The VMT check includes retired
 vector loads even to other addresses. The MEM result slot must also be free
 of an LQ result, a pending MEM adapter result, a registered store fault and
-an earlier SC result. A cached SC that matches the reservation waits for
-atomic protection before selection.
+an earlier SC result. A pending interrupt can block new SC selection and
+LQ atomic issue with `i_atomic_start_hold`. A cached SC that matches the
+reservation waits for atomic protection before selection. An already
+selected SC can always accept its result when the MEM slot is free.
 
 Coherent atomic candidate selection compares each source tag with the ROB head
 before selection. SC has priority over AMO. A qualified candidate carries the
@@ -409,8 +418,9 @@ register. Aligned power-of-two cached regions use an address mask; empty,
 unaligned, non-power-of-two or wrapping regions use the unsigned range
 comparison.
 
-A cached SC compares the exact physical address
-and W/D size recorded by LR. The reservation set is a 32-byte sector. Local
+Every SC requires the exact physical address and W/D size recorded by LR.
+An SC.W to the other word in the same doubleword fails in both BRAM and
+DDR. The reservation set is a 32-byte sector. Local
 writes and DMA invalidations to that sector clear it; read probes preserve
 it. The SC table holds the virtual address for access-fault completion.
 A selected SC owns an immutable request and result context independently
@@ -420,10 +430,11 @@ status. The CPU arms interrupt/debug protection before
 request presentation. Local Modified classification or home CheckSC checks
 the reservation; the conditional write rechecks it. A successful cached SC retires before its tagged SQ write;
 that write blocks younger retirement and drain completion until it finishes.
-The reservation clears at the exact write-complete edge. A failed SC drops
+The reservation stays valid during the registered SC write-done pulse and
+clears on the following rising edge when the load queue samples the pulse. A failed SC drops
 its SQ entry without a write. Ungranted AMO and LR candidates yield probes.
 
-An uncached SC compares the aligned doubleword of the reservation.
+An uncached SC requires the exact physical address and width of its LR.
 With `MEM_RESPONSE_ERRORS=1`, a reservation match authorizes the SQ write.
 The SC waits for the AXI B response before reporting success or an access
 fault. When Normal caching permits an L0 update, the wrapper saves the
@@ -433,7 +444,7 @@ the request and applies it once on L0 port 2 the next cycle, even if the
 completion waits for the adapter. The trap flush discards younger loads
 that saw the update before the clear. An OKAY response leaves the update in
 place. A reservation mismatch reports failure without issuing a write. At
-commit, `sc_discard` makes the SQ drop that entry.
+its commit, `sc_discard` makes the SQ drop that entry.
 
 The pending table is keyed by ROB tag because MEM_RS issues SCs out of order:
 a speculated LR/SC retry loop can issue several SCs before the oldest reaches

@@ -78,7 +78,9 @@ module tomasulo_wrapper #(
     // Committed cached stores leave the SQ into the coalescing post-commit
     // write buffer (store_wbuf), which owns the cached write port to the
     // router; cpu_ooo enables it with the coherent hierarchy.
-    parameter bit STORE_WBUF = 1'b0
+    parameter bit STORE_WBUF = 1'b0,
+    // A second port can update Normal RAM while the hart is running.
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0
 ) (
     // Coherent store ownership and selected atomic context.
     input logic i_coherent_store_pending = 1'b0,
@@ -106,6 +108,8 @@ module tomasulo_wrapper #(
     output logic [riscv_pkg::XLEN-1:0] o_coherent_reservation_addr,
     output logic [2:0] o_coherent_reservation_size,
     input logic i_coherent_atomic_protected = 1'b0,
+    // A pending interrupt won arbitration before this head could start.
+    input logic i_atomic_start_hold = 1'b0,
     output logic o_coherent_arm_valid,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_coherent_arm_tag,
     output logic [1:0] o_coherent_read_kind,
@@ -1728,6 +1732,7 @@ module tomasulo_wrapper #(
   // SQ <-> LQ Internal Wiring (store-to-load forwarding)
   // ===========================================================================
   logic sq_check_valid;
+  logic sq_check_result_ready;
   logic sq_check_capture_valid;  // flush-free capture-enable variant
   logic [riscv_pkg::XLEN-1:0] sq_check_addr;
   // Identical same-edge LQ address copies, one per SQ CAM quarter, for fanout.
@@ -1948,8 +1953,8 @@ module tomasulo_wrapper #(
   // reservations fail. Spike follows this rule; Linux futex COW depends on it.
   //
   // PMA faults (cause 7) share the misalignment strobe. Faulting stores never
-  // commit or drain. Without translation, PMA faults outrank misalignment
-  // (the privileged spec allows either order; the MMU checks alignment first).
+  // commit or drain. In both Bare and Sv39, PMA faults outrank misalignment.
+  // With translation, page permissions are checked before PMA.
   // PMA checks apply even when i_trap_misaligned_accesses is clear. SC uses the
   // atomic map, which excludes the device quadrant.
   //
@@ -2543,7 +2548,7 @@ module tomasulo_wrapper #(
       .i_sct_addr_fill_addr            (dmmu_out_addr),
       .i_speculative_flush_all         (speculative_flush_all),
       .i_speculative_flush_en          (speculative_flush_en),
-      .i_coh_sc_hold                   (1'b0),
+      .i_coh_sc_hold                   (i_atomic_start_hold),
       .i_coh_query_addr                (coh_lq_query_addr),
       .o_sc_head_query_match           (coh_sc_head_query_match),
       .o_sc_head_addr_valid            (coh_sc_head_addr_valid),
@@ -4516,6 +4521,47 @@ module tomasulo_wrapper #(
   // ===========================================================================
   // Load Queue: Allocation from Dispatch
   // ===========================================================================
+  // The ROB drains older accesses before retiring FENCE. On a strict
+  // Normal port or a platform with a second writer, the LQ must also keep
+  // younger loads from sampling memory early. Include input successors
+  // conservatively for FIOM. Svinval also uses is_fence, with a CSR opcode.
+  logic read_fence_valid;
+  logic [riscv_pkg::ReorderBufferTagWidth-1:0] read_fence_tag;
+  if (!CACHE_NORMAL_MEMORY || NORMAL_MEMORY_WRITER) begin : gen_read_fences
+    function automatic logic orders_reads(input riscv_pkg::reorder_buffer_alloc_req_t req);
+      orders_reads = req.is_fence && req.insn_bits[6:0] == riscv_pkg::OPC_MISC_MEM &&
+          (|req.insn_bits[27:24]) && (req.insn_bits[23] || req.insn_bits[21]);
+    endfunction
+
+    // Both dispatch lanes write on the same edge as the ROB. Its valid
+    // bits handle retirement, recovery and reset, including tag reuse.
+    logic [riscv_pkg::ReorderBufferDepth-1:0] orders_reads_q;
+    always_ff @(posedge i_clk) begin
+      if (i_alloc_req.alloc_valid && o_alloc_resp.alloc_ready)
+        orders_reads_q[o_alloc_resp.alloc_tag] <= orders_reads(i_alloc_req);
+      if (i_alloc_req_2.alloc_valid && o_alloc_resp_2.alloc_ready)
+        orders_reads_q[o_alloc_resp_2.alloc_tag] <= orders_reads(i_alloc_req_2);
+    end
+    // Only the oldest fence matters. Prefer live tags from head to
+    // the end of the ROB, then wrap and take the lowest remaining tag.
+    localparam int unsigned Entries = riscv_pkg::ReorderBufferDepth;
+    logic [Entries-1:0] live, before_wrap, candidates, oldest;
+    assign live = orders_reads_q & rob_entry_valid;
+    assign before_wrap = live & ({Entries{1'b1}} << head_tag);
+    assign candidates = |before_wrap ? before_wrap : live;
+    assign oldest = candidates & (~candidates + 1'b1);
+    assign read_fence_valid = |live;
+    always_comb begin
+      read_fence_tag = '0;
+      for (int unsigned t = 0; t < Entries; t++) begin
+        if (oldest[t]) read_fence_tag |= riscv_pkg::ReorderBufferTagWidth'(t);
+      end
+    end
+  end else begin : gen_private_normal
+    assign read_fence_valid = 1'b0;
+    assign read_fence_tag = '0;
+  end
+
   // Build either slot's LQ allocation from its routed MEM_RS packet.
   function automatic riscv_pkg::lq_alloc_req_t make_lq_alloc(
       input logic valid_routed, input riscv_pkg::rs_dispatch_t dispatch);
@@ -4667,6 +4713,7 @@ module tomasulo_wrapper #(
       // SQ disambiguation (internal wiring to store_queue)
       .o_sq_check_valid          (sq_check_valid),
       .o_sq_check_capture_valid  (sq_check_capture_valid),
+      .o_sq_check_result_ready   (sq_check_result_ready),
       .o_sq_check_addr           (sq_check_addr),
       .o_sq_check_addr_b         (sq_check_addr_b),
       .o_sq_check_addr_c         (sq_check_addr_c),
@@ -4725,8 +4772,10 @@ module tomasulo_wrapper #(
                                 store_misalign_fu_complete_reg.valid),
       .i_result_accepted(lq_result_accepted),
 
-      // ROB head tag (for MMIO ordering)
+      // ROB ordering for MMIO and read fences
       .i_rob_head_tag(head_tag),
+      .i_read_fence_valid(read_fence_valid),
+      .i_read_fence_tag(read_fence_tag),
 
       // Reservation register (LR/SC)
       .o_reservation_valid           (lq_reservation_valid),
@@ -4740,7 +4789,9 @@ module tomasulo_wrapper #(
       .i_sq_exclude_live(sq_exclude_live),
       .i_sq_exclude_single(sq_exclude_single),
       .i_sq_exclude_key(sq_exclude_key),
-      .i_sq_committed_empty(sq_committed_empty_lq),
+      // Use the existing drain interlock for both AMO selection and launch.
+      // The trap unit sees the actual drain status and can still take entry.
+      .i_sq_committed_empty(sq_committed_empty_lq && !i_atomic_start_hold),
       .i_trap_misaligned_accesses(i_trap_misaligned_accesses),
 
       // AMO memory write interface
@@ -6076,7 +6127,7 @@ module tomasulo_wrapper #(
           .i_mem_adapter_result_pending(mem_adapter_result_pending),
           .i_fp_rs_fu_ready(fp_rs_fu_ready),
           .i_o_fp_rs_empty(o_fp_rs_empty),
-          .i_sq_check_valid(sq_check_valid),
+          .i_sq_check_result_valid(sq_check_valid && sq_check_result_ready),
           .i_sq_all_older_addrs_known(sq_all_older_addrs_known),
           .i_sq_committed_empty(sq_committed_empty),
           .i_o_sq_mem_write_en(sq_wr_en),
@@ -6122,6 +6173,7 @@ module tomasulo_wrapper #(
           1'b0, i_perf_snapshot_capture, i_perf_counter_select, rob_perf_events,
           int_rs_fu_ready, o_rs_empty, mul_rs_fu_ready, o_mul_rs_empty, mem_fu_to_adapter,
           mem_adapter_result_pending, fp_rs_fu_ready, o_fp_rs_empty, sq_check_valid,
+          sq_check_result_ready,
           sq_all_older_addrs_known, sq_committed_empty, o_sq_mem_write_en, o_lq_mem_read_en,
           o_rob_count, o_lq_count, o_sq_count, o_rs_count, o_mul_rs_count, o_mem_rs_count,
           o_fp_rs_count, lq_l0_hit, lq_l0_fill,

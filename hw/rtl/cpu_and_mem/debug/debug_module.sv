@@ -29,9 +29,10 @@
  *   a1/a2 = ebreak without postexec, or nop/nop to enter the program buffer.
  *        Its implicit ebreak returns the hart to the park loop.
  * Dirty words are written in the background, so DMI need not wait for the
- * writer FIFO. Every go waits until all words are visible. GO and its target
- * pass through a register; acknowledgement or module reset clears GO on that
- * clock edge. The command completes when the hart parks again; exceptions
+ * writer FIFO. The first halt waits for the park loop to be visible. Every
+ * GO waits for a clean slice. GO and its target pass through a register.
+ * Acknowledgement, module reset, core reset or fatal stop clears GO on that
+ * clock edge. The command completes when the hart parks again. Exceptions
  * other than ebreak set cmderr 3.
  * Unless haltreq is set in the same write, resumereq redirects a halted
  * hart to the resume word. dret leaves Debug Mode, then resumeack asserts.
@@ -62,9 +63,10 @@
  * on X3 follows the clock lock and DDR readiness, and the image-load reset),
  * and it resets this module too, dmactive included. Debug Spec 0.13.2
  * section 3.2 resets the module only at power-up and while dmactive is 0; on
- * an FPGA these resets serve as power-up. ndmreset resets only the core and
- * leaves the module's state. i_power_on_rst synchronously clears the DMI
- * pending-request bit, which must survive system reset.
+ * an FPGA these resets serve as power-up. A core-only reset aborts resumes
+ * and commands awaiting GO acceptance (cmderr 4). An accepted command can
+ * still finish on re-park after SYSRESET. i_power_on_rst synchronously
+ * clears the DMI pending-request bit, which must survive system reset.
  */
 module debug_module #(
     parameter int unsigned MEM_BYTE_ADDR_WIDTH = 18
@@ -163,9 +165,7 @@ module debug_module #(
   // State
   // ---------------------------------------------------------------------------
   logic dmactive_q;
-  logic dm_rst;  // everything but dmactive resets while inactive
-  assign dm_rst = i_rst || !dmactive_q;
-
+  logic park_ready_q;
   logic haltreq_q, ndmreset_q, resumeack_q, havereset_q;
   logic [31:0] data0_q, data1_q;
   logic [31:0] progbuf_q[ProgbufWords];
@@ -235,6 +235,12 @@ module debug_module #(
   logic [31:0] wdata;
   assign addr  = i_dmi_req_addr;
   assign wdata = i_dmi_req_data;
+
+  // Clear the other registers on the deactivating write itself. Only
+  // dmactive takes a write while inactive, including on activation.
+  logic dmcontrol_write, dm_clear;
+  assign dmcontrol_write = dmi_write && (addr == AddrDmcontrol);
+  assign dm_clear = !dmactive_q || (dmcontrol_write && !wdata[0]);
 
   logic sel_progbuf;
   logic [2:0] progbuf_idx;
@@ -393,7 +399,7 @@ module debug_module #(
       dmactive_q_prev <= 1'b0;
     end else begin
       dmactive_q_prev <= dmactive_q;
-      if (dmi_write && (addr == AddrDmcontrol)) dmactive_q <= wdata[0];
+      if (dmcontrol_write) dmactive_q <= wdata[0];
     end
   end
 
@@ -405,7 +411,7 @@ module debug_module #(
     localparam logic [31:0] WordAddr = riscv_pkg::DebugProgbufAddr + 4 * i;
     localparam int unsigned Lane = WordAddr[2] ? 4 : 0;
     always_ff @(posedge i_clk) begin
-      if (dm_rst) progbuf_q[i] <= '0;
+      if (i_rst || dm_clear) progbuf_q[i] <= '0;
       else if (dmi_write && sel_progbuf && progbuf_idx == 3'(i) && !cmd_busy)
         progbuf_q[i] <= wdata;
       else if (i_store_valid && i_store_addr == WordAddr[31:3]) begin
@@ -425,7 +431,8 @@ module debug_module #(
 
   logic [SliceWords-1:0] coherent_dirty_next;
   always_ff @(posedge i_clk) begin
-    if (dm_rst) begin
+    if (i_rst || dm_clear) begin
+      park_ready_q <= 1'b0;
       haltreq_q   <= 1'b0;
       ndmreset_q  <= 1'b0;
       resumeack_q <= 1'b0;
@@ -445,6 +452,10 @@ module debug_module #(
       dirty_q <= coherent_dirty_next;
       // The hart was (or is being) reset: sticky until acknowledged.
       if (i_core_in_reset) havereset_q <= 1'b1;
+
+      // dmactive_rise seeds dirty_q one clock after activation. Ignore
+      // slice_clean until then. Later commands never rewrite the park word.
+      if (!dmactive_rise && slice_clean) park_ready_q <= 1'b1;
 
       // ---- DMI writes and accesses while busy ----
       if (dmi_write && addr == AddrDmcontrol) begin
@@ -510,29 +521,31 @@ module debug_module #(
         default: cmd_state_q <= CmdIdle;
       endcase
 
-      // ---- Resume sequencing ----
-      unique case (res_state_q)
-        ResIdle: ;
-        ResSync: if (slice_clean) res_state_q <= ResGo;
-        ResGo:   if (i_go_taken) res_state_q <= ResWait;
-        ResWait: begin
-          if (!i_debug_mode) begin
-            resumeack_q <= 1'b1;
-            res_state_q <= ResIdle;
-          end
-        end
-        default: res_state_q <= ResIdle;
-      endcase
-
-      // ---- Fatal stop: end what is in flight ----
-      // A command or resume cannot finish on a stopped hart. Command state
-      // CmdCheck ends by itself and keeps its own error.
-      if (i_hart_fatal_stop) begin
-        if (cmd_state_q != CmdIdle && cmd_state_q != CmdCheck) begin
+      // An unavailable hart cannot take GO. After acceptance a command
+      // can itself reset the core and finish on re-park. Only a fatal stop
+      // aborts that wait. CmdCheck keeps its own completion status.
+      if (unavail) begin
+        if (cmd_state_q == CmdSync || cmd_state_q == CmdGo ||
+            (i_hart_fatal_stop &&
+             (cmd_state_q == CmdWaitStart || cmd_state_q == CmdWaitDone))) begin
           if (cmderr_q == CmderrNone) cmderr_q <= CmderrHaltResume;
           cmd_state_q <= CmdIdle;
         end
-        if (res_state_q != ResIdle) res_state_q <= ResIdle;
+        // Losing Debug Mode to reset or fatal stop is not a DRET.
+        res_state_q <= ResIdle;
+      end else begin
+        unique case (res_state_q)
+          ResIdle: ;
+          ResSync: if (slice_clean) res_state_q <= ResGo;
+          ResGo:   if (i_go_taken) res_state_q <= ResWait;
+          ResWait: begin
+            if (!i_debug_mode) begin
+              resumeack_q <= 1'b1;
+              res_state_q <= ResIdle;
+            end
+          end
+          default: res_state_q <= ResIdle;
+        endcase
       end
     end
   end
@@ -547,6 +560,7 @@ module debug_module #(
       end
       if (cmd_accept) set_words[IdxA0+:3] = 3'b111;
     end
+    // Leave words 0/1 intact when reactivating under a parked hart.
     debug_dirty_next next_state (
         .i_dirty(dirty_q),
         .i_reseed(dmactive_rise),
@@ -579,7 +593,7 @@ module debug_module #(
       if (cmd_accept) reference_dirty[IdxA0+:3] = 3'b111;
     end
     always @(posedge i_clk) begin
-      if (dirty_check_enabled && !dm_rst) begin
+      if (dirty_check_enabled && !i_rst && dmactive_q) begin
         p_dirty_control_exact : assert (coherent_dirty_next == reference_dirty);
       end
     end
@@ -589,14 +603,13 @@ module debug_module #(
   // ---------------------------------------------------------------------------
   // Hart-facing outputs
   // ---------------------------------------------------------------------------
-  assign o_haltreq = haltreq_q;
+  assign o_haltreq = haltreq_q && park_ready_q;
   always_ff @(posedge i_clk) begin
-    if (dm_rst) begin
+    if (i_rst || dm_clear) begin
       o_go <= 1'b0;
       o_go_addr <= riscv_pkg::DebugAbstractAddr;
     end else begin
-      o_go <= ((cmd_state_q == CmdGo) || (res_state_q == ResGo)) && !i_go_taken &&
-               !i_hart_fatal_stop;
+      o_go <= ((cmd_state_q == CmdGo) || (res_state_q == ResGo)) && !i_go_taken && !unavail;
       o_go_addr <= (res_state_q == ResGo) ? riscv_pkg::DebugResumeAddr :
                                             riscv_pkg::DebugAbstractAddr;
     end
@@ -606,8 +619,8 @@ module debug_module #(
 
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk) begin
-    if (dm_rst) reset_seen_q <= 1'b1;
-    if (reset_seen_q && !dm_rst) begin
+    if (i_rst || !dmactive_q) reset_seen_q <= 1'b1;
+    if (reset_seen_q && !i_rst && dmactive_q) begin
       if ((cmd_state_q == CmdGo) && (res_state_q == ResGo))
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
@@ -624,13 +637,8 @@ module debug_module #(
 
 `ifdef DEBUG_GO_PIPELINE_PROOF
   logic f_go_past_valid = 1'b0;
-  // The hold properties below describe a hart that has not stopped. A fatal
-  // stop withdraws GO and ends the sequences; the stop stays set until the
-  // core reset, so once seen it ends the hold properties for the run.
-  logic f_fatal_seen_q = 1'b0;
   always_ff @(posedge i_clk) begin
     f_go_past_valid <= 1'b1;
-    if (i_hart_fatal_stop) f_fatal_seen_q <= 1'b1;
     if (!f_go_past_valid) assume (i_rst);
     assume (!i_go_taken || o_go);
     if (f_go_past_valid) begin
@@ -640,28 +648,43 @@ module debug_module #(
         assert (o_go_addr == ((res_state_q == ResGo) ? riscv_pkg::DebugResumeAddr :
                                                                riscv_pkg::DebugAbstractAddr));
       end
-      if ($past(dm_rst || i_go_taken)) assert (!o_go);
+      if ($past(i_rst || dm_clear || i_go_taken)) assert (!o_go);
       if ($past(i_go_taken)) assert (cmd_state_q != CmdGo && res_state_q != ResGo);
-      if (!f_fatal_seen_q && $past(o_go && !i_go_taken && !dm_rst)) begin
-        assert (o_go);
+      // Check both outcomes on every edge, including after a stop or reset.
+      if ($past(o_go && !i_go_taken && !i_rst && !dm_clear)) begin
+        assert (o_go == !$past(i_core_in_reset || i_hart_fatal_stop));
         assert (o_go_addr == $past(o_go_addr));
       end
-      if (!f_fatal_seen_q &&
-          $past(((cmd_state_q == CmdGo) || (res_state_q == ResGo)) && !dm_rst && !i_go_taken))
-        assert (o_go);
-      // A fatal stop ends any command or resume in flight, starts none and
-      // withdraws GO in the same cycle.
-      if ($past(i_hart_fatal_stop && !dm_rst)) begin
+      if ($past((cmd_state_q == CmdGo || res_state_q == ResGo) &&
+                !i_rst && !dm_clear && !i_go_taken))
+        assert (o_go == !$past(i_core_in_reset || i_hart_fatal_stop));
+      if ($past(i_hart_fatal_stop)) begin
         assert (cmd_state_q == CmdIdle && res_state_q == ResIdle);
       end
       if (i_hart_fatal_stop) assert (unavail && !halted);
-      if ($past(i_hart_fatal_stop && !dm_rst)) assert (!o_go);
-      cover ($past(i_hart_fatal_stop && !dm_rst && cmd_busy));
-      cover ($past(i_hart_fatal_stop && !dm_rst && res_busy));
+      if ($past(i_hart_fatal_stop || i_core_in_reset)) assert (!o_go && !res_busy);
+      if ($past(i_core_in_reset && (cmd_state_q == CmdSync || cmd_state_q == CmdGo)))
+        assert (!cmd_busy);
+      if (res_busy) assert (!resumeack_q);
+      if ($past(unavail && res_busy)) assert (!resumeack_q);
+      if ($past(dmcontrol_write && !wdata[0])) assert (!dmactive_q);
+      if (!dmactive_q) assert (!o_haltreq && !o_ndmreset && !o_go && !cmd_busy && !res_busy);
+      if (dmactive_rise) assert (!park_ready_q && !o_haltreq);
+      if ($past(!park_ready_q && (dmactive_rise || !slice_clean)))
+        assert (!park_ready_q && !o_haltreq);
+      if (haltreq_q && $past(park_ready_q || (slice_clean && !dmactive_rise)))
+        assert (o_haltreq);
+      cover ($past(i_hart_fatal_stop && !i_rst && !dm_clear && cmd_busy));
+      cover ($past(i_hart_fatal_stop && !i_rst && !dm_clear && res_busy));
       cover (o_go && i_go_taken && o_go_addr == riscv_pkg::DebugAbstractAddr);
       cover (o_go && i_go_taken && o_go_addr == riscv_pkg::DebugResumeAddr);
       cover (o_go && $past(o_go) && !i_go_taken);
-      cover ($past(o_go && dm_rst) && !o_go);
+      cover ($past(f_go_past_valid && o_go && i_rst) && !o_go);
+      cover ($past(o_go && !i_rst && dm_clear) && !dmactive_q);
+      cover ($past(o_go && i_core_in_reset && !i_rst && !dm_clear) && !o_go);
+      cover ($past(res_state_q == ResWait && i_core_in_reset && !i_debug_mode &&
+                   !i_rst && !dm_clear) && !resumeack_q);
+      cover ($past(haltreq_q && !o_haltreq && !park_ready_q) && o_haltreq);
     end
   end
 `endif

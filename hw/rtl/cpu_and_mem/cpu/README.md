@@ -56,7 +56,29 @@ walker (`mmu/ptw`), and these glue submodules from [`cpu_ooo/`](cpu_ooo/):
 | `perf_counter_aggregator` | `perf/` | Top-level and cache profiling counters and the counter read mux, present only with `PERF_COUNTERS=1` ([counter reference](cpu_ooo/perf/README.md)) |
 
 The tagged cached reads and stores connect directly to `coherent_hart_cache`
-in `frost_hart.sv`.
+in `frost_hart.sv`. In `data_mem_request_router`, committed store-queue writes
+(`i_sq_mem_write_en`) take priority over a parked load (`test_disjoint_writes_over_parked_read`
+drives 2,048 back-to-back standalone writes before releasing). In `cpu_ooo`, for
+live loads still in the ROB and for head-serialized Device reads (which launch
+only at the ROB head and wait for `i_sq_committed_empty` and
+`device_accept_armed_q`), the store queue holds only finite already-committed
+stores, so once they drain—and while a blocked load occupies the 32-entry ROB
+head—no new committed stores can enter ahead of it. However, that ROB-head
+argument does not bound a parked cached load whose cached slot is marked
+`cs_drop` by an early partial branch recovery (`i_flush_en`): the router's
+held-request bit (`lq_mem_request_valid`) clears only on acceptance or a full
+flush (`i_flush_all`), whereas early partial recovery drops the speculative
+load from the ROB (while suppressing duplicate commit-time recovery for that
+branch) so the load can no longer reach the ROB head or prevent committed SQ
+writes from replenishing ahead of a held router entry. (In `cpu_ooo`,
+`cached_write_busy` and `i_mem_bus_busy` avoid parking ordinary cached reads at
+the router, leaving Device reads as the live parked class, while the router-level
+`cs_drop` partial-flush state remains outside the ROB-head bound.)
+`cached_tier_adapter` (`cpu_ooo/memory_if/`)
+has no live hardware instantiation because `frost_hart` connects directly to
+`coherent_hart_cache`, so its low-index group priority over sparse openings
+(`test_sparse_openings_recycle_low_group`) applies to component-bench traffic
+only.
 
 `cpu_ooo.sv` itself keeps the logic that ties these blocks together:
 
@@ -103,6 +125,11 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   Sequential fetch normally realigns at the last word of a 32-byte fetch
   line, supplying only `W` and stepping four bytes. Selected control-flow
   entries retain a complete first line to preserve useful instruction pairs.
+  When two executable words map to different memory tiers, each provider
+  supplies its own word. Even at a protected entry, F0 skips prediction
+  and consumes only `W` from this window. It steps four bytes so the other
+  provider then serves `W+1` as its leading word. The usual halfword carry
+  joins a split instruction.
   The source PC's bare PMA class supplies a grouping hint, including under
   translation: in the uncached class, predicted returns keep a complete first
   line and other predicted branches, jumps, and calls keep a complete first line
@@ -167,9 +194,10 @@ uses the occupancy after draining, while metadata backpressure includes the
 arrival before retirement. Empty and partial bypass still add no fetch cycle.
 
 PD resets or clears packet validity (`inject_nop`) at the register. Its payload
-loads on an unstalled edge and otherwise holds. ID substitutes the invalid
-instruction and qualifies exception fields with validity before decode; later
-consumers qualify decoded payload with `is_real`.
+loads on an unstalled edge and otherwise holds. In both slots ID substitutes
+a NOP for bubbles and fetch faults. A fetch fault keeps `is_real`, its PC
+and its fault qualifiers, so dispatch selects the fault operation without
+letting the fetched bytes set the ROB's AMO interrupt shield.
 
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2
@@ -190,10 +218,19 @@ hit), hold when neither an F0 launch nor a collapsed-lead accept fires,
 spanning-branch BTB target completion, F0 or collapsed-lead fast-BTB taken
 prediction, then the sequential next window: the current word address plus
 eight bytes, or plus four bytes for a short line-end window when the entry
-policy allows realignment. F1's sequential resteer advances by the width it actually consumed,
+policy allows realignment or the words use different ports. F1's sequential
+resteer advances by the width it actually consumed,
 including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
+
+The IMMU supplies the registered first-word fault and port-change bits to
+F0 in parallel with the translation tag comparison. Bare mode uses the
+live PMA check. F0 computes the sequential PC, both even predictor indices
+and the required window width before the tag match. A matching translation
+enables launch and request capture. A provider cannot publish an unresolved
+pair. A stalled entry uses the tag-qualified port change to release protection,
+and a collapsed response uses the width captured on the stall.
 
 The PC's span and prediction qualifiers omit the served-word comparison from
 span cancellation. When that comparison fails on a valid F1 response, the
@@ -555,25 +592,53 @@ overwrite a live demand fault. Device regions
 cannot be fetched. FROST enables the optional Normal cache; its entries survive
 branches and invalidate on FENCE.I, reset, and debug GO requests. The
 [debug GO contract](../../cpu_top/README.md#optional-normal-read-caching-and-write-through-stores)
-orders invalidation before CPU acceptance. Next-line prefetches must remain
-executable under the configured PMA. The standalone
-CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presenter`
-serves only the positional TestRIG fixture and component tests.
+orders invalidation before CPU acceptance. Next-line prefetches require
+an executable successor in the same tier and within the physical address width.
+A carry out of the last line suppresses prefetch even if address zero is
+executable. A demand across a page still uses the translated second PA.
+The standalone
+CPU defaults to strict uncached access. The `low_bram_fetch_presenter` serves
+the RVFI fixtures and component tests.
+
+At a translated page boundary, the two words may use different providers.
+Each fills its own physical line. A jump within the first page can reuse
+a resolved crossing translation even when the new window no longer crosses.
+The IMMU combines the saved page pair and fault bits with the live page
+offset to indicate a split before the virtual page comparison finishes.
+The hart holds fetch on a change of word-0 owner or split state. On the
+following cycle a registered change involving a split suppresses any held
+reply and reloads both providers at the same PC. Only the full translation
+can authorize reads. A different Sv39 page drops translation validity,
+so even consecutive splits with the same owners pass through a single-owner
+selection. Bare fetch can split only at adjacent executable regions.
+For a split, the hart waits for both responses and
+selects the bytes, predecode sideband and access fault of each word from its
+owner. Word 0 supplies the virtual window tags. A translation fault needs
+no read for the faulted word, so the word-0 provider carries the fault.
+The real-memory RVFI fixture joins the low BRAM and cached responses the
+same way. The directed `hart_mixed_page_word1` and
+`presenter_mixed_page_word1` tests check both directions, including loops
+from a spanning branch at `…ffa` or a compressed branch at `…ffc` back to `…ff4`.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
-boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line
+boundary (`FETCH_LINE_BYTES`). A provider may fill or prefetch only its
+own tier. A BRAM-to-DDR crossing therefore uses the coherent instruction
+path for DDR after FENCE.I, even when the new bytes reside in a dirty L1D
+line. Within a tier, IF requests word 1 at protected entry-line
 crossings and for non-spanning F0 predictions that need it.
 Cached return recovery suppresses optional predicted-word waits. The provider
 captures this requirement with the owed virtual PC, physical word pair and
 faults; a live predictor change cannot change a held request. Such a request
-waits for both words or an owned fault. Other boundary requests may publish word
-0 alone.
+waits for both words or an owned fault. Other same-tier boundary requests
+may publish word 0 alone.
 The registered `o_instr_word1_ready` certificate accompanies the response
 identity and denotes resident word-1 bytes or its fault. F1 can expand a
 short predicted window only with that certificate. A word-1 fault remains
 attached to word 1 and suppresses any prediction that uses it; an unconsumed
-following-line fault belongs to a later window. Away from a boundary, both
-words of a 32-byte provider window share a line.
+following-line fault belongs to a later window. A reload with translation
+pending retains the fault until the resolved candidate lines can be compared
+with its physical tag. A retarget or invalidation still clears the old record.
+Away from a boundary, both words of a 32-byte provider window share a line.
 
 IF tolerates any provider latency. When no valid window arrives, F0 holds `o_pc`
 and F1 retains its launched request (`f1_req_q` and `f1_pred_hold_q`) while the
@@ -747,7 +812,14 @@ bits in one cycle. `walk_request_select` picks the requester from
 registered state: the data side while its S1 holds an op without a walk, the
 instruction side otherwise. An instruction request that the data side turned
 away, in a cycle where the port was ready and the data op did not ask, goes
-first in the next cycle.
+first in the next cycle. `test_data_walk_train` checks 2,048 consecutive
+accepted D walks followed by one idle-select handoff across stalls; in `cpu_ooo`,
+the single-outstanding page-table walker lowers `i_ready` after each miss,
+`dmmu` asserts `o_walk_hold` only once per `S1` miss until accepted (`s1_walk_asked_q`),
+and finite ROB/LSQ capacity bounds concurrent data ops while an `S1` hit, fault,
+or kill drops `i_d_valid` and—when the data side is selected and the shared port
+is ready on that cycle—grants instruction priority for a waiting `I` request on
+the next ready cycle.
 The misaligned-access engine (`MISALIGNED_HW=1`) and vector head translator
 (`VECTOR=1`) run at the ROB head and each have their own input to the shared
 L2 TLB and walker. When `walk_hold` is clear, `cpu_ooo` gives priority to a
@@ -837,9 +909,12 @@ PPN substitution (riscv_pkg "Svpbmt":
 bit 30 for 1 GiB of DDR, bit c for a 2^c-byte window of c >= 32, which
 leaves its top 2 GiB without an alias and makes an NC or IO leaf there an
 access fault). DDR windows below 1 GiB and the 2 GiB window (including the
-VCU118 map) disable the alias, so NC and IO leaves based in DDR raise an
-access fault. Page-permission faults take precedence over
-this PMA refusal. Device mappings are unaffected. The alias
+VCU118 map) and custom maps disable the alias. The walker refuses an NC or
+IO leaf if any part overlaps DDR without an alias. This includes a 2 MiB or
+1 GiB superpage beginning below a relocated DDR window, since a single TLB
+entry would authorize every page in the leaf. Svnapot still installs only
+the requested 4 KiB page. Page-permission faults take precedence over
+this PMA refusal. Device mappings outside that range are unaffected. The alias
 window is not in the PMA map (an untranslated
 access or a PMA leaf there faults as before); an NC or IO leaf over it is a
 device page in the DTLB's per-entry checks and the walk-response checks, so
@@ -880,7 +955,8 @@ DDR alias. The VCU118's 2 GiB map has no alias, so aligned NC/IO DDR accesses
 also raise access faults. Misaligned NC/IO accesses to low BRAM or mapped
 device registers raise an address-misaligned exception (cause 4 or 6). Vector
 loads and stores follow the same NC/IO rules per element.
-Without the engine, misaligned NC/IO loads and stores trap before translation.
+Without the engine, otherwise permitted scalar NC/IO loads and stores trap
+for misalignment after translation.
 
 The walker keeps a walk cache of upper-level pointers: 16 level-1 pointers
 (the level-0 table of a 2 MiB region) and 4 root pointers (the level-1 table
@@ -908,8 +984,14 @@ cacheable DDR as one or two 32-byte sector transactions. `cpu_ooo`
 instantiates it when the `MISALIGNED_HW` parameter is set. The parameter
 defaults to 0 at the core and requires the cached tier. The X3, VCU118 and
 simulation builds enable it by default.
-Without the engine, every misaligned access raises the address-misaligned
-exception.
+FROST uses the lower alignment priority allowed by the privileged ISA
+(synchronous exception priority table). For scalar loads, stores, LR, SC and
+AMOs, translation and page permissions take precedence over physical access
+checks, which take precedence over alignment. For example, a denied Sv39
+leaf raises cause 13 or 15. A permitted leaf naming an unmapped address
+raises cause 5 or 7, as it would in Bare mode. Both cases report the
+original effective address. Without the engine, an otherwise permitted
+misaligned access raises cause 4 or 6.
 
 With the engine, a plain load or store whose address-misaligned exception
 reaches the ROB head is an assist. LR, SC and AMOs keep the exception, and
@@ -1026,7 +1108,10 @@ source survives to its take edge. That pattern can hold an armed S
 interrupt until one M level persists or a sample has no M request.
 
 The cycle after a CSR write refreshes that sample before any M or S
-interrupt can enter. At CSR commit the core registers a dispatch hold
+interrupt can enter. A write to `mireg` or `sireg` or a claim through
+`mtopei` or `stopei` extends the refresh by one cycle. The IMSIC registers
+its new line in that cycle, letting a newly enabled external interrupt
+outrank a timer already armed at the same privilege. At CSR commit the core registers a dispatch hold
 for the refresh if any source is pending. A level can first rise during
 the refresh, even after an unrelated CSR. To cover that case the core
 also reserves the cycle when a local enable is set or the CSR writes

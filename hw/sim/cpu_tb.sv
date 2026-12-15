@@ -471,6 +471,7 @@ module cpu_tb #(
   // Coherent cache ports, MSI ingress and variable-latency completions are idle.
   cpu_ooo device_under_test (
       .o_pc(cpu_o_pc),
+      .o_fetch_split_hint(),
       .i_coherent_store_pending(1'b0),
       .i_coherent_store_ready(1'b1),
       .i_coherent_twin_push(1'b0),

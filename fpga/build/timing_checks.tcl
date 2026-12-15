@@ -100,7 +100,7 @@ proc require_final_clocks {board} {
         set tck [get_clocks -quiet -of_objects $reg]
         foreach pin $pins {
             if {[llength $tck] != 1 || [get_clocks -quiet -of_objects $pin] ne $tck ||
-                [get_property PERIOD $tck] != 100.0} {
+                [get_property PERIOD $tck] != 50.0} {
                 error "Invalid debug clock on $pin"
             }
         }

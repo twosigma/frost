@@ -3621,6 +3621,34 @@ async def test_head_amo_ignores_physically_earlier_younger_amo(dut: Any) -> None
     )
 
 
+@cocotb.test()
+async def test_load_waits_only_for_older_read_fences(dut: Any) -> None:
+    """Hold the first available address across ROB wrap and two older fences."""
+    dut_if, model = await setup(dut)
+    dut_if.drive_sq_all_older_known(True)
+    dut_if.drive_sq_committed_empty(True)
+    dut_if.drive_rob_head_tag(30)
+    # Fences 31 and 1 precede load 4. Fence 5 follows it.
+    dut.i_read_fence_valid.value = 1
+    dut.i_read_fence_tag.value = 31
+    await alloc_and_addr(dut_if, model, 4, 0x20100)
+    for head, oldest in ((30, 31), (1, 1)):
+        dut_if.drive_rob_head_tag(head)
+        dut.i_read_fence_tag.value = oldest
+        for _ in range(6):
+            await Timer(1, unit="ns")
+            assert not dut_if.read_mem_request()["en"]
+            assert not dut_if.mem_outstanding
+            assert not dut_if.read_fu_complete().valid
+            await dut_if.step()
+
+    # Load 4 can now issue away from the head despite the younger fence.
+    dut_if.drive_rob_head_tag(2)
+    dut.i_read_fence_tag.value = 5
+    req = await wait_for_mem_request(dut_if, max_cycles=8)
+    assert req["en"] and req["addr"] == 0x20100
+
+
 # ============================================================================
 # AMO write fence orders younger loads behind the head AMO
 # ============================================================================

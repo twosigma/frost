@@ -686,6 +686,9 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   The DA is 01-80-C2-00-00-01 and the SA is that entire station address, even
   across a live update. At or below PAUSE_LOW_WATER, or on disable after a
   request, one release follows with its own station snapshot and pause_time 0.
+  After each generated control frame, a waiting data frame gets the next
+  admission turn ahead of another request or release. Received PAUSE takes
+  precedence and cancels that turn. The MAC still controls prefetch.
 - *Thresholds.* A register value of zero selects RX_FIFO_LIMIT minus its
   quarter rounded down for high-water and that quarter for low-water.
   High-water is capped at RX_FIFO_LIMIT minus four words. A low-water

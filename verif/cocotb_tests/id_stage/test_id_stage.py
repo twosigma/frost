@@ -937,7 +937,9 @@ async def test_memory_queue_needs_follow_the_operand_class(dut: Any) -> None:
         ("amoadd.d", amoadd_d, {}, (True, False)),
         ("illegal ld", load, {"illegal_instruction": True}, (False, False)),
         ("faulting sd", store, {"fetch_fault": True}, (False, False)),
+        ("faulting lr.w", lr_w, {"fetch_fault": True}, (False, False)),
         ("faulting sc.w", sc_w, {"fetch_fault": True}, (False, False)),
+        ("faulting amoadd.d", amoadd_d, {"fetch_fault": True}, (False, False)),
         ("bubble ld", load, {"inject_nop": True}, (False, False)),
     )
     for name, instruction, extra, (needs_lq, needs_sq) in cases:
@@ -952,6 +954,14 @@ async def test_memory_queue_needs_follow_the_operand_class(dut: Any) -> None:
             packet = _read_id_packet(dut, slot2=slot2)
             assert packet["needs_lq"] is needs_lq, f"{name} slot2={slot2}: needs_lq"
             assert packet["needs_sq"] is needs_sq, f"{name} slot2={slot2}: needs_sq"
+            if extra.get("fetch_fault"):
+                assert packet["is_real"] and packet["is_fetch_fault"]
+                assert packet["instruction"] == NOP_INSTR
+                assert packet["instruction_operation"] == ADDI
+                assert not packet["is_amo_instruction"]
+                assert not packet["is_lr"] and not packet["is_sc"]
+            elif instruction & 0x7F == OPC_AMO:
+                assert packet["is_amo_instruction"]
 
 
 @cocotb.test()

@@ -12,14 +12,93 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check uncached fetch takes ownership after replay changes the memory tier."""
+"""Check uncached request ownership across replay, retarget and invalidation."""
 
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, RisingEdge
-from cocotb_tests.predecode.test_fetch_provider import _clear_inputs
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from cocotb_tests.predecode.test_fetch_provider import (
+    _clear_inputs,
+    _drive_pc,
+    _line_slave,
+    _setup,
+    _wait_valid,
+    _word_at,
+)
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    case=[
+        "same",
+        "straddle",
+        "other_word",
+        "alias",
+        "remap",
+        "fence",
+        "discard",
+        "okay",
+    ]
+)
+async def response_on_retarget(dut: Any, case: str) -> None:
+    """Keep only an owed error and refetch any bytes discarded by the redirect."""
+    await _setup(dut)
+    pc = 0x2004 if case == "straddle" else 0x2008
+    line = 0x2008  # Odd slot, including word 1 of the straddling pair.
+    _drive_pc(dut, pc)
+    dut.i_line_after_ok.value = 0
+    dut.i_need_word1.value = 1
+    dut.i_retarget.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_retarget.value = 0
+    requests: list[int] = []
+    errors = set() if case == "okay" else {line}
+    cocotb.start_soon(_line_slave(dut, 6, requests, errors=errors))
+
+    discarded = False
+    for _ in range(32):
+        await FallingEdge(dut.i_clk)
+        await Timer(1, unit="ns")
+        assert not dut.o_instr_valid.value
+        if dut.i_line_resp_valid.value and int(dut.i_line_resp_id.value) == 1:
+            break
+        # Invalidate an earlier request before its response drains.
+        discard = case == "discard" and not discarded and requests == [line]
+        dut.i_invalidate.value = int(discard)
+        discarded |= discard
+    else:
+        raise AssertionError("missing odd-slot response")
+    assert requests.count(line) == 1
+    assert bool(dut.i_line_resp_error.value) == (case != "okay")
+    errors.clear()
+
+    va = {"other_word": pc + 4, "alias": pc + 0x1000}.get(case, pc)
+    pa = {"alias": pc, "remap": pc + 0x1000}.get(case, va)
+    _drive_pc(dut, pa)
+    dut.i_pc.value = va
+    dut.i_invalidate.value = int(case == "fence")
+    dut.i_retarget.value = 1
+    dut.i_pipeline_stall.value = 1
+    await FallingEdge(dut.i_clk)
+    assert int(dut.slot_valid_q.value) == (2 if case in ("same", "straddle") else 0)
+    dut.i_invalidate.value = 0
+    dut.i_retarget.value = 0
+    for _ in range(4):
+        assert not dut.o_instr_valid.value
+        await FallingEdge(dut.i_clk)
+    dut.i_pipeline_stall.value = 0
+    await _wait_valid(dut)
+    assert int(dut.o_served_word.value) == va >> 2
+    assert bool(dut.o_served_fault0.value) == (case == "same")
+    assert bool(dut.o_served_fault1.value) == (case in ("same", "straddle"))
+    assert not dut.o_served_fault0_page.value and not dut.o_served_fault1_page.value
+    if case != "same":
+        assert int(dut.o_instr.value) & 0xFFFFFFFF == _word_at(pa)
+    if case == "straddle":
+        assert requests.count(0x2000) == 2
+    assert requests.count(line) == (1 if case in ("same", "straddle", "remap") else 2)
 
 
 async def handoff_after_replay(dut: Any, target: int, fault: bool) -> None:

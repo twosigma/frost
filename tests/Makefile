@@ -412,6 +412,13 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/debug/coherent_debug_request_count.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/debug/debug_module.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),debug_slice_writer)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/ram/sdp_block_ram_dc.sv \
+        $(ROOT)/hw/rtl/lib/fifo/dc_fifo.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/debug/coherent_debug_request_count.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/debug/debug_slice_writer.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),debug_fetch_barrier_tb)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \

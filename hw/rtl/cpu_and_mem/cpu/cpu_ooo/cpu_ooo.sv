@@ -81,6 +81,8 @@ module cpu_ooo #(
     parameter bit MISALIGNED_HW = 1'b0,
     // Zicbom: execute cbo.inval as cbo.flush at every privilege (csr_file).
     parameter bit CBO_INVAL_AS_FLUSH = 1'(`FROST_CBO_INVAL_AS_FLUSH),
+    // A second port can update Normal RAM while the hart is running.
+    parameter bit NORMAL_MEMORY_WRITER = 1'b0,
     // The walker's line port carries the L1s' 32-byte lines.
     localparam int unsigned WalkLineBytes = 32
 ) (
@@ -137,6 +139,7 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_pc,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,  // PA of the window's word 0
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,  // PA of the next word
+    output logic o_fetch_split_hint,  // early provider split, meaningful with PA valid
     output logic o_fetch_pa_valid,  // always with translation off; Sv39: o_pc's result is visible
     output logic o_fetch_fault0,  // word 0 unfetchable (deliver a fault-tagged window)
     output logic o_fetch_fault0_page,  // ...page fault (else access fault)
@@ -1054,6 +1057,7 @@ module cpu_ooo #(
       .o_fetch_pa0,
       .o_fetch_pa1,
       .o_fetch_pa_valid,
+      .o_fetch_split_hint,
       .o_fetch_fault0,
       .o_fetch_fault0_page,
       .o_fetch_fault1,
@@ -2633,8 +2637,11 @@ module cpu_ooo #(
   logic rob_head_bypass_fp_we_early;
   logic rob_head_next_bypass_int_we_early;
   logic rob_head_next_bypass_fp_we_early;
-  // Only the current atomic can keep its interrupt shield while a take is armed.
-  logic amo_at_head_shield_q, atomic_start_hold;
+  // Registered decision for an atomic at the ROB head. Only an admitted
+  // operation can raise the interrupt shield.
+  logic amo_at_head_shield_q;
+  logic atomic_start_hold_q;
+  logic atomic_live_shield_q, atomic_start_hold;
   // Hold interrupts from a pending device request through its commit. The
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
@@ -2910,6 +2917,7 @@ module cpu_ooo #(
       i_coherent_twin_push;
   tomasulo_wrapper #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_MEMORY_WRITER(NORMAL_MEMORY_WRITER),
       .CMO_HOME(CMO_HOME),
       .MEM_RESPONSE_ERRORS(VARIABLE_UNCACHED),
       .SPLIT_RS_DISPATCH(1'b1),
@@ -2961,6 +2969,7 @@ module cpu_ooo #(
       .o_coherent_reservation_addr(o_coherent_reservation_addr),
       .o_coherent_reservation_size(o_coherent_reservation_size),
       .i_coherent_atomic_protected(coherent_head_protected),
+      .i_atomic_start_hold(atomic_start_hold_q),
       .o_coherent_arm_valid(coherent_arm_valid),
       .o_coherent_arm_tag(coherent_arm_tag),
       .o_coherent_read_kind(coherent_lq_kind),
@@ -4073,15 +4082,7 @@ module cpu_ooo #(
   logic csr_wb_arm;
   assign csr_wb_arm = csr_commit_fire && rob_commit.dest_valid;
 
-  // CSR storage consumes the registered commit bus. On that same edge the
-  // trap unit still samples the old interrupt priorities. Keep its M/S take
-  // quiet for the following cycle, so a write enabling a higher source cannot
-  // enter under the old cause or vector.
-  always_ff @(posedge i_clk) begin
-    if (rst_self) csr_irq_update_q <= 1'b0;
-    else csr_irq_update_q <= csr_commit_fire;
-  end
-
+  logic imsic_irq_update_q;
   // Register the dispatch hold on the CSR write edge. A younger atomic
   // could otherwise acquire its shield during the refresh, before the
   // interrupt commit hold arrives. Keep live interrupt lines off dispatch.
@@ -4098,6 +4099,9 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (rst_self || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
     else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
+    // IMSIC file writes and claims need one more priority sample.
+    else if (imsic_irq_update_q)
+      csr_irq_dispatch_hold_q <= csr_irq_dispatch_hold_q || interrupt_pending;
     // Only the trap unit can extend the hold through arming and store drain.
     else
       csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;
@@ -5137,6 +5141,20 @@ module cpu_ooo #(
   end
   assign file_interrupts = {imsic_eip[0], i_interrupts.mtip, i_interrupts.msip};
   assign file_seip = imsic_eip[1];
+
+  // The trap unit samples the old priority on the CSR storage edge. Hold
+  // M/S takes through the next sample. For writes and claims in either
+  // IMSIC file, hold through one more sample: the file registers its line
+  // from the updated state one clock later. Keep the take guard registered.
+  always_ff @(posedge i_clk) begin
+    if (rst_self) begin
+      imsic_irq_update_q <= 1'b0;
+      csr_irq_update_q   <= 1'b0;
+    end else begin
+      imsic_irq_update_q <= |{imsic_we, imsic_claim};
+      csr_irq_update_q   <= csr_commit_fire || imsic_irq_update_q;
+    end
+  end
 
 `ifndef SYNTHESIS
   // The files report *topei from their registers a cycle late, so a claim or
@@ -6652,20 +6670,30 @@ module cpu_ooo #(
   // committed scalar stores and retired vector memory ops to drain.
   assign sq_committed_empty_for_trap = sq_committed_empty_trap && vec_vmem_quiet;
 
-  // The shield rises a cycle after LR, SC or AMO reaches the head, before
-  // any irreversible write. Drop it on raw retirement, even for consecutive
-  // atomics. Letting it cover the successor can admit a store that closes
-  // the only drained interrupt boundary before the next atomic.
-  //
-  // An armed take gets that boundary. Block new atomic reads and coherent
-  // ownership until it fires or disarms. A shielded head still has both
-  // permissions, including an SC's permission to start a precise store.
-  assign atomic_start_hold = int_take_armed && !amo_at_head_shield_q;
+  // Sample the drain request before the commit hold exempts a protected
+  // head. An interrupt can retire WFI or arrive as a coherent atomic
+  // retires, leaving its successor at the head one cycle before the take
+  // arms. The retiring atomic's exemption must not pass to its successor.
+  logic atomic_drain_wait_q;
+  logic defer_atomic_start;
+  assign defer_atomic_start = (atomic_drain_wait_q || int_take_armed) &&
+      (!amo_at_head_shield_q || rob_commit_valid);
+
+
+  // A retiring atomic cannot shield its successor. Keep the registered
+  // admission decision for the issue interlocks and release the live trap
+  // shield at raw retirement, before the registered commit arrives.
+  assign atomic_start_hold = int_take_armed && !atomic_live_shield_q;
   always_ff @(posedge i_clk) begin
-    if (rst_self || flush_all) amo_at_head_shield_q <= 1'b0;
+    if (rst_self) atomic_drain_wait_q <= 1'b0;
+    else atomic_drain_wait_q <= trap_drain_wait;
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (rst_self || flush_all) atomic_live_shield_q <= 1'b0;
     else
-      amo_at_head_shield_q <= head_valid && rob_head_is_amo && !rob_commit_valid_raw &&
-          !atomic_start_hold;
+      atomic_live_shield_q <= head_valid && rob_head_is_amo && !rob_commit_valid_raw &&
+          !defer_atomic_start;
   end
 
   // The take flushes one cycle later. Hold the successor from the
@@ -6678,10 +6706,25 @@ module cpu_ooo #(
           (atomic_retire_hold_q || (rob_commit_valid_raw && rob_head_is_amo));
   end
 
-  // The trap unit's AMO-class shield: an AMO, LR or SC at the head, a coherent
-  // atomic, the misaligned-access engine, or head-executed vector memory.
+  // Once admitted, keep the shield through retirement. rob_commit_valid
+  // marks the previous head's commit, including back-to-back atomics.
+  // The LQ and SC table both register their ROB head match before issue.
+  // Hold their starts on the same edge that withholds the shield. A
+  // withdrawn interrupt releases the hold without requiring a flush.
+  always_ff @(posedge i_clk) begin
+    if (rst_self) begin
+      amo_at_head_shield_q <= 1'b0;
+      atomic_start_hold_q <= 1'b0;
+    end else begin
+      amo_at_head_shield_q <= rob_head_is_amo && head_valid && !defer_atomic_start;
+      atomic_start_hold_q <= rob_head_is_amo && head_valid && defer_atomic_start;
+    end
+  end
+
+  // Coherent ownership protects an admitted atomic independently, including
+  // the interval after retirement until the home releases the operation.
   logic trap_amo_shield;
-  assign trap_amo_shield = (amo_at_head_shield_q && !(step_done_q)) || coherent_atomic_active ||
+  assign trap_amo_shield = (atomic_live_shield_q && !(step_done_q)) || coherent_atomic_active ||
       ma_shield || vec_head_shield;
   // The shield counts as down in the cycle a commit clears it. The commit is
   // the shielded access's own, so nothing launched still needs the shield,

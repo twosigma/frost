@@ -691,6 +691,46 @@ async def ext_dma_coherent_bursts(dut: Any) -> None:
 
 
 @cocotb.test()
+async def dma_cannot_access_low_bram(dut: Any) -> None:
+    """Check both sides of the SoC decode at the fence tests' flag and data."""
+    bus = SocCpuBus(dut)
+    await bus.init_and_reset()
+    dma = PackedExtDmaDriver(dut)
+    pointer = 0x8100_0000
+    mem = CoherentLineMemory(dut, base=pointer)
+    mem_task = cocotb.start_soon(mem.run())
+    try:
+        # The same port can write the DDR line holding the pointer.
+        await dma.write_burst(
+            port=0, wid=1, addr=pointer, beats=[(1).to_bytes(32, "little")], strobes=[1]
+        )
+        assert mem.read_u32(pointer) == 1
+        mem.requests.clear()
+        for addr in (0x2_0000, 0x2_0100):
+            await bus.write(addr, 0x5A, size=3)
+            assert await bus.read(addr, size=3) == 0x5A
+            await _start_internal_dma_copy(bus, pointer, addr, 32)
+            # An invalid destination sets ERROR at START without going busy.
+            assert (await bus.read(DMA_BASE + DMA_CTRL)) & 7 == 4
+            await bus.write(DMA_BASE + DMA_ACK, 1)
+            await dma.write_burst(
+                port=0,
+                wid=2,
+                addr=addr,
+                beats=[(1).to_bytes(32, "little")],
+                strobes=[1],
+                expect_resp=3,
+            )
+            assert await dma.read_burst(
+                port=1, rid=3, addr=addr, num_beats=1, expect_resp=3
+            ) == bytes(32)
+            assert await bus.read(addr, size=3) == 0x5A
+            assert not mem.requests
+    finally:
+        mem_task.cancel()
+
+
+@cocotb.test()
 async def ext_mac_axis_and_sideband(dut: Any) -> None:
     """Loop back a frame through soc_top's exported external MAC AXI4-Stream port."""
     assert int(dut.EXTERNAL_MAC.value) != 0, (

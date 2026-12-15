@@ -44,7 +44,7 @@ module tomasulo_perf_counters #(
     input logic i_o_fp_rs_empty,
 
     // Memory disambiguation / SQ-LQ status.
-    input logic i_sq_check_valid,
+    input logic i_sq_check_result_valid,
     input logic i_sq_all_older_addrs_known,
     input logic i_sq_committed_empty,
     input logic i_o_sq_mem_write_en,
@@ -100,7 +100,7 @@ module tomasulo_perf_counters #(
   riscv_pkg::fu_complete_t mem_fu_to_adapter;
   logic mem_adapter_result_pending;
   logic fp_rs_fu_ready, o_fp_rs_empty;
-  logic sq_check_valid, sq_all_older_addrs_known, sq_committed_empty;
+  logic sq_check_result_valid, sq_all_older_addrs_known, sq_committed_empty;
   logic o_sq_mem_write_en, o_lq_mem_read_en;
   logic [riscv_pkg::ReorderBufferTagWidth:0] o_rob_count;
   logic [$clog2(riscv_pkg::LqDepth+1)-1:0] o_lq_count;
@@ -125,7 +125,7 @@ module tomasulo_perf_counters #(
   assign mem_adapter_result_pending        = i_mem_adapter_result_pending;
   assign fp_rs_fu_ready                    = i_fp_rs_fu_ready;
   assign o_fp_rs_empty                     = i_o_fp_rs_empty;
-  assign sq_check_valid                    = i_sq_check_valid;
+  assign sq_check_result_valid             = i_sq_check_result_valid;
   assign sq_all_older_addrs_known          = i_sq_all_older_addrs_known;
   assign sq_committed_empty                = i_sq_committed_empty;
   assign o_sq_mem_write_en                 = i_o_sq_mem_write_en;
@@ -304,7 +304,7 @@ module tomasulo_perf_counters #(
     };
     perf_inc[PerfFpBackpressure] = {{63{1'b0}}, (!fp_rs_fu_ready && !o_fp_rs_empty)};
     perf_inc[PerfMemDisambiguationWait] = {
-      {63{1'b0}}, (sq_check_valid && !sq_all_older_addrs_known)
+      {63{1'b0}}, (sq_check_result_valid && !sq_all_older_addrs_known)
     };
     perf_inc[PerfSqCommittedPending] = {{63{1'b0}}, !sq_committed_empty};
     perf_inc[PerfSqMemWriteFire] = {{63{1'b0}}, o_sq_mem_write_en};

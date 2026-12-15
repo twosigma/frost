@@ -120,18 +120,22 @@ remain valid when they are inside the configured aperture. At the default
 1 GiB capacity, `0xc000_0000` and higher addresses fault (the Svpbmt alias
 above DDR is reached only through an NC or IO page). Fetch also faults
 in the low BRAM above its 128 KiB code region `[0, 0x2_0000)`. Under Sv39
-the data MMU checks alignment before translation and page permissions before
-the physical address. For an untranslated access, the access fault takes
-priority over misalignment.
+the scalar data MMU checks translation and page permissions before physical
+access permissions. In both Bare and Sv39, an access fault takes priority
+over misalignment. A denied Sv39 permission raises a page fault even when
+the physical address would be unmapped.
 
 The ROM, DEBUG, and RAM regions divide the 256 KiB low BRAM as the unified
 linker script (`sw/common/link.ld`) does. Low BRAM holds separate instruction
 and data copies. The data copy covers all 256 KiB; the instruction copy
 covers only the first 128 KiB, the code region, which holds ROM, DEBUG, and
 the first 32 KiB of RAM. The JTAG loader writes both copies (the instruction
-copy only below 128 KiB), but outside Debug Mode CPU stores reach only the
-data copy, so code in low BRAM cannot be modified at run time; put
-self-modifying code in DDR. Low-BRAM data and instruction accesses cross
+copy only below 128 KiB). Outside Debug Mode, ordinary CPU stores reach
+only the data copy. The VCU118 [boot controller](soc_top/README.md) has
+a separate programming path to both copies. It reports completion through
+its status register. Use `FENCE I,R` after observing completion before
+reading the programmed data. Put self-modifying code in DDR.
+Low-BRAM data and instruction accesses cross
 the same variable-latency AXI boundary as other CPU requests. FROST enables
 Normal read caching: 32-byte fetches fill an 8 KiB direct instruction cache,
 and aligned dword data reads fill L0. Stores remain narrow write-through
@@ -192,6 +196,8 @@ MMIO registers:
 | `0x4001_BFF8`/`BFFC` | CLINT MTIME_LO/HI | SiFive CLINT alias of MTIME |
 | `0x4002_0000`–`0057` | [DMA test engine](#dma-test-engine) | Legacy CTRL/ACK/SRC/DST/LEN/MODE/PATTERN/STATUS_ADDR/STATUS_VALUE/LINES plus versioned ABI_CTRL and SRC64/DST64/STATUS_ADDR64 (`dma_test_engine.sv`, `sw/lib/include/dma_engine.h`) |
 | `0x4002_1000`–`1038` | Memory error unit | CAPS/STATUS/IRQ_EN/CE_COUNT/UE_COUNT/AXI_RD_ERRS/AXI_WR_ERRS/CE_ADDR/UE_ADDR/AXI_ERR/ECC_POLLS (`memory_error_unit.sv`, `sw/lib/include/memory_error.h`) |
+| `0x4002_2000`–`2FFF` | 1G NIC | Secondary SGMII port with coherent DMA and shared APLIC source 2 (VCU118, `ENABLE_1G_ETH=1`) |
+| `0x4002_3000`–`3017` | Boot SPI controller | Flash control, boot status, byte and word transfers, and instruction SRAM address and data (VCU118, `ENABLE_1G_ETH=1`) |
 | `0x4002_4000`–`7FFF` | External AXI4-Lite window | Optional 16 KiB board peripheral window (`EXT_AXIL_WINDOW=1`) behind an `axil_register_slice` ([AXI integration guide](lib/axi/README.md#integrating-board-level-blocks)) |
 | `0x4002_F000` | SYSRESET | Stores at this address with both low byte strobes set and low 16 bits `0x7777` reset the core domain like `ndmreset`, including doubleword stores; upper data bits are ignored and reads return zero. The CPU restarts at the boot address. BRAM and DDR storage survive, but dirty cache lines are discarded. OpenSBI uses it through `syscon-reboot` (see [reset contract](soc_top/README.md)). |
 | `0x4003_0000`–`0FFF` | NIC | 4 KiB window: control and status, station address, rings, link and PHY, 64-bit counters (`peripherals/nic/nic_pkg.sv`, `sw/lib/include/nic.h`) |
@@ -203,6 +209,13 @@ Each FIFO holds 512 words and exposes no full flag to software. A store to a
 full FIFO overwrites the oldest word and increments the count past capacity.
 Further stores can wrap the count to zero. Software must keep at most 512
 words queued in each FIFO.
+
+
+The [VCU118 device tree](../../boards/vcu118/dts/frost_vcu118.dts) describes
+both `ethernet@40022000` and `spi@40023000`. The boot ROM, FSBL and U-Boot
+use the SPI controller. The [Linux DTB generator](../../linux/buildroot-external/board/frost/frost_boot_image.py)
+includes the 1G NIC on VCU118 and omits `spi@40023000` because the Linux
+image has no driver for `frost,boot-spi`.
 
 The UART console runs at 115200 baud, 8N1. For Linux, the same UART also
 appears as an ns16550a at `0x4000_1000` (word stride: device tree
@@ -221,6 +234,19 @@ empty read is unspecified, and the read leaves any later arrival queued.
 If a frame completes while the receiver is still waiting to enqueue a
 byte and the RX FIFO has no room, the receiver keeps the pending byte and
 drops the newly completed frame.
+
+Holding RX low for more than ten bit times signals a break. The receiver
+queues one zero byte and waits for mark (high) and a fresh start bit (low)
+before receiving again. A low stop bit alone discards the frame. The same
+low cannot start another frame, even if software clears the RX FIFO.
+
+When the break byte reaches the head of the queue, LSR at `0x4000_1014`
+reports FE (bit 3) and BI (bit 4) together with DR (bit 0). Reading LSR
+clears FE and BI for that byte. Reading RBR or `UART_RX_DATA` removes the
+byte and its flags. With IER bit 2 enabled, the line status interrupt
+(IIR code 6) takes priority over received data (code 4) and THRE (code 2).
+With IER bit 0 enabled, received data keeps the interrupt asserted until
+the queue is empty, including after the LSR read.
 
 At `0x4000_1008` a write accesses FCR and a read accesses IIR. FCR bit 0
 resets to 0 and sets both IIR bits 7:6 when enabled. A write that changes
@@ -420,17 +446,20 @@ until clear before clearing error bits by writing ones.
 Debugger memory accesses run through the program buffer. There is no
 system bus access.
 
-The Debug Module registers GO and its target after the instruction slice is
-visible. GO stays asserted with a stable target until the hart acknowledges
-it. Acknowledgement, module reset or a fatal stop of the hart clears GO on that
-clock edge. Command and resume sequencing waits for the hart's response to this
-request.
+After activation the Debug Module holds the first `haltreq` until the slice
+writer has made the park loop (`jal x0, 0` at `0x17c00`) visible to fetch.
+Later command and program-buffer writes leave the halt level alone. Each
+command or resume waits for a clean slice before presenting registered GO
+with a stable target. Acknowledgement, module reset, core reset or a fatal
+stop clears GO on that clock edge.
 
 The system reset (the board-level reset, which on X3 follows the clock lock
 and DDR readiness, and the image-load reset) also resets the debug module, so
 `dmactive`, a pending halt request, and the program buffer do not survive it.
 Debug Spec 0.13.2 (section 3.2) resets the module only at power-up and while
-`dmactive` is 0. FROST treats these resets as power-up. Inactive `dmstatus`
+`dmactive` is 0. FROST treats these resets as power-up. A write clearing
+`dmactive` resets the module on the write edge and ignores the other
+`dmcontrol` bits. Inactive `dmstatus`
 still reports version 2, authenticated and implicit `ebreak`. `ndmreset`
 and SYSRESET reset only the core.
 
@@ -441,6 +470,12 @@ can start without the old reply. The transport holds the old payload until
 the core acknowledges cancellation and can buffer one replacement during
 that handshake. Cancellation discards a reply racing with hard reset.
 A write that already took effect stays in effect.
+
+`ndmreset` and SYSRESET reset only the core. Core reset cancels an abstract
+command still waiting for GO acceptance with `cmderr` 4. It also cancels a
+pending resume, including the wait for `dret`, without setting `resumeack`.
+An acknowledgement from an earlier completed resume survives core reset
+until the next `resumereq`.
 
 A fatal memory-error stop of the hart makes the debug module report it as
 unavailable: `dmstatus` `allunavail` and `anyunavail` read 1, and `allrunning`,
@@ -458,9 +493,10 @@ SYSRESET and the DDR or fabric reset clear the stop. Clearing `dmactive`
 leaves the hart stopped. Inspecting a hart after a fatal stop is not supported
 (see the roadmap).
 
-A debugger write of the SYSRESET key executes through the program buffer and
-can leave its abstract command busy across the reset; halt the hart so it
-parks again and completes the command.
+Once the hart has accepted GO for a command, the module waits for it to park
+again. A debugger write of the SYSRESET key through the program buffer can
+therefore leave the command busy across core reset. Halt the rebooted hart
+to complete it.
 
 [`debug_slice_writer`](cpu_and_mem/debug/README.md) programs the module's
 words through the BRAM programming port. It also mirrors Debug-Mode stores
@@ -470,12 +506,13 @@ FIFO head can read and write in isolated openings between loader accesses.
 It captures the word one clock after the read and writes on the first free
 edge after capture. A hart store into the program buffer also updates the
 corresponding bytes of `progbuf0` through `progbuf7` for DMI readback.
-FENCE.I waits for the mirror before invalidating fetch state.
-With asynchronous CPU and SoC clocks, the store response waits for both
-the mirror and the debug module's copy. The committed-store drain then
-supplies that ordering. For code in DDR, OpenOCD executes `fence.i` and refills obtain
-the patch through the home probe. Debug CSRs and `dret` are illegal outside Debug
-Mode.
+In both clock configurations, `soc_top`
+captures Debug Mode with the write address and keeps it across core reset.
+The local store response waits for the mirror and the module copy. This keeps younger
+stores away from the writer's BRAM read and orders the mirror before
+FENCE.I through the committed-store drain. For code in DDR, OpenOCD executes
+`fence.i` and refills obtain the patch through the home probe. Debug CSRs
+and `dret` are illegal outside Debug Mode.
 
 For OpenOCD, GDB, and VS Code use, see the
 [FPGA guide](../../fpga/README.md#vs-code-debugging).
@@ -606,7 +643,7 @@ The main parameters; `frost.sv` documents the rest.
 | `frost.sv` | `MISALIGNED_HW` | `0` | Enables hardware completion of plain misaligned loads and stores to cached DDR. Requires `ENABLE_CACHED_TIER`. The X3, VCU118 and simulation defaults enable it ([CPU README](cpu_and_mem/cpu/README.md#misaligned-accesses)) |
 | `frost.sv` | `DEBUG_JTAG_TAP` | `1` | 1 uses the generic TAP on `i_jtag_*`; 0 takes the BSCAN bundle from the board |
 | `frost.sv` | `RAW_LOOPBACK` | `1` | 1 builds the NIC's raw TX-to-RX loopback, which needs one clock on both MAC clock ports; 0 for a transceiver's independent clocks |
-| `frost.sv` | `ENABLE_1G_ETH` | `0` | 1 instantiates the secondary 1 Gb/s GMII NIC (`nic_engine` + `nic_mac_1g`) at `0x4002_2000` (VCU118); 0 omits it |
+| `frost.sv` | `ENABLE_1G_ETH` | `0` | 1 enables the secondary 1 Gb/s GMII NIC (`nic_engine` + `nic_mac_1g`) at `0x4002_2000` and the boot SPI controller at `0x4002_3000` (VCU118). 0 omits both. |
 | `frost.sv` | `EXT_DMA_PORTS` / `EXT_DMA_ID_BITS` | `0` / `3` | Number and ID width of optional external 256-bit coherent AXI4 DMA slave ports, each behind an `axi_register_slice` ([AXI integration guide](lib/axi/README.md#integrating-board-level-blocks)) |
 | `frost.sv` | `EXTERNAL_MAC` | `0` | 1 omits `nic_mac_10g` and exports the primary `nic_engine`'s core-clock AXI4-Stream TX/RX and MAC sideband ports |
 | `frost.sv` | `EXT_AXIL_WINDOW` | `0` | 1 exposes a 16 KiB 64-bit AXI4-Lite master window at `0x4002_4000`–`0x4002_7FFF` behind an `axil_register_slice` |

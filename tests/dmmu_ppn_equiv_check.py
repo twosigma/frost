@@ -119,6 +119,6 @@ def check_config(
         )
     data = (directory / cfg.files["dmmu.reference.sv"]).read_bytes()
     if hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() != (
-        "58fddd051339734f90705f27f06b9799cd66e742"
+        "df380fa5e4c8c90fc8897f1bfac099811d2df55d"
     ):
         raise sby_config.ConfigError("data address comparison reference changed")

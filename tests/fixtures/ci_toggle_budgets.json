@@ -310,6 +310,7 @@
           "case_seconds": {
             "slot2_fault_test": 255,
             "slot2_tage_bench": 108,
+            "hart_mixed_page_word1": 2700,
             "irq_take_latency": 1497,
             "perf_off_test": 186,
             "writecount_probe": 78,
@@ -331,6 +332,7 @@
             "odd_halfword_pred_test_fetch_fuzz": 540,
             "served_window_resteer_fetch_fuzz": 2232,
             "wfi_seed_recovery": 2700,
+            "presenter_mixed_page_word1": 1800,
             "rvfi_memory": 900,
             "rvfi_memory_l1i32": 900
           }
@@ -399,7 +401,7 @@
       ]
     },
     "Unit Tests A": {
-      "observed_seconds": 9810,
+      "observed_seconds": 9770,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -409,7 +411,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests B": {
-      "observed_seconds": 9808,
+      "observed_seconds": 9714,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -419,7 +421,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests C": {
-      "observed_seconds": 9417,
+      "observed_seconds": 9656,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -445,7 +447,7 @@
       ]
     },
     "Unit Tests D": {
-      "observed_seconds": 9435,
+      "observed_seconds": 9648,
       "old_timeout_minutes": 360,
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
