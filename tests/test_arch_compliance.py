@@ -26,6 +26,7 @@ the repository root:
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --all
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv64i_m/I/src/addw-01.S
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --test rv32i_m/F/src/fadd_b1-01.S
+    ./scripts/frost.py run python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard 1/3
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard bits --mem-config ddr --vlen 256
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard aes --mem-config ddr --vlen 512
     ./scripts/frost.py run python3 tests/test_arch_compliance.py --zvk-shard keys sha vx --mem-config ddr --vlen 256
@@ -273,13 +274,11 @@ DDR_MISALIGNED_TESTS = {
 BLOCK_ALIGNED_SIGNATURE_EXTENSIONS = {"CMO"}
 CBO_BLOCK_BYTES = 64
 
-# Tests with more than this many cases (inst_ labels) are too slow for
-# Verilator and are left out unless --no-sim-filter (CLI) or include_all=True
-# (API) is given.
+# Extension discovery omits tests above this many cases (inst_ labels) unless
+# --no-sim-filter (CLI) or include_all=True (API) is given.
 SIM_MAX_TEST_CASES = 5000
 
-# Flat F/D use only BRAM in CI. Review changes to these local exceptions.
-# Exceed the 5,000-label simulation budget.
+# Pinned F/D files above the regular extension run's 5,000-label limit.
 FD_LONG = {
     "rv32i_m/D/src/fadd.d_b11-01.S",
     "rv32i_m/D/src/fmadd.d_b1-01.S",
@@ -294,7 +293,8 @@ FD_LONG = {
     "rv32i_m/F/src/fnmsub_b1-01.S",
     "rv32i_m/F/src/fsub_b11-01.S",
 }
-# Overflowed low BRAM when linking the pinned sources in the CI image.
+# Overflowed low BRAM when linking the pinned sources in the CI image. Retain
+# every BRAM attempt, even for files also selected by the optional DDR run.
 FD_BRAM_OVERFLOW = {
     "rv32i_m/D/src/fdiv.d_b9-01.S",
     "rv32i_m/D/src/fmadd.d_b8-01.S",
@@ -312,9 +312,46 @@ FD_BRAM_OVERFLOW = {
     "rv32i_m/F/src/fsub_b8-01.S",
 }
 
+# Each shard has two long F and two long D files. Combining them with the
+# BRAM overflows gives about 25 minutes of measured work per shard.
+FD_DDR_SHARDS: dict[str, tuple[str, ...]] = {
+    "1/3": (
+        "rv32i_m/D/src/fadd.d_b11-01.S",
+        "rv32i_m/D/src/fmsub.d_b8-01.S",
+        "rv32i_m/D/src/fnmadd.d_b8-01.S",
+        "rv32i_m/D/src/fssub.d_b11-01.S",
+        "rv32i_m/F/src/fmadd_b1-01.S",
+        "rv32i_m/F/src/fmsub_b1-01.S",
+        "rv32i_m/F/src/fnmadd_b8-01.S",
+        "rv32i_m/F/src/fnmsub_b8-01.S",
+    ),
+    "2/3": (
+        "rv32i_m/D/src/fdiv.d_b9-01.S",
+        "rv32i_m/D/src/fmadd.d_b1-01.S",
+        "rv32i_m/D/src/fnmadd.d_b1-01.S",
+        "rv32i_m/F/src/fadd_b11-01.S",
+        "rv32i_m/F/src/fadd_b8-01.S",
+        "rv32i_m/F/src/fdiv_b8-01.S",
+        "rv32i_m/F/src/fmadd_b8-01.S",
+        "rv32i_m/F/src/fmul_b8-01.S",
+        "rv32i_m/F/src/fnmsub_b1-01.S",
+    ),
+    "3/3": (
+        "rv32i_m/D/src/fmadd.d_b8-01.S",
+        "rv32i_m/D/src/fmsub.d_b1-01.S",
+        "rv32i_m/D/src/fmul.d_b9-01.S",
+        "rv32i_m/D/src/fnmsub.d_b1-01.S",
+        "rv32i_m/D/src/fnmsub.d_b8-01.S",
+        "rv32i_m/F/src/fmsub_b8-01.S",
+        "rv32i_m/F/src/fnmadd_b1-01.S",
+        "rv32i_m/F/src/fsub_b11-01.S",
+        "rv32i_m/F/src/fsub_b8-01.S",
+    ),
+}
+
 # Per-test simulation timeout in seconds; FROST_ARCH_SIM_TIMEOUT_SEC overrides it.
-# This and the cycle budget in run_simulation cover the largest tests, the
-# fused multiply-add *_b1 sets that --no-sim-filter adds, in the ddr tier.
+# This and the cycle budget in run_simulation cover the largest DDR tests,
+# including the fused multiply-add *_b1 sets in FD_DDR_SHARDS.
 ARCH_SIM_TIMEOUT_SEC = int(os.environ.get("FROST_ARCH_SIM_TIMEOUT_SEC", "3600"))
 
 # --mem-config sets the Makefile's MEM_CONFIG, selecting linker script and crt0.
@@ -852,7 +889,7 @@ def run_single_test(
                     test_name,
                     extension,
                     "FAIL",
-                    "Unexpected overflow in the only CI tier",
+                    "Unexpected overflow in the regular BRAM tests",
                 )
             return TestResult(
                 test_name,
@@ -972,6 +1009,46 @@ def run_single_test(
     return TestResult(
         test_name, extension, "PASS", body=f"changed={changed}/{len(initial)}"
     )
+
+
+def run_named_tests(names: tuple[str, ...], mem_config: str) -> int:
+    """Run explicit paths without discovery filters and require a pass for each."""
+    passed = []
+    for name in names:
+        parts = Path(name).parts
+        src = (
+            ARCH_TEST_APP_DIR if parts and parts[0] == "local" else SUITE_ROOT
+        ) / name
+        if not src.is_file():
+            print(f"Error: Test file not found: {name}")
+            return 1
+        if not declares_rv64(src):
+            print(f"Error: {name} does not list RV64 in its RVTEST_ISA")
+            return 1
+
+        ext = parts[1] if len(parts) > 1 else "unknown"
+        if len(parts) > 4 and parts[3].endswith("_b15"):
+            ext = "b15"
+        print(
+            f"=== RISC-V Architecture Test: {name} (mem-config={mem_config}) ===",
+            flush=True,
+        )
+        start = monotonic()
+        result = run_single_test(src, ext, mem_config)
+        _print_result(result)
+        if len(names) > 1:
+            print(f"  {name} took {monotonic() - start:.1f}s", flush=True)
+        if result.status == "PASS" and (result.extension, result.test_name) == (
+            ext,
+            arch_sources.relative_source(src, SUITE_ROOT).as_posix(),
+        ):
+            passed.append(name)
+
+    error = suite_guard.required_passes("riscv-arch-test", names, passed)
+    if error:
+        print(error)
+        return 1
+    return 0
 
 
 def run_zvk_case(test_src: Path, vlen: int) -> TestResult:
@@ -1952,13 +2029,80 @@ def test_directed_fused_rounding() -> None:
     assert actual == target_reference.hex_words(expected)
 
 
+def _check_fd_ddr_inventory(workflow: dict[Any, Any]) -> list[str]:
+    """Check the opt-in step and its exact source union even without the submodule."""
+    option = workflow[True]["workflow_dispatch"]["inputs"]["arch_ddr"]
+    assert option["type"] == "boolean" and option["default"] is False
+    job = workflow["jobs"]["test-arch-compliance"]
+    (regular,) = (s for s in job["steps"] if "--extensions" in s.get("run", ""))
+    assert "if" not in regular and "--no-sim-filter" not in regular["run"]
+    assert "--extensions ${{ matrix.extensions }}" in regular["run"]
+    assert "--mem-config ${{ matrix.mem_config }}" in regular["run"]
+    assert "format('--shard {0}', matrix.shard)" in regular["run"]
+    (step,) = (
+        s
+        for owner in workflow["jobs"].values()
+        for s in owner.get("steps", [])
+        if "--fd-ddr-shard" in s.get("run", "")
+    )
+    assert step in job["steps"]
+    assert step["if"] == (
+        "github.event_name == 'workflow_dispatch' && inputs.arch_ddr && matrix.fd_ddr_shard"
+    )
+    assert (
+        "python3 tests/test_arch_compliance.py --mem-config ddr "
+        "--fd-ddr-shard ${{ matrix.fd_ddr_shard }}" in step["run"]
+    )
+    rows = [
+        row for row in job["strategy"]["matrix"]["include"] if "fd_ddr_shard" in row
+    ]
+    assert all(row["mem_config"] == "ddr" and row["coverage"] == 0 for row in rows)
+    shards = [row["fd_ddr_shard"] for row in rows]
+    assert (
+        Counter(shards)
+        == Counter(FD_DDR_SHARDS.keys())
+        == Counter(["1/3", "2/3", "3/3"])
+    )
+    selected = [name for shard in shards for name in FD_DDR_SHARDS[shard]]
+    assert (len(FD_LONG), len(FD_BRAM_OVERFLOW)) == (12, 14)
+    assert FD_LONG.isdisjoint(FD_BRAM_OVERFLOW)
+    error = suite_guard.required_passes(
+        "F/D inventory", sorted(FD_LONG | FD_BRAM_OVERFLOW), selected
+    )
+    assert error is None, error
+    assert sorted(len(names) for names in FD_DDR_SHARDS.values()) == [8, 9, 9]
+    for names in FD_DDR_SHARDS.values():
+        assert Counter(Path(name).parts[1] for name in FD_LONG.intersection(names)) == {
+            "F": 2,
+            "D": 2,
+        }
+    assert job["env"]["FROST_ARCH_SIM_TIMEOUT_SEC"] == "1200"
+    assert step["env"]["FROST_ARCH_SIM_TIMEOUT_SEC"] == "3600"
+    assert "-e FROST_ARCH_SIM_TIMEOUT_SEC" in step["run"]
+    assert step["timeout-minutes"] == 195
+    assert job["timeout-minutes"] == (
+        "${{ matrix.timeout_minutes || "
+        "(github.event_name == 'workflow_dispatch' && inputs.arch_ddr && matrix.fd_ddr_shard != '' && "
+        "((inputs.arch_zvk && matrix.zvk_vlen && 360) || 315)) || "
+        "(inputs.arch_zvk && matrix.zvk_vlen && 165) || 120 }}"
+    )
+    for name in selected:
+        src = SUITE_ROOT / name
+        reference = (
+            REFERENCES_DIR / Path(name).parent.parent / f"{src.stem}.reference_output"
+        )
+        assert get_reference_path(src, "ddr") == reference
+        assert reference.stat().st_size > 0
+    return selected
+
+
 @pytest.mark.parametrize(
     ("mem_config", "excluded"),
     (("bram", BRAM_UNSUPPORTED_EXTENSIONS), ("ddr", {"F", "D"})),
     ids=["bram", "ddr"],
 )
 def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> None:
-    """Every supported extension reaches CI in each applicable memory tier."""
+    """Check regular extension coverage and the separate opt-in DDR assignments."""
     workflow = _arch_workflow()
     jobs = workflow["jobs"]["test-arch-compliance"]["strategy"]["matrix"]["include"]
     selected = [
@@ -1973,6 +2117,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
         for ext in extensions
         for part in (("1/3", "2/3", "3/3") if ext in ("F", "D") else (None,))
     )
+    extra = _check_fd_ddr_inventory(workflow) if mem_config == "ddr" else []
 
     # Fast Python can run without the submodule. The required dependency job
     # checks its presence before invoking both parameters of this test.
@@ -2003,6 +2148,20 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
             assert Counter(
                 arch_sources.relative_source(p, SUITE_ROOT).as_posix() for p in actual
             ) == Counter(c.source for c in required)
+        if mem_config == "ddr":
+            ordinary = {
+                src
+                for ext, paths in files.items()
+                if ext not in DDR_ONLY
+                for src in paths
+            }
+            routed = {SUITE_ROOT / name for name in extra}
+            assert len(ordinary | routed) == 376
+            assert routed <= {
+                src
+                for ext in ("F", "D")
+                for src in discover_tests(ext, include_all=True)
+            }
         for ext in extensions:
             eligible = files[ext]
             assigned = []
@@ -2031,6 +2190,7 @@ def test_arch_compliance_ci_coverage(mem_config: str, excluded: set[str]) -> Non
             assert unfiltered - fd == FD_LONG
             assert FD_BRAM_OVERFLOW <= fd
             assert (len(files["F"]), len(files["D"])) == (154, 168)
+            assert len(fd - FD_BRAM_OVERFLOW) == 308
 
 
 @pytest.fixture
@@ -2212,6 +2372,7 @@ Examples:
   %(prog)s --all
   %(prog)s --test rv64i_m/I/src/addw-01.S
   %(prog)s --test rv32i_m/F/src/fadd_b1-01.S
+  %(prog)s --mem-config ddr --fd-ddr-shard 1/3
   %(prog)s --zvk-shard bits --vlen 128 --mem-config ddr
 
 Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
@@ -2242,6 +2403,11 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
         "--test",
         metavar="PATH",
         help="Run a single test (path relative to riscv-test-suite, e.g., rv64i_m/I/src/addw-01.S)",
+    )
+    group.add_argument(
+        "--fd-ddr-shard",
+        choices=FD_DDR_SHARDS,
+        help="Run one pinned shard of long or BRAM-overflowing F/D tests in DDR",
     )
     parser.add_argument(
         "--parallel",
@@ -2284,6 +2450,10 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
         parser.error("--outcomes requires a CI extension selection")
     if args.parallel != 1:
         parser.error(PARALLEL_UNSAFE_MESSAGE)
+    if args.fd_ddr_shard and (
+        args.mem_config != "ddr" or args.shard is not None or args.no_sim_filter
+    ):
+        parser.error("--fd-ddr-shard requires DDR and takes no other filters")
     if args.zvk_shard:
         if len(set(args.zvk_shard)) != len(args.zvk_shard):
             parser.error("Each Zvk shard can be selected only once")
@@ -2313,27 +2483,10 @@ Available extensions: {", ".join(SUPPORTED_EXTENSIONS)}
     if args.vlen is not None:
         return max(run_zvk_shard(name, args.vlen) for name in args.zvk_shard)
 
-    # Single test mode
-    if args.test:
-        test_path = SUITE_ROOT / args.test
-        if not test_path.exists():
-            print(f"Error: Test file not found: {args.test}")
-            return 1
-        if not declares_rv64(test_path):
-            print(f"Error: {args.test} does not list RV64 in its RVTEST_ISA")
-            return 1
-
-        parts = Path(args.test).parts
-        ext = parts[1] if len(parts) > 1 else "unknown"
-        if len(parts) > 4 and parts[3].endswith("_b15"):
-            ext = "b15"
-
-        print(
-            f"=== RISC-V Architecture Test: {args.test} (mem-config={args.mem_config}) ==="
-        )
-        result = run_single_test(test_path, ext, args.mem_config)
-        _print_result(result)
-        return 0 if result.status == "PASS" else 1
+    if args.test is not None:
+        return run_named_tests((args.test,), args.mem_config)
+    if args.fd_ddr_shard:
+        return run_named_tests(FD_DDR_SHARDS[args.fd_ddr_shard], args.mem_config)
 
     # Multi-extension mode
     extensions = SUPPORTED_EXTENSIONS if args.all else args.extensions

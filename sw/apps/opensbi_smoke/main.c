@@ -447,6 +447,13 @@ static int stores_ok(const uint8_t *b)
            b[21] == 21;
 }
 
+static int compressed_stores_ok(const uint8_t *b)
+{
+    return b[33] == 0x88 && b[34] == 0x77 && b[35] == 0 && b[36] == 0 &&
+           expected_d(b, 41) == 0x99aabbccddeeff00ull && b[32] == 0x40 + 32 && b[37] == 0x40 + 37 &&
+           b[40] == 0x40 + 40 && b[49] == 0x40 + 49;
+}
+
 static void misaligned_suite(const char *tag,
                              uint8_t *data,
                              uint8_t *(*view)(uint8_t *),
@@ -473,9 +480,7 @@ static void misaligned_suite(const char *tag,
         w |= (uint64_t) data[1 + i] << (8 * i);
     w = (uint64_t) (int64_t) (int32_t) w;
     check_eq("compressed misaligned loads", comp(v), w ^ (expected_d(data, 1) << 1));
-    check("compressed misaligned stores",
-          data[33] == 0x88 && data[34] == 0x77 && data[35] == 0 && data[36] == 0 &&
-              expected_d(data, 41) == 0x99aabbccddeeff00ull && data[40] == 0x40 + 40);
+    check("compressed misaligned stores and guards", compressed_stores_ok(data));
 
     fill(data, 0x80);
     csr_clear(sstatus, SSTATUS_FS);
@@ -664,7 +669,7 @@ int main(unsigned long hartid, unsigned long fdt)
     check_eq("remote fence.i accepted", (uint64_t) r.error, 0);
     csr_clear(sstatus, SSTATUS_SIE);
 
-    /* E: console. */
+    /* E: console. The bench checks the bytes written by DBCN. */
     puts_("E: console\n");
     static const char dbcn_msg[] = "  [DBCN] hello from the SBI console\r\n";
     r = sbi_ecall(SBI_EXT_DBCN, 0, sizeof(dbcn_msg) - 1, (unsigned long) dbcn_msg, 0, 0);
@@ -696,7 +701,7 @@ int main(unsigned long hartid, unsigned long fdt)
                       u_alias(g_buf),
                       u_alias(g_ustack + sizeof(g_ustack)));
     check_eq("U-mode compressed misaligned loads", uv, wexp ^ (expected_d(g_buf, 1) << 1));
-    check("U-mode compressed misaligned stores", g_buf[33] == 0x88 && g_buf[34] == 0x77);
+    check("U-mode compressed misaligned stores and guards", compressed_stores_ok(g_buf));
     puts_("  F5: emulated S access to a U page with SUM=0\n");
     csr_clear(sstatus, SSTATUS_SUM);
     g_last_cause = ~0ul;

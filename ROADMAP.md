@@ -236,6 +236,9 @@ prefetch acquires only within its window, that failure and fill handling
 preserve live, unanswered read ownership where required, and that endpoint
 0 completes only after any required installation.
 
+`data_mem_request_router` has depth-16 BMC and cover tasks
+(`bmc_var_uncached` and `cover_var_uncached`) for `VARIABLE_UNCACHED=1`.
+
 Run the full-block `tomasulo_wrapper` checks with the shipped combination of
 `SPLIT_RS_DISPATCH`, `ROB_SHARED_LINK_BANK`, `REGISTERED_SECTOR_MATCH`,
 `MEM_RESPONSE_ERRORS`, `CACHE_NORMAL_MEMORY`, `CMO_HOME`, `VECTOR`,
@@ -295,11 +298,13 @@ yet; `NOT_COVERED` in `tests/test_prim_twins.py` gives the reason for each.
    cover the audited state, including two-state fields with explicit
    initializers.
 2. Memory wrappers. Provide full-depth flip-flop or latch implementations
-   for arrays with asynchronous reads, such as the backing BTB tags. See
+   for arrays with asynchronous reads, such as the backing BTB tags. The
+   ASIC top uses data-only instruction memory with PC metadata disabled. See
    the [SRAM-instance list](asic/README.md#instances-built-from-sram-macros).
 3. Remaining memories in the [ASIC flow](asic/README.md). Replace the
    remaining single-row mocks with full memories, including TAGE and ITTAGE
-   tables and history copies, ROB and integer reservation station banks, and
+   tables and history copies, the backing BTB payload and update RAMs, ROB
+   and integer reservation station banks, and
    the MAC's registered packet-length memory. Supply the macro layouts for
    GDS and move to a manufacturable foundry flow.
 4. Clock domains. The JTAG debug transport crosses between `jtag_tck` and
@@ -327,15 +332,27 @@ settings as described in the [CoreMark README](sw/apps/coremark/README.md).
    then evaluate associativity where conflict counters show collisions in
    the hashed, direct-mapped L0 (512 entries with Normal caching and a 128-entry
    default otherwise). Measure dropped fills when a deferred store update
-   takes the write port, and evaluate dependent-load prefetching.
+   takes the write port, and evaluate dependent-load prefetching. The Normal
+   L0 resolves the store tag at drain launch and accounts for competing
+   writes and invalidations before the next cycle's RAM write. A displaced
+   fill can leave that doubleword missing while other sector entries remain
+   valid. Evaluate an earlier lookup from the store queue's next drain
+   address if the current lookup limits the clock.
 3. Back-to-back integer issue. Let INT_RS port 1 issue ALU operations woken
    from the stage-2 ALU results, fitting its selection and operand capture to
    the target clock. Evaluate earlier wakeup for integer ALU results consumed
-   by FP_RS. Preserve memory issue order around floating-point stores while
-   removing the guard on early integer wakeup during FP and memory overlap.
+   by FP_RS, which already uses the registered CDB, eligible staged loads
+   and early pipelined FP tags. The guard closes early integer ALU wakeup
+   when FP work or pending results overlap two or more resident MEM_RS
+   entries. It reopens after 16 consecutive cycles without overlap and uses
+   a separate enable from early load wakeup. Preserve memory issue order
+   around FP stores while removing that guard.
    Recover the scalar strided, one-word copy and half-precision dot-product
    loops affected by the guard.
-4. Fewer front-end bubbles. Compare a tagged predecode cache with a stream
+4. Fewer front-end bubbles. The 16-halfword parcel queue can pair instructions
+   across two-word fetch windows when the parcels and slot controls allow.
+   Sequential fetch can step four bytes at the end of a line to realign
+   after the protected entry line. Compare a tagged predecode cache with a stream
    buffer. Reduce PD correction costs and investigate remaining bubbles on
    spanning instructions and stalled fetches. Preserve behavior with
    variable-latency memory.
@@ -406,7 +423,8 @@ and arithmetic in Linux workloads.
    launch and the home lookup.
 9. L1D read hits. Try issuing to the hit port directly from the L1D input
    if the core-to-array path fits the target clock. Extend safe retries to
-   more bank refusals while preserving controller read merges. Narrow probe
+   more bank refusals while preserving controller read merges. Today a new
+   load replaces a retained offer, and an LR or AMO clears it. Narrow probe
    blocking to the matching sector and start misses from the hit path's tag
    result where the controller would otherwise repeat that lookup.
 10. Compressed code. Try staged target-buffer lookahead for an unpaired

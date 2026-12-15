@@ -25,15 +25,13 @@ and the second ends it), which shows that the hart was resumed. The second
 check finds the hart running again, and the resume-only procedure is run last
 and must find nothing to do. Both readings of dtmcs must agree.
 
-If openocd is missing from PATH, the test warns and passes. Set
+If openocd is missing from PATH, the test skips. Set
 FROST_REQUIRE_OPENOCD=1 to fail instead, as CI does.
 """
 
 from __future__ import annotations
 
 import importlib.util
-import os
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -44,7 +42,11 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles
 
 from cocotb_tests.debug.test_debug import _reset, _wait_text
-from cocotb_tests.debug.test_debug_openocd import OPENOCD_CFG, RemoteBitbangServer
+from cocotb_tests.debug.test_debug_openocd import (
+    OPENOCD_CFG,
+    RemoteBitbangServer,
+    debug_tool,
+)
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     UartMonitor,
@@ -99,13 +101,7 @@ async def _run_openocd(dut: Any, command: list[str]) -> tuple[str, str]:
 async def test_hw_debug_check_openocd(dut: Any) -> None:
     """The board's debug-port check passes on the simulated core, twice."""
     log = cocotb.log
-    openocd = shutil.which("openocd")
-    if openocd is None:
-        message = "openocd not on PATH: the debug-port check test did not run"
-        if os.environ.get("FROST_REQUIRE_OPENOCD") == "1":
-            raise AssertionError(message)
-        log.warning(message)
-        return
+    openocd = debug_tool("openocd")
     hw = _load_hw_regression()
 
     Clock(dut.i_clk, CLK_PERIOD_NS, unit="ns").start()

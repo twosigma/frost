@@ -8,10 +8,12 @@ regression budgets still fail. The candidate fails at least one cycle or traffic
 gate in **27 of 38 native groups**, and **7 of 21 pair ratios** fail. None is an
 approved exception.
 
-The [complete numerical audit](../results/memory_service_r5/acceptance.md)
-lists every native window, each failed metric with measured/model values and
-its cause, paired DMA effects, all ten historical RTL comparisons, and every
-published residual. The [R4 audit](memory_residuals_round4.md) preserves the
+The [numerical audit](../results/memory_service_r5/acceptance.md) compares
+each kernel group's five-run median with a model prediction. It lists
+failed metrics and relevant model limitations, paired DMA effects,
+historical RTL comparisons, and published residuals. Individual windows
+are in [`measurements.jsonl`](../results/x3_copy_pair/measurements.jsonl).
+The [capture study](memory_residuals_round4.md) preserves the
 accepted acquisition and endpoint derivation. The [R3 audit](memory_residuals_round3.md)
 preserves the historical scheduler probes and their remaining gaps.
 
@@ -110,8 +112,9 @@ absent L1D sectors. Decision-to-probe was two home edges; clean read R-to-G
 was two. Write service traversed R-to-W, W-to-I and I-to-G in 2, 3 and 2 edges.
 The [stage distributions](../results/memory_service_r5/dma_probe.json) also
 retain the slower dirty cases. The adapter pins the home image through C/U
-and models the absent-sector path. It explicitly rejects CPU/DMA buffer
-sharing, whose invalidating probes and dirty snapshots are not implemented.
+and models the absent-sector path. Use disjoint CPU and DMA buffers. At
+service time it rejects a DMA sector held by an L1D line, store record,
+writeback, or request endpoint.
 The component harness leaves the clean-admission input at zero; it does not
 contain the CPU admission interface. The adapter's assumed clean cut for
 disjoint buffers and its minimum transport spans therefore remain unvalidated
@@ -125,7 +128,8 @@ The measured periodic read penalty is **8.20% / 8.28%** across the two halves;
 copy is **0.90% / 1.06%**. The candidate predicts **+0.43% / -0.10%** for
 periodic read, giving ratio residuals of **-7.18% / -7.74%** against the 5%
 gate. Its copy penalties are +0.22% / +0.13%, within the ratio gate even though
-absolute copy cycles fail. Measured pause occupies **8.68–9.46%** of the cycle bracket.
+absolute copy cycles fail. The median ratios of pause counts to timed cycles
+are **8.68–9.46%**. The pause counter includes work outside the timed interval.
 The first periodic-copy half predicts only **2.57% pause** against **9.37%**
 measured. Its pause-cycle/accepted-request diagnostic is **26.52** versus
 **97.78**, despite the same programmed burst length and period. These are
@@ -212,8 +216,9 @@ inside L1D and the home. Copy-clean is 1,076,029 versus 684,982 cycles
 
 The candidate retains the historical controller-based hint residency lookup;
 `816a109e9` enables `PREFETCH_PORT`, which checks hints on the hit port. The
-current RTL also uses NRU/1-in-128 insertion rather than the candidate's
-historical tree-PLRU/1-in-32 policy. Registered record-conflict snapshots,
+current multiway L1D uses NRU with 1-in-128 bimodal insertion. The model's
+L1D uses tree PLRU with 1-in-32 insertion. The L2 home uses tree PLRU.
+Registered record-conflict snapshots,
 source-load replay and the full home engine/array/result schedule remain
 incomplete. These are architectural differences, not DDR fit parameters.
 

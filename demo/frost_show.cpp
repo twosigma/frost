@@ -57,6 +57,7 @@
 #include <map>
 #include <poll.h>
 #include <string>
+#include <string_view>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -384,12 +385,14 @@ RunResult run_program(const std::string &binary,
         result.stats_ok = false; /* Truncated record at EOF. */
     }
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
     g_child = -1;
-    if (WIFEXITED(status)) {
+    if (waited == pid && WIFEXITED(status)) {
         result.exit_status = WEXITSTATUS(status);
-    } else if (WIFSIGNALED(status)) {
+    } else if (waited == pid && WIFSIGNALED(status)) {
         result.exit_status = 128 + WTERMSIG(status);
     }
     result.seconds = std::chrono::duration<double>(Clock::now() - start).count();
@@ -1364,11 +1367,18 @@ bool Show::act_raytrace(std::string *failure)
         *failure = "The ray tracer's picture did not match its reference checksum.";
         return false;
     }
-    if (r.exit_status != 0) {
+    constexpr std::string_view prefix = "Frame CRC-32 0x";
+    constexpr std::string_view suffix = " matches the reference.\r\n<<PASS>>";
+    const auto start = r.uart.find(prefix);
+    if (r.exit_status != 0 || !frost_coremark::terminal_pass(r.uart) ||
+        r.uart.find("<<TRAP>>") != std::string::npos || start == std::string::npos ||
+        (start != 0 && r.uart[start - 1] != '\n') ||
+        !frost_coremark::number(std::string_view(r.uart).substr(start + prefix.size(), 8), 16) ||
+        r.uart.find(suffix) != start + prefix.size() + 8) {
         *failure = unexpected_stop("ray tracer", r);
         return false;
     }
-    /* With zero drain frost-native stops at the last byte of <<PASS>>. */
+    /* The observation window can end before the verdict's LF arrives. */
     if (!line_buf_.empty()) {
         picture_line(line_buf_);
     }
@@ -1427,8 +1437,7 @@ bool Show::act_coremark(std::string *failure)
     }
     act_totals_[1] = r.last;
     total_cycles_ += r.last.cycle;
-    /* Success needs all of: a clean exit, no failure marker, the pass marker,
-       CoreMark's validation sentence, its counts and every CRC. */
+    /* Require a clean simulation exit before reading CoreMark's verdict. */
     if (r.exit_status != 0) {
         *failure = unexpected_stop("CoreMark", r);
         return false;
