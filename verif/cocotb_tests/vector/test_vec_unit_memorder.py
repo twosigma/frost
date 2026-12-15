@@ -166,6 +166,8 @@ class Op:
             return enc_vle32(self.vd) | (2 << 26) | (11 << 20)
         if self.kind == "vadd":
             return enc_vadd_vx(self.vd, self.vs2)
+        if self.kind == "vmv8r":
+            return 0x9E03B057 | self.vs2 << 20 | self.vd << 7
         if self.kind == "vmv":
             return enc_vmv_vx(self.vd)
         if self.kind == "vfadd":
@@ -247,6 +249,8 @@ class Reference:
             self.regs[op.vd] = (self.regs[op.vd] & ~mask) | (reduction & mask)
         elif op.kind == "vadd":
             self.put(op.vd, [e + op.scalar for e in self.elems(op.vs2)])
+        elif op.kind == "vmv8r":
+            self.regs[op.vd : op.vd + 8] = self.regs[op.vs2 : op.vs2 + 8]
         elif op.kind == "vmv":
             self.put(op.vd, [op.scalar] * (self.lmul * (self.vlen // 32)))
         elif op.kind == "vfmv":
@@ -834,6 +838,26 @@ async def test_copy_posts_stores(dut: Any) -> None:
     assert events.get("memory_beside_posted_store", 0) > 0, events
     assert events.get("forwarded_store", 0) > 0, events
     assert events.get("store_in_record", 0) > 0, events
+
+
+@cocotb.test()
+async def test_whole_move_memory_order(dut: Any) -> None:
+    """LMUL=1 loads and stores alias the last of eight reserved registers."""
+    vlen = len(dut.u_engine.o_xr_data)
+    r = stride(vlen)
+    program = [
+        *(Op("vmv", vd=k, scalar=k) for k in range(8, 16)),
+        Op("vle", vd=15, addr=BASE),
+        Op("vmv8r", vd=16, vs2=8),
+        Op("vadd", vd=7, vs2=23, scalar=13),
+        Op("vmv8r", vd=24, vs2=16),
+        Op("vse", vd=31, addr=BASE + 4096),
+        Op("vle", vd=23, addr=BASE + r),
+        Op("vmv8r", vd=24, vs2=16),
+        Op("vse", vd=7, addr=BASE + 4096 + r),
+        *(Op("vse", vd=24 + k, addr=BASE + 4096 + (2 + k) * r) for k in range(8)),
+    ]
+    await check_program(dut, 0x8F + vlen, program, response_delay=35)
 
 
 @cocotb.test()

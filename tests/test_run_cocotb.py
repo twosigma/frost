@@ -4981,7 +4981,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="vec_engine",
             description=(
                 "Integer, fixed-point, mask and permutation results, packed mask logic "
-                "with overlap and vstart boundaries, and Zvkt operand-independent latency"
+                "with overlap and vstart boundaries, whole-register bursts and Zvkt operand-independent latency"
             ),
             verilator_extra_args=("--assert", f"-GVLEN={vlen}"),
         )
@@ -5154,7 +5154,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             description=(
                 f"Vector unit arithmetic beside memory transfers: register and memory order "
                 f"of retired programs against an in-order reference, with stalled and "
-                f"reordered line-client responses, masked reductions and viota beside memory, "
+                f"reordered line-client responses, whole moves, masked reductions and viota beside memory, "
                 f"FP CSR ownership across posted stores "
                 f"and a full flush, a full retired queue across flush, and a load response "
                 f"error on the edge another load is accepted, checked-sector handoff and "

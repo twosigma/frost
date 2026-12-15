@@ -3464,6 +3464,15 @@ package riscv_pkg;
     logic slot2_pred_taken;  // Slot-2 BTB predicted-taken accepted (the 1-bubble redirect)
   } if_width_events_t;
 
+  // Whole moves use the group ALU. The immediate encodes NREG - 1.
+  function automatic logic vector_whole_move_ok(input logic [31:0] insn);
+    logic [4:0] nr;
+    nr = insn[19:15];
+    vector_whole_move_ok = (insn[6:0] == 7'h57) && (insn[14:12] == 3'd3) &&
+        (insn[31:25] == 7'h4f) &&
+        ((nr == 0) || (nr == 1) || (nr == 3) || (nr == 7));
+  endfunction
+
   // Instruction forms served by the auxiliary integer executor, vec_int_exec.
   // Width, register-group, overlap and vstart rules are checked separately.
   function automatic logic vector_int_extra_ok(input logic [31:0] insn);
@@ -3492,9 +3501,7 @@ package riscv_pkg;
           6'h13: vector_int_extra_ok = !vi;
           6'h20, 6'h21: vector_int_extra_ok = 1'b1;
           6'h22, 6'h23: vector_int_extra_ok = !vi;
-          6'h27:
-          vector_int_extra_ok = !vi || (vm &&
-              ((vs1 == 0) || (vs1 == 1) || (vs1 == 3) || (vs1 == 7)));
+          6'h27: vector_int_extra_ok = !vi;  // vsmul
           6'h2a, 6'h2b, 6'h2c, 6'h2d, 6'h2e, 6'h2f, 6'h35: vector_int_extra_ok = 1'b1;
           6'h30, 6'h31: vector_int_extra_ok = vv;
           default: ;

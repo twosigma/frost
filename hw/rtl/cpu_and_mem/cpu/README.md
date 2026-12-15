@@ -1879,6 +1879,11 @@ study. Single-width ALU operations run through a six-stage, one-group-per-cycle
 pipeline (with registered VRF read data between the read and execute stages)
 with per-register RAW hazard stalls, skipping register groups outside
 `vstart..vl` and chaining element groups across multi-register LMUL operations.
+Whole-register moves feed the encoded source through the same pipeline's
+move operand. They copy one register per cycle using the encoded count
+independently of `vl` and LMUL. A restart skips complete registers and
+preserves the prestart bytes of the first partial register. Both groups
+must be aligned to the count, so legal overlap can only be a self-copy.
 `vec_int_exec` streams single-width and widening integer multiply and
 multiply-accumulate through one shared 64-bit multiply lane in pipelined 64-bit
 beats (skipping register groups and upper beats outside `vstart..vl`), streams
@@ -1898,8 +1903,7 @@ saturation into registered stages; `vec_div_lane` uses 64 restoring steps. The
 multiply, mask and reduction units supply their respective results. Gathers and
 slides read the selected source element in a separate registered step. Compress
 visits every source element, including unselected elements, and advances a
-packed destination cursor. Whole-register moves use the encoded register count
-independently of `vl` and LMUL.
+packed destination cursor.
 
 `vec_fp_exec` snapshots operand registers and streams independent elements
 through two `vec_fp_lane` instances. Pipelined arithmetic and conversions accept one

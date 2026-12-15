@@ -396,6 +396,88 @@ def execute(
 
 
 @cocotb.test()
+async def whole_register_bursts(dut: Any) -> None:
+    """Check the effective length, first byte, reservations and consecutive writes."""
+    vlen = len(dut.i_xw_data)
+    rng = random.Random(0xC0F0 + vlen)
+    Clock(dut.i_clk, 10, unit="ns").start()
+    dut.i_valid.value = dut.i_xw_en.value = 0
+    dut.i_rst.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_rst.value = 0
+    full = (1 << (vlen // 8)) - 1
+    dut.i_xw_be.value = full
+    for nr in (1, 2, 4, 8):
+        for sew in (8, 16, 32, 64):
+            epr = vlen // sew
+            limit = nr * epr
+            for lm in (7, 0, 2, 3):
+                if lm == 7 and sew == 64:
+                    continue  # e64,mf2 exceeds ELEN * LMUL
+                for case, start in enumerate(
+                    (0, 1, limit // 2, limit - 1, limit, limit + 1, 0)
+                ):
+                    vs2 = 8
+                    vd = 8 if case == 6 else 16
+                    regs = [rng.getrandbits(vlen) for _ in range(32)]
+                    regs[0] = 0
+                    dut.i_xw_en.value = 1
+                    for r in [0, *range(8, 24)]:
+                        dut.i_xw_addr.value = r
+                        dut.i_xw_data.value = regs[r]
+                        await FallingEdge(dut.i_clk)
+                    dut.i_xw_en.value = 0
+                    dut.i_vl.value = 0
+                    dut.i_vstart.value = start
+                    dut.i_vsew.value = sew.bit_length() - 4
+                    dut.i_vlmul.value = lm
+                    dut.i_insn.value = 0x9E003057 | vs2 << 20 | (nr - 1) << 15 | vd << 7
+                    reads = ((1 << nr) - 1) << vs2
+                    dut.i_rd_mask.value = reads
+                    dut.i_valid.value = 1
+                    await FallingEdge(dut.i_clk)
+                    dut.i_valid.value = 0
+                    dut.i_rd_mask.value = 0
+                    expected = []
+                    for i in range(start // epr, nr):
+                        skip = max(0, start - i * epr) * (sew // 8)
+                        expected.append((vd + i, (full << skip) & full))
+                        keep = (1 << (skip * 8)) - 1
+                        regs[vd + i] = (regs[vd + i] & keep) | (regs[vs2 + i] & ~keep)
+                    writes: list[tuple[int, int]] = []
+                    ctx = (nr, sew, lm, start, vd)
+                    for cycle in range(16):
+                        if dut.o_idle.value:
+                            break
+                        # The sequencer reserves the entire destination while
+                        # issuing. Only in-flight writes remain after its last read.
+                        issuing = cycle < len(expected) or cycle == 0
+                        assert int(dut.o_rd_mask.value) == (reads if issuing else 0), (
+                            ctx
+                        )
+                        pending = expected if issuing else expected[len(writes) :]
+                        assert int(dut.o_wr_mask.value) == sum(
+                            1 << r for r, _ in pending
+                        ), ctx
+                        if dut.int_we.value:
+                            writes.append(
+                                (int(dut.int_waddr.value), int(dut.int_wbe.value))
+                            )
+                        elif writes:
+                            raise AssertionError(f"bubble in whole move {ctx}")
+                        await FallingEdge(dut.i_clk)
+                    assert dut.o_idle.value and writes == expected, (
+                        ctx,
+                        writes,
+                        expected,
+                    )
+                    for r in [0, *range(8, 24)]:
+                        dut.i_xr_addr.value = r
+                        await FallingEdge(dut.i_clk)
+                        assert int(dut.o_xr_data.value) == regs[r], (ctx, r)
+
+
+@cocotb.test()
 async def integer_families(dut: Any) -> None:
     """All encoded forms, element widths, LMULs, rounding modes and policies."""
     rng = random.Random(0x5A17)

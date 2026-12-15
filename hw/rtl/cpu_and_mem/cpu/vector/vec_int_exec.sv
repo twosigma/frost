@@ -157,7 +157,7 @@ module vec_int_exec #(
   logic [5:0] f6;
   logic [2:0] f3;
   logic [4:0] vd, vs1, vs2;
-  logic iv, mv, whole, scalar_move, mask_logic, mask_scan, iota, id_op;
+  logic iv, mv, scalar_move, mask_logic, mask_scan, iota, id_op;
   logic reduce_op, wide_reduce, widen, narrow, extend_op, mask_dest;
   logic multiply_op, wide_mul, wide_mac, fractional, grp_mul_op, divide_op, permute, compress;
   logic carry_op, use_scalar, wide_source;
@@ -168,7 +168,6 @@ module vec_int_exec #(
   assign vs2 = insn_q[24:20];
   assign iv = (f3 == 0) || (f3 == 3) || (f3 == 4);
   assign mv = (f3 == 2) || (f3 == 6);
-  assign whole = (f3 == 3) && (f6 == 6'h27);
   assign scalar_move = (f3 == 6) && (f6 == 6'h10);
   assign mask_logic = (f3 == 2) && (f6[5:3] == 3'b011);
   assign mask_scan = (f3 == 2) && (f6 == 6'h14) && (vs1 < 16);
@@ -182,7 +181,7 @@ module vec_int_exec #(
   assign extend_op = (f3 == 2) && (f6 == 6'h12);
   assign carry_op = iv && (f6 >= 6'h10) && (f6 <= 6'h13);
   assign mask_dest = mask_logic || mask_scan || (carry_op && f6[0]);
-  assign fractional = iv && (f6 == 6'h27) && !whole;
+  assign fractional = iv && (f6 == 6'h27) && (f3 != 3);
   assign wide_mul = mv && (f6 >= 6'h38);
   assign wide_mac = mv && (f6 >= 6'h3c);
   assign multiply_op = fractional || wide_mul ||
@@ -498,7 +497,7 @@ module vec_int_exec #(
     end
   end
   logic simple_op, mask_op_sel, fixed_start;
-  assign simple_op = whole || scalar_move || compress || permute;
+  assign simple_op = scalar_move || compress || permute;
   assign mask_op_sel = mask_logic || mask_scan || iota || id_op;
   assign fixed_start = (state == ROUND_START) ||
       ((state == LAUNCH) && !simple_op && !mask_op_sel && !reduce_op &&
@@ -839,8 +838,7 @@ module vec_int_exec #(
         mask1_q <= i_rdata[1];
         mask0_q <= i_rdata[3];
         if (mask_logic) regs_q[2] <= i_rdata[2];
-        if (whole) limit_q <= (16'(Bytes) * (16'(vs1) + 1)) >> sew_q;
-        else if (scalar_move) begin
+        if (scalar_move) begin
           limit_q <= (idx_q < vl_q) ? 16'd1 : 16'd0;
           idx_q   <= 0;
         end
@@ -863,7 +861,7 @@ module vec_int_exec #(
         a_q <= cut(64'(regs_q[0] >> (8 * int'(abyte[ByteBits-1:0]))), aw);
         b_q <= cut(use_scalar ? scalar_q : 64'(regs_q[1] >> (8 * int'(bbyte[ByteBits-1:0]))), bw);
         c_q <= cut(64'(regs_q[2] >> (8 * int'(dbyte[ByteBits-1:0]))), dw_q);
-        active_q <= whole || scalar_move || carry_op || insn_q[25] || mask0_q[MaskBits'(idx_q)];
+        active_q <= scalar_move || carry_op || insn_q[25] || mask0_q[MaskBits'(idx_q)];
         sat_q <= 1'b0;
       end
       INDEX: begin

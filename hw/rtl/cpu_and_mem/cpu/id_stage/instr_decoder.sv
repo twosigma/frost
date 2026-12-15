@@ -539,6 +539,8 @@ module instr_decoder #(
                 i_instr.funct7[0],
                 i_instr.source_reg_1,
                 i_instr.source_reg_2
+            ) || riscv_pkg::vector_whole_move_ok(
+                32'(i_instr)
             ) || riscv_pkg::vector_int_extra_ok(
                 32'(i_instr)
             ) || (VECTOR && riscv_pkg::vector_crypto_ok(

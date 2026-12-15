@@ -3905,11 +3905,26 @@ static void special_cases(void)
     EMIT(OPV(0x21, 1, 8, 8, 0, 16));
     VT_EQ((VT_CSR_READ(mstatus) >> 9) & 3, 3, "arithmetic dirties VS");
 #ifndef VT_SPIKE
+    setvl(0, 0);
+    VT_CSR_WRITE(mstatus, (status & ~0x600ul) | 0x200ul);
+    EMIT(OPV(0x27, 1, 8, 7, 3, 16));
+    VT_EQ((VT_CSR_READ(mstatus) >> 9) & 3, 3, "whole move dirties VS at vl=0");
+    ILLEGAL(OPV(0x27, 1, 8, 7, 3, 12));  /* Misaligned, partially overlapping vd. */
+    ILLEGAL(OPV(0x27, 1, 10, 3, 3, 16)); /* Misaligned vs2. */
+    ILLEGAL(OPV(0x27, 1, 8, 1, 3, 17));
+    ILLEGAL(OPV(0x27, 0, 8, 0, 3, 16)); /* Reserved mask encoding. */
+    ILLEGAL(OPV(0x27, 1, 8, 2, 3, 16)); /* Reserved count. */
     /* The reference simulator reserves all nonzero arithmetic vstart values. */
     setvl(~0ul, 24);
     splat(8, 0x81726354a5b6c7d8ull);
     splat(16, 0xaaaaaaaaaaaaaaaaull);
     setvl(0, 0); /* Whole-register moves ignore vl and start in SEW units. */
+    VT_CSR_WRITE(vstart, VEC_VLEN / 8);
+    EMIT(OPV(0x27, 1, 8, 0, 3, 16));
+    VT_EQ(VT_CSR_READ(vstart), 0, "empty whole move clears vstart");
+    setvl(~0ul, 24);
+    VT_EQ(extract(16), 0xaaaaaaaaaaaaaaaaull, "whole move at evl does not write");
+    setvl(0, 0);
     VT_CSR_WRITE(vstart, 1);
     EMIT(OPV(0x27, 1, 8, 0, 3, 16));
     VT_EQ(VT_CSR_READ(vstart), 0, "whole move clears vstart");

@@ -24,9 +24,11 @@
   compare, merge, move and Zvbb unary path is pipelined at one register group
   per cycle across the VRF address stage (R), the VRF data register stage (R1),
   the three-stage vec_int_lane pipeline (E0..E2), and writeback (W). Groups
-  before vstart and past vl are skipped. Consecutive group-ALU instructions
-  overlap and chain at register-group granularity, stalling only when a source
-  register (or v0 / old vd when used) is still pending write in the pipeline.
+  before vstart and past vl are skipped. Whole-register moves substitute
+  their encoded register count and effective length for LMUL and vl.
+  Consecutive group-ALU instructions overlap and chain at register-group
+  granularity, stalling only when a source register (or v0 / old vd when
+  used) has a pending write in the pipeline.
 
   vec_int_exec executes integer multiply/MAC (one shared 64-bit lane per
   pipelined beat), reductions (pipelined 64-bit lane per cycle), packed mask
@@ -325,6 +327,7 @@ module vec_engine #(
   wire [4:0] d_vs1 = i_insn[19:15];
   wire [4:0] d_vd = i_insn[11:7];
 
+  wire d_whole = riscv_pkg::vector_whole_move_ok(i_insn);
   logic d_ok, d_mask_dest, d_unary, d_uimm, d_imm6;
   vec_pkg::int_op_e d_op;
   always_comb begin
@@ -372,6 +375,10 @@ module vec_engine #(
             d_op   = vec_pkg::VI_SLL;
             d_uimm = 1'b1;
           end
+          6'h27: begin
+            d_op = vec_pkg::VI_MV;
+            d_ok = d_whole;
+          end
           6'b101000: begin
             d_op   = vec_pkg::VI_SRL;
             d_uimm = 1'b1;
@@ -401,7 +408,7 @@ module vec_engine #(
   end
 
   logic d_use_scalar, d_masked, d_merge;
-  assign d_use_scalar = (d_funct3 == 3'b100) || (d_funct3 == 3'b011);
+  assign d_use_scalar = (d_funct3 == 3'b100) || (d_funct3 == 3'b011 && !d_whole);
   // vmerge reads v0 as its select and writes every body element.
   assign d_masked     = !d_vm_bit && !(d_op == vec_pkg::VI_MERGE);
   assign d_merge      = (d_op == vec_pkg::VI_MERGE);
@@ -436,8 +443,12 @@ module vec_engine #(
   assign d_epr_shift = 3'(ByteBits) - {1'b0, i_vsew[1:0]};
   assign d_first_g_raw = i_vstart >> d_epr_shift;
   assign d_last_g_raw = (i_vl - 16'd1) >> d_epr_shift;
-  assign d_no_body = (i_vl == 16'd0) || (i_vstart >= i_vl) || (d_first_g_raw >= {12'd0, d_groups});
-  assign d_eff_last_g = (d_last_g_raw >= {12'd0, d_groups}) ? (d_groups - 4'd1) : d_last_g_raw[3:0];
+  // For a whole move every register through nr is full. The ordinary
+  // prestart byte enables apply in the first register, even with vl = 0.
+  assign d_no_body = d_whole ? (d_first_g_raw > 16'(d_vs1)) :
+      (i_vl == 16'd0) || (i_vstart >= i_vl) || (d_first_g_raw >= {12'd0, d_groups});
+  assign d_eff_last_g = d_whole ? d_vs1[3:0] :
+      (d_last_g_raw >= {12'd0, d_groups}) ? (d_groups - 4'd1) : d_last_g_raw[3:0];
   assign d_vs2_init = d_vs2 + 5'(d_first_g_raw[3:0]);
   assign r_vs2_next = r_vs2_addr_q + 5'd1;
 
@@ -676,7 +687,7 @@ module vec_engine #(
       seq_sew_q        <= i_vsew[1:0];
       seq_epr_shift_q  <= d_epr_shift;
       seq_last_g_q     <= d_eff_last_g;
-      seq_vl_q         <= i_vl;
+      seq_vl_q         <= d_whole ? ((16'(d_vs1) + 16'd1) << d_epr_shift) : i_vl;
       seq_vstart_q     <= i_vstart;
       seq_scalar_q     <= d_scalar_rep;
       seq_wr_mask_q    <= d_wr_mask;
@@ -684,7 +695,8 @@ module vec_engine #(
       seq_g_q          <= d_first_g_raw[3:0];
       seq_on_last_q    <= (d_first_g_raw[3:0] == d_eff_last_g);
       r_vs2_addr_q     <= (d_op == vec_pkg::VI_MV) ? d_vs2 : d_vs2_init;
-      r_vs1_addr_q     <= d_unary ? d_vs2 : (d_vs1 + 5'(d_first_g_raw[3:0]));
+      // VI_MV copies lane B. Feed vs2 through that port and its RAW check.
+      r_vs1_addr_q     <= d_whole ? d_vs2_init : d_unary ? d_vs2 : (d_vs1 + 5'(d_first_g_raw[3:0]));
     end else if (seq_issue_fire) begin
       seq_g_q       <= seq_g_q + 4'd1;
       seq_on_last_q <= ((seq_g_q + 4'd1) == seq_last_g_q);
