@@ -1,0 +1,5 @@
+{
+  "local-formal-reachability": {
+    "description": "Pinned frost container runs on 2026-12-14 with at most two simultaneous tasks. Wall seconds include Docker startup, model preparation and a successful SBY verdict."
+  }
+}

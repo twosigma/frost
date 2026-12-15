@@ -40,9 +40,10 @@
 
   Masking and the tail use the register file's byte enables: only active body
   elements (vstart <= i < vl, and v0[i] set when masked) are written, so tail
-  and inactive elements stay undisturbed, which both policies allow. Compares
-  build their mask in a register from the old destination, set one bit per
-  active body element, and write it once at the end.
+  and inactive elements stay undisturbed, which both policies allow. Integer
+  compares build their mask in a register from the old destination, set one bit
+  per active body element, and write the mask once at the end. FP compares
+  update one mask bit per active element in vec_fp_exec.
 
   Two ports serve the memory side (and a bench): a read of one register
   (registered, one cycle) and a byte-enabled write of one register.

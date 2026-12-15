@@ -23,10 +23,12 @@ import shlex
 import subprocess
 import sys
 import textwrap
+import zipfile
 from collections import Counter
 from graphlib import TopologicalSorter
 from math import ceil
 from pathlib import Path
+from typing import TextIO
 
 import pytest
 import yaml  # type: ignore[import-untyped]
@@ -368,7 +370,12 @@ def test_vector_workflow(tmp_path: Path) -> None:
         "${{ !cancelled() && needs.build-docker.result == 'success' && !inputs.toggle_coverage }}"
     )
     assert job["strategy"]["fail-fast"] is False
-    assert "max-parallel" not in job["strategy"]
+    # Only the main rotation gets a smaller share of the simulator fan-out.
+    # Leave all slots available to an explicit replay or complete campaign.
+    assert (
+        job["strategy"]["max-parallel"]
+        == "${{ github.event_name == 'push' && 7 || 256 }}"
+    )
     assert "needs.build-docker.outputs.rvv_matrix" in job["strategy"]["matrix"]
     assert (
         jobs["build-docker"]["outputs"]["rvv_matrix"]
@@ -463,10 +470,28 @@ def test_vector_workflow(tmp_path: Path) -> None:
 
     assert run["timeout-minutes"] == "${{ matrix.step_minutes || 100 }}"
     assert job["timeout-minutes"] == "${{ matrix.job_minutes || 140 }}"
-    summarize, upload = job["steps"][job["steps"].index(run) + 1 :]
-    assert summarize["if"] == upload["if"] == "${{ !cancelled() }}"
+    summarize, freeze, upload, verify = job["steps"][job["steps"].index(run) + 1 :]
+    assert summarize["if"] == freeze["if"] == verify["if"] == "${{ !cancelled() }}"
+    assert all(not step.get("continue-on-error") for step in job["steps"])
+    assert (
+        sum("tests/rvv_ci.py run" in step.get("run", "") for step in job["steps"]) == 1
+    )
+    assert freeze["env"]["OUTCOME"] == "${{ steps.programs.outcome }}"
+    assert (
+        freeze["env"]["ARCHIVE"]
+        == "rvv-v${{ matrix.vlen }}-${{ strategy.job-index }}.zip"
+    )
+    assert upload["if"] == "${{ !cancelled() && steps.results.outcome == 'success' }}"
+    assert upload["uses"] == "./.github/actions/rvv-upload"
+    assert upload["timeout-minutes"] == 5
+    assert upload["with"]["path"] == "${{ steps.results.outputs.archive }}"
+    assert upload["with"]["sha256"] == "${{ steps.results.outputs.sha256 }}"
+    assert verify["env"] == {
+        "EXPECTED": "${{ steps.results.outputs.sha256 }}",
+        "ARTIFACT_ID": "${{ steps.upload.outputs.artifact-id }}",
+        "DIGEST": "${{ steps.upload.outputs.artifact-digest }}",
+    }
     assert "rvv-results/summary.md" in summarize["run"]
-    assert upload["with"]["path"] == "rvv-results/"
     assert summarize["env"]["OUTCOME"] == "${{ steps.programs.outcome }}"
     summary = tmp_path / "step-summary"
     subprocess.run(
@@ -494,7 +519,9 @@ def test_vector_workflow(tmp_path: Path) -> None:
         s.get("with", {}).get("name") == "frost-docker-image" for s in job["steps"]
     )
     assert any(
-        "sw/apps/riscv_tests/riscv-tests" in s.get("run", "") for s in job["steps"]
+        s.get("uses") == "./.github/actions/submodules"
+        and s["with"]["recursive"] == "sw/apps/riscv_tests/riscv-tests"
+        for s in job["steps"]
     )
     report = jobs["rvv-campaign-report"]
     assert (
@@ -503,7 +530,11 @@ def test_vector_workflow(tmp_path: Path) -> None:
     )
     assert "github.event_name == 'workflow_dispatch'" in report["if"]
     assert "!cancelled()" in report["if"]
-    assert any(s.get("with", {}).get("pattern") == "rvv-v*" for s in report["steps"])
+    assert any(
+        s.get("with", {}).get("pattern") == "rvv-v*"
+        and s["with"]["digest-mismatch"] == "error"
+        for s in report["steps"]
+    )
     assert any(
         "rvv-complete" in s.get("with", {}).get("name", "") for s in report["steps"]
     )
@@ -531,8 +562,7 @@ def test_campaign_report_image_lifetime() -> None:
     (shards,) = (
         s["with"]
         for s in jobs["test-rvv"]["steps"]
-        if s.get("uses", "").startswith("actions/upload-artifact@")
-        and s["with"]["name"].startswith("rvv-v")
+        if s.get("uses") == "./.github/actions/rvv-upload"
     )
     days = shards["retention-days"]
     assert days >= 14
@@ -618,9 +648,11 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
     return result.returncode == 0
 
 
-@pytest.mark.parametrize(
-    ("event", "inputs", "labels", "expected"),
-    [
+def ci_job_scopes() -> list[
+    tuple[str, dict[str, str | bool], tuple[str, ...], set[str]]
+]:
+    """List the dispatch scenarios and the complete job set each enables."""
+    return [
         ("workflow_dispatch", {"campaign": "complete"}, (), CAMPAIGN_JOBS),
         (
             "workflow_dispatch",
@@ -629,6 +661,30 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
             CAMPAIGN_JOBS,
         ),
         ("workflow_dispatch", {"slice": "0", "reprove": True}, (), VECTOR_JOBS),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True},
+            (),
+            REGULAR_CI | {"test-cocotb-extended"},
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "slice": "0"},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"extended_cocotb": True, "toggle_coverage": True},
+            (),
+            TOGGLE_JOBS,
+        ),
         ("workflow_dispatch", {"slice": "19"}, (), VECTOR_JOBS),
         ("workflow_dispatch", {}, (), REGULAR_CI),
         ("workflow_dispatch", {"reprove": True}, (), REGULAR_CI),
@@ -656,30 +712,6 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
             (),
             TOGGLE_JOBS,
         ),
-        (
-            "workflow_dispatch",
-            {"extended_cocotb": True},
-            (),
-            REGULAR_CI | {"test-cocotb-extended"},
-        ),
-        (
-            "workflow_dispatch",
-            {"extended_cocotb": True, "slice": "0"},
-            (),
-            VECTOR_JOBS,
-        ),
-        (
-            "workflow_dispatch",
-            {"extended_cocotb": True, "campaign": "complete"},
-            (),
-            CAMPAIGN_JOBS,
-        ),
-        (
-            "workflow_dispatch",
-            {"extended_cocotb": True, "toggle_coverage": True},
-            (),
-            TOGGLE_JOBS,
-        ),
         ("workflow_dispatch", {"toggle_coverage": False}, (), REGULAR_CI),
         ("workflow_dispatch", {"toggle_coverage": True}, (), TOGGLE_JOBS),
         (
@@ -699,8 +731,10 @@ def job_condition(condition: str, context: dict[str, str]) -> bool:
         ("pull_request", {}, ("run-ci",), REGULAR_CI),
         ("pull_request", {}, ("documentation",), {"gate"}),
         ("pull_request", {}, ("run-ci", "documentation"), {"gate"}),
-    ],
-)
+    ]
+
+
+@pytest.mark.parametrize(("event", "inputs", "labels", "expected"), ci_job_scopes())
 def test_ci_job_scope(
     tmp_path: Path,
     event: str,
@@ -711,10 +745,9 @@ def test_ci_job_scope(
     """Check which jobs the selector, guards and dependencies enable."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
     jobs = workflow["jobs"]
-    assert set(jobs) == RECURRING_CI | CAMPAIGN_JOBS | {
-        "test-aplic-msi-mutations",
-        "test-cocotb-extended",
-    }
+    assert set(jobs) == RECURRING_CI.union(
+        *(selected for _, _, _, selected in ci_job_scopes())
+    )
     if expected == REGULAR_CI and event in ("push", "pull_request"):
         expected = RECURRING_CI
         if event == "push":
@@ -1106,11 +1139,17 @@ def test_shard_requires_full_inventory(
     monkeypatch.setattr(ci, "rotation_names", lambda width, part: ["vadd_vv-0"])
     suffix = ""
     model = tmp_path / "model"
-    Path(f"{model}.json").write_text("{}")
+    model.write_bytes(b"model")
+    Path(f"{model}.json").write_text(
+        json.dumps({"sha256": rvv_simulator.file_sha256(model)})
+    )
     monkeypatch.setattr(ci.time, "monotonic", lambda: 123.0)
     seconds = {"forms": 92 * 60, "complete": 297 * 60, "slice": 90 * 60}[mode]
 
-    def simulate(command: list[str], deadline: float, transcript: object) -> int:
+    output = tmp_path / "rvv-results"
+
+    def simulate(command: list[str], deadline: float, transcript: TextIO) -> int:
+        print("running vector shard", file=transcript)
         assert deadline == 123.0 + seconds
         if mode == "slice":
             assert "--cycle-profile" not in command and "--shard-profile" not in command
@@ -1120,28 +1159,40 @@ def test_shard_requires_full_inventory(
         work = Path(command[command.index("--workdir") + 1])
         (work / "Makefrag").write_text("tests =\nvadd_vv-0\n")
         (work / "selection.json").write_text(json.dumps(selection))
-        (tmp_path / "results.jsonl").write_text(
+        (output / "results.jsonl").write_text(
             json.dumps(result("vadd_vv-0")) + "\n" + suffix
         )
         return 0
 
     monkeypatch.setattr(ci, "run_until", simulate)
-    assert ci.run_shard(128, mode, part, tmp_path, model) == 0
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["rvv_ci.py", "run", "128", mode, part, "--prebuilt-sim", str(model)],
+    )
+    assert ci.main() == 0
+    ci.verify_results(output, 128, mode, part)
+    model.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="executable digest"):
+        ci.run_shard(128, mode, part, output, model)
+    assert not (output / "manifest.json").exists()
+    model.write_bytes(b"model")
     if mode == "slice":
         monkeypatch.setattr(
             ci, "rotation_names", lambda width, part: ["vadd_vv-0", "missing"]
         )
-        assert ci.run_shard(128, mode, part, tmp_path, model) == 1
+        assert ci.run_shard(128, mode, part, output, model) == 1
     selection["selection_count"] -= 1
-    assert ci.run_shard(128, mode, part, tmp_path, model) == 1
-    summary = (tmp_path / "summary.md").read_text()
+    assert ci.run_shard(128, mode, part, output, model) == 1
+    summary = (output / "summary.md").read_text()
     assert f"Expected {total} programs before sharding, found {total - 1}" in summary
     selection["selection_count"] = total
     suffix = '{"name":'
-    assert ci.run_shard(128, mode, part, tmp_path, model) == 1
-    summary = (tmp_path / "summary.md").read_text()
+    assert ci.run_shard(128, mode, part, output, model) == 1
+    summary = (output / "summary.md").read_text()
     assert "1 selected, 1 ran" in summary and "results.jsonl:2:" in summary
-    assert (tmp_path / "results.jsonl").read_text().endswith(suffix)
+    assert (output / "results.jsonl").read_text().endswith(suffix)
 
 
 def test_shard_deadline_keeps_partial_results(
@@ -1214,7 +1265,7 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         "sha256": "b" * 64,
     }
     for i, name in enumerate(names):
-        shard = tmp_path / f"rvv-v128-{i}"
+        shard = tmp_path / f"rvv-v128-{i}.zip"
         shard.mkdir()
         row = {
             **result(name),
@@ -1224,10 +1275,24 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         (shard / "results.jsonl").write_text(json.dumps(row) + "\n")
         (shard / "selected.txt").write_text(name + "\n")
         (shard / "simulator.json").write_text(json.dumps(manifest))
+        (shard / "shard.log").write_text("suite transcript")
+        (shard / "summary.md").write_text("summary")
+
+    def write_manifests(mode: str) -> None:
+        for i in range(len(names)):
+            folder = tmp_path / f"rvv-v128-{i}.zip"
+            (folder / "manifest.json").write_text(
+                json.dumps(ci.result_manifest(folder, 128, mode, f"{i + 1}/2"))
+            )
+
+    write_manifests("complete")
     out = tmp_path / "out"
     assert ci.collect(tmp_path, out) == 0
     monkeypatch.setattr(ci, "FORM_PLANS", ci.COMPLETE_PLANS)
     monkeypatch.setattr(ci, "FORMS_PER_WIDTH", 2)
+    assert ci.collect(tmp_path, out, forms=True) == 1
+
+    write_manifests("forms")
     assert ci.collect(tmp_path, out, forms=True) == 0
     monkeypatch.setattr(ci, "FORMS_PER_WIDTH", 3)
     assert ci.collect(tmp_path, tmp_path / "short", forms=True) == 1
@@ -1238,8 +1303,18 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         in (out / "summary.md").read_text()
     )
     assert set(proof["tools"]) == {"generator", "merger", "pspike"}
+    write_manifests("complete")
     assert ci.collect(tmp_path, out, "failure") == 1
     assert json.loads((out / "evidence.json").read_text())["passed"] is False
+    (shard / "shard.log").write_text("altered")
+    assert ci.collect(tmp_path, out) == 1
+    assert "result manifest differs" in (out / "summary.md").read_text()
+    (shard / "shard.log").write_text("suite transcript")
+    (shard / "manifest.json").write_text(
+        json.dumps(ci.result_manifest(shard, 128, "complete", "1/2"))
+    )
+    assert ci.collect(tmp_path, out) == 1
+    assert "duplicate or unexpected shard" in (out / "summary.md").read_text()
     (shard / "simulator.json").write_text(json.dumps({**manifest, "sources": {}}))
     assert ci.collect(tmp_path, out) == 1
     assert "identity differs" in (out / "summary.md").read_text()
@@ -1249,3 +1324,257 @@ def test_campaign_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     shard.rename(tmp_path / "missing")
     assert ci.collect(tmp_path, out) == 1
     assert "expected 2 shards, found 1" in (out / "summary.md").read_text()
+
+
+def test_package_requires_the_original_manifest_and_files(tmp_path: Path) -> None:
+    """A successful shard must retain exactly the validated inputs to upload."""
+    results = tmp_path / "rvv-results"
+    results.mkdir()
+    archive = tmp_path / "rvv-v256-9.zip"
+    for name in (
+        "summary.md",
+        "shard.log",
+        "simulator.json",
+        "selected.txt",
+        "results.jsonl",
+    ):
+        (results / name).write_text(name)
+    manifest = results / "manifest.json"
+
+    def pack() -> str:
+        return ci.package(results, archive, 256, "forms", "6/7", "success")
+
+    with pytest.raises(FileNotFoundError):
+        pack()
+    manifest.write_text(json.dumps(ci.result_manifest(results, 256, "forms", "5/7")))
+    with pytest.raises(ValueError, match="manifest differs"):
+        pack()
+    manifest.write_text(json.dumps(ci.result_manifest(results, 256, "forms", "6/7")))
+    for name in ci.RESULT_FILES:
+        file = results / name
+        file.unlink()
+        with pytest.raises(ValueError, match="missing"):
+            pack()
+        file.write_text("changed")
+        with pytest.raises(ValueError, match="manifest differs"):
+            pack()
+        file.write_text(name)
+    extra = results / "unrelated"
+    extra.touch()
+    with pytest.raises(ValueError, match="unexpected"):
+        pack()
+    extra.unlink()
+    assert pack() == hashlib.sha256(archive.read_bytes()).hexdigest()
+    with zipfile.ZipFile(archive) as bundle:
+        assert set(bundle.namelist()) == ci.RESULT_FILES | {"manifest.json"}
+        for file in results.iterdir():
+            assert file.read_bytes() == bundle.read(file.name)
+    archive.unlink()
+    manifest.unlink()
+    (results / "selected.txt").unlink()
+    (results / "failures").mkdir()
+    (results / "failures/crash.log").write_text("diagnostic")
+    ci.package(results, archive, 256, "forms", "6/7", "failure")
+    with zipfile.ZipFile(archive) as bundle:
+        assert bundle.read("failures/crash.log") == b"diagnostic"
+        assert "manifest.json" not in bundle.namelist()
+
+
+def test_integer_corner_workflow_packages_verified_results(tmp_path: Path) -> None:
+    """Run manifest creation and packaging for a successful corner shard."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = {
+        s["id"]: s["run"]
+        for s in workflow["jobs"]["test-rvv"]["steps"]
+        if "id" in s and "run" in s
+    }
+    record_manifest = next(
+        line.strip()
+        for line in steps["programs"].splitlines()
+        if line.strip().startswith("python3 tests/rvv_ci.py manifest ")
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/rvv_ci.py").symlink_to(ROOT / "tests/rvv_ci.py")
+    results = tmp_path / "rvv-results"
+    results.mkdir()
+    for name in ci.RESULT_FILES:
+        (results / name).write_text(name)
+    archive = tmp_path / "rvv-v256-0.zip"
+    github_output = tmp_path / "output"
+    env = {
+        **os.environ,
+        "VLEN": "256",
+        "MODE": "corners",
+        "PART": "averaging-subtract",
+        "OUTCOME": "success",
+        "ARCHIVE": archive.name,
+        "GITHUB_OUTPUT": str(github_output),
+    }
+    for command in (record_manifest, steps["results"]):
+        subprocess.run(
+            ["bash", "-eu", "-c", command], cwd=tmp_path, env=env, check=True
+        )
+
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert github_output.read_text().splitlines() == [
+        f"sha256={digest}",
+        f"archive={archive.name}",
+    ]
+    with zipfile.ZipFile(archive) as bundle:
+        assert set(bundle.namelist()) == ci.RESULT_FILES | {"manifest.json"}
+        manifest = json.loads(bundle.read("manifest.json"))
+        assert (manifest["vlen"], manifest["mode"], manifest["part"]) == (
+            256,
+            "corners",
+            "averaging-subtract",
+        )
+        assert manifest["files"] == {
+            name: hashlib.sha256(bundle.read(name)).hexdigest()
+            for name in ci.RESULT_FILES
+        }
+
+
+def test_upload_requires_id_and_digest() -> None:
+    """Execute the final workflow gate, including absent and mismatched outputs."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    verify = workflow["jobs"]["test-rvv"]["steps"][-1]["run"]
+    for expected, digest, identifier, ok in (
+        ("a" * 64, "a" * 64, "9", True),
+        ("a" * 64, "b" * 64, "9", False),
+        ("a" * 64, "", "9", False),
+        ("", "", "9", False),
+        ("abc", "abc", "9", False),
+        ("a" * 64, "a" * 64, "", False),
+        ("a" * 64, "a" * 64, "0", False),
+    ):
+        result = subprocess.run(
+            ["bash", "-e", "-c", verify],
+            env={"EXPECTED": expected, "DIGEST": digest, "ARTIFACT_ID": identifier},
+        )
+        assert (result.returncode == 0) == ok
+
+
+def test_vector_upload_checks_the_downloaded_client(tmp_path: Path) -> None:
+    """Even a successful retried download must match the pinned distribution."""
+    probe = tmp_path / "download.cjs"
+    probe.write_text("""
+const assert = require('node:assert/strict')
+const child = require('node:child_process')
+child.execFileSync = (cmd, args) => {
+  assert.equal(cmd, 'curl')
+  assert.ok(args.includes('--retry-all-errors'))
+  assert.equal(args[args.indexOf('--retry') + 1], '2')
+  require('node:fs').writeFileSync(args[args.indexOf('-o') + 1], 'wrong client')
+}
+child.spawnSync = () => assert.fail('ran an unverified uploader')
+""")
+    process = subprocess.run(
+        ["node", "-r", str(probe), str(ROOT / ".github/actions/rvv-upload/index.js")],
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert process.returncode == 1 and "SHA-256 mismatch" in process.stderr
+    assert not list(tmp_path.glob("rvv-upload-*"))
+
+
+@pytest.mark.parametrize(
+    ("message", "behavior", "attempts", "ok"),
+    [
+        (
+            "Failed to CreateArtifact: Unable to make request: ECONNRESET",
+            "recover",
+            2,
+            True,
+        ),
+        (
+            "Unable to make request: ETIMEDOUT%0AIf you are using self-hosted runners",
+            "recover",
+            2,
+            True,
+        ),
+        (
+            "Failed to FinalizeArtifact: Failed to make request after 5 attempts: Failed request: (503) Service Unavailable",
+            "recover",
+            2,
+            True,
+        ),
+        (
+            "Failed to CreateArtifact: Unable to make request: ECONNRESET",
+            "exhaust",
+            2,
+            False,
+        ),
+        (
+            "Failed to CreateArtifact: Unable to make request: ECONNRESET",
+            "mutate",
+            1,
+            False,
+        ),
+        (
+            "Failed to CreateArtifact: artifact storage quota has been hit",
+            "recover",
+            1,
+            False,
+        ),
+        ("Failed request: (403) Forbidden", "recover", 1, False),
+        ("Unexpected error ECONNRESET", "recover", 1, False),
+        ("No files were found", "recover", 1, False),
+    ],
+)
+def test_vector_upload_retry(
+    tmp_path: Path, message: str, behavior: str, attempts: int, ok: bool
+) -> None:
+    """Drive the real action with a stub for just the upload-artifact child."""
+    action = ROOT / ".github/actions/rvv-upload/index.js"
+    client = tmp_path / "client.js"
+    client.write_text("""
+const fs = require('node:fs')
+const env = process.env
+if (env.INPUT_NAME !== 'rvv-v256-9.zip' || env.INPUT_ARCHIVE !== 'false' ||
+    env.INPUT_OVERWRITE !== 'true' || env['INPUT_RETENTION-DAYS'] !== '14' ||
+    env['INPUT_IF-NO-FILES-FOUND'] !== 'error') process.exit(2)
+const first = !fs.existsSync('attempts')
+fs.appendFileSync('attempts', fs.readFileSync(env.INPUT_PATH))
+if (first || env.BEHAVIOR === 'exhaust') {
+  if (env.BEHAVIOR === 'mutate') fs.writeFileSync(env.INPUT_PATH, 'changed')
+  fs.appendFileSync(env.GITHUB_OUTPUT, 'failed output')
+  console.log('::error::' + env.FAILURE)
+  process.exitCode = 1
+} else {
+  fs.appendFileSync(env.GITHUB_OUTPUT, 'success')
+}
+""")
+    archive = tmp_path / "rvv-v256-9.zip"
+    archive.write_bytes(b"fixed")
+    output = tmp_path / "output"
+    command = """
+global.setTimeout = fn => fn()
+const child = require('node:child_process')
+const spawn = child.spawnSync
+child.spawnSync = (cmd, args, opts) => {
+  require('node:assert/strict').equal(opts.timeout, 140000)
+  return spawn(cmd, args, opts)
+}
+require(process.argv[1]).upload(process.argv[2], process.cwd())
+  .catch(error => { console.error(error.message); process.exitCode = 1 })
+"""
+    process = subprocess.run(
+        ["node", "-e", command, str(action), str(client)],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "INPUT_PATH": str(archive),
+            "INPUT_SHA256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "INPUT_RETENTION-DAYS": "14",
+            "GITHUB_OUTPUT": str(output),
+            "BEHAVIOR": behavior,
+            "FAILURE": message,
+        },
+    )
+    assert (process.returncode == 0) == ok
+    assert (tmp_path / "attempts").read_bytes() == b"fixed" * attempts
+    if ok:
+        assert output.read_text() == "success"
+    else:
+        assert not output.exists()

@@ -1,0 +1,119 @@
+[tasks]
+fv041_old_bmc        bmc aliaspair same
+fv041_old_cover      cov aliaspair same
+fv041_old_late_bmc   bmc aliaspair same late
+fv041_old_late_cover cov aliaspair same late
+fv041_same_bmc       bmc ordinary same
+fv041_same_cover     cov ordinary same
+fv041_other_bmc      bmc ordinary other
+fv041_other_cover    cov ordinary other
+[options]
+bmc: mode bmc
+cov: mode cover
+bmc: aigsmt boolector
+aliaspair: depth 120
+ordinary: depth 80
+[engines]
+bmc: abc bmc3 -c
+cov: smtbmc boolector
+[script]
+read -sv coherence_read_stream.sv
+read -sv riscv_pkg.sv vec_hold_rows.sv
+read -sv cache_perf_pkg.sv
+read -sv coherence_pkg.sv
+read -sv sdp_dist_ram.sv
+read -formal -sv sq_forwarding_unit.sv
+read -sv store_queue.sv
+read -sv store_wbuf.sv
+read -sv mwp_dist_ram.sv
+read -sv load_unit.sv
+read -sv coherent_l0_flags.sv
+read -sv lq_l0_cache.sv
+read -sv lq_issue_selector.sv
+read -sv coherent_lq_issue_selector.sv
+read -sv coherent_lq_candidate_select.sv
+read -sv coherent_lq_address_store.sv
+# The ordinary load tasks keep the LQ's registered same-sector match checks.
+ordinary: read -sv -D LQ_SECTOR_MATCH_PROOF -D FV041 load_queue.sv
+~ordinary: read -sv -D FV041 load_queue.sv
+read -sv data_mem_request_router.sv
+read -sv sc_pending_unit.sv
+read -sv coherent_atomic_guard.sv
+read -sv sdp_block_ram.sv
+read -sv sdp_packed_tag_uram.sv
+read -sv sdp_ram_byte_en.sv
+read -sv coherence_read_owners.sv coherence_miss_credit.sv coherence_read_flags.sv
+read -sv coherence_grant_select.sv coherence_read_select.sv
+read -sv coherence_read_payload.sv
+read -sv coherence_request_endpoint.sv
+read -sv coherence_put_endpoint.sv
+read -sv coherence_store_buffer.sv
+read -sv coherence_array.sv
+read -sv -D LOCAL_ATOMIC_DEPENDENCY coherence_l1d.sv
+read -formal -sv -noautowire -D LOCAL_ATOMIC_DEPENDENCY -D FV041 coherence_store_boundary_formal.sv
+aliaspair: chparam -set MODE 3 coherence_store_boundary_formal
+late: chparam -set DELAY_SECOND_STORE 1 coherence_store_boundary_formal
+ordinary: chparam -set MODE 0 -set PROBE_LAUNCH 1 -set PROBE_READ_FIRST 1 coherence_store_boundary_formal
+same: chparam -set SECTOR_CASE 0 coherence_store_boundary_formal
+other: chparam -set SECTOR_CASE 1 coherence_store_boundary_formal
+hierarchy -top coherence_store_boundary_formal
+script free_undefined.ys
+prep -flatten -top coherence_store_boundary_formal
+check -assert
+cov: chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_fv041_* %d
+memory_map -keepdc
+opt -keepdc
+bmc: techmap
+bmc: opt -fast -keepdc
+bmc: setundef -anyseq
+bmc: opt_clean
+check -assert
+aliaspair: select -assert-min 19 t:$check r:FLAVOR=assert %i
+ordinary: select -assert-min 23 t:$check r:FLAVOR=assert %i
+select -assert-none t:$assume
+select -assert-none t:$check r:FLAVOR=assume %i
+fv041_old_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+fv041_old_late_cover: select -assert-count 2 t:$check r:FLAVOR=cover %i
+fv041_same_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+fv041_other_cover: select -assert-count 6 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+coherence_store_boundary_formal.sv
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/sq_forwarding_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_queue.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/store_queue/store_wbuf.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/data_mem_request_router.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/atomics/sc_pending_unit.sv
+../hw/rtl/cpu_and_mem/cpu/cpu_ooo/memory_if/coherent_atomic_guard.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_types.svh
+free_undefined.ys

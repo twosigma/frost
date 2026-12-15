@@ -19,15 +19,17 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+from typing import Any
 
 import pytest
 
+import ci_verilator
 from ci_matrix import expand_matrix, workflow_jobs
 from ci_parallel import _collect_pytest_nodes
 from ci_required import GROUPS, NEGATIVE_PROBES
 from ci_sim_plan import aperture_tests, config_for, plan, registry_tests
-from ci_verilator import extended_job_matrix, job_matrix
-from test_run_cocotb import TEST_REGISTRY, check_simulation_report
+from ci_verilator import job_matrix
+from test_run_cocotb import TEST_REGISTRY
 
 
 # Local configurations by reason. Enumerate the bases and widths explicitly so
@@ -46,7 +48,7 @@ LOCAL = {
         dma_envelope_lock3 dma_envelope_lock3_big_l2 dma_envelope_lock3_mem30
         dma_envelope_lock4 dma_envelope_lock6 dma_envelope_lock8 dma_test_engine_wide
         exec_latency_probe exec_latency_short
-        mem_divergence_probe window_skip_repro_fetch_fuzz
+        mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous reset and clock-ratio experiments": """
         frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
@@ -95,9 +97,8 @@ LOCAL = {
 }
 
 
-def _check_registry_owners(extended: list[str]) -> None:
+def _assert_registry_owners(jobs: dict[str, Any]) -> None:
     """Each registry key has a CI owner or an explicit local reason."""
-    jobs = workflow_jobs()
     ordinary = [
         name
         for row in expand_matrix(job_matrix(coverage_only=False))
@@ -123,108 +124,21 @@ def _check_registry_owners(extended: list[str]) -> None:
         [
             *ordinary,
             *boundary,
-            *extended,
             "rvfi_dii",
+            *_extended_cases(),
             *NEGATIVE_PROBES,
             *(key for group in LOCAL.values() for key in group),
         ]
     )
     expected = Counter(TEST_REGISTRY.keys()) + Counter(overlap)
     assert owners == expected, (
-        f"Missing owners {dict(expected - owners)}. Extra owners {dict(owners - expected)}."
+        f"missing {dict(expected - owners)}, extra {dict(owners - expected)}"
     )
-
-
-def _extended_cases() -> list[str]:
-    return [
-        key for row in extended_job_matrix()["include"] for key in row["cases"].split()
-    ]
 
 
 def test_registry_owners() -> None:
-    """Count the ordinary, boundary, extended and explicitly local owners."""
-    _check_registry_owners(_extended_cases())
-
-
-@pytest.mark.parametrize(
-    "double,diagnostic",
-    [
-        pytest.param(False, "Missing owners", id="dropped"),
-        pytest.param(True, "Extra owners", id="doubled"),
-    ],
-)
-def test_extended_owner_count_rejects_bad_selection(
-    double: bool, diagnostic: str
-) -> None:
-    """Dropping or repeating a case must break the ownership audit."""
-    keys = _extended_cases()
-    name = "coherence_stale_line_misses8"
-    assert keys.count(name) == 1
-    if double:
-        keys.append(name)
-    else:
-        keys.remove(name)
-    with pytest.raises(AssertionError, match=rf"{diagnostic} {{'{name}': 1}}"):
-        _check_registry_owners(keys)
-
-
-def test_extended_cocotb_job() -> None:
-    """Bind the manual job to the audited BRAM selection and named results."""
-    jobs = workflow_jobs()
-    build = jobs["build-docker"]
-    job = jobs["test-cocotb-extended"]
-    selector = next(s for s in build["steps"] if s.get("id") == "extended-cocotb")
-    assert (
-        job["if"]
-        == selector["if"]
-        == (
-            "${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb && "
-            "needs.gate.outputs.full == 'true' }}"
-        )
-    )
-    assert "python3 tests/ci_verilator.py --extended" in selector["run"]
-    assert build["outputs"]["extended_cocotb_matrix"] == (
-        "${{ steps.extended-cocotb.outputs.matrix }}"
-    )
-    assert job["strategy"]["matrix"] == (
-        "${{ fromJSON(needs.build-docker.outputs.extended_cocotb_matrix) }}"
-    )
-    assert job["strategy"]["max-parallel"] == 2
-    run = next(
-        s for s in job["steps"] if s.get("name") == "Run the selected Cocotb cases"
-    )
-    assert run["env"]["CASES"] == "${{ matrix.cases }}"
-    assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "${{ matrix.mem_config }}"
-    assert 'cocotb "$key"' in run["run"]
-    rows = extended_job_matrix()["include"]
-    assert {row["mem_config"] for row in rows} == {"bram"}
-    assert len({row["shard"] for row in rows}) == len(rows)
-    for row in rows:
-        names = row["cases"].split()
-        assert names
-        for name in names:
-            config = TEST_REGISTRY[name]
-            assert not config.include_in_pytest
-            assert config.required_cases
-
-
-def test_extended_case_rejects_skipped_result(tmp_path: Path) -> None:
-    """A valid report with two passes and one skip cannot cover three programs."""
-    report = tmp_path / "results.xml"
-    names = ("node_reuse_random", "node_copy_beside_stream", "zero_twin_beside_stream")
-    required = TEST_REGISTRY["coherence_stale_line_misses8"].required_cases
-    complete = "".join(f'<testcase name="{name}"/>' for name in names[:2])
-    report.write_text(
-        f'<testsuite>{complete}<testcase name="{names[-1]}"/></testsuite>'
-    )
-    check_simulation_report(report, required)
-    report.write_text(
-        f'<testsuite>{complete}<testcase name="{names[-1]}"><skipped/></testcase></testsuite>'
-    )
-    with pytest.raises(
-        RuntimeError, match=r"expected .*zero_twin_beside_stream.*executed"
-    ):
-        check_simulation_report(report, required)
+    """Each registry key has a CI owner or an explicit local reason."""
+    _assert_registry_owners(workflow_jobs())
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -311,6 +225,11 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
         # Home lookup calibration requires FROST_LOOKUP_CALIBRATION_REV.
         "tests/test_capture_home_lookup.py::test_home_lookup_calibration",
+        # One-hart QEMU guests boot from a locally built Buildroot image.
+        "tests/test_linux_stress.py::test_stress_counter_window",
+        "tests/test_linux_stress.py::test_stress_counters_exec",
+        "tests/test_linux_stress.py::test_unavailable_counters",
+        "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
 
@@ -344,3 +263,100 @@ def test_node_summary_requires_all_passes(tmp_path: Path, outcome: str) -> None:
         env={**os.environ, "TAP": "\n".join(summary)},
     ).returncode
     assert (status == 0) == (outcome == "pass")
+
+
+def _extended_cases() -> list[str]:
+    return [
+        key
+        for row in ci_verilator.extended_job_matrix()["include"]
+        for key in row["cases"].split()
+    ]
+
+
+@pytest.mark.parametrize(
+    "double",
+    [pytest.param(False, id="dropped"), pytest.param(True, id="doubled")],
+)
+def test_extended_owner_count_rejects_bad_selection(
+    monkeypatch: pytest.MonkeyPatch, double: bool
+) -> None:
+    """Dropping or repeating a case must break the ownership audit."""
+    import re
+
+    keys = _extended_cases()
+    name = "coherence_stale_line_misses8"
+    assert keys.count(name) == 1
+    if double:
+        keys.append(name)
+        expected = f"missing {{}}, extra {{{name!r}: 1}}"
+    else:
+        keys.remove(name)
+        expected = f"missing {{{name!r}: 1}}, extra {{}}"
+    monkeypatch.setattr(
+        ci_verilator,
+        "extended_job_matrix",
+        lambda: {"include": [{"cases": " ".join(keys)}]},
+    )
+    with pytest.raises(AssertionError, match=re.escape(expected)):
+        _assert_registry_owners(workflow_jobs())
+
+
+def test_extended_cocotb_job() -> None:
+    """Bind the manual job to the audited BRAM selection and named results."""
+    jobs = workflow_jobs()
+    build = jobs["build-docker"]
+    job = jobs["test-cocotb-extended"]
+    selector = next(s for s in build["steps"] if s.get("id") == "extended-cocotb")
+    assert (
+        job["if"]
+        == selector["if"]
+        == (
+            "${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb && "
+            "needs.gate.outputs.full == 'true' }}"
+        )
+    )
+    assert "python3 tests/ci_verilator.py --extended" in selector["run"]
+    assert build["outputs"]["extended_cocotb_matrix"] == (
+        "${{ steps.extended-cocotb.outputs.matrix }}"
+    )
+    assert job["strategy"]["matrix"] == (
+        "${{ fromJSON(needs.build-docker.outputs.extended_cocotb_matrix) }}"
+    )
+    assert job["strategy"]["max-parallel"] == 2
+    run = next(
+        s for s in job["steps"] if s.get("name") == "Run the selected Cocotb cases"
+    )
+    assert run["env"]["CASES"] == "${{ matrix.cases }}"
+    assert run["env"]["FROST_COCOTB_MEM_CONFIG"] == "${{ matrix.mem_config }}"
+    assert 'cocotb "$key"' in run["run"]
+    rows = ci_verilator.extended_job_matrix()["include"]
+    assert {row["mem_config"] for row in rows} == {"bram"}
+    assert len({row["shard"] for row in rows}) == len(rows)
+    for row in rows:
+        names = row["cases"].split()
+        assert names
+        for name in names:
+            config = TEST_REGISTRY[name]
+            assert not config.include_in_pytest
+            assert config.required_cases
+
+
+def test_extended_case_rejects_skipped_result(tmp_path: Path) -> None:
+    """A valid report with two passes and one skip cannot cover three programs."""
+    from test_run_cocotb import check_simulation_report
+
+    report = tmp_path / "results.xml"
+    names = ("node_reuse_random", "node_copy_beside_stream", "zero_twin_beside_stream")
+    required = TEST_REGISTRY["coherence_stale_line_misses8"].required_cases
+    complete = "".join(f'<testcase name="{name}"/>' for name in names[:2])
+    report.write_text(
+        f'<testsuite>{complete}<testcase name="{names[-1]}"/></testsuite>'
+    )
+    check_simulation_report(report, required)
+    report.write_text(
+        f'<testsuite>{complete}<testcase name="{names[-1]}"><skipped/></testcase></testsuite>'
+    )
+    with pytest.raises(
+        RuntimeError, match=r"expected .*zero_twin_beside_stream.*executed"
+    ):
+        check_simulation_report(report, required)

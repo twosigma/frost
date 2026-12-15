@@ -137,11 +137,16 @@ module platform_top #(
     input logic i_clk,
     input logic i_cpu_clk = 1'b0,
     input logic i_clk_div4,  // Divided clock for the low-BRAM programming port
+    // Hold i_rst high for at least 20 i_clk cycles (five i_clk_div4 cycles)
+    // so the synchronized reset reaches the divided-clock side of each
+    // dc_fifo while the main-clock side is held in reset.
     input logic i_rst,
     input logic i_power_on_rst,
 
-    // Low-BRAM programming interface (div4 clock domain); writes go to both the
-    // instruction and data copies
+    // Low-BRAM programming interface (div4 clock domain). Whole-word writes
+    // update both copies in the code region. Drive all four byte enables or
+    // none. Any enable writes the whole instruction word. The data copy
+    // updates only the enabled bytes.
     input logic        i_instr_mem_en,
     input logic [ 3:0] i_instr_mem_we,
     input logic [31:0] i_instr_mem_addr,

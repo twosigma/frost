@@ -39,10 +39,16 @@ module coherence_cluster_test_harness #(
     // 0 builds the L1D without full-line stores, for comparisons.
     parameter bit L1D_FULL_LINE = 1'b1,
     // Direct tag launch in the coherent home (coherence_home FAST_TAG_LAUNCH).
-    parameter bit HOME_FAST_TAG_LAUNCH = 1'b0,
-    // Include the home service events in the instrumented comparison build.
-    parameter bit HOME_PERF_COUNTERS = 1'b0
+    parameter bit HOME_FAST_TAG_LAUNCH = 1'b0
 ) (
+`ifdef SNAPSHOT_EDGE
+    output logic o_store_write,
+`endif
+`ifdef STORE_LINK_HISTORY
+    output logic o_store_d,
+    o_store_u,
+    o_wa_stalled,
+`endif
     input logic i_clk,
     input logic i_rst,
     input logic i_fatal_stop,
@@ -163,7 +169,10 @@ module coherence_cluster_test_harness #(
     output logic o_line_resp_valid,
     output logic [3:0] o_line_resp_id,
     output logic [255:0] o_line_resp_data,
-    output logic o_line_resp_error
+    output logic o_line_resp_error,
+    // Client side of the D link, before any register stages.
+    output logic o_line_d_valid,
+    output logic o_line_d_ready
 );
   `FROST_COHERENCE_TYPES(ADDR_WIDTH)
   coh_d_t home_d;
@@ -206,7 +215,7 @@ module coherence_cluster_test_harness #(
   coh_c_t line_c, home_line_c;
   coh_g_t line_g;
   coh_u_t line_u;
-  logic line_d_valid, line_d_ready, home_line_d_valid, home_line_d_ready;
+  logic home_line_d_valid, home_line_d_ready;
   logic line_c_valid, line_c_ready, home_line_c_valid, home_line_c_ready;
   logic line_g_valid, line_g_ready, line_u_valid, line_u_ready;
   // Hart class 3: the line client's IDs, then the Zicbom requester's.
@@ -274,6 +283,9 @@ module coherence_cluster_test_harness #(
       .WITHDRAW_ABSORBED_W(LINK_STAGES != 0),
       .FULL_LINE(L1D_FULL_LINE)
   ) hart (
+`ifdef SNAPSHOT_EDGE
+      .o_store_write,
+`endif
       .i_clk(i_clk),
       .i_rst(i_rst),
       .i_fatal_stop(i_fatal_stop || o_fatal),
@@ -373,8 +385,29 @@ module coherence_cluster_test_harness #(
     assign l1d_p_valid = p_valid;
     assign p_ready = l1d_p_ready;
     assign l1d_probe = probe;
+`ifdef SNAPSHOT_RHOLD
+    logic delayed;
+    wire  pause = l1d_r_valid && !delayed;
+    assign r_valid = l1d_r_valid && !pause;
+    assign l1d_r_ready = r_ready && !pause;
+    always_ff @(posedge i_clk) begin
+      if (i_rst) delayed <= 0;
+      else begin
+        if (pause) delayed <= 1;
+        if (!$past(i_rst)) begin
+          if ($past(l1d_r_valid && !l1d_r_ready))
+            assert (l1d_r_valid && l1d_reply == $past(l1d_reply));
+          c_held_reply :
+          cover ($past(
+              pause && l1d_reply.data_valid && |accepted_puts_q
+          ) && r_valid && r_ready && reply.data_valid);
+        end
+      end
+    end
+`else
     assign r_valid = l1d_r_valid;
     assign l1d_r_ready = r_ready;
+`endif
     assign reply = l1d_reply;
     assign w_valid = l1d_w_valid && !i_hold_write;
     assign l1d_w_ready = w_ready && !i_hold_write;
@@ -590,8 +623,8 @@ module coherence_cluster_test_harness #(
       .o_resp_data(o_line_resp_data),
       .o_resp_id(o_line_resp_id),
       .o_resp_error(o_line_resp_error),
-      .o_d_valid(line_d_valid),
-      .i_d_ready(line_d_ready),
+      .o_d_valid(o_line_d_valid),
+      .i_d_ready(o_line_d_ready),
       .o_d(line_d),
       .i_g_valid(line_g_valid),
       .o_g_ready(line_g_ready),
@@ -611,8 +644,8 @@ module coherence_cluster_test_harness #(
       .i_clk,
       .i_rst,
       .i_stopped(o_fatal),
-      .i_valid  (line_d_valid),
-      .o_ready  (line_d_ready),
+      .i_valid  (o_line_d_valid),
+      .o_ready  (o_line_d_ready),
       .i_payload(line_d),
       .o_valid  (home_line_d_valid),
       .i_ready  (home_line_d_ready),
@@ -773,7 +806,6 @@ module coherence_cluster_test_harness #(
   );
   coherence_home #(
       .ADDR_WIDTH(ADDR_WIDTH),
-      .PERF_COUNTERS(HOME_PERF_COUNTERS),
       .CACHE_BYTES(HOME_CACHE_BYTES),
       .WAYS(HOME_WAYS),
       .COMPLETIONS(HOME_COMPLETIONS),
@@ -836,4 +868,16 @@ module coherence_cluster_test_harness #(
       .o_fatal(home_fatal),
       .o_fatal_addr(home_fatal_addr)
   );
+
+`ifdef STORE_LINK_HISTORY
+  assign o_store_d = home_d_taken && home_d_taken_d.q.src == 0 && coherence_pkg::is_getm(
+      home_d_taken_d.opcode
+  ) && int'(home_d_taken_d.q.id) < L1D_MISSES;
+  assign o_store_u = u_valid && u_ready && release_message.q.src == 0 &&
+      int'(release_message.q.id) < L1D_MISSES && o_live_stores[release_message.q.id];
+  always_ff @(posedge i_clk)
+    if (i_rst) o_wa_stalled <= 0;
+    else if (wa_valid && i_hold_wa) o_wa_stalled <= 1;
+`endif
+
 endmodule
