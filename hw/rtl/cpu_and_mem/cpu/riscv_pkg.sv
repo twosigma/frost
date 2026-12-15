@@ -2297,8 +2297,9 @@ package riscv_pkg;
     // The instruction bytes could not be fetched; the payload is invalid.
     // Decode substitutes FETCH_FAULT (cause 1) or FETCH_PAGE_FAULT (cause 12).
     // IF/PD suppress prediction and redirect use so invalid bytes cannot
-    // redirect execution. fetch_fault_hi marks a fault only in the second
-    // halfword of a page-straddling instruction; xtval is then PC+2.
+    // redirect execution. For an instruction whose separately fetched upper
+    // halfword faulted (next page or failed read), fetch_fault_hi selects
+    // PC+2 for xtval if the lower halfword fetched successfully.
     logic fetch_fault;
     logic fetch_fault_page;
     logic fetch_fault_hi;
@@ -2834,15 +2835,19 @@ package riscv_pkg;
   // Alias for FP register width (FLEN) - uses FpWidth from Section 5
   localparam int unsigned FLEN = FpWidth;  // 64 bits for D extension
 
-  // CDB parameters
-  localparam int unsigned NumFus = 8;  // ALU, MUL, DIV, MEM, FP, two spare slots, ALU2
+  // CDB arbiter input slots
+  localparam int unsigned NumFus = 8;
 
   // ---------------------------------------------------------------------------
   // Functional Unit Enumeration and RS Assignment
   // ---------------------------------------------------------------------------
-  // Identifies the functional unit behind a completion. The CDB arbiter
-  // indexes its grants by it and tags each broadcast with it; dispatch
-  // routes by rs_type_e instead.
+  // Identifies the CDB input slot for a completion. The CDB arbiter indexes
+  // grants by slot and tags each broadcast with that slot. Dispatch routes
+  // by rs_type_e.
+  // Slot 5 uses i_fu_complete_5 when no vector-config result is valid.
+  // Slot 6 gives i_fu_complete_6 priority over pipelined FP results. cpu_ooo
+  // connects that input to the vector unit's scalar results and ROB-head
+  // completions.
 
   typedef enum logic [2:0] {
     FU_ALU    = 3'd0,  // Integer ALU pipe 0 (ADD, SUB, AND, OR, XOR, SLT, branches)
@@ -2850,7 +2855,7 @@ package riscv_pkg;
     FU_DIV    = 3'd2,  // Integer divider
     FU_MEM    = 3'd3,  // Load/store unit (both INT and FP)
     FU_FP_ADD = 3'd4,  // fp_engine and fp_div_unit (every FP operation not pipelined)
-    FU_FP_MUL = 3'd5,  // Spare: only the wrapper's test-injection input
+    FU_FP_MUL = 3'd5,  // Vector configuration when VECTOR is enabled
     FU_FP_DIV = 3'd6,  // fp_fma_pipe (FADD, FSUB, FMUL, FMA), through fp_shim's FIFO
     FU_ALU2   = 3'd7   // Integer ALU pipe 1 (plain ALU ops only; branches stay on pipe 0)
   } fu_type_e;

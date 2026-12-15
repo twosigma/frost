@@ -175,7 +175,7 @@ Sources: `dispatch.sv` (`o_status`), `ooo_pipeline_control.sv`,
 | 16 | `DISPATCH_STALL_CHECKPOINT_FULL` | cycle | A valid slot-1 instruction needs a branch checkpoint and none is free |
 | 17 | `NO_RETIRE_NOT_EMPTY` | cycle | Nothing committed while the ROB is not empty and no flush is active |
 | 18 | `ROB_EMPTY` | cycle | The ROB is empty and no flush is active |
-| 19 | `PREDICTION_DISABLED` | cycle | Branch prediction is suppressed because a CSR instruction is in flight (from the cycle after it dispatches until it commits), while the static disable input is off |
+| 19 | `PREDICTION_DISABLED` | cycle | Fast-BTB steering is suppressed by a serializing allocation or an in-flight CSR while `i_disable_branch_prediction` is low |
 | 20 | `PRED_FENCE_BRANCH` | cycle | The highest-priority unpredicted slot-1 control-flow instruction in PD or ID is a conditional branch |
 | 21 | `PRED_FENCE_JAL` | cycle | Same, a JAL |
 | 22 | `PRED_FENCE_INDIRECT` | cycle | Same, an indirect jump (JALR) |
