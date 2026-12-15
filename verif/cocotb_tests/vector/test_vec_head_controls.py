@@ -1095,3 +1095,129 @@ async def test_run_wait_head_mismatch_drains_accepted_element(dut: Any) -> None:
         no_publication(await b.tick(i_vmu_done=0))
     no_publication(await b.tick(i_head_safe=1))
     await b.retire_run()
+
+
+@cocotb.test()
+async def test_cached_decode_admission_and_cancellation(dut: Any) -> None:
+    """A warm ordinary descriptor reads and decodes in two cycles beside older work."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    for change in (None, "head", "vtype", "flush", "interrupt"):
+        await reach_preparation(b, PREPARED, translated=False)
+        assert int(dut.decode_valid_q.value) & 1
+        # Cancel the unpublished attempt; the decoded attributes remain valid.
+        epoch = int(dut.prepare_epoch_q.value)
+        await b.tick(i_flush_en=1)
+        assert int(dut.state_q.value) == IDLE
+        await b.tick(i_flush_en=0)
+        assert int(dut.state_q.value) == WAIT
+        assert int(dut.wait_q.value) and int(dut.cached_decode_q.value)
+        assert int(dut.prepare_epoch_q.value) == (epoch + 1) % 4
+        if change == "head":
+            await b.tick(i_head_tag=4, i_head_is_vmem=0)
+            for _ in range(5):
+                sample = await b.tick()
+                no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == IDLE
+        elif change in ("flush", "interrupt"):
+            signal = "i_flush_en" if change == "flush" else "i_int_take_armed"
+            sample = await b.tick(**{signal: 1})
+            assert not sample["o_rf_read_en"]
+            no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == IDLE
+        elif change == "vtype":
+            await b.tick(i_vtype=0x100)
+            assert int(dut.state_q.value) == DECODE
+            assert not int(dut.use_cached_decode.value)
+            await b.tick()
+            assert int(dut.state_q.value) == FAULT_ARM
+            sample = await b.tick()
+            no_prepared_effect(sample, dut)
+            assert int(dut.state_q.value) == PREPARED
+        else:
+            sample = await b.tick()
+            assert sample["o_rf_read_en"]
+            assert int(dut.state_q.value) == DECODE
+            assert int(dut.use_cached_decode.value)
+            sample = await b.tick()
+            assert int(dut.state_q.value) == 6  # HM_SPAN2: addresses already registered
+            no_prepared_effect(sample, dut)
+            for _ in range(20):
+                sample = await b.tick()
+                no_prepared_effect(sample, dut)
+                if int(dut.state_q.value) == PREPARED:
+                    break
+            else:
+                raise AssertionError("cached span failed to reach its admission wait")
+            await b.tick(i_span_admit=1)
+            assert int(dut.state_q.value) == COMMIT_SETTLE
+            await b.tick()
+            assert int(dut.state_q.value) == CDB_OK
+
+
+@cocotb.test()
+async def test_ordinary_span_control_interval(dut: Any) -> None:
+    """Bound a ready single-page span through its retirement handoff."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = Bench(dut)
+    await b.reset(insn=0x0200E407, vl=4, vtype=0x10)
+    await b.tick(i_rst=1, i_head_is_vmem=0)
+    await b.tick(i_rst=0, i_prepare_enable=1, i_span_admit=1, i_grant=1, i_vec_idle=0)
+    for tag in (4, 5, 6):
+        seen_wait = None
+        seen_span = None
+        seen_addresses = None
+        states: list[int] = []
+        # The third span uses a different scalar base and vector destination.
+        insn = (
+            0x0200E407
+            if tag != 6
+            else (1 << 25) | (7 << 15) | (6 << 12) | (12 << 7) | 0x07
+        )
+        base = 0x80000100 if tag != 6 else 0x80000380
+        await b.tick(
+            i_head_is_vmem=1,
+            i_head_tag=tag,
+            i_head_vmt_idx=tag - 4,
+            i_head_insn=insn,
+            i_rf_read_data=base,
+        )
+        for cycle in range(60):
+            state = int(dut.state_q.value)
+            if state == WAIT and seen_wait is None:
+                seen_wait = cycle
+            if (
+                state in (5, 6) and seen_span is None
+            ):  # address formation or its registered result
+                seen_span = cycle
+            if state == DECODE and tag == 6:
+                assert int(dut.use_cached_decode.value)
+                assert int(dut.o_rf_read_addr.value) == 7
+            if state == 6 and seen_addresses is None:
+                assert int(dut.va_first_q.value) == base
+                seen_addresses = cycle
+            if seen_wait is not None:
+                states.append(state)
+            sample = await b.tick(
+                i_commit_valid=int(state == WAIT_RETIRE), i_commit_tag=tag
+            )
+            if sample["o_desc_valid"]:
+                assert seen_wait is not None and seen_span is not None
+                assert seen_addresses is not None
+                address_cycles = seen_addresses - seen_wait
+                control_cycles = cycle - seen_wait + 1
+                assert address_cycles <= (3 if tag == 4 else 2), states
+                assert control_cycles <= (8 if tag == 4 else 7), states
+                dut._log.info(
+                    "Ordinary span tag=%d admission=%d addresses=%d control=%d states=%s",
+                    tag,
+                    seen_span - seen_wait,
+                    address_cycles,
+                    control_cycles,
+                    states,
+                )
+                break
+        else:
+            raise AssertionError("ordinary span did not retire")
+        await b.tick(i_head_is_vmem=0, i_commit_valid=0)
+        await b.tick()

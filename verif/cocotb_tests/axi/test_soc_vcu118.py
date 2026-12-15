@@ -45,6 +45,16 @@ async def peripherals(dut: Any) -> None:
     await b.write(boot, 0x600)
     assert not int(dut.o_spi_cs_n.value)
     assert await b.read(boot) == 0x600
+    await b.write(boot, 1, size=0, replicate=True)
+    assert await b.read(boot) == 0x601
+    await b.write(boot + 1, 7, size=0, replicate=True)
+    assert await b.read(boot) == 0x701
+    await b.write(boot, 0, size=0, replicate=True)
+    assert await b.read(boot) == 0x700
+    await b.write(boot + 8, 0x9F00, strb=2)
+    await b.write(boot + 12, 0xABCD, size=1, replicate=True)
+    assert not (await b.read(boot + 4) & 1)
+    await b.write(boot, 0x600)
 
     async def peer(bits: int, response: int) -> int:
         transmitted = 0
@@ -71,7 +81,14 @@ async def peripherals(dut: Any) -> None:
     await b.write(boot, 0x601)
     assert int(dut.o_spi_cs_n.value)
 
-    await b.write(boot + 16, 0x4000)
+    await b.write(boot + 16, 0x4104)
+    await b.write(boot + 17, 0x40, size=0, replicate=True)
+    assert await b.read(boot + 16) == 0x4004
+    await b.write(boot + 16, 0, size=0, replicate=True)
+    assert await b.read(boot + 16) == 0x4000
+    await b.write(boot + 20, 0xA5, size=0, replicate=True)
+    assert await b.read(boot + 20) == 0
+    assert await b.read(boot + 16) == 0x4000
     for word in (0x00000013, 0xABCDEF01, 0x76543210):
         await b.write(boot + 20, word)
         for _ in range(100):

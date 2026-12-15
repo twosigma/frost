@@ -17,8 +17,8 @@
 
 /*
   A pipelined IEEE 754 fused multiply-add for one binary format, EXP exponent
-  bits and FRAC fraction bits (5/10 half, 8/23 single, 11/52 double): the
-  vector unit's FP16, FP32 and FP64 arithmetic. i_op selects
+  bits and FRAC fraction bits (5/10 half, 8/23 single, 11/52 double). The
+  vector lane uses this core for FP16 and vec_fd_fma for FP32/64. i_op selects
     0 multiply-add  (-1)^neg_prod * a * b + (-1)^neg_add * c, rounded once,
     1 multiply      (-1)^neg_prod * a * b,
     2 add           a + (-1)^neg_add * c,
@@ -29,10 +29,10 @@
   NaN; tininess is detected after rounding, and an infinity times a zero is
   invalid even when the addend is a quiet NaN.
 
-  The product of the significands is placed at the bottom of a window of
-  S = 3P+4 bits (P = FRAC+1); the addend starts at the top and is shifted
-  right by the exponent difference while the multiplier runs, its shifted-out
-  bits kept as a sticky bit. When the addend is far larger, or the product is
+  The product of the significands starts at bit 3 of the sum window [S:0],
+  S = 3P+4 (P = FRAC+1). The addend starts at the top and is shifted right
+  by the exponent difference while the multiplier runs, with bits below
+  column 1 folded into bit 0. When the addend is far larger, or the product is
   zero, the addend stays at the top and the window's exponent follows it.
   The adder forms both differences at once so no negation follows it; a
   leading-zero count, a normalizing shift that stops at the smallest normal
@@ -62,7 +62,13 @@ module vec_fma #(
 );
 
   localparam int P = FRAC + 1;  // precision
-  localparam int S = 3 * P + 4;  // window width
+  localparam int S = 3 * P + 4;  // top column of the sum window
+  // When C spills into sticky, C < 2^P in window units and at least one
+  // factor is normal. Even with a least-subnormal partner, a nonzero product
+  // is then >= 2^(P+2). After subtraction the guard is still above bit 0.
+  // At the opposite clamp the product MSB is S-P-2, below both rounding bits.
+  localparam int ProdLsb = 3;
+  localparam int TopOffset = S - ProdLsb - 2 * FRAC;
   localparam int Bias = (1 << (EXP - 1)) - 1;
   localparam int Emin = 1 - Bias;
   localparam int Emax = Bias;
@@ -193,14 +199,14 @@ module vec_fma #(
   // --------------------------------------------------------------------------
   // Stages 2 to 5: align the addend
   // --------------------------------------------------------------------------
-  // Stage 2: the addend's distance below the window's top,
-  // ea + eb - ec + P + 5, and the window's exponent when the product leads.
+  // Stage 2: the addend's distance below the window's top and the top
+  // exponent. Product bit ProdLsb has exponent ea + eb - 2*FRAC.
   logic signed [XW-1:0] s2_shift_raw, s2_e0n, s2_ec;
   logic s2_pzero;
   logic [P-1:0] s2_csig;
   always_ff @(posedge i_clk) begin
-    s2_shift_raw <= XW'(s1_a.exp) + XW'(s1_b.exp) - XW'(s1_c.exp) + XW'(P + 5);
-    s2_e0n <= XW'(s1_a.exp) + XW'(s1_b.exp) + XW'(P + 5);
+    s2_shift_raw <= XW'(s1_a.exp) + XW'(s1_b.exp) - XW'(s1_c.exp) + XW'(TopOffset);
+    s2_e0n <= XW'(s1_a.exp) + XW'(s1_b.exp) + XW'(TopOffset);
     s2_ec <= XW'(s1_c.exp);
     s2_pzero <= s1_a.is_zero || s1_b.is_zero;
     s2_csig <= s1_c.is_zero ? '0 : s1_c.sig;
@@ -252,7 +258,7 @@ module vec_fma #(
   logic [S+1:0] s6_r1, s6_r2;
   logic signed [XW-1:0] s6_e0;
   logic [S+1:0] sum_x, sum_y;
-  assign sum_x = (S + 2)'({prod[MulStages-1], 1'b0});
+  assign sum_x = (S + 2)'(prod[MulStages-1]) << ProdLsb;
   assign sum_y = {1'b0, s5_addend, s5_asticky};
   always_ff @(posedge i_clk) begin
     s6_r1 <= m_eff_sub(meta[5]) ? (sum_x - sum_y) : (sum_x + sum_y);
