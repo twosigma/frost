@@ -47,7 +47,7 @@ $(ROOT)/hw/rtl/lib/cache/frost_cache_hierarchy.sv
 $(ROOT)/hw/rtl/lib/cache/line_port_axi_bridge.sv
 
 # Simulation-only AXI main-memory model (stands in for DDR)
-$(ROOT)/hw/rtl/lib/cache/axi_behavioral_memory.sv
+$(ROOT)/hw/sim/axi_behavioral_memory.sv
 
 # Cocotb unit-bench harness (hierarchy + bridge + behavioral memory)
 $(ROOT)/hw/rtl/lib/cache/frost_cache_test_harness.sv

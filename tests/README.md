@@ -2146,10 +2146,15 @@ exits nonzero if any failed.
     --merge-results part-*.jsonl --results-jsonl complete.jsonl
 ```
 
+The standalone DDR memory bench also uses `FROST_DDR_MODEL_SEED` for address order and data.
+
 Both RTL backends build a core at the selected VLEN, use cached DDR and arm
 RTL assertions after reset. The simulated DDR defaults to 8 MiB with an
 80-cycle access latency. `--ddr-bytes` (or `DDR_MODEL_BYTES`) sizes both the
 model and the linker region, including zero-initialized data and heap.
+Use a positive multiple of the DDR line size (64 bytes by default). The
+dense array accepts non-power-of-two capacities and fails simulation on a
+strobed write beyond its end.
 `--jobs` controls reference generation and parallel image builds. Each
 `--rtl-jobs` worker runs one program in its own process. `--workdir DIR`
 keeps the images, per-test logs and simulator build. Use a separate directory

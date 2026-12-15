@@ -30,7 +30,7 @@ benches compose these modules independently of the CPU hierarchy.
 | `coherence_prefetch_agent.sv` | The coherent home's source 3: two stream tables, for the hart's data requests and its instruction refills, choose lines that Prefetch requests read into the L2 through four request endpoints |
 | `coherence_prefetch_pause.sv` | Holds new prefetch requests while DMA is offered or outstanding and for seven idle cycles after |
 | `line_port_axi_bridge.sv` | Line port to single-beat AXI4 master; line ids become AXI ids, and each response carries the error bit of its RRESP or BRESP. The NIC's DMA master is one |
-| `axi_behavioral_memory.sv` | Simulation-only DDR model: concurrent transactions, latency and jitter settings, optional out-of-order completion, and injected error responses |
+| [`axi_behavioral_memory.sv`](../../../sim/axi_behavioral_memory.sv) | Simulation-only DDR model: concurrent transactions, latency and jitter settings, optional out-of-order completion, and injected error responses |
 | `cache_perf_pkg.sv` | Per-cache performance events: access, hit, miss, writeback, refill and identified-prefetch pulses, the L1D hit path's hits, hit-under-miss, the outstanding-miss count, and two stall classes; and the L2's write costs: write misses that fetch their line, and writes that wait for a read of their line |
 | `*_test_harness.sv` | cocotb tops: line-cache hierarchy + bridge + memory (with a bench-paced hold on the bridge), arbiter + bridge + memory, and coherence endpoint, cluster, prefetch and reader harnesses |
 
@@ -2123,6 +2123,35 @@ This also applies to the sparse storage selected by `FROST_WIDE_DDR_TEST`.
 Only TestRIG (`FROST_RVFI_DII`) skips image loading and clears memory on reset,
 so each instruction sequence starts with empty storage.
 
+Size the dense array in whole lines with `DDR_MODEL_BYTES`. A positive
+non-power-of-two line count works. Out-of-storage reads return zero to
+tolerate speculation, with a warning for the first eight. A strobed write
+outside the array fails simulation when AW and W pair, even after those
+warnings or a reset. Both sparse modes use the complete AXI word address
+and can store lines beyond the dense array's limit.
+
+The endpoint checks FROST's shared ID space from the AW or AR handshake
+through the B or R handshake, including addresses still waiting for data.
+When the full-channel DDR monitor is enabled, each request must hold
+through stalls and transfer one aligned INCR beat of the configured line
+size with WLAST on writes. L2 writebacks require all strobes.
+
+The cocotb runner logs and checks the DDR timing profile at startup. For a
+free read slot, count from the AR handshake. For a write, count from the
+edge when both AW and W are available and an execution slot is allocated.
+Let `T` be the base latency plus the jitter draw and, with reorder enabled,
+another 0 to 7 cycles. In seeded stress mode the earliest transfer on an
+idle channel with READY high is `max(1,T)` edges later. The response register
+can replace a retiring beat on the same edge, including after backpressure.
+Compatibility mode adds one presentation cycle and a gap between transfers.
+Either mode holds a stalled presentation stable. Occupied slots retain their
+relative age through any number of retirements. Reorder selects the oldest
+eligible request, while ordered service waits for the oldest live request.
+
+Seeded runs also vary the read and write phases independently and can stall
+each request channel even with free slots. See the
+[cocotb controls](../../../../tests/README.md#environment-and-output) for replay.
+
 ## The L2 line size
 
 In the generic line-cache hierarchy, the L1s, walker and DMA port use
@@ -2375,7 +2404,7 @@ to answer.
 | `l2_stream_prefetcher*` | Stream confirmation, read distance, page bounds, response ID reuse, four- and eight-request caps under excess demand, bounded backward instruction refills, and disabled request loading |
 | `line_port_arbiter*` | Arbitration and tagged responses |
 | `line_port_axi_bridge` | One aligned 64-byte INCR transfer per accepted line, split AW/W across CPU reset, exact response ownership, blocked admission until stale replies drain, AXI reset cancellation of beats and queued replies, and next-cycle and consecutive DDR replies |
-| `axi_behavioral_memory_*` | Boot-image loading and reset persistence for dense and wide sparse DDR, distinct high-address writes, and TestRIG's empty-memory reset contract |
+| `axi_behavioral_memory_*` | Boot-image loading, distinct offsets in 12 MiB, AW-first and W-first queues, speculative reads beyond dense storage, high sparse addresses and reset persistence or TestRIG clearing, and independent timing checks for seeded stalls, latency boundaries, response reordering and slot age |
 | `fence_speed_slow`, `fence_speed_fast` | Maintenance latency; CLI-only |
 | `dma_envelope_lock3`, `dma_envelope_lock4`, `dma_envelope_lock6`, `dma_envelope_lock8`, `dma_envelope_lock3_mem30`, `dma_envelope_lock3_big_l2` | DMA throughput and latency by lock count and scenario; CLI-only |
 | `l2_slots_4x2`, `l2_slots_8x2`, `l2_slots_16x4` | L2 miss-slot use with every port missing at once, by slot count, with no read waiting more than 1,000 cycles; `l2_slots_8x2` and `l2_slots_16x4` CLI-only |
