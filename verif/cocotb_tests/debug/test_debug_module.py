@@ -254,6 +254,34 @@ async def test_module_reset_clears_pending_and_presented_go(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_reset_before_publication(dut: Any) -> None:
+    """Reactivate with a new program buffer while completion is still low."""
+    await _setup(dut)
+    await _activate_hart(dut)
+    await _prepare_go(dut, resume=False, publish=False)
+    assert (await _go_edge(dut, i_rst=1))[0] == 0
+    await _activate_hart(dut)
+    await _go_edge(dut, i_slice_req_ready=0)
+    words = [((40 + i) << 20) | 0x293 for i in range(8)]  # addi t0,zero,imm
+    for index, word in enumerate(words):
+        assert await _request(dut, OP_WRITE, 0x20 + index, word) == (STATUS_OK, 0)
+    assert await _request(dut, OP_WRITE, DM_COMMAND, 1 << 18) == (STATUS_OK, 0)
+    dut.i_slice_req_ready.value = 1
+    for index in range(3 + len(words)):
+        assert not dut.o_go.value and dut.o_slice_req_valid.value
+        assert int(dut.o_slice_word_addr.value) == (DEBUG_ABSTRACT_ADDR >> 2) + index
+        if index >= 3:
+            assert int(dut.o_slice_data.value) == words[index - 3]
+        await FallingEdge(dut.i_clk)
+    assert not dut.o_slice_req_valid.value
+    for _ in range(16):
+        assert (await _go_edge(dut))[0] == 0
+    assert (await _go_edge(dut, i_slice_all_done=1))[0] == 0
+    assert await _go_edge(dut) == (1, DEBUG_ABSTRACT_ADDR)
+    await _complete_go(dut, resume=False)
+
+
+@cocotb.test()
 async def test_deactivation_cancels_go_and_allows_a_fresh_request(dut: Any) -> None:
     """Clearing dmactive resets the request with the command/resume sequencer."""
     await _setup(dut)

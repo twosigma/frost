@@ -467,7 +467,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="soc_top",
         app_name="hello_world",
         include_in_pytest=False,
-        description="CPU-only reset drains MSI and interrupted debug writes",
+        description="Reset drains MSI and cancels interrupted debug mirrors under backpressure",
         verilator_extra_args=(
             "-GASYNC_CPU_CLOCK=1",
             "-GENABLE_CACHED_TIER=1",
@@ -2862,7 +2862,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "Program-buffer BRAM and cached patches, isolated mirror slots, FENCE.I, "
+            "Program-buffer BRAM and cached patches, isolated mirror slots and pressure, FENCE.I, "
             "sibling stores and a core reset between AW and W acceptance"
         ),
     ),
@@ -2871,7 +2871,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="debug_target",
         description=(
-            "Program-buffer BRAM and sibling-word mirror checks under an asynchronous CPU clock"
+            "BRAM and cached patches, mirror pressure and sibling stores across asynchronous clocks"
         ),
         include_in_pytest=False,
         extra_env=(("FROST_CPU_PERIOD_PS", "7000"),),
@@ -6673,7 +6673,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "debug_slice_writer": CocotbRunConfig(
         python_test_module="cocotb_tests.debug.test_debug_slice_writer",
         hdl_toplevel_module="debug_slice_writer",
-        description="Mirror capture, loader collisions, queued writes and delayed completion",
+        description="Mirror capture, loader collisions, queued writes and reset during drain",
         verilator_extra_args=("--assert",),
     ),
     "debug_module": CocotbRunConfig(

@@ -825,12 +825,24 @@ program-buffer termination on a trigger CSR read, and single-step stops at
 the probe and its illegal-instruction trap handler. A running probe waits
 for an older cached store to drain, and a probe allocated on a squashed
 branch path leaves the trap state intact.
-`debug_fence_test` warms BRAM and cached DDR instructions, patches both
-executed words, executes FENCE.I and calls the patch in one command. The BRAM
-case stalls the mirror, then gives it isolated openings between loader
-writes to a different row. It checks that both words drain before fence
-completion. The sibling-store sweep writes the two
-halves of one BRAM row in both orders, varying the delay and issuing zero,
+`debug_fence_test` and `debug_fence_async` warm BRAM and cached DDR
+instructions, patch both executed words, execute FENCE.I, and call the patch
+in one command. Both clock configurations hold the BRAM store response and
+fence until both mirror words drain after a programming-port stall.
+They also allow isolated openings between loader writes to a different row.
+Adjacent halfword stores straddle a word boundary, and the test
+checks the preserved neighbours and the resumed `dpc` at `c.ebreak`. The cached
+DDR case checks L1I warming and refill across FENCE.I, a dirty L1D line with
+zero DDR writebacks or BRAM mirror writes, and the first resumed call. A
+two-word BRAM store stalls its second mirror half while a younger debug store
+waits before completing in order.
+The pressure tests run 22 consecutive doubleword stores with the port free
+and 24 with the port held for 128 SoC clocks, covering all four phases of
+the divided clock at the first BRAM store. The asynchronous run holds the
+port for 16 SoC clocks. Each burst checks every store, both mirror words,
+each response, fence ordering and execution of the new instruction.
+The sibling-store sweep writes the two halves of one BRAM row in both
+orders, varying the delay and issuing zero,
 one or five preceding stores. Each trial checks port-B strobes, a drained
 writer at each store, the port-A `MirrorRead` sample and instruction writes,
 and the execution result after FENCE.I. A program-buffer word store also
@@ -1380,12 +1392,18 @@ early recovery.
 withdrawal, acknowledgement without replay, and reset in each request phase.
 Its fetch-provider composition checks cached windows and old responses arriving
 on or after the invalidation edge.
+`debug_slice_writer` interrupts each mirror phase with one or four loader
+cycles. It checks that each half of a BRAM row reaches the instruction copy
+once and leaves the data copy alone. It resets the writer with a request
+staged, queued, in either cycle of the completion delay or crossing back in
+Gray code. Each case checks both copies of eight new program-buffer words
+and the final counts for all four release phases.
 `dtm_core` checks sticky status and hard reset with outstanding requests,
 including a coincident reply and a replacement queued while the core is held.
 `debug_module` checks DMI replies, cancellation of a pending write, byte
 enables across program-buffer words, attempts to clear errors while busy,
 halt priority with a prior resume acknowledgement and a full-width `ddata`
-write following a narrow read. The registered GO tests check slice completion,
+write following a narrow read. The registered GO tests check slice completion after reactivation,
 stable targets, acknowledgement, reset and module deactivation. The first halt waits
 for slice publication. Core reset cancels commands and resumes awaiting
 GO acceptance. Reset and fatal stop leave an interrupted resume
@@ -4140,7 +4158,10 @@ common-clock `soc_axil` check that a debug write to the unmapped address
 `0x4003_1000` returns one stable DECERR response across an external core
 reset. The controls check the same write without reset and without the
 debug tag, respectively.
-`soc_async_reset` checks retained writes and interrupted debug mirrors.
+`soc_async_reset` checks retained writes and requires acceptance of a younger
+debug write address while the second mirror word is stalled. After a reset
+cancels that word, the bench checks the error response and watches through
+a fresh mirror to ensure the cancelled word never reaches instruction memory.
 `frost_async_reset` checks paired system reset with a stopped CPU or SoC
 clock, CPU state through the fabric and core releases, and power-on reset
 with a stopped SoC clock. Both targets check that

@@ -21,6 +21,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
+from cocotb.utils import get_sim_time
 
 from encoders.instruction_encode import (
     Funct3,
@@ -33,13 +34,15 @@ from encoders.instruction_encode import (
     enc_s,
 )
 from cocotb_tests.debug.jtag_dtm import (
-    DM_COMMAND,
-    DM_DMCONTROL,
+    DCSR_CAUSE_EBREAK,
     DMCONTROL_ACKHAVERESET,
     DMCONTROL_DMACTIVE,
     DMCONTROL_HALTREQ,
     DMCONTROL_NDMRESET,
     DMI_OP_WRITE,
+    DM_COMMAND,
+    DM_DMCONTROL,
+    INSN_C_EBREAK,
     INSN_EBREAK,
     INSN_FENCE_I,
     IR_DMI,
@@ -50,7 +53,7 @@ from cocotb_tests.debug.jtag_dtm import (
     load,
     store,
 )
-from cocotb_tests.debug.test_debug import DDR_SCRATCH_ADDR, _reset
+from cocotb_tests.debug.test_debug import DDR_SCRATCH_ADDR, _cause, _reset
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
     cpu_clock,
@@ -60,25 +63,82 @@ from cocotb_tests.test_real_program import (
     takes_last_edge,
 )
 
+CALL_PATCH = (DebugModule.S0 << 15) | (1 << 7) | 0x67  # jalr ra, 0(s0)
+PATCH_WORDS = addi(5, 0, 17) | (addi(5, 5, 23) << 32)
+_ASYNC_CPU_CLOCK = bool(os.environ.get("FROST_CPU_PERIOD_PS"))
 
-@cocotb.test()
-@takes_last_edge
-async def test_debug_fence(dut: Any) -> None:
-    """Drain both mirror words in isolated port slots and invalidate a warm fetch."""
+
+def _resolvable(sig: Any) -> int:
+    """Return integer signal value or 0 while uninitialized."""
+    val = sig.value
+    return int(val) if val.is_resolvable else 0
+
+
+def _mirror_write_seen(dut: Any, soc: Any) -> bool:
+    """Return True on a div4 edge when the slice writer mirrors an IMEM word."""
+    return (
+        bool(_resolvable(soc.slice_imem_we))
+        and bool(_resolvable(soc.prog_port_in_imem))
+        and not bool(_resolvable(dut.i_instr_mem_en))
+        and not bool(_resolvable(soc.slice_dmem_we))
+    )
+
+
+async def _halt(dut: Any) -> DebugModule:
+    """Start the system clocks and park the hart through JTAG."""
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
     cocotb.start_soon(generate_divided_clock(dut))
     await _reset(dut)
-    jtag = JtagDriver(dut, half_period=4)
+    jtag = JtagDriver(dut, half_period=2)
     await jtag.reset()
     dm = DebugModule(Dtm(jtag, idle_cycles=1), cocotb.log)
     await dm.activate()
     await dm.halt()
+    return dm
+
+
+async def _resume_patch(dm: DebugModule, patch: int, breakpoint: int) -> None:
+    """Run the patch once in normal execution, starting with a fresh x5."""
+    await dm.set_step(False)
+    await dm.write_dpc(patch)
+    await dm.write_gpr(5, 0)
+    await dm.resume(wait_halted=True)
+    assert await dm.read_gpr(5) == 40
+    assert _cause(await dm.read_dcsr()) == DCSR_CAUSE_EBREAK
+    assert await dm.read_dpc() == breakpoint
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_debug_fence(dut: Any) -> None:
+    """Check the stalled mirror for an SD and for adjacent compressed patches."""
+    dm = await _halt(dut)
     patch = 0x1E000
     await dm.write_mem(patch, 8, addi(5, 0, 1) | (addi(5, 5, 2) << 32))
     await dm.write_mem(patch + 8, 4, 0x00008067)  # ret
     await dm.write_gpr(dm.S0, patch)
-    await dm.write_gpr(dm.S1, addi(5, 0, 17) | (addi(5, 5, 23) << 32))
+    await dm.write_gpr(dm.S1, PATCH_WORDS)
+    await _stalled_patch(dut, dm, patch, [store(dm.S1, dm.S0, 8)], 3, PATCH_WORDS)
+
+    # Two SHs straddle the word boundary. Preserve c.li t0,17 and c.nop
+    # while replacing c.addi t0,2 and c.jr ra with c.addi t0,23 and c.ebreak.
+    await dm.write_mem(patch, 8, 0x0001_8082_0289_42C5)
+    await dm.write_gpr(dm.S1, 0x02DD)
+    await dm.write_gpr(7, INSN_C_EBREAK)
+    expected = 0x0001_9002_02DD_42C5
+    await _stalled_patch(
+        dut, dm, patch, [store(dm.S1, dm.S0, 2, 2), store(7, dm.S0, 2, 4)], 19, expected
+    )
+    assert await dm.read_mem(patch, 8) == expected
+    await _resume_patch(dm, patch, patch + 4)
+    await ClockCycles(dut.i_clk, 10)
+
+
+async def _stalled_patch(
+    dut: Any, dm: DebugModule, patch: int, stores: list[int], warm: int, expected: int
+) -> None:
+    """Hold the programming port across the store and check both mirror writes."""
     hart = dut.cpu_and_memory_subsystem.cpu.hart
     soc = dut.cpu_and_memory_subsystem.soc
 
@@ -106,7 +166,7 @@ async def test_debug_fence(dut: Any) -> None:
             await ReadOnly()
             if (
                 int(soc.dbg_bram_store.value)
-                and int(soc.dbg_bram_store_addr.value) == patch
+                and int(soc.dbg_bram_store_addr.value) & ~7 == patch
             ):
                 break
         else:
@@ -139,41 +199,436 @@ async def test_debug_fence(dut: Any) -> None:
                 return
         raise AssertionError("fence did not complete after mirror release")
 
+    writes = []
+
+    async def capture() -> None:
+        while True:
+            await RisingEdge(dut.i_clk_div4)
+            if _mirror_write_seen(dut, soc):
+                writes.append(
+                    (int(soc.prog_port_addr.value), int(soc.prog_port_data.value))
+                )
+
+    monitor = cocotb.start_soon(capture())
     observer = cocotb.start_soon(hold_mirror())
-    call_patch = (dm.S0 << 15) | (1 << 7) | 0x67  # jalr ra, 0(s0)
-    # The first call warms fetch after GO. The second executes both patched words.
     await dm.exec_progbuf(
-        [call_patch, store(dm.S1, dm.S0, 8), INSN_FENCE_I, call_patch]
+        [CALL_PATCH, addi(6, 5, 0), *stores, INSN_FENCE_I, CALL_PATCH]
     )
     await observer
-    assert (await dm.read_gpr(5)) == 40, "stale instruction word survived FENCE.I"
-    await ClockCycles(dut.i_clk, 10)
+    monitor.cancel()
+    assert writes == [(patch, expected & 0xFFFFFFFF), (patch + 4, expected >> 32)]
+    assert await dm.read_gpr(6) == warm, "old code did not run before the patch"
+    assert await dm.read_gpr(5) == 40, "stale instruction word survived FENCE.I"
+    cocotb.log.info("warm=%d mirrored=%016x x5=40", warm, expected)
 
 
 @cocotb.test()
 @takes_last_edge
 async def test_debug_fence_cached_patch(dut: Any) -> None:
-    """A Debug-Mode fence publishes a patch after warming the L1I."""
-    start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
-    start_cpu_clock(dut)
-    cocotb.start_soon(generate_divided_clock(dut))
-    await _reset(dut)
-    jtag = JtagDriver(dut, half_period=4)
-    await jtag.reset()
-    dm = DebugModule(Dtm(jtag, idle_cycles=1), cocotb.log)
-    await dm.activate()
-    await dm.halt()
+    """A Debug-Mode fence publishes a dirty cached patch without BRAM mirroring."""
+    dm = await _halt(dut)
+    hart = dut.cpu_and_memory_subsystem.cpu.hart
+    soc = dut.cpu_and_memory_subsystem.soc
+    cache = hart.gen_coherent_tier.hart_cache
+    l1d_array = cache.l1d.array
+    ddr = soc.gen_behavioral_ddr.ddr_model
+    cpu_clk = cpu_clock(dut)
 
     patch = DDR_SCRATCH_ADDR
+    caller = DDR_SCRATCH_ADDR + 0x100
     await dm.write_mem(patch, 8, addi(5, 0, 1) | (addi(5, 5, 2) << 32))
     await dm.write_mem(patch + 8, 4, 0x00008067)
+    await dm.write_mem(caller, 8, CALL_PATCH | (INSN_EBREAK << 32))
     await dm.write_gpr(dm.S0, patch)
-    await dm.write_gpr(dm.S1, addi(5, 0, 17) | (addi(5, 5, 23) << 32))
-    call_patch = (dm.S0 << 15) | (1 << 7) | 0x67
+    await dm.write_gpr(dm.S1, PATCH_WORDS)
+
+    l1i_inval = 0
+    l1i_warms = 0
+    l1i_refills = 0
+    l1d_dirty_updates = 0
+    ddr_patch_writes = 0
+    bram_stores = 0
+    mirror_writes = 0
+
+    async def watch_cpu() -> None:
+        nonlocal l1i_inval, l1i_warms, l1i_refills, l1d_dirty_updates
+        while True:
+            await RisingEdge(cpu_clk)
+            await ReadOnly()
+            if _resolvable(cache.l1i_invalidate):
+                l1i_inval += 1
+            if _resolvable(cache.if_req_valid) and _resolvable(cache.if_req_ready):
+                if (_resolvable(cache.if_req_addr) & ~0x1F) == patch:
+                    if l1i_inval == 0:
+                        l1i_warms += 1
+                    else:
+                        l1i_refills += 1
+            if (
+                _resolvable(l1d_array.i_update_valid)
+                and _resolvable(l1d_array.o_update_ready)
+                and _resolvable(l1d_array.i_update_state) == 3
+                and (_resolvable(l1d_array.i_update_addr) & ~0x1F) == patch
+            ):
+                l1d_dirty_updates += 1
+
+    async def watch_soc() -> None:
+        nonlocal ddr_patch_writes, bram_stores
+        while True:
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            if _resolvable(soc.dbg_bram_store):
+                bram_stores += 1
+            if _resolvable(ddr.i_axi_awvalid) and _resolvable(ddr.o_axi_awready):
+                if ((_resolvable(ddr.i_axi_awaddr) + 0x8000_0000) & ~0x3F) == patch:
+                    ddr_patch_writes += 1
+
+    async def watch_mirror() -> None:
+        nonlocal mirror_writes
+        while True:
+            await RisingEdge(dut.i_clk_div4)
+            await ReadOnly()
+            if _mirror_write_seen(dut, soc):
+                mirror_writes += 1
+
+    cpu_mon = cocotb.start_soon(watch_cpu())
+    soc_mon = cocotb.start_soon(watch_soc())
+    mir_mon = cocotb.start_soon(watch_mirror())
+
     await dm.exec_progbuf(
-        [call_patch, store(dm.S1, dm.S0, 8), INSN_FENCE_I, call_patch]
+        [CALL_PATCH, addi(6, 5, 0), store(dm.S1, dm.S0, 8), INSN_FENCE_I, CALL_PATCH]
     )
-    assert (await dm.read_gpr(5)) == 40, "stale cached instructions survived FENCE.I"
+    assert l1i_warms >= 1, "L1I did not fetch old patch before store"
+    assert l1d_dirty_updates >= 1, "store did not dirty patch line in L1D"
+    assert l1i_inval >= 1, "FENCE.I did not invalidate L1I"
+    assert l1i_refills >= 1, "L1I did not refetch patch after FENCE.I"
+    assert ddr_patch_writes == 0, "dirty patch line drained to DDR before completion"
+    assert bram_stores == 0 and mirror_writes == 0, (
+        "DDR patch unexpectedly drove BRAM mirror logic"
+    )
+    assert await dm.read_gpr(6) == 3, "warmed cached instructions did not run"
+    assert await dm.read_gpr(5) == 40, "stale cached instructions survived FENCE.I"
+
+    await _resume_patch(dm, caller, caller + 4)
+    assert ddr_patch_writes == 0, "dirty patch line unexpectedly drained before resume"
+    assert bram_stores == 0 and mirror_writes == 0
+    cpu_mon.cancel()
+    soc_mon.cancel()
+    mir_mon.cancel()
+    cocotb.log.info(
+        "cached warms=%d dirty_updates=%d inval=%d refills=%d x5=40",
+        l1i_warms,
+        l1d_dirty_updates,
+        l1i_inval,
+        l1i_refills,
+    )
+    await ClockCycles(dut.i_clk, 10)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_debug_fence_two_word_younger_store(dut: Any) -> None:
+    """Stall the second half of an SD mirror while a younger debug store waits."""
+    dm = await _halt(dut)
+    hart = dut.cpu_and_memory_subsystem.cpu.hart
+    soc = dut.cpu_and_memory_subsystem.soc
+
+    patch = 0x1E000
+    await dm.write_mem(patch, 8, addi(5, 0, 1) | (addi(5, 5, 2) << 32))
+    await dm.write_mem(patch + 8, 8, addi(5, 5, 0) | (0x00008067 << 32))
+    await dm.write_gpr(dm.S0, patch)
+    await dm.write_gpr(dm.S1, PATCH_WORDS)
+    tail_insn = addi(5, 5, 5)
+    await dm.write_gpr(7, tail_insn)
+
+    writes: list[tuple[int, int]] = []
+
+    async def capture() -> None:
+        while True:
+            await RisingEdge(dut.i_clk_div4)
+            if _mirror_write_seen(dut, soc):
+                writes.append(
+                    (int(soc.prog_port_addr.value), int(soc.prog_port_data.value))
+                )
+
+    async def hold_second_half() -> None:
+        for _ in range(200000):
+            await RisingEdge(dut.i_clk_div4)
+            if _mirror_write_seen(dut, soc) and int(soc.prog_port_addr.value) == patch:
+                break
+        else:
+            raise AssertionError("first mirror half did not arrive")
+        await FallingEdge(dut.i_clk)
+        dut.i_instr_mem_en.value = 1
+        dut.i_instr_mem_we.value = 0
+        waited = False
+        for _ in range(96):
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            assert not int(hart.fence_i_sync_done.value), (
+                "fence passed a stalled second mirror half"
+            )
+            assert writes == [(patch, PATCH_WORDS & 0xFFFFFFFF)], (
+                f"second half or younger store bypassed stall: {writes}"
+            )
+            assert not int(soc.local_resp_valid.value), (
+                "SD store response passed a stalled second mirror half"
+            )
+            waited |= not int(soc.debug_store_done.value)
+        await FallingEdge(dut.i_clk)
+        dut.i_instr_mem_en.value = 0
+        assert waited, "mirror drain or fence did not wait on stalled second half"
+        for _ in range(10000):
+            await RisingEdge(cpu_clock(dut))
+            await ReadOnly()
+            if int(hart.fence_i_sync_done.value):
+                assert int(soc.slice_all_done.value) and not int(
+                    soc.slice_req_valid.value
+                )
+                return
+        raise AssertionError("fence did not complete after releasing second half")
+
+    monitor = cocotb.start_soon(capture())
+    observer = cocotb.start_soon(hold_second_half())
+    await dm.exec_progbuf(
+        [
+            CALL_PATCH,
+            addi(6, 5, 0),
+            store(dm.S1, dm.S0, 8),
+            store(7, dm.S0, 4, 8),
+            INSN_FENCE_I,
+            CALL_PATCH,
+        ]
+    )
+    await observer
+    monitor.cancel()
+    assert writes == [
+        (patch, PATCH_WORDS & 0xFFFFFFFF),
+        (patch + 4, PATCH_WORDS >> 32),
+        (patch + 8, tail_insn),
+    ]
+    assert await dm.read_gpr(6) == 3
+    assert await dm.read_gpr(5) == 45
+    cocotb.log.info("two-word + younger store mirrored=3 words x5=45")
+    await ClockCycles(dut.i_clk, 10)
+
+
+_PRESSURE_PAIR = 0x1E800
+_NEW_PAIR = addi(10, 0, 2) | (INSN_EBREAK << 32)
+_JUMP_TO_PAIR = (DebugModule.S0 << 15) | 0x67  # jalr zero, 0(s0)
+
+
+async def _setup_mirror_pressure(dut: Any) -> DebugModule:
+    dm = await _halt(dut)
+    await dm.write_gpr(dm.S0, _PRESSURE_PAIR)
+    await dm.write_gpr(dm.S1, _NEW_PAIR)
+    await dm.write_gpr(7, _PRESSURE_PAIR + 8)
+    await dm.write_gpr(11, addi(10, 0, 1) | (INSN_EBREAK << 32))
+    return dm
+
+
+async def _run_mirror_pressure(
+    dut: Any, dm: DebugModule, n_stores: int, hold_edges: int, delay: int
+) -> int:
+    """Check a whole SD burst and return the actual first store's div4 phase."""
+    hart = dut.cpu_and_memory_subsystem.cpu.hart
+    cpu = hart.cpu_inst
+    soc = dut.cpu_and_memory_subsystem.soc
+    module = soc.u_debug_module
+    base = _PRESSURE_PAIR - 8 * (n_stores - 1)
+    addresses = list(range(base, _PRESSURE_PAIR + 8, 8))
+    words = [
+        (addr + off, (_NEW_PAIR >> (8 * off)) & 0xFFFFFFFF)
+        for addr in addresses
+        for off in (0, 4)
+    ]
+
+    # Prove that each trial starts with the old instruction visible to fetch.
+    await dm.exec_progbuf([store(11, dm.S0, 8), INSN_FENCE_I, _JUMP_TO_PAIR])
+    assert await dm.read_gpr(10) == 1
+    await dm.write_gpr(10, 0)
+    await dm.write_gpr(6, base - 8 * delay)
+    # GO is aligned to abstract-slice publication. Vary the address dependency
+    # after GO, leaving the original tight store loop unchanged.
+    prefix = []
+    if delay:
+        await dm.write_gpr(28, base)
+        prefix = [addi(6, 6, 8), enc_b(28, 6, Funct3.BNE, -4)]
+    await dm.write_progbuf(
+        [
+            *prefix,
+            store(dm.S1, 6, 8),
+            addi(6, 6, 8),
+            enc_b(7, 6, Funct3.BNE, -8),
+            INSN_FENCE_I,
+            _JUMP_TO_PAIR,
+        ]
+    )
+    assert await dm.cmderr() == 0
+    assert int(soc.slice_all_done.value) and not int(soc.mirror_hold_valid_q.value)
+    assert int(soc.dbg_parked.value)
+
+    stores: list[int] = []
+    requests: list[int] = []
+    writes: list[tuple[int, int]] = []
+    responses: list[int] = []
+    retired: list[tuple[float, int]] = []
+    events: dict[str, float] = {}
+    busy_edges = busy_div4 = 0
+    period = CLK_PERIOD_NS * 1000
+    await RisingEdge(dut.i_clk_div4)
+    origin = get_sim_time(unit="ps")
+
+    async def monitor_soc() -> None:
+        nonlocal busy_edges
+        while True:
+            await RisingEdge(dut.i_clk)
+            assert not int(soc.mirror_overflow.value)
+            assert not int(soc.mirror_overflow_q.value)
+            if int(dut.i_instr_mem_en.value):
+                assert not int(dut.i_instr_mem_we.value)
+                assert len(stores) == 1 and not responses and not writes
+                assert not int(soc.debug_store_done.value)
+                busy_edges += 1
+            if int(soc.dbg_bram_store.value):
+                assert len(stores) == len(responses)
+                stores.append(int(soc.dbg_bram_store_addr.value))
+                events.setdefault("first_store", get_sim_time(unit="ps"))
+            if int(soc.mirror_now_valid.value) and int(soc.slice_req_ready.value):
+                requests.append(int(soc.mirror_now_addr.value) << 2)
+            if int(soc.local_resp_valid.value) and int(soc.local_write.value):
+                assert int(soc.slice_all_done.value) and not int(
+                    soc.mirror_hold_valid_q.value
+                )
+                assert len(writes) == 2 * len(stores)
+                if int(soc.bus_slave.o_local_resp_ready.value):
+                    responses.append(int(soc.local_resp_status.value))
+                    events["last_response"] = get_sim_time(unit="ps")
+
+    async def hold_port() -> None:
+        while not stores:
+            await FallingEdge(dut.i_clk)
+        dut.i_instr_mem_we.value = 0
+        dut.i_instr_mem_en.value = 1
+        await ClockCycles(dut.i_clk, hold_edges)
+        await FallingEdge(dut.i_clk)
+        dut.i_instr_mem_en.value = 0
+
+    async def monitor_imem() -> None:
+        nonlocal busy_div4
+        while True:
+            await RisingEdge(dut.i_clk_div4)
+            if int(dut.i_instr_mem_en.value):
+                busy_div4 += 1
+            if _mirror_write_seen(dut, soc):
+                writes.append(
+                    (int(soc.prog_port_addr.value), int(soc.prog_port_data.value))
+                )
+                events["last_write"] = get_sim_time(unit="ps")
+
+    async def monitor_cpu() -> None:
+        ports = (
+            (cpu.dbg_commit_valid, cpu.dbg_commit_pc, cpu.dbg_commit_value),
+            (cpu.dbg_commit_2_valid, cpu.dbg_commit_2_pc, cpu.dbg_commit_2_value),
+        )
+        while True:
+            await RisingEdge(cpu_clock(dut))
+            now = get_sim_time(unit="ps")
+            assert not int(module.cmderr_q.value) and not int(
+                module.overflow_seen_q.value
+            )
+            if not int(soc.dbg_parked.value):
+                events.setdefault("start", now)
+            elif "start" in events:
+                events.setdefault("repark", now)
+            if int(hart.fence_i_sync_req.value):
+                assert len(responses) == n_stores
+                if int(soc.o_imem_sync_done.value):
+                    events.setdefault("sync", now)
+            if int(hart.fence_i_sync_done.value):
+                events.setdefault("fence", now)
+            for valid, pc, value in ports:
+                if int(valid.value) and int(pc.value) == _PRESSURE_PAIR:
+                    retired.append((now, int(value.value)))
+
+    monitors = [
+        cocotb.start_soon(watch()) for watch in (monitor_soc, monitor_imem, monitor_cpu)
+    ]
+    hold = cocotb.start_soon(hold_port()) if hold_edges else None
+    try:
+        await dm.dtm.write(
+            DM_COMMAND,
+            dm.access_register(0, write=False, transfer=False, postexec=True),
+        )
+        err = await dm.wait_command()
+        assert err == 0
+        if hold is not None:
+            assert hold.done(), (
+                "command completed before the programming port was released"
+            )
+            await hold
+    finally:
+        for monitor in monitors:
+            monitor.cancel()
+        if hold is not None:
+            hold.cancel()
+            dut.i_instr_mem_en.value = 0
+
+    assert get_sim_time(unit="ps") - origin <= 32768 * period
+    assert stores == addresses
+    assert requests == [addr for addr, _ in words]
+    assert writes == words
+    assert responses == [0] * n_stores
+    assert (busy_edges, busy_div4) == (hold_edges, hold_edges // 4)
+    assert events["start"] < events["first_store"] < events["last_write"]
+    assert (
+        events["last_write"]
+        < events["last_response"]
+        < events["sync"]
+        <= events["fence"]
+    )
+    assert len(retired) == 1 and retired[0][1] == 2
+    assert events["fence"] < retired[0][0] < events["repark"]
+    assert await dm.read_gpr(10) == 2
+    assert await dm.read_mem(_PRESSURE_PAIR, 8) == _NEW_PAIR
+    clocks, remainder = divmod(events["first_store"] - origin, period)
+    assert remainder == 0
+    phase = int(clocks) % 4
+    cocotb.log.info(
+        "SD burst n=%d delay=%d first_store_phase=%d busy_soc=%d busy_div4=%d "
+        "mirrors=%d responses=%d overflows=0 cmderr=0 a0=2",
+        n_stores,
+        delay,
+        phase,
+        busy_edges,
+        busy_div4,
+        len(writes),
+        len(responses),
+    )
+    return phase
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_fence_i_debug_mirror_pressure_controls(dut: Any) -> None:
+    """Single-SD and small-burst controls publish the patch before execution."""
+    dm = await _setup_mirror_pressure(dut)
+    for count in (1,) if _ASYNC_CPU_CLOCK else (1, 16):
+        await _run_mirror_pressure(dut, dm, count, 0, 0)
+    await ClockCycles(dut.i_clk, 10)
+
+
+@cocotb.test()
+@takes_last_edge
+async def test_fence_i_debug_mirror_pressure(dut: Any) -> None:
+    """Drain every SD before FENCE.I at all four first-store phases."""
+    dm = await _setup_mirror_pressure(dut)
+    for count, hold in ((24, 16),) if _ASYNC_CPU_CLOCK else ((22, 0), (24, 128)):
+        phases = set()
+        for delay in range(24):
+            phases.add(await _run_mirror_pressure(dut, dm, count, hold, delay))
+            if len(phases) == 4:
+                break
+        assert phases == {0, 1, 2, 3}, (count, hold, phases)
     await ClockCycles(dut.i_clk, 10)
 
 

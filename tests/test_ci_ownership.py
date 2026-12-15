@@ -50,7 +50,7 @@ LOCAL = {
         exec_latency_probe exec_latency_short fence_speed_fast fence_speed_slow
         mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
-    "Additional asynchronous reset and clock-ratio experiments": """
+    "Additional asynchronous debug, reset and clock-ratio experiments": """
         debug_fence_async frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
     """.split(),
     "Legacy directed benches, covered by ISA and real programs": [
