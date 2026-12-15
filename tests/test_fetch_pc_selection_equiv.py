@@ -47,7 +47,7 @@ LEGACY_EARLY = """\
       early_next_pc_comb      = i_f1_resteer_target;
       early_even_dir_comb     = arm5_dir;
       early_next_realign_comb = 1'b0;
-    end else if (i_span_btb_fire) begin
+    end else if (i_f1_collapsed_accept ? i_collapsed_span_btb_fire : i_f0_span_btb_fire) begin
       early_next_pc_comb      = i_span_btb_target;
       early_even_dir_comb     = i_span_btb_even_dir_idx;
       early_next_realign_comb = !i_early_entry_protect;
@@ -86,9 +86,9 @@ def test_pc_selection_equivalence(
     end = source.index('  (* keep = "true" *) logic [XLEN-1:0] early_next_pc;', start)
     gold = source[:start] + LEGACY_EARLY + source[end:]
     if corrupt:
-        needle = "!early_recovery && i_span_btb_fire"
+        needle = "!early_recovery && span_btb_fire"
         assert source.count(needle) == 2
-        source = source.replace(needle, "!early_recovery && !i_span_btb_fire")
+        source = source.replace(needle, "!early_recovery && !span_btb_fire")
     for top, text in [("gold", gold), ("gate", source)]:
         (tmp_path / f"{top}.sv").write_text(
             text.replace("module fetch_pc_decoupled #(", f"module {top} #(").replace(

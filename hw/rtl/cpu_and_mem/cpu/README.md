@@ -103,6 +103,10 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   Sequential fetch normally realigns at the last word of a 32-byte fetch
   line, supplying only `W` and stepping four bytes. Selected control-flow
   entries retain a complete first line to preserve useful instruction pairs.
+  When two executable words map to different memory tiers, the first
+  provider supplies only `W` even at a protected entry. F0 skips prediction
+  for this pair and steps four bytes. The other provider then serves `W+1`
+  as its leading word. The usual halfword carry joins a split instruction.
   The source PC's bare PMA class supplies a grouping hint, including under
   translation: in the uncached class, predicted returns keep a complete first
   line and other predicted branches, jumps, and calls keep a complete first line
@@ -190,10 +194,19 @@ hit), hold when neither an F0 launch nor a collapsed-lead accept fires,
 spanning-branch BTB target completion, F0 or collapsed-lead fast-BTB taken
 prediction, then the sequential next window: the current word address plus
 eight bytes, or plus four bytes for a short line-end window when the entry
-policy allows realignment. F1's sequential resteer advances by the width it actually consumed,
+policy allows realignment or the words use different ports. F1's sequential
+resteer advances by the width it actually consumed,
 including certified complete predicted windows. The sequential direction
 index uses that same increment; predicted history and RAS events retain their
 existing transfer and recovery owners.
+
+The IMMU supplies the registered first-word fault and port-change bits to
+F0 in parallel with the translation tag comparison. Bare mode uses the
+live PMA check. F0 computes the sequential PC, both even predictor indices
+and the required window width before the tag match. A matching translation
+enables launch and request capture. A provider cannot publish an unresolved
+pair. A stalled entry uses the tag-qualified port change to release protection,
+and a collapsed response uses the width captured on the stall.
 
 The PC's span and prediction qualifiers omit the served-word comparison from
 span cancellation. When that comparison fails on a valid F1 response, the
@@ -561,7 +574,10 @@ CPU defaults to strict uncached access. The fixed-latency `low_bram_fetch_presen
 serves only the positional TestRIG fixture and component tests.
 
 Both `fetch_provider` instances use the front end's 32-byte realignment
-boundary (`FETCH_LINE_BYTES`). IF requests word 1 at protected entry-line
+boundary (`FETCH_LINE_BYTES`). A provider may fill or prefetch only its
+own tier. A BRAM-to-DDR crossing therefore uses the coherent instruction
+path for DDR after FENCE.I, even when the new bytes reside in a dirty L1D
+line. Within a tier, IF requests word 1 at protected entry-line
 crossings and for non-spanning F0 predictions that need it.
 Cached return recovery suppresses optional predicted-word waits. The provider
 captures this requirement with the owed virtual PC, physical word pair and
@@ -837,9 +853,12 @@ PPN substitution (riscv_pkg "Svpbmt":
 bit 30 for 1 GiB of DDR, bit c for a 2^c-byte window of c >= 32, which
 leaves its top 2 GiB without an alias and makes an NC or IO leaf there an
 access fault). DDR windows below 1 GiB and the 2 GiB window (including the
-VCU118 map) disable the alias, so NC and IO leaves based in DDR raise an
-access fault. Page-permission faults take precedence over
-this PMA refusal. Device mappings are unaffected. The alias
+VCU118 map) and custom maps disable the alias. The walker refuses an NC or
+IO leaf if any part overlaps DDR without an alias. This includes a 2 MiB or
+1 GiB superpage beginning below a relocated DDR window, since a single TLB
+entry would authorize every page in the leaf. Svnapot still installs only
+the requested 4 KiB page. Page-permission faults take precedence over
+this PMA refusal. Device mappings outside that range are unaffected. The alias
 window is not in the PMA map (an untranslated
 access or a PMA leaf there faults as before); an NC or IO leaf over it is a
 device page in the DTLB's per-entry checks and the walk-response checks, so
@@ -880,7 +899,8 @@ DDR alias. The VCU118's 2 GiB map has no alias, so aligned NC/IO DDR accesses
 also raise access faults. Misaligned NC/IO accesses to low BRAM or mapped
 device registers raise an address-misaligned exception (cause 4 or 6). Vector
 loads and stores follow the same NC/IO rules per element.
-Without the engine, misaligned NC/IO loads and stores trap before translation.
+Without the engine, otherwise permitted scalar NC/IO loads and stores trap
+for misalignment after translation.
 
 The walker keeps a walk cache of upper-level pointers: 16 level-1 pointers
 (the level-0 table of a 2 MiB region) and 4 root pointers (the level-1 table
@@ -908,8 +928,14 @@ cacheable DDR as one or two 32-byte sector transactions. `cpu_ooo`
 instantiates it when the `MISALIGNED_HW` parameter is set. The parameter
 defaults to 0 at the core and requires the cached tier. The X3, VCU118 and
 simulation builds enable it by default.
-Without the engine, every misaligned access raises the address-misaligned
-exception.
+FROST uses the lower alignment priority allowed by the privileged ISA
+(synchronous exception priority table). For scalar loads, stores, LR, SC and
+AMOs, translation and page permissions take precedence over physical access
+checks, which take precedence over alignment. For example, a denied Sv39
+leaf raises cause 13 or 15. A permitted leaf naming an unmapped address
+raises cause 5 or 7, as it would in Bare mode. Both cases report the
+original effective address. Without the engine, an otherwise permitted
+misaligned access raises cause 4 or 6.
 
 With the engine, a plain load or store whose address-misaligned exception
 reaches the ROB head is an assist. LR, SC and AMOs keep the exception, and

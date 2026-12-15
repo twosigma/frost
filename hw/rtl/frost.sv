@@ -123,7 +123,8 @@ module frost #(
     // Build PHY_CTRL MAC_LOOPBACK (nic_mac_10g). Requires one shared MAC
     // clock; use 0 with independent transceiver TX and RX clocks.
     parameter int unsigned RAW_LOOPBACK = 1,
-    // Optional secondary 1G SGMII NIC @ 0x4002_2000 (VCU118); 0 omits it.
+    // Enable the VCU118 secondary 1G SGMII NIC at 0x4002_2000 and
+    // the boot SPI controller at 0x4002_3000. Zero omits both.
     parameter int unsigned ENABLE_1G_ETH = 0,
     // External AXI4 DMA slave ports into the coherent DMA interconnect, each
     // behind an axi_register_slice; 0 omits them.

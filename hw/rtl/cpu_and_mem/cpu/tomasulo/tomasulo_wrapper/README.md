@@ -409,8 +409,9 @@ register. Aligned power-of-two cached regions use an address mask; empty,
 unaligned, non-power-of-two or wrapping regions use the unsigned range
 comparison.
 
-A cached SC compares the exact physical address
-and W/D size recorded by LR. The reservation set is a 32-byte sector. Local
+Every SC requires the exact physical address and W/D size recorded by LR.
+An SC.W to the other word in the same doubleword fails in both BRAM and
+DDR. The reservation set is a 32-byte sector. Local
 writes and DMA invalidations to that sector clear it; read probes preserve
 it. The SC table holds the virtual address for access-fault completion.
 A selected SC owns an immutable request and result context independently
@@ -423,7 +424,7 @@ that write blocks younger retirement and drain completion until it finishes.
 The reservation clears at the exact write-complete edge. A failed SC drops
 its SQ entry without a write. Ungranted AMO and LR candidates yield probes.
 
-An uncached SC compares the aligned doubleword of the reservation.
+An uncached SC requires the exact physical address and width of its LR.
 With `MEM_RESPONSE_ERRORS=1`, a reservation match authorizes the SQ write.
 The SC waits for the AXI B response before reporting success or an access
 fault. When Normal caching permits an L0 update, the wrapper saves the
@@ -433,7 +434,7 @@ the request and applies it once on L0 port 2 the next cycle, even if the
 completion waits for the adapter. The trap flush discards younger loads
 that saw the update before the clear. An OKAY response leaves the update in
 place. A reservation mismatch reports failure without issuing a write. At
-commit, `sc_discard` makes the SQ drop that entry.
+its commit, `sc_discard` makes the SQ drop that entry.
 
 The pending table is keyed by ROB tag because MEM_RS issues SCs out of order:
 a speculated LR/SC retry loop can issue several SCs before the oldest reaches

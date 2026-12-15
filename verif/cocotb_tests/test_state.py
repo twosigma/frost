@@ -20,10 +20,6 @@ residency. RV64 counters are 64-bit and have no high-half CSRs.
 
 from config import MASK_XLEN
 
-# The LR/SC reservation covers the aligned doubleword that holds the LR's
-# address: sc_pending_unit compares addr[XLEN-1:3].
-_RESERVATION_ADDRESS_MASK = MASK_XLEN & ~0x7
-
 
 class TestState:
     """CPU reference state and queues of expected architectural effects.
@@ -31,7 +27,7 @@ class TestState:
     register_file_previous supplies the current instruction's operands;
     register_file_current includes its result. MemoryModel consumes the
     expected store-address and store-data queues. reservation_address is
-    doubleword-aligned; last_sc_* records the last modeled SC.W.
+    the exact LR.W address. last_sc_* records the last modeled SC.W.
     """
 
     def __init__(self) -> None:
@@ -73,9 +69,9 @@ class TestState:
         self.csr_instret_counter += 1
 
     def set_reservation(self, address: int) -> None:
-        """Reserve the modeled LR.W address with bits 2:0 ignored."""
+        """Record the exact address of the modeled LR.W."""
         self.reservation_valid = True
-        self.reservation_address = address & _RESERVATION_ADDRESS_MASK
+        self.reservation_address = address & MASK_XLEN
 
     def clear_reservation(self) -> None:
         """Clear any active LR/SC reservation.
@@ -87,7 +83,7 @@ class TestState:
         self.reservation_valid = False
 
     def check_reservation(self, address: int) -> bool:
-        """Return whether an SC.W address lies in the active reserved doubleword."""
+        """Return whether the SC.W address matches the active LR.W."""
         if not self.reservation_valid:
             return False
-        return (address & _RESERVATION_ADDRESS_MASK) == self.reservation_address
+        return (address & MASK_XLEN) == self.reservation_address

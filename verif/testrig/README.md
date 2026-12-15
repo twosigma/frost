@@ -316,7 +316,7 @@ different implementation choice:
 | Extensions | RV64IMAFDC, B, Zfa, Zfhmin, Zcb, Zcmop, Zihintntl, Zimop, Zicond, Zbc, Zbkb, Zbkc, Zkt, Zihintpause, Zicntr, Zihpm, Zic64b, Ziccif, Zicclsm, Zicboz, Zicbom, Zicbop, Zawrs, S, U, Sv39, Svade, Svinval, Svnapot, Svpbmt, Ssnpm, Svvptc, Sstc, Sscofpmf, Sscounterenw, Sstvala, Sstvecd; `misa` read-only. The comparison builds omit the custom profiling counters (`PERF_COUNTERS=0`), so `misa.X` is clear on both sides. |
 | Memory regions | The development harness PMA map: low BRAM, MMIO, APLIC, IMSIC, and configurable DDR (1 GiB default), the only region page-table walks read |
 | Physical addresses | 64 bits wide, so an untranslated access beyond the memory map faults with its full address in `mtval` |
-| Misaligned accesses | Plain loads and stores to cached DDR complete in hardware (`Zicclsm` enabled in `sail_frost.json`), while plain misaligned accesses to low BRAM and device windows raise address-misaligned traps after translation and the PMA check in `ma_engine`; misaligned atomics bypass `ma_engine`, trapping before translation under Sv39 and after the PMA check in Bare mode |
+| Misaligned accesses | Sv39 checks translation and permissions before PMA. Bare mode starts with PMA. Both checks take priority over scalar misalignment, including for atomics and builds with `MISALIGNED_HW=0`. The assist handles plain loads and stores to cached DDR (`Zicclsm` in `sail_frost.json`). Permitted misaligned accesses to low BRAM and device windows trap. Atomics bypass `ma_engine`. |
 | `mtval` | The faulting instruction's bits for illegal instructions (Sstvala) |
 | `mstatus.FS` | Dirty when an FP instruction raises a flag, even one already set |
 | `mstatus.VS` | Read-only zero in the scalar fixture. The vector overlays allow all four VS states |
@@ -437,9 +437,10 @@ an LR and the SC that closes it go only operations that cannot trap or flush:
 integer operations, branches, JAL and JALR, FENCE, another LR, and loads,
 stores, and AMOs to valid aligned addresses, some to the reserved line.
 The SC uses the last LR's exact address and width or a different 32-byte line.
-The model matches SC by reservation set; the cached CPU interface requires
-an exact address and width match. Differing SC widths and offsets within a
-reserved line are covered by the cache and full-CPU atomic benches.
+The model matches SC by reservation set. FROST requires an
+exact physical address and width match in both BRAM and DDR. Differing SC widths
+and offsets within a reserved line are covered by the cache and full-CPU
+atomic benches.
 An LR outside such a window always faults, so no reservation is open where
 a trap can happen. Base registers hold fixed addresses in DDR, low BRAM,
 the device quadrant, and unmapped space, and only their setup writes them.
@@ -813,11 +814,9 @@ Several architectural and harness rules keep the comparison deterministic:
   `cmo.py` exercises `cbo.zero` across `CBZE` privilege gates and Bare and Sv39
   access and page faults; retiring 64-byte zeroing is checked by the Zicboz
   cocotb benches.
-- Under Sv39, FROST checks alignment before the page-table walk for misaligned
-  atomics (and in `MISALIGNED_HW=0` builds), whereas `ma_engine` walks the page
-  tables before checking region alignment for plain misaligned loads and stores.
-  Sail walks the page tables before checking alignment. Translated strands place
-  misaligned checks on valid pages.
+- Under Sv39, both FROST and Sail translate scalar accesses before reporting
+  misalignment, including atomics and builds without the misaligned-access
+  engine. Translated strands place alignment checks on valid pages.
 
 ## Saved counterexamples
 

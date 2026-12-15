@@ -33,7 +33,7 @@
  *   arm 7: spanning-branch BTB target completion
  *   arm 8: F0 fast-BTB taken prediction
  *   arm 13: sequential next window: the word-aligned PC + 8, or + 4 from
- *           the last word of a FETCH_LINE_BYTES line when entry protection allows,
+ *           the last word of a FETCH_LINE_BYTES line on realignment or a tier change,
  *           so subsequent windows realign to 8 bytes
  *
  * Reset loads o_pc from i_boot_addr at the flop only.
@@ -77,10 +77,15 @@ module fetch_pc_decoupled #(
     input logic i_ex_redirect_protect = 1'b0,
     input logic i_pd_redirect_protect = 1'b0,
     input logic i_f0_launch,
+    // The F0 candidate is valid on launch. Stalls and cached retargets
+    // instead use i_force_short, which includes the live translation tag.
+    input logic i_f0_split_tier,
+    input logic i_force_short,
     input logic i_f1_collapsed_accept,
 
     // F0 and collapsed-lead predicted-taken arms (with precomputed even dir indices)
-    input logic                i_span_btb_fire,
+    input logic                i_f0_span_btb_fire,
+    input logic                i_collapsed_span_btb_fire,
     input logic [    XLEN-1:0] i_span_btb_target,
     input logic [BIM_BITS-3:0] i_span_btb_even_dir_idx,
     input logic                i_collapsed_btb_taken,
@@ -131,19 +136,26 @@ module fetch_pc_decoupled #(
   (* max_fanout = 32 *) logic [EvenDirBits-1:0] pc_even_dir_idx_q;
 
   // Preserve complete windows through the first line of a protected control-flow
-  // run. Subsequent sequential crossings use word 0 only and step +4 from
+  // run unless word 1 needs a different memory port. Such crossings and
+  // subsequent sequential crossings use word 0 only and step +4 from
   // the last word, making the stream 8-byte aligned. Ordinary windows step
-  // +8. The run state holds across a stalled request and resets on redirects
+  // +8. A stalled tier change releases protection. The run resets on redirects
   // and predicted transfers, including a transfer back to the same PC.
   localparam int unsigned LineOffsetBits = $clog2(FETCH_LINE_BYTES);
   logic pc_short_window;
-  assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) && o_realign_allowed;
+  // The launch enable already checks the translation tag. Keep that wide
+  // comparison out of the sequential PC and both even index data paths.
+  // A collapsed response consumes the width already armed on the stall.
+  assign pc_short_window = (&pc_q[LineOffsetBits-1:2]) &&
+      (o_realign_allowed || (i_f0_split_tier && !i_f1_collapsed_accept));
   logic [XLEN-1:0] seq_next_pc;
   assign seq_next_pc = {pc_q[XLEN-1:3] + (XLEN - 3)'(1), pc_q[2] & !pc_short_window, 2'b00};
 
   logic trap_or_mret;
   assign trap_or_mret = i_trap_taken || i_mret_taken;
 
+  logic span_btb_fire;
+  assign span_btb_fire = i_f1_collapsed_accept ? i_collapsed_span_btb_fire : i_f0_span_btb_fire;
   logic f0_step_raw;
   logic f1_resteer_qual;
   logic f0_step_qual;
@@ -167,7 +179,7 @@ module fetch_pc_decoupled #(
     npc_cond[4] = i_pd_redirect;
     npc_cond[5] = f1_resteer_qual;
     npc_cond[6] = !f0_step_qual;
-    npc_cond[7] = f0_step_qual && i_span_btb_fire;
+    npc_cond[7] = f0_step_qual && span_btb_fire;
     npc_cond[8]  = f0_step_qual &&
         (i_f1_collapsed_accept ? i_collapsed_btb_taken : (i_btb_en && i_btb_taken));
     npc_cond[13] = 1'b1;
@@ -213,7 +225,10 @@ module fetch_pc_decoupled #(
   // seq_next_pc adds 8 bytes (bit 3 += 1, bit 2 unchanged), so the even index
   // steps by one. A short window (bit 2 set) lands on the even word its even
   // index already names, so the index holds.
-  assign arm13_dir = pc_even_dir_idx_q + EvenDirBits'(!pc_short_window);
+  // Keep the window decision out of the incrementer's carry input.
+  (* keep = "true" *) logic [EvenDirBits-1:0] pc_even_dir_idx_p1;
+  assign pc_even_dir_idx_p1 = pc_even_dir_idx_q + EvenDirBits'(1);
+  assign arm13_dir = pc_short_window ? pc_even_dir_idx_q : pc_even_dir_idx_p1;
 
   // Two-level carry-lookahead increment for PD's late redirect target so the
   // even-bank index never ripples through four serial LUT2 stages.
@@ -278,12 +293,12 @@ module fetch_pc_decoupled #(
 
   logic [XLEN-1:0] early_next_pc_comb;
   logic [EvenDirBits-1:0] early_even_dir_comb;
-  assign early_next_pc_comb = !early_recovery && i_span_btb_fire ? i_span_btb_target :
+  assign early_next_pc_comb = !early_recovery && span_btb_fire ? i_span_btb_target :
       !early_recovery && collapsed_taken ? i_collapsed_btb_target : recovery_or_resteer_pc;
-  assign early_even_dir_comb = !early_recovery && i_span_btb_fire ? i_span_btb_even_dir_idx :
+  assign early_even_dir_comb = !early_recovery && span_btb_fire ? i_span_btb_even_dir_idx :
       !early_recovery && collapsed_taken ? i_collapsed_btb_even_dir_idx : recovery_or_resteer_dir;
   logic early_next_realign_comb;
-  assign early_next_realign_comb = !early_recovery && (i_span_btb_fire || collapsed_taken) ?
+  assign early_next_realign_comb = !early_recovery && (span_btb_fire || collapsed_taken) ?
       !i_early_entry_protect : (!backend_recovery && i_f1_resteer ? 1'b0 : recovery_or_seq_realign);
 
   (* keep = "true" *) logic [XLEN-1:0] early_next_pc;
@@ -297,7 +312,7 @@ module fetch_pc_decoupled #(
   (* max_fanout = 24 *)logic use_pd_redir;
   (* max_fanout = 24 *)logic use_f0_btb;
   assign f0_btb_qual  = !i_any_redirect && !i_f1_resteer && !i_f1_collapsed_accept &&
-                        !i_span_btb_fire && i_btb_en;
+                        !span_btb_fire && i_btb_en;
   assign use_pd_redir = !trap_or_mret && !i_fence_i_flush && !i_branch_taken && i_pd_redirect;
   assign use_f0_btb = f0_btb_qual && i_btb_taken;
 
@@ -330,12 +345,15 @@ module fetch_pc_decoupled #(
   // A collapsed-lead predicted transfer onto a fetch-line boundary clears
   // o_realign_allowed without an F1 request in flight; pulse cached retarget
   // so fetch_provider immediately reloads ask_need_word1_q for the new entry.
-  // Evaluated purely from registered collapsed/spanning metadata, off live BTB.
+  // Include a forced short ask sampled beside a collapsed transfer even
+  // when that transfer itself consumed a protected complete window.
+  // Only the collapsed transfer can retarget here. Its span verdict
+  // already accounts for the response fault, independent of live F0.
   logic collapsed_boundary_retarget;
   assign collapsed_boundary_retarget = f0_step_qual && i_f1_collapsed_accept &&
-      o_realign_allowed && i_early_entry_protect &&
-      ((i_span_btb_fire && (&i_span_btb_target[LineOffsetBits-1:2])) ||
-       (!i_span_btb_fire && i_collapsed_btb_taken &&
+      (o_realign_allowed || i_force_short) && i_early_entry_protect &&
+      ((i_collapsed_span_btb_fire && (&i_span_btb_target[LineOffsetBits-1:2])) ||
+       (!i_collapsed_span_btb_fire && i_collapsed_btb_taken &&
         (&i_collapsed_btb_target[LineOffsetBits-1:2])));
 
   always_ff @(posedge i_clk) begin
@@ -357,10 +375,10 @@ module fetch_pc_decoupled #(
         pc_tage_lookup_q  <= next_pc_load[riscv_pkg::TageLookupHiBit:2];
         pc_even_btb_idx_q <= next_even_btb_idx;
         pc_even_dir_idx_q <= next_even_dir_idx;
-      end else if (i_any_redirect) begin
-        // An unrelated flush or stalled redirect clears any in-flight F1
-        // request without pulsing o_fetch_cached_retarget; drop boundary
-        // protection too so no held short ask is re-armed as complete.
+      end else if (i_any_redirect || i_force_short) begin
+        // A flush drops any in-flight request. A tier change may already
+        // have issued a short request. In both cases keep a held short
+        // window from being re-armed as complete on a later cycle.
         o_realign_allowed <= 1'b1;
       end
       o_tage_hist_push        <= pc_update_en && (npc_sel[7] || npc_sel[8]);

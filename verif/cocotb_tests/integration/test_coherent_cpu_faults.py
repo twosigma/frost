@@ -174,10 +174,16 @@ async def amo_refill_fault_releases_selected_owner(dut: Any) -> None:
 
 @cocotb.test()
 async def sc_matches_cached_address_and_size(dut: Any) -> None:
-    """Check exact cached LR/SC matching and uncached doubleword matching."""
+    """Check exact LR/SC address and size matching in both tiers."""
     initial = 0x1122334455667788
     for cached in (False, True):
-        for lr_size, sc_size, offset in ((2, 2, 4), (2, 3, 0), (3, 2, 0), (2, 2, 0)):
+        for lr_size, sc_size, offset in (
+            (2, 2, 4),
+            (2, 3, 0),
+            (3, 2, 0),
+            (2, 2, 0),
+            (3, 3, 0),
+        ):
             system = System(dut)
             address = 0x80000000 if cached else 0x3000
             body = literal(4, address) + [addi(7, 0, 0x99), addi(9, 4, offset)]
@@ -193,7 +199,7 @@ async def sc_matches_cached_address_and_size(dut: Any) -> None:
             await system.reset()
             observed = await system.until_write(0x40000018)
             effects = {addr: value for _, addr, value in system.effects}
-            success = not cached or (lr_size == sc_size and offset == 0)
+            success = lr_size == sc_size and offset == 0
             mask = ((1 << (8 * (1 << sc_size))) - 1) << (8 * offset)
             expected = (
                 (initial & ~mask) | (0x99 << (8 * offset)) if success else initial
@@ -201,6 +207,32 @@ async def sc_matches_cached_address_and_size(dut: Any) -> None:
             context = (cached, lr_size, sc_size, offset)
             assert effects[0x40000010] == int(not success), context
             assert observed == expected, context
+
+
+@cocotb.test()
+async def sc_neighbor_word_by_region(dut: Any) -> None:
+    """Compare LR.W on the high word followed by SC.W on the low word."""
+    for address in (0x3000, 0x8000_0000):
+        system = System(dut)
+        system.program(
+            literal(4, address)
+            + [
+                addi(9, 4, 4),
+                addi(7, 0, 0x99),
+                0x1004A2AF,  # lr.w x5, (x9)
+                0x1872232F,  # sc.w x6, x7, (x4)
+                load(8, 4, 0, 3),
+                0x400005B7,
+                store(6, 11, 0x10, 3),
+                store(8, 11, 0x18, 3),
+                0x0000006F,
+            ]
+        )
+        await system.reset()
+        value = await system.until_write(0x40000018)
+        status = {addr: data for _, addr, data in system.effects}[0x40000010]
+        dut._log.info("base=%#x SC.W=%d readback=%#x", address, status, value)
+        assert (status, value) == (1, 0), hex(address)
 
 
 @cocotb.test()

@@ -851,8 +851,8 @@ interrupt (MSIP) drain; it checks that the held probe overlaps the expected slot
 denial, that the drain overlaps the held-probe denial and protected SC commit
 before taking MSIP, and that the tagged write completes and the probe captures
 and returns `R` within bounded cycles.
-The fault bench checks exact address and W/D size matching for cached SC and doubleword
-matching for uncached SC, including the stored value after each operation.
+The fault bench checks exact address and W/D size matching for both cached and
+uncached SC, including the stored value after each operation.
 It checks architectural trap cause, EPC and virtual fault address with and without
 translation. A delayed SC refill also checks that debug entry follows the
 exact selected write and release. Single-step cases execute LR before SC or

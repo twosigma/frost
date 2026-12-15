@@ -663,7 +663,7 @@ module if_prediction_walk_past_formal (
   assign f_early_cached_weak_ret_interior_fire =
       u_if_stage.pc_update_en && !u_if_stage.pc_controller_inst.use_pd_redir &&
       !u_if_stage.pc_controller_inst.use_f0_btb && !u_if_stage.pc_controller_inst.early_recovery &&
-      (u_if_stage.pc_controller_inst.i_span_btb_fire ||
+      (u_if_stage.pc_controller_inst.span_btb_fire ||
        u_if_stage.pc_controller_inst.collapsed_taken) &&
       u_if_stage.pc_is_cached && u_if_stage.early_pred_jump && u_if_stage.early_pred_ret &&
       !u_if_stage.call_recovery_q && !u_if_stage.early_pred_strong &&
@@ -1031,6 +1031,9 @@ module immu #(
     output logic                                                o_fault0_page,
     output logic                                                o_fault1,
     output logic                                                o_fault1_page,
+    output logic                                                o_split_tier,
+    output logic                                                o_fault0_early,
+    output logic                                                o_split_tier_early,
     output logic                                                o_line_after_ok,
     output logic                                                o_walk_req_valid,
     input  logic                                                i_walk_req_ready,
@@ -1041,6 +1044,7 @@ module immu #(
   (* anyseq *) logic [riscv_pkg::PhysAddrBits-1:0] f_pa0, f_pa1;
   (* anyseq *) logic f_pa_valid, f_fault0, f_fault0_page, f_fault1, f_fault1_page, f_line_ok;
   (* anyseq *) logic f_walk_req;
+  (* anyseq *) logic f_stale_fault, f_stale_split;
   (* anyseq *) logic [riscv_pkg::Sv39VpnBits-1:0] f_walk_vpn;
   assign o_pa0 = f_pa0;
   assign o_pa1 = f_pa1;
@@ -1050,6 +1054,16 @@ module immu #(
   assign o_fault0_page = f_fault0_page;
   assign o_fault1 = f_fault1;
   assign o_fault1_page = f_fault1_page;
+  // The real IMMU checks this relation in the page-offset proof.
+  assign o_split_tier = (&i_pc[11:2]) && f_pa_valid && !f_fault0 && !f_fault1 &&
+      (riscv_pkg::pma_cached_ok(
+      riscv_pkg::XLEN'(f_pa0)
+  ) != riscv_pkg::pma_cached_ok(
+      riscv_pkg::XLEN'(f_pa1)
+  ));
+  // Outside a valid translation neither early candidate is constrained.
+  assign o_fault0_early = f_pa_valid ? f_fault0 : f_stale_fault;
+  assign o_split_tier_early = f_pa_valid ? o_split_tier : f_stale_split;
   assign o_line_after_ok = f_line_ok;
   assign o_walk_req_valid = f_walk_req;
   assign o_walk_vpn = f_walk_vpn;

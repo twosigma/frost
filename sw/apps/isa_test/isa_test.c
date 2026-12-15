@@ -664,11 +664,9 @@ static void test_a_extension(void)
 {
     BEGIN_EXTENSION(EXT_A);
 
-    /* The cells have distinct 8-byte-aligned addresses for the uncached
-     * dword comparison. A successful cached SC requires the LR's exact
-     * physical address and access size. The wrong-address case checks SC
-     * failure on an address mismatch. The 32-byte granule governs which
-     * intervening writes and coherence invalidations clear the reservation. */
+    /* Use distinct addresses for the failed SC below. FROST requires an
+     * exact physical address and width match even within the same 32-byte
+     * reservation set. */
     volatile uint32_t atomic_mem __attribute__((aligned(8))) = 0;
     volatile uint32_t atomic_mem2 __attribute__((aligned(8))) = 0;
     uint32_t result, result2;

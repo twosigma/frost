@@ -443,6 +443,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for suffix, stages in (("", 0), ("_link", 1))
     },
+    "platform_fetch_tier_span": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_platform_fetch_tier_span",
+        hdl_toplevel_module="platform_top",
+        description="Cross-tier BRAM/DDR Sv39 fetch windows on the full SoC platform",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GENABLE_CACHED_TIER=1",
+            "-GUSE_BEHAVIORAL_DDR=0",
+            "-GMEM_SIZE_BYTES=262144",
+            "-GSIM_FAST_MAINT=1",
+            "-GL2_PREFETCH=0",
+            "-GL1_CACHE_BYTES=4096",
+            "-GL1I_CACHE_BYTES=4096",
+            "-GL2_CACHE_BYTES=16384",
+        ),
+    ),
     "soc_async_reset": CocotbRunConfig(
         python_test_module="cocotb_tests.test_async_boundary",
         hdl_toplevel_module="soc_top",
@@ -7088,6 +7105,52 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GL2_PREFETCH=0",
         ),
     ),
+    "cpu_top_misaligned_no_assist": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_cpu_top_misaligned_causes",
+        hdl_toplevel_module="cpu_top",
+        description="Bare and Sv39 misaligned exception causes without hardware assist",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GMISALIGNED_HW=0",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
+    "cpu_top_misaligned_assist": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_cpu_top_misaligned_causes",
+        hdl_toplevel_module="cpu_top",
+        description="Bare and Sv39 misaligned exception causes with hardware assist",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GMISALIGNED_HW=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
+    "cpu_top_fetch_dirty_span": CocotbRunConfig(
+        python_test_module="cocotb_tests.integration.test_cpu_top_fetch_dirty_span",
+        hdl_toplevel_module="cpu_top",
+        description="BRAM-to-DDR straddle fetch after FENCE.I with a dirty DDR line in L1D",
+        include_in_pytest=False,
+        verilator_extra_args=(
+            "--assert",
+            "-GCACHE_NORMAL_MEMORY=1",
+            "-GENABLE_CACHED_TIER=1",
+            "-GSIM_FAST_MAINT=1",
+            "-GL1_CACHE_BYTES=2048",
+            "-GL1I_CACHE_BYTES=2048",
+            "-GL2_CACHE_BYTES=4096",
+            "-GL2_PREFETCH=0",
+        ),
+    ),
     "dma_errors": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_dma_errors",
         hdl_toplevel_module="dma_test_engine",
@@ -7104,6 +7167,31 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="ptw",
         description="Page-table bus errors at every level, discard and successful retry",
         verilator_extra_args=("-GENABLE_RESPONSE_ERRORS=1",),
+    ),
+    **{
+        f"{unit}_pa56": CocotbRunConfig(
+            python_test_module="cocotb_tests.mmu.test_pa56",
+            hdl_toplevel_module=top,
+            description=f"Sv39 {unit.upper()} at the last page of a 56-bit physical map",
+            include_in_pytest=False,
+            extra_env=(("COCOTB_TEST_FILTER", f"{unit}_last_page$"),),
+            verilator_extra_args=(
+                '"-DFROST_PMA_CACHED_BASE=64\'h00ffffffc0000000"',
+                "--assert",
+            ),
+        )
+        for unit, top in (
+            ("ptw", "ptw"),
+            ("dmmu", "dmmu"),
+            ("immu", "immu_test_harness"),
+        )
+    },
+    "ptw_relocated_ddr": CocotbRunConfig(
+        python_test_module="cocotb_tests.mmu.test_ptw_relocated_ddr",
+        hdl_toplevel_module="ptw",
+        description="Svpbmt NC and IO walks across the relocated DDR base without an alias",
+        include_in_pytest=False,
+        verilator_extra_args=('"-DFROST_PMA_CACHED_BASE=64\'h80001000"',),
     ),
     "ma_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.misaligned.test_ma_engine",

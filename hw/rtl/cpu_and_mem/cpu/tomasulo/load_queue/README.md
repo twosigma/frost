@@ -724,8 +724,8 @@ and throughout the cut. Responses on other sectors keep their eligibility.
 A trap, xRET or FENCE-class flush clears the reservation; a
 branch recovered at commit preserves it. The SC goes through the SQ and
 [`sc_pending_unit`](../tomasulo_wrapper/atomics/sc_pending_unit.sv).
-Cached SC selection, local Modified-sector classification and the home check
-use the exact LR address and size.
+Both cached and uncached SC selection require the exact LR address and size.
+The cached path repeats that check locally for a Modified sector or at home.
 
 ### AMO sequence
 

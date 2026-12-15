@@ -467,23 +467,22 @@ module dmmu (
   logic resolve_is_mmio;
 
   // Resolution select, in architectural priority order:
-  //   1. Misalignment, when i_trap_misaligned is set. It is checked on the VA
-  //      before translation, so an access that traps as misaligned never
-  //      walks.
-  //   2. A non-canonical VA: page fault, no walk.
-  //   3. A DTLB hit (or an S1 4 KiB cache hit on a DTLB miss): the permission
+  //   1. A non-canonical VA: page fault, no walk.
+  //   2. A DTLB hit (or an S1 4 KiB cache hit on a DTLB miss): the permission
   //      check with the current SUM, MXR, and effective privilege, then the
   //      PMA check on the PA, where a leaf outside the map is an access fault,
   //      and so is an AMO, LR, or SC onto the device quadrant. Loads need R,
   //      or X with MXR. Stores, SC, and AMOs need W and D (Svade: a store to
   //      a D=0 page is a page fault). A U page accessed from S needs SUM, and
   //      an S page accessed from U faults.
-  //   4. A walk response for S1's VPN, matched by the VPN echo because the op
+  //   3. A walk response for S1's VPN, matched by the VPN echo because the op
   //      that asked may have been flushed and replaced. A leaf goes
   //      through the same checks; a fault-free walk installs in the DTLB (and
   //      level-0 leaves also install in the S1 cache). A no-alias NC/IO leaf
   //      checks permissions before its PMA refusal. Other refused walks
   //      resolve as their faults.
+  //   4. Only an otherwise permitted access can trap for misalignment.
+  //      Keep the VA for the trap or the head's misaligned-access assist.
   // Otherwise the op waits in S1 and asks for a walk (o_walk_req_valid).
   logic resolve_now;
   riscv_pkg::data_fault_kind_e resolve_fault;
@@ -494,11 +493,7 @@ module dmmu (
     resolve_addr = s1_q.va;
     resolve_is_mmio = riscv_pkg::pma_device_quadrant(s1_q.va);
     if (s1_valid_q) begin
-      if (i_trap_misaligned && s1_misaligned) begin
-        resolve_now = 1'b1;
-        resolve_fault = riscv_pkg::DFAULT_MISALIGN;
-        resolve_is_mmio = 1'b0;
-      end else if (s1_noncanonical) begin
+      if (s1_noncanonical) begin
         resolve_now = 1'b1;
         resolve_fault = riscv_pkg::DFAULT_PAGE;
         resolve_is_mmio = 1'b0;
@@ -517,6 +512,12 @@ module dmmu (
         resolve_fault = walk_fault;
         resolve_addr = walk_resolve_addr;
         resolve_is_mmio = walk_is_mmio;
+      end
+      if (resolve_now && i_trap_misaligned && s1_misaligned &&
+          resolve_fault == riscv_pkg::DFAULT_NONE) begin
+        resolve_fault = riscv_pkg::DFAULT_MISALIGN;
+        resolve_addr = s1_q.va;
+        resolve_is_mmio = 1'b0;
       end
     end
   end
@@ -543,10 +544,8 @@ module dmmu (
   (* keep = "true" *)logic s1_move_no_s1c;
   (* keep = "true" *)logic s1_can_load_early;
   assign s1_live = s1_valid_q && !s1_killed;
-  assign s1_move_no_s1c = s1_live && ((i_trap_misaligned && s1_misaligned) ||
-      s1_noncanonical || tlb_hit[0] || walk_resp_for_s1);
-  assign s1_can_load_early = !s1_live || (i_trap_misaligned && s1_misaligned) ||
-      s1_noncanonical || walk_resp_for_s1;
+  assign s1_move_no_s1c = s1_live && (s1_noncanonical || tlb_hit[0] || walk_resp_for_s1);
+  assign s1_can_load_early = !s1_live || s1_noncanonical || walk_resp_for_s1;
 
   logic s1_resolved, s1_move;
   assign s1_resolved = s1_valid_q && resolve_now;
@@ -830,8 +829,7 @@ module dmmu (
   always_comb begin
     s2_fault_without_leaf = riscv_pkg::DFAULT_NONE;
     if (s1_valid_q) begin
-      if (i_trap_misaligned && s1_misaligned) s2_fault_without_leaf = riscv_pkg::DFAULT_MISALIGN;
-      else if (s1_noncanonical) s2_fault_without_leaf = riscv_pkg::DFAULT_PAGE;
+      if (s1_noncanonical) s2_fault_without_leaf = riscv_pkg::DFAULT_PAGE;
       else if (s1c_hit) s2_fault_without_leaf = s1c_fault;
       else if (walk_resp_for_s1) s2_fault_without_leaf = walk_fault;
     end
@@ -841,7 +839,12 @@ module dmmu (
       s2_leaf_fault = riscv_pkg::DFAULT_ACCESS;
   end
   assign s2_leaf_applies = s1_valid_q && !(i_trap_misaligned && s1_misaligned) && !s1_noncanonical;
-  assign s2_fault_next   = s2_leaf_applies && tlb_hit[0] ? s2_leaf_fault : s2_fault_without_leaf;
+  // Reference priority applied after the complete translation verdict.
+  logic [1:0] translated_fault;
+  assign translated_fault = s1_valid_q && !s1_noncanonical && tlb_hit[0] ?
+      s2_leaf_fault : s2_fault_without_leaf;
+  assign s2_fault_next = (resolve_now && translated_fault == riscv_pkg::DFAULT_NONE &&
+      i_trap_misaligned && s1_misaligned) ? riscv_pkg::DFAULT_MISALIGN : translated_fault;
 
   // The DTLB and S1 cache each compute clean data-access verdicts in parallel
   // with VPN matching. Select the pre-evaluated verdict directly instead of
@@ -972,11 +975,11 @@ module dmmu (
   assign o_pre_rob_tag = pre_from_s1 ? s1_q.tag : iss_in.tag;
   assign o_pre_needs_lq = pre_from_s1 ? !s1_q.needs_sq : (i_iss_valid && !iss_in.needs_sq);
 
-  // Request a walk once for a live, canonical S1 miss with no trapping
-  // misalignment or matching response. Hold valid until accepted. Suppress
+  // Request a walk once for a live, canonical S1 miss with no matching
+  // response, even for a misaligned VA. Hold valid until accepted. Suppress
   // requests during invalidate; responses are matched by VPN.
   (* keep = "true" *) logic s1_walk_eligible;
-  assign s1_walk_eligible = s1_valid_q && !(i_trap_misaligned && s1_misaligned) &&
+  assign s1_walk_eligible = s1_valid_q &&
       !s1_noncanonical && !walk_resp_for_s1 && !s1_walk_asked_q &&
       !s1_killed && !i_tlb_invalidate;
   assign o_walk_req_valid = s1_walk_eligible && !tlb_hit[0] && !s1c_hit;
