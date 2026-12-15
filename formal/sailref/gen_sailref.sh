@@ -5,7 +5,7 @@
 # Generate the SystemVerilog reference from the sail-riscv model with RVY.
 #   gen_sailref.sh SAIL_BIN MODEL_DIR CONFIG_JSON OUT_DIR [variant ...]
 # One sail run per entry function of rvy_entry.sail (SAIL_GROUPS names them:
-# g1 ... g5 for the groups, c_<clause> for one clause, e.g. c_ybndswi); the
+# g1 ... g6 for the groups, c_<clause> for one clause, e.g. c_ybndswi); the
 # sources are the model's files up to cheri/cheri_cap_common.sail, in the
 # order of the core module of model/riscv.sail_project (only those the
 # entries need). rvy_entry.sail is generated: extract_clauses.py.
@@ -34,7 +34,7 @@ for v in $VARIANTS; do
     *) echo "unknown variant $v"; exit 2 ;;
   esac
   sed "s|^RVY_ATTR_[A-Z0-9]*\$|$attr|" "$HERE/rvy_entry.sail" > "$d/rvy_entry.sail"
-  for g in ${SAIL_GROUPS:-g1 g4 g5 g3a}; do
+  for g in ${SAIL_GROUPS:-g1 g4 g5 g3a g6}; do
     t0=$(date +%s.%N)
     timeout ${SAIL_TIMEOUT:-420} "$SAIL" --strict-var --strict-bitvector --require-version 0.20.3 --config "$CONFIG" \
       --sv $flags --sv-toplevel rvy_ref_$g --sv-output-dir "$d" -o rvy_ref_$g \

@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_sail_ref_hybrid_sail_perms_kind_prove]": {
+    "seconds": 0.5,
+    "source": "local-rvy-formal"
+  }
+}

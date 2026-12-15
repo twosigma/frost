@@ -3842,6 +3842,27 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "rvy_sail_ref_hybrid.sby",
+        "In the Zyhybrid build, the RVY capability helpers and the capability unit, "
+        "YMODER included, equal SystemVerilog generated from the Sail model with "
+        "Zyhybrid",
+        tasks=(
+            "sail_bounds_kind_prove",
+            "sail_bounds_smt_prove",
+            "sail_perms_kind_prove",
+            "sail_perms_smt_prove",
+            "sail_setbounds_kind_prove",
+            "sail_setbounds_smt_prove",
+            "sail_subset_kind_prove",
+            "sail_cu_g3_bmc",
+            "sail_cu_g3_prove",
+            "sail_cu_g3_cover",
+            "sail_cu_g6_bmc",
+            "sail_cu_g6_prove",
+            "sail_cu_g6_cover",
+        ),
+    ),
+    FormalTarget(
         "rvy_cap_equiv.sby",
         "RVY permission, bounds-encode, subset, load and store helpers and the "
         "Representable Range checks equal the specification for every input",
@@ -9799,6 +9820,12 @@ SBY_TASKS = [
     ),
     ("sail_cu_g3_prove", "RVY: the same through the capability unit, unbounded."),
     ("sail_cu_g3_cover", "RVY: the capability unit harness reaches a completion."),
+    (
+        "sail_cu_g6_bmc",
+        "Zyhybrid: YMODER through the capability unit equals generated Sail.",
+    ),
+    ("sail_cu_g6_prove", "Zyhybrid: the same through the capability unit, unbounded."),
+    ("sail_cu_g6_cover", "Zyhybrid: the YMODER harness reaches a completion."),
     ("bram_tags_prove", "RVY: BRAM window tag rows, unbounded."),
     ("bram_tags_bmc", "RVY: BRAM window tag rows, bounded."),
     (

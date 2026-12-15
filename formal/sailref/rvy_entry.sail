@@ -18,8 +18,8 @@
 // fails if this file is not what the model at the commit below gives.
 // rvy-model-commit: 419db92af22416ddfad0c13ccf9d951ffdb1d2f7
 // rvy-model-file: model/cheri/cheri_insts.sail sha256 057072d8e5fa64f59705d532ee37eef84920f31839cc025c89aab7becdb26b2a
-// rvy-template: rvy_entry.sail.in sha256 98405a4af8980ad4b9e470677cc56c79bfd95aeef69d52e0f6d2326bd03429eb
-// rvy-clauses: YBASER YTOPR YLENR YPERMR YTAGR YTYPER YHIR YEQ YSS YAMASK YPERMC YHIW YBNDSW YBNDSWI YBNDSRW YBLD YSEALE YUNSEALS YADD YADDRW
+// rvy-template: rvy_entry.sail.in sha256 4232376d01e649232dbd06fc9679db3578a440fc37b0de48be9db802b81abb99
+// rvy-clauses: YBASER YTOPR YLENR YPERMR YTAGR YTYPER YHIR YEQ YSS YAMASK YPERMC YHIW YBNDSW YBNDSWI YBNDSRW YBLD YSEALE YUNSEALS YMODER YMODEW YADD YADDRW
 
 // Entry functions for a SystemVerilog reference generated from the CHERI
 // Alliance Sail model. Each entry function is one module of the generated
@@ -281,6 +281,29 @@ function rvy_clause_YUNSEALS(rvy_y_rs1 : Capability, rvy_y_rs2 : Capability) -> 
   rvy_rd
 }
 
+// model/cheri/cheri_insts.sail lines 125-129: function clause execute (YMODER(rd, rs1)) =
+function rvy_clause_YMODER(rvy_y_rs1 : Capability) -> xlenbits = {
+  let rs1_cap = rvy_y_rs1;
+  let rvy_rd : xlenbits = zero_extend(pointer_mode_encdec(getCapMode(rs1_cap)));
+  rvy_rd
+}
+
+// model/cheri/cheri_insts.sail lines 316-329: function clause execute(YMODEW(rd, rs1, rs2)) =
+function rvy_clause_YMODEW(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capability = {
+  let rs1_cap = rvy_y_rs1;
+  let mode = pointer_mode_encdec(rvy_x_rs2[0 .. 0]);
+
+  let cond = capIsSealed(rs1_cap) | capIsMalformed(rs1_cap);
+  let rs1_cap = clearTagIf(rs1_cap, cond);
+
+  let hasMode = canX(rs1_cap);
+  let newCap =
+    if hasMode & not(cond) then setCapMode(rs1_cap, mode) else rs1_cap;
+
+  let rvy_rd : Capability = newCap;
+  rvy_rd
+}
+
 // model/cheri/cheri_insts.sail lines 376-384: function clause execute (YADD(rd, rs1, rs2)) =
 function rvy_clause_YADD(rvy_y_rs1 : Capability, rvy_x_rs2 : xlenbits) -> Capability = {
   let rs1_cap = rvy_y_rs1;
@@ -371,6 +394,14 @@ function rvy_ref_c_yseale(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits) -> Rv
 RVY_ATTR_C
 function rvy_ref_c_yunseals(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits, tag2 : bool, meta2 : xlenbits, addr2 : xlenbits) -> RvyCapOut =
   rvy_out(rvy_clause_YUNSEALS(bitsToCap(tag1, meta1 @ addr1), bitsToCap(tag2, meta2 @ addr2)))
+
+RVY_ATTR_C
+function rvy_ref_c_ymoder(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits) -> xlenbits =
+  rvy_clause_YMODER(bitsToCap(tag1, meta1 @ addr1))
+
+RVY_ATTR_C
+function rvy_ref_c_ymodew(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits, rs2_val : xlenbits) -> RvyCapOut =
+  rvy_out(rvy_clause_YMODEW(bitsToCap(tag1, meta1 @ addr1), rs2_val))
 
 RVY_ATTR_C
 function rvy_ref_c_yadd(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits, rs2_val : xlenbits) -> RvyCapOut =
@@ -476,3 +507,9 @@ function rvy_ref_g5(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits,
     ybld = rvy_out(rvy_clause_YBLD(rs1_cap, rs2_cap))
   }
 }
+
+// Group 6: the Zyhybrid mode read, YMODER. (The generator runs out of
+// memory on YMODEW's clause, as it does not finish on YPERMC's.)
+RVY_ATTR_G6
+function rvy_ref_g6(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits) -> xlenbits =
+  rvy_clause_YMODER(bitsToCap(tag1, meta1 @ addr1))

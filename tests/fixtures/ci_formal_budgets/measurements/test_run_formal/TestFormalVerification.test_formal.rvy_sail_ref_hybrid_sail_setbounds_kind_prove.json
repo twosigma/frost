@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rvy_sail_ref_hybrid_sail_setbounds_kind_prove]": {
+    "seconds": 51.0,
+    "source": "local-rvy-formal"
+  }
+}

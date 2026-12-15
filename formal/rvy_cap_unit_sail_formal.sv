@@ -20,6 +20,8 @@
 //   RVY_SAIL_G3  YPERMR (the generator does not finish on YPERMC's clause)
 //   RVY_SAIL_G4  YBNDSW (register and immediate), YBNDSRW, YAMASK
 //   RVY_SAIL_G5  YSS, YBLD
+//   RVY_SAIL_G6  YMODER (the Zyhybrid build, FROST_RVY_HYBRID=1; the
+//                generator runs out of memory on YMODEW's clause)
 // The environment issues any number of operations at any time, all of them
 // the one arbitrary operation f_op on the one arbitrary pair of operands,
 // with any flushes and any acceptance; operands carry consistent derived
@@ -36,15 +38,17 @@ module rvy_cap_unit_sail_formal (
     input logic i_flush_en,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_flush_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_rob_head_tag,
-    // The arbitrary operation and operands; held constant by assumption.
-    input logic [7:0] f_op,
+    // The arbitrary operation (the whole code, nine bits in the Zyhybrid
+    // build) and operands; held constant by assumption.
+    input logic [riscv_pkg::InstrOpWidth-1:0] f_op,
     input logic [riscv_pkg::ValW-1:0] f_c1,
     input logic [riscv_pkg::ValW-1:0] f_c2,
     input logic f_use_imm,
     input logic [63:0] f_imm
 );
-  localparam int unsigned W  = riscv_pkg::ValW;
-  localparam int unsigned KW = 8 + 2 * W + 1 + 64;
+  localparam int unsigned W   = riscv_pkg::ValW;
+  localparam int unsigned OpW = riscv_pkg::InstrOpWidth;
+  localparam int unsigned KW  = OpW + 2 * W + 1 + 64;
   logic [KW-1:0] f_const_q;
   always_ff @(posedge i_clk) f_const_q <= {f_op, f_c1, f_c2, f_use_imm, f_imm};
 
@@ -90,9 +94,9 @@ module rvy_cap_unit_sail_formal (
     {e_tag, e_meta, e_addr} = '0;
     op_ok = 1'b1;
     unique case (f_op)
-      8'(riscv_pkg::YBASER): e_addr = r.ybaser;
-      8'(riscv_pkg::YTOPR): e_addr = r.ytopr;
-      8'(riscv_pkg::YLENR): e_addr = r.ylenr;
+      OpW'(riscv_pkg::YBASER): e_addr = r.ybaser;
+      OpW'(riscv_pkg::YTOPR): e_addr = r.ytopr;
+      OpW'(riscv_pkg::YLENR): e_addr = r.ylenr;
       default: op_ok = 1'b0;
     endcase
   end
@@ -108,7 +112,7 @@ module rvy_cap_unit_sail_formal (
     {e_tag, e_meta, e_addr} = '0;
     op_ok = 1'b1;
     unique case (f_op)
-      8'(riscv_pkg::YPERMR): e_addr = r;
+      OpW'(riscv_pkg::YPERMR): e_addr = r;
       default: op_ok = 1'b0;
     endcase
   end
@@ -116,7 +120,7 @@ module rvy_cap_unit_sail_formal (
   `define RVY_SAIL_TAGGED
   t_RvyG4 r;
   logic [63:0] len;
-  assign len = (f_op == 8'(riscv_pkg::YAMASK)) ? a1 : (f_use_imm ? f_imm : a2);
+  assign len = (f_op == OpW'(riscv_pkg::YAMASK)) ? a1 : (f_use_imm ? f_imm : a2);
   sail_toplevel u_ref (
       .arg0(t1),
       .arg1(m1),
@@ -128,10 +132,11 @@ module rvy_cap_unit_sail_formal (
     {e_tag, e_meta, e_addr} = '0;
     op_ok = 1'b1;
     unique case (f_op)
-      8'(riscv_pkg::YBNDSW): {e_tag, e_meta, e_addr} = {r.ybndsw.tag, r.ybndsw.meta, r.ybndsw.addr};
-      8'(riscv_pkg::YBNDSRW):
+      OpW'(riscv_pkg::YBNDSW):
+      {e_tag, e_meta, e_addr} = {r.ybndsw.tag, r.ybndsw.meta, r.ybndsw.addr};
+      OpW'(riscv_pkg::YBNDSRW):
       {e_tag, e_meta, e_addr} = {r.ybndsrw.tag, r.ybndsrw.meta, r.ybndsrw.addr};
-      8'(riscv_pkg::YAMASK): e_addr = r.yamask;
+      OpW'(riscv_pkg::YAMASK): e_addr = r.yamask;
       default: op_ok = 1'b0;
     endcase
   end
@@ -151,8 +156,24 @@ module rvy_cap_unit_sail_formal (
     {e_tag, e_meta, e_addr} = '0;
     op_ok = 1'b1;
     unique case (f_op)
-      8'(riscv_pkg::YSS): e_addr = 64'(r.yss);
-      8'(riscv_pkg::YBLD): {e_tag, e_meta, e_addr} = {r.ybld.tag, r.ybld.meta, r.ybld.addr};
+      OpW'(riscv_pkg::YSS): e_addr = 64'(r.yss);
+      OpW'(riscv_pkg::YBLD): {e_tag, e_meta, e_addr} = {r.ybld.tag, r.ybld.meta, r.ybld.addr};
+      default: op_ok = 1'b0;
+    endcase
+  end
+`elsif RVY_SAIL_G6
+  logic [63:0] r;
+  sail_toplevel u_ref (
+      .arg0(t1),
+      .arg1(m1),
+      .arg2(a1),
+      .sail_return(r)
+  );
+  always_comb begin
+    {e_tag, e_meta, e_addr} = '0;
+    op_ok = 1'b1;
+    unique case (f_op)
+      OpW'(riscv_pkg::YMODER): e_addr = r;
       default: op_ok = 1'b0;
     endcase
   end
@@ -170,7 +191,7 @@ module rvy_cap_unit_sail_formal (
     assume (dti_ok(f_c1) && dti_ok(f_c2));
     if (i_issue_valid) begin
       assume (!busy);
-      assume (8'(i_rs_issue.op) == f_op);
+      assume (OpW'(i_rs_issue.op) == f_op);
       assume (i_rs_issue.src1_value == f_c1 && i_rs_issue.src2_value == f_c2);
       assume (i_rs_issue.use_imm == f_use_imm && i_rs_issue.imm == f_imm);
     end

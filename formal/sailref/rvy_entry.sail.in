@@ -143,3 +143,9 @@ function rvy_ref_g5(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits,
     ybld = rvy_out(rvy_clause_YBLD(rs1_cap, rs2_cap))
   }
 }
+
+// Group 6: the Zyhybrid mode read, YMODER. (The generator runs out of
+// memory on YMODEW's clause, as it does not finish on YPERMC's.)
+RVY_ATTR_G6
+function rvy_ref_g6(tag1 : bool, meta1 : xlenbits, addr1 : xlenbits) -> xlenbits =
+  rvy_clause_YMODER(bitsToCap(tag1, meta1 @ addr1))

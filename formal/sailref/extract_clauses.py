@@ -73,7 +73,8 @@ DEFAULT_OUT = os.path.join(HERE, "rvy_entry.sail")
 CLAUSE_FILE = "model/cheri/cheri_insts.sail"
 
 # The clauses extracted, in output order: what rvy_cap_unit implements
-# (inspection, then manipulation), then YADD and YADDRW (int_alu_shim).
+# (inspection, then manipulation, then the Zyhybrid mode operations), then
+# YADD and YADDRW (int_alu_shim).
 CLAUSES = [
     "YBASER",
     "YTOPR",
@@ -93,6 +94,8 @@ CLAUSES = [
     "YBLD",
     "YSEALE",
     "YUNSEALS",
+    "YMODER",
+    "YMODEW",
     "YADD",
     "YADDRW",
 ]
