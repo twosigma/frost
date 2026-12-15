@@ -383,6 +383,12 @@ module axi_mux #(
             FBits'(i_dn_bvalid && o_dn_bready && (dn_b_port == PortBits'(p)));
         f_r_owed[p] <= f_r_owed[p] + FBits'(ar_fire && (ar_sel == PortBits'(p))) -
             FBits'(i_dn_rvalid && o_dn_rready && i_dn_rlast && (dn_r_port == PortBits'(p)));
+`ifdef AXI_MUX_DEBT_PROOF
+        // All ones represents unknown debt forever after reaching it. The
+        // slave may then over-respond, but no legal acceptance is lost.
+        if (&f_b_owed[p]) f_b_owed[p] <= '1;
+        if (&f_r_owed[p]) f_r_owed[p] <= '1;
+`endif
       end
     end
   end
@@ -390,11 +396,13 @@ module axi_mux #(
     if (!f_past_valid) assume (!i_dn_bvalid && !i_dn_rvalid);
     if (i_dn_bvalid) assume ((32'(dn_b_port) < NUM_PORTS) && (f_b_owed[dn_b_port] != '0));
     if (i_dn_rvalid) assume ((32'(dn_r_port) < NUM_PORTS) && (f_r_owed[dn_r_port] != '0));
+`ifndef AXI_MUX_DEBT_PROOF
     // The slave's bounded acceptance keeps the reference counters in range.
     for (int p = 0; p < int'(NUM_PORTS); p++) begin
       if (f_b_owed[p] == FBits'(FDepth)) assume (!(aw_fire && (aw_sel == PortBits'(p))));
       if (f_r_owed[p] == FBits'(FDepth)) assume (!(ar_fire && (ar_sel == PortBits'(p))));
     end
+`endif
   end
   always @(posedge i_clk) begin
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
@@ -553,6 +561,25 @@ module axi_mux #(
         p_dn_w_held : assert (o_dn_wvalid && $stable({o_dn_wdata, o_dn_wstrb, o_dn_wlast}));
     end
   end
+
+`ifdef AXI_MUX_DEBT_PROOF
+  // At the old limit the debt is still exact. Exercise both replacement
+  // and net growth, including arbitration of the highest numbered port.
+  localparam logic [PortBits-1:0] LastPort = PortBits'(NUM_PORTS - 1);
+  always @(posedge i_clk) begin
+    if (f_past_valid && !i_rst) begin
+      if (f_b_owed[LastPort] == FBits'(FDepth) && aw_fire && aw_sel == LastPort) begin
+        c_b_replace : cover (i_dn_bvalid && o_dn_bready && dn_b_port == LastPort);
+        c_slow_b : cover (i_dn_bvalid && !o_dn_bready && dn_b_port == LastPort && ar_fire);
+      end
+      if (f_r_owed[LastPort] == FBits'(FDepth) && ar_fire && ar_sel == LastPort) begin
+        c_r_replace :
+        cover (i_dn_rvalid && o_dn_rready && i_dn_rlast && dn_r_port == LastPort);
+        c_held_ar_grows : cover (ar_hold_q && !i_dn_rvalid);
+      end
+    end
+  end
+`endif
 
   always @(posedge i_clk) begin
     c_reset_with_offers :

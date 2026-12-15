@@ -68,13 +68,14 @@ flags from ID select, and becomes an RS operand:
 
 - A source that is not renamed is ready, with its value from the register
   file. With `RAW_INT_RF_VALUES` (set by `cpu_ooo`) an INT value comes from
-  the bypassed register-file read that also feeds the RAT, under one mask per
-  RS packet (the packet's use of the source and the x0 test); otherwise from
-  the RAT lookup. Its tag is meaningless and must not take part in wakeup or
-  done repair.
-- A source the instruction does not use is ready with value zero. Its tag is
-  meaningless too: INT_RS and MEM_RS (base) packets carry the INT lookup tag
-  unmasked, since every station tag compare is qualified by not-ready.
+  the bypassed register-file read that also feeds the RAT, with x0 masked to
+  zero. Otherwise it comes from the RAT lookup. Its tag is meaningless and
+  must not take part in wakeup or done repair.
+- A source the instruction does not use is ready. Its value and tag are
+  ignored. The combined packet sets its value to zero. A split MUL_RS packet
+  can carry a nonzero register value for an unused source. INT_RS and MEM_RS
+  (base) packets carry the INT lookup tag unmasked because wakeup acts only
+  on operands waiting for a value.
 - A renamed source carries the producer's ROB tag and waits for the CDB. The
   producer may have broadcast already, so dispatch also sends a registered
   done-repair request (channels 1 to 3 for slot 1, 4 and 5 for slot 2;

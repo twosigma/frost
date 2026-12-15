@@ -668,6 +668,62 @@ module lq_l0_cache #(
   end
 `endif
 `ifdef FORMAL
+`ifdef TOMASULO_WRAPPER_WBUF_PROOF
+  // Follow every dword launch at the composed L0 port, including drains
+  // with no write-through strobes. Block clears take effect at launch.
+  // Predict the action from the entry left by this edge. A previous store
+  // owns the RAM over a fill. A same-index AMO or a fill of this dword
+  // makes a partial merge unsafe, so discard the entry instead.
+  wire f_wb_launch = i_invalidate_valid && !i_invalidate_block && !i_flush_all;
+  wire f_wb_line = i_invalidate_line_valid && line_index == (inv_index >> 2);
+  wire f_wb_amo = i_invalidate2_valid && inv2_index == inv_index;
+  wire f_wb_fill = i_fill_valid && !store_update && fill_index == inv_index;
+  wire f_wb_hit = !f_wb_line && !f_wb_amo && !f_wb_fill &&
+      (store_update && s_index == inv_index ? s_tag == inv_tag :
+       !(s_clear && s_index == inv_index) && valid[inv_index] && tag_inv_rd == inv_tag);
+  wire f_wb_update = f_wb_launch && !f_wb_line && !f_wb_amo &&
+      ((&i_store_strb) || ((|i_store_strb) && f_wb_hit));
+  wire f_wb_clear = f_wb_launch && !f_wb_update &&
+      (f_wb_amo || (f_wb_fill && fill_tag == inv_tag) || f_wb_hit);
+
+  logic f_wb_update_q, f_wb_clear_q;
+  logic [IndexWidth-1:0] f_wb_index_q;
+  logic [riscv_pkg::PhysAddrBits-1:3] f_wb_dword_q;
+  logic [63:0] f_wb_data_q;
+  logic [7:0] f_wb_strb_q;
+  always_ff @(posedge i_clk) begin
+    f_wb_update_q <= i_rst_n && f_wb_update;
+    f_wb_clear_q <= i_rst_n && f_wb_clear;
+    f_wb_index_q <= l0_index(i_invalidate_addr);
+    f_wb_dword_q <= i_invalidate_addr[riscv_pkg::PhysAddrBits-1:3];
+    f_wb_data_q <= i_store_data;
+    f_wb_strb_q <= i_store_strb;
+  end
+
+  // On the deferred edge, AMO, line and block invalidations still win.
+  // A fill replacing a cleared dword with another tag may remain valid.
+  wire [TagWidth-1:0] f_wb_tag = f_wb_dword_q[riscv_pkg::PhysAddrBits-1:3+IndexWidth];
+  wire f_wb_kill = (i_invalidate2_valid && inv2_index == f_wb_index_q && inv2_tag == f_wb_tag) ||
+      (i_invalidate_line_valid && line_index == (f_wb_index_q >> 2)) ||
+      (i_invalidate_valid && i_invalidate_block && (inv_index >> 3) == (f_wb_index_q >> 3));
+  wire f_wb_replace = i_fill_valid && fill_index == f_wb_index_q && fill_tag != f_wb_tag;
+  wire f_wb_pending = (f_wb_update_q || f_wb_clear_q) &&
+      i_lookup_addr[riscv_pkg::PhysAddrBits-1:3] == f_wb_dword_q;
+  always_comb
+    if (i_rst_n) begin
+      p_wbuf_defer_update :
+      assert (store_update == f_wb_update_q && (!f_wb_update_q ||
+              (ram_write_en && ram_index == f_wb_index_q && ram_tag == f_wb_tag &&
+               ram_data == f_wb_data_q && ram_strobe == f_wb_strb_q &&
+               gen_coherent_valid.next_valid[f_wb_index_q] == !f_wb_kill)));
+      p_wbuf_defer_clear :
+      assert (s_clear == f_wb_clear_q && (!f_wb_clear_q ||
+              (s_index == f_wb_index_q && s_tag == f_wb_tag &&
+               (f_wb_replace || !gen_coherent_valid.next_valid[f_wb_index_q]))));
+      p_wbuf_lookup_pending :
+      assert (lookup_pending == f_wb_pending && (!f_wb_pending || !o_lookup_hit));
+    end
+`else
 
   initial assume (!i_rst_n);
 
@@ -678,8 +734,19 @@ module lq_l0_cache #(
   always @(posedge i_clk) begin
     if (f_past_valid) assume (i_rst_n);
   end
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  // The LQ supplies all three fill signals and the registered indices.
+  // The interface assertion above remains active without a fill premise.
+  always_ff @(posedge i_clk)
+    if (f_past_valid && i_rst_n) begin
+      // Use an actual store, since the lookup address alone has no valid qualifier.
+      c_l0_tag_alias : cover (i_invalidate_valid && !i_invalidate_block && !i_flush_all &&
+          valid[inv_index] && inv_tag != tag_inv_rd && |inv_tag[2:0] && |tag_inv_rd[2:0]);
+    end
+`else
   // The LQ drives the fill write, less its kill, with the fill's value.
   always_comb assume ((i_fill_write && !i_fill_kill) == i_fill_valid);
+`endif
 
   // -------------------------------------------------------------------------
   // Assertions
@@ -817,6 +884,7 @@ module lq_l0_cache #(
     end
   end
 
+`endif  // TOMASULO_WRAPPER_WBUF_PROOF
 `endif  // FORMAL
 
 `ifndef SYNTHESIS

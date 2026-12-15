@@ -48,7 +48,7 @@ LOCAL = {
         dma_envelope_lock3 dma_envelope_lock3_big_l2 dma_envelope_lock3_mem30
         dma_envelope_lock4 dma_envelope_lock6 dma_envelope_lock8 dma_test_engine_wide
         exec_latency_probe exec_latency_short fence_speed_fast fence_speed_slow
-        mem_divergence_probe window_skip_repro_fetch_fuzz
+        mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous reset and clock-ratio experiments": """
         frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000

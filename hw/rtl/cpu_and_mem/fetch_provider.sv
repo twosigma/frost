@@ -1353,7 +1353,9 @@ module fetch_provider #(
     if (!f_shadow_past_valid) assume (i_rst);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
+`ifndef FETCH_ACCEPTED
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+`endif
     end
     for (int p = 0; p < 2; p++) begin
       if (!i_rst && !i_invalidate && slot_write[p])
@@ -1442,7 +1444,9 @@ module fetch_provider #(
               i_pa0[riscv_pkg::PhysAddrBits-1:OffsetBits]);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
+`ifndef FETCH_ACCEPTED
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+`endif
     end
     if (i_rst) begin
       f_direct_discard_q <= 2'b00;
@@ -1569,7 +1573,9 @@ module fetch_provider #(
       assume (i_pa1[riscv_pkg::PhysAddrBits-1:12] == i_pa0[riscv_pkg::PhysAddrBits-1:12]);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
+`ifndef FETCH_ACCEPTED
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+`endif
     end
     if (i_rst) begin
       f_pair_pa_pc_q <= '0;
@@ -1778,7 +1784,9 @@ module fetch_provider #(
     if (!f_error_past_valid) assume (i_rst);
     if (!i_rst && i_line_resp_valid) begin
       assume (i_line_resp_id <= LINE_ID_BITS'(1));
+`ifndef FETCH_ACCEPTED
       assume (fill_busy_q[resp_slot] && fill_sent_q[resp_slot]);
+`endif
     end
     if (f_error_past_valid && DIRECT_LOOKUP) begin
       assert (error_present0 == (!retarget_now && f_direct_error_valid[win_line0[0]] &&
@@ -1909,6 +1917,11 @@ module fetch_provider #(
   assign dbg_ila_fp_accepted_prev = accepted_prev_q;
   assign dbg_ila_fp_replay_consume = i_fetch_replay_consume;
   assign dbg_ila_fp_word0 = ddr_instr_q[31:0];
+`endif
+
+
+`ifdef FETCH_ACCEPTED
+`include "fetch_accepted.svh"
 `endif
 
 endmodule : fetch_provider

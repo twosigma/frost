@@ -8,7 +8,17 @@
     "observations": [
       {
         "seconds": 882.549,
-        "source": "local-wrapper-write-buffer"
+        "source": "local-wrapper-write-buffer",
+        "superseded": "Measured before propagating the wrapper's existing translation-off assumption through the data MMU for this search."
+      },
+      {
+        "seconds": 930.124,
+        "source": "local-wrapper-deferred-l0",
+        "superseded": "Measured before propagating the wrapper's existing translation-off assumption through the data MMU for this search."
+      },
+      {
+        "seconds": 740.338,
+        "source": "local-wrapper-deferred-l0"
       }
     ]
   }

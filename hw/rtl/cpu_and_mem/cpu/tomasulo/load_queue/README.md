@@ -103,13 +103,13 @@ MEM_RS (or the data MMU, under address translation) sends each load's address
 with its ROB tag (`i_addr_update`), and a CAM on the entries' ROB tags finds
 the entry. The highest matching entry supplies the write index even when
 issue stalls. The packet valid bit gates the write, including the vector
-sector registers. Each address transfer has a matching look-ahead in the preceding
-cycle, so the LQ can select the load as its address arrives. If MEM_RS
-stage 2 stalls without translation, the wrapper repeats the staged tag for
-every cycle of the hold.
-The scalar mode compares `i_pre_issue_rob_tag`; the candidate mode compares
-every candidate and registers the match of the one `i_pre_issue_sel` names,
-which arrives early in the cycle. In the core
+sector registers. The look-ahead arrives exactly one cycle before each
+address transfer, so the LQ registers the match and selects the load as
+its address arrives. If MEM_RS stage 2 stalls without translation, the
+wrapper repeats the staged tag for every cycle of the hold.
+The scalar mode compares `i_pre_issue_rob_tag`. Candidate mode compares
+every candidate and registers the match selected by `i_pre_issue_sel`
+early in the cycle. In the core
 (`PREISSUE_READY_PICK=1`) the LQ compares its tags against every MEM_RS entry
 tag, and each candidate's ready vector picks the compare result of that
 candidate's winner (entry 0 when nothing is ready). For a held load or
@@ -118,11 +118,10 @@ its lookup settles. The registered match takes effect only when the load's
 address-update packet arrives.
 
 With `PREISSUE_READY_ONEHOT=1`, the producer (`MEM_RS` with
-`ONEHOT_INDEX_ISSUE=1`) has already selected each candidate's winner as a
-one-hot vector. The LQ reduces the matching row directly and checks the
-one-hot contract in simulation. The default uses a priority selector for an
-arbitrary ready vector. Both forms retain entry-zero fallback when the vector
-is empty.
+`ONEHOT_INDEX_ISSUE=1`) exports each candidate's ready vector as one-hot or
+empty. The LQ reduces the matching row directly and checks the contract in
+simulation. The default uses a priority selector for an arbitrary ready
+vector. Both forms retain entry-zero fallback when the vector is empty.
 
 [`lq_issue_selector.sv`](lq_issue_selector.sv) orders entries by registered
 ROB-head-relative age (`lq_entry_age_q[i] = lq_rob_tag[i] - i_rob_head_tag`,
@@ -157,8 +156,8 @@ is combinational. The coherent memory identity uses the merged age-order mask
 when an address update is valid and the stored mask otherwise. Eligible
 ROB-head entries precede the age-order scan. The coherent scan index and ROB
 tag decode from the selected age-order mask. Head matches use the head
-selector's index and tag. The pre-issue selector registers a one-hot mask
-alongside the candidate matches. Staging capture uses candidate presence
+selector's index and tag. The pre-issue selector registers a binary index
+with the candidate tag matches. Staging capture uses candidate presence
 independently of age ordering. A helper prepares capture and clear outcomes
 for launch hold, an unheld miss and an unheld hit. These outcomes include the
 staged head match, SQ drain and forwarding permissions, memory-busy and
@@ -376,8 +375,11 @@ A dropped read's slot is drop-marked (`cs_drop`) and its response is drained:
 it never writes the LQ data, enters the CDB stage (so it wakes no
 dependent) or fills the L0. A response that arrives in the verdict cycle
 itself is drained the same way, and the load, no longer issued, is staged
-again. If an older load takes the stage on the launch edge, the read is
-dropped on that edge and the load stays unissued.
+again. If every probe-launched read returns in the verdict cycle, a load that
+still needs the cached read is staged again on every retry and never completes.
+The integrated L1D answers at least two cycles after launch, so its responses
+arrive after the verdict. If an older load takes the stage on the launch edge,
+the read is dropped on that edge and the load stays unissued.
 
 The verdict covers older stores the read might miss. The SQ and optional
 write buffer both capture on the probe edge. A store remains in the SQ
@@ -903,7 +905,8 @@ A hit can then enable capture directly when the stage is ready and the
 staged load is eligible.
 
 The completion-valid output is the stage-valid bit gated by `!i_flush_en`.
-An available stage sets valid for either a queued result or a bypass.
+Outside a partial flush, an available stage sets valid for either a queued
+result or a bypass.
 Only the payload and entry release need the winner. This keeps the late
 L0 hit out of the priority chain for the valid bit. A stalled stage
 holds its result unless a flush discards it.

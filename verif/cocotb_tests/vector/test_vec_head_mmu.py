@@ -224,10 +224,11 @@ def _reuse_walks(elements: list[list[int]], fault_vpns: set[int]) -> list[int]:
     """Predict the walks of a translated run with the head's two-entry reuse table.
 
     Each element lists its one or two 27-bit page numbers. Page 0 is looked up
-    before its check; page 1 is looked up in the cycle that resolves page 0, so
-    after a page-0 walk it sees the table from before that walk's fill. A fill
-    replaces the least recently used entry; a taken hit marks its entry used.
-    A faulting walk fills nothing and ends the run.
+    before its check. Page 1 is looked up in the cycle that resolves page 0,
+    using the entries from before any fill on that edge. Fills write the victim
+    slot. A fill or taken hit makes the opposite slot the next victim, even
+    when the hit uses an evicted frame. A faulting walk ends the run without
+    filling a slot.
     """
     entries: list[int | None] = [None, None]
     victim = 0
@@ -1948,8 +1949,8 @@ async def test_reuse_walk_patterns(dut: Any) -> None:
                     ieew_log2=ieew_log2,
                 )
         # Page 0 of element 2 evicts the entry its page 1 needs; page 1 uses
-        # the copy it looked up as page 0 resolved. Then a hot page with
-        # others around it, which the least recently used choice keeps.
+        # the copy it looked up as page 0 resolved. The next case interleaves
+        # repeated hits on a hot page with walks on surrounding pages.
         await _strided_case(
             dut,
             store=store,

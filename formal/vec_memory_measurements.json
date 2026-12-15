@@ -9,6 +9,12 @@
   "measurement_kind": "Maximum historical or fresh pinned-container duration, including proof setup; explicitly recorded interrupted-attempt floors are retained; pytest case time for mutations",
   "tasks": [
     {
+      "target": "fv118",
+      "task": "fv118_cover",
+      "seconds": 117,
+      "source": "local-formal-reachability"
+    },
+    {
       "target": "vec_vmu",
       "task": "bmc",
       "seconds": 1351,
@@ -736,6 +742,11 @@
       "seconds": 3,
       "reference_seconds": 3,
       "rerun_seconds": 2.667
+    },
+    {
+      "target": "vec_csr_ring",
+      "task": "fp_ring_cover",
+      "seconds": 40
     }
   ],
   "mutations": [

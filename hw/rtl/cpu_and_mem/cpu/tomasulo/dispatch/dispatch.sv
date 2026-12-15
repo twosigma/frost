@@ -1086,6 +1086,10 @@ module dispatch #(
     // decoded queue carry both fields together, clearing source 3 use on
     // reset and flush.
     if (i_from_id_to_ex_2.uses_fp_rs3) assume (rs_type_2 == riscv_pkg::RS_FP);
+`ifdef ROB_DISPATCH_PROOF
+    p_rob_port1 : assert (!i_rob_full || !o_rob_alloc_req.alloc_valid);
+    p_rob_port2 : assert (!i_rob_full_for_2 || !o_rob_alloc_req_2.alloc_valid);
+`endif
     p_slot1_station_full :
     assert (rs_full == ((rs_type == riscv_pkg::RS_INT && i_int_rs_full) ||
                         (rs_type == riscv_pkg::RS_MUL && i_mul_rs_full) ||
@@ -1377,16 +1381,11 @@ module dispatch #(
   assign o_station_bypass_valid = station_bypass_valid_q;
   assign o_station_bypass_tag   = station_bypass_tag_q;
 `ifdef FORMAL
-  // The valid copies reset with the requests; the tags do not reset, so only
-  // their initial state is assumed equal. Every later cycle asserts equality.
+  // The valid copies share reset with the requests. The first edge establishes
+  // equality for both the valid bits and the unreset tags.
   always_comb
     for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
-      if ($initstate) begin
-        assume (station_bypass_valid_q[copy] == {o_bypass_valid_6, o_bypass_valid_5,
-            o_bypass_valid_4, o_bypass_valid_3, o_bypass_valid_2, o_bypass_valid_1});
-        assume (station_bypass_tag_q[copy] == {bypass_tag_6_q, bypass_tag_5_q,
-            bypass_tag_4_q, bypass_tag_3_q, bypass_tag_2_q, bypass_tag_1_q});
-      end else begin
+      if (!$initstate) begin
         assert (station_bypass_valid_q[copy] == {o_bypass_valid_6, o_bypass_valid_5,
             o_bypass_valid_4, o_bypass_valid_3, o_bypass_valid_2, o_bypass_valid_1});
         assert (station_bypass_tag_q[copy] == {bypass_tag_6_q, bypass_tag_5_q,

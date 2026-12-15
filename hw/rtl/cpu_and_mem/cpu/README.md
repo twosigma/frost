@@ -139,8 +139,9 @@ with zero-cycle empty and partial bypass. It runs in three loosely coupled parts
   predictions that need `W+1` through the registered `btb_veto` qualifier.
   A non-spanning prediction may retain the complete window when the matching
   response certifies word 1. That effective width controls parcel count, carry,
-  sequential recovery and drain availability together. Real faults and span
-  vetoes still cancel the prediction and restore its RAS checkpoint.
+  sequential recovery and drain availability together. An F0 span-fault veto
+  suppresses the speculative RAS operation. A fault returned on a launched
+  spanning tail cancels the prediction and restores its RAS checkpoint.
   The prepared queue drain uses the same effective width, including
   certified expansion, so it cannot emit or pop unavailable parcels.
 - **Drain**: Drain views the head four parcels of `fetch_parcel_queue` (bypassing
@@ -205,11 +206,11 @@ and fetch cycles while computing the lower-priority PC arms independently.
 | Structure | Size | Predicts | Trained by |
 |-----------|------|----------|------------|
 | Fast BTB (`fetch_btb_2w`) | 256 entries, direct-mapped in two 128-entry even/odd word banks, 2-bit counters | First taken branch, JAL, or JALR across both adjacent words `W` and `W+1` of a 64-bit fetch window; typed as a call, return, or swap | Mispredicted conditional branches, JALs, and JALRs; correctly predicted conditional branches at commit (registered one cycle) |
-| Backing BTB (`backing_btb`) | 1024 entries, two-way set-associative | Target of a JAL or JALR in any of the window's four halfwords that the fast BTB did not predict taken, through a PD redirect | Mispredicted JALs and JALRs at recovery. A PD redirect that uses an entry refreshes its replacement state |
+| Backing BTB (`backing_btb`) | 1024 entries, two-way set-associative | Target of a JAL or JALR in any of the window's four halfwords that the fast BTB did not predict taken, through a PD redirect | Mispredicted JALs and JALRs at recovery. Each live qualifying backing hit in PD requests a refresh of replacement state |
 | Return address stack (`return_address_stack`) | 8 entries | Target of a fast-BTB hit typed as a return (`jalr x0, 0(ra)`, `c.jr ra`) or coroutine swap (`jalr t0, 0(ra)`), and of a backing BTB redirect for one | Speculative F0 calls/returns (registered one cycle); restored uniformly from EX recovery, unstalled PD redirects, or F1 resteers/span-tail faults |
 | Bimodal direction predictor (`fetch_dir_4b`) | 1024 2-bit counters in four halfword banks | Direction of slot-1 conditional branches without a taken BTB prediction or a tagged match (looked up for all four halfwords in F0 and carried with each parcel) | Each conditional branch at commit |
-| Tagged direction predictor (`tage_predictor`) | Four tables of 1024 entries, hashed with 12, 24, 64 and 128 bits of direction history; 10-bit tags, 3-bit counters, 2-bit usefulness | Direction of conditional branches in either slot whose lookup matches a tag, either way (captured per window in F1 and carried in parcel-queue metadata) | Each conditional branch at commit, at the entries its lookup read |
-| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a JALR that is not a return, in either slot, through a PD redirect when it differs from the BTB's | Each JALR at commit, at the entries its lookup read |
+| Tagged direction predictor (`tage_predictor`) | Four tables of 1024 entries, hashed with 12, 24, 64 and 128 bits of direction history; 10-bit tags, 3-bit counters, 2-bit usefulness | Direction of conditional branches in either slot whose lookup matches a tag, either way (captured per window in F1 and carried in parcel-queue metadata) | Each conditional branch whose saved lookup covered its word, at commit using the saved indices |
+| Indirect target predictor (`ittage_predictor`) | Three tables of 256 entries, hashed with 8, 24 and 64 bits of path history; 11-bit tags, 2-bit confidence | Target of a JALR that is not a return, in either slot, through a PD redirect when it differs from the BTB's | Each non-return JALR whose saved lookup covered its word, at commit using the saved indices |
 
 A return is predicted like any BTB hit, from the lookup at its fetch window, but
 its entry is typed, so its target is the top of the return address stack
@@ -232,10 +233,10 @@ copies. Tags include `PC[1]`, so lower and upper halfwords never alias. Hits in
 `W` require `tag_hw >= o_pc[1]`; hits in `W+1` are suppressed when `W+1` wraps
 into the next tag block. Word `W` has priority over `W+1` when both predict
 taken. A predicted-taken 32-bit branch starting in the upper halfword of `W+1`
-(position 3) flags `o_is_span`, so F0 fetches `W+2` sequentially to supply its
-upper halfword (`span_tail`) before steering to the predicted target. A taken
-branch in any position of the 64-bit window steers `o_pc` on the F0 launch edge
-with zero fetch bubble, and F1 truncates parcels after the predicted branch.
+(position 3) flags `o_is_span`. F0 steps to `W+2` for the upper halfword and
+steers to the target when the tail request launches or F1 accepts its
+collapsed response. Other taken hits steer `o_pc` on their F0 launch edge
+with zero fetch bubble. F1 truncates parcels after the predicted branch.
 A JAL that misses both the fast BTB and the backing BTB mispredicts once;
 recovery trains both tables so its next execution hits. With `EarlyJalRecovery`
 set, a mispredicted JAL stages at allocation. It can launch early recovery
@@ -350,17 +351,17 @@ periodic halving of every counter changed no workload by more than 0.04
 mispredictions per 1,000 instructions in the trace model, so there is none).
 The path history: every taken control-flow instruction shifts bits [3:2] of
 its target into a 64-bit history, which the indirect target predictor
-hashes. Its lookup history follows fetch: `tage_history`
-pushes the target the cycle after `fetch_pc_decoupled` loads a predicted one, and
-each redirect restores the history to its point in the program. The
-controller captures push and restore events with the PC load and captures
-zero for a held PC. A trap, xRET, FENCE-class flush, or commit-time recovery
+hashes. `tage_history` pushes the target bits the cycle after
+`fetch_pc_decoupled` loads a predicted target. The controller captures push
+and restore events with the PC load and captures zero for a held PC.
+A trap, xRET, FENCE-class flush, or commit-time recovery
 takes the history of the retired instructions. Early recovery or a PD
 redirect takes the branch's own lookup history, plus its target when taken.
-A served-window resteer, which only variable-latency fetch produces,
-leaves the history unchanged, so when one returns fetch to a branch already
-predicted taken, the branch is looked up again with its own target in the
-history. That costs accuracy, not correctness.
+F1 resteers leave the path history unchanged. A served-window resteer
+from variable-latency fetch can look up a branch again with its earlier
+predicted target in the history. When F1 rejects a fast-BTB hit and
+resteers, the rejected target's bits stay in the history. Both cases can
+reduce prediction accuracy.
 
 The tagged predictor hashes a global direction history rather than the path
 history: each conditional branch shifts in one bit, its final predicted
@@ -416,13 +417,14 @@ drops entries in between rewinds both pointers to the same entry. When a
 commit-time full flush retires the owner at the commit pointer, both speculative
 pointers rewind to the retiring row while the commit pointer advances to the
 next row. The first new lookup reuses that row after any training read on the
-recovery edge. Commit trains conditional branches and JALRs from their saved
-entries, one per cycle with the same slot-2 hold, and frees JAL entries without
-training. The provider's direction counter moves toward the outcome. When the
-provider and alternate disagree, the two-bit usefulness counter moves up
-for a correct provider and down for an incorrect one, saturating at either
-end. A misprediction allocates a weak entry in the shortest eligible table
-above the provider whose row is free. If allocation fails, each candidate’s
+recovery edge. Commit trains conditional branches and non-return JALRs whose
+saved lookups covered their words, one per cycle with the same slot-2 hold,
+and frees JAL entries without training. The provider's direction counter
+moves toward the outcome. When the provider and alternate disagree, the
+two-bit usefulness counter moves up for a correct provider and down for an
+incorrect one, saturating at either end. A misprediction allocates a weak
+entry in the shortest eligible table above the provider whose row is free.
+If allocation fails, each candidate’s
 nonzero usefulness counter decreases by one. Slot-2
 branches are trained the same way, from the prediction left after any PD
 override. Each table bank keeps two copies, one read by lookups and one by
@@ -440,9 +442,12 @@ measurement, through `riscv_pkg::BackingBtbWays`). It holds jumps, calls and
 returns only: the BTB updates of JALs and JALRs train it, so it holds every
 jump that has mispredicted unless replacement has since taken it, or an
 update was dropped because the update one stage ahead writes the same set.
-An illegal compressed parcel reaches ID with its trap and cannot steer or allocate history. When an illegal compressed parcel or `c.ebreak` is in slot 1, PD also discards slot 2, including when reserved `C.JR x0` expands to a JALR; reserved 32-bit `OPC_BRANCH` `funct3` encodings (`010` and `011`) are excluded from conditional-branch prediction in both slots. A backing hit can redirect a live jump of the stored size. When both slots hit, a stale entry on a slot-1 ALU instruction leaves the slot-2 jump’s target and return type in control. A correctly predicted jump sends no update, so a
-PD redirect that the backing BTB serves refreshes its entry instead, making
-it the most recently used way of its set. Its sets are indexed
+An illegal compressed parcel reaches ID with its trap and cannot steer or allocate history. When an illegal compressed parcel or `c.ebreak` is in slot 1, PD also discards slot 2, including when reserved `C.JR x0` expands to a JALR; reserved 32-bit `OPC_BRANCH` `funct3` encodings (`010` and `011`) are excluded from conditional-branch prediction in both slots. A backing hit can redirect a live jump of the stored size. When both slots hit, a stale entry on a slot-1 ALU instruction leaves the slot-2 jump’s target and return type in control.
+PD requests a refresh for every live JAL or JALR with a size-matched backing
+hit and no taken fast-BTB prediction. This includes hits while PD holds the
+packet, hits on packets later squashed, and hits when ITTAGE supplies the
+redirect target. An accepted refresh changes only replacement state, making
+the hit way the most recently used in its set. The sets are indexed
 by the PC's word, like the BTB. An entry's tag holds the PC bits above the
 index and PC[1], with its size and whether it was trained on a return; the
 target is kept in a separate array. A miss allocates an invalid way or the
@@ -466,10 +471,8 @@ compressed slot 1, `view2` for native slot 1) and gates `o_backing_hit[1]` on
 staying within slot 1's `2^PhysAddrBits`-byte physical-address region. A fetch redirect discards
 outstanding reads. PD registers a candidate for a slot-1 or slot-2 JAL or JALR
 whose backing entry has the instruction's size.
-When the slot's BTB prediction was not taken, the candidate fires the PD
-redirect, which costs the PD redirect's two bubbles instead of a
-misprediction recovery, ID gives the instruction the prediction, and IF
-passes the instruction's PC to the backing BTB as a refresh. The ROB checks
+When PD selects the backing target, the redirect costs two bubbles and ID
+gives the instruction the prediction. The ROB checks
 a JAL's target at allocation, and the branch unit a JALR's at execution, as
 for any prediction. The instruction's own encoding, by the rules recovery
 uses, names its return address stack operation: a call pushes its link
@@ -479,8 +482,10 @@ stack holds an entry, and its stored target otherwise; an entry whose type
 does not match the instruction at its PC costs only a misprediction. IF
 performs the restore and post-restore operation on the unstalled cycle that
 releases the redirecting bundle from PD (see [Return
-address stack recovery](#return-address-stack-recovery)). A build that
-disables branch prediction gets no backing redirects. A jump the backing BTB
+address stack recovery](#return-address-stack-recovery)). Asserting
+`i_disable_branch_prediction` suppresses fast-BTB steering and masks
+backing-BTB and ITTAGE hits in PD. Bimodal and tagged direction predictions
+can still redirect through PD. A jump the backing BTB
 predicts is not copied into the BTB: its correct prediction sends no update,
 so the BTB keeps the entry in that slot, and the jump costs the PD redirect
 for as long as that entry stays.
@@ -572,12 +577,14 @@ words of a 32-byte provider window share a line.
 
 IF tolerates any provider latency. When no valid window arrives, F0 holds `o_pc`
 and F1 retains its launched request (`f1_req_q` and `f1_pred_hold_q`) while the
-provider completes the owed fetch, and drain continues emptying any buffered
-parcels from `fetch_parcel_queue` (emitting NOP bubbles only once the queue is
-empty). A collapsed-lead fetch (when a miss arrives while `f1_req_valid_q` is
-clear) arms `collapsed_armed_q` and accepts the returning window without adding
-a launch cycle. Redirects and F1 resteers retarget the provider via
-`o_fetch_redirect` / `o_fetch_cached_retarget`. `fetch_pc_decoupled` also
+provider completes the owed fetch. Drain supplies complete instructions from
+buffered or arriving parcels. If only the non-faulting low half of a 32-bit
+instruction is available at the head, drain emits a NOP bubble until the upper
+half arrives, even when the queue is nonempty. A collapsed-lead fetch (when a
+miss arrives while `f1_req_valid_q` is clear) arms `collapsed_armed_q` and
+accepts the returning window without adding a launch cycle. Redirects and F1
+resteers retarget the provider via `o_fetch_redirect` /
+`o_fetch_cached_retarget`. `fetch_pc_decoupled` also
 registers `o_fetch_xret_retarget` on an xRET arm-1 redirect (`MRET`, `SRET`, or
 `DRET`). In the cached direct-mapped `fetch_provider`, a published xRET window
 arms a registered hint that is spent only on `i_retarget && i_xret_retarget` to
@@ -663,8 +670,10 @@ its unused immediate.
 
 `if_stage` uses `mmu/immu` to translate the fetch PC into the physical
 addresses of the window's two words, with a fault flag for each word. In Bare
-mode and in M-mode, translation is a combinational pass-through with no
-bubble. Under Sv39 the virtual page and privilege tag permit intra-page
+mode and in M-mode, word 0 takes the low `PhysAddrBits` bits of the PC. Word 1
+uses the next aligned word address, wrapping at that same width. Both addresses
+are available combinationally, and the Bare PMA checks use the full XLEN
+address. Under Sv39 the virtual page and privilege tag permit intra-page
 fetches to use the live offset without a bubble. A window crossing a 4 KiB
 boundary also requires an exact PC tag. A page or privilege change costs one
 capture cycle; a crossing can need another cycle for its next-page sample.
@@ -721,16 +730,18 @@ neither enters the adder's operands.
 The 16-entry ITLB and the data side's 16-entry DTLB share one read-only
 page-table walker in `cpu_ooo`. Inside `dmmu.sv`, a 2-way, 128-set (256-entry,
 1 MiB) distributed-RAM S1 4 KiB translation cache sits alongside the DTLB on
-the S1 lookup stage: clean 4 KiB leaves returned by the walker fill the DTLB
-and register into the S1 cache one cycle later, so leaves evicted from the
-16-entry DTLB resolve in S1 without requesting the L2 TLB or walker while
-checking live permissions and Svpbmt/PMA attributes. Such a hit writes the
-leaf back into the DTLB on the next cycle, so the page's later accesses take
-the issue bypass again and its stores the early address lookups, which read
-only the DTLB. The refill takes the DTLB's install port for that cycle (a walk
-response arriving then is for an operation already killed and loses its
-DTLB install, not its S1 cache fill), and an invalidation, flush or ASID
-change in that cycle drops it. Selective page flushes
+the S1 lookup stage. Clean 4 KiB leaves returned by the walker can fill the
+DTLB and enter the S1 cache one cycle later. Invalidation blocks capture of a
+new S1 fill. A captured fill writes with its saved ASID unless
+`i_tlb_flush.en` cancels the write. A leaf evicted from the 16-entry DTLB
+can resolve in S1 with live permission and Svpbmt/PMA checks, without
+requesting the L2 TLB or walker. Such a hit writes the leaf back into the
+DTLB on the next cycle, so the page's later accesses take the issue bypass
+again and its stores the early address lookups, which read only the DTLB.
+The refill takes the DTLB's install port for that cycle (a walk
+response arriving then is for an operation already killed and can still
+fill the S1 cache). An invalidation, flush or ASID change in that cycle
+drops the refill into the DTLB. Selective page flushes
 clear the addressed set; ASID-only and full flushes clear the S1 cache valid
 bits in one cycle. `walk_request_select` picks the requester from
 registered state: the data side while its S1 holds an op without a walk, the
@@ -1159,12 +1170,16 @@ Off (always, with `VECTOR=0`) ID decodes vector instructions as illegal.
 Configuration instructions dispatch in slot 1 only and go to MUL_RS,
 which issues them through its divide gate to the vector-config unit
 (`vector/vec_cfg_unit.sv`) in the muldiv shim. The unit computes the new
-`vtype` (vill for a reserved or unsupported setting), VLMAX and `vl`
-(`min(AVL, VLMAX)`, or VLMAX when rs1 is x0), and returns `vl` to rd on CDB
-slot 5. The wrapper keeps the result per ROB tag; when the instruction retires
-(never beside a second instruction), the CSR file installs `vtype` and `vl`,
-clears `vstart` and sets VS to Dirty. With rs1 = rd = x0 it keeps
-`min(vl, VLMAX)` under the new `vtype`, as the specification requires.
+`vtype` (vill for a reserved or unsupported type), VLMAX and `vl`. The
+result is `min(AVL, VLMAX)` for an immediate AVL or a nonzero `rs1`. With
+`rs1 = x0` and a nonzero `rd`, the register forms request VLMAX. The unit
+returns `vl` to `rd` on CDB slot 5. The wrapper keeps the result per ROB tag.
+When the instruction retires (never beside a second instruction), the CSR
+file installs `vtype` and `vl`, clears `vstart` and sets VS to Dirty.
+With both registers `x0`, the instruction preserves `vl` when the old type
+is valid and VLMAX stays the same. The ISA reserves this form if `vill` was
+set or VLMAX changes. For a supported new type in this form, FROST clamps
+the previous `vl` to the new VLMAX.
 
 The vector integer and floating-point instructions listed for `vec_engine`
 below also execute. ID decodes them as `VARITH` (or `VARITH_X` with an
@@ -1550,14 +1565,16 @@ or when an element of a strided, indexed, segment, or fault-only-first run
 targets an uncached region, `vec_head_mmu` executes each uncached beat one at a
 time at the ROB head over the shared uncached data port after draining committed
 stores and settling the head interrupt shield. Uncached device reads never
-speculate, and single-element device reads never replay (a bus error on segment
-field `k > 0` or a fault-only-first segment trim may re-read fields `0..k-1` if
-software restarts the segment instruction, as the RVV specification permits);
-low-BRAM vector stores invalidate the scalar L0 read cache and any overlapping
-LR/SC reservation. In the bare-metal DDR layout, a program built with the vector
-extension places its stack in cached DDR for cached throughput and hardware
-misaligned stack accesses; in the BRAM layout, its static data and stack are in
-low BRAM, where naturally aligned vector accesses execute (see the
+speculate, and single-element device reads never replay. After a bus error on
+segment field `k > 0`, restarting a segment load may read fields `0..k-1`
+again, and restarting a segment store to a device writes those fields again.
+A fault-only-first segment trim can also cause those reads to repeat if
+software restarts the load. Low-BRAM vector stores invalidate the scalar L0
+read cache and any overlapping LR/SC reservation. In the bare-metal DDR layout,
+a program built with the vector extension places its stack in cached DDR for
+cached throughput and hardware misaligned stack accesses. In the BRAM layout,
+its static data and stack are in low BRAM, where naturally aligned vector
+accesses execute (see the
 [software memory configuration](../../../../sw/README.md#memory-configuration)).
 
 Strided and indexed loads and stores run their active elements in order at
@@ -1570,15 +1587,17 @@ bytes, and then either gives `vec_vmu` a descriptor for the element or its eligi
 sector group (for cached DDR) or issues a single-beat request on the head uncached data port (for
 low BRAM, device windows, and Svpbmt NC/IO pages), waiting for its completion
 before the next element, so the ordered and unordered indexed forms both run in
-element order. Within a translated run, `vec_page_reuse` keeps the two most
-recently used successful cached translations of the instruction as 4 KiB frames
+element order. Within a translated run, `vec_page_reuse` holds up to two
+successful cached translations for the current attempt as 4 KiB frames
 (each 4 KiB page of a superpage or NAPOT leaf has its own frame), keyed by the
 pointer-masked page number and the attempt epoch. An element whose first page
 is in the table takes that frame at its page check, after the canonicality
-check and the older-store drain, instead of walking; its second page is looked
-up again in the cycle that resolves the first, so the first page's fill cannot
-replace a frame the second page then reads. Only a matching cached walk
-response fills the table; faults, invalid PTEs, NC, IO and device leaves and
+check and the older-store drain, instead of walking. A split element looks up
+its second page again in the cycle that resolves the first. It can use the
+saved frame even if the first page's fill evicts that entry on the same edge.
+Using the saved frame leaves the replacement in the table, so a later element
+can walk the evicted page again. Only a matching cached walk response fills
+the table; faults, invalid PTEs, NC, IO and device leaves and
 their PMA evaluation never do. The start and end of the instruction, flush, a
 change of translation context and translation invalidation empty the table,
 and an invalidation after an element's first-page check and before the element
@@ -1603,10 +1622,14 @@ two pages are translated first, and each field then either gets its own
 head uncached data port (when uncached), for register
 group `vd + f * EMUL` (EMUL at least one register), so translation, permission,
 PMA, and alignment faults on a segment are reported before any of its fields is
-accessed. A cached or uncached response error on field `k > 0` leaves
-fields `0..k-1` completed. A trap records the segment index in `vstart`.
-A fault-only-first load past segment zero trims `vl` to that index.
-NF * EMUL may not exceed 8, the
+accessed. RVV leaves partial segment accesses before a trap
+implementation-defined. In FROST, a cached or uncached response error on field `k > 0`
+occurs after fields `0..k-1` have completed. On a trap, the core reports the
+segment index in `vstart` and the failing field's address in `xtval`. A
+fault-only-first load past segment zero suppresses the trap and trims `vl`
+to the segment index.
+Restarting a segment load or store at the reported `vstart` starts at field
+`0`. NF * EMUL may not exceed 8, the
 last field group may not pass `v31`, and an indexed segment load's field groups
 may not overlap the index group. The first access waits for older committed
 scalar stores to drain. Before launching each element, segment, or sector group, the unit
@@ -1929,11 +1952,13 @@ instruction stream before pushing parcels into `fetch_parcel_queue`:
 - **Spanning 32-bit branches**: A predicted-taken 32-bit branch starting at
   halfword 3 (`W+1` upper halfword) flags `btb_is_span`. F0 records its target
   and call/return metadata in `span_btb_pending_q` and steps sequentially to
-  `W+2` so its upper halfword arrives in the next window (`span_tail`, pushing
-  one parcel) before steering `o_pc` to the predicted target. If `W+2` faults at
-  F0 (`f0_span_fault_veto`), F0 suppresses the spanning redirect and any RAS
-  push/pop, and tags `f1_req_q.span_veto` so F1 marks the upper halfword
-  faulting (`fetch_fault_hi`, `xtval = PC + 2`), restores RAS, and clears
+  `W+2` for its upper halfword. `o_pc` steers to the predicted target when
+  the `W+2` request launches, or when F1 accepts the response on the
+  collapsed path. The `span_tail` contributes one parcel to the queue ahead
+  of any target parcels, so PD receives the complete branch first. If `W+2`
+  faults at F0 (`f0_span_fault_veto`), F0 suppresses the spanning redirect and any
+  RAS push/pop and tags `f1_req_q.span_veto`. F1 marks the upper halfword
+  faulting (`fetch_fault_hi`, `xtval = PC + 2`) and clears
   `btb_predicted_taken` at drain.
 
 ### Parcel-queue backpressure, zero-cycle bypass, and stalls
@@ -1946,11 +1971,11 @@ incur zero added fetch latency. Registered backpressure `o_stop_fetch` asserts
 once next parcel occupancy reaches `STOP_PARCEL_THRESH` (8) or metadata
 occupancy reaches `STOP_META_THRESH` (7), guaranteeing headroom for both the
 arriving F1 window and one in-flight fetch. While `i_pipeline_ctrl.stall` is
-high, drain holds the head bundle stable on `o_from_if_to_pd` /
-`o_from_if_to_pd_2` (`q_pop_count = 0`) while F0/F1 keep filling the queue up
-to the headroom threshold; no separate stall-replay latches are required. Any
-flush (`any_redirect` or reset) clears all queue pointers, occupancy, and
-`o_stop_fetch` synchronously at the flop.
+high, drain leaves the queue head in place (`q_pop_count = 0`), and PD holds
+its registers. F0/F1 can still fill the queue subject to backpressure, and
+arriving parcels can bypass into an incomplete head bundle and make slot 2
+valid before the stall clears. Any flush (`any_redirect` or reset) clears all
+queue pointers, occupancy, and `o_stop_fetch` synchronously at the flop.
 
 ### Served-window tag check and retries
 
@@ -2087,8 +2112,11 @@ of adjacent L1D sectors then share one failed L2 fill, and the test checks
 the older load's access fault and its address in `mtval`. `sstvala_fault_test`
 checks the address of every bus-response access fault software can provoke
 in simulation, in each privilege mode, delegated and not, bare and through
-Sv39. Its registry entry injects the bus errors in
-the simulated DDR model.
+Sv39. Its registry entry injects the bus errors in the simulated DDR
+model. The runner supplies the configured misaligned-access setting.
+A misaligned DDR load must reach ECALL with the engine enabled and trap
+at the load with it disabled. Only the enabled build runs the six extra
+split-load fault checks.
 
 `ptw_recovery_test` sweeps the cycle in which a branch resolves while a
 load on its predicted path walks the page table for an unmapped page. Each

@@ -9,6 +9,15 @@
       {
         "seconds": 406.728,
         "source": "local-wrapper-write-buffer"
+      },
+      {
+        "seconds": 786.898,
+        "source": "local-wrapper-deferred-l0",
+        "superseded": "Measured with CaDiCaL before switching the depth-16 progress check to Glucose."
+      },
+      {
+        "seconds": 484.417,
+        "source": "local-wrapper-deferred-l0"
       }
     ]
   }

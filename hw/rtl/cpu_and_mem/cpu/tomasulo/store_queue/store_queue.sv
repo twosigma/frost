@@ -2559,7 +2559,7 @@ endmodule
       if (i_alloc.valid && full) $warning("SQ: allocation attempted when full");
       // Flush-cycle requests are legal; allocation gates reject them like the ROB.
       if (i_alloc_2.valid && i_alloc.valid && full_for_2)
-        $warning("SQ: slot-2 alloc attempted when full_for_2 (and slot-1 firing)");
+        $warning("SQ: slot-2 alloc offered with full_for_2 set and slot-1 valid");
       if (i_alloc_2.valid && !i_alloc.valid && full)
         $warning("SQ: slot-2 alloc attempted alone when full");
       // Dispatch must be idle during deferred pullback: allocating at stale tail

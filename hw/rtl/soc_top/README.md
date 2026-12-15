@@ -21,10 +21,14 @@ stopped. The synchronized release in `frost` keeps those pins low on the
 first resumed edge so the receiver cannot accept a cancelled request.
 
 Local instruction reads select the instruction BRAM copy using AxPROT[2].
-Data reads select the data copy. Programming writes both copies through the
-div4 interface, and debug stores use the slice writer to mirror data into
-instruction memory. The SoC instantiates the instruction memory in data-only
-mode. The CPU performs fetch predecode after the AXI response. Normal CPU
+Data reads select the data copy. In the code region, whole-word programming
+writes update both copies through the div4 interface. Drive all four byte enables
+or none. Any enable writes the whole instruction word. The data copy updates
+only the enabled bytes, so a partial write can leave the copies different.
+The JTAG loader, boot path and debug slice writer use whole-word writes.
+Debug stores use the slice writer to mirror data into instruction memory.
+The SoC instantiates the instruction memory in data-only mode.
+The CPU performs fetch predecode after the AXI response. Normal CPU
 stores do not silently rewrite the separate instruction copy.
 
 `soc_top` captures the debug mirror address while its hold slot is empty.
@@ -145,7 +149,8 @@ The SYSRESET register at `0x4002_F000` raises the same core reset. A write
 with both low byte strobes set and low 16 data bits `0x7777` holds a request
 for 64 `i_clk` cycles; the upper data bits are ignored. Reads return zero.
 Byte writes, other low-halfword values and neighbouring addresses do nothing.
-A qualifying write reloads the counter. External reset cancels the request;
+The core reset clears the MMIO write strobes, so a second key store cannot
+extend the pulse. External reset cancels the request;
 the core reset it causes does not, so the pulse expires on its own.
 The request crosses through the existing reset pairs in asynchronous mode.
 BRAM and DDR storage survive, but dirty cache lines are discarded, just as

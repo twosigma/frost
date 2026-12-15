@@ -166,8 +166,10 @@ DDR status and an instruction-SRAM programming port. SPI control and the
 SRAM address register honor byte strobes. The byte-transfer command uses
 the low byte, and the word-transfer and SRAM-data commands require a full
 word payload. The initial BRAM
-application loads an FSBL from flash into executable SRAM. The FSBL loads
-OpenSBI, a device tree and U-Boot into DDR after checking their checksums.
+application loads an FSBL from flash into executable SRAM. For each of
+OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
+copies the payload into DDR and checks the CRC-32 over the loaded bytes.
+A CRC mismatch halts the FSBL before handoff and leaves the payload in DDR.
 With this flash boot path, Linux `reboot` requests SYSRESET, re-enters the
 surviving BRAM ROM and reloads these stages before U-Boot follows its boot
 command; `poweroff` halts with power still applied.

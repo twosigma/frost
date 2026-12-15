@@ -312,6 +312,9 @@ module coherence_store_boundary_formal #(
     store_data.rob_tag = step_q == 2 ? 0 :
         second_store_data_ready ? 1 : step_q == 4 ? AtomicTag : YoungerTag;
     store_data.data = {8{step_q == 2 ? first_byte : second_byte}};
+`ifdef FV041
+    if (Mode == 3) store_data.data = {8{step_q == 2 ? second_byte : first_byte}};
+`endif
     load_alloc = '0;
     load_alloc.valid = (step_q == 1 && advance && (Mode != 2 || LocalLR)) || fresh_alloc;
     load_alloc.rob_tag = fresh_alloc ? 3 : 2;
@@ -357,7 +360,9 @@ module coherence_store_boundary_formal #(
     end
   end
   always_ff @(posedge i_clk) begin
+`ifndef FV041
     if (Mode == 3) assume (different_sector);
+`endif
     if (rst) begin
       second_store_wait_q <= '0;
       step_q <= 0;
@@ -1021,6 +1026,10 @@ module coherence_store_boundary_formal #(
   logic lq_head_load_bbs_other_in_staging;
   logic lq_head_load_bbs_launch_gated;
   logic lq_head_load_bbs_capture_gap;
+`ifdef FV041
+  wire fv_pre, fv_launch, fv_verdict, fv_keep, fv_hold, fv_new_match;
+  wire [riscv_pkg::CachedLoadSlots-1:0] fv_live;
+`endif
   load_queue #(
       .DEPTH(LqDepth),
       .L0_CACHE_DEPTH(8),
@@ -1033,6 +1042,16 @@ module coherence_store_boundary_formal #(
       .PROBE_LAUNCH(PROBE_LAUNCH),
       .REGISTERED_SECTOR_MATCH(1'b1)
   ) lq (
+
+`ifdef FV041
+      .fv_pre,
+      .fv_launch,
+      .fv_verdict,
+      .fv_keep,
+      .fv_hold,
+      .fv_new_match,
+      .fv_live,
+`endif
       .i_coherent_cut_hold(LOCAL_PROGRESS && l1_cut_hold),
       // The L1D's store push, as the L1D's write port sees it.
       .i_coherent_store_push(|rt_data_mem_cached_byte_wr_en && !rt_coherent_write_atomic),
@@ -1606,6 +1625,139 @@ module coherence_store_boundary_formal #(
       end
     end
   end
+`ifdef FV041
+  wire [3:0] fv_wait = {
+    l1_d_valid[0] && !home_live_q && !permit_d,
+    home_live_q && !granted_q && !permit_g,
+    l1_c_valid[0] && !permit_c,
+    complete_q && !permit_u
+  };
+  logic [3:0] fv_waited;
+  always_ff @(posedge i_clk)
+    if (rst) fv_waited <= 0;
+    else fv_waited <= fv_waited | fv_wait;
+  wire fv_bytes = first_byte != 0 && second_byte != 0 && first_byte != second_byte;
+  wire fv_resp = rt_lq_mem_read_valid && rt_lq_mem_read_is_cached;
+  if (MODE == 3) begin : g_old
+    logic [riscv_pkg::CachedLoadSlotBits-1:0] old_id;
+    logic issued, delayed, stale_beat, fresh, returned;
+    logic [riscv_pkg::CachedLoadSlotBits-1:0] fresh_id;
+    wire late = issued && delayed && !old_complete_q && accepted_q == 2 &&
+        fv_resp && rt_lq_mem_read_id == old_id && fv_bytes;
+    always_ff @(posedge i_clk) begin
+      if (rst) begin
+        issued <= 0;
+        delayed <= 0;
+        stale_beat <= 0;
+        fresh <= 0;
+        returned <= 0;
+        old_id <= 0;
+        fresh_id <= 0;
+      end else begin
+        if (ordinary_write)
+          p_fv041_writes :
+          assert (accepted_q < 2 && rt_data_mem_addr == address0 + 4 &&
+              rt_data_mem_cached_byte_wr_en == 8'hf0 &&
+              rt_data_mem_cached_wr_data[63:32] == {4{accepted_q == 0 ? second_byte : first_byte}});
+        if (!old_request_q && lq_mem_read_en && lq_mem_read_addr == address0) begin
+          issued <= 1;
+          old_id <= lq_mem_read_id;
+        end
+        if (issued && fv_wait[2] && demand_q.opcode == coherence_pkg::GetS &&
+            demand_q.addr == address0[31:0] && accepted_q == 2)
+          delayed <= 1;
+        c_fv041_late : cover (late);
+        if (late && rt_lq_mem_read_data[63:32] == 0) stale_beat <= 1;
+        if (stale_beat && old_complete_q && lq_mem_read_en &&
+            lq_mem_read_addr == address0 + 4) begin
+          fresh <= 1;
+          fresh_id <= lq_mem_read_id;
+        end
+        if (fresh && fv_resp) begin
+          p_fv041_fresh :
+          assert (rt_lq_mem_read_id == fresh_id && rt_lq_mem_read_data[63:32] == {4{first_byte}});
+          returned <= rt_lq_mem_read_id == fresh_id;
+        end
+        c_fv041_reread :
+        cover (returned && (&fv_waited) && lq_fu_complete.valid &&
+            lq_fu_complete.tag == 3 && lq_fu_complete.value == {32'b0,{4{first_byte}}});
+      end
+    end
+  end
+`endif
+`ifdef FV041
+  if (MODE == 0) begin : g_probe
+    wire ack = l1_write_inflight && l1_write_done && !l1_write_busy;
+    wire attempt = fv_pre && !old_request_q && !sq_empty && lq_mem_read_addr == address0;
+    wire at1 = ack && attempt && accepted_q == 1 && acknowledged_q == 0;
+    wire at2 = ack && attempt && accepted_q == 2 && acknowledged_q == 1 && probe_commit_mode == 2;
+    wire done = lq_fu_complete.valid && lq_fu_complete.tag == 2 &&
+        lq_fu_complete.value == {8{first_byte}};
+    wire [3:0] matching;
+    for (genvar h = 0; h < 4; h++)
+      assign matching[h] = l1_block_valid[h] && l1_block_addr[h][31:5] == address0[31:5];
+    logic [riscv_pkg::CachedLoadSlotBits-1:0] sid;
+    logic first_launch_q, expect_q, kept_ack_q, waiting_q, stalled_q, got_q;
+    logic first_held_q, held_q, retry_q, retry_resp_q;
+    always_ff @(posedge i_clk) begin
+      if (rst) begin
+        first_launch_q <= 0;
+        expect_q <= 0;
+        kept_ack_q <= 0;
+        waiting_q <= 0;
+        stalled_q <= 0;
+        got_q <= 0;
+        first_held_q <= 0;
+        held_q <= 0;
+        retry_q <= 0;
+        retry_resp_q <= 0;
+        sid <= 0;
+      end else begin
+        c_fv041_first : cover (at1);
+        c_fv041_second : cover (at2);
+        if (at1 || (at2 && !different_sector))
+          p_fv041_hold : assert (fv_new_match && fv_hold && !lq_mem_read_en && !lq_sq_check_valid);
+        if (at2 && different_sector)
+          p_fv041_launch : assert (fv_launch && lq_mem_read_en && lq_sq_check_valid);
+        expect_q <= at2 && different_sector;
+        if (expect_q) p_fv041_verdict : assert (fv_verdict && fv_keep);
+        first_launch_q <= fv_launch && !old_request_q;
+        if (!old_request_q && lq_mem_read_en) sid <= lq_mem_read_id;
+        if (first_launch_q && fv_verdict && fv_keep) begin
+          waiting_q  <= 1;
+          kept_ack_q <= expect_q;
+        end
+        if (waiting_q) begin
+          p_fv041_live : assert (fv_live[sid] && !lq_mem_read_en);
+          if (!fv_resp && (|fv_wait[1:0])) stalled_q <= 1;
+          if (fv_resp) begin
+            p_fv041_id : assert (rt_lq_mem_read_id == sid);
+            waiting_q <= 0;
+            got_q <= stalled_q && rt_lq_mem_read_id == sid;
+          end
+        end
+        c_fv041_keep : cover (waiting_q && !fv_resp && (|fv_wait[1:0]));
+        c_fv041_answer : cover (got_q && done && fv_bytes);
+        if (at1 && fv_new_match && fv_hold && !lq_mem_read_en) first_held_q <= 1;
+        if (at2 && !different_sector && fv_new_match && fv_hold && !lq_mem_read_en) held_q <= 1;
+        if ((first_held_q || held_q) && (|matching)) p_fv041_parked : assert (!lq_mem_read_en);
+        if ((first_held_q || held_q) && !(|matching) && !old_request_q && lq_mem_read_en &&
+            lq_mem_read_addr == address0)
+          retry_q <= 1;
+        if (retry_q && fv_resp && rt_lq_mem_read_id == sid) retry_resp_q <= 1;
+        if (retry_q && lq_mem_read_en) begin
+          retry_q <= 0;
+          retry_resp_q <= 0;
+        end
+        c_fv041_first_done :
+        cover (first_held_q && retry_resp_q && done && fv_bytes && (&fv_waited));
+        c_fv041_end :
+        cover (done && fv_bytes && (&fv_waited) &&
+            (different_sector ? (got_q && kept_ack_q) : (held_q && retry_resp_q)));
+      end
+    end
+  end
+`endif
 `ifdef FATAL_STICKY_PROOF
   always_ff @(posedge i_clk)
     if (!rst && !$past(rst))

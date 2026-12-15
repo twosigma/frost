@@ -1,0 +1,55 @@
+[tasks]
+bmc rob legal safety
+cover rob legal reach
+bmc_backpressure rob pressure safety
+cover_backpressure rob pressure reach
+bmc_queued_vector dispatch
+
+[options]
+safety: mode bmc
+reach: mode cover
+rob: depth 23
+dispatch: mode bmc
+dispatch: depth 1
+
+[engines]
+smtbmc boolector
+
+[script]
+rob: read -formal -sv riscv_pkg.sv
+rob: read -formal -sv sdp_dist_ram.sv
+rob: read -formal -sv mwp_dist_ram.sv
+rob: read -formal -sv mwp_dist_ram_ohread.sv
+rob: read -formal -sv rob_serializer.sv sfence_operand_store.sv
+legal: read -formal -D ROB_FILL_PROOF -sv reorder_buffer.sv
+pressure: read -formal -D ROB_FILL_PROOF -D ROB_PRESSURE_PROOF -sv reorder_buffer.sv
+rob: hierarchy -top reorder_buffer
+rob: script free_undefined.ys
+rob: delete -port reorder_buffer/o:*
+rob: prep -top reorder_buffer
+legal: select -assert-count 49 t:$check r:FLAVOR=assert %i
+pressure: select -assert-count 48 t:$check r:FLAVOR=assert %i
+reach: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_fill_* %d
+legal: select -assert-count 1 c:c_fill_* t:$check %i r:FLAVOR=cover %i
+pressure: select -assert-count 2 c:c_fill_* t:$check %i r:FLAVOR=cover %i
+
+# Prove the producer half against actual allocation outputs, including
+# registered queue classification. The legal ROB run checks its full flags.
+dispatch: read -sv riscv_pkg.sv
+dispatch: read_verilog -formal -D SYNTHESIS -D DISPATCH_ADMISSION_LOCAL_PROOF -D ROB_DISPATCH_PROOF -sv dispatch.sv
+dispatch: chparam -set SLOT2_VALID_FROM_BUNDLE 1 -set VECTOR 1 -set REGISTERED_QUEUE_CLASSES 1 dispatch
+dispatch: hierarchy -top dispatch
+dispatch: script free_undefined.ys
+dispatch: prep -top dispatch
+dispatch: select -assert-count 13 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram_ohread.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.sv
+free_undefined.ys
+../hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/dispatch.sv

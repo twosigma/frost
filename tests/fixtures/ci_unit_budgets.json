@@ -296,7 +296,7 @@
     "nic_mac_cdc": 60,
     "nic_mac_gmii": 39,
     "nic_pause_10g": 48,
-    "nic_pause_gmii": 94,
+    "nic_pause_gmii": 1235,
     "nic_pause_rx_wire": 16,
     "nic_pause_tx": 25,
     "nic_reset": 17,
@@ -676,11 +676,11 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9539,
+    "Unit Tests A": 9477,
     "Unit Tests B": 9772,
     "Unit Tests C": 9469,
-    "Unit Tests D": 8886,
-    "Unit Tests E": 8036
+    "Unit Tests D": 9536,
+    "Unit Tests E": 9501
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1090,7 +1090,7 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
-    "decoded_bundle_queue": {
+    "decoded_bundle_queue_tb": {
       "bytes": 1500000000,
       "source": "assumed"
     },

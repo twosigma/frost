@@ -126,4 +126,17 @@ module coherence_read_flags (
         {reference_valid, reference_miss, reference_ready, reference_error});
   end
 `endif
+
+`ifdef COHERENCE_HELPER_COVER
+always_comb begin
+  c_miss: cover (i_miss_valid && i_valid[i_hit_id] && !i_ready[i_hit_id] &&
+      !i_miss[i_hit_id] && o_valid[i_hit_id] && o_miss[i_hit_id] && !o_ready[i_hit_id]);
+  c_fill_other: cover (i_fill_valid && i_valid[i_fill_id] && !i_ready[i_fill_id] &&
+      (|i_answer_mask) && !i_answer_mask[i_fill_id] &&
+      (i_answer_mask & i_valid & ~i_ready) == i_answer_mask &&
+      o_complete[i_fill_id] && o_ready[i_fill_id] &&
+      (o_complete & o_ready & i_answer_mask) == i_answer_mask);
+end
+`endif
+
 endmodule

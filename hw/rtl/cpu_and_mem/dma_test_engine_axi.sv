@@ -296,9 +296,7 @@ module dma_test_engine_axi #(
     end
   end
 
-  /* verilator lint_off UNUSEDSIGNAL */
   logic resp_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign resp_unused = ^{
       i_dma_axi_bid, i_dma_axi_rid, i_dma_axi_bresp[0], i_dma_axi_rresp[0], req_addr[OffsetBits-1:0]
   };

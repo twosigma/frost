@@ -37,9 +37,9 @@
   only in iteration counts, exponent limits and the column where rounding
   happens (59 for double, 88 for single). Rounding happens once, from R's full
   contents, at the result precision. Half precision (Zfhmin) is a third
-  precision of the format conversions only: its fraction loads at [111:102]
-  and it rounds at column 101. Widening H to S or D and S to D skips the
-  rounding increment and carry check after normalization.
+  precision for format conversions. Its hidden bit loads at column 111 and
+  its ten fraction bits at [110:101]. It rounds at column 101. Widening H to S or D
+  and S to D skips the rounding increment and carry check after normalization.
 
   Multiply takes the 106-bit significand product from a pipelined DSP-tiled
   multiplier (dsp_tiled_multiplier_unsigned, 53 x 53) started in decode, and

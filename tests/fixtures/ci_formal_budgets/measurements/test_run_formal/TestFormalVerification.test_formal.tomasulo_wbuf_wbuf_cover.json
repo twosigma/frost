@@ -8,7 +8,12 @@
     "observations": [
       {
         "seconds": 1189.96,
-        "source": "local-wrapper-write-buffer"
+        "source": "local-wrapper-write-buffer",
+        "superseded": "Measured before pruning unused wrapper outputs and keeping BTOR operations at word level after mapping RAMs."
+      },
+      {
+        "seconds": 941.734,
+        "source": "local-wrapper-deferred-l0"
       }
     ]
   }

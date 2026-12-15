@@ -36,9 +36,10 @@ harness can run several processes sharing one model.
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --rtl \
         --simulator native --rtl-jobs 2 --vlen 128 --class float --shard 1/20
 
-The pytest entry points run a small Spike sample, which guards the generator
-and this wiring. The simulation entry points are skipped unless
-FROST_RVV_TESTS_RTL=1 is set.
+The pytest entry points run a small Spike sample and check the integer
+corner selection and Spike comparisons (pytest -k integer_corner). Dispatch
+integer_corners to run those separate boundary programs on RTL. The pytest
+simulation entry points are skipped unless FROST_RVV_TESTS_RTL=1 is set.
 """
 
 import argparse
@@ -927,6 +928,130 @@ class TestHelpers:
             parse_shard("0/4")
         with pytest.raises(argparse.ArgumentTypeError):
             parse_shard("5/4")
+
+
+AVERAGING_SUBTRACTIONS = {
+    f"{op}_{operand}_{geometry}"
+    for op in ("vasub", "vasubu")
+    for operand in ("vv", "vx")
+    for geometry in ("wide", "fractional")
+}
+
+
+def test_integer_corner_dispatch(tmp_path: Path) -> None:
+    """Exercise the dispatch selector and audit every (VLEN, stem) exactly once."""
+    import yaml  # type: ignore[import-untyped]
+
+    from ci_matrix import WORKFLOW
+    import test_rvv_ci
+
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    option = workflow[True]["workflow_dispatch"]["inputs"]["integer_corners"]
+    assert option["type"] == "boolean" and option["default"] is False
+    test_rvv_ci.test_ci_job_scope(
+        tmp_path,
+        "workflow_dispatch",
+        {"integer_corners": True},
+        (),
+        test_rvv_ci.VECTOR_JOBS,
+    )
+    jobs = workflow["jobs"]
+    select = next(s for s in jobs["build-docker"]["steps"] if s.get("id") == "rvv")
+    assert select["env"]["INTEGER_CORNERS"] == "${{ inputs.integer_corners }}"
+    output = tmp_path / "matrix"
+    subprocess.run(
+        ["bash", "-eu", "-c", select["run"]],
+        env={
+            **os.environ,
+            "INTEGER_CORNERS": "true",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "GITHUB_RUN_NUMBER": "1",
+            "CAMPAIGN": "rotation",
+            "SLICE": "",
+            "GITHUB_OUTPUT": str(output),
+        },
+        cwd=REPO_ROOT,
+        check=True,
+    )
+    key, data = output.read_text().split("=", 1)
+    assert key == "matrix"
+    rows = json.loads(data)["include"]
+    assert all(r["mode"] == "corners" and r["tests"] for r in rows)
+    assert all(0 < r["step_minutes"] < r["job_minutes"] <= 140 for r in rows)
+    selected = [(r["vlen"], name) for r in rows for name in r["tests"].split()]
+
+    def check_union(actual: list[tuple[int, str]]) -> None:
+        expected = Counter(
+            (width, name)
+            for width in (128, 256, 512)
+            for name in AVERAGING_SUBTRACTIONS
+        )
+        assert Counter(actual) == expected, "missing or repeated integer corner"
+
+    check_union(selected)
+    for broken in (selected[1:], selected + selected[:1]):
+        with pytest.raises(AssertionError, match="missing or repeated integer corner"):
+            check_union(broken)
+    job = jobs["test-rvv"]
+    assert job["env"]["CORNER_TESTS"] == "${{ matrix.tests }}"
+    run = next(s["run"] for s in job["steps"] if s.get("id") == "programs")
+    assert 'if [[ "$MODE" == corners ]]' in run
+    assert 'FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=$VLEN"' in run
+    assert "FROST_COCOTB_MEM_CONFIG=ddr" in run
+    assert run.index("make -C tests clean") < run.index(
+        'python3 tests/test_vector_integer_corners.py --rtl --vlen "$VLEN"'
+    )
+    assert '--test "${names[@]}"' in run and "--resume --negative-control" in run
+    assert DEFAULT_RTL_MAX_CYCLES == "20000000"
+
+
+def test_integer_corner_filter() -> None:
+    """The complete corpus remains available and the filter accepts only exact stems."""
+    import test_vector_integer_corners as corners
+
+    assert len(corners.programs()) == 80
+    assert (
+        set(corners.programs(sorted(AVERAGING_SUBTRACTIONS))) == AVERAGING_SUBTRACTIONS
+    )
+    with pytest.raises(ValueError, match="unknown"):
+        corners.programs(["vasub_vv"])
+    with pytest.raises(ValueError, match="duplicate"):
+        corners.programs(["vasub_vv_wide"] * 2)
+
+
+@needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+def test_integer_corner_references(tmp_path: Path, vlen: int) -> None:
+    """Check merged Spike data for a rounding tie, inactive lanes and vxsat."""
+    import test_vector_integer_corners as corners
+
+    names = sorted(AVERAGING_SUBTRACTIONS)
+    assert corners.prepare(tmp_path, vlen, names) == names
+    assert sorted(p.stem for p in (tmp_path / "stage2").glob("*.S")) == names
+    for name in names:
+        path = tmp_path / "stage2" / f"{name}.S"
+        text = path.read_text()
+        cases = text.split("vs1r.v v24, (a0)\n")[1:]
+        assert len(cases) == 96
+        assert text.count("csrr t0, vxsat)") == text.count("0x0, csrr t0, vxsat)") == 96
+        # Pair 2 subtracts zero from all ones. At the tie, RNU/RNE
+        # round up and RDN/ROD keep the odd lower result.
+        size = 1 if name.endswith("_fractional") else 8
+        half = (1 << (8 * size - 1)) if name.startswith("vasubu_") else 0
+        for mode in range(4):
+            value = (half - int(mode >= 2)) % (1 << (8 * size))
+            for masked in (0, 1):
+                expected = bytearray([0xA5] * (vlen // 8))
+                for lane in range(0, vlen // 64, 1 + masked):
+                    expected[lane * size : (lane + 1) * size] = value.to_bytes(
+                        size, "little"
+                    )
+                case = cases[mode * 24 + masked * 12 + 2]
+                words = re.findall(r"t0, (0x[0-9a-f]+), ld t0,", case)
+                assert (
+                    b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+                    == expected
+                )
 
 
 @needs_suite

@@ -351,13 +351,9 @@ module load_queue #(
     output logic o_l0_fill,  // L0 cache fill from memory response
     output logic o_mem_outstanding,  // LQ has a memory response in flight
 
-    // =========================================================================
-    // Head-load sub-bucket diagnostics (split HEAD_WAIT_LOAD_NO_OUTSTANDING)
-    // =========================================================================
-    // Combinational indicators describing the state of the LQ entry matching
-    // i_rob_head_tag (if any). They are mutually exclusive; the wrapper's
-    // perf counters AND each with (head_wait_mem_load && !o_mem_outstanding)
-    // to get the sub-bucket counters.
+    // Split HEAD_WAIT_LOAD_NO_OUTSTANDING by the entry matching i_rob_head_tag.
+    // The wrapper counts these mutually exclusive indicators only when
+    // head_wait_mem_load && !o_mem_outstanding.
     output logic o_head_load_addr_pending,  // matches head_tag, addr not yet computed
     output logic o_head_load_sq_disambig,   // ready, blocked on SQ disambig
     output logic o_head_load_bus_blocked,   // ready, blocked on bus / arbitration / pipeline
@@ -378,6 +374,10 @@ module load_queue #(
     // Staging catch-all sub-decomposition (partitions o_head_load_bb_staging):
     output logic o_head_load_bbs_other_in_staging,  // sq_check busy with a DIFFERENT load
     output logic o_head_load_bbs_launch_gated,  // head staged, phase2 armed, not complete
+`ifdef FV041
+    output logic fv_pre, fv_launch, fv_verdict, fv_keep, fv_hold, fv_new_match,
+    output logic [riscv_pkg::CachedLoadSlots-1:0] fv_live,
+`endif
     output logic o_head_load_bbs_capture_gap  // staging free; head not captured yet
 );
 
@@ -2403,6 +2403,12 @@ module load_queue #(
 `ifdef COHERENT_LQ_LOCAL_PROOF
     always_ff @(posedge i_clk) begin
       if (reset_seen_q && sector_reset_seen_q && i_rst_n && sq_check_entry_valid) begin
+`ifdef LQ_HOLDER_WITNESS
+        // An outgoing holder and a different incoming holder in one edge.
+        c_witness_turnover :
+        cover (!atomic_edge && push_prev_q && |(holder_valid_prev_q & ~i_coherent_block_valid) &&
+               |(~holder_valid_prev_q & i_coherent_block_valid));
+`endif
         c_lq_reg_sector_hold : cover (coherent_sector_hold && !atomic_edge);
         c_lq_reg_sector_atomic_edge : cover (atomic_edge);
       end
@@ -3332,14 +3338,10 @@ module load_queue #(
   // since the miss value already holds the flush and issue terms. The LQ's
   // own launch (mem_read_en) and its snapshot captures take the hit last the
   // same way; other internal consumers keep launch_mem_issue.
-  // PROBE_LAUNCH: a cached cbo.zero enters the L1D's store buffer as its
-  // lower sector's record, and its upper record (the twin) follows once a
-  // record is free. Until then no load of the block may reach the L1D; the
-  // phase-2 launch waits for the SQ, which keeps the cbo.zero until the twin
-  // is recorded, but the launch during the probe precedes the verdict. So
-  // no load launches during its probe from the cbo.zero's write cycle (its
-  // block invalidation with the lower record's push) until the twin's push,
-  // nor in the cycle of any block invalidation.
+  // A cached cbo.zero allocates its lower sector before its twin. Phase 2
+  // waits for the SQ to see the twin, but a probe can precede that verdict.
+  // Block probe launches on every block invalidation and from the lower
+  // record's push through the matching twin push, inclusive.
   logic probe_zero_hold;
   if (PROBE_LAUNCH) begin : gen_probe_zero_hold
     logic twin_wait_q;
@@ -3387,6 +3389,10 @@ module load_queue #(
         !coh_launch_hold_q && !probe_zero_hold;
     assign probe_launch_permitted = probe_launch_pre_hold &&
         !i_coherent_cut_hold && !coherent_sector_hold;
+`ifdef FV041
+    assign fv_pre = probe_launch_pre_hold && !i_mem_bus_busy && !i_coherent_cut_hold &&
+        !(cache_lookup_hit && launch_hit_blocks);
+`endif
     assign o_mem_read_en = !i_mem_bus_busy && (launch_permitted || probe_launch_permitted) &&
         !(cache_lookup_hit && launch_hit_blocks);
   end
@@ -6046,7 +6052,7 @@ module load_queue #(
         $error("LQ: phase-identical SQ address anchors diverged");
       // Flush-cycle requests are legal; allocation gates reject them like the ROB.
       if (i_alloc_2.valid && i_alloc.valid && full_for_2)
-        $warning("LQ: slot-2 alloc attempted when full_for_2 (and slot-1 firing)");
+        $warning("LQ: slot-2 alloc offered with full_for_2 set and slot-1 valid");
       if (i_alloc_2.valid && !i_alloc.valid && full)
         $warning("LQ: slot-2 alloc attempted alone when full");
       if (i_flush_all && accept_mem_response)
@@ -6342,7 +6348,7 @@ module load_queue #(
   else $error("LQ: normal AMO compute/result boundary changed");
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n || i_flush_all)
       (amo_state == AMO_COMPUTE && amo_compute_owner_killed) |=> (amo_state == AMO_IDLE))
-  else $error("LQ: killed compute owner launched an AMO write");
+  else $error("LQ: killed AMO compute owner failed to return to IDLE");
 `endif
 `endif
 
@@ -6471,6 +6477,9 @@ module load_queue #(
   if (PREISSUE_CANDIDATES) begin : gen_formal_preissue_contract
     always_comb begin
       if (i_rst_n && i_pre_issue_needs_lq) begin
+`ifdef LQ_IDENTITY_WITNESS
+        a_preissue_candidate_tag :
+`endif
         assume (i_pre_issue_rob_tag ==
             i_pre_issue_rob_tags[i_pre_issue_sel*ReorderBufferTagWidth +: ReorderBufferTagWidth]);
         // MEM_RS and DMMU S1->S2 advance a tag out of pre-issue when it
@@ -7857,6 +7866,9 @@ module load_queue #(
     end
   end
 `endif  // F_LQ_PORT1_AMO_PROOF
+`ifdef WRAPPER_MEMORY_BOUNDARY
+  `include "load_queue_boundary.svh"
+`endif
 `ifdef F_LQ_CACHED_SLOTS_PROOF
   // Unbounded proof that cached-slot exhaustion arms cached_launch_hold_q,
   // blocking memory handoff and ensuring every cached handoff claims a free
@@ -8011,6 +8023,17 @@ module load_queue #(
     end
     // Reachability witnesses for COHERENT_LQ_LOCAL_PROOF after reset.
     if (reset_seen_q && f_coherent_past[1] && i_rst_n) begin
+`ifdef LQ_HOLDER_WITNESS
+      c_witness_update_preissue :
+      cover (i_addr_update.valid && i_pre_issue_needs_lq &&
+             i_addr_update.rob_tag != i_pre_issue_rob_tag &&
+             (|addr_update_pre_match_q) && (|addr_update_pre_match));
+      c_witness_priority_change :
+      cover (i_addr_update.valid && !replace_without_update && sq_check_replace);
+      c_witness_partial_flush :
+      cover (i_flush_en && !flush_all_entries && $onehot(lq_valid_next) &&
+             $onehot(lq_valid & ~lq_valid_unflushed) && $onehot(lq_valid_unflushed));
+`endif
       c_lq_coherent_local_hold : cover (coherent_local_hold);
       c_lq_coherent_cut_slot_match :
       cover (i_coherent_cut_hold && resp_from_slot && cs_valid[resp_slot] &&
@@ -8034,6 +8057,21 @@ module load_queue #(
         c_lq_probe_verdict_keep : cover (probe_launched_q && probe_keep);
       end
     end
+  end
+`endif
+
+
+`ifdef FV041
+  assign fv_launch = probe_launch_kept;
+  assign fv_verdict = probe_launched_q;
+  assign fv_keep = probe_keep;
+  assign fv_hold = coherent_sector_hold;
+  assign fv_new_match = push_prev_q && staged_push_match_q &&
+      (|(i_coherent_block_valid & ~holder_valid_prev_q));
+  for (genvar sl = 0; sl < CachedSlots; sl++) begin : g_fv041_slot
+    assign fv_live[sl] = cs_valid[sl] && !cs_drop[sl] && !cs_spec[sl] &&
+        cs_addr[sl] == 64'h8000_0000 && cs_rob_tag[sl] == 2 &&
+        lq_valid[cs_idx[sl]] && lq_issued[cs_idx[sl]] && lq_rob_tag[cs_idx[sl]] == 2;
   end
 `endif
 

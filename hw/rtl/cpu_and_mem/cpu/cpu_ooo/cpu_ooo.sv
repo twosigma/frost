@@ -167,8 +167,8 @@ module cpu_ooo #(
     // selects, for fanout.
     input logic i_instr_pc_metadata_served_high,
     input logic i_instr_bank_sel_r,  // Fetch-word parity (for spanning select)
-    // Word tags (address bits [31:2]) that each provider registers beside its
-    // window, with the next and previous word, for IF's served-window check.
+    // Each provider registers the current, next and previous word tags
+    // (address bits [riscv_pkg::XLEN-1:2]) beside its served window.
     // IF compares against both providers in parallel and selects the results.
     input logic [riscv_pkg::XLEN-3:0] i_served_word_low,
     input logic [riscv_pkg::XLEN-3:0] i_served_last_word_low,
@@ -348,12 +348,10 @@ module cpu_ooo #(
     output logic [31:0] o_dbg_bram_store_addr,
     output logic [ 7:0] o_dbg_bram_store_strb
 );
-  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each child below and this module's own registers take a
-  // register of their own from i_rst, so every replica Vivado makes of a leaf drives loads of one child; a single
-  // copy with max_fanout lets synthesis group its loads by netlist order across children placed far apart. With
-  // cpu_top's RESET_NEXT, i_rst here runs one edge ahead of cpu_top's i_rst and every leaf equals cpu_top's i_rst;
-  // without it, i_rst is cpu_top's registered copy and every consumer of the CPU reset sees the same depth, two
-  // registers after cpu_top's i_rst. A child that builds its own leaves takes i_rst itself.
+  // RESET_LEAVES gives the core and the child reset groups local registers from i_rst. IF, PD and ID share the
+  // pipeline control leaf via pipeline_ctrl.reset. With cpu_top's RESET_NEXT, i_rst here runs one edge ahead of
+  // cpu_top's i_rst so the leaves track cpu_top's i_rst. In the standalone tile the leaves load cpu_top's reset
+  // copy and follow cpu_top.i_rst by two edges. Children with their own reset leaves take i_rst directly.
   localparam int unsigned RstLeafSelf = 0;
   localparam int unsigned RstLeafTomasulo = 1;
   localparam int unsigned RstLeafPipelineControl = RstLeafTomasulo + 1;
@@ -401,6 +399,42 @@ module cpu_ooo #(
     assign rst_leaf = {RstLeafCount{i_rst}};
   end
   wire rst_self = rst_leaf[RstLeafSelf];
+
+  // Only external read responses are constrained in the connected CPU checks.
+`ifdef FVTRI_CPU
+  logic fv_started = 1'b0;
+  logic [riscv_pkg::CachedLoadSlots-1:0] fv_rd;
+  always @(posedge i_clk) begin
+    fv_started <= 1'b1;
+    if (!fv_started) assume (i_rst);
+    if (i_rst) fv_rd <= '0;
+    else begin
+      if (i_cached_read_valid) assume (fv_rd[i_cached_read_id]);
+      if (fv_started && $past(!i_rst && i_cached_read_valid && !o_cached_read_ready))
+        assume (i_cached_read_valid && {i_cached_read_id,i_cached_read_data,i_cached_read_error}
+          == $past({i_cached_read_id,i_cached_read_data,i_cached_read_error}));
+      if (i_cached_read_valid && o_cached_read_ready) fv_rd[i_cached_read_id] <= 1'b0;
+      if (o_data_mem_cached_read_enable) fv_rd[o_data_mem_cached_read_id] <= 1'b1;
+    end
+  end
+`endif
+
+`ifdef FV100
+  logic [15:0] fv100_due;
+  always @(posedge i_clk) begin
+    if (i_rst) fv100_due <= 0;
+    else begin
+      if (i_ma_line_resp_valid) begin
+        assume (fv100_due[i_ma_line_resp_id]);
+        fv100_due[i_ma_line_resp_id] <= 0;
+      end
+      if (o_ma_line_req_valid && i_ma_line_req_ready) begin
+        assert (!fv100_due[o_ma_line_req_id]);
+        fv100_due[o_ma_line_req_id] <= 1;
+      end
+    end
+  end
+`endif
 
   // Active-low reset for Tomasulo modules
   logic rst_n;
@@ -1124,8 +1158,8 @@ module cpu_ooo #(
       .o_from_pd_to_id(from_pd_to_id),
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
-      // A build that disables branch prediction, such as TestRIG's, gets no
-      // backing BTB redirects.
+      // The external disable masks backing BTB and ITTAGE hits in PD. PD
+      // can still redirect on bimodal or tagged direction predictions.
       .i_backing_hit(if_backing_hit & {2{!i_disable_branch_prediction}}),
       .i_backing_compressed(if_backing_compressed),
       .i_backing_return(if_backing_return),
@@ -2300,10 +2334,8 @@ module cpu_ooo #(
     assign rat_fp_src2_addr_2 = fp_src2_addr_2;
     assign rat_fp_src3_addr_2 = fp_src3_addr_2;
   end
-  /* verilator lint_off UNUSEDSIGNAL */
   riscv_pkg::rat_lookup_t int_src1_lookup_2, int_src2_lookup_2;
   riscv_pkg::rat_lookup_t fp_src1_lookup_2, fp_src2_lookup_2, fp_src3_lookup_2;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   // RAT rename - slot 2 (2-wide dispatch).  Dispatch drives these when slot-2
   // fires with a register destination.
@@ -3820,18 +3852,18 @@ module cpu_ooo #(
 
   // While the device shield defers interrupts, trap_drain_wait must not block
   // commit. The access must commit and release the shield; detect a stuck
-  // shield. Each shielded cycle counts toward one of two bounds. A take waits
-  // for committed stores and retired vector memory operations to drain
+  // shield. Each qualifying sample counts toward one of two budgets. A take
+  // waits for committed stores and retired vector memory operations to drain
   // (sq_committed_empty_for_trap) with or without the shield, and both
   // shielded accesses wait for older committed stores before they launch: the
   // router accepts a parked Device read only with sq_committed_empty, and the
   // SQ launches a precise uncached store only with no write in flight and the
   // L1D store buffer empty. That drain can include cache initialization, such
   // as the L2's reset sweep, and external memory, so its cycles count toward
-  // the longer drain bound. The service bound counts the cycles in which the
-  // shield alone defers interrupts. Both count per access: a commit while the
-  // shield is up is the shielded access's own, and a device access right
-  // behind it may keep the shield up for itself.
+  // the longer drain budget. The service budget counts samples when the trap
+  // drain is empty. Each counter holds while the other class counts, so its
+  // samples can span separate intervals. A commit clears both counters even
+  // if the next device access keeps the shield up.
   localparam int unsigned DeviceShieldWatchdogCycles = 4096;
   localparam int unsigned DeviceShieldDrainWatchdogCycles = 65536;
   int unsigned device_shield_stuck_cnt;
@@ -3846,11 +3878,11 @@ module cpu_ooo #(
         assert (1'b0)
         else
           $error(
-              "cpu_ooo: device-read interrupt shield held for %0d cycles (forward progress lost)",
+              "cpu_ooo: device interrupt shield exceeded service budget of %0d qualifying samples",
               DeviceShieldWatchdogCycles
           );
 `else
-        $error("cpu_ooo: device-read interrupt shield held for %0d cycles (forward progress lost)",
+        $error("cpu_ooo: device interrupt shield exceeded service budget of %0d qualifying samples",
                DeviceShieldWatchdogCycles);
 `endif
     end
@@ -3865,12 +3897,12 @@ module cpu_ooo #(
         assert (1'b0)
         else
           $error(
-              "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
+              "cpu_ooo: device interrupt shield exceeded drain budget of %0d qualifying samples",
               DeviceShieldDrainWatchdogCycles
           );
 `else
         $error(
-            "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
+            "cpu_ooo: device interrupt shield exceeded drain budget of %0d qualifying samples",
             DeviceShieldDrainWatchdogCycles);
 `endif
     end
@@ -4318,8 +4350,8 @@ module cpu_ooo #(
   assign tage_alloc_jal[0] = rob_alloc_req.is_branch && rob_alloc_req.is_jal;
   assign tage_alloc_jal[1] = rob_alloc_req_2.is_branch && rob_alloc_req_2.is_jal;
 
-  // The registered commit bus: retired conditional branches train, and every
-  // retired taken control-flow instruction extends the retirement history.
+  // The registered commit bus supplies outcomes for predictor training.
+  // Every retired taken control-flow instruction extends the retirement history.
   logic [1:0] tage_commit_valid;
   logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] tage_commit_tag;
   logic [1:0] tage_commit_cond_branch;
@@ -5078,6 +5110,30 @@ module cpu_ooo #(
         .i_aplic_eip(level == 0 ? i_interrupts.meip : i_seip_line),
         .o_eip(imsic_eip[level])
     );
+
+    // Check both actual file inputs against the external MSI history.
+`ifdef FV082
+    wire fv82_here = i_msi_valid && i_msi_level == 1'(level);
+    wire [63:0] fv82_mask = (!i_rst && fv82_here && i_msi_id != 0 &&
+                             i_msi_id < 64) ? (64'd1 << i_msi_id) : 64'd0;
+    wire [7:0] fv82_s = interrupt_file.i_iselect;
+    always @(posedge i_clk) if (fv_started) begin
+      assert (interrupt_file.i_msi_valid == $past(!i_rst && fv82_here));
+      if (interrupt_file.i_msi_valid)
+        assert (interrupt_file.i_msi_id == $past(i_msi_id));
+      assert (interrupt_file.i_msi_onehot == $past(fv82_mask));
+      assert (interrupt_file.i_select_onehot ==
+              {fv82_s == 8'hc0, fv82_s == 8'h80, fv82_s == 8'h72, fv82_s == 8'h70});
+      cover (!i_rst && $past(!i_rst && fv82_here && i_msi_id == 63) &&
+             i_msi_valid && !fv82_here && i_msi_id == 1);
+      cover (!i_rst && $past(!i_rst && fv82_here && i_msi_id == 1) &&
+             fv82_here && i_msi_id == 63);
+      cover (!i_rst && interrupt_file.i_topei_claim &&
+             interrupt_file.i_msi_valid && interrupt_file.top_q != 0 &&
+             interrupt_file.i_msi_id != 0 && interrupt_file.i_msi_id < 64 &&
+             interrupt_file.i_msi_id != 11'(interrupt_file.top_q));
+    end
+`endif
   end
   assign file_interrupts = {imsic_eip[0], i_interrupts.mtip, i_interrupts.msip};
   assign file_seip = imsic_eip[1];
@@ -7258,6 +7314,108 @@ module cpu_ooo #(
       end
     end
 `endif
+
+    // Compare the pre-redirect owner and the state written by its allocation.
+`ifdef FV080
+    localparam int FV80N = riscv_pkg::NumCheckpoints;
+    logic [11:0] fv80_saved [FV80N];
+    logic [11:0] fv80_expected;
+    logic fv80_check, fv80_released, fv80_reg, fv80_reused, fv80_redirect;
+    logic [8:0] fv80_old;
+    wire [2:0] fv80_cls = riscv_pkg::vector_exception_checks(from_id_to_ex, 1'b1);
+    wire [31:0] fv80_insn = 32'(from_id_to_ex.instruction);
+    wire fv80_widen = vec_alloc_is_varith && !vec_vtype_spec[8] &&
+        vec_vtype_spec[5:0] == 6'h17 && !vec_vstart_nonzero &&
+        fv80_insn[31:25] == 7'b1100001 && fv80_insn[19:0] ==
+        {5'd12,3'b010,5'd8,7'h57};
+    wire fv80_arith = riscv_pkg::vector_arith_illegal(
+        vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,0);
+    wire fv80_bad = (fv80_cls[0] && vec_vtype_spec[8]) ||
+        (fv80_cls[1] && fv80_arith) || (fv80_cls[2] && vec_vstart_nonzero);
+    wire fv80_head = decoded_queue_valid && (vec_alloc_is_varith || vec_alloc_is_vtox);
+    wire fv80_take = vec_alloc && (vec_alloc_is_varith || vec_alloc_is_vtox);
+    always @(posedge i_clk) begin
+      if (i_rst) begin
+        fv80_check <= 0;
+        fv80_released <= 0;
+        fv80_reg <= 0;
+        fv80_reused <= 0;
+        fv80_redirect <= 0;
+      end else begin
+        if (fv_started && $past(!i_rst && !rob_alloc_req.alloc_valid && !flush_pipeline)) begin
+          if ($past(decoded_queue_valid))
+            assert (decoded_queue_valid && fv80_insn == $past(fv80_insn));
+          if (vec_tracker_valid && $past(vec_tracker_valid))
+            assert (vec_vtype_spec == $past(vec_vtype_spec));
+        end
+        if (fv80_check) begin
+          assert (!vec_arith_ready);
+          assert ({u_vtype_tracker.start_predicted_q,vec_vstart_nonzero,
+                   vec_tracker_valid,vec_vtype_spec} == fv80_expected);
+        end
+        fv80_check <= checkpoint_restore;
+        assert (checkpoint_save == rob_checkpoint_valid);
+        if (csr_commit_fire || flush_all || checkpoint_restore) assert (!vec_alloc);
+        if (checkpoint_save) begin
+          assert (vec_alloc && checkpoint_id < FV80N && checkpoint_id == rob_checkpoint_id);
+          assert (!checkpoint_in_use[checkpoint_id]);
+          if (checkpoint_save_for_slot2)
+            assert (rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready &&
+                    checkpoint_branch_tag == rob_alloc_resp_2.alloc_tag);
+          if (!checkpoint_save_for_slot2)
+            assert (checkpoint_branch_tag == rob_alloc_resp.alloc_tag);
+          fv80_saved[checkpoint_id] <= u_vtype_tracker.next_alloc;
+        end
+        if (checkpoint_restore) begin
+          assert (flush_pipeline && !flush_all && !csr_commit_fire && !checkpoint_save);
+          assert (checkpoint_restore_id < FV80N && checkpoint_in_use[checkpoint_restore_id]);
+          assert (checkpoint_owner_tag[checkpoint_restore_id] ==
+                  (mispredict_recovery_pending ? mispredict_commit_q.tag : early_mispredict_tag));
+          fv80_expected <= fv80_saved[checkpoint_restore_id];
+          cover (checkpoint_restore_id == 0 && fv80_reused && vec_tracker_valid &&
+                 fv80_saved[0][9] && vec_vtype_spec != fv80_saved[0][8:0]);
+        end
+        if (fv80_take) begin
+          assert (decoded_queue_valid && vec_tracker_valid && vec_arith_ready);
+          assert (dispatch_vec_restart_forbidden == fv80_cls[2]);
+          assert (rob_alloc_req.vec_illegal == fv80_bad);
+          cover (vec_alloc_is_varith && vec_vtype_spec[5:0] == 6'h05 && !fv80_bad);
+          cover (fv80_widen && fv80_insn[24:20] == 10 && !fv80_bad);
+          cover (fv80_widen && fv80_insn[24:20] == 8 && fv80_arith && fv80_bad);
+          cover (vec_vstart_nonzero && fv80_cls[2] && !vec_vtype_spec[8] &&
+                 (!fv80_cls[1] || !fv80_arith));
+          cover (vec_vstart_nonzero && !fv80_cls[2] && !fv80_bad);
+          cover (fv80_redirect);
+          fv80_redirect <= 0;
+        end
+        if (checkpoint_restore)
+          fv80_redirect <= fv_started && $past(!i_rst && fv80_head && !vec_alloc &&
+                                               !flush_pipeline) && fv80_head && !vec_alloc &&
+                           32'(from_id_to_ex.instruction) == $past(32'(from_id_to_ex.instruction));
+        if (checkpoint_in_use[0] && !checkpoint_in_use_next[0]) begin
+          fv80_released <= fv80_saved[0][9];
+          fv80_reg <= 0;
+          fv80_reused <= 0;
+          fv80_old <= fv80_saved[0][8:0];
+        end
+        if (fv80_released && vec_alloc && vec_alloc_is_vcfg)
+          fv80_reg <= from_id_to_ex.instruction_operation == riscv_pkg::VSETVL;
+        if (checkpoint_restore || csr_commit_fire) fv80_reg <= 0;
+        if (checkpoint_save && checkpoint_id == 0) begin
+          fv80_reused <= fv80_released && fv80_reg && vec_tracker_valid &&
+                         vec_vtype_spec != fv80_old && !vec_alloc_is_vcfg;
+          fv80_released <= 0;
+          fv80_reg <= 0;
+        end
+        if (flush_all) begin
+          fv80_released <= 0;
+          fv80_reg <= 0;
+          fv80_reused <= 0;
+          fv80_redirect <= 0;
+        end
+      end
+    end
+`endif
   end else begin : gen_no_vector_unit
     assign vec_vmt_view = '0;
     assign vec_vmem_quiet = 1'b1;
@@ -7503,6 +7661,23 @@ module cpu_ooo #(
       end
     end
   end
+`endif
+
+
+`ifdef FVTRI_035
+  logic core_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (!core_past_valid) assume (i_rst);
+    core_past_valid <= 1'b1;
+  end
+`endif
+
+
+`ifdef CONNECTED_HISTORY
+  `include "connected_inputs.svh"
+`ifdef FP_RESTORE
+  `include "fp_restore.svh"
+`endif
 `endif
 
 endmodule : cpu_ooo

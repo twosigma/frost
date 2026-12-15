@@ -21,6 +21,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import Timer
 
+from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 
@@ -58,6 +59,7 @@ class ClusterMemoryBench:
         self.memory: dict[int, int] = {}
         self.axi_reads: list[tuple[int, int]] = []
         self.axi_writes: list[tuple[int, int]] = []
+        self.write_trace: list[WriteEdge] = []
         self._r_queue: list[tuple[int, int, int]] = []
         self._b_queue: list[tuple[int, int]] = []
         self._aw_pending: deque[tuple[int, int]] = deque()
@@ -222,6 +224,10 @@ class ClusterMemoryBench:
             # Sample handshakes before rising edge.
             if self.before_edge is not None:
                 self.before_edge()
+            if not self.get("i_axi_rst"):
+                edge = WriteEdge.sample(self.dut, "o_axi_", "i_axi_")
+                if edge.active:
+                    self.write_trace.append(edge)
             if r_item is not None and self.get("o_axi_rready"):
                 self._r_queue.remove(r_item)
             if b_item is not None and self.get("o_axi_bready"):
@@ -732,6 +738,49 @@ async def alias_drain_holds_both_cached_hart_sources(dut: Any) -> None:
     assert b.hart_grants[0][4] == b.expected_sector(hart_addr)
     assert b.line_grants[0][4] == b.expected_sector(line_addr)
     assert len(b.hart_releases) == len(b.line_releases) == 1
+
+
+@cocotb.test()
+@cocotb.parametrize(lead=("aw", "wlast"))
+async def test_write_response_ownership(dut: Any, lead: str) -> None:
+    """Keep a Device write live across split transfers and delayed B."""
+    b = ClusterMemoryBench(dut)
+    await b.reset()
+    addr = 0x40000000
+    data = 0x8877665544332211
+    b.axi_write_delay = 7
+    await b.set(
+        i_data_req_valid=1,
+        i_data_req_write=1,
+        i_data_req_addr=addr,
+        i_data_req_size=3,
+        i_data_req_wdata=data,
+        i_data_req_wstrb=0xFF,
+        i_axi_awready=int(lead == "aw"),
+        i_axi_wready=int(lead == "wlast"),
+    )
+    assert b.get("o_data_req_ready")
+    await b.tick()
+    await b.set(i_data_req_valid=0)
+    for cycle in range(40):
+        if cycle == 8:
+            assert len(b.write_trace) == 1
+            assert b.write_trace[0].aw == (32 if lead == "aw" else None)
+            assert b.write_trace[0].wlast == (True if lead == "wlast" else None)
+            await b.set(i_axi_awready=1, i_axi_wready=1)
+        if b.get("o_data_resp_valid"):
+            assert b.get("o_data_resp_ok") and b.get("o_data_resp_status") == 0
+            break
+        assert not b.get("o_axi_idle")
+        await b.tick()
+    else:
+        raise AssertionError("no Device write response")
+    check_single_write(b.write_trace)
+    assert b.write_trace[-1].bid == 32
+    assert len(b.axi_writes) == 1 and b.axi_writes[0][1] == addr
+    assert b.memory[addr] & ((1 << 64) - 1) == data
+    await b.tick()
+    assert b.get("o_axi_idle") and not b.get("o_data_resp_valid")
 
 
 @cocotb.test()

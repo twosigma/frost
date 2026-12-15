@@ -493,6 +493,13 @@ module ma_engine #(
     end
   end
 
+  always_ff @(posedge i_clk)
+    if (f_past_valid && !i_rst && !$past(i_rst))
+      c_f129_hold :
+      cover ($past(
+          o_lc_req_valid && !i_lc_req_ready && lc_hi_q
+      ) && o_lc_req_valid && i_lc_req_ready && lc_hi_q);
+
 `ifndef MA_ENGINE_REQUEST_PROOF
   // Environment: starts only while idle, one response per issued identity.
   logic [1:0] issued_q;
@@ -623,6 +630,46 @@ module ma_engine #(
                                  (lower_q == ma_pkg::MaPartOk) && (upper_q != ma_pkg::MaPartOk));
       cover_store_error_before_upper : cover (store_write_failed && state_q == S_ISSUE_HI);
       cover_walked_upper : cover (state_q == S_WALK_RESP && part_q);
+    end
+  end
+
+  // Record distinct replies even after the store has stopped in S_FATAL.
+  logic [1:0] f129_seen, f129_bad;
+  logic f129_fatal;
+  wire [XLEN-1:0] f129_upper = {va_q[XLEN-1:5], 5'b0} + XLEN'(32);
+  wire [1:0] f129_id = 2'b01 << i_lc_resp_id[0];
+  wire [1:0] f129_errors = f129_bad | (i_lc_resp_error ? f129_id : 2'b00);
+  wire f129_last = in_memory_phase && !store_q && split && (&issued_q) &&
+                   i_lc_resp_valid && !(|(f129_seen & f129_id)) &&
+                   (&(f129_seen | f129_id)) && (|f129_errors);
+  wire [XLEN-1:0] f129_tval = f129_errors[0] ? va_q : f129_upper;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || (state_q == S_IDLE && i_start)) begin
+      f129_seen  <= '0;
+      f129_bad   <= '0;
+      f129_fatal <= 1'b0;
+    end else if (i_lc_resp_valid) begin
+      f129_seen <= f129_seen | f129_id;
+      f129_bad  <= f129_errors;
+      if (in_memory_phase && store_q && i_lc_resp_error && !i_fatal_stop) f129_fatal <= 1'b1;
+    end
+    if (f_past_valid && !i_rst && !$past(i_rst)) begin
+      if (f129_fatal) p_f129_report : assert (o_fatal_error && o_busy);
+      if (!i_fatal_stop && $past(f129_last && !i_fatal_stop))
+        p_f129_fault :
+        assert (o_fault && !o_done && !o_wb_valid && o_fault_cause == 5'd5 && o_fault_tval == $past(
+            f129_tval
+        ));
+      c_f129_load :
+      cover (f129_last && f129_bad[1] && !i_lc_resp_id[0] && !i_lc_resp_error && !i_fatal_stop);
+      c_f129_drain :
+      cover (f129_fatal && state_q == S_FATAL && o_fatal_error &&
+                           (&issued_q) && i_lc_resp_valid &&
+                           !(|(f129_seen & f129_id)) && (|f129_seen));
+      c_f129_restart :
+      cover (i_start && state_q == S_IDLE && !i_fatal_stop && $past(
+          state_q == S_FINISH && split && o_fault
+      ));
     end
   end
 `endif

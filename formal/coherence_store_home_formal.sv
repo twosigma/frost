@@ -350,6 +350,29 @@ module coherence_store_home_formal #(
     end
   end
 
+`ifdef STORE_LINK_HISTORY
+  logic store_d, store_u, stalled;
+  logic [1:0] nd, nu;
+  always_ff @(posedge i_clk) begin
+    if (rst) begin
+      nd <= 0;
+      nu <= 0;
+    end else begin
+      if (store_d) nd <= nd + 1;
+      if (store_u) nu <= nu + 1;
+      if (PRESSURE) begin
+        c_link_put :
+        cover (stalled && pressure_seen_q && overlap_q && load_grant_q &&
+            read_done_q && finished_q && first_byte != second_byte);
+      end else begin
+        if (store_d && nd == 1) assert (nu == 1 || store_u);
+        c_link_conflict :
+        cover (finished_q && primed_q && nd == 2 && nu == 2 &&
+            !overlap_q && first_byte != second_byte);
+      end
+    end
+  end
+`endif
   logic line_ready;
   localparam bit CoverLineStop = COVER_LINE_STOP;
   wire start_line_stop = finished_q && (!PRESSURE || read_done_q);
@@ -367,6 +390,12 @@ coherence_cluster_test_harness #(
       .HOME_PREFETCH_SLOTS(0),
       .LINK_STAGES(LINK_STAGES)
   ) cluster (
+`ifdef STORE_LINK_HISTORY
+      .o_store_d(store_d),
+      .o_store_u(store_u),
+      .o_wa_stalled(stalled),
+`endif
+
       .i_clk(i_clk),
       .i_rst(rst),
       .i_cmo_valid(1'b0),

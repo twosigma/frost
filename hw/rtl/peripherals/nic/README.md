@@ -157,6 +157,23 @@ PHY registers on the X3:
 | PHY_STATUS.CDR_LOCK | The transceiver's RX reset done (its own CDR lock output is reserved) |
 | PHY_STATUS.MODULE_PRESENT, LOS | 1 and 0, because no module status reaches the FPGA |
 
+### PHY registers on the VCU118
+
+The VCU118 10G port uses QSFP1 with `RAW_LOOPBACK=0`. Bits above the listed
+fields read zero.
+
+| Bit | Behavior |
+| --- | --- |
+| PHY_CTRL.MAC_LOOPBACK | Stored only |
+| PHY_CTRL.PHY_RESET | Requests a full GTY reset, with both MAC clock-OK signals and RX_SIGNAL_OK held low. Clearing the bit lets the reset sequence finish |
+| PHY_CTRL.PMA_LOOPBACK | Selects near-end PMA loopback. A change resets the RX datapath and line TX continues |
+| PHY_CTRL.TX_DISABLE | Stored only |
+| PHY_STATUS.CLK_SHARED | 0 (separate TX and RX MAC clocks) |
+| PHY_STATUS.GT_RESET_DONE | Both GTY TX and RX reset done signals are high |
+| PHY_STATUS.CDR_LOCK | The GTY RX reset done signal (the GTY's CDR-stable output is unused) |
+| PHY_STATUS.MODULE_PRESENT | 1 regardless of whether a module is present. The QSFP1 MODPRSL input is unused |
+| PHY_STATUS.LOS | 0 regardless of the QSFP1 receive signal |
+
 ## Reset and clock domains
 
 The NIC has three clock domains: the core clock and the MAC's TX and RX
@@ -505,7 +522,7 @@ bits:
 | `0x004` | CTRL | 0 RX_EN, 1 TX_EN, 2 PROMISC, 8 RESET (reads back as RESET_BUSY) |
 | `0x008` | STATUS | 0 RX_IDLE, 1 TX_IDLE, 2 RESET_BUSY, 3 RX_FIFO_EMPTY, 4 RX_READY, 5 TX_READY, 6 RX_CONFIG_ERR, 7 TX_CONFIG_ERR |
 | `0x00C`, `0x010` | MAC_LO, MAC_HI | Station address: bytes 0 to 3 in MAC_LO (byte 0 in `[7:0]`), bytes 4 and 5 in MAC_HI `[15:0]` |
-| `0x014` | RX_FIFO_LIMIT | Occupancy, in 8-byte FIFO words, at which the RX ingress FIFO reports full to the MAC. Resets to 512 (or the built depth, if smaller); a write is clamped to 8 through the built depth and the register reads back the value in effect. Writable only while RX is disabled and idle, like RX_SIZE; a write while the previous one is still crossing to the MAC clock is sent once that has landed, and an RX enable is refused until the crossings complete |
+| `0x014` | RX_FIFO_LIMIT | RX ingress FIFO cap in 8-byte words. The writer stops two words below the cap. Resets to 512 (or the built depth, if smaller). A write is clamped to 8 through the built depth and a CSR read confirms the clamped programmed value immediately. The FIFO applies the cap one RX clock edge after mailbox delivery. Writable only while RX is disabled and idle, like RX_SIZE. A busy mailbox defers delivery of the latest configuration to the MAC, and an RX enable is refused until the crossings complete |
 | `0x018` | RX_FIFO_DEPTH | Read-only: the built depth of the RX ingress FIFO in words (8192 in the SoC) |
 | `0x01C` | PAUSE_CTRL | 0 honour received PAUSE frames (the transmitter stops for the pause time), 1 send pause and release frames from the RX FIFO occupancy. Writable only while RX is disabled and idle, like RX_FIFO_LIMIT (the same mailbox carries them); reset 0. ABI_CTRL bit 5 reads one when the register exists |
 | `0x020`–`0x02C` | RX_BASE, RX_SIZE, RX_TAIL, RX_HEAD | RX ring: base address, log2 of the entry count, producer index, consumer index (read-only) |
@@ -517,7 +534,7 @@ bits:
 | `0x06C` | ABI_CTRL | R: bit 0 extended mode, bit 1 extended mode supported, bit 2 RX checksum enabled, bit 3 checksum offload supported, bit 4 packet segmentation supported, bit 5 pause supported, bit 6 long TX segments with descriptor chaining and frame abort supported; W: bits 0 and 2 change only while both directions are disabled and idle (bit 0 also clears the rings) |
 | `0x070`, `0x078` | RX_BASE64, TX_BASE64 | Aligned 64-bit ring bases; accept only one complete eight-byte store in extended mode while disabled and idle. Partial writes, unaligned values (nonzero bits `[4:0]`), and values with any bit set at or above `ADDR_WIDTH` are ignored as a whole |
 | `0x130`, `0x134`, `0x138` | PAUSE_HIGH_WATER, PAUSE_LOW_WATER, PAUSE_INTERVAL | Flow control high and low water thresholds in RX FIFO words (0 selects default relative to RX_FIFO_LIMIT) and pause duration. Same write rule as PAUSE_CTRL |
-| `0x080`–`0x127` | Counters | 64-bit counters in `nic_pkg` order: RX frames, bytes, filtered, truncated, descriptor errors, and aborts; TX descriptor completions (`tx_frames`), bytes, descriptor errors, and aborts; the MAC's RX overflow, bad frame, bad FCS, and PCS bad block, and TX drop and PCS bad block; GMII preamble discards and `rx_er` bursts (zero on 10GBASE-R); then PAUSE frames received, PAUSE frames sent (requests, refreshes and releases), and TX MAC clock cycles spent paused |
+| `0x080`–`0x127` | Counters | 64-bit counters in `nic_pkg` order: RX frames, bytes, filtered, truncated, descriptor errors, and aborts; TX descriptor completions (`tx_frames`), bytes, descriptor errors, and aborts; the MAC's RX overflow, bad frame, bad FCS, and PCS bad block, and TX drop and PCS bad block; GMII preamble discards and `rx_er` bursts (zero on 10GBASE-R); then PAUSE frames received, PAUSE frames counted at the stage before the transmit MAC, and TX MAC clock cycles spent paused |
 | `0x140`–`0x1B7` | Receive diagnostics | Counters 21 through 35, in the order below |
 
 | Index | Offset | `ethtool -S` name | Meaning |
@@ -525,7 +542,7 @@ bits:
 | 16 | `0x100` | `rx_gmii_preamble_drop` | Frames rejected while seeking the SFD, counted once on entering WAIT_END |
 | 17 | `0x108` | `rx_gmii_rx_er` | RX_ER bursts with RX_DV high while in DATA, after accepting the SFD |
 | 18 | `0x110` | `rx_pause_frames` | Received PAUSE frames |
-| 19 | `0x118` | `tx_pause_frames` | Transmitted PAUSE requests, refreshes and releases |
+| 19 | `0x118` | `tx_pause_frames` | PAUSE requests, refreshes and releases, counted when the last beat enters the stage in front of the transmit MAC. A TX reset can discard a counted frame before the MAC accepts it |
 | 20 | `0x120` | `tx_paused_cycles` | TX MAC clock cycles spent paused |
 | 21 | `0x140` | `rx_gmii_er_preamble` | RX_ER bursts with RX_DV high while seeking the SFD in IDLE or PREAMBLE |
 | 22 | `0x148` | `rx_gmii_er_carrier_ext` | RX_ER bursts with RX_DV low, including carrier extension and false carrier |
@@ -669,6 +686,12 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   The DA is 01-80-C2-00-00-01 and the SA is that entire station address, even
   across a live update. At or below PAUSE_LOW_WATER, or on disable after a
   request, one release follows with its own station snapshot and pause_time 0.
+- *Thresholds.* A register value of zero selects RX_FIFO_LIMIT minus its
+  quarter rounded down for high-water and that quarter for low-water.
+  High-water is capped at RX_FIFO_LIMIT minus four words. A low-water
+  threshold at or above the effective high-water threshold becomes half
+  of that high-water threshold, rounded down. With a limit of 8 and both
+  registers at zero, the effective thresholds are 4 and 2.
 - *Refresh timing.* While demand remains high, staging the last beat of a
   request or refresh starts a timer for half its advertised interval. For
   N quanta the next request becomes due after 32N MAC byte times. It still
@@ -689,9 +712,9 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   the remaining 32N byte times. Smaller intervals still go out as programmed
   but may expire under load. An unbounded wait for a data frame's tail can
   exhaust any interval.
-- *Headroom.* The occupancy that counts is the FIFO's, measured against the runtime limit
-  (RX_FIFO_LIMIT), but the receive MAC's 4096-word store-and-forward buffer sits behind a full
-  FIFO and absorbs frames before any is lost. At a 1500-byte MTU, allow two
+- *Headroom.* The FIFO occupancy counts RAM words, and the writer stops two words below
+  RX_FIFO_LIMIT. The receive MAC's 4096-word store-and-forward buffer absorbs frames while the
+  FIFO is full. At a 1500-byte MTU, allow two
   data frames in the MAC (2 × 1538 bytes with preamble and gap) and a third
   already staged. Budget the slower of filling and transmitting the third
   frame (1538 byte times on GMII or up to 2304 at 10G), plus 512 byte times
@@ -700,9 +723,10 @@ stream before the ingress FIFO, and `nic_pause_tx` sits between the TX FIFO and 
   FIFO service once a packet starts. Add a 2 µs PHY and cable round trip
   (2500 bytes at 10G or 250 at 1G), one 1538-byte peer frame and an assumed
   peer response of 3840 byte times. Rounding up gives about 14 KB (1750
-  words) at 10G and 11 KB (1375 words) at 1G. The FIFO above high-water
-  (128 words at the default limit of 512, 2048 words at 8192) plus the 4096-word MAC buffer is at
-  least 4224 words, over twice the 10G estimate. Raise PAUSE_HIGH_WATER toward the limit
+  words) at 10G and 11 KB (1375 words) at 1G. Above the default high-water
+  threshold, the FIFO takes 126 more words at a limit of 512 or 2046 at 8192.
+  With the MAC buffer, headroom at the default limit is 4222 words, over
+  twice the 10G estimate. Raise PAUSE_HIGH_WATER toward the limit
   for more buffering; do not set it so low that
   the link pauses at idle.
 
