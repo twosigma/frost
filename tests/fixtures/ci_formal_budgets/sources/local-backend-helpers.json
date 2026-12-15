@@ -1,0 +1,36 @@
+{
+  "local-backend-helpers": {
+    "description": "SBY elapsed clock seconds from two successful runs in the pinned image with the same engines and depths. Each task uses its larger reading. Zero denotes a subsecond run. Target wall times include both tasks and container startup.",
+    "sby_elapsed_seconds": {
+      "issue_lane_tag_bit_prove": [
+        1,
+        1
+      ],
+      "issue_lane_tag_bit_cover": [
+        2,
+        4
+      ],
+      "cdb_live_value_restore_prove": [
+        1,
+        1
+      ],
+      "cdb_live_value_restore_cover": [
+        4,
+        3
+      ],
+      "rob_serializer_prove": [
+        1,
+        0
+      ],
+      "rob_serializer_cover": [
+        4,
+        5
+      ]
+    },
+    "target_wall_seconds": {
+      "issue_lane_tag_bit": 8.6,
+      "cdb_live_value_restore": 7.28,
+      "rob_serializer": 7.93
+    }
+  }
+}

@@ -15,7 +15,8 @@
  */
 
 
-/* A completed vector memory instruction clears vstart for following arithmetic. */
+/* A completed vector memory instruction clears vstart for following arithmetic.
+ * A wrong-path load cannot clear it across a branch misprediction. */
 #include "../vec_common/vec_test.h"
 #ifndef VEC_VLEN
 #define VEC_VLEN 256
@@ -60,6 +61,70 @@ static unsigned long result_element(void)
         VT_EQ(VT_CSR_READ(vl), 16, label " vl preserved");                                         \
     } while (0)
 
+/* A taken branch is preceded by eight fall-through trials at the same PC.
+ * The pointer chain delays resolution while the fall-through path can
+ * allocate its vector state changes. */
+#define RUN_BRANCH(label, cfg, before, wrong_path, traps)                                          \
+    do {                                                                                           \
+        _Pragma("GCC unroll 1") for (unsigned trial = 0; trial < 9; trial++)                       \
+        {                                                                                          \
+            unsigned long pc;                                                                      \
+            vt_trap_clear();                                                                       \
+            register unsigned long avl __asm__("a2") = 4;                                          \
+            register unsigned long start __asm__("a4") = 1;                                        \
+            register unsigned long address __asm__("a1") = BUFFER;                                 \
+            const unsigned long *chain = trial == 8 ? taken : fallthrough;                         \
+            __asm__ volatile(                                                                      \
+                cfg ".word 0x5e06b157\n" /* vmv.v.i v2,13 */                                       \
+                START before "lla %[pc], 2f\n"                                                     \
+                    "ld t0, 0(%[branch_data])\nld t0, 0(t0)\nld t0, 0(t0)\nld t0, 0(t0)\n"         \
+                    "bnez t0, 2f\n" wrong_path                                                     \
+                    "li t1, -1\n.insn r 0x57, 7, 0x40, zero, a2, t1\nj 3f\n"                       \
+                    "2: " ADD "3:"                                                                 \
+                : [pc] "=&r"(pc)                                                                   \
+                : [branch_data] "r"(chain),                                                        \
+                  [vtype_data] "r"(&saved_type),                                                   \
+                  "r"(avl),                                                                        \
+                  "r"(start),                                                                      \
+                  "r"(address)                                                                     \
+                : "a3", "t0", "t1", "memory");                                                     \
+            if (trial < 8) {                                                                       \
+                VT_EQ(vt_trap_count, 0, label " training trap count");                             \
+                VT_EQ(VT_CSR_READ(vtype), 1ul << 63, label " fall-through sets vill");             \
+            } else {                                                                               \
+                VT_EQ(vt_trap_count, traps, label " target trap count");                           \
+                if (traps) {                                                                       \
+                    VT_EQ(vt_trap_cause, 2, label " target cause");                                \
+                    VT_EQ(vt_trap_epc, pc, label " target epc");                                   \
+                    VT_EQ(vt_trap_tval, 0x02320157, label " target instruction");                  \
+                    VT_EQ(vt_trap_vstart, 1, label " vstart read by the trap handler");            \
+                } else {                                                                           \
+                    VT_EQ(VT_CSR_READ(vstart), 0, label " vstart after arithmetic");               \
+                }                                                                                  \
+                VT_EQ(VT_CSR_READ(vl), 4, label " recovered vl");                                  \
+                VT_EQ(VT_CSR_READ(vtype), 0xc0, label " recovered vtype");                         \
+                VT_EQ(result_element(), traps ? 13 : 3, label " arithmetic destination");          \
+            }                                                                                      \
+        }                                                                                          \
+    } while (0)
+
+static void squashed_vstart_clear(void)
+{
+    unsigned long fallthrough[4], taken[4];
+    unsigned long saved_type = 0xc0;
+    for (unsigned i = 0; i < 3; i++) {
+        fallthrough[i] = (unsigned long) &fallthrough[i + 1];
+        taken[i] = (unsigned long) &taken[i + 1];
+    }
+    fallthrough[3] = 0;
+    taken[3] = 1;
+
+    RUN_BRANCH("immediate, surviving load", CONFIG_IMM, LOAD, "", 0);
+    RUN_BRANCH("immediate, discarded load", CONFIG_IMM, "", LOAD, 1);
+    RUN_BRANCH("register, surviving load", "ld a3, 0(%[vtype_data])\n" CONFIG_REG, LOAD, "", 0);
+    RUN_BRANCH("register, discarded load", "ld a3, 0(%[vtype_data])\n" CONFIG_REG, "", LOAD, 1);
+}
+
 int main(void)
 {
     vt_enable_vector();
@@ -91,5 +156,6 @@ int main(void)
     RUN("without configuration", START LOAD ADD, 1);
     RUN("delay before CSR", CONFIG_IMM NOP START LOAD ADD, 1);
     RUN("delay after CSR", CONFIG_IMM START NOP LOAD ADD, 1);
+    squashed_vstart_clear();
     return vt_finish("vec_vstart_reload_test");
 }

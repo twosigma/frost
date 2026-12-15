@@ -1564,30 +1564,31 @@ def copy_results_to_main_work(
 ) -> bool:
     """Promote a step's checkpoint and reports into the main work directory.
 
-    Replacing a checkpoint invalidates every later checkpoint, including
-    final.dcp, before publishing any new settings. Synthesis and optimization
-    also clear ad hoc optimization audits. A new post-synth checkpoint
-    records the synthesis-time netlist options (``netlist_config.json``) that
-    nothing downstream can recover.
+    Clear the producing stage's old checkpoint and reports and those of
+    later stages before publishing, including when the new output is final.dcp.
+    Synthesis and optimization also clear ad hoc optimization audits. A new
+    post-synth checkpoint records the synthesis-time netlist options
+    (``netlist_config.json``) needed by downstream stages.
     """
     prefix = source_report_prefix or report_prefix
     if not stage_files_present(work_dir, prefix):
         return False
 
-    # Remove superseded generations, including descendants left by partial runs.
-    stages = list(STEP_REPORT_PREFIX.values())
-    producing_stage = STEP_REPORT_PREFIX[step] if step else report_prefix
+    # Start at the producing stage even when its output is promoted as final.
+    start = (
+        STEPS.index(step)
+        if step is not None
+        else [STEP_REPORT_PREFIX[stage] for stage in STEPS].index(report_prefix)
+    )
     (main_work / "completed_reports.json").unlink(missing_ok=True)
-    for stage in stages[stages.index(producing_stage) :]:
-        for suffix in (
-            ".stage.json",
-            ".lineage.json",
-            ".dcp",
-            *STAGE_REPORTS,
-            "_congestion.rpt",
-            "_vivado.log",
-        ):
-            (main_work / f"{stage}{suffix}").unlink(missing_ok=True)
+    for stage in STEPS[start:]:
+        checkpoint = main_work / STEP_PRODUCES_CHECKPOINT[stage]
+        checkpoint.with_suffix(".stage.json").unlink(missing_ok=True)
+        checkpoint.with_suffix(".lineage.json").unlink(missing_ok=True)
+        checkpoint.unlink(missing_ok=True)
+        stage_prefix = STEP_REPORT_PREFIX[stage]
+        for suffix in (*STAGE_REPORTS, "_congestion.rpt", "_vivado.log"):
+            (main_work / f"{stage_prefix}{suffix}").unlink(missing_ok=True)
     if report_prefix == "post_synth":
         for name in (X3_NETLIST_CONFIG_NAME, VCU118_NETLIST_CONFIG_NAME):
             (main_work / name).unlink(missing_ok=True)

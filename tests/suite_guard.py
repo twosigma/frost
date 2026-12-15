@@ -20,7 +20,7 @@ step skipped a suite must not pass by running zero tests.
 
 import argparse
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, replace
 from functools import cache
 import hashlib
@@ -46,6 +46,21 @@ def no_tests_ran(suite: str, passed: int, failed: int) -> str | None:
     if passed + failed:
         return None
     return f"Error: no {suite} test ran, so nothing was checked"
+
+
+def required_passes(
+    suite: str, expected: Sequence[str], passed: Sequence[str]
+) -> str | None:
+    """Require exactly one pass for each named test in a nonempty selection."""
+    if not expected or len(set(expected)) != len(expected):
+        return f"Error: empty or duplicate {suite} selection: {list(expected)}"
+    wanted, actual = Counter(expected), Counter(passed)
+    if wanted != actual:
+        return (
+            f"Error: incomplete {suite} results: missing {list((wanted - actual).elements())}, "
+            f"unexpected {list((actual - wanted).elements())}"
+        )
+    return None
 
 
 X3_VECTOR_ARGS = ("-GVECTOR=1", "-GVLEN=256", "-GVECTOR_ADVERTISE=1")

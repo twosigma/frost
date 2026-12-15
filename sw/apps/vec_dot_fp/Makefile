@@ -13,10 +13,9 @@
 #    limitations under the License.
 
 # Floating-point dot products at 16, 32 and 64 bits.
-# Scalar half models use Zfhmin conversions and FP32 arithmetic.
-# Vector-length agnostic: it reads vlenb at run time. VLEN selects the
-# -march vector length floor (128, 256 or 512); the program runs on any
-# hardware vector length at or above it.
+# Narrow half FMA uses exact integer products and one rounding step.
+# VLEN selects the -march floor. The fixed-width runner also defines VEC_VLEN.
+# Standalone builds read vlenb at run time (128, 256 or 512 bits).
 VLEN ?= 128
 SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c
 EXTRA_ASM_SRC := dot_fp_rvv.S

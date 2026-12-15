@@ -20,6 +20,10 @@
 #include "uart.h"
 #include <stdint.h>
 
+#ifdef FROST_PA_CHECK_BOUNDARY
+#include "trap.h"
+#endif
+
 #ifndef FROST_DDR_CAPACITY_LOG2_BYTES
 #error FROST_DDR_CAPACITY_LOG2_BYTES must match the RTL build
 #endif
@@ -30,6 +34,48 @@
 #define DDR_BASE ((uintptr_t) 0x80000000ul)
 #define DDR_BYTES ((uintptr_t) 1ul << FROST_DDR_CAPACITY_LOG2_BYTES)
 #define DDR_END (DDR_BASE + DDR_BYTES)
+
+#ifdef FROST_PA_CHECK_BOUNDARY
+static volatile unsigned long g_cause;
+static volatile unsigned long g_tval;
+
+__attribute__((naked, aligned(4))) static void boundary_trap_handler(void)
+{
+    __asm__ volatile("csrr t0, mcause\n"
+                     "la   t1, g_cause\n"
+                     "sd   t0, 0(t1)\n"
+                     "csrr t0, mtval\n"
+                     "la   t1, g_tval\n"
+                     "sd   t0, 0(t1)\n"
+                     "csrr t0, mepc\n"
+                     "addi t0, t0, 4\n"
+                     "csrw mepc, t0\n"
+                     "mret\n");
+}
+
+static int check_first_invalid_load(void)
+{
+    uintptr_t previous_mtvec = get_trap_handler();
+    g_cause = ~0ul;
+    g_tval = ~0ul;
+    set_trap_handler(&boundary_trap_handler);
+    /* The handler skips this four-byte load. A load into x0 still has to fault. */
+    __asm__ volatile(".option push\n.option norvc\nld zero, 0(%0)\n.option pop"
+                     :
+                     : "r"(DDR_END)
+                     : "t0", "t1", "memory");
+    csr_write(mtvec, previous_mtvec);
+
+    if (g_cause != EXC_LOAD_ACCESS || g_tval != DDR_END) {
+        uart_printf("PA width first invalid load at 0x%lx: cause=0x%lx tval=0x%lx\n",
+                    (unsigned long) DDR_END,
+                    g_cause,
+                    g_tval);
+        return 0;
+    }
+    return 1;
+}
+#endif
 
 int main(void)
 {
@@ -97,6 +143,9 @@ int main(void)
         }
     }
 
+#ifdef FROST_PA_CHECK_BOUNDARY
+    failures += !check_first_invalid_load();
+#endif
     uart_printf(failures ? "<<FAIL>>\n" : "<<PASS>>\n");
     for (;;) {
     }

@@ -1,0 +1,31 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 8
+prove: aigsmt boolector
+cover: mode cover
+cover: depth 12
+timeout 90
+
+[engines]
+prove: abc pdr
+cover: smtbmc boolector
+
+[script]
+read -sv riscv_pkg.sv rob_serializer.sv
+read -formal -sv rob_serializer_formal.sv
+hierarchy -check -top rob_serializer_formal
+script free_undefined.ys
+prep -top rob_serializer_formal -flatten
+select -assert-count 18 t:$check r:FLAVOR=assert %i
+select -assert-count 14 t:$check r:FLAVOR=cover %i
+select -assert-none t:$check r:FLAVOR=assume %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/rob_serializer.sv
+rob_serializer_formal.sv
+free_undefined.ys
