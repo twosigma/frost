@@ -114,9 +114,9 @@ store to it raises a precise store access fault with `o_fatal_error` clear.
 To exercise a second debug page, run
 `FROST_VERILATOR_EXTRA_ARGS=-DFROST_CPU_DEBUG_BASE=98272 ./scripts/frost.py cocotb cpu_top_writethrough`.
 
-On `5d122e7a1`, `cpu_top_writethrough` also expects the specific failure
-in `wfi_wake_before_sc` and `wfi_wake_before_amoadd` where the queued atomic
-retires before the timer interrupt that woke WFI. The ADDI control passes.
+In `cpu_top_writethrough`, `wfi_wake_before_sc` and `wfi_wake_before_amoadd`
+require the waking timer interrupt to precede the queued atomic. The ADDI
+control checks the same retirement boundary.
 
 ## Fast checks
 
@@ -1037,6 +1037,14 @@ checks the next IF drain, the trap save and the first handler retirements.
 Slot 1 pauses fetch immediately. For slot 2, the bench requires both
 wrong-path drains before the ID hold, then a pause on the third cycle. The
 handler must store both original register values in all four cases.
+
+Its `wfi_wake_before_*` tests wake a waiting WFI with a machine timer interrupt.
+The handler must see the queued ADDI, SC.D or AMOADD.D as the resume PC,
+with its destination register and memory still unchanged. The same bench
+enables a pending supervisor software interrupt ahead of SC.D and AMOADD.D
+while an older store drains. A timer interrupt during an AMOADD.D refill
+or on the first retirement of two consecutive AMOADD.D instructions must
+observe exactly one update.
 
 Run these directed issue and wakeup regressions by name with
 `./scripts/frost.py cocotb <target>`. They use standalone configurations
@@ -4319,7 +4327,8 @@ all of them.
 | `data_mem_request_router` | `cover_flush_cancels_parked_device_read` | A full flush cancels a device read parked before accept |
 | `trap_unit` | `cover_memory_order_replay_taken` | A memory-order replay restarts the load at the ROB head |
 | `trap_unit` | `cover_interrupt_waits_for_device_read` | An armed interrupt waits while a device read is at the ROB head |
-| `trap_unit` | `cover_interrupt_waits_for_amo` | An armed interrupt waits while an AMO is at the ROB head |
+| `trap_unit` | `cover_interrupt_waits_for_amo` | An armed interrupt waits while the atomic shield is active |
+| `wfi_commit_guard` | `c_wfi_armed_before_atomic` | A waiting interrupt arms after WFI retires and holds the next atomic before issue |
 | `frost_cache` | `cover_read_takes_waiter_seat` | A read of a line with a pending miss takes a waiter seat |
 | `frost_cache` | `cover_read_takes_later_waiter_seat` | A second read joins a miss slot that already has a waiter (the L2) |
 | `frost_cache` | `cover_read_waits_for_waiter_seat` | A read waits because every seat of its line's miss slot is taken |

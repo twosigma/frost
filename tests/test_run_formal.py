@@ -1386,7 +1386,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A held WFI after WFI retirement cannot advance "
+        "retirement qualification. A pending take blocks new atomics and protects admitted ones. "
+        "A held WFI after WFI retirement cannot advance "
         "the PC. A WFI behind a store can seed during drain. A waiting WFI "
         "retains its wake across recovery and cannot retire during a redirect "
         "or flush.",

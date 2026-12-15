@@ -7033,7 +7033,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
-        "Svpbmt BRAM accesses, interrupt entry, split fetch faults and compressed trap holds",
+        "Svpbmt BRAM accesses, interrupt entry around WFI and atomics, split fetch faults and compressed trap holds",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",

@@ -108,6 +108,8 @@ module tomasulo_wrapper #(
     output logic [riscv_pkg::XLEN-1:0] o_coherent_reservation_addr,
     output logic [2:0] o_coherent_reservation_size,
     input logic i_coherent_atomic_protected = 1'b0,
+    // A pending interrupt won arbitration before this head could start.
+    input logic i_atomic_start_hold = 1'b0,
     output logic o_coherent_arm_valid,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_coherent_arm_tag,
     output logic [1:0] o_coherent_read_kind,
@@ -2546,7 +2548,7 @@ module tomasulo_wrapper #(
       .i_sct_addr_fill_addr            (dmmu_out_addr),
       .i_speculative_flush_all         (speculative_flush_all),
       .i_speculative_flush_en          (speculative_flush_en),
-      .i_coh_sc_hold                   (1'b0),
+      .i_coh_sc_hold                   (i_atomic_start_hold),
       .i_coh_query_addr                (coh_lq_query_addr),
       .o_sc_head_query_match           (coh_sc_head_query_match),
       .o_sc_head_addr_valid            (coh_sc_head_addr_valid),
@@ -4787,7 +4789,9 @@ module tomasulo_wrapper #(
       .i_sq_exclude_live(sq_exclude_live),
       .i_sq_exclude_single(sq_exclude_single),
       .i_sq_exclude_key(sq_exclude_key),
-      .i_sq_committed_empty(sq_committed_empty_lq),
+      // Use the existing drain interlock for both AMO selection and launch.
+      // The trap unit sees the actual drain status and can still take entry.
+      .i_sq_committed_empty(sq_committed_empty_lq && !i_atomic_start_hold),
       .i_trap_misaligned_accesses(i_trap_misaligned_accesses),
 
       // AMO memory write interface

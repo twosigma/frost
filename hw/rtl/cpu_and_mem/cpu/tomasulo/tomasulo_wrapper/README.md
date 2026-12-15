@@ -397,8 +397,10 @@ requires a known physical address, an empty committed-store drain including
 the write buffer and L1D, and a quiet VMT. The VMT check includes retired
 vector loads even to other addresses. The MEM result slot must also be free
 of an LQ result, a pending MEM adapter result, a registered store fault and
-an earlier SC result. A cached SC that matches the reservation waits for
-atomic protection before selection.
+an earlier SC result. A pending interrupt can block new SC selection and
+LQ atomic issue with `i_atomic_start_hold`. A cached SC that matches the
+reservation waits for atomic protection before selection. An already
+selected SC can always accept its result when the MEM slot is free.
 
 Coherent atomic candidate selection compares each source tag with the ROB head
 before selection. SC has priority over AMO. A qualified candidate carries the

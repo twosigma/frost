@@ -750,8 +750,11 @@ compute on the addressed word and return it sign-extended; the write
 replicates the word across the beat.
 
 A flush that cleared `AMO_WRITE_ACTIVE` after the write launched would orphan
-the write, and the AMO would then execute a second time. The trap unit
-therefore holds interrupts while an AMO occupies the ROB head
+the write, and the AMO would then execute a second time. The registered
+interrupt drain hold and an armed interrupt take have priority when a new
+atomic reaches the ROB head. In this case the wrapper holds SC and keeps
+the LQ's committed-store drain gate closed until entry or withdrawal.
+Otherwise the trap unit defers interrupts during the admitted atomic
 (`trap_unit.i_amo_at_head`). Synchronous exceptions remain enabled.
 Address faults stop the access before launch. With `MEM_RESPONSE_ERRORS`,
 a failed read suppresses the AMO write. A failed read or uncached write
