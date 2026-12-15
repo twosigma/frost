@@ -44,6 +44,10 @@ on:
         description: Run only the toggle coverage shards, the image build and the coverage report
         type: boolean
         default: false
+      extended_cocotb:
+        description: Run extra BRAM Cocotb configurations alongside regular CI
+        type: boolean
+        default: false
       integer_corners:
         description: Run only the Spike integer corner shards at VLEN 128, 256 and 512
         type: boolean
@@ -224,6 +228,7 @@ jobs:
       image_sha256: ${{ steps.compress.outputs.sha256 }}
       formal_rosters: ${{ steps.formal.outputs.rosters }}
       verilator_matrix: ${{ steps.verilator.outputs.matrix }}
+      extended_cocotb_matrix: ${{ steps.extended-cocotb.outputs.matrix }}
       rvv_matrix: ${{ steps.rvv.outputs.matrix }}
       pa_width_matrix: ${{ steps.models.outputs.pa_width_matrix }}
       sim_matrix: ${{ steps.models.outputs.sim_matrix }}
@@ -243,6 +248,15 @@ jobs:
           rows = json.load(sys.stdin)["include"]
           if not isinstance(rows, list) or not rows:
               sys.exit("Missing Cocotb matrix")' <<< "$matrix"
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+
+      - name: Select extended Cocotb shards
+        id: extended-cocotb
+        if: >-
+          ${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
+          needs.gate.outputs.full == 'true' }}
+        run: |
+          matrix=$(python3 tests/ci_verilator.py --extended)
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
       - name: Select generated vector shards
@@ -2596,6 +2610,61 @@ jobs:
           path: |
             sim_build/aplic_msi_mutations_*/**/*.log
             sim_build/aplic_msi_mutations_*/**/results.xml
+          if-no-files-found: error
+          retention-days: 3
+
+  test-cocotb-extended:
+    name: Extended Cocotb (${{ matrix.shard }} / ${{ matrix.mem_config }})
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate]
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.extended_cocotb &&
+      needs.gate.outputs.full == 'true' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.build-docker.outputs.extended_cocotb_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      - name: Run the selected Cocotb cases
+        env:
+          FROST_COCOTB_MEM_CONFIG: ${{ matrix.mem_config }}
+          FROST_SKIP_SUBMODULE_INIT: "1"
+          CASES: ${{ matrix.cases }}
+        run: |
+          set -o pipefail
+          mkdir -p tests/results/extended-cocotb
+          status=0
+          for key in $CASES; do
+            COCOTB_RESULTS_FILE="results/extended-cocotb/$key.xml" \
+              ./scripts/frost.py --image frost-dev:latest cocotb "$key" 2>&1 \
+              | tee "tests/results/extended-cocotb/$key.log" || status=1
+          done
+          exit "$status"
+
+      - name: Save extended Cocotb results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: extended-cocotb-${{ matrix.shard }}
+          path: |
+            tests/results/extended-cocotb/
+            tests/results/l2_slots_*.json
           if-no-files-found: error
           retention-days: 3
 
