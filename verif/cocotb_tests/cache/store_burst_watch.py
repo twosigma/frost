@@ -39,7 +39,7 @@ class StoreBurstWatch:
         """Sample every CPU cycle across both reset-separated program runs."""
         while True:
             await FallingEdge(self.hart.i_clk)
-            if int(self.hart.i_rst.value):
+            if int(self.hart.rst_self.value):
                 self.hits.clear()
                 continue
             pending = int(self.cache.o_pending_store.value)

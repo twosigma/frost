@@ -448,6 +448,14 @@ result must reach the CDB exactly once, since a second broadcast could land on
 a reused ROB tag; simulation assertions check this, and they are also part of
 the wrapper formal target.
 
+The SC completion checker starts disarmed and arms on the first rising edge
+that samples reset. Run the local probe with
+`./scripts/frost.py cocotb tomasulo_wrapper_sc_checker`. It clocks inconsistent
+completion state before reset and then runs a successful LR/SC sequence with
+assertions enabled. Set `FROST_RANDOM_START_SEED` to exercise randomized startup.
+Set `COCOTB_PLUSARGS=+frost_corrupt_sc_result` to corrupt the live SC value and
+trip `p_sc_completion_payload_exact`.
+
 A pending uncached-store completion also inhibits early load wakeup: the
 early token may only announce the load selected for the actual MEM broadcast.
 The Xilinx INT issue path prepares the other load-eligibility conditions and

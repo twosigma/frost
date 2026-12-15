@@ -143,8 +143,10 @@ module tomasulo_wrapper #(
     output riscv_pkg::reorder_buffer_alloc_resp_t o_alloc_resp_2,
 
     // =========================================================================
-    // FU Completion Test Injection (active when internal adapter is idle;
-    // slots 5 and 6 have no adapter, so their injection is always active)
+    // FU Completion Inputs
+    // A valid internal adapter output takes priority on slots 0 to 5 and 7,
+    // including vector configuration on slot 5. A valid i_fu_complete_6
+    // takes priority over the pipelined FP adapter on slot 6.
     // =========================================================================
     input riscv_pkg::fu_complete_t i_fu_complete_0,
     input riscv_pkg::fu_complete_t i_fu_complete_1,
@@ -156,7 +158,10 @@ module tomasulo_wrapper #(
     input riscv_pkg::fu_complete_t i_fu_complete_7,
 
     // =========================================================================
-    // CDB Grant (back-pressure to FUs)
+    // CDB Grant (one bit per slot)
+    // Each grant applies to the producer selected for that slot. Test drivers
+    // sharing a slot with an internal producer must coordinate their offers
+    // and consume a grant only when their packet was selected.
     // =========================================================================
     output logic [riscv_pkg::NumFus-1:0] o_cdb_grant,
 
@@ -846,9 +851,7 @@ module tomasulo_wrapper #(
   end
 `ifndef SYNTHESIS
   // Arm diagnostic checks only after reset initializes the state.
-  /* verilator lint_off MULTIDRIVEN */
   logic sc_check_armed;
-  /* verilator lint_on MULTIDRIVEN */
 `endif
   // Dispatch and early recovery drive each copy from the same D as the
   // generic signal. Equality is assumed at the wrapper's ports in formal
@@ -1034,9 +1037,10 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::XLEN-1:0] sq_cdb_bus_restored_value;
   logic [riscv_pkg::XLEN-1:0] sq_cdb_bus_2_restored_value;
 
-  // Route FU adapter outputs to CDB arbiter inputs.  Internal adapters
-  // take priority; test-injection ports (i_fu_complete_*) fall through
-  // when the adapter is idle.  In production cpu_ooo ties them to '0.
+  // Route FU adapter outputs and external completions to the CDB arbiter.
+  // cpu_ooo uses i_fu_complete_6 for the vector unit's scalar results and
+  // ROB-head completions. That input is zero without the vector unit.
+  // cpu_ooo ties the other external completion inputs to zero.
   riscv_pkg::fu_complete_t cdb_arb_in_0;
   riscv_pkg::fu_complete_t cdb_arb_in_1;
   riscv_pkg::fu_complete_t cdb_arb_in_2;
@@ -1051,10 +1055,7 @@ module tomasulo_wrapper #(
     cdb_arb_in_2 = div_adapter_to_arbiter.valid ? div_adapter_to_arbiter : i_fu_complete_2;
     cdb_arb_in_3 = mem_adapter_to_arbiter.valid ? mem_adapter_to_arbiter : i_fu_complete_3;
     cdb_arb_in_4 = fp_adapter_to_arbiter.valid ? fp_adapter_to_arbiter : i_fu_complete_4;
-    // Slot 5 carries vector-config results (VECTOR). Slot 6 carries the
-    // pipelined FP results; cpu_ooo's slot-6 input (the vector unit's
-    // vector-to-scalar and vector-memory completions, held until granted)
-    // takes the slot first, and the FP pipeline adapter waits.
+    // The vector-config adapter on slot 5 is present when VECTOR is set.
     cdb_arb_in_5 = vcfg_adapter_to_arbiter.valid ? vcfg_adapter_to_arbiter : i_fu_complete_5;
     cdb_arb_in_6 = i_fu_complete_6.valid ? i_fu_complete_6 : fp_pipe_adapter_to_arbiter;
     cdb_arb_in_7 = alu2_adapter_to_arbiter.valid ? alu2_adapter_to_arbiter : i_fu_complete_7;
@@ -1916,8 +1917,9 @@ module tomasulo_wrapper #(
   logic store_misalign_issue;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] store_complete_tag;
 
-  // Plain stores mark the ROB done at MEM_RS issue without translation, or
-  // at a successful MMU S2 result with translation. SC completes through
+  // Stores that complete at issue, including permitted Zicbom operations,
+  // mark the ROB done at MEM_RS issue without translation or at a successful
+  // MMU S2 result with translation. SC completes through
   // sc_pending_unit, but still takes issue-time faults: the specs require
   // misaligned and permission-faulting SCs to raise exceptions even if their
   // reservations fail. Spike follows this rule; Linux futex COW depends on it.
@@ -2220,7 +2222,7 @@ module tomasulo_wrapper #(
   // MEM priority is store fault, SC, uncached store, then LQ. Store faults cannot wait;
   // SC holds while a fault is present. Giving SC priority would broadcast it
   // while also holding it for a duplicate delivery.
-  // Nonfaulting plain stores mark the ROB done directly without using the CDB.
+  // Stores that complete at issue mark the ROB done through the direct port.
   riscv_pkg::fu_complete_t mem_fu_to_adapter;
   // Form each age independently, then qualify selected sources before the
   // final valid reduction. The adapter checks surviving tags in simulation.
@@ -2319,10 +2321,15 @@ module tomasulo_wrapper #(
   logic sc_completion_fire_q;
   logic sc_completion_flush_all_q;
   logic sc_cdb_transfer_q;
+
+  // The arm bit has a time-zero initializer, so its clocked write uses always.
   initial sc_check_armed = 1'b0;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) sc_check_armed <= 1'b1;
+  end
+
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
-      sc_check_armed            <= 1'b1;
       sc_completion_valid_q     <= 1'b0;
       sc_completion_fire_q      <= 1'b0;
       sc_completion_flush_all_q <= 1'b0;
@@ -6727,11 +6734,13 @@ module tomasulo_wrapper #(
   // and the L1D and the L0 hold an older value. An AMO write of the byte's
   // dword stops the value checks (f_wb_untracked_q).
   //   - ordering: a load of the byte checked while it is stale matches the
-  //     store check, and a forward from the buffer carries the latest value;
+  //     store check. A buffer forward carries the latest value and cannot
+  //     overlap an absorb of the byte on the probe edge.
   //   - L0 coherence: no L0 hit returns the byte while it is stale, and no
   //     L0 hit is for the dword (or zero block) of a drain beat on the port;
   //     every drain beat drives the L0 store port with its address, block,
-  //     hashed index bits and write-through permission;
+  //     hashed index bits and write-through permission. lq_l0_cache checks
+  //     the deferred action and lookup suppression on the next cycle.
   //   - drain: beats follow the L1D's store credit, pass-through writes find
   //     the buffer empty with no beat outstanding, an empty buffer has
   //     written the latest value, and a buffer with credit drains once
@@ -6817,11 +6826,14 @@ module tomasulo_wrapper #(
     // the LQ still holds the load; the ROB then ignores the L0 hit's result.
     wire wb_ld_live = ({1'b0, sq_check_rob_tag - head_tag} < o_rob_count) &&
         !rob_entry_done[sq_check_rob_tag];
-    logic f_wb_chk_q, f_wb_chk_stale_q;
+    logic f_wb_chk_q, f_wb_chk_stale_q, f_wb_chk_absorb_q;
     logic [7:0] f_wb_chk_latest_q;
     always_ff @(posedge i_clk) begin
       f_wb_chk_q <= i_rst_n && sq_check_capture_valid && wb_ld_hits && !f_wb_untracked_q;
       f_wb_chk_stale_q <= i_rst_n && sq_check_capture_valid && wb_ld_hits && f_wb_stale;
+      // The buffer's data read precedes this edge's absorb. An overlapping
+      // load must retry even when an older entry covers the whole load.
+      f_wb_chk_absorb_q <= wb_absorb && wb_sq_hits;
       f_wb_chk_latest_q <= f_wb_latest_q;
     end
 
@@ -6854,7 +6866,7 @@ module tomasulo_wrapper #(
         if (f_wb_chk_stale_q) p_wbuf_stale_load_matches : assert (sq_forward.match);
         if (f_wb_chk_q && sq_forward.can_forward && !sq_forward_sq.match)
           p_wbuf_forward_latest :
-          assert (sq_forward.data[f_wb_addr[2:0]*8+:8] == f_wb_chk_latest_q);
+          assert (!f_wb_chk_absorb_q && sq_forward.data[f_wb_addr[2:0]*8+:8] == f_wb_chk_latest_q);
         // L0 coherence.
         if (lq_l0_hit && wb_ld_hits && wb_ld_live)
           p_wbuf_l0_hit_not_stale : assert (!f_wb_stale);
@@ -6890,6 +6902,7 @@ module tomasulo_wrapper #(
         cover (lq_l0_hit && wb_ld_hits && !wb_ld_live && f_wb_stale);
         cover_wbuf_l0_hit_after_drain :
         cover (lq_l0_hit && wb_ld_hits && f_wb_absorbed_q && !f_wb_stale);
+        cover_wbuf_sq_pass : cover (wb_sq_pass);
         cover_wbuf_drained_empty :
         cover (f_wb_absorbed_q && wbuf_count == 3'd0 && f_wb_mem_q != f_wb_init);
         cover_wbuf_progress : cover (f_wb_idle_q);

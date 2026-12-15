@@ -528,6 +528,11 @@ Vivado does on the X3. The debug slice writer's crossing to the
 program-loading port depends on that timing: its `dc_fifo` passes binary
 pointers through synchronizers whose first stage must meet timing.
 
+Hold `platform_top.i_rst` high for at least 20 `i_clk` cycles (five
+`i_clk_div4` cycles). The divided-clock reset passes through two flops, so
+the pulse must reach the divided-clock side of each `dc_fifo` while the
+main-clock side is held in reset.
+
 **External TAP reset.** With power-on reset inactive, `i_jtag_trst_n`
 directly resets the rising-edge TAP state and falling-edge instruction
 register. Assert it asynchronously. Release it 10–20 ns after TCK falls

@@ -93,9 +93,7 @@ module l2_stream_prefetcher #(
 
   // ---- Observation, registered ------------------------------------------------
   // The offset within an L2 line does not matter.
-  /* verilator lint_off UNUSEDSIGNAL */
   logic [LineOffBits-1:0] miss_offset_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign miss_offset_unused = i_miss_addr[LineOffBits-1:0];
 
   logic                  obs_valid_q;

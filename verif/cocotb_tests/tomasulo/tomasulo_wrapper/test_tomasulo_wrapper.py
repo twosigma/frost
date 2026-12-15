@@ -22,6 +22,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
 from config import MASK32, MASK_XLEN, XLEN
 
@@ -33,6 +34,7 @@ from .tomasulo_interface import (
     RS_FP,
 )
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
+    pack_fu_complete,
     unpack_cdb_broadcast,
 )
 from .tomasulo_model import TomasuloModel
@@ -40,6 +42,7 @@ from .fence_dispatch import check_fence_retirement
 
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
     CdbBroadcast,
+    FuComplete,
     FU_ALU,
     FU_MUL,
     FU_DIV,
@@ -2587,7 +2590,6 @@ async def test_fp_pending_src3_ignores_late_same_tag_repair(dut: Any) -> None:
     dut_if.clear_dispatch_bypasses()
 
     dut.i_backend_recovery_hold.value = 0
-
     dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(RS_FP, True)
     await dut_if.step()
@@ -5258,14 +5260,68 @@ async def test_fp_explicit_rm_unchanged(dut: Any) -> None:
 # =============================================================================
 
 
+async def _check_sc_arm_at_reset(dut: Any) -> None:
+    """Clock inconsistent SC completion state before the first reset edge."""
+    TomasuloInterface(dut)._init_inputs()
+    # Drive these before the first RTL evaluation when startup is randomized.
+    dut.i_clk.value = Immediate(0)
+    dut.i_rst_n.value = Immediate(1)
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0
+
+    # Make the completion-valid copies disagree at the first clock edge.
+    dut.sc_valid_issue_q.value = 1 - int(dut.sc_valid_adapter_q.value)
+    await Timer(1, unit="ns")
+    assert int(dut.sc_valid_issue_q.value) != int(dut.sc_valid_adapter_q.value)
+    dut.i_clk.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0
+
+    dut.i_clk.value = 0
+    dut.i_rst_n.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0, "reset must be sampled"
+    dut.i_clk.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 1, "first reset edge must arm the checker"
+    dut.i_clk.value = 0
+    await Timer(1, unit="ns")
+    cocotb.log.info(
+        "SC checker stayed disarmed through pre-reset traffic and armed on reset"
+    )
+
+
+async def _corrupt_sc_result(dut_if: TomasuloInterface) -> None:
+    """Change the value in a live SC completion before its broadcast edge."""
+    dut = dut_if.dut
+    for _ in range(30):
+        if int(dut.sc_valid_adapter_q.value):
+            break
+        await dut_if.step()
+    else:
+        raise AssertionError("SC completion did not reach the MEM adapter")
+
+    value_bit = pack_fu_complete(FuComplete(value=1))
+    bad_packet = int(dut.sc_fu_complete_reg.value) ^ value_bit
+    dut.sc_fu_complete_reg.value = bad_packet
+    await Timer(1, unit="ns")
+    assert int(dut.sc_fu_complete_reg.value) == bad_packet
+    cocotb.log.info("Corrupted the live SC completion value")
+    await dut_if.step()
+    raise AssertionError("Corrupted SC escaped the payload checker")
+
+
 @cocotb.test()
 async def test_lr_sc_success_flow(dut: Any) -> None:
     """LR sets the reservation and a matching SC succeeds with value 0.
 
     After MEM_RS issues SC, the wrapper holds it until it reaches the ROB
     head and the SQ has no committed stores. Its result then goes to CDB.
+    The SC checker probe also covers arming and can corrupt the live result.
     """
     cocotb.log.info("=== Test: LR/SC Success Flow ===")
+    if os.environ.get("FROST_SC_CHECKER_STARTUP") == "1":
+        await _check_sc_arm_at_reset(dut)
     dut_if, model = await setup_test(dut)
 
     dut_if.set_fu_ready(RS_MEM, True)
@@ -5394,6 +5450,8 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
 
     dut_if.set_fu_ready(RS_MEM, True)
 
+    if "frost_corrupt_sc_result" in cocotb.plusargs:
+        await _corrupt_sc_result(dut_if)
     cdb = await wait_for_cdb(dut_if)
     assert cdb.tag == tag_sc
     assert cdb.value == 0, f"SC should succeed (value=0), got {cdb.value}"
