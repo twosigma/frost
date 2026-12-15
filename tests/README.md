@@ -4414,7 +4414,7 @@ The `bridge` job requires every collected Linux serial test to pass. It also
 requires a nonempty Node suite with zero failures, skips, cancellations or TODOs.
 
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
-key, including local performance experiments, intermediate apertures,
+key, including local performance experiments, intermediate apertures outside the manual sweep,
 additional widths and debug configurations. It audits slow and Cocotb
 pytest discovery against these jobs and standalone runners. Some developer
 checks stay local. `test_rtl_sample` exercises a small subset of the generated
@@ -4425,6 +4425,34 @@ requires a separate savable build and an extra live CoreMark run. The native
 CI job checks the portable runner with `--ci`. The
 [Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
 a locally built Buildroot image to check perf counters and vector context.
+
+The Physical address aperture jobs in regular CI exercise 1, 64 and
+128 GiB. Enable `pa_width_sweep` when dispatching regular CI to add ten
+45-minute shards, two at each of 2, 4, 8, 16 and 32 GiB. The aperture matrix
+runs two jobs at a time in that mode. One shard pairs bare CPU access with
+DMA and the other pairs Sv39 fetch with NIC register MMIO. Within each shard,
+two named programs run serially with BRAM firmware and require a fresh passing
+`test_real_program` result each. The two shards at a given capacity use one
+shared sparse DDR model. Firmware and the model use the same aperture exponent.
+
+The bare program checks data and atomics in the final cache line, a distinct
+low DDR word, and a load access fault with the full address at the exclusive
+end. The Sv39 program uses one virtual address with two physical mappings and
+requires distinct markers from the low page and the final physical page. The
+DMA program checks every word in the last cache line and verifies rejection at
+the exclusive end and at an invalid address that aliases a low address. The
+NIC program checks both halves of the RX and TX ring bases, verifies rejection
+of out-of-width writes, and changes RX while checking that TX retains its base.
+
+For 2 GiB starting at `0x80000000`, the exclusive end is `0x100000000`.
+Use the exact registry keys to run the 2 GiB cases locally.
+
+```bash
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb pa_width_test_2g
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb pa_vm_fetch_test_2g
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb pa_dma_test_2g
+FROST_COCOTB_MEM_CONFIG=bram ./scripts/frost.py cocotb pa_nic_mmio_test_2g
+```
 
 The initramfs integration test
 `test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs` stays local

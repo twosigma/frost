@@ -112,7 +112,7 @@ class CocotbRunConfig:
     # fails one that accesses the NIC's register window. FROST_NIC_MAC_CLOCKS
     # overrides this default.
     nic_mac_clocks: bool = True
-    # For filtered benches, require a passing XML result for each.
+    # When set, require exactly these passing Cocotb functions in the report.
     required_cases: tuple[str, ...] = ()
 
 
@@ -573,13 +573,27 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             app_name="pa_width_test",
             nic_mac_clocks=False,
-            description=f"Bare CPU access through the last line of a {1 << (bits - 30)} GiB DDR aperture",
+            description=(
+                f"Bare CPU last-line data, low alias and code at {1 << (bits - 30)} GiB"
+                + (
+                    " with a first-invalid-address load fault"
+                    if 31 <= bits <= 35
+                    else ""
+                )
+            ),
             include_in_pytest=False,
-            extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
+            extra_env=(
+                (
+                    "EXTRA_CFLAGS",
+                    f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"
+                    + (" -DFROST_PA_CHECK_BOUNDARY" if 31 <= bits <= 35 else ""),
+                ),
+            ),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
             ),
+            required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
         )
         for bits in range(30, 38)
     },
@@ -589,13 +603,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             app_name="pa_vm_fetch_test",
             nic_mac_clocks=False,
-            description=f"Sv39 fetch from the final physical DDR page at {1 << (bits - 30)} GiB",
+            description=(
+                f"Sv39 fetch of distinct low and final-page code at {1 << (bits - 30)} GiB"
+            ),
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
             ),
+            required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
         )
         for bits in range(30, 38)
     },
@@ -605,13 +622,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             hdl_toplevel_module="frost",
             app_name="pa_dma_test",
             nic_mac_clocks=False,
-            description=f"Full-top coherent DMA at final {1 << (bits - 30)} GiB DDR lines",
+            description=(
+                f"Full-top coherent DMA at the {1 << (bits - 30)} GiB DDR aperture edge"
+            ),
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
             ),
+            required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
         )
         for bits in range(30, 38)
     },
@@ -620,13 +640,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             python_test_module="cocotb_tests.test_real_program",
             hdl_toplevel_module="frost",
             app_name="pa_nic_mmio_test",
-            description=f"Full-top 64-bit NIC register ABI at {1 << (bits - 30)} GiB",
+            description=f"Full-top NIC RX/TX base register readback at {1 << (bits - 30)} GiB",
             include_in_pytest=False,
             extra_env=(("EXTRA_CFLAGS", f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}"),),
             verilator_extra_args=(
                 "-DFROST_WIDE_DDR_TEST",
                 f"-DFROST_DDR_CAPACITY_LOG2_BYTES={bits}",
             ),
+            required_cases=("test_real_program",) if 31 <= bits <= 35 else (),
         )
         for bits in range(30, 38)
     },

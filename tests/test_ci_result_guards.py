@@ -27,6 +27,7 @@ from net10g import run as ethernet
 import test_arch_compliance as arch
 import test_riscv_tests as isa
 import test_riscv_torture as torture
+from test_run_cocotb import TEST_REGISTRY, check_simulation_report
 import test_yosys_equivalence as equivalence
 
 
@@ -151,6 +152,38 @@ def test_ethernet_verify_all(
     with pytest.raises(SystemExit):
         ethernet.main()
     assert "no Ethernet targets" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "pa_width_test_2g",
+        "pa_vm_fetch_test_2g",
+        "pa_dma_test_2g",
+        "pa_nic_mmio_test_2g",
+    ],
+)
+def test_aperture_program_result(tmp_path: Path, key: str) -> None:
+    """Every sweep program requires one fresh, executed test_real_program pass."""
+    required = TEST_REGISTRY[key].required_cases
+    report = tmp_path / "results.xml"
+    with pytest.raises(RuntimeError, match="valid fresh report"):
+        check_simulation_report(report, required)
+
+    passed = '<testcase name="test_real_program"/>'
+    report.write_text(f"<testsuite>{passed}</testsuite>")
+    check_simulation_report(report, required)
+
+    for cases in (
+        '<testcase name="another_test"/>',
+        '<testcase name="test_real_program"><skipped/></testcase>',
+        '<testcase name="test_real_program"><failure/></testcase>',
+        '<testcase name="test_real_program"><error/></testcase>',
+        passed * 2,
+    ):
+        report.write_text(f"<testsuite>{cases}</testsuite>")
+        with pytest.raises(RuntimeError):
+            check_simulation_report(report, required)
 
 
 @pytest.mark.parametrize(
