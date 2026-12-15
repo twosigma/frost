@@ -355,12 +355,18 @@ can be debugged and where each one first stops.
 
 ## Applications
 
+The DDR benchmark initializes and checks each source and destination from a
+distinct address-derived pattern. The latency probes check every reported
+row against its retired instruction count and minimum cycles. The dependent
+load probes also check the final address and its successor, and the
+floating-point probe checks the exact result bits or ring pointer.
+
 `./scripts/frost.py cocotb --list-tests` lists the simulation targets, and
 `load_software.py --help` lists the applications the FPGA loader accepts.
 
 | App | Description |
 |-----|-------------|
-| `alulat_probe/` | Cycles per operation along chains of dependent adds, subtracts, logic operations, W forms and shifts; with `-DALULAT_LIMITS` (its CI entry) each chain, shifts included, must take at most 1.1 cycles per operation and two independent chains 1.05 |
+| `alulat_probe/` | Cycles per operation along chains of dependent adds, subtracts, logic operations, W forms and shifts. Check both result registers, the retired count and minimum cycles. With `-DALULAT_LIMITS` (in CI) each chain, shifts included, must take at most 1.1 cycles per operation and two independent chains 1.05 |
 | `ad_fault_test/` | Sv39 A/D faults: after a live PTE's A or D bit is cleared and fenced, the next access that needs the bit must page-fault (the walker never sets A or D) |
 | `rva23_priv_test/` | RVA23 Sstvecd BASE patterns and Direct/Vectored dispatch, exact Sstvala trap values, Ssu64xl U-mode arithmetic, and Sscounterenw supervisor writes and counter access gates |
 | `rva23_vm_test/` | RVA23 Svade A/D matrix for S/U loads, stores and fetches, exact Sstvala page faults, and Ssccptr/Svinval ordered data/instruction remaps at all three Sv39 levels |
@@ -402,7 +408,7 @@ can be debugged and where each one first stops.
 | `ecc_scrub_test/` | In simulation, eight atomic no-op writes preserve a patterned line and cause exactly one DDR writeback after eviction; a clean read causes none |
 | `fencei_bench/` | `fence.i` and refetch cost for JIT-style code generation in cached DDR |
 | `fencei_jit_bench/` | `fence.i` and refetch cost in a JIT-style write, `fence.i` and call loop: patch size sweep, straight-line and one-line-per-hop layouts, and a small patch inside a hot unmodified region |
-| `fetch_align_probe/` | Cycles of an 8 KiB straight-line stream of independent 32-bit operations from cached DDR and the executable text region (low BRAM in the default link), entered at word 0, word 1, word 7 and halfwords 28 and 30 of a 32-byte line; with `-DFETCH_ALIGN_LIMITS` (its CI entry) each cached entry must run within 1/16 + 48 cycles of the even entry |
+| `fetch_align_probe/` | Cycles of an 8 KiB straight-line stream of independent 32-bit operations from cached DDR and the executable text region (low BRAM in the default link), entered at word 0, word 1, word 7 and halfwords 28 and 30 of a 32-byte line. Both runs check four sums, retired instructions and minimum cycles. With `-DFETCH_ALIGN_LIMITS` (in CI) each cached entry must run within 1/16 + 48 cycles of the even entry |
 | `fetch_lead_repro/` | A call into a cold cached line whose first bundle advances 6 bytes, followed by a 32-bit instruction split across fetch words |
 | `fetch_stall_repro/` | 32-bit instructions near cache-line boundaries, fetched cold from DDR; a PC+2 mis-step traps |
 | `fp_dyn_rm_test/` | F/D and Zfhmin/Zfa instructions trap on reserved dynamic rounding modes. Static modes and a valid `frm` work. Halfway additions and conversions distinguish RNE and RMM. Illegal instructions preserve both clear and preset flags |
@@ -519,14 +525,14 @@ can be debugged and where each one first stops.
 | `ptw_coherence_test/` | Sv39 walks must see page tables still dirty in the L1D, without `sfence.vma` |
 | `ptw_recovery_test/` | Taken branches and `sfence.vma` discarding speculative page-table walks across varied resolution cycles |
 | `raytrace/` | Ray tracer in 64-bit fixed-point arithmetic, the demonstration image's first program (a sunset scene with a glossy red and a glossy blue sphere, in `scene_sunset.inc`, 8 bits a color channel): streams a coarse pass and then each pixel row to the UART and checks the frame's CRC-32 against the value `host_reference.c` computes on the host; `RAYTRACE_SIZE=small` (24x12, the default) or `full` (76x44) |
-| `ras_repair_bench/` | Return address stack repair: a mispredicted branch whose wrong path returns and then calls, overwriting the entry the correct path's return needs; the flush-recovery cycles must match a control phase's (`PERF_COUNTERS=1`) |
-| `bpred_probe/` | Front-end prediction probe: mispredictions (`mhpmcounter4`) and cycles for a return or jump in the first fetch packet after a call's redirect, a slot-2 conditional branch, a jump through a table (indirect target predictor) and a branch correlated with the one before it; reports only (`BPRED_LIMITS` set in the source turns the counts into limits) |
-| `mispen_probe/` | Reports cycles, retired instructions and mispredictions for predictable and varying branch, jump, call and return targets, including indirect transfers behind older multiplies. |
+| `ras_repair_bench/` | Return address stack repair: a mispredicted branch whose wrong path returns and then calls, overwriting the entry the correct path's return needs; the calibrated flush count must stay within 25 cycles above control (`PERF_COUNTERS=1`). Cocotb observes the overwritten slot and checks the saved link, stack pointer and depth on recovery |
+| `bpred_probe/` | Front-end prediction probe: mispredictions (`mhpmcounter4`) and cycles for a return or jump in the first fetch packet after a call's redirect, a slot-2 conditional branch, a jump through a table (indirect target predictor) and a branch correlated with the one before it. Each first-packet call phase checks the instruction count for 256 calls and allows at most 32 misses including warmup |
+| `mispen_probe/` | Reports cycles, retired instructions and mispredictions for predictable and varying branch, jump, call and return targets, including indirect transfers behind older multiplies. Cocotb checks all 30 rows for cycle and instruction progress and requires more conditional misses with varying outcomes than predictable ones. |
 | `pd_itt_slot2/` | A not-taken slot-1 redirect keeps its fall-through with a trained indirect call in the killed second slot. Checks 1,000 calls and every return address. |
 | `bpred_trap_pair_test/` | Fetch pairing and branch prediction around `ebreak`, `c.ebreak`, `ecall`, `mret`, `sret`, `dret`, trapping `wfi`, and reserved compressed and 32-bit encodings across both halfword positions, both instruction orders, and primary BTB, backing BTB, ITTAGE and TAGE hits; verifies zero spurious ITLB walks and exact trap metadata |
 | `fefuzz/` | Front-end fuzzer: `fe_gen.py` writes a program for `FE_SEED` (about `FE_TARGET` operations) with conditional branches, direct and indirect calls, jump tables, returns and loops in mixed encodings and alignments, and the signature it must return. The real-program bench checks the seed reported by UART and counts predictor hits, redirects and early recoveries within the generated code on each boot |
-| `ras_slot_bench/` | Return prediction with the call and the return in either slot of their fetch bundle: per-phase cycles and flush-recovery cycles from the profiling counters (`PERF_COUNTERS=1`) |
-| `ras_stress_test/` | Return-address-stack stress: calls mixed with branches, data-dependent calls, and function pointers |
+| `ras_slot_bench/` | Return prediction with the call and the return in either slot of their fetch bundle: forced return redirects must advance profiling counter 3 before each phase is checked for fewer than 50 flush-recovery cycles (`PERF_COUNTERS=1`) |
+| `ras_stress_test/` | Return-address-stack stress: calls mixed with branches, function pointers, a checked memory/call sum and two 50-iteration runs checked against a fixed CRC |
 | `ras_test/` | Return-address stack: deep nesting, overflow and underflow, coroutine swaps, compressed returns, and calls at halfword offsets |
 | `restore_window_stress/` | Timer interrupts swept across 800 Linux-style M-mode exception returns; none may be taken between `csrci` and `mret`. Simulation allows 3M cycles for cold DDR and restore latency |
 | `riscv_tests/` | Upstream riscv-tests ISA suites, built per test with `TEST_SRC`, and benchmarks, built with `Makefile.bench`; also builds the generated riscv-vector-tests for `tests/test_riscv_vector_tests.py --rtl` |
@@ -539,7 +545,7 @@ can be debugged and where each one first stops.
 | `svinval_test/` | Selective `sinval.vma` forms and batched PTE updates with `sfence.w.inval`/`sfence.inval.ir` on resident DTLB and ITLB entries, ITLB walk counts across fetch restarts and zero-walk checks for resident code pages, `mstatus.TVM` trapping `sinval.vma` while leaving the two fence forms legal, U-mode traps, and reserved register fields |
 | `served_window_resteer/` | A BTB-predicted loop branch to an upper-half target; `served_window_resteer_fetch_fuzz` uses uncached Normal fetches and requires AXI fuzz delays and predicted-target waits on each reset run, with count/sum checks across 2,000 iterations. The IF-stage unit bench explicitly checks stale-window rejection and retry |
 | `slot2_fault_test/` | A fetch fault on the second instruction of a fetch pair, one whose bytes encode a NOP included, must trap at that instruction with exact `mepc` and `mtval` |
-| `slot2_tage_bench/` | History-correlated conditional branch in the second bundle slot with 3:1 taken and 3:1 not-taken 4-step periods, checked against `mhpmcounter3` and `mhpmcounter4` so both PD override directions must fire |
+| `slot2_tage_bench/` | History-correlated conditional branch in the second bundle slot with 3:1 taken and 3:1 not-taken 4-step periods, checked against retired branches and misses in both directions. Forced return redirects must advance `mhpmcounter4` before the low-miss phases |
 | `smc_fencei_test/` | Self-modifying code with `fence.i` across store-to-fence gaps, warm and cold L1D, and tight loops |
 | `smc_predict_test/` | A `ret`, a direct jump, a non-return indirect jump and an always-taken `beq`, each trained and then rewritten as an `addi`, must not follow their old predictions after `fence.i`. The driver runs from low BRAM by default and places its rewritten target buffer in cached DDR (requires a DDR-enabled target). |
 | `smc_stale_test/` | Rewritten code that is dirty in the L1D over an older L2 copy runs after `fence.i` |

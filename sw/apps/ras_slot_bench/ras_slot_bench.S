@@ -67,13 +67,35 @@ _start:
     jal     ra, print_string
 
     csrr    t0, CSR_MPERFCOUNT
-    bnez    t0, have_counters
+    li      t1, PERF_FLUSH_RECOVERY
+    bgtu    t0, t1, have_counters
     la      a0, msg_no_counters
     jal     ra, print_string
     li      s9, 1
     j       finish
 
 have_counters:
+    # Return past the link PC to force recovery even with a warm predictor.
+    # Require event 3 to advance before trusting low flush counts.
+    READ_COUNTERS s7, s4
+    li      t2, 8
+3:
+    jal     ra, 4f
+    nop
+    j       5f
+4:
+    addi    ra, ra, 4
+    ret
+5:
+    addi    t2, t2, -1
+    bnez    t2, 3b
+    READ_COUNTERS s8, s5
+    bne     s8, s7, 2f
+    la      a0, msg_stuck
+    jal     ra, print_string
+    li      s9, 1
+    j       finish
+2:
     # Control: a jump to p0_away and a jump back, neither writing a link
     # register, in the slots phase A uses for its call and return.
     li      s1, ITERATIONS
@@ -249,8 +271,10 @@ print_decimal_done:
     .section .rodata
 msg_header:
     .string "=== RAS slot bench ===\n"
+msg_stuck:
+    .string "No flush recovery during calibration\n"
 msg_no_counters:
-    .string "Profiling counters absent: build with PERF_COUNTERS=1\n"
+    .string "Flush counter absent: build with PERF_COUNTERS=1\n"
 msg_p0:
     .string "Control, jumps without link: "
 msg_pa:

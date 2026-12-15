@@ -1604,6 +1604,74 @@ class PointerMaskingInterruptCoverage:
         )
 
 
+class RasRepairCoverage:
+    """Check the RAS entry overwritten by g_short on f_slow's wrong path."""
+
+    def __init__(self, dut: Any) -> None:
+        """Locate both return PCs and the branch that triggers recovery."""
+        self.dut = dut
+        self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        self.stage = self.cpu.if_stage_inst
+        self.slow = _load_symbol_address("repair_slow_link", "ras_repair_bench")
+        self.short = _load_symbol_address("repair_short_link", "ras_repair_bench")
+        self.branch = _load_symbol_address("slow_branch", "ras_repair_bench")
+        assert None not in (self.slow, self.short, self.branch)
+        self.clear()
+
+    def clear(self) -> None:
+        """Require a fresh overwrite and repair on each boot."""
+        self.repairs = 0
+        self.slot: int | None = None
+        self.depth = 0
+        self.overwritten = False
+
+    async def run(self) -> None:
+        """Follow one stack slot through the speculative pop, push and restore."""
+        stage = self.stage
+        clock = cpu_clock(self.dut)
+        while True:
+            await RisingEdge(clock)
+            await ReadOnly()
+            if int(self.cpu.i_rst.value):
+                continue
+            slot = int(stage.ras_tos.value)
+            depth = int(stage.ras_valid_count.value)
+            if depth:
+                top = int(stage.ras_top.value)
+                if top == self.slow:
+                    self.slot = slot
+                    self.depth = depth
+                    self.overwritten = False
+                elif top == self.short and slot == self.slot:
+                    self.overwritten = True
+            if (
+                self.overwritten
+                and int(self.cpu.early_mispredict_active.value)
+                and int(self.cpu.early_mispredict_pc.value) == self.branch
+            ):
+                assert int(self.cpu.restored_ras_top.value) == self.slow
+                assert int(self.cpu.restored_ras_tos.value) == self.slot
+                assert int(self.cpu.restored_ras_valid_count.value) == self.depth
+                # IF registers the restore before the stack applies it.
+                await RisingEdge(clock)
+                await ReadOnly()
+                assert int(stage.ras_restore_q.value)
+                await RisingEdge(clock)
+                await ReadOnly()
+                assert int(stage.ras_valid_count.value) == self.depth
+                assert int(stage.ras_tos.value) == self.slot
+                assert int(stage.ras_top.value) == self.slow
+                self.repairs += 1
+                self.overwritten = False
+
+    def verify(self, run_number: int) -> None:
+        """Reject a run in which the correct return was never at risk."""
+        assert self.repairs, (
+            f"Run {run_number}: no speculative RAS overwrite and repair"
+        )
+        self.dut._log.info("Run %d: witnessed %d RAS repairs", run_number, self.repairs)
+
+
 class FastBtbContractCoverage:
     """Assert that every case of fast_btb_contract_test actually reaches its scenario.
 
@@ -3117,6 +3185,24 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
                     return (PASS_MARKER, None, True, app_name)
 
     return (PASS_MARKER, None, True, None)
+
+
+def _check_mispen(output: str) -> None:
+    """Validate the full measurement table and the conditional penalty divisor."""
+    names = "COND JR CALL RET CONDL JRL CALLL RETL BTB BTBL".split()
+    expected = [(name, phase) for name in names for phase in "WPR"]
+    rows = re.findall(
+        r"^MISPEN (\w+) ([WPR]) mispredicts=(\d+) cycles=(\d+) instret=(\d+)\r?$",
+        output,
+        re.MULTILINE,
+    )
+    assert [(name, phase) for name, phase, *_ in rows] == expected, rows
+    for name, phase, _, cycles, retired in rows:
+        assert int(cycles) > 0 and int(retired) > 0, (name, phase, cycles, retired)
+    predictable, varying = int(rows[1][2]), int(rows[2][2])
+    assert varying > predictable, (
+        f"Invalid COND miss contrast: P={predictable} R={varying}"
+    )
 
 
 def _native_cycle() -> int:
@@ -6264,6 +6350,8 @@ async def test_real_program(dut: Any) -> None:
         if app_name == "pm_test"
         else WfiRecoveryWatch(dut)
         if app_name == "wfi_seed_recovery"
+        else RasRepairCoverage(dut)
+        if app_name == "ras_repair_bench"
         else FastBtbContractCoverage(dut)
         if app_name == "fast_btb_contract_test"
         else OddHalfwordPredictionCoverage(dut)
@@ -6403,7 +6491,9 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
-        if app_name == "vec_perf_bench":
+        if app_name == "mispen_probe":
+            _check_mispen(uart_monitor.get_output())
+        elif app_name == "vec_perf_bench":
             from vector_perf import check_output
 
             rows = check_output(uart_monitor.get_output(), int(os.environ["VLEN"]))

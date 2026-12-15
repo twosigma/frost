@@ -307,7 +307,7 @@ Run the scalar floating-point checks with `./scripts/frost.py cocotb <target>`.
 | [`fp_div_equiv`](../verif/cocotb_tests/ex_stage/test_fp_engine.py) | The same SoftFloat comparisons and kill checks with scalar division routed to the radix-16 unit. |
 | [`fp_fma_pipe_equiv`](../verif/cocotb_tests/ex_stage/test_fp_fma_pipe.py) | Single- and double-precision adds, subtracts, multiplies and fused operations streamed through the pipeline. The bench checks result bits, flags and seven-cycle slot order across a bubble and a reset with two operations in flight. |
 | [`fp_shim`](../verif/cocotb_tests/tomasulo/fu_shims/test_fp_shim.py) | Fast-path latency, issue after completion, result tags and flush handling. |
-| [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains and independent streams in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
+| [`fplat_probe`](../sw/apps/fplat_probe) | Dependent chains, independent streams and pointer walks check results, retired instructions and minimum cycles in the full processor. The registered build bounds dependent and independent add, multiply and FMA, dependent divide at both precisions, and double-precision load-to-use. |
 
 Both FP equivalence targets exercise kill and reset and change the live opcode, rounding mode and
 operands after launch. They check one completion from the selected unit
@@ -356,8 +356,8 @@ unretired PC, including NOPs, determines the exact interrupt `mepc`.
 | Branch prediction test | What it checks |
 |---|---|
 | `ittage_predictor` | Indirect target allocation, provider confidence, lookup capture and convergence of independently initialized table copies. |
-| `bpred_probe` | Reports mispredictions and cycles for calls, returns, slot-2 conditionals, a jump table and correlated branches. |
-| `mispen_probe` | Runs the per-class misprediction probe and checks its UART completion marker. |
+| `bpred_probe` | Checks the retired count and at most 32 mispredictions per 256-call phase. Reports slot-2, jump-table and correlated-branch results. |
+| `mispen_probe` | Requires all 30 UART rows, positive cycle and instruction counts, and more conditional misses in the varying run than in the predictable run. |
 | `pd_itt_slot2` | Checks that a slot-1 branch veto keeps its fall-through when a killed slot-2 JALR has a trained target. The callee checks its return address and call count. |
 | `bpred_trap_pair_test` | Checks fetch pairing, PD redirect suppression, and exact trap/return state across `ebreak`, `c.ebreak`, `ecall`, `xret`, trapping `wfi`, and reserved compressed and 32-bit encodings in both slots and both orders under primary BTB, backing BTB, ITTAGE and TAGE hits. |
 | `fefuzz_1`, `fefuzz_4`, `fefuzz_7`, `fefuzz_11`, `fefuzz_13`, `fefuzz_19`, `fefuzz_22`, `fefuzz_23` | Front-end fuzzer, one generated program per seed: conditional branches, direct and indirect calls, jump tables, returns and loops in mixed encodings and alignments. The UART seed and signature must match the requested program. Each boot requires at least one accepted indirect-target hit, one fetch redirect each from direction slot 1, direction slot 2, backing BTB and indirect prediction, and one early recovery inside the generated code. Reset separates the two BRAM counts. The generator does not exercise traps, interrupts or FENCE.I, or compare restored direction history or return-stack contents. |
@@ -1065,6 +1065,18 @@ reaching the ROB head are unreachable in this sweep. The SD waits for
 B before the AMO can reach the head.
 `cpu_top_writethrough` also checks device-read acceptance at the router,
 suppression of L0 fills on Normal read errors and precise SC and AMO faults.
+
+The `tomasulo_wrapper` random tests predict the lowest ready slot from
+dispatch operands and common data bus broadcasts. They check each memory
+and floating-point issue against its expected cycle, ROB tag and operand
+values, including wakeups that coincide with station insertion. Both tests
+check the valid bits, order, destinations, PCs and values on both retirement
+lanes before and after registration. The test supplies memory completions
+independently of issue. The FP pipeline computes `FMADD.D` and the test
+checks each result against the arithmetic reference. After the random work
+drains, each test waits for two ready requests to issue. The younger one
+finishes first and both must retire together in program order. The tests
+check that the ROB and stations are empty before the final flush.
 
 Run these directed issue and wakeup regressions by name with
 `./scripts/frost.py cocotb <target>`. They use standalone configurations

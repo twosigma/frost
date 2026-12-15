@@ -986,8 +986,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="bpred_probe",
         nic_mac_clocks=False,
         description=(
-            "Mispredictions for first-packet returns and jumps, slot-2 branches, "
-            "jump tables and history-correlated branches"
+            "Check retired instructions and miss limits for first-packet returns and "
+            "jumps. Measure slot-2, jump-table and correlated branches"
         ),
     ),
     "mispen_probe": CocotbRunConfig(
@@ -996,8 +996,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="mispen_probe",
         nic_mac_clocks=False,
         description=(
-            "Misprediction penalty per class: conditional branch, indirect jump, "
-            "indirect call, return and BTB-missing jump"
+            "Check complete misprediction penalty rows, cycle and instruction "
+            "progress and a positive conditional miss difference"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "1500000"),),
     ),
@@ -1144,14 +1144,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ddr_bench",
         nic_mac_clocks=False,
         description=(
-            "Memory-bound kernels on cold DDR regions, at a sixteenth of their "
-            "hardware sizes, with kernel-only cycles and surrounding profiling snapshots"
+            "Check read sums, chase state, copy and write data on cold DDR regions at "
+            "1/16 scale, with profiling snapshots outside the timed kernels"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
-        # Room for runs with a slow DDR model.
+        # Include initialization and writeback of the cold inputs at slow DDR timings.
         extra_env=(
             ("EXTRA_CFLAGS", "-DDDR_BENCH_SHIFT=4"),
-            ("COCOTB_MAX_CYCLES", "1500000"),
+            ("COCOTB_MAX_CYCLES", "2500000"),
         ),
     ),
     # Dependent-load latency over 1, 3, 4 and 5 MiB working sets: shows where the
@@ -2732,8 +2732,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="slot2_tage_bench",
         nic_mac_clocks=False,
         description=(
-            "Slot-2 tagged conditional branch overrides in both directions, "
-            "checked with machine HPM counters"
+            "Calibrate the miss counter and bound slot-2 mispredictions for both "
+            "taken and not-taken overrides"
         ),
     ),
     "itlb_test": CocotbRunConfig(
@@ -3635,8 +3635,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="alulat_probe",
         nic_mac_clocks=False,
         description=(
-            "Dependent single-cycle ALU chains, shifts included, issue about one "
-            "operation per cycle, and two independent chains no slower"
+            "Check results, retirement and cycle bounds for dependent ALU and shift "
+            "chains and a pair of independent adds"
         ),
         extra_env=(("EXTRA_CFLAGS", "-DALULAT_LIMITS"),),
     ),
@@ -3647,8 +3647,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "Load-to-use cycle limits for dependent loads, translation off and Sv39 "
-            "over 1 to 16 DTLB-resident pages"
+            "Check both final links, retirement and load-to-use cycles in bare and "
+            "Sv39 rings over 1 to 16 DTLB-resident pages"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DLDLAT_LIMITS"),
@@ -3662,8 +3662,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "Straight-line 32-bit streams from cached DDR entered at word 1, word 7 and "
-            "halfwords 28 and 30 run at the even-entry rate (fetch realigns at the line)"
+            "Check four sums, retirement and cycles on both runs of each BRAM and DDR "
+            "stream. Compare cached DDR timings to the even entry"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DFETCH_ALIGN_LIMITS"),
@@ -3743,8 +3743,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         rerun_after_reset=False,
         nic_mac_clocks=False,
         description=(
-            "Cycle limits for dependent and independent add, multiply and FMA, "
-            "dependent divide at both precisions, and double FP load-to-use"
+            "Check FP results, retirement and timing, with cycle ceilings on add, "
+            "multiply, FMA, divide and double FP load-to-use"
         ),
         extra_env=(
             ("EXTRA_CFLAGS", "-DFPLAT_LIMITS"),
@@ -3855,7 +3855,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="ras_stress_test",
         nic_mac_clocks=False,
-        description="Calls and returns mixed with branches and function pointers",
+        description="Call and return stress with a checked memory sum and two fixed CRC checks",
     ),
     "ras_slot_bench": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3863,7 +3863,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ras_slot_bench",
         nic_mac_clocks=False,
         description=(
-            "Return prediction in both bundle slots, checked with profiling counters"
+            "Calibrate the flush counter and check return prediction in both bundle slots"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
     ),
@@ -3873,8 +3873,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="ras_repair_bench",
         nic_mac_clocks=False,
         description=(
-            "Return-stack repair after wrong-path pops and pushes, checked with "
-            "profiling counters"
+            "Observe a speculative return-stack overwrite and restoration of the saved "
+            "link, slot and depth. Compare calibrated flush cycles against control"
         ),
         verilator_extra_args=("-GPERF_COUNTERS=1",),
     ),
@@ -8037,8 +8037,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "tomasulo_wrapper": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
         hdl_toplevel_module="tomasulo_wrapper",
-        description="Tomasulo integration with contended SC and FP results, single-bus dispatch and dispatch done "
-        "repair enabled",
+        description=(
+            "Tomasulo integration with contended SC and FP results, single-bus dispatch, "
+            "dispatch done repair, MEM and FP issue checks and in-order dual retirement"
+        ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
     "tomasulo_issue_default": CocotbRunConfig(

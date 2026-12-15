@@ -16,9 +16,7 @@
 
 /**
  * Return-address-stack stress with CoreMark-like control flow. Interleave
- * calls and conditional branches. Check fixed results except for the
- * memory/call case, which only reports a result, and the long loop, which
- * checks repeatability.
+ * calls and conditional branches. Check fixed results for all nine tests.
  */
 
 #include "uart.h"
@@ -327,14 +325,15 @@ NOINLINE uint32_t test_memory_with_calls(void)
     return sum;
 }
 
-/* Reported but not compared; the test exercises repeatable memory/call traffic. */
-#define TEST8_EXPECTED 0 /* Not used for pass/fail. */
+/* 7 * sum(0..63) plus the indices with bit 3 set in 7*i (1040). */
+#define TEST8_EXPECTED 15152
 
 /* ========================================================================== */
 /* Test 9: Long-running iteration test (like CoreMark)                        */
 /* ========================================================================== */
 
-NOINLINE uint32_t long_running_test(uint32_t iterations)
+/* Keep both runs even when the compiler can prove the function is pure. */
+__attribute__((noipa)) uint32_t long_running_test(uint32_t iterations)
 {
     uint32_t crc = 0;
 
@@ -351,6 +350,9 @@ NOINLINE uint32_t long_running_test(uint32_t iterations)
 
     return crc;
 }
+
+/* Raw CRC-32, initial state 0, of k+2, k+2, ..., k+20, k+20 for k=0..49. */
+#define TEST9_EXPECTED 0xF652BB0AU
 
 /* ========================================================================== */
 /* Main test harness                                                          */
@@ -445,23 +447,29 @@ int main(void)
         failed++;
     }
 
-    /* Test 8 only reports its result. */
+    /* Test 8 */
     uart_puts("Test 8: Memory + calls... ");
     result = test_memory_with_calls();
-    uart_printf("result=0x%08x (no expected check)\n", result);
+    if (result == TEST8_EXPECTED) {
+        uart_puts("OK\n");
+        passed++;
+    } else {
+        uart_printf("FAIL (expected 0x%08x, got 0x%08x)\n", TEST8_EXPECTED, result);
+        failed++;
+    }
 
     uart_puts("Test 9: Long-running (50 iters)... ");
     result = long_running_test(50);
     uart_printf("result=0x%08x\n", result);
 
-    /* Run it again to check consistency */
-    uart_puts("Test 9b: Verify consistency... ");
+    uart_puts("Test 9b: Repeat and check both CRCs... ");
     uint32_t result2 = long_running_test(50);
-    if (result == result2) {
-        uart_puts("OK (consistent)\n");
+    if (result == TEST9_EXPECTED && result2 == TEST9_EXPECTED) {
+        uart_puts("OK\n");
         passed++;
     } else {
-        uart_printf("FAIL (inconsistent: 0x%08x vs 0x%08x)\n", result, result2);
+        uart_printf(
+            "FAIL (expected 0x%08x, got 0x%08x and 0x%08x)\n", TEST9_EXPECTED, result, result2);
         failed++;
     }
 
