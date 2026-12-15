@@ -1926,9 +1926,12 @@ def verify_runner_assertion_finish_and_split_fail(work_dir: Path) -> None:
 
 
 def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
-    """Reject diagnostic exits even with a complete report in the prefix."""
+    """Check terminal UART and publication of implicit checkpoints."""
     path = work_dir / "verdict.json"
     capture = work_dir / "verdict.uart"
+    saves = work_dir / "implicit-saves"
+    saves.mkdir()
+    destination = saves / "verdict.ckpt"
 
     def run(reason: str, status: int, uart: str, *args: str) -> dict[str, Any]:
         path.unlink(missing_ok=True)
@@ -1958,31 +1961,75 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
             f"expected {reason} ({status}), got {summary} {proc.stderr!r}",
         )
         require(
-            summary["passed"] is False and summary["failed"] is (status != 0),
+            summary["passed"] is (reason == "marker")
+            and summary["failed"] is (status != 0),
             f"inconsistent result: {summary}",
         )
-        require(summary["coremark_ticks"] is None, f"incomplete run scored: {summary}")
+        require(summary["coremark_ticks"] is None, f"unexpected score: {summary}")
         return summary
 
+    def reject_save(reason: str, uart: str, *args: str) -> dict[str, Any]:
+        summary = run(reason, 1, uart, *args, "--save", str(destination))
+        require(not list(saves.iterdir()), f"{reason} left checkpoint files in {saves}")
+        return summary
+
+    # The harness writes one byte per cycle, so a drain of one includes the
+    # first CR at the measured endpoint and leaves subsequent bytes to observation.
+    for tail, drain in (
+        ("", 0),
+        ("\n", 0),
+        ("\r", 0),
+        ("\r\n", 1),
+        ("\r\r", 1),
+        ("\r\r\n", 1),
+        ("\r\r\n", 2),
+    ):
+        stream = "<<PASS>>" + tail
+        summary = run("marker", 0, stream, "--drain", str(drain))
+        uart = capture.read_bytes()
+        require(uart == stream.encode(), f"unexpected UART for {stream!r}: {uart!r}")
+        check_completion(
+            repr(stream), summary, uart, drain=drain, check=VERDICT_CHECK_CYCLES - drain
+        )
+
     run("capture", 0, "", "--stop", "", "--max-cycles", "10")
-    run("timeout", 1, "", "--max-cycles", "10")
-    run("timeout", 1, "<<PASS>>", "--max-cycles", "30")
+    reject_save("timeout", "", "--max-cycles", "10")
+    timed_out_check = reject_save("timeout", "<<PASS>>", "--max-cycles", "30")
+    require(
+        timed_out_check["verdict_check_cycles"] == 1,
+        f"expected a cut during verdict observation: {timed_out_check}",
+    )
     run("capture", 0, _sample_coremark_uart(123).decode(), "--stop", "")
     run("invalid_verdict", 1, "<<PASS>>", "--expect", "coremark")
     report = _sample_coremark_uart(123).decode()
     for corrupt in (
         report[:-2],
+        report[:-1],
+        report[:-1] + "\r\n",
         report.replace("0x1fd7", "0x1fd70"),
         report.replace("<<PASS>>", "embedded<<PASS>>"),
         report.replace("Baremetal", "extra\r\nBaremetal"),
     ):
-        run("invalid_verdict", 1, corrupt, "--expect", "coremark")
+        reject_save("invalid_verdict", corrupt, "--expect", "coremark")
     run("invalid_verdict", 1, "bogus<<PASS>>")
     run("invalid_verdict", 1, "ERROR!\n<<PASS>>")
     run("invalid_verdict", 1, "<<PASS>>\n<<PASS>>")
     run("invalid_verdict", 1, "", "+SPLIT_PASS_MARKER")
-    for drain in ("0", "8", "50"):
-        run("uart_failure", 1, "<<PASS>><<FAIL>>", "--drain", drain)
+    for tail in ("\r\r\nX", "\r \n", "\r\n\n", "\r\r\r\n"):
+        reject_save("invalid_verdict", "<<PASS>>" + tail)
+    # This stop has a drain but no separate observation window.
+    reject_save(
+        "invalid_verdict",
+        HELLO_LINE.decode() + "X",
+        "--stop",
+        "Hello, world!",
+        "--drain",
+        "8",
+    )
+    for failure in ("<<FAIL>>", "<<TRAP>>"):
+        reject_save("uart_failure", "<<PASS>>\r" + failure)
+    for drain in (0, 8, 50):
+        run("uart_failure", 1, "<<PASS>><<FAIL>>", "--drain", str(drain))
         require(capture.read_bytes() == b"<<PASS>><<FAIL>>", "lost trailing failure")
 
     # Save in the middle of FAIL during the drain and resume the same stream.
@@ -2005,8 +2052,10 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
     run("uart_failure", 1, stream, *args, "--restore", checkpoint)
     require(capture.read_bytes() == stream.encode(), "restore lost the failure prefix")
 
-    # An already completed checkpoint cannot supply another successful run.
+    # The clean save retains the measured endpoint before the doubled CRLF.
+    # Restoring that completed checkpoint cannot supply another successful run.
     completed = str(work_dir / "completed.ckpt")
+    stream = "<<PASS>>\r\r\n"
     _run_checked(
         [
             str(binary),
@@ -2014,12 +2063,13 @@ def _verify_stop_reasons(binary: Path, mem_dir: Path, work_dir: Path) -> None:
             str(mem_dir),
             "--save",
             completed,
-            "+UART_STREAM=<<PASS>>",
+            "+UART_STREAM=" + stream,
         ],
         cwd=work_dir,
     )
-    restored = run("no_progress", 1, "<<PASS>>", "--restore", completed)
+    restored = reject_save("no_progress", stream, "--restore", completed)
     require(restored["advanced_cycles"] == 0, "expected an already completed stop")
+    require(capture.read_bytes() == b"<<PASS>>", "save included observation UART")
 
 
 def _verify_checkpoint_replay(binary: Path, mem_dir: Path, work_dir: Path) -> None:
@@ -3143,7 +3193,7 @@ def test_ci_workflow_runs_native_and_demo_image_jobs() -> None:
 
 
 def test_native_runner_rtl_assertion_finish_and_split_fail(tmp_path: Path) -> None:
-    """Check arming, HDL exits, checkpoint identity, split markers and UART order."""
+    """Check arming, HDL exits, UART verdicts, checkpoint publication and replay."""
     if shutil.which("verilator") is None:
         pytest.skip("verilator is not installed in this environment")
     verify_runner_assertion_finish_and_split_fail(tmp_path)

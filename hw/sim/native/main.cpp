@@ -1265,12 +1265,10 @@ try {
         } else if (expected_app == "coremark" || frost_coremark::has_report(uart_output)) {
             constexpr std::string_view banner =
                 "\r\nBaremetal Coremark 1 iterations, assuming 10000 Hz FPGA clock.\r\n";
-            constexpr std::string_view ending = "\r\n<<PASS>>\r\n";
             const auto report = frost_coremark::parse_report(uart_output);
             passed = report && report->ticks < cycles && report->iterations == 1 &&
                      uart_output.find(banner) == 0 &&
-                     uart_output.find("Baremetal Coremark ", banner.size()) == std::string::npos &&
-                     uart_output.find(ending) == uart_output.size() - ending.size();
+                     uart_output.find("Baremetal Coremark ", banner.size()) == std::string::npos;
             if (passed) {
                 coremark_ticks = report->ticks;
             } else {
@@ -1299,10 +1297,17 @@ try {
     if (!save_path.empty() && save_at_cycle == 0 && !failed) {
         // Publish the measured endpoint only after the workload verdict passes
         // or the requested diagnostic stop completes.
-        if (implicit_save.name.empty()) {
+        if (implicit_save.name.empty() && !g_interrupted) {
             stage_checkpoint(implicit_save, save_path, checkpoint, cycles, stop, uart_output, *top);
         }
-        implicit_save.publish(save_path);
+        if (g_interrupted) {
+            stop_reason = "interrupted";
+            coremark_ticks.reset();
+            passed = false;
+            failed = true;
+        } else {
+            implicit_save.publish(save_path);
+        }
     }
 #endif
     if (!write_run_outputs(uart_out_path,

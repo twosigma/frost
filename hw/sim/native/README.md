@@ -73,6 +73,8 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   [`frost_cocotb_visibility.vlt`](../frost_cocotb_visibility.vlt) plus
   `-fico-change-detect` (or `--public-flat-rw` when coverage, the
   hang probe, or `FROST_FULL_VISIBILITY=1` are selected).
+- The full-chip cocotb reference binds the assertions in
+  [`ddr_line_monitor.sv`](../ddr_line_monitor.sv) with `+define+FROST_DDR_SOC`.
 - `hw/sim/native/Makefile` passes `-O3` to Verilator, whereas `tests/Makefile`
   leaves Verilator at its default HDL optimization level.
 - `hw/sim/native/Makefile` passes `--threads $(THREADS)` and adds
@@ -152,11 +154,14 @@ for those applications so a different guest printing PASS cannot substitute
 for the expected report.
 
 A PASS starts a bounded check for immediate trailing output. The window is
-32 cycles for the generic marker and 512 for CoreMark, which must finish
-writing its line ending. An explicit drain counts toward that window.
-The runner checks every CPU write during both intervals. A failure marker
-wins even when it starts before a checkpoint and ends after restore.
-Trailing data beyond the verdict's own line ending invalidates PASS.
+32 cycles for the generic marker and 512 for CoreMark. An explicit drain
+counts toward that window. A generic PASS can end immediately after the
+marker or with up to two CR bytes followed by an optional LF. The UART
+inserts a CR before LF, so a guest that writes CRLF can produce two CRs and
+the observation window can end before LF arrives. CoreMark requires the
+exact `\r\n<<PASS>>\r\n` ending. The runner checks every CPU write and rejects
+any surplus bytes. A failure marker wins even when it starts before a
+checkpoint and ends after restore.
 Guests must complete their checks before printing a verdict since the
 runner cannot observe writes after the window.
 
@@ -168,7 +173,7 @@ checkpoint save with `--save-at` equal to `--max-cycles` can exit zero with
 `"passed": false` in the JSON summary.
 
 Applications with a custom UART completion string can be run through
-`make -C hw/sim/native` inside the `frost` image:
+`make -C hw/sim/native` inside the `frost` image.
 
 ```bash
 ./scripts/frost.py run make -C hw/sim/native run \
@@ -400,8 +405,8 @@ private copy of the checkpoint.
   stop, including a diagnostic run with `--stop ""`. The checkpoint records
   the measured endpoint. After the stop and its verdict checks complete,
   the runner renames the unique temporary file in the destination directory
-  into place. A missing marker, unfinished drain or failed verdict leaves
-  the destination unchanged.
+  into place. A missing marker, unfinished drain, failed verdict or interrupt
+  before publication discards the staged file.
 - `--uart-out` includes the saved prefix followed by newly emitted UART bytes.
   Standard output shows only the new bytes. Use fresh `--retire-trace` and
   `--stats` paths. The runner truncates existing files at those paths on
@@ -431,10 +436,10 @@ the restore command in a separate container.
 `hw/sim/native/Makefile` matches `tests/Makefile`'s `frost` top-level
 parameters and differs from `tests/Makefile`'s Verilator flags only by the
 documented native runner options. A scripted test exercises assertion arming,
-HDL `$finish`, split markers, changed stops, stop and drain timeouts, failed
-saves, incompatible checkpoints and UART ordering through a delayed container
-log relay. That test runs in both comparison modes, including a synthetic
-`SAVABLE=1` run that must fail when a `<<FAIL>>` marker spans save and restore.
+HDL `$finish`, split markers, partial and doubled CR tails, changed stops and
+UART ordering through a delayed container log relay. Both comparison modes
+run the test, including checks for incompatible checkpoints, a `<<FAIL>>`
+marker spanning save and restore, and failed stops that discard staged saves.
 
 Each live run writes binary `cpu.uart` and a single `summary.json` into a fresh
 `FROST_NATIVE_CAPTURE` directory. No console text is filtered or decoded to

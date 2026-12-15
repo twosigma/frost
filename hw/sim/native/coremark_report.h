@@ -97,7 +97,7 @@ inline std::optional<uint64_t> crc(std::string_view uart, std::string_view label
     return number(value.substr(2), 16);
 }
 
-// A verdict is one complete final line. Only its own line ending can follow.
+// A verdict starts on its own line. Only its UART terminator can follow.
 inline bool terminal_pass(std::string_view uart)
 {
     constexpr std::string_view marker = "<<PASS>>";
@@ -105,21 +105,27 @@ inline bool terminal_pass(std::string_view uart)
     if (pos == uart.npos || (pos != 0 && uart[pos - 1] != '\n')) {
         return false;
     }
-    const auto tail = uart.substr(pos + marker.size());
-    return tail.empty() || tail == "\n" || tail == "\r\n";
+    auto tail = uart.substr(pos + marker.size());
+    // The UART can insert a second CR before LF. Observation may end before LF arrives.
+    if (!tail.empty() && tail.back() == '\n') {
+        tail.remove_suffix(1);
+    }
+    return tail.size() <= 2 && tail.find_first_not_of('\r') == tail.npos;
 }
 
 inline std::optional<Report> parse_report(std::string_view uart)
 {
     constexpr std::string_view success =
         "Correct operation validated. See README.md for run and reporting rules.";
+    constexpr std::string_view ending = "\r\n<<PASS>>\r\n";
     for (const auto failure :
          {"<<FAIL>>", "<<TRAP>>", "ERROR", "Errors detected", "Cannot validate operation"}) {
         if (uart.find(failure) != uart.npos) {
             return std::nullopt;
         }
     }
-    if (!terminal_pass(uart) || count_line(uart, success) != 1 ||
+    if (uart.size() < ending.size() || uart.substr(uart.size() - ending.size()) != ending ||
+        !terminal_pass(uart) || count_line(uart, success) != 1 ||
         number(field(uart, "CoreMark Size")) != 666) {
         return std::nullopt;
     }

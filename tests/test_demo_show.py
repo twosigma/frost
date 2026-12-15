@@ -742,6 +742,8 @@ COREMARK_VARIANTS = {
     "exit_status": (COREMARK_OK, 1),
     "trailing_fail": (COREMARK_OK + "<<FAIL>>\r\n", 0),
     "trailing_data": (COREMARK_OK + "still running\r\n", 0),
+    "partial_cr": (COREMARK_OK[:-1], 0),
+    "doubled_cr": (COREMARK_OK[:-1] + "\r\n", 0),
     "duplicate": (COREMARK_OK + "<<PASS>>", 0),
     "substring": (COREMARK_OK.replace("<<PASS>>", "embedded<<PASS>>"), 0),
     "fail_marker": (COREMARK_OK.replace("<<PASS>>", "<<FAIL>>"), 0),

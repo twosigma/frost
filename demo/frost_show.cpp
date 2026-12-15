@@ -1378,7 +1378,7 @@ bool Show::act_raytrace(std::string *failure)
         *failure = unexpected_stop("ray tracer", r);
         return false;
     }
-    /* With zero drain frost-native stops at the last byte of <<PASS>>. */
+    /* The observation window can end before the verdict's LF arrives. */
     if (!line_buf_.empty()) {
         picture_line(line_buf_);
     }
