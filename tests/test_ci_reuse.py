@@ -53,7 +53,7 @@ class Capsys:
 
 
 def test_every_formal_task_has_a_key() -> None:
-    """Every registered task has a key, and the registry matches pytest's."""
+    """Every CI task has a key. Local diagnostics have only input declarations."""
     registry = ci_reuse.FormalRegistry(ROOT)
     expected = {
         f"{target.name}_{task}"
@@ -64,6 +64,10 @@ def test_every_formal_task_has_a_key() -> None:
     assert set(registry.tasks) == expected
     assert set(registry.define_inputs) == {
         f"{task.target}:{task.task}" for task in registry.tasks.values()
+    } | {
+        f"{target.name}:{task}"
+        for target in test_run_formal.LOCAL_FORMAL_TARGETS
+        for task in target.tasks
     }
     cache = ci_reuse.FileCache()
     keys = set()
@@ -263,11 +267,9 @@ def test_formal_key_ignores_everything_else(tmp_path: Path, change: str) -> None
     before = formal_key(root)
     module = root / "tests/test_run_formal.py"
     if change == "description":
-        edit(
-            module,
-            '"Trap-unit exception and interrupt',
-            '"Trap unit exception and interrupt',
-        )
+        # Python joins the prefix to the next string literal, whatever its wording.
+        file_arg = f'"{TRAP_PROOF.name}",'
+        edit(module, file_arg, f'{file_arg} "Revised "')
     elif change == "task_description":
         task_line = test_run_formal.SBY_TASKS[0][1]
         edit(module, task_line, task_line + " ")

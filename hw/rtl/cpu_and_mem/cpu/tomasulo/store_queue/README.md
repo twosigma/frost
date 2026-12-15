@@ -12,8 +12,9 @@ Normal read-cache region to commit before draining as narrow write-through
 transactions. SC and debug-page stores remain precise. The SQ also answers
 the load queue's store-to-load forwarding checks.
 
-A cached or buffered Normal entry is allocated, receives its address/data,
-commits, writes memory and frees. A precise entry waits at the ROB head, writes memory, then sends
+After allocation, a cached or buffered write-through entry receives its
+address and data, commits, writes memory and frees. A precise entry waits
+at the ROB head, writes memory, then sends
 a successful or faulting completion to the ROB; it never launches speculatively.
 
 ## Store-to-load forwarding
@@ -118,14 +119,15 @@ tracks its older-VMT row while sector derivation and range overlap run only for
 the drain cursor, and registers the hold before the drain check). The unknown
 overlap holds the cursor while its address and `is_mmio` mature; the conservative
 NC/IO hold then continues without changing the forwarding address.
-Cached and buffered Normal entries require commit; precise uncached entries require ROB-head
-permission and the shield.
+Cached and buffered write-through entries require commit. Precise uncached
+entries require ROB-head permission and the shield.
 Entry, ordering and FIFO checks prepare launch and cursor completion before
 coherent store credit arrives. Credit qualifies the cached arm last.
 Explicit store credit and precise-store permission enter the final launch and
 cursor-completion selection directly; implicit SC credit is prepared separately.
-Cached and buffered-Normal address classes are evaluated when an entry's address
-is written and held in per-entry registers. Aligned
+When the SQ writes an entry's address, it records whether the address is
+cached and whether it permits write-through. NC and IO mappings of eligible
+low BRAM retain write-through permission but exclude concurrent L0 hits. Aligned
 power-of-two cached regions use a mask comparison; other maps retain the
 general range comparison, including empty or wrapping ranges.
 Each entry prepares its cached serial, uncached serial, buffered overlap and
@@ -177,8 +179,10 @@ The ROB marks a Zicbom op done at issue wherever its block lies: cached DDR,
 low BRAM or a device window. The write outputs are registered,
 including `is_mmio` and `is_cached` flags that let the memory router steer the
 write without decoding the address again. `o_mem_write_buffered` identifies
-an ordinary Normal store that has already retired; this distinguishes its
-late fatal AXI error from a precise SC/AMO failure. On direct writes the SQ
+an ordinary Normal store that permits concurrent L0 hits. The wrapper uses
+the registered write-through permission and SC flag to identify retired
+uncached stores for AXI error handling. This includes NC and IO mappings
+of write-through memory, which exclude concurrent L0 hits. On direct writes the SQ
 supplies the L0 address and registers its write-through PMA with it. The L0 clears the dword or updates
 its selected bytes for eligible Normal memory. Cached writes absorbed by
 the buffer update or invalidate L0 at the buffer's drain launch.
@@ -188,8 +192,9 @@ cycle after launch with up to two writes in flight. In `cpu_top`, every
 Normal/Device store keeps its SQ entry until B. A precise store's
 SLVERR/DECERR becomes cause 7, whose trap value, the store's virtual
 address, the wrapper supplies; successful SC completion is likewise delayed
-until B. A failed buffered Normal store retains ownership and raises the
-tile's fatal indication. Completions carry no tag,
+until B. If a retired write-through store fails, the adapter retains
+ownership and raises the tile's fatal indication. This includes stores
+through Svpbmt NC and IO mappings of low BRAM. Completions carry no tag,
 so the memory side must return them in launch order: each one frees the
 oldest in-flight write. Up to two plain cached writes may be in flight.
 Each acknowledgement arrives in order on the cycle after the buffer takes
@@ -239,10 +244,9 @@ cached stores and owns the cached write port to the router while draining.
 It holds bytes pending handoff to L1D, which acquires coherence
 permissions.
 
-- **Absorb.** A cached store that is neither an SC nor MMIO, and a cached
-  `cbo.zero`, is absorbed and acknowledged on the next cycle, as the L1D
-  acknowledges a write, so the SQ entry frees one cycle after its write and
-  the SQ's in-order completion and two-write overlap are unchanged. The SQ's
+- **Absorb.** The buffer acknowledges a cached plain store or cached
+  `cbo.zero` to the SQ one cycle after absorption. This frees the SQ entry
+  and preserves in-order completion and two-write overlap. The SQ's
   cached-write credit becomes the buffer's room. An absorbed write uses no
   data-port cycle, so an independent load can still launch or hit the L0.
 - **Entries.** Four entries in program order, each one 32-byte L1D sector
@@ -253,7 +257,9 @@ permissions.
 - **Drain.** The oldest unsent entry writes one dword per cycle (the 64-bit
   beat and strobe of the data-tier bus) under the L1D's store credit, with at
   most two writes outstanding; a zero entry writes its block alone, with
-  `o_coherent_write_zero`, and nothing follows until its done. The first write
+  `o_coherent_write_zero`, and nothing follows until its done. If the L1D
+  records are full, the zero waits for twin allocation before the L1D
+  acknowledges it. The buffer keeps the entry pending throughout. The first write
   seals the entry, and the entry frees on the L1D's done for its last write.
   `o_coherent_write_more` and `o_coherent_next_same` describe the buffer's
   next write. The youngest entry stays open while stores merge into it,
@@ -294,8 +300,8 @@ DMA access.
 
 ## Commit and flush
 
-Cached and buffered Normal stores commit through two ports, one per ROB
-commit slot. Precise uncached stores report completion before retirement
+Cached and buffered write-through stores commit through two ports, one per
+ROB commit slot. Precise uncached stores report completion before retirement
 and free their SQ owner after B. Commit slot 2 can carry a plain store,
 `cbo.zero` or Zicbom operation. SCs and AMOs retire alone. The committed-empty
 base status is a register, with copies for its distant consumers (the ROB,

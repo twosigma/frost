@@ -1,0 +1,44 @@
+[tasks]
+nolane_cover
+bram_cover enabled
+uram_cover enabled
+hit_port_cover enabled
+
+[options]
+mode cover
+depth 30
+uram_cover: depth 40
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv sdp_block_ram.sv sdp_packed_tag_uram.sv sdp_ram_byte_en.sv
+read -formal -sv coherence_array.sv coherence_array_reference.sv
+nolane_cover: read -formal -sv -D COHERENCE_ARRAY_LANE_WITNESS coherence_array_equiv.sv
+enabled: read -formal -sv -D COHERENCE_ARRAY_LANE_WITNESS -D COHERENCE_ARRAY_SYMBOLIC_LANE coherence_array_equiv.sv
+enabled: chparam -set DATA_BYTE 0 coherence_array_equiv
+uram_cover: chparam -set ULTRA 1 coherence_array_equiv
+hit_port_cover: chparam -set HIT_PORT 1 coherence_array_equiv
+hierarchy -top coherence_array_equiv
+script free_undefined.ys
+prep -top coherence_array_equiv
+select -assert-count 25 t:$check r:FLAVOR=assert %i
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_* %d
+select -assert-count 2 t:$check r:FLAVOR=cover %i
+memory_map -keepdc
+opt -keepdc
+techmap
+opt -fast -keepdc
+setundef -anyseq
+opt_clean
+
+[files]
+../../hw/rtl/lib/ram/sdp_block_ram.sv
+../../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../../hw/rtl/lib/cache/coherence_array.sv
+../coherence_array_reference.sv
+../coherence_array_equiv.sv
+../free_undefined.ys

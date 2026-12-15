@@ -262,6 +262,47 @@ def test_job_budget_deduplicates_programs_sharing_clock_mode(
     assert "FROST_CPU_PERIOD_PS" not in sweep.os.environ
 
 
+@pytest.mark.parametrize(
+    ("names", "cores", "builds", "seeds"),
+    (
+        (("vec_vsetvl_test_v256", "vec_string_memcpy_0_146_v256"), 1, 1, 62),
+        (("vec_vsetvl_test_v256", "vec_string_memcpy_0_146_v256"), 4, 2, 29),
+        (("opensbi_smoke", "opensbi_reset_cold"), 4, 2, 33),
+    ),
+)
+def test_startup_budget_counts_effective_threads_and_runtime_ddr_timing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    names: tuple[str, str],
+    cores: int,
+    builds: int,
+    seeds: int,
+) -> None:
+    """Thread caps can merge model settings, while runtime DDR timing can split checks."""
+    monkeypatch.setattr(sweep, "__file__", str(tmp_path / "random_start_sweep.py"))
+    for name in (
+        "FROST_STARTUP_SEEDS",
+        "FROST_VERILATOR_EXTRA_ARGS",
+        "FROST_VERILATOR_THREADS",
+        "FROST_DDR_MODEL_SEED",
+        "FROST_FULL_VISIBILITY",
+        "FROST_HANG_PROBE",
+        "WAVES",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("FROST_RANDOM_START_SEED", "budget-test")
+    monkeypatch.setenv("FROST_COVERAGE", "0")
+    monkeypatch.setenv("NUMBER_OF_CPU_CORES", str(cores))
+    monkeypatch.setattr(sweep.os, "process_cpu_count", lambda: cores, raising=False)
+
+    sweep.plan_startup_sweeps(list(names))
+
+    plan = json.loads((tmp_path / "startup_sweep/plan.json").read_text())
+    assert plan["builds"] == plan["control_builds"] == builds
+    assert plan["count"] == seeds
+    assert plan["estimated_seconds"] <= sweep.STARTUP_BUDGET_SECONDS
+
+
 def test_startup_images_respect_code_region_capacity(tmp_path: Path) -> None:
     """The split code banks fit 128 KiB within a 256 KiB low-memory image."""
     sweep.write_startup_images(tmp_path, "-GMEM_SIZE_BYTES=262144")

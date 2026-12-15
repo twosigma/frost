@@ -18,10 +18,11 @@ The model keeps two entries of (page, epoch, frame), the entry a fill
 replaces, and one registered result per page of an element: a lookup copies
 the frame of a matching entry (entry 0 first), a hold keeps the result and any
 other cycle drops it. Clearing and invalidation drop every entry and result
-ahead of a fill or lookup in their cycle. A fill replaces the least recently
-used entry; taking a hit marks its entry used. Directed sequences reach the
-cases the head relies on (a copy that outlives its evicted entry, a fill and
-an invalidation in one cycle, an epoch change) before random traffic.
+ahead of a fill or lookup in their cycle. A fill writes the victim slot. A
+fill or a taken hit sets the next victim to the opposite slot. Directed
+sequences reach the cases the head relies on (a copy that outlives its
+evicted entry, a fill and an invalidation in one cycle, an epoch change)
+before random traffic.
 """
 
 import random
