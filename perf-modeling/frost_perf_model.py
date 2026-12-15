@@ -5402,7 +5402,7 @@ def run_memory_kernel(
     """Run a DDR loop body with cold data, warm fetches, and explicit dependencies.
 
     Repeated passes share cache contents. The MLP bodies assume their ring
-    is prepared and evicted. DDR bench reads assume zeroed backing memory.
+    is prepared and evicted. DDR bench reads use the prepared address pattern.
     Setup, eviction, profiling, UART, and data verification are outside the
     modeled region.
     """
@@ -5422,7 +5422,13 @@ def run_memory_kernel(
         "passes": passes,
         "initial_data_cache": "cold",
         "instruction_fetch": "warm",
-        "backing_data": "prepared_ring" if kernel.startswith("ddr_mlp_") else "zero",
+        "backing_data": (
+            "prepared_ring"
+            if kernel.startswith("ddr_mlp_")
+            else "zero"
+            if kernel == "ddr_bench_write"
+            else "address_pattern"
+        ),
     }
     result["micro_ops"] = len(builder.ops)
     return result

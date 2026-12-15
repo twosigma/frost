@@ -14,9 +14,8 @@
 
 """Check vec_xbar's byte crossbar and rotator against a Python model.
 
-Random data, byte indices, index-valid bits and rotation amounts, one input per
-cycle; both outputs are compared one cycle after the cycle that takes the
-input. Runs at the BYTES the build sets (32 in the registry entry; 64 in its
+Random data, byte indices, index-valid bits and rotation amounts, in bursts with bubbles.
+Both outputs are compared one cycle after the accepted input. Runs at the BYTES the build sets (32 in the registry entry; 64 in its
 512-bit variant).
 """
 
@@ -26,6 +25,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from .pipeline import issue_slots
 
 LATENCY = 1
 
@@ -40,7 +41,7 @@ def pack(values: list[int], width: int) -> int:
 
 @cocotb.test()
 async def test_vec_xbar_random(dut: Any) -> None:
-    """Random gathers and rotations, back to back."""
+    """Random gathers and rotations, in bursts with bubbles."""
     nbytes = len(dut.i_idx_valid)
     ibits = (nbytes - 1).bit_length()
     rng = random.Random(2030)
@@ -56,8 +57,8 @@ async def test_vec_xbar_random(dut: Any) -> None:
     count = 4000
     pending: dict[int, tuple[int, int]] = {}
     checked = 0
-    for cycle in range(count + LATENCY + 1):
-        if cycle < count:
+    for cycle, index in enumerate(issue_slots(count, LATENCY)):
+        if index is not None:
             data = [rng.getrandbits(8) for _ in range(nbytes)]
             idx = [rng.randrange(nbytes) for _ in range(nbytes)]
             valid = [int(rng.random() < 0.8) for _ in range(nbytes)]
@@ -75,9 +76,11 @@ async def test_vec_xbar_random(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             want_gather, want_rotate = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             assert int(dut.o_gather.value) == want_gather, (
                 f"gather {int(dut.o_gather.value):#x} want {want_gather:#x}"
             )
@@ -86,5 +89,5 @@ async def test_vec_xbar_random(dut: Any) -> None:
             )
             checked += 1
         await FallingEdge(dut.i_clk)
-    assert checked == count
+    assert not pending and checked == count
     dut._log.info(f"{checked} permutations checked at {nbytes} bytes")

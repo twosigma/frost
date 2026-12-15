@@ -20,8 +20,8 @@
  * vcsr, and mstatus.VS. Written without any vector memory access so that it
  * is the first vector program to bring up.
  *
- * Checks, for VLEN = 8 * vlenb and ELEN = 64:
- *   - vlenb is a power of two between 16 and 64 bytes.
+ * Checks, for the requested VLEN (runtime vlenb in standalone builds) and ELEN = 64:
+ *   - vlenb is a power of two between 16 and 64 bytes and matches VEC_VLEN when supplied.
  *   - For every SEW and LMUL, an AVL above VLMAX gives vl = VLMAX,
  *     AVL <= VLMAX gives vl = AVL, and AVL = 0 gives vl = 0.
  *   - A reserved vtype (SEW > ELEN, LMUL * ELEN < SEW, reserved LMUL
@@ -59,11 +59,21 @@ do_vsetvl(unsigned long avl, unsigned long vtype, unsigned long *vtype_out, unsi
 }
 
 
+static unsigned long expected_vlenb(void)
+{
+#ifdef VEC_VLEN
+    return VEC_VLEN / 8;
+#else
+    return vt_vlenb();
+#endif
+}
+
 static void test_vlenb(void)
 {
     unsigned long vlenb = vt_vlenb();
     VT_TRUE(vlenb >= 16 && vlenb <= 64, "vlenb in 16..64");
     VT_TRUE((vlenb & (vlenb - 1)) == 0, "vlenb power of two");
+    VT_EQ(vlenb, expected_vlenb(), "configured vlenb");
     vt_puts("vlenb ");
     vt_dec(vlenb);
     vt_puts("\r\n");
@@ -72,7 +82,7 @@ static void test_vlenb(void)
 /* VLMAX = VLEN / SEW * LMUL, with fractional LMUL as a divisor. */
 static unsigned long vlmax_of(unsigned sew_enc, unsigned lmul_enc, int *legal)
 {
-    unsigned long vlenb = vt_vlenb();
+    unsigned long vlenb = expected_vlenb();
     unsigned long sew_bits = 8ul << sew_enc;
     unsigned long vlen = vlenb * 8;
     unsigned long num, den;
@@ -167,7 +177,7 @@ static void test_reserved(void)
     VT_EQ(vt >> 63, 1, "reserved vtype bit vill");
     /* A legal setting afterwards clears vill. */
     vl = do_vsetvl(4, VT_VTYPE(VT_E32, VT_M1, 0), &vt, &vlc);
-    VT_EQ(vl, 4 <= vt_vlenb() / 4 ? 4 : vt_vlenb() / 4, "recover vl");
+    VT_EQ(vl, 4 <= expected_vlenb() / 4 ? 4 : expected_vlenb() / 4, "recover vl");
     VT_EQ(vt >> 63, 0, "recover vill");
 }
 
@@ -184,7 +194,7 @@ static void test_flags(void)
 static void test_immediate_forms(void)
 {
     unsigned long vl, vt;
-    unsigned long vlenb = vt_vlenb();
+    unsigned long vlenb = expected_vlenb();
     /* vsetivli: uimm AVL 0..31. */
     __asm__ volatile("vsetivli %0, 7, e8, m1, ta, ma\n\tcsrr %1, vtype" : "=r"(vl), "=r"(vt));
     VT_EQ(vl, 7 <= vlenb ? 7 : vlenb, "vsetivli 7 e8 m1");
@@ -223,13 +233,17 @@ static void test_vstart_csr(void)
     /* vsetvli clears vstart. */
     __asm__ volatile("vsetvli x0, %0, e32, m1, ta, ma" : : "r"(4ul));
     VT_EQ(VT_CSR_READ(vstart), 0, "vsetvli clears vstart");
-    /* A non-zero vstart on a successful vsetvli is cleared as well. */
+    VT_EQ(VT_CSR_READ(vl), 4, "vl after vsetvli x0");
+    VT_EQ(VT_CSR_READ(vtype), VT_VTYPE(VT_E32, VT_M1, VT_TA | VT_MA), "e32 m1 vtype");
     VT_CSR_WRITE(vstart, 2);
     __asm__ volatile("vsetvli %0, %1, e8, m1, ta, ma" : "=r"(v) : "r"(9ul));
     VT_EQ(VT_CSR_READ(vstart), 0, "vsetvli clears vstart again");
+    VT_EQ(v, 9, "vsetvli rd with nonzero vstart");
+    VT_EQ(VT_CSR_READ(vl), 9, "vl after vsetvli rd");
+    VT_EQ(VT_CSR_READ(vtype), VT_VTYPE(VT_E8, VT_M1, VT_TA | VT_MA), "e8 m1 vtype");
     /* vstart holds only enough bits for VLEN - 1. */
     VT_CSR_WRITE(vstart, ~0ul);
-    unsigned long vlen_bits = vt_vlenb() * 8;
+    unsigned long vlen_bits = expected_vlenb() * 8;
     VT_EQ(VT_CSR_READ(vstart), vlen_bits - 1, "vstart width is log2(VLEN) bits");
     VT_CSR_WRITE(vstart, 0);
 }
@@ -265,22 +279,32 @@ static void test_vxrm_vxsat(void)
     VT_CSR_WRITE(vxrm, 0);
 }
 
+/* Only the single instruction inside EXPECT_ILLEGAL may resume after a trap. */
+__attribute__((aligned(4), noreturn)) static void unexpected_trap(void)
+{
+    vt_puts("unexpected trap at ");
+    vt_hex(VT_CSR_READ(mepc));
+    vt_puts("\r\n<<FAIL>>\r\n");
+    for (;;) {
+    }
+}
+
+#define EXPECT_ILLEGAL(insn)                                                                       \
+    do {                                                                                           \
+        vt_trap_clear();                                                                           \
+        __asm__ volatile("csrw mtvec, %0\n" insn "\ncsrw mtvec, %1"                                \
+                         :                                                                         \
+                         : "r"(vt_trap_entry), "r"(unexpected_trap)                                \
+                         : "memory");                                                              \
+        VT_EQ(vt_trap_count, 1, insn " traps once");                                               \
+        VT_EQ(vt_trap_cause, 2, insn " is illegal instruction");                                   \
+    } while (0)
+
 static void test_vlenb_ro_and_vl_ro(void)
 {
-    /* vl, vtype and vlenb are read-only to csrw: the write traps. */
-    vt_trap_clear();
-    __asm__ volatile("csrw vl, zero");
-    VT_EQ(vt_trap_count, 1, "csrw vl traps");
-    VT_EQ(vt_trap_cause, 2, "csrw vl is illegal instruction");
-    vt_trap_clear();
-    __asm__ volatile("csrw vlenb, zero");
-    VT_EQ(vt_trap_count, 1, "csrw vlenb traps");
-    VT_EQ(vt_trap_cause, 2, "csrw vlenb is illegal instruction");
-    vt_trap_clear();
-    __asm__ volatile("csrw vtype, zero");
-    VT_EQ(vt_trap_count, 1, "csrw vtype traps");
-    VT_EQ(vt_trap_cause, 2, "csrw vtype is illegal instruction");
-    vt_trap_clear();
+    EXPECT_ILLEGAL("csrw vl, zero");
+    EXPECT_ILLEGAL("csrw vlenb, zero");
+    EXPECT_ILLEGAL("csrw vtype, zero");
 }
 
 static void test_mstatus_vs(void)
@@ -292,11 +316,7 @@ static void test_mstatus_vs(void)
     __asm__ volatile("csrc mstatus, %0" : : "r"(VT_MSTATUS_VS));
     /* FS is turned off for the SD check below: SD is also set when FS is Dirty. */
     __asm__ volatile("csrc mstatus, %0" : : "r"(VT_MSTATUS_FS));
-    vt_trap_clear();
-    __asm__ volatile("vsetivli x0, 1, e8, m1, ta, ma");
-    VT_EQ(vt_trap_count, 1, "vsetivli with VS off traps");
-    VT_EQ(vt_trap_cause, 2, "VS off is illegal instruction");
-    vt_trap_clear();
+    EXPECT_ILLEGAL("vsetivli x0, 1, e8, m1, ta, ma");
     VT_CSR_WRITE(mstatus, VT_CSR_READ(mstatus) | (1ul << 9)); /* VS = Initial */
     __asm__ volatile("csrr %0, mstatus" : "=r"(ms));
     VT_EQ((ms >> 9) & 3, 1, "VS = Initial reads back");
@@ -316,11 +336,14 @@ static void test_misa(void)
 
 int main(void)
 {
+    VT_CSR_WRITE(mtvec, (uintptr_t) unexpected_trap);
+    VT_CSR_WRITE(mscratch, (uintptr_t) vt_trap_save);
     vt_enable_vector();
-    vt_trap_install();
 
     test_misa();
     test_vlenb();
+    if (vt_failures)
+        return vt_finish("vec_smoke");
     test_vsetvl_matrix();
     test_reserved();
     test_flags();

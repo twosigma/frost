@@ -20,8 +20,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
-from cocotb_tests.axi.axi_models import bus_rng
 from cocotb_tests.axi.axil_model import AxilMaster
+from cocotb_tests.axi.streams import Streams, Trace
 
 
 @cocotb.test()
@@ -37,11 +37,20 @@ async def register_transactions(dut: Any) -> None:
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
     writes: list[tuple[int, int, int, int]] = []
-    rng = bus_rng(814)
+    streams = Streams("axil/register", 814)
+    rng, delays = streams.rng("traffic"), streams.rng("delays")
+    trace = Trace("axil/register")
 
     async def registers() -> None:
+        cycle = 0
         while True:
             await RisingEdge(dut.i_clk)
+            cycle += 1
+            for name in ("aw", "w", "ar", "b", "r"):
+                if int(master.signal(name + "valid").value) and int(
+                    master.signal(name + "ready").value
+                ):
+                    trace.transfer(cycle, name)
             if not int(dut.i_rst.value):
                 if int(dut.o_wr_en.value):
                     writes.append(
@@ -88,21 +97,22 @@ async def register_transactions(dut: Any) -> None:
                 )
             ]
         writes.clear()
+        trace.request(addr, data, strb)
         await master.write(
             addr,
             data,
             strb,
-            aw_delay=rng.randrange(5),
-            w_delay=rng.randrange(5),
-            response_delay=rng.randrange(5),
+            aw_delay=delays.randrange(5),
+            w_delay=delays.randrange(5),
+            response_delay=delays.randrange(5),
         )
         assert writes == expected, (hex(addr), hex(strb), writes, expected)
 
     # Each byte offset, including both aligned words, sees every delay.
-    delays = list(range(4))
-    rng.shuffle(delays)
+    read_delays = list(range(4))
+    rng.shuffle(read_delays)
     for addr in range(4096):
-        result = await master.read(addr, response_delay=delays[(addr >> 3) % 4])
+        result = await master.read(addr, response_delay=read_delays[(addr >> 3) % 4])
         aligned = addr & ~7
         assert result == ((aligned + 4) << 32) | aligned
 
@@ -152,6 +162,7 @@ async def register_transactions(dut: Any) -> None:
             assert not int(dut.o_axil_bvalid.value)
             assert not int(dut.o_axil_rvalid.value)
         await master.write(0x24, 0x1122334455667788, 240)
+    trace.report()
     monitor.cancel()
 
 

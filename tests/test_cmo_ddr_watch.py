@@ -19,6 +19,8 @@ import logging
 from pathlib import Path
 import shlex
 import sys
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -39,28 +41,150 @@ def watcher_logger(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+LINE = 0x81100000
+OFFSET = LINE - 0x80000000
+ALL = (1 << 64) - 1
+IMAGE = bytes(range(64))
+
+
+def _watch(*, eviction: bool = False, width: int = 64) -> Any:
+    watch = watch_module.CmoDdrWatch(None, "svpbmt_cmo_test")
+    watch.width = width
+    watch.min_windows = 1
+    watch.min_evictions = int(eviction)
+    watch.plan = [watch_module.Window(LINE, None if eviction else 1, IMAGE, 3)]
+    watch.mark((0xCB0C << 48) | ((3 if eviction else 1) << 38) | LINE, 1)
+    return watch
+
+
+@pytest.mark.parametrize("machine", [False, True])
+def test_page_freelist_image(monkeypatch: pytest.MonkeyPatch, machine: bool) -> None:
+    """The first cleared block holds pointers in the program's address space."""
+    flags = "-DCBO_PAGES_OBJ=32ul" + (" -DCBO_PAGES_MMODE" if machine else "")
+    monkeypatch.setenv("EXTRA_CFLAGS", flags)
+    op = watch_module.page_windows()[0]
+    start = 0x82000000 if machine else 0xFFFFFFD802000000
+    assert op.line == 0x82000000
+    assert op.image == b"".join(
+        (start + offset).to_bytes(8, "little") + bytes(24) for offset in (32, 64)
+    )
+
+
 @pytest.mark.parametrize("writes", [0, 1, 2])
 def test_eviction_requires_its_marked_writeback(writes: int) -> None:
-    """Other successful windows cannot mask a missing eviction write-back."""
-    watch = watch_module.CmoDdrWatch.__new__(watch_module.CmoDdrWatch)
-    watch.min_windows = 2
-    watch.min_evictions = 1
-    watch.windows = [[0, 1, 0x81100000, 1], [1, 3, 0x82000000, writes]]
-    if writes:
+    """Each marked dirty half needs a B, even after other successful writes."""
+    watch = _watch(eviction=True, width=32)
+    watch.pair(4, OFFSET + 64, 0, 0xFFFFFFFF, 2)
+    watch.response(4, 0, True, 3)
+    for index in range(2):
+        pos = index * 32
+        watch.evict(LINE + pos, 4)
+        if index < writes:
+            word = int.from_bytes(IMAGE[pos : pos + 32], "little")
+            watch.pair(index, OFFSET + pos, word, 0xFFFFFFFF, 5 + index)
+    for index in reversed(range(writes)):
+        watch.response(index, 0, True, 10 - index)
+    if writes == 2:
+        watch.mark(0, 11)
         watch.verify()
     else:
-        with pytest.raises(AssertionError, match="expected eviction write-back, 0"):
-            watch.verify()
+        with pytest.raises(AssertionError, match="successful B"):
+            watch.mark(0, 11)
 
 
 def test_missing_eviction_windows_cannot_pass() -> None:
     """Ordinary CMO windows alone cannot satisfy the eviction floor."""
-    watch = watch_module.CmoDdrWatch.__new__(watch_module.CmoDdrWatch)
-    watch.min_windows = 1
+    watch = _watch()
     watch.min_evictions = 1
-    watch.windows = [[0, 1, 0x81100000, 1]]
+    watch.request(LINE, 1, 2)
+    watch.pair(1, OFFSET, int.from_bytes(IMAGE, "little"), ALL, 3)
+    watch.response(1, 0, True, 4)
+    watch.complete(5)
+    watch.mark(0, 6)
     with pytest.raises(AssertionError, match=r"0 eviction window\(s\) < 1"):
         watch.verify()
+
+
+@pytest.mark.parametrize(
+    "fault", ["late", "failed", "strobe", "data", "id", "same_edge"]
+)
+def test_write_attempt_cannot_complete_cmo(fault: str) -> None:
+    """Neither a stalled or failed B nor a corrupt write can satisfy a clean."""
+    watch = _watch()
+    watch.request(LINE, 1, 2)
+    data = int.from_bytes(IMAGE, "little")
+    if fault in ("strobe", "data"):
+        with pytest.raises(AssertionError, match="strobes|DDR write"):
+            watch.pair(
+                7, OFFSET, data ^ (fault == "data"), ALL - (fault == "strobe"), 3
+            )
+        return
+    watch.pair(7, OFFSET, data, ALL, 3)
+    if fault in ("failed", "id"):
+        with pytest.raises(AssertionError, match="failed B|without a DDR pair"):
+            watch.response(
+                8 if fault == "id" else 7, 2 if fault == "failed" else 0, True, 4
+            )
+    else:
+        watch.response(7, 0, fault == "same_edge", 4)
+        with pytest.raises(AssertionError, match="successful B|late B"):
+            watch.complete(4)
+
+
+def test_marker_alone_cannot_claim_same_line_write() -> None:
+    """The marked line must actually be selected for replacement or maintenance."""
+    for eviction in (True, False):
+        watch = _watch(eviction=eviction)
+        watch.evict(LINE + 64, 2)
+        with pytest.raises(AssertionError, match="before its CMO or eviction"):
+            watch.pair(1, OFFSET, int.from_bytes(IMAGE, "little"), ALL, 3)
+
+
+def test_prior_same_line_b_is_not_the_required_response() -> None:
+    """An old response at the right address cannot pay for a new transaction."""
+    watch = _watch()
+    watch.clear()
+    watch.pair(0, OFFSET, 0, ALL, 1)
+    watch.mark((0xCB0C << 48) | (1 << 38) | LINE, 2)
+    watch.request(LINE, 1, 3)
+    watch.pair(1, OFFSET, int.from_bytes(IMAGE, "little"), ALL, 4)
+    watch.response(0, 0, True, 5)
+    with pytest.raises(AssertionError, match="successful B"):
+        watch.complete(6)
+
+
+def test_w_first_and_reset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pair old W with the first AW, then discard an unpaired W across reset."""
+    monkeypatch.setattr(watch_module, "get_sim_time", lambda: 4)
+    pins = SimpleNamespace(
+        **{
+            name: SimpleNamespace(value=value)
+            for name, value in {
+                "i_rst": 0,
+                "i_axi_awvalid": 0,
+                "o_axi_awready": 1,
+                "i_axi_awid": 1,
+                "i_axi_awaddr": OFFSET,
+                "i_axi_wvalid": 1,
+                "o_axi_wready": 1,
+                "i_axi_wdata": 0x55,
+                "i_axi_wstrb": ALL,
+            }.items()
+        }
+    )
+    pairs = watch_module.WritePairs()
+    assert pairs.sample(pins) is None
+    pins.i_axi_awvalid.value = 1
+    pins.i_axi_wdata.value = 0xAA
+    assert pairs.sample(pins) == (1, OFFSET, 0x55, ALL, 4)
+    pins.i_rst.value = 1
+    assert pairs.sample(pins) is None
+    pins.i_rst.value = pins.i_axi_wvalid.value = 0
+    assert pairs.sample(pins) is None
+    pins.i_axi_awvalid.value = 0
+    pins.i_axi_wvalid.value = 1
+    pins.i_axi_wdata.value = 0x33
+    assert pairs.sample(pins) == (1, OFFSET, 0x33, ALL, 4)
 
 
 EVICTION_CASES = (
@@ -151,3 +275,23 @@ def test_cbo_zero_pages_l1d_evict_region_disjoint_from_l2_data_sets(
                     (pa + sector) & (l1d_way_bytes - 1)
                 )
                 assert l2_index.l2_set(evict_addr, cache_bytes) not in data_sets
+
+
+def test_home_grant_requires_completed_ddr_write() -> None:
+    """Reject a CMO grant before B and a mismatched writeback image."""
+    watch = _watch()
+    watch.request(LINE, 1, 2)
+    watch.home_request = (4, LINE)
+    data = int.from_bytes(IMAGE, "little")
+    with pytest.raises(AssertionError):
+        watch.home_write(LINE, ALL - 1, data)
+    watch.home_write(LINE, ALL, data)
+    watch.pair(7, OFFSET, data, ALL, 3)
+    packet = (4, 4, 1, LINE, 0, 0)
+    with pytest.raises(AssertionError, match="successful B"):
+        watch.grant(packet, 4)
+    watch.response(7, 0, True, 5)
+    watch.grant(packet, 6)
+    watch.complete(7)
+    watch.mark(0, 8)
+    watch.verify()

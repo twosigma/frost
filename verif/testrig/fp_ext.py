@@ -316,24 +316,34 @@ INT_CORNERS = [
 ]  # fmt: skip
 
 
+def _near_half(rng: random.Random, precision: int, bias: int) -> int:
+    """Bracket a half-way input, shifting the cutoff for binary16 subnormals."""
+    exponent = rng.randint(-28, 19)
+    fraction = rng.getrandbits(precision)
+    magnitude = ((bias + exponent) << precision) | fraction
+    if rng.random() < 0.3:
+        # Below 2^-24 the only tie is 2^-25. Perturbing that full
+        # encoding down crosses into the preceding source binade.
+        exponent = max(-25, min(15, exponent))
+        cutoff = precision - 10 + max(0, -14 - exponent)
+        if exponent == -25:
+            midpoint = (bias - 25) << precision
+        else:
+            midpoint = (
+                ((bias + exponent) << precision)
+                + ((fraction >> cutoff) << cutoff)
+                + (1 << (cutoff - 1))
+            )
+        magnitude = midpoint + rng.choice((-1, 0, 1))
+    return (rng.getrandbits(1) << (precision + bias.bit_length() + 1)) | magnitude
+
+
 def _near_half_single(rng: random.Random) -> int:
-    exponent = 127 + rng.randint(-28, 19)
-    fraction = rng.getrandbits(23)
-    if rng.random() < 0.3:  # tie or near tie at the half guard bit (fraction bit 12)
-        fraction = (fraction & ~0x1FFF) | 0x1000 | rng.choice((0, 1, 0xFFF))
-    return (rng.getrandbits(1) << 31) | (exponent << 23) | fraction
+    return _near_half(rng, 23, 127)
 
 
 def _near_half_double(rng: random.Random) -> int:
-    exponent = 1023 + rng.randint(-28, 19)
-    fraction = rng.getrandbits(52)
-    if rng.random() < 0.3:  # guard bit is fraction bit 41
-        fraction = (
-            (fraction & ~((1 << 42) - 1))
-            | (1 << 41)
-            | rng.choice((0, 1, (1 << 41) - 1))
-        )
-    return (rng.getrandbits(1) << 63) | (exponent << 52) | fraction
+    return _near_half(rng, 52, 1023)
 
 
 def _single(rng: random.Random) -> int:
