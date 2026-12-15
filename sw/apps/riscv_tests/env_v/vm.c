@@ -54,14 +54,11 @@ void printhex(uint64_t x)
   cputstring(str);
 }
 
-static void terminate(int code)
+static void terminate(uintptr_t code)
 {
-  // code is the user ecall's a0, 1 for an FP test on a core without an FPU
-  // (see handle_trap), or a kernel error code shifted left by one.
-  // The p environment's RVTEST_PASS uses a0 = 0 and env_v's (like upstream
-  // env/v) uses a0 = 1; RVTEST_FAIL uses (TESTNUM << 1) | 1, which is odd and
-  // >= 3. Either pass value is success.
-  if (code == 0 || code == 1) {
+  // Only the virtual environment's encoded success is valid. Kernel
+  // errors are even and numbered user failures are odd values above 1.
+  if (code == 1) {
     cputstring("<<PASS>>\n");
   } else {
     cputstring("#");
@@ -184,25 +181,26 @@ void handle_trap(trapframe_t* tf)
 
   if (tf->cause == CAUSE_USER_ECALL)
   {
-    int n = tf->gpr[10];
+    uintptr_t n = tf->gpr[10];
+    if (n == 1) {
+      // The kernel executes at -MEGAPAGE_SIZE. User PCs are offsets
+      // into that same image, copied on first access by handle_fault.
+      extern char _frost_v_pass_ecall[];
+      uintptr_t pass_pc = (uintptr_t)_frost_v_pass_ecall + MEGAPAGE_SIZE;
+      assert(!(tf->sr & SSTATUS_SPP));
+      assert(tf->epc == pass_pc);
+      assert(user_mapping[pass_pc / PGSIZE].addr);
+#ifdef FROST_FP_LAST
+      assert(tf->gpr[3] == FROST_FP_LAST);
+#elif !defined(FROST_UNNUMBERED_TEST)
+      assert(tf->gpr[3] != 0);
+#endif
+    }
 
     for (long i = 1; i < MAX_TEST_PAGES; i++)
       evict(i*PGSIZE);
 
     terminate(n);
-  }
-  else if (tf->cause == CAUSE_ILLEGAL_INSTRUCTION)
-  {
-    assert(tf->epc % 4 == 0);
-
-    int* fssr;
-    asm ("jal %0, 1f; fssr x0; 1:" : "=r"(fssr));
-
-    if (*(int*)tf->epc == *fssr)
-      terminate(1); // FP test on non-FP hardware.  "succeed."
-    else
-      assert(!"illegal instruction");
-    tf->epc += 4;
   }
   else if (tf->cause == CAUSE_FETCH_PAGE_FAULT || tf->cause == CAUSE_LOAD_PAGE_FAULT || tf->cause == CAUSE_STORE_PAGE_FAULT)
     handle_fault(tf->badvaddr, tf->cause);
@@ -256,6 +254,9 @@ void vm_boot(uintptr_t test_addr)
   write_csr(sscratch, pa2kva(read_csr(mscratch)));
   write_csr(medeleg,
     (1 << CAUSE_USER_ECALL) |
+    // F and D are mandatory. Report an illegal FP setup or body
+    // instruction through the supervisor's unexpected-exception path.
+    (1 << CAUSE_ILLEGAL_INSTRUCTION) |
     (1 << CAUSE_FETCH_PAGE_FAULT) |
     (1 << CAUSE_LOAD_PAGE_FAULT) |
     (1 << CAUSE_STORE_PAGE_FAULT));

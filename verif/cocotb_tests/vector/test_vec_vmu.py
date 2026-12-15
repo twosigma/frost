@@ -1283,3 +1283,117 @@ async def test_response_class_handoff(dut: Any) -> None:
         raise AssertionError(
             "alternating response classes did not reach the final fault"
         )
+
+
+@cocotb.test()
+async def test_last_slot_writeback_under_lower_id_reuse(dut: Any) -> None:
+    """Fill six slots, return ID 7 during writeback, and recycle the lower IDs."""
+    vlen = len(dut.i_active_mask)
+    regbytes = vlen // 8
+    # Two disjoint five-sector loads. At VLEN 128 each inner sector
+    # spans three registers because the first byte is displaced by one.
+    cmds = [
+        command(regbytes, len(dut.i_seg0) - 15, 0, vd, 128 // regbytes, 1, i)
+        for i, vd in enumerate((8, 16))
+    ]
+    sectors = [pa_of(cmd, 0) - 1 + k * 32 for cmd in cmds for k in range(5)]
+    expected = {
+        cmd["vd"] * regbytes + i: (pa_of(cmd, i) * 13 + cmd["vd"]) & 255
+        for cmd in cmds
+        for i in range(128)
+    }
+    put(
+        dut,
+        clk=0,
+        rst=1,
+        fatal_stop=0,
+        cmd_valid=0,
+        row_stride=0,
+        row_count=1,
+        eew_log2=0,
+        first_elem=0,
+        last_elem=127,
+        active_mask=(1 << 128) - 1,
+        is_store=0,
+        free_vmt_on_done=1,
+        xr_data=0,
+        lc_req_ready=1,
+        lc_resp_valid=0,
+        lc_resp_id=2,
+        lc_resp_error=0,
+        lc_resp_data=0,
+    )
+    await edge(dut)
+    await edge(dut)
+    put(dut, rst=0)
+    pending: dict[int, int] = {}
+    done: set[int] = set()
+    issued = accepted = reused = 0
+    ready = picked = -1
+    for cycle in range(2048):
+        put(dut, cmd_valid=int(accepted < 2), lc_resp_valid=0)
+        if accepted < 2:
+            cmd = cmds[accepted]
+            put(
+                dut,
+                ppn0=cmd["ppn0"],
+                ppn1=cmd["ppn1"],
+                page_offset=cmd["offset"],
+                vd_vs3=cmd["vd"],
+                vmt_idx=accepted,
+                seg0=cmd["seg0"],
+                seg1=cmd["seg1"],
+            )
+        if pending and issued >= 6:
+            rid = min(pending)
+            if 7 in pending and dut.wb_state_q.value:
+                rid = 7
+                ready = cycle + 1
+            pa = pending.pop(rid)
+            vd = 8 if pa < sectors[5] else 16
+            data = bytes(((pa + i) * 13 + vd) & 255 for i in range(32))
+            put(
+                dut,
+                lc_resp_valid=1,
+                lc_resp_id=rid,
+                lc_resp_data=int.from_bytes(data, "little"),
+            )
+        await Timer(1, unit="ns")
+        if accepted < 2 and dut.o_ready.value:
+            accepted += 1
+        if dut.o_lc_req_valid.value:
+            rid = int(dut.o_lc_req_id.value)
+            assert rid == 2 + issued % 6 and rid not in pending
+            assert int(dut.o_lc_req_addr.value) == sectors[issued]
+            pending[rid] = sectors[issued]
+            if issued >= 6 and picked < 0:
+                reused += 1
+            issued += 1
+        if 0 <= ready <= cycle and picked < 0:
+            assert int(dut.buf_ready_q.value) & 32
+            if (
+                not dut.wb_state_q.value
+                and dut.wb_pick_valid.value
+                and int(dut.wb_pick_slot.value) == 5
+            ):
+                picked = cycle
+        if dut.o_xw_en.value:
+            addr = int(dut.o_xw_addr.value) * regbytes
+            for i in range(regbytes):
+                if int(dut.o_xw_be.value) & (1 << i):
+                    assert (int(dut.o_xw_data.value) >> (8 * i)) & 255 == expected.pop(
+                        addr + i
+                    )
+        if dut.o_done.value:
+            idx = int(dut.o_vmt_done_idx.value)
+            assert dut.o_vmt_done_valid.value and idx not in done
+            done.add(idx)
+        await edge(dut)
+        if done == {0, 1} and dut.o_idle.value:
+            break
+    else:
+        raise AssertionError("Two load contexts did not drain")
+    assert not pending and not expected and issued == 10
+    dut._log.info("ID 7 ready=%d pick=%d lower ID reuses=%d", ready, picked, reused)
+    assert ready >= 0 and 0 < picked - ready <= 40
+    assert 0 < reused <= 5
