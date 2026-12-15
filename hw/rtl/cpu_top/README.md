@@ -480,6 +480,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | Interface requirement | Directed coverage |
 | --- | --- |
 | Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
+| Abandoned MRET refill | `cpu_top_boundary` holds one cached fill, borrows the other engine for MRET and interrupts to low memory. The cached error and the handler reply arrive together with the same local ID. The handler entry retires once without a fetch fault. |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
 | Debug data | `cpu_debug_slice_cross_page` checks narrow reads on both pages of a relocated slice. `cpu_top_writethrough` checks narrow access and a precise store fault at the last debug byte and a cacheable fill on the following page. |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |
@@ -518,7 +519,7 @@ A queued SC.D or AMOADD.D can still retire before the timer interrupt that
 woke WFI. The two WFI wake tests expect that specific failure. The ADDI
 control requires the interrupt to enter before ADDI retires.
 
-The full-platform `debug_openocd_test` additionally checks halt, resume,
+The full-platform `debug_openocd_test` additionally checks halt and resume at WFI,
 single-step, breakpoints, register/memory access, privilege, and reset through
 the external Debug Module and transport. Set `FROST_REQUIRE_OPENOCD=1` when
 running it to require the OpenOCD and GDB sessions. GDB checks register and

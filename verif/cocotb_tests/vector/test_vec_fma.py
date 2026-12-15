@@ -26,6 +26,7 @@ normal. Runs at the format the build sets (EXP and FRAC).
 """
 
 import ctypes
+import os
 import random
 from typing import Any
 
@@ -34,6 +35,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from ..fma_cases import RANDOM_SUBNORMAL_FMAS, subnormal_fmas
+from .pipeline import issue_slots
 
 LATENCY = 14
 LIB = ctypes.CDLL("/usr/local/lib/libsoftfloat.so")
@@ -148,7 +150,7 @@ async def reset_fma(dut: Any) -> None:
 
 @cocotb.test()
 async def test_vec_fma_softfloat(dut: Any) -> None:
-    """Random operations against SoftFloat, back to back."""
+    """Check SoftFloat results and exact return cycles through issue bubbles."""
     width = len(dut.i_a)
     fns = functions(width)
     rng = random.Random(2036 + width)
@@ -159,11 +161,11 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
     pending: dict[int, tuple[int, int, int, int, int, int, int, int, int]] = {}
     checked = 0
     mismatches = []
-    for cycle in range(count + LATENCY + 1):
-        if cycle < count:
-            if cycle < len(boundary):
+    for cycle, index in enumerate(issue_slots(count, LATENCY)):
+        if index is not None:
+            if index < len(boundary):
                 op = neg_prod = neg_add = 0
-                rm, a, b, c = boundary[cycle]
+                rm, a, b, c = boundary[index]
             else:
                 op, neg_prod, neg_add, rm, a, b, c = random_operation(rng, fns, width)
             dut.i_valid.value = 1
@@ -181,9 +183,11 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: o_valid does not match the issue schedule"
+        )
         if origin in pending:
             op, neg_prod, neg_add, rm, a, b, c, r, f = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             got_r, got_f = int(dut.o_result.value), int(dut.o_flags.value)
             if got_r != r or got_f != f:
                 mismatches.append(
@@ -205,3 +209,28 @@ async def test_vec_fma_softfloat(dut: Any) -> None:
         len(boundary) - RANDOM_SUBNORMAL_FMAS,
         RANDOM_SUBNORMAL_FMAS,
     )
+
+
+if "-GEXP=5" in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split():
+
+    @cocotb.test()
+    async def half_fma_min_subnormal_rounds_to_nearest(dut: Any) -> None:
+        """Check element 10 of the VLEN 256 vfmacc.vf regression."""
+        assert len(dut.i_a) == 16
+        # In units of 2^-24 the exact sum is -8216 + 1. Neighbors
+        # -8208 and -8216 are seven and one units away, respectively.
+        expected = (0x9003, 1)
+        assert reference(functions(16), 16, 0, 0, 0, 0, 1, 0xF003, 1) == expected
+        await reset_fma(dut)
+        dut.i_a.value = 1
+        dut.i_b.value = 0xF003
+        dut.i_c.value = 1
+        for cycle in range(LATENCY + 3):
+            dut.i_valid.value = int(cycle == 0)
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            assert int(dut.o_valid.value) == int(cycle == LATENCY)
+            if cycle == LATENCY:
+                actual = int(dut.o_result.value), int(dut.o_flags.value)
+                assert actual == expected
+            await FallingEdge(dut.i_clk)

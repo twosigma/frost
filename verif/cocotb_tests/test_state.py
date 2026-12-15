@@ -19,6 +19,7 @@ residency. RV64 counters are 64-bit and have no high-half CSRs.
 """
 
 from config import MASK_XLEN
+from utils.memory_utils import replicate_store_data_for_beat
 
 # The LR/SC reservation covers the aligned doubleword that holds the LR's
 # address: sc_pending_unit compares addr[XLEN-1:3].
@@ -30,7 +31,7 @@ class TestState:
 
     register_file_previous supplies the current instruction's operands;
     register_file_current includes its result. MemoryModel consumes the
-    expected store-address and store-data queues. reservation_address is
+    expected (address, beat, strobe) queue. reservation_address is
     doubleword-aligned; last_sc_* records the last modeled SC.W.
     """
 
@@ -53,8 +54,13 @@ class TestState:
 
         self.register_file_current_expected_queue: list[list[int]] = []
         self.program_counter_expected_values_queue: list[int] = []
-        self.memory_write_data_expected_queue: list[int] = []
-        self.memory_write_address_expected_queue: list[int] = []
+        self.expected_writes: list[tuple[int, int, int]] = []
+
+    def expect_word_store(self, address: int, value: int) -> None:
+        """Queue the bus transfer for an SW or successful SC.W."""
+        assert address % 4 == 0
+        beat = replicate_store_data_for_beat("sw", value)
+        self.expected_writes.append((address, beat, 0x0F << (address & 7)))
 
     def update_program_counter(self, expected_program_counter: int) -> None:
         """Set the program counter of the next instruction."""

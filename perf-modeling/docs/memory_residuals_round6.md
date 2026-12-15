@@ -155,11 +155,11 @@ The native predictions below are retained with verified unchanged model,
 replay, configuration and measurement identities. R6 reruns the historical
 matrix and published study, not all 36 native scalar executions.
 
-| Observable | Measured | R5 model | R6 model |
+| Observable | Measurement or derived target | Earlier model | Later model |
 |---|---:|---:|---:|
 | U08 memcpy | 172.3 MB/s | 139.695 (-18.92%) | 139.695 (-18.92%) |
 | U04 periodic read penalty, second half | +8.2793% | -0.1034% | -0.1034% |
-| U07 read/write endpoint means | 41.00984 / 28.97302 cycles | 41.71709 / 29.63452 | 41.71709 / 29.63452 |
+| Read/write service parameters | 41.00984 / 28.97302 cycles | 41.71709 / 29.63452 | 41.71709 / 29.63452 |
 | U07 row-conflict contrast | 4.45941 cycles/hop | 6.29907 | 6.29907 |
 | U07 one-bank contrast | 1.02173 cycles/load | 0 | 0 |
 | U07 sampled tail above mode + 20 | 2.20947% | Unsupported | Unsupported |
@@ -170,12 +170,15 @@ implements the seven-quiet-edge prefetch pause and mandatory probes, but
 underpredicts DMA occupancy: the first copy half has **26.52 versus 97.78
 pause cycles per accepted request**. These are quotients of window counters,
 not measured individual transaction durations. Integrated clean admission,
-transport and shared home arbitration remain unvalidated. Interrupt overhead
-has a measured median upper bound of 0.219% of a window and cannot absorb the
-large ratio errors. These schedules do not establish Ethernet duty.
+transport and shared home arbitration remain unvalidated. The median
+firmware interrupt bound is 0.165% across periodic windows. The largest
+per-kernel median is 0.219%, for `copy_dmap_h2`. These bounds apply to the
+periodic timer workload.
 
-U07's read/write mean errors remain **+0.70725 / +0.66150 cycles**, both
-outside the fixed half-cycle fit gate. The row-delay/shared-bus controller
+The parameter targets subtract 12 and 5 cycles from median read and write
+counter intervals of 53.00984 and 33.97302 cycles. The endpoint errors
+(model minus target) are **+0.70725 / +0.66150 cycles**, both outside the
+half-cycle gate. The row-delay/shared-bus controller
 omits complete ACT/column constraints, queue/batch behavior and refresh
 postponement. Its seven-bank and one-bank predictions both take 337,362
 cycles against **435,803 and 452,539**, respectively. About 0.68 cycles/load

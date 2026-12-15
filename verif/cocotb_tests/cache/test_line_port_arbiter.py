@@ -27,6 +27,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
 from cocotb_tests.cache.test_frost_cache import ReferenceModel
+from cocotb_tests.cache.line_scoreboard import LinePort
 
 CLOCK_PERIOD_NS = 10
 LINE_BYTES = 32
@@ -141,35 +142,29 @@ class _ResponseCollector:
     """
 
     def __init__(self, dut: Any, port: int) -> None:
-        self._dut = dut
-        self._port = port
-        self.pulses = 0
-        self.pending: dict[int, list[int]] = {}
-        self.order: list[int] = []
-        self._task = cocotb.start_soon(self._run())
+        self.monitor = LinePort(dut, f"up{port}")
+        self.monitor.collect = True
 
-    async def _run(self) -> None:
-        resp_valid = getattr(self._dut, f"o_up{self._port}_resp_valid")
-        resp_id = getattr(self._dut, f"o_up{self._port}_resp_id")
-        resp_rdata = getattr(self._dut, f"o_up{self._port}_resp_rdata")
-        while True:
-            await FallingEdge(self._dut.i_clk)
-            if int(resp_valid.value) == 1:
-                self.pulses += 1
-                rid = int(resp_id.value)
-                self.pending.setdefault(rid, []).append(int(resp_rdata.value))
-                self.order.append(rid)
+    @property
+    def pulses(self) -> int:
+        """Number of successful completions on this port."""
+        return len(self.monitor.completed)
+
+    @property
+    def order(self) -> list[int]:
+        """Actual response order, including reused IDs."""
+        return [op.ident for op in self.monitor.completed]
 
     async def wait_for(self, req_id: int) -> int:
-        """Block until a response with req_id has been collected; return its data."""
-        for _ in range(RESP_TIMEOUT_CYCLES):
-            if self.pending.get(req_id):
-                return self.pending[req_id].pop(0)
-            await FallingEdge(self._dut.i_clk)
-        raise AssertionError(f"port {self._port}: no response for id {req_id}")
+        """Consume a response from a prior fire."""
+        return (await self.monitor.take(req_id, RESP_TIMEOUT_CYCLES)).data
 
-    def stop(self) -> None:
-        self._task.cancel()
+    async def stop(self) -> None:
+        """Check for trailing or missing responses."""
+        for _ in range(MEM_LATENCY_CYCLES):
+            await FallingEdge(self.monitor.dut.i_clk)
+        self.monitor.check_empty()
+        self.monitor.task.cancel()
 
 
 async def _line_transaction(
@@ -228,7 +223,7 @@ async def test_each_port_smoke(dut: Any) -> None:
         await _check_read(dut, port, collectors[port], model, addr)
 
     for collector in collectors:
-        collector.stop()
+        await collector.stop()
     # Two transactions per port, one response pulse each, none cross-routed.
     assert collectors[0].pulses == 2, (
         f"port 0 saw {collectors[0].pulses} pulses, expected 2"
@@ -276,7 +271,7 @@ async def test_priority_simultaneous(dut: Any) -> None:
             dut, port, collectors[port], models[port], SIMUL_BASE[port] + 7 * LINE_BYTES
         )
     for collector in collectors:
-        collector.stop()
+        await collector.stop()
 
 
 @cocotb.test()
@@ -320,7 +315,7 @@ async def test_no_grant_lock(dut: Any) -> None:
         f"port 0 fired {gap} cycles after port 1 (lock?)"
     )
     for collector in collectors:
-        collector.stop()
+        await collector.stop()
 
 
 @cocotb.test()
@@ -356,7 +351,7 @@ async def test_multiple_outstanding_per_port(dut: Any) -> None:
     dut._log.info(f"burst completion order by id: {collectors[0].order[-len(lines) :]}")
     assert collectors[1].pulses == 0, "port 1 saw a cross-routed response"
     for collector in collectors:
-        collector.stop()
+        await collector.stop()
 
 
 @cocotb.test()
@@ -409,9 +404,9 @@ async def test_random_interleaved_traffic(dut: Any) -> None:
     for task in tasks:
         await task
 
-    # Final sweep: every 13th line of each window must read back exactly.
+    # Compare the entire window on both the client and memory sides.
     for port in (0, 1):
-        for line in range(0, WINDOW_LINES, 13):
+        for line in range(WINDOW_LINES):
             await _check_read(
                 dut,
                 port,
@@ -420,13 +415,14 @@ async def test_random_interleaved_traffic(dut: Any) -> None:
                 RANDOM_BASE[port] + line * LINE_BYTES,
             )
 
-    expected = transactions_per_port + len(range(0, WINDOW_LINES, 13))
+        models[port].check_backing(RANDOM_BASE[port], WINDOW_LINES)
+    expected = transactions_per_port + WINDOW_LINES
     for port in (0, 1):
         assert collectors[port].pulses == expected, (
             f"port {port} saw {collectors[port].pulses} response pulses, expected {expected}"
         )
     for collector in collectors:
-        collector.stop()
+        await collector.stop()
 
 
 @cocotb.test()
@@ -492,8 +488,18 @@ async def test_random_outstanding_traffic(dut: Any) -> None:
     tasks = [cocotb.start_soon(_master(port)) for port in (0, 1)]
     for task in tasks:
         await task
+    for port in (0, 1):
+        for line in range(WINDOW_LINES):
+            await _check_read(
+                dut,
+                port,
+                collectors[port],
+                models[port],
+                RANDOM_OUT_BASE[port] + line * LINE_BYTES,
+            )
+        models[port].check_backing(RANDOM_OUT_BASE[port], WINDOW_LINES)
     for collector in collectors:
-        collector.stop()
+        await collector.stop()
 
 
 @cocotb.test()
@@ -556,4 +562,7 @@ async def test_starvation_bound_under_backpressure(dut: Any) -> None:
     for _ in range(4 * MEM_LATENCY_CYCLES):
         await FallingEdge(dut.i_clk)
     for collector in collectors:
-        collector.stop()
+        for op in collector.monitor.history:
+            assert op.write
+            await collector.wait_for(op.ident)
+        await collector.stop()

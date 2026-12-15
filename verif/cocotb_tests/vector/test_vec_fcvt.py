@@ -34,6 +34,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from .pipeline import issue_slots
+
 LIB = ctypes.CDLL("/usr/local/lib/libsoftfloat.so")
 ROUNDING = ctypes.c_uint8.in_dll(LIB, "softfloat_roundingMode")
 FLAGS = ctypes.c_uint8.in_dll(LIB, "softfloat_exceptionFlags")
@@ -158,7 +160,7 @@ def setup(dut: Any) -> tuple[Callable[[], tuple[dict[str, int], int, int]], int]
 
 @cocotb.test()
 async def test_vec_fcvt_softfloat(dut: Any) -> None:
-    """Random conversions against SoftFloat, back to back."""
+    """Random conversions against SoftFloat, in bursts with bubbles."""
     gen, latency = setup(dut)
     ports = [p for p in ("i_signed", "i_rm", "i_a") if hasattr(dut, p)]
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -175,8 +177,8 @@ async def test_vec_fcvt_softfloat(dut: Any) -> None:
     pending: dict[int, tuple[dict[str, int], int, int]] = {}
     mismatches = []
     checked = 0
-    for cycle in range(count + latency + 1):
-        if cycle < count:
+    for cycle, index in enumerate(issue_slots(count, latency)):
+        if index is not None:
             inputs, r, f = gen()
             dut.i_valid.value = 1
             for p, value in inputs.items():
@@ -187,9 +189,11 @@ async def test_vec_fcvt_softfloat(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - latency
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             inputs, r, f = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             got_r, got_f = int(dut.o_result.value), int(dut.o_flags.value)
             if got_r != r or got_f != f:
                 shown = " ".join(f"{k}={v:#x}" for k, v in inputs.items())
@@ -198,6 +202,7 @@ async def test_vec_fcvt_softfloat(dut: Any) -> None:
                 )
             checked += 1
         await FallingEdge(dut.i_clk)
+    assert not pending and checked == count
     for m in mismatches[:20]:
         dut._log.error(m)
     assert not mismatches, (

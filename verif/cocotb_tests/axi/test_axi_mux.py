@@ -28,6 +28,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.axi.streams import Streams
 from cocotb_tests.axi.axi_models import (
     EXOKAY,
     FIXED,
@@ -55,7 +56,8 @@ class _Bench:
 
     def __init__(self, dut: Any, seed: int, gap_bias: float, ready_bias: float) -> None:
         self.dut = dut
-        self.rng = bus_rng(seed)
+        streams = Streams(f"mux/{seed}", seed)
+        self.rng = streams.rng("traffic")
         self.bus = len(dut.o_dn_wdata) // 8
         self.max_size = self.bus.bit_length() - 1
         self.ids = 1 << len(dut.i_up0_awid)
@@ -67,7 +69,7 @@ class _Bench:
             "o_dn_",
             self.bus,
             self.mem,
-            self.rng,
+            streams.rng("memory"),
             ready_bias=0.7,
             interleave=True,
         )
@@ -78,7 +80,7 @@ class _Bench:
                 f"i_up{p}_",
                 f"o_up{p}_",
                 self.bus,
-                self.rng,
+                streams.rng(f"master/{p}"),
                 ready_bias=ready_bias,
                 gap_bias=gap_bias,
             )
@@ -273,6 +275,7 @@ class _Bench:
     def check_clean(self) -> None:
         """Fail on any protocol violation the models saw."""
         for port, master in enumerate(self.masters):
+            master.trace.report()
             assert not master.violations, (port, master.violations[:5])
         assert not self.slave.violations, self.slave.violations[:5]
 
@@ -467,8 +470,9 @@ async def test_mux_ready_isolation(dut: Any, source: str, ready: str) -> None:
 
 
 @cocotb.test()
-async def test_slave_w_before_aw(dut: Any) -> None:
-    """Require W-first and simultaneous AW/W handshakes on an empty slave."""
+@cocotb.parametrize(early_w=[False, True])
+async def test_slave_w_before_aw(dut: Any, early_w: bool) -> None:
+    """Require held or accepted leading W, then simultaneous AW/W transfers."""
     Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
     dut.i_rst.value = 1
     # Connect the models directly through harness inputs. This exercises
@@ -483,7 +487,7 @@ async def test_slave_w_before_aw(dut: Any) -> None:
         "i_up0_",
         bus,
         mem,
-        bus_rng(14),
+        Streams("mux/bypass", 14).rng("memory"),
         ready_bias=1.0,
         max_latency=1,
     )
@@ -493,11 +497,12 @@ async def test_slave_w_before_aw(dut: Any) -> None:
         "i_up0_",
         "i_dn_",
         bus,
-        bus_rng(15),
+        Streams("mux/bypass", 15).rng("master"),
         ready_bias=1.0,
         gap_bias=0.0,
     )
     assert bus == 8
+    slave.early_w = early_w
     for length in (0, 3):
         addr = 0x1000 + length * bus
         beats = [(0x12345678 + n, 255) for n in range(length + 1)]
@@ -507,17 +512,20 @@ async def test_slave_w_before_aw(dut: Any) -> None:
         for _ in range(10):
             await RisingEdge(dut.i_clk)
             assert not int(dut.i_up0_awvalid.value)
-        assert len(slave.w_fires) - before == length + 1
+        assert len(slave.w_fires) - before == (length + 1 if early_w else 0)
+        if not early_w:
+            assert int(dut.i_up0_wvalid.value)
         master._aw_queue.append(delayed_aw)
         await _wait(dut, [txn], limit=100)
         assert txn.resp == OKAY
-        assert slave.w_fires[-1][0] < slave.aw_cycles[-1]
+        assert (slave.w_fires[-1][0] < slave.aw_cycles[-1]) == early_w
         # Fixed little-endian fixture, independent of the burst helpers.
         for n in range(length + 1):
             for lane, value in enumerate((0x78 + n, 0x56, 0x34, 0x12, 0, 0, 0, 0)):
                 ref[addr + 8 * n + lane] = value
         assert mem == ref
     assert len(master.completions) == 2
+    slave.early_w = True
     writes = [master.write(2, 0x2003, 0, 0, INCR, [(v << 24, 8)]) for v in (0xAB, 0xCD)]
     reads = [master.read(1, addr, 0, 3, INCR) for addr in (0x1018, 0x1020)]
     await _wait(dut, writes + reads, limit=100)
@@ -637,6 +645,7 @@ async def test_reset_mid_traffic(dut: Any) -> None:
     bench.check_clean()
     bench.monitor.cancel()
     for master in bench.masters:
+        master.trace.report()
         master._task.cancel()
     bench.slave._task.cancel()
     for _ in range(3):
@@ -850,3 +859,70 @@ async def test_full_rate(dut: Any) -> None:
         if cycle:
             assert int(dut.o_up0_rdata.value) == 0xB0 + cycle
         await FallingEdge(dut.i_clk)
+
+
+@cocotb.test()
+async def eligibility_precedes_stalled_service(dut: Any) -> None:
+    """Check that a held R burst delays a second eligible AR while B proceeds."""
+    Clock(dut.i_clk, CLOCK_PERIOD_NS, unit="ns").start()
+    dut.i_rst.value = 1
+    # As in the W-before-AW control, connect the two Python peers directly.
+    bus = len(dut.i_up0_wdata) // 8
+    streams = Streams("mux/eligibility", 16)
+    slave = AxiSlaveMemory(
+        dut,
+        dut.i_clk,
+        "i_dn_",
+        "i_up0_",
+        bus,
+        {},
+        streams.rng("memory"),
+        ready_bias=1.0,
+        max_latency=1,
+    )
+    slave.early_w = False
+    master = AxiMaster(
+        dut,
+        dut.i_clk,
+        "i_up0_",
+        "i_dn_",
+        bus,
+        streams.rng("master"),
+        ready_bias=0.0,
+        gap_bias=0.0,
+    )
+    first = master.read(0, 0, 2, 0, INCR)
+    second = master.read(0, 16, 0, 0, INCR)
+    write = master.write(1, 32, 0, 0, INCR, [(0x72, 1)])
+    for edge in range(1, 10):
+        if edge == 6:
+            master.ready_bias = 1.0
+        await FallingEdge(dut.i_clk)
+        await ReadOnly()
+        for ch, transfers in {
+            "ar": (1, 2),
+            "aw": (1,),
+            "w": (2,),
+            "r": (6, 7, 8, 9),
+            "b": (6,),
+        }.items():
+            forward = ch in ("ar", "aw", "w")
+            offer, sink = ("i_up0_", "i_dn_") if forward else ("i_dn_", "i_up0_")
+            valid = int(getattr(dut, offer + ch + "valid").value)
+            ready = int(getattr(dut, sink + ch + "ready").value)
+            assert bool(valid and ready) == (edge in transfers), (edge, ch)
+            if ch in ("r", "b"):
+                assert bool(valid) == (2 <= edge <= 9 if ch == "r" else 3 <= edge <= 6)
+        await RisingEdge(dut.i_clk)
+    assert all(t.done.is_set() for t in (first, second, write))
+    assert [
+        (x.channel, x.accepted, x.eligible, x.first_offer, x.transfers)
+        for x in slave.timings
+    ] == [
+        ("r", 1, 2, 2, [6, 7, 8]),
+        ("b", 2, 3, 3, [6]),
+        ("r", 2, 3, 9, [9]),
+    ]
+    assert not master.violations, master.violations
+    assert not slave.violations, slave.violations
+    master.trace.report()

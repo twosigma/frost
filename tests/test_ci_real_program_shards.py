@@ -985,9 +985,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
         assert cases, job["name"]
-        worker_limit = (
-            2 if job["name"] in {"Unit Tests D", "Unit Tests E"} else UNIT_WORKERS
-        )
+        worker_limit = 2 if job["name"] == "Unit Tests E" else UNIT_WORKERS
         expected_workers = min(worker_limit, len(cases))
         workers = int(job.get("workers", 1))
         assert workers == expected_workers, job["name"]

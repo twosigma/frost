@@ -1,11 +1,11 @@
 # Copy attribution and independent experiments
 
-**BLOCKED. No new default and no all-pass landing claim.**
-[gap_audit.md](gap_audit.md) gives every historical comparison and published
-budget, and separates observed discrepancies from conditional model effects.
-[acceptance.md](acceptance.md) retains all native failures with their values
-and causes. The [current residual audit](../../docs/memory_residuals.md)
-reports U04, U07 and U08 before and after.
+[The copy analysis](gap_audit.md) gives the historical comparisons and
+budgets. [The acceptance report](acceptance.md) compares the native
+five-run medians with model predictions and describes failed metrics and
+model limitations. The underlying
+[capture windows](../x3_copy_pair/measurements.jsonl) give the individual
+runs.
 
 ## Inputs and scope
 
@@ -45,10 +45,9 @@ reports U04, U07 and U08 before and after.
 - `model_validation.json`, `residual_study.json` and `calibration.json`
   are fresh executions of the repository's three historical comparison
   scripts. Their numerical predictions match R5, including all failures.
-- `acceptance.json` is a fresh application of the existing gates to the
-  R6 historical runs and retained R5 native predictions. Native replay is
-  not repeated: all source and measurement hashes are checked unchanged.
-  The 38 groups reuse 36 distinct scalar executions, as documented in R5.
+- `acceptance.json` applies the archive's gates to the historical runs and
+  retained native predictions. The recorded run verified the capture and
+  source hashes at `ba8c789a3`.
 - `gap_audit.json` adds the cycles-per-line ledger, conditional instruction
   interaction, model controls and explicit non-attributions. Its generator
   verifies source identities and the independent DDR profile's identity
@@ -79,29 +78,35 @@ and executes a request through the selected endpoint.
 
 ## Reproduction
 
-Run from the repository root in its image. Historical comparison failure
-is expected and must not be treated as a successful accuracy check.
+Use the model checkout at `ba8c789a3` with its retained capture data.
+The board tools use the archived model with stream hints, recalls, and
+the coherent home. The gap tool checks the native prediction hashes, so the
+later implementation rejects those retained predictions. Run from the
+historical checkout's root using the repository image. The fixed-latency
+comparison exits 1 for the rows outside tolerance.
 
 ```sh
+mkdir -p tests/calibration
+results_dir=$(mktemp -d tests/calibration/copy-attribution.XXXXXX)
 ./scripts/frost.py run python3 perf-modeling/tools/copy_instruction_attribution.py \
   --instructions perf-modeling/results/memory_service_r6/copy_pair_instructions.jsonl.gz \
   --events perf-modeling/results/memory_service_r6/copy_pair.jsonl.gz \
   --reference perf-modeling/results/memory_service_r6/instruction_reference.json \
-  --out /tmp/instruction-attribution.json
+  --out "$results_dir/instruction-attribution.json"
 ./scripts/frost.py run python3 perf-modeling/tools/lookahead_validation.py \
-  --out /tmp/model-validation.json
+  --out "$results_dir/model-validation.json"
 ./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
-  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/residual-study.json
+  --data-set perf-modeling/results/vcu118_sync10i --out "$results_dir/residual-study.json"
 ./scripts/frost.py run python3 perf-modeling/tools/board_calibration.py \
-  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/calibration.json
+  --data-set perf-modeling/results/vcu118_sync10i --out "$results_dir/calibration.json"
 ./scripts/frost.py run python3 perf-modeling/tools/u08_gap_audit.py \
-  --study /tmp/residual-study.json --rtl /tmp/model-validation.json \
-  --instructions /tmp/instruction-attribution.json \
-  --out /tmp/gap-audit.json --markdown /tmp/gap-audit.md
+  --study "$results_dir/residual-study.json" --rtl "$results_dir/model-validation.json" \
+  --instructions "$results_dir/instruction-attribution.json" \
+  --out "$results_dir/gap-audit.json" --markdown "$results_dir/gap-audit.md"
 ./scripts/frost.py run python3 perf-modeling/tools/memory_service_report.py \
   --captures perf-modeling/results/memory_service_r5/captures.json \
-  --rtl /tmp/model-validation.json --study /tmp/residual-study.json \
-  --out /tmp/acceptance.json --markdown /tmp/acceptance.md
+  --rtl "$results_dir/model-validation.json" --study "$results_dir/residual-study.json" \
+  --out "$results_dir/acceptance.json" --markdown "$results_dir/acceptance.md"
 ./scripts/frost.py run python3 -m pytest tests/test_perf_full_line.py \
   tests/test_perf_service_replay.py -q
 FROST_VEC_PERF_BASE=6e006ad685f7c5ce3c2f6a03b0a5ccf77d03a189 ./scripts/frost.py check
@@ -111,6 +116,11 @@ The standalone attribution tool deliberately uses the existing instruction,
 scalar-execution and frontend implementations. Its model-counterfactual
 differences must not be transferred numerically to the older Linux target.
 No model multiplier, endpoint refit or tolerance change is introduced.
+
+The archived tables use the earlier study's absolute residuals plus five
+percentage points. The current acceptance tool uses the restored VCU118
+default study for its ceilings. The gap tool still reads the earlier
+ceilings from `memory_service_r5/acceptance.json`.
 
 The full root fast suite reports 5,238 passes and one vector-history failure:
 its implicit `origin/main` base now contains unmerged vector baseline
