@@ -906,7 +906,7 @@ endmodule
         wrong = "struct_array_pkg::record_t records[4];"
     elif fault == "primitive_array":
         module = "primitive_array"
-        # coherence_read_select's choice arrays and store_queue's bank write
+        # coherence_read_select's choice arrays and store_queue's per-entry write
         # addresses: native read_verilog drops a parameterized blackbox
         # primitive's output connected to an element of an unpacked array.
         primitive = tmp_path / "primitive.v"
