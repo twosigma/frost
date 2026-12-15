@@ -133,19 +133,24 @@ module vcu118_frost #(
   assign cpu_side_aresetn = cpu_clock_locked && !cpu_reset;
 
   logic mem_ok_synced;
-  // The button resets the interconnect immediately. Hold the core, initializer
-  // and JTAG loader on the same assertion so a requester cannot outlive its
-  // transport. The core releases on the fourth qualified clock edge.
-  (* ASYNC_REG = "TRUE" *) logic [3:0] rst_sync_q = '0;
+  // SW5 and loss of lock assert reset even with both clocks stopped. Allow
+  // the calibration synchronizer to flush before releasing the initializer.
+  (* ASYNC_REG = "TRUE" *) logic [2:0] ddr_init_rst_sync_q = '0;
   always_ff @(posedge main_clock or negedge cpu_side_aresetn) begin
-    if (!cpu_side_aresetn) begin
-      rst_sync_q <= '0;
-    end else begin
-      rst_sync_q <= {rst_sync_q[2:0], !cpu_reset && ddr_init_done && mem_ok_synced};
-    end
+    if (!cpu_side_aresetn) ddr_init_rst_sync_q <= '0;
+    else ddr_init_rst_sync_q <= {ddr_init_rst_sync_q[1:0], 1'b1};
+  end
+
+  // Require 20 consecutive qualified CPU edges (five CPU/4 edges). A
+  // single bad sample cancels the entire pending release, even after DONE.
+  logic [19:0] release_q = '0;
+  always_ff @(posedge main_clock or negedge ddr_init_rst_sync_q[2]) begin
+    if (!ddr_init_rst_sync_q[2]) release_q <= '0;
+    else if (!ddr_init_done || !mem_ok_synced) release_q <= '0;
+    else release_q <= {release_q[18:0], 1'b1};
   end
   logic frost_rst_n;
-  assign frost_rst_n = rst_sync_q[3];
+  assign frost_rst_n = release_q[19];
 
   // 2. DDR AXI Wires between FROST Subsystem and DDR4 Controller
   logic ddr_axi_rst_n;
@@ -425,11 +430,12 @@ module vcu118_frost #(
   assign s00_wlast   = init_busy ? init_wlast   : ddr_axi_wlast;
   assign s00_bready  = init_busy ? init_bready  : ddr_axi_bready;
 
+  // Clear both loader stages immediately on a revoked release. The loader
+  // can only leave reset on its own second rising edge after the CPU hold.
   (* ASYNC_REG = "TRUE" *) logic [1:0] jtag_aresetn_synchronizer = '0;
-  always_ff @(posedge divided_clock_by_4 or negedge cpu_side_aresetn) begin
-    if (!cpu_side_aresetn) jtag_aresetn_synchronizer <= '0;
-    else
-      jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], mem_ok_synced && ddr_init_done};
+  always_ff @(posedge divided_clock_by_4 or negedge frost_rst_n) begin
+    if (!frost_rst_n) jtag_aresetn_synchronizer <= '0;
+    else jtag_aresetn_synchronizer <= {jtag_aresetn_synchronizer[0], 1'b1};
   end
 
   // DDR subsystem integration: tie off if in BRAM-only mode, or instantiate ddr_subsys
@@ -464,14 +470,6 @@ module vcu118_frost #(
     end else begin : gen_real_ddr
       assign ddr_axi_rst_n = cpu_side_aresetn;
 
-      // Reset with SmartConnect even when the MMCM stops both clocks.
-      // Release after the two-stage calibration synchronizer can flush.
-      (* ASYNC_REG = "TRUE" *) logic [2:0] ddr_init_rst_sync_q = '0;
-      always_ff @(posedge main_clock or negedge cpu_side_aresetn) begin
-        if (!cpu_side_aresetn) ddr_init_rst_sync_q <= '0;
-        else ddr_init_rst_sync_q <= {ddr_init_rst_sync_q[1:0], 1'b1};
-      end
-
       vcu118_ddr_init #(
           .ADDR_BITS   (31),
           .DATA_BITS   (512),
@@ -480,7 +478,7 @@ module vcu118_frost #(
       ) u_ddr_init (
           .i_clk    (main_clock),
           .i_rst_n  (ddr_init_rst_sync_q[2]),
-          .i_start  (cpu_clock_locked && mem_ok_synced),
+          .i_start  (mem_ok_synced),
           .o_busy   (init_busy),
           .o_done   (ddr_init_done),
           .o_awvalid(init_awvalid),

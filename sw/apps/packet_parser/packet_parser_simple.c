@@ -406,7 +406,7 @@ int main(void)
     bool parse_ok = true;
     bool fix_version_ok = true;
     packet_v1_venue_accepted_t msg = parse_venue_accepted(&parse_ok, &fix_version_ok);
-    /* Timestamps use fix.h's 365-day years and 30-day months, modulo 2^64 ns. */
+    /* Timestamps count nanoseconds from 1970-01-01 using 365-day years and 30-day months. */
     bool message_ok =
         fifo_framing_ok && parse_ok && fix_version_ok && msg.msg_header.msg_type == 38 &&
         msg.msg_header.len == sizeof(msg) && msg.venue_id == 76 && msg.currency == 1 &&
@@ -415,12 +415,11 @@ int main(void)
         msg.accepted_quantity.amount == 150 && msg.accepted_quantity.scale == 0 &&
         msg.accepted_price.amount == 9400000000LL && msg.accepted_price.scale == TARGET_SCALE &&
         msg.display_price.amount == 9400000000LL && msg.display_price.scale == TARGET_SCALE &&
-        msg.venue_sent_timestamp == 8541579194399345152ULL &&
-        msg.venue_transx_timestamp == 8541579194398345152ULL;
+        msg.venue_sent_timestamp == UINT64_C(1753213015528000000) &&
+        msg.venue_transx_timestamp == UINT64_C(1753213015527000000);
 
     end_time = (uint32_t) rdcycle64_after(message_ok);
-    message_ok = message_ok && msg.venue_sent_timestamp == UINT64_C(1753213015528000000) &&
-                 parse_timestamp("99991231-23:59:59.999") == 0;
+    message_ok = message_ok && parse_timestamp("99991231-23:59:59.999") == 0;
 
     uart_printf("\n=== FROST Packet Parser - Full Parsed Message ===\n");
     uart_printf("Writing FIX message to FIFOs...\n");

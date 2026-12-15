@@ -64,7 +64,7 @@ module axil_reg_bridge #(
     ReadResp
   } state_t;
   state_t state_q;
-  logic aw_pending_q, w_pending_q;
+  logic aw_pending_q, w_pending_q, read_due_q;
   logic [ADDR_BITS-1:0] awaddr_q, araddr_q;
   logic [63:0] wdata_q;
   logic [ 7:0] wstrb_q;
@@ -108,10 +108,14 @@ module axil_reg_bridge #(
       state_q <= Idle;
       aw_pending_q <= 1'b0;
       w_pending_q <= 1'b0;
+      read_due_q <= 1'b0;
     end else begin
       case (state_q)
         Idle: begin
-          if (i_axil_awvalid || i_axil_wvalid) state_q <= Write;
+          // Writes win the first tie. A read still waiting at B acceptance
+          // gets the next transaction, even with another AW or W offered.
+          read_due_q <= 1'b0;
+          if (!read_due_q && (i_axil_awvalid || i_axil_wvalid)) state_q <= Write;
           else if (i_axil_arvalid) state_q <= Read;
         end
         Write: begin
@@ -130,7 +134,11 @@ module axil_reg_bridge #(
             state_q <= WriteResp;
           end
         end
-        WriteResp: if (i_axil_bready) state_q <= Idle;
+        WriteResp:
+        if (i_axil_bready) begin
+          read_due_q <= i_axil_arvalid;
+          state_q <= Idle;
+        end
         Read:
         if (i_axil_arvalid) begin
           araddr_q <= i_axil_araddr;
@@ -140,8 +148,8 @@ module axil_reg_bridge #(
           o_axil_rdata <= i_rd_pair;
           state_q <= ReadResp;
         end
-        ReadResp:  if (i_axil_rready) state_q <= Idle;
-        default:   state_q <= Idle;
+        ReadResp: if (i_axil_rready) state_q <= Idle;
+        default:  state_q <= Idle;
       endcase
     end
   end
@@ -212,6 +220,10 @@ module axil_reg_bridge #(
         assume (i_axil_arvalid);
         assume ($stable({i_axil_araddr, i_axil_arprot}));
       end
+      // The idle decision takes one cycle after B. An outstanding AR
+      // cannot wait through a second write, regardless of AW/W skew.
+      if ($past(f_past_valid && !i_rst && o_axil_bvalid && i_axil_bready && i_axil_arvalid, 2))
+        assert (o_axil_arready);
       if ($past(o_axil_bvalid && !i_axil_bready)) begin
         assert (o_axil_bvalid);
         assert ($stable(o_axil_bresp));
@@ -287,6 +299,13 @@ module axil_reg_bridge #(
       cover (o_axil_rvalid && !i_axil_rready);
     end
     if (f_past_valid) cover (i_rst && $past(o_axil_bvalid || o_axil_rvalid));
+    // A waiting AR wins the next idle decision even against another write.
+    if (f_past_valid && !i_rst && !$past(i_rst))
+      cover ($past(
+          f_past_valid && !i_rst && o_axil_bvalid && i_axil_bready && i_axil_arvalid, 2
+      ) && $past(
+          i_axil_awvalid || i_axil_wvalid
+      ) && o_axil_arready);
   end
 `endif
 endmodule

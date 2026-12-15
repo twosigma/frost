@@ -151,7 +151,7 @@ either CDB lane; the two lanes always carry different tags. The others:
 | JAL | At allocation: ID computes its link address and target |
 | JALR, conditional branch | On its branch update |
 | FENCE, FENCE.I, SFENCE.VMA, WFI, xRET | At allocation; the serializer handles them at the head |
-| Cached store, buffered Normal write-through store, or Zicbom (and uncached stores when `MEM_RESPONSE_ERRORS=0`), other than SC | When it issues without a fault, on a direct store-completion port instead of the CDB (with `MEM_RESPONSE_ERRORS=1`, precise Device and strict uncached stores complete on the MEM CDB slot after their write response) |
+| Cached store, buffered write-through store, or Zicbom (and uncached stores when `MEM_RESPONSE_ERRORS=0`), other than SC | When it issues without a fault, on a direct store-completion port instead of the CDB (with `MEM_RESPONSE_ERRORS=1`, precise Device and strict uncached stores complete on the MEM CDB slot after their write response) |
 
 Allocation writes the link address into the value field of every branch and
 jump, so JAL and JALR hold their register result from the start. It also
@@ -269,7 +269,7 @@ stateDiagram-v2
     IDLE --> MRET_EXEC: xRET
     MRET_EXEC --> IDLE: xRET done
     IDLE --> WFI_WAIT: WFI, no interrupt
-    WFI_WAIT --> IDLE: interrupt pending
+    WFI_WAIT --> IDLE: live or saved wake and retirement allowed
     IDLE --> TRAP_WAIT: exception
     TRAP_WAIT --> IDLE: trap taken
 ```
@@ -364,9 +364,15 @@ could rise only on entry would never rise then, leaving the FSM stuck. The
 trap unit redirects to `mepc`, `sepc`, or `dpc`, and its full flush, which
 arrives with `i_mret_done`, clears the ROB, xRET included.
 
-WFI holds the head until an interrupt is pending. `o_head_is_wfi` lets
-cpu_ooo use the instruction after the WFI as the interrupt return address,
-even when the interrupt flushes the WFI first.
+WFI waits for any pending interrupt, even with global interrupts masked.
+If retirement is blocked, the serializer remembers the wake across holds
+and younger branch recovery. Retirement consumes the wake and a full
+flush discards it. For an interrupt or halt that takes over a waiting
+WFI, cpu_ooo saves PC+4 and counts one retirement. By design, a WFI
+behind a retiring store still seeds the resume PC with PC+4 while the
+store drains and counts as retired on entry. A second WFI exposed by
+the retirement of a waking WFI cannot advance that PC or count during
+the same interrupt hold.
 
 An exception at the head raises `o_trap_pending` with `o_trap_pc`,
 `o_trap_cause`, and `o_trap_value`, and waits in TRAP_WAIT until the trap's

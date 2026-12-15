@@ -37,6 +37,7 @@ from .cdb_arbiter_model import (
     FU_ALU2,
     PRIORITY_ORDER,
     MASK64,
+    MASK_TAG,
 )
 
 CLOCK_PERIOD_NS = 10
@@ -871,3 +872,47 @@ async def test_random_multi_fu_stress(dut: Any) -> None:
         assert_cdb_match(dut_cdb, model_cdb, f"random cycle {cycle}")
         assert_cdb_match(dut_cdb_2, model_cdb_2, f"random cycle {cycle} lane1")
         assert_grants_match(dut_grants, model_grants, f"random cycle {cycle}")
+
+
+@cocotb.test()
+@cocotb.parametrize(recycle=[False, True])
+async def test_oldest_result_under_two_busy_lanes(dut: Any, recycle: bool) -> None:
+    """Hold six packets against one ROB of completions or a renewable MUL/MEM pair."""
+    port, model = await setup(dut)
+    requests = [FuComplete(True, i, 0x100 + i) for i in range(NUM_FUS)]
+    # The first pair is already present. Without recovery or retirement
+    # the other pairs can consume only previously unused ROB tags.
+    pairs = 2048 if recycle else 1 + (MASK_TAG + 1 - NUM_FUS) // 2
+    unused = iter(range(NUM_FUS, MASK_TAG + 1))
+    delivered: set[int] = set()
+    waited = -1
+    for cycle in range(pairs + 4):
+        first, second, expected = drive_and_check(port, model, requests)
+        await Timer(1, unit="ns")
+        grants = port.read_grant()
+        assert_grants_match(grants, expected)
+        assert_cdb_match(port.read_cdb_output(), first)
+        assert_cdb_match(port.read_cdb_2_output(), second)
+        await port.step()
+        for slot, won in enumerate(grants):
+            if not won:
+                continue
+            tag = requests[slot].tag
+            if not recycle:
+                assert tag not in delivered
+                delivered.add(tag)
+            if cycle + 1 < pairs and slot in (FU_MUL, FU_MEM):
+                tag = slot if recycle else next(unused)
+                requests[slot] = FuComplete(True, tag, 0x200 + 2 * cycle + slot)
+            else:
+                requests[slot] = FuComplete()
+        if grants[FU_FP_ADD]:
+            waited = cycle
+    assert not any(r.valid for r in requests)
+    dut._log.info("recycle=%s slot 4 denied for %d clocks", recycle, waited)
+    if recycle:
+        # After the last pair, four higher priority packets still precede slot 4.
+        assert waited == pairs + 2
+    else:
+        assert delivered == set(range(MASK_TAG + 1))
+        assert waited == MASK_TAG // 2
