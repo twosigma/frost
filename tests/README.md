@@ -400,9 +400,22 @@ tracker.
 configuration and a CSR write of nonzero vstart, followed by a vector load
 or store, do not make the next legal arithmetic instruction trap. They use
 mixed masks and restart values 1 and vl-1, and retain delay controls around
-the CSR write. The tracker bench also checks allocation while architectural
-reload is pending; `vec_vtype_tracker.sby` checks the surviving clear through
+the CSR write. A delayed branch with immediate or register configuration
+checks that a surviving load clears `vstart` for a target add. When the load
+and a vill-setting `vsetvl` are discarded, the target add traps with
+`vstart=1` and the original configuration survives. The tracker bench also
+checks allocation while architectural reload is pending. `vec_vtype_tracker.sby`
+checks the surviving clear through
 reload and checkpoint recovery, and the tracked `vtype` in every cycle.
+
+`vec_state_test_v128/v256/v512` clears VS through `mstatus` and `sstatus`
+and runs all six CSR instruction forms on all seven vector CSRs, plus
+`vsetvli` and `vmv1r.v`, from M, S and U. It checks precise illegal traps,
+unchanged destinations, and the CSR values after re-enabling VS.
+
+`vec_vsetvl_test_v128/v256/v512` checks that the reserved configuration
+opcode traps and preserves vector state and `rd`. Reserved immediate type
+bits retire with vill, zero `rd`, `vl` and `vstart`, and Dirty VS.
 
 `vec_source_eew` rejects v0 data operands in masked instructions and checks
 legal scalar-zero operands, unmasked v0 sources and mask destinations, on the
@@ -2099,6 +2112,10 @@ load/store causes, `xtval`, `vstart`, and a single decision edge after a
 registered walker response on either page, including straddling elements and
 partial execution. It covers walker-rejected leaves, permissions, PPN range,
 and non-PMA PBMT faults alongside successful U/S, SUM, MXR, and D controls.
+`test_run_interrupt_boundaries` takes an interrupt in `HM_RUN_TRIM` after
+the first two elements of a fault-only-first load complete. The interrupted
+load leaves `vl=4` and reports `vstart=2` without a synchronous fault.
+Restarting at element 2 retires with `vl=2`.
 The `vec_vmu_v*` bench also runs random programs of loads and stores on shared
 registers and sectors through both contexts, holding each command for random
 cycles and answering requests after random delays in random order. Every
@@ -2946,6 +2963,12 @@ body beats plus a fixed overhead. Bits before `vstart` and tail bits are
 retained. Keeping tail bits is permitted under the mask destination's
 always-tail-agnostic policy, regardless of `vta`.
 
+`vec_mask_unit` and `vec_red_unit` compare running results with scalar
+models. `mask_unit_reset_midstream` and `red_unit_reset_midstream` insert
+invalid steps with a different operation and the first-step flag set,
+then reset with a continuation in flight. They check output validity
+through reset and the result of a fresh instruction.
+
 Each of `vec_fp_test_v128`, `vec_fp_test_v256` and `vec_fp_test_v512` runs
 100 register-image cases across SEW 16, 32 and 64. Each row selects one
 vtype. The program reads register images through scalar moves and checks
@@ -2954,8 +2977,10 @@ operands, `vfmv.f.s` boxing and
 `vstart`, active-only flags and their order against `fflags` clears, VS
 dirtying, FS updates from raised vector flags and `vfmv.f.s`, FS Off, VS Off,
 and reserved widths and geometry. They also
-check that scalar FP CSR reads preserve Initial and Clean and that writes
-set Dirty even when the value is unchanged. `test_vector_reference.py` checks
+check that a vector add dirties Clean FS when it raises NV again, and that
+an exact add preserves Clean FS and sticky NV. Scalar FP CSR reads
+preserve Initial and Clean. Writes set Dirty even when the value is
+unchanged. `test_vector_reference.py` checks
 the expected images, flags and FS states on Spike at all three lengths.
 It also requires failure at VLEN 128 with one wrong expected bit.
 Masked `vmfne.vv` and `vmflt.vv` write into their own predicate `v0` with a
@@ -3103,7 +3128,12 @@ exceptions through the full core on BRAM or DDR. Sixteen cases cover integer,
 crypto and FP arithmetic, `vmv.x.s`, `vcpop.m`, `vfirst.m` and `vfmv.f.s` under
 reset `vill`, nonzero `vstart`, SEW 8 and reserved `frm=5`. Every case checks
 its setup and exactly one illegal-instruction trap, including `mcause=2`,
-`mtval`, `mepc` and entry `vstart`. The program requires all 132 checks.
+`mtval`, `mepc` and entry `vstart`. A second set queues dependent e8, m8
+divides, then produces an FP scalar with `fdiv`. It checks precise traps for
+widening, slide and compare instructions with reserved geometry, VS or FS
+Off, reserved `frm`, nonzero `vstart` or vill, including cases with `vl=0`.
+It checks the destination, restart state, flags and older divide results.
+Legal slide and compare controls use the scalar produced by `fdiv`.
 BRAM runs again after reset; DDR runs once because its memory persists across
 reset. VLEN 256 belongs to the vector-program CI shard.
 
@@ -3114,7 +3144,10 @@ partial-group traps, restart, and scalar operands. A `vsetivli`, a
 element-group instruction must leave the ROB head judging the new value. The
 AES, GHASH and key-schedule forms whose destination group aliases a source
 group must match the same instruction on separate copies, with a vector add
-directly behind them. `test_vector_reference.py`
+directly behind them. The five SM3 and SM4 forms trap with the instruction
+word in `mtval` and preserve their destinations at e32, m2, `vl=8`.
+An AES round-zero instruction at the same configuration retires and writes
+its result. `test_vector_reference.py`
 checks the register images on Spike at the three vector lengths. The VLEN 128
 and 256 programs run with the other vector programs in CI; VLEN 128 is the only
 length with SHA-512 groups across two registers and with element groups too
@@ -3253,13 +3286,19 @@ command forwards the build flag into the image to make all seven divides long.
 EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7 ./scripts/frost.py cocotb vec_device_shield_test_v256
 ```
 
-`vec_csr_order_test_v*` checks 29 expected results after queued saturation,
+`vec_csr_order_test_v*` checks results after queued saturation,
 FP divide by zero, restart-capable scalar insertion and configuration.
 It covers `vxsat`, `vcsr`, `fflags`, `fcsr`, `mstatus` and `sstatus` FS/VS/SD,
 `vstart`, `vl`, `vtype`, `vxrm` and `frm`, including independent CSR accesses
 across vector completion, write-after-write clears, fractional multiply and
 narrowing saturation, and snapshots of both rounding modes. The status
 transition check begins Clean and uses only unrelated status-bit writes.
+An e8, m8 add at VLMAX saturates only on its final element. The program checks
+the immediate CSR reads and clear, the flag at ecall entry, and the clear flag
+after a counted branch misprediction discards the add.
+A masked FP narrowing conversion raises NX at its last active element.
+An immediate `csrrw` returns the seeded flags with NX and clears `fflags`
+for the following read. A control masks every inexact input.
 CI runs VLEN 256. The [ordering and writer
 audit](../docs/vector-retirement.md) explains which effects require a wait.
 
