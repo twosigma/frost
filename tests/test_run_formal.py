@@ -12697,7 +12697,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=34158,
+        all_points=34159,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12720,7 +12720,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=241,
-        all_points=43876,
+        all_points=44027,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12743,7 +12743,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=243,
-        all_points=68254,
+        all_points=68405,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12766,7 +12766,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=243,
-        all_points=68211,
+        all_points=68359,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,

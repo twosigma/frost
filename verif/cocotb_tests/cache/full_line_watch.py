@@ -326,7 +326,12 @@ class FullLineWatch:
         if self.prev_claim and not self.prev_push and not claim and not push:
             hits["claim_drop"] += 1
         self.prev_claim, self.prev_push = claim, push
-        hits["claim_three"] += int(self.buffer.claim_ready.value)
+        hits["claim_three"] += int(
+            push
+            and claim
+            and count == len(l1d.store_zero) - 1
+            and self.buffer.o_ready.value
+        )
         if (
             int(sq.o_mem_write_en.value)
             and int(sq.o_mem_write_is_cached.value)

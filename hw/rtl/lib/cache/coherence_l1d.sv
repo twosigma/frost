@@ -347,8 +347,11 @@ module coherence_l1d #(
   logic look_priority_q, read_yield_look, look_retry;
   logic [StoreIdxBits-1:0] look_priority_index_q;
   logic [StoreIdxBits-1:0] look_index, look_index_q;
-  logic [ADDR_WIDTH-1:0] look_addr_q;
-  logic [STORE_RECORDS-1:0] look_blocked;
+  logic [ADDR_WIDTH-1:0] look_addr, look_addr_q;
+  logic [StoreIdxBits-1:0] look_youngest, look_penultimate;
+  logic [STORE_RECORDS-1:0] look_candidate, look_other, look_oldest, look_oldest_other, look_pick;
+  logic [STORE_RECORDS-1:0][STORE_RECORDS-1:0] look_older;
+  logic [STORE_RECORDS-1:0] look_before_head, look_blocked;
   logic [STORE_RECORDS-1:0][STORE_RECORDS-1:0] look_pair_conflict_q;
   logic [STORE_RECORDS-1:0] look_owner_conflict, look_owner_conflict_q, look_other_row_q;
   logic look_snapshot_valid_q;
@@ -3032,6 +3035,17 @@ module coherence_l1d #(
       end
     end
   end
+  // The age order wraps once at the head. Two slots compare in physical
+  // order on the same side of the head and in reverse order across it.
+  assign look_before_head = ~({STORE_RECORDS{1'b1}} << store_head_index);
+  for (genvar slot = 0; slot < STORE_RECORDS; slot++) begin : gen_look_age
+    for (genvar other = 0; other < STORE_RECORDS; other++) begin : gen_compare
+      assign look_older[slot][other] = (other < slot) ^ look_before_head[other] ^
+          look_before_head[slot];
+    end
+  end
+  assign look_youngest = store_head_index + StoreIdxBits'(store_count) - StoreIdxBits'(1);
+  assign look_penultimate = store_head_index + StoreIdxBits'(store_count) - StoreIdxBits'(2);
   always_comb begin
     borrowed_live = borrowed_full_q;
     look_blocked = store_acquired | store_checked_q | ~store_valid | look_owner_conflict_q;
@@ -3054,14 +3068,12 @@ module coherence_l1d #(
     if (FULL_LINE)
       for (int slot = 0; slot < STORE_RECORDS; slot++) begin
         if (gather_open &&
-            StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) ==
-            StoreIdxBits'(store_count - StoreCountBits'(1)) &&
+            StoreIdxBits'(slot) == look_youngest &&
             gather_grow[slot]) look_blocked[slot] = 1'b1;
         // The upper record can still take combining writes while the pair window
         // is open, even between back-to-back store claims at full occupancy.
         if (pair_open &&
-            StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) ==
-            StoreIdxBits'(store_count - StoreCountBits'(2)) &&
+            StoreIdxBits'(slot) == look_penultimate &&
             gather_pair_wait[slot]) look_blocked[slot] = 1'b1;
         if (HOME_LINE_BYTES == 64 && store_upper[slot] &&
             store_full[(slot + STORE_RECORDS - 1) % STORE_RECORDS] &&
@@ -3070,39 +3082,37 @@ module coherence_l1d #(
           look_blocked[slot] = 1'b1;
       end
     if (!look_snapshot_valid_q) look_blocked = '1;
-    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
-      for (int older = 0; older < STORE_RECORDS; older++)
-      if (store_valid[older] && StoreIdxBits'(StoreIdxBits'(older) - store_head_index) <
-          StoreIdxBits'(StoreIdxBits'(slot) - store_head_index) &&
-          look_pair_conflict_q[slot][older])
-        look_blocked[slot] = 1'b1;
-    end
-    look_found = 1'b0;
-    look_index = '0;
-    // Let a gathering independent block borrow before a head-block sibling.
     look_other_gathering = 1'b0;
-    for (int age = STORE_RECORDS - 1; age >= 1; age--)
-    if (store_valid[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
-        look_other_row_q[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
-        !store_acquired[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
-        !store_checked_q[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
-        !look_owner_conflict_q[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
-        ((gather_open && age == int'(store_count) - 1 &&
-          gather_grow[StoreIdxBits'(store_head_index+StoreIdxBits'(age))]) ||
-         (pair_open && age == int'(store_count) - 2 &&
-          gather_pair_wait[StoreIdxBits'(store_head_index+StoreIdxBits'(age))])))
-      look_other_gathering = 1'b1;
-    for (int age = STORE_RECORDS - 1; age >= 1; age--)
-    if (!look_other_gathering &&
-        !look_blocked[StoreIdxBits'(store_head_index+StoreIdxBits'(age))]) begin
-      look_found = 1'b1;
-      look_index = StoreIdxBits'(store_head_index + StoreIdxBits'(age));
+    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
+      if (|(store_valid & look_older[slot] & look_pair_conflict_q[slot]))
+        look_blocked[slot] = 1'b1;
+      look_candidate[slot] = !look_blocked[slot] && StoreIdxBits'(slot) != store_head_index;
+      // A gathering independent row has priority over a sibling. Match the
+      // two ages in the non-head window before decoding the wrapped slot.
+      if (store_valid[slot] && look_other_row_q[slot] && !store_acquired[slot] &&
+          !store_checked_q[slot] && !look_owner_conflict_q[slot] &&
+          ((gather_open && int'(store_count) > 1 && int'(store_count) <= STORE_RECORDS &&
+            StoreIdxBits'(slot) == look_youngest && gather_grow[slot]) ||
+           (pair_open && int'(store_count) > 2 && int'(store_count) <= STORE_RECORDS + 1 &&
+            StoreIdxBits'(slot) == look_penultimate && gather_pair_wait[slot])))
+        look_other_gathering = 1'b1;
     end
-    for (int age = STORE_RECORDS - 1; age >= 1; age--)
-    if (!look_blocked[StoreIdxBits'(store_head_index+StoreIdxBits'(age))] &&
-        look_other_row_q[StoreIdxBits'(store_head_index+StoreIdxBits'(age))]) begin
-      look_found = 1'b1;
-      look_index = StoreIdxBits'(store_head_index + StoreIdxBits'(age));
+    // Find each oldest eligible slot in parallel. Keep the grants one-hot
+    // through the address mux so the encoded index need only feed its flop.
+    look_other = look_candidate & look_other_row_q;
+    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
+      look_oldest[slot] = look_candidate[slot] && !(|(look_candidate & look_older[slot]));
+      look_oldest_other[slot] = look_other[slot] && !(|(look_other & look_older[slot]));
+    end
+    look_found = (|look_other) || (!look_other_gathering && (|look_candidate));
+    look_pick = (|look_other) ? look_oldest_other : (look_other_gathering ? '0 : look_oldest);
+    look_index = '0;
+    look_addr = look_found ? '0 : store_addr[0];
+    for (int slot = 0; slot < STORE_RECORDS; slot++) begin
+      if (look_pick[slot]) begin
+        look_index |= StoreIdxBits'(slot);
+        look_addr |= store_addr[slot];
+      end
     end
   end
   assign look_available = MISSES >= 3 && look_valid_q && !borrowed_live &&
@@ -3253,7 +3263,7 @@ module coherence_l1d #(
           !(store_push && !(FULL_LINE && store_combined)) &&
           !(HOME_LINE_BYTES != 64 && store_twin_alloc);
       look_index_q <= look_index;
-      look_addr_q <= store_addr[look_index];
+      look_addr_q <= look_addr;
       if (look_priority_q && (!store_valid[look_priority_index_q] ||
           look_priority_index_q == store_head_index || store_acquired[look_priority_index_q] ||
           store_checked_q[look_priority_index_q] || i_sc_valid || i_maint_valid ||

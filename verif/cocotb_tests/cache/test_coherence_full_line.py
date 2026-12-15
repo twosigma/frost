@@ -540,7 +540,12 @@ class HoldCluster(FullCluster):
             "look_held": int(bool(look_held)),
             "claim_gap": int(int(l1d.merge_claim.value) and not push),
             "merge_four": int(push and count == records),
-            "claim_three": int(l1d.store_buffer.claim_ready.value),
+            "claim_three": int(
+                push
+                and int(l1d.merge_claim.value)
+                and count == records - 1
+                and l1d.store_buffer.o_ready.value
+            ),
             "pair_acquire": int(l1d.store_acquire.value)
             & int(l1d.pair_acquire_q.value),
         }

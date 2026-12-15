@@ -392,9 +392,15 @@ The buffer decodes the next free record and the youngest matching record
 from the address and pointers before the write strobe selects the record. A zero write always allocates and aligns its
 lower record to the 64-byte block.
 Launch credit reserves an arriving scalar without comparing its address or
-borrowing a simultaneous installation. The lookahead scheduler samples physical
-record conflicts before selecting by age. Queue changes invalidate that sample;
-with full-line stores, a write that combines into the youngest record does not.
+borrowing a simultaneous installation. The buffer computes space with and
+without an arriving write in parallel with the full-buffer merge check.
+The lookahead scheduler samples physical record conflicts before selecting
+by age. Queue changes invalidate that sample except for a write that combines
+into the youngest record with full-line stores enabled. Physical slot
+comparisons account for wrap at the head.
+The scheduler finds the oldest eligible record and the oldest eligible record
+in another home row in parallel. The winning one-hot mask selects the address
+and encodes the index independently.
 
 Only the head installs. A Modified hit uses a tag-only lookup and the array's
 byte enables. A buffered successor can start its lookup after the head's
