@@ -2863,7 +2863,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "Program-buffer BRAM and cached patches, isolated mirror slots and pressure, FENCE.I, "
-            "sibling stores and a core reset between AW and W acceptance"
+            "sibling stores and a core reset with a Debug-Mode write buffered"
         ),
     ),
     "debug_fence_async": CocotbRunConfig(

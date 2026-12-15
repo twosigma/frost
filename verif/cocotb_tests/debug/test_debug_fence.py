@@ -978,11 +978,11 @@ class _NdmresetMonitor:
         self.aw_saw_debug_mode = False
         self.aw_saw_local_busy = False
         self.aw_fetch_address: int | None = None
-        self.aw_saw_w_stall = False
+        self.aw_buffered_w = False
         self.aw_saw_user = 0
         self.rst_core_cycle: int | None = None
         self.dbg_drop_cycle: int | None = None
-        self.w_fire_cycle: int | None = None
+        self.w_drain_cycle: int | None = None
         self.w_debug_mode: int | None = None
         self.w_user: int | None = None
         self.b_fire_cycle: int | None = None
@@ -1049,9 +1049,13 @@ class _NdmresetMonitor:
                     soc.local_instruction.value
                 ):
                     self.aw_fetch_address = int(soc.local_addr.value)
-                self.aw_saw_w_stall = (
+                # AW and W enter together. The instruction read prevents
+                # the W skid from draining into the local port on this edge.
+                self.aw_buffered_w = (
                     int(slave.i_axi_wvalid.value) == 1
-                    and int(slave.o_axi_wready.value) == 0
+                    and int(slave.o_axi_wready.value) == 1
+                    and int(slave.w_valid.value) == 1
+                    and int(slave.w_ready.value) == 0
                 )
                 self.aw_saw_user = int(slave.i_axi_awuser.value) & 1
 
@@ -1070,20 +1074,25 @@ class _NdmresetMonitor:
                     self.dbg_drop_cycle = cyc
 
             if self.aw_accept_cycle is not None:
-                if (
-                    self.w_fire_cycle is None
-                    and cyc >= self.aw_accept_cycle
-                    and int(slave.i_axi_wvalid.value) == 1
-                    and int(slave.o_axi_wready.value) == 1
-                ):
-                    self.w_fire_cycle = cyc
-                    self.w_debug_mode = int(soc.dbg_debug_mode.value)
-                    self.w_user = int(soc.local_req_user.value) & 1
+                if self.w_drain_cycle is None and cyc > self.aw_accept_cycle:
+                    assert int(slave.aw_valid_q.value), (
+                        "buffered AW lost before local issue"
+                    )
+                    assert int(slave.w_valid.value), (
+                        "buffered W lost before local issue"
+                    )
+                    assert not int(slave.o_axi_wready.value), (
+                        "W skid accepted another beat"
+                    )
+                    if int(slave.w_ready.value):
+                        self.w_drain_cycle = cyc
+                        self.w_debug_mode = int(soc.dbg_debug_mode.value)
+                        self.w_user = int(soc.local_req_user.value) & 1
 
                 if (
-                    self.w_fire_cycle is not None
+                    self.w_drain_cycle is not None
                     and self.b_fire_cycle is None
-                    and cyc >= self.w_fire_cycle
+                    and cyc >= self.w_drain_cycle
                     and int(slave.o_axi_bvalid.value) == 1
                     and int(slave.i_axi_bready.value) == 1
                 ):
@@ -1271,7 +1280,7 @@ async def _run_progbuf_sw_case(
     insn_x5 = await dm.read_gpr(5)
 
     cocotb.log.info(
-        "progbuf ndmreset=%s: cmd=%s work=%s trig=%s busy_wins=%s aw=%s rst=%s dbg_drop=%s w=%s b=%s "
+        "progbuf ndmreset=%s: cmd=%s work=%s trig=%s busy_wins=%s aw=%s rst=%s dbg_drop=%s w_drain=%s b=%s "
         "bresp=%s pushes=%s w_dbg=%s w_user=%s aw_user=%s data=0x%08x insn_x5=%s cmd_busy=%s",
         pulse_ndmreset,
         mon.cmd_start_cycle,
@@ -1285,7 +1294,7 @@ async def _run_progbuf_sw_case(
         mon.aw_accept_cycle,
         mon.rst_core_cycle,
         mon.dbg_drop_cycle,
-        mon.w_fire_cycle,
+        mon.w_drain_cycle,
         mon.b_fire_cycle,
         mon.bresp,
         mon.mirror_pushes,
@@ -1299,11 +1308,11 @@ async def _run_progbuf_sw_case(
 
     if (
         mon.aw_accept_cycle is None
-        or mon.w_fire_cycle is None
+        or mon.w_drain_cycle is None
         or mon.b_fire_cycle is None
     ):
         raise RuntimeError(
-            f"incomplete store handshake aw={mon.aw_accept_cycle} w={mon.w_fire_cycle} b={mon.b_fire_cycle}"
+            f"incomplete store handshake aw={mon.aw_accept_cycle} w_drain={mon.w_drain_cycle} b={mon.b_fire_cycle}"
         )
     # The first cold line holds ret. Its sequential prefetch of the next
     # 32-byte line owns the local port when the patch address is accepted.
@@ -1312,14 +1321,14 @@ async def _run_progbuf_sw_case(
         mon.aw_saw_debug_mode
         and mon.aw_saw_local_busy
         and mon.aw_fetch_address == expected_fetch
-        and mon.aw_saw_w_stall
+        and mon.aw_buffered_w
     ):
         raise RuntimeError(
             "store AW missed fetch-busy Debug-Mode window: "
             f"dbg={mon.aw_saw_debug_mode} busy={mon.aw_saw_local_busy} "
-            f"fetch={mon.aw_fetch_address} expected={expected_fetch} w_stalled={mon.aw_saw_w_stall}"
+            f"fetch={mon.aw_fetch_address} expected={expected_fetch} w_buffered={mon.aw_buffered_w}"
         )
-    assert mon.aw_accept_cycle < mon.w_fire_cycle < mon.b_fire_cycle
+    assert mon.aw_accept_cycle < mon.w_drain_cycle < mon.b_fire_cycle
     assert not mon.saw_debug_soc_rst and not mon.saw_soc_axi_rst
     assert mon.aw_saw_user == mon.w_user == 1, "lost Debug-Mode AW tag"
     if pulse_ndmreset:
@@ -1329,12 +1338,12 @@ async def _run_progbuf_sw_case(
             mon.aw_accept_cycle
             < mon.rst_core_cycle
             < mon.dbg_drop_cycle
-            <= mon.w_fire_cycle
+            <= mon.w_drain_cycle
             and mon.w_debug_mode == 0
         ), (
-            f"expected reset between AW and W acceptance: aw={mon.aw_accept_cycle} "
+            f"expected reset between AW acceptance and local W drain: aw={mon.aw_accept_cycle} "
             f"rst={mon.rst_core_cycle} dbg_drop={mon.dbg_drop_cycle} "
-            f"w={mon.w_fire_cycle} w_dbg={mon.w_debug_mode}"
+            f"w_drain={mon.w_drain_cycle} w_dbg={mon.w_debug_mode}"
         )
     else:
         assert mon.rst_core_cycle is None and mon.w_debug_mode == 1
@@ -1366,7 +1375,7 @@ async def test_debug_progbuf_sw_no_reset(dut: Any) -> None:
 @cocotb.test(skip=bool(os.environ.get("FROST_CPU_PERIOD_PS")))
 @takes_last_edge
 async def test_debug_progbuf_sw_ndmreset_sync(dut: Any) -> None:
-    """A core reset between AW and W acceptance preserves the Debug-Mode patch."""
+    """A core reset with W buffered preserves the Debug-Mode patch."""
     await _run_progbuf_sw_case(
         dut,
         pulse_ndmreset=True,

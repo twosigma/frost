@@ -72,6 +72,10 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
     branches = {branch: 0 for _, _, branch in LOOPS.values()}
     crossings: set[int] = set()
     live_returns = dict.fromkeys(LOOPS, 0)
+    compact = {entry for entry, (_, _, branch) in LOOPS.items() if branch == entry + 8}
+    short_exits = dict.fromkeys(compact, 0)
+    reloads = dict.fromkeys(compact, 0)
+    returning: set[int] = set()
 
     async def monitor() -> None:
         cycle = 0
@@ -81,6 +85,7 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             cycle += 1
             if int(reset.value):
                 last_valid_pc = None
+                returning.clear()
                 continue
 
             pc = int(platform.program_counter.value)
@@ -89,7 +94,9 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             pa1 = int(platform.fetch_pa1.value)
             need_w1 = int(platform.fetch_need_word1.value)
 
+            split = int(platform.fetch_split_hint.value)
             if pa_valid and pc - 8 in LOOPS:
+                assert split and not need_w1, f"expected short split at {pc:#x}"
                 assert (pa0, pa1) == LOOPS[pc - 8][:2], f"wrong split pair at {pc:#x}"
                 crossings.add(pc - 8)
             if pa_valid and pc in LOOPS and last_valid_pc == pc + 8:
@@ -97,11 +104,37 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
                 assert not int(platform.instruction_valid.value), (
                     f"fetch advanced on split exit at {pc:#x}, cycle {cycle}"
                 )
+
+            # A spanning branch can steer from the preceding window. A
+            # compressed branch at ...ffc cannot predict from a short split.
+            # Check the immediate ...000 transition and the first translated
+            # ...ff4 after the redirect, including the delivery hold on both.
+            if (
+                last_valid_pc is not None
+                and last_valid_pc - 8 in compact
+                and pc != last_valid_pc
+            ):
+                loop = last_valid_pc - 8
+                assert pc == loop + 12 and not pa_valid and not split, (
+                    f"expected page change after {last_valid_pc:#x}, got {pc:#x}"
+                )
+                assert not int(platform.instruction_valid.value), (
+                    f"stale split reply at {pc:#x}, cycle {cycle}"
+                )
+                assert loop not in returning, f"missing translated return to {loop:#x}"
+                short_exits[loop] += 1
+                returning.add(loop)
+            if pa_valid and pc in returning:
+                assert pa0 == LOOPS[pc][0] - 8 and not split
+                assert not int(platform.instruction_valid.value), (
+                    f"stale reply on loop reload at {pc:#x}, cycle {cycle}"
+                )
+                returning.remove(pc)
+                reloads[pc] += 1
             last_valid_pc = pc if pa_valid else None
 
             # At a tier change the front end consumes a short window while
             # the paired providers must still certify both physical words.
-            split = int(platform.fetch_split_hint.value)
             if pa_valid and pc in EXPECTED_PA:
                 assert bool(split) == (pc in (SPLIT_VA, REVERSE_VA))
                 if split:
@@ -234,7 +267,18 @@ async def presenter_mixed_page_word1(dut: Any) -> None:
             live_returns[entry],
         )
         assert entry in crossings, f"no translated crossing for loop {entry:#x}"
-        assert live_returns[entry], f"no live split exit to {entry:#x}"
+        if entry in compact:
+            cocotb.log.info(
+                "loop %#x short exits=%d translated returns=%d",
+                entry,
+                short_exits[entry],
+                reloads[entry],
+            )
+            assert short_exits[entry] == 8, f"missing short exit at {branch:#x}"
+            # The fall-through iteration can also redirect speculatively.
+            assert 7 <= reloads[entry] <= 8, f"missing loop reload at {entry:#x}"
+        else:
+            assert live_returns[entry], f"no live split exit to {entry:#x}"
         assert loop_writes[entry] == list(range(1, 9)), f"loop at {entry:#x}"
         assert branches[branch] == 8, f"branch at {branch:#x}"
     assert DDR_WORD1 in cached_line_reqs_during_split, "no DDR fill for split word 1"

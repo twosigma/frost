@@ -848,8 +848,11 @@ writer at each store, the port-A `MirrorRead` sample and instruction writes,
 and the execution result after FENCE.I. A program-buffer word store also
 presents AW and W together while a fetch holds the local port. The jump to
 the store stub depends on the countdown reaching zero, preserving the cold
-fetch window across loop-branch mispredictions. The test accepts AW before
-`dmcontrol.ndmreset` clears Debug Mode and W afterwards.
+fetch window across loop-branch mispredictions. The slave accepts both AW and W
+before `dmcontrol.ndmreset` clears Debug Mode. The test checks that the
+address and data stay buffered until the local port accepts the tagged
+write after Debug Mode clears. The separate SoC tests also drive W after
+reset with only AW buffered.
 Both this case and its no-reset control require one mirror push, updated
 data and execution of the new instruction. `debug_fence_async` runs the
 patch and sibling-store checks with `FROST_CPU_PERIOD_PS=7000`.

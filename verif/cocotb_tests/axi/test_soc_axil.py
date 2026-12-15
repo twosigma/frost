@@ -1352,7 +1352,9 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
         events: dict[str, Any] = {
             "mirror_pushes": 0,
             "aw_while_busy": False,
-            "aw_saw_wready_zero": False,
+            "aw_saw_empty_skid": False,
+            "aw_local_w_blocked": False,
+            "w_beats": 0,
             "aw_saw_debug_mode": False,
             "aw_saw_user": False,
             "core_reset_high": False,
@@ -1381,6 +1383,8 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                     "local_state": int(dut.local_state_q.value),
                     "local_insn": int(dut.local_instruction.value),
                     "wready": int(slave.o_axi_wready.value),
+                    "skid_valid": int(slave.w_valid.value),
+                    "local_w_ready": int(slave.w_ready.value),
                     "debug_mode": int(dut.i_debug_mode.value),
                     "awuser": int(slave.i_axi_awuser.value),
                     "wvalid": int(slave.i_axi_wvalid.value),
@@ -1404,11 +1408,19 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
                         pre["local_state"] != 0 and pre["local_insn"] == 1
                     ):
                         events["aw_while_busy"] = True
-                    events["aw_saw_wready_zero"] = pre["wready"] == 0
+                    # The CPU can send W into an empty skid even when the
+                    # local read blocks its output. Hold W off until after AW.
+                    events["aw_saw_empty_skid"] = (
+                        pre["wready"] == 1
+                        and not pre["wvalid"]
+                        and not pre["skid_valid"]
+                    )
+                    events["aw_local_w_blocked"] = pre["local_w_ready"] == 0
                     events["aw_saw_debug_mode"] = pre["debug_mode"] == 1
                     events["aw_saw_user"] = pre["awuser"] == 1
 
                 if pre["wvalid"] and pre["wready"]:
+                    events["w_beats"] += 1
                     events["w_debug_mode"] = pre["debug_mode"]
                     events["w_user"] = pre["local_user"] & 1
 
@@ -1535,9 +1547,11 @@ async def _run_debug_store_aw_before_w(dut: Any, *, pulse_core_reset: bool) -> N
             raise RuntimeError(
                 "AW was not accepted while instruction-line read occupied local_busy_q"
             )
-        if not events["aw_saw_wready_zero"]:
+        if not events["aw_saw_empty_skid"] or events["w_beats"] != 1:
+            raise RuntimeError(f"expected one W beat strictly after AW ({events})")
+        if not events["aw_local_w_blocked"]:
             raise RuntimeError(
-                "o_axi_wready was not held low while local port was busy"
+                "local write path was ready while the read held the port"
             )
         if not events["aw_saw_debug_mode"] or not events["aw_saw_user"]:
             raise RuntimeError(

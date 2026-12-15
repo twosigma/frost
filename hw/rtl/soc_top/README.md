@@ -62,8 +62,9 @@ still see the original words.
 The CPU drives AWUSER to zero. On the first cycle of AWVALID, `soc_top`
 tags the address with `i_debug_mode` in AWUSER bit 0 before the optional
 clock crossing. The tag stays stable under AW backpressure. The local slave
-retains it with an accepted address until W acceptance, even if `ndmreset`
-clears Debug Mode in between.
+retains the tag until the local port accepts the write. If `ndmreset`
+clears Debug Mode after AW acceptance, the tag survives whether W is
+already buffered or arrives after reset.
 
 A tagged BRAM store uses the registered local request path. It waits for an
 idle slice writer before writing data memory on port B and requesting a
