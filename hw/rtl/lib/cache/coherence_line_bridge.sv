@@ -205,7 +205,7 @@ module coherence_line_bridge #(
     end
     // The standalone reader uses the home's per-identity address contract.
     if (EARLY_RESPONSE && !i_rst && phase_q == Grant && i_g_valid && grant_in.q == demand_q.q)
-      assume (grant_in.addr == demand_q.addr);
+      a_home_grant_address : assume (grant_in.addr == demand_q.addr);
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
       if ($past(i_req_valid && o_req_ready))
         assert (demand_q.non_alloc == (SOURCE == 2 && $past(i_req_non_alloc)));
@@ -261,6 +261,31 @@ module coherence_line_bridge #(
       cover ($past(phase_q == Release));
     end
   end
+`ifdef BRIDGE_REQUEST_WITNESS
+  logic f_released_q;
+  logic [ADDR_WIDTH-1:0] f_released_addr_q;
+  logic [8:0] f_released_id_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_released_q <= 1'b0;
+    end else begin
+      if (i_u_valid && o_u_ready) begin
+        f_released_q <= 1'b1;
+        f_released_id_q <= demand_q.q;
+        f_released_addr_q <= demand_q.addr;
+      end
+      if (f_past_valid) begin
+        if (EARLY_RESPONSE) begin
+          c_witness_reuse :
+          cover (f_released_q && i_g_valid && o_g_ready && grant_in.q == f_released_id_q &&
+                 demand_q.addr != f_released_addr_q);
+        end else begin
+          c_witness_dma : cover (SOURCE == 2 && i_req_valid && o_req_ready && i_req_write);
+        end
+      end
+    end
+  end
+`endif
   if (EARLY_RESPONSE) begin : gen_early_resp_covers
     always_ff @(posedge i_clk) begin
       if (f_past_valid && !i_rst && !$past(i_rst)) begin

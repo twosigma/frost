@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[fetch_accepted_fetch_accepted_fetch_shadow_capture_victim1_cover]": {
+    "seconds": 13,
+    "source": "local-formal-history",
+    "memory_peak_bytes": 201842688
+  }
+}

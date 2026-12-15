@@ -31,6 +31,8 @@
 // Decode registers each word's symbol classes and CRC contributions. The next
 // stage computes per-lane events in parallel and selects the first event.
 // - Events and packet publication occur on the clock after word sampling.
+//   Publication samples i_commit_tag from the external header observer.
+//   Every output beat carries that packet's tag, including across stalls.
 //   The first AXI Stream beat follows at least one clock after publication.
 // - Output handshakes return storage and descriptor credit for words sampled
 //   on later clocks, not words sampled on the handshake edge.
@@ -45,6 +47,8 @@ module eth10g_mac_rx #(
     input  logic        i_enable,
     input  logic [63:0] i_xgmii_data,
     input  logic [ 7:0] i_xgmii_ctrl,
+    input  logic [ 1:0] i_commit_tag,
+    output logic [ 1:0] o_packet_tag,
     output logic [63:0] m_axis_tdata,
     output logic [ 7:0] m_axis_tkeep,
     output logic        m_axis_tvalid,
@@ -55,7 +59,6 @@ module eth10g_mac_rx #(
     output logic        o_bad_fcs,
     output logic        o_overflow
 );
-  import eth10g_crc_pkg::*;
 
   localparam int unsigned CountWidth = $clog2(MAX_FRAME_BYTES + 5);
   localparam int unsigned MemoryAddrWidth = $clog2(2 * ((MAX_FRAME_BYTES + 11) / 8));
@@ -71,9 +74,9 @@ module eth10g_mac_rx #(
     logic [31:0] value;
     value = seed;
     for (int step = 0; step < 8; step++) begin
-      if (step < count) value = crc32_byte(value, 8'h00);
+      if (step < count) value = eth10g_crc_pkg::crc32_byte(value, 8'h00);
     end
-    return value;
+    crc32_advance = value;
   endfunction
 
   // ---- Decode stage ----------------------------------------------------------------------
@@ -95,7 +98,7 @@ module eth10g_mac_rx #(
   logic [31:0] upper_crc;
   always_comb begin
     for (int lane = 0; lane < 8; lane++) begin
-      lane_crc[lane] = crc32_byte(32'h0, i_xgmii_data[lane*8+:8]);
+      lane_crc[lane] = eth10g_crc_pkg::crc32_byte(32'h0, i_xgmii_data[lane*8+:8]);
     end
     for (int count = 0; count < 9; count++) begin
       prefix_crc[count] = '0;
@@ -168,6 +171,7 @@ module eth10g_mac_rx #(
   logic bad_frame_event, bad_fcs_event, overflow_event;
 
   logic [CountWidth-1:0] packet_length[DescriptorSlots];
+  logic [1:0] packet_tag[DescriptorSlots];
   logic descriptor_write_enable;
   logic [CountWidth-1:0] descriptor_write_length;
 
@@ -395,6 +399,7 @@ module eth10g_mac_rx #(
   logic [CountWidth-4:0] read_beat, read_beat_next;
   logic [DescriptorAddrWidth-1:0] next_descriptor_read;
   logic [CountWidth-1:0] read_length, next_read_length;
+  logic [1:0] read_tag, next_read_tag;
   logic reader_capture, reader_last, reader_extra;
   logic [63:0] reader_data;
   logic [7:0] reader_keep, final_keep;
@@ -428,21 +433,26 @@ module eth10g_mac_rx #(
     end
   end
 
-  // The length memory has a registered read port, sampling the next descriptor's
+  // Length and tag have registered read ports, sampling the next descriptor's
   // slot on every clock, so the memory maps to a register file or flops with a
-  // registered output. A length written on the edge that samples it is passed
-  // through, so every available descriptor presents the same length as an
+  // registered output. A descriptor written on the sampling edge is passed
+  // through, so every available descriptor presents the same fields as an
   // asynchronous read. Reset clears descriptor_avail; the read register
   // refreshes before the reader can capture another descriptor.
   always_comb begin
     next_descriptor_read = descriptor_read;
     if (reader_capture && reader_last) next_descriptor_read = descriptor_read + 1'b1;
     next_read_length = packet_length[next_descriptor_read];
+    next_read_tag = packet_tag[next_descriptor_read];
     if (descriptor_write_enable && descriptor_write == next_descriptor_read) begin
       next_read_length = descriptor_write_length;
+      next_read_tag = i_commit_tag;
     end
   end
-  always_ff @(posedge i_clk) read_length <= next_read_length;
+  always_ff @(posedge i_clk) begin
+    read_length <= next_read_length;
+    read_tag <= next_read_tag;
+  end
 
   // ---- Output register ---------------------------------------------------------------------
   // Two entries: the first drives the AXI Stream output and changes only when
@@ -451,6 +461,7 @@ module eth10g_mac_rx #(
   // at m_axis_tready. Each entry carries its storage credit to the handshake.
   logic [63:0] skid_data[2];
   logic [ 7:0] skid_keep[2];
+  logic [ 1:0] skid_tag[2];
   logic [1:0] skid_last, skid_extra;
   logic output_handshake;
   assign output_handshake = skid_valid[0] && m_axis_tready;
@@ -459,17 +470,20 @@ module eth10g_mac_rx #(
   assign m_axis_tkeep = skid_keep[0];
   assign m_axis_tlast = skid_last[0];
   assign m_axis_tuser = 1'b0;
+  assign o_packet_tag = skid_tag[0];
 
   always_ff @(posedge i_clk) begin
     if (!skid_valid[0] || output_handshake) begin
       if (skid_valid[1]) begin
         skid_data[0]  <= skid_data[1];
         skid_keep[0]  <= skid_keep[1];
+        skid_tag[0]   <= skid_tag[1];
         skid_last[0]  <= skid_last[1];
         skid_extra[0] <= skid_extra[1];
       end else begin
         skid_data[0]  <= reader_data;
         skid_keep[0]  <= reader_keep;
+        skid_tag[0]   <= read_tag;
         skid_last[0]  <= reader_last;
         skid_extra[0] <= reader_last && reader_extra;
       end
@@ -477,6 +491,7 @@ module eth10g_mac_rx #(
     if (reader_capture) begin
       skid_data[1]  <= reader_data;
       skid_keep[1]  <= reader_keep;
+      skid_tag[1]   <= read_tag;
       skid_last[1]  <= reader_last;
       skid_extra[1] <= reader_last && reader_extra;
     end
@@ -542,6 +557,7 @@ module eth10g_mac_rx #(
   always_ff @(posedge i_clk) begin
     if (!i_rst && descriptor_write_enable) begin
       packet_length[descriptor_write] <= descriptor_write_length;
+      packet_tag[descriptor_write] <= i_commit_tag;
     end
   end
   for (genvar lane = 0; lane < 8; lane++) begin : g_memory_lane
@@ -593,18 +609,19 @@ module eth10g_mac_rx #(
 
   // The output register must hold a stalled beat unchanged.
   logic stalled;
-  logic [72:0] stalled_beat;
+  logic [74:0] stalled_beat;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       stalled <= 1'b0;
     end else if (reset_seen_q) begin
-      if (stalled && !(m_axis_tvalid && {m_axis_tlast, m_axis_tkeep, m_axis_tdata} == stalled_beat))
+      if (stalled && !(m_axis_tvalid &&
+          {o_packet_tag, m_axis_tlast, m_axis_tkeep, m_axis_tdata} == stalled_beat))
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
         $error("eth10g_mac_rx: AXI Stream output changed while stalled");
       stalled <= m_axis_tvalid && !m_axis_tready;
-      stalled_beat <= {m_axis_tlast, m_axis_tkeep, m_axis_tdata};
+      stalled_beat <= {o_packet_tag, m_axis_tlast, m_axis_tkeep, m_axis_tdata};
     end
   end
 `endif

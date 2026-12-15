@@ -28,9 +28,8 @@
  * acknowledge a request. Without a clock, reset stays high and no new
  * generation is acknowledged.
  *
- * The core's own reset (i_core_rst_async) resets this block's bookkeeping
- * and the domain alike, so a CPU reset starts a fresh generation on both
- * sides.
+ * Core reset invalidates the acknowledgement even with no local clock.
+ * The generation and counters clear on the first local edge in reset.
  */
 module nic_domain_reset #(
     parameter int unsigned HOLD_CYCLES = 8
@@ -74,22 +73,28 @@ module nic_domain_reset #(
   logic applied_q, applied_valid_q;
   always_ff @(posedge i_clk) begin
     if (core_arst) begin
-      assert_cnt_q    <= '0;
-      release_cnt_q   <= '0;
-      applied_q       <= 1'b0;
-      applied_valid_q <= 1'b0;
+      assert_cnt_q  <= '0;
+      release_cnt_q <= '0;
+      applied_q     <= 1'b0;
     end else if (req_arst) begin
       release_cnt_q <= CountBits'(HOLD_CYCLES);
       if (assert_cnt_q != CountBits'(HOLD_CYCLES)) begin
         assert_cnt_q <= assert_cnt_q + 1'b1;
       end else begin
-        applied_q       <= gen_s;
-        applied_valid_q <= 1'b1;
+        applied_q <= gen_s;
       end
     end else begin
       assert_cnt_q <= '0;
       if (release_cnt_q != '0) release_cnt_q <= release_cnt_q - 1'b1;
     end
+  end
+
+  // A stopped clock can retain a generation that the core will request again.
+  // Clear valid asynchronously while the counters and sync_gen sample
+  // core_arst on clock edges. sync_core releases it on this clock.
+  always_ff @(posedge i_clk or posedge core_arst) begin
+    if (core_arst) applied_valid_q <= 1'b0;
+    else if (req_arst && assert_cnt_q == CountBits'(HOLD_CYCLES)) applied_valid_q <= 1'b1;
   end
 
   assign o_domain_rst = core_arst || req_arst || (release_cnt_q != '0);
