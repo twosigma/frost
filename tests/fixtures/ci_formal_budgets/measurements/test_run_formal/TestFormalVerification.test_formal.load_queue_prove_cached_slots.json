@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_prove_cached_slots]": {
-    "seconds": 123,
-    "source": "local-proof-additions"
+    "seconds": 127,
+    "source": "local-load-store-regression",
+    "observations": [
+      {
+        "seconds": 123,
+        "source": "local-proof-additions"
+      }
+    ]
   }
 }

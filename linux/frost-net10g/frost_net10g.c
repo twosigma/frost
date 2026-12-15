@@ -496,8 +496,9 @@ static void frost_tx_reap(struct frost_priv *priv, int budget)
 		u32 status = frost_desc_status(priv, desc);
 
 		/*
-		 * The NIC writes DONE once every buffer read it issued has
-		 * returned: the whole frame, or less with ERR or ABORT.
+		 * DONE releases the buffer after all issued reads return.
+		 * The NIC retries failed status writes in order, preserving
+		 * ERR on a dropped frame. HEAD can already be further ahead.
 		 */
 		if (!(status & NET10G_DESC_DONE))
 			break;
@@ -1538,7 +1539,12 @@ static int frost_set_ringparam(struct net_device *ndev, struct ethtool_ringparam
 				 priv->pause);
 }
 
-/* The NIC's 64-bit event counters (nic_pkg CntRxFrames ...), plain reads at 8-byte offsets */
+/*
+ * The NIC's 64-bit event counters (nic_pkg CntRxFrames ...) are 8 bytes apart.
+ * rx_desc_err and tx_desc_err include failed ring accesses even when retry
+ * succeeds. A frame with several failed buffer accesses counts once per
+ * affected descriptor.
+ */
 #define NET10G_COUNTERS			0x080
 /* The pause registers follow the first 21 counters, so counter 21 on starts at NET10G_COUNTERS_EXT */
 #define FROST_NUM_BASE_COUNTERS		21

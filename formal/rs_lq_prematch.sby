@@ -1,7 +1,7 @@
 # Compose MEM_RS and LQ through rs_lq_prematch_equiv.sv without assumptions.
 # Compare exported picks with issue selection, candidate matches with the
 # tag CAM, and the registered selected match with the registered look-ahead
-# tag CAM result.
+# tag CAM result. A surviving load must repeat its tag on every bare hold.
 [tasks]
 bmc baseline bounded
 prove baseline inductive
@@ -43,8 +43,8 @@ opt
 prep -top rs_lq_prematch_equiv
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
-baseline: select -assert-count 76 t:$check r:FLAVOR=assert %i
-onehot: select -assert-count 84 t:$check r:FLAVOR=assert %i
+baseline: select -assert-count 77 t:$check r:FLAVOR=assert %i
+onehot: select -assert-count 85 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

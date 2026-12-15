@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Randomized decoded_bundle_queue test with a held producer (ID) and an independent consumer."""
+"""Decoded bundle ownership with independent and pipeline-driven queue controls."""
 
 import random
 from collections import deque
@@ -31,7 +31,7 @@ async def test_ownership_order_and_flush(dut: Any) -> None:
     queue.
     """
     rng = random.Random(0xDEC0DE)
-    depth = len(dut.live_q)
+    depth = len(dut.u_queue.live_q)
     queued: deque[tuple[int, bool]] = deque()
     consumed = False
     packet = 1
@@ -39,6 +39,9 @@ async def test_ownership_order_and_flush(dut: Any) -> None:
     indirect = False
     counts = {"full": 0, "bypass": 0, "flush_live": 0, "held": 0, "replace": 0}
     dut.i_clk.value = 0
+    dut.i_coupled.value = 0
+    dut.i_if_valid.value = 0
+    dut.i_dispatch_ready.value = 0
     for cycle in range(4000):
         reset = cycle == 0 or cycle == 1800
         flush = cycle in (35, 40, 400, 1801) or rng.random() < 0.015
@@ -103,3 +106,108 @@ async def test_ownership_order_and_flush(dut: Any) -> None:
             valid = rng.random() < 0.9
             indirect = rng.random() < 0.2
     assert all(counts.values()), counts
+
+
+@cocotb.test()
+async def test_dbq_flush_held_id_no_replay(dut: Any) -> None:
+    """Flush a held producer after a buffered JALR or an empty bypass pop."""
+    # Two PC tags per packet. Shadow bits 0 and 1 mark real slots and bit 2
+    # marks an unpredicted JALR. Keep even these bits live through recovery.
+    old = (0x0000_1040, 0x555)
+    new = (0x2084_2080, 0x2AB)
+    dut.i_clk.value = 0
+    dut.i_coupled.value = 1
+    dut.i_advance.value = 0
+    dut.i_valid.value = 0
+    dut.i_indirect.value = 0
+    dut.i_pop.value = 0
+
+    async def cycle(
+        image: tuple[int, int] = old,
+        *,
+        reset: bool = False,
+        fetch: bool = False,
+        early: bool = False,
+        late: bool = False,
+        flush: bool = False,
+        ready: bool = True,
+        go: tuple[int, int] = old,
+        candidate: bool = False,
+        pending: bool = False,
+        allocations: int = 0,
+    ) -> None:
+        packet, shadow = image
+        dut.i_rst.value = reset
+        dut.i_if_valid.value = fetch
+        dut.i_flush.value = flush
+        dut.i_dispatch_ready.value = ready
+        dut.i_packet.value = packet
+        dut.i_shadow.value = shadow
+        dut.i_shadow_next_hold.value = shadow
+        dut.i_shadow_next_go.value = go[1]
+        dut.i_shadow_next.value = shadow if (early or late) and not flush else go[1]
+        dut.i_stall_early.value = early
+        dut.i_stall_late.value = (1 << len(dut.i_stall_late)) - 1 if late else 0
+        dut.i_stall_flush.value = flush
+        await Timer(5, unit="ns")
+        if not reset:
+            assert int(dut.u_queue.i_advance.value) == (flush or not (early or late))
+            assert int(dut.o_valid.value) == candidate
+            assert int(dut.o_indirect_pending.value) == pending
+            assert int(dut.o_alloc_valid.value) == allocations
+            assert int(dut.u_queue.i_pop.value) == (allocations & 1)
+            if candidate:
+                assert int(dut.o_packet.value) == packet
+                assert int(dut.o_shadow.value) == shadow
+            if allocations:
+                mask = 0xFFFF_FFFF if allocations == 0b11 else 0xFFFF
+                assert int(dut.o_alloc_pcs.value) & mask == packet & mask
+        dut.i_clk.value = 1
+        await Timer(5, unit="ns")
+        dut.i_clk.value = 0
+
+    for buffered in (True, False):
+        await cycle(reset=True)
+        await cycle(fetch=True)
+        await cycle(fetch=True)
+        assert int(dut.o_pd_valid.value) and int(dut.o_if_valid.value)
+
+        # Accept without advancing ID. The bypass case has already allocated
+        # its single slot, while the buffered head still awaits dispatch.
+        await cycle(
+            late=True,
+            ready=not buffered,
+            go=new,
+            candidate=True,
+            allocations=0 if buffered else 1,
+        )
+        assert int(dut.u_queue.consumed_q.value)
+        assert int(dut.u_queue.count_q.value) == int(buffered)
+        await cycle(
+            early=True,
+            ready=not buffered,
+            go=new,
+            candidate=buffered,
+            pending=buffered,
+        )
+        assert int(dut.o_pd_valid.value)
+        # Dispatch is ready. A buffered candidate is still visible before the
+        # edge, but neither allocation may fire on the flush.
+        await cycle(late=True, flush=True, candidate=buffered, pending=buffered)
+        assert not int(dut.u_queue.live_q.value) and not int(
+            dut.u_queue.consumed_q.value
+        )
+        assert not int(dut.o_pd_valid.value) and not int(dut.o_if_valid.value)
+        assert int(dut.o_holdoff.value) == 1
+
+        # Even a valid-looking IF response during holdoff must not revive ID.
+        await cycle(fetch=True)
+        assert not int(dut.o_holdoff.value) and not int(dut.o_if_valid.value)
+        await cycle(fetch=True)
+        assert int(dut.o_if_valid.value) and not int(dut.o_pd_valid.value)
+        await cycle(go=new)
+        assert int(dut.o_pd_valid.value)
+        await cycle(new, late=True, candidate=True, allocations=0b11)
+        await cycle(new, early=True)
+        await cycle(new)
+        await cycle()

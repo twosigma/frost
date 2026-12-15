@@ -53,7 +53,7 @@ set valid_apps [list bootrom amo_irq_torture asid_test bpred_probe bpred_trap_pa
                      tomasulo_test uart_echo umode_test vec_arith_test vec_crypto_exec_test vec_ff_test vec_fp_test \
                      vec_index_test vec_integer_test vec_mem_reserved_forms_test vec_mem_source_eew_test vec_mem_test vec_order_test vec_segment_test \
                      vec_source_eew_test vec_state_test vec_stride_test vec_vsetvl_test vec_vstart_reload_test \
-                     vec_vtype_handoff_test vm_test]
+                     vec_vtype_handoff_test vm_test ddr_walk x3_ecc_capture_order]
 
 if { [lsearch -exact $valid_apps $software_application_name] == -1 } {
     puts "Error: Invalid software app '$software_application_name'"
@@ -71,6 +71,17 @@ set firmware_text_file ${project_root}/sw/apps/${firmware_application_name}/sw.t
 if {![file isfile $firmware_text_file] || ![file readable $firmware_text_file] || [file size $firmware_text_file] == 0} {
     puts stderr "Error: missing, unreadable, or empty BRAM image: $firmware_text_file"
     exit 1
+}
+
+set ddr_text_file ${project_root}/sw/apps/${firmware_application_name}/sw_ddr.txt
+if {$has_ddr && (![file isfile $ddr_text_file] || ![file readable $ddr_text_file])} {
+    error "Missing or unreadable DDR image: $ddr_text_file"
+}
+# The build emits an empty file for no payload. Even one word needs a write.
+set load_ddr [expr {$has_ddr && [file size $ddr_text_file] > 0}]
+set preserve_ddr [expr {$software_application_name in {ddr_walk x3_ecc_capture_order}}]
+if {$preserve_ddr && $load_ddr} {
+    error "Expected a BRAM-only image for $software_application_name"
 }
 
 # Load the BRAM and DDR write helpers.
@@ -135,7 +146,18 @@ proc probe_hw_axi_echoes {axi_name} {
 set all_hw_axis [get_hw_axis]
 set bram_axi ""
 set ddr_axi ""
-if {[llength $all_hw_axis] == 1} {
+if {$preserve_ddr} {
+    # A probe write would invalidate the test of the first initialized word.
+    source [file join $script_dir .. common ddr_axi.tcl]
+    set ddr_axi [find_ddr_hw_axi]
+    if {[llength $all_hw_axis] != 2 || $ddr_axi eq ""} {
+        error "Cannot identify both masters without writing DDR"
+    }
+    foreach axi $all_hw_axis {
+        set name [get_property NAME $axi]
+        if {$name ne $ddr_axi} {set bram_axi $name}
+    }
+} elseif {[llength $all_hw_axis] == 1} {
     set bram_axi [get_property NAME [lindex $all_hw_axis 0]]
     if {$has_ddr && [probe_hw_axi_echoes $bram_axi]} {
         puts "Error: only one JTAG-AXI master enumerated, and it echoes like the"
@@ -173,12 +195,6 @@ if {$ddr_axi ne ""} {
 puts $axi_report
 
 set bram_base_address 0x00000000
-set ddr_text_file ${project_root}/sw/apps/${firmware_application_name}/sw_ddr.txt
-if {$has_ddr && (![file isfile $ddr_text_file] || ![file readable $ddr_text_file])} {
-    error "Missing or unreadable DDR image: $ddr_text_file"
-}
-# The build emits an empty file for no payload. Even one word needs a write.
-set load_ddr [expr {$has_ddr && [file size $ddr_text_file] > 0}]
 if {$load_ddr && $ddr_axi eq ""} {
     error "The software has a DDR image but the DDR-loader JTAG-AXI master is missing"
 }

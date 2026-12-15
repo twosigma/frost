@@ -846,6 +846,7 @@ async def test_fatal_stop_is_terminal(dut: Any) -> None:
     for _ in range(60):
         await ReadOnly()
         assert int(dut.o_busy.value) == 1
+        assert not int(dut.o_fatal_error.value)
         assert not int(dut.o_done.value) and not int(dut.o_fault.value)
         assert not int(dut.o_lc_req_valid.value) and not int(dut.o_wb_valid.value)
         await FallingEdge(dut.i_clk)
@@ -880,11 +881,12 @@ async def test_waits_for_older_vector_memory(dut: Any) -> None:
 
 @cocotb.test()
 async def test_store_error_stops_upper_request(dut: Any) -> None:
-    """A failed lower write is terminal before the upper request is accepted."""
+    """A failed lower write records its sector and blocks the upper request."""
     env = await setup(dut, seed=6)
     a = Access(va=DDR_BASE + 0x1D, nbytes=8, store=True, error_ids=(0,))
     env.stall_after_first = True
     trace = await run_access(env, a, max_cycles=200)
+    assert int(dut.o_fatal_addr.value) == DDR_BASE
     env.stall_after_first = False
     for _ in range(30):
         await FallingEdge(dut.i_clk)
@@ -894,15 +896,11 @@ async def test_store_error_stops_upper_request(dut: Any) -> None:
     assert [req[0] for _, req in trace.issued] == [0], trace
 
 
-class _MissingFatalError(AssertionError):
-    """A concurrent hart stop masked the upper write failure."""
-
-
-@cocotb.test(expect_error=_MissingFatalError)
+@cocotb.test()
 async def test_hart_stop_masks_upper_write_error(dut: Any) -> None:
-    """Latch the failed half of a split SD even when the hart stops on that edge."""
+    """Latch the first failed write through a hart stop or a second failure."""
     Clock(dut.i_clk, 10, unit="ns").start()
-    for stop in ("never", "late", "same"):
+    for lower_error, stop in ((0, "never"), (0, "late"), (0, "same"), (1, "never")):
         await _reset(dut)
         assert not int(dut.o_fatal_error.value) and not int(dut.o_busy.value)
         dut.i_va.value = DDR_BASE + SECTOR - 1
@@ -922,9 +920,12 @@ async def test_hart_stop_masks_upper_write_error(dut: Any) -> None:
                     break
         assert ids == [0, 1]
         await FallingEdge(dut.i_clk)
-        dut.i_lc_resp_valid.value = 1  # ID 0, OK
-        await FallingEdge(dut.i_clk)
+        # Both writes have issued. A failed ID 0 must be fatal before ID 1 returns.
         assert not int(dut.o_fatal_error.value)
+        dut.i_lc_resp_valid.value = 1
+        dut.i_lc_resp_error.value = lower_error
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_fatal_error.value) == lower_error
         dut.i_lc_resp_id.value = 1
         dut.i_lc_resp_error.value = 1
         dut.i_fatal_stop.value = int(stop == "same")
@@ -936,14 +937,17 @@ async def test_hart_stop_masks_upper_write_error(dut: Any) -> None:
             assert not int(dut.o_wb_valid.value)
             if cycle:
                 fatal.append(int(dut.o_fatal_error.value))
+                expected_sector = DDR_BASE if lower_error else DDR_BASE + SECTOR
+                assert int(dut.o_fatal_addr.value) == expected_sector
             await FallingEdge(dut.i_clk)
             dut.i_lc_resp_valid.value = 0
             dut.i_lc_resp_error.value = 0
             dut.i_fatal_stop.value = int(stop == "late" and cycle == 0)
-        dut._log.info("SD ids=%s responses=OK,ERR stop=%s fatal=%s", ids, stop, fatal)
-        if stop == "same" and not any(fatal):
-            raise _MissingFatalError("ID 1 error + hart stop left o_fatal_error low")
-        assert all(fatal)
+        lower = "ERR" if lower_error else "OK"
+        dut._log.info(
+            "SD ids=%s responses=%s,ERR stop=%s fatal=%s", ids, lower, stop, fatal
+        )
+        assert fatal == [1, 1, 1, 1], (lower, stop, fatal)
 
 
 @cocotb.test()

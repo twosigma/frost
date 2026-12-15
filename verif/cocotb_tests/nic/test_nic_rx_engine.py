@@ -533,7 +533,7 @@ async def test_abort_cycle_accepts_no_write(dut: Any) -> None:
 
 @cocotb.test()
 async def test_withdrawn_status_write_completes_nothing(dut: Any) -> None:
-    """A status write the drain withdrew (an error response) reports no completion.
+    """The RESET drain cancels a withdrawn status without retry or error.
 
     It still frees the status-write slot, so the next frame's completion is
     reported.
@@ -550,12 +550,20 @@ async def test_withdrawn_status_write_completes_nothing(dut: Any) -> None:
         await FallingEdge(dut.i_clk)
         if any(r.get("withdrawn") for r in env.model.log):
             break
+    else:
+        raise AssertionError("no status write to withdraw")
+    # The front end answers withdrawn requests while the drain is active.
+    dut.i_stop.value = 1
     for _ in range(40):
         await FallingEdge(dut.i_clk)
+        assert not int(dut.o_desc_err.value)
+    assert int(dut.o_idle.value)
+    assert desc_status(env.mem, RING, 0) == 0
     assert env.completions == [], (
         f"a withdrawn status write completed: {env.completions}"
     )
     env.model.withdraw_status = False
+    dut.i_stop.value = 0
     f1 = env.frame(65)
     assert await env.push_frame(f1, gap=0.0)
     await env.wait_completions(1)
@@ -681,7 +689,11 @@ def memory_order(value: int) -> int:
 
 
 async def _rx_csum_case(
-    dut: Any, wide: bool, lengths: list[int], trunc_at: int | None = None
+    dut: Any,
+    wide: bool,
+    lengths: list[int],
+    trunc_at: int | None = None,
+    retry: bool = False,
 ) -> None:
     env = await _setup(dut, 7 + int(wide))
     dut.i_wide_mode.value = int(wide)
@@ -697,8 +709,19 @@ async def _rx_csum_case(
             post_desc(env.mem, RING, i, addr, buf_len)
         frames.append((addr, env.frame(length) if length >= 6 else STATION[:length]))
     await env.doorbell(len(lengths))
-    for _, f in frames:
+    env.model.withdraw_status = retry
+    for i, (_, f) in enumerate(frames):
         assert await env.push_frame(f)
+        if retry and i == 0:
+            # Outside the drain the same error response requires a retry.
+            for _ in range(500):
+                await FallingEdge(dut.i_clk)
+                if int(dut.o_desc_err.value):
+                    break
+            else:
+                raise AssertionError("status error never reported")
+            assert not env.completions and not int(dut.o_idle.value)
+            env.model.withdraw_status = False
     await env.wait_completions(len(lengths))
     await env.wait_idle()
     for i, (addr, f) in enumerate(frames):
@@ -726,6 +749,13 @@ async def _rx_csum_case(
             )
     assert not env.model.violations, env.model.violations
     env.stop()
+
+
+@cocotb.test()
+@cocotb.parametrize(wide=[False, True])
+async def test_rx_checksum_status_retry(dut: Any, wide: bool) -> None:
+    """Retry both words together and preserve the checksum in either layout."""
+    await _rx_csum_case(dut, wide, [61, 100], retry=True)
 
 
 @cocotb.test()
