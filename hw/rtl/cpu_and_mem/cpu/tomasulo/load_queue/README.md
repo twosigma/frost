@@ -103,9 +103,8 @@ MEM_RS (or the data MMU, under address translation) sends each load's address
 with its ROB tag (`i_addr_update`), and a CAM on the entries' ROB tags finds
 the entry. The look-ahead arrives exactly one cycle earlier, so the LQ
 registers the match and selects the load in the cycle its address arrives.
-The scalar mode compares `i_pre_issue_rob_tag`; the candidate mode compares
-every candidate and registers the match of the one `i_pre_issue_sel` names,
-which arrives early in the cycle. In the core
+The scalar mode compares `i_pre_issue_rob_tag`. Candidate mode uses the
+early `i_pre_issue_sel` to choose a candidate's match. In the core
 (`PREISSUE_READY_PICK=1`) the LQ compares its tags against every MEM_RS entry
 tag, and each candidate's ready vector picks the compare result of that
 candidate's winner (entry 0 when nothing is ready). Under translation it
@@ -114,11 +113,10 @@ its lookup settles. The registered match takes effect only when the load's
 address-update packet arrives.
 
 With `PREISSUE_READY_ONEHOT=1`, the producer (`MEM_RS` with
-`ONEHOT_INDEX_ISSUE=1`) has already selected each candidate's winner as a
-one-hot vector. The LQ reduces the matching row directly and checks the
-one-hot contract in simulation. The default uses a priority selector for an
-arbitrary ready vector. Both forms retain entry-zero fallback when the vector
-is empty.
+`ONEHOT_INDEX_ISSUE=1`) exports each candidate's ready vector as one-hot or
+empty. The LQ reduces the matching row directly and checks the contract in
+simulation. The default uses a priority selector for an arbitrary ready
+vector. Both forms retain entry-zero fallback when the vector is empty.
 
 [`lq_issue_selector.sv`](lq_issue_selector.sv) orders entries by registered
 ROB-head-relative age (`lq_entry_age_q[i] = lq_rob_tag[i] - i_rob_head_tag`,
@@ -153,8 +151,8 @@ is combinational. The coherent memory identity uses the merged age-order mask
 when an address update is valid and the stored mask otherwise. Eligible
 ROB-head entries precede the age-order scan. The coherent scan index and ROB
 tag decode from the selected age-order mask. Head matches use the head
-selector's index and tag. The pre-issue selector registers a one-hot mask
-alongside the candidate matches. Staging capture uses candidate presence
+selector's index and tag. The pre-issue selector registers a binary index
+with the candidate tag matches. Staging capture uses candidate presence
 independently of age ordering. A helper prepares capture and clear outcomes
 for launch hold, an unheld miss and an unheld hit. These outcomes include the
 staged head match, SQ drain and forwarding permissions, memory-busy and
