@@ -349,6 +349,7 @@ async def floating_point_families(dut: Any) -> None:
     throughput_checks = 0
     ordered_checks = 0
     masked_ordered_checks = 0
+    register_boundary_checks = 0
     reduction_checks: dict[tuple[str, int, int], int] = {}
     ordered_launch_cycles: list[int] = []
 
@@ -545,13 +546,17 @@ async def floating_point_families(dut: Any) -> None:
         if name in {"redosum", "redusum"} and sew in (32, 64) and vl > 1:
             interval = 4 if sew == 32 else 5
             for k in range(1, vl):
+                gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
                 if k % (vlen // sew):
-                    assert (
-                        ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
-                        == interval
-                    ), context
+                    assert gap == interval, context
                     ordered_checks += 1
                     masked_ordered_checks += int(not vm)
+                else:
+                    # Result capture advances the index. The next register
+                    # needs ADDRESS, READ, optional READ2, CAPTURE, EXTRACT
+                    # and OPERANDS before LAUNCH.
+                    assert gap == interval + 6 + int(reg_data), (context, gap)
+                    register_boundary_checks += 1
         if name == "mv_v_f":
             assert activity["launches"] == 0, f"{context}: broadcast used FP arithmetic"
             registers = (vl * sew + vlen - 1) // vlen - start * sew // vlen
@@ -606,6 +611,8 @@ async def floating_point_families(dut: Any) -> None:
         len(directed),
         len(overlaps),
     )
+    assert register_boundary_checks > 0
+    dut._log.info("%d sum register boundary checks", register_boundary_checks)
     assert ordered_checks > 0
     dut._log.info("%d ordered-add recurrence checks", ordered_checks)
     assert masked_ordered_checks > 0

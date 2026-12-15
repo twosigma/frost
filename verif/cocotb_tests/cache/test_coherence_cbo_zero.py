@@ -14,18 +14,21 @@
 
 """Line-scope cbo.zero through the L1D and the home (see the cache README).
 
-Each test drives the L1D's cbo.zero write, one operation for a 64-byte block,
-beside CPU loads, stores and agent DMA, and checks every byte's final value
-and that a zero fill reads no memory.
+Drive one L1D cbo.zero write per 64-byte block beside CPU loads, stores
+and agent DMA. Check data, memory traffic and forward progress when an
+older store evicts the dirty upper sector.
 """
 
 from typing import Any
 
 import cocotb
+import pytest
+from cocotb.triggers import First, RisingEdge
 
 from cocotb_tests.cache.sector_race import RaceCluster
 
 from cocotb_tests.cache.test_coherence_cluster import Cluster
+from cocotb_tests.cache.test_coherence_home import unpack
 
 BLOCK = 64
 PATTERN = 0x1122334455667788
@@ -306,6 +309,148 @@ async def cbo_zero_with_dma_traffic_on_both_sectors(dut: Any) -> None:
         expected = b.images(block + offset, 0, data, read=False, label="stream")
         await b.check_images(block, {offset: expected, 32 - offset: {0}})
     dut._log.info("Home order %s", b.bins)
+
+
+async def _expect_store_request(b: ZeroCluster, addr: int, *, zero: bool) -> None:
+    """Check the home admission on either D port and record its cycle."""
+    await b.wait("home_d_taken")
+    opcode, q, address, _ = unpack(b.get("home_d_taken_d"), (4, 9, b.p, 299))
+    assert opcode == (10 if zero else 1) and address == addr
+    b.dut._log.info(
+        "cycle %d %s %#x q=%#x", b.cycle, "GetMZero" if zero else "GetM", addr, q
+    )
+
+
+async def _zero_behind_miss(b: ZeroCluster, block: int) -> int:
+    """Queue a zero behind a miss that will evict the dirty upper sector."""
+    if len(b.dut.o_live_stores) < 3:
+        pytest.skip("requires store look-ahead")
+    await b.reset()
+    upper = block + 32
+    # A 256-byte stride aliases this four-way L1D. Make upper the dirty
+    # victim, then miss in the same set but a different hashed home set.
+    await b.store(upper, PATTERN)
+    await b.wait("o_pending_store", 0)
+    for _ in range(2):
+        for k in range(1, 4):
+            await b.read(upper + k * 0x100)
+    head = upper + 0x600
+    b.read_delay = 64
+    await b.store(head, 1)
+    await _expect_store_request(b, head, zero=False)
+    await b.wait("o_mem_req_valid")
+    assert not b.get("o_mem_req_write") and b.get("o_mem_req_addr") == head & -b.line
+    b.dut._log.info("cycle %d memory read %#x", b.cycle, b.get("o_mem_req_addr"))
+    await b.tick()
+    await b.cbo_zero(block)
+    await _expect_store_request(b, block, zero=True)
+    await b.wait("g_valid", limit=50)
+    opcode, _, tid, addr, _, error = unpack(b.get("grant"), (3, 9, 6, b.p, 256, 1))
+    assert opcode == (6 if b.line == BLOCK else 2)
+    assert addr == block and not error and b.get("g_ready")
+    b.dut._log.info("cycle %d zero grant %#x tid=%d", b.cycle, block, tid)
+    await b.wait("l1d_g_valid")
+    await b.tick()
+    assert int(b.dut.hart.ep_grant_valid.value) & ~1
+    return tid
+
+
+@cocotb.test()
+async def cbo_zero_upper_read_after_writeback(dut: Any) -> None:
+    """Let the same dirty eviction drain before admitting the DMA read."""
+    b = ZeroCluster(dut)
+    block = 0x80000000
+    await _zero_behind_miss(b, block)
+    await b.wait("w_valid")
+    put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1))
+    assert put[3:5] == (block + 32, PATTERN)
+    await b.wait("w_ready")
+    assert b.get("w_valid")
+    dut._log.info("cycle %d PutM %#x accepted", b.cycle, put[3])
+    await b.wait("o_pending_store", 0)
+    await b.wait("o_held_puts", 0)
+    assert await b.dma(block + 32) == 0
+    dut._log.info("cycle %d upper DMA read returned zeros", b.cycle)
+
+
+@cocotb.test()
+async def cbo_zero_queued_upper_read(dut: Any) -> None:
+    """Queue a DMA read behind GetMZero and require the dirty eviction to drain."""
+    b = ZeroCluster(dut)
+    block = 0x80000000
+    upper = block + 32
+    tid = await _zero_behind_miss(b, block)
+    slots = dut.home.completions
+    # With equal lines the lower grant owns no twin. The upper record
+    # needs a separate GetMZero after the dirty eviction. Queue behind
+    # that acquisition so the DMA read must still see all 32 bytes zero.
+    if b.line == 32:
+        await b.wait("w_valid")
+        put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1))
+        assert put[3:5] == (upper, PATTERN)
+        await b.wait("w_ready")
+        assert b.get("w_valid")
+        await b.tick()
+        await _expect_store_request(b, upper, zero=True)
+        tid = int(slots.main_free_index.value)
+        assert not b.get("o_held_puts")
+        await b.tick()
+    assert int(slots.live.value) & (1 << tid)
+    read = cocotb.start_soon(b.dma(upper))
+    dma_mask = 0
+    ordered = False
+    put_taken = False
+    released = False
+    start = b.cycle
+    while not read.done():
+        await First(RisingEdge(dut.i_clk), read.complete)
+        if read.done():
+            break
+        assert b.cycle - start < 256, "upper read did not drain"
+        preds = 0
+        if dma_mask and not released:
+            assert int(slots.live.value) & dma_mask
+            assert not (int(slots.issued_q.value) & dma_mask)
+            preds = int(slots.predecessors_q[dma_mask.bit_length() - 1].value)
+            ordered |= preds == 1 << tid
+        if b.get("home_d_taken"):
+            op, _, addr, _ = unpack(b.get("home_d_taken_d"), (4, 9, b.p, 299))
+            assert op == 7 and addr == upper and not dma_mask
+            dma_mask = 1 << int(slots.main_free_index.value)
+            if b.line == BLOCK:
+                assert b.responses and not b.get("o_held_puts")
+            dut._log.info(
+                "cycle %d queued DMA read %#x behind tid=%d", b.cycle, upper, tid
+            )
+        if b.get("w_valid") and b.get("w_ready"):
+            put = unpack(b.get("put"), (1, 1, 1, b.p, 256, 1))
+            if put[3] == upper:
+                assert put[4] == PATTERN
+                assert b.line == BLOCK and dma_mask and not put_taken
+                assert int(slots.put_sector_live_q.value) == dma_mask
+                assert not int(dut.home.put_issued.value)
+                assert preds == 1 << tid
+                put_taken = True
+                dut._log.info("cycle %d PutM %#x accepted", b.cycle, upper)
+            else:
+                # Installing the twin can evict the newly written head.
+                assert put[3:5] == (upper + 0x600, 1)
+        if b.get("u_valid") and b.get("u_ready"):
+            _, owner, addr = unpack(b.get("release_message"), (9, 6, b.p))
+            if owner == tid:
+                assert addr == (block if b.line == BLOCK else upper)
+                assert ordered and (b.line == 32 or put_taken)
+                released = True
+                dut._log.info("cycle %d zero Release tid=%d", b.cycle, tid)
+        if b.get("o_agent_g_valid"):
+            assert released
+
+    assert await read == 0, "DMA ordered after GetMZero must see zeros"
+    assert dma_mask and released and put_taken == (b.line == BLOCK)
+    assert b.twin_installs == int(b.line == BLOCK)
+    await b.wait("o_pending_store", 0)
+    await b.wait("o_held_puts", 0)
+    dut._log.info("cycle %d upper read released with zeros", b.cycle)
 
 
 @cocotb.test()

@@ -29,6 +29,7 @@ module nic_irq_formal #(
     input logic        i_wr_en,
     input logic [11:0] i_wr_offset,
     input logic [31:0] i_wr_data,
+    input logic [ 3:0] i_wr_strb,
     input logic        i_rx_done,
     input logic        i_tx_done,
     input logic        i_rx_drop,
@@ -51,6 +52,7 @@ module nic_irq_formal #(
       .i_wr_en      (i_wr_en),
       .i_wr_offset  (i_wr_offset),
       .i_wr_data    (i_wr_data),
+      .i_wr_strb    (i_wr_strb),
       .o_status     (o_status),
       .o_mask       (o_mask),
       .o_rx_coalesce(o_rx_coalesce),
@@ -71,10 +73,10 @@ module nic_irq_formal #(
     if (!f_past_valid) assume (i_rst);
   end
 
-  wire wr_status = i_wr_en && (i_wr_offset == nic_pkg::IrqStatusOffset);
-  wire wr_mask = i_wr_en && (i_wr_offset == nic_pkg::IrqMaskOffset);
-  wire wr_mask_set = i_wr_en && (i_wr_offset == nic_pkg::IrqMaskSetOffset);
-  wire wr_mask_clr = i_wr_en && (i_wr_offset == nic_pkg::IrqMaskClrOffset);
+  wire wr_status = i_wr_en && i_wr_strb[0] && (i_wr_offset == nic_pkg::IrqStatusOffset);
+  wire wr_mask = i_wr_en && i_wr_strb[0] && (i_wr_offset == nic_pkg::IrqMaskOffset);
+  wire wr_mask_set = i_wr_en && i_wr_strb[0] && (i_wr_offset == nic_pkg::IrqMaskSetOffset);
+  wire wr_mask_clr = i_wr_en && i_wr_strb[0] && (i_wr_offset == nic_pkg::IrqMaskClrOffset);
 
   // Unbounded relational proof (prove task): compare against a shadow instance that
   // receives identical non-mask writes and event pulses while suppressing mask writes,
@@ -99,6 +101,7 @@ module nic_irq_formal #(
         .i_wr_en      (i_wr_en && !is_mask_write),
         .i_wr_offset  (i_wr_offset),
         .i_wr_data    (i_wr_data),
+        .i_wr_strb    (i_wr_strb),
         .o_status     (shadow_status),
         .o_mask       (shadow_mask),
         .o_rx_coalesce(shadow_rx_coalesce),
