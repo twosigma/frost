@@ -27,10 +27,12 @@
 // forwarded payload is the store data shifted to its byte lanes in the aligned
 // dword. The LQ extracts from it by the load's own addr[2:0], or takes it whole
 // for FLD/LD. The masks and payload shift require natural alignment.
-// With a nonzero mtvec base (i_trap_misaligned_accesses), misaligned loads
-// trap before probing. A faulting store may have an early address here, but
-// its data stays invalid and cannot forward. With a zero mtvec base,
-// alignment is unchecked and a misaligned store forwards incorrect byte lanes.
+// With alignment checking enabled, misaligned loads raise an exception before
+// probing. A faulting store's data stays invalid even if an early address
+// reaches the CAM. AXI and TestRIG enable the checks regardless of mtvec.
+// With checks disabled in the legacy standalone path, a misaligned store can
+// forward incorrect byte lanes. Eligible cached DDR accesses use the
+// misaligned-access engine at the ROB head.
 //
 // Register the winning index and byte offset, then read the payload from
 // store_queue's forwarding data RAM during the LQ consume cycle.

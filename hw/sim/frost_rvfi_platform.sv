@@ -24,13 +24,13 @@
 // Simulation-only RVFI platform. FROST_RVFI_DII injects instructions by
 // retirement position through the fixed-latency test interface and disables
 // prediction and cached instruction fetch. FROST_RVFI_MEMORY instead runs real
-// instruction memory with prediction and the cached provider enabled.
+// instruction memory with prediction and, when enabled, the cached provider.
 // DII device accesses use shadow RAM. Real-memory runs use the local MMIO
 // response captured when the CPU accepts a device read. NIC and DMA engine
 // AXI4-Lite ports are idle. Production builds use platform_top;
 // cpu_top's public AXI protocol is checked by the standalone integration bench.
 module frost_rvfi_platform #(
-    parameter int unsigned MEM_SIZE_BYTES = 2 ** 17,
+    parameter int unsigned MEM_SIZE_BYTES = 2 ** riscv_pkg::LowBramAddrBits,
     // Simulation mtime multiplier; use 1 for synthesis.
     parameter int unsigned SIM_TIMER_SPEEDUP = 1,
     // Cached address range; requests complete with variable latency.
@@ -751,6 +751,7 @@ module frost_rvfi_platform #(
   assign uncached_memory_address = cpu_uncached_addr_xlen[riscv_pkg::PhysAddrBits-1:0];
   logic uncached_read_enable, uncached_read_valid, uncached_read_ready;
   riscv_pkg::mem_size_e uncached_read_size, uncached_write_size;
+  logic uncached_read_device;
   logic [riscv_pkg::MemDataBits-1:0] uncached_read_data;
   logic [1:0] uncached_read_status, uncached_write_status;
   logic [riscv_pkg::MemStrbBits-1:0] uncached_write_strb;
@@ -768,11 +769,12 @@ module frost_rvfi_platform #(
   logic [UncDataBytes*8-1:0] unc_alias_rdata;
   logic [riscv_pkg::MemDataBits-1:0] rvfi_dii_device_read_data;
   assign mmio_load_size = uncached_read_size;
-  typedef enum logic [1:0] {
-    UncIdle     = 2'd0,
-    UncBramResp = 2'd1,
-    UncDevResp  = 2'd2,
-    UncAlias    = 2'd3
+  typedef enum logic [2:0] {
+    UncIdle,
+    UncBramResp,
+    UncDevResp,
+    UncAlias,
+    UncDecErr
   } unc_state_e;
   unc_state_e unc_state_q;
   logic [riscv_pkg::PhysAddrBits-1:0] unc_addr_q;
@@ -785,7 +787,9 @@ module frost_rvfi_platform #(
       riscv_pkg::XLEN'(unc_req_addr)
   );
   wire unc_is_dev = !unc_is_alias && riscv_pkg::pma_device_quadrant(riscv_pkg::XLEN'(unc_req_addr));
-  wire unc_is_bram = !unc_is_alias && !unc_is_dev;
+  // Decode the full address before the BRAM port truncates it to a row.
+  // With the cached tier disabled, vector DDR beats arrive here too.
+  wire unc_is_bram = !unc_is_alias && !unc_is_dev && 64'(unc_req_addr) < 64'(MEM_SIZE_BYTES);
   assign unc_req_ready = !cpu_cache_rst && (unc_state_q == UncIdle);
   wire unc_req_fire = unc_req_valid && unc_req_ready;
   wire unc_alias_start = unc_req_fire && unc_is_alias;
@@ -1073,6 +1077,7 @@ module frost_rvfi_platform #(
       .o_uncached_addr(cpu_uncached_addr_xlen),
       .o_uncached_read_enable(uncached_read_enable),
       .o_uncached_read_size(uncached_read_size),
+      .o_uncached_read_device(uncached_read_device),
       .i_uncached_read_valid(uncached_read_valid),
       .o_uncached_read_ready(uncached_read_ready),
       .i_uncached_read_data(uncached_read_data),
@@ -1958,6 +1963,9 @@ module frost_rvfi_platform #(
       .i_clk_div4(i_clk_div4),
       .i_rst_div4(rst_div4),
       .i_port_busy(i_instr_mem_en),
+      .i_loader_word_addr(i_instr_mem_addr[MemByteAddrWidth-1:2]),
+      .i_loader_we(i_instr_mem_we),
+      .i_loader_data(i_instr_mem_wrdata),
       .o_port_a_byte_addr(slice_port_a_addr),
       .o_port_a_data(slice_port_a_data),
       .o_imem_we(slice_imem_we),
@@ -2228,7 +2236,7 @@ module frost_rvfi_platform #(
       .o_read_ready(uncached_read_request_ready),
       .i_read_addr(uncached_memory_address),
       .i_read_size(uncached_read_size),
-      .i_read_device(!riscv_pkg::pma_memory_ok(cpu_uncached_addr_xlen)),
+      .i_read_device(uncached_read_device),
       .o_read_valid(uncached_read_valid),
       .i_read_resp_ready(uncached_read_ready),
       .o_read_data(uncached_read_data),
@@ -2292,11 +2300,11 @@ module frost_rvfi_platform #(
               if (!unc_req_write) unc_dev_rdata_q <= mmio_read_data_reg;
 `endif
             end else begin
-              unc_state_q <= UncBramResp;
+              unc_state_q <= unc_is_bram ? UncBramResp : UncDecErr;
             end
           end
         end
-        UncBramResp, UncDevResp: begin
+        UncBramResp, UncDevResp, UncDecErr: begin
           unc_state_q <= UncIdle;
         end
         UncAlias: begin
@@ -2319,6 +2327,10 @@ module frost_rvfi_platform #(
         UncDevResp: begin
           unc_resp_valid = 1'b1;
           unc_resp_rdata = {4{unc_dev_rdata_q}};
+        end
+        UncDecErr: begin
+          unc_resp_valid  = 1'b1;
+          unc_resp_status = 2'b11;
         end
         UncAlias: begin
           unc_resp_valid  = unc_alias_done;
@@ -2355,9 +2367,8 @@ module frost_rvfi_platform #(
     logic dma_resp_valid, dma_resp_error;
     logic [LineIdBits-1:0] dma_resp_id;
     logic [L1LineBytes*8-1:0] dma_resp_rdata;
-    /* verilator lint_off UNUSEDSIGNAL */  // the bridge's ids fill the low bits
+    // The bridge's IDs occupy the low bits.
     logic dma_resp_id_high_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     assign dma_req_id = LineIdBits'(dma_line_req_id);
     assign dma_resp_id_high_unused = |dma_resp_id[LineIdBits-1:DmaLineIdBits];
 
@@ -3427,35 +3438,24 @@ module frost_rvfi_platform #(
     assign iup_resp_rdata = '0;
     // Fence completion waits for instruction-copy writes.
     assign fence_i_sync_done = fence_i_sync_req && slice_all_done && !slice_req_valid;
-    // With the tier disabled, cached reads return zero and writes complete
-    // without storing data. One pending bit per load slot prevents lost
-    // responses on consecutive launches. Return the lowest slot first when
-    // the router is ready.
-    logic [riscv_pkg::CachedLoadSlots-1:0] stub_read_pending_q;
-    /* verilator lint_off UNUSEDSIGNAL */  // the stub shares no line requests
-    logic stub_read_no_merge_unused;
-    logic [2:0] stub_read_split_unused;  // and takes the request unsplit
-    /* verilator lint_on UNUSEDSIGNAL */
-    assign stub_read_no_merge_unused = data_memory_cached_read_no_merge;
-    assign stub_read_split_unused = {
-      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear
+    // The LQ faults a scalar DDR read before launch. Cached writes
+    // still complete locally without storing data.
+    assign data_memory_cached_resp_id = '0;
+    assign data_memory_cached_read_valid = 1'b0;
+    logic unused_cached_read;
+    assign unused_cached_read = ^{
+      data_memory_cached_read_sel, data_memory_cached_read_if_sel, data_memory_cached_read_if_clear,
+      data_memory_cached_read_id, data_memory_cached_read_no_merge, data_memory_cached_read_ready
     };
-    always_comb begin
-      data_memory_cached_resp_id = '0;
-      for (int s = int'(riscv_pkg::CachedLoadSlots) - 1; s >= 0; s--) begin
-        if (stub_read_pending_q[s]) data_memory_cached_resp_id = riscv_pkg::CachedLoadSlotBits'(s);
-      end
-    end
-    assign data_memory_cached_read_valid = |stub_read_pending_q;
     always_ff @(posedge i_clk) begin
-      if (rst_core) begin
-        stub_read_pending_q <= '0;
-        data_memory_cached_write_done <= 1'b0;
-      end else begin
-        if (data_memory_cached_read_valid && data_memory_cached_read_ready)
-          stub_read_pending_q[data_memory_cached_resp_id] <= 1'b0;
-        if (data_memory_cached_read_enable) stub_read_pending_q[data_memory_cached_read_id] <= 1'b1;
+      if (rst_core) data_memory_cached_write_done <= 1'b0;
+      else begin
         data_memory_cached_write_done <= |data_memory_cached_byte_write_enable;
+`ifndef SYNTHESIS
+        if (reset_seen_q) begin
+          p_no_cached_read : assert (!data_memory_cached_read_enable);
+        end
+`endif
       end
     end
     assign data_memory_cached_read_data = '0;

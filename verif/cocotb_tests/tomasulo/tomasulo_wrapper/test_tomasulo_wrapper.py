@@ -22,6 +22,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import Immediate
 from cocotb.triggers import RisingEdge, FallingEdge, ReadOnly, Timer
 from config import MASK32, MASK_XLEN, XLEN
 from models.fp_model import fmadd_d
@@ -34,6 +35,7 @@ from .tomasulo_interface import (
     RS_FP,
 )
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
+    pack_fu_complete,
     unpack_cdb_broadcast,
 )
 from .tomasulo_model import TomasuloModel
@@ -41,6 +43,7 @@ from .fence_dispatch import check_fence_retirement
 
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
     CdbBroadcast,
+    FuComplete,
     FU_ALU,
     FU_MUL,
     FU_DIV,
@@ -2699,7 +2702,6 @@ async def test_fp_pending_src3_ignores_late_same_tag_repair(dut: Any) -> None:
     dut_if.clear_dispatch_bypasses()
 
     dut.i_backend_recovery_hold.value = 0
-
     dut.i_station_backend_recovery_hold.value = 0
     dut_if.set_fu_ready(RS_FP, True)
     await dut_if.step()
@@ -5209,14 +5211,68 @@ async def test_fp_explicit_rm_unchanged(dut: Any) -> None:
 # =============================================================================
 
 
+async def _check_sc_arm_at_reset(dut: Any) -> None:
+    """Clock inconsistent SC completion state before the first reset edge."""
+    TomasuloInterface(dut)._init_inputs()
+    # Drive these before the first RTL evaluation when startup is randomized.
+    dut.i_clk.value = Immediate(0)
+    dut.i_rst_n.value = Immediate(1)
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0
+
+    # Make the completion-valid copies disagree at the first clock edge.
+    dut.sc_valid_issue_q.value = 1 - int(dut.sc_valid_adapter_q.value)
+    await Timer(1, unit="ns")
+    assert int(dut.sc_valid_issue_q.value) != int(dut.sc_valid_adapter_q.value)
+    dut.i_clk.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0
+
+    dut.i_clk.value = 0
+    dut.i_rst_n.value = 0
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 0, "reset must be sampled"
+    dut.i_clk.value = 1
+    await Timer(1, unit="ns")
+    assert int(dut.sc_check_armed.value) == 1, "first reset edge must arm the checker"
+    dut.i_clk.value = 0
+    await Timer(1, unit="ns")
+    cocotb.log.info(
+        "SC checker stayed disarmed through pre-reset traffic and armed on reset"
+    )
+
+
+async def _corrupt_sc_result(dut_if: TomasuloInterface) -> None:
+    """Change the value in a live SC completion before its broadcast edge."""
+    dut = dut_if.dut
+    for _ in range(30):
+        if int(dut.sc_valid_adapter_q.value):
+            break
+        await dut_if.step()
+    else:
+        raise AssertionError("SC completion did not reach the MEM adapter")
+
+    value_bit = pack_fu_complete(FuComplete(value=1))
+    bad_packet = int(dut.sc_fu_complete_reg.value) ^ value_bit
+    dut.sc_fu_complete_reg.value = bad_packet
+    await Timer(1, unit="ns")
+    assert int(dut.sc_fu_complete_reg.value) == bad_packet
+    cocotb.log.info("Corrupted the live SC completion value")
+    await dut_if.step()
+    raise AssertionError("Corrupted SC escaped the payload checker")
+
+
 @cocotb.test()
 async def test_lr_sc_success_flow(dut: Any) -> None:
     """LR sets the reservation and a matching SC succeeds with value 0.
 
     After MEM_RS issues SC, the wrapper holds it until it reaches the ROB
     head and the SQ has no committed stores. Its result then goes to CDB.
+    The SC checker probe also covers arming and can corrupt the live result.
     """
     cocotb.log.info("=== Test: LR/SC Success Flow ===")
+    if os.environ.get("FROST_SC_CHECKER_STARTUP") == "1":
+        await _check_sc_arm_at_reset(dut)
     dut_if, model = await setup_test(dut)
 
     dut_if.set_fu_ready(RS_MEM, True)
@@ -5345,6 +5401,8 @@ async def test_lr_sc_success_flow(dut: Any) -> None:
 
     dut_if.set_fu_ready(RS_MEM, True)
 
+    if "frost_corrupt_sc_result" in cocotb.plusargs:
+        await _corrupt_sc_result(dut_if)
     cdb = await wait_for_cdb(dut_if)
     assert cdb.tag == tag_sc
     assert cdb.value == 0, f"SC should succeed (value=0), got {cdb.value}"
@@ -8454,3 +8512,161 @@ async def test_fences_retain_retirement_ordering(dut: Any) -> None:
     """Shared fence issue preserves store draining and instruction synchronization."""
     dut_if, _ = await setup_test(dut)
     await check_fence_retirement(dut_if, split=False)
+
+
+@cocotb.test()
+async def test_sc_behind_load_returns(dut: Any) -> None:
+    """Move a failed SC to the head in a burst of disjoint cached replies."""
+    port, _ = await setup_test(dut)
+    port.set_fu_ready(RS_MEM, True)
+    blocker = await port.dispatch(make_int_req(rd=1))
+    sc = await port.dispatch(
+        AllocationRequest(
+            pc=0x1004, dest_reg=2, dest_valid=True, is_sc=True, is_store=True
+        )
+    )
+    loads = [await port.dispatch(make_int_req(0x1008 + 4 * i, 3 + i)) for i in range(8)]
+    slots = {}
+    for cycle in range(80):
+        if cycle <= len(loads):
+            port.drive_rs_dispatch(
+                rs_type=RS_MEM,
+                rob_tag=loads[cycle - 1] if cycle else sc,
+                op=OP_LW if cycle else OP_SC_W,
+                src1_ready=True,
+                src1_value=0x8000_0000 + 64 * cycle if cycle else 0x1000,
+                src2_ready=True,
+                src2_value=0xCAFE,
+                src3_ready=True,
+                imm=0,
+                use_imm=True,
+                mem_size=2,
+                mem_signed=False,
+            )
+        else:
+            port.clear_rs_dispatch()
+        await Timer(1, unit="ns")
+        req = port.read_lq_mem_request()
+        if req["en"]:
+            tag = loads[(req["addr"] - 0x8000_0000) // 64 - 1]
+            assert req["id"] not in slots
+            slots[req["id"]] = tag
+        await port.step()
+        if len(slots) == len(loads):
+            break
+    assert len(slots) == len(loads), slots
+    port.clear_rs_dispatch()
+    # Allow the final probe verdict before returning that slot. A reply
+    # during its verdict requests a replay in the probe-launch configuration.
+    await port.step()
+    assert dut.sc_pending.value
+    expected = {tag: 100 + tag for tag in loads}
+    expected[sc] = 1
+    port.drive_fu_complete(FU_ALU, blocker, 42)
+    pending = dut.sc_pending_unit_inst
+    losses = fires = 0
+    for cycle in range(64):
+        if cycle:
+            port.clear_fu_complete(FU_ALU)
+        if slots:
+            slot, tag = slots.popitem()
+            port.drive_lq_mem_response(100 + tag, cached=True, slot=slot)
+        else:
+            port.clear_lq_mem_response()
+        await Timer(1, unit="ns")
+        if pending.sc_can_fire.value:
+            busy = bool(int(dut.lq_fu_complete.value) >> (len(dut.lq_fu_complete) - 1))
+            assert bool(pending.sc_slot_ready.value) == (not busy)
+            assert bool(pending.sc_fire_now.value) == (not busy)
+            losses += int(busy)
+            fires += int(not busy)
+        for lane in _read_cdb_lanes(dut):
+            if lane.valid and lane.tag != blocker:
+                assert not lane.exception and lane.value == expected.pop(lane.tag)
+        await port.step()
+    dut._log.info("Head SC lost %d load returns, %d resolutions", losses, fires)
+    assert 1 <= losses <= len(loads) and fires == 1
+    assert not expected and port.rob_empty and port.lq_empty and port.sq_empty
+
+
+@cocotb.test()
+async def test_slot_six_vector_and_queued_fp(dut: Any) -> None:
+    """Only a grant owned by the FP pipeline may advance its queued results."""
+    from cocotb_tests.tomasulo.fu_shims.fp_shim_interface import unpack_fu_complete
+
+    port, _ = await setup_test(dut)
+    fp = [await port.dispatch(make_fp_req(0x1000 + 4 * i, i + 1)) for i in range(4)]
+    vector = [
+        await port.dispatch(make_int_req(0x1010 + 4 * i, i + 1)) for i in range(6)
+    ]
+    high = [await port.dispatch(make_int_req(0x1028 + 4 * i, i + 7)) for i in range(3)]
+    port.set_fu_ready(RS_FP)
+    for i, tag in enumerate(fp):
+        value = (1023 + i) << 52
+        port.drive_rs_dispatch(
+            rs_type=RS_FP,
+            rob_tag=tag,
+            op=OP_FADD_D,
+            src1_ready=True,
+            src1_value=value,
+            src2_ready=True,
+            src2_value=value,
+            src3_ready=True,
+        )
+        await port.step()
+    port.clear_rs_dispatch()
+    for _ in range(64):
+        if unpack_fu_complete(int(dut.fp_pipe_adapter_to_arbiter.value))["valid"]:
+            break
+        await port.step()
+    else:
+        raise AssertionError("No pipelined add reached slot 6")
+
+    # Three external grants, a hole with two competing winners, then
+    # a hole with just MUL. Alternate the owners for the remaining adds.
+    owners = [
+        *vector[:3],
+        None,
+        fp[0],
+        vector[3],
+        fp[1],
+        vector[4],
+        fp[2],
+        vector[5],
+        fp[3],
+    ]
+    seen: list[int] = []
+    for turn, owner in enumerate(owners):
+        if owner in vector:
+            port.drive_fu_complete(FU_FP_DIV, owner, 0xC000 + owner)
+        if turn == 3:
+            port.drive_fu_complete(FU_MUL, high[0], 42)
+            port.drive_fu_complete(FU_MEM, high[1], 43)
+        if turn == 4:
+            port.drive_fu_complete(FU_MUL, high[2], 44)
+        await Timer(1, unit="ns")
+        result = unpack_fu_complete(int(dut.fp_pipe_adapter_to_arbiter.value))
+        assert result["valid"] and result["tag"] == fp[len(seen)]
+        assert result["value"] == (1024 + len(seen)) << 52
+        assert bool(port.read_cdb_grant() & (1 << FU_FP_DIV)) == (owner is not None)
+        lanes = [lane for lane in _read_cdb_lanes(dut) if lane.valid]
+        if owner is None:
+            assert [lane.tag for lane in lanes] == high[:2]
+        else:
+            assert [lane.tag for lane in lanes] == (
+                [high[2], owner] if turn == 4 else [owner]
+            )
+            assert lanes[-1].fu_type == FU_FP_DIV
+            if owner in fp:
+                assert lanes[-1].value == result["value"]
+                seen.append(owner)
+            else:
+                assert lanes[-1].value == 0xC000 + owner
+        await port.step()
+        port.clear_all_fu_completes()
+    assert seen == fp
+    for _ in range(16):
+        await Timer(1, unit="ns")
+        assert not port.read_cdb_grant()
+        await port.step()
+    assert port.rob_empty
