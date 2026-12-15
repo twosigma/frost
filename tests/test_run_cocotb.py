@@ -2853,7 +2853,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), absent trigger CSRs, and reset"
+            "misaligned accesses and U pointer masking), absent trigger CSRs, precise halts, resume, "
+            "and reset during debug operations"
         ),
     ),
     "debug_fence_test": CocotbRunConfig(
@@ -6601,8 +6602,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.debug.test_debug_module",
         hdl_toplevel_module="debug_module",
         description=(
-            "DMI reset and cancellation, registered GO, busy errors, "
-            "slice stalls, dirty-word priority and program-buffer store lanes"
+            "DMI reset, resume acknowledgement, GO cancellation on reset and "
+            "deactivation, first halt after publication and dirty-word priority, "
+            "busy errors, slice stalls and program-buffer store lanes"
         ),
         verilator_extra_args=("--assert",),
     ),
