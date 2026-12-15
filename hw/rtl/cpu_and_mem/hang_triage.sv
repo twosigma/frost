@@ -32,24 +32,28 @@
  *   " y=<mtimecmp_hi> d=<mtimecmp-mtime lo> p=<irq/status>"
  *   "\nH <hist[0]> <hist[1]> ... <hist[63]>\n"
  *
- *   c   cycles that retire          climbing => busy loop; frozen => wedge
+ *   c   SoC cycles with a retirement when the clocks are shared. With
+ *       ASYNC_CPU_CLOCK=1, counts snapshot transfers that saw at least one
+ *       retirement. A rising count shows retirement activity in either mode.
  *   t   mtimecmp writes (timer)     frozen  => timer service stopped
  *   q/v cached read req/resp        q>v frozen => a cached read never returned
  *   w   cached write {req:done}     req>done => a cached write never completed
  *       (low 16 bits of each count)
- *   l/h pc_lo..pc_hi               fetch-PC range since the last console write
- *                                  or snapshot
+ *   l/h pc_lo..pc_hi               slot-0 commit PC range since the last
+ *                                  console write or snapshot, using the
+ *                                  latest capture with separate clocks
  *   r/s last retired PCs            slot-1 / slot-2 commit PCs
  *   m/n mtime lo/hi                CLINT time at snapshot
  *   x/y mtimecmp lo/hi             CLINT compare at snapshot
  *   d   mtimecmp-mtime low word     high bit set usually means compare is overdue
  *   p   irq/status bits:
  *       [0]=raw mtime>=mtimecmp, [1]=registered MTIP, [2]=MSIP, [3]=MEIP,
- *       [4]=mie.MTIE, [5]=mstatus.MIE, [7:6]=priv, [8]=trap, [9]=mret
- *   H   fetch-PC histogram: cycles per 64 KiB bucket since the last console
- *       write, counted only while pc[31] is set and keyed on pc[21:16], so
- *       bucket k covers 0x8000_0000 + k*0x10000 (aliased every 4 MiB). The
- *       hottest bucket locates a spin to a 64 KiB window.
+ *       [4]=mie.MTIE, [5]=mstatus.MIE, [7:6]=priv, [8]=trap,
+ *       [9]=xRET (MRET, SRET or DRET)
+ *   H   commit-PC histogram: SoC cycles per 64 KiB bucket since the last
+ *       console write, counted only while pc[31] is set and keyed on
+ *       pc[21:16]. Bucket k covers 0x8000_0000 + k*0x10000 (aliased every
+ *       4 MiB). The hottest bucket locates a spin to a 64 KiB window.
  *
  * A console write restarts the quiet timer and clears the
  * PC range and histogram. The event counters run from reset.

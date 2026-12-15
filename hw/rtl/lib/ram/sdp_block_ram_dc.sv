@@ -26,13 +26,15 @@
  * The ASIC flow defines FROST_SRAM_MACROS and keeps the array in
  * frost_sram_1w1r (asic/sram), in SRAM macros or flip-flops, with no
  * initial contents. A macro completes a write half a write-clock period
- * after its edge, and the FIFOs read a word at least two and a half
- * read-clock periods after its pointer leaves the write side, which covers
- * that while the write clock's period is under five read-clock periods. The
- * users large enough for macros are the NIC's FIFOs, which cross between
- * clocks a factor of two apart, and, in the frost top that simulations of
- * the macros build, the UART's transmit FIFO, written on a clock four times
- * its read clock's rate.
+ * after its edge. When the write edge aligns with a rising read-clock edge,
+ * as it does with frost's related clocks on the UART receive path, the
+ * margin from pointer launch to read is at least two and a half read-clock
+ * periods. That covers a write-clock period under five read-clock periods.
+ * Users large enough for macros include the NIC's FIFOs, which cross
+ * between clocks a factor of two apart, and both UART FIFOs in frost-top
+ * simulations of the macros. The transmit FIFO is written on i_clk and
+ * read on i_clk_div4. The receive FIFO is written on i_clk_div4 and read on
+ * i_clk.
  */
 module sdp_block_ram_dc #(
     parameter int unsigned ADDR_WIDTH = 5,  // Address width in bits
