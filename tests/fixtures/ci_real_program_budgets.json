@@ -74,6 +74,7 @@
       "ddr_test": 219,
       "ddr_test_equal_lines": 270,
       "ddr_test_sram_macros": 118,
+      "ddr_walk": 600,
       "debug_fatal_stop": 250,
       "debug_fatal_stop_with_engine": 221,
       "debug_fence_test": 150,
@@ -1882,6 +1883,7 @@
       "CoreMark-PRO / loops": 287,
       "CoreMark-PRO / nnet": 219,
       "DDR probes and fetch fuzz": 163,
+      "DDR walk": 600,
       "DMA, NIC and coherence": 156,
       "Debug and UART": 130,
       "Debug and UART, OpenOCD and GDB": 130,
@@ -2210,6 +2212,7 @@
     }
   },
   "projection_notes": {
+    "DDR walk": "Reserve 600 seconds for execution and 600 seconds for the separate reduced-capacity build and startup checks. These are estimates pending hosted measurements.",
     "vec_perf_bench": "The dedicated comparison shard runs all 81 pairs without coverage collection (workers: 1, 4-thread Verilator, BRAM axis, forced cached DDR). In CI, build-sim-models compiles or restores each width's 4-thread model once (shared with the matching vec_perf_bench_shapes shard) and this shard downloads all three instead of building locally. Fresh fixed-start container runs including simulator builds measured 886, 1066, and 1208 seconds; per-width planned seconds (1980, 2346, and 2700) reserve at least 2.2 times those fresh-build runs, and 500 seconds of job overhead is separate (7526 seconds total).",
     "vec_perf_bench_shapes": "Two-method FP companion at VLEN128/256/512, with 1025 numerical checks per run. measured_vector_seconds records fresh-build container runs. Each width has a separate 240-minute BRAM-axis job (workers: 1, 4-thread Verilator), forced into cached DDR with coverage off, downloading its shared 4-thread model built once by build-sim-models with Vector programs, scalar comparisons. Case allowances are at least 2.2 times their observed samples, rounded up to a minute. Each job includes 500 seconds overhead; allowance plus overhead plus 600 seconds remains below 80% of its timeout.",
     "ssstateen_test": "Reserve 900 seconds for BRAM and 1200 for DDR for the state-enable CSR matrix. These are conservative planning estimates; replace them with hosted measurements.",
@@ -2255,6 +2258,7 @@
       "CoreMark-PRO / loops": 4432,
       "CoreMark-PRO / nnet": 2953,
       "DDR probes and fetch fuzz": 999,
+      "DDR walk": 1200,
       "DMA, NIC and coherence": 2493,
       "Debug and UART": 3604,
       "Debug and UART, OpenOCD and GDB": 2448,

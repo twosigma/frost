@@ -41,11 +41,11 @@ LINK_STAGES = int(os.environ.get("FROST_DDR_RESET_LINK_STAGES", "0"))
 WRAPPED = os.environ.get("COCOTB_TOPLEVEL") == "frost"
 
 
-def _alias_program() -> list[tuple[int, int]]:
+def _alias_setup(va: int, mask: int) -> list[int]:
     # M-mode fetches use BRAM. MPRV=S maps data VA 0x40000000 to DDR through
     # a non-cacheable Sv39 root leaf. With MPRV clear the same VA is UART.
-    va, value, mask, tmp = 5, 6, 7, 28
-    words = [
+    tmp = 28
+    return [
         enc_i(1, 0, 0, tmp),
         enc_i(62, tmp, 1, tmp),
         enc_csr(0x30A, tmp, 2, 0),  # menvcfg.PBMTE
@@ -63,6 +63,12 @@ def _alias_program() -> list[tuple[int, int]]:
         enc_i(-2048, tmp, 0, tmp),
         enc_lui(va, 0x40000),
         enc_csr(0x300, tmp, 2, 0),  # MPP=S, MPRV=1
+    ]
+
+
+def _alias_program() -> list[tuple[int, int]]:
+    va, value, mask = 5, 6, 7
+    words = _alias_setup(va, mask) + [
         enc_i_load(0, va, 4, value),
         enc_s(value, va, 0, 64),
         0x0FF0000F,  # fence iorw,iorw
@@ -110,6 +116,14 @@ class DmaPath:
                 int((soc.reg_axil_wdata_q if ch == "w" else soc.reg_axil_addr_q).value),
                 int((soc.reg_axil_wstrb_q if ch == "w" else soc.reg_axil_prot_q).value),
             )
+        # Upstream AW and W can be accepted together. In that case the
+        # outstanding W is held by the mux at the bridge boundary.
+        result["bridge_w"] = (
+            int(self.bridge.i_axi_wvalid.value),
+            int(self.bridge.o_axi_wready.value),
+            int(self.bridge.i_axi_wdata.value),
+            int(self.bridge.i_axi_wstrb.value),
+        )
         return result
 
     def state(self) -> dict[str, int]:
@@ -178,6 +192,14 @@ class DmaPath:
                 accepted.append(s["offer_id"])
         raise AssertionError(f"Did not reach {case} with a live DMA owner")
 
+    def check_ddr_quiet(self) -> None:
+        """Check the external pins even when no SoC clock edge can clear state."""
+        assert not int(self.top.o_ddr_axi_awvalid.value)
+        assert not int(self.top.o_ddr_axi_wvalid.value)
+        assert not int(self.top.o_ddr_axi_arvalid.value)
+        assert not int(self.top.o_ddr_axi_bready.value)
+        assert not int(self.top.o_ddr_axi_rready.value)
+
     async def pulse(
         self, case: str, width: int, *, stop: bool, dual: bool = False
     ) -> None:
@@ -193,6 +215,7 @@ class DmaPath:
             self.top.i_rst_n.value = 0
         await Timer(1, unit="ps")
         if stop:
+            self.check_ddr_quiet()
             await Timer(30, unit="ns")
             during = self.state()
             assert during["fabric"] and not during["bridge"] and not during["cpu"]
@@ -205,6 +228,7 @@ class DmaPath:
             assert int(self.top.ddr_axi_reset.value) and not int(
                 self.top.reset_synchronized.value
             )
+            self.check_ddr_quiet()
             self.clock.start(start_high=False)
         fabric_edges = 4 if stop else width + (4 if WRAPPED else 0)
         edges = []
@@ -217,6 +241,10 @@ class DmaPath:
                     self.top.i_rst_n.value = 1
             await RisingEdge(clk)
             pre = self.state()
+            if pre["fabric"]:
+                self.check_ddr_quiet()
+            if n == 1 and case == "stalled_ddr_ar":
+                assert int(self.top.i_ddr_axi_arready.value)
             check_offer = n == 1 and (case.startswith("alias") or case == "reg_ar")
             offers = self.presentation() if check_offer else {}
             await Timer(1, unit="ps")
@@ -311,6 +339,32 @@ async def discard_owned(dut: Any, case: str) -> None:
 
 
 @cocotb.test(skip=not WRAPPED)
+async def stopped_clock_cancels_ddr_read(dut: Any) -> None:
+    """Cancel a buffered DDR AR before a ready receiver sees the resumed clock."""
+    p = DmaPath(dut)
+    ram = await _start_dma(dut, dut.i_clk, clock=p.clock, reset_ddr=True)
+    ram.ready_bias = 0
+    for _ in range(8000):
+        await RisingEdge(dut.i_clk)
+        if int(dut.o_ddr_axi_arvalid.value):
+            assert not int(dut.i_ddr_axi_arready.value)
+            break
+    else:
+        raise AssertionError("DMA copy never requested a DDR line")
+
+    # This edge loaded the AR skid. Let the receiver raise READY on the
+    # falling edge, then stop the clock before it can take the address.
+    ram.ready_bias = 1
+    await FallingEdge(dut.i_clk)
+    await Timer(1, unit="ps")
+    assert int(dut.o_ddr_axi_arvalid.value) and int(dut.i_ddr_axi_arready.value)
+    assert not ram.reads
+    ram.mem[0] = 0xA5
+    await p.pulse("stalled_ddr_ar", 1, stop=True)
+    await _check_restarted_copy(p.platform, dut.i_clk, p.bridge, p.ingress, ram)
+
+
+@cocotb.test(skip=not WRAPPED)
 @cocotb.parametrize(case=["read_due", "write_due"], dual=[False, True])
 async def stopped_dma(dut: Any, case: str, dual: bool) -> None:
     """Recover an active copy after a pulse entirely within a clock stop."""
@@ -340,14 +394,19 @@ async def alias_reset(dut: Any, channel: str) -> None:
         offer = p.presentation()
         if channel in ("ar", "aw") and offer["alias_" + channel][0]:
             break
-        if channel == "w_after_aw" and offer["alias_w"][0] and not offer["alias_aw"][0]:
+        if (
+            channel == "w_after_aw"
+            and offer["bridge_w"][0]
+            and not int(p.bridge.i_axi_awvalid.value)
+        ):
+            assert p.state()["mux_w"] == 1
             break
         if channel in ("wait_r", "wait_b") and int(
             p.soc.gen_cached_tier.alias_wait.value
         ):
             write_pending = bool(int(p.soc.local_write.value))
             if write_pending == (channel == "wait_b") and not any(
-                offer["alias_" + ch][0] for ch in ("ar", "aw", "w")
+                offer[ch][0] for ch in ("alias_ar", "alias_aw", "alias_w", "bridge_w")
             ):
                 break
     else:
