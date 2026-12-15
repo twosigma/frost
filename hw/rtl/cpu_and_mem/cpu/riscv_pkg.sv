@@ -1681,9 +1681,10 @@ package riscv_pkg;
   localparam int unsigned MemDataBits = 64;
   localparam int unsigned MemStrbBits = MemDataBits / 8;
 
-  // Maximum cached loads in flight, tagged by slot ID through the router
-  // and adapter. Matches the L1D miss-status slot count, so every load in
-  // flight can miss on its own line.
+  // Eight slot IDs tag outstanding cached loads through the router and
+  // adapter. With MISSES > 1, ordinary L1D load misses use endpoints 1
+  // through MISSES-1, seven in the default hierarchy. With one endpoint,
+  // all acquisitions share endpoint 0.
   localparam int unsigned CachedLoadSlots = 8;
   localparam int unsigned CachedLoadSlotBits = 3;
 
@@ -1705,9 +1706,11 @@ package riscv_pkg;
   // With cacheable normal memory a store writes the L0 one cycle after its
   // launch, from its registered tag verdict (lq_l0_cache STORE_DEFER).
   localparam bit NormalLqL0StoreDefer = 1'b1;
-  // With the coherent hierarchy, committed cached stores leave the SQ into a
-  // coalescing post-commit write buffer of 32-byte sector entries
-  // (store_wbuf), which drains into the L1D when loads leave the port idle.
+  // With CMO_HOME and CACHE_NORMAL_MEMORY enabled, the post-commit write
+  // buffer (store_wbuf) coalesces committed plain cached stores in four
+  // ordered entries and drains them into the L1D. An entry holds a 32-byte
+  // sector or a 64-byte zero block. With Normal caching disabled, the SQ
+  // bypasses the buffer.
   localparam bit NormalStoreWbuf = 1'b1;
   localparam int unsigned StoreWbufDepth = 4;
 
