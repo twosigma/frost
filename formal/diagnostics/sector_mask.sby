@@ -1,0 +1,40 @@
+[tasks]
+mask_ff_bmc
+mask_stride_bmc
+
+[options]
+mode bmc
+depth 80
+timeout 720
+
+[engines]
+smtbmc boolector
+
+[script]
+# Start with the safety model, before partitioning any lemmas or applying
+# cover-only service assumptions. The original descriptor oracle stays live.
+read -formal -sv riscv_pkg.sv ma_pkg.sv
+mask_ff_bmc: read -formal -D VEC_SECTOR_PROOF -sv vec_head_mmu.sv vec_vmu.sv
+mask_stride_bmc: read -formal -D VEC_SECTOR_PROOF -D VEC_SECTOR_STRIDE -sv vec_head_mmu.sv vec_vmu.sv
+read -formal -sv vec_sector_formal.sv
+mask_ff_bmc: chparam -set Stride2 0 vec_sector_formal
+mask_stride_bmc: chparam -set Stride2 1 vec_sector_formal
+hierarchy -top vec_sector_formal
+script free_undefined.ys
+prep -top vec_sector_formal -flatten
+select -assert-count 1 c:*a_active_boundaries t:$check %i r:FLAVOR=assume %i
+chformal -assume -remove c:*a_active_boundaries
+select -assert-count 85 t:$check r:FLAVOR=assert %i
+select -assert-count 10 c:mem.p_mask_*
+select -assert-count 5 t:$check r:FLAVOR=cover %i
+
+[files]
+../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../../hw/rtl/cpu_and_mem/cpu/misaligned/ma_pkg.sv
+../../hw/rtl/cpu_and_mem/cpu/vector/vec_head_mmu.sv
+../../hw/rtl/cpu_and_mem/cpu/vector/vec_vmu.sv
+../vec_sector_formal.sv
+../vec_sector_head.svh
+../vec_sector_memory.svh
+../vec_sector_mask.svh
+../free_undefined.ys

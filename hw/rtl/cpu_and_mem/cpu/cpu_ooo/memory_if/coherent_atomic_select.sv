@@ -37,4 +37,20 @@ module coherent_atomic_select #(
     if (o_arm_valid) p_arm_tag_exact : assert (o_arm_tag == reference_tag);
   end
 `endif
+
+`ifdef ATOMIC_SELECT_COVER
+  // coherent_atomic_select, TAG_BITS = 5 and 9.
+  // SC takes precedence even if only the AMO matches the head.
+  always_comb begin
+    c_sc_only : cover (i_sc_valid && !i_amo_valid && i_sc_tag == i_head_tag && o_arm_valid);
+    c_amo_only : cover (i_amo_valid && !i_sc_valid && i_amo_tag == i_head_tag && o_arm_valid);
+    c_sc_wins :
+    cover (i_sc_valid && i_amo_valid && i_sc_tag != i_amo_tag &&
+      i_sc_tag == i_head_tag && o_arm_valid && o_arm_tag == i_sc_tag);
+    c_sc_masks :
+    cover (i_sc_valid && i_amo_valid && i_sc_tag != i_amo_tag &&
+      i_amo_tag == i_head_tag && !o_arm_valid);
+  end
+`endif
+
 endmodule

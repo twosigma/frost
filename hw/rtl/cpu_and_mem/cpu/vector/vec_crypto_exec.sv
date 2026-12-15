@@ -299,7 +299,7 @@ module vec_crypto_exec #(
       if (state == IDLE && i_valid) begin
         if (i_insn[6:0] == 7'h57) begin
           assert (i_sew == 2'd3)
-          else $error("vec_crypto_exec: carry-less multiply accepted at SEW %0d", 8 << i_sew);
+          else $error("vec_crypto_exec: opcode 0x57 request at unsupported SEW %0d", 8 << i_sew);
         end else begin
           assert (i_vl[1:0] == 2'b00 && i_vstart[1:0] == 2'b00)
           else
@@ -322,7 +322,7 @@ module vec_crypto_exec #(
         assert (write_last_element < vl_q)
         else
           $error(
-              "vec_crypto_exec: group write ends at element %0d past vl %0d",
+              "vec_crypto_exec: group write ends at element %0d at or beyond exclusive vl %0d",
               write_last_element,
               vl_q
           );
