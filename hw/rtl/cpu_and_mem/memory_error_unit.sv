@@ -32,10 +32,14 @@
  *                          wins over a clear in the same cycle
  *   0x08 IRQ_EN       RW   bits 5:0: the STATUS bits that interrupt
  *   0x10 CE_COUNT     RO   corrected errors
- *   0x14 UE_COUNT     RO   uncorrectable errors the reader reported (on the
- *                          X3, the first one after each clear of the
- *                          controller's UE status; every one the CPU reads
- *                          also counts in AXI_RD_ERRS)
+ *   0x14 UE_COUNT     RO   uncorrectable errors the reader reported. The X3
+ *                          reader reports when a poll sees the controller's
+ *                          UE bit set after seeing it clear (assumed clear
+ *                          at reset). The reader never clears the bit. If
+ *                          a poll saw it set, a JTAG clear and a new error
+ *                          before the next poll produce no new report.
+ *                          Every uncorrectable CPU read also counts in
+ *                          AXI_RD_ERRS.
  *   0x18 AXI_RD_ERRS  RO   AXI read error responses
  *   0x1C AXI_WR_ERRS  RO   AXI write error responses
  *   0x20 CE_ADDR      RO   physical address of the line of the latest CE

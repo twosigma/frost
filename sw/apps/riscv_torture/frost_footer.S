@@ -1,9 +1,12 @@
-// Capture integer and FP registers, print the signature as 32-bit hex
-// words, then print <<PASS>>. Write tohost to end the Spike reference run.
+// Capture registers, FP status and the final data block. Send the signature
+// as 32-bit hex words and <<PASS>>. Write tohost to end the Spike run.
 // Registers occupy 8 bytes each (XLEN=FLEN=64); the dump walks 32-bit words.
 
 #define XSTORE sd
 #define XB 8
+#define FCSR_OFFSET (64*XB)
+#define DATA_OFFSET (FCSR_OFFSET + 12)
+#define DATA_BYTES 1024
 
 // Send the byte in \reg once the TX FIFO has room (UART_TX_STATUS, 0x28 past
 // the UART base in a2, bit 0). Clobbers t6, whose value is already in the
@@ -19,18 +22,16 @@
     .text
     .globl _torture_test_end
 _torture_test_end:
-    // Store all integer registers to signature area.
-    // Layout: 32 integer regs * XB bytes, then 32 FP regs * 8 bytes
-    // (256 + 256 = 512 bytes). FP block starts at 32*XB (8-byte aligned).
-    la t0, _frost_torture_signature
-
-    // Store x0-x31 (x0 is always zero, x5/t0 is clobbered by la above)
+    // Words 0..63 are GPRs, 64..127 are FPRs. Borrow the excluded AMO
+    // address temporary x30/t5 to save x5 before using it as the dump base.
+    la t5, _frost_torture_signature
+    XSTORE x5, (5*XB)(t5)
+    mv t0, t5
     XSTORE x0,  (0*XB)(t0)
     XSTORE x1,  (1*XB)(t0)
     XSTORE x2,  (2*XB)(t0)
     XSTORE x3,  (3*XB)(t0)
     XSTORE x4,  (4*XB)(t0)
-    // x5 (t0) saved below as 0 placeholder
     XSTORE x6,  (6*XB)(t0)
     XSTORE x7,  (7*XB)(t0)
     XSTORE x8,  (8*XB)(t0)
@@ -57,9 +58,6 @@ _torture_test_end:
     XSTORE x29, (29*XB)(t0)
     XSTORE x30, (30*XB)(t0)
     XSTORE x31, (31*XB)(t0)
-
-    // t0 holds the signature base; its input value is lost. Use a zero slot.
-    XSTORE zero, (5*XB)(t0)
 
     // Store the FP block after the integer block, 8 bytes per register.
     fsd f0,  (32*XB + 0)(t0)
@@ -94,6 +92,39 @@ _torture_test_end:
     fsd f29, (32*XB + 232)(t0)
     fsd f30, (32*XB + 240)(t0)
     fsd f31, (32*XB + 248)(t0)
+
+    // Word 128 captures the body's accrued flags and rounding mode.
+    csrr t1, fcsr
+    sw t1, FCSR_OFFSET(t0)
+
+    // Isolate flags that the random body might already have set. Word 129
+    // must be clean after exact division, word 130 must retain DZ after
+    // a divide by zero followed by an exact fused operation.
+    csrwi fflags, 0
+    li t1, 1
+    fcvt.s.w f0, t1
+    fcvt.s.w f1, zero
+    fcvt.d.w f2, t1
+    fdiv.s f0, f0, f0
+    csrr t1, fflags
+    sw t1, (FCSR_OFFSET + 4)(t0)
+    fdiv.s f0, f0, f1
+    fnmsub.d f2, f2, f2, f2
+    csrr t1, fflags
+    sw t1, (FCSR_OFFSET + 8)(t0)
+
+    // Words 131..386 cover every byte of the generator's mutable data.
+    // Adapted upstream programs without this block leave these words zero.
+    .ifdef _torture_data
+    la t1, _torture_data
+    addi t2, t0, DATA_OFFSET
+    addi t3, t1, DATA_BYTES
+1:  lw t4, 0(t1)
+    sw t4, 0(t2)
+    addi t1, t1, 4
+    addi t2, t2, 4
+    bltu t1, t3, 1b
+    .endif
 
     // Dump the signature over the UART
     la a0, _frost_torture_signature
@@ -173,7 +204,7 @@ fromhost:   .dword 0
     .globl begin_signature
 begin_signature:
 _frost_torture_signature:
-    .space (32*XB) + 256
+    .space DATA_OFFSET + DATA_BYTES
     .globl _frost_torture_signature_end
     .globl end_signature
 _frost_torture_signature_end:

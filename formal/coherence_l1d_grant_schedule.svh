@@ -71,6 +71,40 @@ always_comb begin
   f_go_u.addr = f_go_c_q.addr;
   f_go_u.tid = f_go_c_q.tid;
 end
+
+`ifdef GRANT_STALL
+logic c_wait39, u_wait39;
+(* keep *) wire [MISSES-1:0] c_ready39 = {MISSES{c_wait39}};
+(* keep *) wire u_offer39 = f_go_u_pending_q && u_wait39;
+wire c_block39 = |(o_c_valid & ~i_c_ready);
+wire u_gap39 = f_go_u_pending_q && !i_u_valid;
+wire release39 = c_wait39 && u_wait39 && i_u_valid && o_u_ready;
+wire [2:0] owner39 = f_go_c_q.q.id[2:0];
+
+always_ff @(posedge i_clk) begin
+  if (i_rst) begin
+    c_wait39 <= 0;
+    u_wait39 <= 0;
+  end else begin
+    if (c_block39) c_wait39 <= 1;
+    if (u_gap39) u_wait39 <= 1;
+    if (f_past_valid && $past(!i_rst && c_block39))
+      p_go_schedule_c_hold : assert ($stable(o_c_valid) && $stable(o_c));
+    if (f_go_u_pending_q)
+      p_go_schedule_u_owner :
+      assert (f_go_c_q.q == f_go_d_q.q &&
+          f_go_c_q.addr == f_go_d_q.addr && f_go_c_q.tid == f_go_g.tid &&
+          live[owner39] && f_ep_phase[owner39][6]);
+    if (f_go_cycle_q == 46) p_go_schedule_drain : assert (c_wait39 && u_wait39 && f_go_completed_q);
+    c_go_c_block : cover (c_block39);
+    c_go_u_gap : cover (u_gap39);
+    c_go_u_load : cover (release39 && f_go_case == 0);
+    c_go_u_lr : cover (release39 && f_go_case == 1);
+    c_go_u_amo : cover (release39 && f_go_case == 2);
+    c_go_u_sc : cover (release39 && f_go_case == 3);
+  end
+end
+`endif
 always_ff @(posedge i_clk) begin
   if (i_rst) begin
     f_go_sent_q <= 0;
@@ -158,8 +192,18 @@ always_ff @(posedge i_clk) begin
   assume (i_write_data == f_go_written_word);
   assume (i_reservation_valid && i_reservation_addr == f_go_cpu_address && i_reservation_size == 3);
   assume (i_atomic_protected && i_read_ready && i_sc_result_ready);
+
+`ifdef GRANT_STALL
+  assume (i_d_ready == '1 && i_c_ready == c_ready39 && i_r_ready && i_w_ready);
+`else
   assume (i_d_ready == '1 && i_c_ready == '1 && i_r_ready && i_w_ready);
+`endif
   assume (i_cut_admit_ready && i_cut_admit_clean && i_cut_inval_done);
   assume (i_g_valid == f_go_grant_offer && i_g == f_go_g);
+
+`ifdef GRANT_STALL
+  assume (i_u_valid == u_offer39 && i_u == f_go_u);
+`else
   assume (i_u_valid == f_go_u_pending_q && i_u == f_go_u);
+`endif
 end

@@ -74,8 +74,8 @@ int main(void)
     VT_EQ(vt_vlenb() * 8, VEC_VLEN, "configured vector length");
     VT_EQ(VT_CSR_READ(vtype), 1ul << 63, "reset vtype is vill");
 
-    /* No vsetvl precedes these: cover both RS_INT and every RS_NONE
-     * arithmetic/scalar-result class with an allocation exception. */
+    /* No vsetvl precedes these. Cover RS_INT (VADD), FP_RS (VFADD) and every
+     * RS_NONE vector arithmetic or scalar-result class with an allocation exception. */
     ILLEGAL(VADD, 1ul << 63, 0, 0);
     ILLEGAL(AES, 1ul << 63, 0, 0);
     ILLEGAL(VFADD, 1ul << 63, 0, 0);
