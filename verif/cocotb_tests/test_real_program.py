@@ -24,6 +24,9 @@ report. Both ns16550 tests compare fixed serial transcripts.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
 
+FROST_RVA23_COUNTER_TRAPS=1 selects the DDR companion for rva23_priv_test.
+On <<SIGNATURE>> the host checks the complete BRAM record before passing.
+
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes.
 For uart_burst both streams must equal the complete 23-byte message, including
 the final newline, with no trailing bytes. Registry entries can lower
@@ -99,6 +102,7 @@ COMMIT_MISPREDICTION_PATH = (
 )
 
 # Success/failure markers that programs print
+COUNTER_TRAPS_MARKER = "<<SIGNATURE>>"
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
 # Count program cycles through the marker and continue sampling UART during the drain.
@@ -3331,6 +3335,11 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
             if app_idx + 1 < len(parts):
                 app_name = parts[app_idx + 1]
 
+                if (
+                    app_name == "rva23_priv_test"
+                    and os.environ.get("FROST_RVA23_COUNTER_TRAPS") == "1"
+                ):
+                    return (COUNTER_TRAPS_MARKER, None, True, app_name)
                 if app_name == "hello_world":
                     return (None, "Hello, world!", False, app_name)
                 if app_name in FATAL_WRITEBACK_LINES:
@@ -6195,6 +6204,18 @@ async def run_until_complete(
                 if app_name == "opensbi_smoke":
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"
+                    )
+                if success_marker == COUNTER_TRAPS_MARKER:
+                    from cocotb_tests.counter_traps import verify
+
+                    counts = verify(
+                        lambda symbol: _load_symbol_address(symbol, app_name),
+                        lambda address, count: read_low_bram_words(dut, address, count),
+                    )
+                    cocotb.log.info(
+                        "Checked %d counter and trap bodies %s",
+                        counts.total(),
+                        dict(counts),
                     )
                 test_passed = True
                 break

@@ -385,7 +385,7 @@ floating-point probe checks the exact result bits or ring pointer.
 |-----|-------------|
 | `alulat_probe/` | Cycles per operation along chains of dependent adds, subtracts, logic operations, W forms and shifts. Check both result registers, the retired count and minimum cycles. With `-DALULAT_LIMITS` (in CI) each chain, shifts included, must take at most 1.1 cycles per operation and two independent chains 1.05 |
 | `ad_fault_test/` | Sv39 A/D faults: after a live PTE's A or D bit is cleared and fenced, the next access that needs the bit must page-fault (the walker never sets A or D) |
-| `rva23_priv_test/` | RVA23 Sstvecd BASE patterns and Direct/Vectored dispatch, exact Sstvala trap values, Ssu64xl U-mode arithmetic, and Sscounterenw supervisor writes and counter access gates |
+| `rva23_priv_test/` | RVA23 Sstvecd BASE patterns and Direct/Vectored dispatch, exact Sstvala trap values, Ssu64xl U-mode arithmetic, and Sscounterenw supervisor writes and counter access gates. The [optional DDR companions](apps/rva23_priv_test/README.md) check privilege state, counters and supervisor traps. |
 | `rva23_vm_test/` | RVA23 Svade A/D matrix for S/U loads, stores and fetches, exact Sstvala page faults, and Ssccptr/Svinval ordered data/instruction remaps at all three Sv39 levels |
 | `vm_retry_test/` | X3 DDR Svade repair and retry, coherent walks, scoped Svinval, Svvptc, Svpbmt aliases and S/U pointer masking with vector restart. The [cocotb signature check](../verif/cocotb_tests/vm_signature.py) is required for a verdict. |
 | `amo_irq_torture/` | Checks every cached-DDR AMO counter and padding word under timer interrupts. Cocotb checks each returned value and requires a timer trap deferred by an unfinished AMO |

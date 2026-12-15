@@ -1491,6 +1491,93 @@ def test_vm_signature_controls(monkeypatch: pytest.MonkeyPatch, program: str) ->
             oracle.check(program, corrupt)
 
 
+def test_counter_trap_signatures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the FROST checker separately from the pinned ACT signatures."""
+    import importlib
+    import json
+
+    verif = REPO_ROOT / "verif"
+    monkeypatch.syspath_prepend(str(verif))
+    checks = importlib.import_module("cocotb_tests.counter_traps")
+    selection = json.loads((verif / "targets/rva23_non_h_tests.json").read_text())
+    case = selection["counter_trap_companion"]
+    target = json.loads((verif / "targets/rva23_non_h.json").read_text())
+    evidence = {e["name"]: e["tests"]["existing"] for e in target["extensions"]}
+    counts = {
+        "Zihpm": 4,
+        "Sscofpmf": 12,
+        "Sscounterenw": (11 * 4 + 21) * 3,
+        "Ss1p13": 14,
+        "Sstvecd": 4,
+        "Sstvala": 8,
+        "Sstc": 8 * 2 * 2 + 2,
+    }
+    assert case["body_counts"] == counts
+    assert set(case["expected_outcomes"]) == set(counts)
+    for name in counts:
+        assert name not in SUPPORTED_EXTENSIONS
+        assert case["sources"][0] in evidence[name]
+        assert case["checker"] in evidence[name]
+
+    # Synthetic input checks the verifier. Only the DDR run supplies DUT data.
+    pc = {name: 0x80001004 + 128 * i for i, name in enumerate(checks.SYMBOLS)}
+    rows = checks.expectations(pc)
+    assert len({(row.extension, row.name) for row in rows}) == sum(counts.values())
+    base = pc["vectors"]
+    assert [
+        (row.fields["stvec"], row.fields["entry"])
+        for row in rows
+        if row.extension == "Sstvecd"
+    ] == [(base, base)] * 2 + [(base | 1, base)] * 2
+    assert [
+        (row.fields["irq9_entry"], row.fields["irq5_entry"])
+        for row in rows
+        if "irq9_entry" in row.fields
+    ] == [(base, base), (base + 36, base + 20)]
+    words = [len(rows), 0, 1 << 21, 32]
+    time = {
+        "before": 100,
+        "a0": 120,
+        "after": 6000,
+        "irq5_stimecmp": 5100,
+        "irq5_time": 5200,
+    }
+    mutations = []
+    for row in rows:
+        for key, value in row.fields.items():
+            mutations.append((len(words), row.extension, key))
+            words.append(time[key] if value is None else value)
+    words[1] = len(words) - 2
+
+    def read(address: int, count: int) -> list[int]:
+        assert address == 0x18000
+        assert count == 2 * len(words)
+        return [half for w in words for half in (w & 0xFFFFFFFF, w >> 32)]
+
+    assert checks.verify(pc.get, read) == counts
+    for invalid in ([], words[:-1], words + [0], [0] + words[1:]):
+        with pytest.raises(AssertionError):
+            checks.compare(rows, invalid)
+    # Every fixed field must be checked. The high-bit perturbation also
+    # moves a legal time read or lower bound outside its sampling interval.
+    for index, extension, field in mutations:
+        corrupted = words.copy()
+        if field.endswith("entry"):
+            corrupted[index] -= 4  # Adjacent slot, including rounded-down BASE.
+        elif field.endswith("stvec"):
+            corrupted[index] ^= 1  # Right BASE but wrong mode.
+        elif extension == "Sstvala" and field == "stval":
+            # Report the instruction start for a second-half fault, or
+            # the next halfword for a first-half or data fault.
+            corrupted[index] += -2 if words[index] == 0x40003000 else 2
+        elif field == "irq5_time" and extension == "Ss1p13":
+            corrupted[index] = time["irq5_stimecmp"] - 1
+        else:
+            corrupted[index] = 0 if field == "after" else words[index] ^ (1 << 63)
+        with pytest.raises(AssertionError, match=extension):
+            checks.compare(rows, corrupted)
+
+
 def _zvk_inventory() -> set[str]:
     """Read the supported 128-bit inventory even on a checkout without ACT."""
     return {

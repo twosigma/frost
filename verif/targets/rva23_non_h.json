@@ -562,7 +562,9 @@
         "existing": [
           "sw/apps/zihpm_test/main.c",
           "verif/testrig/traces/hpm_counters.S",
-          "sw/apps/sscofpmf_test/main.c"
+          "sw/apps/sscofpmf_test/main.c",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T8"
@@ -1613,7 +1615,9 @@
           "sw/apps/umode_test/main.c",
           "sw/apps/vm_test/main.c",
           "verif/cocotb_tests/control/test_trap_unit.py",
-          "verif/cocotb_tests/test_directed_traps.py"
+          "verif/cocotb_tests/test_directed_traps.py",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T6",
@@ -1809,7 +1813,9 @@
         "existing": [
           "sw/apps/smode_test/main.c",
           "verif/cocotb_tests/control/test_trap_unit.py",
-          "sw/apps/rva23_priv_test/main.c"
+          "sw/apps/rva23_priv_test/main.c",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T6"
@@ -1849,7 +1855,9 @@
           "verif/testrig/traces/sstvala_illegal.S",
           "verif/testrig/traces/access_fault_tval.S",
           "sw/apps/rva23_priv_test/main.c",
-          "sw/apps/rva23_vm_test/main.c"
+          "sw/apps/rva23_vm_test/main.c",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T6",
@@ -1888,7 +1896,9 @@
           "sw/apps/zihpm_test/main.c",
           "sw/apps/sscofpmf_test/main.c",
           "verif/testrig/traces/hpm_counters.S",
-          "sw/apps/rva23_priv_test/main.c"
+          "sw/apps/rva23_priv_test/main.c",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T8"
@@ -2049,7 +2059,9 @@
       "tests": {
         "existing": [
           "sw/apps/sstc_test/main.c",
-          "verif/testrig/traces/svinval_sstc.S"
+          "verif/testrig/traces/svinval_sstc.S",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T8"
@@ -2085,7 +2097,9 @@
       "tests": {
         "existing": [
           "sw/apps/sscofpmf_test/main.c",
-          "verif/testrig/sscofpmf/controls.S"
+          "verif/testrig/sscofpmf/controls.S",
+          "sw/apps/rva23_priv_test/counter_traps.c",
+          "verif/cocotb_tests/counter_traps.py"
         ],
         "routes": [
           "T8"

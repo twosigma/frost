@@ -39,3 +39,21 @@ qualified program's source remain unchanged.
 
 Run the selection and signature controls with
 `./scripts/frost.py run pytest tests/test_arch_compliance.py -k privilege_state`.
+
+## Counter and supervisor trap companion
+
+Run the counter and trap matrix separately with
+
+```bash
+FROST_RVA23_COUNTER_TRAPS=1 FROST_COCOTB_MEM_CONFIG=ddr \
+DDR_MODEL_BYTES=1073741824 \
+FROST_VERILATOR_EXTRA_ARGS="-DFROST_DDR_CAPACITY_LOG2_BYTES=30 -DFROST_WIDE_DDR_TEST" \
+./scripts/frost.py cocotb rva23_priv_test
+```
+
+The program checks event selection, overflow, counter access, supervisor
+trap entry and return, fault addresses and timer delivery. The
+[counter and trap checker](../../../verif/cocotb_tests/counter_traps.py)
+compares the BRAM records when the program prints `<<SIGNATURE>>`.
+Both DDR companions use the same signature address. Select one of
+`FROST_PRIV_STATE=1` and `FROST_RVA23_COUNTER_TRAPS=1` per run.
