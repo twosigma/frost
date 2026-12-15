@@ -941,6 +941,15 @@ status on a bubble produces no fault or real instruction. The composed
 transition proof in `formal/check_pd_payload_equivalence.py` checks both
 scalar and vector decode, including valid payload and qualification mutations.
 
+The `decoded_bundle_queue` and `decoded_bundle_queue_depth2` benches run
+the FIFO scoreboard at depths four and two. The
+`decoded_bundle_queue_split_stall` and `decoded_bundle_queue_split_stall_depth2`
+variants use separate early and late stall inputs for the shadow controls.
+All four also connect the queue to pipeline control, the frontend validity
+tracker and dispatch. With a tagged bundle held in ID, they flush a buffered
+indirect jump or a consumed bypass, check both ROB allocation requests through
+holdoff, and require the next two-slot bundle to dispatch exactly once.
+
 The `fetch_parcel_queue` bench compares parcel data, window metadata, occupancy
 flags and registered backpressure against a FIFO model. It checks every legal
 push/pop count pair, empty and partial bypass, shifted arrivals, pointer wrap,
@@ -949,7 +958,9 @@ prepared-drain interface, independently varies the unused arrival and drain
 cases, and checks raw control projections and masking of empty head entries.
 The registered formal target also checks the default scalar-drain interface
 with `bmc_raw` and `cover_raw`. The `if_stage` bench covers the same queue
-integrated with fetch validation and instruction pairing.
+integrated with fetch validation and instruction pairing. It checks delayed
+spanning predictions, recovery after short and certified false hits, and
+redirects while a split instruction awaits its upper half.
 
 The fetch instance uses `PREPARED_DRAIN`: separate one-hot drains describe
 no arrival and an arriving window. Registered arrival shapes select completed

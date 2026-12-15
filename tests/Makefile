@@ -230,6 +230,13 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/frontend_validity_tracker.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),decoded_bundle_queue_tb)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/dispatch.f \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/pipeline_control/ooo_pipeline_control.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/frontend_validity_tracker.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/decoded_bundle_queue.sv
+VERILOG_SOURCES := $(ROOT)/hw/sim/decoded_bundle_queue_tb.sv
 else ifeq ($(TOPLEVEL),perf_counter_aggregator)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/cache/cache_perf_pkg.sv \
