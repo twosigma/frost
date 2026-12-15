@@ -26,6 +26,8 @@ from typing import Any
 
 import cocotb
 
+from cocotb_tests.cache.sector_race import RaceCluster
+
 from cocotb_tests.cache.test_coherence_cluster import Cluster
 
 BLOCK = 64
@@ -146,6 +148,10 @@ async def start(dut: Any) -> CmoCluster:
     c = CmoCluster(dut)
     await c.reset()
     return c
+
+
+class CmoRace(CmoCluster, RaceCluster):
+    """Record home and installation edges during directed DMA races."""
 
 
 @cocotb.test()
@@ -298,28 +304,36 @@ async def cmo_dma_race(dut: Any) -> None:
     The coherent value after both is the DMA's (the home orders them), and a
     DMA read sees the CPU's stores.
     """
-    c = await start(dut)
-    for delay in range(0, 60, 4):
-        block = 0x80008000 + 0x200 * delay
-        c.preload(block, delay)
-        await c.fill_block(block, 0x100 + delay)
-        sector = 0
-        for d in range(4):
-            sector |= word(0x200 + delay, d) << (64 * d)
-        done = await c.cmo_launch(FLUSH, block)
-        await c.tick(delay)
-        await c.dma(block + 32, sector)
-        await c.cmo_wait(done)
-        await c.tick(2)
-        want = [word(0x100 + delay, d) for d in range(4)] + [
-            word(0x200 + delay, d) for d in range(4)
-        ]
-        await c.expect_block(block, want)
-        data = await c.dma(block)
-        for d in range(4):
-            assert (data >> (64 * d)) & MASK64 == want[d]
-        await c.cmo(FLUSH, block)
-        c.expect_memory(block, want)
+    c = CmoRace(dut)
+    await c.reset()
+    for write in (False, True):
+        for delay in range(160):
+            block = 0x80008000 + 0x200 * (delay + 160 * int(write))
+            c.preload(block, delay)
+            await c.fill_block(block, 0x100 + delay)
+            want = [word(0x100 + delay, d) for d in range(8)]
+            sector = sum(word(0x200 + delay, d) << (64 * d) for d in range(4))
+            done = await c.cmo_launch(FLUSH, block)
+            await c.tick(delay)
+            if write:
+                await c.dma(block + 32, sector)
+                want[4:] = [word(0x200 + delay, d) for d in range(4)]
+            else:
+                data = await c.dma(block + 32)
+                assert data == sum(want[4 + i] << (64 * i) for i in range(4))
+            await c.cmo_wait(done)
+            await c.tick(2)
+            await c.finish_race()
+            flush = c.participant(block + 32, 12)
+            dma = c.participant(block + 32, 8 if write else 7)
+            c.order_bin("write" if write else "read", flush, dma, None)
+            await c.expect_block(block, want)
+            for offset in (0, 32):
+                data = await c.dma(block + offset)
+                assert data == sum(want[offset // 8 + i] << (64 * i) for i in range(4))
+            await c.cmo(FLUSH, block)
+            c.expect_memory(block, want)
+    dut._log.info("Home order %s", c.bins)
 
 
 @cocotb.test()

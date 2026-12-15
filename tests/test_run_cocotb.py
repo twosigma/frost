@@ -682,7 +682,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="cached_store_burst_test",
         nic_mac_clocks=False,
-        description="Buffered cached stores across masks, traps, FENCE.I, SC and AMO.",
+        description="Track committed cached bytes to installation across traps, FENCE.I, SC and AMO.",
     ),
     "full_line_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -691,7 +691,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Full-line stores end to end: gapped and partial streams, squashed "
-            "stores, ordering after overlapped stores, DMA during the no-fill window"
+            "stores, ordering after overlapped stores and a DMA follower held through Release"
         ),
         extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
         verilator_extra_args=("--assert",),
@@ -5676,7 +5676,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_coherence_line_client",
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="The hart's line client: sector reads see dirty L1D data, masked "
-        "sector writes replace L1D copies, two identities in flight, mixed with L1D traffic",
+        "sector writes replace L1D copies, all eight IDs in flight, stalled reuse and DMA overlap",
     ),
     "coherence_cluster_vector_retry": CocotbRunConfig(
         verilator_extra_args=(
@@ -5812,7 +5812,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="Zicbom write-back: clean and flush write dirty L1D or L2 blocks to "
         "memory before done, inval discards them, absent and clean blocks write nothing, "
-        "no eviction rewrites a cleaned block, DMA races and program order",
+        "no eviction rewrites a cleaned block, DMA read and write races and program order",
     ),
     "coherence_cbo_mgmt_fast_tag": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GHOME_FAST_TAG_LAUNCH=1"),

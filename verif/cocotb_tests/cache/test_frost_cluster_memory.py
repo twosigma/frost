@@ -141,8 +141,8 @@ class ClusterMemoryBench:
         mask: int = 0,
         wdata: int = 0,
     ) -> tuple[int, int]:
-        """Build a hart line-client demand packet (source 0, class 3, id < 2)."""
-        assert op in (DMA_READ, DMA_WRITE) and 0 <= slot < 2
+        """Build a hart line-client demand packet (source 0, class 3, id < 8)."""
+        assert op in (DMA_READ, DMA_WRITE) and 0 <= slot < 8
         q = pack((2, 0), (2, 3), (4, slot), (1, 0))
         pkt = pack(
             (4, op),
@@ -1033,7 +1033,7 @@ async def line_client_write_and_hart_fast_path_interleave_and_route(dut: Any) ->
     poison_data = int.from_bytes(bytes([0xDD] * 32), "little")
     poison_mask = 0xFFFF_FFFF
     line_q, line_pkt = b.line_d_packet(
-        DMA_WRITE, line_addr, slot=0, mask=mask, wdata=wdata
+        DMA_WRITE, line_addr, slot=7, mask=mask, wdata=wdata
     )
     hart_q, hart_pkt = b.hart_d_packet(
         GET_S, hart_addr, slot=2, mask=poison_mask, wdata=poison_data
@@ -1082,25 +1082,28 @@ async def line_client_write_and_hart_fast_path_interleave_and_route(dut: Any) ->
 
     # Read back through the line client (DMARead) and check merged data + routing.
     expected = merge_sector(orig_line, wdata, mask)
-    rd_q, rd_pkt = b.line_d_packet(DMA_READ, line_addr, slot=1)
-    await b.set(i_line_d_valid=1, i_line_d=rd_pkt)
-    for _ in range(100):
-        popped = bool(b.get("o_line_d_ready"))
-        await b.tick()
-        if popped:
-            break
-    await b.set(i_line_d_valid=0)
-    for _ in range(200):
-        if b.line_grants and b.line_releases:
-            break
-        await b.tick()
-    assert len(b.line_grants) == 1 and len(b.line_releases) == 1
-    assert not b.hart_grants and not b.hart_releases
-    rg = b.line_grants.popleft()
-    ru = b.line_releases.popleft()
-    assert rg[0] == GRANT_DATA and rg[1] == rd_q and rg[3] == line_addr and rg[5] == 0
-    assert rg[4] == expected
-    assert ru[0] == rd_q and ru[2] == line_addr
+    for slot in range(8):
+        rd_q, rd_pkt = b.line_d_packet(DMA_READ, line_addr, slot=slot)
+        await b.set(i_line_d_valid=1, i_line_d=rd_pkt)
+        for _ in range(100):
+            popped = bool(b.get("o_line_d_ready"))
+            await b.tick()
+            if popped:
+                break
+        await b.set(i_line_d_valid=0)
+        for _ in range(200):
+            if b.line_grants and b.line_releases:
+                break
+            await b.tick()
+        assert len(b.line_grants) == 1 and len(b.line_releases) == 1
+        assert not b.hart_grants and not b.hart_releases
+        rg = b.line_grants.popleft()
+        ru = b.line_releases.popleft()
+        assert (
+            rg[0] == GRANT_DATA and rg[1] == rd_q and rg[3] == line_addr and rg[5] == 0
+        )
+        assert rg[4] == expected
+        assert ru == (rd_q, rg[2], line_addr)
 
 
 @cocotb.test()
