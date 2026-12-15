@@ -22,11 +22,14 @@ the operator session.
 
 The source logs and executables remain in the operator's original
 `perfcapture_u08/runs` directory. `audit.json` binds every retained input by
-SHA-256. Reproduce the audit with the tracked tool:
+SHA-256. Set `session_dir` to the session's path relative to the repository
+root so the container can read it. Then run the audit.
 
 ```sh
+mkdir -p tests/calibration
+results_dir=$(mktemp -d tests/calibration/x3-capture-audit.XXXXXX)
 ./scripts/frost.py run python3 perf-modeling/tools/audit_capture_session.py \
-  <session-directory-mounted-in-the-worktree> --out /tmp/capture-audit.json
+  "$session_dir" --out "$results_dir/capture-audit.json"
 ```
 
 The audit reparses the raw UART, compares it with the saved measurements,
@@ -96,11 +99,12 @@ The repaired firmware prints `CAPTURE_DUTY` bounds from each scheduled timer
 deadline through a checkpoint after returning to the interrupted kernel. Entry
 delay, store-queue drain, save/restore, MRET and return recovery are inside the
 interval. Normal work up to the checkpoint makes the bound conservative. A
-cycle/time bracket checks the fixed clock offset, and independently observed
-simulation request intervals must fit inside the firmware bound. The same
-strict 0.5% window limit and 20% steady reserve remain in force. The burst
-schedule is unchanged; the checkpoint instructions are part of the new periodic
-workload.
+cycle/time bracket checks the fixed clock offset. For each window in
+simulation the total observed request-to-normal-retirement cycles must
+fit inside the firmware total with matching interrupt counts. The summed
+firmware bound must be below 0.5% of the window and at most 0.4% of
+`interrupts × 131072` cycles. The latter compares the window average.
+Checkpoint instructions are part of the periodic workload.
 
 Follow [the exact rerun procedure](../../../sw/apps/copy_pair/rerun_periodic.md):
 five periodic-only executions, mask `0x080`, shift 0, with the R5 software SHA
@@ -109,13 +113,12 @@ full-session files stay unchanged, and the new periodic series is kept
 separate. `duty_validation.json` records the completed qualification and source
 identities.
 
-Three scaled executions of the session RTL passed all 18 periodic windows
-at latencies 38, 80 and 160. Each firmware interval covers the independently
-observed timer-request-to-normal-retirement interval, with matching interrupt
-counts and valid clock brackets. Reparsing only the executable's UART lines
-passes the same gates after removing every simulation observer record.
+The scaled executions at latencies 38, 80 and 160 pass these checks.
+Reparsing only the executable's UART lines also passes the duty gates.
+The cycles-per-interrupt maximum below is the largest window average at
+each latency.
 
-| Latency | Maximum bound (cycles/interrupt) | Maximum window duty | Maximum steady duty | Minimum reserve against 0.5% |
+| Latency | Maximum window average (cycles/interrupt) | Maximum window duty | Maximum steady duty | Minimum reserve against 0.5% |
 | --- | ---: | ---: | ---: | ---: |
 | 38 | 297.600 | 0.2130% | 0.2271% | 54.59% |
 | 80 | 323.000 | 0.2329% | 0.2464% | 50.71% |
@@ -187,21 +190,27 @@ read/write parameters. Original controls share the two latencies.
 
 ### Reproduction
 
-From the repository root, run inside the repository image:
+Use the model checkout at `737ae11c6` to reproduce these comparisons.
+That revision's default board model enabled stream hints, recalls, and
+the coherent home and predicted 139.7 MB/s for `memcpy`. The restored
+default predicts 94.1 MB/s. From the historical checkout's
+root, run inside the repository image.
 
 ```sh
+mkdir -p tests/calibration
+results_dir=$(mktemp -d tests/calibration/x3-service.XXXXXX)
 python3 perf-modeling/tools/memory_service_calibration.py \
-  --store-witness --out /tmp/service_calibration.json
+  --store-witness --out "$results_dir/service_calibration.json"
 python3 perf-modeling/tools/lookahead_validation.py \
-  --out /tmp/model_validation.json
+  --out "$results_dir/model_validation.json"
 python3 perf-modeling/tools/board_calibration.py \
-  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/calibration.json
+  --data-set perf-modeling/results/vcu118_sync10i --out "$results_dir/calibration.json"
 python3 perf-modeling/tools/residual_study.py \
-  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/residual_study.json
+  --data-set perf-modeling/results/vcu118_sync10i --out "$results_dir/residual_study.json"
 python3 perf-modeling/tools/schedule_bound.py \
   perf-modeling/results/l1d_lookahead_r3/schedule_L80_stream.json \
   perf-modeling/results/l1d_lookahead_r3/schedule_L160_copy.json \
-  --out /tmp/historical_service_bound.json
+  --out "$results_dir/historical_service_bound.json"
 python3 -m pytest tests/test_perf_memory_service.py
 ```
 

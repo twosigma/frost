@@ -69,6 +69,9 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
             "u_candidate_write",
         )
     },
+    "lq_state_pins.sby": {
+        LQ: ("u_select", "sq_check_pending_ff", "sq_check_idx_ff", "cs_inval_ff")
+    },
     "lq_result_pins.sby": {
         LQ: ("u_late_completion", "u_late_response", "u_late_allocation")
     },
@@ -108,10 +111,6 @@ COVERAGE: dict[str, dict[str, tuple[str, ...] | None]] = {
 # Blocks with no check, as `file::name` -> why. Remove an entry in the change
 # that adds its check.
 NOT_COVERED: dict[str, str] = {
-    "cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv::u_select": "load queue twin leaves FDRE-paired registers unproven and takes over seven minutes",
-    "cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv::sq_check_pending_ff": "load queue twin leaves FDRE-paired registers unproven and takes over seven minutes",
-    "cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv::sq_check_idx_ff": "load queue twin leaves FDRE-paired registers unproven and takes over seven minutes",
-    "cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv::cs_inval_ff": "load queue twin leaves FDRE-paired registers unproven and takes over seven minutes",
     "cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv::u_mem_live_valid": "needs the whole Tomasulo wrapper elaborated; its twin did not finish in half an hour",
     "cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/tomasulo_wrapper.sv::u_int_issue_valid_0": "needs the whole Tomasulo wrapper elaborated; its twin did not finish in half an hour",
     "soc_top/soc_top.sv::mmio_read_data_ff": "needs the whole SoC elaborated; an enable flop with reset tied low",

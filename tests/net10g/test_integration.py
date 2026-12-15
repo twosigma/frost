@@ -201,6 +201,9 @@ async def exchange(
     wire = WireReceiver()
     previous: tuple[int, int, int, int] | None = None
     raw_started = False
+    dropped = relocked = False
+    good_headers = 0
+    drain = 0
     for cycle in range(len(incoming) + 5000):
         dut.i_tx_clk.value = 0
         dut.i_rx_clk.value = 0
@@ -210,7 +213,7 @@ async def exchange(
             dut.i_rx_raw_valid.value = 1
         else:
             dut.i_rx_raw_valid.value = 0
-        ready = not stalls or rng.random() < 0.85
+        ready = drain > 0 or not stalls or rng.random() < 0.85
         dut.m_axis_tready.value = int(ready)
         if offered is None and tx_beats and (not stalls or rng.random() < 0.8):
             offered = tx_beats[0]
@@ -220,6 +223,14 @@ async def exchange(
                 offered
             )
         await Timer(3, unit="ns")
+        if signal_loss:
+            if cycle == signal_loss.start:
+                assert int(dut.o_rx_locked.value), "no lock before signal loss"
+            if cycle >= signal_loss.stop and int(dut.rx_block_valid.value):
+                if int(dut.rx_block.value) & 3 in (1, 2):
+                    good_headers += 1
+                else:
+                    good_headers = 0
         assert not int(dut.s_axis_tready.value) or int(dut.o_tx_link_ready.value)
         if int(dut.o_tx_raw_valid.value):
             raw_started = True
@@ -230,6 +241,12 @@ async def exchange(
             tx_beats.popleft()
             offered = None
         valid = int(dut.m_axis_tvalid.value)
+        if valid and signal_loss:
+            assert relocked and int(dut.o_rx_locked.value), (
+                "frame offered before relock"
+            )
+        if drain:
+            assert not valid and wire.active is None, "extra frame during drain"
         values = (
             int(dut.m_axis_tdata.value),
             int(dut.m_axis_tkeep.value),
@@ -257,13 +274,37 @@ async def exchange(
         await Timer(1, unit="ns")
         dut.i_rx_clk.value = 1
         await Timer(2, unit="ns")
-        if (
+        if cycle in signal_loss:
+            dropped |= not int(dut.o_rx_locked.value)
+        elif signal_loss and cycle >= signal_loss.stop and int(dut.o_rx_locked.value):
+            assert dropped, "lock never dropped during signal loss"
+            if not relocked:
+                assert good_headers >= 64, (
+                    f"relocked after only {good_headers} good headers"
+                )
+                relocked = True
+        if drain:
+            drain -= 1
+            if not drain:
+                break
+        elif (
             not incoming
             and not tx_beats
             and len(wire.frames) == len(tx_frames)
             and len(received) == len(rx_expected)
         ):
-            break
+            assert not packet and wire.active is None and previous is None, (
+                "unfinished frame"
+            )
+            drain = 64
+    else:
+        raise AssertionError(
+            "exchange did not finish and drain within the cycle budget"
+        )
+    assert not incoming and not tx_beats and offered is None
+    assert not packet and wire.active is None and previous is None
+    if signal_loss:
+        assert dropped and relocked
     assert received == rx_expected, (
         [len(frame) for frame in received],
         [len(frame) for frame in rx_expected],
