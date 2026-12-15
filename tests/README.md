@@ -1102,6 +1102,15 @@ for the limits that retirement and recovery impose on a running program.
 | Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
 | Fixed interrupt priority, mirror copies in isolated openings and writes queued behind mirrors | `imsic_default`, `imsic_msi_test`, `debug_slice_writer`, `debug_fence_test` |
 
+The portable and Xilinx `data_mem_response_mux` benches check that a parked
+load keeps its address and slot ID through serialized SQ and AMO writes
+and while the cached adapter finishes an outstanding write. Randomized
+traffic holds a cached AMO's request through its completion edge.
+
+The `cpu_axi_master` bench checks admission while old responses drain after
+CPU reset. A request needs a drain mark, a free ID, and an available issue
+slot during the drain. A stale ID stays blocked until its response arrives.
+
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
 selects another path, relative to `tests/` or absolute. ROB allocation maps issue
