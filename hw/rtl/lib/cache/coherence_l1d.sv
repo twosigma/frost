@@ -490,7 +490,7 @@ module coherence_l1d #(
   logic grant_valid, grant_ready, grant_accept, grant_read_failure, zero_grant_failed;
   logic grant_read_turn_q, grant_retry_q, grant_read_hold, grant_read_yield, load_acquire_block;
   logic atomic_sc_selected, read_selected, acquire_ready;
-  logic store_credit_enter, store_credit_wait, store_credit_yield;
+  logic store_credit_enter, ep0_credit_wait, ep0_credit_yield;
   logic [ADDR_WIDTH-1:0] lookup_prepared_addr;
   (* keep = "true" *) logic lookup_other_valid;
   logic grant_demand_waiter, grant_touch_q;
@@ -566,7 +566,8 @@ module coherence_l1d #(
       bypass_cand, bypass_path_s3, bypass_fill, bypass_hit, bypass_valid, grant_bypass_cand,
       grant_bypass, single_demand_grant, rd_all_owned;
   (* keep = "true" *) logic grant_bypass_ep_any, grant_bypass_ctx;
-  logic [EpSlots-1:0] ep_bypass_ready, demand_grant_mask, bypass_lower_offer, bypass_ep_win;
+  (* keep = "true" *) logic [EpSlots-1:0] bypass_ep_win;
+  logic [EpSlots-1:0] ep_bypass_ready, demand_grant_mask, bypass_lower_offer;
   logic [1:0] ep_grant_offset[EpSlots], grant_word_offset;
   logic [63:0] grant_word, bypass_data;
   logic [2:0] hit_read_slot, bypass_id_local, bypass_slot, bypass_id;
@@ -589,7 +590,6 @@ module coherence_l1d #(
       bypass_cand_fill ? grant_q.data[64*rd_addr_q[fill_read_slot][4:3]+:64] :
       (phase_q == LocalReadReady ? image_q[64*atomic_addr_q[4:3]+:64] :
        array_data[64*rd_addr_q[selected_read_q][4:3]+:64]);
-
   coherence_read_flags read_flags (
 `ifndef SYNTHESIS
 `ifndef FORMAL
@@ -1270,14 +1270,13 @@ module coherence_l1d #(
           rd_wait_ep_q[slot] == grant_ep_q;
   end
   // Bimodal insertion usually leaves a filled sector its set's next victim
-  // until a hit moves it, and the next installation in the set can come
-  // before that hit. A fill with a read attached to its endpoint is about to
-  // be hit, and a fill with another miss of its set not yet installed can be
-  // replaced by that miss's installation, so such a fill updates replacement
-  // state at installation. Any other fill keeps bimodal insertion. Only the
-  // replacement write reads this flag, at the update, and the grant's lookup
-  // address and endpoint have held since the grant left Idle, at least two
-  // cycles by then.
+  // until a hit moves it. Promote a fill with an attached read or another
+  // uninstalled miss of the same set so the next fill cannot evict it first.
+  // Start each installation with a clear flag on leaving Idle. The lookup
+  // address and endpoint are then stable for at least two cycles before the
+  // replacement write. Remember the promotion through Freeze and Update
+  // even if the CPU has already reused the answered reader's slot and
+  // cleared its wait bit.
   logic [EpSlots-1:0] set_ep;
   always_comb begin
     set_ep = '0;
@@ -1286,7 +1285,8 @@ module coherence_l1d #(
           lookup_addr_q[5+:SetBits] ==
           (ep == 0 ? acquisition_q.addr[5+:SetBits] : ld_line_q[ep][SetBits-1:0]);
   end
-  always_ff @(posedge i_clk) grant_touch_q <= grant_demand_waiter || |set_ep;
+  always_ff @(posedge i_clk)
+    grant_touch_q <= phase_q != Idle && (grant_touch_q || grant_demand_waiter || |set_ep);
   assign grant_read_hold = StreamEnabled && grant_read_turn_q &&
       grant_valid && !ep_grant_valid[0] && !local_turn_q;
   assign grant_read_yield = grant_read_hold && rd_candidate && !prefetch_cancel;
@@ -1333,7 +1333,7 @@ module coherence_l1d #(
       (store_pop && operation_q == StoreOp && store_continue));
   assign store_acquire = active && phase_q == Acquire &&
       (operation_q == StoreOp || operation_q == LookaheadOp) && acquire_ready &&
-      !store_credit_wait;
+      !ep0_credit_wait;
 `ifdef SNAPSHOT_OWNER_PROOF
   logic [1:0] f_store_next;
 `endif
@@ -1656,18 +1656,18 @@ module coherence_l1d #(
   assign request_live = live[0];
   // Every acquisition is a legal request, so an idle endpoint accepts it.
   assign acquire_ready = !live[acq_ep_q];
-  // A head store that misses while every write-back slot is live or reserved
-  // has no endpoint 0 credit until a WA frees a slot, which needs no
-  // controller: it enters Acquire and waits there, rather than returning to
-  // Idle, where a look-ahead lookup would take the controller and the head
-  // would look up again after it. When a slot is free but endpoint 0 leaves it
-  // to a waiting load grant, that grant can install at once, so the head
-  // returns to Idle. A probe, a selectable grant or a waiting read ends the
-  // wait; the head then looks up again once the credit returns.
+  // When all write-back slots are busy, a head store waits in Acquire for
+  // WA so a look-ahead lookup cannot pass it. A probe, selectable grant or
+  // waiting read ends the wait and the head looks up again once credit returns.
+  // A free slot held for a load grant sends the head straight back to Idle.
+  // Both the store and LR recheck credit at reservation. A load grant arriving
+  // on an LR's lookup edge can claim the last free slot before Acquire.
+  // That grant is selectable, so the LR returns to Idle and retries.
+  // Home AMO and SC acquisitions already require the load endpoints to drain.
   assign store_credit_enter = !(wb_free && load_grant_waiting && |wb_live);
-  assign store_credit_wait = active && phase_q == Acquire && operation_q == StoreOp &&
-      acq_ep_q == '0 && !ep0_wb_ok;
-  assign store_credit_yield = i_p_valid || grant_valid || read_waiting_q;
+  assign ep0_credit_wait = active && phase_q == Acquire && acq_ep_q == '0 && !ep0_wb_ok &&
+      (operation_q == StoreOp || (operation_q == ReadOp && selected_kind_q == ReadLR));
+  assign ep0_credit_yield = i_p_valid || grant_valid || read_waiting_q;
   assign any_live = |live;
   assign o_g_ready = |ep_g_ready;
   assign o_u_ready = |ep_u_ready;
@@ -1704,7 +1704,7 @@ module coherence_l1d #(
           (operation_q != PrefetchOp || prefetch_acquire_ok) && !load_acquire_block;
     end else begin : gen_demand_admission
       assign ep_request_valid[ep] = active && phase_q == Acquire && acq_ep_q == EpBits'(ep) &&
-          (ep == 0 ? !store_credit_wait : !load_acquire_block);
+          (ep == 0 ? !ep0_credit_wait : !load_acquire_block);
     end
     assign ep_grant_ready[ep] = grant_accept && pick_onehot[ep];
     if (ep > 0) begin : gen_load_done
@@ -1779,7 +1779,7 @@ module coherence_l1d #(
     for (int ep = 0; ep < MISSES; ep++) begin
       request_valid_ref[ep] = active && phase_q == Acquire && acq_ep_q == EpBits'(ep) &&
           (operation_q != PrefetchOp || prefetch_acquire_ok) &&
-          (ep == 0 ? !store_credit_wait : !load_acquire_block);
+          (ep == 0 ? !ep0_credit_wait : !load_acquire_block);
       request_ready_ref[ep] = !live[ep] &&
           acquisition.q == {2'b00, 2'b00, 4'(ep), 1'b0} &&
           coherence_pkg::legal_q(acquisition.q) &&
@@ -1814,7 +1814,7 @@ module coherence_l1d #(
                 (acquisition.opcode == coherence_pkg::GetS && acquisition.mask == 0));
           end
           if (!((acq_ep_q != 0 && load_acquire_block) ||
-              (operation_q == PrefetchOp && !prefetch_acquire_ok) || store_credit_wait))
+              (operation_q == PrefetchOp && !prefetch_acquire_ok) || ep0_credit_wait))
             p_acquire_request_valid : assert (ep_request_valid[acq_ep_q]);
         end
       end
@@ -1843,10 +1843,7 @@ module coherence_l1d #(
     assign ep_done_status[ep] = coherence_pkg::Consumed;
     assign ep_write_done[ep] = ld_store_q[ep] && ld_done_q[ep];
   end
-  // Endpoint 0's grant goes first, then the lowest-numbered load grant.
-  // A credited read cannot acquire while a grant is selectable.
-  // A load grant also needs a free WB slot.
-  // An endpoint's store kind changes only at acquisition, when it holds no grant.
+  // Endpoint kind is stable throughout Grant. Nonzero loads need free credit.
   assign load_grant_waiting = Multi && |(ep_grant_valid[EpSlots-1:1] & ~ep_store[EpSlots-1:1]);
   // Eligibility precedes priority. A held younger store grant cannot block
   // the head's lookup or a load grant that can install.
@@ -1859,37 +1856,56 @@ module coherence_l1d #(
     if (store_acquire && store_selected_q == store_grant_index)
       store_grant_head_next = EpSlots'(1) << acq_ep_q;
   end
+  // Follow the endpoint Grant flops and the next head together. A G entering
+  // on a pop counts for the new head. An accepted grant leaves its endpoint.
+  wire [EpSlots-1:0] grant_arriving = ep_g_ready & {EpSlots{i_g_valid}};
+  wire [EpSlots-1:0] grant_pending = (ep_grant_valid & ~ep_grant_ready) | grant_arriving;
   always_ff @(posedge i_clk) begin
-    if (i_rst) store_grant_head_q <= '0;
-    else store_grant_head_q <= store_grant_head_next;
+    if (i_rst) begin
+      store_grant_head_q <= '0;
+      store_grant_head_waiting <= 1'b0;
+    end else begin
+      store_grant_head_q <= store_grant_head_next;
+      store_grant_head_waiting <= |(grant_pending & ep_store & store_grant_head_next);
+    end
   end
 `ifndef SYNTHESIS
   always_ff @(posedge i_clk)
     if (sim_reset_seen_q && !i_rst)
       p_store_grant_head_exact : assert (store_grant_head_q ==
           ((pending_q && store_acquired[store_head_index]) ?
-           (EpSlots'(1) << store_ep[store_head_index]) : '0));
+           (EpSlots'(1) << store_ep[store_head_index]) : '0) &&
+          store_grant_head_waiting == (|(ep_grant_valid & ep_store & store_grant_head_q)));
 `endif
-  // Demand load grants (including a speculative endpoint with an attached
-  // demand load) take one turn ahead of a waiting store grant, then yield to
-  // the store grant through grant_store_turn_q so store grants cannot starve.
-  // The hold flag registers ahead of grant selection, as read_waiting_q does.
+  // The demand turn sees arrivals, attachments and returned credit on the
+  // edge that makes them available. Lookup admission still uses current credit.
+  wire load_attaching = wait_attach && wait_attach_live && selected_kind_q == ReadLoad;
+  wire release_reservation = (grant_install && grant_ep_q == '0 && !grant_twin) ||
+      (twin_install && twin_ep_q == '0);
+  wire load_grant_credit = wb_free || (i_wa_valid && o_wa_ready && !ack.error) ||
+      (release_reservation && !wb_live[reserved_wb_q]);
   always_comb begin
     load_grant_eligible = 1'b0;
     demand_load_grant_eligible = 1'b0;
     for (int ep = 0; ep < EpSlots; ep++)
-      if (ep_grant_valid[ep] && !ep_store[ep] &&
-          (ep == 0 ? wb_reserved_q : wb_free)) begin
-        load_grant_eligible = 1'b1;
-        if (!ld_prefetch_q[ep] || ld_pf_attached_q[ep]) demand_load_grant_eligible = 1'b1;
+      if (!ep_store[ep]) begin
+        load_grant_eligible |= ep_grant_valid[ep] && (ep == 0 ? wb_reserved_q : wb_free);
+        if (!ld_prefetch_q[ep] || ld_pf_attached_q[ep] || (load_attaching && same_line_q[ep]))
+          demand_load_grant_eligible |= (ep_grant_valid[ep] || grant_arriving[ep]) &&
+              (ep == 0 ? wb_reserved_q : load_grant_credit);
       end
   end
+  // Once the head is eligible, neither a lower speculative endpoint nor a
+  // second demand can pass it. Only registered flags feed each local offer.
+  (* keep = "true" *) wire store_grant_open;
+  assign store_grant_open = !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
   always_comb begin
     for (int ep = 0; ep < EpSlots; ep++) begin
       grant_offer[ep] = ep_grant_valid[ep];
       if (ep_store[ep])
-        grant_offer[ep] &= store_grant_head_q[ep] &&
-            !(store_read_turn_q && read_waiting_q) && !demand_load_grant_hold_q;
+        grant_offer[ep] &= store_grant_head_q[ep] && store_grant_open;
+      else if (ep != 0)
+        grant_offer[ep] &= !(store_grant_head_waiting && store_grant_open);
     end
   end
   coherence_grant_select #(
@@ -1945,7 +1961,7 @@ module coherence_l1d #(
     grant_word_offset = '0;
     for (int ep = 1; ep < MISSES; ep++) begin
       for (int k = 1; k < ep; k++) bypass_lower_offer[ep] |= grant_offer[k];
-      bypass_ep_win[ep] = ep_grant_valid[ep] && ep_bypass_ready[ep] &&
+      bypass_ep_win[ep] = grant_offer[ep] && ep_bypass_ready[ep] &&
           !bypass_lower_offer[ep];
       if (bypass_ep_win[ep]) begin
         bypass_slot |= ld_read_q[ep];
@@ -2321,7 +2337,7 @@ module coherence_l1d #(
           end
         end
         if (ep_grant_ready[ep]) ld_granted_q[ep] <= 1'b1;
-        if (wait_attach && wait_attach_live && selected_kind_q == ReadLoad && same_line_q[ep])
+        if (load_attaching && same_line_q[ep])
           ld_pf_attached_q[ep] <= 1'b1;
         if (ep_install[ep]) installed_q[ep] <= 1'b1;
         if (ep_failed[ep] && ep > 0) begin
@@ -3084,7 +3100,7 @@ module coherence_l1d #(
   // Read demand is registered before store selection and continuation.
   // A continuation uses a resident tail and a comparison from the preceding
   // cycle. Freeze and probe service cannot run beside a StoreOp update.
-  assign store_grant_head_waiting = |(ep_grant_valid & ep_store & store_grant_head_q);
+  // After one demand grant the head keeps the next turn through credit gaps.
   always_comb begin
     grant_store_turn_next = grant_store_turn_q;
     if (!store_grant_head_waiting)
@@ -3987,15 +4003,15 @@ module coherence_l1d #(
   assign lookup_head_addr = lookup_read_turn ? rd_selected_addr :
       (lookup_upper_valid ? lookup_upper_addr : pending_addr_q);
   assign lookup_other_addr = lookup_other_valid ? lookup_prepared_addr : rd_selected_addr;
-  // Lookup and grant payloads are read only after Idle hands them to the
-  // controller, so they have no reset or stop term and capture every Idle
-  // cycle.
+  // Lookup and grant payloads capture every Idle cycle without reset or stop.
+  // An owed twin uses its own endpoint for promotion. A grant still waiting
+  // in another endpoint must remain visible to the same-set comparison.
   always_ff @(posedge i_clk) begin
     if (phase_q == Idle) begin
       lookup_addr_q <= store_head_ready ? lookup_head_addr : lookup_other_addr;
       selected_read_q <= rd_pick;
       grant_q <= grant;
-      grant_ep_q <= grant_pick;
+      grant_ep_q <= twin_owed ? twin_ep_q : grant_pick;
       grant_prefetch_q <= StreamEnabled && ld_prefetch_q[grant_pick];
     end else if (phase_q == UpdateWait && operation_q == StoreOp) lookup_addr_q <= tail_addr;
   end
@@ -4072,7 +4088,7 @@ module coherence_l1d #(
       !request_live && ep0_wb_ok : load_ep_free && !load_acquire_block &&
       !(look_yield_open && !look_read_turn_q));
   assign phase_acquire_hold = active && phase_q == Acquire &&
-      (store_credit_wait ? !store_credit_yield : !acquire_ready &&
+      (ep0_credit_wait ? !ep0_credit_yield : !acquire_ready &&
        (acq_ep_q == '0 || !load_acquire_block) &&
        (!StreamEnabled || operation_q != PrefetchOp || prefetch_acquire_ok));
   // Look-ahead retry, probe absorption and late Idle Lookup select last.
@@ -4295,9 +4311,9 @@ module coherence_l1d #(
       // A cbo.zero twin allocates on a cycle without a write.
       if (!atomic_q && store_twin_alloc && store_twin_index == 2'd0)
         block_zero_addr_q <= store_twin_addr;
-      if (active && phase_q == UpdateWait && update_ready &&
-          ((operation_q == GrantOp && grant_ep_q == '0 && !grant_twin) ||
-           (operation_q == TwinOp && twin_ep_q == '0))) wb_reserved_q <= 1'b0;
+      // A lower grant keeps the reservation through its owed twin. A frozen
+      // victim can keep the slot live beyond the release of the reservation.
+      if (release_reservation) wb_reserved_q <= 1'b0;
       if (o_sc_result_valid && i_sc_result_ready) o_sc_result_valid <= 1'b0;
       // The idle selector samples wb_valid before the edge, so it can pick a
       // slot that an absorbed acknowledgement cancels on the same edge. A
@@ -4324,15 +4340,15 @@ module coherence_l1d #(
       end
       if (!o_read_valid || i_read_ready) begin
         o_read_valid <= rd_response || bypass_cand;
+        o_read_error <= rd_response && rd_error_q[rd_result];
+
         if (rd_response) begin
           o_read_id <= rd_result;
           o_read_data <= rd_data_q[rd_result];
-          o_read_error <= rd_error_q[rd_result];
           rd_response_rr_q <= rd_result + 1'b1;
         end else if (bypass_cand) begin
           o_read_id <= bypass_id;
           o_read_data <= bypass_data;
-          o_read_error <= 1'b0;
         end
       end
       if (|i_write_mask) begin
@@ -4773,9 +4789,9 @@ module coherence_l1d #(
 `endif
           end
           Acquire:
-          if (store_credit_wait) begin
+          if (ep0_credit_wait) begin
 `ifndef FROST_XILINX_PRIMS
-            if (store_credit_yield) phase_q <= Idle;
+            if (ep0_credit_yield) phase_q <= Idle;
 `endif
           end else if ((acq_ep_q != '0 && load_acquire_block) ||
               (StreamEnabled && operation_q == PrefetchOp && !prefetch_acquire_ok)) begin

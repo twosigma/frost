@@ -310,6 +310,12 @@ back to the lowest eligible way when all eligible ways are 1); an insertion
 sets the filled way's bit to 1 on an upgrade hit, `i_update_touch`, or 1 time
 in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise); a
 miss fill into a full set whose NRU bits are all 1 clears the other ways to 0.
+An explicit promotion (`i_update_touch`) also clears the other ways if
+setting the inserted way's bit would leave all bits at 1. After tag
+selection, the controller records hit-port touches to the same set during
+victim service, up to the edge before insertion. They count toward this
+clear without changing the chosen victim. A hit-port touch on the insertion
+edge still follows the per-way write priority below.
 Without `BIMODAL_INSERT` (or with one way), the array keeps tree pseudo-LRU state with
 one RAM per tree bit, and a touch writes only the bits on its way's path. A
 controller hit writes from the registered way during data service or the
@@ -317,8 +323,8 @@ reply, before another request or update can enter. A hit-port hit writes its
 way's NRU bit in its third cycle unless the controller writes that same way's
 NRU RAM in that cycle (touches to distinct ways proceed concurrently, and the
 controller suppresses no-op `1 -> 1` NRU writes on hits and promoted or upgrade
-insertions when the lookup's NRU bit is already 1 so they leave the port free
-for hit-port touches); in
+insertions when the tracked NRU bit is already 1 so they leave the port free
+for hit-port touches). In
 tree pseudo-LRU configurations (`!(BIMODAL_INSERT && WAYS > 1)`), any
 controller replacement write in that cycle drops the hit-port touch. A
 lookup marked `i_req_no_touch` leaves replacement state unchanged on a hit.
@@ -328,7 +334,9 @@ permission lookup touches its line on a hit. `i_update_touch` makes one
 insertion promote its filled line. The L1D sets it for a fill with a read
 attached to its endpoint or another miss of its set not yet installed. This
 moves the fill off its set's next-victim position before the next installation
-in the set. Any other fill keeps bimodal insertion. The insertion sampler
+in the set. Promotion stays with the fill through victim capture and
+installation, even if the CPU reuses an attached read ID after its early
+answer. Any other fill keeps bimodal insertion. The insertion sampler
 retains the production reset seed and advances once per accepted insertion,
 including upgrade and explicit-touch insertions. Idle clocks and ordinary hit
 updates leave it unchanged, so equal insertion sequences use equal samples
@@ -411,9 +419,17 @@ grant is eligible or no read candidate waits; store lookups, look-ahead lookups
 and store grant pops set the turn, while an unattached speculative grant leaves
 it intact. When a waiting store grant competes with an eligible demand load
 grant (including a speculative endpoint that already has an attached demand
-load), a registered hold flag (`demand_load_grant_hold_q`) gives demand load
-grants priority for one turn and then yields to the waiting store grant through
-`grant_store_turn_q`. Lookahead lookups and store grant installations also
+load), the registered `demand_load_grant_hold_q` flag includes grants
+accepted into endpoints on the preceding edge, even on a probe reply.
+The same decision sees a demand attaching to a prefetch and credit returned
+by a successful PutM acknowledgement or the end of a reservation on that
+edge. After one demand turn, `grant_store_turn_q` gives the head the next
+turn through any gaps in write-back credit. The registered
+`store_grant_head_waiting` tracks the next head and grants entering and
+leaving each endpoint together. When the head grant is open, lower nonzero
+endpoints cannot pass it in selection or bypass. This also applies when the
+only competitor is an unattached prefetch.
+Lookahead lookups and store grant installations also
 yield to waiting reads. Probes and atomic operations have priority. A selected
 array operation completes before probe capture; queued bytes and held grants
 are excluded from probe replies.
@@ -502,8 +518,13 @@ last free slot from a waiting load grant, a nonzero endpoint in its grant phase
 that carries a load. `coherence_miss_credit` computes this permission and the
 Load, LR and AMO retry credits from that indication, endpoint ownership,
 writeback occupancy and drain state. LR and AMO retries read their credits from
-a flop per read slot, and their lookups recheck the credit before acquiring. Frozen slots remain occupied through
-WA. A head store that misses while every writeback slot is live or reserved
+a flop per read slot, and their lookups recheck the credit before acquiring.
+An LR also rechecks when reserving the slot in Acquire. If a load grant
+arrived on the LR's lookup edge and needs the last slot, the LR returns to
+Idle to let that grant install first. Each frozen slot retains its own
+victim address and data through WA. A later eviction from the same physical
+way can use the other slot while the first PutM is still outstanding.
+A head store that misses while every writeback slot is live or reserved
 waits in Acquire for endpoint 0's permission, which an acknowledgement returns,
 so a lookahead lookup does not take the controller ahead of it and the head
 does not look up again; a probe, a selectable grant or a waiting read ends the
@@ -1640,7 +1661,10 @@ before any other local work, once a write-back slot is free for its victim
 and no frozen PutM holds its sector, as for any store; probes keep their
 priority meanwhile, and a grant for another endpoint stays in that endpoint
 until the twin has installed, since the L1D accepts a grant only on a cycle
-that also starts its `GrantOp`. A twin whose lower record received
+that also starts its `GrantOp`. The twin's fill-promotion check excludes
+the endpoint that owns the twin. A queued grant on another endpoint still
+counts as an uninstalled miss of the twin's set if the sets match.
+A twin whose lower record received
 `GrantM`, or installed on a Modified hit, is an ordinary sealed store record.
 
 **Invariant: each byte of the block is performed once.** The lower sector's
@@ -1852,7 +1876,8 @@ insertion: hits set the accessed way's NRU bit to 1, an insertion sets the
 filled way's NRU bit to 1 only on an upgrade hit, `i_update_touch`, or 1 time
 in 128 from an LFSR advanced only by accepted insertions (and 0 otherwise),
 and a miss fill into a full set whose NRU bits are all 1 clears the other ways
-to 0. An unpromoted line that is filled and not hit again keeps NRU bit 0 and
+to 0. An insertion with `i_update_touch` also clears the other ways when
+their bits are all 1. An unpromoted line that is filled and not hit again keeps NRU bit 0 and
 stays eligible as its set's next victim. A cyclic working set somewhat larger
 than the L1D then keeps part of itself resident, where promoting every fill
 would evict each line just before its next use. A miss slot owns its way from
@@ -1876,9 +1901,11 @@ In the 4-way coherent L1D (1-bit per-way NRU with 1/128 bimodal insertion),
 each evicting line must also be hit once it is installed so its NRU
 bit becomes 1 (`sw/lib/include/cache_evict.h` reads a line and then hits it),
 and up to seven (`2 * WAYS - 1`, `CACHE_EVICTING_LINES`) distinct touched lines
-evict any previously installed line (at most three fills reach an all-1 set,
-the fourth clears the remaining ways to 0, and up to three more sweep the
-cleared ways). Start counting after the line's last access and after its way
+evict any previously installed line. If an old line survives, the first
+three fills and hits have filled any invalid ways and used the other cold
+ways. By the fourth fill the other ways have been cleared, possibly earlier
+by an explicit promotion. Up to three more fills sweep the cleared ways.
+Start counting after the line's last access and after its way
 becomes eligible for replacement. A pending fill keeps its way. In `frost_cache`,
 the miss slot still owns its way after installation, through any read responses
 and the `MS_FREE_WAIT` cycle before the slot frees. A coherent L2
@@ -2456,7 +2483,7 @@ to answer.
 | `coherence_cbo_mgmt*` | Zicbom write-back on the hart-and-home cluster with one and three L1D endpoints, direct tag launch in the home, 32- and 64-byte home lines and link stages: clean and flush of L1D-Modified, half-dirty and L2-only dirty blocks write the latest bytes to memory before done, inval leaves memory and the next load at memory's bytes, clean, resident and absent blocks write nothing, no eviction rewrites a cleaned block after a non-coherent write, DMA writes at every delay around a flush, a block whose dirty sector is leaving as a PutM, and stores, loads and CMOs in program order |
 | `coherence_full_line*` | Full-line stores on the hart-and-home cluster with one and three L1D endpoints, 64- and 32-byte home lines and a two-set L1D: stores at the SQ cadence and back to back fill blocks without memory reads; the same stores without the SQ hint, partial, reversed and byte-written blocks fill; independent partial blocks overlap before a sibling sector acquires, including a final store hint whose following stores are flushed; loads between the stores, DMA reads and writes of the block at every delay, stale Shared and dirty copies, and streams through evictions keep every byte; streams with irregular gaps keep the store queue's claim standing between writes and combine claimed writes at four records; a hint whose stores the store queue flushes holds a record only for its window; a reset with a gathering head, a pair hold or a held look-ahead leaves the cluster clean |
 | `coherence_stale_line*` | Slab-like 256-byte node reuse on the hart-and-home cluster (default, two-set L1D, eight endpoints, link stages, L1D stream prefetch): seeded programs of memset, memcpy, cbo.zero, rewrites, partial stores and loads that run ahead of older stores, under the store queue's ordering and hints, random memory latency, grant, put-ack and release holds, and background DMA reads, DMA writes and L2 prefetches in the same sets; every load checks its program-order value and every byte is checked at the end |
-| `coherence_array_nru_hit_port` | Streaming insertions choose identical victims and retain identical data with and without idle gaps; controller no-op NRU writes preserve concurrent load touches, including upgrades and explicit-touch insertions |
+| `coherence_array_nru_hit_port` | Streaming insertions choose identical victims and retain identical data with and without idle gaps; controller no-op NRU writes preserve concurrent load touches, and promotion counts same-set touches during victim service |
 | `full_line_test` (program) | Full-line stores from the production store queue into the L1D on the whole system: gapped, unaligned and partial memset and copy streams, stores squashed by a mispredicted branch or a faulting load inside a gathered line, ordering after two overlapped cached stores (forwarding, fence, fence.i, cbo.clean/flush/inval/zero, LR/SC), and DMA copies and fills of lines the CPU writes whole; `FullLineWatch` requires the write-gathering hints, claims at three and four records, overlap, gather and pair holds, head and look-ahead pairs, data twins, flushes in a window and a DMA request accepted for a pending pair's block. It separately requires a probe within 64 cycles of a data twin's installation for the probed block. |
 | `frost_cache*` | Tagged data, instruction, and walker traffic, maintenance (also on the fast simulation path), out-of-order memory completion, dirty-L1D walker coherence, and one refill event per allocation that reads a line |
 | `coherence_home*` | Home service and ownership, with each accepted memory line read producing exactly one demand or prefetch refill pulse, including a held read accepted after fatal stop |

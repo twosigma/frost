@@ -688,6 +688,12 @@ held sector coverage, probe-driven reacquisition, frozen writeback conflicts
 and fatal acquisition errors. Stream cases witness registered LR/AMO cancellation
 at hint acceptance, complete atomic drain through U, and check used or empty
 read opportunities between grants. Held probe replies preserve unused credit.
+The two-, four- and eight-endpoint cases also compare grant order, frozen
+write-back slots and fill promotion at specific clock edges. The
+`coherence_l1d_grant_pressure` bench primes dirty victims in 16 separate sets
+and tracks a borrowed store while loads, probes and periodic write-back
+acknowledgements continue. The `coherence_cluster_lr_credit` bench repeats
+the private LR credit check with a connected home and one outstanding put.
 The composed stream bench checks reservation suppression when a cut overtakes
 an attached LR response. The `coherent_cut` bench delays old load responses
 across acceptance, acknowledgement and installation of partial stores, then
@@ -4736,7 +4742,9 @@ transfer benches also record local clean-build measurements, with a
 allowance covers the split-engine crypto handoff cases and clean coverage
 runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
 Each job also receives ten minutes for setup and coverage uploads, more
-than the observed overhead in any of the five jobs. The service counter bench
+than the observed overhead in any of the five jobs. The initial allowances
+for `coherence_cluster_lr_credit` and `coherence_l1d_grant_pressure` are 120
+and 60 seconds respectively. The service counter bench
 uses 120 seconds based on the other home variants. The initial allowances
 for `fetch_parcel_queue`, `cpu_debug_slice_cross_page` and `nic_mac_cdc` are
 60, 45 and 60 seconds, respectively, pending hosted measurements.

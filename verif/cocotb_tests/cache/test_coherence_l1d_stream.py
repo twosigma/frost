@@ -14,11 +14,12 @@
 
 """Hold coherent channels independently while speculative reads share the cache."""
 
-from typing import Any
+from typing import Any, NamedTuple
 
 import cocotb
 import pytest
 
+from cocotb_tests.cache.l1d_grant_watch import GrantWatch
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
 from cocotb_tests.cache.test_coherence_l1d import (
@@ -4708,3 +4709,723 @@ async def lr_attached_prefetch_keeps_read_debt_and_store_turn(dut: Any) -> None:
     await b.complete(pf_idx)
     await b.checked()
     assert not b.get("o_fatal")
+
+
+_GRANT_ENDPOINTS = len(getattr(getattr(cocotb, "top", None), "o_d_valid", ()))
+
+
+class Insertion(NamedTuple):
+    """Replacement inputs at the accepted GrantOp or TwinOp array update."""
+
+    cycle: int
+    way: int
+    victim: int | None
+    nru: int
+    clear: int
+    touch: int
+    promote: int
+
+
+class GrantBench(AttachedMemory):
+    """Let the test schedule G, R, W and WA while C and U keep moving."""
+
+    def __init__(self, dut: Any) -> None:
+        """Start a fresh home, CPU scoreboard and replacement history."""
+        super().__init__(dut)
+        self.watch = GrantWatch(dut, self.tick)
+        self.stride = 32 << len(dut.array.set_q)
+        self.hold_wa = False
+        self.insertions: dict[int, Insertion] = {}
+        self.rows: dict[tuple[int, int], int] = {}
+        self.pops: list[tuple[int, int]] = []
+        self.combines = 0
+
+    async def reset(self) -> None:
+        """Wait for tag initialization, then accept all independent channels."""
+        await super().reset()
+        await self.watch.until(lambda: bool(self.get("array_ready")), 8192)
+        await self.set(i_c_ready=(1 << self.endpoints) - 1, i_read_ready=1, i_w_ready=1)
+
+    async def wait(self, name: str, value: int = 1) -> None:
+        """Include pre-edge history for single-signal setup timeouts too."""
+        await self.watch.until(lambda: self.get(name) == value)
+
+    async def tick(self, count: int = 1) -> None:
+        """Release each completed request and acknowledge only transferred puts."""
+        w = self.watch
+        for _ in range(count):
+            if not self.get("i_rst"):
+                ack = not self.hold_wa and len(w.acks) < len(w.puts)
+                await self.set(
+                    i_wa_valid=int(ack),
+                    i_wa=put_ack(self, w.puts[len(w.acks)], False) if ack else 0,
+                    i_u_valid=int(bool(w.to_release)),
+                    i_u=w.to_release[0] if w.to_release else 0,
+                )
+                w.sample()
+                assert not self.get("prefetch_accept")
+                if self.get("o_w_valid") and self.get("i_w_ready"):
+                    _, _, _, address, data, _ = w.puts[-1]
+                    assert data == self.image(address, 32), (
+                        f"Wrong PutM at {address:#x}"
+                    )
+                    self.write(address, data, 0xFFFFFFFF, home=True)
+                if self.get("array_update_phase") and self.get("update_ready"):
+                    self._insert()
+                if self.get("store_pop"):
+                    self.pops.append((w.cycle, self.get("pending_addr_q")))
+                self.combines += self.get("store_combined")
+            await super().tick()
+
+    def _insert(self) -> None:
+        """Check the selected victim and image before a checking read can refill."""
+        g = self.get
+        array = self.dut.array
+        assert g("operation_q") in (2, 9) and not g("array_hit")
+        address, way = g("update_addr_q"), g("way_q")
+        assert g("array_way") == way and g("image_q") == self.image(address, 32)
+        key = address % self.stride, way
+        victim = self.rows.get(key)
+        assert bool(g("array_state")) == (victim is not None)
+        if victim is not None:
+            assert g("array_addr") == victim
+        self.rows[key] = address
+        assert not int(array.exclude_q.value)
+        assert int(array.insert_lfsr_q.value) & 127
+        self.insertions[address] = Insertion(
+            self.watch.cycle,
+            way,
+            victim,
+            int(array.select_nru.value),
+            int(array.nru_clear.value),
+            g("grant_touch_q"),
+            int(array.insert_promote.value),
+        )
+
+    async def miss(
+        self, address: int, *, slot: int = 0, byte: int | None = None
+    ) -> int:
+        """Start an ordinary miss or a partial store and return its D index."""
+        index = len(self.requests)
+        if byte is None:
+            await self.issue(slot, address)
+        else:
+            await self.store(address, byte, 1)
+        await self.watch.until(lambda: len(self.requests) > index)
+        _, request = self.requests[index]
+        assert request[0] == int(byte is not None) and request[2] == address
+        return index
+
+    async def fill(self, address: int, byte: int | None = None) -> None:
+        """Install one independent cold sector and wait for its release."""
+        index = await self.miss(address, byte=byte)
+        await self.send_grant(index)
+        await self.watch.until(lambda: address in self.watch.releases)
+        assert not self.insertions[address].promote
+
+    async def hit(self, address: int) -> None:
+        """Check a resident word without supplying a refill."""
+        count = len(self.requests)
+        await self.issue(7, address)
+        await self.watch.until(lambda: 7 not in self.expected)
+        assert len(self.requests) == count
+
+    async def readback(self, *addresses: int) -> None:
+        """Check every word of each installed sector, then watch for duplicates."""
+        for address in addresses:
+            for offset in range(0, 32, 8):
+                await self.hit(address + offset)
+        await self.tick(32)
+        self.watch.drained()
+
+    async def prime(self, base: int, *, dirty: bool = False, recent: int = 0) -> None:
+        """Fill ways in order, then hit just the requested ways."""
+        for way in range(4):
+            address = base + way * 4096
+            await self.fill(address, 0x39 if dirty and way == 0 else None)
+            assert self.insertions[address].way == way
+        for way in range(4):
+            if recent >> way & 1:
+                await self.hit(base + way * 4096)
+        await self.tick(4)
+
+    async def finish(self) -> None:
+        """Drain every channel and catch late or duplicate responses."""
+        await self.set(i_w_ready=1, i_r_ready=1)
+        self.hold_wa = False
+        await self.watch.until(
+            lambda: (
+                not (
+                    self.expected
+                    or self.get("live")
+                    or self.get("wb_live")
+                    or self.get("o_pending_store")
+                    or self.get("phase_q")
+                )
+            ),
+            512,
+        )
+        await self.tick(32)
+        self.watch.drained()
+        assert len(self.requests) == len(self.watch.grants)
+        assert not self.get("rd_valid_q") and not self.get("rd_wait_q")
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 2)
+async def lr_last_put_slot_g_on_lookup(dut: Any) -> None:
+    """Hold LR's G and the earlier WA while the ordinary grant seeks service."""
+    base = 0x80000000
+    for early in (True, False):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(base, dirty=True)
+        b.hold_wa = True
+        await b.fill(base + 128, 0x5A)
+        assert len(w.puts) == 1 and w.puts[0][3] == base and not w.acks
+        assert not b.get("live") and not b.get("o_pending_store")
+        load = await b.miss(base + 288)
+        assert b.requests[load][0] == 1
+        await b.issue(1, base + 448, kind=1)
+        await w.lr_window(early, lambda: b.send_grant(load))
+        await b.tick(12)
+        assert base + 288 in b.insertions
+        b.hold_wa = False
+        await w.until(lambda: len(b.requests) == load + 2)
+        ep, req = b.requests[-1]
+        assert (ep, req[0], req[2]) == (0, 2, base + 448)
+        await b.send_grant(load + 1)
+        await b.finish()
+        assert w.acks == [base]
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 2)
+async def load_g_on_probe_reply_store_waiting(dut: Any) -> None:
+    """Compare the first eligible Idle turn for two consecutive arrival times."""
+    store, load = 0x80000000, 0x80000040
+    for early in (True, False):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        head = await b.miss(store, byte=0x3C)
+        demand = await b.miss(load)
+        assert [ep for ep, _ in b.requests] == [0, 1]
+        await b.probe(0x80000300)
+        await b.send_grant(head)
+        if early:
+            await b.send_grant(demand)
+        assert b.get("o_r_valid")
+        await b.set(i_r_ready=1)
+        reply = w.cycle + 1
+        if early:
+            await b.tick()
+        else:
+            await b.send_grant(demand)
+        assert w.replies == [reply] and w.grants[-1] == (reply - int(early), load)
+        assert not w.turns and not b.get("wb_live")
+        await w.until(lambda: len(w.turns) == 2)
+        first = w.turns[0]
+        assert first.cycle == reply + 1 and first.pending == 3 and first.head == 1
+        assert first.reserved and first.free and not first.store_turn
+        order = [t.ep for t in w.turns]
+        dut._log.info("G1 at %d, R at %d, order %s", w.grants[-1][0], reply, order)
+        await b.finish()
+        assert b.installed == 1
+        await b.readback(store)
+        assert order == [1, 0]
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 2)
+async def credit_return_on_probe_reply(dut: Any) -> None:
+    """Return the missing credit on R with the demand grant queued or arriving."""
+    base = 0x80000000
+    for queued in (True, False):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(base, dirty=True)
+        b.hold_wa = True
+        await b.fill(base + 128, 0x5A)
+        assert len(w.puts) == 1 and not w.acks
+        head = await b.miss(base + 32, byte=0x3C)
+        demand = await b.miss(base + 64)
+        await b.probe(base + 768)
+        await b.send_grant(head)
+        if queued:
+            await b.send_grant(demand)
+        assert b.get("wb_reserved_q") and not b.get("wb_free")
+        before = len(w.turns)
+        b.hold_wa = False
+        await b.set(i_r_ready=1)
+        if queued:
+            await b.tick()
+        else:
+            await b.send_grant(demand)
+        assert w.acks == [base] and w.replies == [w.cycle]
+        assert w.grants[-1] == (w.cycle - int(queued), base + 64)
+        await b.finish()
+        first, second = w.turns[before:]
+        assert first.pending == 3 and first.free and first.cycle == w.replies[0] + 1
+        assert (first.ep, second.ep) == (1, 0)
+        await b.readback(base + 32)
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 4)
+async def prefetch_grant_on_demand_attachment(dut: Any) -> None:
+    """Give a prefetch the demand turn when a load attaches on the grant edge."""
+    b = AttachedMemory(dut)
+    await b.reset()
+    base = 0x80000FA0  # Only one speculative sector fits before the page end.
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.issue(1, base + 32)
+    await b.requests_at_least(3)
+    pf = next(i for i, (_, r) in enumerate(b.requests) if r[2] == base + 64)
+    ep = b.requests[pf][0]
+    assert b.get("ld_prefetch_q") & (1 << ep)
+    await b.store(0x800020A0, 0x5A, 1)
+    await b.requests_at_least(4)
+    assert b.requests[3][0] == 0
+    await b.issue(2, base + 64)
+    await b.wait("phase_q", 1)
+    assert b.get("operation_q") == 0
+    await b.send_grant(3)
+    await b.wait("wait_attach")
+    assert b.get("wait_attach_live") and not b.get("ld_pf_attached_q")
+    await b.send_grant(pf)
+    assert b.get("ld_pf_attached_q") & (1 << ep)
+    assert b.get("ep_grant_valid") == (1 | (1 << ep))
+    assert b.get("grant_accept") and b.get("grant_pick") == ep
+    await b.complete(pf)
+    await b.complete(3)
+    await b.drain(3)
+    await b.checked()
+    assert not b.get("live") and not b.get("o_pending_store")
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 4)
+async def borrowed_head_before_unattached_prefetch(dut: Any) -> None:
+    """Keep a speculative endpoint below the head out of its open turn."""
+    b = AttachedMemory(dut)
+    await b.reset()
+    base = 0x80000F80  # End the stream after the two speculative sectors.
+    await b.seed_before(base)
+    await b.issue(0, base)
+    await b.issue(1, base + 32)
+    await b.requests_at_least(3)
+    # Free endpoint 2 for the second prefetch, then 3 for the borrower.
+    await b.grant(1)
+    await b.release(1)
+    await b.requests_at_least(4)
+    assert [ep for ep, _ in b.requests] == [1, 2, 3, 2]
+    assert b.get("ld_prefetch_q") == 12
+    await b.grant(2)
+    await b.release(2)
+    await b.set(i_read_ready=1)
+    await b.store(0x80002000, 0x3C, 1)
+    await b.store(0x800020A0, 0x5A, 1)
+    await b.requests_at_least(6)
+    assert [ep for ep, _ in b.requests[4:]] == [0, 3]
+    for index in (4, 0):
+        await b.grant(index)
+        await b.release(index)
+    await _hold_on_probe(b, 0x80006000)
+    await b.send_grant(3)
+    await b.send_grant(5)
+    await b.tick()
+    assert b.get("ep_grant_valid") == 12 and b.get("store_grant_head_q") == 8
+    assert not b.get("ld_pf_attached_q") and not b.get("grant_store_turn_q")
+    await b.set(i_r_ready=1)
+    await b.tick()
+    assert b.get("grant_accept") and b.get("grant_pick") == 3
+    await b.complete(5)
+    await b.complete(3)
+    await b.issue(0, 0x800020A0)
+    await b.checked()
+    assert not b.get("live") and not b.get("o_pending_store")
+
+
+async def _borrow_third(
+    b: GrantBench, loads: list[int], head: int, borrowed: int
+) -> int:
+    """Leave two demand endpoints below a younger store, with every G withheld."""
+    initial = int.from_bytes(bytes(range(32)), "little")
+    b.write(borrowed, initial, 0xFFFFFFFF, home=True)
+    b.write(borrowed, initial, 0xFFFFFFFF)
+    start = await b.miss(loads[0])
+    await b.miss(loads[1], slot=1)
+    await b.miss(head, byte=0x3C)
+    await b.miss(borrowed, byte=0xA5)
+    assert [ep for ep, _ in b.requests[start:]] == [1, 2, 0, 3]
+    assert b.get("ld_store_q") & 8
+    return start
+
+
+async def _queue_behind_reply(b: GrantBench, start: int) -> int:
+    """Release the head, queue all three grants and give the hold a full clock."""
+    await b.send_grant(start + 2)
+    await b.watch.until(lambda: not (b.get("live") & 1))
+    assert b.get("store_grant_head_q") == 8
+    await b.probe(0x80100000)
+    for index in (start + 3, start, start + 1):
+        await b.send_grant(index)
+    await b.tick()
+    assert b.get("demand_load_grant_hold_q") and b.get("o_r_valid")
+    assert b.get("ep_grant_valid") == 14 and b.get("wb_free")
+    await b.set(i_r_ready=1)
+    await b.tick()
+    assert b.watch.replies == [b.watch.cycle]
+    return b.watch.cycle
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS not in (4, 8))
+async def borrowed_ep3_two_lower_load_grants(dut: Any) -> None:
+    """Check the second grant turn with a held probe or an overlapping store."""
+    b = GrantBench(dut)
+    w = b.watch
+    await b.reset()
+    head, borrowed = 0x80000000, 0x800000A0
+    loads = [0x80000140, 0x800001E0]
+    start = await _borrow_third(b, loads, head, borrowed)
+    late_store = b.endpoints == 8
+    if late_store:
+        await b.send_grant(start + 3)
+        await b.send_grant(start + 2)
+        await w.until(lambda: len(w.turns) == 1)
+        assert w.turns[0].ep == 0
+        await b.send_grant(start)
+        await b.send_grant(start + 1)
+        assert b.get("operation_q") == 2 and b.get("grant_ep_q") == 0
+        await w.until(lambda: b.get("store_grant_head_q") == 8)
+        reopened = w.cycle
+        await w.until(lambda: len(w.turns) == 2)
+        assert b.get("o_store_ready")
+        await b.tick()
+        assert b.get("grant_ep_q") == 1 and b.get("operation_q") == 2
+        await b.set(i_address=borrowed + 31, i_write_data=0x5A << 56, i_write_mask=0x80)
+        b.write(borrowed + 31, 0x5A, 1)
+        await b.tick()
+        await b.set(i_write_mask=0)
+        assert b.combines == 1
+    else:
+        reopened = await _queue_behind_reply(b, start)
+    await w.until(lambda: len(w.turns) == 4)
+    first, second, last = w.turns[1:]
+    assert first.head == 8 and first.pending == 14 and first.free
+    assert second.head == 8 and second.free and second.pending == 12
+    assert second.store_turn and second.offered & 8 and last.cycle - reopened <= 256
+    await b.finish()
+    assert [addr for _, addr in b.pops] == [head, borrowed]
+    await b.readback(head, borrowed)
+    data = b.image(borrowed, 32).to_bytes(32, "little")
+    assert data == bytes([0xA5, *range(1, 31), 0x5A if late_store else 31])
+    order = [first.ep, second.ep, last.ep]
+    dut._log.info("Reopened at %d, order %s, B = %s", reopened, order, data.hex())
+    assert order == [1, 3, 2]
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 8)
+async def same_way_two_puts_before_wa(dut: Any) -> None:
+    """Freeze two successive Modified occupants of way zero before either WA."""
+    a, second, third = 0x80000000, 0x80004000, 0x80005000
+    for stall_w in (False, True):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(a, dirty=True)
+        assert b.image(a, 32) != b.image(a, 32, home=True)
+        b.hold_wa = True
+        await b.set(i_w_ready=int(not stall_w))
+        await b.fill(second, 0xA5)
+        assert b.get("wb_live").bit_count() == 1 and b.get("wb_free")
+        assert len(w.puts) == int(not stall_w)
+        if stall_w:
+            assert w.held is not None
+        await b.fill(third, 0x5A)
+        assert b.get("wb_live") == 3 and not b.get("wb_free") and not w.acks
+        assert b.insertions[second].victim == a and b.insertions[third].victim == second
+        assert b.insertions[second].way == b.insertions[third].way == 0
+        assert b.rows[0, 0] == third
+        await b.set(i_w_ready=1)
+        await w.until(lambda: len(w.puts) == 2)
+        assert [p[3] for p in w.puts] == [a, second] and w.puts[0][1] != w.puts[1][1]
+        dut._log.info(
+            "W held %s, both slots live, PutM (slot, address, data) %s",
+            stall_w,
+            [(p[1], hex(p[3]), p[4].to_bytes(32, "little").hex()) for p in w.puts],
+        )
+        await b.finish()
+        assert w.acks == [a, second]
+        for address in (a, second):
+            assert b.image(address, 32, home=True) == b.image(address, 32)
+        await b.readback(third)
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 8)
+async def same_set_promotion_last_zero_way0(dut: Any) -> None:
+    """Distinguish a promotion write from actual next-victim protection."""
+    base, first, second = 0x80000000, 0x80004000, 0x80005000
+    for recent, late_hit in ((0b1100, False), (0b1110, False), (0b1100, True)):
+        b = GrantBench(dut)
+        await b.reset()
+        await b.prime(base, dirty=late_hit, recent=recent)
+        one = await b.miss(first)
+        two = await b.miss(second, slot=1)
+        # The dirty seed leaves endpoint 0 installed until its next acquisition.
+        assert b.get("live") == 6 and b.get("installed_q") == int(late_hit)
+        await b.send_grant(one)
+        if late_hit:
+            # Touch way 1 after victim selection while the dirty fill is in flight.
+            assert b.get("grant_launch")
+            await b.tick()
+            await b.hit(base + 4096)
+        await b.watch.until(lambda: bool(b.get("installed_q") & 2))
+        assert b.get("live") & 4 and not b.get("installed_q") & 4
+        await b.send_grant(two)
+        await b.finish()
+        x, y = b.insertions[first], b.insertions[second]
+        dut._log.info("Starting NRU %s, B %s, C %s", f"{recent:04b}", x, y)
+        assert x.nru == (0b1110 if late_hit else recent)
+        assert x.way == 0 and x.touch and x.promote
+        assert x.clear == (x.nru == 0b1110)
+        assert y.nru == (0b0001 if x.clear else 0b1101)
+        assert y.way == 1 and y.victim == base + 4096
+        assert b.rows[0, 0] == first and b.rows[0, 1] == second
+        assert b.watch.acks == ([base] if late_hit else [])
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 8)
+async def attached_id_reuse_dirty_install_nru(dut: Any) -> None:
+    """Replay one dirty install with ID reuse at the reply or after Update."""
+    base, first, second, other = 0x80000000, 0x80004000, 0x80005000, 0x800060A0
+    for early in (False, True):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(base, dirty=True, recent=0b1100)
+        start = len(b.responses)
+        owner = await b.miss(first)
+        await b.issue(1, first + 8)
+        await b.attached(2, 1, merged=False)
+        assert b.get("rd_wait_q") == 2 and b.get("live") == 2
+        await b.send_grant(owner)
+        await w.until(lambda: bool(b.get("grant_launch")))
+        launch = w.cycle + 1
+        await b.tick()
+        assert b.get("bypass_fill") and b.get("grant_answer_slots") == 3
+        await b.tick()
+        assert b.get("o_read_valid") and b.get("o_read_id") == 0
+        assert b.get("rd_response") and b.get("rd_result") == 1
+        await b.tick()
+        assert b.get("o_read_valid") and b.get("o_read_id") == 1
+        await b.tick()
+        assert not b.get("rd_valid_q") and not b.get("o_read_valid")
+        assert b.get("array_valid") and b.get("victim_dirty") and b.get("phase_q") == 2
+        assert w.cycle == launch + 3 and b.get("grant_demand_waiter")
+        for edge in (4, 5, 6):
+            dut._log.info(
+                "Reuse early %s, +%d phase %d wait %x waiter %d touch %d",
+                early,
+                edge,
+                b.get("phase_q"),
+                b.get("rd_wait_q"),
+                b.get("grant_demand_waiter"),
+                b.get("grant_touch_q"),
+            )
+            if edge == 5:
+                assert b.get("phase_q") == 4
+            if edge == 6:
+                assert b.get("phase_q") == 5 and b.get("update_ready")
+            if early and edge == 4:
+                await b.issue(1, other)
+            else:
+                await b.tick()
+        if not early:
+            await b.issue(1, other)
+        await w.until(lambda: len(b.requests) == owner + 2)
+        assert b.requests[-1][1][2] == other
+        await b.send_grant(owner + 1)
+        await w.until(lambda: other in w.releases)
+        await b.fill(second)
+        await b.finish()
+        assert [slot for slot, _, _ in b.responses[start:]] == [0, 1, 1, 0]
+        assert w.acks == [base]
+        x, y = b.insertions[first], b.insertions[second]
+        dut._log.info("Reuse early %s, B %s, next %s", early, x, y)
+        assert x.nru == 12 and x.way == 0 and x.cycle == launch + 6
+        assert x.touch and x.promote and y.way == 1
+        assert b.rows[0, 0] == first and b.rows[0, 1] == second
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 8)
+async def twin_promotion_with_pending_set_miss(dut: Any) -> None:
+    """Move GrantS across a zero twin while the same-set miss stays outstanding."""
+    block = 0x80004000
+    twin, load = block + 32, block + 4096 + 32
+    for queued in (False, True):
+        b = GrantBench(dut)
+        w = b.watch
+        await b.reset()
+        await b.prime(0x80000020)
+        demand = await b.miss(load)
+        assert b.requests[demand][0] == 1
+        await b.wait("o_store_ready")
+        await b.tick()
+        b.write(block, 0, (1 << 64) - 1)
+        await b.set(i_address=block, i_write_zero=1, i_write_mask=255, i_write_data=0)
+        await b.tick()
+        await b.set(i_write_zero=0, i_write_mask=0)
+        await w.until(lambda: len(b.requests) == demand + 2)
+        ep, req = b.requests[-1]
+        assert (ep, req[0], req[2]) == (0, 10, block)
+        await b.send_grant(demand + 1, opcode=6)
+        await w.until(lambda: b.get("phase_q") == 2 and b.get("operation_q") == 2)
+        if queued:
+            await b.send_grant(demand)
+        await w.until(lambda: bool(b.get("twin_fill_q")))
+        assert b.get("live") == 3 and b.get("twin_ep_q") == 0 and b.get("wb_free")
+        assert not b.get("grant_accept") and not b.get("installed_q") & 2
+        assert b.get("grant_valid") == queued and b.get("grant_pick") == int(queued)
+        await b.tick()
+        assert b.get("operation_q") == 9 and b.get("lookup_addr_q") == twin
+        picked = b.get("grant_ep_q")
+        await w.until(lambda: not b.get("twin_fill_q"))
+        if not queued:
+            await b.send_grant(demand)
+        await b.finish()
+        t, x = b.insertions[twin], b.insertions[load]
+        dut._log.info(
+            "X queued %s, captured ep %d, twin %s, X %s, WA %s",
+            queued,
+            picked,
+            t,
+            x,
+            w.acks,
+        )
+        assert (
+            t.nru == 0 and t.way == 0 and [addr for _, addr in b.pops] == [block, twin]
+        )
+        assert b.rows[0, 0] == block and load in b.rows.values()
+        assert picked == 0 and t.touch and t.promote
+        assert b.rows[32, 0] == twin and x.way == 1 and not w.puts
+
+
+@cocotb.test(skip=_GRANT_ENDPOINTS != 4 or len(getattr(cocotb.top, "array").set_q) != 5)
+async def borrowed_head_recurrent_wb_gaps(dut: Any) -> None:
+    """Replenish lower load endpoints through eight periodic WA opportunities."""
+    b = GrantBench(dut)
+    w = b.watch
+    await b.reset()
+    victims = [0x80000000 + 64 * i for i in range(16)]
+    loads = [address + 0x4000 for address in victims]
+    for address in victims:
+        await b.prime(address, dirty=True)
+    prior, head, borrowed = 0x80000020, 0x80010060, 0x800100A0
+    await b.prime(prior, dirty=True)
+    b.hold_wa = True
+    await b.fill(prior + 0x4000, 0x5A)
+    assert [p[3] for p in w.puts] == [prior]
+    start = await _borrow_third(b, loads, head, borrowed)
+    reply = await _queue_behind_reply(b, start)
+    assert b.get("wb_live").bit_count() == 1 and not b.get("wb_reserved_q")
+    assert b.get("wb_free") and b.get("store_grant_head_q") == 8
+    first_turn = len(w.turns)
+    pos = len(b.requests)
+    slots = {loads[0]: 0, loads[1]: 1}
+    released = len(w.releases)
+    reentered: list[int] = []
+    outstanding_probe = False
+    probe = pack(
+        (2, 0),
+        (6, 19),
+        (1, 0),
+        (b.p, 0x80200000),
+        (2, 2),
+        (2, 0),
+        (9, 0),
+        (5, 0),
+        (3, 3),
+    )
+    for elapsed in range(1, 1025):
+        # Recycle a CPU ID only once its endpoint has released. D can share
+        # the edge with an incoming G or a probe, even with no victim credit.
+        if elapsed <= 512 and released < len(w.releases):
+            previous = w.releases[released]
+            released += 1
+            if previous in slots and len(slots) < len(loads):
+                slot = slots[previous]
+                assert slot not in b.expected
+                address = loads[len(slots)]
+                slots[address] = slot
+                b.expected[slot] = b.image(address, 8)
+                await b.set(
+                    i_read_valid=1,
+                    i_address=address,
+                    i_read_id=slot,
+                    i_read_kind=0,
+                    i_read_size=3,
+                )
+        if elapsed <= 512 and elapsed % 16 == 0 and not outstanding_probe:
+            await b.set(i_p_valid=1, i_p=probe)
+            outstanding_probe = True
+        take = b.get("i_p_valid") and b.get("o_p_ready")
+        if b.get("o_r_valid") and b.get("i_r_ready"):
+            assert outstanding_probe
+            outstanding_probe = False
+        if b.get("wb_live") == 3 and b.get("ep_accept") & 6:
+            reentered.append(elapsed)
+        b.hold_wa = elapsed <= 512 and elapsed % 64 != 0
+        if pos < len(b.requests):
+            await b.send_grant(pos)
+            pos += 1
+        else:
+            await b.tick()
+        assert w.cycle == reply + elapsed
+        if take:
+            await b.set(i_p_valid=0)
+        await b.set(i_read_valid=0)
+        if elapsed <= 512 and elapsed % 64 == 0:
+            assert len(w.acks) == elapsed // 64 and b.get("wb_free")
+            dut._log.info(
+                "R+%d WA %#x, head %x, grants %x, dirty sets left %d",
+                elapsed,
+                w.acks[-1],
+                b.get("store_grant_head_q"),
+                b.get("ep_grant_valid"),
+                len(victims) + 1 - len(w.puts),
+            )
+        if (
+            elapsed > 512
+            and not outstanding_probe
+            and not b.expected
+            and not b.get("live")
+            and not b.get("wb_live")
+        ):
+            break
+    else:
+        raise AssertionError(f"Did not drain after releasing WA: {list(w.history)}")
+    await b.finish()
+    assert len(w.replies) == 33
+    assert b.pops[-1][1] == borrowed and b.pops[-2][1] == head
+    assert (
+        set(w.acks) == {prior, *victims[: len(slots)]} and len(w.acks) == len(slots) + 1
+    )
+    assert all(b.insertions[loads[i]].victim == victims[i] for i in range(len(slots)))
+    assert reentered
+    delay = b.insertions[borrowed].cycle - reply
+    dut._log.info(
+        "R %d, turns %s, re-entry with both slots busy %s, %d probes, B update +%d pop +%d C +%d",
+        reply,
+        [(t.cycle - reply, t.ep) for t in w.turns[first_turn:]],
+        reentered,
+        len(w.replies) - 1,
+        delay,
+        b.pops[-1][0] - reply,
+        w.completions[borrowed] - reply,
+    )
+    await b.readback(head, borrowed)
+    load_turn, store_turn = w.turns[first_turn : first_turn + 2]
+    assert load_turn.ep == 1 and store_turn.ep == 3
+    assert store_turn.store_turn and store_turn.head == 8 and store_turn.free
+    assert 64 < store_turn.cycle - reply < 128
+    assert delay <= 512

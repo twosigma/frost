@@ -48,8 +48,8 @@ line32: select -assert-count 447 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 531 t:$anyseq
-multi: select -assert-count 544 t:$anyseq
+single: select -assert-count 533 t:$anyseq
+multi: select -assert-count 546 t:$anyseq
 stream: select -assert-count 590 t:$anyseq
 line32: select -assert-count 590 t:$anyseq
 autoname t:$anyseq
@@ -90,8 +90,8 @@ line32: select -assert-count 447 t:$dff
 select -assert-none t:$dff i:i_clk %co1:+$dff[CLK] %d
 expose -dff -cut coherence_l1d/w:*
 select -assert-none coherence_l1d/t:$dff %co:+[Q] coherence_l1d/w:* %i %co1 coherence_l1d/t:* %i
-single: select -assert-count 629 t:$anyseq
-multi: select -assert-count 642 t:$anyseq
+single: select -assert-count 631 t:$anyseq
+multi: select -assert-count 644 t:$anyseq
 stream: select -assert-count 688 t:$anyseq
 line32: select -assert-count 688 t:$anyseq
 autoname t:$anyseq
@@ -109,10 +109,10 @@ equiv_make gold gate equiv
 delete gold gate twin_both
 setundef -anyseq
 select -assert-none i:*_gold i:*_gate o:*_gold o:*_gate
-single: select -assert-count 726 t:$anyseq
+single: select -assert-count 728 t:$anyseq
 single: select -assert-count 57 t:$anyseq n:*_gold %i
 single: select -assert-count 155 t:$anyseq n:*_gate %i
-multi: select -assert-count 722 t:$anyseq
+multi: select -assert-count 724 t:$anyseq
 multi: select -assert-count 52 t:$anyseq n:*_gold %i
 multi: select -assert-count 150 t:$anyseq n:*_gate %i
 stream: select -assert-count 747 t:$anyseq
@@ -127,10 +127,10 @@ l1d_twin_single: select -assert-min 13 @blk
 l1d_twin_multi: select -assert-min 16 @blk
 l1d_twin_stream: select -assert-min 18 @blk
 l1d_twin_line32: select -assert-min 18 @blk
-l1d_twin_single: select -assert-min 31875 t:$equiv
-l1d_twin_multi: select -assert-min 41523 t:$equiv
-l1d_twin_stream: select -assert-min 65397 t:$equiv
-l1d_twin_line32: select -assert-min 65374 t:$equiv
+l1d_twin_single: select -assert-min 31883 t:$equiv
+l1d_twin_multi: select -assert-min 41533 t:$equiv
+l1d_twin_stream: select -assert-min 65415 t:$equiv
+l1d_twin_line32: select -assert-min 65392 t:$equiv
 equiv_simple
 equiv_status -assert
 design -reset

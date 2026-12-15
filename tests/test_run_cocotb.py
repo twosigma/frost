@@ -5521,6 +5521,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_read_stream",
         description="Three-miss stream confirmation, isolated record pairs, bounded look-ahead and cancellation",
     ),
+    "coherence_l1d_grant_pressure": CocotbRunConfig(
+        verilator_extra_args=("--assert", "-GCACHE_BYTES=4096", "-GMISSES=4"),
+        python_test_module="cocotb_tests.cache.test_coherence_l1d_stream",
+        hdl_toplevel_module="coherence_l1d",
+        extra_env=(("COCOTB_TEST_FILTER", "borrowed_head_recurrent_wb_gaps$"),),
+        description="A borrowed head store competes with dirty load victims across 32 sets",
+    ),
     "coherence_l1d_stream_1": CocotbRunConfig(
         verilator_extra_args=(
             "--assert",
@@ -5663,6 +5670,19 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="coherence_cluster_test_harness",
         description="Allocating line-client write retries under sustained L1D set contention",
         include_in_pytest=False,
+    ),
+    "coherence_cluster_lr_credit": CocotbRunConfig(
+        verilator_extra_args=(
+            "--assert",
+            "-GL1D_MISSES=4",
+            "-GL1D_CACHE_BYTES=128",
+            "-GL1D_WAYS=1",
+            "-GHOME_CACHE_BYTES=2048",
+        ),
+        python_test_module="cocotb_tests.cache.test_coherence_cluster",
+        hdl_toplevel_module="coherence_cluster_test_harness",
+        extra_env=(("COCOTB_TEST_FILTER", "lr_last_wb_credit_on_load_arrival$"),),
+        description="LR acquisition and a load grant compete for the last L1D write-back slot",
     ),
     "coherence_cluster_misses": CocotbRunConfig(
         verilator_extra_args=("--assert", "-GL1D_MISSES=3"),
