@@ -1,0 +1,28 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 5
+
+[engines]
+smtbmc boolector
+
+[script]
+read -sv riscv_pkg.sv
+read -formal -DSYNTHESIS -DF_LQ_SQ_EXCLUSION_PROOF -sv load_queue.sv
+hierarchy -top lq_sq_exclusion
+script free_undefined.ys
+prep -top lq_sq_exclusion
+select -assert-none t:$assume
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+select -assert-count 2 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+free_undefined.ys

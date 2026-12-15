@@ -18,7 +18,8 @@ The model's index is the hashed one: bits [2:0] of the dword index take the
 three lowest tag bits by XOR. FROST_TEST_L0_DEFER=1 models
 STORE_DEFER: the store port registers a verdict (update, clear or nothing)
 and applies it on the next edge, and a lookup misses on a pending store's
-dword.
+dword. The pre-index fixture supplies all four ports and enables DDR above
+4 GiB. Check coherence queries from resident entries and deferred updates.
 """
 
 import os
@@ -37,6 +38,19 @@ def l0_index(address: int, depth: int) -> int:
     return index
 
 
+def alias_for(index: int, color: int, depth: int) -> int:
+    """Invert the hash for the requested index and low three tag bits."""
+    return 0x8000_0000 + 8 * (depth * color + (index ^ color))
+
+
+def drive_indices(dut: Any, depth: int, **addresses: int) -> None:
+    """Drive precomputed inputs alongside each port whose address changes."""
+    for port in ("lookup", "fill", "invalidate", "invalidate2"):
+        if (address := addresses.get(port + "_addr")) is not None:
+            getattr(dut, f"i_{port}_index_lo").value = l0_index(address, depth) & 7
+
+
+WIDE = os.environ.get("FROST_TEST_L0_WIDE") == "1"
 DEFER = os.environ.get("FROST_TEST_L0_DEFER") == "1"
 
 
@@ -51,6 +65,11 @@ async def test_capacity_and_coherence(dut: Any) -> None:
     pending: list[tuple[str, int, int, int, int] | None] = [None]
     dut.i_rst_n.value = 0
     for name in (
+        "i_query_line_addr",
+        "i_lookup_index_lo",
+        "i_fill_index_lo",
+        "i_invalidate_index_lo",
+        "i_invalidate2_index_lo",
         "i_lookup_addr",
         "i_fill_valid",
         "i_fill_write",
@@ -85,6 +104,7 @@ async def test_capacity_and_coherence(dut: Any) -> None:
         flush: bool = False,
         store: tuple[int, int, int] | None = None,
         kill: bool = False,
+        query: int | None = None,
     ) -> None:
         if store is not None:
             invalidates = (store[0], invalidates[1])
@@ -97,6 +117,17 @@ async def test_capacity_and_coherence(dut: Any) -> None:
             and store[2] != 0
             and (store[2] == 255 or (prior is not None and prior[0] == store[0] // 8))
         )
+        drive_indices(
+            dut,
+            depth,
+            lookup_addr=lookup,
+            fill_addr=fill[0] if fill else 0,
+            invalidate_addr=invalidates[0] or 0,
+            invalidate2_addr=invalidates[1] or 0,
+        )
+        if query is None:
+            query = lookup
+        dut.i_query_line_addr.value = query
         dut.i_lookup_addr.value = lookup
         # A killed fill (a store or coherent cut that hits it this cycle)
         # presents its write but writes nothing.
@@ -121,6 +152,13 @@ async def test_capacity_and_coherence(dut: Any) -> None:
             line is None or l0_index(line, depth) // 4 != l0_index(lookup, depth) // 4
         )
         held = pending[0]
+        group = l0_index(query, depth) & ~3
+        present = any(i in entries for i in range(group, group + 4)) or (
+            held is not None and held[0] == "update" and held[1] & ~3 == group
+        )
+        assert int(dut.o_query_line_valid.value) == present, (
+            f"query {query:#x}, group={group}, pending={held}, expected {present}"
+        )
         hit = hit and (held is None or held[2] != lookup // 8)
         assert bool(dut.o_lookup_hit.value) == hit, f"lookup {lookup:#x}, saved={saved}"
         if hit:
@@ -252,17 +290,59 @@ async def test_capacity_and_coherence(dut: Any) -> None:
         await cycle(address, (address + 24, rng.getrandbits(64)), line=address)
         for lane in range(4):
             await cycle(address + lane * 8)
-    # Full stores allocate without a read. Every partial byte mask preserves
-    # the other lanes, and a store owns the write port over a coincident fill.
+    # All tag colors, with a known same-index alias and a distinct neighboring
+    # group. In particular a cold pending allocation alone must answer a cut.
+    for color in range(8):
+        address = alias_for(0, color, depth)
+        alias = alias_for(0, color ^ 4, depth)
+        neighbor = alias_for(4, color ^ 1, depth)
+        await cycle(address, flush=True)
+        await cycle(neighbor, fill=(neighbor, 0x1234))
+        await cycle(neighbor, store=(address, color + 1, 255), query=alias)
+        await cycle(address, line=alias, query=alias)
+        await cycle(address, query=alias)
+        await cycle(neighbor, query=alias)
+        await cycle(address, fill=(address, 0x9876))
+        await cycle(address, query=alias)
+        await cycle(alias, fill=(alias, color + 2))
+        await cycle(address)
+        await cycle(alias, query=neighbor)
+    if WIDE:
+        for low in (0x4000_0000, 0x8000_0000):
+            upper = low | (1 << 32)
+            await cycle(low, fill=(low, 0x1122))
+            await cycle(upper)
+            await cycle(upper, fill=(upper, 0x3344))
+            await cycle(upper)
+            await cycle(low)
+
+    # Probe every merged value before it can be overwritten. The fill
+    # competes for the port on the write edge, including in deferred mode.
     address = 0x80001000
+    other = address + 8
+    await cycle(other, fill=(other, 0xF00D))
     await cycle(address, store=(address, 0x0123456789ABCDEF, 255))
+    if DEFER:
+        await cycle(address)
+    await cycle(address)
     for mask in range(1, 256):
+        competing_fill = (other, rng.getrandbits(64))
         await cycle(
             address,
-            (address ^ (depth * 8), rng.getrandbits(64)),
+            None if DEFER else competing_fill,
             store=(address, rng.getrandbits(64), mask),
         )
+        if DEFER:
+            await cycle(address, competing_fill)
         await cycle(address)
+        await cycle(other)
+
+    # Consecutive partial stores must compose without an intervening fill.
+    for mask in range(1, 255):
+        await cycle(address, store=(address, rng.getrandbits(64), mask))
+    if DEFER:
+        await cycle(address)
+    await cycle(address)
 
     # Cold partial writes must not allocate unknown bytes. AMO and DMA
     # invalidations still win over a store's cache update.
@@ -275,12 +355,21 @@ async def test_capacity_and_coherence(dut: Any) -> None:
     await cycle(address)
     addresses = [
         base + index * 8
-        for base in (0, 0x4000_0000, 0x8000_0000)
-        for index in range(depth * 2)
+        for base in ([0, 0x4000_0000, 0x8000_0000] + ([0x1_4000_0000] if WIDE else []))
+        for index in range(depth * 8)
     ]
     for _ in range(2500):
         address = rng.choice(addresses)
-        other = rng.choice((address, address ^ (depth * 8), rng.choice(addresses)))
+        index = l0_index(address, depth)
+        other = rng.choice(
+            (
+                address,
+                address ^ (depth * 8),
+                rng.choice(addresses),
+                alias_for(index, rng.randrange(8), depth),
+                alias_for(index ^ 4, rng.randrange(8), depth),
+            )
+        )
         fill = (address, rng.getrandbits(64)) if rng.randrange(3) else None
         inv1 = other if rng.randrange(4) == 0 else None
         inv2 = address if rng.randrange(5) == 0 else None
@@ -296,15 +385,13 @@ async def test_capacity_and_coherence(dut: Any) -> None:
             if rng.randrange(2)
             else None,
             kill=rng.randrange(8) == 0,
+            query=rng.choice(addresses),
         )
         await cycle(address)
     # Back to back on four indexes and their aliases: stores, fills and
     # invalidations of one entry in consecutive cycles.
     near = [
-        base + index * 8 + alias * depth * 8
-        for base in (0x8000_0000,)
-        for index in (0, 1, 8, 9)
-        for alias in range(3)
+        alias_for(index, color, depth) for index in (0, 1, 4, 5) for color in range(8)
     ]
     for _ in range(4000):
         address = rng.choice(near)
@@ -325,6 +412,7 @@ async def test_capacity_and_coherence(dut: Any) -> None:
             if rng.randrange(3)
             else None,
             kill=rng.randrange(8) == 0,
+            query=rng.choice(addresses),
         )
 
 
@@ -335,6 +423,7 @@ async def test_fill_collision_priorities(dut: Any) -> None:
 
     async def step(**values: int) -> None:
         dut.i_clk.value = 0
+        drive_indices(dut, depth, **values)
         for name, value in values.items():
             getattr(dut, "i_" + name).value = value
         await Timer(5, unit="ns")
@@ -441,6 +530,7 @@ async def test_cbo_zero_block_invalidates_aliases_and_fills(dut: Any) -> None:
     depth = int(os.environ["FROST_TEST_L0_DEPTH"])
 
     async def settle(**values: int) -> None:
+        drive_indices(dut, depth, **values)
         for name, value in values.items():
             getattr(dut, "i_" + name).value = value
         await Timer(1, unit="ns")

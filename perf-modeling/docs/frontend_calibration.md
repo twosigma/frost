@@ -15,7 +15,8 @@ The fresh capture uses RTL commit
 `200f339eaf5996a5510cf4e0d96adbd4c22e576c`. It has 1,354 execute corrections,
 3,526 PD direction annotations and 581 PD backing annotations. The earlier
 capture had 1,485 execute corrections, so the two rows also include predictor
-variation. The loaded `sw.bin` hash is unchanged. Replaying the fresh stream with the reviewed sources gives
+variation. The two captures record the same `sw.bin` hash. Replaying the
+fresh stream with the reviewed sources gives
 182,373 cycles (+10.10%); all fixes together add 8,183 cycles on that same
 input and reduce the gap to +5.37%. This also confirms that the previous
 0.22-point margin was insufficient for ordinary predictor variation.
@@ -47,11 +48,12 @@ checking the tolerance.
 | Stale baseline could pass tests | Tests now verify every recorded replay-source SHA-256 against the checked-out source, in addition to binary identity and the 10% gate. |
 | Workstation path and artifact collision | Manifest stores the instruction basename. CLI evidence stores repository-relative paths or basenames, including for absolute arguments. Uploads name only the five evidence files and set `overwrite: true`. Documentation uses repository commands, without private harness or transcript references. |
 
-The review's additional small edge cases are also addressed: parcel stop uses
-post-pop parcel occupancy but pre-pop-plus-push metadata occupancy, as
-`fetch_parcel_queue.sv` `stop_fetch_p`/`stop_fetch_np` specify; queued PD/F1
-redirects advance surviving PD/ID work instead of freezing it; a producer
-retiring on the dispatch edge still requires registered done-operand repair.
+The parcel queue uses post-drain parcel occupancy and pre-drain metadata
+occupancy including the arrival. See `stop_meta`,
+`prepared_value.stop_fetch`, and `stop_fetch_q` in
+`fetch_parcel_queue.sv`. Queued PD/F1 redirects advance surviving PD/ID
+work. A producer retiring on the dispatch edge still requires registered
+done-operand repair.
 
 Two source details refine the review's suggested approximation:
 

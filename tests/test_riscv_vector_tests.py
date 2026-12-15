@@ -345,28 +345,45 @@ def run_tool(
 
 
 def add_conversion_cases(source: Path, configs: list[Path]) -> None:
-    """Exercise both conversion configs' raw operands at their source widths."""
+    """Record the whole tu,mu destination and check flags for each raw operand."""
     # The pinned generator reads fsew* for FP operands. These TOMLs encode
     # bit patterns in sew* (including distinct NaN payloads).
     code: list[str] = []
+    case = 0
     for config in configs:
         with config.open("rb") as stream:
             form = tomllib.load(stream)
+        narrow = form["name"] == "vfncvt.f.f.w"
+        regs = 1 if narrow else 2
         for key, cases in form["tests"].items():
             width = int(key.removeprefix("sew"))
-            sew = width // 2 if form["name"] == "vfncvt.f.f.w" else width
+            sew = width // 2 if narrow else width
+            # Both NaNs are quiet. Raw 2 widens exactly but narrows to
+            # positive zero under RNE, accruing UF | NX. Reject new inputs
+            # until their flag expectations have been specified.
+            flags = {(1 << width) - 1: 0, (1 << width) - 2: 0, 2: 3 if narrow else 0}
             for (operand,) in cases:
                 bits = int(operand, 0) if isinstance(operand, str) else operand
+                case += 1
                 code.extend(
                     (
+                        f"vsetvli t0, zero, e8,m{regs},tu,mu",
+                        "vid.v v8",
+                        f"li t0, {0xA0 + case:#x}",
+                        "vxor.vx v8, v8, t0",
                         f"vsetivli zero, 1, e{width},m1,tu,mu",
                         f"li t0, {bits:#x}",
                         "vmv.s.x v16, t0",
                         f"vsetivli zero, 1, e{sew},m1,tu,mu",
+                        "csrwi frm, 0",
+                        "csrwi fflags, 0",
                         f"{form['name']} v8, v16",
+                        # Use a separate range from pspike's sequential check IDs.
+                        f"  TEST_CASE({100000 + case}, t0, {flags[bits]:#x}, frflags t0)",
                         "la a0, resultdata",
-                        "vs1r.v v8, (a0)",
-                        ".word 0x24000b",  # pspike records v8 (one register).
+                        f"vs{regs}r.v v8, (a0)",
+                        # rs1 = v8, rs2 = (register count << 1) | check_vxsat.
+                        f".word {(regs << 21) | (8 << 15) | 0x0B:#x}",
                     )
                 )
     text = source.read_text()
@@ -1193,7 +1210,7 @@ def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
 @needs_suite
 @pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
 def test_conversion_operands(tmp_path: Path, vlen: int) -> None:
-    """Both operand widths and all three raw patterns per config reach Spike."""
+    """Check raw inputs, explicit flags and every byte recorded by pspike."""
     names, failures = prepare(
         tmp_path, vlen, r"^vf(ncvt\.f\.f\.w|wcvt\.f\.f\.v)$", None, 2, rtl=True
     )
@@ -1222,17 +1239,56 @@ def test_conversion_operands(tmp_path: Path, vlen: int) -> None:
                 and combined.startswith(prefix)
                 and combined.endswith(marker + suffix)
             )
-        source = (tmp_path / "stage2" / f"{name}.S").read_text()
+        source_path = tmp_path / "stage2" / f"{name}.S"
+        source = source_path.read_text()
+        narrow = name == "vfncvt_f_f_w-0"
+        regs = 1 if narrow else 2
+        store = f"vs{regs}r.v v8, (a0)"
+        assert source.count(store) == 6
+        assert ".word 0x24000b" not in source and ".word 0x44000b" not in source
         for width in widths:
             for operand in ((1 << width) - 1, (1 << width) - 2, 2):
-                assert (
-                    f"vsetivli zero, 1, e{width},m1,tu,mu\nli t0, {operand:#x}\n"
-                    in source
+                start = f"vsetivli zero, 1, e{width},m1,tu,mu\nli t0, {operand:#x}\n"
+                assert source.count(start) == 1
+                setup, body = source.split(start)
+                init = re.search(
+                    rf"vsetvli t0, zero, e8,m{regs},tu,mu\nvid.v v8\n"
+                    r"li t0, (0x[0-9a-f]+)\nvxor.vx v8, v8, t0\n$",
+                    setup,
                 )
-        assert source.count("vs1r.v v8, (a0)") == 6
-        assert ".word 0x24000b" not in source
+                assert init
+                seed = int(init[1], 0)
+                before, checks = body.split(store, 1)
+                assert "csrwi frm, 0\ncsrwi fflags, 0\n" in before
+                want_flags = 3 if narrow and operand == 2 else 0
+                assert f", t0, {want_flags:#x}, frflags t0)" in before
+                words = re.findall(
+                    r"TEST_CASE\(\d+, t0, (0x[0-9a-f]+), ld t0, 0\(a0\)",
+                    checks.lstrip().split("\n\n", 1)[0],
+                )
+                image = b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+                size = width // 16 if narrow else width // 4
+                # Canonical quiet NaNs, or raw 2 (2^-23 in H, 2^-148 in S).
+                value = {2: 0x7E00, 4: 0x7FC00000, 8: 0x7FF8000000000000}[size]
+                if operand == 2:
+                    value = 0 if narrow else {16: 104 << 23, 32: 875 << 52}[width]
+                tail = bytes(i ^ seed for i in range(size, regs * vlen // 8))
+                assert image == value.to_bytes(size, "little") + tail
         result = run_on_spike(tmp_path, name, vlen)
         assert result.passed, result.message
+        # Mutate only the merged replay, after pspike has supplied the goldens.
+        # Lose UF|NX on the first tiny input or corrupt the undisturbed v9.
+        if narrow:
+            first_tiny = source.index("li t0, 0x2\nvmv.s.x v16, t0")
+            op = "vfncvt.f.f.w v8, v16"
+            faulty = source[:first_tiny] + source[first_tiny:].replace(
+                op, op + "\ncsrwi fflags, 0", 1
+            )
+        else:
+            faulty = source.replace(store, "vmv.s.x v9, zero\n" + store, 1)
+        source_path.write_text(faulty)
+        broken = run_on_spike(tmp_path, name, vlen)
+        assert not broken.passed and broken.message.startswith("spike exit"), broken
 
 
 @needs_suite

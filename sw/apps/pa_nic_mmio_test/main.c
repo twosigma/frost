@@ -64,10 +64,10 @@ int main(void)
 
     nic_write64(NIC_RX_BASE64, rx);
     nic_write64(NIC_TX_BASE64, tx);
-    if (base_readback(NIC_RX_BASE64) != rx || base_readback(NIC_TX_BASE64) != tx) {
-        uart_printf("PA NIC wide base readback failed: rx=%lx tx=%lx\n",
-                    base_readback(NIC_RX_BASE64),
-                    base_readback(NIC_TX_BASE64));
+    const uint64_t got_rx = base_readback(NIC_RX_BASE64);
+    const uint64_t got_tx = base_readback(NIC_TX_BASE64);
+    if (got_rx != rx || got_tx != tx) {
+        uart_printf("PA NIC wide base readback failed: rx=%lx tx=%lx\n", got_rx, got_tx);
         failures++;
     }
     /* A legacy word write must not tear a live wide address. Neither
@@ -76,6 +76,36 @@ int main(void)
     if (base_readback(NIC_RX_BASE64) != rx || base_readback(NIC_TX_BASE64) != tx) {
         uart_printf("PA NIC wide base torn by legacy write\n");
         failures++;
+    }
+
+    if (FROST_DDR_CAPACITY_LOG2_BYTES >= 31 && FROST_DDR_CAPACITY_LOG2_BYTES <= 35) {
+        const uint64_t low_rx = 0x80004000ul;
+        /* The physical port spans one bit more than the capacity exponent
+         * because DDR starts at 2 GiB. At 2 GiB its first invalid address is
+         * also the end of the DDR aperture. A rejected write keeps both halves. */
+        const uint64_t outside_port = 1ul << (FROST_DDR_CAPACITY_LOG2_BYTES + 1);
+        nic_write64(NIC_RX_BASE64, outside_port);
+        nic_write64(NIC_TX_BASE64, outside_port);
+        if (base_readback(NIC_RX_BASE64) != rx || base_readback(NIC_TX_BASE64) != tx) {
+            uart_printf("PA NIC out-of-width base write was accepted\n");
+            failures++;
+        }
+
+        /* The RX and TX bases now have distinct high words above 2 GiB. */
+        nic_write64(NIC_RX_BASE64, low_rx);
+        const uint64_t new_rx = base_readback(NIC_RX_BASE64);
+        const uint64_t new_tx = base_readback(NIC_TX_BASE64);
+        if (new_rx != low_rx || new_tx != tx) {
+            uart_printf("PA NIC independent base readback failed: rx=%lx tx=%lx\n", new_rx, new_tx);
+            failures++;
+        }
+        if (!failures)
+            uart_printf("PA NIC end=%lx rejected=%lx rx=%lx tx=%lx updated rx=%lx\n",
+                        DDR_END,
+                        outside_port,
+                        got_rx,
+                        got_tx,
+                        new_rx);
     }
 
     uart_printf(failures ? "<<FAIL>>\n" : "<<PASS>>\n");

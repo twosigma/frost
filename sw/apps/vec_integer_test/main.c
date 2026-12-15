@@ -15,12 +15,9 @@
  */
 
 /* Integer arithmetic, fixed point, masks and permutations through retirement.
- * Register images come from scalar splats and are observed with scalar moves.
+ * Scalar splats and slides initialize register images for scalar readback.
  */
-#include "../vec_common/vec_test.h"
-#ifndef VEC_VLEN
-#define VEC_VLEN 256
-#endif
+#include "../vec_common/vec_image.h"
 struct test_case {
     const char *name;
     unsigned vt, vd, regs, rm, sat;
@@ -3853,18 +3850,29 @@ static const struct test_case cases[] = {
 };
 #endif
 
-#define OPV(f, m, a, b, t, d)                                                                      \
-    (((uint32_t) (f) << 26) | ((m) << 25) | ((a) << 20) | ((b) << 15) | ((t) << 12) | ((d) << 7) | \
-     0x57)
 #define EMIT(word) __asm__ volatile(".word %0" ::"i"(word) : "memory")
-#define ILLEGAL(word)                                                                              \
+
+/* Clear only records already checked. Any trap in the intervening legal
+ * instructions must fail before the next expected exception. */
+static void check_illegal(uintptr_t pc, uint32_t word, unsigned vstart)
+{
+    VT_EQ(vt_trap_count, 1, "reserved form traps");
+    VT_EQ(vt_trap_epc, pc, "reserved form fault PC");
+    VT_EQ(vt_trap_cause, 2, "illegal-instruction cause");
+    VT_EQ(vt_trap_tval, word, "illegal instruction word");
+    VT_EQ(vt_trap_vstart, vstart, "vstart at illegal instruction");
+    vt_trap_clear();
+}
+
+#define ILLEGAL_AT(word, start)                                                                    \
     do {                                                                                           \
-        vt_trap_clear();                                                                           \
-        EMIT(word);                                                                                \
-        VT_EQ(vt_trap_count, 1, "reserved form traps");                                            \
-        VT_EQ(vt_trap_cause, 2, "illegal-instruction cause");                                      \
-        VT_EQ(vt_trap_tval, word, "illegal instruction word");                                     \
+        uintptr_t pc_;                                                                             \
+        VT_EQ(vt_trap_count, 0, "legal setup does not trap");                                      \
+        __asm__ volatile("la %0, 1f\n1: .word %1" : "=r"(pc_) : "i"(word) : "memory");             \
+        check_illegal(pc_, word, start);                                                           \
     } while (0)
+#define ILLEGAL(word) ILLEGAL_AT(word, 0)
+
 static void special_cases(void)
 {
     setvl(~0ul, 0);
@@ -3930,12 +3938,13 @@ static void special_cases(void)
         register unsigned long a0 __asm__("a0") = 0x1234;
         __asm__ volatile(".word %1" ::"r"(a0), "i"(OPV(0x10, 1, 0, 10, 6, 16)) : "memory");
     }
+    VT_EQ(vt_trap_count, 0, "scalar insert at vstart equal to vl does not trap");
+    VT_EQ(VT_CSR_READ(vstart), 0, "scalar insert at vstart equal to vl clears vstart");
     VT_EQ(extract(16), 0x4321, "scalar insert at vstart equal to vl is a no-op");
     setvl(~0ul, 0);
     /* This implementation never interrupts arithmetic mid-instruction. */
     VT_CSR_WRITE(vstart, 1);
-    ILLEGAL(OPV(0, 1, 8, 24, 0, 16));
-    VT_EQ(vt_trap_vstart, 1, "nonzero arithmetic vstart is reserved");
+    ILLEGAL_AT(OPV(0, 1, 8, 24, 0, 16), 1);
 #endif
     setvl(~0ul, 0x20); /* Whole moves depend on SEW and require a valid vtype. */
     ILLEGAL(OPV(0x27, 1, 8, 0, 3, 16));
@@ -3958,14 +3967,67 @@ static void special_cases(void)
     setvl(~0ul, 2);
     ILLEGAL(OPV(0x25, 1, 8, 24, 2, 17)); /* LMUL 4 destination misaligned */
     /* A reserved form right behind a legal one is judged on its own. */
-    vt_trap_clear();
-    EMIT(OPV(0x00, 1, 8, 24, 0, 16)); /* vadd.vv v16, v8, v24 at LMUL 4 */
-    EMIT(OPV(0x00, 1, 8, 24, 0, 17)); /* the same with v17, misaligned */
-    VT_EQ(vt_trap_count, 1, "reserved form behind a legal one traps");
-    VT_EQ(vt_trap_tval, OPV(0x00, 1, 8, 24, 0, 17), "the reserved form's word");
+    VT_EQ(vt_trap_count, 0, "legal setup does not trap");
+    uintptr_t pc;
+    __asm__ volatile("la %0, 1f\n.word %1\n1: .word %2"
+                     : "=r"(pc)
+                     : "i"(OPV(0x00, 1, 8, 24, 0, 16)), "i"(OPV(0x00, 1, 8, 24, 0, 17))
+                     : "memory");
+    check_illegal(pc, OPV(0x00, 1, 8, 24, 0, 17), 0);
     setvl(~0ul, 0x0f); /* e16,mf2: widening overlap has fractional source. */
     ILLEGAL(OPV(0x30, 1, 8, 24, 2, 8));
-    vt_trap_clear();
+}
+
+/* Re-exercise fixed images that can equal the old vd. */
+static int second_image(unsigned k, const struct test_case *t)
+{
+    if (k != 46 && k != 48 && k != 124 && k != 128)
+        return 0;
+    struct image image;
+    init_image(&image);
+    unsigned sew = 8u << (t->vt >> 3);
+    unsigned vl = (VEC_VLEN / sew) << (t->vt & 7);
+    for (unsigned i = 0; i < vl; i++) {
+        if (k == 46 || k == 48) {
+            /* Odd sums: unsigned RDN rounds down, signed RNU rounds
+             * negative ties up. Both match C division toward zero here. */
+            int64_t a = (k == 46 ? 0x80000000ll : -200ll) + 2 * i;
+            int64_t b = 5 + 4 * i;
+            put_lane(image.vs2, i, sew, a);
+            put_lane(image.vs1, i, sew, b);
+            if (enabled(&image, i))
+                put_lane(image.want, i, sew, (a + b) / 2);
+        } else if (k == 124) {
+            /* vzext.vf8 reads the low eighth of v8. */
+            unsigned byte = 0x81 + i;
+            put_lane(image.vs2, i, 8, byte);
+            if (enabled(&image, i))
+                put_lane(image.want, i, sew, byte);
+        } else {
+            /* vmsif.m includes the first set bit, here active lane 1. */
+            put_lane(image.vs2, i, 1, i == 1 || i == 4);
+            if (enabled(&image, i))
+                put_lane(image.want, i, 1, i <= 1);
+        }
+    }
+    VT_EQ(setvl(~0ul, 24), IMAGE_WORDS, "image setup vl");
+    load_image(&image, t->vd);
+    VT_EQ(setvl(~0ul, t->vt), vl, "second integer image vl");
+    VT_CSR_WRITE(vxrm, t->rm);
+    VT_CSR_WRITE(vxsat, 0);
+#ifdef VEC_OMIT_OPERATION
+    if (k != 46)
+#endif
+        operation(k, t->scalar);
+    VT_EQ(VT_CSR_READ(vxsat), 0, t->name);
+    VT_EQ(VT_CSR_READ(vstart), 0, "second image clears vstart");
+    setvl(~0ul, 24);
+    return check_image(&image, t->vd, t->regs, t->name, extract);
+}
+
+static uint64_t original_word(unsigned r)
+{
+    return 0x81726354a5b6c7d8ull + r * 0x0101010101010101ull;
 }
 
 int main(void)
@@ -3977,7 +4039,8 @@ int main(void)
         const struct test_case *t = &cases[k];
         setvl(~0ul, 24);
         for (unsigned r = 0; r < 32; r++)
-            splat(r, 0x81726354a5b6c7d8ull + r * 0x0101010101010101ull);
+            splat(r, original_word(r));
+        int distinguishes = t->sat != 0;
         setvl(~0ul, t->vt);
         VT_CSR_WRITE(vxrm, t->rm);
         VT_CSR_WRITE(vxsat, 0);
@@ -3988,6 +4051,7 @@ int main(void)
         for (unsigned r = 0; r < t->regs; r++) {
             for (unsigned word = 0; word < VEC_VLEN / 64; word++) {
                 uint64_t expected = t->expected[r * (VEC_VLEN / 64) + word];
+                distinguishes |= expected != original_word(t->vd + r);
 #ifdef VEC_NEGATIVE_CONTROL
                 if (k == 0 && r == 0 && word == 0)
                     expected ^= 1;
@@ -3996,6 +4060,8 @@ int main(void)
             }
         }
         VT_EQ(vt_trap_count, 0, "legal arithmetic does not trap");
+        distinguishes |= second_image(k, t);
+        VT_TRUE(distinguishes, "instruction needs a changed image or flag");
     }
     special_cases();
     return vt_finish("vec_integer_test");

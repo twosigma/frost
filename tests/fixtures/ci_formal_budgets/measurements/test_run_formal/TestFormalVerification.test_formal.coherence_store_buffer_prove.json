@@ -1,6 +1,12 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_store_buffer_prove]": {
-    "seconds": 23.55,
-    "source": "ci-46098319719"
+    "seconds": 40,
+    "source": "local-load-store-regression",
+    "observations": [
+      {
+        "seconds": 23.55,
+        "source": "ci-46098319719"
+      }
+    ]
   }
 }
