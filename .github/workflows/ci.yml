@@ -2277,18 +2277,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 340
             pytest_filter: "(coherence_home_coh_home_ and (not fast_d or coh_home_control_fast_d_bmc)) and not (test_formal[coherence_home_coh_home_cmo_cover] or test_formal[coherence_home_coh_home_cmo_fast_cover] or test_formal[coherence_home_coh_home_control4_bmc] or test_formal[coherence_home_coh_home_control4_prove] or test_formal[coherence_home_coh_home_control4_ultra_bmc] or test_formal[coherence_home_coh_home_control4_ultra_cover] or test_formal[coherence_home_coh_home_control4_ultra_fast_bmc] or test_formal[coherence_home_coh_home_control4_ultra_fast_prove] or test_formal[coherence_home_coh_home_control64_prove] or test_formal[coherence_home_coh_home_control_partition_cover] or test_formal[coherence_home_coh_home_control_partition_fast_prove] or test_formal[coherence_home_coh_home_control_prove] or test_formal[coherence_home_coh_home_control_ultra_fast_prove] or test_formal[coherence_home_coh_home_control_ways4_cover] or test_formal[coherence_home_coh_home_control_ways4_prove] or test_formal[coherence_home_coh_home_error_cover] or test_formal[coherence_home_coh_home_fill_cover])"
-          - shard: Vector 1d
-            memory_index: 76
-            workers: 1
-            budget_convention: measured
-            timeout_minutes: 305
-            pytest_filter: "(csr_file_vector_bmc)"
           - shard: Vector 2b
             memory_index: 79
             workers: 1
             budget_convention: measured
             timeout_minutes: 330
-            pytest_filter: "test_formal[vec_vmu_ctx_v512_bmc] or test_formal[vec_vmu_ctx_route_bmc] or test_formal[vec_vmu_ctx_route_v512_bmc] or test_formal[vec_vmu_ctx_ctx_bmc] or (vec_scalar_boundary) or (vec_unit_csr_memory) or test_vec_vmu_context_rejects_planted_bug[completion] or test_vec_vmu_context_rejects_planted_bug[early_completion] or (csr_file_vector and not csr_file_vector_bmc) or test_formal[vec_vmu_ctx_err_cover]"
+            pytest_filter: "test_formal[vec_vmu_ctx_v512_bmc] or test_formal[vec_vmu_ctx_route_bmc] or test_formal[vec_vmu_ctx_route_v512_bmc] or test_formal[vec_vmu_ctx_ctx_bmc] or (vec_scalar_boundary) or (vec_unit_csr_memory) or test_vec_vmu_context_rejects_planted_bug[completion] or test_vec_vmu_context_rejects_planted_bug[early_completion] or (csr_file_vector_cover) or test_formal[vec_vmu_ctx_err_cover]"
           - shard: Tomasulo and ROB 2
             memory_index: 68
             workers: 1
@@ -2403,6 +2397,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 85
             pytest_filter: "coherence_home_coh_home_ and fast_d and not coh_home_control_fast_d_bmc"
+          - shard: Vector 1d
+            memory_index: 76
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 305
+            pytest_filter: "(csr_file_vector_bmc or csr_file_vector_rmw_prove or csr_file_vector_presat_bmc)"
           - shard: Coherence grant ownership
             memory_index: 89
             workers: 1

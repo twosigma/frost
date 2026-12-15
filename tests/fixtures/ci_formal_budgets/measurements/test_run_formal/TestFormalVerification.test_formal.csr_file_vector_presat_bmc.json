@@ -1,0 +1,12 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[csr_file_vector_presat_bmc]": {
+    "seconds": 76.124,
+    "source": "local-formal-solver-choices",
+    "observations": [
+      {
+        "seconds": 43.609,
+        "source": "local-formal-solver-choices"
+      }
+    ]
+  }
+}
