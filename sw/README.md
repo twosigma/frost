@@ -184,8 +184,8 @@ these instruction-copy writes before completing.
 |------------|---------|-------------|
 | UART_TX | `0x40000000` | UART transmit register (write-only) |
 | UART_RX_DATA | `0x40000004` | UART receive data; a read pops one byte |
-| FIFO0 | `0x40000008` | MMIO FIFO channel 0 |
-| FIFO1 | `0x4000000C` | MMIO FIFO channel 1 |
+| FIFO0 | `0x40000008` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
+| FIFO1 | `0x4000000C` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
 | MTIME_LO | `0x40000010` | Machine timer, low 32 bits |
 | MTIME_HI | `0x40000014` | Machine timer, high 32 bits |
 | MTIMECMP_LO | `0x40000018` | Timer compare, low 32 bits |
@@ -203,6 +203,14 @@ these instruction-copy writes before completing.
 | NIC | `0x40030000` | 10G Ethernet control, descriptor rings, and counters |
 | IMSIC | `0x48000000` | 2 MiB device window; M/S pages at +0/+0x100000 with 4 KiB hart stride and 63 identities |
 | APLIC | `0x44000000` | AIA direct and MSI delivery: 4 MiB window, M domain at +0 and S domain at +0x8000, one IDC each for hart 0 |
+
+Byte, halfword and word stores at a FIFO's register address each push one
+32-bit word. Byte and halfword values repeat across the word. A doubleword
+store at FIFO0 pushes only the low word into FIFO0.
+Each FIFO holds 512 words and exposes no full flag to software. A store to a
+full FIFO overwrites the oldest word and increments the count past capacity.
+Further stores can wrap the count to zero. Software must keep at most 512
+words queued in each FIFO.
 
 [`mmio.h`](lib/include/mmio.h) defines `volatile` accessors named after the
 native registers, `UART_TX` through `UART_TX_STATUS`. Use naturally aligned

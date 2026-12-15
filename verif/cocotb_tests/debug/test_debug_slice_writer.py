@@ -105,3 +105,40 @@ async def test_mirror_with_loader_byte_writes(dut: Any) -> None:
     assert int(dut.o_port_a_data.value) == 0x11AA_CCBB
     await ClockCycles(dut.i_clk_div4, 5)
     assert dut.o_all_done.value and int(dut.done_count_q.value) == 1
+
+
+@cocotb.test()
+async def test_write_queued_behind_stalled_mirror(dut: Any) -> None:
+    """A queued WRITE follows the MIRROR in order and updates both memories."""
+    await start_mirror(dut, 0x101)
+    dut.i_port_busy.value = 1
+    await FallingEdge(dut.i_clk)
+    assert dut.o_req_ready.value
+    dut.i_req_mirror.value = 0
+    dut.i_req_word_addr.value = 0x101
+    dut.i_req_data.value = 0x1357_2468
+    dut.i_req_valid.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_req_valid.value = 0
+    for _ in range(4):
+        await FallingEdge(dut.i_clk_div4)
+        await ReadOnly()
+        assert not (dut.o_imem_we.value or dut.o_dmem_we.value or dut.fifo_pop.value)
+        assert not dut.o_all_done.value and not int(dut.done_count_q.value)
+
+    await FallingEdge(dut.i_clk_div4)
+    dut.i_port_busy.value = 0
+    for write, data in ((False, 0xCAFE_BABE), (True, 0x1357_2468)):
+        await ReadOnly()
+        assert dut.o_imem_we.value and dut.fifo_pop.value
+        assert bool(dut.o_dmem_we.value) == write
+        assert int(dut.o_port_a_byte_addr.value) == 0x404
+        assert int(dut.o_port_a_data.value) == data
+        assert not dut.o_all_done.value
+        await FallingEdge(dut.i_clk_div4)
+
+    for _ in range(5):
+        await ReadOnly()
+        assert not (dut.o_imem_we.value or dut.o_dmem_we.value or dut.fifo_pop.value)
+        await FallingEdge(dut.i_clk_div4)
+    assert dut.o_all_done.value and int(dut.done_count_q.value) == 2

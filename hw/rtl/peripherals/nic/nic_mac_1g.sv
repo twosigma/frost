@@ -304,18 +304,14 @@ module nic_mac_1g #(
     assign gmii_rx_clk_en = i_gmii_rx_clk_en;
     assign pcs_status     = i_pcs_status;
     assign rx_signal_ok   = i_rx_signal_ok;
-    /* verilator lint_off UNUSEDSIGNAL */
     logic mac_loopback_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     assign mac_loopback_unused = i_mac_loopback;
   end
 
   // ---- PCS status_vector monitor ----------------------------------------------------------
   // Bit 1 is link synchronisation, 2 RUDI(/C/), 4 RUDI(INVALID), 5 RXDISPERR,
   // 6 RXNOTINTABLE.
-  /* verilator lint_off UNUSEDSIGNAL */
   wire        pcs_status_unused = |{pcs_status[15:7], pcs_status[3], pcs_status[0]};
-  /* verilator lint_on UNUSEDSIGNAL */
   logic [1:0] pcs_prev_q;
   logic       pcs_sync_prev_q;
   always_ff @(posedge i_rx_clk) begin
@@ -508,8 +504,7 @@ module nic_mac_1g #(
       .o_bad_fcs    (rx_bad_fcs),
       .o_overflow   (rx_overflow)
   );
-  /* verilator lint_off UNUSEDSIGNAL */  // the RX MAC publishes complete frames only: tuser is 0
+  // The RX MAC only publishes complete frames and drives TUSER low.
   logic m_user_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign m_user_unused = m_user;
 endmodule : nic_mac_1g

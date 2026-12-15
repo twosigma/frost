@@ -161,16 +161,25 @@ class X3Board:
         self.polls = 0
         self.accepted.clear()
 
-    async def pulse_ui_reset(self) -> None:
-        """Lose all controller work with lock high and both CPU clocks stopped."""
+    async def pulse_ui_reset(self, *, running: bool = False) -> None:
+        """Lose controller work with lock high and the CPU clocks running or stopped."""
         before = self.edges()
         self.d.ui_reset.value = 1
         self._new_epoch()
+        await Timer(1, unit="ps")
         self._drive()
-        await Timer(9, unit="ns")
+        quiet = Sample(False, False, False, True, False, ())
+        assert self.sample() == quiet
+        if running:
+            for _ in range(8):
+                assert await self.tick() == quiet
+            assert self.edges()[:2] == (before[0] + 8, before[1] + 2)
+        else:
+            await Timer(9, unit="ns")
+            assert self.edges()[:2] == before[:2]
         assert self.dut.cpu_clock_locked.value and not self.d.sys_reset.value
-        assert self.edges()[:2] == before[:2] and self.edges()[2] >= before[2] + 2
-        assert self.sample() == Sample(False, False, False, True, False, ())
+        assert self.edges()[2] >= before[2] + 2
+        assert self.sample() == quiet
         assert not self.ecc.addr_done_q.value and not self.init.started_q.value
         self.d.ui_reset.value = 0
         await Timer(1, unit="ps")
