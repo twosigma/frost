@@ -17,6 +17,7 @@
 """Unit tests for the TestRIG scalar FP and Zcb generators and CI wiring."""
 
 import importlib
+import random
 import re
 import shlex
 import shutil
@@ -357,3 +358,36 @@ def test_ci_scalar_testrig_runs_fp_ext_and_zcb_before_wfi_clean() -> None:
         assert getattr(parsed, flag.lstrip("-").replace("-", "_")) >= 50
         assert parsed.continue_on_fail is True
         assert parsed.log_dir == expected_log
+
+
+def test_half_tie_neighbors() -> None:
+    """Check both sides of ties on the final packed values, including subnormals."""
+    for width, frac, bias, generate in (
+        (32, 23, 127, fp_ext._near_half_single),
+        (64, 52, 1023, fp_ext._near_half_double),
+    ):
+        rng = random.Random(148)
+        seen = set()
+        zero_tie = set()
+        for _ in range(20000):
+            word = generate(rng)
+            # The zero-to-minimum tie has no implicit retained one.
+            magnitude = word & ((1 << (width - 1)) - 1)
+            offset = magnitude - ((bias - 25) << frac)
+            if offset in (-1, 0, 1):
+                zero_tie.add((word >> (width - 1), offset))
+            exponent = ((word >> frac) & (2 * bias + 1)) - bias
+            if -24 <= exponent <= 15:
+                shift = frac - 10 + max(0, -14 - exponent)
+                delta = (word & ((1 << shift) - 1)) - (1 << (shift - 1))
+                if delta in (-1, 0, 1):
+                    seen.add(
+                        (
+                            word >> (width - 1),
+                            exponent < -14,
+                            (word >> shift) & 1,
+                            delta,
+                        )
+                    )
+        assert len(seen) == 24
+        assert len(zero_tie) == 6

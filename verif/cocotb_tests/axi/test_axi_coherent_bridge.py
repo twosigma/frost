@@ -21,12 +21,14 @@ Malformed strobes have a dedicated test. Locally rejected bursts must send
 no line request and answer their code on B or on every R beat.
 """
 
+import os
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.axi.streams import Streams
 from cocotb_tests.axi.axi_models import (
     DECERR,
     FIXED,
@@ -43,7 +45,6 @@ from cocotb_tests.axi.axi_models import (
     beat_addresses,
     beat_lanes,
     burst_is_legal,
-    bus_rng,
 )
 from cocotb_tests.axi.bridge_scoreboard import BridgeScoreboard
 
@@ -60,7 +61,9 @@ class _Bench:
         self, dut: Any, seed: int, ingress_ready: float, master_ready: float
     ) -> None:
         self.dut = dut
-        self.rng = bus_rng(seed)
+        self.streams = Streams(f"bridge/{seed}", seed)
+        self.rng = self.streams.rng("traffic")
+        self.master_rng = self.streams.rng("master")
         self.bus = len(dut.i_axi_wdata) // 8
         self.max_size = self.bus.bit_length() - 1
         self.ids = 1 << len(dut.i_axi_awid)
@@ -76,14 +79,17 @@ class _Bench:
             dut.i_clk,
             self.mem,
             (REGION_BASE, REGION_BYTES),
-            self.rng,
+            self.streams.rng("ingress"),
             ingress_ready,
         )
+        line_ids = 1 << (len(dut.o_line_req_id) - 1)
+        assert line_ids == int(os.environ.get("FROST_AXI_LINE_IDS", line_ids))
         self.score = BridgeScoreboard(
-            dut, self.bus, self.ingress.region, self.ingress.error_lines
+            dut, self.bus, self.ingress.region, self.ingress.error_lines, line_ids
         )
+        cocotb.start_soon(self.score.run())
         self.master = AxiMaster(
-            dut, dut.i_clk, "i_axi_", "o_axi_", self.bus, self.rng, master_ready
+            dut, dut.i_clk, "i_axi_", "o_axi_", self.bus, self.master_rng, master_ready
         )
 
     def initialize(self, addr: int, count: int) -> None:
@@ -179,6 +185,7 @@ class _Bench:
             else:
                 quiet += 1
                 if quiet == 8:
+                    self.master.trace.report()
                     return
         raise AssertionError(
             f"bridge did not drain: master={self.master.busy()}, "
@@ -538,12 +545,15 @@ async def _reset_mid_traffic(dut: Any, reset_cycles: int) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 1
+    bench.master.trace.report()
     bench.cancel_master()
     for _ in range(reset_cycles):
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
-    master = AxiMaster(dut, dut.i_clk, "i_axi_", "o_axi_", bench.bus, bench.rng, 0.8)
+    master = AxiMaster(
+        dut, dut.i_clk, "i_axi_", "o_axi_", bench.bus, bench.master_rng, 0.8
+    )
     bench.master = master
     # The reference no longer predicts the region: write it whole, then read it.
     top = bench.max_size
@@ -570,3 +580,34 @@ async def test_reset_mid_traffic(dut: Any) -> None:
 async def test_single_cycle_reset_mid_traffic(dut: Any) -> None:
     """One reset cycle does the same, with the bridge's outputs live during it."""
     await _reset_mid_traffic(dut, 1)
+
+
+@cocotb.test()
+async def held_reads_own_every_line_id(dut: Any) -> None:
+    """Stall R with all read IDs answered and another accepted AR waiting."""
+    b = await _start(dut, seed=91, master_ready=0.0)
+    bridge = b.score
+    addr = REGION_BASE + 0x500000
+    b.initialize(addr, (bridge.ids + 1) * 32)
+    full = b.read(addr, 32 * bridge.ids // b.bus - 1, b.max_size, INCR, rid=0)
+    waiting = b.read(addr + 32 * bridge.ids, 0, b.max_size, INCR, rid=1)
+    for _ in range(500):
+        await RisingEdge(dut.i_clk)
+        if (
+            len(bridge.live) == bridge.ids
+            and all(s.answered for s in bridge.live.values())
+            and bridge.lines[False]
+            and int(dut.o_axi_rvalid.value)
+        ):
+            break
+    else:
+        raise AssertionError("did not fill all read IDs with a pending segment")
+    for _ in range(16):
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_axi_rvalid.value) and not int(dut.i_axi_rready.value)
+        assert not int(dut.o_line_req_valid.value)
+    b.master.ready_bias = 1.0
+    await _wait(dut, [full, waiting])
+    b.check_read(full)
+    b.check_read(waiting)
+    await b.check_clean()

@@ -17,10 +17,12 @@
 from typing import Any
 
 import cocotb
+from cocotb_tests.cache.line_scoreboard import drained
 from cocotb_tests.cache.test_frost_cache import _port_transaction, _setup
 
 
 @cocotb.test()
+@drained
 async def read_errors_all_clients_and_retry(dut: Any) -> None:
     """Check read errors all clients and retry."""
     await _setup(dut)
@@ -29,14 +31,11 @@ async def read_errors_all_clients_and_retry(dut: Any) -> None:
     for index, port in enumerate(("up", "iup", "wup", "dma")):
         addr = 0x80004000 + index * 0x1000
         dut.i_down_response_error.value = 1
-        await _port_transaction(dut, port, write=False, addr=addr)
-        assert int(getattr(dut, f"o_{port}_resp_error").value) == 1, port
+        await _port_transaction(dut, port, write=False, addr=addr, expect_error=True)
         assert not int(dut.o_fatal_error.value), port
         dut.i_down_response_error.value = 0
         await _port_transaction(dut, port, write=False, addr=addr)
-        assert not int(getattr(dut, f"o_{port}_resp_error").value), port
         # This time memory fails, but the successful retry must have filled
         # the shared cache. A hit does not create another bus transaction.
         dut.i_down_response_error.value = 1
         await _port_transaction(dut, port, write=False, addr=addr)
-        assert not int(getattr(dut, f"o_{port}_resp_error").value), port

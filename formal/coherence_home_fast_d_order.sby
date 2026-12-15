@@ -40,8 +40,8 @@ script free_undefined.ys
 prep -flatten -top coherence_home_fast_d_order_formal
 memory_map -keepdc
 opt -keepdc
-fast1: select -assert-count 820 t:$check r:FLAVOR=assert %i
-fast0: select -assert-count 811 t:$check r:FLAVOR=assert %i
+fast1: select -assert-count 836 t:$check r:FLAVOR=assert %i
+fast0: select -assert-count 827 t:$check r:FLAVOR=assert %i
 select -assert-count 5 t:$check r:FLAVOR=cover %i
 bmc: chformal -cover -remove
 cov: chformal -assert -remove

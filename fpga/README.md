@@ -268,6 +268,9 @@ FROST_LINUX_IP=192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off
 ./fpga/hw_regression.py --board x3 copy_pair dram_timing  # opt-in measurements
 ```
 
+Use the standalone loader and the interactive fixture procedure for the
+[ECC demand-read diagnostic](../sw/apps/x3_ue_each_ddr_read/README.md).
+
 When `linux_boot` is selected, the runner needs local access to the export,
 write access to its `usr/local/bin`, and a Linux cross compiler
 (`FROST_LINUX_CROSS_COMPILE` overrides discovery). It boots the pinned Debian
@@ -435,8 +438,11 @@ workload, and Linux check.
 
 For each UART application and CoreMark-PRO workload, the loader must exit
 successfully within the timeout. Only UART output after the loader prints
-`FROST_LOAD_COMPLETE` counts. The summary shows its `loader_exit` code.
-A negative code identifies the signal that terminated the loader.
+the `FROST_LOAD_COMPLETE` line counts. An exit code of zero before the
+deadline without that line returns `LOAD_FAIL` immediately. Loader failures
+and timeouts show the captured loader output. The summary shows the
+`loader_exit` code. A negative code identifies the signal that terminated
+the loader.
 
 Set `FROST_CPU_CLK_HZ` to the build's CPU frequency when overriding the
 board default. The runner checks functional results and reports CoreMark
@@ -510,8 +516,9 @@ runs Vivado: `synth`, `opt`, `place`, `post_place_physopt`, `route`,
 the bitstream. Each step saves a checkpoint, so `--start-at` and
 `--stop-after` can resume or stop at any step; `--start-at bitstream` writes
 a bitstream from an existing `final.dcp`. Resuming keeps the synthesized
-design, so RTL changes need a new synthesis. Replacing a checkpoint removes
-the later checkpoints and their reports from `work/`, including `final.dcp`.
+design, so RTL changes need a new synthesis. Promoting a stage removes old
+checkpoints and reports from `work/` starting at that stage. This also applies
+when a stage writes `final.dcp` early.
 After a new synthesis, resume at `opt`. Copy a build directory as a whole.
 Resumes verify the saved configuration, checkpoint hashes, Tcl scripts and
 constraints back to synthesis. Rebuild from synthesis if those inputs change

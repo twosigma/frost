@@ -15,12 +15,9 @@
  */
 
 /* Floating-point arithmetic through retirement, including active-only flags.
- * Register images are initialized and observed through scalar moves.
+ * Scalar splats and slides initialize register images for scalar readback.
  */
-#include "../vec_common/vec_test.h"
-#ifndef VEC_VLEN
-#define VEC_VLEN 256
-#endif
+#include "../vec_common/vec_image.h"
 struct test_case {
     const char *name;
     unsigned vt, vd, regs, rm, flags;
@@ -2698,9 +2695,6 @@ static const struct test_case cases[] = {
 };
 #endif
 
-#define OPV(f, m, a, b, t, d)                                                                      \
-    (((uint32_t) (f) << 26) | ((m) << 25) | ((a) << 20) | ((b) << 15) | ((t) << 12) | ((d) << 7) | \
-     0x57)
 #define EMIT(word) __asm__ volatile(".word %0" ::"i"(word) : "memory")
 #define ILLEGAL(word)                                                                              \
     do {                                                                                           \
@@ -3403,6 +3397,126 @@ static void inference_numerics(void)
     VT_CSR_WRITE(fflags, 0);
 }
 
+/* Encode small, exactly representable integers without using the FP unit
+ * or its rounding mode. Even the longest reduction fits exactly in half. */
+static uint64_t fp_integer(int value, unsigned width)
+{
+    if (!value)
+        return 0;
+    unsigned mag = value < 0 ? -value : value;
+    unsigned exp = 31 - __builtin_clz(mag);
+    unsigned fraction = width == 16 ? 10 : width == 32 ? 23 : 52;
+    unsigned bias = width == 16 ? 15 : width == 32 ? 127 : 1023;
+    return ((uint64_t) (value < 0) << (width - 1)) | ((uint64_t) (bias + exp) << fraction) |
+           ((uint64_t) (mag - (1u << exp)) << (fraction - exp));
+}
+
+/* Re-exercise the forms whose original image can equal the old vd. Use
+ * integral operands, so that all results (including the FMAs) are exact. */
+static int second_image(unsigned k, const struct test_case *t)
+{
+    struct image image;
+    init_image(&image);
+    unsigned sew = 8u << (t->vt >> 3);
+    unsigned vl = (VEC_VLEN / sew) << (t->vt & 7);
+    unsigned width = (k == 52 || k == 58) ? 2 * sew : sew;
+    int sum = 1; /* v3[0] for vfredusum */
+    for (unsigned i = 0; i < vl; i++) {
+        int a = 1 + i % 5;
+        int b = 2 + i % 3;
+        if (k == 12 && !(i & 1))
+            b = -b;
+        if (k == 14)
+            b = a + 2 * !(i & 1);
+        if (k == 18)
+            b = a + (i & 1);
+        put_lane(image.vs2, i, sew, fp_integer(a, sew));
+        put_lane(image.vs1, i, sew, fp_integer(b, sew));
+        int seed = -7 - (int) (i % 7);
+        if (k == 30 || k == 52 || k == 58) {
+            put_lane(image.old, i, width, fp_integer(seed, width));
+            put_lane(image.want, i, width, fp_integer(seed, width));
+        }
+        if (k != 15 && k != 65 && !enabled(&image, i))
+            continue;
+        int result;
+        switch (k) {
+            case 0:
+                result = a + b;
+                break;
+            case 6:
+                result = a > b ? a : b;
+                break;
+            case 12:
+                result = b < 0 ? -a : a;
+                break; /* vfsgnjx */
+            case 14:
+                put_lane(image.want, i, 1, a == b);
+                continue;
+            case 15:
+                put_lane(image.want, i, 1, a == 2);
+                continue;
+            case 18:
+                put_lane(image.want, i, 1, a < b);
+                continue;
+            case 24:
+                result = a * b;
+                break;
+            case 30:
+                result = seed * b - a;
+                break; /* vfmsub */
+            case 52:
+                result = seed + a * b;
+                break; /* vfwmacc */
+            case 58:
+                result = seed - a * b;
+                break; /* vfwnmsac */
+            case 64:
+                put_lane(image.want, i, 1, a > 2);
+                continue;
+            case 65:
+                put_lane(image.want, i, 1, a >= 2);
+                continue;
+            case 72:
+                sum += a;
+                continue;
+            case 78:
+                put_lane(image.want, i, sew, a);
+                continue; /* vfcvt.xu.f */
+            default:
+                return 0;
+        }
+        /* Exact cancellation in vfwmacc is negative zero under RDN. */
+        uint64_t bits = fp_integer(result, width);
+        if (k == 52 && result == 0 && t->rm == 2)
+            bits = 1ull << (width - 1);
+        put_lane(image.want, i, width, bits);
+    }
+    if (k == 72) {
+        put_lane(image.vs1, 0, sew, fp_integer(1, sew));
+        put_lane(image.want, 0, sew, fp_integer(sum, sew));
+    }
+    uint64_t scalar = fp_integer(2, sew) | ~(UINT64_MAX >> (64 - sew)); /* NaN-boxed */
+    VT_EQ(setvl(~0ul, 24), IMAGE_WORDS, "image setup vl");
+    load_image(&image, t->vd);
+    VT_EQ(setvl(~0ul, t->vt), vl, "second FP image vl");
+    VT_CSR_WRITE(frm, t->rm);
+    VT_CSR_WRITE(fflags, 0);
+#ifdef VEC_OMIT_OPERATION
+    if (k != 0)
+#endif
+        operation(k, scalar);
+    VT_EQ(VT_CSR_READ(fflags), 0, t->name);
+    VT_EQ(VT_CSR_READ(vstart), 0, "second image clears vstart");
+    setvl(~0ul, 24);
+    return check_image(&image, t->vd, t->regs, t->name, extract);
+}
+
+static uint64_t original_word(unsigned r)
+{
+    return r == 0 ? 0x5555555555555555ull : 0x3fc000003f800000ull + r * 0x0001000000010000ull;
+}
+
 int main(void)
 {
     vt_enable_vector();
@@ -3412,9 +3526,8 @@ int main(void)
         const struct test_case *t = &cases[k];
         setvl(~0ul, 24);
         for (unsigned r = 0; r < 32; r++)
-            splat(r,
-                  r == 0 ? 0x5555555555555555ull
-                         : 0x3fc000003f800000ull + r * 0x0001000000010000ull);
+            splat(r, original_word(r));
+        int distinguishes = t->flags != 0;
         setvl(~0ul, t->vt);
         VT_CSR_WRITE(frm, t->rm);
         VT_CSR_WRITE(fflags, 0);
@@ -3427,6 +3540,7 @@ int main(void)
         for (unsigned r = 0; r < t->regs; r++)
             for (unsigned word = 0; word < VEC_VLEN / 64; word++) {
                 uint64_t expected = t->expected[r * (VEC_VLEN / 64) + word];
+                distinguishes |= expected != original_word(t->vd + r);
 #ifdef VEC_NEGATIVE_CONTROL
                 if (k == 0 && r == 0 && word == 0)
                     expected ^= 1;
@@ -3434,6 +3548,8 @@ int main(void)
                 VT_EQ(extract(t->vd + r), expected, t->name);
             }
         VT_EQ(vt_trap_count, 0, "legal floating point does not trap");
+        distinguishes |= second_image(k, t);
+        VT_TRUE(distinguishes, "instruction needs a changed image or flag");
     }
     special_cases();
     masked_compare_v0();
