@@ -5268,20 +5268,33 @@ hold. The control benches separately reach those launch boundaries from reset.
 ### Explicit memory capture groups
 
 The `copy_pair_main_{pairs,steady,chases,dma_cont,dma_periodic,strides}` and
-`dram_timing_main_{chases,rows,refresh,banks}` entries run only when named.
-They use profiling, 16 KiB private caches, a 256 KiB L2, a 256 MiB DDR model,
-a scale shift of 3 and a 120-million-cycle ceiling. Each runs once, without
-reset repetition. The `cocotb` shortcut cleans `tests/` before each
-invocation. Pin all three DDR settings for reproducible service comparisons.
-Pass explicit overrides through `FROST_VERILATOR_EXTRA_ARGS`.
+`dram_timing_main_{chases,rows,refresh,banks}` entries run in the
+`test-service-captures` job when a regular CI dispatch enables
+`service_captures`. Each mask runs in its own shard, with at most two shards
+running at once. The steady and DMA shards receive larger wall-clock timeouts
+based on clean-build measurements. Each builds one BRAM image with profiling,
+16 KiB private caches, a 256 KiB L2, a 256 MiB DDR model, a scale shift of 3 and a
+120-million-cycle ceiling. Each requires a passing `test_real_program` result
+in fresh cocotb XML and reads the disassembly from its own build.
+
+The job pins DDR latency at 80 cycles with jitter and reordering disabled.
+To reproduce one shard from the repository root, run the simulator and then
+validate its report. The `cocotb` shortcut cleans `tests/` before the run.
 
 ```bash
+set -o pipefail
 FROST_VERILATOR_EXTRA_ARGS='-GDDR_MODEL_LATENCY=80 -GDDR_MODEL_LATENCY_JITTER=0 -GDDR_MODEL_REORDER=0' \
-  ./scripts/frost.py cocotb copy_pair_main_pairs
+  ./scripts/frost.py cocotb copy_pair_main_pairs 2>&1 | tee copy_pair_main_pairs.log
+./scripts/frost.py run python3 perf-modeling/tools/capture_results.py copy_pair_main_pairs.log \
+  --service-case copy_pair_main_pairs --check-gates --out copy_pair_main_pairs.json
 ```
 
-Vary the latency argument for a sweep. The program READMEs describe the
-output contract and compile-time group masks.
+The report checks the selected mask, ordered marker pairs, writeback drain,
+retired work, payload and movement. Both DMA masks require completed lines
+and prefetch pause activity in every window. Only `copy_pair_main_dma_periodic`
+links `timer_handler` and requires timer observations. The job saves the log,
+validated JSON, cocotb XML, ELF and disassembly. The program READMEs describe
+the compile-time masks and capture data.
 
 Unit Tests B runs `coherence_home_service_counters` with `PERF_COUNTERS=1`
 and `FROST_TEST_SERVICE_COUNTERS=1`. The runner requires individual passes

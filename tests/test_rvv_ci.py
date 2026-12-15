@@ -737,6 +737,30 @@ def ci_job_scopes() -> list[
             (),
             TOGGLE_JOBS,
         ),
+        (
+            "workflow_dispatch",
+            {"service_captures": True},
+            (),
+            REGULAR_CI | {"test-service-captures"},
+        ),
+        (
+            "workflow_dispatch",
+            {"service_captures": True, "slice": "0"},
+            (),
+            VECTOR_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"service_captures": True, "campaign": "complete"},
+            (),
+            CAMPAIGN_JOBS,
+        ),
+        (
+            "workflow_dispatch",
+            {"service_captures": True, "toggle_coverage": True},
+            (),
+            TOGGLE_JOBS,
+        ),
         ("workflow_dispatch", {"toggle_coverage": False}, (), REGULAR_CI),
         ("workflow_dispatch", {"toggle_coverage": True}, (), TOGGLE_JOBS),
         (
