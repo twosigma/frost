@@ -25,7 +25,7 @@
  *   "SLA"      one amoadd.w to DDR OK (hang in the AMO loop)
  *   "SLAR"     256 repeated amoadd.w increments OK (hang at the struct AMO)
  *   "SLARP"    amoadd.w into a struct field OK (hang at LR/SC)
- *   "SLARPC"   LR/SC to DDR OK
+ *   "SLARPC"   LR/SC old words (sign-extended) and DDR writes OK
  *   "<<PASS>>" every step passed
  * A wrong value ends the run with <<FAIL>> and the name of the failed check.
  */
@@ -63,6 +63,19 @@ __attribute__((section(".ddr_data"))) static volatile struct pde_like ddr_pde_li
  * reach from low BRAM. volatile prevents folding into PC-relative accesses. */
 static volatile uint32_t *volatile dv = &ddr_var;
 static volatile struct pde_like *volatile pde = &ddr_pde_like;
+
+/* Keep all XLEN bits of the LR from the iteration whose SC succeeded. */
+static int64_t exchange(void)
+{
+    int64_t prev;
+    __asm__ volatile("1: lr.w    %0, (%1)\n"
+                     "   sc.w.rl t0, %2, (%1)\n"
+                     "   bnez    t0, 1b\n"
+                     : "=&r"(prev)
+                     : "r"(dv), "r"(0xABCDu)
+                     : "t0", "memory");
+    return prev;
+}
 
 int main(void)
 {
@@ -129,15 +142,14 @@ int main(void)
     putc_('P');
 
     /* 3. LR/SC exchange on DDR, with the kernel's sc.w.rl form. */
-    uint32_t prev;
-    __asm__ volatile("1: lr.w    %0, (%1)\n"
-                     "   sc.w.rl t0, %2, (%1)\n"
-                     "   bnez    t0, 1b\n"
-                     : "=&r"(prev)
-                     : "r"(dv), "r"(0xABCDu)
-                     : "t0", "memory");
-    if (*dv != 0xABCDu) {
+    if (exchange() != 257 || *dv != 0xABCDu) {
         puts_("\r\n<<FAIL>> lr/sc result\r\n");
+        for (;;) {
+        }
+    }
+    *dv = 0x80000001u;
+    if (exchange() != -2147483647LL || *dv != 0xABCDu) {
+        puts_("\r\n<<FAIL>> lr.w sign extension or sc.w.rl result\r\n");
         for (;;) {
         }
     }

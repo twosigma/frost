@@ -1,0 +1,27 @@
+[tasks]
+bmc
+
+[options]
+mode bmc
+depth 20
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+# csr_file:bmc, leaving privilege, mutually exclusive takes and commit intact.
+read -formal -sv riscv_pkg.sv
+read -formal -sv csr_file.sv
+hierarchy -top csr_file
+script free_undefined.ys
+prep -top csr_file
+select -assert-count 3 c:*a_trap_* t:$check %i r:FLAVOR=assume %i
+chformal -assume -remove c:*a_trap_*
+select -assert-count 186 t:$check r:FLAVOR=assert %i
+select -assert-count 31 t:$check r:FLAVOR=cover %i
+
+[files]
+../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../../hw/rtl/cpu_and_mem/cpu/csr/csr_file.sv
+../free_undefined.ys

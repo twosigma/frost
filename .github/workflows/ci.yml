@@ -1006,8 +1006,8 @@ jobs:
             python3 tests/test_riscv_tests.py --benchmarks ${{ matrix.benchmarks }} \
               --mem-config ${{ matrix.mem_config }}
 
-  # Compare RV64 torture with Spike in both tiers; the DDR-only paged run uses
-  # an S-mode Sv39 identity map for all instruction and data accesses.
+  # Compare RV64 torture with Spike in both tiers. The DDR-only paged run
+  # probes a nonidentity Sv39 alias in S-mode before the test body.
   test-riscv-torture:
     name: riscv-torture Tests (${{ matrix.mem_config }}${{ matrix.paged && ' / paged' || '' }})
     permissions:

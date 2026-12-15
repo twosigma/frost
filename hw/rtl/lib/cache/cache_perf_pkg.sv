@@ -43,9 +43,13 @@ package cache_perf_pkg;
     // access and a hit independently of the tag-stage event in this cycle.
     logic path_hit;
     logic path_hit_under_miss;
+    // The coherence home excludes maintenance lookups from these events.
     logic access;
     logic hit;
     logic miss;
+    // The L1D omits maintenance writebacks. The home counts a write accepted
+    // by memory from a writeback slot while running, including a dirty
+    // maintenance write.
     logic writeback;
     // Current miss occupancy. The aggregator sums unresolved logical misses
     // at L1D and occupied non-maintenance fill controls at L2.
@@ -53,9 +57,10 @@ package cache_perf_pkg;
     // A hit resolved while a miss was outstanding. Deferred L1D hits carry
     // the shared lookup's classification through serialization.
     logic hit_under_miss;
-    // At the coherence home a demand retry without allocation or a join
-    // counts as slot_full_stall. An owner blocking the requested line or
-    // the victim of an otherwise eligible fill counts as conflict_stall.
+    // At the coherence home, slot_full_stall counts demand retries that
+    // neither allocate nor join a fill, including blocked demand hits.
+    // An owner blocking the requested line or the victim of an otherwise
+    // eligible fill counts as conflict_stall. A lookup can count for both.
     // For frost_cache, slot_full_stall counts an allocation with no
     // free miss-status slot, or no free writeback slot (every allocation in
     // a cache with one-cycle tags needs one; with delayed tags only a dirty
@@ -67,12 +72,13 @@ package cache_perf_pkg;
     logic conflict_stall;
   } cache_instance_perf_events_t;
 
-  // The costs of writes narrower than a cache's line. In the hierarchy they
-  // are the L2's: the L1D's writebacks and the DMA port's writes cover at
-  // most 32 bytes, half of an L2 line. frost_cache registers them like the
-  // events above, without keep, so a build without the counters removes
-  // them, and the hierarchy carries the L2's. Maintenance traffic is
-  // excluded.
+  // In the component hierarchy, frost_cache reports write-fill and write-wait
+  // costs for writes narrower than its line. These events exclude maintenance.
+  // The default component L2 has 64-byte lines and receives L1D writebacks
+  // and DMA writes of up to 32 bytes. frost_cache registers the events
+  // without keep, so a build without the counters removes them.
+  // The coherence home uses this bundle for DMA-write fills and optional
+  // service observations. Its writeback slot observations include maintenance.
   typedef struct packed {
     // Optional service observations. Existing fields retain their bit positions.
     logic [MissOutstandingBits-1:0] wb_sent;

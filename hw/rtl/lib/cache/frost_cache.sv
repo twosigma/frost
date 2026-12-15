@@ -58,8 +58,10 @@
  * Hits and misses on other lines proceed past pending misses, including
  * lines of the same set, several MSHRs fetch at once, and writebacks drain
  * independently. Hits and allocations touch their set's pseudo-LRU state in
- * W, allocations only one time in 32 with BIMODAL_INSERT (an untouched fill
- * stays the set's next victim); probes, merges, and waiters leave it alone.
+ * W. With BIMODAL_INSERT, allocations touch the tree only one time in 32.
+ * An untouched fill into the tree's victim way leaves it as the tree's victim.
+ * A later miss prefers a free invalid way and skips ways a miss slot owns.
+ * Probes, merges, and waiters leave the tree unchanged.
  *
  * Ordering (the slave side of the protocol): requests to the same line take
  * effect in acceptance order, though responses may leave in another order.
@@ -488,10 +490,10 @@ module frost_cache #(
         assert ((mstate_q == M_SWEEP) && (sweep_idx_q == {SetBits{1'b1}}));
     end
 `endif
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The per-set valid flops supply lookup validity in this mode.
     logic ram_valid_unused;
     assign ram_valid_unused = ^tag_ram_valid;
-    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : gen_ram_valid
     assign tag_rdata_valid = tag_ram_valid;
   end
@@ -558,12 +560,13 @@ module frost_cache #(
   logic                plru_we;
   logic [ SetBits-1:0] plru_waddr;
   logic [PlruBits-1:0] plru_wdata;
-  // With BIMODAL_INSERT, a fill makes its line the set's most recently used
-  // one time in 32, chosen by a free-running LFSR, and otherwise leaves the
-  // state alone, so the line stays the set's next victim until a hit touches
-  // it (bimodal insertion). A working set somewhat larger than the cache then
-  // keeps part of itself resident, where touching on every fill would evict
-  // each line before its next use.
+  // With BIMODAL_INSERT, an allocation touches its way one time in 32,
+  // chosen by a free-running LFSR. Other allocations leave the tree unchanged.
+  // A fill into the tree's pseudo-LRU victim then leaves that way as the
+  // tree's victim until a later touch changes it. A miss still prefers a free
+  // invalid way and skips ways a miss slot owns. A working set somewhat larger
+  // than the cache then keeps part of itself resident, where touching on
+  // every fill would evict each line before its next use.
   logic                fill_touch;
   if (WAYS > 1) begin : gen_plru
     logic [PlruBits-1:0] plru_ram_rdata;
@@ -607,10 +610,10 @@ module frost_cache #(
   end else begin : gen_no_plru
     assign plru_rdata = '0;
     assign fill_touch = 1'b1;
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // A direct-mapped cache has no PLRU state to update.
     logic plru_unused;
     assign plru_unused = plru_we ^ (^plru_waddr) ^ (^plru_wdata);
-    /* verilator lint_on UNUSEDSIGNAL */
   end
 
   // ===========================================================================
@@ -685,10 +688,10 @@ module frost_cache #(
     logic [LineBits-1:0] data_rdata_q;
     always_ff @(posedge i_clk) data_rdata_q <= bank_rdata[rd_way_q[DATA_READ_LATENCY-2]];
     assign data_rdata = data_rdata_q;
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The per-way RAMs read by set, leaving the shared row address idle.
     logic data_raddr_unused;
     assign data_raddr_unused = data_re ^ (^data_raddr);
-    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : gen_data_array
     // W issues reads from registers. A read never meets a same-edge write of
     // its row: W reads a valid way or the victim it is taking, and no fill
@@ -714,10 +717,10 @@ module frost_cache #(
         .i_raddr(data_raddr),
         .o_rdata(data_rdata)
     );
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The shared RAM reads by row, leaving the per-way read controls idle.
     logic data_rset_unused;
     assign data_rset_unused = (^data_rset) ^ rp_push_used ^ (^rp_push_way);
-    /* verilator lint_on UNUSEDSIGNAL */
   end
 
   // ===========================================================================
@@ -2761,7 +2764,7 @@ module frost_cache #(
     end
   end
 
-  // Dump state if a held request makes no progress for this many cycles.
+  // Dump state after more than this many consecutive clock edges with a stall.
   localparam int unsigned WedgeWatchdogCycles = 2048;
   // A waiter or merge must land on an MSHR fetching its own line; a
   // cross-line attach silently serves one line's data for another's address.
@@ -2773,8 +2776,8 @@ module frost_cache #(
 
   int unsigned wedge_cnt;
   logic wedge_live;
-  // Anything held without advancing: a request waiting in A, or one parked
-  // in T that has not retired (decide/re-read loop).
+  // Count an edge when a request waits in A or T holds a request without
+  // retiring (decide/re-read loop). Either condition keeps the count running.
   assign wedge_live = (in_valid && !t_accept) || (t_valid_q && !t_done);
   always_ff @(posedge i_clk) begin
     if (!reset_seen_q || i_rst || !wedge_live) begin
@@ -2820,7 +2823,7 @@ module frost_cache #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("frost_cache: request stuck for %0d cycles (forward progress lost)",
+        $error("frost_cache: input or T stage blocked at each of more than %0d consecutive edges",
                WedgeWatchdogCycles);
       end
     end

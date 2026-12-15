@@ -22,7 +22,13 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
-import xml.etree.ElementTree as ET
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from cocotb_report import check_cocotb_report
+finally:
+    sys.path.pop(0)
 
 
 # Target: (top, test module, NET10G_MAX_FRAME_BYTES or None for the default).
@@ -47,13 +53,17 @@ TARGETS: dict[str, tuple[str, str, int | None]] = {
 }
 
 
-def verify_result(target: str, result: Path) -> None:
-    """Require at least one executed Ethernet test and no failures."""
-    tree = ET.parse(result)
-    ran = [case for case in tree.findall(".//testcase") if case.find("skipped") is None]
-    if not ran or tree.findall(".//failure") or tree.findall(".//error"):
-        raise SystemExit(f"{target}: missing tests or failing cocotb result")
-    print(f"{target}: {len(ran)} tests passed", flush=True)
+def verify_result(target: str, result: Path, *, test_filter: str | None = None) -> None:
+    """Require an executed Ethernet selection and no failures."""
+    try:
+        passed = check_cocotb_report(result, test_filter)
+    except RuntimeError as error:
+        if isinstance(error.__cause__, FileNotFoundError):
+            raise error.__cause__
+        raise SystemExit(
+            f"{target}: missing tests or failing cocotb result: {error}"
+        ) from error
+    print(f"{target}: {passed} tests passed", flush=True)
 
 
 def main() -> None:
@@ -94,7 +104,7 @@ def main() -> None:
         if frame_limit is not None:
             environment["NET10G_MAX_FRAME_BYTES"] = str(frame_limit)
         subprocess.run(command, cwd=directory, env=environment, check=True)
-        verify_result(target, result)
+        verify_result(target, result, test_filter=environment.get("COCOTB_TEST_FILTER"))
 
 
 if __name__ == "__main__":

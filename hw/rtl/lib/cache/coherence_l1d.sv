@@ -6699,7 +6699,7 @@ module coherence_l1d #(
   end
 `endif
   // The last claim and the sector of the last scalar write.
-  logic f_merge_claim_q, f_last_scalar_q;
+  logic f_merge_claim_q, f_last_scalar_q, f_bound_cut;
   logic [ADDR_WIDTH-6:0] f_claim_sector_q;
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -6738,8 +6738,8 @@ module coherence_l1d #(
     if (!active || cut_phase_q != CutInvalidate) f_inval_age <= '0;
     else f_inval_age <= f_inval_age + 1'b1;
     if (!i_rst) begin
-      if (f_admit_age >= 3) assume (i_cut_admit_ready);
-      if (f_inval_age >= 4) assume (i_cut_inval_done);
+      if (f_bound_cut && f_admit_age >= 3) assume (i_cut_admit_ready);
+      if (f_bound_cut && f_inval_age >= 4) assume (i_cut_inval_done);
       if (i_read_valid) begin
         assume (!rd_valid_q[i_read_id]);
         assume (!o_read_valid || o_read_id != i_read_id);
@@ -6927,6 +6927,15 @@ module coherence_l1d #(
       cover (o_sc_write_done);
     end
   end
+`ifdef L1D_BOUNDARY_WITNESS
+  `include "coherence_l1d_boundary.svh"
+`endif
+`ifdef L1D_CUT_WAIT
+  assign f_bound_cut = 1'b0;
+  `include "coherence_l1d_cut_wait.svh"
+`else
+  assign f_bound_cut = 1'b1;
+`endif
 `ifdef SNAPSHOT_OWNER_PROOF
   // Word-level invariants for proving absorbed-PutM ownership disjointness in
   // the single-way stream geometry.
