@@ -43,12 +43,12 @@ class Mutation:
 
 MUTATIONS: dict[str, Mutation] = {
     "issue_block_amo_dropped_sq_forward": Mutation(
-        "      issue_block_q <= older_amo_block_d | vec_hold_d;",
-        "      issue_block_q <= vec_hold_d;",
+        "      issue_block_q <= older_amo_block_d | vec_hold_d | fence_hold_d;",
+        "      issue_block_q <= vec_hold_d | fence_hold_d;",
     ),
     "issue_block_amo_dropped_l0_hit": Mutation(
-        "      issue_block_q <= older_amo_block_d | vec_hold_d;",
-        "      issue_block_q <= vec_hold_d;",
+        "      issue_block_q <= older_amo_block_d | vec_hold_d | fence_hold_d;",
+        "      issue_block_q <= vec_hold_d | fence_hold_d;",
         disable_sq_forward=True,
     ),
     "alloc_amo_dep_dropped": Mutation(

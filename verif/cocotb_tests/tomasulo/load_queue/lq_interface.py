@@ -236,6 +236,8 @@ class LQInterface:
         self.dut.i_adapter_result_pending.value = 0
         self.dut.i_result_accepted.value = 0
         self.dut.i_rob_head_tag.value = 0
+        self.dut.i_read_fence_valid.value = 0
+        self.dut.i_read_fence_tag.value = 0
         self.dut.i_flush_en.value = 0
         self.dut.i_flush_tag.value = 0
         self.dut.i_flush_all.value = 0

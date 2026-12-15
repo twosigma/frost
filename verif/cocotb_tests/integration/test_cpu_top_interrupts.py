@@ -42,10 +42,6 @@ FENCE_I = 0x0000100F
 B = DATA + 64
 
 
-class AtomicBeforeTimerError(AssertionError):
-    """A queued atomic retired between a waiting WFI and its timer interrupt."""
-
-
 async def wake_with_successor(dut: Any, successor: int) -> None:
     """Wake a stalled WFI with the next instruction already in the ROB."""
     b = TrapBench(dut)
@@ -70,25 +66,18 @@ async def wake_with_successor(dut: Any, successor: int) -> None:
     assert r.head_valid.value and int(r.head_pc.value) == pc + 4
     saved = await b.wait_for_save()
     data = await b.handler_data()
-    if saved == ("m", (IRQ | 7, 0, pc + 8), MTVEC) and b.retired == [pc, pc + 4]:
-        if successor == atomic(3, 5, 10, 6) and data == (1, 41):
-            assert all(addr != DATA for _, addr, _ in b.effects)
-            raise AtomicBeforeTimerError("SC.D returned failure before MTIP")
-        if successor == atomic(0, 5, 10, 6) and data == (41, 42):
-            # A is write-back DDR. The handler load sees the dirty cache line.
-            raise AtomicBeforeTimerError("AMOADD.D updated A before MTIP")
     assert saved == ("m", (IRQ | 7, 0, pc + 4), MTVEC)
     assert b.retired == [pc] and data == (99, 41)
     assert all(addr != DATA for _, addr, _ in b.effects)
 
 
-@cocotb.test(expect_error=AtomicBeforeTimerError)
+@cocotb.test()
 async def wfi_wake_before_sc(dut: Any) -> None:
     """Take MTIP before a queued SC.D without a reservation."""
     await wake_with_successor(dut, atomic(3, 5, 10, 6))
 
 
-@cocotb.test(expect_error=AtomicBeforeTimerError)
+@cocotb.test()
 async def wfi_wake_before_amoadd(dut: Any) -> None:
     """Take MTIP before a queued AMOADD.D changes memory."""
     await wake_with_successor(dut, atomic(0, 5, 10, 6))
@@ -538,3 +527,46 @@ async def lcofi_before_ssi_on_timer_rollover(dut: Any) -> None:
 async def sti_before_ssi_with_steady_timer(dut: Any) -> None:
     """Keep STIP high so the original M selection survives through entry."""
     await check_mret_priority(dut, rollover=False)
+
+
+@cocotb.test()
+async def timer_waits_for_launched_amoadd(dut: Any) -> None:
+    """Deliver MTIP during a cached AMO miss and observe exactly one addition."""
+    b = TrapBench(dut)
+    b.setup += write_csr(0x304, 128) + write_csr(0x300, 8)
+    pc = await b.start([atomic(0, 5, 10, 6), FENCE_I, 0x6F])
+    await b.wait_for(
+        lambda: any(op == "read" and a == DATA for _, op, a, *_ in b.transactions),
+        "AMOADD.D refill",
+    )
+    assert (
+        b.cpu.coherent_atomic_active.value and not b.cpu.coherent_atomic_retired.value
+    )
+    assert b.rob.head_valid.value and int(b.rob.head_pc.value) == pc
+    b.arm()
+    dut.i_interrupts.value = 2
+    assert await b.wait_for_save() == ("m", (IRQ | 7, 0, pc + 4), MTVEC)
+    assert b.retired == [pc] and not b.cpu.coherent_atomic_active.value
+    assert await b.handler_data() == (41, 42)
+
+
+@cocotb.test()
+async def timer_between_consecutive_amoadds(dut: Any) -> None:
+    """Assert MTIP as a protected AMO retires with another already queued."""
+    b = TrapBench(dut)
+    b.setup += write_csr(0x304, 128) + write_csr(0x300, 8)
+    amo = atomic(0, 5, 10, 6)
+    pc = await b.start([amo, amo, FENCE_I, 0x6F])
+    await b.wait_for(
+        lambda: (
+            bool(b.cpu.rob_commit_valid_raw.value) and int(b.rob.head_pc.value) == pc
+        ),
+        "first AMOADD.D ready to retire",
+    )
+    assert b.cpu.coherent_head_protected.value
+    assert b.rob.head_next_valid.value and int(b.rob.head_next_pc.value) == pc + 4
+    b.arm()
+    dut.i_interrupts.value = 2
+    assert await b.wait_for_save() == ("m", (IRQ | 7, 0, pc + 4), MTVEC)
+    assert b.retired == [pc]
+    assert await b.handler_data() == (41, 42)

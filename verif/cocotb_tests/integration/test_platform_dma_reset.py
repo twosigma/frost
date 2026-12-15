@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check the reset edge between the SoC's DMA bridge and the CPU's ingress."""
+"""Check boot SRAM ordering and reset at the SoC's coherent DMA boundary."""
 
 import os
 from typing import Any
@@ -158,6 +158,74 @@ async def _start_dma(
     reset.value = int(wrapped)
 
     return ram
+
+
+@cocotb.test()
+@cocotb.parametrize(warm=[False, True])
+async def boot_sram_input_fence(dut: Any, warm: bool) -> None:
+    """After the boot writer reports idle, FENCE I,R must expose its data."""
+    clk = dut.i_cpu_clk if CPU_PERIOD_PS else dut.i_clk
+    data, status = 0x20100, 0x40023004
+    words = [
+        enc_lui(11, 0x08100),
+        enc_i(4, 11, 1, 11),  # P = 0x81000000
+        enc_lui(12, data >> 12),
+        enc_i(data & 0xFFF, 12, 0, 12),
+        enc_lui(13, status >> 12),
+        enc_i(1, 0, 0, 14),
+        enc_s(12, 13, 2, 16),  # BOOT_SRAM_ADDR
+        enc_i_load(0 if warm else 8, 12, 2, 7),
+        enc_s(14, 13, 2, 20),  # BOOT_SRAM_DATA = 1
+        enc_i_load(0, 11, 3, 10),
+        enc_i_load(0, 10, 6, 5),  # lwu SYS_STATUS through the cold pointer
+        0x0820000F,  # fence i,r
+        enc_i_load(0, 12, 2, 6),
+        enc_j(0, 0),
+    ]
+    image = [(4 * i, value) for i, value in enumerate(words)] + [
+        (data, 0),
+        (data + 8, 0),
+    ]
+    ram = await _start_dma(dut, clk, image=image, reset_ddr=True)
+    ram.mem.update(enumerate(status.to_bytes(8, "little"), 0x1000000))
+    # Hold DDR AR until the independent programming clock has written D.
+    # Only the pointer uses DDR. All instructions are in the low code copy.
+    ram.ready_bias = 0.0
+    soc, cpu = dut.soc, dut.cpu.hart.cpu_inst
+    lq = cpu.u_tomasulo.u_lq
+    commits: dict[int, tuple[int, int]] = {}
+    programmed = False
+    for cycle in range(4096):
+        await RisingEdge(clk)
+        if int(soc.slice_dmem_we.value) and int(soc.prog_port_addr.value) == data:
+            assert int(soc.prog_port_data.value) == 1
+            if not programmed:
+                dut._log.info("Boot writer D=1 at %d", cycle)
+            programmed = True
+        if cycle == 512:
+            assert programmed and int(soc.slice_all_done.value), commits
+            ram.ready_bias = 1.0
+        if int(lq.fast_resp_now.value) and int(lq.fast_addr.value) == data:
+            dut._log.info("D response %#x at %d", int(lq.i_mem_read_data.value), cycle)
+        if int(lq.cache_hit_fast_path.value) and int(lq.sq_check_addr_q.value) == data:
+            dut._log.info("D hit at %d", cycle)
+        if int(cpu.trap_taken.value):
+            assert int(cpu.trap_no_csr.value) and int(cpu.rob_trap_cause.value) == 24
+            dut._log.info("Load replay at %d", cycle)
+        for prefix in ("dbg_commit_", "dbg_commit_2_"):
+            if int(getattr(cpu, prefix + "valid").value):
+                pc = int(getattr(cpu, prefix + "pc").value)
+                val = int(getattr(cpu, prefix + "value").value)
+                commits[pc] = cycle, val
+        if 48 in commits:
+            break
+    assert not ram.violations and ram.reads[0][1] == 0x1000000
+    dut._log.info("warm=%s PC -> (cycle, value) %s", warm, commits)
+    assert commits[28][1] == 0
+    assert commits[36][1] == status
+    assert commits[40][1] >> 16 == 0x4652 and not commits[40][1] & 2
+    assert 512 < commits[40][0] <= commits[44][0] <= commits[48][0]
+    assert commits[48][1] == 1, "SRAM_BUSY cleared but the load retired stale data"
 
 
 async def _wait_for_completion(

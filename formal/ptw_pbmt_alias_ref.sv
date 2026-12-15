@@ -38,7 +38,7 @@ module ptw_pbmt_alias_ref #(
     wire in_ddr = i_addr[PageTop:DdrBit] == riscv_pkg::DdrBase[PageTop:DdrBit];
     wire [1:0] pbmt = i_io ? riscv_pkg::PbmtIo : riscv_pkg::PbmtNc;
     wire same_ppn = riscv_pkg::pbmt_leaf_ppn(ppn, pbmt) == ppn;
-    wire access_fault = riscv_pkg::pbmt_leaf_access_fault(ppn, pbmt);
+    wire access_fault = riscv_pkg::pbmt_leaf_access_fault(ppn, pbmt, 2'd0);
     always_comb begin
       p_no_alias :
       assert (riscv_pkg::DdrCapacityLog2Bytes == DdrBit && !riscv_pkg::PbmtAliasEnabled &&

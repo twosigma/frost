@@ -1784,6 +1784,14 @@ package riscv_pkg;
     pma_cached_ok = (addr >= XLEN'(DdrBase)) && (addr < XLEN'(DdrLimit));
   endfunction
 
+  // A fault needs no second read and its PA may be a placeholder from
+  // the page lookup. Keep the fault in word 0's provider in that case.
+  function automatic logic fetch_word1_cached(input logic cached0,
+                                              input logic [PhysAddrBits-1:0] pa1, input logic valid,
+                                              input logic fault0, input logic fault1);
+    fetch_word1_cached = valid && !fault0 && !fault1 ? pma_cached_ok(XLEN'(pa1)) : cached0;
+  endfunction
+
   // Instruction fetch: configured executable Normal memory regions.
   function automatic logic pma_fetch_ok(input logic [XLEN-1:0] addr);
     pma_fetch_ok = ((PmaUncachedExecBytes != 0) &&
@@ -2042,7 +2050,7 @@ package riscv_pkg;
   // cause is derived from {kind, is_amo/is_store} at completion.
   typedef enum logic [1:0] {
     DFAULT_NONE = 2'd0,
-    DFAULT_MISALIGN = 2'd1,  // VA-domain misalignment (checked before translation)
+    DFAULT_MISALIGN = 2'd1,  // VA misalignment on an otherwise permitted access
     DFAULT_PAGE = 2'd2,  // page fault: walk-refused, non-canonical, or permission
     DFAULT_ACCESS = 2'd3  // access fault: PTE address or leaf PA outside the PMA map
   } data_fault_kind_e;
@@ -2075,16 +2083,14 @@ package riscv_pkg;
     logic perm_g;
   } ptw_resp_t;
 
-  // Svpbmt classifies a clean leaf by its base PPN. On maps with an alias,
-  // DDR and alias boundaries are 1 GiB aligned. An NC or IO leaf based in
-  // DDR takes the alias PPN if covered and raises an access fault otherwise.
+  // On maps with an alias, DDR and alias boundaries are 1 GiB aligned.
+  // The base PPN therefore suffices to select the alias for any leaf size.
   function automatic logic pbmt_ddr_leaf(input logic [PtePpnBits-1:0] ppn);
-    pbmt_ddr_leaf = ({ppn, 12'h000} >= (PtePpnBits + 12)'(DdrBase)) &&
-        ({ppn, 12'h000} < (PtePpnBits + 12)'(DdrLimit));
+    // The exclusive limit can be 2**56 even though each PA fits in 56 bits.
+    pbmt_ddr_leaf = pma_cached_ok(XLEN'({ppn, 12'h000}));
   endfunction
   function automatic logic pbmt_alias_covered(input logic [PtePpnBits-1:0] ppn);
-    pbmt_alias_covered = PbmtAliasEnabled &&
-        ({ppn, 12'h000} < (PtePpnBits + 12)'(PbmtAliasCoverLimit));
+    pbmt_alias_covered = PbmtAliasEnabled && (XLEN'({ppn, 12'h000}) < PbmtAliasCoverLimit);
   endfunction
   function automatic logic [PtePpnBits-1:0] pbmt_leaf_ppn(input logic [PtePpnBits-1:0] ppn,
                                                           input logic [1:0] pbmt);
@@ -2092,8 +2098,16 @@ package riscv_pkg;
         (ppn | PtePpnBits'(PbmtAliasOffset >> 12)) : ppn;
   endfunction
   function automatic logic pbmt_leaf_access_fault(input logic [PtePpnBits-1:0] ppn,
-                                                  input logic [1:0] pbmt);
-    pbmt_leaf_access_fault = (pbmt != PbmtPma) && pbmt_ddr_leaf(ppn) && !pbmt_alias_covered(ppn);
+                                                  input logic [1:0] pbmt, input logic [1:0] level);
+    // A TLB fill can serve the entire leaf. Refuse any overlap with DDR
+    // lacking an alias, even when the first page precedes relocated DDR.
+    logic [PtePpnBits-1:0] last_ppn;
+    last_ppn = ppn;
+    if (level == 2'd2) last_ppn[17:0] = '1;
+    else if (level == 2'd1) last_ppn[8:0] = '1;
+    pbmt_leaf_access_fault = (pbmt != PbmtPma) &&
+        (XLEN'({ppn, 12'h000}) < DdrLimit) &&
+        (XLEN'({last_ppn, 12'hfff}) >= PbmtAliasCoverLimit);
   endfunction
 
   // satp.ASID is 9 bits (ASIDLEN = 9). Linux discovers it by writing all ones

@@ -120,7 +120,8 @@ module platform_top #(
     // Raw TX-to-RX loopback requires one clock on both 10G MAC ports.
     parameter bit MAC_CLOCKS_SHARED = 1'b1,
     parameter int unsigned RAW_LOOPBACK = 1,
-    // Optional secondary 1G SGMII NIC @ 0x4002_2000 (VCU118); 0 omits it.
+    // Enable the VCU118 secondary 1G SGMII NIC at 0x4002_2000 and
+    // the boot SPI controller at 0x4002_3000. Zero omits both.
     parameter int unsigned ENABLE_1G_ETH = 0,
     // External AXI4 DMA slave ports into the coherent DMA interconnect, each
     // behind an axi_register_slice; 0 omits them.
@@ -162,6 +163,7 @@ module platform_top #(
 
     // UART RX interface - received data from UART
     input  logic [7:0] i_uart_rx_data,
+    input  logic       i_uart_rx_break,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
     output logic       o_uart_rx_clear,
@@ -481,6 +483,7 @@ module platform_top #(
 
   cpu_top #(
       .CACHE_NORMAL_MEMORY(CACHE_NORMAL_MEMORY),
+      .NORMAL_MEMORY_WRITER(ENABLE_1G_ETH != 0),
       .NORMAL_FETCH_LINES(NORMAL_FETCH_LINES),
       .ENABLE_CACHED_TIER(ENABLE_CACHED_TIER),
       .L0_CACHE_DEPTH(L0_CACHE_DEPTH),
@@ -651,6 +654,7 @@ module platform_top #(
       .i_uart_tx_ready(i_uart_tx_ready),
       .i_uart_tx_empty(i_uart_tx_empty),
       .i_uart_rx_data(i_uart_rx_data),
+      .i_uart_rx_break(i_uart_rx_break),
       .i_uart_rx_valid(i_uart_rx_valid),
       .o_uart_rx_ready(o_uart_rx_ready),
       .o_uart_rx_clear(o_uart_rx_clear),

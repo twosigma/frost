@@ -400,7 +400,8 @@ module dmmu (
   assign s1c_unc   = s1c_way_hit[0] ? s1c_way_unc[0] : s1c_way_unc[1];
   assign s1c_clean = s1c_way_hit[0] ? s1c_way_clean[0] : s1c_way_clean[1];
 
-  logic walk_unc, walk_device_page, walk_atomic_page;
+  logic walk_unc, walk_device_page, walk_atomic_page, walk_hi_nonzero;
+  assign walk_hi_nonzero = |(riscv_pkg::XLEN'(i_walk_resp.ppn) >> PpnBits);
   assign walk_unc = i_walk_resp.pbmt != riscv_pkg::PbmtPma;
   assign walk_device_page = riscv_pkg::pma_device_ok(
       walk_pa
@@ -436,9 +437,7 @@ module dmmu (
               i_walk_resp.perm_d
           )) begin
         walk_fault = riscv_pkg::DFAULT_PAGE;
-      end else if ((|i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits]) || !leaf_pma_ok(
-              walk_atomic_page, walk_device_page
-          )) begin
+      end else if (walk_hi_nonzero || !leaf_pma_ok(walk_atomic_page, walk_device_page)) begin
         walk_fault = riscv_pkg::DFAULT_ACCESS;
       end
     end
@@ -461,28 +460,33 @@ module dmmu (
       i_walk_resp.perm_x,
       i_walk_resp.perm_u,
       i_walk_resp.perm_d
-  ) && !(|i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits]) && !s1_q.atomic && walk_device_page;
+  ) && !walk_hi_nonzero && !s1_q.atomic && walk_device_page;
   logic resolve_is_mmio;
 
   // Resolution select, in architectural priority order:
-  //   1. Misalignment, when i_trap_misaligned is set. It is checked on the VA
-  //      before translation, so an access that traps as misaligned never
-  //      walks.
-  //   2. A non-canonical VA: page fault, no walk.
-  //   3. A DTLB hit (or an S1 4 KiB cache hit on a DTLB miss): the permission
+  //   1. A non-canonical VA: page fault, no walk.
+  //   2. A DTLB hit (or an S1 4 KiB cache hit on a DTLB miss): the permission
   //      check with the current SUM, MXR, and effective privilege, then the
   //      PMA check on the PA, where a leaf outside the map is an access fault,
   //      and so is an AMO, LR, or SC onto the device quadrant. Loads need R,
   //      or X with MXR. Stores, SC, and AMOs need W and D (Svade: a store to
   //      a D=0 page is a page fault). A U page accessed from S needs SUM, and
   //      an S page accessed from U faults.
-  //   4. A walk response for S1's VPN, matched by the VPN echo because the op
+  //   3. A walk response for S1's VPN, matched by the VPN echo because the op
   //      that asked may have been flushed and replaced. A leaf goes
   //      through the same checks; a fault-free walk installs in the DTLB (and
   //      level-0 leaves also install in the S1 cache). A no-alias NC/IO leaf
   //      checks permissions before its PMA refusal. Other refused walks
   //      resolve as their faults.
+  //   4. Only an otherwise permitted access can trap for misalignment.
+  //      Keep the VA for the trap or the head's misaligned-access assist.
   // Otherwise the op waits in S1 and asks for a walk (o_walk_req_valid).
+  logic clean_without_tlb, clean_translation;
+  assign clean_without_tlb = s1c_hit ? s1c_clean :
+      (walk_resp_for_s1 && walk_fault == riscv_pkg::DFAULT_NONE);
+  assign clean_translation = !s1_noncanonical &&
+      (tlb_hit[0] ? tlb_fault == riscv_pkg::DFAULT_NONE : clean_without_tlb);
+
   logic resolve_now;
   riscv_pkg::data_fault_kind_e resolve_fault;
   logic [riscv_pkg::XLEN-1:0] resolve_addr;
@@ -492,7 +496,7 @@ module dmmu (
     resolve_addr = s1_q.va;
     resolve_is_mmio = riscv_pkg::pma_device_quadrant(s1_q.va);
     if (s1_valid_q) begin
-      if (i_trap_misaligned && s1_misaligned) begin
+      if (clean_translation && i_trap_misaligned && s1_misaligned) begin
         resolve_now = 1'b1;
         resolve_fault = riscv_pkg::DFAULT_MISALIGN;
         resolve_is_mmio = 1'b0;
@@ -524,10 +528,7 @@ module dmmu (
   // timing.
   logic resolve_pa;
   logic [PpnBits-1:0] resolve_ppn;
-  assign resolve_pa = s1_valid_q && !(i_trap_misaligned && s1_misaligned) && !s1_noncanonical &&
-      (tlb_hit[0] ? (tlb_fault == riscv_pkg::DFAULT_NONE) :
-       s1c_hit    ? s1c_clean :
-                    (walk_resp_for_s1 && (walk_fault == riscv_pkg::DFAULT_NONE)));
+  assign resolve_pa  = s1_valid_q && clean_translation && !(i_trap_misaligned && s1_misaligned);
   assign resolve_ppn = tlb_hit[0] ? tlb_ppn[0] : (s1c_hit ? s1c_ppn : walk_ppn);
 
   // ---------------------------------------------------------------------------
@@ -541,10 +542,8 @@ module dmmu (
   (* keep = "true" *)logic s1_move_no_s1c;
   (* keep = "true" *)logic s1_can_load_early;
   assign s1_live = s1_valid_q && !s1_killed;
-  assign s1_move_no_s1c = s1_live && ((i_trap_misaligned && s1_misaligned) ||
-      s1_noncanonical || tlb_hit[0] || walk_resp_for_s1);
-  assign s1_can_load_early = !s1_live || (i_trap_misaligned && s1_misaligned) ||
-      s1_noncanonical || walk_resp_for_s1;
+  assign s1_move_no_s1c = s1_live && (s1_noncanonical || tlb_hit[0] || walk_resp_for_s1);
+  assign s1_can_load_early = !s1_live || s1_noncanonical || walk_resp_for_s1;
 
   logic s1_resolved, s1_move;
   assign s1_resolved = s1_valid_q && resolve_now;
@@ -872,18 +871,23 @@ module dmmu (
   always_comb begin
     s2_fault_without_leaf = riscv_pkg::DFAULT_NONE;
     if (s1_valid_q) begin
-      if (i_trap_misaligned && s1_misaligned) s2_fault_without_leaf = riscv_pkg::DFAULT_MISALIGN;
+      if (!s1_noncanonical && clean_without_tlb && i_trap_misaligned && s1_misaligned)
+        s2_fault_without_leaf = riscv_pkg::DFAULT_MISALIGN;
       else if (s1_noncanonical) s2_fault_without_leaf = riscv_pkg::DFAULT_PAGE;
       else if (s1c_hit) s2_fault_without_leaf = s1c_fault;
       else if (walk_resp_for_s1) s2_fault_without_leaf = walk_fault;
     end
-    s2_leaf_fault = riscv_pkg::DFAULT_NONE;
+    s2_leaf_fault = (i_trap_misaligned && s1_misaligned) ?
+        riscv_pkg::DFAULT_MISALIGN : riscv_pkg::DFAULT_NONE;
     if (!tlb_perm_ok[0]) s2_leaf_fault = riscv_pkg::DFAULT_PAGE;
     else if (tlb_hi_nonzero[0] || !(tlb_atomic_page[0] || (tlb_device_page[0] && !s1_q.atomic)))
       s2_leaf_fault = riscv_pkg::DFAULT_ACCESS;
   end
+  // A misaligned hit participates in fault selection but cannot replace
+  // the faulting VA with a PA or start a speculative DTLB refill.
   assign s2_leaf_applies = s1_valid_q && !(i_trap_misaligned && s1_misaligned) && !s1_noncanonical;
-  assign s2_fault_next   = s2_leaf_applies && tlb_hit[0] ? s2_leaf_fault : s2_fault_without_leaf;
+  assign s2_fault_next = s1_valid_q && !s1_noncanonical && tlb_hit[0] ?
+      s2_leaf_fault : s2_fault_without_leaf;
 
   // The DTLB and S1 cache each compute clean data-access verdicts in parallel
   // with VPN matching. Select the pre-evaluated verdict directly instead of
@@ -1040,11 +1044,11 @@ module dmmu (
   assign o_pre_rob_tag = pre_from_s1 ? s1_q.tag : iss_in.tag;
   assign o_pre_needs_lq = pre_from_s1 ? !s1_q.needs_sq : (i_iss_valid && !iss_in.needs_sq);
 
-  // Request a walk once for a live, canonical S1 miss with no trapping
-  // misalignment or matching response. Hold valid until accepted. Suppress
+  // Request a walk once for a live, canonical S1 miss with no matching
+  // response, even for a misaligned VA. Hold valid until accepted. Suppress
   // requests during invalidate; responses are matched by VPN.
   (* keep = "true" *) logic s1_walk_eligible;
-  assign s1_walk_eligible = s1_valid_q && !(i_trap_misaligned && s1_misaligned) &&
+  assign s1_walk_eligible = s1_valid_q &&
       !s1_noncanonical && !walk_resp_for_s1 && !s1_walk_asked_q &&
       !s1_killed && !i_tlb_invalidate;
   assign o_walk_req_valid = s1_walk_eligible && !tlb_hit[0] && !s1c_hit;
@@ -1138,7 +1142,7 @@ module dmmu (
     s1c_cap_data.asid = i_asid;
     s1c_cap_data.tag = i_walk_resp.vpn[riscv_pkg::Sv39VpnBits-1:S1cIdxBits];
     s1c_cap_data.ppn = i_walk_resp.ppn[PpnBits-1:0];
-    s1c_cap_data.hi_nonzero = |i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits];
+    s1c_cap_data.hi_nonzero = walk_hi_nonzero;
     s1c_cap_data.pbmt = i_walk_resp.pbmt;
     s1c_cap_data.r = i_walk_resp.perm_r;
     s1c_cap_data.w = i_walk_resp.perm_w;
@@ -1252,9 +1256,8 @@ module dmmu (
     s1c_refill_leaf = '0;
     s1c_refill_leaf.fault_kind = riscv_pkg::DFAULT_NONE;
     s1c_refill_leaf.vpn = s1c_refill_vpn_q;
-    s1c_refill_leaf.ppn = {
-      {(riscv_pkg::PtePpnBits - PpnBits - 1) {1'b0}}, s1c_refill_rd.hi_nonzero, s1c_refill_rd.ppn
-    };
+    // At full width hi_nonzero is always zero and the cast drops it.
+    s1c_refill_leaf.ppn = riscv_pkg::PtePpnBits'({s1c_refill_rd.hi_nonzero, s1c_refill_rd.ppn});
     s1c_refill_leaf.level = 2'd0;
     s1c_refill_leaf.pbmt = s1c_refill_rd.pbmt;
     s1c_refill_leaf.perm_r = s1c_refill_rd.r;

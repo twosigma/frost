@@ -126,13 +126,22 @@ class Stream(Private):
         raise AssertionError(f"no acquisition for {address:#x}: {self.demands}")
 
     async def grant(
-        self, address: int, data: int = 0, error: bool = False, *, opcode: int = 1
+        self,
+        address: int,
+        data: int = 0,
+        error: bool = False,
+        *,
+        opcode: int = 1,
+        shared: bool = False,
     ) -> None:
         """Grant exactly one live acquisition of the expected kind."""
         ep, demand = await self.issued(address)
         owner = self.active[ep]
         assert demand[0] == opcode and owner.expected_c is None, owner
-        grant = {0: 1, 1: 2, 2: 1, 10: 6}[opcode]
+        # Reads and LR can get Shared instead of Exclusive. A successful
+        # home SC gets Modified and completes only after its tagged write.
+        assert not shared or opcode in (0, 2)
+        grant = 0 if shared else {0: 1, 1: 2, 2: 1, 4: 2, 10: 6}[opcode]
         await self.set(
             i_g_valid=1,
             i_g=pack(
@@ -152,7 +161,7 @@ class Stream(Private):
             owner.tid,
             address,
             2 if error else 0,
-            int(opcode in (1, 10) and not error),
+            int(opcode in (1, 4, 10) and not error),
         )
 
     async def release(self, address: int, *, immediate: bool = False) -> None:
@@ -965,7 +974,7 @@ async def enter_credit_wait(b: Stream, data: int) -> int:
     issued = len(b.demands)
     await store(b, CREDIT_HEAD, data)
     for _ in range(40):
-        if b.get("store_credit_wait"):
+        if b.get("ep0_credit_wait"):
             break
         await b.tick()
     else:
@@ -973,7 +982,7 @@ async def enter_credit_wait(b: Stream, data: int) -> int:
     assert b.get("phase_q") == 3 and b.get("operation_q") == 1
     # With nothing else to do, the wait holds without a request.
     for _ in range(8):
-        assert b.get("store_credit_wait")
+        assert b.get("ep0_credit_wait")
         assert_unacquired(b, CREDIT_HEAD, issued)
         await b.tick()
     return issued
@@ -1087,7 +1096,7 @@ async def probe_during_credit_wait(dut: Any, coincident: bool) -> None:
         # The first acknowledgement returns the credit on the probe's first
         # edge, while the head store still waits in Acquire.
         await b.set(i_wa_valid=1, i_wa=put_ack(b, puts.pop(0), False))
-        assert b.get("store_credit_wait") and b.get("o_wa_ready")
+        assert b.get("ep0_credit_wait") and b.get("o_wa_ready")
         await b.tick()
         await b.set(i_wa_valid=0)
     for _ in range(20):
@@ -1190,7 +1199,7 @@ async def credit_wait_ends_for_a_load_grant_on_the_ack_edge(dut: Any) -> None:
     # be selected; while it waits, a freed slot goes to it, not endpoint 0.
     await b.grant(CREDIT_OTHER, 0xBEEF, opcode=0)
     for _ in range(8):
-        assert b.get("store_credit_wait") and not b.get("grant_valid")
+        assert b.get("ep0_credit_wait") and not b.get("grant_valid")
         assert_unacquired(b, CREDIT_HEAD, issued)
         await b.tick()
     assert not b.read_results
@@ -1199,7 +1208,7 @@ async def credit_wait_ends_for_a_load_grant_on_the_ack_edge(dut: Any) -> None:
     # registered read demand, one cycle later) ends the wait and installs
     # before the head store asks for anything.
     await acknowledge(b, puts[0])
-    assert b.get("store_credit_wait") and b.get("grant_valid")
+    assert b.get("ep0_credit_wait") and b.get("grant_valid")
     assert not b.get("read_waiting_q")
     for _ in range(40):
         if not b.get("ep_grant_valid") & (1 << ep):
@@ -1230,7 +1239,7 @@ class CreditWatch(Stream):
     async def tick(self, count: int = 1) -> None:
         """Sample the wait and the head's lookup outcome before each edge."""
         for _ in range(count):
-            self.credit_waits += self.get("store_credit_wait")
+            self.credit_waits += self.get("ep0_credit_wait")
             if (
                 self.get("phase_q") == 2
                 and self.get("operation_q") == 1

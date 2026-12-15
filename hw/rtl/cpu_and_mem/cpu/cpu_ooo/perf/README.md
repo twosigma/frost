@@ -285,7 +285,7 @@ Sources: `store_queue.sv`, `load_queue.sv`.
 
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
-| 63 | 21 | `MEM_DISAMBIGUATION_WAIT` | cycle | A valid SQ probe sees the registered all-addresses-known flag low. The flag clears after a cycle without capture, so a first probe can count even when all older addresses are known. |
+| 63 | 21 | `MEM_DISAMBIGUATION_WAIT` | cycle | A valid phase-2 SQ check has a captured result for the staged load that reports an unknown older store address |
 | 64 | 22 | `SQ_COMMITTED_PENDING` | cycle | The committed-store drain is pending, including write-buffer and L1D records, SC and an active cached SQ launch |
 | 65 | 23 | `SQ_MEM_WRITE_FIRE` | event | The SQ launches a write, including an absorbed write. Counter 75 counts write-buffer drains onto the memory port. |
 | 66 | 24 | `LQ_MEM_READ_FIRE` | event | The LQ launched a load read on the memory port |
@@ -332,14 +332,14 @@ sub-buckets of 80, and 90, 92 and 93 partition 86.
 | Idx | Local | Name | Type | Increments when |
 |-----|-------|------|------|-----------------|
 | 84 | 42 | `HEAD_LOAD_ADDR_PENDING` | cycle | The head load is in the LQ but its address is not computed yet (waiting on rs1 or MEM_RS) |
-| 85 | 43 | `HEAD_LOAD_SQ_DISAMBIG` | cycle | The staged head load has its address ready, no data or request in flight, and a valid probe with the registered all-addresses-known flag low |
+| 85 | 43 | `HEAD_LOAD_SQ_DISAMBIG` | cycle | The staged head load has its address ready and no data or request in flight, and its current SQ result reports an unknown older store address as in counter 63 |
 | 86 | 44 | `HEAD_LOAD_BUS_BLOCKED` | cycle | Ready to issue, but blocked by the bus, arbitration, or the pipeline (split by 90, 92 and 93) |
 | 87 | 45 | `HEAD_LOAD_CDB_WAIT` | cycle | The data is in the LQ, waiting to enter the CDB stage |
 | 88 | 46 | `HEAD_LOAD_POST_LQ` | cycle | The LQ entry is already freed; the result is in the CDB pipeline on its way to the ROB |
 | 89 | 47 | (reserved) | n/a | Reads 0 |
 | 90 | 48 | `HEAD_LOAD_BB_BUS_BUSY` | cycle | Bus-blocked: the memory bus is busy |
 | 91 | 49 | (reserved) | n/a | Reads 0 |
-| 92 | 50 | `HEAD_LOAD_BB_SQ_WAIT` | cycle | Bus-blocked: in the `sq_check` stage, before phase 2 |
+| 92 | 50 | `HEAD_LOAD_BB_SQ_WAIT` | cycle | The bus is free and the head load is staged in `sq_check`, waiting for its first phase-2 result or for a fresh result after captures paused |
 | 93 | 51 | `HEAD_LOAD_BB_STAGING` | cycle | Bus-blocked: everything else (before `sq_check` capture, a pending response drop, and similar; split by 102, 103 and 105) |
 
 ### Wrapper 94–97: head-INT decomposition
@@ -400,7 +400,7 @@ in-flight L2 samples, including write statistics and occupancy levels.
 | 115 | 9 | `L2_HIT` | event | An L2 access hits at the tag stage |
 | 116 | 10 | `L2_MISS` | event | An L2 access misses at the tag stage |
 | 117 | 11 | `L2_WRITEBACK` | event | Memory accepts a write from an L2 writeback slot, including dirty-block writes from `cbo.clean` and `cbo.flush` |
-| 118 | 12 | `L1I_FETCH_MISS_STALL` | cycle | Fetch is in the cached tier, its window is not ready, and an L1I miss is outstanding (any miss, including a next-line prefetch). Pipeline stalls, low-BRAM fetch, fills discarded by `fence.i`, and prefetch misses behind a ready window do not count |
+| 118 | 12 | `L1I_FETCH_MISS_STALL` | cycle | At least one word needs the cached tier, its response is pending, and an L1I miss is outstanding (including a next-line prefetch). Pipeline stalls, BRAM-only fetches, fills discarded by `fence.i`, and prefetch misses behind a ready cached response do not count |
 | 119 | 13 | `L1D_MISS_CYCLES_SUM` | sum | The number of L1D misses outstanding this cycle: read slots waiting on a miss, acquired store records, the head store waiting to acquire after a miss, and a home SC waiting for its grant or result (`miss_outstanding`, `cache_perf_pkg::MissOutstandingBits` wide, at most 12) |
 | 120 | 14 | `L2_MISS_CYCLES_SUM` | sum | Occupied non-CMO home fills this cycle, including prefetch fills and installed fills waiting for their seats to clear |
 | 121 | 15 | `L1I_HIT_UNDER_MISS` | event | An L1I hit resolved while at least one L1I miss was outstanding |

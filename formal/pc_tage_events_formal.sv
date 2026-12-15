@@ -43,8 +43,11 @@ module pc_tage_events_formal #(
     input logic               i_ex_redirect_protect,
     input logic               i_pd_redirect_protect,
     input logic               i_f0_launch,
+    input logic               i_force_short,
+    input logic               i_unmatched_split,
     input logic               i_f1_collapsed_accept,
-    input logic               i_span_btb_fire,
+    input logic               i_f0_span_btb_fire,
+    input logic               i_collapsed_span_btb_fire,
     input logic [   XLEN-1:0] i_span_btb_target,
     input logic [BimBits-3:0] i_span_btb_even_dir_idx,
     input logic               i_collapsed_btb_taken,
@@ -58,6 +61,7 @@ module pc_tage_events_formal #(
   logic [XLEN-1:0] o_pc;
   logic o_realign_allowed;
   logic [BimBits-3:0] o_even_dir_idx;
+  logic [BtbIndexBits-2:0] o_even_btb_idx;
   logic [XLEN-1:0] o_next_pc;
   logic o_pc_update_en;
   logic o_tage_hist_push;
@@ -97,8 +101,13 @@ module pc_tage_events_formal #(
       .i_ex_redirect_protect,
       .i_pd_redirect_protect,
       .i_f0_launch,
+      // The IF width proof establishes agreement on launch. Otherwise
+      // allow an unrelated candidate even during a collapsed transfer.
+      .i_f0_split_tier(i_f0_launch ? i_force_short : i_unmatched_split),
+      .i_force_short,
       .i_f1_collapsed_accept,
-      .i_span_btb_fire,
+      .i_f0_span_btb_fire,
+      .i_collapsed_span_btb_fire,
       .i_span_btb_target,
       .i_span_btb_even_dir_idx,
       .i_collapsed_btb_taken,
@@ -111,7 +120,7 @@ module pc_tage_events_formal #(
       .o_pc,
       .o_realign_allowed,
       .o_pc_tage_lookup(),
-      .o_pc_even_btb_idx(),
+      .o_pc_even_btb_idx(o_even_btb_idx),
       .o_pc_even_dir_idx(o_even_dir_idx),
       .o_next_pc,
       .o_pc_update_en,
@@ -161,7 +170,7 @@ module pc_tage_events_formal #(
       ref_sel[6]    = 1'b1;
       ref_update_en = 1'b0;
       ref_next_pc   = o_pc;
-    end else if (i_span_btb_fire) begin
+    end else if (i_f1_collapsed_accept ? i_collapsed_span_btb_fire : i_f0_span_btb_fire) begin
       ref_sel[7]  = 1'b1;
       ref_next_pc = i_span_btb_target;
     end else if (i_f1_collapsed_accept ? i_collapsed_btb_taken : (i_btb_en && i_btb_taken)) begin
@@ -169,10 +178,12 @@ module pc_tage_events_formal #(
       ref_next_pc = i_f1_collapsed_accept ? i_collapsed_btb_target : i_btb_target;
     end else begin
       // Sequential fetch steps 8 bytes, except from the last word of a 32-byte
-      // fetch line when realignment is allowed, which steps 4 bytes to the
-      // next line. Protected entries retain their first complete window.
+      // fetch line when the entry policy permits realignment or word 1
+      // needs a different port. Both cases step 4 bytes to the next line.
       ref_sel[13] = 1'b1;
-      ref_next_pc = ((&o_pc[4:2]) && o_realign_allowed) ? {o_pc[XLEN-1:2] + (XLEN - 2)'(1), 2'b00} :
+      ref_next_pc = ((&o_pc[4:2]) &&
+                     (o_realign_allowed || (!i_f1_collapsed_accept && i_force_short))) ?
+          {o_pc[XLEN-1:2] + (XLEN - 2)'(1), 2'b00} :
           {o_pc[XLEN-1:2] + (XLEN - 2)'(2), 2'b00};
     end
   end
@@ -186,7 +197,7 @@ module pc_tage_events_formal #(
   logic prev_update_en_q = 1'b0;
   logic [XLEN-1:0] prev_next_pc_q = '0;
   logic [XLEN-1:0] prev_pc_q;
-  logic prev_realign_q;
+  logic prev_realign_q, prev_force_short_q;
   logic prev_early_entry_protect_q, prev_f0_entry_protect_q;
   logic prev_ex_redirect_protect_q, prev_pd_redirect_protect_q;
   logic prev_collapsed_accept_q;
@@ -205,13 +216,15 @@ module pc_tage_events_formal #(
     prev_next_pc_q <= ref_next_pc;
     prev_pc_q <= o_pc;
     prev_realign_q <= o_realign_allowed;
+    prev_force_short_q <= i_force_short;
     prev_early_entry_protect_q <= i_early_entry_protect;
     prev_f0_entry_protect_q <= i_f0_entry_protect;
     prev_ex_redirect_protect_q <= i_ex_redirect_protect;
     prev_pd_redirect_protect_q <= i_pd_redirect_protect;
     prev_collapsed_accept_q <= i_f1_collapsed_accept;
     prev_any_redirect_q <= any_redirect;
-    prev_collapsed_boundary_retarget_q <= i_f1_collapsed_accept && o_realign_allowed &&
+    prev_collapsed_boundary_retarget_q <= i_f1_collapsed_accept &&
+        (o_realign_allowed || i_force_short) &&
         i_early_entry_protect && (ref_sel[7] || ref_sel[8]) && (&ref_next_pc[4:2]);
     prev_even_dir_q <= o_even_dir_idx;
 
@@ -223,7 +236,7 @@ module pc_tage_events_formal #(
       p_pc_register_matches_ref : assert (o_pc == (prev_reset_q ? prev_boot_q : prev_next_pc_q));
       p_realign_run_state :
       assert (o_realign_allowed == (prev_reset_q ? 1'b1 :
-              !prev_update_en_q ? (prev_any_redirect_q ? 1'b1 : prev_realign_q) :
+              !prev_update_en_q ? (prev_any_redirect_q || prev_force_short_q || prev_realign_q) :
               (prev_sel_q[1] || prev_sel_q[2]) ? 1'b1 :
               prev_sel_q[3] ? !prev_ex_redirect_protect_q :
               prev_sel_q[4] ? !prev_pd_redirect_protect_q :
@@ -235,10 +248,14 @@ module pc_tage_events_formal #(
       if (!prev_reset_q && prev_update_en_q && prev_sel_q[13]) begin
         p_sequence_direction_index :
         assert (o_even_dir_idx == prev_even_dir_q +
-                (BimBits - 2)'(!((&prev_pc_q[4:2]) && prev_realign_q)));
+                (BimBits - 2)'(!((&prev_pc_q[4:2]) &&
+                 (prev_realign_q || (prev_force_short_q && !prev_collapsed_accept_q)))));
+        p_sequence_btb_index : assert (o_even_btb_idx == o_even_dir_idx[BtbIndexBits-2:0]);
       end
       cover (prev_sel_q[13] && (&prev_pc_q[4:2]) && prev_realign_q);
-      cover (prev_sel_q[13] && (&prev_pc_q[4:2]) && !prev_realign_q);
+      cover (prev_sel_q[13] && (&prev_pc_q[4:2]) && !prev_realign_q && !prev_force_short_q);
+      cover (prev_sel_q[13] && (&prev_pc_q[4:2]) && !prev_realign_q &&
+             prev_force_short_q && !prev_collapsed_accept_q);
 
       p_tage_events_match_ref :
       assert ((o_tage_hist_restore_arm == (prev_reset_q ? 4'b0 : prev_sel_q[4:1])) &&

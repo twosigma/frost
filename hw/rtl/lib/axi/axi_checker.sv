@@ -25,9 +25,12 @@ module axi_checker #(
     parameter int unsigned ADDR_WIDTH = 64,
     parameter int unsigned DATA_WIDTH = 256,
     parameter int unsigned ID_WIDTH = 4,
-    parameter int unsigned PORT = 0,
-    parameter int unsigned MAX_PENDING_AW = 0,
+    parameter int unsigned PORT = 0
+`ifndef SYNTHESIS
+    // Configure the pending AW limit and exclusive response checks.
+    , parameter int unsigned MAX_PENDING_AW = 0,
     parameter bit SUPPORT_EXCLUSIVE = 1'b0
+`endif
 ) (
     input logic i_clk,
     input logic i_rst,
@@ -40,9 +43,11 @@ module axi_checker #(
     input logic [             2:0] i_awsize,
     input logic [             1:0] i_awburst,
     input logic                    i_awlock,
+`ifndef SYNTHESIS
     input logic [             3:0] i_awcache,
     input logic [             2:0] i_awprot,
     input logic [             3:0] i_awqos,
+`endif
     input logic                    i_wvalid,
     input logic                    i_wready,
     input logic [  DATA_WIDTH-1:0] i_wdata,
@@ -60,9 +65,11 @@ module axi_checker #(
     input logic [             2:0] i_arsize,
     input logic [             1:0] i_arburst,
     input logic                    i_arlock,
+`ifndef SYNTHESIS
     input logic [             3:0] i_arcache,
     input logic [             2:0] i_arprot,
     input logic [             3:0] i_arqos,
+`endif
     input logic                    i_rvalid,
     input logic                    i_rready,
     input logic [    ID_WIDTH-1:0] i_rid,

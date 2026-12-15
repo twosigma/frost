@@ -37,6 +37,22 @@ from test_run_cocotb import TEST_REGISTRY
 # Configurations that stay local unless assigned to a dedicated manual job.
 # Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
+    "Directed physical address limits, relocated DDR and cross-tier fetch": [
+        "cpu_top_fetch_dirty_span",
+        "dmmu_pa56",
+        "immu_pa56",
+        "platform_fetch_tier_span",
+        "ptw_pa56",
+        "ptw_relocated_ddr",
+    ],
+    "Misaligned exception priority with and without hardware assistance": [
+        "cpu_top_misaligned_assist",
+        "cpu_top_misaligned_no_assist",
+    ],
+    "Full-visibility fetch probes at intermediate DDR capacities": [
+        "fetch_prefetch_physical_limit_carry",
+        "fetch_prefetch_physical_limit_carry_4g",
+    ],
     "VCU118 flash boot and SRAM write-order checks": [
         "vcu118_boot_chain",
         "vcu118_boot_sram",
@@ -67,8 +83,8 @@ LOCAL = {
         exec_latency_probe exec_latency_short
         mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
-    "Additional asynchronous reset and clock-ratio experiments": """
-        frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
+    "Additional asynchronous debug, reset and clock-ratio experiments": """
+        debug_fence_async frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
     """.split(),
     "Reset with the full cache initialization walk and external DMA visibility": [
         "frost_reset_release_hw_init",

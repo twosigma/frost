@@ -162,10 +162,13 @@ sample unchanged. The FCS diagnostic slots are reserved and read zero because
 this PHY exposes no FCS error count; use the MAC's `rx_mac_bad_fcs` instead. See the [NIC counter map](../../hw/rtl/peripherals/nic/README.md).
 
 The boot controller at `0x40023000` provides SPI transfers through STARTUPE3,
-DDR status and an instruction-SRAM programming port. SPI control and the
+DDR status and a programming port that writes low data SRAM and the
+instruction copy in the code region. SPI control and the
 SRAM address register honor byte strobes. The byte-transfer command uses
 the low byte, and the word-transfer and SRAM-data commands require a full
-word payload. The initial BRAM
+word payload. To consume programmed data, wait for
+bit 1 of `0x40023004` to clear, then execute `FENCE I,R` before reading
+it. Executing new code also requires `FENCE.I`. The initial BRAM
 application loads an FSBL from flash into executable SRAM. For each of
 OpenSBI, the device tree and U-Boot, the FSBL validates the flash header,
 copies the payload into DDR and checks the CRC-32 over the loaded bytes.
@@ -241,6 +244,13 @@ The boot stages reject invalid bounds and
 checksums. The ROM loads the FSBL at reset; the FSBL enters OpenSBI, which
 starts U-Boot in supervisor mode. No JTAG software load is needed for this
 path. The FSBL is a flash stage, not a standalone JTAG application.
+
+Rebuild the ROM, FSBL and U-Boot together for the selected clock. The
+STARTUPE3 clock and MISO routes cross between SLR2 and SLR1. To allow
+28.6 ns for that round trip and two CPU cycles for synchronization, the
+boot stages limit SCK to 12.5 MHz at 200 MHz (divider 8) or about
+11.61 MHz at 162.5 MHz (divider 7). A divider counts CPU cycles per
+half SCK period.
 
 | Stage | Flash offset | Load address | Maximum payload |
 |---|---|---|---|

@@ -105,8 +105,8 @@ async def _stalled_rewrite(
         for word in (old[3], new[3]):
             await RisingEdge(dut.i_clk)
             assert int(module.sync_fire.value)
-            assert int(module.o_slice_word_addr.value) * 4 == line
-            assert int(module.o_slice_data.value) == word
+            assert int(soc.dm_slice_word_addr.value) * 4 == line
+            assert int(soc.dm_slice_data.value) == word
             assert int(module.dmi_write.value) == (word == old[3])
 
     runs: list[list[tuple[int, int]]] = []

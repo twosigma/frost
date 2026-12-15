@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise the UART RX handshake at the boundary with a full FIFO."""
+"""Exercise UART RX backpressure, break detection and recovery."""
 
 from typing import Any
 
@@ -21,9 +21,8 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
 
 
-@cocotb.test()
-async def l2_rx_payload_stable_under_backpressure(dut: Any) -> None:
-    """Wait to accept the first offered byte until a second frame completes."""
+async def _reset(dut: Any) -> int:
+    """Leave RX idle at a falling edge and return the clocks per bit."""
     dut.i_rst.value = 1
     dut.i_clear.value = 0
     dut.i_uart.value = 1
@@ -32,8 +31,14 @@ async def l2_rx_payload_stable_under_backpressure(dut: Any) -> None:
     await ClockCycles(dut.i_clk, 4)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
+    return int(dut.CLK_FREQ_HZ.value) // int(dut.BAUD_RATE.value)
 
-    bit_ns = 10 * (int(dut.CLK_FREQ_HZ.value) // int(dut.BAUD_RATE.value))
+
+@cocotb.test()
+async def l2_rx_payload_stable_under_backpressure(dut: Any) -> None:
+    """Wait to accept the first offered byte until a second frame completes."""
+    bit = await _reset(dut)
+    bit_ns = 10 * bit
 
     async def frame(byte: int) -> None:
         for bit in [0, *((byte >> i) & 1 for i in range(8)), 1]:
@@ -57,3 +62,77 @@ async def l2_rx_payload_stable_under_backpressure(dut: Any) -> None:
     dut.i_ready.value = 0
     await frame(0x43)
     assert (int(dut.o_valid.value), int(dut.o_data.value)) == (1, 0x43)
+
+
+@cocotb.test()
+async def break_duration_and_recovery(dut: Any) -> None:
+    """Require continuous low beyond ten bits, then mark and another start."""
+    bit = await _reset(dut)
+    dut.i_ready.value = 1
+    transfers = []
+
+    async def hold(level: int, clocks: int) -> None:
+        dut.i_uart.value = level
+        for _ in range(clocks):
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_valid.value):
+                transfers.append((int(dut.o_data.value), int(dut.o_break.value)))
+            await FallingEdge(dut.i_clk)
+
+    # A low stop alone is insufficient. Even a high between bit midpoints
+    # interrupts the low interval, though all the sampled data bits are zero.
+    await hold(0, 10 * bit)
+    await hold(1, 12 * bit)
+    await hold(0, 5 * bit)
+    await hold(1, 1)
+    await hold(0, 5 * bit)
+    await hold(1, 12 * bit)
+    assert transfers == []
+
+    await hold(0, 40 * bit)
+    assert transfers == [(0, 1)]
+    await hold(1, 12 * bit)
+    assert transfers == [(0, 1)]
+    await hold(0, bit)  # A fresh start followed by a legitimate 0xff.
+    await hold(1, 9 * bit)
+    await hold(0, 10 * bit + 1)
+    await hold(1, bit)
+    await hold(0, 9 * bit)  # A valid zero has a high stop and no tag.
+    await hold(1, bit)
+    assert transfers == [(0, 1), (0xFF, 0), (0, 1), (0, 0)]
+
+
+@cocotb.test()
+async def stalled_break_and_clear(dut: Any) -> None:
+    """Keep a stalled break with its byte and never retry it after a clear."""
+    bit = await _reset(dut)
+    bit_ns = 10 * bit
+
+    async def clear() -> None:
+        dut.i_clear.value = 1
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+        dut.i_clear.value = 0
+        assert not int(dut.o_valid.value)
+
+    dut.i_uart.value = 0
+    await Timer(11 * bit_ns, unit="ns")
+    assert int(dut.o_valid.value) and int(dut.o_break.value)
+    # A valid 0xff arrives while the zero is stalled.
+    dut.i_uart.value = 1
+    await Timer(bit_ns, unit="ns")
+    dut.i_uart.value = 0
+    await Timer(bit_ns, unit="ns")
+    dut.i_uart.value = 1
+    await Timer(9 * bit_ns, unit="ns")
+    assert int(dut.o_valid.value) and int(dut.o_break.value)
+    assert int(dut.o_data.value) == 0
+    await clear()
+
+    # Clearing a later break during the low interval must leave RX empty.
+    dut.i_uart.value = 0
+    await Timer(11 * bit_ns, unit="ns")
+    assert int(dut.o_valid.value) and int(dut.o_break.value)
+    await clear()
+    await Timer(30 * bit_ns, unit="ns")
+    assert not int(dut.o_valid.value)

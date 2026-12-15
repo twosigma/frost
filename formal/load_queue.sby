@@ -1,24 +1,24 @@
 [tasks]
-bmc queue bmc_mode std_cfg
+bmc queue bmc_mode d12_bmc std_cfg
 cover queue std_cfg smt_mode
 cover_depth14 queue std_cfg d14_cover
-bmc_no_prepare_busy_amo queue bmc_mode no_prepare_busy std_cfg
-bmc_no_prepare_busy_queue queue bmc_mode no_prepare_busy std_cfg
+bmc_no_prepare_busy_amo queue bmc_mode d12_bmc no_prepare_busy std_cfg
+bmc_no_prepare_busy_queue queue bmc_mode d12_bmc no_prepare_busy std_cfg
 cover_no_prepare_busy queue no_prepare_busy std_cfg smt_mode
 cover_no_prepare_busy_depth14 queue no_prepare_busy std_cfg d14_cover
-bmc_probe_launch queue bmc_mode probe_launch probe_only
+bmc_probe_launch queue bmc_mode d12_bmc probe_launch probe_only
 cover_probe_launch queue probe_launch probe_only smt_mode
 cover_probe_launch_depth14 queue probe_launch probe_only d14_cover
-bmc_core_config_amo queue bmc_mode core_config core_config_amo
-bmc_core_config_queue queue bmc_mode core_config core_config_queue
+bmc_core_config_amo queue bmc_mode d12_bmc core_config core_config_amo
+bmc_core_config_queue queue bmc_mode d12_bmc core_config core_config_queue
 cover_core_config queue core_config d14_cover
 bmc_age_order age_order smt_mode
 prove_pre_match smt_mode
 prove_cached_slots cached_slots smt_mode
 prove_port1_amo port1_amo smt_mode
 cover_port1_amo port1_amo smt_mode
-bmc_cut cutq smt_mode
-bmc_l0_defer queue l0_defer smt_mode
+bmc_cut cutq bmc_mode
+bmc_l0_defer queue l0_defer bmc_mode
 
 [options]
 # The registry allowances and load-queue CI shards use recorded budget
@@ -48,7 +48,7 @@ bmc_mode: aigsmt boolector
 # Depth 12 reaches full normal-AMO completion (step 10) and younger-load
 # unblock (step 11) inside every bounded safety proof; prove_cached_slots
 # discharges cached-slot exhaustion (&cs_valid) unboundedly.
-bmc_mode: depth 12
+d12_bmc: depth 12
 bmc_age_order: mode bmc
 bmc_age_order: depth 12
 cover: mode cover
@@ -61,9 +61,7 @@ d14_cover: mode cover
 d14_cover: depth 14
 d14_cover: vcd_sim on
 prove_pre_match: mode prove
-bmc_cut: mode bmc
 bmc_cut: depth 10
-bmc_l0_defer: mode bmc
 bmc_l0_defer: depth 10
 prove_pre_match: depth 3
 prove_cached_slots: mode prove
@@ -76,12 +74,14 @@ cover_port1_amo: depth 14
 [engines]
 # Use BMC3's CaDiCaL backend for the default and probe-launch checks.
 # The split busy-port checks retain Glucose and the same 12 frames.
-bmc: abc bmc3 -c
+bmc: abc dc2; bmc3 -c
 bmc_no_prepare_busy_amo: abc bmc3 -g
 bmc_no_prepare_busy_queue: abc bmc3 -g
 bmc_probe_launch: abc bmc3 -c
 bmc_core_config_amo: abc bmc3 -g
 core_config_queue: abc bmc3 -c
+bmc_cut: abc dc2; bmc3 -c
+bmc_l0_defer: abc dc2; bmc3 -c
 d14_cover: btor btormc
 smt_mode: smtbmc boolector
 

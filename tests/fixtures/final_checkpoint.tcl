@@ -30,7 +30,11 @@ proc unknown {cmd args} {
         get_clocks {
             if {[lindex $args end] eq "clkout"} {return cpu}
             if {[lindex $args end] eq "receiver" && $::env(CASE) ne "wrong_receiver"} {return cpu}
-            if {$::env(CASE) eq "missing_tck" && [lindex $args end] eq "tck1"} {return {}}
+            if {$::env(CASE) eq "missing_dtm_clock" && [lindex $args end] eq "reg"} {return {}}
+            if {[lindex $args end] eq "tck1"} {
+                if {$::env(CASE) eq "missing_tck"} {return {}}
+                if {$::env(CASE) eq "other_tck"} {return other_tck}
+            }
             return [expr {[lindex $args end] eq "clock_from_mmcm" ? "cpu" : "tck"}]
         }
         get_property {
@@ -41,7 +45,7 @@ proc unknown {cmd args} {
                     return [expr {$::env(CASE) eq "wrong_top" ? "other" : "$::env(MODEL_BOARD)_frost"}]
                 }
                 PERIOD {
-                    if {[lindex $args 1] eq "tck"} {return [expr {$::env(CASE) eq "wrong_tck" ? 50.0 : 100.0}]}
+                    if {[lindex $args 1] in {tck other_tck}} {return $::env(MODEL_TCK_PERIOD)}
                     return $::env(MODEL_PERIOD)
                 }
             }

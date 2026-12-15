@@ -40,7 +40,7 @@
  *     1000, bits 60:54, PBMT (62:61) in a non-leaf,
  *     PBMT = 3 in a leaf, and a nonzero PBMT in a leaf while menvcfg.PBMTE,
  *     sampled when the walk starts, is clear (Svpbmt).
- *   - a leaf with PBMT = NC or IO over cached DDR that has no uncached alias
+ *   - an NC or IO leaf overlapping any cached DDR with no uncached alias
  *     (riscv_pkg "Svpbmt") => DFAULT_ACCESS with the leaf payload, so the
  *     requester checks page permissions before applying this PMA refusal.
  * A NAPOT leaf (Svnapot, 64 KiB) answers the 4 KiB page walked: its PPN[3:0]
@@ -385,7 +385,7 @@ module ptw #(
       !pte_reserved_bad && !pte_invalid && !pte_is_leaf && (level_q != 2'd0) &&
       ppn_addr_ok(
       pte_ppn
-  ) && !(|pte_ppn[riscv_pkg::PtePpnBits-1:PwcPpnBits]);
+  ) && !(|(riscv_pkg::XLEN'(pte_ppn) >> PwcPpnBits));
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       pwc_l1_sel_q   <= '0;
@@ -506,7 +506,7 @@ module ptw #(
                 // Keep permissions on a no-alias leaf: a page-permission
                 // fault has priority over its physical-access refusal.
                 resp_q.fault_kind <= riscv_pkg::pbmt_leaf_access_fault(
-                    leaf_ppn, pte_pbmt
+                    leaf_ppn, pte_pbmt, level_q
                 ) ? riscv_pkg::DFAULT_ACCESS : riscv_pkg::DFAULT_NONE;
                 resp_q.pbmt <= pte_pbmt;
                 resp_q.ppn <= riscv_pkg::pbmt_leaf_ppn(leaf_ppn, pte_pbmt);
@@ -615,6 +615,7 @@ module ptw #(
   // disabled extension fault it, and whether it names DDR without an alias.
   logic [1:0] f_g_pbmt;
   logic f_g_pbmt_reserved, f_g_pbmt_ddr, f_g_pbmt_no_alias;
+  logic [63:0] f_g_base, f_g_bytes;
   // Svnapot: a valid NAPOT leaf, and the PPN the walk answers for a leaf.
   logic f_g_napot;
   logic [riscv_pkg::PtePpnBits-1:0] f_g_ppn;
@@ -630,10 +631,12 @@ module ptw #(
     f_g_napot = f_pte[63] && f_g_leaf && (f_level == 2'd0) && (f_pte[13:10] == 4'b1000);
     f_g_reserved = (f_pte[63] && !f_g_napot) || (|f_pte[60:54]) || f_g_pbmt_reserved;
     f_g_ppn = f_g_napot ? {f_pte[53:14], f_req_vpn[3:0]} : f_pte[53:10];
-    f_g_pbmt_ddr = riscv_pkg::pma_cached_ok({8'b0, f_g_ppn, 12'h000});
-    f_g_pbmt_no_alias = (f_g_pbmt != 2'd0) && f_g_pbmt_ddr &&
-        !(riscv_pkg::PbmtAliasEnabled &&
-          ({f_g_ppn, 12'h000} < 56'(riscv_pkg::PbmtAliasCoverLimit)));
+    // Check interval overlap independently using the exclusive leaf end.
+    f_g_base = {8'b0, f_g_ppn, 12'h000};
+    f_g_bytes = (f_level == 2) ? 64'h4000_0000 : (f_level == 1) ? 64'h20_0000 : 64'h1000;
+    f_g_pbmt_ddr = riscv_pkg::pma_cached_ok(f_g_base);
+    f_g_pbmt_no_alias = (f_g_pbmt != 2'd0) && (f_g_base < riscv_pkg::DdrLimit) &&
+        (f_g_base + f_g_bytes > riscv_pkg::PbmtAliasCoverLimit);
     // D (7), A (6), and U (4) are reserved in a non-leaf PTE.
     f_g_invalid = !f_pte[0] || (!f_pte[1] && f_pte[2]) ||
                   (!f_g_leaf && (f_pte[7] || f_pte[6] || f_pte[4]));

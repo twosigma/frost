@@ -22,10 +22,6 @@ UART = 0x40001000
 RBR, IER, IIR, LSR = 0, 4, 8, 20
 
 
-class BreakRestartError(AssertionError):
-    """A low stop bit started another frame without a fresh start bit."""
-
-
 async def _read_fifo(dut: Any, bit_cycles: int, sending: Any) -> list[tuple[int, int]]:
     """Observe every SoC edge through the firmware's final IIR read."""
     soc = dut.cpu_and_memory_subsystem.soc
@@ -54,7 +50,7 @@ async def _read_fifo(dut: Any, bit_cycles: int, sending: Any) -> list[tuple[int,
                 assert valid and data == int(dut.uart_rx_data_to_cpu.value)
             reads.append((addr - UART, data))
             if addr == UART + IIR and len(reads) >= 4:
-                assert levels == ([0, 1, 0] if len(reads) == 5 else [0])
+                assert levels == [0, 1, 0]
                 assert not valid
                 return reads
     raise AssertionError("Missing 16550 readback within 48 bit times")
@@ -110,13 +106,7 @@ async def check_uart_receive(dut: Any, driver: Any, *, prolonged: bool) -> None:
     else:
         raise AssertionError("Serial stimulus exceeded 48 bit times")
     await sending
-    assert falls and stops and stops[0][0] == falls[0] + 9 * bit + bit // 2
-    assert starts and starts[0] == (falls[0] + bit // 2, 0)
-    if prolonged:
-        assert len(falls) == 1 and rises == [falls[0] + round(10.25 * bit)]
-        assert stops[0][1] == 0, "First stop sample must be low"
-    else:
-        assert stops[0][1] == 1 and int(soc.aplic_inst.i_src.value) & 1
+    assert int(soc.aplic_inst.i_src.value) & 1
     reads = await readback
     cocotb.log.info(
         "RX T=%d falls=%s rises=%s starts=%s stops=%s transfers=%s MMIO=%s",
@@ -128,24 +118,21 @@ async def check_uart_receive(dut: Any, driver: Any, *, prolonged: bool) -> None:
         transfers,
         [(hex(offset), hex(data)) for offset, data in reads],
     )
-    assert [offset for offset, _ in reads] == (
-        [LSR, IIR, RBR, LSR, IIR] if transfers else [LSR, IIR, LSR, IIR]
-    )
-    assert reads[-2][1] & 1 == 0 and reads[-1][1] == 0xC1
-    assert reads[0][1] & 1 == bool(transfers)
-    assert reads[1][1] == (0xC4 if transfers else 0xC1)
-    if transfers:
-        assert len(transfers) == 1 and reads[2][1] == transfers[0][1]
-    if not prolonged:
-        assert transfers == [(stops[0][0] + 1, 0xA5)]
-    elif transfers and reads[2][1] == 0xFF:
-        assert len(starts) == 2 and stops[0][0] < starts[1][0] < rises[0]
-        assert starts[1][1] == 0 and len(stops) == 2 and stops[1][1] == 1
-        assert transfers[0][0] == stops[1][0] + 1
-        assert not reads[0][1] & 0x18, "Framing or break error was reported"
-        raise BreakRestartError(
-            "One synchronized falling edge and a low stop produced RBR=0xff, "
-            f"LSR={reads[0][1]:#04x}, IIR={reads[1][1]:#04x}, APLIC source 1 high"
-        )
+    assert falls
+    midpoint = falls[0] + bit // 2
+    assert starts == [(midpoint, 0)]
+    assert stops == [(midpoint + 9 * bit, int(not prolonged))]
+    if prolonged:
+        assert len(falls) == 1 and rises == [falls[0] + round(10.25 * bit)]
+        assert transfers == [(falls[0] + 10 * bit + 1, 0)]
     else:
-        assert not transfers, f"Unexpected byte after break: {transfers}"
+        assert transfers == [(stops[0][0] + 1, 0xA5)]
+    # IER enables only received data. FE and BI accompany the break byte,
+    # while DR and the interrupt stay set until firmware drains RBR.
+    assert reads == [
+        (LSR, 0x79 if prolonged else 0x61),
+        (IIR, 0xC4),
+        (RBR, 0 if prolonged else 0xA5),
+        (LSR, 0x60),
+        (IIR, 0xC1),
+    ]

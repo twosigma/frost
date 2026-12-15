@@ -494,7 +494,7 @@ module dtlb #(
       e_vpn[repl_ptr_q] <= i_install.vpn;
       e_level[repl_ptr_q] <= i_install.level;
       e_ppn[repl_ptr_q] <= i_install.ppn[PpnBits-1:0];
-      e_ppn_hi_nonzero[repl_ptr_q] <= |i_install.ppn[riscv_pkg::PtePpnBits-1:PpnBits];
+      e_ppn_hi_nonzero[repl_ptr_q] <= |(riscv_pkg::XLEN'(i_install.ppn) >> PpnBits);
       e_r[repl_ptr_q] <= i_install.perm_r;
       e_w[repl_ptr_q] <= i_install.perm_w;
       e_x[repl_ptr_q] <= i_install.perm_x;

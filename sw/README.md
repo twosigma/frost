@@ -338,6 +338,10 @@ The `uart_echo` simulation checks the echo of injected input and builds with
 the firmware enables RX interrupts before the prompt. It waits 32 UART bit
 times on the SoC timer before reading the 16550 registers. The runner derives
 the wait from the simulation's `CLK_FREQ_HZ` and `SIM_TIMER_SPEEDUP` parameters.
+The bench checks for one RX interrupt in
+each trial and one zero byte with LSR.FE and LSR.BI on break. Read LSR
+before RBR to see the [break status](../hw/rtl/README.md#memory-map)
+for the current byte.
 
 `vec_arith_test` compares vector results against independent scalar images
 as well as algebraic identities. `vec_mem_reserved_forms_test` checks the

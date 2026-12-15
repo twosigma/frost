@@ -78,6 +78,9 @@ module immu #(
     output logic [riscv_pkg::PhysAddrBits-1:0] o_pa0,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_pa1,
     output logic o_pa_valid,
+    // Early split indication for fetch steering. Exact when o_pa_valid,
+    // otherwise it may describe a stale pair and cannot authorize a read.
+    output logic o_split_hint,
     // Copies of o_pa_valid (of !o_pa_valid with PA_COPY_HOLD) for fanout to
     // decoded-queue shadow selects.
     output logic [PA_VALID_COPIES-1:0] o_pa_valid_copy,
@@ -85,6 +88,10 @@ module immu #(
     output logic o_fault0_page,
     output logic o_fault1,
     output logic o_fault1_page,
+    output logic o_split_tier,
+    // F0 steering candidates. Consume only with o_pa_valid.
+    output logic o_fault0_early,
+    output logic o_split_tier_early,
     output logic o_line_after_ok,
 
     // Shared page-table walker port; cpu_ooo arbitrates it with the data side.
@@ -402,7 +409,7 @@ module immu #(
           ((resp.fault_kind == riscv_pkg::DFAULT_ACCESS) && (resp.pbmt != riscv_pkg::PbmtPma)));
       hit_valid = hit && !invalidate;
       memo_match = memo_valid && !invalidate && (memo_vpn == vpn);
-      resp_hi_nonzero = |resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits];
+      resp_hi_nonzero = |(riscv_pkg::XLEN'(resp.ppn) >> PpnBits);
       resp_page_ppn = ppn_from_resp(resp, vpn);
       resp_perm_ok = resp.perm_x && (resp.perm_u == priv_u);
       // Instruction fetch from an NC or IO page (Svpbmt) is an access fault.
@@ -541,7 +548,7 @@ module immu #(
   end
   assign resp_super_ok = resp_for_live_key && (i_walk_resp.vpn == pc_vpn) &&
       (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) && i_walk_resp.perm_x &&
-      (i_walk_resp.perm_u == i_priv_u) && !(|i_walk_resp.ppn[riscv_pkg::PtePpnBits-1:PpnBits]) &&
+      (i_walk_resp.perm_u == i_priv_u) && !(|(riscv_pkg::XLEN'(i_walk_resp.ppn) >> PpnBits)) &&
       (i_walk_resp.pbmt == riscv_pkg::PbmtPma) && riscv_pkg::pma_fetch_ok(
       riscv_pkg::XLEN'({resp_ppn, 12'h000})
   ) && !resp_super_end;
@@ -648,6 +655,19 @@ module immu #(
     resolved_d = res0.resolved && resolved1;
     after_ok_d = (pa0_d[11:5] != 7'h7F) || (pa0_d[4:2] == 3'b111);
   end
+
+  // Capture the port change alongside the translation. Keep both fault
+  // outputs and both physical address decoders off the live PC select.
+  // A resolved crossing uses the successor of the first leaf or a known
+  // neighbour. Unresolved captures cannot issue a fetch.
+  logic split_tier_d, split_tier_q;
+  logic cached0_d, cached1_d;
+  assign cached0_d = riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res0.ppn, 12'b0}));
+  assign cached1_d = super_next_ok ?
+      riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({super_next_ppn, 12'b0})) :
+      riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({res1.ppn, 12'b0}));
+  assign split_tier_d = pc_page_cross && !res0.fault &&
+      !(super_next_ok ? super_next_pma_bad : res1.fault) && (cached0_d != cached1_d);
 
   logic [riscv_pkg::PhysAddrBits-1:0] pa0_q;
   logic [PpnBits-1:0] pa1_own_q;
@@ -871,6 +891,7 @@ module immu #(
       resolved_q <= 1'b0;
       miss0_q <= 1'b0;
       pa0_q <= '0;
+      split_tier_q <= 1'b0;
       pa1_own_q <= '0;
       pa1_giga_q <= 1'b0;
       pa1_mega_q <= 1'b0;
@@ -893,6 +914,7 @@ module immu #(
       resolved_q <= resolved_d;
       miss0_q <= miss0_d;
       pa0_q <= pa0_d;
+      split_tier_q <= split_tier_d;
       pa1_own_q <= pa1_own_d;
       pa1_giga_q <= pa1_giga_d;
       pa1_mega_q <= pa1_mega_d;
@@ -952,8 +974,8 @@ module immu #(
 
   // ---------------------------------------------------------------------------
   // Outputs. While a translated result is invisible, the PA bits may be stale
-  // and o_pa_valid and every fault bit are low, so no consumer can act on a
-  // result for the wrong tag.
+  // and o_pa_valid and the reported faults are low. The early steering bits
+  // travel with the PA payload and can also be stale until o_pa_valid.
   // ---------------------------------------------------------------------------
   // Translation preserves the page offset and visible tags match i_pc, so
   // both modes can use the live PC's offset.
@@ -968,6 +990,32 @@ module immu #(
     pc_plus4_lo,
     2'b00
   };
+  // Bare can change ports only between adjacent executable regions.
+  // These comparisons fold away on the standard map. Compare the current
+  // page with a constant so word 1 needs no live address increment.
+  logic bare_split_tier;
+  assign bare_split_tier = (riscv_pkg::PmaUncachedExecBytes != 0) &&
+      (((riscv_pkg::PmaUncachedExecLimit == riscv_pkg::DdrBase) &&
+        (riscv_pkg::XLEN'({i_pc[XLEN-1:12], 12'b0}) == riscv_pkg::DdrBase - 4096)) ||
+       ((riscv_pkg::DdrLimit == riscv_pkg::PmaUncachedBase) &&
+        (riscv_pkg::XLEN'({i_pc[XLEN-1:12], 12'b0}) == riscv_pkg::DdrLimit - 4096)));
+  // Calculate the F0 candidates in parallel with the tag match. A live
+  // offset can reuse a captured crossing for an intra-page fetch, so the
+  // split bit still needs the live low bits. A stall can update entry
+  // protection without launching F0 and must use the qualified result.
+  assign o_split_tier_early = pc_page_cross && (i_active ? split_tier_q : bare_split_tier);
+  assign o_fault0_early = i_active ? f0_q : bare_verdict.bare_fault0;
+  assign o_split_tier = o_pa_valid && o_split_tier_early;
+
+  // A resolved crossing key can also serve a non-crossing PC in its
+  // first page. Qualify the saved page pair with just the live offset so
+  // F1 sees entry and exit immediately, without the page tag comparison.
+  // A fault's placeholder PPN must never force a second provider.
+  wire translated_split = resolved_q && !f0_q && !f1_q &&
+      (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(pa0_q)) !=
+       riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({pa1_ppn, 12'b0})));
+  assign o_split_hint = pc_page_cross && (i_active ? translated_split : bare_split_tier);
+
   // Apply the live-PC compare last, for timing.
   (* keep = "true" *) logic visible_before_pc_compare;
   assign visible_before_pc_compare = !i_tlb_invalidate && key_valid_q &&
@@ -995,9 +1043,8 @@ module immu #(
     assign o_pa_valid_copy[copy] = pa_valid_copy;
   end
   wire  live_after_ok = (i_pc[11:5] != 7'h7F) || (i_pc[4:2] == 3'b111);
-  // The fetch PC's fault reaches the branch predictor's disable, so it too
-  // takes the live-PC compare last: translated_visible is i_active,
-  // visible_before_pc_compare and pc_match.
+  // Apply the live-PC compare last to the reported word-0 fault. This
+  // verdict also guards speculative RAS updates on a collapsed response.
   (* keep = "true" *)logic fault0_before_pc_compare;
   assign fault0_before_pc_compare = visible_before_pc_compare && f0_q;
   always_comb begin
@@ -1127,6 +1174,17 @@ module immu #(
     if (f_offset_past_valid) begin
       p_captured_word1_page_exact : assert (pa1_ppn == f_pa1_ppn_ref_q);
       p_key_cross_exact : assert (key_cross_q == &key_va_q[11:2]);
+      p_early_steering_exact :
+      assert (!o_pa_valid || {o_fault0_early, o_split_tier_early} == {o_fault0, o_split_tier});
+      p_captured_split_exact :
+      assert (!resolved_q || !key_cross_q ||
+          split_tier_q == (!f0_q && !f1_q &&
+            (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(pa0_q)) !=
+             riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({pa1_ppn, 12'b0})))));
+      p_split_exact :
+      assert (o_split_tier == (o_pa_valid && pc_page_cross && !o_fault0 && !o_fault1 &&
+          (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_pa0)) !=
+           riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(o_pa1)))));
       p_pc_low_ok_exact : assert (pc_low_ok == (!pc_page_cross || (key_va_q[11:0] == i_pc[11:0])));
       p_key_pa0_offset : assert (!key_valid_q || pa0_q[11:0] == key_va_q[11:0]);
       p_public_pa0_exact :
@@ -1144,6 +1202,7 @@ module immu #(
       p_same_page_word1_faults :
       assert (!translated_visible || pc_page_cross ||
               {o_fault1, o_fault1_page} == {o_fault0, o_fault0_page});
+      c_visible_split : cover (translated_visible && o_split_tier);
       c_visible_same_page : cover (translated_visible && !pc_page_cross);
       c_visible_crossing_superpage :
       cover (translated_visible && pc_page_cross && (pa1_giga_q || pa1_mega_q) && !pa1_use_va_q);

@@ -1396,7 +1396,8 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A held WFI after WFI retirement cannot advance "
+        "retirement qualification. A pending take blocks new atomics and protects admitted ones. "
+        "A held WFI after WFI retirement cannot advance "
         "the PC. A WFI behind a store can seed during drain. A waiting WFI "
         "retains its wake across recovery and cannot retire during a redirect "
         "or flush.",
@@ -1424,8 +1425,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "debug_go_pipeline.sby",
-        "Registered debug GO keeps its command or resume target, holds until "
-        "acknowledgement, and clears on acknowledgement or module reset",
+        "Registered debug GO holds its target until acknowledgement, reset, "
+        "deactivation or fatal stop, and the first halt waits for publication",
         tasks=("prove", "cover"),
     ),
     FormalTarget(
@@ -2250,8 +2251,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "fetch_error_ownership.sby",
-        "Fetch errors remain owned by the requested physical window and expire "
-        "on accepted steering, recovery, or invalidation in both provider modes",
+        "Both fetch provider modes retain errors through unresolved reloads and "
+        "release them on resolved steering away, recovery or invalidation",
         tasks=("prove", "cover", "prove_direct", "cover_direct"),
     ),
     FormalTarget(
@@ -11971,21 +11972,21 @@ TWIN_COMPARISONS = {
     ),
     ("immu_twin", "immu_twin"): TwinComparison(
         primitive_points=6,
-        all_points=6437,
+        all_points=6465,
         top="immu",
         gold_inputs=("read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv immu.sv",),
         gate_inputs=(
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv immu.sv",
         ),
-        registers=117,
+        registers=118,
         clock="i_clk",
-        gold_only_free=1402,
-        gate_only_free=1402,
+        gold_only_free=1412,
+        gate_only_free=1412,
     ),
     ("immu_twin", "immu_twin_hold"): TwinComparison(
         primitive_points=12,
-        all_points=6443,
+        all_points=6471,
         top="immu",
         gold_inputs=(
             "read -sv -D SYNTHESIS riscv_pkg.sv dtlb.sv immu.sv",
@@ -11996,10 +11997,10 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv immu.sv",
             "chparam -set PA_VALID_COPIES 4 -set PA_COPY_HOLD 1 immu",
         ),
-        registers=117,
+        registers=118,
         clock="i_clk",
-        gold_only_free=1402,
-        gate_only_free=1402,
+        gold_only_free=1412,
+        gate_only_free=1412,
     ),
     ("coherence_home_engine_twin", "home_engine_twin32"): TwinComparison(
         primitive_points=1,
@@ -12222,7 +12223,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=13,
-        all_points=31875,
+        all_points=31898,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12232,9 +12233,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=307,
+        registers=311,
         clock="i_clk",
-        paired_free=474,
+        paired_free=476,
         gold_only_free=57,
         gate_only_free=155,
         equiv_free=40,
@@ -12245,7 +12246,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=16,
-        all_points=41523,
+        all_points=41550,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12255,9 +12256,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=348,
+        registers=352,
         clock="i_clk",
-        paired_free=492,
+        paired_free=496,
         gold_only_free=52,
         gate_only_free=150,
         equiv_free=28,
@@ -12268,7 +12269,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=18,
-        all_points=65397,
+        all_points=65436,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12278,9 +12279,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=453,
+        registers=457,
         clock="i_clk",
-        paired_free=534,
+        paired_free=541,
         gold_only_free=56,
         gate_only_free=154,
         equiv_free=3,
@@ -12291,7 +12292,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=18,
-        all_points=65374,
+        all_points=65413,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12301,9 +12302,9 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=447,
+        registers=451,
         clock="i_clk",
-        paired_free=534,
+        paired_free=541,
         gold_only_free=56,
         gate_only_free=154,
         equiv_free=3,

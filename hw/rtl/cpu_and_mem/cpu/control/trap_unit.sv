@@ -78,7 +78,7 @@ module trap_unit #(
     // amo_variable_inflight hides it from the SQ, stranding write_inflight_cnt
     // for a colliding handler store. AMOs issue after committed stores drain,
     // and commit stays enabled during deferral, so the interrupt follows commit.
-    // Unless a take is already armed, the head shield rises a cycle after
+    // Unless a drain or armed take defers the start, the head shield rises a cycle after
     // the atomic reaches the head, before any write (at least three cycles
     // later). It falls on raw retirement. Coherent ownership can keep this
     // input high until installation and release. Earlier flushes use

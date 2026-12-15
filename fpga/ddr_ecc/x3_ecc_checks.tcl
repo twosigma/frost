@@ -55,7 +55,7 @@ proc x3::check_split {hi lo} {
 
 proc x3::decode {line op arg} {
     set fields {arg reads traps tval status ce ue rd wr axi ca ua polls delay}
-    set parts [split [string trim $line]]
+    set parts [::split [string trim $line]]
     if {[llength $parts] != [llength $fields] + 2 || [lrange $parts 0 1] ne [list X3ECC $op]} {
         error "Bad X3ECC response: $line"
     }
