@@ -1311,6 +1311,7 @@ module cpu_ooo #(
   logic dispatch_vec_restart_forbidden;
   logic [3:0] dispatch_slot1_rs_select;
   logic dispatch_slot2_is_vector;
+  logic dispatch_copy_ld;
   // Vector arithmetic may dispatch: the vtype is known and, with the unit,
   // the queue head's registered arithmetic legality (vec_arith_illegal) is
   // ready
@@ -1504,11 +1505,36 @@ module cpu_ooo #(
       .o_prediction_fence_indirect(prediction_fence_indirect)
   );
 
+  // In parallel with ID, recognize ADDI rd,rs,0 / LD rt,offset(rd).
+  // Both encodings are unconditionally legal in RV64 once PD has ruled out
+  // a bad parcel or fetch fault. Compare PD flops directly so neither ID's
+  // decoder nor its late stall feeds the comparator. Only the select travels
+  // with the bundle. RAT and writeback bypass data must stay live at dispatch.
+  logic copy_ld_go, copy_ld_q;
+  assign copy_ld_go = decoded_packet_next_go.is_real && decoded_packet_next_go_2.is_real &&
+      !from_pd_to_id.illegal_instruction && !from_pd_to_id.fetch_fault &&
+      !from_pd_to_id_2.illegal_instruction && !from_pd_to_id_2.fetch_fault &&
+      from_pd_to_id.instruction.opcode == riscv_pkg::OPC_OP_IMM &&
+      from_pd_to_id.instruction.funct3 == 3'b000 &&
+      {from_pd_to_id.instruction.funct7, from_pd_to_id.instruction.source_reg_2} == '0 &&
+      from_pd_to_id.instruction.source_reg_1 != '0 &&
+      from_pd_to_id.instruction.dest_reg != '0 &&
+      from_pd_to_id.instruction.dest_reg == from_pd_to_id_2.instruction.source_reg_1 &&
+      from_pd_to_id_2.instruction.opcode == riscv_pkg::OPC_LOAD &&
+      from_pd_to_id_2.instruction.funct3 == 3'b011 &&
+      from_pd_to_id_2.instruction.dest_reg != '0;
+  always_ff @(posedge i_clk) begin
+    if (rst_self) copy_ld_q <= 1'b0;
+    else if (!pipeline_ctrl.stall) copy_ld_q <= copy_ld_go;
+  end
+
   // With a decoded queue, decode runs ahead of dispatch without caching
   // operand values: the register-file and RAT ports are addressed by the
   // queue head each cycle.
   generate
     if (DECODED_QUEUE_DEPTH != 0) begin : gen_decoded_queue
+      // The queue's shadow copies have no reset, so even a stalled ID must supply zero.
+      wire copy_ld_hold = !pipeline_ctrl.reset && copy_ld_q;
       logic queue_valid;
       logic input_indirect;
       riscv_pkg::from_id_to_ex_t queue_packet, queue_packet_2;
@@ -1526,7 +1552,7 @@ module cpu_ooo #(
       logic producer_vec_exc_next_go, producer_vec_exc_next_hold;
       logic queue_vec_exc;
       /* verilator lint_off UNUSEDSIGNAL */
-      logic queue_vec_exc_next;
+      logic queue_vec_exc_next, queue_copy_ld_next;
       /* verilator lint_on UNUSEDSIGNAL */
       assign producer_vec_exc = riscv_pkg::vector_restart_forbidden(decoded_packet, VECTOR);
       assign producer_vec_exc_next = riscv_pkg::vector_restart_forbidden(
@@ -1820,10 +1846,28 @@ module cpu_ooo #(
           (decoded_packet.is_jump_and_link_register && !decoded_packet.btb_predicted_taken) ||
           (decoded_packet_2.is_real && decoded_packet_2.is_jump_and_link_register &&
            !decoded_packet_2.btb_predicted_taken);
+
+      // Check the same complete buses that drive the split shadow select.
+      localparam int unsigned ShadowWidth = 2 * $bits(producer_ctrl) + $bits(producer_vlc) + 3;
+      logic [ShadowWidth-1:0] shadow_next, shadow_next_go, shadow_next_hold;
+      assign shadow_next = {
+        pipeline_ctrl.stall ? copy_ld_hold : copy_ld_go,
+        producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
+        producer_ctrl_next_2, producer_ctrl_next
+      };
+      assign shadow_next_go = {
+        copy_ld_go, producer_vec_exc_next_go, producer_s2_vec_next_go,
+        producer_vlc_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go
+      };
+      assign shadow_next_hold = {
+        copy_ld_hold, producer_vec_exc_next_hold, producer_s2_vec_next_hold,
+        producer_vlc_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold
+      };
+
       decoded_bundle_queue #(
           .DEPTH(DECODED_QUEUE_DEPTH),
           .WIDTH(2 * $bits(decoded_packet)),
-          .SHADOW_WIDTH(2 * $bits(producer_ctrl) + $bits(producer_vlc) + 2),
+          .SHADOW_WIDTH(ShadowWidth),
           .SPLIT_SHADOW_STALL(1'b1),
           .STALL_LATE_COPIES(riscv_pkg::FetchPaHoldCopies)
       ) u_queue (
@@ -1834,26 +1878,12 @@ module cpu_ooo #(
           .i_valid(pd_valid_q && (decoded_packet.is_real || decoded_packet_2.is_real)),
           .i_packet({decoded_packet_2, decoded_packet}),
           .i_shadow({
-            producer_vec_exc, producer_s2_vec, producer_vlc, producer_ctrl_2, producer_ctrl
+            copy_ld_q, producer_vec_exc, producer_s2_vec, producer_vlc,
+            producer_ctrl_2, producer_ctrl
           }),
-          .i_shadow_next({
-            producer_vec_exc_next, producer_s2_vec_next, producer_vlc_next,
-            producer_ctrl_next_2, producer_ctrl_next
-          }),
-          .i_shadow_next_go({
-            producer_vec_exc_next_go,
-            producer_s2_vec_next_go,
-            producer_vlc_next_go,
-            producer_ctrl_next_go_2,
-            producer_ctrl_next_go
-          }),
-          .i_shadow_next_hold({
-            producer_vec_exc_next_hold,
-            producer_s2_vec_next_hold,
-            producer_vlc_next_hold,
-            producer_ctrl_next_hold_2,
-            producer_ctrl_next_hold
-          }),
+          .i_shadow_next(shadow_next),
+          .i_shadow_next_go(shadow_next_go),
+          .i_shadow_next_hold(shadow_next_hold),
           .i_stall_early(frontend_stall_without_pa_hold),
           .i_stall_late(fetch_pa_hold_copy),
           .i_stall_flush(flush_pipeline),
@@ -1862,8 +1892,11 @@ module cpu_ooo #(
           .o_full(decoded_queue_full),
           .o_valid(queue_valid),
           .o_packet({queue_packet_2, queue_packet}),
-          .o_shadow({queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl}),
+          .o_shadow({
+            dispatch_copy_ld, queue_vec_exc, queue_s2_vec, queue_vlc, queue_ctrl_2, queue_ctrl
+          }),
           .o_shadow_next({
+            queue_copy_ld_next,
             queue_vec_exc_next, queue_s2_vec_next, queue_vlc_next,
             queue_ctrl_next_2, queue_ctrl_next
           }),
@@ -1892,24 +1925,10 @@ module cpu_ooo #(
                   (fetch_pa_hold_copy == {riscv_pkg::FetchPaHoldCopies{fetch_pa_hold}}));
         end
         if (reset_seen_q && !rst_self && !$isunknown(
-                {
-                  pipeline_ctrl.stall,
-                  producer_s2_vec_next,
-                  producer_s2_vec_next_go,
-                  producer_s2_vec_next_hold,
-                  producer_ctrl_next,
-                  producer_ctrl_next_2,
-                  producer_ctrl_next_go,
-                  producer_ctrl_next_go_2,
-                  producer_ctrl_next_hold,
-                  producer_ctrl_next_hold_2
-                }
+                {pipeline_ctrl.stall, shadow_next, shadow_next_go, shadow_next_hold}
             )) begin
           p_queue_shadow_outcomes_exact :
-          assert ({producer_s2_vec_next, producer_ctrl_next_2, producer_ctrl_next} ==
-                  (pipeline_ctrl.stall ?
-                   {producer_s2_vec_next_hold, producer_ctrl_next_hold_2, producer_ctrl_next_hold} :
-                   {producer_s2_vec_next_go, producer_ctrl_next_go_2, producer_ctrl_next_go}));
+          assert (shadow_next == (pipeline_ctrl.stall ? shadow_next_hold : shadow_next_go));
         end
       end
 `endif
@@ -2137,6 +2156,7 @@ module cpu_ooo #(
       assign decoded_queue_valid = 1'b0;
       assign dispatch_slot1_rs_select = '0;
       assign dispatch_vec_restart_forbidden = '0;
+      assign dispatch_copy_ld = copy_ld_q;
       assign from_id_to_ex = decoded_packet;
       assign from_id_to_ex_2 = decoded_packet_2;
       vec_lmul_legality u_vlc (
@@ -2583,7 +2603,8 @@ module cpu_ooo #(
   logic trap_pending;
   logic trap_mret_commit_hold_q;
   logic [4:0] trap_mret_commit_hold_causes_q;
-  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q;
+  logic atomic_retire_hold_q;
+  assign trap_mret_commit_hold_q = |trap_mret_commit_hold_causes_q || atomic_retire_hold_q;
   logic [XLEN-1:0] rob_trap_pc;
   logic rob_head_is_wfi;  // ROB head decodes as WFI (drives the WFI interrupt-resume-PC seed)
   logic rob_head_is_amo;  // ROB head decodes as AMO (drives the trap unit's AMO interrupt shield)
@@ -2612,9 +2633,8 @@ module cpu_ooo #(
   logic rob_head_bypass_fp_we_early;
   logic rob_head_next_bypass_int_we_early;
   logic rob_head_next_bypass_fp_we_early;
-  // Registered valid AMO-at-head indication (trap_unit.i_amo_at_head).
-  // The AMO's at least three-cycle head-to-write delay covers the one-cycle lag.
-  logic amo_at_head_shield_q;
+  // Only the current atomic can keep its interrupt shield while a take is armed.
+  logic amo_at_head_shield_q, atomic_start_hold;
   // Hold interrupts from a pending device request through its commit. The
   // router uses device_request_pending_q to check staging; only trap_unit
   // consumes this shield.
@@ -2632,10 +2652,9 @@ module cpu_ooo #(
   // shield in the cycle the previous access releases it, while the store's
   // commit still clears the SQ's registered committed-empty status. The take
   // then never finds both open, and every interrupt (D, M or S) starves for
-  // as long as the loop runs. The hold applies only while the AMO-class
-  // shield is down: under that shield the take waits for the head anyway, and
-  // an SC at the head may be a precise uncached store that needs the shield
-  // to complete. See trap_amo_shield below.
+  // as long as the loop runs. A shielded SC may itself need to start a
+  // precise uncached store. A retired coherent atomic still releasing its
+  // ownership must not give that permission to a younger device access.
   logic int_take_armed;
   logic device_start_hold;
   // Precomputed next PCs from ungated ROB fields, for timing. Each equals
@@ -2844,7 +2863,7 @@ module cpu_ooo #(
     ) guard (
         .i_clk(i_clk),
         .i_rst(rst_leaf[RstLeafAtomicGuard]),
-        .i_arm_valid(coherent_arm_valid),
+        .i_arm_valid(coherent_arm_valid && !atomic_start_hold),
         .i_arm_tag(coherent_arm_tag),
         .i_head_valid(head_valid),
         .i_head_tag(head_tag),
@@ -3109,9 +3128,10 @@ module cpu_ooo #(
       .i_station_backend_recovery_hold(
           station_backend_recovery_hold | {4{step_done_q || ma_hold_q}}),
       .i_slow_write_inflight(slow_write_inflight),
-      .i_uncached_read_busy(
-          (VARIABLE_UNCACHED && !i_uncached_read_request_ready) || vec_unc_bus_busy
-      ),
+      // An uncached AMO has no coherent guard. While a take owns the
+      // boundary, stop new LQ reads before such an AMO can start its RMW.
+      .i_uncached_read_busy((VARIABLE_UNCACHED && !i_uncached_read_request_ready) ||
+                            vec_unc_bus_busy || atomic_start_hold),
       .i_coh_admit_valid(i_coh_admit_valid),
       .i_coh_admit_slot(i_coh_admit_slot),
       .i_coh_admit_addr(i_coh_admit_addr),
@@ -3460,6 +3480,28 @@ module cpu_ooo #(
   // Dispatch Unit
   // ===========================================================================
 
+`ifndef SYNTHESIS
+  // Check the registered pair against the decoded instructions that actually
+  // dispatch, including empty bypass, a held head, replay and recovery.
+  always_ff @(posedge i_clk) begin
+    if (reset_seen_q && !rst_self && rob_alloc_req_2.alloc_valid) begin
+      p_copy_ld_pair_exact :
+      assert (dispatch_copy_ld ==
+              (from_id_to_ex.is_real && from_id_to_ex_2.is_real &&
+               !from_id_to_ex.is_fetch_fault && !from_id_to_ex.is_illegal_instruction &&
+               !from_id_to_ex_2.is_fetch_fault && !from_id_to_ex_2.is_illegal_instruction &&
+               from_id_to_ex.instruction_operation == riscv_pkg::ADDI &&
+               from_id_to_ex.immediate_i_type == '0 &&
+               from_id_to_ex.instruction.source_reg_1 != '0 &&
+               from_id_to_ex.instruction.dest_reg != '0 &&
+               from_id_to_ex.instruction.dest_reg == from_id_to_ex_2.instruction.source_reg_1 &&
+               from_id_to_ex_2.instruction_operation == riscv_pkg::LOAD &&
+               from_id_to_ex_2.instruction.funct3 == 3'b011 &&
+               from_id_to_ex_2.instruction.dest_reg != '0));
+    end
+  end
+`endif
+
   dispatch #(
       .VECTOR(VECTOR),
       .SLOT2_VALID_FROM_BUNDLE(DECODED_QUEUE_DEPTH > 0),
@@ -3477,6 +3519,7 @@ module cpu_ooo #(
       .i_vec_restart_forbidden(dispatch_vec_restart_forbidden),
       .i_vec_vstart_nonzero(vec_vstart_nonzero),
       .i_slot2_is_vector(dispatch_slot2_is_vector),
+      .i_copy_ld(dispatch_copy_ld),
       .i_clk,
       .i_rst_n(~rst_leaf[RstLeafDispatch]),
 
@@ -4133,12 +4176,14 @@ module cpu_ooo #(
   logic [XLEN-1:0] interrupt_resume_pc;
   logic [XLEN-1:0] trap_entry_target;
   logic            trap_or_xret_taken;
-  // A legal WFI waits at the ROB head (see the seed arm below).
+  // A legal WFI at the ROB head can seed PC+4. One exposed behind
+  // an atomic's pending take has not begun waiting and must re-execute.
   logic            wfi_resume_seed;
   logic            wfi_wake_consumed_q;
   // The seed arm was the last to write interrupt_resume_pc, so a take now
   // saves wfi_pc+4: the WFI retires with it.
   logic            resume_pc_past_wfi_q;
+  wire             wfi_seed_accepted = wfi_resume_seed && !atomic_retire_hold_q;
 
 `ifndef SYNTHESIS
   assign dbg_trap_taken_raw = trap_taken;
@@ -5558,7 +5603,6 @@ module cpu_ooo #(
     logic [4:0] ma_wb_rd;
     logic [XLEN-1:0] ma_wb_data, ma_fault_tval, ma_lc_req_addr;
     logic [ma_pkg::CauseBits-1:0] ma_fault_cause;
-    logic [riscv_pkg::PhysAddrBits-1:0] ma_fatal_addr_q;
     // Debug Mode keeps the exception, so a program-buffer access parks.
     // Vector memory misaligned traps raise vec_head_fault for the faulting ROB
     // head (HM_CDB_FAULT / HM_WAIT_TRAP) and take their architectural exception
@@ -5597,6 +5641,7 @@ module cpu_ooo #(
         .o_fault_cause(ma_fault_cause),
         .o_fault_tval(ma_fault_tval),
         .o_fatal_error(ma_fatal_error),
+        .o_fatal_addr(ma_fatal_addr_out),
         .o_rf_read_en(),
         .o_rf_read_fp(ma_rf_read_fp),
         .o_rf_read_addr(ma_rf_read_addr),
@@ -5657,11 +5702,8 @@ module cpu_ooo #(
         ma_wb_rd_q   <= ma_wb_rd_arm;
         ma_wb_data_q <= ma_wb_data_arm;
       end
-      if (ma_lc_req_valid && i_ma_line_req_ready && ma_lc_req_write_out)
-        ma_fatal_addr_q <= ma_lc_req_addr_out;
     end
     assign ma_fatal_out = ma_fatal_error;
-    assign ma_fatal_addr_out = ma_fatal_addr_q;
     // Dispatch waits from the take until the register write has landed;
     // interrupts and halts wait while the engine runs or its fault is
     // pending. Dispatch sees ma_hold_q, a flop that covers ma_hold from the
@@ -5884,6 +5926,7 @@ module cpu_ooo #(
   endfunction
 
   // Register resume-PC candidates and selects separately, then mux for timing.
+  // Until the first update a halt must resume at the same boot PC as fetch.
   // interrupt_resume_prev_q retains the result when no arm fires. Priority is
   // take, slot-2 commit, slot-1 commit, then WFI seed.
   logic resume_take_q, resume_commit_2_q, resume_commit_q, resume_wfi_q;
@@ -5895,12 +5938,12 @@ module cpu_ooo #(
       resume_commit_2_q       <= 1'b0;
       resume_commit_q         <= 1'b0;
       resume_wfi_q            <= 1'b0;
-      interrupt_resume_prev_q <= '0;
+      interrupt_resume_prev_q <= i_boot_addr;
     end else begin
       resume_take_q           <= trap_or_xret_taken;
       resume_commit_2_q       <= rob_commit_2_valid_raw;
       resume_commit_q         <= rob_commit_valid_raw;
-      resume_wfi_q            <= wfi_resume_seed;
+      resume_wfi_q            <= wfi_seed_accepted;
       interrupt_resume_prev_q <= interrupt_resume_pc;
     end
     // Trap/xRET has highest priority. Select the xRET target using the ROB
@@ -5943,14 +5986,14 @@ module cpu_ooo #(
   // Reference resume-PC register with the same update priority.
   logic [XLEN-1:0] resume_pc_reference_q;
   always_ff @(posedge i_clk) begin
-    if (rst_self) resume_pc_reference_q <= '0;
+    if (rst_self) resume_pc_reference_q <= i_boot_addr;
     else if (trap_or_xret_taken)
       resume_pc_reference_q <= trap_taken ? trap_entry_target :
                                mret_start_is_dret ? csr_dpc :
                                mret_start_is_sret ? csr_sepc : csr_mepc;
     else if (rob_commit_2_valid_raw) resume_pc_reference_q <= rob_head_next_retired_next_pc;
     else if (rob_commit_valid_raw) resume_pc_reference_q <= rob_head_retired_next_pc;
-    else if (wfi_resume_seed) resume_pc_reference_q <= rob_trap_pc + 64'd4;
+    else if (wfi_seed_accepted) resume_pc_reference_q <= rob_trap_pc + 64'd4;
   end
   logic resume_pc_reference_armed_q = 1'b0;
   always_ff @(posedge i_clk) begin
@@ -6131,7 +6174,8 @@ module cpu_ooo #(
       end else if (rob_head_is_wfi && head_valid && (rob_trap_cause == '0) && !flush_all &&
                    !(trap_mret_commit_hold_q && next_pc_last_wfi_q) &&
                    !mispredict_recovery_pending && !csr_debug_mode && !step_armed_q &&
-                   next_pc_check_armed_q && (rob_trap_pc == next_pc_expected_q)) begin
+                   next_pc_check_armed_q && (rob_trap_pc == next_pc_expected_q) &&
+                   !atomic_retire_hold_q) begin
         next_pc_wfi_waiting_q <= 1'b1;
       end
       if (rob_commit_valid_raw) begin
@@ -6440,7 +6484,7 @@ module cpu_ooo #(
   always_ff @(posedge i_clk) begin
     if (rst_self || xret_taken || trap_taken || rob_commit_2_valid_raw || rob_commit_valid_raw)
       resume_pc_past_wfi_q <= 1'b0;
-    else if (wfi_resume_seed) resume_pc_past_wfi_q <= 1'b1;
+    else if (wfi_seed_accepted) resume_pc_past_wfi_q <= 1'b1;
   end
 
   // Instructions that retire without a registered commit, for instret
@@ -6570,7 +6614,8 @@ module cpu_ooo #(
     wfi_waiting_q <= !rst_self && rob_head_is_wfi && head_valid &&
                      (!wfi_wake_consumed_q || rob_trap_cause != '0) &&
                      !rob_commit_valid_raw && !trap_taken && !xret_taken &&
-                     !flush_all && !flush_en && !mispredict_recovery_pending;
+                     !flush_all && !flush_en && !mispredict_recovery_pending &&
+                     !atomic_retire_hold_q;
     wfi_waiting_legal_q <= (rob_trap_cause == '0);
     wfi_waiting_pc_q <= rob_trap_pc;
   end
@@ -6607,11 +6652,30 @@ module cpu_ooo #(
   // committed scalar stores and retired vector memory ops to drain.
   assign sq_committed_empty_for_trap = sq_committed_empty_trap && vec_vmem_quiet;
 
-  // AMO interrupt shield register (see trap_unit.i_amo_at_head port comment
-  // for the hazard and the lag-safety argument).
+  // The shield rises a cycle after LR, SC or AMO reaches the head, before
+  // any irreversible write. Drop it on raw retirement, even for consecutive
+  // atomics. Letting it cover the successor can admit a store that closes
+  // the only drained interrupt boundary before the next atomic.
+  //
+  // An armed take gets that boundary. Block new atomic reads and coherent
+  // ownership until it fires or disarms. A shielded head still has both
+  // permissions, including an SC's permission to start a precise store.
+  assign atomic_start_hold = int_take_armed && !amo_at_head_shield_q;
   always_ff @(posedge i_clk) begin
-    if (rst_self) amo_at_head_shield_q <= 1'b0;
-    else amo_at_head_shield_q <= rob_head_is_amo && head_valid;
+    if (rst_self || flush_all) amo_at_head_shield_q <= 1'b0;
+    else
+      amo_at_head_shield_q <= head_valid && rob_head_is_amo && !rob_commit_valid_raw &&
+          !atomic_start_hold;
+  end
+
+  // The take flushes one cycle later. Hold the successor from the
+  // atomic's retirement edge through any remaining store/ownership
+  // drain and the take itself. Do not hold the retiring atomic.
+  always_ff @(posedge i_clk) begin
+    if (rst_self || flush_all) atomic_retire_hold_q <= 1'b0;
+    else
+      atomic_retire_hold_q <= int_take_armed &&
+          (atomic_retire_hold_q || (rob_commit_valid_raw && rob_head_is_amo));
   end
 
   // The trap unit's AMO-class shield: an AMO, LR or SC at the head, a coherent
@@ -6622,7 +6686,7 @@ module cpu_ooo #(
   // The shield counts as down in the cycle a commit clears it. The commit is
   // the shielded access's own, so nothing launched still needs the shield,
   // and a device store right behind it would otherwise keep it up.
-  assign device_start_hold = int_take_armed && !trap_amo_shield &&
+  assign device_start_hold = atomic_start_hold &&
       (!device_read_shield_q || rob_commit_valid);
 
   // Hold interrupts from before a device read or uncached store is accepted
