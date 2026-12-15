@@ -9,8 +9,9 @@ BRAM CoreMark run, using `FROST_CALIBRATION_TEST=coremark`.
 The recorder observes the production core's two allocation and retirement
 ports. It retains decoded packets by ROB tag, checks each retiring PC against
 its allocation, and compares the original instruction bytes against executable
-ELF load segments. The ELF and loaded BRAM image have SHA-256 identities in
-both the stream header and the aggregate capture manifest. A shadow integer
+ELF load segments. The stream header and capture manifest share SHA-256
+hashes of `sw.elf` and `sw.bin`. When available, the manifest separately
+records the hash of the simulator's `sw.mem`. A shadow integer
 register file follows both retirement slots from the beginning of the run.
 Memory addresses use its pre-instruction register values and the decoded
 signed immediate; slot 2 sees slot 1's write in the same retirement cycle.
@@ -39,9 +40,11 @@ increment the commit-time misprediction counter.
 The header records the benchmark, run, memory tier, RTL commit, binary hashes,
 and window endpoints. A required footer seals the instruction count. The
 manifest additionally records the compressed file hash, size, count, and
-prediction tier distribution and the stream basename, never a checkout path. `instruction_stream.read_stream` rejects
-unsealed files, discontinuous PCs, invalid registers/lengths/addresses,
-inconsistent branch decisions, and mismatches against the capture manifest.
+prediction tier distribution, and stream basename. `instruction_stream.read_stream`
+rejects unsealed files, discontinuous PCs, invalid registers, lengths or
+addresses, and inconsistent branch decisions. With a manifest, it checks the
+stream hash and count, the header's artifact hashes, RTL commit, benchmark,
+memory tier, run, and window PCs. Standalone replay can omit the manifest.
 No measured per-instruction cycle delays enter the stream.
 
 Capture each CI comparison in its existing simulation, rather than keeping

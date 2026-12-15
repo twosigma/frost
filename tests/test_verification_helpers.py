@@ -18,7 +18,9 @@ import importlib
 import asyncio
 import logging
 import re
+import shutil
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -45,6 +47,101 @@ rob_interface = importlib.import_module(
     "cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_interface"
 )
 config = importlib.import_module("config")
+
+
+@pytest.mark.parametrize(
+    ("app", "first", "later", "delay", "reason"),
+    [
+        ("riscv_tests", "<<PASS>>", "\n<<FAIL>>", 1, "<<FAIL>>"),
+        ("riscv_tests", "<<PASS>>", "\n<<FAIL>>", 10_000, "<<FAIL>>"),
+        ("riscv_tests", "<<PASS>>", "\r\n<<PASS>>", 1, "terminal"),
+        ("riscv_tests", "<<PASS>>", "\nmore checks", 1, "terminal"),
+        ("riscv_tests", "success_marker=<<PASS>>", "", 1, "terminal"),
+        ("hello_world", "Hello, world!", "<<FAIL>>", 10_000, "<<FAIL>>"),
+        ("memerr_test", "<<PASS>>", "", 1, "fatal"),
+        ("ecc_scrub_test", "<<EXPECT_FATAL>>", "<<PASS>>", 1, "fatal"),
+    ],
+)
+def test_program_rejects_premature_success(
+    monkeypatch: pytest.MonkeyPatch,
+    app: str,
+    first: str,
+    later: str,
+    delay: int,
+    reason: str,
+) -> None:
+    """Exercise the last drain edge and the independent fatal-stop requirement."""
+    bench = importlib.import_module("cocotb_tests.test_real_program")
+    monkeypatch.setattr(bench.cocotb, "log", logging.getLogger(__name__), raising=False)
+    cpu = SimpleNamespace(o_fatal_error=SimpleNamespace(value=0))
+    dut = SimpleNamespace(
+        i_clk=object(), cpu_and_memory_subsystem=SimpleNamespace(cpu=cpu)
+    )
+    monitor = bench.UartMonitor(dut)
+
+    class Edge:
+        cycle = 0
+
+        def __await__(self) -> Iterator[None]:
+            self.cycle += 1
+            if self.cycle == 1:
+                monitor.output_buffer = first
+            elif self.cycle == 1 + delay:
+                monitor.output_buffer += later
+            return iter(())
+
+    edge = Edge()
+    monkeypatch.setattr(bench, "RisingEdge", lambda _: edge)
+    greeting = app == "hello_world"
+    with pytest.raises(AssertionError, match=reason):
+        asyncio.run(
+            bench.run_until_complete(
+                dut,
+                monitor,
+                None if greeting else "<<PASS>>",
+                first if greeting else None,
+                not greeting,
+                3,
+                1,
+                app,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("module", "case", "missing"),
+    [
+        ("test_debug_openocd", "test_debug_openocd", "openocd"),
+        ("test_debug_openocd", "test_debug_gdb", "openocd"),
+        ("test_debug_openocd", "test_debug_gdb", "custom-gdb"),
+        ("test_cache_counters_openocd", "test_cache_counters_openocd", "openocd"),
+        ("test_hw_debug_check_openocd", "test_hw_debug_check_openocd", "openocd"),
+    ],
+)
+@pytest.mark.parametrize("required", [False, True])
+def test_missing_debug_tool(
+    monkeypatch: pytest.MonkeyPatch,
+    module: str,
+    case: str,
+    missing: str,
+    required: bool,
+) -> None:
+    """The same missing executable skips locally and fails a required run."""
+    bench = importlib.import_module("cocotb_tests.test_real_program")
+    test = getattr(importlib.import_module(f"cocotb_tests.debug.{module}"), case)
+    monkeypatch.setattr(bench.cocotb, "log", logging.getLogger(__name__), raising=False)
+    monkeypatch.setenv("RISCV_PREFIX", "custom-")
+    monkeypatch.setenv("FROST_REQUIRE_OPENOCD", str(int(required)))
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == missing else name)
+
+    async def settle() -> None:
+        pass
+
+    monkeypatch.setattr(bench, "ReadOnly", settle)
+    with pytest.raises(
+        AssertionError if required else pytest.skip.Exception, match="PATH"
+    ):
+        asyncio.run(test.func(None))
 
 
 @pytest.mark.parametrize("top", ("frost", "soc_top"))
@@ -883,3 +980,97 @@ def test_assert_port_width_and_mmu_schemas_match_riscv_pkg() -> None:
         for bad_width in (width - 1, width + 1):
             with pytest.raises(AssertionError, match="schema width"):
                 packed_structs.assert_port_width(_VectorHandle(bad_width, 0), schema)
+
+
+def test_vector_order_quiet_cannot_pulse_before_last_writeback() -> None:
+    """Reject a single early quiet cycle even after a legitimate fence stall."""
+    watch = importlib.import_module("cocotb_tests.vector.memory_watch")
+    check = watch.check_quiet
+    # A retired load has returned its final sector but still owes the VRF
+    # write and owner release. The previous stall cannot cover this edge.
+    check(False, True, False, True, True, False)
+    with pytest.raises(AssertionError, match="quiet"):
+        check(True, True, False, True, True, False)
+    with pytest.raises(AssertionError, match="synchronization"):
+        check(False, True, True, True, True, False)
+    with pytest.raises(AssertionError, match="fence"):
+        check(False, True, False, True, True, True)
+    check(True, False, True, True, False, True)
+
+
+def test_vector_order_uses_each_sector_interval() -> None:
+    """Require the ordered version outside overlap and both home orders inside it."""
+    watch = importlib.import_module("cocotb_tests.vector.memory_watch")
+    write = watch.Access("reader", watch.DST, True, 1, 10, home=15, end=25)
+    read = watch.Access("reader", watch.DST, False, 0, 2, home=5, end=8)
+    assert not watch.ordered(write, read)
+    read.start, read.home, read.end = 26, 28, 32
+    assert watch.ordered(write, read)
+    read.start, read.home = 12, 13
+    assert not watch.ordered(write, read)
+    read.home = 18
+    assert watch.ordered(write, read)
+    read.start = 26
+    read.home = 13
+    with pytest.raises(AssertionError):
+        watch.ordered(write, read)
+
+
+def test_vector_service_rejects_wrong_or_early_release() -> None:
+    """Try releasing a posted store and a returned load before their own service."""
+    m = importlib.import_module("cocotb_tests.vector.memory_service")
+    for fault in (
+        "missing_reply",
+        "missing_write",
+        "wrong_index",
+        "sector",
+        "id",
+        "mask",
+        "stalled",
+        "duplicate",
+    ):
+        service = m.Service(16)
+        store = m.Command(0, True, True)
+        store.add(32, 16, 0x41)
+        service.start(store, 2)
+        load = m.Command(1, False, True)
+        load.add(32 if fault == "sector" else 64, 32, 0x77)
+        if fault == "sector":
+            with pytest.raises(AssertionError, match="sector conflict"):
+                service.start(load, 1)
+            continue
+        service.start(load, 1)
+        line = SimpleNamespace(
+            **{
+                "o_lc_req_" + key: SimpleNamespace(value=value)
+                for key, value in dict(
+                    valid=1, addr=32, write=1, mask=1, id=2, data=0x41
+                ).items()
+            }
+        )
+        if fault in ("id", "mask", "stalled"):
+            if fault == "stalled":
+                service.offer(line, False, 0)
+                line.o_lc_req_id.value = 3
+            else:
+                getattr(line, "o_lc_req_" + fault).value = 0
+            with pytest.raises(AssertionError):
+                service.offer(line, True, 1)
+            continue
+        service.offer(line, True, 1)
+        if fault == "duplicate":
+            line.o_lc_req_id.value = 3
+            with pytest.raises(AssertionError):
+                service.offer(line, True, 2)
+            continue
+        line.o_lc_req_addr.value = 64
+        line.o_lc_req_id.value = 3
+        line.o_lc_req_mask.value = line.o_lc_req_write.value = 0
+        service.offer(line, True, 2)
+        service.response(3, 0x77, 3)
+        if fault == "wrong_index":
+            service.writeback(2, 1, 0x77)
+        if fault == "missing_write":
+            service.response(2, 0, 4)
+        with pytest.raises(AssertionError):
+            service.done(1 if fault == "missing_write" else 2, True)

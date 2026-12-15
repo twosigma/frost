@@ -94,12 +94,13 @@ latency 160 for the seeded cases, jitter 0 and reordering 0. Bare
 `DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` environment variables were
 ignored in those runs.
 
+Use compatibility service with the default phases and no request stalls.
 Pin all three DDR parameters through `FROST_VERILATOR_EXTRA_ARGS` for a
 qualification run (substitute each of 38, 40, 44, 80 and 160 for latency,
 and run each program in BRAM and DDR):
 
 ```bash
-FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 \
+FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 FROST_DDR_STRESS=0 \
 FROST_RANDOM_START_SEED=rva23priv-qualification \
 FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1" \
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
@@ -186,8 +187,12 @@ offsets. (`cpu_tb` packs sequential 32-bit instruction words into 64-bit fetch
 windows with `riscv_pkg::imem_make_sideband` metadata, serves single-word
 short windows at 32-byte fetch-line ends when `o_fetch_need_word1` is low,
 and holds an unclaimed window until `o_fetch_live_claim` or a redirect.)
-Random instruction streams run as compiled programs instead: the
-riscv-torture suite checks them against Spike.
+`directed_traps` checks the fault PC, cause, handler entry and MRET recovery
+for ECALL, EBREAK and each illegal encoding. For illegal instructions it
+also checks the original word in `mtval`. The `compressed` random stream
+checks both results of a packed pair in retirement order, including when
+the two instructions write the same register. The riscv-torture suite
+checks compiled random programs against Spike.
 
 | CPU harness target | Status |
 |--------------------|--------|
@@ -223,10 +228,19 @@ instructions. `TestConfig` in
 
 Most applications and the architecture-test, riscv-tests and torture
 runners use `cocotb_tests/test_real_program.py`. It normally boots the
-program `COCOTB_NUM_RUNS` times with a reset between runs and checks the
-UART for the success or failure marker. For `print_clock_speed`, the
-exact frequency for `FPGA_CPU_CLK_FREQ` must precede the success marker. The `fatal_stop_irq` and
-`fatal_stop_irq_with_engine` tests each boot once per interrupt case.
+program `COCOTB_NUM_RUNS` times with a reset between runs. For each boot
+the program must print a single terminal `<<PASS>>` after its checks.
+The cycle count ends at that marker. The monitor watches another 10,000
+CPU cycles and rejects further output except line endings. A `<<FAIL>>`
+at any point through the drain or serial TX check fails the boot.
+
+`hello_world` starts the same drain at its first greeting and may keep
+printing. `uart_echo` uses an interactive exchange. CoreMark stops exactly
+at the marker for comparison with the native simulator and requires its
+validation report. For `print_clock_speed`, the exact frequency for
+`FPGA_CPU_CLK_FREQ` must precede the success marker. `memerr_test` and
+`ecc_scrub_test` require `<<EXPECT_FATAL>>`, the expected writeback error and a stopped CPU.
+The `fatal_stop_irq` and `fatal_stop_irq_with_engine` tests each boot once per interrupt case.
 SYSRESET and OpenSBI reboot tests use dedicated benches.
 
 With the default shared clock, the run loop, divided-clock generator and
