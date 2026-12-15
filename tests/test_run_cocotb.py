@@ -40,6 +40,7 @@ import tempfile
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 from collections.abc import Iterable, Iterator, Mapping
@@ -53,7 +54,6 @@ from irq_latency_limits import stream_limit as irq_stream_limit
 from ci_sim_models import (
     MAKEFILE_BUILD_VARIABLES,
     checksum as sim_checksum,
-    ddr_timing_args,
     group as sim_group,
     scope as sim_scope,
     select_model,
@@ -62,6 +62,12 @@ from ci_sim_models import (
     source_digest as sim_source_digest,
 )
 from vector_string_shards import STRING_SHARDS, STRING_SIM_THREADS
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verif"))
+try:
+    import ddr_timing
+finally:
+    sys.path.pop(0)
 
 SW_APPS_DIR = Path(__file__).resolve().parent.parent / "sw" / "apps"
 # Simulation-only TestRIG harness and its recorder unit bench.
@@ -153,7 +159,7 @@ def coverage_file(label: str) -> Path:
     return path
 
 
-# FROST_DDR_MODEL_SEED draws the DDR model's timing for frost-toplevel runs:
+# FROST_DDR_MODEL_SEED draws the DDR model's timing for system and direct DDR runs:
 # its latency, its latency jitter, and whether it completes transactions out
 # of order across ids. CI gives every job its own seed. The run prints the seed
 # and the draw, and setting the same seed repeats it. A parameter a test pins,
@@ -173,6 +179,13 @@ CALIBRATION_OUTPUT_VARIABLES = (
 )
 DDR_MODEL_LATENCY_RANGE = (1, 160)  # cycles, inclusive; the model's default is 80
 DDR_MODEL_JITTER_CHOICES = (0, 3, 7, 15, 31)
+# Keep comparisons to archived measurements on their recorded service.
+CALIBRATED_DDR = (
+    ("FROST_DDR_STRESS", "0"),
+    ("FROST_DDR_MAX_STALL", "0"),
+    ("FROST_DDR_RD_SEED", str(0xACE1)),
+    ("FROST_DDR_WR_SEED", str(0xACE1)),
+)
 
 
 def ddr_model_timing(seed: str) -> dict[str, int]:
@@ -3129,7 +3142,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "atomic, fence, SIE-toggle, DDR-miss and WFI instruction mixes, including "
             "back-to-back device stores and a cached store before a device read"
         ),
-        extra_env=(("COCOTB_MAX_CYCLES", "1500000"),),
+        # Retain the calibrated service convention and no request stalls.
+        extra_env=(("COCOTB_MAX_CYCLES", "1500000"), *CALIBRATED_DDR),
     ),
     "sscofpmf_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -7447,6 +7461,49 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("dii", ("-DFROST_WIDE_DDR_TEST", "-DFROST_RVFI_DII")),
         )
     },
+    # One compiled endpoint. Exercise the same runtime argument path as frost
+    # even for pinned service boundaries and the four-slot wrap regression.
+    **{
+        f"axi_behavioral_memory_{case}": CocotbRunConfig(
+            python_test_module="cocotb_tests.cache.test_axi_ddr_timing",
+            unit_shard="a",
+            hdl_toplevel_module="axi_behavioral_memory",
+            description=f"Check DDR issue, offer and transfer edges ({case})",
+            verilator_extra_args=(
+                "-GMEM_BYTES=4096",
+                "-GNUM_SLOTS=4",
+                "-GID_BITS=5",
+                "-GUSE_INIT_FILE=1",
+                "-GINIT_FILE='\"../verif/cocotb_tests/cache/axi_memory_init.mem\"'",
+                *(
+                    f"-G{name}={value}"
+                    for name, value in zip(ddr_timing.DEFAULTS, pins)
+                ),
+            ),
+            extra_env=(
+                ("FROST_DDR_CASE", case),
+                ("FROST_DDR_STRESS", "1"),
+                ("FROST_DDR_MAX_STALL", "0" if pins else "3"),
+                *overrides,
+            ),
+        )
+        for case, pins, overrides in (
+            ("zero", (0, 0, 0), ()),
+            ("one", (1, 0, 0), ()),
+            ("two", (2, 0, 0), ()),
+            ("eighty", (80, 0, 0), ()),
+            ("ordered", (), (("FROST_DDR_MODEL_SEED", "15"),)),
+            ("reorder", (), (("FROST_DDR_MODEL_SEED", "4"),)),
+            *(
+                (
+                    name,
+                    values,
+                    (("FROST_DDR_RD_SEED", "65535"), ("FROST_DDR_WR_SEED", "65535")),
+                )
+                for name, values in (("wrap", (1, 1023, 1)), ("maximum", (65521, 7, 1)))
+            ),
+        )
+    },
     # The coherent bridge (hw/rtl/lib/axi) against a model of cpu_top's
     # coherent ingress, at the SoC's 256-bit width and at narrower widths
     # whose beats share lines.
@@ -7542,7 +7599,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Three AXI4 masters through the mux with exact AW/AR and W routing, "
             "byte maps, interleaved reads, response prerequisites, reset cancellation, "
-            "W before AW, burst ordering, full rate and READY isolation"
+            "W before AW, burst ordering, full rate, READY isolation and edge-by-edge service timing"
         ),
     ),
     # All four initializer configurations run the write response checks.
@@ -8564,6 +8621,7 @@ for _vlen in (128, 256, 512):
             ("FROST_COCOTB_MEM_CONFIG", "ddr"),
             ("FROST_VERILATOR_THREADS", "4"),
             ("COCOTB_RANDOM_SEED", "1"),
+            *CALIBRATED_DDR,
             # Match the recorded performance samples across simulator builds.
             ("FROST_RANDOM_START_SEED", ""),
             ("FROST_RANDOM_START", "0"),
@@ -9189,13 +9247,13 @@ class CocotbRunner:
         for key, value in extra_env:
             os.environ[key] = value
         # Drawn settings go first, so a pin later in the arguments still wins.
-        if hdl_toplevel_module == "frost":
+        if hdl_toplevel_module in ("frost", "axi_behavioral_memory"):
             self.verilator_extra_args = (
                 *self._drawn_ddr_model_args(),
                 *verilator_extra_args,
             )
-        # Seed workers share app outputs and memory symlinks. The parent
-        # compiles once and removes links after all workers finish.
+        # Seed workers share fixed app images. The IRQ program instead builds
+        # per-worker images because its limits depend on the DDR draw.
         self.skip_app_compile = False
         self.test_directory = Path(__file__).parent.resolve()
         self._app_snapshot_dir: Path | None = None
@@ -9258,6 +9316,12 @@ class CocotbRunner:
             os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
         )
         pinned |= {name for name in MAKEFILE_BUILD_VARIABLES if name in os.environ}
+        if self.hdl_toplevel_module == "axi_behavioral_memory":
+            pinned |= {
+                name
+                for name in ddr_timing.DEFAULTS
+                if name.removeprefix("DDR_MODEL_") in pinned
+            }
         drawn = {
             name: value
             for name, value in ddr_model_timing(seed).items()
@@ -9271,35 +9335,48 @@ class CocotbRunner:
         )
         return tuple(f"-G{name}={value}" for name, value in drawn.items())
 
-    def _verilator_extra_args_string(self) -> str:
-        """Append external overrides after registry defaults and the job's draw."""
-        arguments = " ".join(
-            part
-            for part in (
-                " ".join(self.verilator_extra_args),
+    def _raw_arguments(self) -> str:
+        return " ".join(
+            (
+                *self.verilator_extra_args,
                 os.environ.get("FROST_VERILATOR_EXTRA_ARGS", ""),
             )
-            if part
-        )
-        firmware_parameters = {
-            "irq_take_latency": {
-                "DDR_MODEL_LATENCY",
-                "DDR_MODEL_LATENCY_JITTER",
-                "DDR_MODEL_REORDER",
-            },
-            "uart_echo": {"CLK_FREQ_HZ", "SIM_TIMER_SPEEDUP"},
-        }.get(self.app_name or "")
-        if firmware_parameters:
-            # The firmware and simulator budgets use the same values. Decimal
-            # literals also avoid shell quoting for sized Verilog constants.
+        ).strip()
+
+    @cached_property
+    def _ddr_profile(self) -> ddr_timing.Profile:
+        env = dict(os.environ, FROST_VERILATOR_EXTRA_ARGS=self._raw_arguments())
+        profile = ddr_timing.Profile.resolve(env, self.hdl_toplevel_module)
+        print(f"Effective DDR profile: {profile.metadata()}", flush=True)
+        return profile
+
+    def _verilator_extra_args_string(self) -> str:
+        """Canonicalize winning pins only. Never pass superseded literals to Make."""
+        arguments = self._raw_arguments()
+        if self.app_name == "uart_echo":
             normalized = []
             for argument in arguments.split():
                 name, _, value = argument.removeprefix("-G").partition("=")
-                if argument.startswith("-G") and name in firmware_parameters:
+                if argument.startswith("-G") and name in {
+                    "CLK_FREQ_HZ",
+                    "SIM_TIMER_SPEEDUP",
+                }:
                     argument = f"-G{name}={self._uint32_parameter(value)}"
                 normalized.append(argument)
-            return " ".join(normalized)
-        return arguments
+            arguments = " ".join(normalized)
+        if self.hdl_toplevel_module not in ddr_timing.TOPS:
+            return arguments
+        timing = self._ddr_profile.timing
+        pins = parameter_overrides(arguments.split())
+        keep = [
+            arg
+            for arg in arguments.split()
+            if not (arg.startswith("-G") and arg[2:].partition("=")[0] in timing)
+        ]
+        keep.extend(
+            f"-G{name}={value}" for name, value in timing.items() if name in pins
+        )
+        return " ".join(keep)
 
     def _verilator_build_signature(self) -> str:
         """Identify the build inputs and the artifact scope of a local Vtop."""
@@ -9453,23 +9530,8 @@ class CocotbRunner:
         return kept
 
     def _irq_ddr_parameters(self) -> dict[str, int]:
-        """Resolve effective memory service, sharing precedence with the simulator."""
-        parameters = {
-            "DDR_MODEL_LATENCY": self._uint32_parameter(
-                os.environ.get("DDR_MODEL_LATENCY", "").strip() or "80"
-            ),
-            "DDR_MODEL_LATENCY_JITTER": 0,
-            "DDR_MODEL_REORDER": 0,
-        }
-        # Use the same precedence as the simulation: Makefile default or
-        # environment, seed draw, registry pins, then external -G overrides.
-        for argument in self._verilator_extra_args_string().split():
-            name, _, value = argument.removeprefix("-G").partition("=")
-            if argument.startswith("-G") and name in parameters:
-                parameters[name] = self._uint32_parameter(value)
-        if any(value < 0 for value in parameters.values()):
-            raise ValueError("DDR model parameters must be nonnegative")
-        return parameters
+        """Use the same effective settings as the simulator and calibration trace."""
+        return self._ddr_profile.timing
 
     def _uart_echo_rx_wait_ticks(self) -> int:
         """Convert 32 UART bit times to SoC timer ticks."""
@@ -9486,13 +9548,8 @@ class CocotbRunner:
         return 32 * bit_cycles * 4 * timer_step
 
     def _irq_ddr_response_cycles(self) -> int:
-        """Maximum DDR interval for the interrupt test's instruction-fill budget."""
-        parameters = self._irq_ddr_parameters()
-        return (
-            parameters["DDR_MODEL_LATENCY"]
-            + parameters["DDR_MODEL_LATENCY_JITTER"]
-            + (7 if parameters["DDR_MODEL_REORDER"] else 0)
-        )
+        """Maximum draw in the calibrated IRQ budget, before queueing and service."""
+        return ddr_timing.max_delay(self._irq_ddr_parameters())
 
     def _misa_parameters(self) -> dict[str, int]:
         """Resolve the frost parameters that affect misa, including external overrides."""
@@ -9581,15 +9638,6 @@ class CocotbRunner:
     def setup_environment(self) -> dict[str, str]:
         """Return a copy of os.environ with the simulation settings applied."""
         environment_variables = os.environ.copy()
-        if (
-            self.app_name == "irq_take_latency"
-            and "DDR_MODEL_LATENCY" in environment_variables
-        ):
-            environment_variables["DDR_MODEL_LATENCY"] = str(
-                self._uint32_parameter(
-                    environment_variables["DDR_MODEL_LATENCY"].strip() or "80"
-                )
-            )
         if self.hdl_toplevel_module == "frost":
             environment_variables["FROST_EXPECT_MISA_V"] = str(self._expected_misa_v())
             environment_variables["FROST_EXPECT_MISA_X"] = str(
@@ -9625,10 +9673,18 @@ class CocotbRunner:
             self._verilator_extra_args_string()
         )
 
-        if self.hdl_toplevel_module == "frost":
-            environment_variables["FROST_DDR_TIMING_ARGS"] = " ".join(
-                ddr_timing_args(environment_variables["FROST_VERILATOR_EXTRA_ARGS"])
-            )
+        if self.hdl_toplevel_module in ddr_timing.TOPS:
+            profile = self._ddr_profile
+            if "DDR_MODEL_LATENCY" in environment_variables:
+                environment_variables["DDR_MODEL_LATENCY"] = str(
+                    profile.timing["DDR_MODEL_LATENCY"]
+                )
+            environment_variables["FROST_DDR_PROFILE"] = profile.metadata()
+            environment_variables["FROST_DDR_PROFILE_ARGS"] = profile.plusargs()
+            if self.hdl_toplevel_module not in ddr_timing.HARNESSES:
+                environment_variables["FROST_DDR_TIMING_ARGS"] = " ".join(
+                    f"-G{name}={value}" for name, value in profile.timing.items()
+                )
         if environment_variables.get("FROST_SIM_MODELS") == "1":
             select_model(self.hdl_toplevel_module, environment_variables)
 
@@ -10155,6 +10211,7 @@ def _run_single_seed(
     seed: int,
     testcase: str | None,
     temp_dir: str,
+    ddr_seed: str | None,
 ) -> tuple[int, bool, str]:
     """Run one seed in a separate process.
 
@@ -10163,12 +10220,14 @@ def _run_single_seed(
         seed: Random seed for this run
         testcase: Optional specific test case to run
         temp_dir: Temporary directory for build artifacts
+        ddr_seed: Explicit job pin, otherwise sweep DDR with cocotb
 
     Returns:
         Tuple of (seed, passed, error_message)
     """
     os.environ["SIM"] = "verilator"
     os.environ["COCOTB_RANDOM_SEED"] = str(seed)
+    os.environ[DDR_MODEL_SEED_VARIABLE] = str(seed) if ddr_seed is None else ddr_seed
     os.environ["SIM_BUILD"] = os.path.join(temp_dir, f"sim_build_{seed}")
     # Use a per-worker results file; the default results.xml in the shared
     # working directory lets concurrent workers overwrite each other's results.
@@ -10179,17 +10238,28 @@ def _run_single_seed(
 
     runner = CocotbRunner.for_test(test_name)
     runner.coverage_label += f"_seed{seed}"
-    # The sweep parent compiled the app (if any) once before the pool;
-    # workers must not clean+recompile the shared sw/apps/<app> build or
-    # unlink the shared tests/sw*.mem symlinks mid-sweep.
-    runner.skip_app_compile = True
+    # The IRQ budget is compiled into the program and depends on this
+    # worker's draw. Snapshot its images under the shared app build lock.
+    if runner.app_name == "irq_take_latency":
+        os.environ["FROST_COCOTB_WORK_DIR"] = os.path.join(temp_dir, f"irq_{seed}")
+        os.environ["FROST_COCOTB_LOCK_DIR"] = os.path.join(temp_dir, "locks")
+    else:
+        runner.skip_app_compile = True
 
     try:
         result = runner.run_simulation(check=False, capture_output=True)
         passed = not runner.check_for_failures(result)
         error_msg = ""
+        combined = (result.stdout or "") + (result.stderr or "")
+        for line in combined.splitlines():
+            if (
+                "AXI digest " in line
+                or "AXI stream=" in line
+                or "AXI case=" in line
+                or "DDR issue edges" in line
+            ):
+                print(f"Seed {seed} {line}", flush=True)
         if not passed:
-            combined = (result.stdout or "") + (result.stderr or "")
             lines = combined.strip().split("\n")
             error_msg = "\n".join(lines[-20:]) if lines else "Unknown error"
         return (seed, passed, error_msg)
@@ -10205,8 +10275,8 @@ def run_seed_sweep(
 ) -> dict[str, Any]:
     """Run seeds in parallel and return the results summary.
 
-    Each worker has its own SIM_BUILD and COCOTB_RESULTS_FILE. Compile the app
-    once and share its sw*.mem links read-only to avoid build and unlink races.
+    Each worker has its own SIM_BUILD and COCOTB_RESULTS_FILE. Share fixed
+    images read-only. IRQ budgets require isolated per-seed app images.
 
     Args:
         test_name: Entry in TEST_REGISTRY.
@@ -10221,7 +10291,9 @@ def run_seed_sweep(
     check_registry_selection(
         TEST_REGISTRY[test_name].extra_env, seed_sweep=True, testcase=testcase
     )
-    seeds = random.sample(range(2**31), num_seeds)
+    root = os.environ.get(DDR_MODEL_SEED_VARIABLE)
+    sampler = random.sample if root is None else random.Random(root).sample
+    seeds = sampler(range(2**31), num_seeds)
 
     print(f"\n{'=' * 60}")
     print(f"Seed Sweep: Running {num_seeds} simulations in parallel")
@@ -10241,10 +10313,11 @@ def run_seed_sweep(
         os.environ["NUMBER_OF_CPU_CORES"] = str(
             max(1, (os.cpu_count() or 4) // workers)
         )
+    share_app = parent_runner.app_name and parent_runner.app_name != "irq_take_latency"
     # from_config applies the entry's extra_env to os.environ; the workers
     # inherit it, and the finally below restores it once the pool is done.
     try:
-        if parent_runner.app_name:
+        if share_app:
             if not parent_runner._compile_app():
                 raise RuntimeError(
                     f"Failed to compile application: {parent_runner.app_name}"
@@ -10263,7 +10336,7 @@ def run_seed_sweep(
             with ProcessPoolExecutor(max_workers=workers) as executor:
                 futures = {
                     executor.submit(
-                        _run_single_seed, test_name, seed, testcase, temp_dir
+                        _run_single_seed, test_name, seed, testcase, temp_dir, root
                     ): seed
                     for seed in seeds
                 }
@@ -10284,7 +10357,7 @@ def run_seed_sweep(
                         print(f"  Seed {seed}: FAILED (exception: {e})")
 
         # The workers shared the parent-created symlinks; clean up after the pool.
-        if parent_runner.app_name:
+        if share_app:
             for mem_name in program_memory_filenames():
                 mem_path = parent_runner.test_directory / mem_name
                 if mem_path.exists() or mem_path.is_symlink():
@@ -10323,9 +10396,14 @@ def run_seed_sweep(
                 print(f"    {line}")
         testcase_arg = f" --testcase {testcase}" if testcase else ""
         print("\nTo reproduce a failure, run:")
+        pin = (
+            f"{DDR_MODEL_SEED_VARIABLE}={shlex.quote(root)} "
+            if root is not None
+            else ""
+        )
         for seed in sorted(failed_seeds):
             print(
-                f"  ./test_run_cocotb.py {test_name}{testcase_arg} --random-seed={seed}"
+                f"  {pin}./test_run_cocotb.py {test_name}{testcase_arg} --random-seed={seed}"
             )
 
     print(f"{'=' * 60}\n")
@@ -10390,7 +10468,7 @@ Available tests:
     parser.add_argument(
         "--random-seed",
         default=None,
-        help="Random seed (default: COCOTB_RANDOM_SEED or a cocotb-selected seed)",
+        help="Seed cocotb, AXI and unpinned DDR timing",
     )
     parser.add_argument(
         "--seed-sweep",
@@ -10430,6 +10508,7 @@ Available tests:
         os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
     if args.random_seed:
         os.environ["COCOTB_RANDOM_SEED"] = args.random_seed
+        os.environ.setdefault(DDR_MODEL_SEED_VARIABLE, args.random_seed)
 
     try:
         if args.seed_sweep is not None:

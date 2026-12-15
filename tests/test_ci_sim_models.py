@@ -1056,6 +1056,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
 _NON_KEY_MAKEFILE_FROST_VARS = frozenset(
     {
         "FROST_COVERAGE_FILE",
+        "FROST_DDR_PROFILE_ARGS",
         "FROST_DDR_TIMING_ARGS",
         "FROST_NO_RETIRE_TRACE",
         "FROST_RANDOM_START",
@@ -1139,6 +1140,7 @@ def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> 
             "FROST_VERILATOR_THREADS",
             "FROST_RANDOM_START",
             "FROST_RANDOM_START_SEED",
+            "FROST_DDR_PROFILE_ARGS",
             "FROST_DDR_TIMING_ARGS",
             "FROST_SIM_EXPORT",
             "FROST_SIM_IMPORT",

@@ -23,6 +23,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadWrite, RisingEdge, Timer, with_timeout
 
+from cocotb_tests.axi.streams import Streams, Trace
+
 FIELDS = {
     "aw": "id addr len size burst lock cache prot qos region user".split(),
     "w": "data strb last user".split(),
@@ -79,13 +81,17 @@ async def _reset(dut: Any) -> None:
 
 
 async def _channel_test(dut: Any, name: str, count: int, seed: int) -> None:
-    rng = random.Random(seed)
+    streams = Streams(f"cdc/{name}/{count}/{seed}", seed)
+    rng = streams.rng("data")
+    stalls = streams.rng("sink")
+    trace = Trace(f"cdc/{name}")
     channel = Channel(dut, name)
     expected: deque[tuple[int, ...]] = deque()
 
     async def send() -> None:
         for _ in range(count):
             data = channel.payload(rng)
+            trace.request(data)
             await FallingEdge(channel.tx_clk)
             channel.tx_valid.value = 1
             channel.drive(data)
@@ -104,7 +110,7 @@ async def _channel_test(dut: Any, name: str, count: int, seed: int) -> None:
         while received < count:
             await FallingEdge(channel.rx_clk)
             # Long stalls fill the RAM and its output skid.
-            ready = cycles % 97 >= 31 and rng.randrange(3) != 0
+            ready = cycles % 97 >= 31 and stalls.randrange(3) != 0
             cycles += 1
             channel.rx_ready.value = ready
             await RisingEdge(channel.rx_clk)
@@ -115,12 +121,14 @@ async def _channel_test(dut: Any, name: str, count: int, seed: int) -> None:
             held = data if valid and not ready else None
             if valid and ready:
                 assert expected and expected.popleft() == data, name
+                trace.transfer(cycles, name, data)
                 received += 1
 
     sender = cocotb.start_soon(send())
     await with_timeout(receive(), 200, "us")
     await sender
     assert not expected
+    trace.report()
 
 
 @cocotb.test()

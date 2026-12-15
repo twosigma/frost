@@ -22,7 +22,8 @@ from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
-from cocotb_tests.axi.axi_models import AxiSlaveMemory, bus_rng
+from cocotb_tests.axi.axi_models import AxiSlaveMemory
+from cocotb_tests.axi.streams import Streams
 from cocotb_tests.bram_programmer import program_bram_image
 from cocotb_tests.cache_init_monitor import CacheInitMonitor
 from cocotb_tests.test_real_program import generate_divided_clock, prepare_program_start
@@ -138,7 +139,7 @@ async def _start_dma(
         "o_ddr_axi_",
         64,
         memory,
-        bus_rng(21),
+        Streams("platform/dma", 21).rng("memory"),
         unique_ids=True,
         reset=platform.soc.soc_axi_rst if reset_ddr else None,
     )
@@ -218,6 +219,7 @@ async def _check_restarted_copy(
     assert not int(bridge.r_id_busy_q.value) and not int(bridge.w_id_busy_q.value)
     assert not int(bridge.rbuf_valid_q.value) and not int(bridge.wbt_out_q[0].value)
     assert not int(ingress.occupied_q.value) and not int(ingress.count_q.value)
+    ram.trace.report()
     assert not ram.violations, ram.violations
     dut._log.info("Recovered request/response IDs %s, fresh UART byte 0xa5", replies)
 

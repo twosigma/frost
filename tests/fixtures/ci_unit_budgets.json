@@ -42,7 +42,15 @@
     "async_fifo": 15,
     "axi_behavioral_memory_dense": 15,
     "axi_behavioral_memory_dii": 15,
+    "axi_behavioral_memory_eighty": 15,
+    "axi_behavioral_memory_maximum": 45,
+    "axi_behavioral_memory_one": 15,
+    "axi_behavioral_memory_ordered": 15,
+    "axi_behavioral_memory_reorder": 15,
+    "axi_behavioral_memory_two": 15,
     "axi_behavioral_memory_wide": 15,
+    "axi_behavioral_memory_wrap": 15,
+    "axi_behavioral_memory_zero": 15,
     "axi_cdc": 19,
     "axi_cdc_256": 30,
     "axi_cdc_reset_pair": 24,
@@ -694,7 +702,7 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9712,
+    "Unit Tests A": 9812,
 
     "Unit Tests B": 9810,
 
