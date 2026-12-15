@@ -2412,6 +2412,7 @@
     "store_wbuf",
     "tage_history",
     "tage_predictor",
+
     "tomasulo_b2b_wakeup",
     "tomasulo_coherence",
     "tomasulo_coherence_l0_256",
@@ -2887,6 +2888,7 @@
     "store_wbuf",
     "tage_history",
     "tage_predictor",
+
     "tomasulo_b2b_wakeup",
     "tomasulo_coherence",
     "tomasulo_coherence_l0_256",
