@@ -16,16 +16,16 @@
 
 Programs report success with <<PASS>> and failure with <<FAIL>>;
 memerr_test and ecc_scrub_test instead end with an independently checked fatal
-writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
-iteration in simulation and also requires its own validation and reference CRCs.
+writeback stop; hello_world passes on "Hello, world!". The periodic greeting
+check requires two greetings and the intervening cycle report. Both ns16550
+tests compare fixed serial transcripts. CoreMark runs one iteration in
+simulation and also requires its own validation and reference CRCs.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
-to check the TX FIFO crossing and transmitter. The two ns16550 tests use
-fixed serial transcripts. Registry entries can lower CLK_FREQ_HZ to shorten
-the simulated bit time. The periodic Hello World test checks two
-greetings and the intervening cycle report.
+to check the TX FIFO crossing and transmitter. Registry entries can lower
+CLK_FREQ_HZ to shorten the simulated bit time.
 """
 
 import functools
@@ -6401,10 +6401,6 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
-        if app_name == "opensbi_smoke":
-            check_opensbi_dbcn(uart_monitor.get_output())
-        elif app_name == "call_stress":
-            check_call_stress_printf(uart_monitor.get_output())
         if app_name == "vec_perf_bench":
             from vector_perf import check_output
 
@@ -6417,6 +6413,10 @@ async def test_real_program(dut: Any) -> None:
                 uart_monitor.get_output(), int(os.environ["VLEN"])
             )
             cocotb.log.info("FP software method ratchet checked %d pairs", len(rows))
+        if app_name == "opensbi_smoke":
+            check_opensbi_dbcn(uart_monitor.get_output())
+        elif app_name == "call_stress":
+            check_call_stress_printf(uart_monitor.get_output())
         if line_monitor is not None:
             await check_uart_line(dut, uart_monitor, line_monitor, transcript)
         if coverage is not None:

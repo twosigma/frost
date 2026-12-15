@@ -19,27 +19,28 @@
  *
  * FROST exposes a sifive,clint0-compatible window at 0x4001_0000 (msip @ +0,
  * mtimecmp @ +0x4000, mtime @ +0xBFF8) that aliases the native FROST timer
- * registers, so a stock Linux CLINT driver can deliver the timer tick. This
- * test checks the alias two ways:
- *   1. writes through the CLINT addresses are observable at the native timer
- *      addresses (same physical registers);
- *   2. a machine timer interrupt set up through the CLINT window alone
- *      fires with mcause = 0x8000_0000_0000_0007.
+ * registers, so a stock Linux CLINT driver can deliver the timer tick. Word,
+ * doubleword, byte and halfword stores exercise both aliases. The interrupt
+ * check arms the timer through CLINT and expects machine timer cause 7.
  */
 
 #include <stdint.h>
 
 /* SiFive CLINT alias window. */
 #define CLINT_MSIP (*(volatile uint32_t *) 0x40010000u)
-#define CLINT_MTIMECMP_LO (*(volatile uint32_t *) 0x40014000u)
+#define CLINT_MTIMECMP_ADDR 0x40014000u
+#define CLINT_MTIME_ADDR 0x4001BFF8u
+#define CLINT_MTIMECMP_LO (*(volatile uint32_t *) CLINT_MTIMECMP_ADDR)
 #define CLINT_MTIMECMP_HI (*(volatile uint32_t *) 0x40014004u)
-#define CLINT_MTIME_LO (*(volatile uint32_t *) 0x4001BFF8u)
+#define CLINT_MTIME_LO (*(volatile uint32_t *) CLINT_MTIME_ADDR)
 
 /* Native FROST timer registers (the aliased physical registers). */
-#define NAT_MTIMECMP_LO (*(volatile uint32_t *) 0x40000018u)
+#define NAT_MTIMECMP_ADDR 0x40000018u
+#define NAT_MTIME_ADDR 0x40000010u
+#define NAT_MTIMECMP_LO (*(volatile uint32_t *) NAT_MTIMECMP_ADDR)
 #define NAT_MTIMECMP_HI (*(volatile uint32_t *) 0x4000001Cu)
 #define NAT_MSIP (*(volatile uint32_t *) 0x40000020u)
-#define NAT_MTIME_LO (*(volatile uint32_t *) 0x40000010u)
+#define NAT_MTIME_LO (*(volatile uint32_t *) NAT_MTIME_ADDR)
 
 /* Native UART for the PASS/FAIL marker. */
 #define UTX (*(volatile uint32_t *) 0x40000000u)
@@ -101,6 +102,27 @@ int main(void)
     uint32_t t_nat = NAT_MTIME_LO; /* read second, so t_nat >= t_clint */
     bad |= (t_nat >= t_clint) ? 0u : (1u << 4);
 
+    /* Narrow writes through one alias preserve the other bytes when read
+     * through the other. Check only mtime's high word while it ticks. */
+    *(volatile uint64_t *) NAT_MTIME_ADDR = 0;
+    *(volatile uint64_t *) CLINT_MTIMECMP_ADDR = 0x12345678u;
+    *(volatile uint8_t *) (CLINT_MTIMECMP_ADDR + 1) = 0;
+    bad |= (*(volatile uint64_t *) NAT_MTIMECMP_ADDR == 0x12340078u) ? 0u : (1u << 6);
+    *(volatile uint64_t *) NAT_MTIMECMP_ADDR = 0x12345678u;
+    *(volatile uint16_t *) (NAT_MTIMECMP_ADDR + 2) = 0;
+    bad |= (*(volatile uint64_t *) CLINT_MTIMECMP_ADDR == 0x5678u) ? 0u : (1u << 7);
+    unsigned long pending;
+    __asm__ volatile("csrr %0, mip" : "=r"(pending));
+    bad |= (pending & 0x80u) ? (1u << 8) : 0u;
+
+    *(volatile uint64_t *) CLINT_MTIME_ADDR = 0x1234567800000000ull;
+    *(volatile uint8_t *) (CLINT_MTIME_ADDR + 5) = 0;
+    bad |= (*(volatile uint64_t *) NAT_MTIME_ADDR >> 32 == 0x12340078u) ? 0u : (1u << 9);
+    *(volatile uint64_t *) NAT_MTIME_ADDR = 0x1234567800000000ull;
+    *(volatile uint16_t *) (NAT_MTIME_ADDR + 6) = 0;
+    bad |= (*(volatile uint64_t *) CLINT_MTIME_ADDR >> 32 == 0x5678u) ? 0u : (1u << 10);
+    *(volatile uint64_t *) NAT_MTIME_ADDR = 0;
+
     /* 2. A machine timer interrupt set up entirely through the CLINT window. */
     g_cause = 0u;
     CLINT_MTIMECMP_HI = 0xFFFFFFFFu; /* block premature fire */
@@ -116,7 +138,7 @@ int main(void)
         puts_("\r\n<<PASS>>\r\n");
     } else {
         puts_("\r\nbad=0x");
-        put_hex_(bad, 2);
+        put_hex_(bad, 3);
         puts_(" cause=0x");
         put_hex_(g_cause, 16);
         puts_("\r\n<<FAIL>>\r\n");

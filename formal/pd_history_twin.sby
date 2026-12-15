@@ -49,7 +49,7 @@ select -assert-count 3 @fetch_covers
 chformal -cover -remove @fetch_covers
 select -assert-count 67 t:$check r:FLAVOR=assert %i
 select -assert-count 21 t:$check r:FLAVOR=assume %i
-select -assert-count 4 t:$check r:FLAVOR=cover %i
+select -assert-count 6 t:$check r:FLAVOR=cover %i
 bmc: chformal -cover -remove
 prove: chformal -cover -remove
 cover: chformal -assert -remove

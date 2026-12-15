@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Architectural checks for private Normal memory with read caching."""
+"""CPU integration checks for private Normal memory with read caching."""
 
 from typing import Any
 import cocotb
@@ -27,6 +27,62 @@ from cocotb_tests.integration.test_cpu_top import (
     watch_errors,
 )
 from encoders.instruction_encode import enc_csr, enc_i, enc_j, enc_lui, enc_r
+
+
+@cocotb.test()
+async def reset_stalled_copy_ld_shadow(dut: Any) -> None:
+    """Reset cpu_ooo for one edge while ID holds an ADDI/LD pair."""
+    s = System(dut)
+    # The CSR dispatch stalls the frontend with the next pair in ID.
+    s.program(
+        [
+            addi(4, 0, 0x600),
+            csr(0, 0, 0x340, 2),  # csrr x0, mscratch
+            addi(5, 4, 0),
+            load(6, 5, 0, 3),
+            0x0000006F,
+        ]
+    )
+    cpu = dut.hart.cpu_inst
+    queue = cpu.gen_decoded_queue.u_queue
+    await s.reset()
+    for _ in range(1000):
+        await s.step()
+        if int(cpu.copy_ld_q.value) and not int(queue.i_advance.value):
+            break
+    else:
+        raise AssertionError("no stalled ADDI/LD pair reached ID")
+
+    def check_reset_edge() -> None:
+        assert int(cpu.rst_self.value) and int(queue.i_rst.value)
+        assert int(cpu.copy_ld_q.value)
+        assert not int(queue.i_advance.value) and not int(queue.i_stall_flush.value)
+        assert int(queue.i_stall_early.value) or int(queue.i_stall_late.value)
+        dut._log.info("Reset stalled ADDI/LD pair at cycle %d", s.cycle)
+
+    def check_release_edge() -> None:
+        # Both shadows must already match ID before the first recovery edge.
+        assert not int(cpu.rst_self.value) and not int(queue.i_rst.value)
+        assert not int(cpu.copy_ld_q.value)
+        assert not int(queue.nonempty_q.value)
+        producer = int(queue.i_shadow.value)
+        announced = int(queue.shadow_next_q.value)
+        bypass = int(queue.o_shadow.value)
+        assert (announced, bypass) == (producer, producer), (
+            f"announced={announced:#x}, bypass={bypass:#x}, ID={producer:#x}"
+        )
+
+    # The one-cycle pulse passes through cpu_top's hart copy and then the
+    # CPU and decoded queue reset leaves before it reaches their flops.
+    dut.i_rst.value = 1
+    await s.step()
+    assert int(cpu.i_rst.value) and not int(queue.i_rst.value)
+    dut.i_rst.value = 0
+    await s.step()
+    s.before_edge = check_reset_edge
+    await s.step()
+    s.before_edge = check_release_edge
+    await s.step()
 
 
 def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
@@ -470,6 +526,44 @@ async def io_bram_byte_read(dut: Any) -> None:
 
 
 @cocotb.test()
+async def debug_slice_last_byte_is_precise(dut: Any) -> None:
+    """Check a precise store fault at the last debug byte and a fill on the next page."""
+    s = System(dut)
+    pkg = cocotb.packages.riscv_pkg
+    last = int(pkg.DebugSliceBase.value) + int(pkg.DebugSliceBytes.value) - 1
+    next_page = (last & ~0xFFF) + 0x1000
+    # Split the address between LUI x4 and the signed 12-bit load/store offset.
+    upper = (last + 0x800) & ~0xFFF
+    offset = last - upper
+    body = [
+        next_page | 0x237,
+        load(6, 4, 3, 4),
+        upper | 0x237,
+        load(5, 4, offset, 4),
+        store(5, 4, offset, 0),
+    ]
+    fault_pc = trap_program(s, body) + 4 * (len(body) - 1)
+    s.memory[last] = 0xA5
+    s.error_writes.add(last)
+    await s.reset()
+    assert await s.until_write(0x40000020) == last
+    values = {addr: value for _, addr, value in s.effects}
+    assert values[last] == 0xA5
+    assert values[0x40000010] == 7 and values[0x40000018] == fault_pc
+    assert 0x40000008 not in values
+    assert not int(dut.o_fatal_error.value)
+    assert any(
+        (kind, addr, size, cache) == ("read", next_page, 3, 14)
+        for _, kind, addr, size, cache, _ in s.transactions
+    )
+    assert [
+        (kind, size, cache)
+        for _, kind, addr, size, cache, _ in s.transactions
+        if addr == last
+    ] == [("read", 0, 2), ("write", 0, 2)]
+
+
+@cocotb.test()
 async def device_read_waits_for_buffered_store(dut: Any) -> None:
     """Check that a parked MMIO load leaves the device untouched until drain."""
     s = System(dut)
@@ -478,11 +572,13 @@ async def device_read_waits_for_buffered_store(dut: Any) -> None:
             0x400000B7,  # x1 = device base
             0x00109213,  # slli x4, x1, 1 (cached DDR)
             addi(6, 0, 0x5A),
-            # Distinct cold blocks keep a younger entry buffered while the
-            # cache services the first miss and the LQ presents the read.
+            # Fill all four L1D store slots with distinct cold blocks. The
+            # fifth store stays buffered while the LQ presents the read.
             store(6, 4, 0, 3),
             store(6, 4, 64, 3),
             store(6, 4, 128, 3),
+            store(6, 4, 192, 3),
+            store(6, 4, 256, 3),
             load(7, 1, 4, 4),  # destructive byte read
             store(7, 1, 8, 0),
             0x0000006F,
