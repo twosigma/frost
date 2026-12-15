@@ -149,7 +149,35 @@ module coherence_snapshot_formal #(
   };
   wire installed_second = sent_q == 2 && done_q == 2 && !pending;
   wire agent_valid = FREE_SCHEDULE ? agent_offer_q : (phase_q == Demand);
+`ifdef SNAPSHOT_EDGE
+  logic first_r, wr;
+  wire r0 = transaction_q == 0 && reply_taken;
+  always_ff @(posedge i_clk)
+    if (rst) first_r <= 0;
+    else if (r0) first_r <= 1;
+  wire grant_ready = grant_ready_en && phase_q == Grant;
+  wire rewrite_ready = first_r || r0;
+  wire agent_allowed = transaction_q != 1 || installed_second;
+  wire g0 = transaction_q == 0 && agent_g_valid && grant_ready;
+  wire w2 = first_r && sent_q == 2 && wr;
+  logic [3:0] race;
+  always_ff @(posedge i_clk) begin
+    if (rst) race <= 0;
+    else if (!$past(rst)) begin
+      race <= race | {g0 && !first_held_q, $past(g0) && w2, g0 && w2, g0 && $past(w2)};
+      if (phase_q == Finished && first_byte != second_byte) begin
+        c_immediate : cover (race[3]);
+        c_before : cover (race[2]);
+        c_on : cover (race[1]);
+        c_after : cover (race[0]);
+      end
+    end
+  end
+`else
   wire grant_ready = grant_ready_en && phase_q == Grant && (transaction_q != 0 || installed_second);
+  wire rewrite_ready = first_held_q;
+  wire agent_allowed = 1;
+`endif
   wire dma_write = transaction_q == 3;
   wire [255:0] expected = {
     240'd0,
@@ -217,7 +245,7 @@ module coherence_snapshot_formal #(
             (FREE_SCHEDULE || cycle_q > 6);
       end else begin
         store_offer_q <= !store && ready && store_go &&
-            ((sent_q == 0 && (FREE_SCHEDULE || cycle_q > 6)) || (sent_q == 1 && first_held_q));
+            ((sent_q == 0 && (FREE_SCHEDULE || cycle_q > 6)) || (sent_q == 1 && rewrite_ready));
       end
       if (FREE_SCHEDULE) begin
         if (response_valid) begin
@@ -295,7 +323,8 @@ module coherence_snapshot_formal #(
       if (agent_valid && agent_ready) begin
         agent_offer_q <= 0;
         phase_q <= Grant;
-      end else if (FREE_SCHEDULE && !agent_offer_q && (phase_q == Demand) && agent_go) begin
+      end else if (FREE_SCHEDULE && !agent_offer_q && (phase_q == Demand) && agent_go &&
+          agent_allowed) begin
         agent_offer_q <= 1;
       end
       if (agent_g_valid && grant_ready) begin
@@ -345,6 +374,10 @@ coherence_cluster_test_harness #(
       .HOME_FILLS(1),
       .HOME_PREFETCH_SLOTS(0)
   ) cluster (
+`ifdef SNAPSHOT_EDGE
+      .o_store_write(wr),
+`endif
+
       .i_clk(i_clk),
       .i_rst(rst),
       .i_cmo_valid(1'b0),
@@ -463,6 +496,9 @@ coherence_cluster_test_harness #(
       .o_line_resp_data(),
       .o_line_resp_error()
   );
+`ifdef DMA_FAULT
+  `include "dma_fault.svh"
+`endif
 endmodule
 
 // Directed staggered-backpressure and live-PutM wrapper for coh_snapshot_free_bmc

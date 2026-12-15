@@ -167,8 +167,8 @@ module cpu_ooo #(
     // selects, for fanout.
     input logic i_instr_pc_metadata_served_high,
     input logic i_instr_bank_sel_r,  // Fetch-word parity (for spanning select)
-    // Word tags (address bits [31:2]) that each provider registers beside its
-    // window, with the next and previous word, for IF's served-window check.
+    // Each provider registers the current, next and previous word tags
+    // (address bits [riscv_pkg::XLEN-1:2]) beside its served window.
     // IF compares against both providers in parallel and selects the results.
     input logic [riscv_pkg::XLEN-3:0] i_served_word_low,
     input logic [riscv_pkg::XLEN-3:0] i_served_last_word_low,
@@ -348,12 +348,10 @@ module cpu_ooo #(
     output logic [31:0] o_dbg_bram_store_addr,
     output logic [ 7:0] o_dbg_bram_store_strb
 );
-  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each child below and this module's own registers take a
-  // register of their own from i_rst, so every replica Vivado makes of a leaf drives loads of one child; a single
-  // copy with max_fanout lets synthesis group its loads by netlist order across children placed far apart. With
-  // cpu_top's RESET_NEXT, i_rst here runs one edge ahead of cpu_top's i_rst and every leaf equals cpu_top's i_rst;
-  // without it, i_rst is cpu_top's registered copy and every consumer of the CPU reset sees the same depth, two
-  // registers after cpu_top's i_rst. A child that builds its own leaves takes i_rst itself.
+  // RESET_LEAVES gives the core and the child reset groups local registers from i_rst. IF, PD and ID share the
+  // pipeline control leaf via pipeline_ctrl.reset. With cpu_top's RESET_NEXT, i_rst here runs one edge ahead of
+  // cpu_top's i_rst so the leaves track cpu_top's i_rst. In the standalone tile the leaves load cpu_top's reset
+  // copy and follow cpu_top.i_rst by two edges. Children with their own reset leaves take i_rst directly.
   localparam int unsigned RstLeafSelf = 0;
   localparam int unsigned RstLeafTomasulo = 1;
   localparam int unsigned RstLeafPipelineControl = RstLeafTomasulo + 1;
@@ -1160,8 +1158,8 @@ module cpu_ooo #(
       .o_from_pd_to_id(from_pd_to_id),
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
-      // A build that disables branch prediction, such as TestRIG's, gets no
-      // backing BTB redirects.
+      // The external disable masks backing BTB and ITTAGE hits in PD. PD
+      // can still redirect on bimodal or tagged direction predictions.
       .i_backing_hit(if_backing_hit & {2{!i_disable_branch_prediction}}),
       .i_backing_compressed(if_backing_compressed),
       .i_backing_return(if_backing_return),
@@ -2316,10 +2314,8 @@ module cpu_ooo #(
     assign rat_fp_src2_addr_2 = fp_src2_addr_2;
     assign rat_fp_src3_addr_2 = fp_src3_addr_2;
   end
-  /* verilator lint_off UNUSEDSIGNAL */
   riscv_pkg::rat_lookup_t int_src1_lookup_2, int_src2_lookup_2;
   riscv_pkg::rat_lookup_t fp_src1_lookup_2, fp_src2_lookup_2, fp_src3_lookup_2;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   // RAT rename - slot 2 (2-wide dispatch).  Dispatch drives these when slot-2
   // fires with a register destination.
@@ -3813,18 +3809,18 @@ module cpu_ooo #(
 
   // While the device shield defers interrupts, trap_drain_wait must not block
   // commit. The access must commit and release the shield; detect a stuck
-  // shield. Each shielded cycle counts toward one of two bounds. A take waits
-  // for committed stores and retired vector memory operations to drain
+  // shield. Each qualifying sample counts toward one of two budgets. A take
+  // waits for committed stores and retired vector memory operations to drain
   // (sq_committed_empty_for_trap) with or without the shield, and both
   // shielded accesses wait for older committed stores before they launch: the
   // router accepts a parked Device read only with sq_committed_empty, and the
   // SQ launches a precise uncached store only with no write in flight and the
   // L1D store buffer empty. That drain can include cache initialization, such
   // as the L2's reset sweep, and external memory, so its cycles count toward
-  // the longer drain bound. The service bound counts the cycles in which the
-  // shield alone defers interrupts. Both count per access: a commit while the
-  // shield is up is the shielded access's own, and a device access right
-  // behind it may keep the shield up for itself.
+  // the longer drain budget. The service budget counts samples when the trap
+  // drain is empty. Each counter holds while the other class counts, so its
+  // samples can span separate intervals. A commit clears both counters even
+  // if the next device access keeps the shield up.
   localparam int unsigned DeviceShieldWatchdogCycles = 4096;
   localparam int unsigned DeviceShieldDrainWatchdogCycles = 65536;
   int unsigned device_shield_stuck_cnt;
@@ -3839,11 +3835,11 @@ module cpu_ooo #(
         assert (1'b0)
         else
           $error(
-              "cpu_ooo: device-read interrupt shield held for %0d cycles (forward progress lost)",
+              "cpu_ooo: device interrupt shield exceeded service budget of %0d qualifying samples",
               DeviceShieldWatchdogCycles
           );
 `else
-        $error("cpu_ooo: device-read interrupt shield held for %0d cycles (forward progress lost)",
+        $error("cpu_ooo: device interrupt shield exceeded service budget of %0d qualifying samples",
                DeviceShieldWatchdogCycles);
 `endif
     end
@@ -3858,12 +3854,12 @@ module cpu_ooo #(
         assert (1'b0)
         else
           $error(
-              "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
+              "cpu_ooo: device interrupt shield exceeded drain budget of %0d qualifying samples",
               DeviceShieldDrainWatchdogCycles
           );
 `else
         $error(
-            "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
+            "cpu_ooo: device interrupt shield exceeded drain budget of %0d qualifying samples",
             DeviceShieldDrainWatchdogCycles);
 `endif
     end
@@ -4309,8 +4305,8 @@ module cpu_ooo #(
   assign tage_alloc_jal[0] = rob_alloc_req.is_branch && rob_alloc_req.is_jal;
   assign tage_alloc_jal[1] = rob_alloc_req_2.is_branch && rob_alloc_req_2.is_jal;
 
-  // The registered commit bus: retired conditional branches train, and every
-  // retired taken control-flow instruction extends the retirement history.
+  // The registered commit bus supplies outcomes for predictor training.
+  // Every retired taken control-flow instruction extends the retirement history.
   logic [1:0] tage_commit_valid;
   logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] tage_commit_tag;
   logic [1:0] tage_commit_cond_branch;
@@ -7601,6 +7597,23 @@ module cpu_ooo #(
       end
     end
   end
+`endif
+
+
+`ifdef FVTRI_035
+  logic core_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (!core_past_valid) assume (i_rst);
+    core_past_valid <= 1'b1;
+  end
+`endif
+
+
+`ifdef CONNECTED_HISTORY
+  `include "connected_inputs.svh"
+`ifdef FP_RESTORE
+  `include "fp_restore.svh"
+`endif
 `endif
 
 endmodule : cpu_ooo

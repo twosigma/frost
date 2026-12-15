@@ -19,12 +19,12 @@ bmc_vector_registered: chparam -set VECTOR 1 -set REGISTERED_QUEUE_CLASSES 1 dis
 hierarchy -top dispatch
 script free_undefined.ys
 prep -top dispatch
-# Each of the RepairCopies (3) station bypass copies adds an initial-state
-# valid and tag assume and a valid and tag equality assert (dispatch.sv).
+# The assertion count includes six station bypass copy checks. The local
+# proof assumes the queued restart classes agree with the decoded instruction.
 select -assert-count 7 t:$check r:FLAVOR=assert %i
-bmc: select -assert-count 7 t:$check r:FLAVOR=assume %i
-bmc_vector: select -assert-count 7 t:$check r:FLAVOR=assume %i
-bmc_vector_registered: select -assert-count 8 t:$check r:FLAVOR=assume %i
+bmc: select -assert-count 1 t:$check r:FLAVOR=assume %i
+bmc_vector: select -assert-count 1 t:$check r:FLAVOR=assume %i
+bmc_vector_registered: select -assert-count 2 t:$check r:FLAVOR=assume %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

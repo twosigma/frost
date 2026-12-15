@@ -736,7 +736,8 @@ async def test_rx_fifo_limit_register(dut: Any) -> None:
     # DEPTH is read-only.
     await nic.wr(RX_FIFO_DEPTH_REG, 4)
     assert await nic.rd(RX_FIFO_DEPTH_REG) == depth
-    # A write is clamped to 8..depth; the readback is the value in effect.
+    # A write is clamped to 8..depth and reads back immediately. The FIFO applies
+    # the programmed limit one RX clock edge after mailbox delivery.
     for value, expected in (
         (100, 100),
         (0, RX_FIFO_LIMIT_MIN),
@@ -1145,16 +1146,15 @@ async def _link_after_live_reset(
     edges = [0, 0]
     changes: list[int] = []
     busy_cycles = 0
-    observing = True
 
     async def count_edges(index: int, clock: Clock) -> None:
-        while observing:
+        while True:
             await with_timeout(RisingEdge(clock.signal), 5, "us")
             edges[index] += 1
 
     async def monitor() -> None:
         nonlocal busy_cycles
-        while observing:
+        while True:
             await with_timeout(RisingEdge(dut.i_clk), 10, "ns")
             busy_cycles += int(engine.reset_busy.value)
             # IRQ_STATUS is sticky. Count pulses and their direction independently.
@@ -1250,9 +1250,11 @@ async def _link_after_live_reset(
         assert await nic.rd(IRQ_STATUS) == IRQ_LINK and int(dut.o_irq.value)
         await acknowledge()
     finally:
-        observing = False
+        # The MAC clocks may still be stopped if an assertion failed.
         for task in tasks:
-            await with_timeout(task, 6, "us")
+            task.cancel()
+        for task in tasks:
+            await task.complete
         nic.stop()
 
 

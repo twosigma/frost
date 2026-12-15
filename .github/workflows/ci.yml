@@ -1006,8 +1006,8 @@ jobs:
             python3 tests/test_riscv_tests.py --benchmarks ${{ matrix.benchmarks }} \
               --mem-config ${{ matrix.mem_config }}
 
-  # Compare RV64 torture with Spike in both tiers; the DDR-only paged run uses
-  # an S-mode Sv39 identity map for all instruction and data accesses.
+  # Compare RV64 torture with Spike in both tiers. The DDR-only paged run
+  # probes a nonidentity Sv39 alias in S-mode before the test body.
   test-riscv-torture:
     name: riscv-torture Tests (${{ matrix.mem_config }}${{ matrix.paged && ' / paged' || '' }})
     permissions:
@@ -2030,6 +2030,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 290
             pytest_filter: "(coh_l1d_control_paths_bmc)"
+          - shard: Coherence grant timing
+            memory_index: 95
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 203
+            pytest_filter: "test_formal[coherence_grant_timing_"
           - shard: Coherence L1D 8b
             memory_index: 54
             workers: 1
@@ -2060,6 +2066,12 @@ jobs:
             budget_convention: measured
             timeout_minutes: 290
             pytest_filter: "(coherence_store_home and _free_pressure) or (coherence_store_bank) or (coherence_store_home and _free_siblings)"
+          - shard: Recovery and coherence covers
+            memory_index: 96
+            workers: 1
+            budget_convention: measured
+            timeout_minutes: 168
+            pytest_filter: "test_formal[coherence_grant_line_history_ or test_formal[coherence_grant_stall_ or test_formal[dma_fault_ or test_formal[store_link_history_ or test_formal[maintenance_production_cross_ or test_formal[vec_csr_ring_ or test_formal[vec_scalar_wrap_ or test_formal[fetch_accepted_ or test_formal[fp_pipe_full_reuse_ or test_formal[rs_fold_delivery_ or test_formal[rs_mem_history_ or test_formal[rs_b2b_admission16_ or test_formal[coherence_control_cover_ or test_formal[coherence_completion_history_ or test_formal[rob_replay_history_"
           - shard: Coherence harts heavy 1
             memory_index: 27
             workers: 1
@@ -2137,7 +2149,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 300
-            pytest_filter: "(if_prediction_walk_past or fetch_parcel_queue) or (fetch_shadow_capture or (backing_btb and not _twin))"
+            pytest_filter: "((if_prediction_walk_past or fetch_parcel_queue) or (fetch_shadow_capture or (backing_btb and not _twin))) and not (test_formal[fetch_accepted_)"
           - shard: Coherence L1D 7a
             memory_index: 56
             workers: 1
@@ -2335,7 +2347,7 @@ jobs:
             workers: 1
             budget_convention: measured
             timeout_minutes: 100
-            pytest_filter: "((predictor_fetch_contract and not predictor_fetch_contract_cover_backing) or test_predictor_mutations) or (predictor_fetch_contract_cover_backing) or (fetch_error_ownership)"
+            pytest_filter: "(((predictor_fetch_contract and not predictor_fetch_contract_cover_backing) or test_predictor_mutations) or (predictor_fetch_contract_cover_backing) or (fetch_error_ownership)) and not (test_formal[fetch_accepted_)"
           - shard: Coherence home fast D
             memory_index: 90
             workers: 2

@@ -48,6 +48,10 @@
 #define CAUSE_ECALL_S 9ul
 #define CAUSE_ECALL_M 11ul
 
+#ifndef EXPECT_MISALIGNED_HW
+#define EXPECT_MISALIGNED_HW 1
+#endif
+
 #define MODE_U 0ul
 #define MODE_S 1ul
 #define MODE_M 3ul
@@ -75,6 +79,7 @@
 
 static volatile unsigned long g_mcause, g_mtval, g_mepc;
 static volatile unsigned long g_scause, g_stval, g_sepc;
+static int g_cases;
 
 /* M handler: record mcause/mtval/mepc, return to M at mscratch. */
 __attribute__((naked, aligned(4))) static void m_handler(void)
@@ -164,6 +169,7 @@ static int expect(const char *name,
     g_mcause = g_mtval = g_mepc = ~0ul;
     g_scause = g_stval = g_sepc = ~0ul;
     run_at(mode, pc, arg);
+    g_cases++;
     if (delegated) {
         ok = g_scause == cause && g_stval == tval && g_sepc == epc && g_mcause == CAUSE_ECALL_S &&
              g_mtval == 0;
@@ -238,7 +244,7 @@ static void use_root(unsigned long root)
 int main(void)
 {
     int ok = 1;
-    int engine;
+    const int engine = EXPECT_MISALIGNED_HW;
     const unsigned long deleg =
         (1ul << CAUSE_FETCH_ACCESS) | (1ul << CAUSE_LOAD_ACCESS) | (1ul << CAUSE_STORE_ACCESS);
 
@@ -252,13 +258,16 @@ int main(void)
     *(volatile uint16_t *) (ERR - 2) = 0x0013;
     __asm__ volatile("fence.i" ::: "memory");
 
-    /* The engine performs a misaligned load in DDR; without it the load
-     * takes its address-misaligned exception. */
-    g_mcause = ~0ul;
-    run_at(MODE_M, b_lw, PROBE_LINE + 1);
-    engine = g_mcause == CAUSE_ECALL_M;
-    uart_puts(engine ? "misaligned-access engine present\r\n"
-                     : "[SKIP] misaligned cases: no misaligned-access engine\r\n");
+    /* BODY emits a 4-byte load and LUI before ECALL. Only a build with
+     * the engine disabled should trap on the load itself. */
+    ok &= expect("misaligned probe",
+                 MODE_M,
+                 b_lw,
+                 PROBE_LINE + 1,
+                 engine ? CAUSE_ECALL_M : EXC_LOAD_MISALIGN,
+                 engine ? 0 : PROBE_LINE + 1,
+                 (unsigned long) b_lw + (engine ? 8 : 0),
+                 0);
 
     /* Bare, not delegated. */
     ok &= data_case("ld", MODE_M, b_ld, ERR + 0x18, CAUSE_LOAD_ACCESS, ERR + 0x18, 0);
@@ -338,6 +347,10 @@ int main(void)
     csr_clear(mstatus, MSTATUS_SUM);
     use_root(0);
 
+    /* One probe, 27 ordinary faults, and six split-load faults with the engine. */
+    int expected = engine ? 34 : 28;
+    uart_printf("Sstvala cases: %d/%d\r\n", g_cases, expected);
+    ok &= g_cases == expected;
     uart_puts(ok ? "\r\n<<PASS>>\r\n" : "\r\n<<FAIL>>\r\n");
     for (;;) {
     }
