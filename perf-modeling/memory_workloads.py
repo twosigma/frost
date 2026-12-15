@@ -16,8 +16,8 @@
 
 The generators represent timed loop bodies with cold data and warm code.
 Arithmetic represents address generation, accumulators, and loop control;
-it is not an instruction trace of a compiled binary. DDR bench data is
-zero, as in the behavioral memory. The MLP probe contains its seeded ring.
+it is not an instruction trace of a compiled binary. The DDR chase uses
+the benchmark's address pattern. The MLP probe contains its seeded ring.
 """
 
 from typing import Any
@@ -83,7 +83,12 @@ def build_kernel(
             addr_op = arithmetic((previous,))
             loaded = emit("load", address, (addr_op,))
             previous = arithmetic((loaded, previous), 1 if mlp else 7)
-            value = (value + 1) % mlp_lines if mlp else xorshift32(value)
+            if mlp:
+                value = (value + 1) % mlp_lines
+            else:
+                # The C chase mixes the low word of pattern(address) into its state.
+                data = ((address >> 3) * 0x9E3779B97F4A7C15) & 0xFFFFFFFF
+                value = xorshift32(value ^ data)
             index = arithmetic((index,))
             emit("branch", deps=(index,))
         return b.ops

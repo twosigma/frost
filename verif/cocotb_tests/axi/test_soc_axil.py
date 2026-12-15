@@ -15,7 +15,6 @@
 """Exercise local registers and Debug-Mode BRAM stores through the SoC AXI port."""
 
 import os
-import random
 
 from typing import Any
 
@@ -31,6 +30,8 @@ from cocotb.triggers import (
     with_timeout,
 )
 
+from cocotb_tests.axi.streams import Streams, Trace
+from cocotb_tests.axi.timer import MASK32, MTIME, MTIMECMP, TimerModel
 from cocotb_tests.debug.jtag_dtm import (
     DM_DMCONTROL,
     DMCONTROL_DMACTIVE,
@@ -39,6 +40,7 @@ from cocotb_tests.debug.jtag_dtm import (
     Dtm,
     JtagDriver,
 )
+
 from cocotb_tests.test_real_program import fail_on_nic_access
 
 
@@ -293,7 +295,11 @@ async def fifo_reads(dut: Any) -> None:
     """Mask empty lanes and capture the last word before its one-shot pop."""
     b = Bench(dut)
     await b.reset()
-    rng = random.Random(os.environ.get("FROST_RANDOM_START_SEED", "fifo_reads"))
+    streams = Streams(
+        "soc/fifo_reads", os.environ.get("FROST_RANDOM_START_SEED", "fifo_reads")
+    )
+    rng, empty = streams.rng("words"), streams.rng("empty")
+    trace = Trace("soc/fifo_reads")
     queues: list[list[int]] = [[], []]
     pops = [0, 0]
 
@@ -301,14 +307,17 @@ async def fifo_reads(dut: Any) -> None:
         for lane in range(2):
             getattr(dut, f"i_fifo{lane}_empty").value = int(not queues[lane])
             getattr(dut, f"i_fifo{lane}_rd_data").value = (
-                queues[lane][0] if queues[lane] else rng.getrandbits(32) | 1
+                queues[lane][0] if queues[lane] else empty.getrandbits(32) | 1
             )
 
     async def pop() -> None:
+        cycle = 0
         while True:
             await RisingEdge(dut.i_clk)
+            cycle += 1
             for lane in range(2):
                 if int(getattr(dut, f"o_fifo{lane}_rd_en").value):
+                    trace.transfer(cycle, lane)
                     pops[lane] += 1
                     if queues[lane]:
                         queues[lane].pop(0)
@@ -337,11 +346,13 @@ async def fifo_reads(dut: Any) -> None:
                             if size == 3
                             else expected[lane]
                         )
+                        trace.request(addr, size, expected)
                         before = pops.copy()
                         assert await b.read(addr, size) == value
                         assert pops[lane] == before[lane] + 1
                         assert pops[1 - lane] == before[1 - lane]
     finally:
+        trace.report()
         task.cancel()
 
 
@@ -1602,3 +1613,139 @@ async def debug_store_aw_before_w_core_reset_sync(dut: Any) -> None:
 async def debug_store_aw_before_w_core_reset_async(dut: Any) -> None:
     """Asynchronous-clock control: AW-tagged user keeps mirror coherent across core reset."""
     await _run_debug_store_aw_before_w(dut, pulse_core_reset=True)
+
+
+@cocotb.test(skip=bool(os.environ.get("FROST_SOC_AXIL_CPU_PERIOD_PS")))
+async def timer_alias_atomic_rollover(dut: Any) -> None:
+    """Place a carry inside held R and B responses on the common clock."""
+    b = Bench(dut)
+    # Reset the divided-clock completion count left by earlier debug stores.
+    div4_task = cocotb.start_soon(_drive_div4(dut))
+    try:
+        await _reset_with_writer(b)
+    finally:
+        div4_task.cancel()
+    timer = TimerModel()
+    stalls: dict[str, list[int]] = {"r": [], "b": []}
+
+    async def monitor() -> None:
+        while True:
+            await RisingEdge(dut.i_clk)
+            edge = len(timer.history)
+            if int(dut.o_axi_rvalid.value) and not int(dut.i_axi_rready.value):
+                stalls["r"].append(edge)
+            if int(dut.o_axi_bvalid.value) and not int(dut.i_axi_bready.value):
+                stalls["b"].append(edge)
+            # A single application pulse per accepted store, even while B
+            # is held. Also check the selected halves and resulting state.
+            store = timer.pending
+            addr = int(dut.data_memory_address_registered.value)
+            strobes = int(dut.data_memory_byte_write_enable_registered.value)
+            expected_strobes = 0
+            if store and store.addr & ~7 in MTIME:
+                expected_strobes = ((1 << (1 << store.size)) - 1) << (store.addr & 7)
+            assert (strobes if addr & ~7 in MTIME else 0) == expected_strobes
+            assert int(dut.mtimecmp_write_pulse.value) == bool(
+                store and store.addr & ~7 in MTIMECMP
+            )
+            timer.sample(dut)
+
+    async def write(addr: int, value: int, size: int = 3) -> int:
+        count = len(timer.stores)
+        stalls["b"].clear()
+        await b.write(addr, value, size)
+        assert len(timer.stores) == count + 1
+        assert timer.stores[-1][1:] == (addr, size, value)
+        # The local request stages the write for the following edge.
+        return timer.stores[-1].edge + 1
+
+    async def read(addr: int, size: int = 3) -> int:
+        count = len(timer.loads)
+        stalls["r"].clear()
+        result = await b.read(addr, size)
+        assert len(timer.loads) == count + 1
+        assert timer.loads[-1][1:] == (addr, size, result)
+        return result
+
+    def cover_carry(channel: str) -> None:
+        held = stalls[channel]
+        carries = [
+            edge
+            for edge in held
+            if edge + 1 in held
+            and timer.history[edge][0] & MASK32 == MASK32
+            and timer.history[edge + 1][0] == timer.history[edge][0] + 1
+        ]
+        assert len(carries) == 1, (
+            f"undecided: no carry during stalled {channel} at {held}"
+        )
+        cocotb.log.info(
+            "Carry at edge %d while %s held over %s", carries[0], channel, held
+        )
+
+    task = cocotb.start_soon(monitor())
+    try:
+        # Measure the bus latency with the same sequence used below.
+        # The first post-write sample is one edge after application.
+        high = 0x91234567
+        seed = (high << 32) | MASK32
+        first = await write(MTIME[0], 0)
+        second = await write(MTIME[1], 0)
+        await read(MTIME[0])
+        b_delay = stalls["b"][1] - (second + 1)
+        r_delay = stalls["r"][1] - (second + 1)
+        half_delay = second - (first + 1)
+
+        for source, target in (MTIME, MTIME[::-1]):
+            await write(source, seed - b_delay)
+            cover_carry("b")
+            await write(source, seed - r_delay)
+            snapshot = await read(target)
+            cover_carry("r")
+            capture = timer.loads[-1].edge
+            assert snapshot == timer.history[capture][0]
+            assert snapshot >> 32 == high and timer.time >> 32 == high + 1
+
+            for offset, value in ((4, 0xABCDEF12), (0, 0x87654321)):
+                await write(source, seed - half_delay)
+                update = await write(target + offset, value, 2)
+                assert timer.history[update][0] == seed, (
+                    "undecided: missed carry boundary"
+                )
+                expected = ((value << 32) | MASK32) if offset else (high << 32) | value
+                assert timer.history[update + 1][0] == expected
+                await read(source)
+
+            # Force a carry between the two high-word reads, then retry
+            # without a rewrite. Matching highs bracket the low sample.
+            await write(source, seed - r_delay)
+            for attempt in range(2):
+                before = await read(target + 4, 2)
+                low = await read(target, 2)
+                middle = timer.loads[-1].edge
+                after = await read(target + 4, 2)
+                if before == after:
+                    assert attempt == 1, "undecided: first pair of highs matched"
+                    assert (after << 32) | low == timer.history[middle][0]
+                    break
+            else:
+                raise AssertionError("high/low/high retry never stabilized")
+
+        for source, target in (MTIMECMP, MTIMECMP[::-1]):
+            for order in ((0, 4), (4, 0)):
+                await write(source, 0x0123456789ABCDEF)
+                await read(target)
+                for offset in order:
+                    await write(
+                        source + offset, 0xABCDEF12 if offset else 0x87654321, 2
+                    )
+                    await read(target + offset, 2)
+                    await read(target)
+        cocotb.log.info(
+            "Checked %d edges, %d stores and %d captures",
+            len(timer.history),
+            len(timer.stores),
+            len(timer.loads),
+        )
+    finally:
+        task.cancel()

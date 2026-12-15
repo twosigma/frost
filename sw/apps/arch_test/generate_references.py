@@ -20,7 +20,7 @@ stores the resulting memory signature as the golden reference for
 comparison against FROST's RTL simulation. Every test is built for RV64
 (XLEN=64, FLEN=64), including the F and D tests that RV32 and RV64 share,
 which the suite keeps under rv32i_m. References mirror the source path:
-references/<suite>/<extension>/<test>.reference_output. Each test is built
+references/<suite>/<extension>/[<subdir>/]<test>.reference_output. Each test is built
 from a copy with its malformed data constants repaired (repair_constants.py),
 as the FROST build does.
 
@@ -41,6 +41,7 @@ references are reproducible.
 
 Usage:
     ./generate_references.py --extensions I M A
+    ./generate_references.py --extensions b15 --parallel 1
     ./generate_references.py --all
     ./generate_references.py --ddr-misaligned
     ./generate_references.py --test rv64i_m/I/src/add-01.S
@@ -63,6 +64,7 @@ SCRIPT_DIR = Path(__file__).parent.resolve()
 # path, so make the directory importable in either case.
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+from arch_sources import b15_sample, reference_name, relative_source  # noqa: E402
 from repair_constants import source_text  # noqa: E402
 
 ARCH_TEST_DIR = SCRIPT_DIR / "riscv-arch-test"
@@ -86,7 +88,7 @@ DDR_MISALIGNED_TESTS = {
 # rv32i_m; rv64i_m/F and rv64i_m/D hold just the RV64-only conversions and
 # moves. Only tests whose RVTEST_ISA lists RV64 are selected, and only the .S
 # files directly in each src directory (the *_b15 fused multiply-add sets in
-# its subdirectories are not). This must match EXTENSION_SUITES in
+# its subdirectories have a dedicated b15 sample). This must match EXTENSION_SUITES in
 # tests/test_arch_compliance.py.
 DEFAULT_SUITES = ("rv64i_m",)
 # The vector crypto tests (Zvk) are under rv32i_m too, and declare RV64.
@@ -244,9 +246,8 @@ SUPPORTED_EXTENSIONS = [
 ]
 
 # Allowed filename prefixes for extensions where only a subset of tests
-# applies. privilege: FROST implements M, S, and U modes but no hypervisor.
-# The envcfg tests are left out: they declare Ssdtso, which FROST does not
-# implement. CMO supplies the Zicboz cbo.zero test. The K directory supplies
+# applies. All 21 RV64 privilege files at this pin match the prefixes.
+# CMO supplies the Zicboz cbo.zero test. The K directory supplies
 # Zbkb's pack/packh/packw/brev8 tests; zip/unzip are RV32-only. The B
 # directory supplies the Zbc/Zbkc carry-less multiply tests.
 EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
@@ -254,7 +255,7 @@ EXTENSION_TEST_FILTERS: dict[str, set[str]] = {
     "K": {"pack", "packh", "packw", "brev8"},
     "CMO": {"cbo.zero"},
     # Zfh supplies the Zfhmin tests (FLH/FSH, FMV.X.H/FMV.H.X, FCVT between H and
-    # S/D); FROST has no other Zfh instruction.
+    # S/D). The separate FLI.H test uses the X3 oracle with Zvfh enabled.
     "Zfh": {
         "flh",
         "fsh",
@@ -323,14 +324,15 @@ def declares_rv64(test_src: Path) -> bool:
 
 
 def reference_path(test_src: Path) -> Path:
-    """Return the reference file for a test: references/<suite>/<extension>/<test>."""
+    """Return the reference path, including any nested source directory."""
     # Path shape: .../riscv-test-suite/<suite>/<extension>/src/[<subdir>/]<test>.S
-    suite, extension = test_src.relative_to(SUITE_ROOT).parts[:2]
-    return REFERENCES_DIR / suite / extension / f"{test_src.stem}.reference_output"
+    return REFERENCES_DIR / reference_name(relative_source(test_src, SUITE_ROOT))
 
 
 def discover_tests(extension: str) -> list[Path]:
     """Find the RV64 .S test files for an extension, applying filters."""
+    if extension == "b15":
+        return b15_sample(SUITE_ROOT)
     tests: list[Path] = []
     for suite in EXTENSION_SUITES.get(extension, DEFAULT_SUITES):
         src_dir = SUITE_ROOT / suite / extension / "src"
@@ -403,10 +405,11 @@ def generate_one_reference(
     Returns (test_name, status, message) where status is
     "OK", "SKIP", or "ERROR".
     """
-    test_name = test_src.stem
-    extension = test_src.relative_to(SUITE_ROOT).parts[1]
+    source = relative_source(test_src, SUITE_ROOT)
+    test_name = source.as_posix()
+    extension = source.parts[1]
     ref_path = reference_path(test_src)
-    march = test_march(test_name, extension)
+    march = test_march(test_src.stem, extension)
     vector_isa = SPIKE_VECTOR_ISA
     if zvk_vlen is not None:
         if extension != "Zvk" or model != "spike" or output_dir is None:
@@ -420,10 +423,7 @@ def generate_one_reference(
     defines = test_defines(test_src)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        if (
-            test_src.relative_to(SUITE_ROOT).parts[1]
-            in BLOCK_ALIGNED_SIGNATURE_EXTENSIONS
-        ):
+        if source.parts[1] in BLOCK_ALIGNED_SIGNATURE_EXTENSIONS:
             env_dir = block_aligned_env(env_dir, Path(tmpdir) / "env")
         elf_path = Path(tmpdir) / "test.elf"
         sig_path = Path(tmpdir) / "test.sig"
@@ -484,7 +484,7 @@ def generate_one_reference(
             spike_isa = (
                 vector_isa
                 if extension in VECTOR_EXTENSIONS
-                else f"{SPIKE_ISA}{ZC_MOP_EXTENSIONS if is_zc_mop_test(test_name) else ''}"
+                else f"{SPIKE_ISA}{ZC_MOP_EXTENSIONS if is_zc_mop_test(test_src.stem) else ''}"
             )
             run_cmd = [
                 os.environ.get("FROST_SPIKE", "spike"),
@@ -540,6 +540,14 @@ def main() -> int:
     parser.add_argument("--verbose", "-v", action="store_true")
     args = parser.parse_args()
 
+    targets = {"vm_sv39", "Zfa_H"}
+    if targets.intersection(args.extensions or ()) or (
+        args.test and targets.intersection(Path(args.test).parts)
+    ):
+        parser.error(
+            "Sv39 and FLI.H use target_reference.py, outside the Spike selector"
+        )
+
     if not shutil.which(os.environ.get("FROST_SPIKE", "spike")):
         print(
             "Error: spike not found in PATH. "
@@ -571,7 +579,7 @@ def main() -> int:
         print(f"{name:40s} {status}  {msg}")
         return 0 if status == "OK" else 1
 
-    extensions = SUPPORTED_EXTENSIONS if args.all else args.extensions
+    extensions = [*SUPPORTED_EXTENSIONS, "b15"] if args.all else args.extensions
 
     print(f"Generating references for: {', '.join(extensions)}")
     print(f"march: {FROST_MARCH}  spike --isa: {SPIKE_ISA}")
@@ -617,6 +625,8 @@ def main() -> int:
                 n_err += 1
                 print(f"  {name:40s} ERROR  ({msg})")
 
+        if ext == "b15" and n_skip:
+            return 1
         print(f"  => {n_ok} OK, {n_skip} SKIP, {n_err} ERROR")
         total_ok += n_ok
         total_skip += n_skip

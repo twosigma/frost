@@ -21,28 +21,66 @@ from pathlib import Path
 import pytest
 
 
+AXIL_CHECKER_VIOLATIONS = (
+    "aw.valid",
+    "aw.addr",
+    "aw.prot",
+    "w.valid",
+    "w.data",
+    "w.strb",
+    "b.valid",
+    "b.resp",
+    "ar.valid",
+    "ar.addr",
+    "ar.prot",
+    "r.valid",
+    "r.data",
+    "r.resp",
+)
+
 NEGATIVE_PROBES = {
-    "frost_unlisted_signal_probe": "test_unlisted_signal_probe_fails_with_clear_message",
-    "frost_deliberate_assertion_violation": "test_deliberate_assertion_violation_fires_in_selective_flow",
-    "device_shield_stall_probe": "test_device_shield_stall_trips_the_shield_check",
-    "completion_owner_drop_debug": "test_completion_owner_catches_dropped_dispatch[debug]",
-    "completion_owner_drop_step": "test_completion_owner_catches_dropped_dispatch[step]",
+    "frost_unlisted_signal_probe": (
+        "test_unlisted_signal_probe_fails_with_clear_message",
+    ),
+    "frost_deliberate_assertion_violation": (
+        "test_deliberate_assertion_violation_fires_in_selective_flow",
+    ),
+    "device_shield_stall_probe": ("test_device_shield_stall_trips_the_shield_check",),
+    "completion_owner_drop_debug": (
+        "test_completion_owner_catches_dropped_dispatch[debug]",
+    ),
+    "completion_owner_drop_step": (
+        "test_completion_owner_catches_dropped_dispatch[step]",
+    ),
+    "axil_checker_violation": tuple(
+        f"test_axil_checker_rejects_held_change[{pin}]"
+        for pin in AXIL_CHECKER_VIOLATIONS
+    ),
 }
 
 GROUPS = {
+    "axi-four-state": [
+        f"tests/test_axi_checker_negative.py::test_axi_monitor[four_state_unknown_{case}]"
+        for case in (
+            "unstrobed_wdata",
+            "strobed_wdata",
+            "active_rdata",
+            "wlast",
+            "awcache",
+            "awready",
+            "bresp",
+            "rlast",
+        )
+    ],
     "negative": [
         f"tests/test_frost_signal_visibility.py::{case}"
-        for case in NEGATIVE_PROBES.values()
+        for cases in NEGATIVE_PROBES.values()
+        for case in cases
     ],
     "reference": [
-        f"tests/test_vector_legality_reference.py::test_{kind}_legality_reference{width}"
-        for kind, width in [
-            ("integer", ""),
-            ("fp", ""),
-            ("crypto", "[128]"),
-            ("crypto", "[256]"),
-            ("crypto", "[512]"),
-        ]
+        f"tests/test_vector_legality_reference.py::test_{kind}_legality_reference[{width}]"
+        for kind in ("integer", "fp", "crypto")
+        for width in (128, 256, 512)
     ]
     + [
         f"tests/test_riscv_vector_tests.py::test_complete_rtl_inventory[{width}]"
@@ -101,14 +139,19 @@ class Passes:
         """Start with no successful calls."""
         self.ids: list[str] = []
         self.collected: list[str] = []
+        self.skipped: list[str] = []
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         """Record the selected cases for suites run by file."""
         self.collected = [item.nodeid for item in session.items]
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        """Track actual call passes, excluding expected failures."""
-        if report.when == "call" and report.passed and not hasattr(report, "wasxfail"):
+        """Track skips from any phase and actual call passes."""
+        if report.skipped:
+            self.skipped.append(report.nodeid)
+        elif (
+            report.when == "call" and report.passed and not hasattr(report, "wasxfail")
+        ):
             self.ids.append(report.nodeid)
 
 
@@ -131,16 +174,19 @@ def main() -> int:
     if Path.cwd() != Path(__file__).resolve().parents[1]:
         raise SystemExit("Run from the repository root")
     passes = Passes()
-    status = pytest.main(["-v", *paths], plugins=[passes])
+    status = pytest.main(["-v", "-rs", *paths], plugins=[passes])
     if status:
         return int(status)
     required = passes.collected if group == "bridge" else paths
     if (
         not required
         or len(set(required)) != len(required)
+        or passes.skipped
         or Counter(passes.ids) != Counter(required)
     ):
-        raise SystemExit(f"Required {required}, passed {passes.ids}")
+        raise SystemExit(
+            f"Required {required}, passed {passes.ids}, skipped {passes.skipped}"
+        )
     return 0
 
 

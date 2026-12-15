@@ -20,9 +20,9 @@
 # idle uart_tx, which takes it at once.
 #
 # The bench decodes the serial TX line (FROST_UART_LINE_CHECK, set by the
-# registry) and requires it to carry every byte the CPU wrote, once and in
-# order. A FIFO that loads its output from a RAM read issued before its read
-# pointer moved sends "AAC" for the first burst.
+# registry) and checks both the CPU writes and the wire against all 23 bytes
+# through the final newline. A FIFO that loads its output from a RAM read
+# issued before its read pointer moved sends "AAC" for the first burst.
 
     .equ UART_TX, 0x40000000
     .equ NS16550_BASE, 0x40001000

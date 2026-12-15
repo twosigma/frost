@@ -160,6 +160,9 @@ static void spi_flash_load_sram(uint32_t flash_offset, uint32_t sram_addr, uint3
         }
         /* Write both imem_predecode and data_memory via slice writer */
         BOOT_SRAM_DATA_REG = w;
+        /* Let the programming FIFO drain before the CPU writes the same word. */
+        while (BOOT_SYS_STATUS_REG & SYS_STATUS_SRAM_BUSY) {
+        }
         /* Also store via CPU D-side so write-through L0/L1D stays coherent */
         sram_ptr[i] = w;
     }

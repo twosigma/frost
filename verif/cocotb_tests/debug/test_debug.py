@@ -100,6 +100,7 @@ from cocotb_tests.test_real_program import (
     start_cpu_clock,
     takes_last_edge,
     wait_for_power_on_reset,
+    wait_for_uart_text,
 )
 from cocotb_tests.tomasulo.dispatch.dispatch_interface import (
     pack_instr_t,
@@ -163,6 +164,43 @@ async def _wait_text(
     )
 
 
+async def _watch_park(dut: Any, monitor: UartMonitor, pc: int) -> bool:
+    """Observe a waiting WFI at the post-PASS halt request and again after DRET."""
+    cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+    clock = cpu_clock(dut)
+    while not monitor.contains(BANNER_PASS):
+        await ClockCycles(clock, 32)
+
+    def waiting() -> bool:
+        return (
+            bool(cpu.head_valid.value)
+            and bool(cpu.rob_head_is_wfi.value)
+            and int(cpu.rob_trap_pc.value) == pc
+            and not int(cpu.rob_commit_valid_raw.value)
+            and not int(cpu.interrupt_pending.value)
+        )
+
+    # Require a sustained wait right up to HALTREQ. A single cycle at the
+    # head could be a WFI about to retire normally.
+    cycles = 0
+    while True:
+        await FallingEdge(clock)
+        if int(cpu.i_dbg_haltreq.value):
+            break
+        cycles = cycles + 1 if waiting() else 0
+    if cycles < 2:
+        return False
+    await RisingEdge(cpu.csr_debug_mode)
+    await FallingEdge(cpu.csr_debug_mode)
+    cycles = 0
+    while not int(cpu.i_rst.value):
+        await FallingEdge(clock)
+        cycles = cycles + 1 if waiting() else 0
+        if cycles >= 2:
+            return True
+    return False
+
+
 async def _reset(dut: Any) -> None:
     dut.i_instr_mem_en.value = 0
     dut.i_rst_n.value = 0
@@ -178,12 +216,11 @@ def _cause(dcsr: int) -> int:
     return (dcsr & DCSR_CAUSE_MASK) >> DCSR_CAUSE_SHIFT
 
 
-async def _halt_waiting_wfi(dut: Any, dm: DebugModule) -> None:
+async def _halt_waiting_wfi(dut: Any, dm: DebugModule, pc: int) -> None:
     """Hold haltreq across entry and check that WFI completes exactly once."""
     clock = cpu_clock(dut)
     cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
     pins = dut.cpu_and_memory_subsystem.soc.u_debug_module
-    pc = int(cpu.rob_trap_pc.value)
     for _ in range(8):
         await FallingEdge(clock)
         assert int(cpu.wfi_resume_seed.value) and int(cpu.rob_trap_pc.value) == pc
@@ -326,6 +363,7 @@ async def test_debug(dut: Any) -> None:
         "table",
         "bp_target",
         "bp_target_rvc",
+        "park_forever",
         "u_loop",
         "u_ecall_site",
         "u_loop_end",
@@ -643,21 +681,27 @@ async def test_debug(dut: Any) -> None:
     assert dcsr & DCSR_PRV_MASK in (0, 3), f"dcsr {dcsr:#x}"
 
     # ---- PASS gate: flag = 2, then a halt out of the wfi loop ----------------
+    park = syms["park_forever"]
+    watch = cocotb.start_soon(_watch_park(dut, monitor, park))
     await dm.write_mem(syms["flag"], 8, 2)
     await dm.resume()
     await _wait_text(monitor, dut, BANNER_PASS)
     await ClockCycles(dut.i_clk, 500)
-    await _halt_waiting_wfi(dut, dm)
+    await _halt_waiting_wfi(dut, dm, park)
     await dm.resume()
+    assert watch.done() and watch.result(), (
+        "expected waiting WFI at halt and after resume"
+    )
 
     # ---- ndmreset / havereset ------------------------------------------------
-    monitor.clear()
+    # Keep any failure emitted after PASS, but require a fresh start banner.
+    reset_offset = len(monitor.get_output())
     await dm.ndmreset(True)
     await ClockCycles(dut.i_clk, 50)
     status = await dm.dmstatus()
     assert status & DMSTATUS_ALLUNAVAIL, f"dmstatus during ndmreset {status:#x}"
     await dm.ndmreset(False)
-    await _wait_text(monitor, dut, BANNER_START)
+    await wait_for_uart_text(dut, monitor, BANNER_START, 400000, reset_offset)
     status = await dm.dmstatus()
     assert status & DMSTATUS_ALLHAVERESET and status & DMSTATUS_ALLRUNNING, (
         f"after ndmreset {status:#x}"

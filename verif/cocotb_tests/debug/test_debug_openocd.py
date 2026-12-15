@@ -17,7 +17,7 @@ The server translates OpenOCD requests into frost JTAG pin transitions.
 Board configurations in fpga/debug/ use the same dtmcs/dmi protocol over
 FPGA BSCAN chains.
 
-If OpenOCD or the cross GDB is missing from PATH, its test warns and passes. Set
+If OpenOCD or the cross GDB is missing from PATH, its test skips. Set
 FROST_REQUIRE_OPENOCD=1 to fail instead, as CI does.
 """
 
@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import cocotb
+import pytest
 from cocotb.triggers import ClockCycles
 
 from cocotb_tests.debug.test_debug import (
@@ -44,6 +45,7 @@ from cocotb_tests.debug.test_debug import (
     _read_symbols,
     _reset,
     _wait_text,
+    _watch_park,
 )
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
@@ -58,6 +60,17 @@ from cocotb_tests.test_real_program import (
 OPENOCD_CFG = Path(__file__).resolve().parents[3] / "fpga" / "debug" / "openocd_sim.cfg"
 # Core clock cycles the bench advances per remote_bitbang write (TCK edge).
 CYCLES_PER_EDGE = 4
+
+
+def debug_tool(name: str) -> str:
+    """Find a debug executable or report this session as skipped or required."""
+    path = shutil.which(name)
+    if path is None:
+        message = f"{name} not on PATH"
+        if os.environ.get("FROST_REQUIRE_OPENOCD") == "1":
+            raise AssertionError(message)
+        pytest.skip(message)
+    return path
 
 
 def _wall_timeout_scale() -> int:
@@ -206,10 +219,12 @@ if {{$priv != 0}} {{error "hart did not reach U-mode within 64 halt attempts"}}
 puts [format "FROST_U_POLLS=%d" [expr {{$i + 1}}]]
 write_memory {syms["flag"]:#x} 64 {{2}}
 resume
-sleep 50
+runtest 1024
 halt
 wait_halt {2000 * wall_scale}
 puts [format "FROST_WFI_PC=0x%x" [dict get [get_reg -force pc] pc]]
+resume
+runtest 128
 reset halt
 puts [format "FROST_RESET_PC=0x%x" [dict get [get_reg -force pc] pc]]
 resume
@@ -222,13 +237,7 @@ shutdown
 async def test_debug_openocd(dut: Any) -> None:
     """Run a real OpenOCD session against the simulated hart."""
     log = cocotb.log
-    openocd = shutil.which("openocd")
-    if openocd is None:
-        message = "openocd not on PATH: OpenOCD-in-the-loop test not run"
-        if os.environ.get("FROST_REQUIRE_OPENOCD") == "1":
-            raise AssertionError(message)
-        log.warning(message)
-        return
+    openocd = debug_tool("openocd")
 
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
@@ -239,6 +248,7 @@ async def test_debug_openocd(dut: Any) -> None:
     monitor = UartMonitor(dut)
     await monitor.start()
     await _wait_text(monitor, dut, BANNER_START)
+    watch = cocotb.start_soon(_watch_park(dut, monitor, syms["park_forever"]))
     cocotb.start_soon(server.serve())
 
     wall_scale = _wall_timeout_scale()
@@ -286,6 +296,10 @@ async def test_debug_openocd(dut: Any) -> None:
     assert value("FROST_STEP1_PC") == bp + 4
     assert value("FROST_STEP2_PC") == bp + 6
     assert value("FROST_PRIV") == 0, "the halt after flag=1 should land in U-mode"
+    assert value("FROST_WFI_PC") == syms["park_forever"] + 4
+    assert watch.done() and watch.result(), (
+        "expected waiting WFI at halt and after resume"
+    )
     assert value("FROST_RESET_PC") < 0x1000
     assert monitor.contains(BANNER_PHASE_U) and monitor.contains(BANNER_PASS), (
         monitor.get_output()
@@ -297,15 +311,9 @@ async def test_debug_openocd(dut: Any) -> None:
 @takes_last_edge
 async def test_debug_gdb(dut: Any) -> None:
     """Check GDB register, memory, breakpoint and step commands through OpenOCD."""
-    openocd = shutil.which("openocd")
+    openocd = debug_tool("openocd")
     prefix = os.environ.get("RISCV_PREFIX", "riscv64-linux-")
-    gdb = shutil.which(f"{prefix}gdb")
-    if openocd is None or gdb is None:
-        message = "OpenOCD or cross GDB not on PATH: GDB test not run"
-        if os.environ.get("FROST_REQUIRE_OPENOCD") == "1":
-            raise AssertionError(message)
-        cocotb.log.warning(message)
-        return
+    gdb = debug_tool(f"{prefix}gdb")
 
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)

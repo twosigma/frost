@@ -81,6 +81,18 @@ COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/frost.f \
         $(ROOT)/hw/rtl/lib/cache/coherence_readers_test_harness.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),sfence_operand_store)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/sfence_operand_store.sv
+else ifeq ($(TOPLEVEL),dispatch_rs_router)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/dispatch_routing/dispatch_rs_router.sv
+else ifeq ($(TOPLEVEL),tomasulo_perf_counters)
+COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/tomasulo_wrapper/perf/tomasulo_perf_counters.sv
 else ifeq ($(TOPLEVEL),reorder_buffer)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/reorder_buffer/reorder_buffer.f
@@ -138,6 +150,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv \
+        $(ROOT)/hw/sim/fp_equiv_stimulus_pkg.sv \
         $(ROOT)/hw/sim/fp_engine_equiv_harness.sv \
         $(ROOT)/hw/sim/fp_softfloat_ref.c \
         -CFLAGS -I/usr/local/include \
@@ -156,6 +169,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv \
+        $(ROOT)/hw/sim/fp_equiv_stimulus_pkg.sv \
         $(ROOT)/hw/sim/fp_fma_pipe_equiv_harness.sv \
         $(ROOT)/hw/sim/fp_softfloat_ref.c \
         -CFLAGS -I/usr/local/include \
@@ -412,13 +426,16 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/fetch_provider.sv \
         $(ROOT)/hw/rtl/cpu_top/debug_fetch_barrier.sv
 VERILOG_SOURCES := $(ROOT)/hw/sim/debug_fetch_barrier_tb.sv
-else ifneq ($(filter $(TOPLEVEL),axi_cdc cdc_mailbox cdc_reset_pair),)
+else ifneq ($(filter $(TOPLEVEL),axi_cdc axi_cdc_reset_pair_tb cdc_mailbox cdc_reset_pair),)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
         -f $(ROOT)/hw/rtl/lib/cdc/cdc.f \
         -f $(ROOT)/hw/rtl/lib/fifo/fifo.f \
         $(ROOT)/hw/rtl/lib/axi/axi_cdc.sv
 VERILOG_SOURCES :=
+ifeq ($(TOPLEVEL),axi_cdc_reset_pair_tb)
+VERILOG_SOURCES += $(ROOT)/hw/sim/axi_cdc_reset_pair_tb.sv
+endif
 else ifeq ($(TOPLEVEL),async_fifo)
 # Asynchronous FIFO unit bench (Gray pointers over the dual-clock block RAM)
 COMPILE_ARGS := \
@@ -535,12 +552,17 @@ VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_register_slice.sv
 else ifeq ($(TOPLEVEL),axil_register_slice)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_register_slice.sv
 else ifeq ($(TOPLEVEL),axi_checker)
+COCOTB_PLUSARGS += +axi_check_drain=1
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_checker.sv
-
+else ifeq ($(TOPLEVEL),axil_checker)
+VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_checker.sv
+COMPILE_ARGS += --assert
 else ifeq ($(TOPLEVEL),axi_coherent_bridge)
+COCOTB_PLUSARGS += +axi_check_memory=1
 # AXI4 to coherent line-port bridge unit bench
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_bridge_checker.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_coherent_bridge.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),coherent_axi_test_harness)
@@ -549,6 +571,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_dist_ram.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_d_arbiter.sv \
         $(ROOT)/hw/rtl/lib/cache/coherence_dma_ingress.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_bridge_checker.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_coherent_bridge.sv \
         $(ROOT)/hw/rtl/lib/axi/coherent_axi_test_harness.sv
 VERILOG_SOURCES :=
@@ -556,6 +579,7 @@ else ifeq ($(TOPLEVEL),axi_mux_test_harness)
 # AXI4 N:1 mux unit bench (three ports, each named separately)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/axi/axi_channel_skid.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_mux_checker.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_mux.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_mux_test_harness.sv
 VERILOG_SOURCES :=
@@ -665,6 +689,11 @@ COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/peripherals/imsic/imsic.f \
         $(ROOT)/hw/sim/aplic_imsic_test_harness.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),imsic_predecode_harness)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/peripherals/imsic/imsic.f \
+        $(ROOT)/hw/sim/imsic_predecode_harness.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),imsic)
 # IMSIC unit bench (machine and supervisor interrupt files per hart)
 COMPILE_ARGS := \
@@ -749,6 +778,11 @@ VERILOG_SOURCES += $(ROOT)/hw/sim/sim_assertions.cpp
 COMPILE_ARGS += --assert +define+FROST_SIM_ASSERTIONS +define+FROST_RUNTIME_DDR
 COCOTB_PLUSARGS += +verilator+noassert
 endif
+# Exercise the same runtime parser at the endpoint and in the cache harnesses.
+ifneq ($(filter axi_behavioral_memory frost_cache_test_harness line_port_arbiter_test_harness,$(TOPLEVEL)),)
+COMPILE_ARGS += +define+FROST_RUNTIME_DDR
+endif
+COCOTB_PLUSARGS += $(FROST_DDR_PROFILE_ARGS)
 
 # A test that defines FROST_SRAM_MACROS builds the RAM wrappers from the ASIC
 # flow's SRAM macros (asic/sram). Their OpenRAM models use delays, so
@@ -909,9 +943,8 @@ endif
 # Optional per-test Verilator args supplied by test_run_cocotb.py. They are
 # appended after the defaults above because Verilator takes the last -G given
 # for a parameter, so registry-specific diagnostic sizing overrides win.
-# The runner supplies decimal timing overrides in parameter order. Other
-# Verilator parameter expressions keep their compile-time interpretation.
-ifeq ($(TOPLEVEL),frost)
+# The runner resolves winning timing pins to a checked decimal profile.
+ifneq ($(filter frost axi_behavioral_memory,$(TOPLEVEL)),)
 DDR_RUNTIME_PATTERNS := $(foreach arg,$(FROST_DDR_TIMING_ARGS),$(firstword $(subst =, ,$(arg)))=%)
 COCOTB_PLUSARGS += $(patsubst -G%,+%,$(FROST_DDR_TIMING_ARGS))
 endif

@@ -1265,6 +1265,8 @@ With both registers `x0`, the instruction preserves `vl` when the old type
 is valid and VLMAX stays the same. The ISA reserves this form if `vill` was
 set or VLMAX changes. For a supported new type in this form, FROST clamps
 the previous `vl` to the new VLMAX.
+For ordinary AVL requests in the ISA's flexible middle interval, FROST
+grants VLMAX.
 
 The vector integer and floating-point instructions listed for `vec_engine`
 below also execute. ID decodes them as `VARITH` (or `VARITH_X` with an
@@ -1672,8 +1674,12 @@ bytes, and then either gives `vec_vmu` a descriptor for the element or its eligi
 sector group (for cached DDR) or issues a single-beat request on the head uncached data port (for
 low BRAM, device windows, and Svpbmt NC/IO pages), waiting for its completion
 before the next element, so the ordered and unordered indexed forms both run in
-element order. Within a translated run, `vec_page_reuse` holds up to two
-successful cached translations for the current attempt as 4 KiB frames
+element order. For unordered and strided stores, this last-active-writer
+behavior is a FROST policy. Indexed-ordered stores require it architecturally.
+For stride zero, FROST emits one access per active element even with `rs2 = x0`.
+The ISA requires that count for a nonzero register containing zero.
+Within a translated run, `vec_page_reuse` holds up to two successful cached
+translations for the current attempt as 4 KiB frames
 (each 4 KiB page of a superpage or NAPOT leaf has its own frame), keyed by the
 pointer-masked page number and the attempt epoch. An element whose first page
 is in the table takes that frame at its page check, after the canonicality

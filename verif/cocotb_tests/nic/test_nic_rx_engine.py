@@ -32,7 +32,10 @@ from cocotb_tests.nic.dma_model import (
     ABORT,
     DONE,
     ERR,
+    KIND_DATA,
     KIND_DESC,
+    KIND_STATUS,
+    LINE,
     TRUNC,
     DmaModel,
     Memory,
@@ -71,7 +74,7 @@ class _Env:
             status_latency=status_latency,
         )
         self.completions: list[tuple[int, int]] = []  # (flags, bytes)
-        self.pre: set[int] = set()  # memory bytes present before the frames
+        self.posted: dict[int, bytes] = {}
         self.filtered = 0
         self.beats_taken = 0
         self.abort_source = False
@@ -157,25 +160,56 @@ class _Env:
         return da + body
 
     def post(self, index: int, buf_addr: int, buf_len: int) -> None:
-        post_desc(self.mem, RING, index, buf_addr, buf_len)
+        post = post_desc64 if int(self.dut.i_wide_mode.value) else post_desc
+        post(self.mem, RING, index, buf_addr, buf_len)
+        self.posted[index] = self.mem.read_bytes(desc_addr(RING, index), 16)
 
     async def doorbell(self, tail: int) -> None:
         await FallingEdge(self.dut.i_clk)
         self.dut.i_tail.value = tail % ENTRIES
 
-    def check_written(self, expected_ranges: list[tuple[int, int]]) -> None:
-        """Every byte the engine wrote lies in a buffer range or a status word."""
-        allowed: set[int] = set()
-        for a, n in expected_ranges:
-            allowed.update(range(a, a + n))
-        for i in range(ENTRIES):
-            allowed.update(range(desc_addr(RING, i) + 8, desc_addr(RING, i) + 12))
-        stray = sorted(
-            a for a in self.mem.bytes if a not in allowed and a not in self.pre
-        )
-        assert not stray, (
-            f"bytes written outside the buffers: {[hex(a) for a in stray[:8]]}"
-        )
+    def check_written(
+        self, expected_ranges: list[tuple[int, int]], first: int = 0
+    ) -> None:
+        """Check each frame's accepted data lanes and exact status address and mask."""
+        wide = bool(self.dut.i_wide_mode.value)
+        checksum = bool(self.dut.i_rx_csum_en.value)
+        status_offset = 12 if wide and not checksum else 8
+        status_size = 8 if checksum else 4
+        writes = iter(r for r in self.model.log if r["write"])
+        for n, (addr, length) in enumerate(expected_ranges):
+            index = (first + n) % ENTRIES
+            base = desc_addr(RING, index)
+            remaining = set(range(addr, addr + length))
+            for r in writes:
+                line, mask = r["addr"], r["wstrb"]
+                assert line % LINE == 0 and mask
+                if r["kind"] == KIND_STATUS:
+                    status = base + status_offset
+                    assert line == status & -LINE and mask == (
+                        (1 << status_size) - 1
+                    ) << (status % LINE), (
+                        f"descriptor {index}: expected status at {status:#x}, got line {line:#x} mask {mask:#x}"
+                    )
+                    break
+                assert r["kind"] == KIND_DATA, r
+                lanes = {line + i for i in range(LINE) if mask >> i & 1}
+                assert lanes <= remaining, (
+                    f"descriptor {index}: stray DMA bytes {lanes - remaining}"
+                )
+                remaining -= lanes
+            else:
+                raise AssertionError(f"missing status for descriptor {index}")
+            assert not remaining, f"descriptor {index}: missing {len(remaining)} bytes"
+            before = self.posted[index]
+            after = self.mem.read_bytes(base, 16)
+            # Extended checksum writes repeat the buffer length in bytes 8-9.
+            start = 10 if wide and checksum else status_offset
+            end = 14 if checksum and not wide else status_offset + status_size
+            assert after[:start] == before[:start] and after[end:] == before[end:], (
+                f"descriptor {index}: overwritten field {before.hex()} -> {after.hex()}"
+            )
+        assert next(writes, None) is None, "extra DMA write"
 
 
 async def _setup(
@@ -219,16 +253,18 @@ async def _setup(
     dut.i_promisc.value = promisc
     dut.i_mac.value = int.from_bytes(STATION, "little")
     env = _Env(dut, seed, latency, status_latency)
-    env.pre = set(env.mem.bytes)
     await FallingEdge(dut.i_clk)
     dut.i_enable.value = 1
     return env
 
 
 @cocotb.test()
-async def test_frames_into_buffers(dut: Any) -> None:
+@cocotb.parametrize(wide=[False, True])
+async def test_frames_into_buffers(dut: Any, wide: bool) -> None:
     """Frames at random offsets preserve data and status without stray writes."""
     env = await _setup(dut, 1)
+    dut.i_wide_mode.value = int(wide)
+    await FallingEdge(dut.i_clk)
     frames = []
     ranges = []
     for i in range(ENTRIES - 1):
@@ -237,16 +273,14 @@ async def test_frames_into_buffers(dut: Any) -> None:
         env.post(i, addr, 9216)
         frames.append((addr, env.frame(length)))
         ranges.append((addr, length))
-    env.pre = set(env.mem.bytes)
     await env.doorbell(ENTRIES - 1)
     for _, f in frames:
         assert await env.push_frame(f)
     await env.wait_completions(ENTRIES - 1)
     await env.wait_idle()
     for i, (addr, f) in enumerate(frames):
-        assert desc_status(env.mem, RING, i) == DONE | len(f), (
-            f"desc {i} status {desc_status(env.mem, RING, i):#x}"
-        )
+        status = env.mem.read_word32(desc_addr(RING, i) + (12 if wide else 8))
+        assert status == DONE | len(f), f"desc {i} status {status:#x}"
         assert env.mem.read_bytes(addr, len(f)) == f, f"frame {i} data differs"
     assert [c for c in env.completions] == [(0, len(f)) for _, f in frames]
     env.check_written(ranges)
@@ -257,23 +291,28 @@ async def test_frames_into_buffers(dut: Any) -> None:
 
 @cocotb.test()
 async def test_status_after_data_slow_memory(dut: Any) -> None:
-    """Long response latencies: status writes wait for the data and follow ring order."""
+    """Slow memory must preserve status and completion order across a ring wrap."""
     env = await _setup(dut, 2, latency=(10, 60))
-    frames = []
-    for i in range(ENTRIES - 1):
-        addr = BUF + i * 0x1000 + env.rng.randrange(64)
-        env.post(i, addr, 2048)
-        frames.append((addr, env.frame(env.rng.randrange(60, 200))))
-    env.pre = set(env.mem.bytes)
-    await env.doorbell(ENTRIES - 1)
-    for _, f in frames:
-        assert await env.push_frame(f, gap=0.0)
-    await env.wait_completions(ENTRIES - 1)
-    for i, (addr, f) in enumerate(frames):
-        assert desc_status(env.mem, RING, i) == DONE | len(f)
-        assert env.mem.read_bytes(addr, len(f)) == f
-    status_cycles = [r["cycle"] for r in env.model.log if r["kind"] == 2]
-    assert status_cycles == sorted(status_cycles) and len(status_cycles) == ENTRIES - 1
+    expected = []
+    for first, count in ((0, ENTRIES - 1), (ENTRIES - 1, 3)):
+        frames = []
+        env.model.log.clear()
+        for n in range(count):
+            index = (first + n) % ENTRIES
+            addr = BUF + index * 0x1000 + env.rng.randrange(64)
+            env.post(index, addr, 2048)
+            frames.append((addr, env.frame(env.rng.randrange(60, 200))))
+        await env.doorbell(first + count)
+        for _, f in frames:
+            assert await env.push_frame(f, gap=0.0)
+            expected.append((0, len(f)))
+        await env.wait_completions(len(expected))
+        await env.wait_idle()
+        env.check_written([(addr, len(f)) for addr, f in frames], first)
+        assert env.completions == expected
+        for n, (addr, f) in enumerate(frames):
+            assert desc_status(env.mem, RING, (first + n) % ENTRIES) == DONE | len(f)
+            assert env.mem.read_bytes(addr, len(f)) == f
     assert not env.model.violations, env.model.violations
     env.stop()
 
@@ -287,7 +326,6 @@ async def test_one_status_write_in_flight(dut: Any) -> None:
         addr = BUF + i * 0x1000 + env.rng.randrange(64)
         env.post(i, addr, 2048)
         frames.append((addr, env.frame(64)))
-    env.pre = set(env.mem.bytes)
     await env.doorbell(4)
     for _, f in frames:
         assert await env.push_frame(f, gap=0.0)
@@ -310,7 +348,6 @@ async def test_filter(dut: Any) -> None:
     env = await _setup(dut, 3, promisc=0)
     for i in range(3):
         env.post(i, BUF + i * 0x1000 + 2, 2048)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(3)
     plan = [STATION, OTHER, BROADCAST, OTHER, MULTICAST]
     frames = [env.frame(64 + 7 * k, da) for k, da in enumerate(plan)]
@@ -347,7 +384,6 @@ async def test_truncation_and_bad_descriptors(dut: Any) -> None:
     for i, (addr, buf_len, length, _) in enumerate(cases):
         env.post(i, addr, buf_len)
         frames.append(env.frame(length))
-    env.pre = set(env.mem.bytes)
     await env.doorbell(len(cases))
     for f in frames:
         assert await env.push_frame(f)
@@ -359,7 +395,12 @@ async def test_truncation_and_bad_descriptors(dut: Any) -> None:
         )
     assert env.mem.read_bytes(BUF + 5, 100) == frames[0][:100]
     assert env.mem.read_bytes(BUF + 0x2000 + 31, 200) == frames[4]
-    env.check_written([(BUF + 5, 100), (BUF + 0x2000 + 31, 200)])
+    env.check_written(
+        [
+            (addr, 0 if status & ERR else min(size, length))
+            for addr, size, length, status in cases
+        ]
+    )
     flags = [c[0] for c in env.completions]
     assert flags == [1, 2, 2, 2, 0], flags  # TRUNC, ERR, ERR, ERR, clean
     assert int(dut.o_head.value) == len(cases)
@@ -379,7 +420,6 @@ async def test_ring_empty_holds_frame(dut: Any) -> None:
     assert env.beats_taken == 0
     assert not [r for r in env.model.log], "a request was issued with nothing posted"
     env.post(0, BUF + 9, 2048)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(1)
     assert await push
     await env.wait_completions(1)
@@ -404,7 +444,6 @@ async def test_doorbell_rereads_posted_descriptor(dut: Any) -> None:
             break
     assert len([r for r in env.model.log if r["kind"] == KIND_DESC]) == 1
     env.post(1, real, 2048)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(2)
     f0, f1 = env.frame(80), env.frame(90)
     assert await env.push_frame(f0)
@@ -428,7 +467,6 @@ async def test_abort_mid_frame(dut: Any) -> None:
     env = await _setup(dut, 7)
     env.post(0, BUF + 7, 4096)
     env.post(1, BUF + 0x1000 + 7, 4096)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(2)
     f0 = env.frame(3000)
     push = cocotb.start_soon(env.push_frame(f0, gap=0.3))
@@ -468,7 +506,6 @@ async def test_abort_after_last_beat_completes_cleanly(dut: Any) -> None:
     """
     env = await _setup(dut, 10)
     env.post(0, BUF + 3, 4096)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(1)
     # 96 bytes from offset 3 span four lines: three writes are accepted (the
     # front-end's cap) and the fourth, the frame's last line, waits in the
@@ -502,7 +539,6 @@ async def test_abort_cycle_accepts_no_write(dut: Any) -> None:
     """
     env = await _setup(dut, 11)
     env.post(0, BUF, 4096)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(1)
     await env.wait_descriptor_fetched()
     env.model.gap = 1.0  # the front-end accepts nothing: the packer's output fills
@@ -541,7 +577,6 @@ async def test_withdrawn_status_write_completes_nothing(dut: Any) -> None:
     env = await _setup(dut, 13, latency=(1, 4))
     env.post(0, BUF + 1, 2048)
     env.post(1, BUF + 0x1000 + 1, 2048)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(2)
     env.model.withdraw_status = True
     f0 = env.frame(64)
@@ -579,7 +614,6 @@ async def test_stop_drains_without_completion(dut: Any) -> None:
     env = await _setup(dut, 8)
     env.post(0, BUF + 3, 4096)
     env.post(1, BUF + 0x1000, 4096)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(2)
     push = cocotb.start_soon(env.push_frame(env.frame(3000), gap=0.2))
     while env.beats_taken < 80:
@@ -601,7 +635,6 @@ async def test_disable_finishes_frame(dut: Any) -> None:
     env = await _setup(dut, 9)
     env.post(0, BUF + 1, 4096)
     env.post(1, BUF + 0x1000 + 1, 4096)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(2)
     f0 = env.frame(1000)
     push = cocotb.start_soon(env.push_frame(f0, gap=0.2))
@@ -636,7 +669,6 @@ async def test_disable_in_the_admit_cycle_admits_nothing(dut: Any) -> None:
     env = await _setup(dut, 14)
     env.post(0, BUF + 1, 2048)
     env.post(1, BUF + 0x1000 + 1, 2048)
-    env.pre = set(env.mem.bytes)
     await env.doorbell(2)
     await env.wait_descriptor_fetched()
     f0, f1 = env.frame(100), env.frame(120)
@@ -703,10 +735,7 @@ async def _rx_csum_case(
     for i, length in enumerate(lengths):
         addr = BUF + i * 0x3000 + env.rng.randrange(64)
         buf_len = 40 if i == trunc_at else 9216
-        if wide:
-            post_desc64(env.mem, RING, i, addr, buf_len)
-        else:
-            post_desc(env.mem, RING, i, addr, buf_len)
+        env.post(i, addr, buf_len)
         frames.append((addr, env.frame(length) if length >= 6 else STATION[:length]))
     await env.doorbell(len(lengths))
     env.model.withdraw_status = retry
@@ -724,6 +753,9 @@ async def _rx_csum_case(
             env.model.withdraw_status = False
     await env.wait_completions(len(lengths))
     await env.wait_idle()
+    env.check_written(
+        [(addr, 40 if i == trunc_at else len(f)) for i, (addr, f) in enumerate(frames)]
+    )
     for i, (addr, f) in enumerate(frames):
         base = desc_addr(RING, i)
         if wide:
@@ -784,7 +816,7 @@ async def test_rx_checksum_truncated_frame_has_no_sum(dut: Any) -> None:
 
 @cocotb.test()
 async def test_rx_rate_against_memory_latency(dut: Any) -> None:
-    """Characterise the engine's sustained bytes per cycle against a fixed write latency.
+    """Measure verified payload bytes per cycle against a fixed write latency.
 
     Beats arrive every cycle and an unconstrained memory model answers each write after
     the same latency, so the rate shown is the engine's own. The 64-bit datapath tops out
@@ -805,8 +837,15 @@ async def test_rx_rate_against_memory_latency(dut: Any) -> None:
             assert await env.push_frame(p, gap=0.0)
         await env.wait_completions(frames, limit=200000)
         elapsed = (cocotb.utils.get_sim_time("ns") - start) / 10.0
-        rates[latency] = frames * 1514 / elapsed
         await env.wait_idle(limit=20000)
+        assert env.completions == [(0, len(p)) for p in payloads]
+        assert not env.model.violations, env.model.violations
+        ranges = [(BUF + i * 0x3000, len(p)) for i, p in enumerate(payloads)]
+        env.check_written(ranges)
+        for i, (addr, length) in enumerate(ranges):
+            assert desc_status(env.mem, RING, i) == DONE | length
+            assert env.mem.read_bytes(addr, length) == payloads[i], (latency, i)
+        rates[latency] = sum(n for _, n in env.completions) / elapsed
         env.stop()
         dut.i_rst.value = 1
         for _ in range(4):

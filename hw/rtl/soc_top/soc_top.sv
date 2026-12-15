@@ -1709,6 +1709,11 @@ AxilPorts
     // external DMA ports follow it, each behind an axi_register_slice.
     localparam int unsigned BaseDmaPorts = (ENABLE_1G_ETH != 0) ? 4 : 3;
     localparam int unsigned AliasPort = BaseDmaPorts - 1;
+`ifndef SYNTHESIS
+    // Match dma_interconnect.W_DEPTH for AW checks. Allow one AW skid at
+    // each input and two more slots at each external register slice.
+    localparam int unsigned DmaWriteDepth = 4;
+`endif
     localparam int unsigned DmaPorts = BaseDmaPorts + EXT_DMA_PORTS;
     localparam int unsigned DmaAxiAddrBits = 64;
     localparam int unsigned DmaAxiDataBits = 8 * L1LineBytes;
@@ -2412,6 +2417,7 @@ AxilPorts
             .ADDR_WIDTH(DmaAxiAddrBits),
             .DATA_WIDTH(DmaAxiDataBits),
             .ID_WIDTH(EXT_DMA_ID_BITS),
+            .MAX_PENDING_AW(DmaWriteDepth + 1 + 2),
             .PORT(DmaPorts + 1 + p)
         ) u_ext_check (
             .i_clk(i_clk),
@@ -2424,6 +2430,9 @@ AxilPorts
             .i_awsize(i_ext_dma_awsize[p*3+:3]),
             .i_awburst(i_ext_dma_awburst[p*2+:2]),
             .i_awlock(i_ext_dma_awlock[p]),
+            .i_awcache(i_ext_dma_awcache[p*4+:4]),
+            .i_awprot(i_ext_dma_awprot[p*3+:3]),
+            .i_awqos(i_ext_dma_awqos[p*4+:4]),
             .i_wvalid(i_ext_dma_wvalid[p]),
             .i_wready(o_ext_dma_wready[p]),
             .i_wdata(i_ext_dma_wdata[p*DmaAxiDataBits+:DmaAxiDataBits]),
@@ -2441,6 +2450,9 @@ AxilPorts
             .i_arsize(i_ext_dma_arsize[p*3+:3]),
             .i_arburst(i_ext_dma_arburst[p*2+:2]),
             .i_arlock(i_ext_dma_arlock[p]),
+            .i_arcache(i_ext_dma_arcache[p*4+:4]),
+            .i_arprot(i_ext_dma_arprot[p*3+:3]),
+            .i_arqos(i_ext_dma_arqos[p*4+:4]),
             .i_rvalid(o_ext_dma_rvalid[p]),
             .i_rready(i_ext_dma_rready[p]),
             .i_rid(o_ext_dma_rid[p*EXT_DMA_ID_BITS+:EXT_DMA_ID_BITS]),
@@ -2809,12 +2821,13 @@ AxilPorts
     end
 
 `ifndef SYNTHESIS
-    // Protocol checks on the two masters' ports and the bridge's.
+    // Check each mux input and the combined interface before any CDC.
     for (genvar g = 0; g < DmaPorts; g++) begin : gen_dma_port_check
       axi_checker #(
           .ADDR_WIDTH(DmaAxiAddrBits),
           .DATA_WIDTH(DmaAxiDataBits),
           .ID_WIDTH(DmaUpIdBits),
+          .MAX_PENDING_AW(DmaWriteDepth + 1),
           .PORT(g)
       ) u_check (
           .i_clk(i_clk),
@@ -2827,6 +2840,9 @@ AxilPorts
           .i_awsize(up_awsize[g*3+:3]),
           .i_awburst(up_awburst[g*2+:2]),
           .i_awlock(up_awlock[g]),
+          .i_awcache(up_awcache[g*4+:4]),
+          .i_awprot(up_awprot[g*3+:3]),
+          .i_awqos(up_awqos[g*4+:4]),
           .i_wvalid(up_wvalid[g]),
           .i_wready(up_wready[g]),
           .i_wdata(up_wdata[g*DmaAxiDataBits+:DmaAxiDataBits]),
@@ -2844,6 +2860,9 @@ AxilPorts
           .i_arsize(up_arsize[g*3+:3]),
           .i_arburst(up_arburst[g*2+:2]),
           .i_arlock(up_arlock[g]),
+          .i_arcache(up_arcache[g*4+:4]),
+          .i_arprot(up_arprot[g*3+:3]),
+          .i_arqos(up_arqos[g*4+:4]),
           .i_rvalid(up_rvalid[g]),
           .i_rready(up_rready[g]),
           .i_rid(up_rid[g*DmaUpIdBits+:DmaUpIdBits]),
@@ -2856,6 +2875,7 @@ AxilPorts
         .ADDR_WIDTH(DmaAxiAddrBits),
         .DATA_WIDTH(DmaAxiDataBits),
         .ID_WIDTH(DmaDownIdBits),
+        .MAX_PENDING_AW(DmaWriteDepth),
         .PORT(DmaPorts)
     ) u_dma_bridge_check (
         .i_clk(i_clk),
@@ -2868,6 +2888,9 @@ AxilPorts
         .i_awsize(dn_awsize),
         .i_awburst(dn_awburst),
         .i_awlock(dn_awlock),
+        .i_awcache(dn_awcache),
+        .i_awprot(dn_awprot),
+        .i_awqos(dn_awqos),
         .i_wvalid(dn_wvalid),
         .i_wready(dn_wready),
         .i_wdata(dn_wdata),
@@ -2885,6 +2908,9 @@ AxilPorts
         .i_arsize(dn_arsize),
         .i_arburst(dn_arburst),
         .i_arlock(dn_arlock),
+        .i_arcache(dn_arcache),
+        .i_arprot(dn_arprot),
+        .i_arqos(dn_arqos),
         .i_rvalid(dn_rvalid),
         .i_rready(dn_rready),
         .i_rid(dn_rid),

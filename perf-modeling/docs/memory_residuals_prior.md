@@ -413,7 +413,7 @@ DMA, identity transport, DDR service or copy execution.
 | L1D two-chain span | 0.0% | 0.0% | 2,296 cycles |
 | L1D four-chain span | 0.0% | 0.0% | 1,146 cycles |
 | L1D random-load span | -17.7% | -17.7% | 1,090 vs 1,325 cycles; existing residual retained |
-| Archived aggregate CoreMark comparison | +2.6% | +2.6% | Historical comparison retained; synthetic CoreMark cycles and IPC unchanged |
+| Archived aggregate CoreMark comparison | +4.22% | +4.22% | The [stored comparison](../results/coremark/calibration.json) pairs 1.0199 synthetic IPC with 0.9786 RTL IPC for unequal work |
 | Tomasulo and DDR MLP event packages | N/A | N/A | Event evidence has no comparable model IPC; no new accuracy claim |
 
 The default self-test, CoreMark exploration and synthetic sweep were rerun.

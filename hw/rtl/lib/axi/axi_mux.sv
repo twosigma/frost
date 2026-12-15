@@ -597,4 +597,14 @@ module axi_mux #(
   end
 `endif
 
+`ifndef SYNTHESIS
+`ifndef FORMAL
+  axi_mux_checker #(
+      .NUM_PORTS(NUM_PORTS),
+      .DATA_WIDTH(DATA_WIDTH),
+      .UP_ID_WIDTH(UP_ID_WIDTH),
+      .W_DEPTH(W_DEPTH)
+  ) u_check_mux (.*);
+`endif
+`endif
 endmodule : axi_mux

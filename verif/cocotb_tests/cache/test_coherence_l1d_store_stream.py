@@ -14,6 +14,7 @@
 
 """Exercise independent store grants and ordered installation."""
 
+from dataclasses import dataclass
 from typing import Any
 
 import cocotb
@@ -26,6 +27,16 @@ from cocotb_tests.cache.test_coherence_l1d import (
     put_ack,
     store,
 )
+
+
+@dataclass
+class Acquisition:
+    """Own one endpoint and home tid from D through U."""
+
+    demand: tuple[int, ...]
+    tid: int
+    expected_c: tuple[int, ...] | None = None
+    completed: bool = False
 
 
 class Stream(Private):
@@ -41,15 +52,20 @@ class Stream(Private):
         self.hits = 0
         self.misses = 0
         self.combined = 0
-        self.read_results: list[tuple[int, int]] = []
+        self.read_results: list[tuple[int, int, int]] = []
+        self.active: dict[int, Acquisition] = {}
+        self.next_tid = 19
+        self.expected_errors: set[int] = set()
 
     async def tick(self, count: int = 1) -> None:
         """Capture accepted channels and head installations before each edge."""
         for _ in range(count):
             if self.get("o_read_valid") and self.get("i_read_ready"):
-                self.read_results.append(
-                    (self.get("o_read_id"), self.get("o_read_data"))
-                )
+                slot = self.get("o_read_id")
+                error = self.get("o_read_error")
+                self.read_results.append((slot, self.get("o_read_data"), error))
+                assert error == (slot in self.expected_errors), self.read_results[-1]
+                self.expected_errors.discard(slot)
             events = self.get("o_perf_events")
             combined = (events >> 15) & 1
             path_hit = (events >> 13) & 1
@@ -62,14 +78,27 @@ class Stream(Private):
                     d = (self.get("o_d") >> (ep * (self.p + 312))) & (
                         (1 << (self.p + 312)) - 1
                     )
-                    self.demands.append(
-                        (ep, unpack(d, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256)))
-                    )
+                    demand = unpack(d, (4, 9, self.p, 5, 3, 32, 1, 1, 1, 256))
+                    assert demand[1] == ep << 1 and ep not in self.active
+                    used = {a.tid for a in self.active.values()}
+                    while self.next_tid in used:
+                        self.next_tid = (self.next_tid + 1) % 20
+                    self.active[ep] = Acquisition(demand, self.next_tid)
+                    self.next_tid = (self.next_tid + 1) % 20
+                    self.demands.append((ep, demand))
                 if (self.get("o_c_valid") & self.get("i_c_ready")) & (1 << ep):
                     c = (self.get("o_c") >> (ep * (self.p + 18))) & (
                         (1 << (self.p + 18)) - 1
                     )
-                    self.completions.append((ep, unpack(c, (9, 6, self.p, 2, 1))))
+                    done = unpack(c, (9, 6, self.p, 2, 1))
+                    assert ep in self.active, ("unsolicited C", ep, done)
+                    owner = self.active[ep]
+                    assert not owner.completed and done == owner.expected_c, (
+                        done,
+                        owner,
+                    )
+                    owner.completed = True
+                    self.completions.append((ep, done))
             if self.get("store_pop"):
                 self.installs.append(self.get("pending_addr_q"))
             await super().tick()
@@ -77,6 +106,8 @@ class Stream(Private):
     async def reset(self) -> None:
         """Reset records and endpoints, then enable independent D and C service."""
         await super().reset()
+        self.active.clear()
+        self.expected_errors.clear()
         self.demands.clear()
         self.completions.clear()
         self.installs.clear()
@@ -88,21 +119,35 @@ class Stream(Private):
     async def issued(self, address: int) -> tuple[int, tuple]:
         """Wait for a request for the specified sector."""
         for _ in range(200):
-            for ep, demand in self.demands:
-                if demand[2] == address:
-                    return ep, demand
+            for ep, owner in self.active.items():
+                if owner.demand[2] == address:
+                    return ep, owner.demand
             await self.tick()
         raise AssertionError(f"no acquisition for {address:#x}: {self.demands}")
 
-    async def grant(self, address: int, data: int = 0, error: bool = False) -> None:
-        """Return a grant using the captured request identity."""
-        _, demand = await self.issued(address)
+    async def grant(
+        self,
+        address: int,
+        data: int = 0,
+        error: bool = False,
+        *,
+        opcode: int = 1,
+        shared: bool = False,
+    ) -> None:
+        """Grant exactly one live acquisition of the expected kind."""
+        ep, demand = await self.issued(address)
+        owner = self.active[ep]
+        assert demand[0] == opcode and owner.expected_c is None, owner
+        # Reads and LR can get Shared instead of Exclusive. A successful
+        # home SC gets Modified and completes only after its tagged write.
+        assert not shared or opcode in (0, 2)
+        grant = 0 if shared else {0: 1, 1: 2, 2: 1, 4: 2, 10: 6}[opcode]
         await self.set(
             i_g_valid=1,
             i_g=pack(
-                (3, 2 if demand[0] == 1 else 1),
-                (9, demand[1]),
-                (6, 0),
+                (3, grant),
+                (9, ep << 1),
+                (6, owner.tid),
                 (self.p, address),
                 (256, data),
                 (1, error),
@@ -111,20 +156,34 @@ class Stream(Private):
         await self.wait("o_g_ready")
         await self.tick()
         await self.set(i_g_valid=0)
+        owner.expected_c = (
+            ep << 1,
+            owner.tid,
+            address,
+            2 if error else 0,
+            int(opcode in (1, 4, 10) and not error),
+        )
 
-    async def release(self, address: int) -> None:
-        """Wait for completion, then return its matching U."""
-        _, demand = await self.issued(address)
+    async def release(self, address: int, *, immediate: bool = False) -> None:
+        """Require the bound generation's C and return its exact key on U."""
+        ep, _ = await self.issued(address)
+        owner = self.active[ep]
         for _ in range(200):
-            if any(c[0] == demand[1] for _, c in self.completions):
+            if owner.completed:
                 break
+            assert not immediate
             await self.tick()
         else:
             raise AssertionError(f"no C for {address:#x}")
-        await self.set(i_u_valid=1, i_u=pack((9, demand[1]), (6, 0), (self.p, address)))
+        await self.set(
+            i_u_valid=1, i_u=pack((9, ep << 1), (6, owner.tid), (self.p, address))
+        )
+        if immediate:
+            assert self.get("o_u_ready")
         await self.wait("o_u_ready")
         await self.tick()
         await self.set(i_u_valid=0)
+        del self.active[ep]
 
 
 @cocotb.test()
@@ -189,24 +248,11 @@ async def cbo_zero_twin_preserves_buffered_load_grant(dut: Any) -> None:
     await b.set(i_read_valid=0)
     load_ep, _ = await b.issued(load)
     assert load_ep != zero_ep
-    await b.set(
-        i_g_valid=1,
-        i_g=pack(
-            (3, 6),
-            (9, zero_demand[1]),
-            (6, 0),
-            (b.p, block),
-            (256, 0),
-            (1, 0),
-        ),
-    )
-    await b.wait("o_g_ready")
-    await b.tick()
-    await b.set(i_g_valid=0)
+    await b.grant(block, opcode=10)
     # Buffer the load grant during the lower sector's lookup. It is already
     # offered by its endpoint when Idle next selects the owed upper sector.
     value = 0x123456789ABCDEF0
-    await b.grant(load, value)
+    await b.grant(load, value, opcode=0)
     await b.wait("twin_fill_q")
     assert b.get("ep_grant_valid") & (1 << load_ep)
     assert not b.get("ep_grant_ready"), "An owed twin must hold every grant"
@@ -215,7 +261,7 @@ async def cbo_zero_twin_preserves_buffered_load_grant(dut: Any) -> None:
     await b.release(load)
     await b.tick(5)
     assert b.installs == [block, block + 32]
-    assert b.read_results == [(3, value)], "The held grant must answer exactly once"
+    assert b.read_results == [(3, value, 0)], "The held grant must answer exactly once"
     assert not b.get("live") and not b.get("o_fatal")
 
 
@@ -251,21 +297,9 @@ async def cbo_zero_twin_preserves_endpoint_zero_failure(dut: Any) -> None:
     await b.set(i_read_valid=0)
     load_ep, load_demand = await b.issued(load)
     assert load_ep == 0 and load_demand[0] == 2
-    await b.set(
-        i_g_valid=1,
-        i_g=pack(
-            (3, 6),
-            (9, zero_demand[1]),
-            (6, 0),
-            (b.p, block),
-            (256, 0),
-            (1, 0),
-        ),
-    )
-    await b.wait("o_g_ready")
-    await b.tick()
-    await b.set(i_g_valid=0)
-    await b.grant(load, error=True)
+    await b.grant(block, opcode=10)
+    b.expected_errors.add(3)
+    await b.grant(load, error=True, opcode=2)
     await b.wait("twin_fill_q")
     assert b.get("ep_grant_valid") & 1
     assert not b.get("zero_grant_failed"), (
@@ -277,7 +311,7 @@ async def cbo_zero_twin_preserves_endpoint_zero_failure(dut: Any) -> None:
     await b.release(load)
     await b.tick(5)
     assert b.installs == [first, block, block + 32]
-    assert b.read_results == [(3, 0)]
+    assert b.read_results == [(3, 0, 1)]
     assert len([c for ep, c in b.completions if ep == 0 and c[2] == load]) == 1
     assert not b.get("live") and not b.get("o_fatal")
 
@@ -527,8 +561,8 @@ async def load_hits_allow_repeated_store_borrowing(dut: Any) -> None:
         if free is not None:
             active.add(free)
         await b.tick()
-        for slot, value in b.read_results[consumed:]:
-            assert slot in active and value == 0xABC
+        for slot, value, error in b.read_results[consumed:]:
+            assert slot in active and value == 0xABC and not error
             active.remove(slot)
         consumed = len(b.read_results)
 
@@ -536,8 +570,8 @@ async def load_hits_allow_repeated_store_borrowing(dut: Any) -> None:
         await hit()
     await b.set(i_read_valid=0)
     await store(b, tail, 2)
-    for slot, value in b.read_results[consumed:]:
-        assert slot in active and value == 0xABC
+    for slot, value, error in b.read_results[consumed:]:
+        assert slot in active and value == 0xABC and not error
         active.remove(slot)
     consumed = len(b.read_results)
     for _ in range(100):
@@ -603,8 +637,8 @@ async def waiting_load_miss_keeps_its_allocation_turn(dut: Any) -> None:
             active.add(free)
             accepted_hits += 1
         await b.tick()
-        for slot, value in b.read_results[consumed:]:
-            assert slot in active and value == 0xABC
+        for slot, value, error in b.read_results[consumed:]:
+            assert slot in active and value == 0xABC and not error
             active.remove(slot)
         consumed = len(b.read_results)
 
@@ -624,7 +658,7 @@ async def waiting_load_miss_keeps_its_allocation_turn(dut: Any) -> None:
         raise AssertionError("the waiting load miss received no allocation")
     await b.set(i_read_valid=0)
     for address in (load, miss):
-        await b.grant(address)
+        await b.grant(address, opcode=0)
         await b.release(address)
     ep, _ = await b.issued(base + 96)
     assert ep != 0
@@ -658,7 +692,7 @@ async def head_lookup_preserves_lookahead_allocation_turn(dut: Any) -> None:
         await store(b, address, address)
         await b.issued(address)
     for address in (resident, base, base + 64):
-        await b.grant(address)
+        await b.grant(address, opcode=0 if address == resident else 1)
     for _ in range(100):
         if len(b.completions) == 3:
             break
@@ -687,11 +721,7 @@ async def head_lookup_preserves_lookahead_allocation_turn(dut: Any) -> None:
             break
         await b.tick()
     assert b.get("acq_ep_q") == 1 and b.get("selected_read_q") == 6
-    _, demand = await b.issued(base)
-    await b.set(i_u_valid=1, i_u=pack((9, demand[1]), (6, 0), (b.p, base)))
-    assert b.get("o_u_ready")
-    await b.tick()
-    await b.set(i_u_valid=0)
+    await b.release(base, immediate=True)
     for _ in range(100):
         await b.tick()
         following = [d[2] for _, d in b.demands if d[2] in (second, base + 96)]
@@ -704,9 +734,9 @@ async def head_lookup_preserves_lookahead_allocation_turn(dut: Any) -> None:
     await b.grant(base + 32)
     for address in (base + 32, base + 96):
         await b.release(address)
-    await b.grant(first)
+    await b.grant(first, opcode=0)
     await b.release(first)
-    await b.grant(second)
+    await b.grant(second, opcode=0)
     await b.release(second)
     await b.wait("o_pending_store", 0)
     await b.wait("live", 0)
@@ -788,7 +818,7 @@ async def store_hits_cannot_displace_a_yielded_miss(dut: Any) -> None:
         await b.set(i_write_mask=0)
         assert reserved and not b.get("look_priority_q")
         if drain == "read":
-            await b.grant(miss)
+            await b.grant(miss, opcode=0)
             await b.release(miss)
             await b.wait("o_pending_store", 0)
             await b.wait("live", 0)
@@ -853,7 +883,7 @@ async def completed_load_grant_supplies_the_read_turn(dut: Any) -> None:
             raise AssertionError("first resident store was not selected")
         assert b.get("lookup_addr_q") == a
         first_install = len(b.installs)
-        await b.grant(miss, 0xBEEF)
+        await b.grant(miss, 0xBEEF, opcode=0)
         grant_selected = grant_completed = False
         next_store = last_store = hit_completed = froze = False
         for _ in range(200):
@@ -900,7 +930,7 @@ async def completed_load_grant_supplies_the_read_turn(dut: Any) -> None:
         assert grant_selected and grant_completed and next_store and last_store
         assert froze == dirty
         assert b.installs[first_install:] == [a, c, a]
-        assert sorted(b.read_results) == [(0, 0xBEEF), (1, 0xABC)]
+        assert sorted(b.read_results) == [(0, 0xBEEF, 0), (1, 0xABC, 0)]
         await b.release(miss)
         assert await collect_modified(b, a) == 0x333
         assert await collect_modified(b, c) == 0x222
@@ -1141,9 +1171,9 @@ async def credit_wait_ends_for_a_read_demand(dut: Any) -> None:
     for put in puts:
         await acknowledge(b, put)
     await b.issued(CREDIT_HEAD)
-    await b.grant(CREDIT_OTHER, 0xBEEF)
+    await b.grant(CREDIT_OTHER, 0xBEEF, opcode=0)
     await b.release(CREDIT_OTHER)
-    assert b.read_results == [(2, 0xBEEF)]
+    assert b.read_results == [(2, 0xBEEF, 0)]
     await complete_head(b, 0x66)
 
 
@@ -1167,7 +1197,7 @@ async def credit_wait_ends_for_a_load_grant_on_the_ack_edge(dut: Any) -> None:
     issued = await enter_credit_wait(b, 0x66)
     # The load grant arrives during the wait. With both slots live it cannot
     # be selected; while it waits, a freed slot goes to it, not endpoint 0.
-    await b.grant(CREDIT_OTHER, 0xBEEF)
+    await b.grant(CREDIT_OTHER, 0xBEEF, opcode=0)
     for _ in range(8):
         assert b.get("ep0_credit_wait") and not b.get("grant_valid")
         assert_unacquired(b, CREDIT_HEAD, issued)
@@ -1192,7 +1222,7 @@ async def credit_wait_ends_for_a_load_grant_on_the_ack_edge(dut: Any) -> None:
     assert_unacquired(b, CREDIT_HEAD, issued)
     await b.issued(CREDIT_HEAD)
     await b.release(CREDIT_OTHER)
-    assert b.read_results == [(2, 0xBEEF)]
+    assert b.read_results == [(2, 0xBEEF, 0)]
     await acknowledge(b, puts[1])
     await complete_head(b, 0x66)
 
@@ -1261,12 +1291,12 @@ async def head_store_leaves_a_free_slot_to_a_waiting_load_grant(dut: Any) -> Non
         await b.tick()
     else:
         raise AssertionError("the head store did not look up")
-    await b.grant(CREDIT_OTHER, 0xBEEF)
+    await b.grant(CREDIT_OTHER, 0xBEEF, opcode=0)
     head_ep, _ = await b.issued(CREDIT_HEAD)
     assert head_ep == 0
     assert b.held_for_grant and not b.credit_waits
     # The load grant installed first and answered its read.
-    assert b.read_results == [(2, 0xBEEF)]
+    assert b.read_results == [(2, 0xBEEF, 0)]
     await b.release(CREDIT_OTHER)
     await acknowledge(b, put)
     await complete_head(b, 0x66)

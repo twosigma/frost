@@ -634,12 +634,13 @@ reserved counters (12, 13, 50, 51, 61, 62, 89, 91 and 104) read 0.
 
 The `perf_counter_aggregator` cocotb bench checks event counting, snapshots,
 the preceding cache bank, and out-of-range selects; `perf_csr_half` checks the
-CSR read path against a plain full-width read. `perf_off_test` and the
-`csr_file` task `bmc_perf_off` check the build without counters. The component
-cache benches check hit and miss accounting, maintenance exclusion, and the
-L2's write-fill and write-wait events. The coherent cluster bench checks
-lookup accounting across retries, probes and L1D maintenance, as well as
-DMA-write fills.
+CSR read path against a plain full-width read and predicts commit qualification,
+selector latency and snapshot contents from raw requests and event inputs.
+`perf_off_test` and the `csr_file` task `bmc_perf_off` check the build without
+counters. The component cache benches check hit and miss accounting, maintenance
+exclusion, and the L2's write-fill and write-wait events. The coherent cluster
+bench checks lookup accounting across retries, probes and L1D maintenance, as
+well as DMA-write fills.
 
 See the [test runner](../../../../../../tests/README.md) for commands and the
 [formal guide](../../../../../../formal/README.md) for proof scope and assumptions.

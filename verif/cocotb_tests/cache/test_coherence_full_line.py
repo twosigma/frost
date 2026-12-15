@@ -24,12 +24,15 @@ both installation edges and a queued reader before any reload.
 The ordering tests exercise flushes and zero completions through the cluster harness.
 """
 
+import os
 import random
 from collections import Counter
 from typing import Any
 
 import cocotb
 import pytest
+
+from cocotb_tests.cache.sector_race import RaceCluster
 
 from cocotb_tests.cache.fence_pair import (
     STORES,
@@ -184,6 +187,10 @@ def block_stores(
     return [(block + offset, dword(seed, offset), 0xFF) for offset in offsets]
 
 
+class FullRace(FullCluster, RaceCluster):
+    """Record home and installation edges during directed DMA races."""
+
+
 @cocotb.test()
 async def partial_stream_preserves_independent_lookahead(dut: Any) -> None:
     """Overlap two partial blocks while preserving every untouched byte."""
@@ -313,39 +320,45 @@ async def dma_meets_the_block(dut: Any) -> None:
     the block was acquired without a fill, so a DMA write to it must come after
     the stores, and its bytes must survive.
     """
-    b = FullCluster(dut)
+    b = FullRace(dut)
     await b.reset()
     nofill = 0
-    for delay in range(0, 60, 4):
-        block = 0x80050000 + 0x400 * delay
-        b.preload(block, 0xA0 + delay)
-        written = line_pattern(32, 0x5A + delay)
-        stores = block_stores(block, 0xB0 + delay)
-        if delay % 8 == 0:
-            # A read of the upper sector between the stores of the two
-            # sectors: the old bytes. It fills the line in the home, so this
-            # block reads memory.
-            await b.stream(stores[:4])
-            data = await b.dma(block + 32)
-            assert data & MASK64 == b.expect[block + 32], f"delay {delay}: {data:#x}"
-            await b.stream(stores[4:])
-        else:
-            await b.stream(stores)
-        await b.tick(delay)
-        await b.dma(block + 32, written)
-        await b.drain()
-        upper = await b.read(block + 32)
-        kept = upper == written & MASK64
-        assert kept or upper == b.expect[block + 32], f"delay {delay}: {upper:#x}"
-        reads = b.reads_of(block)
-        if reads == 0:
-            nofill += 1
-            assert kept, f"delay {delay}: the stores were performed after the DMA write"
-        if kept:
-            for word in range(4):
-                b.expect[block + 32 + 8 * word] = (written >> (64 * word)) & MASK64
-        await b.check(block)
+    for prior_read in (False, True):
+        for delay in range(64):
+            block = 0x80050000 + 0x400 * (delay + 64 * int(prior_read))
+            b.preload(block, 0xA0 + delay)
+            written = line_pattern(32, 0x5A + delay)
+            stores = block_stores(block, 0xB0 + delay)
+            if prior_read:
+                await b.stream(stores[:4])
+                old = sum(b.expect[block + 32 + 8 * i] << (64 * i) for i in range(4))
+                assert await b.dma(block + 32) == old
+                await b.stream(stores[4:])
+            else:
+                await b.stream(stores)
+            await b.tick(delay)
+            await b.dma(block + 32, written)
+            await b.drain()
+            await b.finish_race()
+            sectors = [
+                sum(b.expect[block + offset + 8 * i] << (64 * i) for i in range(4))
+                for offset in (0, 32)
+            ]
+            expected = b.images(
+                block + 32,
+                sectors[1],
+                written,
+                read=False,
+                label="with read" if prior_read else "without read",
+            )
+            if b.reads_of(block) == 0:
+                nofill += 1
+                assert expected == {written}, (
+                    f"delay {delay}: the stores were performed after the DMA write"
+                )
+            await b.check_images(block, {0: {sectors[0]}, 32: expected})
     assert nofill > 0
+    dut._log.info("Home order %s", b.bins)
 
 
 @cocotb.test()
@@ -386,19 +399,39 @@ async def streams_through_evictions(dut: Any) -> None:
         await b.check(block)
 
 
+class ServiceCluster(FullCluster):
+    """Count the home's service-instrumented DMA acceptance pulses."""
+
+    def __init__(self, dut: Any) -> None:
+        """Start with no observed DMA acceptances."""
+        super().__init__(dut)
+        self.dma_accepts = 0
+
+    async def tick(self, count: int = 1) -> None:
+        """Sample the registered acceptance pulse after each cycle."""
+        for _ in range(count):
+            await super().tick()
+            # dma_accepted sits immediately above the original write costs.
+            self.dma_accepts += (self.get("o_l2_write_perf") >> 8) & 1
+
+
 @cocotb.test()
 async def stream_cycles_with_and_without_hint(dut: Any) -> None:
-    """Report cycles for a memset-like stream with and without i_write_more."""
-    b = FullCluster(dut)
+    """Time each hint workload and check the data in the paired service builds."""
+    service = os.environ.get("FROST_FULL_LINE_SERVICE_COUNTERS")
+    b = FullCluster(dut) if service is None else ServiceCluster(dut)
     await b.reset()
     # A large home clears its tags one set per cycle after reset.
     await b.tick(2500)
     b.read_delay = 60
     results = []
+    unchecked = []
+    checked = 0
+    blocks_per_stream = 32
     for more in (False, True):
         for gap in (3, 1):
             base = 0x80100000 + (0x10000 if more else 0) + (0x8000 if gap == 1 else 0)
-            blocks = [base + 0x40 * n for n in range(32)]
+            blocks = [base + 0x40 * n for n in range(blocks_per_stream)]
             stores = [s for n, blk in enumerate(blocks) for s in block_stores(blk, n)]
             start = b.cycle
             twins = b.twin_installs
@@ -409,10 +442,11 @@ async def stream_cycles_with_and_without_hint(dut: Any) -> None:
                 f"more={int(more)} gap={gap} cycles={b.cycle - start} "
                 f"twins={b.twin_installs - twins} reads={len(b.memory_reads) - reads}"
             )
+            unchecked.extend(blocks)
     # Word stores: sixteen per block.
     for gap in (3, 1):
         base = 0x80140000 + (0x8000 if gap == 1 else 0)
-        blocks = [base + 0x40 * n for n in range(32)]
+        blocks = [base + 0x40 * n for n in range(blocks_per_stream)]
         stores = [
             (
                 blk + 4 * i,
@@ -433,6 +467,38 @@ async def stream_cycles_with_and_without_hint(dut: Any) -> None:
         )
         for blk in blocks[:2]:
             await b.check(blk)
+            checked += 1
+        unchecked.extend(blocks[2:])
+
+    if isinstance(b, ServiceCluster):
+        for blk in unchecked:
+            await b.check(blk)
+            checked += 1
+        await b.drain()
+        await b.tick(32)
+        assert not b.responses and not any(
+            b.get(signal)
+            for signal in (
+                "o_mem_req_valid",
+                "o_read_valid",
+                "o_agent_g_valid",
+                "o_agent_u_valid",
+            )
+        ), "store stream left requests or responses pending"
+        expected_blocks = 6 * blocks_per_stream
+        assert checked == expected_blocks, (
+            f"checked {checked} of {expected_blocks} blocks"
+        )
+        expected_accepts = 2 * expected_blocks if service == "1" else 0
+        assert b.dma_accepts == expected_accepts, (
+            f"home DMA service pulses {b.dma_accepts} != {expected_accepts}"
+        )
+        dut._log.info(
+            "FULL_LINE_SERVICE enabled=%s blocks_checked=%d dma_accepted=%d",
+            service,
+            checked,
+            b.dma_accepts,
+        )
     for line in results:
         dut._log.info("FULL_LINE_PERF %s", line)
 

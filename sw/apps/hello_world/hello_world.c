@@ -17,14 +17,18 @@
 /**
  * Hello world: UART and cycle-counter smoke test.
  *
- * Prints a greeting once a second and reports the cycle-counter delta,
- * which should track FPGA_CPU_CLK_FREQ.
+ * Prints a greeting once a second and reports the cycle-counter delta.
+ * The periodic simulation case supplies a shorter period in CPU cycles.
  */
 
 #include <stdint.h>
 
 #include "timer.h"
 #include "uart.h"
+
+#ifndef HELLO_WORLD_PERIOD_TICKS
+#define HELLO_WORLD_PERIOD_TICKS FPGA_CPU_CLK_FREQ
+#endif
 
 int main(void)
 {
@@ -34,14 +38,15 @@ int main(void)
     for (;;) {
         uart_printf("[%6lu s] Frost: Hello, world!\n", (unsigned long) seconds_elapsed);
 
-        delay_1_second();
+        delay_ticks(HELLO_WORLD_PERIOD_TICKS);
 
         uint32_t timer_value_now = read_timer();
         uint32_t timer_ticks_delta = timer_value_now - timer_value_last_iteration;
         timer_value_last_iteration = timer_value_now;
         ++seconds_elapsed;
 
-        uart_printf(
-            "Δticks = %lu (expect ≈ %u)\n", (unsigned long) timer_ticks_delta, FPGA_CPU_CLK_FREQ);
+        uart_printf("Δticks = %lu (expect ≈ %u)\n",
+                    (unsigned long) timer_ticks_delta,
+                    (unsigned) HELLO_WORLD_PERIOD_TICKS);
     }
 }

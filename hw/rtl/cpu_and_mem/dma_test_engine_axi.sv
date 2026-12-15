@@ -303,6 +303,22 @@ module dma_test_engine_axi #(
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
+  axi_source_checker u_dma_source (
+      .i_clk,
+      .i_rst,
+      .i_start(req_fire),
+      .i_write(req_write),
+      .i_len(burst ? 8'd3 : 8'd0),
+      .i_awvalid(o_dma_axi_awvalid),
+      .i_awready(i_dma_axi_awready),
+      .i_wvalid(o_dma_axi_wvalid),
+      .i_wready(i_dma_axi_wready),
+      .i_arvalid(o_dma_axi_arvalid),
+      .i_arready(i_dma_axi_arready),
+      .i_rvalid(i_dma_axi_rvalid),
+      .i_rready(o_dma_axi_rready)
+  );
+
   task automatic report_response_error(input string message);
 `ifdef FROST_SIM_ASSERTIONS
     assert (1'b0)

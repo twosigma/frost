@@ -433,7 +433,10 @@ tags, destinations, results, FP flags and branch outcomes across both slots.
 
 The `reorder_buffer` cocotb bench covers allocation, completion, branch
 resolution, two-wide commit, serialization (including translation CSRs),
-allocation-time faults, flushes, and tag reuse. The `reorder_buffer` formal
+allocation-time faults, flushes, and tag reuse. Random traffic checks both
+retirement slots against the model in order, including PCs and results,
+and compares the live entries and pointers after a partial flush.
+The `reorder_buffer` formal
 target checks pointer and occupancy invariants, allocation into free entries,
 retirement, serializer invariants, and FENCE-class event timing, and smaller
 `rob_*` targets check restructured control and storage against reference

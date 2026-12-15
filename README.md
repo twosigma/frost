@@ -9,7 +9,7 @@ VCU118 defaults to scalar. Its optional `--vector` build accepts `--vlen`
 128, 256, or 512 and defaults to 256. The AMD Alveo X3522PV configuration boots
 Debian 13 with Debian's unmodified riscv64 kernel, mounting its root filesystem
 over NFS through its own 10 Gigabit Ethernet NIC. It runs
-[CoreMark](sw/apps/coremark/README.md) at 5.57 CoreMark/MHz.
+[CoreMark](sw/apps/coremark/README.md) at 5.98 CoreMark/MHz.
 
 [![FROST architecture: two-wide out-of-order CPU, Sv39 translation, X3 cache hierarchy, and system peripherals](docs/diagrams/frost-architecture.svg)](docs/diagrams/frost-architecture.svg)
 
@@ -115,12 +115,13 @@ WAVES=1 ./scripts/frost.py cocotb directed_traps
 
 A standalone C++ Verilator runner simulates the `frost` SystemVerilog RTL with
 live UART output and no Python in the clock loop. On full CI runs, `test-native`
-compares BRAM and DDR `hello_world` and BRAM CoreMark with their live, unseeded
-cocotb counterparts. It compares total cycles, CPU UART output reconstructed
-from the cocotb Run 1 log, and CoreMark's printed tick value. It also checks
-workload pass conditions, CoreMark CRCs, and native summary fields.
-Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the full
-comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint replay.
+compares BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded
+cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
+and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
+its workload's completion and validation checks.
+Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the
+full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
+replay.
 
 ```bash
 ./scripts/frost.py native hello_world
@@ -430,9 +431,10 @@ much larger coverage artifacts. The manual run's job limits allow for the
 extra simulation and artifact handling time. See the
 [coverage guide](tests/README.md#coverage).
 
-Every started main push checks a vector program for each instruction form,
-and pull requests labeled `run-ci` and regular manual runs check a slice.
-A manual vector run can replay a chosen slice, run the complete campaign,
+Every started main push checks a vector program for each instruction form.
+Pull requests labeled `run-ci` check a slice plus fixed crypto cases at
+each width. Regular manual runs check a slice. The complete campaign runs
+weekly. A manual vector run can replay a slice, run the complete campaign
 or compare directed averaging subtraction cases against Spike. See the
 [test guide](tests/README.md#generated-vector-programs-in-ci).
 

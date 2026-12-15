@@ -20,6 +20,7 @@ o_entry_done; entry values are read through the six dispatch done-repair
 read ports (i_bypass_tag_*).
 """
 
+from collections.abc import Iterable
 from typing import Any
 
 from cocotb.triggers import RisingEdge, FallingEdge, Timer
@@ -376,6 +377,9 @@ class ReorderBufferInterface:
         self.dut.i_stimecmp_blocked.value = 0
         self.dut.i_sret_illegal.value = 0
         self.dut.i_sfence_illegal.value = 0
+        self.dut.i_sfence_cap_valid.value = 0
+        self.dut.i_sfence_cap_tag.value = 0
+        self.dut.i_sfence_cap_data.value = 0
         self.dut.i_wfi_illegal.value = 0
         self.dut.i_priv_is_u.value = 0
         self.dut.i_debug_mode.value = 0
@@ -580,6 +584,10 @@ class ReorderBufferInterface:
     # =========================================================================
     # External Coordination Signals
     # =========================================================================
+
+    def drive_replay(self, tags: Iterable[int] = ()) -> None:
+        """Pulse the load observations hit by an external physical cut."""
+        self.dut.i_replay_set_mask.value = sum(1 << tag for tag in set(tags))
 
     def set_sq_committed_empty(self, empty: bool) -> None:
         """Set store queue committed-empty signal."""

@@ -19,9 +19,8 @@ stores rs2 and writes 0 to rd if the reservation matches its address,
 otherwise it writes 1 without storing. Either outcome clears the reservation.
 
 LR and SC resolve at the ROB head. Register checks wait for the registered
-ROB commit bus; store checks wait for the memory monitor. The monitor does
-not compare byte strobes, so each store is also read back with
-check_memory_dword.
+ROB commit bus; store checks wait for the memory monitor. The monitor checks the address,
+replicated beat and byte strobes. Each store also gets a two-word readback.
 
 Usage: ``./scripts/frost.py cocotb directed_atomics``.
 """
@@ -34,7 +33,6 @@ from typing import Any
 from config import MASK32, MASK_XLEN
 from models.alu_model import lw
 from models.memory_model import MemoryModel, peek_dut_memory_word
-from utils.memory_utils import replicate_store_data_for_beat
 from utils.riscv_utils import sign_extend
 from cocotb_tests.test_helpers import DUTInterface
 from cocotb_tests.test_state import TestState
@@ -56,7 +54,7 @@ async def wait_for_memory_writes(
     await drive_nops_until(
         dut_if,
         state,
-        lambda: not state.memory_write_address_expected_queue,
+        lambda: not state.expected_writes,
         what,
     )
     for _ in range(2):
@@ -84,9 +82,7 @@ def check_memory_dword(
 ) -> None:
     """Check both words of the doubleword holding address against the model.
 
-    The memory monitor compares each store's address and beat data but not
-    its byte strobes, and a word store replicates its data across the beat,
-    so only a readback shows which word of the doubleword a store wrote.
+    Check the installed bytes independently of the launch strobes.
     """
     dword_address = address & ~0x7
     for word_address in (dword_address, dword_address + 4):
@@ -172,12 +168,8 @@ async def execute_lr_sc_instruction(
         )
 
         if success:
-            # Replicate the word across the memory beat.
             write_data = state.register_file_previous[rs2]
-            state.memory_write_address_expected_queue.append(address)
-            state.memory_write_data_expected_queue.append(
-                replicate_store_data_for_beat("sw", write_data)
-            )
+            state.expect_word_store(address, write_data)
             mem_model.write_word(address, write_data)
             cocotb.log.info(
                 f"SC.W x{rd}, x{rs2}, (x{rs1}): addr=0x{address:08X}, "
@@ -234,11 +226,7 @@ async def execute_store(
     address = (state.register_file_previous[rs1] + imm) & MASK_XLEN
     write_data = state.register_file_previous[rs2] & MASK32
 
-    # Replicate the word across the memory beat.
-    state.memory_write_address_expected_queue.append(address)
-    state.memory_write_data_expected_queue.append(
-        replicate_store_data_for_beat("sw", write_data)
-    )
+    state.expect_word_store(address, write_data)
 
     mem_model.write_word(address, write_data)
 
@@ -314,12 +302,7 @@ async def run_directed_lr_sc_test(dut: Any, config: TestConfig | None = None) ->
     state.csr_cycle_counter = reset_cycle_count - config.reset_cycles
 
     mem_model = MemoryModel(dut)
-    cocotb.start_soon(
-        mem_model.driver_and_monitor(
-            state.memory_write_data_expected_queue,
-            state.memory_write_address_expected_queue,
-        )
-    )
+    cocotb.start_soon(mem_model.driver_and_monitor(state.expected_writes))
 
     # The execute helpers read operand values from register_file_previous.
     state.register_file_previous = state.register_file_current.copy()
@@ -632,6 +615,7 @@ async def run_directed_lr_sc_test(dut: Any, config: TestConfig | None = None) ->
         await execute_nop(dut_if, state)
 
     check_memory_dword(dut, mem_model, test_address_1, "Test Case 6 failed SC.W")
+    assert not state.expected_writes, state.expected_writes
     cocotb.log.info("=== All LR.W/SC.W directed tests passed! ===")
 
 
