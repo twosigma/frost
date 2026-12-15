@@ -355,6 +355,12 @@ module ma_engine #(
     end
   end
 
+  // A direct translation and a walk response write the same part of the
+  // access. Decode their shared write enable independently of the late start.
+  (* keep = "true" *) wire translation_write;
+  assign translation_write = (state_q == S_XLATE && xlate_direct) ||
+      (state_q == S_WALK_RESP && walk_resp_match);
+
   // Datapath registers (no reset: each is written before it is read).
   always_ff @(posedge i_clk) begin
     if (state_q == S_IDLE && i_start) begin
@@ -367,29 +373,24 @@ module ma_engine #(
       rd_valid_q <= i_rd_valid;
       rs2_q <= i_rs2;
       translate_q <= i_translate;
-      lower_q <= ma_pkg::MaPartOk;
-      upper_q <= ma_pkg::MaPartOk;
       data_q <= '0;
     end
     if (state_q == S_RF_CAPTURE) data_q <= i_rf_read_data;
-    if (state_q == S_XLATE && xlate_direct) begin
+    if (state_q == S_XLATE && !xlate_direct) walk_vpn_q <= part_va[38:12];
+    if (translation_write) begin
       if (part_q) begin
-        upper_q <= direct_verdict;
-        upper_pa_q <= direct_pa;
+        upper_q <= state_q == S_XLATE ? direct_verdict : walk_verdict;
+        upper_pa_q <= state_q == S_XLATE ? direct_pa : walk_pa;
       end else begin
-        lower_q <= direct_verdict;
-        lower_pa_q <= direct_pa;
+        lower_q <= state_q == S_XLATE ? direct_verdict : walk_verdict;
+        lower_pa_q <= state_q == S_XLATE ? direct_pa : walk_pa;
       end
     end
-    if (state_q == S_XLATE && !xlate_direct) walk_vpn_q <= part_va[38:12];
-    if (state_q == S_WALK_RESP && walk_resp_match) begin
-      if (part_q) begin
-        upper_q <= walk_verdict;
-        upper_pa_q <= walk_pa;
-      end else begin
-        lower_q <= walk_verdict;
-        lower_pa_q <= walk_pa;
-      end
+    // Idle is disjoint from both translation states. Give the verdict
+    // clears priority so start need only drive the synchronous reset.
+    if (state_q == S_IDLE && i_start) begin
+      lower_q <= ma_pkg::MaPartOk;
+      upper_q <= ma_pkg::MaPartOk;
     end
     if (state_q == S_DECIDE) begin
       resp_seen_q <= 2'b00;
