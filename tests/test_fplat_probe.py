@@ -32,6 +32,7 @@ def test_scalar_fp_targets_link_to_their_implementations() -> None:
         "fp_div_equiv",
         "fp_fma_pipe_equiv",
         "fp_shim",
+        "fp_shim_pipe",
         "fplat_probe",
     ):
         config = TEST_REGISTRY[name]

@@ -431,6 +431,14 @@ async def _random_run(dut: Any, seed: int, bubbles: bool) -> None:
     dut.i_bubble.value = 0
     await ClockCycles(dut.i_clk, 2)
     check(dut, target)
+    dut._log.info(
+        "Packed one-ULP cancellations %d, bins %#x",
+        int(dut.o_near_count.value),
+        int(dut.o_near_bins.value),
+    )
+    if target >= 100_000:
+        assert int(dut.o_near_count.value) >= 8
+        assert int(dut.o_near_bins.value) == 0xFF
     dut._log.info("random vectors: %d (seed 0x%X), %d cycles", target, seed, cycles)
 
 

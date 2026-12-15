@@ -138,6 +138,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv \
+        $(ROOT)/hw/sim/fp_equiv_stimulus_pkg.sv \
         $(ROOT)/hw/sim/fp_engine_equiv_harness.sv \
         $(ROOT)/hw/sim/fp_softfloat_ref.c \
         -CFLAGS -I/usr/local/include \
@@ -156,6 +157,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv \
+        $(ROOT)/hw/sim/fp_equiv_stimulus_pkg.sv \
         $(ROOT)/hw/sim/fp_fma_pipe_equiv_harness.sv \
         $(ROOT)/hw/sim/fp_softfloat_ref.c \
         -CFLAGS -I/usr/local/include \
@@ -405,13 +407,16 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/fetch_provider.sv \
         $(ROOT)/hw/rtl/cpu_top/debug_fetch_barrier.sv
 VERILOG_SOURCES := $(ROOT)/hw/sim/debug_fetch_barrier_tb.sv
-else ifneq ($(filter $(TOPLEVEL),axi_cdc cdc_mailbox cdc_reset_pair),)
+else ifneq ($(filter $(TOPLEVEL),axi_cdc axi_cdc_reset_pair_tb cdc_mailbox cdc_reset_pair),)
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
         -f $(ROOT)/hw/rtl/lib/cdc/cdc.f \
         -f $(ROOT)/hw/rtl/lib/fifo/fifo.f \
         $(ROOT)/hw/rtl/lib/axi/axi_cdc.sv
 VERILOG_SOURCES :=
+ifeq ($(TOPLEVEL),axi_cdc_reset_pair_tb)
+VERILOG_SOURCES += $(ROOT)/hw/sim/axi_cdc_reset_pair_tb.sv
+endif
 else ifeq ($(TOPLEVEL),async_fifo)
 # Asynchronous FIFO unit bench (Gray pointers over the dual-clock block RAM)
 COMPILE_ARGS := \
@@ -529,7 +534,9 @@ else ifeq ($(TOPLEVEL),axil_register_slice)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_register_slice.sv
 else ifeq ($(TOPLEVEL),axi_checker)
 VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axi_checker.sv
-
+else ifeq ($(TOPLEVEL),axil_checker)
+VERILOG_SOURCES := $(ROOT)/hw/rtl/lib/axi/axil_checker.sv
+COMPILE_ARGS += --assert
 else ifeq ($(TOPLEVEL),axi_coherent_bridge)
 # AXI4 to coherent line-port bridge unit bench
 COMPILE_ARGS := \

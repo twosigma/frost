@@ -26,12 +26,14 @@ Keeping the rest of the hierarchy internal lets Verilator inline and partition
 combinational and sequential logic across C++ translation units without VPI
 signal tables.
 
-Full CI runs include `test-native` and `test-demo-image`. `test-native` compares
-BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded cocotb runs of
-the same tree. It compares total cycles, CPU UART output reconstructed from
-the cocotb Run 1 log, and CoreMark's printed tick value. `test-demo-image`
-builds and runs the packaged demo container. The full local suite adds DDR
-CoreMark and BRAM `hello_world` checkpoint replay. See
+On full CI runs, `test-native` compares BRAM and DDR `hello_world` and BRAM
+CoreMark against live unseeded cocotb runs of this tree. It compares the
+three staged memory images by SHA-256, the measured cycle total, CoreMark
+ticks and each byte written by the CPU in Run 1. It also checks the program's
+verdict and summary. These checks do not compare individual retirements or
+establish when the last serial bit left the TX pin. `test-demo-image` builds
+and runs the packaged demo container. The full local suite adds DDR CoreMark
+and BRAM `hello_world` checkpoint replay. See
 [Verification and Portability](#verification-and-portability).
 
 Both [`tests/Makefile`](../../../tests/Makefile) (`TOPLEVEL=frost`) and
@@ -71,6 +73,8 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   [`frost_cocotb_visibility.vlt`](../frost_cocotb_visibility.vlt) plus
   `-fico-change-detect` (or `--public-flat-rw` when coverage, the
   hang probe, or `FROST_FULL_VISIBILITY=1` are selected).
+- The full-chip cocotb reference binds the assertions in
+  [`ddr_line_monitor.sv`](../ddr_line_monitor.sv) with `+define+FROST_DDR_SOC`.
 - `hw/sim/native/Makefile` passes `-O3` to Verilator, whereas `tests/Makefile`
   leaves Verilator at its default HDL optimization level.
 - `hw/sim/native/Makefile` passes `--threads $(THREADS)` and adds
@@ -143,18 +147,31 @@ FROST_VERILATOR_EXTRA_ARGS='-GVECTOR=1 -GVLEN=128 -GVECTOR_ADVERTISE=1' \
 `hw/sim/native/sim_build/apps/<app>_<mem_config>/`. All build directories stay
 under `hw/sim/native/sim_build`, separate from `tests/sim_build`.
 
-For `hello_world`, the runner stops 10,000 drain cycles after the UART prints
-`Hello, world!`, matching the cocotb bench, and reports both the stop-marker
-cycle and the drain window in the summary. For other applications, the runner
-stops as soon as the UART prints `<<PASS>>`. The runner exits nonzero if the
-UART prints `<<FAIL>>`, an HDL assertion fails, or HDL executes `$finish`.
+For `hello_world`, the runner measures through 10,000 drain cycles after
+`Hello, world!` and requires exactly the first timestamped greeting line.
+For other applications the default stop is a single final `<<PASS>>` line.
+The Makefile and raw demo pass `--expect hello_world` or `--expect coremark`
+for those applications so a different guest printing PASS cannot substitute
+for the expected report.
 
-`--max-cycles` counts total cycles, including the cycles in a restored
-checkpoint. The default is 5,000,000 cycles, and `0` disables the limit. Use
-`--stop ""` for a limit-only run. A limit-only run or a successful checkpoint
-save with `--save-at` equal to `--max-cycles` can exit zero with `"passed": false`
-in the JSON summary. Other runs that reach the limit before the required
-marker and drain complete exit nonzero.
+A PASS starts a bounded check for immediate trailing output. The window is
+32 cycles for the generic marker and 512 for CoreMark. An explicit drain
+counts toward that window. A generic PASS can end immediately after the
+marker or with up to two CR bytes followed by an optional LF. The UART
+inserts a CR before LF, so a guest that writes CRLF can produce two CRs and
+the observation window can end before LF arrives. CoreMark requires the
+exact `\r\n<<PASS>>\r\n` ending. The runner checks every CPU write and rejects
+any surplus bytes. A failure marker wins even when it starts before a
+checkpoint and ends after restore.
+Guests must complete their checks before printing a verdict since the
+runner cannot observe writes after the window.
+
+A UART failure, HDL error, early HDL `$finish` or timeout before a required
+stop and its checks exits nonzero. The default limit is 5,000,000 cycles
+including any restored prefix and observation cycles. Use `0` for unlimited.
+Use `--stop ""` for a limit-only run. A limit-only run or a successful
+checkpoint save with `--save-at` equal to `--max-cycles` can exit zero with
+`"passed": false` in the JSON summary.
 
 Applications with a custom UART completion string can be run through
 `make -C hw/sim/native` inside the `frost` image.
@@ -165,9 +182,11 @@ Applications with a custom UART completion string can be run through
     STOP_MARKER="Hello, world!" DRAIN_CYCLES=10000
 ```
 
-The simulation thread writes and flushes each UART byte to standard output
-before testing for the complete stop marker. The summary follows the
-configured drain window.
+The simulation thread writes and flushes each new CPU UART byte to standard
+output. `--uart-out` holds the cumulative binary stream, including any
+restored prefix. These are writes before the TX FIFO. The separate cocotb
+hello check decodes 8N1 at a reduced UART clock, waits for the FIFO and
+transmitter to become idle and compares the entire decoded sequence.
 
 | Make / CLI variable | Default | Meaning |
 | --- | --- | --- |
@@ -175,7 +194,7 @@ configured drain window.
 | `MEM_CONFIG` / `--mem-config` | `bram` | Memory tier (`bram` or `ddr`) |
 | `THREADS` / `--threads` | `1` (or compiled partition count when invoking `frost-native` directly) | Verilator partition and worker thread count |
 | `MAX_CYCLES` / `--max-cycles` | `5000000` | Cycle limit (`0` runs without a cycle limit) |
-| `STOP_MARKER` | `<<PASS>>` (`Hello, world!` for `hello_world`) | UART substring that marks completion; empty string runs until `MAX_CYCLES` (HDL `$finish` still exits nonzero) |
+| `STOP_MARKER` | `<<PASS>>` (`Hello, world!` for `hello_world`) | UART stop text. An empty string captures through `MAX_CYCLES` |
 | `DRAIN_CYCLES` | `0` (`10000` for `hello_world`) | Extra cycles simulated after `STOP_MARKER` appears |
 | `ASSERTIONS` | `1` | Compile SystemVerilog assertions (`1` or `0`) |
 | `SAVABLE` | `0` | Compile Verilator `--savable` checkpoint support (`1` or `0`) |
@@ -188,13 +207,33 @@ Verilator embeds the thread partition count into each generated model
 assertion mode, savable mode, target architecture, and runtime linkage, and
 records the Verilator version and compiler flags in `.build-config`.
 
-## What the Numbers Mean
+## Completion and measurements
+
+`--summary-json <path>` writes one JSON object. A successful workload has
+`stop_reason="marker"`, `passed=true`, `failed=false` and positive
+`advanced_cycles`. Check the exit status as well. A diagnostic capture can
+exit zero with both booleans false and no CoreMark ticks. This includes
+`--stop ""` at the limit (`capture`), reaching a custom stop text
+(`custom_marker`) and stopping at `--save-at` equal to `--max-cycles` before
+completion (`checkpoint`). A restore that advances no cycles reports
+`no_progress` and fails if a marker was required. Other reasons include
+`timeout`, `missed_save`, `interrupted`, `uart_failure`, `invalid_verdict`,
+`hdl_error` and `hdl_finish`.
+
+The measured endpoint is `cycles = marker_cycle + drain_cycles` for a
+successful run. `reset_cycles` gives the configured cold reset length.
+`advanced_cycles` excludes the saved prefix. `verdict_check_cycles` counts
+the extra observation edges after the measured endpoint. Checkpoints,
+retirement traces and activity counts stop at the measured endpoint.
+The UART capture and wall time include the observation window.
 
 At the end of a run, `frost-native` writes a summary block to standard error
 (leaving standard output clean for raw UART bytes):
 
 ```text
 --- FROST RTL simulation summary ---
+Stop reason      : marker
+Verdict check    : 512 extra cycles
 Simulated cycles : <cycles>
 CoreMark ticks   : <ticks>
 RTL assertions   : enabled after reset
@@ -202,13 +241,14 @@ Wall time        : <seconds> s
 Simulation speed : <rate> cycles/s (threads: <N>)
 ```
 
+The verdict check line appears only for extra observation edges.
 For runs with a post-marker drain such as `hello_world`, `Simulated cycles`
 breaks out the active cycles before the stop marker and the drain window
 (`<total> (<active> to stop marker + 10,000 drain)`).
 
 | Summary field | Meaning |
 | --- | --- |
-| `Simulated cycles` | Total rising edges of `i_clk` from time zero, including the 20-cycle cold reset sequence before `i_rst_n` releases (plus any post-marker drain cycles, and advanced cycles when resuming from a checkpoint) |
+| `Simulated cycles` | Rising edges of `i_clk` from time zero through the measured endpoint, including the 20-cycle cold reset sequence before `i_rst_n` releases (plus any post-marker drain cycles, and advanced cycles when resuming from a checkpoint) |
 | `CoreMark ticks` | Validated value of `Total 64-bit ticks` from the simulated CPU's cycle counter around the timed loop, excluding C startup and UART printing |
 | `RTL assertions` | Runtime assertion state (`enabled after reset` in checked runs once cold reset completes, `disabled` when `--no-assert` or `+verilator+noassert` is passed, `disabled (not compiled)` when built with `ASSERTIONS=0`) |
 | `Wall time` | Host elapsed time spent in the simulation loop, excluding software and Verilator compilation |
@@ -223,7 +263,8 @@ FPGA clock` because simulation builds compile CoreMark with `ITERATIONS=1` and
 a nominal 10 kHz constant to satisfy CoreMark's minimum-time check in a single
 iteration. The raw UART seconds and throughput use that synthetic frequency.
 The runner reports CoreMark ticks in its text and JSON summaries after checking
-the upstream validation line, reference CRCs and both UART tick counts.
+the single-iteration banner, upstream validation line, reference CRCs,
+both UART tick counts and the final PASS line.
 A completed CoreMark run that fails those checks exits with an error.
 
 ## Standalone Demo Image
@@ -279,8 +320,9 @@ correctly) closes the run. It counts the ray tracer's rendering (without
 start-up and without sending the picture's characters) and CoreMark's timed
 loop, whose cycles are the ones CoreMark reports; the totals for the whole
 programs stay in the lines above and below it. Every figure comes from the
-run itself: the UART output or the `--stats` counters. A
-failed self-check ends the run with exit status 1 and one sentence.
+guest's UART output or the `--stats` counters. Both programs must exit
+cleanly with a terminal PASS and exactly one final counter sample. A failed
+self-check ends the run with exit status 1 and one sentence.
 `frost-show` draws in 24-bit color or in the 256-color palette (the nearest of
 the 6x6x6 cube and the gray ramp in CIELAB, no dithering). It decides only from
 these, in order: `--truecolor` or `--256` (also accepted by `run_demo.sh`;
@@ -298,9 +340,9 @@ iterm; the terminfo database is not consulted), or the output is not a
 terminal. A picture wider than the terminal is scaled down by
 a whole factor (averaging blocks of pixels) and all prose is wrapped to the
 terminal's width; below the least width a picture can be drawn at (39 columns
-for 76x44) one sentence replaces it. A run counts as passed only when the
-simulator exited 0, no failure marker appeared and every CoreMark CRC matched;
-otherwise `frost-show` says the run failed and exits 1. `--quick` runs
+for 76x44) one sentence replaces it. The demo requires the guest's final
+frame checksum verdict and a validated CoreMark report with matching CRCs.
+Missing or malformed final counters also make `frost-show` exit 1. `--quick` runs
 the 24x12 picture instead. `--raw` runs `hello_world`
 and the single-iteration CoreMark with their unfiltered UART output and the
 runner's summaries, and `--app` runs one of them; `--mem-config` and
@@ -361,10 +403,11 @@ private copy of the checkpoint.
   `--save-at` equals `--max-cycles`, an incomplete run can exit zero. Its JSON
   `passed` and `failed` are both false.
 - With `--save`, omitting `--save-at` or setting it to zero saves at a clean
-  stop, including a diagnostic run with `--stop ""`. A missing marker, an
-  unfinished drain or a failed CoreMark validation leaves the destination
-  unchanged. Each save writes a unique temporary file in the destination
-  directory and renames it into place when complete.
+  stop, including a diagnostic run with `--stop ""`. The checkpoint records
+  the measured endpoint. After the stop and its verdict checks complete,
+  the runner renames the unique temporary file in the destination directory
+  into place. A missing marker, unfinished drain, failed verdict or interrupt
+  before publication discards the staged file.
 - `--uart-out` includes the saved prefix followed by newly emitted UART bytes.
   Standard output shows only the new bytes. Use fresh `--retire-trace` and
   `--stats` paths. The runner truncates existing files at those paths on
@@ -394,33 +437,43 @@ the restore command in a separate container.
 `hw/sim/native/Makefile` matches `tests/Makefile`'s `frost` top-level
 parameters and differs from `tests/Makefile`'s Verilator flags only by the
 documented native runner options. A scripted test exercises assertion arming,
-HDL `$finish`, split markers, changed stops, stop and drain timeouts, failed
-saves, incompatible checkpoints and UART ordering through a delayed container
-log relay. That test runs in both comparison modes, including a synthetic
-`SAVABLE=1` run that must fail when a `<<FAIL>>` marker spans save and restore.
+HDL `$finish`, split markers, partial and doubled CR tails, changed stops and
+UART ordering through a delayed container log relay. Both comparison modes
+run the test, including checks for incompatible checkpoints, a `<<FAIL>>`
+marker spanning save and restore, and failed stops that discard staged saves.
 
-Both comparison modes use live, unseeded cocotb runs of the same tree as their
-reference. They compare total cycles (including any drain), the length and
-SHA-256 of CPU UART output reconstructed from the cocotb Run 1 log, and
-CoreMark's printed tick value. They check native summary fields, the
-`Frost: Hello, world!` banner and the CoreMark 2K performance report, which
-must include `Correct operation validated.`, all five expected CRCs,
-`<<PASS>>`, and a positive tick count.
+Each live run writes binary `cpu.uart` and a single `summary.json` into a fresh
+`FROST_NATIVE_CAPTURE` directory. No console text is filtered or decoded to
+reconstruct UART bytes. The cocotb program count includes the reset-release
+edge, so its marker must equal that count plus the preceding 19 edges. The
+suite checks the reset, marker, drain and extra observation counts and
+requires one reference and one comparison for each selected case, including
+under optimized Python.
 
-- **CI mode (`--ci`)** runs in `test-native` on full CI runs. It compares BRAM
-  and DDR `hello_world` and BRAM `coremark` with the checked 4-thread portable
-  static binary (`ASSERTIONS=1 SAVABLE=0 PORTABLE=1 STATIC_RUNTIME=1`, or 1
-  thread when fewer than 4 CPUs are available), checks `readelf -d`, and
-  exercises `demo/run_demo.sh` (`--app hello_world`). On the same full runs,
-  `test-demo-image` builds `demo/Dockerfile` into `frost-demo:local` and runs
-  the quick demonstration (`--quick`, checking its self-check sentences),
-  the unfiltered two-program run (`--raw`, with CoreMark's CRC lines) and a
-  single-application invocation (`--threads 1 --app hello_world`). See
-  [the CI workflow](../../../.github/workflows/ci.yml).
+- **CI mode (`--ci`, run by `test-native` in
+  [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml)):** runs live
+  unseeded cocotb simulations of BRAM and DDR `hello_world` and BRAM `coremark`,
+  builds the checked 4-thread portable static binary (`ASSERTIONS=1 SAVABLE=0
+  PORTABLE=1 STATIC_RUNTIME=1`, or 1 thread when fewer than 4 CPUs are
+  available), checks `readelf -d`, verifies equal cycle totals, CoreMark ticks
+  and CPU UART bytes between the native runner and those three live
+  cocotb runs alongside each program's own pass conditions (`Frost: Hello,
+  world!`; CoreMark's `2K performance run` banner, all five CRC lines, `"Correct
+  operation validated."`, `<<PASS>>`, and a present non-zero tick count) and
+  summary invariants, and exercises `demo/run_demo.sh` (`--app hello_world`).
+  Alongside `test-native`, `test-demo-image` builds `demo/Dockerfile` into
+  `frost-demo:local` and runs the quick demonstration (`--quick`, checking
+  its self-check sentences), the unfiltered two-program run (`--raw`, with
+  CoreMark's CRC lines) and a single-application invocation (`--threads 1
+  --app hello_world`). The scripted test exercises checkpoints in CI.
+  DDR `coremark` and full SoC checkpoints run in full comparison mode.
 - **Full comparison mode (`--all`, the CLI default and the `slow` pytest
-  target)** uses the checked native runner for `hello_world` and `coremark`
-  in both `bram` and `ddr`. It verifies `SAVABLE=1` mid-execution and mid-drain
-  checkpoint replay against the live BRAM `hello_world` run.
+  target):** runs live unseeded cocotb simulations of `hello_world` and
+  `coremark` in both `bram` and `ddr`, builds the checked native runner,
+  verifies equal cycle totals, CoreMark ticks and CPU UART bytes
+  against those four live cocotb runs alongside the program and summary
+  invariants, and verifies `SAVABLE=1` mid-execution and mid-drain checkpoint
+  save and restore against the live BRAM `hello_world` run:
 
 ```bash
 ./scripts/frost.py run python3 -m tests.test_native_sim --all

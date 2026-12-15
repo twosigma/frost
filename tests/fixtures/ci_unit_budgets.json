@@ -52,12 +52,15 @@
     "axi_behavioral_memory_wrap": 15,
     "axi_behavioral_memory_zero": 15,
     "axi_cdc": 19,
+    "axi_cdc_256": 30,
+    "axi_cdc_reset_pair": 24,
     "axi_checker": 14,
     "axi_coherent_bridge": 19,
     "axi_coherent_bridge_32": 18,
     "axi_coherent_bridge_64": 17,
     "axi_mux": 20,
     "axi_register_slice": 14,
+    "axil_checker": 40,
     "axil_reg_bridge": 18,
     "axil_register_slice": 14,
     "backing_btb": 19,
@@ -169,6 +172,7 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
+
     "cpu_top_writethrough": 839,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
@@ -209,6 +213,7 @@
     "fp_engine_equiv": 97,
     "fp_fma_pipe_equiv": 69,
     "fp_shim": 20,
+    "fp_shim_pipe": 60,
     "frontend_validity_tracker": 15,
     "frost_cache": 21,
     "frost_cache_concurrency": 41,
@@ -284,6 +289,7 @@
     "load_queue": 35,
     "load_queue_axi_errors": 34,
     "load_queue_no_prepare_busy": 34,
+    "load_queue_probe_inval": 50,
     "load_queue_probe_launch": 34,
     "load_queue_sq_forward": 35,
     "load_queue_writethrough": 33,
@@ -334,6 +340,7 @@
     "platform_dma_reset": 532,
     "platform_dma_reset_async": 553,
     "platform_ext_ddr_reset": 509,
+    "platform_ext_ddr_reset_async": 553,
     "platform_ext_ddr_reset_link": 505,
     "platform_no_cached_tier": 560,
     "pmu_accounting": 840,
@@ -373,6 +380,8 @@
     "store_queue_axi": 23,
     "tage_history": 19,
     "tage_predictor": 19,
+    "test_memerr_decerr_rd_preserved_retry": 510,
+
     "tomasulo_b2b_wakeup": 28,
     "tomasulo_coherence": 154,
     "tomasulo_coherence_l0_256": 153,
@@ -600,6 +609,15 @@
       "allowance_multiplier": 2.2
     },
     {
+      "base_commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
+      "description": "Clean container runs with build time included. Use the slowest platform reset case as the split-clock DMA budget floor.",
+      "measured_seconds": {
+        "load_queue_probe_inval": 18.377,
+        "platform_ext_ddr_reset_async": 113.364
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
       "commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
       "description": "Clean single-bench runs with assertions and line, branch, cover-point and toggle coverage in the pinned frost image on a shared host. The commit is the base of the write-buffer verification change. Planned seconds retain earlier floors and allow at least 2.2 times the complete local container wall time.",
       "measured_seconds": {
@@ -684,10 +702,14 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9477,
-    "Unit Tests B": 9772,
-    "Unit Tests C": 9469,
-    "Unit Tests D": 9536,
+    "Unit Tests A": 9812,
+
+    "Unit Tests B": 9810,
+
+    "Unit Tests C": 9749,
+
+    "Unit Tests D": 9686,
+
     "Unit Tests E": 9501
   },
   "parallel_benchmark": {
@@ -723,7 +745,7 @@
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (148 ceilings: 8.7 GB for frost_rvfi_platform, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -942,6 +964,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "axi_cdc_reset_pair_tb": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "axi_checker": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -955,6 +981,10 @@
       "source": "assumed"
     },
     "axi_register_slice": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axil_checker": {
       "bytes": 1500000000,
       "source": "assumed"
     },

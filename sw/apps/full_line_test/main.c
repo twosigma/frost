@@ -28,11 +28,12 @@
  * order     two cached plain stores, then at once a younger load of the same
  *           dword (forwarding), fence, fence.i, cbo.clean, cbo.flush,
  *           cbo.inval, cbo.zero, or LR/SC to the same line.
- * dma       the DMA engine reads and writes lines that the CPU writes whole.
- *           DMA requests reach the ingress between a block's acquisition
- *           without a fill and its second sector's install. The DMA's copies
- *           and final memory are checked per dword, then a quiet copy must
- *           match the CPU's view exactly.
+ * dma       the DMA engine reads and writes lines that the CPU writes whole,
+ *           including a sweep of CPU start lines in both DMA modes. A DMA
+ *           request can reach ingress between the acquisition and its second
+ *           sector install. The request waits for Release before
+ *           probing. Check the copies and final memory per dword, then
+ *           require a quiet copy to match the CPU's view exactly.
  *
  * The cocotb watch (cocotb_tests/cache/full_line_watch.py) requires the
  * store-queue and L1D events that each part exists to reach.
@@ -50,7 +51,8 @@
 #define SQUASH_BASE (REGION + 0xC0000ul)
 #define ORDER_BASE (REGION + 0xD0000ul)
 #define DMA_LINES 32u
-#define DMA_BYTES (DMA_LINES * 64u)
+#define DMA_MIXED_ROUNDS 12u
+#define DMA_SWEEP_LINES 8u
 #define DMA_R (REGION + 0x100000ul)
 #define DMA_B (REGION + 0x110000ul)
 /* Bits above the physical address width: a load access fault. */
@@ -421,10 +423,12 @@ static uint64_t tagged(uint32_t line, uint32_t dw, uint32_t version)
     return ((uint64_t) version << 32) | (line << 8) | dw;
 }
 
-static void write_lines(uint32_t first, uint32_t version, int gaps)
+static void write_lines(uint32_t lines, uint32_t first, uint32_t version, int gaps)
 {
-    for (uint32_t n = 0; n < DMA_LINES; n++) {
-        uint32_t line = (first + n) % DMA_LINES;
+    for (uint32_t n = 0; n < lines; n++) {
+        uint32_t line = first + n;
+        if (line >= lines)
+            line -= lines;
         volatile uint64_t *p = (volatile uint64_t *) (DMA_R + 64ul * line);
         for (uint32_t dw = 0; dw < 8; dw++) {
             p[dw] = tagged(line, dw, version);
@@ -470,41 +474,41 @@ static void write_during_fill(uint32_t version)
         prev[dw] = tagged(first - 1, dw, version);
 }
 
-static void flush_dma_region(void)
+static void flush_dma_region(uint32_t bytes)
 {
-    flush_range(DMA_R, DMA_BYTES);
-    flush_range(DMA_B, DMA_BYTES);
+    flush_range(DMA_R, bytes);
+    flush_range(DMA_B, bytes);
 }
 
-static uint32_t dma_run(uint64_t src, uint64_t dst, uint32_t mode, uint32_t pattern)
+static void dma_run(uint64_t src, uint64_t dst, uint32_t bytes, uint32_t mode, uint32_t pattern)
 {
-    dma_engine_setup((uint32_t) src,
-                     (uint32_t) dst,
-                     DMA_BYTES / (mode & DMA_ENGINE_MODE_FILL ? 2 : 1),
-                     mode,
-                     pattern,
-                     0,
-                     0);
+    dma_engine_setup((uint32_t) src, (uint32_t) dst, bytes, mode, pattern, 0, 0);
     dma_engine_start();
-    return 0;
 }
 
 static void test_dma(void)
 {
     uint32_t version = 1;
-    write_lines(0, version, 0);
-    for (uint32_t round = 0; round < 12; round++) {
+    write_lines(DMA_LINES, 0, version, 0);
+    /* Keep the mixed trials. Then sweep all eight starting lines of a short
+     * stream without gaps, once per DMA mode. With independent CPU and SoC
+     * clocks, the mixed trials can miss the pair hold for an entire run. */
+    for (uint32_t round = 0; round < DMA_MIXED_ROUNDS + 2 * DMA_SWEEP_LINES; round++) {
         uint32_t burst = round & 1 ? DMA_ENGINE_MODE_BURST : 0;
-        uint32_t first = (uint32_t) rnd() % DMA_LINES;
+        int sweep = round >= DMA_MIXED_ROUNDS;
+        uint32_t lines = sweep ? DMA_SWEEP_LINES : DMA_LINES;
+        uint32_t bytes = lines * 64u;
+        uint32_t first = sweep ? (round - DMA_MIXED_ROUNDS) / 2 : (uint32_t) rnd() % DMA_LINES;
+        int gaps = !sweep && (round & 2);
         /* DMA copies R while the CPU writes every line of R whole. */
-        flush_dma_region();
+        flush_dma_region(bytes);
         uint32_t lo = version;
         version++;
-        dma_run(DMA_R, DMA_B, DMA_ENGINE_MODE_COPY | burst, 0);
-        write_lines(first, version, round & 2);
+        dma_run(DMA_R, DMA_B, bytes, DMA_ENGINE_MODE_COPY | burst, 0);
+        write_lines(lines, first, version, gaps);
         if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
             fail("dma_copy_error", round, 0, 0);
-        for (uint32_t line = 0; line < DMA_LINES; line++)
+        for (uint32_t line = 0; line < lines; line++)
             for (uint32_t dw = 0; dw < 8; dw++) {
                 uint64_t got = *(volatile uint64_t *) (DMA_B + 64ul * line + 8ul * dw);
                 uint32_t v = (uint32_t) (got >> 32);
@@ -512,40 +516,41 @@ static void test_dma(void)
                     fail(
                         "dma_read", DMA_B + 64ul * line + 8ul * dw, got, tagged(line, dw, version));
             }
-        for (uint32_t line = 0; line < DMA_LINES; line++)
+        for (uint32_t line = 0; line < lines; line++)
             for (uint32_t dw = 0; dw < 8; dw++) {
                 uint64_t got = *(volatile uint64_t *) (DMA_R + 64ul * line + 8ul * dw);
                 if (got != tagged(line, dw, version))
                     fail("cpu_after_copy", DMA_R + 64ul * line, got, tagged(line, dw, version));
             }
         /* DMA fills the upper half of R while the CPU writes all of R whole. */
-        flush_dma_region();
+        flush_dma_region(bytes);
         version++;
         uint32_t pattern = 0xD0000000u + (round << 16);
-        /* Warm the first DMA block so its second transfer can arrive
-         * during the older CPU miss, even when DMA crosses clock domains. */
-        if (!(round & 2))
-            (void) *(volatile uint64_t *) (DMA_R + DMA_BYTES / 2);
-        dma_run(0, DMA_R + DMA_BYTES / 2, DMA_ENGINE_MODE_FILL | burst, pattern);
-        if (round & 2)
-            write_lines(first, version, 1);
-        else
+        /* During the mixed fill cases, give the next pair's acquisition
+         * an older CPU miss to wait behind. Keep the short sweep independent. */
+        if (!sweep && !gaps)
+            (void) *(volatile uint64_t *) (DMA_R + bytes / 2);
+        dma_run(0, DMA_R + bytes / 2, bytes / 2, DMA_ENGINE_MODE_FILL | burst, pattern);
+        if (!sweep && !gaps)
             write_during_fill(version);
+        else
+            write_lines(lines, first, version, gaps);
         if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
             fail("dma_fill_error", round, 0, 0);
-        for (uint32_t line = 0; line < DMA_LINES; line++)
+        for (uint32_t line = 0; line < lines; line++)
             for (uint32_t dw = 0; dw < 8; dw++) {
                 uint64_t got = *(volatile uint64_t *) (DMA_R + 64ul * line + 8ul * dw);
-                uint32_t word = (line - DMA_LINES / 2) * 16 + dw * 2;
+                uint32_t word = (line - lines / 2) * 16 + dw * 2;
                 uint64_t dma = ((uint64_t) (pattern + word + 1) << 32) | (pattern + word);
-                int ok = got == tagged(line, dw, version) || (line >= DMA_LINES / 2 && got == dma);
+                int ok = got == tagged(line, dw, version) || (line >= lines / 2 && got == dma);
                 if (!ok)
                     fail("final", DMA_R + 64ul * line + 8ul * dw, got, tagged(line, dw, version));
             }
         /* A quiet copy sees what the CPU sees. */
-        dma_run(DMA_R, DMA_B, DMA_ENGINE_MODE_COPY | burst, 0);
-        dma_engine_wait();
-        for (uint32_t i = 0; i < DMA_BYTES / 8; i++) {
+        dma_run(DMA_R, DMA_B, bytes, DMA_ENGINE_MODE_COPY | burst, 0);
+        if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
+            fail("quiet_copy_error", round, 0, 0);
+        for (uint32_t i = 0; i < bytes / 8; i++) {
             uint64_t want = *(volatile uint64_t *) (DMA_R + 8ul * i);
             uint64_t got = *(volatile uint64_t *) (DMA_B + 8ul * i);
             if (got != want)
@@ -553,10 +558,11 @@ static void test_dma(void)
         }
         /* Whole lines again, written without a fill; a copy reads them exactly. */
         version++;
-        write_lines(first, version, 0);
-        dma_run(DMA_R, DMA_B, DMA_ENGINE_MODE_COPY | burst, 0);
-        dma_engine_wait();
-        for (uint32_t line = 0; line < DMA_LINES; line++)
+        write_lines(lines, first, version, 0);
+        dma_run(DMA_R, DMA_B, bytes, DMA_ENGINE_MODE_COPY | burst, 0);
+        if (dma_engine_wait() & DMA_ENGINE_STATUS_ERROR)
+            fail("exact_copy_error", round, 0, 0);
+        for (uint32_t line = 0; line < lines; line++)
             for (uint32_t dw = 0; dw < 8; dw++) {
                 uint64_t got = *(volatile uint64_t *) (DMA_B + 64ul * line + 8ul * dw);
                 if (got != tagged(line, dw, version))

@@ -32,6 +32,7 @@ from typing import Any
 import cocotb
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
 
+from cocotb_tests.cache.line_scoreboard import drained, ports
 from cocotb_tests.cache.test_frost_cache import (
     BASE_ADDR,
     CLOCK_PERIOD_NS,
@@ -445,6 +446,7 @@ class WriteDecisions:
 
 
 @cocotb.test()
+@drained
 async def test_halves_share_one_fill_and_a_reader_past_the_seats_waits(
     dut: Any,
 ) -> None:
@@ -506,6 +508,7 @@ async def test_halves_share_one_fill_and_a_reader_past_the_seats_waits(
 
 
 @cocotb.test()
+@drained
 async def test_dirty_writeback_missing_in_l2_fills_then_merges(dut: Any) -> None:
     """A dirty 32-byte writeback whose line the L2 lacks fills, then merges.
 
@@ -525,7 +528,7 @@ async def test_dirty_writeback_missing_in_l2_fills_then_merges(dut: Any) -> None
         _ddr_put_line(dut, model, a, whole)
         new = _pattern(7 + k)
 
-        # A whole-line store allocates in the L1D without a fill; the walker
+        # Four dword stores dirty the L1D sector. The walker
         # reads of new lines of its L2 set make sure the L2 lacks the line.
         model.write_line(dirty, new, FULL)
         await _port_transaction(
@@ -554,6 +557,7 @@ async def test_dirty_writeback_missing_in_l2_fills_then_merges(dut: Any) -> None
 
 
 @cocotb.test()
+@drained
 async def test_writeback_waits_behind_the_lines_read_fill(dut: Any) -> None:
     """A 32-byte writeback that arrives while its line's read fill is out waits.
 
@@ -613,6 +617,7 @@ async def test_writeback_waits_behind_the_lines_read_fill(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_both_halves_written_back_separately_combine(dut: Any) -> None:
     """Writebacks of both halves combine in one L2 line and leave as one write.
 
@@ -631,7 +636,7 @@ async def test_both_halves_written_back_separately_combine(dut: Any) -> None:
         new_lo, new_hi = _pattern(20 + k), _pattern(30 + k)
         if not held:
             await _read(dut, "wup", a)  # the line becomes resident in the L2
-        # Whole-line stores allocate in the L1D without a fill.
+        # Store both sectors using legal dword strobes.
         model.write_line(a, new_lo, FULL)
         model.write_line(b, new_hi, FULL)
         await _port_transaction(dut, "up", write=True, addr=a, wdata=new_lo, wstrb=FULL)
@@ -673,6 +678,7 @@ async def test_both_halves_written_back_separately_combine(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dma_writes_change_only_their_half(dut: Any) -> None:
     """DMA writes, whole and four-byte like NIC status words, keep the other half.
 
@@ -833,6 +839,7 @@ async def test_dma_writes_change_only_their_half(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_l2_orders_both_halves_in_acceptance_order(dut: Any) -> None:
     """A read between two DMA writes of one line sees the first, not the second.
 
@@ -882,6 +889,7 @@ async def test_l2_orders_both_halves_in_acceptance_order(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     """Many misses on both halves of many lines are in flight at the AXI port.
 
@@ -940,6 +948,7 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_fence_writes_back_into_lines_the_l2_lacks(dut: Any) -> None:
     """fence.i completes while its writebacks' L2 fills are still pending.
 
@@ -1207,6 +1216,7 @@ async def component_install_before_victim_acceptance(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_refill_waits_for_the_lines_writeback(dut: Any) -> None:
     """A line evicted dirty is fetched again only after its writeback lands.
 
@@ -1251,14 +1261,15 @@ async def test_refill_waits_for_the_lines_writeback(dut: Any) -> None:
     assert acks and reads[0] > acks[0], (
         f"the line was read in cycle {reads[0]} before its writeback landed"
     )
-    await _check(dut, model, "wup", a)
     wup.stop()
     iup.stop()
+    await _check(dut, model, "wup", a)
     await mon.assert_clean()
     mon.stop()
 
 
 @cocotb.test()
+@drained
 async def test_reset_with_misses_in_flight(dut: Any) -> None:
     """A reset with fills in flight leaves every line reading its DDR contents.
 
@@ -1277,6 +1288,8 @@ async def test_reset_with_misses_in_flight(dut: Any) -> None:
     await _fire(dut, "iup", write=False, addr=lines[0] + LINE_BYTES, req_id=0)
     await _settle(dut, 30)
     await FallingEdge(dut.i_clk)
+    ports["up"].reset_with_reads(set(range(4)))
+    ports["iup"].reset_with_reads({0})
     dut.i_rst.value = 1
     dut.i_down_hold.value = 0
     dut.i_up_req_valid.value = 0
@@ -1299,6 +1312,7 @@ async def test_reset_with_misses_in_flight(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_many_misses_reach_the_high_miss_slots(dut: Any) -> None:
     """Every port's misses together fill the L2's miss slots.
 
@@ -1368,6 +1382,8 @@ async def test_many_misses_reach_the_high_miss_slots(dut: Any) -> None:
     watcher.cancel()
     dut._log.info(f"peak L2 miss slots in use: {peak[0]} of {num_mshr}")
     assert peak[0] >= min(num_mshr, 12), f"only {peak[0]} miss slots were ever busy"
+    for col in cols.values():
+        col.stop()
     for line in lines:
         for half in _half(line):
             await _check(dut, model, "wup", half)
@@ -1379,6 +1395,7 @@ async def test_many_misses_reach_the_high_miss_slots(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> None:
     """The write-fill event counts each 32-byte write that fetches its L2 line.
 
@@ -1410,10 +1427,11 @@ async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> N
         _ddr_put_line(dut, model, a, whole)
         new = _pattern(210 + k)
         model.write_line(dirty, new, FULL)
-        # A whole-line store allocates in the L1D without reaching the L2.
+        # Displace the clean L2 copy fetched by the first dword store.
         await _port_transaction(
             dut, "up", write=True, addr=dirty, wdata=new, wstrb=FULL
         )
+        await _evict_from_l2(dut, [a])
         mark = mon.cycle
         watch = WriteDecisions(dut, a)
         before = _copy_perf_counts(counts)
@@ -1458,7 +1476,7 @@ async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> N
     model.write_line(b, new_hi, FULL)
     await _port_transaction(dut, "up", write=True, addr=a, wdata=new_lo, wstrb=FULL)
     await _port_transaction(dut, "up", write=True, addr=b, wdata=new_hi, wstrb=FULL)
-    await _settle(dut)  # the stores are acknowledged before they install
+    await _evict_from_l2(dut, [a])
     evict_a = await _next_miss_evicts_from_l1d(dut, a)
     evict_b = await _next_miss_evicts_from_l1d(dut, b)
     mark = mon.cycle
@@ -1548,6 +1566,7 @@ async def test_write_fill_counts_the_writes_that_fetch_their_line(dut: Any) -> N
 
 
 @cocotb.test()
+@drained
 async def test_write_read_wait_counts_writes_held_behind_a_read(dut: Any) -> None:
     """The write-read wait events count writes that wait for a read of their line.
 
@@ -1602,7 +1621,7 @@ async def test_write_read_wait_counts_writes_held_behind_a_read(dut: Any) -> Non
         await _port_transaction(
             dut, "up", write=True, addr=dirty, wdata=new, wstrb=FULL
         )
-        await _settle(dut)  # the store is acknowledged before it installs
+        await _evict_from_l2(dut, [a])
         evictor = await _next_miss_evicts_from_l1d(dut, dirty)
         watch = WriteDecisions(dut, a)
         before = _copy_perf_counts(counts)

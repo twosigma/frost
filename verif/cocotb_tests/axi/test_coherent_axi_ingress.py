@@ -146,3 +146,49 @@ async def independent_results_preserve_axi_burst_order(dut: Any) -> None:
     assert b.ingress.grant_order[4:] != sorted(b.ingress.grant_order[4:])
     b.check_memory()
     await b.check_clean()
+
+
+@cocotb.test()
+async def all_credits_block_another_line(dut: Any) -> None:
+    """Stop U, fill exactly the registry capacity, then offer an independent read."""
+    b = await _start(dut, seed=34, ingress_ready=1.0)
+    home = b.ingress
+    assert isinstance(home, CoherentHome)
+    home.pause = "u"
+    home.max_latency = 1
+    beats = home.slots * 32 // b.bus
+    base = REGION_BASE + 0xA000
+    write = b.write(base, beats - 1, b.max_size, INCR, strobe_bias=1.0)
+    for _ in range(500):
+        await RisingEdge(dut.i_clk)
+        if len(home.pending) == home.slots and all(
+            q.phase == "u" for q in home.pending.values()
+        ):
+            break
+    else:
+        raise AssertionError(f"could not fill {home.slots} credits up to U")
+    assert home.max_occupied == home.slots
+    assert 19 in {q.tid for q in home.pending.values()}
+    read = b.read(base + 0x800, 0, b.max_size, INCR)
+    for _ in range(100):
+        await RisingEdge(dut.i_clk)
+        if int(dut.o_line_req_valid.value):
+            break
+    else:
+        raise AssertionError("no extra line request at full occupancy")
+    for _ in range(12):
+        await RisingEdge(dut.i_clk)
+        assert not int(dut.i_line_req_ready.value)
+        assert not int(dut.o_axi_bvalid.value)
+        assert len(home.outstanding) == home.slots
+    home.pause = None
+    # All releases are due. The peer chooses a seeded permutation and can
+    # transfer one per edge, with consecutive responses starting at U+1.
+    for _ in range(home.slots):
+        await RisingEdge(dut.i_clk)
+        assert int(dut.i_u_valid.value) and int(dut.o_u_ready.value)
+    await _wait(dut, [write, read])
+    assert write.resp == OKAY
+    b.check_read(read)
+    b.check_memory()
+    await b.check_clean()

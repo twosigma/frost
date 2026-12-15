@@ -136,6 +136,13 @@ Save the executable and disassembly with each capture: compiler changes can
 change the loop. `<<PASS>>` requires data checks and nonzero cycle windows;
 DMA duty and repeatability limits are analysis gates, separate from data validity.
 
+The [opt-in CI service job](../../../tests/README.md#explicit-memory-capture-groups)
+runs `copy_pair_main_{pairs,steady,chases,dma_cont,dma_periodic,strides}` with
+respective masks `007`, `018`, `020`, `040`, `080` and `100` in hexadecimal.
+The monitor pairs the retired markers and requires a fresh writeback drain
+for each window. CI checks for completed DMA lines and prefetch pause cycles
+in every window of both DMA masks. Only mask `080` links the timer handler.
+
 `perf-modeling/tools/capture_results.py` requires the complete ordered set of
 windows selected by the printed mask and all 141 counters. It preserves raw
 records and sampled deltas and rejects incomplete output. Without a complete

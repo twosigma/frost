@@ -31,8 +31,9 @@ Background agent traffic runs beside the program: DMA reads of any node, DMA
 writes of DMA-only nodes in the same sets, and L2 prefetches. Odd seeds also
 hold grants, put acknowledgements and releases for random bursts.
 
-Environment: STALE_SEEDS, STALE_SEED0 and STALE_OPS size the run; STALE_DELAY
-randomizes memory latency (and so reorders responses); STALE_AGENT is the
+STALE_SEEDS, STALE_SEED0 and STALE_OPS size the run, including a partial
+last batch. The node-reuse run randomizes memory latency by default. Set
+STALE_DELAY=0 for fixed read latency. STALE_AGENT is the
 agent's per-cycle start probability (0 turns it off); STALE_POOL sets the node
 count; STALE_L1D names the L1D size for the default pool. STALE_WATCH (a hex
 block address) logs that block's channel traffic, and STALE_LO/STALE_HI a
@@ -138,6 +139,10 @@ class NodeCluster(FullCluster):
         # Program items in order: [kind, address, value, mask, state].
         self.program: deque[list[Any]] = deque()
         self.loads_checked = 0
+        self.load_stalls = 0
+        self.hold_edges = 0
+        self.agent_q = 0
+        self.random_delay = False
         self.failures: list[str] = []
         # Issue loads in program order (a stream that a load loop trains).
         self.in_order_loads = False
@@ -181,6 +186,7 @@ class NodeCluster(FullCluster):
             self.agent_op = (kind, sector, data)
             src = 3 if kind == 2 else 2
             q = pack((2, src), (2, 3), (4, 13 if src == 2 else 1), (1, 0))
+            self.agent_q = q
             opcode = (7, 8, 9)[kind]
             request = pack(
                 (4, opcode),
@@ -222,10 +228,11 @@ class NodeCluster(FullCluster):
                             f"cycle {self.cycle}: DMA read {sector + 8 * word:#x} got "
                             f"{got:#x} want {want:#x}"
                         )
-            q = grant[1]
             await self.set(
                 i_agent_c_valid=1,
-                i_agent_c=pack((9, q), (6, grant[2]), (p, sector), (2, 0), (1, 0)),
+                i_agent_c=pack(
+                    (9, self.agent_q), (6, grant[2]), (p, sector), (2, 0), (1, 0)
+                ),
             )
             self.agent_state = 5 if self.get("o_agent_c_ready") else 4
         elif state == 4:
@@ -467,6 +474,7 @@ class NodeCluster(FullCluster):
         last_plain = False
         hold_left = 0
         hold_kind = 0
+        held_response = None
         stall = 0
 
         def store_committable(k: int) -> bool:
@@ -490,21 +498,24 @@ class NodeCluster(FullCluster):
             stall += 1
             assert stall < 20000, f"no progress at cycle {self.cycle}"
             if self.hold_grant_cycles:
+                await self.set(i_hold_grant=1)
                 self.hold_grant_cycles -= 1
-                await self.set(i_hold_grant=int(self.hold_grant_cycles > 0))
-            if os.environ.get("STALE_DELAY") and rng.random() < 0.3:
+            elif not hold:
+                await self.set(i_hold_grant=0)
+            if self.random_delay and rng.random() < 0.3:
                 self.read_delay = rng.randrange(3, 60)
             if hold:
                 if hold_left == 0 and rng.random() < 0.02:
                     hold_left = rng.randrange(1, 30)
                     hold_kind = rng.randrange(1, 8)
-                if hold_left:
-                    hold_left -= 1
                 await self.set(
                     i_hold_grant=int(bool(hold_left and hold_kind & 1)),
                     i_hold_wa=int(bool(hold_left and hold_kind & 2)),
                     i_hold_release=int(bool(hold_left and hold_kind & 4)),
                 )
+                if hold_left:
+                    self.hold_edges += 1
+                    hold_left -= 1
             completed = self.dones - done_base
             write = False
             if (
@@ -569,8 +580,31 @@ class NodeCluster(FullCluster):
             response = None
             ready = int(rng.random() < 0.8)
             await self.set(i_read_ready=ready)
-            if self.get("o_read_valid") and ready:
-                response = (self.get("o_read_id"), self.get("o_read_data"))
+            offered = (
+                (
+                    self.get("o_read_id"),
+                    self.get("o_read_data"),
+                    self.get("o_read_error"),
+                )
+                if self.get("o_read_valid")
+                else None
+            )
+            assert held_response is None or held_response == offered, (
+                self.cycle,
+                held_response,
+                offered,
+            )
+            if offered is not None:
+                rid, value, error = offered
+                assert not error and rid in inflight and inflight[rid] != issue, (
+                    self.cycle,
+                    offered,
+                )
+                if ready:
+                    response = rid, value
+                else:
+                    self.load_stalls += 1
+            held_response = None if ready else offered
             ready_now = self.get("o_store_ready")
             await self.tick()
             await self.set(i_read_valid=0)
@@ -733,11 +767,24 @@ async def node_reuse(dut: Any, seed: int, ops: int, hold: bool) -> None:
     c.agent_targets = nodes + c.dma_nodes
     c.agent_rate = float(os.environ.get("STALE_AGENT", "0.04"))
     c.agent_on = c.agent_rate > 0
-    for _ in range(ops // 20):
-        build_ops(c, rng, nodes, 20)
+    c.random_delay = os.environ.get("STALE_DELAY", "1") != "0"
+    for first in range(0, ops, 20):
+        build_ops(c, rng, nodes, min(20, ops - first))
         await c.run_program(hold=hold)
     await c.agent_quiesce()
     await c.drain()
+    assert not c.agent.live
+    dut._log.info(
+        "NODE_REUSE ops=%d load stalls=%d holds=%d read latencies=%s",
+        ops,
+        c.load_stalls,
+        c.hold_edges,
+        sorted(c.mem.latencies),
+    )
+    if ops == 200 and seed in range(1, 5):
+        assert c.loads_checked and c.load_stalls and (not hold or c.hold_edges)
+        if c.random_delay:
+            assert len(c.mem.latencies) > 1
     for node in c.dma_nodes:
         for offset in range(0, NODE, 8):
             got = await c.read(node + offset)

@@ -45,6 +45,12 @@ STARTUP_TIMEOUT_SECONDS = 300
 PROCESS_TIMEOUT_SECONDS = 120
 FULL_SWEEP_TIMEOUT_SECONDS = 1800
 CONTROL_STARTS = 3
+STARTUP_FIXTURE_FILES = (
+    "test_random_start_smoke.py",
+    "test_real_program.py",
+    "cpu_structs.py",
+    "sim_assertions.py",
+)
 # Contention multipliers for explicit timeout and full sweep requests,
 # calibrated from 4-CPU / 15 GiB container measurements:
 # - 1-worker serial: 64.22 s (non-cov, 72 starts) / 106.90 s (cov, 42 starts)
@@ -212,11 +218,7 @@ def startup_fixture_digest() -> str:
     """Identify the runner and all Python code that controls the reset sample."""
     fixture = hashlib.sha256()
     fixture.update(Path(__file__).read_bytes())
-    for name in (
-        "test_random_start_smoke.py",
-        "test_real_program.py",
-        "sim_assertions.py",
-    ):
+    for name in STARTUP_FIXTURE_FILES:
         path = Path(__file__).resolve().parents[1] / "verif/cocotb_tests" / name
         fixture.update(path.read_bytes())
     return fixture.hexdigest()
