@@ -42,7 +42,10 @@
  * AXI beats until accepted: the controller keeps running through CPU resets.
  * Withdrawing W after AW was accepted could pair the next data with the old
  * address. i_axi_rst instead gates all issue VALIDs low immediately and
- * clears them on the clock edge. Initializers define power-up state.
+ * clears them on the clock edge. Assert i_rst on at least one i_clk edge
+ * while i_axi_rst is high to clear both the in-flight and stale ID bitmaps.
+ * A later, separate i_rst can mark discarded IDs as stale and keep
+ * o_req_ready low until the next i_axi_rst. Initializers define power-up state.
  *
  * Response path: R and B land in one-entry output registers. R has priority
  * onto the single line response port and is always accepted, since its

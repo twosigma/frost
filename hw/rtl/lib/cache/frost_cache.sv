@@ -58,8 +58,10 @@
  * Hits and misses on other lines proceed past pending misses, including
  * lines of the same set, several MSHRs fetch at once, and writebacks drain
  * independently. Hits and allocations touch their set's pseudo-LRU state in
- * W, allocations only one time in 32 with BIMODAL_INSERT (an untouched fill
- * stays the set's next victim); probes, merges, and waiters leave it alone.
+ * W. With BIMODAL_INSERT, allocations touch the tree only one time in 32.
+ * An untouched fill into the tree's victim way leaves it as the tree's victim.
+ * A later miss prefers a free invalid way and skips ways a miss slot owns.
+ * Probes, merges, and waiters leave the tree unchanged.
  *
  * Ordering (the slave side of the protocol): requests to the same line take
  * effect in acceptance order, though responses may leave in another order.
@@ -484,10 +486,10 @@ module frost_cache #(
         assert ((mstate_q == M_SWEEP) && (sweep_idx_q == {SetBits{1'b1}}));
     end
 `endif
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The per-set valid flops supply lookup validity in this mode.
     logic ram_valid_unused;
     assign ram_valid_unused = ^tag_ram_valid;
-    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : gen_ram_valid
     assign tag_rdata_valid = tag_ram_valid;
   end
@@ -554,12 +556,13 @@ module frost_cache #(
   logic                plru_we;
   logic [ SetBits-1:0] plru_waddr;
   logic [PlruBits-1:0] plru_wdata;
-  // With BIMODAL_INSERT, a fill makes its line the set's most recently used
-  // one time in 32, chosen by a free-running LFSR, and otherwise leaves the
-  // state alone, so the line stays the set's next victim until a hit touches
-  // it (bimodal insertion). A working set somewhat larger than the cache then
-  // keeps part of itself resident, where touching on every fill would evict
-  // each line before its next use.
+  // With BIMODAL_INSERT, an allocation touches its way one time in 32,
+  // chosen by a free-running LFSR. Other allocations leave the tree unchanged.
+  // A fill into the tree's pseudo-LRU victim then leaves that way as the
+  // tree's victim until a later touch changes it. A miss still prefers a free
+  // invalid way and skips ways a miss slot owns. A working set somewhat larger
+  // than the cache then keeps part of itself resident, where touching on
+  // every fill would evict each line before its next use.
   logic                fill_touch;
   if (WAYS > 1) begin : gen_plru
     logic [PlruBits-1:0] plru_ram_rdata;
@@ -603,10 +606,10 @@ module frost_cache #(
   end else begin : gen_no_plru
     assign plru_rdata = '0;
     assign fill_touch = 1'b1;
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // A direct-mapped cache has no PLRU state to update.
     logic plru_unused;
     assign plru_unused = plru_we ^ (^plru_waddr) ^ (^plru_wdata);
-    /* verilator lint_on UNUSEDSIGNAL */
   end
 
   // ===========================================================================
@@ -681,10 +684,10 @@ module frost_cache #(
     logic [LineBits-1:0] data_rdata_q;
     always_ff @(posedge i_clk) data_rdata_q <= bank_rdata[rd_way_q[DATA_READ_LATENCY-2]];
     assign data_rdata = data_rdata_q;
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The per-way RAMs read by set, leaving the shared row address idle.
     logic data_raddr_unused;
     assign data_raddr_unused = data_re ^ (^data_raddr);
-    /* verilator lint_on UNUSEDSIGNAL */
   end else begin : gen_data_array
     // W issues reads from registers. A read never meets a same-edge write of
     // its row: W reads a valid way or the victim it is taking, and no fill
@@ -710,10 +713,10 @@ module frost_cache #(
         .i_raddr(data_raddr),
         .o_rdata(data_rdata)
     );
-    /* verilator lint_off UNUSEDSIGNAL */
+
+    // The shared RAM reads by row, leaving the per-way read controls idle.
     logic data_rset_unused;
     assign data_rset_unused = (^data_rset) ^ rp_push_used ^ (^rp_push_way);
-    /* verilator lint_on UNUSEDSIGNAL */
   end
 
   // ===========================================================================
