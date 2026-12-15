@@ -3975,6 +3975,207 @@ async def test_integrated_fu_partial_flush_inflight(dut: Any) -> None:
 # =============================================================================
 
 
+async def snapshot_sq_wait_counters(dut_if: TomasuloInterface) -> dict[int, int]:
+    """Capture the wrapper counters and return them by profiling index."""
+    dut = dut_if.dut
+    dut.i_perf_snapshot_capture.value = 1
+    await dut_if.step()
+    dut.i_perf_snapshot_capture.value = 0
+    await dut_if.step()
+
+    counters = {}
+    for index in (63, 85, 86, 90, 92, 93):
+        dut.i_perf_counter_select.value = index - 42
+        await Timer(1, unit="ps")
+        counters[index] = int(dut.o_perf_counter_data.value)
+    return counters
+
+
+async def dispatch_sq_wait_load(dut_if: TomasuloInterface, addr: int, rd: int) -> int:
+    """Allocate and dispatch a load that the ROB classifies as MEM_RS."""
+    tag = await dut_if.dispatch(
+        AllocationRequest(
+            pc=0x3000 + 4 * rd, rs_type=RS_MEM, dest_reg=rd, dest_valid=True
+        )
+    )
+    dut_if.drive_rs_dispatch(
+        rs_type=RS_MEM,
+        rob_tag=tag,
+        op=OP_LW,
+        src1_ready=True,
+        src1_value=addr,
+        src2_ready=True,
+        src3_ready=True,
+        use_imm=True,
+        mem_size=2,
+        mem_signed=False,
+    )
+    await dut_if.step()
+    dut_if.clear_rs_dispatch()
+    return tag
+
+
+@cocotb.test()
+@cocotb.parametrize(trial=["known", "back_to_back", "empty", "resumed"])
+async def test_sq_wait_perf_known(dut: Any, trial: str) -> None:
+    """Known older addresses yield zero disambiguation waits."""
+    dut_if, _ = await setup_test(dut)
+    dut_if.set_fu_ready(RS_MEM, True)
+    store_addr = 0x2000
+    if trial != "empty":
+        store_tag = await dut_if.dispatch(make_store_req())
+        await issue_sw_via_mem_rs(dut_if, store_tag, store_addr, store_data=1)
+        commit = await wait_for_commit(dut_if)
+        assert commit["tag"] == store_tag
+        for _ in range(12):
+            write = dut_if.read_sq_mem_write()
+            if write["en"]:
+                assert write["addr"] == store_addr
+                break
+            await dut_if.step()
+        else:
+            raise TimeoutError("committed store did not launch")
+        # Withhold write completion so the retired non-aliasing store remains
+        # in the SQ while the load is at the ROB head.
+        await dut_if.step()
+        assert dut_if.sq_count == 1 and not dut_if.sq_committed_empty
+        assert int(dut.u_sq.sq_addr_valid.value) != 0
+
+    assert not dut.sq_check_capture_valid.value
+    before = await snapshot_sq_wait_counters(dut_if)
+    assert not dut.sq_all_older_addrs_known.value, "SQ check port must start idle"
+
+    # Queue the loads before enabling MEM_RS issue.
+    dut_if.set_fu_ready(RS_MEM, False)
+    addrs = [0x3000, 0x3100] if trial == "back_to_back" else [0x3000]
+    tags = [
+        await dispatch_sq_wait_load(dut_if, addr, rd)
+        for rd, addr in enumerate(addrs, 5)
+    ]
+    dut_if.set_fu_ready(RS_MEM, True)
+
+    phase1 = []
+    requests = []
+    for _ in range(30):
+        await Timer(1, unit="ps")
+        if dut.sq_check_valid.value and not dut.u_lq.sq_check_phase2.value:
+            probe_tag = int(dut.u_lq.sq_check_rob_tag_q.value)
+            phase1.append((probe_tag, bool(dut.sq_all_older_addrs_known.value)))
+            if probe_tag == tags[0]:
+                assert int(dut.o_head_tag.value) == probe_tag
+            if trial == "resumed":
+                # Stop the probe after phase 2 arms but before the load
+                # launches. An idle capture edge clears the SQ result.
+                await dut_if.step()
+                assert dut.u_lq.sq_check_phase2.value
+                assert dut.sq_all_older_addrs_known.value
+                dut.i_slow_write_inflight.value = 1
+                await Timer(1, unit="ps")
+                assert not dut.sq_check_capture_valid.value
+                await dut_if.step()
+                assert dut.u_lq.sq_check_phase2.value
+                assert not dut.sq_all_older_addrs_known.value
+                dut.i_slow_write_inflight.value = 0
+                await Timer(1, unit="ps")
+                assert dut.sq_check_valid.value
+
+        request = dut_if.read_lq_mem_request()
+        await dut_if.step()
+        dut_if.clear_lq_mem_response()
+        if request["en"]:
+            requests.append(request["addr"])
+            dut_if.drive_lq_mem_response(0x1234)
+        if dut_if.rob_empty:
+            break
+    assert dut_if.rob_empty and requests == addrs
+    assert dut_if.sq_count == int(trial != "empty")
+    expected_phase1 = [] if trial == "empty" else [(tags[0], False)]
+    if trial == "back_to_back":
+        expected_phase1.append((tags[1], True))
+    assert phase1 == expected_phase1, f"phase-1 probes (tag, previous result): {phase1}"
+
+    after = await snapshot_sq_wait_counters(dut_if)
+    delta = {index: after[index] - before[index] for index in before}
+    cocotb.log.info("%s counter deltas %s", trial, delta)
+    assert delta[86] == delta[90] + delta[92] + delta[93], delta
+    sq_wait_cycles = {"empty": 0, "resumed": 2}.get(trial, 1)
+    assert (delta[63], delta[85], delta[92]) == (0, 0, sq_wait_cycles), delta
+
+
+@cocotb.test()
+async def test_sq_wait_perf_delayed(dut: Any) -> None:
+    """Charge one cycle per unknown result captured for the waiting load."""
+    dut_if, _ = await setup_test(dut)
+    dut_if.set_fu_ready(RS_MEM, True)
+    dut_if.set_commit_hold(True)
+    producer = await dut_if.dispatch(make_int_req(rd=1))
+    store_tag = await dut_if.dispatch(make_store_req(pc=0x1004))
+    dut_if.drive_rs_dispatch(
+        rs_type=RS_MEM,
+        rob_tag=store_tag,
+        op=OP_SW,
+        src1_ready=False,
+        src1_tag=producer,
+        src2_ready=True,
+        src2_value=1,
+        src3_ready=True,
+        use_imm=True,
+        mem_size=2,
+        mem_signed=False,
+    )
+    await dut_if.step()
+    dut_if.clear_rs_dispatch()
+    before = await snapshot_sq_wait_counters(dut_if)
+    assert dut_if.sq_count == 1 and not int(dut.u_sq.sq_addr_valid.value)
+
+    load_addr = 0x3000
+    load_tag = await dispatch_sq_wait_load(dut_if, load_addr, rd=5)
+    for _ in range(12):
+        if dut.sq_check_valid.value:
+            break
+        await dut_if.step()
+    else:
+        raise TimeoutError("load did not start its SQ check")
+    assert int(dut.u_lq.sq_check_rob_tag_q.value) == load_tag
+    assert not dut.u_lq.sq_check_phase2.value
+    await dut_if.step()
+
+    # The first probe sampled an unresolved store. Subsequent probes sample the
+    # SQ entry's address-valid bit, which becomes visible to the LQ one edge later.
+    addr_known_at_capture = False
+    unknown_cycles = 0
+    for cycle in range(24):
+        request = dut_if.read_lq_mem_request()
+        if request["en"]:
+            assert addr_known_at_capture and request["addr"] == load_addr
+            break
+        assert not addr_known_at_capture and dut.sq_check_valid.value
+        assert dut.u_lq.sq_check_phase2.value
+        unknown_cycles += 1
+        if cycle == 4:
+            dut_if.drive_cdb_broadcast(tag=producer, value=0x2000)
+        addr_known_at_capture = bool(int(dut.u_sq.sq_addr_valid.value))
+        await dut_if.step()
+        dut_if.clear_cdb_broadcast()
+    else:
+        raise TimeoutError("load did not launch after the store address resolved")
+    assert unknown_cycles >= 5
+    await dut_if.step()
+    dut_if.drive_lq_mem_response(0x1234)
+    cdb = await wait_for_cdb(dut_if)
+    dut_if.clear_lq_mem_response()
+    assert cdb.tag == load_tag and cdb.value == 0x1234
+
+    after = await snapshot_sq_wait_counters(dut_if)
+    delta = {index: after[index] - before[index] for index in before}
+    cocotb.log.info(
+        "delayed counter deltas %s, %d unknown cycles", delta, unknown_cycles
+    )
+    assert (delta[63], delta[85], delta[92]) == (unknown_cycles, 0, 0), (
+        f"counter deltas {delta}, expected {unknown_cycles} unknown cycles"
+    )
+
+
 @cocotb.test()
 async def test_lq_end_to_end_lw(dut: Any) -> None:
     """Full LW flow: ROB alloc -> MEM_RS dispatch -> RS issue -> LQ addr -> mem -> CDB -> commit."""

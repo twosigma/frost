@@ -157,6 +157,8 @@ module load_queue #(
     // the commit block (load queue README, "Forwarding results captured on a
     // flush cycle").
     output logic o_sq_check_capture_valid,
+    // Profiling qualifier for the registered result of the staged load.
+    output logic o_sq_check_result_ready,
     output logic [riscv_pkg::XLEN-1:0] o_sq_check_addr,
     // Identical registered address copies, one per SQ CAM quarter, for fanout.
     // Preserve them through synthesis.
@@ -372,7 +374,7 @@ module load_queue #(
     // A staged load is ready to launch and the memory port is busy (the
     // post-commit write buffer yields the port to loads on this hint).
     output logic o_mem_launch_blocked,
-    output logic o_head_load_bb_sq_wait,  // in sq_check stage but !sq_check_phase2
+    output logic o_head_load_bb_sq_wait,  // staged and waiting for an SQ probe result
     output logic o_head_load_bb_staging,  // catch-all (pre-sq_check capture, drop-pending, etc.)
     // Staging catch-all sub-decomposition (partitions o_head_load_bb_staging):
     output logic o_head_load_bbs_other_in_staging,  // sq_check busy with a DIFFERENT load
@@ -1875,12 +1877,21 @@ module load_queue #(
   assign head_entry_issued     = head_entry_found && lq_issued[head_entry_idx];
   assign head_entry_data_valid = head_entry_found && lq_data_valid[head_entry_idx];
 
-  // The head is blocked on SQ disambiguation when it is staged and the SQ
-  // has unresolved older stores. This follows registered sq_check state.
+  // A new staged load can inherit the previous probe's registered result.
+  // Phase 2 identifies the current load and can stay armed across a pause in
+  // captures. Track the SQ's capture enable to distinguish a missing result
+  // from one that reports an unknown older address.
+  logic sq_check_captured_q;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) sq_check_captured_q <= 1'b0;
+    else sq_check_captured_q <= o_sq_check_capture_valid;
+  end
+  assign o_sq_check_result_ready = sq_check_phase2 && sq_check_captured_q;
+
   logic head_sq_disambig_blocker;
   assign head_sq_disambig_blocker = sq_check_pending &&
                                     (sq_check_rob_tag_q == i_rob_head_tag) &&
-                                    o_sq_check_valid &&
+                                    o_sq_check_valid && o_sq_check_result_ready &&
                                     !i_sq_all_older_addrs_known;
 
   logic head_sq_disambig_hit;
@@ -1906,9 +1917,8 @@ module load_queue #(
   // -------------------------------------------------------------------------
   // Priority-ordered, so the three terms partition head_entry_bb_base:
   //   1. bus_busy: i_mem_bus_busy
-  //   2. sq_wait:  entry is currently staged in sq_check but !sq_check_phase2
-  //                (sq_check_phase2 takes a cycle to arm after the SQ sees
-  //                the staged request).
+  //   2. sq_wait:  the staged entry is waiting for its first SQ result or for
+  //                a fresh result on a resumed probe.
   //   3. staging:  everything else (one-cycle addr_valid -> sq_check_capture
   //                delay, drop_mem_response_pending, and so on)
   // A launched plain load owes a response until its data is valid (checked in
@@ -1923,7 +1933,8 @@ module load_queue #(
   logic head_entry_in_sq_wait;
   assign head_entry_in_sq_wait = sq_check_pending &&
                                  (sq_check_idx == head_entry_idx) &&
-                                 !sq_check_phase2;
+                                 (!sq_check_phase2 ||
+                                  (o_sq_check_valid && !o_sq_check_result_ready));
 
   assign o_head_load_bb_bus_busy = head_entry_bb_base && i_mem_bus_busy;
   assign o_head_load_bb_sq_wait = head_entry_bb_base && !i_mem_bus_busy && head_entry_in_sq_wait;
