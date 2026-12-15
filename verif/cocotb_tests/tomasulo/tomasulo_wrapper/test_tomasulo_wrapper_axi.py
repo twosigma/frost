@@ -115,7 +115,7 @@ async def start_memory_op(
         imm=0,
         use_imm=True,
         mem_size=2,
-        mem_signed=False,
+        mem_signed=op in (OP_LR_W, OP_LW),
         mem_needs_sq=op in (OP_SW, OP_SC_W),
         mem_needs_lq=op in (OP_LR_W, OP_LW),
     )

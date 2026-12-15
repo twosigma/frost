@@ -14,5 +14,8 @@
 
 # Directed test: a shielded device store and read, with scalar interrupt
 # retirement while the vector issue queue is full.
+ifdef VEC_VLEN
+APP_TUNE_FLAGS := -DVEC_VLEN=$(VEC_VLEN)
+endif
 SRC_C := ../../lib/src/uart.c main.c
 include ../../common/common.mk

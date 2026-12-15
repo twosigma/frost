@@ -17,6 +17,7 @@
 Hold the acknowledgement of a single cached SW. The SQ has already freed its
 entry and the cache reports no pending store, so only the buffer can supply
 the stored word or enforce ordering. Cached probe reads can return stale data.
+The memory peer checks the write port payload before accepting each drain.
 """
 
 from typing import Any
@@ -27,19 +28,27 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
 from .test_tomasulo_wrapper import _read_cdb_lanes, wait_for_commit, wbeat
-from .tomasulo_interface import RS_MEM, TomasuloInterface, instr_op_value
+from .tomasulo_interface import (
+    Atomic,
+    RS_MEM,
+    StoreWrite,
+    TomasuloInterface,
+    instr_op_value,
+)
 
 CACHED = 0x8000_4000
 OTHER = CACHED + 0x100
 DEVICE = 0x4000_0008
 WORD = 0x1234_5678
+READ_WORD = 7
+AMO_RESULT = READ_WORD + WORD
 CMOS = {"CBO_INVAL": 0, "CBO_CLEAN": 1, "CBO_FLUSH": 2}
 
 
 async def dispatch(
     tb: TomasuloInterface, op: str, address: int, *, size: int = 2
 ) -> int:
-    """Allocate at the ROB and present the memory dispatch packet to the wrapper."""
+    """Allocate at the ROB, record expectations and present the memory dispatch packet."""
     store = op in CMOS or op in ("STORE", "SC", "CBO_ZERO")
     req = AllocationRequest(
         pc=0x1000 if address == CACHED and store else 0x1004,
@@ -54,6 +63,19 @@ async def dispatch(
         dest_valid=op in ("LOAD", "LR", "AMOADD", "SC"),
     )
     tag = await tb.dispatch(req)
+    if op in ("LR", "AMOADD", "SC"):
+        kind = "amo" if req.is_amo else op.lower()
+        value = AMO_RESULT if req.is_amo else WORD
+        tb.atomic = Atomic(kind, tag, address, size, value, req.pc, req.dest_reg)
+    # The buffer emits tag zero for its drains, including cached CBO.ZERO.
+    if op == "CBO_ZERO":
+        tb.stores[0] = StoreWrite(address, 3, 0, buffered=True)
+    elif op == "STORE" and address == CACHED:
+        tb.stores[0] = StoreWrite(address, size, WORD, buffered=True)
+    elif op == "SC":
+        tb.stores[tag] = StoreWrite(address, size, WORD, sc=True)
+    elif op == "STORE" and address == DEVICE:
+        tb.stores[tag] = StoreWrite(address, size, WORD, cached=False, mmio=True)
     tb.drive_rs_dispatch(
         RS_MEM,
         rob_tag=tag,
@@ -82,7 +104,7 @@ async def finish_read(tb: TomasuloInterface, tag: int, *, amo: bool) -> None:
         await tb.step()
     assert request["en"] and request["addr"] == OTHER
     await tb.step()
-    tb.drive_lq_mem_response(7)
+    tb.drive_lq_mem_response(READ_WORD)
     await tb.step()
     tb.clear_lq_mem_response()
     if amo:
@@ -91,12 +113,23 @@ async def finish_read(tb: TomasuloInterface, tag: int, *, amo: bool) -> None:
             if write["en"]:
                 break
             await tb.step()
-        assert write == {"en": True, "addr": OTHER, "data": wbeat(WORD + 7)}
+        assert write == {
+            "en": True,
+            "addr": OTHER,
+            "data": wbeat(AMO_RESULT),
+            "tag": tag,
+            "dword": False,
+            "cached": True,
+        }
         tb.drive_amo_mem_write_done()
         await tb.step()
         tb.clear_amo_mem_write_done()
     commit = await wait_for_commit(tb)
-    assert commit["tag"] == tag and commit["value"] == 7
+    assert commit["tag"] == tag and commit["value"] == READ_WORD
+    if amo:
+        assert tb.atomic and tb.atomic.installed and tb.image[OTHER] == AMO_RESULT
+    else:
+        tb.check_reservation()
 
 
 async def buffered_store(dut: Any, *, reserve: bool = False) -> TomasuloInterface:
@@ -112,6 +145,7 @@ async def buffered_store(dut: Any, *, reserve: bool = False) -> TomasuloInterfac
         tag = await dispatch(tb, "LR", OTHER)
         await finish_read(tb, tag, amo=False)
         assert dut.o_coherent_reservation_valid.value
+        tb.atomic = None
 
     dut.i_coherent_store_ready.value = 0
     tag = await dispatch(tb, "STORE", CACHED)
@@ -133,7 +167,9 @@ async def buffered_store(dut: Any, *, reserve: bool = False) -> TomasuloInterfac
     assert write["en"] and write["addr"] == CACHED
     assert write["byte_en"] == 0x0F and write["data"] & 0xFFFF_FFFF == WORD
     assert dut.wbuf_drain_write.value and dut.o_sq_mem_write_is_cached.value
+    assert not dut.o_coherent_write_zero.value
     await tb.step()
+    assert tb.write_outstanding == 0 and not tb.stores
     return tb
 
 
@@ -141,6 +177,7 @@ def check_held(tb: TomasuloInterface, *, allow_zero: bool = False) -> None:
     """Check that the outstanding drain alone holds committed-empty low."""
     dut = tb.dut
     assert not dut.i_coherent_store_pending.value
+    assert tb.write_outstanding == 0
     count = int(dut.wbuf_count.value)
     assert count == 1 or (allow_zero and count == 2)
     assert not dut.lq_sq_empty.value
@@ -204,6 +241,7 @@ async def test_buffered_load(dut: Any, size: int) -> None:
     assert matches, "load never probed a buffered dword with an empty SQ"
     assert probes, "no speculative read competed with the buffer verdict"
     assert committed == [(tag, WORD if full else fresh)] and tb.rob_empty
+    assert tb.write_outstanding is None and not tb.stores
 
 
 @cocotb.test()
@@ -275,8 +313,8 @@ async def test_drain_order(dut: Any, op: str) -> None:
         assert bool(dut.o_coherent_write_sc.value) == (op == "SC")
         assert bool(dut.o_sq_mem_write_is_mmio.value) == (op == "STORE")
         assert bool(dut.wbuf_drain_write.value) == (op == "CBO_ZERO")
+        assert bool(dut.o_coherent_write_zero.value) == (op == "CBO_ZERO")
         if op == "CBO_ZERO":
-            assert dut.o_coherent_write_zero.value
             assert write["byte_en"] == 0xFF and write["data"] == 0
         await tb.step()
         tb.drive_sq_mem_write_done()
@@ -296,3 +334,4 @@ async def test_drain_order(dut: Any, op: str) -> None:
     for _ in range(8):
         await tb.step()
     assert tb.rob_empty and tb.sq_empty and tb.sq_committed_empty
+    assert tb.write_outstanding is None and not tb.stores

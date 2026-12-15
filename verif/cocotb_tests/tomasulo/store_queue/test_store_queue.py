@@ -174,10 +174,10 @@ async def drain_pipelined_writes(
     dones_pending = 0
     for cycle in range(6 * count + 8):
         await Timer(1, unit="ns")
+        model.advance_edge()
         if dones_pending > 0:
             dut_if.drive_mem_write_done()
             model.mem_write_done()
-            model.advance_head()
             dones_pending -= 1
         else:
             dut_if.clear_mem_write_done()
@@ -485,6 +485,7 @@ async def test_live_count_same_edge_event_union(dut: Any) -> None:
     assert dut_if.empty == model.empty
     assert int(dut.o_dispatch_count.value) == 0
     assert bool(dut.o_dispatch_empty.value)
+    model.recover_tail()
     await dut_if.step()  # Apply the deferred tail pullback before allocating.
 
     # Discard and partial flush target the same sole SC. Their union is one
@@ -505,6 +506,7 @@ async def test_live_count_same_edge_event_union(dut: Any) -> None:
 
     assert dut_if.count == model.count == 0
     assert dut_if.empty == model.empty
+    model.recover_tail()
     await dut_if.step()  # Apply the second deferred tail pullback.
 
     # A full flush drops allocations presented in the same cycle, so the live
@@ -1897,6 +1899,257 @@ class RandomStore:
     launched: bool = False
 
 
+def check_drain(dut: Any, model: SQModel, *, cached_strobe: bool = False) -> None:
+    """Check every drain consumer against the independent pending owners."""
+    expected = model.committed_empty(cached_strobe=cached_strobe)
+    for suffix in ("", "_rob", "_trap", "_lq"):
+        port = "o_committed_empty" + suffix
+        assert int(getattr(dut, port).value) == expected, (
+            port,
+            expected,
+            model.inflight,
+            model.downstream,
+            model.selected_sc,
+        )
+
+
+@cocotb.test()
+async def test_adjacent_commits_and_delayed_installation(dut: Any) -> None:
+    """Wrap the ROB behind a stalled SQ, then overlap cached writes and replies."""
+    port, model = await setup(dut)
+    rng = random.Random(614)
+    bins: set[str] = set()
+    installed: dict[int, int] = {}
+    architectural: dict[int, int] = {}
+    launches: dict[int, MemWriteReq] = {}
+    acknowledgments: list[tuple[int, int]] = []
+    installations: list[tuple[int, int]] = []
+    cycle = 0
+    registered_pair: list[RandomStore] = []
+    strobe = False
+    rob = 30
+
+    async def tick(
+        *,
+        pair: list[RandomStore] | None = None,
+        update: RandomStore | None = None,
+        retire: list[RandomStore] | None = None,
+        ready: bool = False,
+    ) -> None:
+        nonlocal registered_pair, strobe, cycle
+        port.clear_alloc()
+        port.clear_alloc_2()
+        port.clear_addr_update()
+        port.clear_data_update()
+        port.clear_commit()
+        port.clear_commit_2()
+        port.clear_mem_write_done()
+        port.drive_rob_head_tag(rob)
+        dut.i_coherent_store_ready.value = ready
+        dut.i_coherent_store_pending.value = bool(installations)
+        dut.i_commit_valid_comb.value = bool(retire)
+        dut.i_commit_valid_comb_2.value = bool(retire)
+        if registered_pair:
+            port.drive_commit(registered_pair[0].tag)
+            port.drive_commit_2(registered_pair[1].tag)
+        if pair:
+            port.drive_alloc(pair[0].tag, size=pair[0].size)
+            port.drive_alloc_2(pair[1].tag, size=pair[1].size)
+        if update:
+            port.drive_addr_update(update.tag, update.address)
+            port.drive_data_update(update.tag, update.data)
+        done = bool(acknowledgments and acknowledgments[0][0] <= cycle)
+        if done:
+            port.drive_mem_write_done()
+        await Timer(1, unit="ns")
+        assert port.count == int(dut.o_dispatch_count.value) == model.count
+        assert (
+            port.empty == model.empty and int(dut.o_dispatch_empty.value) == model.empty
+        )
+        assert port.full == model.full
+        assert port.full_for_2 == (model.window_occupancy >= SQ_DEPTH - 1)
+        if model.count == SQ_DEPTH:
+            bins.add("full")
+        check_drain(dut, model, cached_strobe=strobe)
+        if model.local_committed_empty and model.registered_idle and installations:
+            bins.add("downstream only")
+        req = port.read_mem_write()
+        assert req.en == strobe, (cycle, req, model.inflight)
+        # In this stream every store is a plain cached store. The cursor
+        # has settled before credit is enabled. One registered launch may
+        # follow when the two-entry FIFO has space after this edge.
+        model.advance_edge(committing=bool(retire or registered_pair))
+        if installations and installations[0][0] <= cycle:
+            _, sequence = installations.pop(0)
+            model.install(sequence)
+            write = launches[sequence]
+            for lane in range(8):
+                if write.byte_en & (1 << lane):
+                    installed[(write.addr & ~7) + lane] = (
+                        write.data >> (lane * 8)
+                    ) & 255
+        if done:
+            _, sequence = acknowledgments.pop(0)
+            assert model.mem_write_done(transfer=True).sequence == sequence
+            installations.append((cycle + rng.randint(4, 12), sequence))
+        if strobe:
+            if done:
+                bins.add("launch with done")
+            if acknowledgments:
+                bins.add("overlap")
+            owner = model.mem_write_initiate()
+            assert req == MemWriteReq(
+                True,
+                owner.address,
+                store_beat(owner.data, owner.size),
+                store_strobe(owner.address, owner.size),
+            ), (cycle, owner, req)
+            assert int(dut.o_mem_write_size.value) == owner.size
+            assert int(dut.o_coherent_write_tag.value) == owner.rob_tag
+            assert int(dut.o_mem_write_is_cached.value)
+            assert not int(dut.o_mem_write_is_mmio.value)
+            assert owner.sequence not in launches
+            launches[owner.sequence] = req
+            acknowledgments.append((cycle + rng.randint(1, 8), owner.sequence))
+        strobe = (
+            ready
+            and len(model.inflight) < 2
+            and any(e.valid and e.committed and not e.sent for e in model.entries)
+        )
+        for op in registered_pair:
+            model.commit(op.tag)
+            for byte in range(1 << op.size):
+                architectural[op.address + byte] = (op.data >> (8 * byte)) & 255
+        registered_pair = retire or []
+        if update:
+            model.addr_update(update.tag, update.address)
+            model.data_update(update.tag, update.data)
+        if pair:
+            for op in pair:
+                if any(
+                    e.valid and e.committed and e.rob_tag == op.tag
+                    for e in model.entries
+                ):
+                    bins.add("live reuse")
+                assert model.alloc(op.tag, False, op.size)
+        await port.step()
+        cycle += 1
+
+    # Retire an adjacent pair, then fifteen non-store pairs, while cached
+    # credit is held off. The next store pair reuses both still-live tags.
+    for _ in range(8):
+        for index in range(SQ_DEPTH // 2):
+            pair = []
+            for slot in (0, 1):
+                size = rng.randrange(4)
+                address = 0x80001000 + (rng.randrange(32) & ~((1 << size) - 1))
+                pair.append(
+                    RandomStore(
+                        (rob + slot) & MASK_TAG,
+                        size,
+                        address,
+                        rng.getrandbits(64),
+                        cycle,
+                    )
+                )
+            await tick(pair=pair)
+            for update in rng.sample(pair, 2):
+                await tick(update=update)
+            await tick(retire=pair)
+            if rob == MASK_TAG - 1:
+                bins.add("wrap")
+            rob = (rob + 2) & MASK_TAG
+            await tick()
+            if index == 0:
+                for _ in range(15):
+                    rob = (rob + 2) & MASK_TAG
+                    await tick()
+        for _ in range(300):
+            await tick(ready=rng.random() < 0.85)
+            if model.empty and not installations and not acknowledgments:
+                break
+        else:
+            raise AssertionError(
+                ("cached drain timeout", model.inflight, installations)
+            )
+        await tick()
+        await tick()
+        assert installed == architectural
+        assert len(launches) == model.next_sequence
+        assert port.empty and port.committed_empty
+    assert {
+        "wrap",
+        "live reuse",
+        "full",
+        "overlap",
+        "launch with done",
+        "downstream only",
+    } <= bins, bins
+
+
+@cocotb.test()
+async def test_sc_drain_and_discard_ownership(dut: Any) -> None:
+    """Hold drain through selected SC cancellation and a completed SC transfer."""
+    port, model = await setup(dut)
+    for permit in (False, True):
+        tag = 7
+        port.drive_rob_head_tag(tag)
+        port.drive_alloc(tag, is_sc=True)
+        assert model.alloc(tag, False, MEM_SIZE_WORD, is_sc=True)
+        await port.step()
+        port.clear_alloc()
+        port.drive_addr_update(tag, 0x8000_1004)
+        port.drive_data_update(tag, 0x1234_5678)
+        model.addr_update(tag, 0x8000_1004)
+        model.data_update(tag, 0x1234_5678)
+        await port.step()
+        port.clear_addr_update()
+        port.clear_data_update()
+        model.selected_sc = tag
+        dut.i_coherent_sc_pending.value = 1
+        dut.i_coherent_sc_tag.value = tag
+        dut.i_coherent_store_ready.value = 0
+        for _ in range(3):
+            await Timer(1, unit="ns")
+            check_drain(dut, model)
+            assert not port.read_mem_write().en
+            await port.step()
+        if permit:
+            port.drive_commit(tag)
+            model.commit(tag)
+            await port.step()
+            port.clear_commit()
+            check_drain(dut, model)
+            await port.step()
+            check_drain(dut, model, cached_strobe=True)
+            req = port.read_mem_write()
+            assert req == MemWriteReq(True, 0x80001004, wbeat(0x12345678), 0xF0)
+            assert int(dut.o_coherent_write_sc.value)
+            owner = model.mem_write_initiate()
+            await port.step()
+            port.drive_mem_write_done()
+            model.advance_edge()
+            model.mem_write_done()
+            await port.step()
+            port.clear_mem_write_done()
+            assert not owner.valid
+        else:
+            port.drive_sc_discard(tag)
+            model.sc_discard(tag)
+            await port.step()
+            port.clear_sc_discard()
+        for _ in range(4):
+            check_drain(dut, model)
+            assert port.empty and not port.read_mem_write().en
+            model.advance_edge()
+            await port.step()
+        model.selected_sc = None
+        dut.i_coherent_sc_pending.value = 0
+        await Timer(1, unit="ns")
+        check_drain(dut, model)
+        assert port.committed_empty
+
+
 @cocotb.test()
 async def test_constrained_random(dut: Any) -> None:
     """Compare random stores, commits, drains, and flushes with a reference.
@@ -2183,7 +2436,7 @@ async def test_sc_discard_on_failure(dut: Any) -> None:
 # ============================================================================
 @cocotb.test()
 async def test_committed_empty_signal(dut: Any) -> None:
-    """o_committed_empty reflects only committed entries."""
+    """Check committed-empty with immediate installation and no downstream hold."""
     dut_if, model = await setup(dut)
     await Timer(1, unit="ns")
 
@@ -2453,7 +2706,10 @@ async def test_pointer_full_with_hole(dut: Any) -> None:
     model.partial_flush(4, 0)
     await dut_if.step()
     dut_if.clear_partial_flush()
+    assert model.window_occupancy == 6
+    model.recover_tail()
     await dut_if.step()  # tail pullback applies from registered state
+    assert model.window_occupancy == 3
 
     assert dut_if.count == 3, f"Expected 3 valid entries, got {dut_if.count}"
     assert model.count == 3
@@ -2529,6 +2785,7 @@ async def test_partial_flush_hole_reuse_does_not_strand_committed_stores(
     model.partial_flush(9, 2)
     await dut_if.step()
     dut_if.clear_partial_flush()
+    model.recover_tail()
     await dut_if.step()  # tail pullback applies the cycle after the flush
 
     # Re-dispatch four younger stores (tags 10,12,14,16). The first two take

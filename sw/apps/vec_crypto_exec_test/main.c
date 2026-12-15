@@ -580,18 +580,103 @@ static const struct test_case cases[] = {
     (((uint32_t) (f) << 26) | ((m) << 25) | ((a) << 20) | ((b) << 15) | ((t) << 12) | ((d) << 7) | \
      0x57)
 #define EMIT(word) __asm__ volatile(".word %0" ::"i"(word) : "memory")
+static void begin_case(void)
+{
+    VT_EQ(vt_trap_count, 0, "no unexpected setup trap");
+    vt_trap_clear();
+}
+
 #define ILLEGAL(word)                                                                              \
     do {                                                                                           \
         unsigned long fault_pc;                                                                    \
-        vt_trap_clear();                                                                           \
+        begin_case();                                                                              \
         __asm__ volatile("lla %0, 1f\n1: .word %1" : "=r"(fault_pc) : "i"(word) : "memory");       \
         VT_EQ(vt_trap_count, 1, "reserved form traps");                                            \
         VT_EQ(vt_trap_cause, 2, "illegal-instruction cause");                                      \
         VT_EQ(vt_trap_tval, word, "illegal instruction word");                                     \
         VT_EQ(vt_trap_epc, fault_pc, "faulting instruction address");                              \
+        vt_trap_count = 0;                                                                         \
     } while (0)
 
 #define OPG(f, a, b, d) (OPV(f, 1, a, b, 2, d) | 0x20u)
+/* Issue the actual five-bit immediate. Both bit-4 variants must match the
+ * independently expanded round, including the specified reserved-round map. */
+#define KEY_CASE(i)                                                                                \
+    case i:                                                                                        \
+        if (kf2) {                                                                                 \
+            EMIT(OPG(0x2a, 8, i, 16));                                                             \
+        } else {                                                                                   \
+            EMIT(OPG(0x22, 8, i, 16));                                                             \
+        }                                                                                          \
+        break
+#define KEY_OCTET(n)                                                                               \
+    KEY_CASE(n);                                                                                   \
+    KEY_CASE(n + 1);                                                                               \
+    KEY_CASE(n + 2);                                                                               \
+    KEY_CASE(n + 3);                                                                               \
+    KEY_CASE(n + 4);                                                                               \
+    KEY_CASE(n + 5);                                                                               \
+    KEY_CASE(n + 6);                                                                               \
+    KEY_CASE(n + 7)
+
+static void key_schedule_cases(void)
+{
+    const uint8_t rcon[] = {1, 2, 4, 8, 16, 32, 64, 128, 27, 54};
+    uint64_t saved[2][2];
+    for (unsigned i = 0; i < 2; i++) {
+        saved[0][i] = images->source[8][i];
+        saved[1][i] = images->source[16][i];
+        images->source[8][i] = 0x0706050403020100ull + i * 0x0808080808080808ull;
+        images->source[16][i] = images->source[8][i] + 0x1010101010101010ull;
+    }
+    VT_EQ(setvl(4, 16), 4, "one AES block");
+    for (unsigned kf2 = 0; kf2 <= 1; kf2++) {
+        for (unsigned low = 0; low < 16; low++) {
+            unsigned r = low;
+            if (kf2 ? (r < 2 || r > 14) : (r == 0 || r > 10))
+                r ^= 8;
+            /* SubWord(0f0e0d0c), with RotWord and Rcon on expansion rounds. */
+            uint32_t t = kf2 && (r & 1) ? 0x76abd7feu : 0xfe76abd7u ^ rcon[(kf2 ? r / 2 : r) - 1];
+            uint64_t expected[2] = {0, 0};
+            for (unsigned k = 0; k < 4; k++) {
+                t ^= 0x03020100u + 0x04040404u * k + (kf2 ? 0x10101010u : 0);
+                expected[k / 2] |= (uint64_t) t << (32 * (k % 2));
+            }
+            uint64_t pair[2] = {0, 0};
+            for (unsigned imm = low; imm < 32; imm += 16) {
+                load_sources();
+                switch (imm) {
+                    KEY_OCTET(0);
+                    KEY_OCTET(8);
+                    KEY_OCTET(16);
+                    KEY_OCTET(24);
+                }
+                for (unsigned reg = 0; reg < 2; reg++)
+                    for (unsigned w = 0; w < VEC_VLEN / 64; w++)
+                        images->result[reg][w] =
+                            ~(reg == 0 && w < 2 ? expected[w] : images->source[16 + reg][w]);
+                store_result();
+                VT_EQ(vt_trap_count, 0, "AES schedule does not trap");
+                for (unsigned reg = 0; reg < 2; reg++)
+                    for (unsigned w = 0; w < VEC_VLEN / 64; w++)
+                        VT_EQ(images->result[reg][w],
+                              reg == 0 && w < 2 ? expected[w] : images->source[16 + reg][w],
+                              "AES schedule and tail");
+                for (unsigned w = 0; w < 2; w++) {
+                    if (imm < 16)
+                        pair[w] = images->result[0][w];
+                    else
+                        VT_EQ(images->result[0][w], pair[w], "AES immediate bit 4 ignored");
+                }
+            }
+        }
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        images->source[8][i] = saved[0][i];
+        images->source[16][i] = saved[1][i];
+    }
+}
+
 static void special_cases(void)
 {
 #ifndef VT_SPIKE
@@ -665,7 +750,7 @@ static void special_cases(void)
     setvl(0, 24); /* SHA512 requires LMUL2 at VLEN128. */
     ILLEGAL(OPG(0x2d, 8, 24, 16));
 #endif
-    vt_trap_clear();
+    begin_case();
     setvl(4, 16);
     load_sources();
     const uint64_t xor_word = images->source[16][0] ^ images->source[8][0];
@@ -712,6 +797,7 @@ static void expect_group_trap(unsigned long pc, uint32_t word, unsigned long vst
     VT_EQ(vt_trap_tval, word, "partial group instruction word");
     VT_EQ(vt_trap_epc, pc, "partial group instruction address");
     VT_EQ(vt_trap_vstart, vstart, "partial group keeps vstart");
+    vt_trap_count = 0;
 }
 
 static void expect_destination_unchanged(void)
@@ -785,7 +871,7 @@ static void back_to_back_cases(void)
     setvl(~0ul, 24);
     load_sources();
     settle();
-    vt_trap_clear();
+    begin_case();
     __asm__ volatile(".word %0\n"
                      ".word %1\n" ::"i"(VSETIVLI(0, 8, VT_E32M2)),
                      "i"(z)
@@ -795,7 +881,7 @@ static void back_to_back_cases(void)
     /* vsetivli to vl = 6. */
     load_sources();
     settle();
-    vt_trap_clear();
+    begin_case();
     __asm__ volatile("lla %0, 1f\n"
                      ".word %1\n"
                      "1: .word %2\n"
@@ -809,7 +895,7 @@ static void back_to_back_cases(void)
     load_sources();
     setvl(8, VT_E32M2);
     settle();
-    vt_trap_clear();
+    begin_case();
     __asm__ volatile("lla %0, 1f\n"
                      "csrw vstart, %1\n"
                      "1: .word %2\n"
@@ -823,7 +909,7 @@ static void back_to_back_cases(void)
     load_sources();
     setvl(8, VT_E32M2);
     settle();
-    vt_trap_clear();
+    begin_case();
     __asm__ volatile("csrw vstart, %0\n"
                      ".word %1\n" ::"r"(4ul),
                      "i"(z)
@@ -836,7 +922,7 @@ static void back_to_back_cases(void)
     load_sources();
     setvl(8, VT_E32M2);
     settle();
-    vt_trap_clear();
+    begin_case();
     __asm__ volatile("lla %0, 1f\n"
                      ".insn r 0x07, 6, 0x01, x4, %1, x16\n"
                      "1: .word %2\n"
@@ -880,7 +966,7 @@ static void overlap_cases(void)
         LOAD2(24, images->source[images_of[k][1]]);
         LOAD2(28, images->source[images_of[k][2]]);
         setvl(~0ul, VT_E32M2);
-        vt_trap_clear();
+        begin_case();
         unsigned n = 0;
 #define RUN(o, r, d, a, b)                                                                         \
     if (n++ == k) {                                                                                \
@@ -937,11 +1023,13 @@ int main(void)
             }
         VT_EQ(vt_trap_count, 0, "legal crypto does not trap");
     }
+    key_schedule_cases();
     special_cases();
     back_to_back_cases();
     overlap_cases();
 #ifndef VT_SPIKE
     unsupported_sm_encodings();
 #endif
+    VT_EQ(vt_trap_count, 0, "no trailing trap");
     return vt_finish("vec_crypto_exec_test");
 }

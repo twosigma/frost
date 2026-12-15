@@ -14,7 +14,7 @@
 
 """Check vec_mask_unit against a Python model of each mask instruction.
 
-Random instructions of one to eight steps run back to back, so the state that
+Random instructions of one to eight steps run in bursts with bubbles, so the state that
 spans the steps of one instruction restarts on every first step. Each step's
 mask result and scalar are compared two cycles after the cycle that takes it.
 """
@@ -25,6 +25,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from .pipeline import issue_slots
 
 LATENCY = 2
 M64 = (1 << 64) - 1
@@ -121,7 +123,7 @@ def mask_word(rng: random.Random) -> int:
 
 @cocotb.test()
 async def test_vec_mask_unit_random(dut: Any) -> None:
-    """Random mask instructions back to back."""
+    """Random mask instructions in bursts with bubbles."""
     rng = random.Random(2028)
     Clock(dut.i_clk, 2, unit="ns").start()
     dut.i_rst.value = 1
@@ -157,9 +159,9 @@ async def test_vec_mask_unit_random(dut: Any) -> None:
 
     pending = {}
     checked = 0
-    for cycle in range(len(feed) + LATENCY + 1):
-        if cycle < len(feed):
-            first, op, sew, a, b, act, r, sc = feed[cycle]
+    for cycle, index in enumerate(issue_slots(len(feed), LATENCY)):
+        if index is not None:
+            first, op, sew, a, b, act, r, sc = feed[index]
             dut.i_valid.value = 1
             dut.i_first.value = int(first)
             dut.i_op.value = OPS[op]
@@ -173,9 +175,11 @@ async def test_vec_mask_unit_random(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             op, sew, a, act, r, sc = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             got_r, got_s = int(dut.o_result.value), int(dut.o_scalar.value)
             assert got_r == r, (
                 f"{op} sew={8 << sew} a={a:#x} act={act:#x}: result {got_r:#x} want {r:#x}"
@@ -184,7 +188,7 @@ async def test_vec_mask_unit_random(dut: Any) -> None:
                 assert got_s == sc, f"{op}: scalar {got_s:#x} want {sc:#x}"
             checked += 1
         await FallingEdge(dut.i_clk)
-    assert checked == len(feed)
+    assert not pending and checked == len(feed)
     dut._log.info(f"{checked} steps checked")
 
 

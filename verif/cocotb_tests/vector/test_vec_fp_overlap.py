@@ -72,6 +72,8 @@ class Instruction:
     def encoded(self, vlen: int) -> tuple[dict[str, int], bool]:
         """Encode one instruction and conservatively cover every operand group."""
         _, f6, f3, code = next(s for s in SPECS if s[0] == self.name)
+        if self.name == "mv_v_f":
+            assert self.vm == 1 and self.vs2 == 0, self
         if self.name == "mv_v_f" or self.scalar_form:
             f3 = 5
         aw, dw, _, red = geometry(self.name, self.sew)
@@ -110,6 +112,62 @@ class Instruction:
             i_overlap=int(vector_fp_overlap(bits)),
         ), f3 == 5
 
+    def forwardable(self, vlen: int) -> bool:
+        """Only complete same-width FP32/64 arithmetic can bypass the VRF."""
+        return (
+            self.name
+            in {
+                "add",
+                "sub",
+                "rsub",
+                "mul",
+                "macc",
+                "nmacc",
+                "msac",
+                "nmsac",
+                "madd",
+                "nmadd",
+                "msub",
+                "nmsub",
+            }
+            and self.sew in (32, 64)
+            and self.vm == 1
+            and self.start == 0
+            and 0 < self.vl <= vlen // self.sew
+        )
+
+
+@dataclass
+class Producer:
+    """Expected writes still due from one accepted instruction."""
+
+    owner: int
+    op: Instruction
+    writes: deque[tuple[int, int, int]]
+    launches: int = 0
+
+    @classmethod
+    def from_result(
+        cls, owner: int, op: Instruction, model: Model, mask: int
+    ) -> "Producer":
+        """Pack active elements into two-lane beats or whole broadcast registers."""
+        _, dw, _, reduction = geometry(op.name, op.sew)
+        per_reg = model.vlen // dw
+        group = per_reg if op.name == "mv_v_f" else 2
+        beats: dict[int, int] = {}
+        for i in range(op.start, op.vl):
+            if not reduction and not op.vm and not (mask >> i & 1):
+                continue
+            element = 0 if reduction else i
+            byte = element % per_reg * (dw // 8)
+            key = element // group
+            beats[key] = beats.get(key, 0) | (((1 << (dw // 8)) - 1) << byte)
+        writes: deque[tuple[int, int, int]] = deque()
+        for beat, enable in beats.items():
+            reg = op.vd + beat * group // per_reg
+            writes.append((reg, enable, model.regs[reg]))
+        return cls(owner, op, writes)
+
 
 class OverlapBench:
     """Registered VRF model plus per-instruction SoftFloat completion queue."""
@@ -124,6 +182,10 @@ class OverlapBench:
         self.memory = [0] * 32
         self.read_stage = 0
         self.expected: deque[tuple[int, Instruction]] = deque()
+        self.producers: deque[Producer] = deque()
+        self.allocate = 0
+        self.prepared: Instruction | None = None
+        self.visible = [0] * 32
         self.completed = 0
         self.overlapped = 0
         self.both = 0
@@ -146,6 +208,58 @@ class OverlapBench:
         self.observations: list[dict[str, int]] = []
         self.last = Instruction("add").encoded(self.vlen)[0]
         self.registered_head: Instruction | None = None
+
+    def score_write(self, addr: int, enable: int, data: int) -> None:
+        """Match in-order arithmetic, allowing a disjoint broadcast to pass."""
+        candidates = [p for p in self.producers if p.writes]
+        assert candidates, f"cycle {self.cycle}: unsolicited write v{addr}"
+        producer = candidates[0]
+        if producer.writes[0][0] != addr and len(candidates) == 2:
+            assert "mv_v_f" in (producer.op.name, candidates[1].op.name)
+            producer = candidates[1]
+        reg, be, value = producer.writes.popleft()
+        assert (addr, enable) == (reg, be), (
+            self.cycle,
+            producer.op,
+            addr,
+            enable,
+            reg,
+            be,
+        )
+        mask = sum(255 << (8 * i) for i in range(self.vlen // 8) if be >> i & 1)
+        assert (data ^ value) & mask == 0, (
+            f"cycle {self.cycle}: {producer.op} v{reg} be={be:#x} "
+            f"got {data & mask:#x} expected {value & mask:#x}"
+        )
+        self.visible[reg] = (self.visible[reg] & ~mask) | (value & mask)
+        if producer.op.name == "mv_v_f":
+            assert int(self.dut.broadcast_context_q.value) == producer.owner
+        elif "red" not in producer.op.name:
+            assert int(self.dut.stream_context_q.value) == producer.owner
+
+    def forwarding(self, op: Instruction, scalar: bool) -> tuple[int, int, int]:
+        """Exclude the retiring head and derive the producer, source bits and mask."""
+        mask = sources = 0
+        owner = -1
+        for index, p in enumerate(self.producers):
+            if index == 0 and not p.writes:
+                continue
+            older = p.op
+            assert p.owner != self.allocate, "reuse of live owner"
+            if (
+                self.prepared == op
+                and op.forwardable(self.vlen)
+                and older.forwardable(self.vlen)
+                and older.sew == op.sew
+                and older.vl >= op.vl
+                and p.launches == (older.vl + 1) // 2
+            ):
+                mask |= 1 << older.vd
+                owner = p.owner
+                sources |= int(older.vd == op.vs2)
+                sources |= int(not scalar and older.vd == op.vs1) << 1
+                sources |= int(older.vd == op.vd) << 2
+        return mask, sources, owner
 
     async def tick(
         self,
@@ -191,19 +305,34 @@ class OverlapBench:
                 dut.i_next_b_wr_mask.value = enc_b["i_wr_mask"]
                 self.next_b_edges += 1
         await Timer(1, unit="ns")
-        forwarded = False
+        we, addr = int(dut.o_we.value), int(dut.o_waddr.value)
+        data, enable = int(dut.o_wdata.value), int(dut.o_wbe.value)
+        sources = 0
         if reset:
             self.expected.clear()
+            self.producers.clear()
+            self.allocate = 0
             self.first_forward_cycle = None
             self.registered_head = None
-        elif accepted:
+        else:
+            if not self.producers:
+                self.visible = self.model.regs.copy()
+            if we:
+                self.score_write(addr, enable, data)
+            if int(dut.stream_launch.value):
+                producer = self.producers[-1]
+                if producer.op.forwardable(self.vlen):
+                    assert int(dut.idx_q.value) == 2 * producer.launches
+                    producer.launches += 1
+        if accepted:
             assert insn is not None
-            fwd_mask = int(dut.forward_mask.value)
-            forwarded = bool(
-                (fwd_mask >> insn.vd & 1)
-                or ((fwd_mask >> insn.vs1 & 1) and not scalar_form)
-                or (fwd_mask >> insn.vs2 & 1)
+            fwd_mask, sources, owner_id = self.forwarding(insn, scalar_form)
+            assert int(dut.forward_mask.value) == fwd_mask, (
+                self.cycle,
+                insn,
+                self.producers,
             )
+            forwarded = bool(sources)
             fast = bool(int(dut.fast_accept.value))
             self.forwarded_admissions += forwarded
             self.fast_admissions += fast
@@ -211,6 +340,7 @@ class OverlapBench:
             self.fast_non_forwarded += fast and not forwarded
             self.overlapped += int(not int(dut.o_idle.value))
             self.accepted_cycles.append(self.cycle)
+            mask_before = self.model.regs[0]
             flags = execute(
                 self.model,
                 insn.name,
@@ -226,9 +356,17 @@ class OverlapBench:
                 insn.start,
             )
             self.expected.append((flags, insn))
+            self.producers.append(
+                Producer.from_result(self.allocate, insn, self.model, mask_before)
+            )
+            self.allocate ^= 1
+        self.prepared = insn if prepare and not reset and not accepted else None
         self.both += int(len(self.expected) == 2)
         self.broadcast_conflicts += int(
-            int(dut.broadcast_pending_q.value) and int(dut.stream_we_q.value)
+            not reset
+            and int(dut.broadcast_pending_q.value)
+            and int(dut.stream_we_q.value)
+            and any(p.op.name == "mv_v_f" and p.writes for p in self.producers)
         )
         if not reset and int(dut.stream_launch.value):
             self.launches.append((self.cycle, int(dut.idx_q.value)))
@@ -254,8 +392,6 @@ class OverlapBench:
             self.memory[(addresses >> (5 * k)) & 31] << (self.vlen * k)
             for k in range(4)
         )
-        we, addr = int(dut.o_we.value), int(dut.o_waddr.value)
-        data, enable = int(dut.o_wdata.value), int(dut.o_wbe.value)
         if self.observe:
             self.observations.append(
                 dict(
@@ -279,7 +415,10 @@ class OverlapBench:
         await RisingEdge(dut.i_clk)
         await Timer(1, unit="ns")
         if accepted and not reset:
-            assert bool(int(dut.forward_sources_q.value)) == forwarded
+            assert int(dut.context_q.value) == self.producers[-1].owner
+            assert int(dut.forward_sources_q.value) == sources, (insn, sources)
+            if sources:
+                assert int(dut.forward_owner_q.value) == owner_id
         if self.registered_hazard and not reset:
             if next_a_insn is not None:
                 self.registered_head = next_a_insn
@@ -295,10 +434,15 @@ class OverlapBench:
         dut.i_rdata.value = self.read_stage if self.registered else reads
         self.read_stage = reads
         if reset:
-            self.model.regs = self.memory.copy()
+            self.model.regs = self.visible.copy()
         elif int(dut.context_done.value):
             assert self.expected, "unowned completion"
             flags, owner = self.expected.popleft()
+            finished = self.producers.popleft()
+            assert not finished.writes, (owner, finished.writes)
+            if owner.forwardable(self.vlen):
+                assert finished.launches == (owner.vl + 1) // 2
+            assert int(dut.context_done_id.value) == finished.owner
             assert int(dut.o_flags_valid.value) == bool(flags), f"{owner}: flag pulse"
             assert int(dut.o_flags.value) == flags, f"{owner}: flags"
             self.completed += 1
@@ -419,8 +563,10 @@ async def overlapping_instructions(dut: Any) -> None:
 
     rng = random.Random(6201 + b.vlen)
     families = ["macc", "wmacc", "min", "cvt12", "cvt20", "add", "mv_v_f"]
+    broadcasts = 0
     for index in range(240):
         name = rng.choice(families)
+        broadcasts += name == "mv_v_f"
         sew = 16 if name in {"wmacc", "cvt12"} else 32
         aw, dw, _, _ = geometry(name, sew)
         bank = index % 2
@@ -432,7 +578,7 @@ async def overlapping_instructions(dut: Any) -> None:
                 sew=sew,
                 vl=vl,
                 vd=16 + 4 * bank,
-                vs2=8 + 4 * bank,
+                vs2=0 if name == "mv_v_f" else 8 + 4 * bank,
                 vs1=24 + 4 * bank,
                 vm=1 if name == "mv_v_f" else rng.randrange(2),
                 start=start,
@@ -440,6 +586,8 @@ async def overlapping_instructions(dut: Any) -> None:
             )
         )
     await b.drain()
+
+    assert broadcasts > 0
 
     # FP32/FP64 sums use the dedicated ordered adder and remain exclusive: a
     # sum admits only after independent older FP work completes, and younger
@@ -726,7 +874,7 @@ async def multi_producer_operands(dut: Any) -> None:
         first_result = b.model.regs[16]
         await b.send(second_w, next_head=consumer_a)
         assert len(b.expected) == 2
-        second_owner = int(dut.context_q.value)
+        second_owner = b.producers[-1].owner
         low = (1 << (short * sew)) - 1
         assert b.model.regs[16] & ~low == first_result & ~low
         assert b.model.regs[16] & low != first_result & low
@@ -758,7 +906,7 @@ async def multi_producer_operands(dut: Any) -> None:
         await b.send(prod_a, next_head=prod_b)
         await b.send(prod_b, next_head=consumer_b)
         assert len(b.expected) == 2
-        second_owner = int(dut.context_q.value)
+        second_owner = b.producers[-1].owner
         b.observations.clear()
         b.observe = True
         await b.send(consumer_b)

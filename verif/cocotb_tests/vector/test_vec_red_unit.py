@@ -14,7 +14,7 @@
 
 """Check vec_red_unit against a Python model of each reduction.
 
-Random reductions of one to eight steps run back to back; each step's running
+Random reductions of one to eight steps run in bursts with bubbles; each step's running
 value is compared five cycles after the cycle that takes it. Inactive elements
 must act as the operation's identity, and the scalar operand enters only on an
 instruction's first step.
@@ -26,6 +26,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from .pipeline import issue_slots
 
 LATENCY = 5
 OPS = {
@@ -92,7 +94,7 @@ def word_value(rng: random.Random) -> int:
 
 @cocotb.test()
 async def test_vec_red_unit_random(dut: Any) -> None:
-    """Random reductions back to back."""
+    """Random reductions in bursts with bubbles."""
     rng = random.Random(2029)
     Clock(dut.i_clk, 2, unit="ns").start()
     for sig in ("i_valid", "i_first", "i_op", "i_sew", "i_word", "i_act", "i_init"):
@@ -120,9 +122,9 @@ async def test_vec_red_unit_random(dut: Any) -> None:
 
     pending = {}
     checked = 0
-    for cycle in range(len(feed) + LATENCY + 1):
-        if cycle < len(feed):
-            first, op, sew, word, act, init, acc = feed[cycle]
+    for cycle, index in enumerate(issue_slots(len(feed), LATENCY)):
+        if index is not None:
+            first, op, sew, word, act, init, acc = feed[index]
             dut.i_valid.value = 1
             dut.i_first.value = int(first)
             dut.i_op.value = OPS[op]
@@ -136,16 +138,18 @@ async def test_vec_red_unit_random(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             op, sew, word, act, init, acc = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             got = int(dut.o_acc.value)
             assert got == acc, (
                 f"{op} sew={8 << sew} word={word:#x} act={act:#x} init={init:#x}: {got:#x} want {acc:#x}"
             )
             checked += 1
         await FallingEdge(dut.i_clk)
-    assert checked == len(feed)
+    assert not pending and checked == len(feed)
     dut._log.info(f"{checked} steps checked")
 
 

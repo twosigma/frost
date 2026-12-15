@@ -306,6 +306,7 @@ run_supervised() {
     "$MODEL_BIN" \
         --mem-dir "${DEMO_ROOT}/apps/${app}_${MEM_CONFIG}" \
         --threads "$ACTIVE_THREADS" \
+        --expect "$app" \
         --stop "$stop_marker" \
         --drain "$drain" \
         "${EXTRA_ARGS[@]}" &
@@ -336,6 +337,7 @@ elif [ "$TARGET_APP" = "hello_world" ]; then
     exec "$MODEL_BIN" \
         --mem-dir "${DEMO_ROOT}/apps/hello_world_${MEM_CONFIG}" \
         --threads "$ACTIVE_THREADS" \
+        --expect hello_world \
         --stop "Hello, world!" \
         --drain 10000 \
         "${EXTRA_ARGS[@]}"
@@ -346,6 +348,7 @@ elif [ "$TARGET_APP" = "coremark" ]; then
     exec "$MODEL_BIN" \
         --mem-dir "${DEMO_ROOT}/apps/coremark_${MEM_CONFIG}" \
         --threads "$ACTIVE_THREADS" \
+        --expect coremark \
         --stop "<<PASS>>" \
         --drain 0 \
         "${EXTRA_ARGS[@]}"
