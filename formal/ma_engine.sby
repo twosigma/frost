@@ -29,13 +29,13 @@ prove: read -formal -D MA_ENGINE_REQUEST_PROOF -sv ma_engine.sv
 hierarchy -top ma_engine
 script free_undefined.ys
 prep -top ma_engine
-bmc: select -assert-count 21 t:$check r:FLAVOR=assert %i
-cover: select -assert-count 21 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 22 t:$check r:FLAVOR=assert %i
+cover: select -assert-count 22 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 9 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 9 t:$check r:FLAVOR=cover %i
-ma_request_cover: select -assert-count 2 t:$check r:FLAVOR=assert %i
+ma_request_cover: select -assert-count 3 t:$check r:FLAVOR=assert %i
 ma_request_cover: select -assert-count 1 t:$check r:FLAVOR=cover %i
-prove: select -assert-count 2 t:$check r:FLAVOR=assert %i
+prove: select -assert-count 3 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

@@ -1,7 +1,7 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[store_wbuf_bmc]": {
-    "seconds": 753,
-    "source": "local-l0-index-write-buffer",
+    "seconds": 1053,
+    "source": "local-load-store-regression",
     "observations": [
       {
         "seconds": 540.999,
@@ -10,6 +10,10 @@
       {
         "seconds": 300.179,
         "source": "local-integrated-l0-buffer"
+      },
+      {
+        "seconds": 753,
+        "source": "local-l0-index-write-buffer"
       }
     ]
   }
