@@ -818,7 +818,7 @@ final scan.
 | `nic_mac_cdc` | Fresh reset acknowledgement on TX and RX clock return around the core sample of clock-OK, FIFO flushing, event totals and tagged traffic after reset |
 | `nic_dma_front` | Tagged responses, aperture errors, drain, same-line ordering and lock bypass. Checks that either continuously eligible engine fires within 57G cycles after gaining priority when the port accepts whatever is offered at least once every G cycles (1 ≤ G ≤ 64) |
 | `nic_byte_pack`, `nic_byte_unpack` | Byte placement, alignment, truncation, and backpressure |
-| `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, RX checksum retries in both layouts, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
+| `nic_rx_engine`, `nic_tx_engine` | Filtering, RX buffer and status masks, ring order through wrap, preservation of posted fields and RX checksum retries in both layouts, payload and completion checks for RX and TX rates, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, IPv4 version and IHL checks, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
 | `nic_pause_gmii`, `nic_pause_10g` | RX lock and TX link, PAUSE reception through blocked RX and MAC overflow, TX restart replay, station snapshots, threshold updates, timer duration, wire start deadlines, refresh coverage with a staged jumbo, release, and TX READY through a partial-frame restart |

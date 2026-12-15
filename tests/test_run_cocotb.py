@@ -1654,7 +1654,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "vsetvli, vsetivli and vsetvl with the vector unit at VLEN 256: rd, vl, vtype and "
-            "vstart against a reference model, keep forms, VS Dirty and the VS-Off trap"
+            "vstart at the requested width, distinct writebacks, immediate dispatch with "
+            "s3 pending, keep forms, VS Dirty and the VS-Off trap"
         ),
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=256"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=256"),),
@@ -1664,7 +1665,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vsetvl_test",
         nic_mac_clocks=False,
-        description="vsetvl* with the vector unit at VLEN 128; CLI-only",
+        description="vsetvl* at configured VLEN 128, writebacks and immediate dispatch; CLI-only",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=128"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=128"),),
         include_in_pytest=False,
@@ -1674,7 +1675,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="vec_vsetvl_test",
         nic_mac_clocks=False,
-        description="vsetvl* with the vector unit at VLEN 512; CLI-only",
+        description="vsetvl* at configured VLEN 512, writebacks and immediate dispatch; CLI-only",
         verilator_extra_args=("-GVECTOR=1", "-GVLEN=512"),
         extra_env=(("EXTRA_CFLAGS", "-DVEC_VLEN=512"),),
         include_in_pytest=False,
@@ -1847,11 +1848,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "A device store and a device read at the ROB head behind a full vector "
                 f"issue queue retire without waiting for the vector commit hold at VLEN "
                 f"{vlen}, once each, and a timer interrupt due meanwhile is taken at the "
-                "loop after the access; handler retirement is bounded independently of VLEN"
+                "loop after the access. Check all seven dependent divides and queue pressure "
+                "at access and handler retirement within 256 cycles"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
                 ("COCOTB_MAX_CYCLES", "1000000"),
+                ("VEC_VLEN", str(vlen)),
                 ("FROST_VEC_IRQ_LATENCY", "1"),
                 ("FROST_VEC_IRQ_LATENCY_LIMIT", "256"),
             ),
@@ -2470,9 +2473,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "line to DDR inside the CBO's window and keep the data in every view; inval "
             "writes nothing and exposes the DDR baseline. Adjacent CMO/load pairs exercise "
             "all nine PMA, NC and IO mapping combinations; nine hashed-set eviction "
-            "windows must each write their line to DDR"
+            "windows check the DDR address, strobes, data, response and reload. CBIE must read 3"
         ),
         extra_env=(
+            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
             ("COCOTB_MAX_CYCLES", "3000000"),
             ("FROST_CMO_DDR_CHECK", "1"),
             ("FROST_CMO_DDR_MIN_WINDOWS", "27"),
@@ -2487,9 +2491,11 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "svpbmt_cmo_test in a CBO_INVAL_AS_FLUSH build: cbo.inval in M mode writes the "
-            "dirty line to DDR and keeps the data, as cbo.flush"
+            "dirty line to DDR and keeps the data, as cbo.flush. CBIE must read 1. "
+            "Verify nine eviction writes and reloads"
         ),
         extra_env=(
+            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=1"),
             ("COCOTB_MAX_CYCLES", "3000000"),
             ("FROST_CMO_DDR_CHECK", "1"),
             ("FROST_CMO_DDR_MIN_WINDOWS", "27"),
@@ -2504,17 +2510,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         nic_mac_clocks=False,
         description=(
             "Zicbom dirty-line write-back and invalidate, CBCFE and CBIE gates in S and U, "
-            "CBIE WARL, translation faults, device access, atomic and interrupt ordering"
+            "CBIE WARL (11 reads back 11), translation faults, device access, atomic and interrupt ordering"
         ),
-        extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
+            ("COCOTB_MAX_CYCLES", "3000000"),
+        ),
     ),
     "cbo_mgmt_test_assert": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
         app_name="cbo_mgmt_test",
         nic_mac_clocks=False,
-        description="Zicbom with the cache, load-queue and store-queue assertions enabled",
-        extra_env=(("COCOTB_MAX_CYCLES", "3000000"),),
+        description="Zicbom with CBIE=3 readback and the cache, load-queue and store-queue assertions enabled",
+        extra_env=(
+            ("EXTRA_CFLAGS", "-DEXPECT_CBIE=3"),
+            ("COCOTB_MAX_CYCLES", "3000000"),
+        ),
         verilator_extra_args=("--assert",),
     ),
     "cbo_zero_bench": CocotbRunConfig(
@@ -6792,13 +6804,15 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "nic_rx_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_rx_engine",
         hdl_toplevel_module="nic_rx_engine",
-        description=("NIC receive frames and completions reach DDR rings in order"),
+        description=(
+            "NIC RX data and status byte masks, ring order through wrap and verified payload rates"
+        ),
     ),
     "nic_tx_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_tx_engine",
         hdl_toplevel_module="nic_tx_engine",
         description=(
-            "NIC transmit frame bytes, completions and stalled offers across rejection and reset"
+            "NIC TX frame bytes, completions, verified payload rates and stalled offers across rejection and reset"
         ),
     ),
     "nic_tx_segment": CocotbRunConfig(
@@ -8400,9 +8414,9 @@ TEST_REGISTRY["debug_fatal_stop_with_engine"] = replace(
 # widths, rounded up to ten million cycles. See tests/README.md.
 VECTOR_BRING_UP_PROGRAMS = {
     "vec_smoke": (
-        "vsetvl and CSR configuration, VS states and advertised misa.V",
+        "Configured vlenb, vsetvl and CSR state, precise illegal traps, VS states and advertised misa.V",
         3_000_000,
-        "",
+        "-DVEC_VLEN={vlen}",
     ),
     "vec_ldst": (
         "vector loads and stores, segments, fault-only-first, faults",

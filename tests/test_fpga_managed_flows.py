@@ -2442,6 +2442,7 @@ def test_board_vector_config_reads_rtl_defaults_and_variants(tmp_path: Path) -> 
         ("x3", "vec_integer_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
         ("x3", "vec_crypto_exec_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
         ("x3", "vec_source_eew_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
+        ("x3", "vec_vsetvl_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
         ("x3", "vec_vstart_reload_test", ["--vlen", "128"], "-DVEC_VLEN=128"),
         ("x3", "vec_vtype_handoff_test", ["--vlen", "512"], "-DVEC_VLEN=512"),
     ],

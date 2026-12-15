@@ -460,6 +460,10 @@ probed CPU port.
 
 The Zicbom programs and cluster benches run the following cases.
 
+The programs read back CBIE as 3 in the default build and 1 in the
+flush-only build. The nine hashed-set evictions check the word at offset 16
+and reload the complete line after successful DDR write-back.
+
 | Registry entry | Checks |
 | --- | --- |
 | `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, dirty-line policy, translation faults, ordering with stores, atomics, DMA and timer interrupts. |
@@ -1712,7 +1716,9 @@ Each process drives idle external inputs, starts the CPU and NIC clocks,
 applies reset, installs the loop entry, and runs 300 system cycles across the
 SoC (`platform_top`), `FROST_RVFI_DII` (`u_rvfi_dii` with an empty injected
 stream), and `FROST_RVFI_MEMORY` (`instruction_memory` with fetch metadata)
-models. Seeds are runtime arguments; the check does not rebuild. A pass
+models. Ordinary seeds must leave core reset and retire the entry jump at PC 0
+twice within that interval. The empty DII stream must advance through compressed
+NOPs at PCs 0 and 2. Seeds are runtime arguments. A pass also
 requires assertion arming, a completion marker, and a fresh passing cocotb
 report. Per-seed logs, XML reports, executable digest, failures and elapsed
 time go to `tests/startup_sweep/` (override with `--output`). `--baseline`
@@ -1767,7 +1773,11 @@ own file; the same check still validates its RTL paths and imported helpers.
 
 The NIC targets include `nic_engine`, `nic_tx_segment`, `nic_rx_fifo_limit`, `nic_top_rx_fifo`,
 `nic_pause_gmii`, `nic_pause_10g`, and `nic_pause_rx_wire`, alongside the engine and whole-NIC benches.
-Their registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
+`nic_rx_engine` checks status write order through ring wrap. It checks buffer
+byte lanes and preserved descriptor fields in both checksum layouts. The RX and TX
+rate checks verify six 1514-byte payloads and their completions at each memory
+latency before computing bytes per cycle.
+The other registered tests cover segmentation headers, FIFO capacity, pause crossings, independent
 domain restarts, wire-side PAUSE validation during congestion, and cancellation under backpressure.
 `nic_engine` checks PARAM lifetime, IPv4 segmentation metadata and TX completion
 counters against the descriptor status, interrupts and outgoing stream. It also checks external-MAC carrier.
@@ -2820,6 +2830,13 @@ this runs in the Fast Python job and needs no vector hardware.
 The registry runs vector programs at each vector length as
 `vec_<program>_v<VLEN>`, for example
 `./scripts/frost.py cocotb vec_smoke_v128` (`VLEN` 128, 256 or 512).
+`vec_smoke` and `vec_vsetvl_test` check `vlenb` and compute expected results from
+the registered width. The smoke test permits traps only on its explicit illegal
+instructions and checks `vl`, `vtype`, `vstart` and writable destinations after
+reconfiguration. The configuration sweep checks three consecutive writebacks
+individually. Its monitor requires both immediate forms to dispatch with the
+immediate source ready while the x19 producer is done and still in the ROB.
+
 The `vec_smoke`, `vec_ldst`, `vec_string`, `vec_dot_int`, `vec_dot_fp`,
 `vec_crypto` and `vec_zvbb` bring-up programs are command-line entries. The
 complete string sweep uses the regular-CI partitions listed above; for example,
@@ -3160,13 +3177,16 @@ correct-path consumer. The program checks both destinations, the consumer,
 `vl`, `vtype`, `vstart` and VS Dirty.
 
 The `vec_device_shield_test_v*` programs run one `vdivu.vv` at e8/m8 in the
-engine while six short divides fill the vector issue queue, then issue a
-FIFO0 push or pop. Queue pressure must permit the scalar access and the
-interrupt handler to retire. A four-byte branch after the access supplies a
-stable interrupt resume PC; the handler advances past it. FIFO0 and every
-quotient element are checked. The latency monitor requires two timer traps
-in the arming cycle and first handler instruction and CSR retirement within
-256 cycles. CI runs VLEN 256. VLEN 128 and 512 are also registered. This
+engine while six short divides queue behind it, then issue a FIFO0 push
+or pop. Each divide consumes the previous quotient. The monitor checks all
+seven queue admissions, issues and completions per phase. It requires six
+waiting divides (the pressure threshold, with two slots reserved for the
+commit pipeline) and a busy engine at FIFO and handler retirement. A four-byte
+branch after the access supplies a stable interrupt resume PC. The handler
+advances past it. The program checks FIFO0 and every quotient element. Both
+timer traps must occur in the arming cycle, with the first handler instruction
+and CSR retiring within 256 cycles.
+CI runs VLEN 256. VLEN 128 and 512 are also registered. This
 command forwards the build flag into the image to make all seven divides long.
 
 ```bash
