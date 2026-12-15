@@ -65,9 +65,7 @@ module imsic_decode #(
   assign wr_valid = (wr_le || wr_be) && (wr_value != '0) && (wr_value <= 32'(NUM_IDS));
 
   // Accesses are whole words, so the byte offset inside the word is unused.
-  /* verilator lint_off UNUSEDSIGNAL */
   logic [1:0] byte_offset_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign byte_offset_unused = i_wr_addr[1:0];
 
   // One registered MSI per cycle: a valid bit per file and the identity.

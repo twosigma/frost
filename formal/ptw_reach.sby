@@ -1,0 +1,45 @@
+[tasks]
+bmc safety pair
+cover reach pair
+bmc_replace safety single
+cover_replace reach single
+bmc_nopwc safety uncached
+cover_nopwc reach uncached
+
+[options]
+safety: mode bmc
+safety: aigsmt boolector
+reach: mode cover
+pair: depth 64
+single: depth 40
+uncached: depth 16
+
+[engines]
+safety: abc bmc3
+reach: smtbmc boolector
+
+[script]
+read -formal -sv riscv_pkg.sv
+read -formal -D PTW_EPOCH_PROOF -sv ptw.sv
+pair: chparam -set PWC_L1_ENTRIES 2 -set PWC_ROOT_ENTRIES 2 ptw
+single: chparam -set PWC_L1_ENTRIES 1 -set PWC_ROOT_ENTRIES 1 ptw
+uncached: chparam -set PWC_L1_ENTRIES 0 -set PWC_ROOT_ENTRIES 0 ptw
+hierarchy -top ptw
+script free_undefined.ys
+prep -top ptw
+pair: select -assert-count 42 t:$check r:FLAVOR=assert %i
+~pair: select -assert-count 40 t:$check r:FLAVOR=assert %i
+select -assert-count 21 t:$check r:FLAVOR=cover %i
+reach: chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_epoch_* %d
+reach: select -assert-count 2 t:$check r:FLAVOR=cover %i
+safety: memory_map -keepdc
+safety: opt -keepdc
+safety: techmap
+safety: opt -fast -keepdc
+safety: setundef -anyseq
+safety: opt_clean
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/mmu/ptw.sv
+free_undefined.ys
