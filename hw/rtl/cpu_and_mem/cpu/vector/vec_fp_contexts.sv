@@ -17,7 +17,8 @@
 // Two committed instruction owners. Masks and flags remain live through the
 // last actual write, and completion follows allocation order even when a
 // younger broadcast writes before older arithmetic returns.
-// With REGISTERED_HAZARD the caller states the request masks after each edge:
+// With REGISTERED_HAZARD the caller states the next request masks whenever
+// an owner is live or being allocated:
 // i_next_a_* when i_next_a, else i_next_b_* when i_next_b, else unchanged.
 // Each owner's conflict with the request is then registered on the edge that
 // changes either mask set, so admission reads two registered verdicts.
