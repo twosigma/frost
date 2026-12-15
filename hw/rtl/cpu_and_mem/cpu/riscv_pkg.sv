@@ -2294,8 +2294,9 @@ package riscv_pkg;
     // The instruction bytes could not be fetched; the payload is invalid.
     // Decode substitutes FETCH_FAULT (cause 1) or FETCH_PAGE_FAULT (cause 12).
     // IF/PD suppress prediction and redirect use so invalid bytes cannot
-    // redirect execution. fetch_fault_hi marks a fault only in the second
-    // halfword of a page-straddling instruction; xtval is then PC+2.
+    // redirect execution. For an instruction whose separately fetched upper
+    // halfword faulted (next page or failed read), fetch_fault_hi selects
+    // PC+2 for xtval if the lower halfword fetched successfully.
     logic fetch_fault;
     logic fetch_fault_page;
     logic fetch_fault_hi;
