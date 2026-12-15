@@ -987,9 +987,11 @@ early recovery.
 withdrawal, acknowledgement without replay, and reset in each request phase.
 Its fetch-provider composition checks cached windows and old responses arriving
 on or after the invalidation edge.
-`debug_module` checks DMI replies and registered command/resume GO requests,
-including waiting for slice completion, stable targets, acknowledgement, reset and
-module deactivation. It also drives the hart's fatal-stop input: the unavailable
+`debug_module` checks DMI replies, first-halt ordering against slice completion,
+stable GO targets, acknowledgement and quiet outputs on deactivation. Core
+reset cancels commands and resumes waiting for GO acceptance, and a reset or
+fatal stop while waiting for DRET leaves the resume unacknowledged.
+It also drives the hart's fatal-stop input: the unavailable
 `dmstatus` and `haltsum0` report, a refused command with `cmderr` 4, a command
 in flight ending with busy clear, a resume in flight ending without
 acknowledge, and a `resumereq` that clears the acknowledge and starts nothing.
@@ -1005,9 +1007,15 @@ flops, as a single step completes; the hart does not enter Debug Mode and no
 further step completes. OpenOCD cannot reach the fatal
 stop in `debug_openocd_test`, whose program raises no memory error, so no
 OpenOCD run covers the unavailable state.
-`debug_test` drives the JTAG debug module directly. Its older-load-fault
-case checks both the return stack and the architectural state of a younger
-indirect call discarded by the trap. `debug_openocd_test` runs
+`debug_test` drives the JTAG debug module directly. It checks the first park
+fetch with the programming port stalled, deactivation and core reset during
+run control, and completion of a program-buffer SYSRESET on re-park. It also
+checks precise halt and resume with a cached store, AMO or device read
+outstanding in each privilege mode. The bench extends DDR latency for a cold
+refill and delays a FIFO reply by clearing and restoring its registered valid
+bit while checking the data stays stable. Its older-load-fault case checks
+both the return stack and the architectural state of a younger indirect call
+discarded by the trap. `debug_openocd_test` runs
 OpenOCD and GDB sessions through `remote_bitbang`, `cache_counters_openocd`
 reads the cache profiling counters that way with `fpga/debug/cache_counters.py`,
 and `hw_debug_check_openocd` runs the debug-port check and confirmation

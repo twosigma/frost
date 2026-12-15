@@ -1129,8 +1129,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "debug_go_pipeline.sby",
-        "Registered debug GO keeps its command or resume target, holds until "
-        "acknowledgement, and clears on acknowledgement or module reset",
+        "Registered debug GO holds its target until acknowledgement, reset, "
+        "deactivation or fatal stop, and the first halt waits for publication",
         tasks=("prove", "cover"),
     ),
     FormalTarget(

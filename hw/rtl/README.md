@@ -344,19 +344,27 @@ low-BRAM debug slice. The module supports abstract GPR access and an 8-word
 program buffer. Debugger memory accesses run through that buffer; there is no
 system bus access.
 
-The Debug Module registers GO and its target after the instruction slice is
-visible. GO stays asserted with a stable target until the hart acknowledges
-it. Acknowledgement, module reset or a fatal stop of the hart clears GO on that
-clock edge. Command and resume sequencing waits for the hart's response to this
-request.
+After activation the Debug Module holds the first `haltreq` until the slice
+writer has made the park loop (`jal x0, 0` at `0x17c00`) visible to fetch.
+Later command and program-buffer writes leave the halt level alone. Each
+command or resume waits for a clean slice before presenting registered GO
+with a stable target. Acknowledgement, module reset, core reset or a fatal
+stop clears GO on that clock edge.
 
 The system reset (the board-level reset, which on X3 follows the clock lock
 and DDR readiness, and the image-load reset) also resets the debug module, so
 `dmactive`, a pending halt request, and the program buffer do not survive it.
 Debug Spec 0.13.2 (section 3.2) resets the module only at power-up and while
-`dmactive` is 0; FROST treats these resets as power-up. `ndmreset` and SYSRESET reset only
-the core. A DMI access that arrives while the system reset is held waits, with
+`dmactive` is 0. FROST treats these resets as power-up. A write clearing
+`dmactive` resets the module on the write edge and ignores the other
+`dmcontrol` bits. A DMI access that arrives during system reset waits, with
 the DTM reporting busy, and is handled when the reset ends, with `dmactive` 0.
+
+`ndmreset` and SYSRESET reset only the core. Core reset cancels an abstract
+command still waiting for GO acceptance with `cmderr` 4. It also cancels a
+pending resume, including the wait for `dret`, without setting `resumeack`.
+An acknowledgement from an earlier completed resume survives core reset
+until the next `resumereq`.
 
 A fatal memory-error stop of the hart makes the debug module report it as
 unavailable: `dmstatus` `allunavail` and `anyunavail` read 1, and `allrunning`,
@@ -374,9 +382,10 @@ system reset, `ndmreset`, SYSRESET and the DDR or fabric reset; clearing
 `dmactive` does not. Inspecting a hart after a fatal stop is not supported
 (see the roadmap).
 
-A debugger write of the SYSRESET key executes through the program buffer and
-can leave its abstract command busy across the reset; halt the hart so it
-parks again and completes the command.
+Once the hart has accepted GO for a command, the module waits for it to park
+again. A debugger write of the SYSRESET key through the program buffer can
+therefore leave the command busy across core reset. Halt the rebooted hart
+to complete it.
 
 `debug_slice_writer` writes the module's words into the slice through the
 BRAM programming port. It also mirrors Debug-Mode stores to the low BRAM's
