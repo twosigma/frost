@@ -102,3 +102,38 @@ the FP contexts, so a completed destination does not wait for unrelated work.
 exceptional FMA in sequence with two live owners. `vec_csr_pending` composes
 the production retired queue and effect tracking with `vec_fp_contexts` and
 proves pending coverage through overlap, final flags, drain and reset.
+
+# Vector register file read port 4
+
+`vec_vrf_read_arbiter` registers the highest request on each edge without
+a read. In priority order the users are the VMU store gather, head memory
+service and off-head scalar extraction. A read keeps its owner through the
+next clock for synchronous capture, even if the request drops. A new read
+can extend ownership. The first edge without a read or a higher request
+grants a waiting reader for the next clock.
+
+The three inputs cannot all compete indefinitely in `vec_unit`.
+
+- `vec_vmu` issues one command at a time. Each store read advances through
+  the registers of a sector. A legal contiguous vector store spans at most
+  eight registers, or 512 bytes at VLEN 512. Even with a partial first
+  sector this takes at most 17 sectors of 32 bytes, each with at most three
+  reads. The issue state must return to `VMU_IDLE` between commands, even
+  if responses overlap. That edge has neither a gather request nor a read
+  from the VMU.
+- `vec_head_mmu` waits for backend idle before admitting a masked or indexed
+  operation. Early preparation is restricted to unmasked unit-stride
+  operations and performs no port 4 read. Serial runs wait for the VMU to
+  finish before advancing to the next index or field.
+- `ov_port4_req` reserves early. The scalar extraction cannot read while
+  `vmu_busy_q`, `vhead_port_claim_q` or a source hazard blocks it, even
+  with a grant. Only older instructions can retire stores or reach the head
+  ahead of the extraction. Once it reaches the head, retirement stops until
+  it completes. Younger traffic cannot replenish those older operations.
+
+These limits count competing reads. Elapsed time also depends on memory
+responses, operand readiness and completion acceptance. The standalone
+`vec_vrf_read_arbiter` test keeps all requests high for 1,024 artificial
+gather reads and checks release through the last capture. The
+`vec_unit_offhead_v*` tests run an eight-register store followed by a masked
+store and a scalar extraction at each supported VLEN.

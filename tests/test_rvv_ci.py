@@ -1350,6 +1350,60 @@ def test_package_requires_the_original_manifest_and_files(tmp_path: Path) -> Non
         assert "manifest.json" not in bundle.namelist()
 
 
+def test_integer_corner_workflow_packages_verified_results(tmp_path: Path) -> None:
+    """Run manifest creation and packaging for a successful corner shard."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+    steps = {
+        s["id"]: s["run"]
+        for s in workflow["jobs"]["test-rvv"]["steps"]
+        if "id" in s and "run" in s
+    }
+    record_manifest = next(
+        line.strip()
+        for line in steps["programs"].splitlines()
+        if line.strip().startswith("python3 tests/rvv_ci.py manifest ")
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/rvv_ci.py").symlink_to(ROOT / "tests/rvv_ci.py")
+    results = tmp_path / "rvv-results"
+    results.mkdir()
+    for name in ci.RESULT_FILES:
+        (results / name).write_text(name)
+    archive = tmp_path / "rvv-v256-0.zip"
+    github_output = tmp_path / "output"
+    env = {
+        **os.environ,
+        "VLEN": "256",
+        "MODE": "corners",
+        "PART": "averaging-subtract",
+        "OUTCOME": "success",
+        "ARCHIVE": archive.name,
+        "GITHUB_OUTPUT": str(github_output),
+    }
+    for command in (record_manifest, steps["results"]):
+        subprocess.run(
+            ["bash", "-eu", "-c", command], cwd=tmp_path, env=env, check=True
+        )
+
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert github_output.read_text().splitlines() == [
+        f"sha256={digest}",
+        f"archive={archive.name}",
+    ]
+    with zipfile.ZipFile(archive) as bundle:
+        assert set(bundle.namelist()) == ci.RESULT_FILES | {"manifest.json"}
+        manifest = json.loads(bundle.read("manifest.json"))
+        assert (manifest["vlen"], manifest["mode"], manifest["part"]) == (
+            256,
+            "corners",
+            "averaging-subtract",
+        )
+        assert manifest["files"] == {
+            name: hashlib.sha256(bundle.read(name)).hexdigest()
+            for name in ci.RESULT_FILES
+        }
+
+
 def test_upload_requires_id_and_digest() -> None:
     """Execute the final workflow gate, including absent and mismatched outputs."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())

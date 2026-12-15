@@ -75,4 +75,24 @@ module coherence_miss_credit #(
     p_miss_credit_exact : assert ({o_zero_wb_ok, o_retry} == {ref_zero, ref_retry});
   end
 `endif
+
+`ifdef COHERENCE_HELPER_COVER
+if (SLOTS > 1) begin : g_multi68
+  wire pressure68 = lr_base && i_any_live && i_load_grant_waiting &&
+                    $onehot(i_wb_live) && !o_zero_wb_ok && !o_retry[1];
+  always_comb begin
+    c_load_ok: cover (pressure68 && i_load_ep_free && o_retry[0]);
+    c_load_full: cover (pressure68 && !i_load_ep_free && !o_retry[0]);
+    c_lr_ok: cover (lr_base && i_any_live && i_load_grant_waiting &&
+        i_wb_live == 0 && o_zero_wb_ok && o_retry[1]);
+  end
+end else begin : g_single68
+  always_comb begin
+    c_one_ok: cover (!i_load_grant_waiting && !i_request_live &&
+        i_wb_free && o_zero_wb_ok && o_retry == 4'hf);
+    c_one_wait: cover (!i_load_grant_waiting && i_request_live && o_retry == 0);
+  end
+end
+`endif
+
 endmodule

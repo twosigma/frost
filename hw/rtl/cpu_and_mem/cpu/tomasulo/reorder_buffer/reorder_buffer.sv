@@ -18,8 +18,8 @@
  * Reorder buffer: 32 entries shared by integer and FP instructions, allocated
  * and retired up to two per cycle in program order. An entry's index is its
  * ROB tag. Entries complete at allocation (JAL, FENCE, FENCE.I, WFI, xRET), on
- * either CDB lane, on a branch update, or, for plain stores, on the
- * store-completion port. rob_serializer holds the following at the head:
+ * either CDB lane, on a branch update, or on the direct store-completion
+ * port. rob_serializer holds the following at the head:
  *   - CSR: raises o_csr_start and retires on i_csr_done. A translation CSR
  *     retires in a later cycle, once committed stores have drained, and ends
  *     in a full flush. The CSR file reads and writes the register the cycle
@@ -90,8 +90,8 @@ module reorder_buffer #(
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_cdb_match_tag,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_cdb_match_tag_2,
 
-    // Direct non-CDB completion for plain stores. Stores do not need wakeup or
-    // a CDB value broadcast; the ROB only needs to know the entry is done.
+    // Direct ROB completion for stores that complete at issue, including
+    // permitted Zicbom operations. The tag identifies the entry to mark done.
     input logic                                        i_store_complete_valid,
     input logic [riscv_pkg::ReorderBufferTagWidth-1:0] i_store_complete_tag,
 
@@ -2197,7 +2197,7 @@ module reorder_buffer #(
     end
 
     // ---------------------------------------------------------------------
-    // Direct store completion (mark plain store entry done)
+    // Mark the entry done on direct store completion
     // ---------------------------------------------------------------------
     if (i_store_complete_valid && !i_flush_all && rob_valid[i_store_complete_tag]) begin
       f_done_next[i_store_complete_tag] = 1'b1;
@@ -3645,8 +3645,9 @@ module reorder_buffer #(
 
   // i_flush_after_head_commit requires a flush and cannot overlap a head
   // held by the serializer. A ready serializing head has consumed its only
-  // CDB completion (CSR), or has none. No producer may rewrite it on state
-  // entry or while held. Head-independent retirement events rely on this.
+  // CDB completion (CSR), or has none. Check for valid CDB offers matching the
+  // head tag while the head is ready to serialize or held by the serializer.
+  // Head-independent retirement events rely on this.
   always @(posedge i_clk) begin
     if (dbg_mask_seen_reset && i_rst_n &&
         i_flush_after_head_commit && !(i_flush_en || i_flush_all)) begin
@@ -3672,13 +3673,15 @@ module reorder_buffer #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: CDB lane0 rewrote serializer-owned head %0d", head_idx);
+        $error("Reorder Buffer: valid CDB lane0 offer matched serializer-owned head tag %0d",
+               head_idx);
       end
       if (i_cdb_write_2.valid && (i_cdb_write_2.tag == head_idx)) begin
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: CDB lane1 rewrote serializer-owned head %0d", head_idx);
+        $error("Reorder Buffer: valid CDB lane1 offer matched serializer-owned head tag %0d",
+               head_idx);
       end
       if (serial_state == riscv_pkg::SERIAL_TRAP_WAIT) begin
         if (!head_exception)
@@ -3700,13 +3703,15 @@ module reorder_buffer #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: CDB lane0 rewrote ready serializer head %0d", head_idx);
+        $error("Reorder Buffer: valid CDB lane0 offer matched ready serializing head tag %0d",
+               head_idx);
       end
       if (i_cdb_write_2.valid && (i_cdb_write_2.tag == head_idx)) begin
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: CDB lane1 rewrote ready serializer head %0d", head_idx);
+        $error("Reorder Buffer: valid CDB lane1 offer matched ready serializing head tag %0d",
+               head_idx);
       end
     end
   end
@@ -3721,6 +3726,12 @@ module reorder_buffer #(
   // ===========================================================================
 
 `ifdef FORMAL
+`define FROST_ROB_PROPERTY_SET
+`elsif F071_SOURCE
+`define FROST_ROB_PROPERTY_SET
+`endif
+`ifdef FROST_ROB_PROPERTY_SET
+`undef FROST_ROB_PROPERTY_SET
 `ifndef ROB_EMPTY_STATUS_LOCAL_PROOF
 `ifndef ROB_RETIRE_STALL_LOCAL_PROOF
 `ifndef ROB_START_LOCAL_PROOF
@@ -3730,12 +3741,46 @@ module reorder_buffer #(
 `ifndef ROB_RETIRE_READY_LOCAL_PROOF
 `ifndef ROB_ALLOC_LEGALITY_LOCAL_PROOF
 
+`ifdef F071_SOURCE
+  logic dbg_mask_seen_reset;
+  initial dbg_mask_seen_reset = 1'b0;
+  always @(posedge i_clk) if (!i_rst_n) dbg_mask_seen_reset <= 1'b1;
+  always @(posedge i_clk) begin
+    if (i_rst_n && dbg_mask_seen_reset) begin
+      p_start_class_excludes_bypass :
+      assert ((rob_valid & rob_f_cdb_bypass_ok & (rob_f_is_csr | rob_f_is_mret)) == '0);
+      p_branch_class_excludes_bypass :
+      assert ((rob_valid & rob_f_cdb_bypass_ok & (rob_f_is_branch | rob_f_has_checkpoint)) == '0);
+      p_branch_strobes_legacy_equiv :
+      assert ((commit_mispredict_early ==
+               (commit_ready_early && commit_misprediction && !head_early_recovered)) &&
+              (commit_correct_branch_early ==
+               (commit_ready_early && head_f_has_checkpoint && !commit_misprediction &&
+                !head_early_recovered)) &&
+              (head_mispredict_candidate_early ==
+               (head_ready && !i_commit_hold && !i_early_recovery_en && !i_flush_en &&
+                !i_flush_all && !flush_after_head_commit && commit_misprediction &&
+                !head_early_recovered)));
+      p_csr_start_legacy_equiv :
+      assert (o_csr_start == ((serial_state == riscv_pkg::SERIAL_IDLE) && head_ready &&
+              !i_commit_hold && !i_early_recovery_en && head_f_is_csr &&
+              !head_exception && !i_flush_en && !i_flush_all));
+      p_mret_start_legacy_equiv :
+      assert (o_mret_start == (((serial_state == riscv_pkg::SERIAL_IDLE) ||
+              (serial_state == riscv_pkg::SERIAL_MRET_EXEC)) && head_ready &&
+              !i_commit_hold && !i_early_recovery_en && head_f_is_mret &&
+              !head_exception && i_sq_committed_empty));
+    end
+  end
+`else
   initial assume (!i_rst_n);
+`endif
 
   reg f_past_valid;
   initial f_past_valid = 1'b0;
   always @(posedge i_clk) f_past_valid <= 1'b1;
 
+`ifndef F071_SOURCE
   // Require reset to deassert after one cycle so reset-gated assertions
   // cannot pass vacuously.
   always @(posedge i_clk) begin
@@ -3743,81 +3788,184 @@ module reorder_buffer #(
   end
 
   // -------------------------------------------------------------------------
-  // Structural constraints (assumes)
+`endif
+  // The source variant checks these contracts at the connected ROB.
+  // The standalone jobs constrain the inputs as before.
   // -------------------------------------------------------------------------
   // Assume the upstream dispatch, CDB and branch interface requirements.
 
+`ifdef F071_SOURCE
+`define FROST_SOURCE_CHECK assert
+`else
+`define FROST_SOURCE_CHECK assume
+`endif
   // The wrapper registers match tags from the same values as the shared
   // tags. Preserve that relationship in this standalone model.
   always_comb begin
-    assume (i_cdb_match_tag == i_cdb_write.tag);
-    assume (i_cdb_match_tag_2 == i_cdb_write_2.tag);
+`ifdef F071_SOURCE
+    if (f_past_valid && i_rst_n) begin
+`endif
+    `FROST_SOURCE_CHECK (i_cdb_match_tag == i_cdb_write.tag);
+    `FROST_SOURCE_CHECK (i_cdb_match_tag_2 == i_cdb_write_2.tag);
     if (head_ready &&
         (head_f_is_csr || head_f_is_fence || head_f_is_fence_i ||
          head_f_is_wfi || head_f_is_mret)) begin
       // A CSR must consume its CDB completion before head_ready. Other
       // serializing classes have no producer, including on state entry.
-      assume (!(i_cdb_write.valid && (i_cdb_write.tag == head_idx)));
-      assume (!(i_cdb_write_2.valid && (i_cdb_write_2.tag == head_idx)));
+      `FROST_SOURCE_CHECK (!(i_cdb_write.valid && (i_cdb_write.tag == head_idx)));
+      `FROST_SOURCE_CHECK (!(i_cdb_write_2.valid && (i_cdb_write_2.tag == head_idx)));
     end
     if (serial_state != riscv_pkg::SERIAL_IDLE) begin
       // Serialized classes have either no CDB producer or have already
       // consumed their sole completion before state entry.
-      assume (!(i_cdb_write.valid && (i_cdb_write.tag == head_idx)));
-      assume (!(i_cdb_write_2.valid && (i_cdb_write_2.tag == head_idx)));
+      `FROST_SOURCE_CHECK (!(i_cdb_write.valid && (i_cdb_write.tag == head_idx)));
+      `FROST_SOURCE_CHECK (!(i_cdb_write_2.valid && (i_cdb_write_2.tag == head_idx)));
       // Commit-time branch recovery can only be pending after a branch
       // retired from IDLE; it cannot overlap an older serialized head.
-      assume (!i_flush_after_head_commit);
+      `FROST_SOURCE_CHECK (!i_flush_after_head_commit);
     end
+`ifdef F071_SOURCE
+    end
+`endif
   end
 
   // Dispatch, flush, and replay contracts. Each except the replay rule
   // matches a simulation assertion above.
   always_comb begin
+`ifdef F071_SOURCE
+    if (f_past_valid && i_rst_n) begin
+    assert (!(i_alloc_req.alloc_valid && (i_flush_en || i_flush_all)));
+    assert (!(i_alloc_req.alloc_valid && full));
+    assert (!(i_alloc_req_2.alloc_valid && !i_alloc_req.alloc_valid));
+    assert (!(i_alloc_req_2.alloc_valid && full_for_2));
+    assert (!(i_alloc_req_2.alloc_valid && (i_flush_en || i_flush_all)));
+`else
     assume (!(i_alloc_req.alloc_valid && (i_flush_en || i_flush_all)));
+`ifndef ROB_PRESSURE_PROOF
     assume (!(i_alloc_req.alloc_valid && full));
+`endif
     assume (!(i_alloc_req_2.alloc_valid && !i_alloc_req.alloc_valid));
+`ifndef ROB_PRESSURE_PROOF
     assume (!(i_alloc_req_2.alloc_valid && full_for_2));
+`endif
     assume (!(i_alloc_req_2.alloc_valid && (i_flush_en || i_flush_all)));
+`endif
     // The controller's flush-after-head qualifier is a subtype of recovery:
     // it always arrives with the partial flush, unless a simultaneous full
     // flush suppresses that lower-priority output.
-    assume (!i_flush_after_head_commit || i_flush_en || i_flush_all);
+    `FROST_SOURCE_CHECK (!i_flush_after_head_commit || i_flush_en || i_flush_all);
     // Memory-order replay flags only ever target loads (the wrapper's
     // validation table is written by load observations), so the head is
     // never flagged while it is a serializing-class instruction the
     // serializer may already hold.
-    assume (!(|(i_replay_set_mask & head_clear_mask) &&
+    `FROST_SOURCE_CHECK (!(|(i_replay_set_mask & head_clear_mask) &&
               (head_f_is_csr || head_f_is_mret || head_f_is_fence || head_f_is_fence_i ||
                head_f_is_wfi)));
     // ID supplies one decoded serializing class. SFENCE is a FENCE.I subtype
     // and is excluded from this check. Mixed classes could make serializer
     // priority disagree with the commit payload.
-    assume (!i_alloc_req.alloc_valid || $onehot0(
+    `FROST_SOURCE_CHECK (!i_alloc_req.alloc_valid || $onehot0(
         {i_alloc_req.is_wfi, i_alloc_req.is_csr, i_alloc_req.is_fence,
                       i_alloc_req.is_fence_i, i_alloc_req.is_mret}
     ));
-    assume (!i_alloc_req_2.alloc_valid || $onehot0(
+    `FROST_SOURCE_CHECK (!i_alloc_req_2.alloc_valid || $onehot0(
         {i_alloc_req_2.is_wfi, i_alloc_req_2.is_csr, i_alloc_req_2.is_fence,
                       i_alloc_req_2.is_fence_i, i_alloc_req_2.is_mret}
     ));
     // A branch or jump is no serializing class either.
-    assume (!(i_alloc_req.alloc_valid && i_alloc_req.is_branch &&
+    `FROST_SOURCE_CHECK (!(i_alloc_req.alloc_valid && i_alloc_req.is_branch &&
               (i_alloc_req.is_wfi || i_alloc_req.is_csr || i_alloc_req.is_fence ||
                i_alloc_req.is_fence_i || i_alloc_req.is_mret)));
-    assume (!(i_alloc_req_2.alloc_valid && i_alloc_req_2.is_branch &&
+    `FROST_SOURCE_CHECK (!(i_alloc_req_2.alloc_valid && i_alloc_req_2.is_branch &&
               (i_alloc_req_2.is_wfi || i_alloc_req_2.is_csr || i_alloc_req_2.is_fence ||
                i_alloc_req_2.is_fence_i || i_alloc_req_2.is_mret)));
     // i_result_held marks the one entry whose result the ALU adapter holds
     // and has not delivered, so only a JALR, an unexceptional branch done by
     // its branch update, is done while marked. With the class assumption
     // above, a mark never covers a head the serializer owns.
-    assume ($onehot0(i_result_held));
-    assume ((i_result_held & rob_valid & rob_done & ~(rob_f_is_branch & ~rob_exception)) == '0);
+    `FROST_SOURCE_CHECK ($onehot0(i_result_held));
+    `FROST_SOURCE_CHECK
+        ((i_result_held & rob_valid & rob_done & ~(rob_f_is_branch & ~rob_exception)) == '0);
+`ifdef F071_SOURCE
+    end
+`endif
   end
 
+`ifdef ROB_FILL_PROOF
+  // Exercise the real ring from reset without a flush that could move the
+  // tail. The first 16 pairs have no completions. Complete tag zero once,
+  // then refill it after the registered dispatch status has caught up.
+  // In the pressure variant only the initial fill is scheduled. Both valid
+  // inputs are free thereafter, subject to the slot ordering rule.
+  logic [4:0] f_fill_step;
+  logic [ReorderBufferDepth-1:0] f_occupied;
+  logic f_saw_full, f_retired, f_reused;
+  riscv_pkg::reorder_buffer_alloc_req_t f_fill_first, f_fill_second;
+  always_comb begin
+    f_fill_first = '0;
+    f_fill_first.alloc_valid = i_alloc_req.alloc_valid;
+    f_fill_first.pc = XLEN'(f_fill_step) << 3;
+    f_fill_first.link_addr = f_fill_first.pc + 4;
+    f_fill_second = f_fill_first;
+    f_fill_second.alloc_valid = i_alloc_req_2.alloc_valid;
+    f_fill_second.pc = f_fill_first.link_addr;
+    f_fill_second.link_addr = f_fill_second.pc + 4;
+    if (i_rst_n) begin
+      assume (i_alloc_req == f_fill_first && i_alloc_req_2 == f_fill_second);
+      assume (!i_flush_en && !i_flush_all && !i_early_recovery_en);
+      assume (!i_branch_update.valid && !i_store_complete_valid && !i_cdb_write_2.valid);
+      assume (!i_widen_commit_ok && i_replay_set_mask == 0 && i_result_held == 0);
+      assume (i_commit_hold == (f_fill_step < 17));
+      assume (i_cdb_write.valid == (f_fill_step == 17));
+      if (i_cdb_write.valid) assume (!i_cdb_write.exception && i_cdb_write.tag == 0);
+      if (f_fill_step <= 16) assume (i_alloc_req.alloc_valid && i_alloc_req_2.alloc_valid);
+`ifndef ROB_PRESSURE_PROOF
+      if (f_fill_step > 16) begin
+        assume (i_alloc_req.alloc_valid == (f_fill_step == 20));
+        assume (!i_alloc_req_2.alloc_valid);
+      end
+`endif
+    end
+  end
+
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      f_fill_step <= 1;
+      f_occupied <= 0;
+      f_saw_full <= 0;
+      f_retired <= 0;
+      f_reused <= 0;
+    end else begin
+      f_fill_step <= f_fill_step + 1'b1;
+      if (alloc_en) f_occupied[tail_idx] <= 1;
+      if (alloc_en_2) f_occupied[tail_idx_2] <= 1;
+      if (o_commit_comb.valid) f_occupied[o_commit_comb.tag] <= 0;
+      if (o_commit_comb_2.valid) f_occupied[o_commit_comb_2.tag] <= 0;
+      p_fill_bitmap : assert (f_occupied == rob_valid);
+      p_fill_count : assert ($countones(f_occupied) == count);
+      p_fill_slot2 : assert (!full_for_2 || !alloc_en_2);
+      if (full && &f_occupied && tail_idx == 0) begin
+        f_saw_full <= 1;
+        if (o_commit_comb.valid && o_commit_comb.tag == 0) f_retired <= 1;
+      end
+      if (f_saw_full && f_retired && alloc_en && tail_idx == 0) f_reused <= 1;
+`ifdef ROB_PRESSURE_PROOF
+      if (i_alloc_req.alloc_valid && i_alloc_req_2.alloc_valid) begin
+        c_fill_full_pair : cover (full && &f_occupied);
+        c_fill_one_left : cover (full_for_2 && !full && $countones(f_occupied) == 31);
+      end
+`else
+      p_fill_dispatch : assert ((!full || o_full) && (!full_for_2 || o_full_for_2));
+      c_fill_refilled : cover (f_reused && full && &rob_valid && &f_occupied && tail_idx == 1);
+`endif
+    end
+  end
+`endif
+
   // Reference occupancy includes accepted allocations. Interface assumptions
-  // make raw alloc_valid equal the accepted width.
+  // make raw alloc_valid equal the accepted width in the base proof. The
+  // pressure variant checks this same predecode even on excess offers. Its
+  // separate occupancy bitmap always follows accepted requests.
   logic [ReorderBufferTagWidth:0] f_dispatch_count_next_reference;
   always_comb begin
     if (i_flush_all || i_flush_en) begin
@@ -3845,14 +3993,21 @@ module reorder_buffer #(
     end
   end
   always_comb begin
-    assume (!(f_prev_alloc_valid[0] && i_cdb_write.valid &&
+`ifdef F071_SOURCE
+    if (f_past_valid && i_rst_n) begin
+`endif
+    `FROST_SOURCE_CHECK (!(f_prev_alloc_valid[0] && i_cdb_write.valid &&
               (i_cdb_write.tag == f_prev_alloc_idx[0])));
-    assume (!(f_prev_alloc_valid[0] && i_cdb_write_2.valid &&
+    `FROST_SOURCE_CHECK (!(f_prev_alloc_valid[0] && i_cdb_write_2.valid &&
               (i_cdb_write_2.tag == f_prev_alloc_idx[0])));
-    assume (!(f_prev_alloc_valid[1] && i_cdb_write.valid &&
+    `FROST_SOURCE_CHECK (!(f_prev_alloc_valid[1] && i_cdb_write.valid &&
               (i_cdb_write.tag == f_prev_alloc_idx[1])));
-    assume (!(f_prev_alloc_valid[1] && i_cdb_write_2.valid &&
+    `FROST_SOURCE_CHECK (!(f_prev_alloc_valid[1] && i_cdb_write_2.valid &&
               (i_cdb_write_2.tag == f_prev_alloc_idx[1])));
+`ifdef F071_SOURCE
+    end
+`undef FROST_SOURCE_CHECK
+`endif
   end
 
   // -------------------------------------------------------------------------
@@ -4069,6 +4224,88 @@ module reorder_buffer #(
     end
   end
 
+
+`ifdef ROB_REPLAY_HISTORY
+logic [1:0] f71_valid = 0;
+always_ff @(posedge i_clk) f71_valid <= {f71_valid[0], i_rst_n};
+wire f71_run = i_rst_n && !i_flush_en && !i_flush_all;
+wire f71_pair = f71_run && empty && alloc_en && alloc_en_2 &&
+    i_alloc_req.rs_type == riscv_pkg::RS_INT &&
+    i_alloc_req_2.rs_type == riscv_pkg::RS_INT &&
+    !i_alloc_req.is_branch && !i_alloc_req_2.is_branch &&
+    !i_alloc_req.is_csr && !i_alloc_req_2.is_csr &&
+    !alloc_done_value && !alloc_done_value_2;
+wire f71_quiet = !i_branch_update.valid && !i_store_complete_valid &&
+    i_replay_set_mask == 0 && i_result_held == 0;
+always @(posedge i_clk)
+  if (&f71_valid && f71_run && $past(f71_run && f71_quiet) && $past(f71_pair, 2) &&
+      f71_quiet && cdb_state_wr_en && cdb_state_wr_en_2 &&
+      !i_cdb_write.exception && !i_cdb_write_2.exception &&
+      !rob_done[i_cdb_write.tag] && !rob_done[i_cdb_write_2.tag] &&
+      !rob_exception[i_cdb_write.tag] && !rob_exception[i_cdb_write_2.tag]) begin
+    c_f71_straight: cover (i_cdb_write.tag == $past(tail_idx, 2) &&
+                           i_cdb_write_2.tag == $past(tail_idx_2, 2));
+    c_f71_crossed:  cover (i_cdb_write.tag == $past(tail_idx_2, 2) &&
+                           i_cdb_write_2.tag == $past(tail_idx, 2));
+  end
+
+logic [2:0] f71_prefix;
+logic [3:0] f71_hist;
+wire f71_no_bus = !i_cdb_write.valid && !i_cdb_write_2.valid;
+wire f71_alloc_ld = f71_run && empty && alloc_en && !alloc_en_2 &&
+    i_alloc_req.rs_type == riscv_pkg::RS_MEM && i_alloc_req.insn_bits == 32'h00013083 &&
+    i_alloc_req.dest_valid && !i_alloc_req.dest_rf && i_alloc_req.dest_reg == 1 &&
+    i_alloc_req.link_addr == i_alloc_req.pc + 4 && !i_alloc_req.pc[0] &&
+    !i_alloc_req.is_branch && !i_alloc_req.is_jalr && !i_alloc_req.is_csr &&
+    !i_alloc_req.is_store && !i_alloc_req.is_fp_store && !i_alloc_req.is_sc &&
+    !i_alloc_req.is_lr && !i_alloc_req.is_amo && !i_alloc_req.is_compressed &&
+    !alloc_done_value && !alloc_legality_fault_data;
+logic [ReorderBufferTagWidth-1:0] f71_tag;
+logic [XLEN-1:0] f71_pc;
+wire f71_ld = head_valid && head_rs_type == riscv_pkg::RS_MEM &&
+    head_insn_bits == 32'h00013083 && !head_f_store_like &&
+    !head_is_lr && !head_is_amo && !head_is_branch;
+wire f71_mark = f71_run && f71_ld && head_done && !head_exception &&
+    serial_state == riscv_pkg::SERIAL_IDLE && i_commit_hold && !alloc_en &&
+    i_replay_set_mask == head_clear_mask && f71_no_bus &&
+    !i_store_complete_valid && !i_branch_update.valid;
+wire f71_fresh = head_valid && head_idx == f71_tag && head_pc == f71_pc &&
+    !rob_done[f71_tag] && !head_exception && !head_replay;
+always @(posedge i_clk) begin
+  if (!i_rst_n) begin
+    f71_prefix <= '0;
+    f71_hist <= '0;
+  end else begin
+    f71_prefix[0] <= f71_alloc_ld && f71_quiet && f71_no_bus;
+    f71_prefix[1] <= f71_prefix[0] && f71_run && f71_quiet && f71_no_bus && !alloc_en;
+    f71_prefix[2] <= f71_prefix[1] && f71_run && f71_quiet && !alloc_en &&
+        f71_ld && !head_done && !head_exception && i_commit_hold &&
+        cdb_state_wr_en && i_cdb_write.tag == head_idx && !i_cdb_write.exception &&
+        !i_cdb_write_2.valid;
+    f71_hist[0] <= f71_prefix[2] && f71_mark;
+    if (f71_prefix[2] && f71_mark) begin
+      f71_tag <= head_idx;
+      f71_pc <= head_pc;
+    end
+    if (f71_hist[0])
+      p_f71_mark: assert (head_valid && head_idx == f71_tag && head_exception &&
+          head_replay && o_trap_cause == riscv_pkg::ExcMemReplay[riscv_pkg::ExcCauseWidth-1:0]);
+    f71_hist[1] <= f71_hist[0] && f71_run && o_trap_pending && !i_trap_taken &&
+        !i_commit_hold && !i_early_recovery_en && head_replay;
+    f71_hist[2] <= f71_hist[1] && i_flush_all && i_trap_taken &&
+        serial_state == riscv_pkg::SERIAL_TRAP_WAIT && head_idx == f71_tag && head_replay;
+    if (f71_hist[2])
+      p_f71_killed: assert (empty && !rob_valid[f71_tag] && !rob_replay[f71_tag]);
+    f71_hist[3] <= f71_hist[2] && f71_alloc_ld && f71_quiet && f71_no_bus &&
+        tail_idx == f71_tag && i_alloc_req.pc == f71_pc;
+    if (f71_hist[3]) begin
+      p_f71_fresh: assert (f71_fresh);
+      c_f71_replay_reuse: cover (f71_run && f71_fresh && f71_ld);
+    end
+  end
+end
+`endif
+
 `endif  // ROB_ALLOC_LEGALITY_LOCAL_PROOF
 `endif  // ROB_RETIRE_READY_LOCAL_PROOF
 `endif  // ROB_BYPASS_CONTROL_LOCAL_PROOF
@@ -4077,7 +4314,7 @@ module reorder_buffer #(
 `endif  // ROB_START_LOCAL_PROOF
 `endif  // ROB_RETIRE_STALL_LOCAL_PROOF
 `endif  // ROB_EMPTY_STATUS_LOCAL_PROOF
-`endif  // FORMAL
+`endif  // FROST_ROB_PROPERTY_SET
 
 `ifdef ROB_ALLOC_LVT_LOCAL_PROOF
   logic [AllocHeadWidth-1:0] f_alloc_head_reference;
@@ -4127,9 +4364,9 @@ module reorder_buffer #(
   // commit-time misprediction recovery. A full flush (a trap, an xRET or a
   // FENCE-class recovery in the core) and an xRET commit end the chain: the
   // next PC is then the trap unit's redirect, which cpu_ooo's simulation
-  // next-PC check follows. Early misprediction recovery is left out: the
-  // early recovery strobe is held low and every partial flush is a
-  // commit-time recovery.
+  // next-PC check follows. The base proof holds the early recovery strobe
+  // low and restricts partial flushes to commit-time recovery. The separate
+  // ROB_EARLY_PROOF schedule follows an execute-stage redirect instead.
   //
   // The assumptions are checked in simulation in cpu_ooo, on this module's
   // ports, or proved elsewhere:
@@ -4218,7 +4455,9 @@ module reorder_buffer #(
       f_rs_next_q[i_branch_update.tag];
 
   always_comb begin
+`ifndef ROB_EARLY_PROOF
     assume (!i_early_recovery_en);
+`endif
     if (alloc_en) begin
       assume (i_alloc_req.link_addr ==
               f_rs_fall_through(i_alloc_req.pc, i_alloc_req.is_compressed));
@@ -4248,7 +4487,11 @@ module reorder_buffer #(
       end
     end
     if (i_rst_n) begin
+`ifdef ROB_EARLY_PROOF
+      if (i_flush_en && i_flush_after_head_commit)
+`else
       if (i_flush_en)
+`endif
         assume (f_rs_recovery_q && i_flush_after_head_commit &&
                 (i_flush_tag == f_rs_recovery_tag_q));
       if (f_rs_recovery_q) assume (i_flush_en || i_flush_all);
@@ -4341,6 +4584,81 @@ module reorder_buffer #(
               (o_commit_comb_2.pc == f_rs_retired_next(o_commit_comb))));
     end
   end
+
+`ifdef ROB_EARLY_PROOF
+  // Directed conditional-branch recovery. Two older integer results are
+  // held up until after recovery. The branch resolves at execute, the
+  // redirect follows one edge later, and the backend flush follows that.
+  // Only drive inputs. The live ages, tag reuse and commit sequence below
+  // are observations of the ROB, never premises about its state.
+  (* anyconst *) logic [XLEN-2:0] f_redirect_half;
+  wire [XLEN-1:0] f_redirect = {f_redirect_half, 1'b0};
+  logic [3:0] f_early_step;
+  riscv_pkg::reorder_buffer_alloc_req_t f_early_first, f_early_second;
+  always_comb begin
+    f_early_first = '0;
+    f_early_second = '0;
+    f_early_first.alloc_valid = f_early_step == 1 || f_early_step == 2 ||
+        f_early_step == 3 || f_early_step == 7;
+    f_early_first.is_branch = f_early_step == 2;
+    f_early_first.pc = f_early_step == 1 ? 0 : f_early_step == 2 ? 8 :
+        f_early_step == 3 ? 12 : f_redirect;
+    f_early_first.link_addr = f_early_first.pc + 4;
+    f_early_first.branch_target = f_redirect;
+    f_early_second.alloc_valid = f_early_step == 1;
+    f_early_second.pc = 4;
+    f_early_second.link_addr = 8;
+    if (i_rst_n) begin
+      assume (i_alloc_req == f_early_first && i_alloc_req_2 == f_early_second);
+      assume (i_checkpoint_valid == (f_early_step == 2));
+      assume (!i_commit_hold && !i_widen_commit_ok && !i_store_complete_valid);
+      assume (!i_cdb_write_2.valid && i_result_held == 0 && i_replay_set_mask == 0);
+      assume (i_cdb_write.valid == (f_early_step == 7 || f_early_step == 8 || f_early_step == 10));
+      if (i_cdb_write.valid)
+        assume (!i_cdb_write.exception &&
+                i_cdb_write.tag == ReorderBufferTagWidth'(f_early_step - 7));
+      assume (i_branch_update.valid == (f_early_step == 4));
+      if (i_branch_update.valid)
+        assume (i_branch_update.tag == 2 && i_branch_update.mispredicted &&
+                i_branch_update.taken && i_branch_update.target == f_redirect);
+      assume (i_early_recovery_en == (f_early_step == 5));
+      if (i_early_recovery_en) assume (i_early_recovery_tag == 2);
+      assume (!i_flush_all && !i_flush_after_head_commit && i_flush_en == (f_early_step == 6));
+      if (i_flush_en) assume (i_flush_tag == 2);
+    end
+  end
+  logic f_early_live, f_early_flushed, f_early_reallocated;
+  logic [2:0] f_early_commits;
+  always_ff @(posedge i_clk) begin
+    if (!i_rst_n) begin
+      f_early_step <= 1;
+      f_early_live <= 0;
+      f_early_flushed <= 0;
+      f_early_reallocated <= 0;
+      f_early_commits <= 0;
+    end else begin
+      f_early_step <= f_early_step + 1'b1;
+      if (i_early_recovery_en)
+        f_early_live <= head_idx == 0 && &rob_valid[3:0] && rob_mispredicted[2] &&
+            f_redirect != 12;
+      if (i_flush_en) f_early_flushed <= f_early_live && flush_age == 2 && &rob_valid[3:0];
+      if (f_early_flushed && alloc_en)
+        f_early_reallocated <= tail_idx == 3 && !rob_valid[3] && &rob_valid[2:0];
+      if (o_commit_comb.valid) begin
+        case (o_commit_comb.tag)
+          0: f_early_commits[0] <= f_early_flushed;
+          1: f_early_commits[1] <= f_early_commits[0];
+          2: f_early_commits[2] <= f_early_commits[1] && o_commit_comb.is_branch &&
+                 o_commit_comb.has_checkpoint && o_commit_comb.early_recovered;
+          default: ;
+        endcase
+      end
+      c_early_successor :
+      cover (f_early_reallocated && f_early_commits[2] && o_commit_comb.valid &&
+             o_commit_comb.tag == 3 && f_rs_expect_q);
+    end
+  end
+`endif
 
   // Covers: a checked two-wide retirement behind a taken branch, a checked
   // commit after commit-time recovery, and one after an exception at the
