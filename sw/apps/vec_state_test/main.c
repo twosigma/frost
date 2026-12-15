@@ -30,7 +30,7 @@
  *   - vector loads and stores raise illegal-instruction with VS Off; with VS
  *     on and vill set, unit-stride and mask forms and misaligned whole-register
  *     groups raise illegal-instruction, while aligned whole-register accesses
- *     to low BRAM succeed, misaligned low-BRAM accesses raise address-
+ *     to low BRAM copy all of v1 and v2-v3, misaligned low-BRAM accesses raise address-
  *     misaligned faults, and unmapped addresses raise access faults.
  * Without the unit, VS reads zero and ignores writes, and every vector CSR
  * access and vector load or store raises illegal-instruction. In both
@@ -174,6 +174,7 @@ check_fault(const char *name, unsigned long pc, unsigned long want_cause, unsign
 #define VL2RE64_V1 ".word 0x228f7087"     /* vl2re64.v v1, (t5) (misaligned vd) */
 #define VL2RE64_V2 ".word 0x228f7107"     /* vl2re64.v v2, (t5) */
 #define VS1R_V1 ".word 0x028f00a7"        /* vs1r.v v1, (t5) */
+#define VS2R_V2 ".word 0x228f0127"        /* vs2r.v v2, (t5) */
 #define VLM_V1 ".word 0x02bf0087"         /* vlm.v v1, (t5) */
 #define VSM_V1 ".word 0x02bf00a7"         /* vsm.v v1, (t5) */
 
@@ -531,6 +532,17 @@ static void check_vs_off_forms(void)
 
 /* Low BRAM is [0, 256 KiB) of the physical address map. */
 #define LOW_BRAM_LIMIT 0x40000ul
+#define REG_WORDS (VEC_VLEN / 64)
+
+static int copy_intact(const volatile unsigned long *copy, int words)
+{
+    for (int i = 0; i <= 2 * REG_WORDS; i++) {
+        unsigned long want = i < words ? 0x0101010101010101ul * (unsigned long) (i + 1) : ~0ul;
+        if (copy[i] != want)
+            return 0;
+    }
+    return 1;
+}
 
 /* Whole-register accesses to aligned low BRAM succeed, misaligned whole-
  * register accesses to low BRAM raise load address misaligned (cause 4), and
@@ -539,16 +551,22 @@ static void check_vs_off_forms(void)
 static void check_vmem_bram_and_unmapped(void)
 {
     volatile unsigned long buf[2 * VBUF_WORDS] __attribute__((aligned(64)));
-    volatile unsigned long copy[VBUF_WORDS] __attribute__((aligned(64)));
+    volatile unsigned long copy[2 * REG_WORDS + 1] __attribute__((aligned(64)));
     unsigned long buf_va = (unsigned long) buf;
     unsigned long unmapped = LOW_BRAM_LIMIT;
     unsigned long pc;
     check_eq("buffer in low BRAM", buf_va + sizeof(buf) <= LOW_BRAM_LIMIT, 1);
-    fill_words(buf);
-    for (int i = VBUF_WORDS; i < 2 * VBUF_WORDS; i++)
-        buf[i] = 0x1010101010101010ul * (unsigned long) (i + 1);
-    for (int i = 0; i < VBUF_WORDS; i++)
-        copy[i] = 0ul;
+    check_eq("copy in low BRAM", (unsigned long) copy + sizeof(copy) <= LOW_BRAM_LIMIT, 1);
+    for (int i = 0; i < 2 * VBUF_WORDS; i++)
+        buf[i] = 0x0101010101010101ul * (unsigned long) (i + 1);
+    for (int i = 0; i <= 2 * REG_WORDS; i++)
+        copy[i] = ~0ul;
+
+    /* Seed both groups with a value distinct from every source word. */
+    pc = RUN_VMEM_AT(VL1RE8_V1, copy);
+    check_eq("seed v1", g_cause == 11u && g_epc == pc + 4, 1);
+    pc = RUN_VMEM_AT(VL2RE64_V2, copy);
+    check_eq("seed v2-v3", g_cause == 11u && g_epc == pc + 4, 1);
 
     /* Aligned low-BRAM whole-register loads and stores succeed (followed by ecall cause 11). */
     set_vs(VS_CLEAN);
@@ -559,11 +577,18 @@ static void check_vmem_bram_and_unmapped(void)
     pc = RUN_VMEM_AT(VS1R_V1, copy);
     check_eq("vs1r.v (low BRAM) no trap", g_cause == 11u && g_epc == pc + 4, 1);
     check_eq("vs1r.v keeps VS Clean", vs_field(), VS_CLEAN);
-    check_eq("vs1r.v low BRAM data", copy[0], buf[0]);
+    check_eq("vs1r.v low BRAM data and guard", copy_intact(copy, REG_WORDS), 1);
+    for (int i = 0; i <= 2 * REG_WORDS; i++)
+        copy[i] = ~0ul;
     set_vs(VS_CLEAN);
     pc = RUN_VMEM_AT(VL2RE64_V2, buf);
     check_eq("vl2re64.v (low BRAM) no trap", g_cause == 11u && g_epc == pc + 4, 1);
     check_eq("vl2re64.v load dirties VS", vs_field(), VS_DIRTY);
+    set_vs(VS_CLEAN);
+    pc = RUN_VMEM_AT(VS2R_V2, copy);
+    check_eq("vs2r.v (low BRAM) no trap", g_cause == 11u && g_epc == pc + 4, 1);
+    check_eq("vs2r.v keeps VS Clean", vs_field(), VS_CLEAN);
+    check_eq("vs2r.v low BRAM data and guard", copy_intact(copy, 2 * REG_WORDS), 1);
 
     /* Misaligned EEW=64 access in low BRAM raises load address misaligned. */
     set_vs(VS_CLEAN);

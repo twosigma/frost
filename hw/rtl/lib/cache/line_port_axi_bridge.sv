@@ -42,7 +42,10 @@
  * AXI beats until accepted: the controller keeps running through CPU resets.
  * Withdrawing W after AW was accepted could pair the next data with the old
  * address. i_axi_rst instead gates all issue VALIDs low immediately and
- * clears them on the clock edge. Initializers define power-up state.
+ * clears them on the clock edge. Assert i_rst on at least one i_clk edge
+ * while i_axi_rst is high to clear both the in-flight and stale ID bitmaps.
+ * A later, separate i_rst can mark discarded IDs as stale and keep
+ * o_req_ready low until the next i_axi_rst. Initializers define power-up state.
  *
  * Response path: R and B land in one-entry output registers. R has priority
  * onto the single line response port and is always accepted, since its
@@ -412,8 +415,8 @@ module line_port_axi_bridge #(
 
 `ifndef SYNTHESIS
 `ifndef FORMAL
-  // Dump a request blocked for 1024 cycles. Exclude formal: an unconstrained
-  // initial counter could trigger the watchdog spuriously.
+  // Dump a request stalled for more than 1024 clock edges. In formal, an
+  // unconstrained initial counter could trigger the watchdog spuriously.
   int unsigned req_stall_cnt;
   always_ff @(posedge i_clk) begin
     if (!reset_seen_q || !axi_reset_seen_q || i_rst || !(i_req_valid && !o_req_ready)) begin
@@ -429,7 +432,7 @@ module line_port_axi_bridge #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("line_port_axi_bridge: request stalled for 1024 cycles");
+        $error("line_port_axi_bridge: request stalled for more than 1024 clock edges");
       end
     end
   end

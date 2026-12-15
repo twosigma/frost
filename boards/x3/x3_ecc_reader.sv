@@ -242,7 +242,9 @@ module x3_ecc_reader #(
   assign ffa = {ffa_hi2_q, i_rdata};
   assign ffa_valid = (ffa_hi2_q == ffa_hi_q) && (i_rdata == ffa_lo_q) && ffa_captured(ffa);
 
-  always_ff @(posedge i_clk) begin
+  // The state and accepted halves drive VALID. Clear them with the
+  // interconnect even without a clock. The board releases reset on i_clk.
+  always_ff @(posedge i_clk or posedge i_rst) begin
     if (i_rst) begin
       state_q         <= S_IDLE;
       addr_done_q     <= 1'b0;

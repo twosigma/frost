@@ -129,4 +129,25 @@ module coherent_atomic_guard #(
     end
   end
 `endif
+
+`ifdef ATOMIC_GUARD_COVER
+  // coherent_atomic_guard, ENTRY_SOURCES = 1 and 7
+  wire start68 = arm;
+  wire trap68 = i_own_fault && i_entry_wins[ENTRY_SOURCES == 7 ? 4 : 0];
+  wire fresh68 = o_active && !o_retired;
+  wire done68 = o_active && o_retired;
+  wire idle68 = !o_active;
+  wire [TAG_BITS-1:0] tag68 = o_tag, request68 = i_arm_tag;
+  for (genvar j = 0; j < ENTRY_SOURCES; j++) begin : g_veto68
+    always @(posedge i_clk)
+      if (f_past_valid && !i_rst && !$past(i_rst))
+        cover ($past(
+            !o_active && i_arm_valid && i_head_valid &&
+        i_arm_tag == i_head_tag && i_entry_wins == (ENTRY_SOURCES'(1) << j)
+        ) && !o_active);
+  end
+
+  `include "atomic_release.svh"
+`endif
+
 endmodule
