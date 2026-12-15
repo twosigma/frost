@@ -74,36 +74,37 @@ _start:
     # =========================================================
     # Test 4: AMOMIN.D / AMOMAX.D, signed compares with 64-bit negatives
     # =========================================================
-    li      t3, -5              # 0xFFFF...FFFB
+    # Reset the cell for each selection and check both XLEN-wide results.
+    .macro check_select op, old, operand, expected
+    li      t3, \old
     sd      t3, 0(s1)
-    li      t4, 3
-    amomin.d t5, t4, (s1)       # min(-5, 3) = -5 stays
+    li      t4, \operand
+    \op     t5, t4, (s1)
     bne     t5, t3, fail
     ld      t5, 0(s1)
-    bne     t5, t3, fail
-    amomax.d t5, t4, (s1)       # max(-5, 3) = 3 stored
-    bne     t5, t3, fail        # old = -5
-    ld      t5, 0(s1)
-    bne     t5, t4, fail
+    li      t6, \expected
+    bne     t5, t6, fail
+    .endm
+
+    .macro check_order min_op, max_op, lo, hi
+    check_select \min_op, \lo, \hi, \lo
+    check_select \min_op, \hi, \lo, \lo
+    check_select \max_op, \lo, \hi, \hi
+    check_select \max_op, \hi, \lo, \hi
+    .endm
+
+    check_order amomin.d, amomax.d, -5, 3
+    check_order amomin.d, amomax.d, 0x8000000000000001, 3
+    check_order amomin.d, amomax.d, 3, 0x0000000100000000
     la      a0, msg_ok4
     jal     ra, print_string
 
     # =========================================================
     # Test 5: AMOMINU.D / AMOMAXU.D, unsigned with the top bit set
     # =========================================================
-    li      t3, 0x8000000000000001  # huge unsigned
-    sd      t3, 0(s1)
-    li      t4, 7
-    amominu.d t5, t4, (s1)      # unsigned min = 7 stored
-    bne     t5, t3, fail
-    ld      t5, 0(s1)
-    bne     t5, t4, fail
-    li      t4, 0xFFFFFFFF00000000
-    amomaxu.d t5, t4, (s1)      # unsigned max = 0xFFFF...0000 stored
-    li      t6, 7
-    bne     t5, t6, fail
-    ld      t5, 0(s1)
-    bne     t5, t4, fail
+    check_order amominu.d, amomaxu.d, 3, 0x8000000000000001
+    check_order amominu.d, amomaxu.d, 3, 0x0000000100000000
+    check_order amominu.d, amomaxu.d, 7, 0xFFFFFFFF00000000
     la      a0, msg_ok5
     jal     ra, print_string
 
