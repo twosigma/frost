@@ -39,10 +39,10 @@
 //     loads the hart's packet whenever the hart offers with priority, and
 //     the other sources' pick otherwise, which reads none of the hart's
 //     signals: the fast port's ready reaches only the held selection.
-//   - A fast admission loads fast_taken_q, and the hart's side pops from
-//     that register on the next cycle, while the accepted packet is masked
-//     from both ports. A hart demand therefore enters at most every other
-//     cycle, as through the registered arbiter.
+//   - A fast admission sets fast_taken_q. On the next cycle the hart's side
+//     pops from that register while the accepted packet is masked from both
+//     ports. A registered hart admission pops immediately, so the next hart
+//     packet can take the fast port on the following cycle.
 //   - The home loads write data and byte masks one cycle after a header
 //     (D_DATA_LATE), from mask_late_q and wdata_late_q, the presented
 //     request's: the held selection's while one is held, else the hart's.

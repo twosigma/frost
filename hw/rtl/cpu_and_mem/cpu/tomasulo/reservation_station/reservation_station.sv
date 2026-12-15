@@ -17,7 +17,7 @@
 /*
  * Parameterized reservation station. The wrapper's instances use these depths:
  *   INT_RS=16 (riscv_pkg::IntRsDepth; port 1 considers only the lowest 8),
- *   MUL_RS=4, MEM_RS=8, FP_RS=2 (riscv_pkg::FpRsDepth)
+ *   MUL_RS=4, MEM_RS=8, FP_RS=6 (riscv_pkg::FpRsDepth)
  *
  * Sources wake from either CDB lane or from done repair. A CDB match in the
  * dispatch cycle is delivered one cycle later from registered lane values,
@@ -128,8 +128,11 @@ module reservation_station #(
     // whose tag equals i_fwd_wake_tag counts as ready; an entry issued on it
     // takes i_fwd_value, which arrives the next cycle, the cycle o_issue
     // presents it (and a held stage2 packet keeps that value). A matching
-    // entry that does not issue captures i_fwd_value on the next edge and
-    // is ready one cycle later. Requires the generic station form:
+    // entry that stays resident schedules a capture when neither flush input
+    // is asserted on the wake edge. It captures i_fwd_value on the following
+    // edge even during a flush, making the source ready. If a flush blocks
+    // the wake, a surviving entry waits for the producer's CDB broadcast.
+    // Requires the generic station form:
     // PREPARE_ISSUE_CONTROLS, CAPTURE_PRIMARY_EFFECTIVE_OPERANDS,
     // ALLOC_INDEXED_REPAIR and DUAL_ISSUE off.
     parameter bit FWD_WAKE = 1'b0,
@@ -2643,9 +2646,9 @@ module reservation_station #(
       assign o_issue.predicted_target = branch_payload_rd_data[XLEN-1:0];
 
 `ifndef SYNTHESIS
-      // A dispatched ROB tag must not be live in a resident entry or stage2.
-      // Simulation permits repeated identical payloads: a live row cannot be
-      // rewritten with different data, and two slots naming one tag must agree.
+      // Formal requires dispatch tags to be distinct from live tags in resident
+      // entries and stage2. Simulation permits identical payload rewrites to
+      // live rows and requires two slots naming one tag to agree.
       // Flush cycles are exempt; the core does not dispatch then and killed
       // entries leave on that edge.
       function automatic logic branch_payload_tag_live(input logic [ReorderBufferTagWidth-1:0] tag);
@@ -2703,7 +2706,7 @@ module reservation_station #(
             assert (branch_payload_shadow[dispatch_rob_tag] == branch_payload_wr_data_1)
             else
               $error(
-                  "reservation_station: slot-1 dispatch rewrites live ROB tag %0d's row",
+                  "reservation_station: slot-1 dispatch changed live payload for ROB tag %0d",
                   dispatch_rob_tag
               );
           end
@@ -2711,7 +2714,7 @@ module reservation_station #(
             assert (branch_payload_shadow[dispatch_rob_tag_2] == branch_payload_wr_data_2)
             else
               $error(
-                  "reservation_station: slot-2 dispatch rewrites live ROB tag %0d's row",
+                  "reservation_station: slot-2 dispatch changed live payload for ROB tag %0d",
                   dispatch_rob_tag_2
               );
           end

@@ -29,9 +29,9 @@
  * their target's upper region from i_pc.
  *
  * Word W has priority over W+1 when both predict taken. A predicted-taken
- * non-compressed entry at W+1's upper halfword (position 3) flags o_is_span so
- * the fetch stage can fetch W+2 for its upper halfword before steering to the
- * predicted target.
+ * non-compressed entry at W+1's upper halfword (position 3) flags o_is_span.
+ * IF steps to W+2 for the upper halfword and steers to the predicted target
+ * on the tail request's launch, or on acceptance of a collapsed response.
  *
  * Training updates one bank per cycle using parallel early and late counter
  * read-modify-write paths, using two-bit saturating-counter update

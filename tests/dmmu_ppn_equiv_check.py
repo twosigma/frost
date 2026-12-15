@@ -29,7 +29,15 @@ def check_model(path: Path) -> None:
     modules = json.loads(path.read_text())["modules"]
     gold, gate = modules["gold"], modules["gate"]
     harness = modules["dmmu_ppn_equiv_harness"]
-    assert gold["ports"].keys() == gate["ports"].keys()
+    # The added IO output is checked against the original leaf payloads.
+    io = "o_iss_out_pbmt_io"
+    assert gate["ports"].keys() == gold["ports"].keys() | {io}
+    assert gate["ports"][io]["direction"] == "output"
+    assert len(gate["ports"][io]["bits"]) == 1
+    assert (
+        harness["cells"]["c"]["connections"][io]
+        == harness["netnames"]["c_" + io]["bits"]
+    )
     for name, port in gold["ports"].items():
         other = gate["ports"][name]
         assert port["direction"] == other["direction"], name
@@ -45,7 +53,7 @@ def check_model(path: Path) -> None:
                 harness["cells"]["g"]["connections"][name]
                 == (harness["cells"]["c"]["connections"][name])
             ), name
-    for model, count, width in ((gold, 463, 17526), (gate, 465, 17590)):
+    for model, count, width in ((gold, 463, 17526), (gate, 466, 17594)):
         cells = model["cells"].values()
         flops = [cell for cell in cells if cell["type"] == "$dff"]
         assert len(flops) == count
@@ -56,19 +64,25 @@ def check_model(path: Path) -> None:
         if model is gate:
             # The original PPN state is now the selection of registered candidates.
             observed -= set(model["netnames"]["s2_ppn_q"]["bits"])
-            for name in ("s2_ppn_group_q", "s2_resolve_ppn_q", "s2_ppn_select_q"):
+            for name in (
+                "s2_ppn_group_q",
+                "s2_resolve_ppn_q",
+                "s2_ppn_select_q",
+                "s2_pbmt_io_q",
+            ):
                 observed.update(model["netnames"][name]["bits"])
         assert set(q) == observed
         assert all(cell["type"].startswith("$") for cell in model["cells"].values())
     assert sum(name.startswith("o_") for name in gold["ports"]) == 24
+    assert sum(name.startswith("o_") for name in gate["ports"]) == 25
     # Each functional output has its own named same-cycle equality assertion.
-    for name, port in gold["ports"].items():
+    for name, port in gate["ports"].items():
         if port["direction"] == "output" and name.startswith("o_"):
             assert any(f"p_{name}" in cell_name for cell_name in harness["cells"]), name
 
 
 ASSERTION_SOURCES = ("dmmu_ppn_equiv_harness.sv", "dmmu_ppn_equiv_models.sv")
-ASSERTION_IDENTITY = "33bd03c35f59aa20b096c8e0b9e3d844c6bb4de336909463cae23036e849b61d"
+ASSERTION_IDENTITY = "8a31ef016fd6f1c72098e50206af478f68cc33cd3958767c32b51d591875dff0"
 
 
 def check_config(

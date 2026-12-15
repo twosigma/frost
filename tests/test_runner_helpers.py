@@ -95,6 +95,30 @@ def test_misa_expectation_follows_simulation_parameters(
 
 
 @pytest.mark.parametrize(
+    ("arguments", "external", "expected"),
+    [
+        ((), "", "0"),
+        (("-GPERF_COUNTERS=1",), "", "1"),
+        (("-GPERF_COUNTERS=1",), "-GPERF_COUNTERS=0", "0"),
+        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "-GPERF_COUNTERS=1", "1"),
+    ],
+)
+def test_debug_misa_x_follows_profiling(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: tuple[str, ...],
+    external: str,
+    expected: str,
+) -> None:
+    """Debug reads include X exactly when the build has profiling counters."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", external)
+    runner = _soc_runner(arguments)
+    try:
+        assert runner.setup_environment()["FROST_EXPECT_MISA_X"] == expected
+    finally:
+        runner.restore_environment()
+
+
+@pytest.mark.parametrize(
     ("arguments", "external"),
     [
         (("-GVECTOR_ADVERTISE=1",), ""),
@@ -563,32 +587,45 @@ def test_cocotb_runner_removes_every_program_memory_symlink(
 
 
 @pytest.mark.parametrize(
-    "fresh_report",
+    ("fresh_report", "test_filter"),
     (
-        None,
-        "invalid XML",
-        "<testsuites/>",
-        "<testsuites><testsuite><testcase><skipped/></testcase></testsuite></testsuites>",
-        "<testsuites><testsuite><testcase><failure/></testcase></testsuite></testsuites>",
-        "<testsuites><testsuite><testcase><error/></testcase></testsuite></testsuites>",
+        (None, None),
+        ("invalid XML", None),
+        ("<testsuites/>", None),
+        ("<testsuite><testcase><failure/></testcase></testsuite>", None),
+        ("<testsuite><testcase><error/></testcase></testsuite>", None),
+        ('<testsuite><testcase name="sample"><skipped/></testcase></testsuite>', None),
+        (
+            '<testsuite><testcase name="sample"><skipped/></testcase>'
+            '<testcase name="other"/></testsuite>',
+            "sample$",
+        ),
     ),
 )
 def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fresh_report: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fresh_report: str | None,
+    test_filter: str | None,
 ) -> None:
     """A stale pass and zero make exit cannot stand in for a simulator run."""
     report_path = tmp_path / "custom-results.xml"
     report_path.write_text(
         '<testsuites><testsuite><testcase name="stale"/></testsuite></testsuites>'
     )
+    if test_filter:
+        # A skipped matching case cannot satisfy the requested selection.
+        monkeypatch.setenv("COCOTB_TEST_FILTER", test_filter)
     runner = test_run_cocotb.CocotbRunner(
         python_test_module="cocotb_tests.test_sample",
         hdl_toplevel_module="cdb_arbiter",
+        extra_env=(("COCOTB_TEST_FILTER", test_filter),) if test_filter else (),
     )
     runner.test_directory = tmp_path
-    monkeypatch.setattr(
-        runner, "setup_environment", lambda: {"COCOTB_RESULTS_FILE": str(report_path)}
-    )
+    env = {"COCOTB_RESULTS_FILE": str(report_path)}
+    if test_filter:
+        env["COCOTB_TEST_FILTER"] = os.environ["COCOTB_TEST_FILTER"]
+    monkeypatch.setattr(runner, "setup_environment", lambda: env)
     monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda _path: False)
 
     def simulation_run(
@@ -602,6 +639,19 @@ def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
     monkeypatch.setattr(subprocess, "run", simulation_run)
     with pytest.raises(RuntimeError, match="report"):
         runner.run_simulation()
+
+
+def test_cocotb_report_counts_only_executed_cases(tmp_path: Path) -> None:
+    """A skip cannot satisfy a filter or increase the number of passes."""
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="async"><skipped/></testcase>'
+        '<testcase classname="bench" name="sync"/></testsuite>'
+    )
+    assert test_run_cocotb.check_cocotb_report(path) == 1
+    assert test_run_cocotb.check_cocotb_report(path, r"^bench\.sync$") == 1
+    with pytest.raises(RuntimeError, match="matching"):
+        test_run_cocotb.check_cocotb_report(path, "async$")
 
 
 @pytest.mark.parametrize(
