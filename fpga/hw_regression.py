@@ -17,7 +17,7 @@
 """Run board applications and Linux boots, then check DDR ECC state.
 
 Apps rebuild and load through JTAG; UART checks and score gates determine pass.
-Debugger-driven apps and apps needing a 10G link partner are excluded.
+Interactive diagnostics and apps needing a 10G link partner are excluded.
 The ``debug_port`` stage exercises the debug transport through OpenOCD (halt,
 read dpc, resume), confirms the hart is running in a separate OpenOCD process,
 and runs only when ``FROST_JTAG_SERIAL`` names the JTAG cable; otherwise it is
@@ -119,9 +119,10 @@ BASELINE_SCORES: dict[str, dict[str, float | None]] = {
 # FROST is cycle-deterministic; only DDR refresh adds sub-percent score jitter.
 DEFAULT_SCORE_TOLERANCE_PCT = 1.0
 
-# Non-app stage names; linux_boot also names its loader app.
+# Stages that need special handling in the runner.
 SWEEP_STAGE = "coremark_pro"
 LINUX_STAGE = "linux_boot"
+WALK_STAGE = "ddr_walk"
 ECC_STAGE = "ddr_ecc"
 DEBUG_STAGE = "debug_port"
 
@@ -610,6 +611,36 @@ def build_stage(
     vector: bool | None = None,
 ) -> UartStage:
     """Build the UART rules for one app stage."""
+    if app == WALK_STAGE:
+        # Reject a reduced simulation image, the other board's map and stale
+        # markers from unrelated applications.
+        expected = (
+            "bytes=1073741824 zero_lines=16777216 patterns=12288"
+            if board == "x3"
+            else "bytes=2147483648 zero_lines=0 patterns=0"
+        )
+        summary = re.compile(
+            rf"^DDR_WALK {expected} tags=256 cycles=([1-9][0-9]*) us=([0-9]+)\r*\n<<PASS>>",
+            re.MULTILINE,
+        )
+
+        def walk_judge(serial_buf: str) -> tuple[bool, str]:
+            """Require the selected capacity and all completed phases."""
+            ok, note = marker_verdict(serial_buf)
+            if not ok:
+                return ok, note
+            match = summary.search(serial_buf)
+            if not match:
+                return False, f"missing {board} DDR walk summary"
+            return True, f"DDR walk took {match[1]} cycles ({match[2]} us)"
+
+        return UartStage(
+            app,
+            success_done=lambda buf: "<<PASS>>" in buf,
+            failure_done=_default_failure_done,
+            judge=walk_judge,
+        )
+
     if board == "vcu118" and app == "bootrom":
 
         def bootrom_judge(serial_buf: str) -> tuple[bool, str]:
@@ -2948,7 +2979,7 @@ def send_uart_probe(serial_fd: int, text: str) -> None:
 
 
 def run_ecc_stage(
-    repo: Path, board: str, target: str, timeout_s: float
+    repo: Path, board: str, target: str, timeout_s: float, *, check_walk: bool = False
 ) -> dict[str, Any]:
     """Read DDR ECC state over JTAG after application traffic.
 
@@ -2958,6 +2989,8 @@ def run_ecc_stage(
     # ``target`` is a pattern here, the same one the loader stages take, so it
     # is passed as one: an index or a serial substring has to keep working.
     command = [ECC_STAGE_SCRIPT, board, "--target", target, "--non-interactive"]
+    if check_walk:
+        command.append("--check-walk")
     try:
         proc = subprocess.run(
             command,
@@ -3901,8 +3934,9 @@ def stage_loader_extra(
 def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     """Return the selected board's stages in order.
 
-    Start with hello_world and the debug port where configured.
-    Exclude apps for other boards, debugger-driven apps and those needing an
+    Start with hello_world and the debug port where configured. The DDR
+    initialization check needs a fresh image and runs only on request.
+    Exclude apps for other boards, interactive diagnostics and those needing an
     external link partner. Long measurement stages require explicit selection.
     VCU118 omits additional measurement-only applications.
     Keep ECC last so it covers all earlier traffic.
@@ -3910,7 +3944,8 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     phase1 = [
         app
         for app in valid_apps_for_board(board, vector=vector)
-        if app != LINUX_STAGE
+        # The capture diagnostic needs its own UART and JTAG driver.
+        if app not in (LINUX_STAGE, WALK_STAGE, "x3_ecc_capture_order")
         and app not in COREMARK_PRO_APP_NAMES
         and app not in DEBUGGER_DRIVEN_APPS
         and app not in EXTERNAL_LINK_APPS
@@ -4094,7 +4129,8 @@ def _main() -> int:
         help=(
             "Optional subset of stages to run, always in regression order (app "
             f"names plus '{DEBUG_STAGE}', '{SWEEP_STAGE}', '{LINUX_STAGE}' and "
-            f"'{ECC_STAGE}' where supported. Default: all for the selected board)"
+            f"'{ECC_STAGE}' where supported. Request {WALK_STAGE} explicitly "
+            "immediately after initialization to check DDR before other stages)"
         ),
     )
     args = parser.parse_args()
@@ -4139,6 +4175,8 @@ def _main() -> int:
         all_stages += sorted(
             MEASUREMENT_STAGES & set(valid_apps_for_board(board, vector=vcu118_vector))
         )
+        if board in ECC_WINDOW_DESIGNS:
+            all_stages.insert(0, WALK_STAGE)
         requested = set(args.stages)
         excluded = sorted(requested & (DEBUGGER_DRIVEN_APPS | EXTERNAL_LINK_APPS))
         if excluded:
@@ -4155,6 +4193,10 @@ def _main() -> int:
                 f"valid stages: {', '.join(all_stages)}"
             )
         selected = [stage for stage in all_stages if stage in requested]
+        # Cross-check the walk through JTAG before another program changes
+        # DDR. A separately requested closing ECC check still covers later apps.
+        if WALK_STAGE in selected and selected[:2] != [WALK_STAGE, ECC_STAGE]:
+            selected.insert(1, ECC_STAGE)
     else:
         selected = all_stages
 
@@ -4256,7 +4298,10 @@ def _main() -> int:
                     "note": linux_env_error,
                 }
             elif stage_name == ECC_STAGE:
-                result = run_ecc_stage(args.repo, board, target, ECC_STAGE_TIMEOUT_S)
+                check_walk = index > 1 and selected[index - 2] == WALK_STAGE
+                result = run_ecc_stage(
+                    args.repo, board, target, ECC_STAGE_TIMEOUT_S, check_walk=check_walk
+                )
             elif stage_name == DEBUG_STAGE:
                 result = run_debug_stage(args.repo, board)
             elif stage_name == SWEEP_STAGE:

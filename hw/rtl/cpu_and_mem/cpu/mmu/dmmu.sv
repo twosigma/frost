@@ -37,7 +37,8 @@
  * SC on it are access faults. A PMA leaf over the alias window is an access
  * fault (the window is outside the PMA map). An NC or IO leaf over low BRAM
  * keeps its PA and is MMIO by its field. The DTLB's per-entry checks apply
- * this on a hit, the walk-response checks here on a walk.
+ * this on a hit, the walk-response checks here on a walk. The load queue
+ * also receives the IO attribute separately so NC memory remains replayable.
  */
 module dmmu (
     input logic i_clk,
@@ -49,8 +50,9 @@ module dmmu (
     input logic i_mxr,
     input logic i_eff_priv_u, // effective data privilege == U
 
-    // Misaligned accesses trap only while this is set (mtvec's base is
-    // nonzero). The LQ and wrapper alignment checks use the same input.
+    // Enable VA alignment checks before translation. The LQ and wrapper use
+    // the same setting. AXI and TestRIG keep the checks enabled regardless of
+    // mtvec. The legacy standalone path can disable them with a zero mtvec base.
     input logic i_trap_misaligned,
 
     // Translation changed: an SFENCE.VMA window, or the CSR file's
@@ -96,6 +98,7 @@ module dmmu (
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_iss_out_rob_tag,
     output logic [riscv_pkg::XLEN-1:0] o_iss_out_addr,  // PA, or VA on fault
     output logic o_iss_out_is_mmio,
+    output logic o_iss_out_pbmt_io,  // Leaf attribute for a successful translation
     output riscv_pkg::data_fault_kind_e o_iss_out_fault,
     output logic o_iss_out_needs_sq,
     output logic o_iss_out_is_sc,
@@ -558,7 +561,7 @@ module dmmu (
   // Match the issue operands against the resident DTLB entries.
   // ---------------------------------------------------------------------------
   logic [Entries-1:0] entry_valid, entry_high, entry_load_ok, entry_store_ok;
-  logic [Entries-1:0] entry_device, entry_atomic, entry_whole;
+  logic [Entries-1:0] entry_device, entry_pbmt_io, entry_atomic, entry_whole;
   logic [Entries-1:0][riscv_pkg::Sv39VpnBits-1:0] entry_vpn;
   logic [Entries-1:0][1:0] entry_level;
   logic [Entries-1:0][PpnBits-1:0] entry_ppn;
@@ -621,17 +624,47 @@ module dmmu (
   logic [PpnBits-1:0] bypass_ppn;
   logic [3*PpnBits-1:0] bypass_ppn_group;
   logic [2:0] bypass_ppn_select;
+  logic [2:0] bypass_pbmt_io_group;
   if (Entries == 16) begin : gen_bypass_tree_16
     (* keep = "true" *) logic [7:0] p_any;
     (* keep = "true" *) logic [7:0] p_clean;
     (* keep = "true" *) logic [7:0] p_dev;
+    (* keep = "true" *) logic [7:0] p_io;
     (* keep = "true" *) logic [8*PpnBits-1:0] p_ppn;
     for (genvar p = 0; p < 8; p++) begin : gen_pair
       assign p_any[p] = issue_match[2*p] || issue_match[2*p+1];
+`ifdef FROST_XILINX_PRIMS
+      // The late VPN matches also select PPN and IO payloads. Keep the
+      // permissions independent of those matches until a single LUT per
+      // verdict. The even entry wins even when its permission is false.
+      // I0 ? I1 : (I2 && I3).
+      (* dont_touch = "true" *)
+      LUT4 #(
+          .INIT(16'hD888)
+      ) u_pair_clean (
+          .I0(issue_match[2*p]),
+          .I1(entry_clean[2*p]),
+          .I2(issue_match[2*p+1]),
+          .I3(entry_clean[2*p+1]),
+          .O (p_clean[p])
+      );
+      (* dont_touch = "true" *)
+      LUT4 #(
+          .INIT(16'hD888)
+      ) u_pair_device (
+          .I0(issue_match[2*p]),
+          .I1(entry_device[2*p]),
+          .I2(issue_match[2*p+1]),
+          .I3(entry_device[2*p+1]),
+          .O (p_dev[p])
+      );
+`else
       assign p_clean[p] = issue_match[2*p] ? entry_clean[2*p] :
           (issue_match[2*p+1] && entry_clean[2*p+1]);
       assign p_dev[p] = issue_match[2*p] ? entry_device[2*p] :
           (issue_match[2*p+1] && entry_device[2*p+1]);
+`endif
+      assign p_io[p] = issue_match[2*p] ? entry_pbmt_io[2*p] : entry_pbmt_io[2*p+1];
       assign p_ppn[p*PpnBits+:PpnBits] =
           issue_match[2*p] ? entry_eff_ppn[2*p] : entry_eff_ppn[2*p+1];
     end
@@ -659,6 +692,9 @@ module dmmu (
     assign bypass_ppn = grp_any[0] ? grp_ppn[0*PpnBits+:PpnBits] :
         (grp_any[1] ? grp_ppn[1*PpnBits+:PpnBits] : grp_ppn[2*PpnBits+:PpnBits]);
     assign bypass_ppn_group = grp_ppn;
+    assign bypass_pbmt_io_group[0] = p_any[0] ? p_io[0] : (p_any[1] ? p_io[1] : p_io[2]);
+    assign bypass_pbmt_io_group[1] = p_any[3] ? p_io[3] : (p_any[4] ? p_io[4] : p_io[5]);
+    assign bypass_pbmt_io_group[2] = p_any[6] ? p_io[6] : p_io[7];
     // The final group owns the default PPN even when no entry matches.
     assign bypass_ppn_select = {!(grp_any[0] || grp_any[1]), !grp_any[0] && grp_any[1], grp_any[0]};
   end else begin : gen_bypass_tree_generic
@@ -676,6 +712,7 @@ module dmmu (
     assign bypass_ppn = selected_ppn;
     assign bypass_ppn_group = {{(2 * PpnBits) {1'b0}}, selected_ppn};
     assign bypass_ppn_select = 3'b001;
+    assign bypass_pbmt_io_group = {2'b0, |(issue_winner & entry_pbmt_io)};
     assign iss_bypass_clean_hit = |(issue_winner & entry_clean);
     assign iss_bypass_device_hit = |(issue_winner & entry_device);
   end
@@ -912,6 +949,17 @@ module dmmu (
     s2_ppn_select_q  <= {s1_move, bypass_ppn_select & {3{!s1_move}}};
   end
 
+  // Select IO in parallel with the PPN. The registered group select gives
+  // overlapping DTLB hits the same priority as the address, without adding
+  // logic to the bypass decision. S1 uses the winning TLB, cache or walk leaf.
+  logic [3:0] s2_pbmt_io_q;
+  logic s1_pbmt_io;
+  assign s1_pbmt_io = tlb_hit[0] ? tlb_pbmt[0] == riscv_pkg::PbmtIo :
+      s1c_way_hit[0] ? s1c_rd0.pbmt == riscv_pkg::PbmtIo :
+      s1c_way_hit[1] ? s1c_rd1.pbmt == riscv_pkg::PbmtIo :
+      i_walk_resp.pbmt == riscv_pkg::PbmtIo;
+  always_ff @(posedge i_clk) s2_pbmt_io_q <= {s1_pbmt_io, bypass_pbmt_io_group};
+
   // S2 holds an operation for one cycle and its readers wait for s2_valid_q, so
   // the payload loads every cycle and only the valid bit reads the bypass.
   always_ff @(posedge i_clk) begin
@@ -976,6 +1024,7 @@ module dmmu (
   assign o_iss_out_rob_tag = s2_tag_q;
   assign o_iss_out_addr = s2_pa_q ? riscv_pkg::XLEN'({s2_ppn_q, s2_va_q[11:0]}) : s2_va_q;
   assign o_iss_out_is_mmio = s2_is_mmio_q;
+  assign o_iss_out_pbmt_io = |(s2_ppn_select_q & s2_pbmt_io_q);
   assign o_iss_out_fault = s2_fault_q;
   assign o_iss_out_needs_sq = s2_needs_sq_q;
   assign o_iss_out_is_sc = s2_is_sc_q;
@@ -1077,8 +1126,8 @@ module dmmu (
 
   // Pipeline S1 cache fills by one cycle so walk-response valid drives only a
   // local capture register instead of the distributed RAM write enables and
-  // valid array. A flush or invalidation before the write edge cancels the
-  // queued fill; the leaf is already in the 16-entry DTLB.
+  // valid array. Invalidation blocks a new capture. A captured fill writes
+  // with its saved ASID on the next edge unless i_tlb_flush.en cancels it.
   logic s1c_fill_cap;
   assign s1c_fill_cap = i_active && i_walk_resp_valid &&
       (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) && !i_tlb_invalidate &&
@@ -1271,6 +1320,7 @@ module dmmu (
       .o_entry_load_ok(entry_load_ok),
       .o_entry_store_ok(entry_store_ok),
       .o_entry_device(entry_device),
+      .o_entry_pbmt_io(entry_pbmt_io),
       .o_entry_atomic_ok(entry_atomic),
       .o_entry_whole_leaf(entry_whole),
       // The instruction MMU's leaf checks; the data side uses its own.
@@ -1369,12 +1419,13 @@ module dmmu (
   logic [Entries-1:0] f_match;
   logic [riscv_pkg::XLEN-1:0] f_va, f_pa;
   logic [PpnBits-1:0] f_ppn;
-  logic f_leaf_ok, f_mmio, f_take;
+  logic f_leaf_ok, f_mmio, f_pbmt_io, f_take;
   assign f_va = i_iss_base + i_iss_offset;
   always_comb begin
     f_ppn = '0;
     f_leaf_ok = 1'b0;
     f_mmio = 1'b0;
+    f_pbmt_io = 1'b0;
     // Later assignments give the lowest matching index S1's priority.
     for (int e = Entries - 1; e >= 0; e--) begin
       case (entry_level[e])
@@ -1390,6 +1441,7 @@ module dmmu (
           default: ;
         endcase
         f_mmio = !i_iss_atomic && entry_device[e];
+        f_pbmt_io = entry_pbmt_io[e];
         f_leaf_ok = entry_whole[e] && (i_iss_store_perms ? entry_store_ok[e] : entry_load_ok[e]) &&
             !entry_high[e] && (entry_atomic[e] || f_mmio);
       end
@@ -1413,6 +1465,8 @@ module dmmu (
           f_pa
       ) && o_iss_out_fault == riscv_pkg::DFAULT_NONE && o_iss_out_is_mmio == $past(
           f_mmio
+      ) && o_iss_out_pbmt_io == $past(
+          f_pbmt_io
       ));
     end
   end
@@ -1438,7 +1492,8 @@ module dmmu (
       p_replay_s1_result :
       assert (s2_valid_q && !s1_valid_q && tlb_hit[0] &&
           o_iss_out_fault == tlb_fault && o_iss_out_addr == tlb_resolve_addr &&
-          o_iss_out_is_mmio == tlb_is_mmio);
+          o_iss_out_is_mmio == tlb_is_mmio &&
+          o_iss_out_pbmt_io == (tlb_pbmt[0] == riscv_pkg::PbmtIo));
       // Without winner priority the second PPN would set an extra PA bit.
       c_replay_overlapping_leaves :
       cover (s2_valid_q && tlb_hit[0] && $past(

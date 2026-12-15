@@ -105,6 +105,16 @@ module coherence_l1d_progress_formal #(
     ack.epoch = selected_w.epoch;
     ack.addr = selected_w.addr;
   end
+`ifdef L1D_REPLY_OPPORTUNITIES
+  // A previously offered packet still owns this port. Other packets have
+  // no arbitration opportunity until the cycle after that packet transfers.
+  logic g_held_q, u_held_q, wa_held_q;
+  always_ff @(posedge i_clk) begin
+    g_held_q <= !rst && g_valid && !g_ready;
+    u_held_q <= !rst && u_valid && !u_ready;
+    wa_held_q <= !rst && wa_valid && !wa_ready;
+  end
+`endif
   // Per-message deadlines include arbitration on the shared G, U and WA
   // ports. No assumption names a controller service decision.
   logic [3:0] d_age_q[4], c_age_q[4], g_age_q[4], u_age_q[4];
@@ -174,8 +184,18 @@ module coherence_l1d_progress_formal #(
       for (int ep = 0; ep < 4; ep++) begin
         d_age_q[ep] <= d_valid[ep] && !d_ready[ep] ? d_age_q[ep] + 1'b1 : 0;
         c_age_q[ep] <= c_valid[ep] && !c_ready[ep] ? c_age_q[ep] + 1'b1 : 0;
+`ifdef L1D_REPLY_OPPORTUNITIES
+        if (g_held_q && grant_pending_q[ep] && g_pick != 2'(ep))
+          g_age_q[ep] <= g_age_q[ep];
+        else
+`endif
         g_age_q[ep] <= grant_pending_q[ep] && !(g_valid && g_pick == 2'(ep)) ?
             g_age_q[ep] + 1'b1 : 0;
+`ifdef L1D_REPLY_OPPORTUNITIES
+        if (u_held_q && release_pending_q[ep] && u_pick != 2'(ep))
+          u_age_q[ep] <= u_age_q[ep];
+        else
+`endif
         u_age_q[ep] <= release_pending_q[ep] && !(u_valid && u_pick == 2'(ep)) ?
             u_age_q[ep] + 1'b1 : 0;
         assume (d_age_q[ep] < FairCycles && c_age_q[ep] < FairCycles);
@@ -195,6 +215,11 @@ module coherence_l1d_progress_formal #(
       read_age_q <= read_valid && !read_ready ? read_age_q + 1'b1 : 0;
       assume (w_age_q < FairCycles && read_age_q < FairCycles);
       for (int wb = 0; wb < 2; wb++) begin
+`ifdef L1D_REPLY_OPPORTUNITIES
+        if (wa_held_q && ack_pending_q[wb] && wa_pick != 1'(wb))
+          wa_age_q[wb] <= wa_age_q[wb];
+        else
+`endif
         wa_age_q[wb] <= ack_pending_q[wb] && !(wa_valid && wa_pick == 1'(wb)) ?
             wa_age_q[wb] + 1'b1 : 0;
         assume (wa_age_q[wb] < FairCycles);
@@ -210,6 +235,10 @@ module coherence_l1d_progress_formal #(
       if ($past(!rst && wa_valid && !wa_ready)) assume (wa_valid && $stable(ack));
     end
   end
+
+`ifdef L1D_REPLY_OPPORTUNITIES
+  `include "coherence_l1d_arbitration.svh"
+`endif
 
   coherence_l1d #(
       .CACHE_BYTES(64),
