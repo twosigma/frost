@@ -17,25 +17,16 @@
 /*
  * axi_mux: NUM_PORTS AXI4 slave ports onto one AXI4 master port.
  *
- * The downstream id is {port index, upstream id}, so B and R return to the
- * port named by their id's top bits, with that port's READY; their data is
- * broadcast. AW and AR are each granted round-robin, a burst at a time, and
- * a grant is held while the downstream VALID waits for READY. AW is granted
- * only to a port that also presents WVALID, so a master whose write data is
- * not ready cannot take the W channel ahead of the others; AXI4 lets a slave
- * wait for WVALID before AWREADY and forbids a master to wait for AWREADY
- * before WVALID. Each downstream AW handshake records {port, AWLEN} in a
- * W_DEPTH-entry FIFO, and W beats come from the port at its head, AWLEN + 1
- * of them per entry. A downstream AW is presented only while the FIFO has
- * room, so the downstream handshake, the port's handshake and the record are
- * one event.
+ * The downstream id is {port index, upstream id}. AW and AR arbitrate
+ * round-robin per burst and hold their grant through downstream stalls.
+ * An AW needs a W offer from the same port. Its first presentation reserves
+ * {port, AWLEN} in a W_DEPTH-entry FIFO even if the receiver stalls AW.
+ * The oldest reservation owns W for AWLEN + 1 transfers. An empty FIFO
+ * bypasses the new reservation, so W can transfer with or before AW.
  *
- * The mux holds no beat: VALID and payload pass down and READY up through
- * combinational paths, which AXI4 does not allow between the inputs and
- * outputs of one component. Connect it only between interfaces that drive
- * their outputs from registers and take their inputs into registers, as
- * soc_top does, and put an AXI register slice on any port that leaves the SoC.
- * Every port is synchronous to i_clk.
+ * One fall-through skid per incoming channel isolates READY from all inputs
+ * on that interface. Arbitration sees the buffered beat or the live offer.
+ * Reset is shared by both sides and sampled only on the rising edge.
  */
 module axi_mux #(
     parameter int unsigned NUM_PORTS = 2,
@@ -156,6 +147,38 @@ module axi_mux #(
     rr_next = (32'(port) + 1 == NUM_PORTS) ? '0 : port + 1'b1;
   endfunction
 
+  // Keep every sideband with its owner, including when multiple ports
+  // handshake on the same edge. Only the selected skid drains.
+  localparam int unsigned AxPayBits = UP_ID_WIDTH + ADDR_WIDTH + 8 + 3 + 2 + 1 + 4 + 3 + 4;
+  localparam int unsigned WPayBits = DATA_WIDTH + DATA_WIDTH / 8 + 1;
+  logic [NUM_PORTS-1:0] aw_valid, ar_valid, w_valid;
+  logic [NUM_PORTS-1:0] aw_take, ar_take, w_take;
+  logic [NUM_PORTS-1:0][AxPayBits-1:0] aw_payload, ar_payload;
+  logic [NUM_PORTS-1:0][WPayBits-1:0] w_payload;
+
+  for (genvar p = 0; p < NUM_PORTS; p++) begin : gen_port
+    axi_channel_skid #(.WIDTH(AxPayBits)) aw (
+        .i_clk, .i_rst,
+        .i_valid(i_up_awvalid[p]), .o_ready(o_up_awready[p]),
+        .i_payload({i_up_awid[p], i_up_awaddr[p], i_up_awlen[p], i_up_awsize[p], i_up_awburst[p],
+                    i_up_awlock[p], i_up_awcache[p], i_up_awprot[p], i_up_awqos[p]}),
+        .o_valid(aw_valid[p]), .i_ready(aw_take[p]), .o_payload(aw_payload[p])
+    );
+    axi_channel_skid #(.WIDTH(WPayBits)) w (
+        .i_clk, .i_rst,
+        .i_valid(i_up_wvalid[p]), .o_ready(o_up_wready[p]),
+        .i_payload({i_up_wdata[p], i_up_wstrb[p], i_up_wlast[p]}),
+        .o_valid(w_valid[p]), .i_ready(w_take[p]), .o_payload(w_payload[p])
+    );
+    axi_channel_skid #(.WIDTH(AxPayBits)) ar (
+        .i_clk, .i_rst,
+        .i_valid(i_up_arvalid[p]), .o_ready(o_up_arready[p]),
+        .i_payload({i_up_arid[p], i_up_araddr[p], i_up_arlen[p], i_up_arsize[p], i_up_arburst[p],
+                    i_up_arlock[p], i_up_arcache[p], i_up_arprot[p], i_up_arqos[p]}),
+        .o_valid(ar_valid[p]), .i_ready(ar_take[p]), .o_payload(ar_payload[p])
+    );
+  end
+
   // ---- AW -------------------------------------------------------------------------------
   logic [WCountBits-1:0] wq_count_q;
   logic [WBits-1:0] wq_head_q, wq_tail_q;
@@ -167,44 +190,32 @@ module axi_mux #(
   logic aw_hold_q;
   logic [PortBits-1:0] aw_sel_q, aw_rr_q, aw_sel;
   logic [NUM_PORTS-1:0] aw_cand;
-  logic aw_any;
-  assign aw_cand = i_up_awvalid & i_up_wvalid;
+  logic aw_grant, aw_fire;
+  assign aw_cand = aw_valid & w_valid;
   assign aw_sel = aw_hold_q ? aw_sel_q : rr_pick(aw_cand, aw_rr_q);
-  assign aw_any = aw_hold_q || (|aw_cand);
-
-  assign o_dn_awvalid = aw_any && wq_room;
-  assign o_dn_awid = {aw_sel, i_up_awid[aw_sel]};
-  assign o_dn_awaddr = i_up_awaddr[aw_sel];
-  assign o_dn_awlen = i_up_awlen[aw_sel];
-  assign o_dn_awsize = i_up_awsize[aw_sel];
-  assign o_dn_awburst = i_up_awburst[aw_sel];
-  assign o_dn_awlock = i_up_awlock[aw_sel];
-  assign o_dn_awcache = i_up_awcache[aw_sel];
-  assign o_dn_awprot = i_up_awprot[aw_sel];
-  assign o_dn_awqos = i_up_awqos[aw_sel];
-  logic aw_fire;
+  // Reserve exactly once. A held AW already has its reservation, even if
+  // that filled the FIFO or every one of its W beats has since drained.
+  assign aw_grant = !aw_hold_q && wq_room && (|aw_cand);
+  assign o_dn_awvalid = aw_hold_q || aw_grant;
+  assign {o_dn_awid, o_dn_awaddr, o_dn_awlen, o_dn_awsize, o_dn_awburst,
+          o_dn_awlock, o_dn_awcache, o_dn_awprot, o_dn_awqos} = {aw_sel, aw_payload[aw_sel]};
   assign aw_fire = o_dn_awvalid && i_dn_awready;
-  always_comb begin
-    for (int p = 0; p < int'(NUM_PORTS); p++) o_up_awready[p] = aw_fire && (aw_sel == PortBits'(p));
-  end
+  assign aw_take = NUM_PORTS'(aw_fire) << aw_sel;
 
   // ---- W --------------------------------------------------------------------------------
-  logic [7:0] w_beat_q;
+  logic [7:0] w_beat_q, w_len;
   logic wq_any;
   logic [PortBits-1:0] w_port;
   assign wq_any = wq_count_q != '0;
-  assign w_port = wq_port_q[wq_head_q];
+  assign w_port = wq_any ? wq_port_q[wq_head_q] : aw_sel;
+  assign w_len = wq_any ? wq_len_q[wq_head_q] : o_dn_awlen;
 
-  assign o_dn_wvalid = wq_any && i_up_wvalid[w_port];
-  assign o_dn_wdata = i_up_wdata[w_port];
-  assign o_dn_wstrb = i_up_wstrb[w_port];
-  assign o_dn_wlast = i_up_wlast[w_port];
+  assign o_dn_wvalid = (wq_any || aw_grant) && w_valid[w_port];
+  assign {o_dn_wdata, o_dn_wstrb, o_dn_wlast} = w_payload[w_port];
   logic w_fire, w_pop;
   assign w_fire = o_dn_wvalid && i_dn_wready;
-  assign w_pop  = w_fire && (w_beat_q == wq_len_q[wq_head_q]);
-  always_comb begin
-    for (int p = 0; p < int'(NUM_PORTS); p++) o_up_wready[p] = w_fire && (w_port == PortBits'(p));
-  end
+  assign w_pop  = w_fire && (w_beat_q == w_len);
+  assign w_take = NUM_PORTS'(w_fire) << w_port;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -217,13 +228,13 @@ module axi_mux #(
     end else begin
       aw_hold_q <= o_dn_awvalid && !i_dn_awready;
       aw_sel_q  <= aw_sel;
-      if (aw_fire) begin
+      if (aw_grant) begin
         aw_rr_q              <= rr_next(aw_sel);
         wq_port_q[wq_tail_q] <= aw_sel;
-        wq_len_q[wq_tail_q]  <= i_up_awlen[aw_sel];
+        wq_len_q[wq_tail_q]  <= o_dn_awlen;
         wq_tail_q            <= wq_tail_q + 1'b1;
       end
-      wq_count_q <= wq_count_q + WCountBits'(aw_fire) - WCountBits'(w_pop);
+      wq_count_q <= wq_count_q + WCountBits'(aw_grant) - WCountBits'(w_pop);
       if (w_pop) begin
         wq_head_q <= wq_head_q + 1'b1;
         w_beat_q  <= '0;
@@ -236,25 +247,13 @@ module axi_mux #(
   // ---- AR -------------------------------------------------------------------------------
   logic ar_hold_q;
   logic [PortBits-1:0] ar_sel_q, ar_rr_q, ar_sel;
-  logic ar_any;
-  assign ar_sel = ar_hold_q ? ar_sel_q : rr_pick(i_up_arvalid, ar_rr_q);
-  assign ar_any = ar_hold_q || (|i_up_arvalid);
-
-  assign o_dn_arvalid = ar_any;
-  assign o_dn_arid = {ar_sel, i_up_arid[ar_sel]};
-  assign o_dn_araddr = i_up_araddr[ar_sel];
-  assign o_dn_arlen = i_up_arlen[ar_sel];
-  assign o_dn_arsize = i_up_arsize[ar_sel];
-  assign o_dn_arburst = i_up_arburst[ar_sel];
-  assign o_dn_arlock = i_up_arlock[ar_sel];
-  assign o_dn_arcache = i_up_arcache[ar_sel];
-  assign o_dn_arprot = i_up_arprot[ar_sel];
-  assign o_dn_arqos = i_up_arqos[ar_sel];
   logic ar_fire;
+  assign ar_sel = ar_hold_q ? ar_sel_q : rr_pick(ar_valid, ar_rr_q);
+  assign o_dn_arvalid = ar_hold_q || (|ar_valid);
+  assign {o_dn_arid, o_dn_araddr, o_dn_arlen, o_dn_arsize, o_dn_arburst,
+          o_dn_arlock, o_dn_arcache, o_dn_arprot, o_dn_arqos} = {ar_sel, ar_payload[ar_sel]};
   assign ar_fire = o_dn_arvalid && i_dn_arready;
-  always_comb begin
-    for (int p = 0; p < int'(NUM_PORTS); p++) o_up_arready[p] = ar_fire && (ar_sel == PortBits'(p));
-  end
+  assign ar_take = NUM_PORTS'(ar_fire) << ar_sel;
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -268,40 +267,59 @@ module axi_mux #(
   end
 
   // ---- B and R: steered by the id's port bits ---------------------------------------------
+  logic b_valid, r_valid, b_ready, r_ready;
   logic [PortBits-1:0] b_port, r_port;
-  assign b_port = i_dn_bid[DownIdWidth-1-:PortBits];
-  assign r_port = i_dn_rid[DownIdWidth-1-:PortBits];
-  assign o_dn_bready = i_up_bready[b_port];
-  assign o_dn_rready = i_up_rready[r_port];
+  logic [UP_ID_WIDTH-1:0] b_id, r_id;
+  logic [1:0] b_resp, r_resp;
+  logic [DATA_WIDTH-1:0] r_data;
+  logic r_last;
+  assign b_ready = i_up_bready[b_port];
+  assign r_ready = i_up_rready[r_port];
+  axi_channel_skid #(.WIDTH(DownIdWidth + 2)) b (
+      .i_clk, .i_rst,
+      .i_valid(i_dn_bvalid), .o_ready(o_dn_bready),
+      .i_payload({i_dn_bid, i_dn_bresp}),
+      .o_valid(b_valid), .i_ready(b_ready),
+      .o_payload({b_port, b_id, b_resp})
+  );
+  axi_channel_skid #(.WIDTH(DownIdWidth + DATA_WIDTH + 2 + 1)) r (
+      .i_clk, .i_rst,
+      .i_valid(i_dn_rvalid), .o_ready(o_dn_rready),
+      .i_payload({i_dn_rid, i_dn_rdata, i_dn_rresp, i_dn_rlast}),
+      .o_valid(r_valid), .i_ready(r_ready),
+      .o_payload({r_port, r_id, r_data, r_resp, r_last})
+  );
   always_comb begin
     for (int p = 0; p < int'(NUM_PORTS); p++) begin
-      o_up_bvalid[p] = i_dn_bvalid && (b_port == PortBits'(p));
-      o_up_bid[p]    = i_dn_bid[UP_ID_WIDTH-1:0];
-      o_up_bresp[p]  = i_dn_bresp;
-      o_up_rvalid[p] = i_dn_rvalid && (r_port == PortBits'(p));
-      o_up_rid[p]    = i_dn_rid[UP_ID_WIDTH-1:0];
-      o_up_rdata[p]  = i_dn_rdata;
-      o_up_rresp[p]  = i_dn_rresp;
-      o_up_rlast[p]  = i_dn_rlast;
+      o_up_bvalid[p] = b_valid && (b_port == PortBits'(p));
+      o_up_bid[p]    = b_id;
+      o_up_bresp[p]  = b_resp;
+      o_up_rvalid[p] = r_valid && (r_port == PortBits'(p));
+      o_up_rid[p]    = r_id;
+      o_up_rdata[p]  = r_data;
+      o_up_rresp[p]  = r_resp;
+      o_up_rlast[p]  = r_last;
     end
   end
 
 `ifndef SYNTHESIS
+  wire [PortBits-1:0] dn_b_port = i_dn_bid[DownIdWidth-1-:PortBits];
+  wire [PortBits-1:0] dn_r_port = i_dn_rid[DownIdWidth-1-:PortBits];
 `ifndef FORMAL
   logic reset_seen_q = 1'b0;
   always_ff @(posedge i_clk) if (i_rst) reset_seen_q <= 1'b1;
   always_ff @(posedge i_clk) begin
     if (reset_seen_q && !i_rst) begin
-      if (i_dn_bvalid && (32'(b_port) >= NUM_PORTS))
+      if (i_dn_bvalid && (32'(dn_b_port) >= NUM_PORTS))
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("axi_mux: B for nonexistent port %0d", b_port);
-      if (i_dn_rvalid && (32'(r_port) >= NUM_PORTS))
+        $error("axi_mux: B for nonexistent port %0d", dn_b_port);
+      if (i_dn_rvalid && (32'(dn_r_port) >= NUM_PORTS))
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("axi_mux: R for nonexistent port %0d", r_port);
+        $error("axi_mux: R for nonexistent port %0d", dn_r_port);
       if (w_fire && (o_dn_wlast != w_pop))
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
@@ -311,7 +329,7 @@ module axi_mux #(
             o_dn_wlast,
             w_port,
             w_beat_q,
-            32'(wq_len_q[wq_head_q]) + 1
+            32'(w_len) + 1
         );
     end
   end
@@ -362,9 +380,9 @@ module axi_mux #(
     end else begin
       for (int p = 0; p < int'(NUM_PORTS); p++) begin
         f_b_owed[p] <= f_b_owed[p] + FBits'(aw_fire && (aw_sel == PortBits'(p))) -
-            FBits'(i_dn_bvalid && o_dn_bready && (b_port == PortBits'(p)));
+            FBits'(i_dn_bvalid && o_dn_bready && (dn_b_port == PortBits'(p)));
         f_r_owed[p] <= f_r_owed[p] + FBits'(ar_fire && (ar_sel == PortBits'(p))) -
-            FBits'(i_dn_rvalid && o_dn_rready && i_dn_rlast && (r_port == PortBits'(p)));
+            FBits'(i_dn_rvalid && o_dn_rready && i_dn_rlast && (dn_r_port == PortBits'(p)));
 `ifdef AXI_MUX_DEBT_PROOF
         // All ones represents unknown debt forever after reaching it. The
         // slave may then over-respond, but no legal acceptance is lost.
@@ -376,8 +394,8 @@ module axi_mux #(
   end
   always_comb begin
     if (!f_past_valid) assume (!i_dn_bvalid && !i_dn_rvalid);
-    if (i_dn_bvalid) assume ((32'(b_port) < NUM_PORTS) && (f_b_owed[b_port] != '0));
-    if (i_dn_rvalid) assume ((32'(r_port) < NUM_PORTS) && (f_r_owed[r_port] != '0));
+    if (i_dn_bvalid) assume ((32'(dn_b_port) < NUM_PORTS) && (f_b_owed[dn_b_port] != '0));
+    if (i_dn_rvalid) assume ((32'(dn_r_port) < NUM_PORTS) && (f_r_owed[dn_r_port] != '0));
 `ifndef AXI_MUX_DEBT_PROOF
     // The slave's bounded acceptance keeps the reference counters in range.
     for (int p = 0; p < int'(NUM_PORTS); p++) begin
@@ -395,14 +413,26 @@ module axi_mux #(
     end
   end
 
-  // Reference: AW grants in order, with their beat counts. Indexes are sized
-  // variables, so every sum wraps at its width.
+  // Derive first presentations solely from the downstream interface. Count
+  // each stalled address once even if its last beat precedes its handshake.
+  logic f_aw_pending;
+  always @(posedge i_clk) begin
+    if (i_rst) f_aw_pending <= 1'b0;
+    else f_aw_pending <= o_dn_awvalid && !i_dn_awready;
+  end
+  wire f_grant = o_dn_awvalid && !f_aw_pending;
+  wire [PortBits-1:0] f_aw_port = o_dn_awid[DownIdWidth-1-:PortBits];
+  wire [PortBits-1:0] f_ar_port = o_dn_arid[DownIdWidth-1-:PortBits];
+
+  // The reference FIFO also admits a simultaneous first beat on empty.
   localparam int unsigned FIdxBits = $clog2(FDepth);
   logic [PortBits-1:0] f_wq_port[FDepth];
   logic [7:0] f_wq_len[FDepth];
   logic [FIdxBits-1:0] f_wq_head, f_wq_tail, f_wq_next;
   logic [FBits-1:0] f_wq_count;
   logic [7:0] f_w_beat;
+  wire [PortBits-1:0] f_owner = f_wq_count == '0 ? f_aw_port : f_wq_port[f_wq_head];
+  wire [7:0] f_len = f_wq_count == '0 ? o_dn_awlen : f_wq_len[f_wq_head];
   assign f_wq_tail = f_wq_head + FIdxBits'(f_wq_count);
   assign f_wq_next = f_wq_head + 1'b1;
   always @(posedge i_clk) begin
@@ -411,14 +441,14 @@ module axi_mux #(
       f_wq_count <= '0;
       f_w_beat   <= '0;
     end else begin
-      if (aw_fire) begin
-        f_wq_port[f_wq_tail] <= o_dn_awid[DownIdWidth-1-:PortBits];
+      if (f_grant) begin
+        f_wq_port[f_wq_tail] <= f_aw_port;
         f_wq_len[f_wq_tail]  <= o_dn_awlen;
       end
-      f_wq_count <= f_wq_count + FBits'(aw_fire) -
-          FBits'(w_fire && (f_w_beat == f_wq_len[f_wq_head]));
+      f_wq_count <= f_wq_count + FBits'(f_grant) -
+          FBits'(w_fire && (f_w_beat == f_len));
       if (w_fire) begin
-        if (f_w_beat == f_wq_len[f_wq_head]) begin
+        if (f_w_beat == f_len) begin
           f_w_beat  <= '0;
           f_wq_head <= f_wq_next;
         end else begin
@@ -455,10 +485,9 @@ module axi_mux #(
       assert ((!aw_hold_q || (32'(aw_sel_q) < NUM_PORTS)) &&
               (!ar_hold_q || (32'(ar_sel_q) < NUM_PORTS)) &&
               (32'(aw_rr_q) < NUM_PORTS) && (32'(ar_rr_q) < NUM_PORTS));
-      // A held grant's master still presents its request, as the AXI rules
-      // assumed above require.
-      if (aw_hold_q) h_aw_hold_valid : assert (i_up_awvalid[aw_sel_q]);
-      if (ar_hold_q) h_ar_hold_valid : assert (i_up_arvalid[ar_sel_q]);
+      // Each stalled grant still owns a complete address in its port's skid.
+      if (aw_hold_q) h_aw_hold_valid : assert (aw_valid[aw_sel_q] && !o_up_awready[aw_sel_q]);
+      if (ar_hold_q) h_ar_hold_valid : assert (ar_valid[ar_sel_q] && !o_up_arready[ar_sel_q]);
     end
   end
 
@@ -473,48 +502,49 @@ module axi_mux #(
   always_comb begin
     if (!i_rst && f_past_valid) begin
       p_wq_bounded : assert (32'(f_wq_count) <= W_DEPTH);
-      // A downstream AW is one upstream AW, of the port its id names.
+      // axi_channel_skid proves each source acceptance either passes
+      // through or remains buffered until its unique take below.
       if (aw_fire) begin
-        p_aw_one_port :
-        assert (o_up_awready == (NUM_PORTS'(1) << o_dn_awid[DownIdWidth-1-:PortBits]));
+        p_aw_one_port : assert (aw_take == (NUM_PORTS'(1) << f_aw_port));
         p_aw_payload :
-        assert ((o_dn_awid[UP_ID_WIDTH-1:0] == i_up_awid[aw_sel]) &&
-                               (o_dn_awaddr == i_up_awaddr[aw_sel]) &&
-                               (o_dn_awlen == i_up_awlen[aw_sel]) && i_up_awvalid[aw_sel]);
+        assert (32'(f_aw_port) < NUM_PORTS && aw_valid[f_aw_port] &&
+            {o_dn_awid[UP_ID_WIDTH-1:0], o_dn_awaddr, o_dn_awlen, o_dn_awsize, o_dn_awburst,
+             o_dn_awlock, o_dn_awcache, o_dn_awprot, o_dn_awqos} == aw_payload[f_aw_port]);
       end else begin
-        p_aw_none : assert (o_up_awready == '0);
+        p_aw_none : assert (aw_take == '0);
       end
       if (ar_fire) begin
-        p_ar_one_port :
-        assert (o_up_arready == (NUM_PORTS'(1) << o_dn_arid[DownIdWidth-1-:PortBits]));
+        p_ar_one_port : assert (ar_take == (NUM_PORTS'(1) << f_ar_port));
         p_ar_payload :
-        assert ((o_dn_arid[UP_ID_WIDTH-1:0] == i_up_arid[ar_sel]) &&
-                               (o_dn_araddr == i_up_araddr[ar_sel]) && i_up_arvalid[ar_sel]);
+        assert (32'(f_ar_port) < NUM_PORTS && ar_valid[f_ar_port] &&
+            {o_dn_arid[UP_ID_WIDTH-1:0], o_dn_araddr, o_dn_arlen, o_dn_arsize, o_dn_arburst,
+             o_dn_arlock, o_dn_arcache, o_dn_arprot, o_dn_arqos} == ar_payload[f_ar_port]);
       end else begin
-        p_ar_none : assert (o_up_arready == '0);
+        p_ar_none : assert (ar_take == '0);
       end
-      // W follows the AW grants: from the oldest granted burst's port only.
+      // W follows first AW presentations, including the empty bypass.
+      if (f_grant && f_wq_count == '0) p_first_w : assert (o_dn_wvalid);
       if (o_dn_wvalid) begin
-        p_w_after_aw : assert (f_wq_count != '0);
+        p_w_after_grant : assert (f_wq_count != '0 || f_grant);
         p_w_from_head :
-        assert ((w_port == f_wq_port[f_wq_head]) &&
-                                (o_dn_wdata == i_up_wdata[f_wq_port[f_wq_head]]) &&
-                                (o_dn_wstrb == i_up_wstrb[f_wq_port[f_wq_head]]));
+        assert (w_port == f_owner && w_valid[f_owner] && w_len == f_len &&
+                {o_dn_wdata, o_dn_wstrb, o_dn_wlast} == w_payload[f_owner]);
       end
-      if (w_fire)
-        p_w_one_port :
-        assert (o_up_wready == (NUM_PORTS'(1) << f_wq_port[f_wq_head]));
-        else p_w_none : assert (o_up_wready == '0);
-      // B and R reach the port their id names, with that port's READY.
+      if (w_fire) p_w_one_port : assert (w_take == (NUM_PORTS'(1) << f_owner));
+      else p_w_none : assert (w_take == '0);
+      // The response skids drain only on a transfer to the named port.
       for (int p = 0; p < int'(NUM_PORTS); p++) begin
-        assert (o_up_bvalid[p] == (i_dn_bvalid && (b_port == PortBits'(p))));
-        assert (o_up_rvalid[p] == (i_dn_rvalid && (r_port == PortBits'(p))));
-        if (o_up_bvalid[p]) assert (o_up_bid[p] == i_dn_bid[UP_ID_WIDTH-1:0]);
+        assert (o_up_bvalid[p] == (b_valid && (b_port == PortBits'(p))));
+        assert (o_up_rvalid[p] == (r_valid && (r_port == PortBits'(p))));
+        if (o_up_bvalid[p]) assert ({o_up_bid[p], o_up_bresp[p]} == {b_id, b_resp});
         if (o_up_rvalid[p])
-          assert ((o_up_rid[p] == i_dn_rid[UP_ID_WIDTH-1:0]) && (o_up_rdata[p] == i_dn_rdata));
+          assert ({o_up_rid[p], o_up_rdata[p], o_up_rresp[p], o_up_rlast[p]} ==
+                  {r_id, r_data, r_resp, r_last});
       end
-      if (i_dn_bvalid) p_b_ready_routed : assert (o_dn_bready == i_up_bready[b_port]);
-      if (i_dn_rvalid) p_r_ready_routed : assert (o_dn_rready == i_up_rready[r_port]);
+      if (b_valid) p_b_ready_routed :
+          assert (32'(b_port) < NUM_PORTS && b_ready == (|(o_up_bvalid & i_up_bready)));
+      if (r_valid) p_r_ready_routed :
+          assert (32'(r_port) < NUM_PORTS && r_ready == (|(o_up_rvalid & i_up_rready)));
     end
   end
 
@@ -522,9 +552,11 @@ module axi_mux #(
   always @(posedge i_clk) begin
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
       if ($past(o_dn_awvalid && !i_dn_awready))
-        p_dn_aw_held : assert (o_dn_awvalid && $stable({o_dn_awid, o_dn_awaddr, o_dn_awlen}));
+        p_dn_aw_held : assert (o_dn_awvalid && $stable({o_dn_awid, o_dn_awaddr, o_dn_awlen,
+            o_dn_awsize, o_dn_awburst, o_dn_awlock, o_dn_awcache, o_dn_awprot, o_dn_awqos}));
       if ($past(o_dn_arvalid && !i_dn_arready))
-        p_dn_ar_held : assert (o_dn_arvalid && $stable({o_dn_arid, o_dn_araddr, o_dn_arlen}));
+        p_dn_ar_held : assert (o_dn_arvalid && $stable({o_dn_arid, o_dn_araddr, o_dn_arlen,
+            o_dn_arsize, o_dn_arburst, o_dn_arlock, o_dn_arcache, o_dn_arprot, o_dn_arqos}));
       if ($past(o_dn_wvalid && !i_dn_wready))
         p_dn_w_held : assert (o_dn_wvalid && $stable({o_dn_wdata, o_dn_wstrb, o_dn_wlast}));
     end
@@ -537,12 +569,12 @@ module axi_mux #(
   always @(posedge i_clk) begin
     if (f_past_valid && !i_rst) begin
       if (f_b_owed[LastPort] == FBits'(FDepth) && aw_fire && aw_sel == LastPort) begin
-        c_b_replace : cover (i_dn_bvalid && o_dn_bready && b_port == LastPort);
-        c_slow_b : cover (i_dn_bvalid && !o_dn_bready && b_port == LastPort && ar_fire);
+        c_b_replace : cover (i_dn_bvalid && o_dn_bready && dn_b_port == LastPort);
+        c_slow_b : cover (i_dn_bvalid && !o_dn_bready && dn_b_port == LastPort && ar_fire);
       end
       if (f_r_owed[LastPort] == FBits'(FDepth) && ar_fire && ar_sel == LastPort) begin
         c_r_replace :
-        cover (i_dn_rvalid && o_dn_rready && i_dn_rlast && r_port == LastPort);
+        cover (i_dn_rvalid && o_dn_rready && i_dn_rlast && dn_r_port == LastPort);
         c_held_ar_grows : cover (ar_hold_q && !i_dn_rvalid);
       end
     end
@@ -557,8 +589,10 @@ module axi_mux #(
       c_two_ports_queued :
       cover ((f_wq_count >= FBits'(2)) && (f_wq_port[f_wq_head] != f_wq_port[f_wq_next]));
       c_aw_held_then_taken : cover ($past(aw_hold_q) && aw_fire);
+      c_w_before_aw : cover (f_grant && !i_dn_awready && f_wq_count == '0 && w_fire);
+      c_full_aw_held : cover (f_aw_pending && 32'(f_wq_count) == W_DEPTH && aw_fire);
       c_multi_beat_w : cover (w_fire && (f_w_beat != '0));
-      c_b_and_r_to_ports : cover (i_dn_bvalid && i_dn_rvalid && (b_port != r_port));
+      c_b_and_r_to_ports : cover (i_dn_bvalid && i_dn_rvalid && (dn_b_port != dn_r_port));
     end
   end
 `endif

@@ -1,6 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_cover_no_prepare_busy]": {
-    "seconds": 521.31,
-    "source": "local-dispatch-repair"
+    "seconds": 644,
+    "source": "local-load-queue-cover",
+    "observations": [
+      {
+        "seconds": 521.31,
+        "source": "local-dispatch-repair"
+      },
+      {
+        "seconds": 630,
+        "source": "local-load-store-regression"
+      }
+    ]
   }
 }
