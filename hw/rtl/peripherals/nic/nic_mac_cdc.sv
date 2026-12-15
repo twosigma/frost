@@ -87,10 +87,14 @@ module nic_mac_cdc #(
     output logic [ 7:0] o_mac_tx_tkeep,
     output logic        o_mac_tx_tlast,
     output logic        o_mac_tx_tuser,
+    output logic        o_mac_tx_pause,
+    output logic        o_tx_paused,
     output logic        o_mac_tx_csum_en,
     output logic [ 7:0] o_mac_tx_csum_start,
     output logic [ 7:0] o_mac_tx_csum_offset,
     input  logic        i_tx_tick,
+    input  logic        i_tx_busy,
+    input  logic        i_tx_no_prefetch,
 
     // MAC-domain RX AXI4-Stream slave (from MAC receiver) and wire snooper.
     input  logic        i_mac_rx_tvalid,
@@ -98,6 +102,9 @@ module nic_mac_cdc #(
     input  logic [63:0] i_mac_rx_tdata,
     input  logic [ 7:0] i_mac_rx_tkeep,
     input  logic        i_mac_rx_tlast,
+    // {PAUSE header, addressed PAUSE} travels with the RX MAC descriptor.
+    output logic [ 1:0] o_rx_commit_tag,
+    input  logic [ 1:0] i_mac_rx_tag,
     input  logic [63:0] i_rx_wire_data,
     input  logic [ 7:0] i_rx_wire_ctrl,
     input  logic        i_rx_wire_valid,
@@ -313,8 +320,10 @@ module nic_mac_cdc #(
   logic [1:0] cfg_ctrl;
   assign {cfg_low_water, cfg_high_water, cfg_ctrl, rx_limit_q} = rx_cfg_q;
 
-  // Effective thresholds: 0 selects three quarters / one quarter of the limit; high-water
-  // stays below the limit (the FIFO stops accepting at limit - 2) and low-water below it.
+  // Zero selects three quarters / one quarter of the limit. High-water stays below
+  // the FIFO stop at limit - 2 and low-water below high-water. Register the send
+  // enable with both thresholds so the first comparison uses one message.
+  logic pause_tx_en_q;
   logic [LimitBits-1:0]
       high_water_eff_q, low_water_eff_q, high_water_cap, high_water_next, low_water_next;
   assign high_water_cap = rx_limit_q - LimitBits'(4);
@@ -325,6 +334,8 @@ module nic_mac_cdc #(
     if (low_water_next >= high_water_next) low_water_next = high_water_next >> 1;
   end
   always_ff @(posedge i_rx_clk) begin
+    if (rx_rst) pause_tx_en_q <= 1'b0;
+    else pause_tx_en_q <= cfg_ctrl[nic_pkg::PauseCtrlBitTx];
     high_water_eff_q <= high_water_next;
     low_water_eff_q  <= low_water_next;
   end
@@ -341,9 +352,9 @@ module nic_mac_cdc #(
   /* verilator lint_off UNUSEDSIGNAL */
   logic mac_rx_idle, txc_idle;
   /* verilator lint_on UNUSEDSIGNAL */
-  logic mac_rx_send, txc_send;
+  logic mac_rx_send, txc_send, txc_replay_q, txc_valid_q;
   assign mac_rx_send = (i_station_mac != mac_rx_sent_q);
-  assign txc_send = ({i_pause_interval, i_station_mac} != txc_sent_q);
+  assign txc_send = txc_replay_q || ({i_pause_interval, i_station_mac} != txc_sent_q);
   cdc_mailbox #(
       .WIDTH(48)
   ) u_mac_rx_mbx (
@@ -379,16 +390,27 @@ module nic_mac_cdc #(
   always_ff @(posedge i_clk) begin
     if (i_rst || core_rst_dom[1]) mac_rx_sent_q <= MacDefault;
     else if (mac_rx_send && mac_rx_ready) mac_rx_sent_q <= i_station_mac;
-    if (i_rst || core_rst_dom[0]) txc_sent_q <= {nic_pkg::PauseIntervalDefault, MacDefault};
-    else if (txc_send && txc_ready) txc_sent_q <= {i_pause_interval, i_station_mac};
+    // Always publish once after TX returns, even for the reset values.
+    if (i_rst || core_rst_dom[0]) txc_replay_q <= 1'b1;
+    else if (txc_send && txc_ready) begin
+      txc_sent_q   <= {i_pause_interval, i_station_mac};
+      txc_replay_q <= 1'b0;
+    end
   end
   always_ff @(posedge i_rx_clk) begin
     if (rx_rst) mac_rx_s <= MacDefault;
     else if (mac_rx_msg_valid) mac_rx_s <= mac_rx_msg;
   end
   always_ff @(posedge i_tx_clk) begin
-    if (tx_rst) {interval_cfg_s, mac_tx_s} <= {nic_pkg::PauseIntervalDefault, MacDefault};
-    else if (txc_msg_valid) {interval_cfg_s, mac_tx_s} <= txc_msg;
+    // RX demand can survive a TX-only reset. Generation waits for the
+    // first configuration captured after that reset.
+    if (tx_rst) begin
+      {interval_cfg_s, mac_tx_s} <= {nic_pkg::PauseIntervalDefault, MacDefault};
+      txc_valid_q <= 1'b0;
+    end else if (txc_msg_valid) begin
+      {interval_cfg_s, mac_tx_s} <= txc_msg;
+      txc_valid_q <= 1'b1;
+    end
   end
 
   logic [$clog2(RX_FIFO_DEPTH):0] rx_occupancy;
@@ -404,6 +426,7 @@ module nic_mac_cdc #(
       .i_xgmii_data    (i_rx_wire_data),
       .i_xgmii_ctrl    (i_rx_wire_ctrl),
       .i_mac           (mac_rx_s),
+      .o_commit_tag    (o_rx_commit_tag),
       .o_pause_ev      (pause_rx_ev),
       .o_pause_tog     (),
       .o_pause_interval(pause_rx_interval)
@@ -414,6 +437,8 @@ module nic_mac_cdc #(
       .i_clk           (i_rx_clk),
       .i_rst           (rx_rst),
       .i_mac           (mac_rx_s),
+      .i_pause_header  (i_mac_rx_tag[1]),
+      .i_is_pause      (i_mac_rx_tag[0]),
       .i_m_data        (i_mac_rx_tdata),
       .i_m_code        ({i_mac_rx_tlast, m_bytes_m1}),
       .i_m_valid       (i_mac_rx_tvalid),
@@ -424,7 +449,7 @@ module nic_mac_cdc #(
       .i_occupancy     (rx_occupancy),
       .i_high_water    (high_water_eff_q),
       .i_low_water     (low_water_eff_q),
-      .i_tx_en         (cfg_ctrl[nic_pkg::PauseCtrlBitTx]),
+      .i_tx_en         (pause_tx_en_q),
       .o_want_pause    (want_pause),
       .o_pause_ev      (),
       .o_pause_tog     (),
@@ -456,6 +481,7 @@ module nic_mac_cdc #(
   // ---- 802.3x transmit side ---------------------------------------------------------------
   logic tx_en_s, rx_en_s, want_pause_s;
   logic tx_paused, tx_pause_ev;
+  assign o_tx_paused = tx_paused;
   cdc_sync #(
       .WIDTH(3)
   ) u_pause_lvl_sync (
@@ -517,9 +543,11 @@ module nic_mac_cdc #(
       .i_clk           (i_tx_clk),
       .i_rst           (tx_rst),
       .i_tick          (i_tx_tick),
+      .i_tx_busy       (i_tx_busy),
+      .i_tx_no_prefetch(i_tx_no_prefetch),
       .i_mac           (mac_tx_s),
       .i_rx_en         (rx_en_s),
-      .i_tx_en         (tx_en_s),
+      .i_tx_en         (tx_en_s && txc_valid_q),
       .i_interval_cfg  (interval_cfg_s),
       .i_want_pause    (want_pause_s),
       .i_pause_ev      (pause_ev_tx),
@@ -529,6 +557,7 @@ module nic_mac_cdc #(
       .o_f_ready       (f_ready),
       .o_t_word        (t_word),
       .o_t_valid       (t_valid),
+      .o_t_pause       (o_mac_tx_pause),
       .i_t_ready       (t_ready),
       .o_paused        (tx_paused),
       .o_tx_pause_ev   (tx_pause_ev)

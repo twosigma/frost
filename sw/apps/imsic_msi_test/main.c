@@ -14,7 +14,7 @@
  *    limitations under the License.
  */
 
-/* MSI pages, access widths, byte orders, delivery, claims and Sv39 stores. */
+/* MSI pages, access widths, byte orders, delivery, fixed priority, claims and Sv39 stores. */
 #include "imsic.h"
 #include "trap.h"
 #include "uart.h"
@@ -158,6 +158,19 @@ int main(void)
         check("threshold reveals", imsic_top(level), 0xd000d);
         check("claim threshold winner", imsic_claim(level), 0xd000d);
         imsic_write(level, IMSIC_EITHRESHOLD, 0);
+
+        /* Each iteration starts and ends with only ID 63 pending. A fresh
+         * MSI can therefore win every claim without a simultaneous refill. */
+        imsic_send(level, 0, 63);
+        check("initial ID 63", top_wait(level, 0x3f003f), 0x3f003f);
+        for (unsigned int n = 0; n < 64; n++) {
+            imsic_send(level, 0, 1);
+            check("refreshed priority", top_wait(level, 0x10001), 0x10001);
+            check("claim ID 1", imsic_claim(level), 0x10001);
+            check("only ID 63 still pending", imsic_read(level, IMSIC_EIP0), 1ul << 63);
+        }
+        check("claim ID 63", imsic_claim(level), 0x3f003f);
+        check("empty after final claim", imsic_claim(level), 0);
     }
     /* A translated store must pass the exact device PMA, including S pages. */
     for (unsigned int n = 0; n < 512; n++)
