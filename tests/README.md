@@ -4495,7 +4495,7 @@ within budget. Job C runs the CPU boundary and map cases listed in
 `UNIT_TESTS_IN_JOB_C`, the platform DMA and external-DDR reset cases,
 the three `coherence_stale_line*` cases, `cpu_cdb_progress`, `directed_traps`
 and `vec_integer_exec_v256`. Jobs D and E split the four VLEN 256 and 512
-vector FP executor benches. D also runs `frost_reset_release_x3`,
+vector FP executor benches. They also run `frost_reset_release_x3`,
 `frost_reset_release_vcu118`, `platform_asic_bram`,
 `platform_no_cached_tier`, `rvfi_no_cached_tier` and `nic_pause_gmii`.
 E pairs `pmu_accounting` with `perf_vector_and_store_accounting`.
