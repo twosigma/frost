@@ -80,7 +80,8 @@ SECTIONS
         *(.tohost)
     } > DDR
 
-    _end = .;
+    /* The virtual environment derives its C stack from _end. */
+    _end = ALIGN(16);
 
     /DISCARD/ : {
         *(.eh_frame*)

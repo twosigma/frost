@@ -137,7 +137,13 @@ module coherence_grant_routes_formal #(
           redispatched_q && forwarded_q && resident_q);
     end
   end
-  coherence_cluster_test_harness #(
+
+  logic line_ready;
+  localparam bit CoverLineStop = COVER_MODE;
+  wire start_line_stop = &received_q && &installed_q;
+  `include "coherence_line_stop_cover.svh"
+
+coherence_cluster_test_harness #(
       .LINE_BYTES(64),
       .TAG_BITS(2),
       .L1D_MISSES(8),
@@ -160,7 +166,7 @@ module coherence_grant_routes_formal #(
       .i_cmo_addr(Pair),
       .o_cmo_ready(),
       .o_cmo_done(),
-      .i_fatal_stop('0),
+      .i_fatal_stop(line_stop),
       .i_read_valid(read_valid),
       .i_read_id(read_id),
       .i_read_kind(2'd0),
@@ -249,13 +255,15 @@ module coherence_grant_routes_formal #(
       .o_load_grant(),
       .o_fatal(fatal),
       .o_fatal_addr(),
-      .i_line_req_valid(1'b0),
-      .o_line_req_ready(),
+      .i_line_req_valid(stop_req_valid),
+      .o_line_req_ready(line_ready),
       .i_line_req_write(1'b0),
       .i_line_req_addr(Pair),
       .i_line_req_data('0),
       .i_line_req_mask('0),
-      .i_line_req_id('0),
+      .i_line_req_id(stop_req_valid ? stop_req_id : 4'd0),
+      .o_line_d_valid(line_d_valid),
+      .o_line_d_ready(line_d_ready),
       .o_line_resp_valid(),
       .o_line_resp_id(),
       .o_line_resp_data(),
