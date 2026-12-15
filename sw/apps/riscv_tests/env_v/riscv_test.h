@@ -56,13 +56,15 @@
 
 //-----------------------------------------------------------------------
 // The kernel checks the user PC and the full a0. Keep gp intact so it
-// can check which case reached the pass site. A zero test number on the
-// failure path must stay zero, since encoding it as an odd value gives 1.
+// can check which case reached the pass site. The ISA runner also checks a7
+// and records gp. A zero test number on the failure path must stay zero,
+// since encoding it as an odd value gives 1.
 // The shift clears bit 0, so a compressible ADDI can set it.
 //-----------------------------------------------------------------------
 
 #undef RVTEST_PASS
 #define RVTEST_PASS                                                                                \
+    li a7, 93;                                                                                      \
     li a0, 1;                                                                                      \
     .global _frost_v_pass_ecall;                                                                   \
     _frost_v_pass_ecall:                                                                           \

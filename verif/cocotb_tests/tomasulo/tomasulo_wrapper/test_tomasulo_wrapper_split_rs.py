@@ -22,6 +22,7 @@ from cocotb.triggers import Timer
 from config import MASK_XLEN, XLEN
 
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_interface import (
+    pack_fu_complete,
     unpack_cdb_broadcast,
 )
 from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
@@ -30,8 +31,10 @@ from cocotb_tests.tomasulo.cdb_arbiter.cdb_arbiter_model import (
     FU_ALU2,
     FU_DIV,
     FU_FP_ADD,
+    FU_FP_DIV,
     FU_MEM,
     FU_MUL,
+    FuComplete,
 )
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import (
     AllocationRequest,
@@ -47,6 +50,7 @@ from .tomasulo_interface import (
     instr_op_value,
 )
 from .fence_dispatch import check_fence_retirement
+from .dispatch_routes import check_wrapper_ports
 
 ALL_RS_TYPES = [RS_INT, RS_MUL, RS_MEM, RS_FP]
 RS_NAMES = {
@@ -372,7 +376,7 @@ async def test_split_rs_slot2_same_family_allocates_second_entry(dut: Any) -> No
 
 @cocotb.test()
 async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -> None:
-    """Mixed fence/store pairs retain every packet at memory-station capacity."""
+    """Only plain FENCE bypasses MEM_RS, in either lane of a mixed pair."""
     dut_if = await setup_test(dut)
     dut_if.set_commit_hold(True)
     producer = await dut_if.dispatch(AllocationRequest(pc=0x2000))
@@ -392,7 +396,8 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
                 )
             )
             packets.append((op, tag))
-            packets_in_order.append((instr_op_value(op), tag))
+            if op != "FENCE":
+                packets_in_order.append((instr_op_value(op), tag))
             if op == "STORE":
                 stores.append(tag)
         for lane, (op, tag) in enumerate(packets):
@@ -421,6 +426,7 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
     for _ in range(2):
         await enqueue("STORE", "STORE")
     await enqueue("FENCE", "STORE")
+    await enqueue("STORE", "FENCE")
     await enqueue("STORE", "FENCE_I")
     assert dut_if.rs_full_for(RS_MEM)
 
@@ -448,7 +454,7 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
 
 @cocotb.test()
 async def test_split_fences_retain_retirement_ordering(dut: Any) -> None:
-    """Split fence issue preserves store draining and instruction synchronization."""
+    """Split dispatch preserves fence store draining and instruction synchronization."""
     dut_if = await setup_test(dut)
     await check_fence_retirement(dut_if, split=True)
 
@@ -920,6 +926,183 @@ async def test_split_sq_own_answer_repair_timing(dut: Any) -> None:
     assert not dut_if.read_rs_issue_for(RS_MEM)["valid"]
 
     cocotb.log.info("=== Test Passed ===")
+
+
+@cocotb.test()
+async def test_split_fp_held_offer_survives_mem_repair_and_reuse(dut: Any) -> None:
+    """Keep a slot-two FSD waiting on a held FP result across younger row reuse."""
+    iface = await setup_test(dut)
+    iface.set_commit_hold(True)
+    iface.set_all_fu_ready()
+    rs = dut.u_mem_rs
+    pipe = dut.u_fp_shim.g_pipe
+
+    # The first two adds complete normally. Vector completions with distinct
+    # live ROB tags take slot 6 while the third add waits in the adapter.
+    blockers = [
+        await iface.dispatch(AllocationRequest(dest_reg=i + 1, dest_valid=True))
+        for i in range(10)
+    ]
+    fp = [
+        await iface.dispatch(
+            AllocationRequest(
+                rs_type=RS_FP,
+                is_fp_instruction=True,
+                has_fp_flags=True,
+                dest_valid=True,
+                dest_rf=1,
+                dest_reg=i + 1,
+            )
+        )
+        for i in range(6)
+    ]
+    # Exact binary64 sums 1+1, 2+2, ..., 32+32.
+    sums = {tag: (1024 + i) << 52 for i, tag in enumerate(fp)}
+    held = fp[2]
+    offer = pack_fu_complete(FuComplete(valid=True, tag=held, value=sums[held]))
+    competitors = iter(blockers)
+    issued: list[int] = []
+    wakes: list[int] = []
+    delivered: list[int] = []
+    stores: list[tuple[int, int, int]] = []
+
+    async def tick(block: bool = False) -> None:
+        if block:
+            tag = next(competitors)
+            iface.drive_fu_complete(FU_FP_DIV, tag, value=0x2000 + 8 * tag)
+        await Timer(1, unit="ps")
+        if block:
+            assert int(dut.fp_pipe_adapter_to_arbiter.value) == offer
+            assert not dut.u_fp_pipe_adapter.i_grant.value
+            assert int(dut.o_cdb_grant.value) & (1 << FU_FP_DIV)
+        issue = iface.read_rs_issue_for(RS_FP)
+        if issue["valid"]:
+            issued.append(issue["rob_tag"])
+        if dut.fp_fwd_wake_valid.value:
+            wakes.append(int(dut.fp_fwd_wake_tag.value))
+        for signal in (dut.cdb_bus_qualified, dut.cdb_bus_2_qualified):
+            packet = unpack_cdb_broadcast(int(signal.value))
+            if packet.valid and packet.tag in sums:
+                assert_cdb_packet(
+                    packet, fu_type=FU_FP_DIV, tag=packet.tag, value=sums[packet.tag]
+                )
+                delivered.append(packet.tag)
+        store = iface.read_rs_issue_for(RS_MEM)
+        if store["valid"]:
+            assert store["op"] == instr_op_value("STORE_FP")
+            stores.append((store["rob_tag"], store["src1_value"], store["src2_value"]))
+        await step_and_clear_dispatch(iface)
+        iface.clear_all_fu_completes()
+        iface.clear_alloc_requests()
+        iface.clear_dispatch_bypasses()
+
+    for i, tag in enumerate(fp):
+        operand = (1023 + i) << 52
+        iface.drive_split_rs_dispatch(
+            RS_FP,
+            rob_tag=tag,
+            op=instr_op_value("FADD_D"),
+            src1_ready=True,
+            src1_value=operand,
+            src2_ready=True,
+            src2_value=operand,
+            src3_ready=True,
+        )
+        await tick()
+    for _ in range(20):
+        if int(dut.fp_pipe_out.value) == offer:
+            break
+        await tick()
+    else:
+        raise AssertionError("Third FP result never reached the FIFO head")
+    for _ in range(3):
+        await tick(block=True)
+    assert dut.fp_pipe_adapter_result_pending.value and int(pipe.fifo_count.value) == 3
+    assert issued == wakes == fp and delivered == fp[:2]
+
+    async def pair(
+        base: int, data1: int, data2: int, repair_base: bool = False
+    ) -> tuple[int, int]:
+        # Both slots allocate real ROB, SQ and MEM_RS entries. As in dispatch,
+        # send the renamed source tags to the repair ports one edge later.
+        req = AllocationRequest(
+            rs_type=RS_MEM, is_fp_store=True, is_fp_instruction=True
+        )
+        iface.drive_alloc_request(req)
+        iface.drive_alloc_request_2(req)
+        ready1, a, _ = iface.read_alloc_response()
+        ready2, b, _ = iface.read_alloc_response_2()
+        assert ready1 and ready2
+        assert not dut.o_mem_rs_full_for_2.value and not dut.o_sq_full_for_2.value
+        for drive, tag, address, data in (
+            (iface.drive_split_rs_dispatch, a, base, data1),
+            (iface.drive_split_rs_dispatch_2, b, base + 8, data2),
+        ):
+            repair = repair_base and tag == b
+            drive(
+                RS_MEM,
+                rob_tag=tag,
+                op=instr_op_value("STORE_FP"),
+                mem_size=3,
+                src1_ready=not repair,
+                src1_value=0 if repair else address,
+                src1_tag=blockers[0],
+                src2_tag=data,
+                src3_ready=True,
+                use_imm=True,
+            )
+        await tick(block=True)
+        iface.record_allocated_tags(a, b)
+        iface.drive_dispatch_bypass(2, data1)
+        iface.drive_dispatch_bypass(5, data2)
+        if repair_base:
+            iface.drive_dispatch_bypass(4, blockers[0])
+        return a, b
+
+    # Slot one waits on the third FIFO entry. Slot two repairs its base from
+    # the ROB while its data still belongs to the ungranted adapter packet.
+    a, b = await pair(0x1000, fp[5], held, repair_base=True)
+    await Timer(1, unit="ps")
+    assert int(rs.indexed_src1_repair.value) == 0b10
+    assert not dut.done_repair_valid_5.value
+    iface.drive_alloc_request(AllocationRequest(is_branch=True))
+    ready, branch, _ = iface.read_alloc_response()
+    assert ready
+    await tick(block=True)
+    iface.record_allocated_tags(branch)
+
+    killed = await pair(0x3000, fp[3], fp[4])
+    assert int(rs.rs_valid.value) == 0b1111
+    iface.drive_flush_en(branch)
+    await tick(block=True)
+    iface.clear_flush_en()
+    assert int(rs.rs_valid.value) == 0b0011
+    await tick(block=True)  # SQ tail repair
+    c, d = await pair(0x4000, fp[4], fp[1])
+    assert (c, d) == killed and int(rs.rs_valid.value) == 0b1111
+    await Timer(1, unit="ps")
+    assert int(rs.indexed_src2_repair.value) == 0b1000
+    await tick(block=True)
+    await Timer(1, unit="ps")
+    assert not stores and delivered == fp[:2]
+    assert int(rs.rs_rob_tag[1].value) == b and int(rs.rs_src2_tag[1].value) == held
+    assert not (int(rs.rs_src2_ready.value) & 0b10)
+    assert int(pipe.fifo_count.value) == 3
+    assert int(dut.fp_pipe_adapter_to_arbiter.value) == offer
+    assert dut.u_fp_pipe_adapter.i_grant.value
+    for _ in range(12):
+        await tick()
+    assert issued == wakes == delivered == fp
+    assert sorted(stores) == [
+        (a, 0x1000, sums[fp[5]]),
+        (b, 0x2000, sums[held]),
+        (c, 0x4000, sums[fp[4]]),
+        (d, 0x4008, sums[fp[1]]),
+    ], stores
+    assert iface.rs_empty_for(RS_MEM) and int(pipe.fifo_count.value) == 0
+    dut._log.info(
+        "Held FP tag %d with three queued, reused %s, stores %s", held, killed, stores
+    )
 
 
 @cocotb.test()
@@ -1580,3 +1763,9 @@ async def test_held_jalr_link_three_cycles(dut: Any) -> None:
 async def test_held_jalr_link_at_head_next(dut: Any) -> None:
     """Two-wide commit does not retire a JALR at head+1 while its link is held."""
     await check_held_jalr_link(dut, contended_cycles=4, jalr_at_head_next=True)
+
+
+@cocotb.test()
+async def test_split_payload_and_live_counters(dut: Any) -> None:
+    """Check both payload muxes and the positive control for disabled profiling."""
+    await check_wrapper_ports(await setup_test(dut), split=True, enabled=True)

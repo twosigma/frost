@@ -36,19 +36,31 @@ class CaptureServiceMonitor:
         self.paused = 0
         self.unpaused = 0
         self.require_dma = os.environ.get("FROST_CAPTURE_REQUIRE_DMA") == "1"
+        # Only periodic DMA links a timer handler. All images link the same
+        # three capture markers, resolved from the loaded image's disassembly.
         self.handler = symbol_code("timer_handler", app_name)
-        self.quiescent_pc = min(symbol_code("capture_quiescent", app_name))
+        markers = {
+            name: symbol_code(name, app_name)
+            for name in ("capture_quiescent", "pair_window_begin", "pair_window_end")
+        }
+        missing = [name for name, code in markers.items() if not code]
+        if missing:
+            raise ValueError(f"Missing capture symbols in {app_name} sw.S: {missing}")
+        self.quiescent_pc = min(markers["capture_quiescent"])
         self.quiescent_checks = 0
+        self.drained = False
         self.wb_valid = cluster.gen_coherent_tier.home.wb_valid_q
         self.window: dict[str, int] | None = None
         self.recent_window: dict[str, int] | None = None
         self.windows: list[dict[str, int]] = []
         self.last_normal = 0
         self.interrupt_start: int | None = None
-        self.timer = dut.cpu_and_memory_subsystem.soc.mtip_comparison
+        self.timer = (
+            dut.cpu_and_memory_subsystem.soc.mtip_comparison if self.handler else None
+        )
         self.pending_since: int | None = None
-        self.begin = min(symbol_code("pair_window_begin", app_name))
-        self.end = min(symbol_code("pair_window_end", app_name))
+        self.begin = min(markers["pair_window_begin"])
+        self.end = min(markers["pair_window_end"])
         cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
         self.commits = (
             (cpu.dbg_commit_valid, cpu.dbg_commit_pc),
@@ -63,20 +75,23 @@ class CaptureServiceMonitor:
             self.paused += observed
             self.unpaused += not observed
         self.previous = bool(int(self.pause.value))
-        if int(self.timer.value):
-            if self.pending_since is None:
-                self.pending_since = cycle
-        elif self.interrupt_start is None:
-            self.pending_since = None
+        if self.timer is not None:
+            if int(self.timer.value):
+                if self.pending_since is None:
+                    self.pending_since = cycle
+            elif self.interrupt_start is None:
+                self.pending_since = None
         for valid, address in self.commits:
             if not int(valid.value):
                 continue
             pc = int(address.value)
             if pc == self.quiescent_pc:
+                assert self.window is None, "quiescence marker inside capture window"
                 assert int(self.wb_valid.value) == 0, (
                     "earlier writeback survived quiescence"
                 )
                 self.quiescent_checks += 1
+                self.drained = True
             if self.window is not None:
                 self.window["instret"] += 1
             if pc in self.handler:
@@ -96,7 +111,9 @@ class CaptureServiceMonitor:
                     self.pending_since = None
                 self.last_normal = cycle
             if pc == self.begin:
-                assert self.window is None
+                assert self.window is None, "nested capture window"
+                assert self.drained, "capture window has no preceding drain"
+                self.drained = False
                 self.window = {
                     "interrupts": 0,
                     "cycles": 0,
@@ -104,19 +121,29 @@ class CaptureServiceMonitor:
                     "instret": 0,
                 }
             elif pc == self.end:
-                assert self.window is not None
+                assert self.window is not None, "capture end without a begin"
+                assert self.window["instret"] > 1, "capture window retired no work"
                 self.windows.append(self.window)
                 self.recent_window = self.window
                 self.window = None
 
     def finish(self) -> None:
         """Require quiescence and completed windows, plus pause transitions for DMA."""
-        assert self.unpaused > 0
+        assert self.unpaused > 0, "prefetch never unpaused"
         if self.require_dma:
-            assert self.paused > 0
-        assert self.quiescent_checks >= len(self.windows) > 0
+            assert self.paused > 0, "DMA never paused prefetch"
+        assert self.quiescent_checks >= len(self.windows) > 0, (
+            "no complete capture windows"
+        )
+        assert self.interrupt_start is None and self.window is None, (
+            "incomplete capture"
+        )
+        print(
+            f"CAPTURE_SERVICE paused={self.paused} unpaused={self.unpaused} "
+            f"timer_handler={int(bool(self.handler))}",
+            flush=True,
+        )
         print(f"CAPTURE_QUIESCENT checks={self.quiescent_checks}", flush=True)
-        assert self.interrupt_start is None and self.window is None
         for index, window in enumerate(self.windows):
             print(
                 f"CAPTURE_WINDOW window={index} instret={window['instret']}", flush=True

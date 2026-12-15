@@ -4972,6 +4972,45 @@ def test_stage_promotion_requires_complete_setup_closure(
     assert (work / "final.dcp").exists() is closed
 
 
+@pytest.mark.parametrize("stage", sorted(fpga_build.FINAL_ELIGIBLE_STEPS))
+def test_final_promotion_clears_routing_checkpoints_and_reports(
+    tmp_path: Path, stage: str
+) -> None:
+    """Promoting final.dcp clears previous outputs from the producing stage onward."""
+    work = tmp_path / "work"
+    worker = tmp_path / "worker"
+    work.mkdir()
+    worker.mkdir()
+    source_prefix = fpga_build._TCL_REPORT_PREFIX[stage]
+    (worker / f"{source_prefix}.dcp").write_bytes(b"new checkpoint")
+    _write_stage_utilization(worker, source_prefix, 42)
+    parent = work / fpga_build.STEP_REQUIRES_CHECKPOINT[stage]
+    parent.write_bytes(b"parent checkpoint")
+    stale_stages = fpga_build.STEPS[fpga_build.STEPS.index(stage) : -1]
+    stale_outputs = [
+        (work / fpga_build.STEP_PRODUCES_CHECKPOINT[stale_stage]).with_suffix(suffix)
+        for stale_stage in stale_stages
+        for suffix in (".dcp", ".stage.json", ".lineage.json")
+    ]
+    stale_outputs.extend(
+        work / f"{fpga_build.STEP_REPORT_PREFIX[stale_stage]}{suffix}"
+        for stale_stage in stale_stages
+        for suffix in (*fpga_build.STAGE_REPORTS, "_congestion.rpt", "_vivado.log")
+    )
+    for path in stale_outputs:
+        path.write_bytes(b"stale artifact")
+
+    assert fpga_build.copy_results_to_main_work(
+        worker, work, "final.dcp", "final", source_prefix, step=stage
+    )
+    assert (work / "final.dcp").read_bytes() == b"new checkpoint"
+    assert (work / "final_util.rpt").read_bytes() == (
+        worker / f"{source_prefix}_util.rpt"
+    ).read_bytes()
+    assert parent.read_bytes() == b"parent checkpoint"
+    assert not [path for path in stale_outputs if path.exists()]
+
+
 @pytest.mark.parametrize("failing", (0, 1))
 def test_route_sweep_does_not_promote_rounded_setup_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: int
@@ -7050,6 +7089,8 @@ def test_step_timeout_signal_kills_launcher_group_and_exits_nonzero(
         ("many_internal_tck", False, "two BSCANE2 INTERNAL_TCK pins"),
         ("zero_req_sync1", False, "one toggle flop and one sync1/D pin"),
         ("many_ack_sync1", False, "one toggle flop and one sync1/D pin"),
+        ("zero_cancel_sync1", False, "one cancel source and one sync1/D pin"),
+        ("many_cancel_ack_sync1", False, "one cancel source and one sync1/D pin"),
         ("missing_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
         ("extra_req_payload", False, "2 req_op_q, 7 req_addr_q, and 32 req_data_q"),
         ("missing_resp_payload", False, "32 resp_data_q cells"),
@@ -7146,6 +7187,16 @@ add_flop "$dtm/ack_toggle_q_reg" cpu_clk
 add_flop "$dtm/ack_sync1_reg" ""
 if {$case_name eq "many_ack_sync1"} {
     add_flop "dup/u_dtm/ack_sync1_reg" ""
+}
+
+add_flop "$dtm/cancel_q_reg" ""
+if {$case_name ne "zero_cancel_sync1"} {
+    add_flop "$dtm/cancel_sync1_reg" cpu_clk
+}
+add_flop "$dtm/cancel_sync2_reg" cpu_clk
+add_flop "$dtm/cancel_ack_sync1_reg" ""
+if {$case_name eq "many_cancel_ack_sync1"} {
+    add_flop "dup/u_dtm/cancel_ack_sync1_reg" ""
 }
 
 for {set i 0} {$i < 2} {incr i} { add_flop "$dtm/req_op_q_reg\[$i\]" "" }
@@ -7285,6 +7336,15 @@ source $target_tcl
             in result.stdout
         )
         assert "MAX_DELAY 2.4824 FROM_N=1 TO_N=1" in result.stdout
+        for src, dst in (
+            ("cancel_q", "cancel_sync1"),
+            ("cancel_sync2", "cancel_ack_sync1"),
+        ):
+            dtm = "sub/frost/soc/u_dtm"
+            assert (
+                f"MAX_DELAY 2.4824 FROM_N=1 TO_N=1 FROM={dtm}/{src}_reg "
+                f"TO={dtm}/{dst}_reg/D"
+            ) in result.stdout
         assert "MAX_DELAY 4.6545 FROM_N=41 TO_N=1" in result.stdout
         assert "FALSE_PATH -hold -from cpu_dtm_tck -to cpu_clk" in result.stdout
         assert "FALSE_PATH -hold -from cpu_clk -to cpu_dtm_tck" in result.stdout

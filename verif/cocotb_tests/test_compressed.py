@@ -19,6 +19,7 @@ bits [1:0] != 0b11. The rd' and rs2' fields encode x8-x15 by adding 8 to the
 three-bit field.
 
 The tests check committed register values against the op_tables evaluators.
+The random stream also checks both retirement packets for paired writes.
 The random stream uses cocotb's seed and can put instructions in both halves
 of a word to exercise bundled dispatch.
 
@@ -118,7 +119,7 @@ class CompressedHarness:
         # These tests never store, so with empty expected-write queues any
         # DUT store fails the test.
         mem_model = MemoryModel(self.dut)
-        cocotb.start_soon(mem_model.driver_and_monitor([], []))
+        cocotb.start_soon(mem_model.driver_and_monitor([]))
 
         cocotb.log.info("=== Flushing pipeline ===")
         await self.flush_pipeline()
@@ -400,8 +401,8 @@ def _draw_high_parcel(
 
     It runs after the low-half instruction, so it is drawn against the
     registers that instruction leaves and changes its own rd from there. When
-    both write one register only the final value can be checked, so that
-    value must also differ from the register's value before the word.
+    both write one register, require a different final value so the register
+    file poll still waits for the second write.
 
     Returns:
         (mnemonic, 16-bit encoding, rd, expected rd value), or None if the
@@ -423,8 +424,8 @@ async def run_random_compressed_test(dut: Any, config: TestConfig) -> None:
     Each instruction must change its destination so a stale value cannot pass
     the commit check. If a form has no such operands in x8-x15, a checked C.LI
     refreshes x8. A random high-half instruction can dispatch in slot 2; if both
-    halves write the same register, the final value must differ from its value
-    before the word.
+    halves write the same register, check both results in retirement order
+    as well as the final register value.
 
     config.num_loops sets the number of draws. Check the final register file,
     config.min_coverage_count for each recorded form, and nonzero slot-2 dispatch.
@@ -432,9 +433,11 @@ async def run_random_compressed_test(dut: Any, config: TestConfig) -> None:
     rng = random.Random(cocotb.RANDOM_SEED)
     cocotb.log.info(f"Random compressed stream seeded with {cocotb.RANDOM_SEED}")
     regs = [0] + [rng.getrandbits(64) for _ in range(31)]
+    regs[8] = 0
     harness = CompressedHarness(dut)
     await harness.start(config, regs)
     stats = TestStatistics()
+    retired: list[tuple[int, int]] = []
 
     async def drive(mnemonic: str, encoding: int, rd: int, expected: int) -> None:
         regs[rd] = expected
@@ -443,24 +446,35 @@ async def run_random_compressed_test(dut: Any, config: TestConfig) -> None:
         await harness.check(rd, expected, f"{mnemonic} (0x{encoding:04x})")
 
     async def drive_pair(
-        mnemonic: str, encoding: int, rd: int, expected: int
+        mnemonic: str,
+        encoding: int,
+        rd: int,
+        expected: int,
+        high: tuple[str, int, int, int] | None = None,
     ) -> tuple[str, int, int, int] | None:
         """Drive a low-half instruction with a random high-half one, if drawn."""
-        high = _draw_high_parcel(rng, regs, (encoding, rd, expected))
+        if high is None:
+            high = _draw_high_parcel(rng, regs, (encoding, rd, expected))
         if high is None:
             await drive(mnemonic, encoding, rd, expected)
             return None
         high_mnemonic, high_encoding, high_rd, high_expected = high
         regs[rd] = expected
         regs[high_rd] = high_expected
-        stats.record_instruction(mnemonic)
-        stats.record_instruction(high_mnemonic)
+        retired.clear()
         await harness.execute(encoding, high_encoding)
         if high_rd != rd:
             await harness.check(rd, expected, f"{mnemonic} (0x{encoding:04x}), low")
         await harness.check(
             high_rd, high_expected, f"{high_mnemonic} (0x{high_encoding:04x}), high"
         )
+        assert retired == [(rd, expected), (high_rd, high_expected)], (
+            mnemonic,
+            high_mnemonic,
+            retired,
+        )
+        stats.record_instruction(mnemonic)
+        stats.record_instruction(high_mnemonic)
         return high
 
     # ROB allocation for slot 2 fires only when a word's two instructions
@@ -469,15 +483,26 @@ async def run_random_compressed_test(dut: Any, config: TestConfig) -> None:
     slot2_valid_shift = len(slot2_alloc) - 1
     slot2_dispatches = 0
 
-    async def count_slot2_dispatches() -> None:
+    async def monitor_pairs() -> None:
         nonlocal slot2_dispatches
+        core = dut.device_under_test
         while True:
             await RisingEdge(harness.dut_if.clock)
             if (int(slot2_alloc.value) >> slot2_valid_shift) & 1:
                 slot2_dispatches += 1
+            for prefix in ("dbg_commit", "dbg_commit_2"):
+                if int(getattr(core, f"{prefix}_valid").value) and int(
+                    getattr(core, f"{prefix}_dest_valid").value
+                ):
+                    assert not int(getattr(core, f"{prefix}_dest_rf").value)
+                    dest = int(getattr(core, f"{prefix}_dest_reg").value)
+                    value = int(getattr(core, f"{prefix}_value").value)
+                    retired.append((dest, value))
 
-    slot2_counter = cocotb.start_soon(count_slot2_dispatches())
-    word_pairs = 0
+    monitor = cocotb.start_soon(monitor_pairs())
+    # The independent LI hides a lost ADDI from the final register check.
+    await drive_pair("c.addi", enc_c_addi(8, 1), 8, 1, ("c.li", enc_c_li(8, 2), 8, 2))
+    word_pairs = 1
     for index in range(config.num_loops):
         family, mnemonic = _COMPRESSED_ALU_FORMS[index % len(_COMPRESSED_ALU_FORMS)]
         drawn = _draw_changing_instruction(rng, family, mnemonic, regs)
@@ -498,7 +523,7 @@ async def run_random_compressed_test(dut: Any, config: TestConfig) -> None:
         )
     coverage_issues = stats.check_coverage(config.min_coverage_count)
     assert not coverage_issues, "Coverage: " + "; ".join(coverage_issues)
-    slot2_counter.cancel()
+    monitor.cancel()
     cocotb.log.info(
         f"{word_pairs} words carried two instructions; slot 2 dispatched in "
         f"{slot2_dispatches} cycles"

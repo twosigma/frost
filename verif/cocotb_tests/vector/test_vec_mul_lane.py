@@ -14,7 +14,7 @@
 
 """Check vec_mul_lane against a Python model of each operation.
 
-Every cycle presents a random operation, element width and operand triple;
+Each valid cycle presents a random operation, element width and operand triple;
 each result is compared six cycles after the cycle that takes its input,
 which also checks the fixed latency. Directed operands (zero, one, all ones,
 the signed limits) are mixed in so the sign and overflow cases of every
@@ -28,6 +28,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from .pipeline import issue_slots
 
 LATENCY = 6
 OPS = {"MUL": 0, "MULH": 1, "MULHU": 2, "MULHSU": 3, "MACC": 4, "NMSAC": 5}
@@ -97,7 +99,7 @@ def operand(rng: random.Random) -> int:
 
 @cocotb.test()
 async def test_vec_mul_lane_random(dut: Any) -> None:
-    """Every operation at every element width, then random back-to-back operations."""
+    """Every operation at every element width, then random bursts with bubbles."""
     rng = random.Random(2027)
     Clock(dut.i_clk, 2, unit="ns").start()
     dut.i_rst.value = 1
@@ -117,10 +119,10 @@ async def test_vec_mul_lane_random(dut: Any) -> None:
     count = 5000
     pending = {}
     checked = 0
-    for cycle in range(count + LATENCY + 1):
-        if cycle < count:
-            if cycle < sweep:
-                op, sew = names[cycle % len(names)], (cycle // len(names)) % 4
+    for cycle, index in enumerate(issue_slots(count, LATENCY)):
+        if index is not None:
+            if index < sweep:
+                op, sew = names[index % len(names)], (index // len(names)) % 4
             else:
                 op, sew = rng.choice(names), rng.randrange(4)
             x, y, z = operand(rng), operand(rng), operand(rng)
@@ -136,11 +138,11 @@ async def test_vec_mul_lane_random(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             op, sew, x, y, z, r, wide = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1, (
-                f"no result for {op} from cycle {origin}"
-            )
             got_r = int(dut.o_result.value)
             assert got_r == r, (
                 f"{op} sew={8 << sew} x={x:#018x} y={y:#018x} z={z:#018x}: "
@@ -152,8 +154,6 @@ async def test_vec_mul_lane_random(dut: Any) -> None:
                     f"{op} sew={8 << sew}: wide {got_w:#034x}, want {wide:#034x}"
                 )
             checked += 1
-        elif origin >= 0:
-            assert int(dut.o_valid.value) == 0, f"unexpected result at cycle {cycle}"
         await FallingEdge(dut.i_clk)
-    assert checked == count
+    assert not pending and checked == count
     dut._log.info(f"{checked} operations checked")

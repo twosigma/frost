@@ -115,12 +115,13 @@ WAVES=1 ./scripts/frost.py cocotb directed_traps
 
 A standalone C++ Verilator runner simulates the `frost` SystemVerilog RTL with
 live UART output and no Python in the clock loop. On full CI runs, `test-native`
-compares BRAM and DDR `hello_world` and BRAM CoreMark with their live, unseeded
-cocotb counterparts. It compares total cycles, CPU UART output reconstructed
-from the cocotb Run 1 log, and CoreMark's printed tick value. It also checks
-workload pass conditions, CoreMark CRCs, and native summary fields.
-Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the full
-comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint replay.
+compares BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded
+cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
+and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
+its workload's completion and validation checks.
+Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the
+full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
+replay.
 
 ```bash
 ./scripts/frost.py native hello_world
@@ -319,8 +320,8 @@ through the configured VLEN.
   and has eight fills with data and instruction stream prefetching. The build
   connects one hart. Low BRAM uses an 8 KiB instruction cache and L0 data
   reads with write-through stores.
-  DMA is coherent with the data caches; fills marked non-allocating use
-  L2 way 0, while hits can use any way.
+  DMA is coherent with the data caches. Streaming misses prefer L2 way 0
+  and can use another way if hits keep pinning it. Hits can use any way.
 - X3 has 256 KiB of on-chip BRAM and a 1 GiB cached DDR4 aperture. The default
   dense cocotb DDR model uses the X3 [memory map](sw/README.md#memory-map) with
   64 MiB of backing storage. Addresses beyond the modeled backing wrap within
@@ -430,9 +431,10 @@ much larger coverage artifacts. The manual run's job limits allow for the
 extra simulation and artifact handling time. See the
 [coverage guide](tests/README.md#coverage).
 
-Every started main push checks a vector program for each instruction form,
-and pull requests labeled `run-ci` and regular manual runs check a slice.
-A manual vector run can replay a chosen slice, run the complete campaign,
+Every started main push checks a vector program for each instruction form.
+Pull requests labeled `run-ci` check a slice plus fixed crypto cases at
+each width. Regular manual runs check a slice. The complete campaign runs
+weekly. A manual vector run can replay a slice, run the complete campaign
 or compare directed averaging subtraction cases against Spike. See the
 [test guide](tests/README.md#generated-vector-programs-in-ci).
 

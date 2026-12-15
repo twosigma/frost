@@ -59,7 +59,7 @@ adapter wiring.
 | `MUL_B2B_WAKEUP` | 1 | With `INT_B2B_WAKEUP` and the FP admission guard open, MUL_RS wakes from INT_RS's stage-2 registers: a multiply can issue in the cycle after the ALU operations it reads |
 | `PREPARE_LOAD_WHILE_BUSY` | 1 (`riscv_pkg::PrepareLoadWhileBusy`) | LQ: stage a load while the memory port is busy; the wrapper may separately permit unrelated L0 hits during buffered Normal stores and older Normal reads |
 | `LQ_PROBE_LAUNCH` | 0; 1 in `cpu_ooo` when `CACHED_TIER_EN` is set | LQ `PROBE_LAUNCH`: an ordinary cached load reads memory during its store-queue probe ([load queue](../load_queue/README.md#launch-during-the-probe)) |
-| `CACHE_NORMAL_MEMORY` | 0 | Optional Normal read-cache/write-through policy; FROST enables it, excluding the debug data page |
+| `CACHE_NORMAL_MEMORY` | 0 | FROST enables the optional Normal read-cache/write-through policy outside the pages occupied by the debug slice |
 | `CMO_HOME` | 0 | Route cached-DDR Zicbom CMOs to the coherent hierarchy (`store_queue` `CMO_HOME`) |
 | `MEM_RESPONSE_ERRORS` | 0 | Enable memory response errors in the LQ, precise uncached stores in the SQ (`PRECISE_UNCACHED`), and uncached L0 bypass (`CACHE_UNCACHED_DATA=0`); `cpu_ooo` passes `VARIABLE_UNCACHED` |
 | `L0_CACHE_DEPTH` | 128 (`riscv_pkg::LqL0Depth`) | LQ L0 entries; FROST passes 512 with Normal read caching |
@@ -85,13 +85,19 @@ slot 2's entry early. All of them are gated by `i_backend_recovery_hold`. Each
 station reports full and full-for-2 status to dispatch; for FP_RS the
 wrapper adds its one-entry dispatch buffer to that count. The LQ and SQ
 allocate from the MEM_RS packets of both slots, slot 1 first.
+The wrapper passes live SQ slots and their beat keys to the
+[LQ capture check](../load_queue/README.md#staging-and-the-sq-check).
+It permits this shortcut only when translation is off and the post-commit
+write buffer is empty. Probe and forwarding results still merge as usual.
 
-The wrapper preserves the dispatcher's memory class and slot-1 allocation
-intent, including `FENCE` and `FENCE.I`. Each fence consumes a memory station
-entry and an issue slot, but no LQ or SQ entry. These instructions are complete
-at ROB allocation; the ROB serializer performs their store drain and
-instruction synchronization. `SFENCE.VMA` delivers its address and ASID
-operands through MEM_RS to the ROB.
+Dispatch checks MEM_RS capacity for `FENCE` and `FENCE.I`. Both are complete
+at ROB allocation and use neither queue. The ROB serializer handles store
+drain and instruction synchronization. Plain `FENCE` retirement leaves
+younger work in place, so an unissued row could outlive its ROB tag. The
+wrapper excludes it from both MEM_RS slots and from slot-1 intent, leaving
+the first free entry for a paired slot-2 operation. `FENCE.I` still takes a
+row and its retirement flushes any remaining work. `SFENCE.VMA` delivers
+its address and ASID operands through MEM_RS to the ROB.
 The shared and split dispatch tests check store draining, instruction sync,
 SFENCE operand capture, and mixed fence/store pairs at MEM_RS capacity.
 
@@ -290,8 +296,14 @@ the station, so the station ties its own repair inputs to zero. Only slot 1
 carries FP compute ops, so the buffer uses repair channels 1 to 3, one per
 source (an FMA takes three).
 
-Call the cycle after capture E1. The repair response for a newly captured
-packet arrives in E1, marked by `*_pending_repair_capture_q`:
+With done repair disabled (the standalone default), the incoming packet
+snoops both registered CDB lanes on the capture edge. This includes a refill
+as the previous packet enters FP_RS. Already-ready sources keep their values,
+and lane 0 has priority for each unresolved source.
+
+With done repair enabled, as in the CPU, the buffer captures the raw packet.
+The ROB records a coincident broadcast and supplies its value in the next
+cycle (E1), marked by `fp_pending_repair_capture_q`.
 
 - If a source is unresolved and was queried, the buffer holds the packet
   through E1, merges the response, and passes it on in E2 at the earliest. A
@@ -412,9 +424,15 @@ The reservation clears at the exact write-complete edge. A failed SC drops
 its SQ entry without a write. Ungranted AMO and LR candidates yield probes.
 
 An uncached SC compares the aligned doubleword of the reservation.
-With `MEM_RESPONSE_ERRORS=1`, a successful uncached SC authorizes its SQ
-write and waits for the AXI B response before reporting success or an
-access fault. A failed SC reports failure without issuing a write. At its
+With `MEM_RESPONSE_ERRORS=1`, a reservation match authorizes the SQ write.
+The SC waits for the AXI B response before reporting success or an access
+fault. When Normal caching permits an L0 update, the wrapper saves the
+physical write address at launch. The first cycle of a faulting SQ completion
+passes that address to the LQ and clears the pending flag. The LQ registers
+the request and applies it once on L0 port 2 the next cycle, even if the
+completion waits for the adapter. The trap flush discards younger loads
+that saw the update before the clear. An OKAY response leaves the update in
+place. A reservation mismatch reports failure without issuing a write. At
 commit, `sc_discard` makes the SQ drop that entry.
 
 The pending table is keyed by ROB tag because MEM_RS issues SCs out of order:
@@ -469,9 +487,9 @@ A load, LR or AMO whose bus response fails, and a precise uncached store, SC
 or `cbo.zero` whose write response fails, complete with an access fault and a
 zero value: the LQ and SQ entries hold only the physical address. Sstvala
 requires the virtual address in `mtval` or `stval`, so the wrapper keeps it
-by ROB tag. A 32-entry distributed RAM records each MEM_RS issue's address
-(`rs1` plus the offset), written from registered copies one cycle after issue;
-a response comes back later than that. A register names the oldest live
+by ROB tag. A 32-entry distributed RAM records `rs1` plus the offset one cycle
+after issue, before a response can arrive. The staged LQ and SQ allocation
+bits qualify the write so a fence cannot overwrite a fault address. A register names the oldest live
 instruction whose LQ or SQ result is such a fault (the LQ marks it with
 `o_fu_complete_bus_error`; every SQ uncached-store fault is one). It is set
 while the result is presented to the MEM adapter, so no later than the ROB
@@ -552,8 +570,9 @@ producer behind a pending ALU adapter.
 
 The integer stage-2 lanes remain exported while FP work is active. The INT,
 MEM, and MUL stations use ordinary CDB wakeup when at least two MEM_RS rows
-are occupied and the FP station or its dispatch buffer, issued packet,
-engine, pipeline, result FIFO, or either result adapter is active. The
+are occupied and the FP station or its dispatch buffer, stage-2 packet
+(including one held by backpressure), engine, pipeline, result FIFO, or
+either result adapter is active. The
 registered MEM_RS count excludes its stage-2 packet. This overlap clears
 the saturating quiet counter and closes the registered admission bit.
 Admission reopens after 16 consecutive cycles without the overlap: FP may
@@ -580,6 +599,12 @@ so the station exports a one-hot winner for each LQ pre-issue candidate; the
 LQ reduces the matching row directly and retains entry-zero fallback for an
 empty mask.
 
+Without translation, a stalled stage-2 load repeats its registered tag on
+the LQ's direct input each cycle. A stall prevents stage-2 refill. When the
+load transfers, the LQ already has its match and the station can announce
+the next winner on that same cycle. Under translation the direct input
+always carries the data MMU's look-ahead.
+
 ## Performance counters
 
 With `PERF_COUNTERS` nonzero, `perf/tomasulo_perf_counters.sv` keeps the
@@ -598,6 +623,12 @@ top-level and cache counter blocks. See the
   runs the same suite with early load wakeup off,
   `tomasulo_wrapper_probe_launch` with `LQ_PROBE_LAUNCH=1`, and
   `tomasulo_wrapper_split_rs` tests per-station dispatch as the CPU uses it.
+  The split test holds an FP completion with three more in the FIFO and
+  checks a slot-two store's base and FP data through done repair, partial
+  flush and reuse of younger MEM_RS rows and ROB tags.
+  `tomasulo_issue_default` checks FP buffer capture, refill and held FP
+  packets. `tomasulo_issue_split` checks fault addresses across FENCE tag
+  reuse and load selection on release from an SC hold.
   `tomasulo_load_wakeup` covers integer and memory wakeup, both integer issue
   ports, operand capture, lane contention, stalls, recovery, and tag reuse
   through retirement wraparound. `tomasulo_b2b_wakeup` covers back-to-back
@@ -609,10 +640,16 @@ top-level and cache counter blocks. See the
   consumer would issue. It also checks CDB wakeup while FP work overlaps
   two resident MEM_RS rows, activity after FP_RS empties, and reopening
   after 16 quiet cycles when FP drains or memory occupancy falls below two.
+  With a live ADD on edge 16, the test restores the second memory row on
+  edge 15, 16 or 17 and checks that the dependent XOR issues once with the
+  right operand and broadcasts one correct result.
   Its memory-order case fills the SQ, reuses a low MEM row behind older
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.
   `tomasulo_coherence` and `tomasulo_coherence_l0_256` cover DMA coherence races.
+  They sweep partial flushes across a store-to-load forward, check its
+  tag, address and value, and verify that DMA invalidation leaves a reused
+  tag free of replay.
 - `tomasulo_wrapper_wbuf` holds the acknowledgement of a cached store after
   its SQ entry frees, with the external cache reporting no pending stores.
   A word load forwards, while a doubleword load must discard a stale probe

@@ -13,9 +13,8 @@
 #    limitations under the License.
 
 # Integer dot products at 8, 16, 32 and 64 bits.
-# Vector-length agnostic: it reads vlenb at run time. VLEN selects the
-# -march vector length floor (128, 256 or 512); the program runs on any
-# hardware vector length at or above it.
+# VLEN selects the -march floor. The fixed-width runner also defines VEC_VLEN.
+# Standalone builds read vlenb at run time (128, 256 or 512 bits).
 VLEN ?= 128
 SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c
 EXTRA_ASM_SRC := dot_rvv.S

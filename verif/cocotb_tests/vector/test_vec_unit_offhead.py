@@ -31,6 +31,8 @@ Covers:
     off-head read of its destination until it writes the loaded value.
   - A store waiting in the second retired descriptor entry holds a younger
     instruction's page-table walk until its write is acknowledged.
+  - Consecutive scalar results admit the next tag on the current grant while
+    preserving the stalled result and pausing admission on a partial flush.
   - A full store group drains before a masked head store and a waiting
     scalar extraction read port 4.
 """
@@ -209,6 +211,10 @@ class VecUnitBench:
         """Attach to the vec_unit DUT and initialize default port values."""
         self.dut = dut
         self.vlen = len(dut.u_engine.o_xr_data)
+        self.rf_result = 0
+        self.operands: dict[int, list[int]] = {}
+        self.scalar_regs = [0] + [0x9F000000 + i * 0x1000 for i in range(1, 32)]
+        self.scalar_regs[11] = 8
         self.state: dict[str, int] = {
             "i_rst": 0,
             "i_fatal_stop": 0,
@@ -267,6 +273,36 @@ class VecUnitBench:
             "i_flush_tag": 0,
         }
 
+    def sample_rf(self, values: dict[str, int]) -> None:
+        """Return data one edge after a read of the encoded base or stride.
+
+        The fixture supplies x10 at each head, x11 holds stride eight.
+        Distinct distractors and x0 use the actual port address too.
+        """
+        if values["i_rst"]:
+            self.operands.clear()
+            self.rf_result = 0
+            return
+        if values["i_alloc"]:
+            tag = values["i_alloc_tag"]
+            self.operands.pop(tag, None)
+            if values["i_alloc_is_vmem"]:
+                insn = values["i_alloc_insn"]
+                reads = [(insn >> 15) & 31]
+                if (insn >> 26) & 3 == 2:
+                    # Stride is read in RD and presented again during CAP.
+                    reads.extend([(insn >> 20) & 31] * 2)
+                self.operands[tag] = reads
+        if self.dut.o_rf_read_en.value:
+            reg = int(self.dut.o_rf_read_addr.value)
+            head = values["i_head_tag"]
+            self.scalar_regs[10] = values["i_rf_read_data"]
+            self.rf_result = self.scalar_regs[reg]
+            if head in self.operands:
+                reads = self.operands[head]
+                assert reads and reg == reads[0], (head, reg, reads)
+                reads.pop(0)
+
     def set_state(self, **kwargs: int) -> None:
         """Update persistent input signals."""
         for k, v in kwargs.items():
@@ -283,8 +319,11 @@ class VecUnitBench:
                 self.state[k] = v
             vals[k] = v
         for name, value in vals.items():
-            getattr(dut, name).value = value
+            getattr(dut, name).value = (
+                self.rf_result if name == "i_rf_read_data" else value
+            )
         await Timer(1, unit="ns")
+        self.sample_rf(vals)
         comp = unpack_fu_complete(int(dut.o_vtox_complete.value))
         sample: dict[str, Any] = {
             "comp": comp,
@@ -1743,3 +1782,51 @@ async def test_queued_store_holds_translated_walk(dut: Any) -> None:
         f"VLEN={b.vlen}: walk waited {queued_store_wait} cycles behind a store in "
         "the second retired entry"
     )
+
+
+@cocotb.test()
+async def test_consecutive_scalar_result_admission(dut: Any) -> None:
+    """A granted result hands off to the next operand check without an idle cycle."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    b = VecUnitBench(dut)
+    await b.reset()
+    await b.write_vreg_splat(8, 0x87654321, sew=32)
+    b.set_state(i_head_tag=4, i_rob_empty=0, i_grant=0)
+    for tag in (5, 6, 7):
+        await b.tick(
+            i_alloc=1,
+            i_alloc_tag=tag,
+            i_alloc_is_vtox=1,
+            i_alloc_vtype=make_vtype(32),
+            i_alloc_insn=enc_vmv_xs(8, rd=tag),
+        )
+    for _ in range(80):
+        sample = await b.tick()
+        if sample["comp"]["valid"]:
+            break
+    else:
+        raise AssertionError("first scalar result did not complete")
+    first = sample["comp"]
+    assert first["tag"] == 5 and first["value"] == 0xFFFFFFFF87654321
+    for _ in range(3):
+        sample = await b.tick()
+        assert sample["comp"] == first, "stalled result changed before its grant"
+        assert int(dut.ov_pend_q.value) & (1 << 6)
+    # A partial flush preserving all three tags pauses the CDB and admission.
+    sample = await b.tick(i_flush_en=1, i_flush_tag=7, i_grant=1)
+    assert not sample["comp"]["valid"]
+    assert int(dut.ov_state_q.value) == OV_OUT
+    grants = []
+    for cycle in range(30):
+        sample = await b.tick()
+        if sample["comp"]["valid"]:
+            tag = sample["comp"]["tag"]
+            assert sample["comp"]["value"] == first["value"]
+            grants.append((tag, cycle))
+            if tag != 7:
+                assert int(dut.ov_state_q.value) == OV_CHK
+                assert int(dut.ov_tag_q.value) == tag + 1
+            else:
+                break
+    assert [tag for tag, _ in grants] == [5, 6, 7], grants
+    assert [grants[i + 1][1] - grants[i][1] for i in range(2)] == [3, 3], grants

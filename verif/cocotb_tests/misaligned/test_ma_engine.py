@@ -17,8 +17,9 @@
 A Python model plays the register file, the page-table walker and the line
 client, each with random delays and response order. Every access is checked
 against a reference: the exception and trap value, or the register written
-and the memory bytes changed. A faulting access must leave memory untouched,
-and the lower sector's request must be issued before the upper one.
+and the memory bytes changed. Check each sector before replying. Translation
+and region faults issue nothing. A failed store stops new requests but an
+already accepted sibling may still complete.
 """
 
 import random
@@ -94,7 +95,7 @@ class Access:
     unsigned: bool = False
     fp: bool = False
     rd: int = 5
-    rd_valid: bool = True
+    suppress_wb: bool = False  # Pin-level test override.
     rs2: int = 7
     translate: bool = False
     priv_u: bool = False
@@ -102,6 +103,27 @@ class Access:
     mxr: bool = False
     leaves: dict[int, Leaf] = field(default_factory=dict)
     error_ids: tuple[int, ...] = ()
+
+    @property
+    def rd_valid(self) -> bool:
+        """Integer x0 suppresses load writeback. FP f0 is a real destination."""
+        return not self.store and (self.fp or self.rd != 0) and not self.suppress_wb
+
+
+# (identity, write, sector address, beat, byte mask)
+Request = tuple[int, int, int, int, int]
+
+
+@dataclass
+class Trace:
+    """One operation's rising-edge events, including its drain interval."""
+
+    issued: list[tuple[int, Request]] = field(default_factory=list)
+    replies: list[tuple[int, int, bool]] = field(default_factory=list)
+    writes: list[tuple[int, int, int, int]] = field(default_factory=list)
+    faults: list[tuple[int, int, int]] = field(default_factory=list)
+    done: list[int] = field(default_factory=list)
+    fatal: list[int] = field(default_factory=list)
 
 
 class Env:
@@ -112,15 +134,39 @@ class Env:
         self.dut = dut
         self.rng = rng
         self.mem: dict[int, int] = {}  # byte address -> value
-        self.regs = {(fp, i): rng.getrandbits(64) for fp in (0, 1) for i in range(32)}
+        # x0 has no backing storage.
+        self.regs = {
+            (fp, i): rng.getrandbits(64) for fp in (0, 1) for i in range(32) if fp or i
+        }
         self.access: Access | None = None
-        self.requests: list[
-            tuple[int, int, int, int, int]
-        ] = []  # id, write, addr, data, mask
         self.walks: list[int] = []
-        self.fatal_stop = False
-        # Line-client readiness: stop accepting after the first request.
+        self.plan: list[Request] = []
+        self.trace = Trace()
         self.stall_after_first = False
+        self.delays: tuple[int, int] | None = None
+
+    def begin(self, a: Access) -> None:
+        """Freeze the instruction's transfers before any request is visible."""
+        self.access = a
+        self.walks.clear()
+        self.trace = Trace()
+        self.plan = []
+        parts = reference(a)[3]
+        value = self.source(a) if a.store else 0
+        remaining = a.nbytes
+        for rid, (_, pa) in enumerate(parts):
+            lane = pa % SECTOR
+            width = min(remaining, SECTOR - lane)
+            mask = ((1 << width) - 1) << lane if a.store else 0
+            self.plan.append((rid, int(a.store), pa - lane, value << (8 * lane), mask))
+            value >>= 8 * width
+            remaining -= width
+
+    def source(self, a: Access) -> int:
+        """Architectural store source selected by the instruction."""
+        if not a.fp and a.rs2 == 0:
+            return 0
+        return self.regs[int(a.fp), a.rs2]
 
     def byte(self, addr: int) -> int:
         """Return memory byte at addr (deterministic default pattern)."""
@@ -138,7 +184,7 @@ class Env:
             fp = int(self.dut.o_rf_read_fp.value)
             addr = int(self.dut.o_rf_read_addr.value)
             await FallingEdge(self.dut.i_clk)
-            self.dut.i_rf_read_data.value = self.regs[(fp, addr)]
+            self.dut.i_rf_read_data.value = self.regs[fp, addr] if fp or addr else 0
 
     async def walker(self) -> None:
         """Accept walks with random readiness and answer after random delays."""
@@ -157,7 +203,7 @@ class Env:
                 dut.i_walk_resp_valid.value = 1
             ready = self.rng.random() < 0.6
             dut.i_walk_req_ready.value = int(ready)
-            await ReadOnly()
+            await RisingEdge(dut.i_clk)
             if ready and int(dut.o_walk_req_valid.value):
                 vpn = int(dut.o_walk_vpn.value)
                 self.walks.append(vpn)
@@ -167,6 +213,8 @@ class Env:
         """Accept sector requests and answer them in random order."""
         dut = self.dut
         pending: list[list[int]] = []  # [cycles left, id, write, addr, data, mask]
+        edge = 0
+        held = None
         while True:
             await FallingEdge(dut.i_clk)
             dut.i_lc_resp_valid.value = 0
@@ -188,21 +236,95 @@ class Env:
                 dut.i_lc_resp_id.value = rid
                 dut.i_lc_resp_error.value = int(error)
                 dut.i_lc_resp_data.value = 0 if write else self.sector(addr)
-            ready = self.rng.random() < 0.7
-            if self.stall_after_first and self.requests:
+            ready = self.delays is not None or self.rng.random() < 0.7
+            if self.stall_after_first and self.trace.issued:
                 ready = False
             dut.i_lc_req_ready.value = int(ready)
-            await ReadOnly()
-            if ready and int(dut.o_lc_req_valid.value):
-                req = (
-                    int(dut.o_lc_req_id.value),
-                    int(dut.o_lc_req_write.value),
-                    int(dut.o_lc_req_addr.value),
-                    int(dut.o_lc_req_data.value),
-                    int(dut.o_lc_req_mask.value),
+            # Sample together before the active edge changes the state.
+            await RisingEdge(dut.i_clk)
+            edge += 1
+            if int(dut.i_rst.value):
+                self.access = None
+            if self.access is None:
+                held = None
+                continue
+            a, trace = self.access, self.trace
+            if int(dut.o_rf_read_en.value):
+                assert a.store and (
+                    int(dut.o_rf_read_fp.value),
+                    int(dut.o_rf_read_addr.value),
+                ) == (int(a.fp), a.rs2), (a, trace)
+            if int(dut.o_wb_valid.value):
+                trace.writes.append(
+                    (
+                        edge,
+                        int(dut.o_wb_fp.value),
+                        int(dut.o_wb_rd.value),
+                        int(dut.o_wb_data.value),
+                    )
                 )
-                self.requests.append(req)
-                pending.append([self.rng.randint(1, 8), *req])
+            if int(dut.o_fault.value):
+                trace.faults.append(
+                    (edge, int(dut.o_fault_cause.value), int(dut.o_fault_tval.value))
+                )
+            if int(dut.o_done.value):
+                trace.done.append(edge)
+            if int(dut.o_fatal_error.value):
+                trace.fatal.append(edge)
+                assert int(dut.o_busy.value)
+            failed = a.store and any(error for _, _, error in trace.replies)
+            assert bool(int(dut.o_fatal_error.value)) == failed, (a, trace)
+            if int(dut.i_lc_resp_valid.value):
+                rid = int(dut.i_lc_resp_id.value)
+                error = bool(int(dut.i_lc_resp_error.value))
+                assert rid < len(trace.issued) and error == (rid in a.error_ids)
+                trace.replies.append((edge, rid, error))
+                failed |= a.store and error
+            valid = bool(int(dut.o_lc_req_valid.value))
+            if failed or int(dut.i_fatal_stop.value):
+                assert not valid and not int(dut.o_walk_req_valid.value), (a, trace)
+                assert not (trace.writes or trace.faults or trace.done), (a, trace)
+                held = None
+                continue
+            if not valid:
+                assert held is None, ("withdrew request", held)
+                continue
+            req = (
+                int(dut.o_lc_req_id.value),
+                int(dut.o_lc_req_write.value),
+                int(dut.o_lc_req_addr.value),
+                int(dut.o_lc_req_data.value),
+                int(dut.o_lc_req_mask.value),
+            )
+            assert held is None or held == req, (held, req)
+            index = len(trace.issued)
+            assert index < len(self.plan), ("extra request", a, req, trace)
+            expected = self.plan[index]
+            assert req[:3] == expected[:3] and req[4] == expected[4], (a, req, expected)
+            for lane in range(SECTOR):
+                if expected[4] & (1 << lane):
+                    assert ((req[3] ^ expected[3]) >> (8 * lane)) & 255 == 0, (
+                        a,
+                        req,
+                        expected,
+                        lane,
+                    )
+            held = None if ready else req
+            if ready:
+                trace.issued.append((edge, req))
+                delay = self.delays[index] if self.delays else self.rng.randint(1, 8)
+                pending.append([delay, *req])
+
+
+def walk_fault(leaf: Leaf) -> int:
+    """Reject reserved PTEs and misaligned superpages at the walker."""
+    if leaf.fault != DFAULT_NONE:
+        return leaf.fault
+    if not (leaf.r or leaf.x) or (leaf.w and not leaf.r):
+        return DFAULT_PAGE
+    if leaf.ppn & ((1 << (9 * leaf.level)) - 1):
+        return DFAULT_PAGE
+    return DFAULT_NONE
 
 
 def pack_walk_resp(vpn: int, leaf: Leaf) -> int:
@@ -211,7 +333,7 @@ def pack_walk_resp(vpn: int, leaf: Leaf) -> int:
         PTW_RESP_FIELDS,
         {
             "pbmt": leaf.pbmt,
-            "fault_kind": leaf.fault,
+            "fault_kind": walk_fault(leaf),
             "vpn": vpn,
             "ppn": leaf.ppn,
             "level": leaf.level,
@@ -239,7 +361,7 @@ def translate_part(a: Access, va: int) -> tuple[str, int]:
         return "page", 0
     vpn = (va >> 12) & ((1 << 27) - 1)
     leaf = a.leaves.get(vpn, Leaf(fault=DFAULT_PAGE))
-    if leaf.fault == DFAULT_PAGE:
+    if walk_fault(leaf) == DFAULT_PAGE:
         return "page", 0
     if leaf.fault == DFAULT_ACCESS and not leaf.pbmt:
         return "access", 0
@@ -363,13 +485,12 @@ async def setup(dut: Any, seed: int) -> Env:
     return env
 
 
-async def run_access(env: Env, a: Access, max_cycles: int = 400) -> dict[str, int]:
-    """Start one access and return what the engine reported."""
+async def run_access(env: Env, a: Access, max_cycles: int = 400) -> Trace:
+    """Start one instruction, record the terminal edge and check the drain."""
     dut = env.dut
-    env.access = a
-    env.requests.clear()
-    env.walks.clear()
+    before = dict(env.mem)
     await FallingEdge(dut.i_clk)
+    env.begin(a)
     dut.i_start.value = 1
     dut.i_va.value = a.va
     dut.i_size.value = SIZE_CODE[a.nbytes]
@@ -385,35 +506,18 @@ async def run_access(env: Env, a: Access, max_cycles: int = 400) -> dict[str, in
     dut.i_mxr.value = int(a.mxr)
     await FallingEdge(dut.i_clk)
     dut.i_start.value = 0
-    result: dict[str, int] = {}
+    trace = env.trace
     for _ in range(max_cycles):
-        await ReadOnly()
-        if int(dut.o_wb_valid.value):
-            result["wb"] = int(dut.o_wb_data.value)
-            result["wb_rd"] = int(dut.o_wb_rd.value)
-            result["wb_fp"] = int(dut.o_wb_fp.value)
-        if int(dut.o_fault.value):
-            result["fault"] = 1
-            result["cause"] = int(dut.o_fault_cause.value)
-            result["tval"] = int(dut.o_fault_tval.value)
-        if int(dut.o_done.value):
-            result["done"] = 1
-        if int(dut.o_fatal_error.value):
-            result["fatal"] = 1
-        if (
-            ("fault" in result or "done" in result or "fatal" in result)
-            and not int(dut.o_busy.value)
-            or "fatal" in result
-        ):
-            break
         await FallingEdge(dut.i_clk)
+        if trace.fatal or ((trace.faults or trace.done) and not int(dut.o_busy.value)):
+            break
     else:
-        raise AssertionError(f"engine did not finish: {a}")
-    await FallingEdge(dut.i_clk)
-    # Let late responses drain before the next access.
+        raise AssertionError(f"engine did not finish: {a}, {trace}")
+    # The line client continues recording every edge, including late replies.
     for _ in range(12):
         await FallingEdge(dut.i_clk)
-    return result
+    check(env, a, before, trace)
+    return trace
 
 
 def expected_walks(a: Access) -> list[int]:
@@ -434,62 +538,53 @@ def expected_walks(a: Access) -> list[int]:
     return walks
 
 
-def check(env: Env, a: Access, before: dict[int, int], result: dict[str, int]) -> None:
-    """Compare one access's outcome and memory effect with the reference."""
+def check(env: Env, a: Access, before: dict[int, int], trace: Trace) -> None:
+    """Match responses to the predicted sequence, including a fatal prefix."""
     kind, cause, tval, parts = reference(a)
     assert env.walks == expected_walks(a), ("walks", a, env.walks, expected_walks(a))
-    if a.error_ids and kind == "ok":
-        if a.store:
-            assert result.get("fatal") == 1, (a, result)
-            assert "done" not in result and "fault" not in result, (a, result)
+    issued = len(trace.issued)
+    assert sorted(rid for _, rid, _ in trace.replies) == list(range(issued)), (a, trace)
+    errors = [edge for edge, _, error in trace.replies if error]
+    fatal = a.store and bool(a.error_ids)
+    if fatal:
+        assert errors and trace.fatal and not (trace.done or trace.faults), (a, trace)
+        assert all(edge < errors[0] for edge, _ in trace.issued), (a, trace)
+        assert trace.fatal[0] == errors[0] + 1, (a, trace)
+    else:
+        assert issued == len(parts) and not trace.fatal, (a, trace)
+        assert len(trace.done) + len(trace.faults) == 1, (a, trace)
+        if kind == "fault" or a.error_ids:
+            if a.error_ids:
+                cause, tval = LOAD_ACCESS, parts[min(a.error_ids)][0]
+            assert trace.faults and trace.faults[0][1:] == (cause, tval), (a, trace)
+            terminal = trace.faults[0][0]
         else:
-            # The trap value is the first byte of the lowest failed part.
-            want_tval = a.va if 0 in a.error_ids else parts[1][0]
-            assert result.get("fault") == 1, (a, result)
-            assert (result["cause"], result["tval"]) == (LOAD_ACCESS, want_tval), (
-                a,
-                result,
-            )
-            assert "wb" not in result, (a, result)
-        return
-    if kind == "fault":
-        assert result.get("fault") == 1 and "done" not in result, (a, result)
-        assert (result["cause"], result["tval"]) == (cause, tval), (
+            assert trace.done, (a, trace)
+            terminal = trace.done[0]
+        assert all(edge < terminal for edge, _, _ in trace.replies), (
+            "early finish",
             a,
-            result,
-            cause,
-            tval,
+            trace,
         )
-        assert not env.requests, ("memory request on a fault", a, env.requests)
-        assert env.mem == before, ("memory changed on a fault", a)
-        return
-    assert result.get("done") == 1 and "fault" not in result, (a, result)
-    ids = [r[0] for r in env.requests]
-    assert ids == list(range(len(parts))), ("issue order", a, env.requests)
-    for (rid, write, addr, _, _), (_, pa) in zip(env.requests, parts):
-        assert write == int(a.store) and addr == pa & ~(SECTOR - 1), (a, env.requests)
-    if a.store:
-        assert "wb" not in result, (a, result)
-        value = env.regs[(int(a.fp), a.rs2)]
-        exp = dict(before)
+    if trace.done and a.rd_valid:
+        assert trace.writes == [
+            (trace.done[0], int(a.fp), a.rd, expected_load(env, a, parts))
+        ], (a, trace)
+    else:
+        assert not trace.writes, (a, trace)
+
+    # Reconstruct the installed bytes by virtual byte offset independently of
+    # the bus masks. A sibling accepted before a failed write can still land.
+    exp = dict(before)
+    if a.store and parts:
+        value = env.source(a)
         for k in range(a.nbytes):
             byte_va = (a.va + k) & MASK64
-            if len(parts) == 2 and (byte_va - parts[1][0]) & MASK64 < SECTOR:
-                pa = parts[1][1] + ((byte_va - parts[1][0]) & MASK64)
-            else:
-                pa = parts[0][1] + ((byte_va - parts[0][0]) & MASK64)
-            exp[pa] = (value >> (8 * k)) & 0xFF
-        assert env.mem == exp, ("store bytes", a)
-    else:
-        if a.rd_valid:
-            assert result.get("wb") == expected_load(env, a, parts), (
-                a,
-                hex(result.get("wb", 0)),
-                hex(expected_load(env, a, parts)),
-            )
-            assert result["wb_rd"] == a.rd and result["wb_fp"] == int(a.fp)
-        else:
-            assert "wb" not in result, (a, result)
+            rid = int(len(parts) == 2 and (byte_va - parts[1][0]) & MASK64 < SECTOR)
+            if rid < issued and rid not in a.error_ids:
+                pa = parts[rid][1] + ((byte_va - parts[rid][0]) & MASK64)
+                exp[pa] = (value >> (8 * k)) & 0xFF
+    assert env.mem == exp, ("memory after drain", a, trace)
 
 
 def misaligned_va(rng: random.Random, base: int, nbytes: int) -> int:
@@ -510,14 +605,18 @@ def random_leaf(rng: random.Random, store: bool) -> Leaf:
     """Return a mostly valid leaf mapping into DDR, sometimes a faulting one."""
     choice = rng.random()
     ppn = (DDR_BASE >> 12) + rng.randrange(0, 4096)
-    if choice < 0.70:
+    if choice < 0.64:
         return Leaf(ppn=ppn, g=ppn & 1)
+    if choice < 0.68:
+        return Leaf(ppn=ppn, d=0)
+    if choice < 0.70:
+        return Leaf(ppn=ppn, r=0, w=1, x=1)
     if choice < 0.76:
         return Leaf(fault=DFAULT_PAGE)
     if choice < 0.80:
         return Leaf(fault=DFAULT_ACCESS)
     if choice < 0.86:
-        return Leaf(ppn=ppn, w=0) if store else Leaf(ppn=ppn, r=0, x=1)
+        return Leaf(ppn=ppn, w=0) if store else Leaf(ppn=ppn, r=0, w=0, x=1)
     if choice < 0.90:
         return Leaf(ppn=rng.choice([0x10, 0x40000, 0x50000]))  # BRAM, device, hole
     if choice < 0.94:
@@ -546,8 +645,16 @@ async def random_accesses(dut: Any, seed: int, count: int, translate: bool) -> N
             a.priv_u = rng.random() < 0.3
             a.sum_ = rng.random() < 0.5
             a.mxr = rng.random() < 0.3
-            for page in (va >> 12, (va >> 12) + 1):
-                a.leaves[page & ((1 << 27) - 1)] = random_leaf(rng, store)
+            lo = (va >> 12) & ((1 << 27) - 1)
+            hi = (lo + 1) & ((1 << 27) - 1)
+            lower = a.leaves[lo] = random_leaf(rng, store)
+            upper = random_leaf(rng, store)
+            if lo >> (9 * lower.level) == hi >> (9 * lower.level):
+                upper = lower
+            elif lo >> (9 * upper.level) == hi >> (9 * upper.level):
+                # The second leaf cannot cover an already mapped first page.
+                upper = Leaf(ppn=DDR_BASE >> 12)
+            a.leaves[hi] = upper
         else:
             base = rng.choice(
                 [DDR_BASE + rng.randrange(0, 1 << 20, 4096)] * 6
@@ -560,24 +667,18 @@ async def random_accesses(dut: Any, seed: int, count: int, translate: bool) -> N
         a.fp = rng.random() < 0.3
         a.unsigned = a.unsigned and not a.fp
         a.rd = rng.randrange(32)
-        a.rd_valid = rng.random() < 0.9
         a.rs2 = rng.randrange(32)
-        if rng.random() < 0.05:
-            a.error_ids = (rng.randrange(2),)
-        before = dict(env.mem)
-        result = await run_access(env, a)
-        requested = {r[0] for r in env.requests}
-        a.error_ids = tuple(set(a.error_ids) & requested)
+        kind, cause, tval, parts = reference(a)
+        if parts and rng.random() < 0.05:
+            a.error_ids = (rng.randrange(len(parts)),)
+        await run_access(env, a)
         if a.error_ids and a.store:
-            # A failed write is terminal: check it, then reset the engine.
-            check(env, a, before, result)
+            # A failed write is terminal until reset.
             dut.i_rst.value = 1
             await FallingEdge(dut.i_clk)
             await FallingEdge(dut.i_clk)
             dut.i_rst.value = 0
             continue
-        check(env, a, before, result)
-        kind, cause, tval, parts = reference(a)
         if a.error_ids:
             key = "error"
         elif kind == "fault":
@@ -611,9 +712,75 @@ async def test_half_fp_transfers(dut: Any) -> None:
             env.regs[(1, 7)] = 0x1234_5678_9ABC_0000 | payload
             for store in (True, False):
                 a = Access(va=va, nbytes=2, store=store, fp=True)
-                before = dict(env.mem)
-                result = await run_access(env, a)
-                check(env, a, before, result)
+                await run_access(env, a)
+
+
+@cocotb.test()
+async def test_zero_register_splits(dut: Any) -> None:
+    """x0 stores zeros, f0 stores data, and only f0 can take a load."""
+    env = await setup(dut, seed=21)
+    env.regs[1, 0] = 0x89AB_CDEF_0123_4567
+    for offset in (29, 4093):
+        va = DDR_BASE + offset
+        for fp in (False, True):
+            for k in range(-1, 9):
+                env.mem[va + k] = 0xA5
+            await run_access(env, Access(va, 8, True, fp=fp, rs2=0))
+            expected = 0x89AB_CDEF_0123_4567 if fp else 0
+            assert bytes(env.mem[va + k] for k in range(8)) == expected.to_bytes(
+                8, "little"
+            )
+            await run_access(env, Access(va, 8, False, fp=fp, rd=0))
+            # Pin-level suppression with an otherwise writable destination.
+            await run_access(env, Access(va, 4, False, fp=fp, rd=6, suppress_wb=True))
+
+
+@cocotb.test()
+async def test_split_leaf_permissions(dut: Any) -> None:
+    """Check execute-only, reserved and clean writable PTEs on either page."""
+    env = await setup(dut, seed=22)
+    va = 0x100FFD
+    vpn = va >> 12
+    for part in (0, 1):
+        ppn = (DDR_BASE >> 12) + part
+        for store, mxr, leaf, ok in (
+            (False, False, Leaf(ppn=ppn, r=0, w=0, x=1), False),
+            (False, True, Leaf(ppn=ppn, r=0, w=0, x=1), True),
+            (False, True, Leaf(ppn=ppn, r=0, w=1, x=1), False),
+            (True, False, Leaf(ppn=ppn, d=0), False),
+        ):
+            a = Access(va, 8, store, translate=True, mxr=mxr)
+            a.leaves = {vpn + i: Leaf(ppn=(DDR_BASE >> 12) + i) for i in (0, 1)}
+            a.leaves[vpn + part] = leaf
+            trace = await run_access(env, a)
+            if ok:
+                assert trace.done
+            else:
+                assert trace.faults[0][1:] == (
+                    STORE_PAGE if store else LOAD_PAGE,
+                    va if part == 0 else 0x101000,
+                )
+    for level in (1, 2):
+        mapping = Leaf(ppn=DDR_BASE >> 12, level=level)
+        a = Access(
+            va, 8, False, translate=True, leaves={vpn: mapping, vpn + 1: mapping}
+        )
+        await run_access(env, a)
+        assert env.walks == [vpn, vpn + 1]
+
+
+@cocotb.test()
+async def test_store_error_with_sibling_in_flight(dut: Any) -> None:
+    """Both writes launch before an error, with the upper reply first or last."""
+    env = await setup(dut, seed=23)
+    for failing in (0, 1):
+        env.delays = (4, 8) if failing == 0 else (8, 2)
+        a = Access(DDR_BASE + 0x1D, 8, True, error_ids=(failing,))
+        trace = await run_access(env, a)
+        assert [rid for _, rid, _ in trace.replies] == [failing, 1 - failing], trace
+        dut.i_rst.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_rst.value = 0
 
 
 @cocotb.test()
@@ -638,9 +805,9 @@ async def test_upper_page_fault_leaves_memory(dut: Any) -> None:
     a.leaves[(va >> 12) + 1] = Leaf(fault=DFAULT_PAGE)
     before = dict(env.mem)
     result = await run_access(env, a)
-    assert result.get("fault") == 1
-    assert (result["cause"], result["tval"]) == (STORE_PAGE, 0x10_1000)
-    assert not env.requests and env.mem == before
+    assert len(result.faults) == 1
+    assert (result.faults[0][1], result.faults[0][2]) == (STORE_PAGE, 0x10_1000)
+    assert not env.trace.issued and env.mem == before
 
 
 @cocotb.test()
@@ -651,8 +818,8 @@ async def test_load_error_trap_value(dut: Any) -> None:
     for error_ids, want in (((0,), va), ((1,), DDR_BASE + 0x20), ((0, 1), va)):
         a = Access(va=va, nbytes=8, store=False, error_ids=error_ids)
         result = await run_access(env, a)
-        assert result.get("fault") == 1 and "wb" not in result, (error_ids, result)
-        assert (result["cause"], result["tval"]) == (LOAD_ACCESS, want), (
+        assert len(result.faults) == 1 and not result.writes, (error_ids, result)
+        assert (result.faults[0][1], result.faults[0][2]) == (LOAD_ACCESS, want), (
             error_ids,
             result,
         )
@@ -662,8 +829,8 @@ async def test_load_error_trap_value(dut: Any) -> None:
 async def test_fatal_stop_is_terminal(dut: Any) -> None:
     """A hart stop while the engine waits on memory ends it with no completion."""
     env = await setup(dut, seed=4)
-    a = Access(va=DDR_BASE + 0x1F, nbytes=8, store=True)
-    env.access = a
+    a = Access(va=DDR_BASE + 0x1F, nbytes=8, store=True, rs2=0)
+    env.begin(a)
     await FallingEdge(dut.i_clk)
     dut.i_start.value = 1
     dut.i_va.value = a.va
@@ -679,6 +846,7 @@ async def test_fatal_stop_is_terminal(dut: Any) -> None:
     for _ in range(60):
         await ReadOnly()
         assert int(dut.o_busy.value) == 1
+        assert not int(dut.o_fatal_error.value)
         assert not int(dut.o_done.value) and not int(dut.o_fault.value)
         assert not int(dut.o_lc_req_valid.value) and not int(dut.o_wb_valid.value)
         await FallingEdge(dut.i_clk)
@@ -689,7 +857,7 @@ async def test_waits_for_older_vector_memory(dut: Any) -> None:
     """The engine starts no work until older vector memory has completed."""
     env = await setup(dut, seed=5)
     a = Access(va=DDR_BASE + 0x3E, nbytes=4, store=False)
-    env.access = a
+    env.begin(a)
     dut.i_older_vector_mem_done.value = 0
     await FallingEdge(dut.i_clk)
     dut.i_start.value = 1
@@ -713,43 +881,26 @@ async def test_waits_for_older_vector_memory(dut: Any) -> None:
 
 @cocotb.test()
 async def test_store_error_stops_upper_request(dut: Any) -> None:
-    """A failed lower write is terminal before the upper request is accepted."""
+    """A failed lower write records its sector and blocks the upper request."""
     env = await setup(dut, seed=6)
     a = Access(va=DDR_BASE + 0x1D, nbytes=8, store=True, error_ids=(0,))
-    env.access = a
     env.stall_after_first = True
-    await FallingEdge(dut.i_clk)
-    dut.i_start.value = 1
-    dut.i_va.value = a.va
-    dut.i_size.value = SIZE_CODE[8]
-    dut.i_store.value = 1
-    await FallingEdge(dut.i_clk)
-    dut.i_start.value = 0
-    for _ in range(200):
-        await ReadOnly()
-        if int(dut.o_fatal_error.value):
-            break
-        await FallingEdge(dut.i_clk)
-    else:
-        raise AssertionError("no fatal error after a failed write")
+    trace = await run_access(env, a, max_cycles=200)
+    assert int(dut.o_fatal_addr.value) == DDR_BASE
     env.stall_after_first = False
     for _ in range(30):
         await FallingEdge(dut.i_clk)
         await ReadOnly()
         assert not int(dut.o_lc_req_valid.value), "request after a failed write"
         assert not int(dut.o_done.value) and not int(dut.o_fault.value)
-    assert [r[0] for r in env.requests] == [0], env.requests
+    assert [req[0] for _, req in trace.issued] == [0], trace
 
 
-class _MissingFatalError(AssertionError):
-    """A concurrent hart stop masked the upper write failure."""
-
-
-@cocotb.test(expect_error=_MissingFatalError)
+@cocotb.test()
 async def test_hart_stop_masks_upper_write_error(dut: Any) -> None:
-    """Latch the failed half of a split SD even when the hart stops on that edge."""
+    """Latch the first failed write through a hart stop or a second failure."""
     Clock(dut.i_clk, 10, unit="ns").start()
-    for stop in ("never", "late", "same"):
+    for lower_error, stop in ((0, "never"), (0, "late"), (0, "same"), (1, "never")):
         await _reset(dut)
         assert not int(dut.o_fatal_error.value) and not int(dut.o_busy.value)
         dut.i_va.value = DDR_BASE + SECTOR - 1
@@ -769,9 +920,12 @@ async def test_hart_stop_masks_upper_write_error(dut: Any) -> None:
                     break
         assert ids == [0, 1]
         await FallingEdge(dut.i_clk)
-        dut.i_lc_resp_valid.value = 1  # ID 0, OK
-        await FallingEdge(dut.i_clk)
+        # Both writes have issued. A failed ID 0 must be fatal before ID 1 returns.
         assert not int(dut.o_fatal_error.value)
+        dut.i_lc_resp_valid.value = 1
+        dut.i_lc_resp_error.value = lower_error
+        await FallingEdge(dut.i_clk)
+        assert int(dut.o_fatal_error.value) == lower_error
         dut.i_lc_resp_id.value = 1
         dut.i_lc_resp_error.value = 1
         dut.i_fatal_stop.value = int(stop == "same")
@@ -783,14 +937,17 @@ async def test_hart_stop_masks_upper_write_error(dut: Any) -> None:
             assert not int(dut.o_wb_valid.value)
             if cycle:
                 fatal.append(int(dut.o_fatal_error.value))
+                expected_sector = DDR_BASE if lower_error else DDR_BASE + SECTOR
+                assert int(dut.o_fatal_addr.value) == expected_sector
             await FallingEdge(dut.i_clk)
             dut.i_lc_resp_valid.value = 0
             dut.i_lc_resp_error.value = 0
             dut.i_fatal_stop.value = int(stop == "late" and cycle == 0)
-        dut._log.info("SD ids=%s responses=OK,ERR stop=%s fatal=%s", ids, stop, fatal)
-        if stop == "same" and not any(fatal):
-            raise _MissingFatalError("ID 1 error + hart stop left o_fatal_error low")
-        assert all(fatal)
+        lower = "ERR" if lower_error else "OK"
+        dut._log.info(
+            "SD ids=%s responses=%s,ERR stop=%s fatal=%s", ids, lower, stop, fatal
+        )
+        assert fatal == [1, 1, 1, 1], (lower, stop, fatal)
 
 
 @cocotb.test()
@@ -798,7 +955,7 @@ async def test_stop_while_request_offered(dut: Any) -> None:
     """A hart stop on the edge a request is offered and ready accepts nothing."""
     env = await setup(dut, seed=7)
     a = Access(va=DDR_BASE + 0x3C, nbytes=8, store=False)
-    env.access = a
+    env.begin(a)
     await FallingEdge(dut.i_clk)
     dut.i_start.value = 1
     dut.i_va.value = a.va
@@ -849,21 +1006,19 @@ async def test_pbmt_page_boundaries(dut: Any) -> None:
                     a.leaves[(va >> 12) + 1] = Leaf(
                         ppn=upper >> 12, pbmt=pbmt if upper_uncached else 0
                     )
-                    before = dict(env.mem)
                     result = await run_access(env, a)
-                    check(env, a, before, result)
-                    assert result["cause"] == (STORE_ACCESS if store else LOAD_ACCESS)
-                    assert result["tval"] == (va if lower_uncached else 0x101000)
-                    assert not env.requests
+                    assert result.faults[0][1] == (
+                        STORE_ACCESS if store else LOAD_ACCESS
+                    )
+                    assert result.faults[0][2] == (va if lower_uncached else 0x101000)
+                    assert not env.trace.issued
             # BRAM has no encoded alias; it keeps the misaligned exception.
             a = Access(va=0x200001, nbytes=8, store=store, translate=True)
             a.leaves[a.va >> 12] = Leaf(ppn=0x10, pbmt=pbmt)
-            before = dict(env.mem)
             result = await run_access(env, a)
-            check(env, a, before, result)
-            assert result["cause"] == (STORE_MISALIGN if store else LOAD_MISALIGN)
-            assert result["tval"] == a.va
-            assert not env.requests
+            assert result.faults[0][1] == (STORE_MISALIGN if store else LOAD_MISALIGN)
+            assert result.faults[0][2] == a.va
+            assert not env.trace.issued
 
 
 @cocotb.test()
@@ -884,14 +1039,12 @@ async def test_no_alias_permission_precedence(dut: Any) -> None:
                         pbmt=pbmt,
                         u=int(denied),
                     )
-                    before = dict(env.mem)
                     result = await run_access(env, a)
-                    check(env, a, before, result)
-                    assert result["cause"] == cause_of(
+                    assert result.faults[0][1] == cause_of(
                         "page" if denied else "access", store
                     )
-                    assert result["tval"] == (0x101000 if upper else va)
-                    assert not env.requests
+                    assert result.faults[0][2] == (0x101000 if upper else va)
+                    assert not env.trace.issued
 
 
 @cocotb.test()
@@ -952,7 +1105,8 @@ async def test_request_control_cycles(dut: Any) -> None:
                     first_request,
                 )
             assert int(dut.o_lc_req_id.value) == 0
-            lower = int(dut.o_lc_req_addr.value)
+            lower = DDR_BASE
+            assert int(dut.o_lc_req_addr.value) == lower
             for _ in range(3):
                 await tick()
                 assert int(dut.o_lc_req_valid.value) == 1

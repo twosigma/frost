@@ -57,7 +57,7 @@ INCLUDES = -Ienv_v -I. -Iriscv-tests/isa/macros/scalar -Iriscv-tests/env/p -Iris
 # ENTROPY seeds the demand pager's frame order per test.
 ENV_SRC = env_v/entry.S env_v/vm.c env_v/string.c
 ENV_HEADER = env_v/riscv_test.h
-ENV_CFLAGS = -std=gnu99 -O2 -DENTROPY=$(ENTROPY) -Wno-implicit-function-declaration
+ENV_CFLAGS = -std=gnu99 -O2 -DENTROPY=$(ENTROPY) -Wno-implicit-function-declaration $(TEST_CFLAGS)
 ENTROPY ?= 0x$(shell printf '%s' '$(TEST_SRC)' | cksum | cut -d' ' -f1 | xargs printf '%x')
 # The pinned FP tests leave their last case number in gp. Require that
 # specific case at the paged exit, even for tests with nonconsecutive IDs.
@@ -133,6 +133,18 @@ else
 $(error MEM_CONFIG must be one of: bram, ddr (got '$(MEM_CONFIG)'))
 endif
 
+# The pinned source treats a store page fault as an optional skip. Build
+# through the adapter even for a direct TEST_SRC invocation.
+ISA_SOURCE = $(TEST_SRC)
+ifeq ($(abspath $(TEST_SRC)),$(abspath riscv-tests/isa/rv64ssvnapot/napot.S))
+ifneq ($(MAKECMDGOALS),clean)
+ifneq ($(MEM_CONFIG)/$(ENV),ddr/p)
+$(error rv64ssvnapot/napot requires MEM_CONFIG=ddr ENV=p)
+endif
+endif
+ISA_SOURCE = napot_ddr.S
+endif
+
 # OUTPUT_DIR lets independent tests share the recipes and source headers.
 OUTPUT_DIR ?= .
 EXECUTABLE_ELF_FILE  = $(OUTPUT_DIR)/sw.elf
@@ -149,12 +161,12 @@ images: $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(DDR_VERILOG_HEX_FILE)
 
 # GCC preprocesses the .S test. DDR builds also link a ROM stub that jumps
 # to _start.
-$(EXECUTABLE_ELF_FILE): $(TEST_SRC) riscv_test.h $(ENV_HEADER) $(BOOT_STUB) $(LINKER_SCRIPT) $(ENV_SRC) Makefile
+$(EXECUTABLE_ELF_FILE): $(TEST_SRC) $(ISA_SOURCE) riscv_test.h $(ENV_HEADER) $(BOOT_STUB) $(LINKER_SCRIPT) $(ENV_SRC) Makefile
 ifndef TEST_SRC
 	$(error TEST_SRC is not set. Usage: make TEST_SRC=riscv-tests/isa/rv64ui/add.S)
 endif
 	$(CC) -march=$(ARCH) -mabi=$(ABI) $(CMODEL) -nostdlib -nostartfiles -static -fno-pie -no-pie -fno-stack-protector $(ENV_CFLAGS) \
-		$(INCLUDES) -T $(LINKER_SCRIPT) -o $@ $(BOOT_STUB) $(ENV_SRC) $(TEST_SRC)
+		$(INCLUDES) -T $(LINKER_SCRIPT) -o $@ $(BOOT_STUB) $(ENV_SRC) $(ISA_SOURCE)
 
 # Low BRAM image: everything not split out to DDR (the bram config keeps the
 # whole image; the ddr config keeps only the ROM boot stub).

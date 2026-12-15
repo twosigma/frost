@@ -123,7 +123,7 @@ def test_failed_checks_are_not_cached_and_binary_changes_invalidate_success(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Retry failures and changed models while reusing an identical success."""
+    """Retry failures, changed models and new retirement layouts after a cached pass."""
     monkeypatch.setattr(sweep, "__file__", str(tmp_path / "random_start_sweep.py"))
     Path(sweep.__file__).write_text("runner")
     monkeypatch.setenv("FROST_STARTUP_SEEDS", "2")
@@ -132,13 +132,9 @@ def test_failed_checks_are_not_cached_and_binary_changes_invalidate_success(
     (tmp_path / "Vtop__verFiles.dat").write_text("+define+FROST_RANDOM_START")
     fixture = tmp_path.parent / "verif/cocotb_tests"
     fixture.mkdir(parents=True, exist_ok=True)
-    for name in (
-        "test_random_start_smoke.py",
-        "test_real_program.py",
-        "sim_assertions.py",
-    ):
+    for name in sweep.STARTUP_FIXTURE_FILES:
         (fixture / name).write_text("fixture")
-    outcomes = iter([False, True, True, True, True])
+    outcomes = iter([False, True, True, True, True, True])
     calls = []
 
     def run(
@@ -164,6 +160,9 @@ def test_failed_checks_are_not_cached_and_binary_changes_invalidate_success(
     sweep.check_built_model(binary, timing)
     sweep.check_built_model(binary, timing)
     assert len(calls) == 5
+    (fixture / "cpu_structs.py").write_text("updated commit layout")
+    sweep.check_built_model(binary, timing)
+    assert len(calls) == 6
 
 
 def test_full_sweep_has_a_bounded_allocation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -202,11 +201,7 @@ def test_pinned_program_seed_uses_the_ci_job_base_and_budget(
     (tmp_path / "Vtop__verFiles.dat").write_text("+define+FROST_RANDOM_START")
     fixture = tmp_path.parent / "verif/cocotb_tests"
     fixture.mkdir(parents=True, exist_ok=True)
-    for name in (
-        "test_random_start_smoke.py",
-        "test_real_program.py",
-        "sim_assertions.py",
-    ):
+    for name in sweep.STARTUP_FIXTURE_FILES:
         (fixture / name).write_text("fixture")
     output = tmp_path / "startup_sweep"
     output.mkdir()

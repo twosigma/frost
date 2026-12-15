@@ -5,7 +5,8 @@
 The harness computes each reference at launch through DPI-C and compares the
 pipeline's result and flags FpPipeDepth cycles later, which also checks the
 latency. Directed vectors stream back to back through the injection port;
-the random generator covers the operand classes of the fp_engine harness.
+randomized subnormal addends and near-minimum normal products supplement
+the operand classes of the fp_engine harness.
 """
 
 import os
@@ -17,6 +18,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
+from ..fma_cases import RANDOM_SUBNORMAL_FMAS, subnormal_fmas
 from ..tomasulo.fu_shims.fp_shim_interface import _parse_instr_op_enum
 
 CLOCK_PERIOD_NS = 10
@@ -377,6 +379,29 @@ async def test_borders(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_subnormal_addends(dut: Any) -> None:
+    """Check signed FMADD.S/D near min normal in all five rounding modes."""
+    await setup(dut)
+    seed = int(os.environ.get("FROST_FP_PIPE_SEED", "0x20261117"), 0)
+    vectors = []
+    for width in (32, 64):
+        cases = subnormal_fmas(width, seed + width)
+        for rm, a, b, c in cases:
+            if width == 32:
+                vectors.append(("FMADD_S", rm, box(a), box(b), box(c)))
+            else:
+                vectors.append(("FMADD_D", rm, a, b, c))
+        dut._log.info(
+            "FP%d scalar stream includes %d directed and %d random subnormal FMAs",
+            width,
+            len(cases) - RANDOM_SUBNORMAL_FMAS,
+            RANDOM_SUBNORMAL_FMAS,
+        )
+    await stream(dut, vectors)
+    check(dut, len(vectors))
+
+
+@cocotb.test()
 async def test_nan_boxing(dut: Any) -> None:
     """An improperly boxed single operand reads as the canonical NaN."""
     await setup(dut)
@@ -406,6 +431,14 @@ async def _random_run(dut: Any, seed: int, bubbles: bool) -> None:
     dut.i_bubble.value = 0
     await ClockCycles(dut.i_clk, 2)
     check(dut, target)
+    dut._log.info(
+        "Packed one-ULP cancellations %d, bins %#x",
+        int(dut.o_near_count.value),
+        int(dut.o_near_bins.value),
+    )
+    if target >= 100_000:
+        assert int(dut.o_near_count.value) >= 8
+        assert int(dut.o_near_bins.value) == 0xFF
     dut._log.info("random vectors: %d (seed 0x%X), %d cycles", target, seed, cycles)
 
 

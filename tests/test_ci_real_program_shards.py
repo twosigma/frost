@@ -75,6 +75,7 @@ VECTOR_SHARDS = frozenset(STRING_CI_NAMES) | frozenset(
         "Vector programs",
         "Vector programs, memory and strides",
         "Vector crypto interrupts",
+        "Vector profile checks",
         "Vector programs, scalar comparisons",
         "Vector programs, FP software shapes VLEN128",
         "Vector programs, FP software shapes VLEN256",
@@ -418,6 +419,9 @@ def test_registered_programs_have_one_ci_shard(
         "cache_counters_openocd",
         "call_stress_fetch_fuzz",
         "cbo_zero_bench",
+        "vec_arch_test_v128",
+        "vec_arch_test_v256",
+        # These two keys explicitly select their respective memory layouts.
         "cbo_zero_pages_board",
         "cbo_zero_pages_board_ddr",
         "ddr_atomic_test",
@@ -506,6 +510,10 @@ def test_registered_programs_have_one_ci_shard(
                 )
             if name in crypto_irq_split and matches != ["Vector crypto interrupts"]:
                 errors.append((name, tier, matches, ["Vector crypto interrupts"]))
+            if name.startswith("vec_arch_test_") and matches != (
+                ["Vector profile checks"] if expected else []
+            ):
+                errors.append((name, tier, matches, "vector profile shard"))
             if name not in crypto_irq_split and "Vector crypto interrupts" in matches:
                 errors.append(
                     (name, tier, matches, "outside the crypto interrupt shard")
@@ -967,6 +975,9 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
             assert pk == measured_tops[top]["planned_peak_bytes"], (top, entry)
         else:
             assert top not in measured_tops, (top, "measured toplevel marked assumed")
+    for name, entry in budgets.get("case_memory_peak_bytes", {}).items():
+        pk = entry["bytes"] if isinstance(entry, dict) else entry
+        assert name in nodeids and type(pk) is int and pk > 0, (name, entry)
     peak_bytes_by_node = _cocotb_memory_peaks(list(nodeids.values()))
     toggle_budgets = json.loads(TOGGLE_BUDGET_FILE.read_text())["bram"]
     toggle_unit_rows = {
@@ -985,10 +996,7 @@ def test_every_unit_bench_is_in_exactly_one_unit_job() -> None:
     for job in jobs:
         cases = [name for name, matches in selected.items() if matches == [job["name"]]]
         assert cases, job["name"]
-        worker_limit = (
-            2 if job["name"] in {"Unit Tests D", "Unit Tests E"} else UNIT_WORKERS
-        )
-        expected_workers = min(worker_limit, len(cases))
+        expected_workers = min(UNIT_WORKERS, len(cases))
         workers = int(job.get("workers", 1))
         assert workers == expected_workers, job["name"]
         memory_budget = job.get("memory_budget_bytes")

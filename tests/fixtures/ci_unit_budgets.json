@@ -42,14 +42,25 @@
     "async_fifo": 15,
     "axi_behavioral_memory_dense": 15,
     "axi_behavioral_memory_dii": 15,
+    "axi_behavioral_memory_eighty": 15,
+    "axi_behavioral_memory_maximum": 45,
+    "axi_behavioral_memory_one": 15,
+    "axi_behavioral_memory_ordered": 15,
+    "axi_behavioral_memory_reorder": 15,
+    "axi_behavioral_memory_two": 15,
     "axi_behavioral_memory_wide": 15,
+    "axi_behavioral_memory_wrap": 15,
+    "axi_behavioral_memory_zero": 15,
     "axi_cdc": 19,
+    "axi_cdc_256": 30,
+    "axi_cdc_reset_pair": 24,
     "axi_checker": 14,
     "axi_coherent_bridge": 19,
     "axi_coherent_bridge_32": 18,
     "axi_coherent_bridge_64": 17,
     "axi_mux": 20,
     "axi_register_slice": 14,
+    "axil_checker": 40,
     "axil_reg_bridge": 18,
     "axil_register_slice": 14,
     "backing_btb": 19,
@@ -75,6 +86,7 @@
     "coherence_cbo_mgmt_misses": 20,
     "coherence_cbo_zero": 17,
     "coherence_cbo_zero_equal_lines": 17,
+    "coherence_cbo_zero_links": 17,
     "coherence_cbo_zero_misses": 17,
     "coherence_cluster": 19,
     "coherence_cluster_fast_tag": 19,
@@ -113,6 +125,8 @@
     "coherence_home_completions_fast_tag": 41,
     "coherence_home_equal": 111,
     "coherence_home_fast_tag": 112,
+    "coherence_home_progress": 180,
+    "coherence_home_progress_full": 180,
     "coherence_home_rowread": 114,
     "coherence_home_service_counters": 120,
     "coherence_l1d": 33,
@@ -136,8 +150,8 @@
     "coherence_stale_line_prefetch_l2": 1101,
     "coherence_stale_line_pressure": 1684,
     "coherence_store_buffer": 18,
-    "coherence_store_pressure": 5,
-    "coherence_store_pressure_link1": 7,
+    "coherence_store_pressure": 185,
+    "coherence_store_pressure_link1": 168,
     "coherence_stream_dirty": 35,
     "coherent_axi_ingress": 44,
     "coherent_axi_ingress_64": 24,
@@ -158,7 +172,9 @@
     "cpu_top_custom_map": 474,
     "cpu_top_early_jal_ras_flush": 474,
     "cpu_top_strict_map": 435,
-    "cpu_top_writethrough": 839,
+    "cpu_top_vec_ff_irq": 1440,
+
+    "cpu_top_writethrough": 960,
     "cpu_top_writethrough_custom_map": 480,
     "cpu_uncached_adapter": 16,
     "cpu_writethrough_adapter": 16,
@@ -170,6 +186,7 @@
     "ddr_dma_reset": 581,
     "ddr_dma_reset_link": 598,
     "ddr_dma_reset_stopped": 569,
+    "debug_conformance": 600,
     "debug_fetch_barrier": 24,
     "debug_module": 16,
     "debug_slice_writer": 30,
@@ -179,12 +196,16 @@
     "decoded_bundle_queue_split_stall_depth2": 17,
     "directed_traps": 379,
     "dispatch": 18,
+    "dispatch_rs_router": 30,
+    "dispatch_rs_router_split": 30,
     "divider": 20,
     "dma_errors": 15,
     "dmmu": 26,
     "dtm_core": 15,
     "early_misprediction_recovery": 15,
     "ex_comb_synthesizer": 15,
+    "fence_i_pair_drain": 20,
+    "fence_pair_drain": 500,
     "fetch_parcel_queue": 60,
     "fetch_provider": 24,
     "fetch_provider_direct": 25,
@@ -195,6 +216,7 @@
     "fp_engine_equiv": 97,
     "fp_fma_pipe_equiv": 69,
     "fp_shim": 20,
+    "fp_shim_pipe": 60,
     "frontend_validity_tracker": 15,
     "frost_cache": 21,
     "frost_cache_concurrency": 41,
@@ -243,12 +265,14 @@
     "imsic": 25,
     "imsic_default": 18,
     "imsic_limits": 95,
+    "imsic_predecode_alignment": 45,
     "int_alu_shim": 30,
     "int_alu_shim_shift_hint": 28,
     "int_muldiv_shim": 22,
     "int_muldiv_shim_direct": 18,
     "int_muldiv_shim_direct_full_width": 18,
     "int_muldiv_shim_full_width": 22,
+    "interrupt_boundaries": 720,
     "ittage_predictor": 18,
     "l2_slots_4x2": 61,
     "l2_stream_prefetcher": 17,
@@ -270,12 +294,14 @@
     "load_queue": 35,
     "load_queue_axi_errors": 34,
     "load_queue_no_prepare_busy": 34,
+    "load_queue_probe_inval": 50,
     "load_queue_probe_launch": 34,
     "load_queue_sq_forward": 35,
     "load_queue_writethrough": 33,
     "low_bram_fetch_presenter": 14,
     "lq_l0_cache_128": 20,
     "lq_l0_cache_256": 21,
+    "lq_l0_cache_256_pre_index": 90,
     "lq_l0_cache_512": 22,
     "lq_l0_cache_8": 19,
     "ma_engine": 18,
@@ -320,6 +346,7 @@
     "platform_dma_reset": 532,
     "platform_dma_reset_async": 553,
     "platform_ext_ddr_reset": 509,
+    "platform_ext_ddr_reset_async": 553,
     "platform_ext_ddr_reset_link": 505,
     "platform_no_cached_tier": 560,
     "pmu_accounting": 840,
@@ -327,6 +354,7 @@
     "ptw_walk_cache": 17,
     "register_alias_table": 17,
     "reorder_buffer": 37,
+    "reorder_buffer_sfence": 60,
     "reservation_station": 24,
     "return_address_stack": 15,
     "rob_link_value_ram": 17,
@@ -336,6 +364,7 @@
     "rvc_decompressor": 20,
     "rvfi_no_cached_tier": 560,
     "rvfi_recorder": 22,
+    "sfence_operand_store": 40,
     "soc_axi_slave": 16,
     "soc_axil": 57,
     "soc_axil_async_7000": 97,
@@ -359,13 +388,18 @@
     "store_queue_axi": 23,
     "tage_history": 19,
     "tage_predictor": 19,
+    "test_memerr_decerr_rd_preserved_retry": 510,
+
+    "timer_compare_steps_3": 720,
     "tomasulo_b2b_wakeup": 28,
     "tomasulo_coherence": 154,
     "tomasulo_coherence_l0_256": 153,
     "tomasulo_load_wakeup": 28,
+    "tomasulo_perf_counters": 30,
     "tomasulo_wrapper": 21,
     "tomasulo_wrapper_axi": 149,
     "tomasulo_wrapper_no_early_load": 157,
+    "tomasulo_wrapper_no_perf": 145,
     "tomasulo_wrapper_probe_launch": 155,
     "tomasulo_wrapper_split_rs": 144,
     "tomasulo_wrapper_wbuf": 256,
@@ -586,12 +620,44 @@
       "allowance_multiplier": 2.2
     },
     {
+      "base_commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
+      "description": "Clean container runs with build time included. Use the slowest platform reset case as the split-clock DMA budget floor.",
+      "measured_seconds": {
+        "load_queue_probe_inval": 18.377,
+        "platform_ext_ddr_reset_async": 113.364
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
       "commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
       "description": "Clean single-bench runs with assertions and line, branch, cover-point and toggle coverage in the pinned frost image on a shared host. The commit is the base of the write-buffer verification change. Planned seconds retain earlier floors and allow at least 2.2 times the complete local container wall time.",
       "measured_seconds": {
         "store_wbuf": 20.954,
         "tomasulo_wrapper_wbuf": 116.325,
         "cpu_top_writethrough": 380.972
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "commit": "a95dd9f4b5e871bc99d03f4b328da920aef316a8",
+      "description": "Clean coverage runs with the committed-buffer and borrowed-endpoint cases. Allow at least 2.2 times the measured build and test durations.",
+      "measured_seconds": {
+        "cpu_top_writethrough": 436.099,
+        "coherence_store_pressure_link1": 76.169,
+        "coherence_store_pressure": 83.806
+      },
+      "allowance_multiplier": 2.2
+    },
+    {
+      "base_commit": "4f8c9daa08e4ad9d887c8712026fbe3782112963",
+      "description": "Clean back-end builds in the pinned image with FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1 and FROST_VERILATOR_THREADS=1. Planned seconds allow at least 2.2 times the complete container wall time.",
+      "measured_seconds": {
+        "dispatch_rs_router": 11.39,
+        "dispatch_rs_router_split": 9.99,
+        "reorder_buffer_sfence": 24.33,
+        "sfence_operand_store": 17.19,
+        "tomasulo_perf_counters": 12.08,
+        "tomasulo_wrapper_no_perf": 60.42
       },
       "allowance_multiplier": 2.2
     }
@@ -670,11 +736,15 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9534,
-    "Unit Tests B": 9733,
-    "Unit Tests C": 9575,
-    "Unit Tests D": 8886,
-    "Unit Tests E": 8036
+    "Unit Tests A": 9810,
+
+    "Unit Tests B": 9808,
+
+    "Unit Tests C": 9417,
+
+    "Unit Tests D": 9435,
+
+    "Unit Tests E": 9622
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -706,10 +776,11 @@
   },
   "memory_budget_bytes": 11500000000,
   "case_memory_peak_bytes": {
+    "cpu_top_vec_ff_irq": 9000000000,
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (148 ceilings: 8.7 GB for frost_rvfi_platform, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (8.7 GB for frost_rvfi_platform, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -928,6 +999,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "axi_cdc_reset_pair_tb": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "axi_checker": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -941,6 +1016,10 @@
       "source": "assumed"
     },
     "axi_register_slice": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "axil_checker": {
       "bytes": 1500000000,
       "source": "assumed"
     },
@@ -1092,6 +1171,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "dispatch_rs_router": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "divider": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1197,6 +1280,10 @@
       "source": "assumed"
     },
     "imsic": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "imsic_predecode_harness": {
       "bytes": 1500000000,
       "source": "assumed"
     },
@@ -1388,6 +1475,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "sfence_operand_store": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "soc_axi_slave": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1419,6 +1510,10 @@
     "tomasulo_coherent_cut_test_harness": {
       "bytes": 3600000000,
       "source": "measured"
+    },
+    "tomasulo_perf_counters": {
+      "bytes": 1500000000,
+      "source": "assumed"
     },
     "tomasulo_wrapper": {
       "bytes": 3000000000,

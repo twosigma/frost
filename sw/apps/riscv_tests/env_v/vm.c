@@ -200,6 +200,14 @@ void handle_trap(trapframe_t* tf)
     for (long i = 1; i < MAX_TEST_PAGES; i++)
       evict(i*PGSIZE);
 
+#ifdef FROST_ISA_WITNESS
+    if (n == 1) {
+      assert(tf->gpr[17] == 93);
+      cputstring("#");
+      printhex(tf->gpr[3]);
+      cputstring(" ");
+    }
+#endif
     terminate(n);
   }
   else if (tf->cause == CAUSE_FETCH_PAGE_FAULT || tf->cause == CAUSE_LOAD_PAGE_FAULT || tf->cause == CAUSE_STORE_PAGE_FAULT)

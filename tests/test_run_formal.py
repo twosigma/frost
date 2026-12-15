@@ -69,6 +69,12 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("cdb_live_value_restore", "prove"): 90,
+    ("cdb_live_value_restore", "cover"): 90,
+    ("issue_lane_tag_bit", "prove"): 90,
+    ("issue_lane_tag_bit", "cover"): 90,
+    ("rob_serializer", "prove"): 90,
+    ("rob_serializer", "cover"): 90,
     ("vec_sector", "prove_lemmas_ff"): 300,
     ("vec_sector", "prove_lemmas_stride"): 300,
     ("vec_sector", "prove_masks_ff"): 300,
@@ -225,6 +231,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "reuse_rules_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
+    ("vec_issue_admission", "prove"): 240,
+    ("vec_issue_admission", "cover"): 360,
+    ("vec_head_admission", "decode_prove"): 180,
+    ("vec_head_admission", "decode_cover"): 180,
+    ("vec_head_admission", "overlap_bmc"): 3600,
+    ("vec_head_admission", "overlap_cover"): 720,
     ("vec_unit_prepare", "write_port_bmc"): 12000,
     ("vec_head_prepare", "bounds_prove_v128"): 90,
     ("vec_head_prepare", "bounds_cover_v128"): 90,
@@ -383,6 +395,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_grant_history", "withdraw_s0_bmc"): 1800,
     ("coherence_grant_history", "withdraw_s2_cover"): 1200,
     ("coherence_grant_history", "withdraw_s2_bmc"): 1800,
+    ("coherence_grant_history", "withdraw_w4_l32_s2_cover"): 1800,
+    ("coherence_grant_history", "withdraw_w4_l32_s2_bmc"): 2400,
     ("coherence_grant_history", "matrix_w1_l32_s0_cover"): 1800,
     ("coherence_grant_history", "matrix_w1_l32_s0_bmc"): 1800,
     ("coherence_grant_history", "matrix_w1_l32_s2_cover"): 1800,
@@ -484,8 +498,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_stream", "cover_reg"): 120,
     ("vec_fp_stream", "ring_cover"): 300,
     ("vec_fp_stream", "ring_cover_reg"): 300,
-    ("store_queue_twin", "sq_twin"): 180,
-    ("store_queue_twin", "sq_twin_cpu"): 180,
+    ("store_queue_twin", "sq_twin"): 240,
+    ("store_queue_twin", "sq_twin_cpu"): 240,
     ("id_stage_kill_equiv", "id_kill_equiv"): 120,
     ("id_stage_kill_equiv", "id_kill_equiv_vector"): 120,
     ("immu_twin", "immu_twin"): 180,
@@ -558,9 +572,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc"): 8640,
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
+    ("csr_file", "vector_presat_bmc"): 600,
+    ("csr_file", "vector_rmw_prove"): 600,
     ("store_wbuf", "bmc_deep"): 15600,
-    ("tomasulo_wbuf", "wbuf_bmc"): 2880,
-    ("tomasulo_wbuf", "wbuf_cover"): 2640,
+    ("tomasulo_wbuf", "wbuf_bmc"): 6000,
+    ("tomasulo_wbuf", "wbuf_cover"): 3600,
+    ("tomasulo_wbuf", "wbuf_cover_l0"): 3300,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
@@ -766,18 +783,18 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_eight_bmc"): 6000,
     ("line_client_link", "line_link1_eight_cover"): 1140,
     ("line_client_link", "line_link1_cover"): 2400,
-    ("load_queue", "bmc"): 2520,
+    ("load_queue", "bmc"): 3300,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
     ("load_queue", "bmc_no_prepare_busy_amo"): 1200,
     ("load_queue", "bmc_no_prepare_busy_queue"): 2400,
     ("load_queue", "cover_no_prepare_busy"): 1680,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
-    ("load_queue", "bmc_probe_launch"): 3000,
+    ("load_queue", "bmc_probe_launch"): 3300,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config_amo"): 1440,
-    ("load_queue", "bmc_core_config_queue"): 2400,
+    ("load_queue", "bmc_core_config_amo"): 1800,
+    ("load_queue", "bmc_core_config_queue"): 3600,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -785,6 +802,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "prove_port1_amo"): 300,
     ("load_queue", "cover_port1_amo"): 540,
     ("load_queue", "bmc_cut"): 2700,
+    ("load_queue", "bmc_l0_defer"): 2700,
     ("imsic", "bmc_ids2047"): 2400,
     ("imsic", "prove_ids2047_prio_oh"): 600,
     ("imsic", "prove_ids2047_prio_top"): 1200,
@@ -1164,7 +1182,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_vtox.sby",
-        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, and retain older results across partial flushes",
+        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, retain older results across partial flushes, and admit the next tag on a granted completion",
         tasks=(
             "move128_prove",
             "move128_cover",
@@ -1385,6 +1403,21 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
     ),
     FormalTarget(
+        "cdb_live_value_restore.sby",
+        "Both CDB lanes restore live ALU results or preserve tree data at five widths",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "issue_lane_tag_bit.sby",
+        "Generic logic and Xilinx LUTs implement the same two-lane load tag truth table",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "rob_serializer.sby",
+        "Serialized head ownership, drain and wake obligations, retirement and cancellation",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "rob_wfi_head_ready.sby",
         "Accepted WFI allocations complete and a nonexceptional WFI head is stored-ready",
         tasks=("prove", "cover"),
@@ -1575,6 +1608,8 @@ FORMAL_TARGETS = [
             "withdraw_s0_bmc",
             "withdraw_s2_cover",
             "withdraw_s2_bmc",
+            "withdraw_w4_l32_s2_cover",
+            "withdraw_w4_l32_s2_bmc",
             "matrix_w1_l32_s0_cover",
             "matrix_w1_l32_s0_bmc",
             "matrix_w1_l32_s2_cover",
@@ -2339,7 +2374,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_ram_payload.sby",
-        "Load-result RAM writes and CDB values match reference selection",
+        "Load-result RAM writes, CDB selection and aligned integer load extension",
         tasks=("bmc", "bmc_forward", "bmc_forward_only", "bmc_core", "cover"),
     ),
     FormalTarget(
@@ -2359,6 +2394,11 @@ FORMAL_TARGETS = [
         "lq_result_pins.sby",
         "Completion, response and allocation LUTs match their portable equations.",
         tasks=("result_pins_prove", "result_pins_xilinx_prove"),
+    ),
+    FormalTarget(
+        "lq_state_pins.sby",
+        "Portable and Xilinx CDB mux, SQ check registers and cached-slot flags agree on shared pins.",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "lq_sector_copy.sby",
@@ -2449,8 +2489,13 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_response_bypass.sby",
-        "Load-response bypass matches full acceptance under the partial-flush guard",
+        "Check address writes, load-response bypass, early tag capture and store overlap on L0 fills",
         tasks=("bmc",),
+    ),
+    FormalTarget(
+        "lq_sq_exclusion.sby",
+        "Live SQ dependencies and aligned load beat exclusion across slot reuse",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "lq_capacity.sby",
@@ -2815,6 +2860,17 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_issue_admission.sby",
+        "Disjoint group issue beside a waiting retired span, ordered credits and bounded progress",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_head_admission.sby",
+        "Retained ordinary decode, cold and warm span addresses, two-cycle warm admission, "
+        "range reservation and retirement beside older work, cancellation, fresh epochs and bounded progress",
+        tasks=("decode_prove", "decode_cover", "overlap_bmc", "overlap_cover"),
+    ),
+    FormalTarget(
         "vec_head_prepare.sby",
         "Cancellable head preparation, unpublished faults, non-reused walk ownership, older-store drain and serialized publication",
         tasks=(
@@ -2928,6 +2984,8 @@ FORMAL_TARGETS = [
             "cover",
             "bmc_perf_off",
             "vector_bmc",
+            "vector_rmw_prove",
+            "vector_presat_bmc",
             "vector_cover",
             "pm_mode_bmc",
         ),
@@ -3089,9 +3147,11 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "ma_engine.sby",
-        "Misaligned-access engine: unbounded equality of request controls and issue-state "
-        "decodes from reset. Bounded checks cover translation before requests, lower sector "
-        "first, refused upper requests, split load faults and terminal store errors with outstanding replies",
+        "Unbounded checks of misaligned-access request controls against issue-state "
+        "decodes and of sticky write error reporting through hart stops. "
+        "Bounded checks cover translation before requests, lower sector first, "
+        "refused upper requests, unique identities, completion, split load faults, "
+        "write-back and terminal store errors with outstanding replies",
         tasks=("bmc", "cover", "prove", "ma_request_cover"),
     ),
     FormalTarget(
@@ -3412,8 +3472,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "axi_mux.sby",
-        "AXI4 rules on every port, reset with active offers, W in AW-grant order, "
-        "and B and R steered by port, unbounded",
+        "AXI4 skid conservation, reset with active offers, W in AW presentation "
+        "order, and B and R steered by port, unbounded",
         tasks=("prove", "prove_soc", "prove_soc4", "cover"),
     ),
     FormalTarget(
@@ -3503,8 +3563,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pd_history_twin.sby",
-        "Both full decode packets, fetch redirects, return stack operations, history "
-        "folds, training and FTQ RAM pins match the original PD and history stages together",
+        "Decode packets, redirects, stack operations, history folds, training and FTQ RAM "
+        "pins match the original PD and history stages with fast-taken ITTAGE call links restored",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -3545,7 +3605,7 @@ FORMAL_TARGETS = [
         "equations, both history outputs match the branch direction or jump target bit, "
         "a reserved compressed jump preserves only its trap, and stack operations, "
         "refreshes, directions and targets match PD's reference models across address regions; induction checks "
-        "indirect eligibility, payloads and reserved traps. "
+        "indirect eligibility, targets, call pushes, non-call stack preservation and reserved traps. "
         "Each redirect has sources in only one slot. Redirects from aligned inputs "
         "are aligned, indirect targets select a taken "
         "JALR, and taken direction redirects select the decoded branch target",
@@ -4815,6 +4875,14 @@ SBY_TASKS = [
     (
         "withdraw_s2_bmc",
         "Check bytes for an absorbed dirty offer and successful SC with 2 link stages.",
+    ),
+    (
+        "withdraw_w4_l32_s2_cover",
+        "Reach checked SC, dirty W withdrawal and peer readback with four ways, 32-byte lines and two stages.",
+    ),
+    (
+        "withdraw_w4_l32_s2_bmc",
+        "Check recalled, installed and peer bytes for checked SC after four-way dirty W withdrawal.",
     ),
     (
         "matrix_w1_l32_s0_cover",
@@ -6909,6 +6977,22 @@ SBY_TASKS = [
     ("bounds_prove_v512", "Ordinary-span bounds prove at VLEN 512."),
     ("bounds_cover_v512", "Ordinary-span bounds cover at VLEN 512."),
     (
+        "decode_prove",
+        "Retained ordinary decode, captured width and cold and warm span addresses.",
+    ),
+    (
+        "decode_cover",
+        "Reach ordinary decode hits, an alignment miss and cold address capture.",
+    ),
+    (
+        "overlap_bmc",
+        "Cached head admission safety and progress through retirement beside older work.",
+    ),
+    (
+        "overlap_cover",
+        "Reach cached load/store overlap, cancellation and admitted completion.",
+    ),
+    (
         "prepare_bmc",
         "Head preparation ownership, admission and memory order prepare_bmc.",
     ),
@@ -7363,7 +7447,7 @@ SBY_TASKS = [
     ),
     (
         "drain_bmc",
-        "Write buffer at wrapper level: the buffer drains once its gather window passes",
+        "Check wrapper drains after four quiet cycles or five for a repeated byte",
     ),
     (
         "wbuf_cover",
@@ -7375,7 +7459,7 @@ SBY_TASKS = [
     ),
     (
         "wbuf_cover_drain",
-        "Write buffer at wrapper level: SQ pass-through, a drained buffer and drain progress reached",
+        "Reach SQ pass-through, an empty buffer and drains at both the four- and five-cycle deadlines",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
@@ -7555,6 +7639,11 @@ SBY_TASKS = [
     ),
     ("bmc_perf_off", "Bounded model checking with the profiling counters left out"),
     ("vector_bmc", "Bounded model checking with the vector state present"),
+    ("vector_rmw_prove", "Unbounded proof of the two vector-model RMW comparisons"),
+    (
+        "vector_presat_bmc",
+        "Generate a 20-frame witness satisfying the original vector CSR model",
+    ),
     ("vector_cover", "Cover search with the vector state present"),
     (
         "prove_harts3",
@@ -7859,11 +7948,13 @@ SBY_TASKS = [
     ),
     (
         "bmc_core_config_amo",
-        "AMO assertions in the 16-entry load-queue core configuration.",
+        "AMO assertions in the 8-entry core load-queue configuration "
+        "with SQ exclusion at capture.",
     ),
     (
         "bmc_core_config_queue",
-        "Remaining queue assertions in the 16-entry load-queue core configuration.",
+        "Queue assertions in the 8-entry core load queue, "
+        "including SQ exclusion at capture.",
     ),
     (
         "bmc_free_pressure",
@@ -8115,7 +8206,7 @@ SBY_TASKS = [
     ),
     (
         "cover_core_config",
-        "Reachability of load-queue scenarios in the full 16-entry core configuration.",
+        "Core load-queue reachability including SQ exclusion for arriving and queued integer loads.",
     ),
     (
         "cover_depth14",
@@ -8472,6 +8563,8 @@ FATAL_START_FRAME_TASKS: frozenset[tuple[str, str]] = frozenset(
 )
 # Share the engine/frame contract with the runner's result validation.
 FATAL_START_FRAME_ENGINE = ("abc", "bmc3", "-c", "-S", "139")
+CSR_VECTOR_PRESAT_TASK = ("csr_file", "vector_presat_bmc")
+CSR_VECTOR_PRESAT_DEPTH = 20
 
 ALLOWED_TARGET_YS_FILES: dict[str, frozenset[str]] = {
     "store_walk_clients": frozenset(
@@ -8936,6 +9029,18 @@ def engine_checking_gaps(
         if not engine:
             reject("<empty engine>", "missing checking engine")
             continue
+        if (
+            tuple(engine) == sby_config.CSR_VECTOR_PRESAT_ENGINE
+            and len(cfg.engines) == 1
+            and formal_dir is not None
+            and source_path == formal_dir / f"{CSR_VECTOR_PRESAT_TASK[0]}.sby"
+            and task == CSR_VECTOR_PRESAT_TASK[1]
+        ):
+            if cfg.options.get("mode") != "bmc" or cfg.options.get("depth") != str(
+                CSR_VECTOR_PRESAT_DEPTH
+            ):
+                reject("-g", "the vector CSR witness requires 20 BMC frames")
+            continue
         kind, *arguments = engine
         if kind in ("smtbmc", "btor"):
             if kind == "btor" and cfg.options.get("mode") not in ("bmc", "cover"):
@@ -9208,7 +9313,7 @@ def test_engine_guard_allows_complete_checking_options() -> None:
         *(
             (" ".join(engine), mode)
             for engine, modes in sby_config.ENGINE_FORMS.items()
-            if "-S" not in engine
+            if "-S" not in engine and engine != sby_config.CSR_VECTOR_PRESAT_ENGINE
             for mode in sorted(modes)
         ),
     ]
@@ -10205,6 +10310,7 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "bmc_no_prepare_busy_queue",
         ],
         "coherence_l1d_progress": ["progress_bmc", "progress_cover"],
+        "csr_file": ["vector_bmc", "vector_rmw_prove", "vector_presat_bmc"],
         "rs_int_equiv": ["prove", "cover"],
         "dmmu_ppn_equiv": ["prove", "cover"],
         "vec_int_exec_mask": ["bmc", "cover"],
@@ -10222,6 +10328,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
+        "cdb_live_value_restore": ["prove", "cover"],
+        "issue_lane_tag_bit": ["prove", "cover"],
+        "rob_serializer": ["prove", "cover"],
         "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
@@ -10473,11 +10582,17 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert set(selected_by_shard["Coherence L1D grant line B"]) == (
         grant_line - grant_line_a
     )
-    for task in ("prove", "cover"):
-        assert any(
-            node.endswith(f"[nic_tx_hold_{task}]")
-            for node in selected_by_shard["Other tasks"]
-        )
+    for pair in (
+        "nic_tx_hold",
+        "cdb_live_value_restore",
+        "issue_lane_tag_bit",
+        "rob_serializer",
+    ):
+        for task in ("prove", "cover"):
+            assert any(
+                node.endswith(f"[{pair}_{task}]")
+                for node in selected_by_shard["Other tasks"]
+            ), (pair, task)
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
@@ -10600,7 +10715,8 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
         cover_options = dict(line.split(maxsplit=1) for line in cover["[options]"])
         assert options["mode"] == "bmc" and cover_options["mode"] == "cover"
         assert options["depth"] == cover_options["depth"] == "75"
-        assert bmc["[engines]"] == ["abc bmc3"]
+        engine = "abc dc2; bmc3 -g" if case == "_uncached" else "abc bmc3"
+        assert bmc["[engines]"] == [engine]
         assert inputs["[engines]"] == ["abc pdr"]
         assert "mode prove" in inputs["[options]"]
         assert bmc["[script]"] == cover["[script]"]
@@ -11942,7 +12058,7 @@ TWIN_COMPARISONS = {
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_SMALL_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_SMALL_PARAMS),
-        registers=321,
+        registers=319,
         clock="i_clk",
         gold_only_free=745,
         gate_only_free=745,
@@ -11957,7 +12073,7 @@ TWIN_COMPARISONS = {
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_FOUR_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_FOUR_PARAMS),
-        registers=513,
+        registers=512,
         clock="i_clk",
         gold_only_free=1626,
         gate_only_free=1626,
@@ -11980,7 +12096,7 @@ TWIN_COMPARISONS = {
             HOME_TWIN_SMALL_PARAMS,
             "chparam -set ADDR_WIDTH 40 coherence_home",
         ),
-        registers=321,
+        registers=319,
         clock="i_clk",
         gold_only_free=745,
         gate_only_free=745,
@@ -12054,8 +12170,8 @@ TWIN_COMPARISONS = {
         ),
         registers=63,
         clock="i_clk",
-        gold_only_free=679,
-        gate_only_free=679,
+        gold_only_free=680,
+        gate_only_free=680,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(
@@ -12118,7 +12234,7 @@ TWIN_COMPARISONS = {
         ),
         registers=307,
         clock="i_clk",
-        paired_free=475,
+        paired_free=474,
         gold_only_free=57,
         gate_only_free=155,
         equiv_free=40,
@@ -12141,7 +12257,7 @@ TWIN_COMPARISONS = {
         ),
         registers=348,
         clock="i_clk",
-        paired_free=493,
+        paired_free=492,
         gold_only_free=52,
         gate_only_free=150,
         equiv_free=28,
@@ -12164,7 +12280,7 @@ TWIN_COMPARISONS = {
         ),
         registers=453,
         clock="i_clk",
-        paired_free=535,
+        paired_free=534,
         gold_only_free=56,
         gate_only_free=154,
         equiv_free=3,
@@ -12187,7 +12303,7 @@ TWIN_COMPARISONS = {
         ),
         registers=447,
         clock="i_clk",
-        paired_free=535,
+        paired_free=534,
         gold_only_free=56,
         gate_only_free=154,
         equiv_free=3,
@@ -12356,7 +12472,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "829871a49e6eff8f602c4c23d19e9bdbb0f881366ece942162ee506a5feee49d",
+            "a7749f2cc402fc492d8088e7347c9ad8c3100dbef032eadb9946b84231ce13e6",
             (12, 3, 7),
         ),
         (
@@ -12599,6 +12715,13 @@ def check_formal_input_contract(
     define_declarations: dict[str, tuple[str, ...]] | None = None,
 ) -> tuple[bool, tuple[PredicateExemption, ...]]:
     """Check the task's input contract and return its compiled requirements."""
+    generates_witness = cfg.engines == [list(sby_config.CSR_VECTOR_PRESAT_ENGINE)]
+    if generates_witness != ((target, task) == CSR_VECTOR_PRESAT_TASK):
+        raise sby_config.ConfigError(
+            f"{target}:{task}: witness generation is pinned to vector_presat_bmc"
+        )
+    if generates_witness and cfg.options.get("depth") != str(CSR_VECTOR_PRESAT_DEPTH):
+        raise sby_config.ConfigError(f"{target}:{task}: expected a 20-frame witness")
     if expanded is None:
         expanded = cfg.parsed(directory, keep_script_entries=True)
     # The elaboration and twin contracts treat the opening as a single command.
@@ -17952,7 +18075,7 @@ def test_full_line_safety_models_pinned() -> None:
         ("coh_l1d_full_bmc", "40", "16260", "abc bmc3 -g"),
         ("coh_l1d_full_multi_bmc", "30", "18000", "abc bmc3 -c"),
         ("coh_l1d_full_payload_bmc", "40", "6480", "abc bmc3 -c"),
-        ("coh_l1d_withdraw_full_bmc", "40", "14460", "abc bmc3 -g"),
+        ("coh_l1d_withdraw_full_bmc", "40", "14460", "abc dc2; bmc3 -g"),
         ("coh_l1d_withdraw_zero_bmc", "40", "17100", "abc bmc3 -g"),
         ("coh_l1d_withdraw_full_payload_bmc", "40", "5400", "abc bmc3 -c"),
         ("coh_l1d_withdraw_zero_payload_bmc", "40", "9000", "abc bmc3 -c"),
@@ -19064,6 +19187,9 @@ def test_composed_grant_history_contracts() -> None:
         "p_history_pending_conflict",
         "p_history_pending_exclusion",
         "p_history_sc_success",
+        "p_history_sc_checked",
+        "p_history_sc_absorbed_bytes",
+        "p_history_sc_peer_bytes",
         "p_history_sc_grant_bytes",
         "p_history_sc_install_bytes",
         "p_history_atomic_grant_bytes",
@@ -19112,6 +19238,14 @@ def test_composed_grant_history_contracts() -> None:
     )
     cases.extend(
         (7, f"withdraw_s{stages}", 400, {"LINK_STAGES": stages}) for stages in (0, 2)
+    )
+    cases.append(
+        (
+            7,
+            "withdraw_w4_l32_s2",
+            600,
+            {"WAYS": 4, "LINE_BYTES": 32, "LINK_STAGES": 2, "CHECK_CYCLE": 580},
+        )
     )
     cases.extend(
         (
@@ -21769,6 +21903,18 @@ class FormalRunner:
                 engine_err = _verify_staged_engine_pass(workdir, staged_cfg)
                 if engine_err is not None:
                     fail(engine_err)
+                if pair == CSR_VECTOR_PRESAT_TASK:
+                    witness_path = workdir / "engine_0/trace.yw"
+                    if not witness_path.is_file():
+                        fail("missing vector CSR satisfiability witness")
+                    witness = json.loads(witness_path.read_text())
+                    steps = witness.get("steps")
+                    if (
+                        witness.get("format") != "Yosys Witness Trace"
+                        or not isinstance(steps, list)
+                        or len(steps) != CSR_VECTOR_PRESAT_DEPTH
+                    ):
+                        fail("vector CSR satisfiability witness must have 20 frames")
             for dest in staged_cfg.files:
                 if not (src_dir / dest).is_file():
                     fail(f"missing staged source {dest}")

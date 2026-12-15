@@ -3638,7 +3638,8 @@ def run_uart_stage(
 
     A raw nonblocking loader fd avoids buffering the load sentinel. UART output
     before ``FROST_LOAD_COMPLETE`` belongs to the previous program and is
-    discarded. The loader must exit zero before the stage deadline.
+    discarded. The loader must exit zero before the stage deadline. An exit
+    without the sentinel ends the capture immediately.
     ``loader_env`` is added to this process's environment for the
     loader, which is how the Linux stage names the NFS root it packs.
     """
@@ -3694,7 +3695,7 @@ def run_uart_stage(
         while "\n" in loader_line_buf:
             line, loader_line_buf = loader_line_buf.split("\n", 1)
             loader_tail.append(line)
-            if not program_started and LOAD_COMPLETE_SENTINEL in line:
+            if not program_started and line.strip() == LOAD_COMPLETE_SENTINEL:
                 # Drop UART output from the previous image.
                 program_started = True
                 serial_buf = ""
@@ -3738,7 +3739,7 @@ def run_uart_stage(
                     consume_loader(data.decode("utf-8", errors="replace"))
                 if loader_line_buf:
                     consume_loader("\n")
-            if not loader_done or proc.returncode != 0:
+            if not loader_done or proc.returncode != 0 or not program_started:
                 break
 
         # Require loader completion and the sentinel before judging the new image.
@@ -3777,8 +3778,8 @@ def run_uart_stage(
             else f"loader did not finish within {timeout_s:.0f}s"
         )
     elif not program_started:
-        status = "TIMEOUT"
-        note = f"loader never reached {LOAD_COMPLETE_SENTINEL} within {timeout_s:.0f}s"
+        status = "LOAD_FAIL"
+        note = f"load_software.py exited without {LOAD_COMPLETE_SENTINEL}"
     elif success_ready() or stage.failure_done(serial_buf):
         ok, note = stage.judge(serial_buf)
         status = "PASS" if ok else "FAIL"
@@ -3939,6 +3940,7 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     Exclude apps for other boards, interactive diagnostics and those needing an
     external link partner. Long measurement stages require explicit selection.
     VCU118 omits additional measurement-only applications.
+    The ECC demand-read diagnostic uses an interactive fixture.
     Keep ECC last so it covers all earlier traffic.
     """
     phase1 = [
@@ -3949,6 +3951,7 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
         and app not in COREMARK_PRO_APP_NAMES
         and app not in DEBUGGER_DRIVEN_APPS
         and app not in EXTERNAL_LINK_APPS
+        and app != "x3_ue_each_ddr_read"
         and app not in MEASUREMENT_STAGES
         and (board != "vcu118" or app not in VCU118_MEASUREMENT_APPS)
     ]
