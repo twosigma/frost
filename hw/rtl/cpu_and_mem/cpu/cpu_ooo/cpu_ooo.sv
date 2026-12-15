@@ -50,10 +50,8 @@ module cpu_ooo #(
     // uncached response; its zero setting retains the one-cycle test profile.
     parameter longint unsigned CACHED_BASE = riscv_pkg::DdrBase,
     parameter longint unsigned CACHED_SIZE_BYTES = riscv_pkg::DdrCapacityBytes,
-    // 1 when the hart's coherence line client is present for cached DDR
-    // (frost_hart ENABLE_CACHED_TIER != 0). Standalone cpu_ooo benches leave
-    // it 0 so vector memory ops fault cleanly instead of waiting on an unwired
-    // line client.
+    // The hart has a cached DDR tier. Without it scalar DDR reads fault
+    // at the load queue and vector memory cannot use the line client.
     parameter bit CACHED_TIER_EN = 1'b0,
     parameter int unsigned L0_CACHE_DEPTH = riscv_pkg::LqL0Depth,
     parameter bit EARLY_LOAD_WAKEUP = riscv_pkg::EarlyLoadWakeup,
@@ -169,8 +167,8 @@ module cpu_ooo #(
     // selects, for fanout.
     input logic i_instr_pc_metadata_served_high,
     input logic i_instr_bank_sel_r,  // Fetch-word parity (for spanning select)
-    // Word tags (address bits [31:2]) that each provider registers beside its
-    // window, with the next and previous word, for IF's served-window check.
+    // Each provider registers the current, next and previous word tags
+    // (address bits [riscv_pkg::XLEN-1:2]) beside its served window.
     // IF compares against both providers in parallel and selects the results.
     input logic [riscv_pkg::XLEN-3:0] i_served_word_low,
     input logic [riscv_pkg::XLEN-3:0] i_served_last_word_low,
@@ -282,6 +280,7 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_uncached_addr,
     output logic o_uncached_read_enable,
     output riscv_pkg::mem_size_e o_uncached_read_size,
+    output logic o_uncached_read_device,
     input logic i_uncached_read_valid = 1'b0,
     output logic o_uncached_read_ready,
     input logic [riscv_pkg::MemDataBits-1:0] i_uncached_read_data = '0,
@@ -349,12 +348,10 @@ module cpu_ooo #(
     output logic [31:0] o_dbg_bram_store_addr,
     output logic [ 7:0] o_dbg_bram_store_strb
 );
-  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each child below and this module's own registers take a
-  // register of their own from i_rst, so every replica Vivado makes of a leaf drives loads of one child; a single
-  // copy with max_fanout lets synthesis group its loads by netlist order across children placed far apart. With
-  // cpu_top's RESET_NEXT, i_rst here runs one edge ahead of cpu_top's i_rst and every leaf equals cpu_top's i_rst;
-  // without it, i_rst is cpu_top's registered copy and every consumer of the CPU reset sees the same depth, two
-  // registers after cpu_top's i_rst. A child that builds its own leaves takes i_rst itself.
+  // RESET_LEAVES gives the core and the child reset groups local registers from i_rst. IF, PD and ID share the
+  // pipeline control leaf via pipeline_ctrl.reset. With cpu_top's RESET_NEXT, i_rst here runs one edge ahead of
+  // cpu_top's i_rst so the leaves track cpu_top's i_rst. In the standalone tile the leaves load cpu_top's reset
+  // copy and follow cpu_top.i_rst by two edges. Children with their own reset leaves take i_rst directly.
   localparam int unsigned RstLeafSelf = 0;
   localparam int unsigned RstLeafTomasulo = 1;
   localparam int unsigned RstLeafPipelineControl = RstLeafTomasulo + 1;
@@ -402,6 +399,42 @@ module cpu_ooo #(
     assign rst_leaf = {RstLeafCount{i_rst}};
   end
   wire rst_self = rst_leaf[RstLeafSelf];
+
+  // Only external read responses are constrained in the connected CPU checks.
+`ifdef FVTRI_CPU
+  logic fv_started = 1'b0;
+  logic [riscv_pkg::CachedLoadSlots-1:0] fv_rd;
+  always @(posedge i_clk) begin
+    fv_started <= 1'b1;
+    if (!fv_started) assume (i_rst);
+    if (i_rst) fv_rd <= '0;
+    else begin
+      if (i_cached_read_valid) assume (fv_rd[i_cached_read_id]);
+      if (fv_started && $past(!i_rst && i_cached_read_valid && !o_cached_read_ready))
+        assume (i_cached_read_valid && {i_cached_read_id,i_cached_read_data,i_cached_read_error}
+          == $past({i_cached_read_id,i_cached_read_data,i_cached_read_error}));
+      if (i_cached_read_valid && o_cached_read_ready) fv_rd[i_cached_read_id] <= 1'b0;
+      if (o_data_mem_cached_read_enable) fv_rd[o_data_mem_cached_read_id] <= 1'b1;
+    end
+  end
+`endif
+
+`ifdef FV100
+  logic [15:0] fv100_due;
+  always @(posedge i_clk) begin
+    if (i_rst) fv100_due <= 0;
+    else begin
+      if (i_ma_line_resp_valid) begin
+        assume (fv100_due[i_ma_line_resp_id]);
+        fv100_due[i_ma_line_resp_id] <= 0;
+      end
+      if (o_ma_line_req_valid && i_ma_line_req_ready) begin
+        assert (!fv100_due[o_ma_line_req_id]);
+        fv100_due[o_ma_line_req_id] <= 1;
+      end
+    end
+  end
+`endif
 
   // Active-low reset for Tomasulo modules
   logic rst_n;
@@ -468,6 +501,7 @@ module cpu_ooo #(
   (* max_fanout = 32 *) logic serializing_alloc_fire;
   logic csr_commit_fire;  // driven by commit_actions below
   logic csr_irq_update_q;
+  logic csr_irq_dispatch_hold_q;
   logic branch_resolved_correct;  // branch resolved correctly at execute time
   logic [riscv_pkg::CheckpointIdWidth-1:0] branch_resolved_checkpoint_id;  // its checkpoint
 
@@ -1124,8 +1158,8 @@ module cpu_ooo #(
       .o_from_pd_to_id(from_pd_to_id),
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
-      // A build that disables branch prediction, such as TestRIG's, gets no
-      // backing BTB redirects.
+      // The external disable masks backing BTB and ITTAGE hits in PD. PD
+      // can still redirect on bimodal or tagged direction predictions.
       .i_backing_hit(if_backing_hit & {2{!i_disable_branch_prediction}}),
       .i_backing_compressed(if_backing_compressed),
       .i_backing_return(if_backing_return),
@@ -2280,10 +2314,8 @@ module cpu_ooo #(
     assign rat_fp_src2_addr_2 = fp_src2_addr_2;
     assign rat_fp_src3_addr_2 = fp_src3_addr_2;
   end
-  /* verilator lint_off UNUSEDSIGNAL */
   riscv_pkg::rat_lookup_t int_src1_lookup_2, int_src2_lookup_2;
   riscv_pkg::rat_lookup_t fp_src1_lookup_2, fp_src2_lookup_2, fp_src3_lookup_2;
-  /* verilator lint_on UNUSEDSIGNAL */
 
   // RAT rename - slot 2 (2-wide dispatch).  Dispatch drives these when slot-2
   // fires with a register destination.
@@ -2670,6 +2702,7 @@ module cpu_ooo #(
   logic lq_mem_request_valid;
   logic cached_read_held;
   logic lq_device_request_pending;
+  logic router_data_mem_read_enable;
   logic uncached_store_pending;
 
   // AMO memory interface
@@ -2876,6 +2909,7 @@ module cpu_ooo #(
       .EARLY_LOAD_WAKEUP(EARLY_LOAD_WAKEUP),
       .PREPARE_LOAD_WHILE_BUSY(PREPARE_LOAD_WHILE_BUSY),
       .LQ_PROBE_LAUNCH(LQ_PROBE_LAUNCH && CACHED_TIER_EN),
+      .CACHED_TIER_EN(CACHED_TIER_EN),
       .INT_RS_DEPTH(INT_RS_DEPTH),
       .CACHED_BASE(CACHED_BASE),
       .CACHED_SIZE_BYTES(CACHED_SIZE_BYTES),
@@ -3590,7 +3624,7 @@ module cpu_ooo #(
       // Dispatch shares the recovery, fatal, and misaligned-engine hold terms
       // with the RS router: the router's hold alone drops RS writes while
       // allowing ROB allocation.
-      .i_hold (backend_recovery_hold || ma_hold_q),
+      .i_hold (backend_recovery_hold || ma_hold_q || csr_irq_dispatch_hold_q),
 
       // Dispatch profiling status
       .o_status(dispatch_status),
@@ -3715,6 +3749,24 @@ module cpu_ooo #(
 `else
         $error("cpu_ooo: drained held LQ request remained write-blocked");
 `endif
+      // The walker aliases IO over DDR or faults. Check the resulting L1D
+      // input contract here, where cached enable and kind meet. The scalar
+      // router also accepts IO over RAM without a peripheral read pulse.
+      if (o_data_mem_cached_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: device read kind reached the cached L1D port");
+`else
+        $error("cpu_ooo: device read kind reached the cached L1D port");
+`endif
+      if (router_data_mem_read_enable && o_coherent_read_kind == riscv_pkg::LqReadDevice &&
+          !device_read_shield_q)
+`ifdef FROST_SIM_ASSERTIONS
+        assert (1'b0)
+        else $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`else
+        $error("cpu_ooo: PBMT IO read accepted without the device interrupt shield");
+`endif
       // Device-read interrupt shield (trap_unit.i_device_read_at_head or
       // vec_head_shield for head-executed vector device reads): a device read
       // must never happen before a shield is up.
@@ -3757,18 +3809,18 @@ module cpu_ooo #(
 
   // While the device shield defers interrupts, trap_drain_wait must not block
   // commit. The access must commit and release the shield; detect a stuck
-  // shield. Each shielded cycle counts toward one of two bounds. A take waits
-  // for committed stores and retired vector memory operations to drain
+  // shield. Each qualifying sample counts toward one of two budgets. A take
+  // waits for committed stores and retired vector memory operations to drain
   // (sq_committed_empty_for_trap) with or without the shield, and both
   // shielded accesses wait for older committed stores before they launch: the
   // router accepts a parked Device read only with sq_committed_empty, and the
   // SQ launches a precise uncached store only with no write in flight and the
   // L1D store buffer empty. That drain can include cache initialization, such
   // as the L2's reset sweep, and external memory, so its cycles count toward
-  // the longer drain bound. The service bound counts the cycles in which the
-  // shield alone defers interrupts. Both count per access: a commit while the
-  // shield is up is the shielded access's own, and a device access right
-  // behind it may keep the shield up for itself.
+  // the longer drain budget. The service budget counts samples when the trap
+  // drain is empty. Each counter holds while the other class counts, so its
+  // samples can span separate intervals. A commit clears both counters even
+  // if the next device access keeps the shield up.
   localparam int unsigned DeviceShieldWatchdogCycles = 4096;
   localparam int unsigned DeviceShieldDrainWatchdogCycles = 65536;
   int unsigned device_shield_stuck_cnt;
@@ -3783,11 +3835,11 @@ module cpu_ooo #(
         assert (1'b0)
         else
           $error(
-              "cpu_ooo: device-read interrupt shield held for %0d cycles (forward progress lost)",
+              "cpu_ooo: device interrupt shield exceeded service budget of %0d qualifying samples",
               DeviceShieldWatchdogCycles
           );
 `else
-        $error("cpu_ooo: device-read interrupt shield held for %0d cycles (forward progress lost)",
+        $error("cpu_ooo: device interrupt shield exceeded service budget of %0d qualifying samples",
                DeviceShieldWatchdogCycles);
 `endif
     end
@@ -3802,12 +3854,12 @@ module cpu_ooo #(
         assert (1'b0)
         else
           $error(
-              "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
+              "cpu_ooo: device interrupt shield exceeded drain budget of %0d qualifying samples",
               DeviceShieldDrainWatchdogCycles
           );
 `else
         $error(
-            "cpu_ooo: device-read interrupt shield waited %0d cycles for older memory operations",
+            "cpu_ooo: device interrupt shield exceeded drain budget of %0d qualifying samples",
             DeviceShieldDrainWatchdogCycles);
 `endif
     end
@@ -3981,10 +4033,31 @@ module cpu_ooo #(
   // CSR storage consumes the registered commit bus. On that same edge the
   // trap unit still samples the old interrupt priorities. Keep its M/S take
   // quiet for the following cycle, so a write enabling a higher source cannot
-  // enter under the old cause or vector. This adds no ordinary CSR stall.
+  // enter under the old cause or vector.
   always_ff @(posedge i_clk) begin
     if (rst_self) csr_irq_update_q <= 1'b0;
     else csr_irq_update_q <= csr_commit_fire;
+  end
+
+  // Register the dispatch hold on the CSR write edge. A younger atomic
+  // could otherwise acquire its shield during the refresh, before the
+  // interrupt commit hold arrives. Keep live interrupt lines off dispatch.
+  // A pending bit can first rise during the refresh, even after an
+  // unrelated CSR. Reserve that cycle whenever delivery is possible.
+  // Only mie and sie can enable a source with all local enables clear.
+  // In M with MIE clear, enabling interrupts requires a status write,
+  // which already flushes younger work.
+  logic csr_irq_enable_write, csr_irq_possible;
+  assign csr_irq_enable_write = (|rob_commit.csr_op[1:0]) &&
+      (rob_commit.csr_addr == riscv_pkg::CsrMie || rob_commit.csr_addr == riscv_pkg::CsrSie);
+  assign csr_irq_possible = (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct) &&
+      ((|csr_mie) || csr_irq_enable_write);
+  always_ff @(posedge i_clk) begin
+    if (rst_self || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
+    else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
+    // Only the trap unit can extend the hold through arming and store drain.
+    else
+      csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;
   end
 
   always_ff @(posedge i_clk) begin
@@ -4062,6 +4135,7 @@ module cpu_ooo #(
   logic            trap_or_xret_taken;
   // A legal WFI waits at the ROB head (see the seed arm below).
   logic            wfi_resume_seed;
+  logic            wfi_wake_consumed_q;
   // The seed arm was the last to write interrupt_resume_pc, so a take now
   // saves wfi_pc+4: the WFI retires with it.
   logic            resume_pc_past_wfi_q;
@@ -4231,8 +4305,8 @@ module cpu_ooo #(
   assign tage_alloc_jal[0] = rob_alloc_req.is_branch && rob_alloc_req.is_jal;
   assign tage_alloc_jal[1] = rob_alloc_req_2.is_branch && rob_alloc_req_2.is_jal;
 
-  // The registered commit bus: retired conditional branches train, and every
-  // retired taken control-flow instruction extends the retirement history.
+  // The registered commit bus supplies outcomes for predictor training.
+  // Every retired taken control-flow instruction extends the retirement history.
   logic [1:0] tage_commit_valid;
   logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] tage_commit_tag;
   logic [1:0] tage_commit_cond_branch;
@@ -4499,7 +4573,6 @@ module cpu_ooo #(
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_per_byte_wr_en;
   logic [riscv_pkg::MemStrbBits-1:0] router_data_mem_bram_byte_wr_en;
   logic router_data_mem_bram_write_any;
-  logic router_data_mem_read_enable;
   logic router_cached_read_ready;
   logic router_uncached_read_enable;
   riscv_pkg::mem_size_e router_uncached_read_size;
@@ -4619,6 +4692,12 @@ module cpu_ooo #(
       .o_lq_mem_read_is_cached(lq_mem_read_is_cached),
       .o_lq_mem_read_id(lq_mem_read_id)
   );
+
+  // Scalar IO reads always park in the router before acceptance. Use the
+  // held kind with its address, so an unrelated live LQ kind cannot change
+  // the AXI attributes of a vector read on the shared port.
+  assign o_uncached_read_device = !riscv_pkg::pma_memory_ok(o_uncached_addr) ||
+      (lq_mem_request_valid && o_coherent_read_kind == riscv_pkg::LqReadDevice);
 
   // Share the uncached data port with head-executed vector uncached elements
   // when VECTOR=1. Cached-tier requests (o_data_mem_cached_* and, in
@@ -4986,6 +5065,30 @@ module cpu_ooo #(
         .i_aplic_eip(level == 0 ? i_interrupts.meip : i_seip_line),
         .o_eip(imsic_eip[level])
     );
+
+    // Check both actual file inputs against the external MSI history.
+`ifdef FV082
+    wire fv82_here = i_msi_valid && i_msi_level == 1'(level);
+    wire [63:0] fv82_mask = (!i_rst && fv82_here && i_msi_id != 0 &&
+                             i_msi_id < 64) ? (64'd1 << i_msi_id) : 64'd0;
+    wire [7:0] fv82_s = interrupt_file.i_iselect;
+    always @(posedge i_clk) if (fv_started) begin
+      assert (interrupt_file.i_msi_valid == $past(!i_rst && fv82_here));
+      if (interrupt_file.i_msi_valid)
+        assert (interrupt_file.i_msi_id == $past(i_msi_id));
+      assert (interrupt_file.i_msi_onehot == $past(fv82_mask));
+      assert (interrupt_file.i_select_onehot ==
+              {fv82_s == 8'hc0, fv82_s == 8'h80, fv82_s == 8'h72, fv82_s == 8'h70});
+      cover (!i_rst && $past(!i_rst && fv82_here && i_msi_id == 63) &&
+             i_msi_valid && !fv82_here && i_msi_id == 1);
+      cover (!i_rst && $past(!i_rst && fv82_here && i_msi_id == 1) &&
+             fv82_here && i_msi_id == 63);
+      cover (!i_rst && interrupt_file.i_topei_claim &&
+             interrupt_file.i_msi_valid && interrupt_file.top_q != 0 &&
+             interrupt_file.i_msi_id != 0 && interrupt_file.i_msi_id < 64 &&
+             interrupt_file.i_msi_id != 11'(interrupt_file.top_q));
+    end
+`endif
   end
   assign file_interrupts = {imsic_eip[0], i_interrupts.mtip, i_interrupts.msip};
   assign file_seip = imsic_eip[1];
@@ -5903,6 +6006,13 @@ module cpu_ooo #(
   logic [XLEN-1:0] next_pc_assist_pc_q;
   // A legal WFI at the architectural next PC waits at the ROB head.
   logic next_pc_wfi_waiting_q;
+  // Independently remember what retired at the last open boundary.
+  logic next_pc_last_wfi_q;
+  always_ff @(posedge i_clk) begin
+    if (rst_self || flush_all) next_pc_last_wfi_q <= 1'b0;
+    else if (!trap_mret_commit_hold_q)
+      next_pc_last_wfi_q <= rob_commit_valid_raw && rob_head_is_wfi;
+  end
   // The take is an M or S interrupt or a Debug Mode halt request.
   logic next_pc_take_async;
   assign next_pc_take_async = (trap_cause_internal[XLEN-1] && !trap_to_d && !trap_no_csr) ||
@@ -6019,6 +6129,7 @@ module cpu_ooo #(
       if (trap_or_xret_taken || rob_commit_2_valid_raw || rob_commit_valid_raw) begin
         next_pc_wfi_waiting_q <= 1'b0;
       end else if (rob_head_is_wfi && head_valid && (rob_trap_cause == '0) && !flush_all &&
+                   !(trap_mret_commit_hold_q && next_pc_last_wfi_q) &&
                    !mispredict_recovery_pending && !csr_debug_mode && !step_armed_q &&
                    next_pc_check_armed_q && (rob_trap_pc == next_pc_expected_q)) begin
         next_pc_wfi_waiting_q <= 1'b1;
@@ -6309,8 +6420,20 @@ module cpu_ooo #(
 `endif
 `endif
 
+  // A wake can retire a waiting WFI on the same edge that starts an
+  // interrupt hold. Keep its successor PC for the entire hold, even if
+  // the new head is another WFI. A store retiring on that edge consumes
+  // no wake: a WFI behind it can still wait while the store drains.
+  always_ff @(posedge i_clk) begin
+    if (rst_self || flush_all) wfi_wake_consumed_q <= 1'b0;
+    else
+      wfi_wake_consumed_q <= trap_drain_wait && !coherent_head_protected &&
+          (wfi_wake_consumed_q || (rob_commit_valid_raw && rob_head_is_wfi));
+  end
+
   assign wfi_resume_seed = rob_head_is_wfi && head_valid && (rob_trap_cause == '0) &&
-      !flush_all && !mispredict_recovery_pending && !csr_debug_mode && !step_armed_q;
+      !wfi_wake_consumed_q && !flush_all && !mispredict_recovery_pending &&
+      !csr_debug_mode && !step_armed_q;
 
   // Mirrors the arms above: only the seed sets the flag, and every
   // higher-priority arm clears it.
@@ -6437,13 +6560,15 @@ module cpu_ooo #(
 
   // An interrupt at a waiting legal WFI must save PC+4. An illegal WFI must
   // remain at its own PC so it traps after return. Require the same head to
-  // have waited a cycle without retirement, trap, or flush, allowing the seed
-  // to settle. WFI has a nonzero cause only when allocation marks it illegal.
+  // have waited a cycle without retirement, trap, or flush. A successor
+  // held behind a woken WFI has not started its own wait.
+  // WFI has a nonzero cause only when allocation marks it illegal.
   logic wfi_waiting_q;
   logic wfi_waiting_legal_q;
   logic [XLEN-1:0] wfi_waiting_pc_q;
   always_ff @(posedge i_clk) begin
     wfi_waiting_q <= !rst_self && rob_head_is_wfi && head_valid &&
+                     (!wfi_wake_consumed_q || rob_trap_cause != '0) &&
                      !rob_commit_valid_raw && !trap_taken && !xret_taken &&
                      !flush_all && !flush_en && !mispredict_recovery_pending;
     wfi_waiting_legal_q <= (rob_trap_cause == '0);
@@ -6636,6 +6761,11 @@ module cpu_ooo #(
       p_fence_class_quiesce_blocks_control_take :
       assert (!fence_class_quiesce || !(trap_taken || xret_taken));
       p_csr_write_excludes_control_take : assert (!(csr_commit_fire && (trap_taken || xret_taken)));
+      // Check against the updated enables, including the CSR's own write.
+      p_csr_refresh_holds_dispatch :
+      assert (!(csr_irq_update_q && !flush_all && (|csr_mie) &&
+                (csr_priv != riscv_pkg::PrivM || csr_mstatus_mie_direct)) ||
+              csr_irq_dispatch_hold_q);
     end
   end
 `endif
@@ -7120,6 +7250,108 @@ module cpu_ooo #(
       end
     end
 `endif
+
+    // Compare the pre-redirect owner and the state written by its allocation.
+`ifdef FV080
+    localparam int FV80N = riscv_pkg::NumCheckpoints;
+    logic [11:0] fv80_saved [FV80N];
+    logic [11:0] fv80_expected;
+    logic fv80_check, fv80_released, fv80_reg, fv80_reused, fv80_redirect;
+    logic [8:0] fv80_old;
+    wire [2:0] fv80_cls = riscv_pkg::vector_exception_checks(from_id_to_ex, 1'b1);
+    wire [31:0] fv80_insn = 32'(from_id_to_ex.instruction);
+    wire fv80_widen = vec_alloc_is_varith && !vec_vtype_spec[8] &&
+        vec_vtype_spec[5:0] == 6'h17 && !vec_vstart_nonzero &&
+        fv80_insn[31:25] == 7'b1100001 && fv80_insn[19:0] ==
+        {5'd12,3'b010,5'd8,7'h57};
+    wire fv80_arith = riscv_pkg::vector_arith_illegal(
+        vec_vtype_spec,32'(from_id_to_ex.instruction),VLEN,0,0);
+    wire fv80_bad = (fv80_cls[0] && vec_vtype_spec[8]) ||
+        (fv80_cls[1] && fv80_arith) || (fv80_cls[2] && vec_vstart_nonzero);
+    wire fv80_head = decoded_queue_valid && (vec_alloc_is_varith || vec_alloc_is_vtox);
+    wire fv80_take = vec_alloc && (vec_alloc_is_varith || vec_alloc_is_vtox);
+    always @(posedge i_clk) begin
+      if (i_rst) begin
+        fv80_check <= 0;
+        fv80_released <= 0;
+        fv80_reg <= 0;
+        fv80_reused <= 0;
+        fv80_redirect <= 0;
+      end else begin
+        if (fv_started && $past(!i_rst && !rob_alloc_req.alloc_valid && !flush_pipeline)) begin
+          if ($past(decoded_queue_valid))
+            assert (decoded_queue_valid && fv80_insn == $past(fv80_insn));
+          if (vec_tracker_valid && $past(vec_tracker_valid))
+            assert (vec_vtype_spec == $past(vec_vtype_spec));
+        end
+        if (fv80_check) begin
+          assert (!vec_arith_ready);
+          assert ({u_vtype_tracker.start_predicted_q,vec_vstart_nonzero,
+                   vec_tracker_valid,vec_vtype_spec} == fv80_expected);
+        end
+        fv80_check <= checkpoint_restore;
+        assert (checkpoint_save == rob_checkpoint_valid);
+        if (csr_commit_fire || flush_all || checkpoint_restore) assert (!vec_alloc);
+        if (checkpoint_save) begin
+          assert (vec_alloc && checkpoint_id < FV80N && checkpoint_id == rob_checkpoint_id);
+          assert (!checkpoint_in_use[checkpoint_id]);
+          if (checkpoint_save_for_slot2)
+            assert (rob_alloc_req_2.alloc_valid && rob_alloc_resp_2.alloc_ready &&
+                    checkpoint_branch_tag == rob_alloc_resp_2.alloc_tag);
+          if (!checkpoint_save_for_slot2)
+            assert (checkpoint_branch_tag == rob_alloc_resp.alloc_tag);
+          fv80_saved[checkpoint_id] <= u_vtype_tracker.next_alloc;
+        end
+        if (checkpoint_restore) begin
+          assert (flush_pipeline && !flush_all && !csr_commit_fire && !checkpoint_save);
+          assert (checkpoint_restore_id < FV80N && checkpoint_in_use[checkpoint_restore_id]);
+          assert (checkpoint_owner_tag[checkpoint_restore_id] ==
+                  (mispredict_recovery_pending ? mispredict_commit_q.tag : early_mispredict_tag));
+          fv80_expected <= fv80_saved[checkpoint_restore_id];
+          cover (checkpoint_restore_id == 0 && fv80_reused && vec_tracker_valid &&
+                 fv80_saved[0][9] && vec_vtype_spec != fv80_saved[0][8:0]);
+        end
+        if (fv80_take) begin
+          assert (decoded_queue_valid && vec_tracker_valid && vec_arith_ready);
+          assert (dispatch_vec_restart_forbidden == fv80_cls[2]);
+          assert (rob_alloc_req.vec_illegal == fv80_bad);
+          cover (vec_alloc_is_varith && vec_vtype_spec[5:0] == 6'h05 && !fv80_bad);
+          cover (fv80_widen && fv80_insn[24:20] == 10 && !fv80_bad);
+          cover (fv80_widen && fv80_insn[24:20] == 8 && fv80_arith && fv80_bad);
+          cover (vec_vstart_nonzero && fv80_cls[2] && !vec_vtype_spec[8] &&
+                 (!fv80_cls[1] || !fv80_arith));
+          cover (vec_vstart_nonzero && !fv80_cls[2] && !fv80_bad);
+          cover (fv80_redirect);
+          fv80_redirect <= 0;
+        end
+        if (checkpoint_restore)
+          fv80_redirect <= fv_started && $past(!i_rst && fv80_head && !vec_alloc &&
+                                               !flush_pipeline) && fv80_head && !vec_alloc &&
+                           32'(from_id_to_ex.instruction) == $past(32'(from_id_to_ex.instruction));
+        if (checkpoint_in_use[0] && !checkpoint_in_use_next[0]) begin
+          fv80_released <= fv80_saved[0][9];
+          fv80_reg <= 0;
+          fv80_reused <= 0;
+          fv80_old <= fv80_saved[0][8:0];
+        end
+        if (fv80_released && vec_alloc && vec_alloc_is_vcfg)
+          fv80_reg <= from_id_to_ex.instruction_operation == riscv_pkg::VSETVL;
+        if (checkpoint_restore || csr_commit_fire) fv80_reg <= 0;
+        if (checkpoint_save && checkpoint_id == 0) begin
+          fv80_reused <= fv80_released && fv80_reg && vec_tracker_valid &&
+                         vec_vtype_spec != fv80_old && !vec_alloc_is_vcfg;
+          fv80_released <= 0;
+          fv80_reg <= 0;
+        end
+        if (flush_all) begin
+          fv80_released <= 0;
+          fv80_reg <= 0;
+          fv80_reused <= 0;
+          fv80_redirect <= 0;
+        end
+      end
+    end
+`endif
   end else begin : gen_no_vector_unit
     assign vec_vmt_view = '0;
     assign vec_vmem_quiet = 1'b1;
@@ -7365,6 +7597,23 @@ module cpu_ooo #(
       end
     end
   end
+`endif
+
+
+`ifdef FVTRI_035
+  logic core_past_valid = 1'b0;
+  always_ff @(posedge i_clk) begin
+    if (!core_past_valid) assume (i_rst);
+    core_past_valid <= 1'b1;
+  end
+`endif
+
+
+`ifdef CONNECTED_HISTORY
+  `include "connected_inputs.svh"
+`ifdef FP_RESTORE
+  `include "fp_restore.svh"
+`endif
 `endif
 
 endmodule : cpu_ooo

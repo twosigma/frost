@@ -158,6 +158,21 @@ def _read_packet(dut: Any, *, slot2: bool = False) -> dict[str, Any]:
     return _unpack_struct(IF_TO_PD_FIELDS, int(sig.value))
 
 
+def _check_fetch_slots(dut: Any, *expected: tuple[int, int]) -> None:
+    """Check both slots in order, using the raw parcel for compressed instructions."""
+    for slot in range(2):
+        packet = _read_packet(dut, slot2=slot == 1)
+        if slot >= len(expected):
+            assert packet["sel_nop"], (slot, packet)
+            continue
+        pc, instr = expected[slot]
+        assert not packet["sel_nop"] and not packet["fetch_fault"], (slot, packet)
+        assert packet["program_counter"] == pc
+        compressed = instr & 3 != 3
+        assert packet["sel_compressed"] == compressed
+        assert packet["raw_parcel" if compressed else "effective_instr"] == instr
+
+
 async def _settle() -> None:
     await Timer(1, unit="ns")
 
@@ -165,6 +180,28 @@ async def _settle() -> None:
 async def _step(dut: Any) -> None:
     await RisingEdge(dut.i_clk)
     await _settle()
+
+
+async def _launch_empty_fetch(dut: Any, pc: int) -> None:
+    """Launch a normal request with no prior response or queued instruction."""
+    _drive_window(dut, word0=NOP_INSTR, served_pc=0)
+    await _settle()
+    assert int(dut.o_pc.value) == pc
+    assert int(dut.f0_launch.value) and not int(dut.f1_push_valid.value)
+    _check_fetch_slots(dut)
+    await _step(dut)
+    assert int(dut.f1_req_valid_q.value) and int(dut.f1_win_pc.value) == pc
+
+
+async def _check_resteer(dut: Any, target: int) -> None:
+    """Check F1's selected arm and the registered PC and direction bank index."""
+    assert int(dut.npc_sel.value) == 1 << 5
+    assert int(dut.f1_resteer_target.value) == target
+    await _step(dut)
+    assert int(dut.o_fetch_redirect.value) and int(dut.o_pc.value) == target
+    mask = (1 << len(dut.pc_even_dir_idx)) - 1
+    expected_even = ((target >> 3) + ((target >> 2) & 1)) & mask
+    assert int(dut.pc_even_dir_idx.value) == expected_even
 
 
 def _clear_inputs(dut: Any, *, boot_addr: int = BASE_PC) -> None:
@@ -740,8 +777,93 @@ async def test_false_btb_interior_halfword_triggers_resteer(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_fetchq_f1_resteer_consumed_width(dut: Any) -> None:
+    """A false hit skips only consumed parcels. A tag miss retries the original PC."""
+    pc = 0x101E
+    first, second, third = (pc, 0x0085), (pc + 2, 0x0105), (pc + 4, 0x0185)
+    word0 = _word(lo=COMPRESSED_NOP, hi=first[1])
+    word1 = _word(lo=second[1], hi=third[1])
+    await _reset_dut(dut, boot_addr=pc, enable_bp=True)
+
+    # Both predictions start in the upper half of word 0. Only the native
+    # one needs word 1. The bytes actually encode three distinct C.ADDIs.
+    for certified in (False, True):
+        await _train_btb(
+            dut, pc=pc, target=BRANCH_TARGET, compressed=not certified, jump=True
+        )
+        for bad_tag in (False, True):
+            await _redirect_fence(dut, pc)
+            assert int(dut.o_fetch_need_word1.value) == certified
+            await _launch_empty_fetch(dut, pc)
+            assert int(dut.o_pc.value) == BRANCH_TARGET
+            assert int(dut.f1_src_btb_taken.value) and not int(
+                dut.f1_src_btb_is_span.value
+            )
+            assert int(dut.f1_btb_pos.value) == 1
+
+            if bad_tag:
+                _drive_window(
+                    dut,
+                    word0=ADD_INSTR_A,
+                    word1=ADD_INSTR_B,
+                    served_pc=pc + 0x40,
+                    word1_ready=int(certified),
+                )
+                await _settle()
+                assert int(dut.f1_tag_resteer.value)
+                assert not int(dut.f1_accept.value) and not int(dut.f1_push_valid.value)
+                _check_fetch_slots(dut)
+                await _check_resteer(dut, pc)
+                assert not int(dut.q_count_ge.value)
+                # A tag retry protects the complete window and inhibits the old hit.
+                assert int(dut.o_fetch_need_word1.value)
+                await _launch_empty_fetch(dut, pc)
+                assert not int(dut.f1_src_btb_taken.value)
+
+            full = certified or bad_tag
+            _drive_window(
+                dut,
+                word0=word0,
+                word1=word1 if full else ADD_INSTR_D,
+                served_pc=pc,
+                word1_ready=int(full),
+            )
+            await _settle()
+            assert int(dut.f1_accept.value) and int(dut.f1_push_valid.value)
+            assert int(dut.f1_short_win.value) == (not full)
+            assert int(dut.f1_push_count.value) == (3 if full else 1)
+            assert not _read_packet(dut)["btb_predicted_taken"]
+            if full:
+                _check_fetch_slots(dut, first, second)
+            else:
+                _check_fetch_slots(dut, first)
+
+            if bad_tag:
+                assert not int(dut.f1_resteer.value)
+                assert int(dut.o_pc.value) == 0x1024
+                await _step(dut)
+            else:
+                assert int(dut.f1_full_pred.value) == certified
+                assert int(dut.f1_false_btb_resteer.value)
+                await _check_resteer(dut, 0x1024 if certified else 0x1020)
+
+            if not full:
+                await _launch_empty_fetch(dut, 0x1020)
+                _drive_window(dut, word0=word1, word1=ADD_INSTR_C, served_pc=0x1020)
+                await _settle()
+                _check_fetch_slots(dut, second, third)
+                await _step(dut)
+            _drive_window(dut, word0=NOP_INSTR, valid=0)
+            await _settle()
+            _check_fetch_slots(dut, third if full else (0x1024, ADD_INSTR_C))
+            await _step(dut)
+            assert not int(dut.q_count_ge.value)
+            _check_fetch_slots(dut)
+
+
+@cocotb.test()
 async def test_spanning_btb_branch_fetches_second_word_then_steers(dut: Any) -> None:
-    """A 32-bit predicted branch at hw[3] fetches its upper halfword before steering to target."""
+    """A predicted branch at hw[3] steers to its target when the tail request launches."""
     # Window 0: [0]=C.NOP, [1..2]=ADD_INSTR_A, [3]=BRANCH_INSTR[15:0]
     # Window 1 (span_tail): [0]=BRANCH_INSTR[31:16]
     w0 = _word(lo=COMPRESSED_NOP, hi=ADD_INSTR_A & 0xFFFF)
@@ -807,6 +929,101 @@ async def test_spanning_btb_branch_fetches_second_word_then_steers(dut: Any) -> 
     s1 = _read_packet(dut, slot2=False)
     assert s1["sel_nop"] is False and s1["program_counter"] == BRANCH_TARGET
     assert s1["effective_instr"] == ADD_INSTR_C
+
+
+async def _check_delayed_span(dut: Any, window: int, instr: int, *, jump: bool) -> None:
+    """Compare a launched tail with one armed while the provider is idle."""
+    pc, tail, target = window + 6, window + 8, window + 0x200
+    head0 = _word(lo=COMPRESSED_NOP, hi=ADD_INSTR_A)
+    head1 = _word(lo=ADD_INSTR_A >> 16, hi=instr)
+    await _reset_dut(dut, boot_addr=window, enable_bp=True)
+    await _train_btb(dut, pc=pc, target=target, jump=jump)
+
+    for collapsed in (False, True):
+        await _redirect_fence(dut, window)
+        _drive_window(dut, word0=NOP_INSTR, served_pc=0, valid=int(not collapsed))
+        await _settle()
+        assert int(dut.f0_launch.value) == (not collapsed)
+        _check_fetch_slots(dut)
+        await _step(dut)
+
+        _drive_window(dut, word0=head0, word1=head1, served_pc=window)
+        await _settle()
+        assert int(dut.f1_collapsed_accept.value) == collapsed
+        assert int(dut.f1_accept.value) == (not collapsed)
+        assert int(dut.f1_valid_btb_taken.value) and int(dut.f1_src_btb_is_span.value)
+        assert int(dut.f1_btb_pos.value) == 3
+        marked_low = int(dut.f1_raw_p3.value)
+        _check_fetch_slots(dut, (window, COMPRESSED_NOP), (window + 2, ADD_INSTR_A))
+        assert int(dut.o_pc.value) == (window if collapsed else tail)
+        assert int(dut.f0_launch.value) == (not collapsed)
+        assert int(dut.npc_sel.value) == 1 << (13 if collapsed else 7)
+        await _step(dut)
+
+        _drive_window(dut, word0=NOP_INSTR, served_pc=tail, valid=0)
+        await _settle()
+        for cycle in range(3):
+            assert int(dut.o_pc.value) == (tail if collapsed else target), cycle
+            assert int(dut.fetch_pa_valid.value) and not int(dut.f0_stop_fetch.value)
+            assert int(dut.f1_req_valid_q.value) == (not collapsed)
+            assert int(dut.span_btb_valid_q.value) == collapsed
+            # The first idle edge arms a collapsed request at the tail PC.
+            assert int(dut.collapsed_armed_q.value) == (collapsed and cycle > 0)
+            if not collapsed or cycle:
+                assert int(dut.f1_win_pc.value) == tail
+                assert int(dut.f1_is_span_tail.value)
+            assert int(dut.f1_carry_hi_q.value) and int(dut.q_count_eq1.value)
+            assert int(dut.q_ring_last.value) & 1 and int(dut.view0.value) == marked_low
+            assert not int(dut.f1_push_valid.value) and not int(dut.q_pop_count.value)
+            assert int(dut.npc_sel.value) == 1 << 6
+            _check_fetch_slots(dut)
+            await _step(dut)
+
+        _drive_window(
+            dut,
+            word0=_word(lo=instr >> 16, hi=COMPRESSED_ADDIW),
+            word1=ADD_INSTR_B,
+            served_pc=tail,
+        )
+        await _settle()
+        assert int(dut.o_pc.value) == (tail if collapsed else target)
+        assert int(dut.f1_win_pc.value) == tail
+        assert int(dut.f1_accept.value) == (not collapsed)
+        assert int(dut.f1_collapsed_accept.value) == collapsed
+        assert int(dut.f0_launch.value) == (not collapsed)
+        assert int(dut.npc_sel.value) == 1 << (7 if collapsed else 13)
+        assert int(dut.f1_push_valid.value) and int(dut.f1_push_count.value) == 1
+        _check_fetch_slots(dut, (pc, instr))
+        branch = _read_packet(dut)
+        assert (
+            branch["btb_predicted_taken"] and branch["btb_predicted_target"] == target
+        )
+        await _step(dut)
+        assert not int(dut.q_count_ge.value) and not int(dut.f1_carry_hi_q.value)
+
+        if collapsed:
+            await _launch_empty_fetch(dut, target)
+        _drive_window(dut, word0=ADD_INSTR_C, word1=ADD_INSTR_D, served_pc=target)
+        await _settle()
+        assert int(dut.f1_accept.value)
+        _check_fetch_slots(dut, (target, ADD_INSTR_C), (target + 4, ADD_INSTR_D))
+        await _step(dut)
+        _drive_window(dut, word0=NOP_INSTR, valid=0)
+        await _settle()
+        _check_fetch_slots(dut)
+        assert not int(dut.q_count_ge.value)
+
+
+@cocotb.test()
+async def test_span_tail_delayed_after_target_step(dut: Any) -> None:
+    """A taken BEQ at W+6 retains its low parcel through three missing replies."""
+    await _check_delayed_span(dut, BASE_PC, 0x1E52_8D63, jump=False)  # beq x5,x5,+506
+
+
+@cocotb.test()
+async def test_split_span_delayed_tail_pc(dut: Any) -> None:
+    """A JAL split over a line steers on tail launch or collapsed acceptance."""
+    await _check_delayed_span(dut, BASE_PC + 24, 0x1FA0_006F, jump=True)  # jal x0,+506
 
 
 @cocotb.test()
@@ -1183,6 +1400,102 @@ async def _launch_and_present(
 # -----------------------------------------------------------------------------
 # Group A: Redirects during fetch gaps & stalls (no duplicates / no +2 desync)
 # -----------------------------------------------------------------------------
+
+
+@cocotb.test()
+async def test_fetchq_redirect_split_instruction(dut: Any) -> None:
+    """A stalled redirect discards a lone ADDI low half and its returning suffix."""
+    tail = BASE_PC + 8
+    head0 = _word(lo=COMPRESSED_NOP, hi=ADD_INSTR_A)
+    head1 = _word(lo=ADD_INSTR_A >> 16, hi=0x0093)
+    suffix = _word(lo=0x4560, hi=COMPRESSED_NOP)
+    old_hist, target_hist = 0x1234, 0x5678
+    await _reset_dut(dut)
+
+    for ex_wins in (False, True):
+        target = (BRANCH_TARGET if ex_wins else PD_TARGET) + 2
+        for late in (False, True):
+            await _redirect_fence(dut, BASE_PC)
+            dut.i_itt_hist.value = old_hist
+            await _launch_empty_fetch(dut, BASE_PC)
+            _drive_window(dut, word0=head0, word1=head1, served_pc=BASE_PC)
+            await _settle()
+            _check_fetch_slots(
+                dut, (BASE_PC, COMPRESSED_NOP), (BASE_PC + 2, ADD_INSTR_A)
+            )
+            assert int(dut.o_tage_lookup_hist.value) == old_hist
+            assert int(dut.f0_launch.value) and int(dut.o_pc.value) == tail
+            old_low = int(dut.f1_raw_p3.value)
+            await _step(dut)
+            _drive_window(dut, word0=suffix, served_pc=tail, valid=0)
+            await _settle()
+            assert int(dut.q_count_eq1.value) and int(dut.f1_carry_hi_q.value)
+            assert int(dut.view0.value) == old_low
+            assert int(dut.u_parcel_queue.meta_count_q.value) == 1
+            assert int(dut.f1_req_valid_q.value) and int(dut.f1_win_pc.value) == tail
+            _check_fetch_slots(dut)
+
+            # On the first clear edge a matching response can still be in
+            # the bypass view. Neither slot may reach PD from that view.
+            held_pc = int(dut.o_pc.value)
+            dut.i_pd_redirect.value = 1
+            dut.i_pd_redirect_target.value = PD_TARGET + 2
+            for cycle in range(3):
+                stalled = cycle < 2
+                _drive_pipeline_ctrl(dut, {"stall": stalled})
+                if not stalled and ex_wins:
+                    _drive_from_ex(
+                        dut, {"branch_taken": 1, "branch_target_address": target}
+                    )
+                dut.i_instr_valid.value = int(cycle == 0 and not late)
+                await _settle()
+                arm = 6 if stalled else (3 if ex_wins else 4)
+                assert int(dut.npc_sel.value) == 1 << arm
+                assert int(dut.pqueue_flush.value) and not int(dut.f1_accept.value)
+                assert int(dut.f1_push_valid.value) == (cycle == 0 and not late)
+                _check_fetch_slots(dut)
+                await _step(dut)
+                assert int(dut.o_pc.value) == (held_pc if stalled else target)
+                assert not int(dut.q_count_ge.value) and not int(dut.q_stop_fetch.value)
+                assert not int(dut.u_parcel_queue.meta_count_q.value)
+                assert not int(dut.f1_carry_hi_q.value) and not int(
+                    dut.f1_req_valid_q.value
+                )
+
+            dut.i_pd_redirect.value = 0
+            _drive_from_ex(dut, {})
+            dut.i_itt_hist.value = target_hist
+            await _launch_empty_fetch(dut, target)
+            if late:
+                _drive_window(dut, word0=suffix, served_pc=tail)
+                await _settle()
+                assert int(dut.f1_tag_resteer.value) and not int(
+                    dut.f1_push_valid.value
+                )
+                _check_fetch_slots(dut)
+                await _check_resteer(dut, target)
+                assert not int(dut.u_parcel_queue.meta_count_q.value)
+                await _launch_empty_fetch(dut, target)
+
+            _drive_window(
+                dut,
+                word0=_word(lo=COMPRESSED_NOP, hi=COMPRESSED_ADDIW),
+                word1=ADD_INSTR_B,
+                served_pc=target,
+            )
+            await _settle()
+            assert int(dut.f1_accept.value) and int(dut.f1_start_off.value)
+            _check_fetch_slots(
+                dut, (target, COMPRESSED_ADDIW), (target + 2, ADD_INSTR_B)
+            )
+            assert int(dut.o_tage_lookup_hist.value) == target_hist
+            await _step(dut)
+            _drive_window(dut, word0=NOP_INSTR, valid=0)
+            await _settle()
+            _check_fetch_slots(dut)
+            assert not int(dut.q_count_ge.value) and not int(
+                dut.u_parcel_queue.meta_count_q.value
+            )
 
 
 @cocotb.test()

@@ -74,7 +74,7 @@ class ConfigWatch:
         tage_masked = False
         while True:
             await FallingEdge(self.hart.i_clk)
-            reset = int(self.hart.i_rst.value)
+            reset = int(self.hart.rst_self.value)
             # F1 supplies two words. Hide tagged predictions only for the
             # branch's fetch window to make random startup and retraining
             # irrelevant to the directed fall-through on slot 2.

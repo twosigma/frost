@@ -182,7 +182,7 @@ def grant_watch(monkeypatch: pytest.MonkeyPatch) -> Any:
         dbg_commit_2_pc=Signal(),
         dbg_commit_2_value=Signal(),
     )
-    hart = SimpleNamespace(cpu_inst=cpu, i_clk=Signal(), i_rst=Signal())
+    hart = SimpleNamespace(cpu_inst=cpu, i_clk=Signal(), rst_self=Signal())
     platform = SimpleNamespace(cpu=SimpleNamespace(hart=hart), cpu_interrupts=Signal())
     monkeypatch.setenv("FROST_CRYPTO_IRQ_GRANT", "45")
     return watch_module.GrantWatch(
@@ -238,7 +238,7 @@ def test_grant_reset_releases_inflight_timer(
         assert isinstance(grant_watch.platform.cpu_interrupts.value, Force)
         assert grant_watch.trial.irq
 
-        grant_watch.hart.i_rst.value = 1
+        grant_watch.hart.rst_self.value = 1
         watcher.send(None)
         assert isinstance(grant_watch.platform.cpu_interrupts.value, Release)
         assert grant_watch.trial is None

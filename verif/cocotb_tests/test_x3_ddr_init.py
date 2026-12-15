@@ -20,7 +20,10 @@ must wait for every write response. A refused write must withhold o_done.
 The write channels stay idle before i_start and after o_done, when the board
 hands them to the CPU.
 
-The registry reduces REGION_BYTES for simulation; each board sets its full map.
+Run x3_ddr_init or vcu118_ddr_init with test_run_cocotb.py. The same cases
+run under x3_ddr_init_two_beats and x3_ddr_init_shallow. Select just the
+directed response tests with --testcase 'test_write_response_.*'.
+The registry reduces REGION_BYTES for simulation. Each board sets its full map.
 """
 
 import os
@@ -28,8 +31,11 @@ import random
 from typing import Any
 
 import cocotb
+import pytest
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+
+from cocotb_tests.axi.write_responses import WriteEdge, WriteResponses
 
 CLOCK_PERIOD_NS = 10
 
@@ -54,6 +60,56 @@ RESP_DECERR = 3
 
 # Generous: the ideal run is about TOTAL_BURSTS * BEATS_PER_BURST cycles.
 RUN_TIMEOUT_CYCLES = 200 * TOTAL_BURSTS + 1000
+
+
+class Sweep:
+    """Predict the registered counts and handoff using only settled bus pins."""
+
+    def __init__(self) -> None:
+        """Start with no writes or errors after reset."""
+        self.writes = WriteResponses()
+        self.beat = 0
+        self.started = False
+        self.failed = False
+        self.done = False
+
+    def sample(self, dut: Any) -> WriteEdge:
+        """Check offers against prior edges, then account for this edge."""
+        writes = self.writes
+        edge = WriteEdge.sample(dut, "o_", "i_", implicit_id=0)
+        # The last response takes one more clock to release the board.
+        self.done = (
+            writes.aw == writes.wlast == writes.b == TOTAL_BURSTS and not self.failed
+        )
+        # Neither channel may spend a credit returned on this very edge.
+        limit = min(TOTAL_BURSTS, writes.b + OUTSTANDING_CAP)
+        if int(dut.o_awvalid.value):
+            assert writes.aw < limit, f"AW offered beyond limit {limit}: {writes}"
+        if int(dut.o_wvalid.value):
+            assert writes.wlast < limit, f"W offered beyond limit {limit}: {writes}"
+        writes.observe(edge)
+        self.started |= bool(int(dut.i_start.value))
+        if edge.wlast is not None:
+            self.beat = (self.beat + 1) % BEATS_PER_BURST
+            assert edge.wlast == (self.beat == 0), f"misplaced WLAST: {writes}"
+        if edge.bid is not None and edge.bready:
+            self.failed |= int(dut.i_bresp.value) != RESP_OKAY
+        return edge
+
+    def check_registered(self, dut: Any) -> None:
+        """Compare after the flops settle, independently of the response driver."""
+        writes = self.writes
+        assert int(dut.aw_q.value) == writes.aw, writes
+        assert int(dut.w_q.value) == writes.wlast, writes
+        assert int(dut.b_q.value) == writes.b, writes
+        assert int(dut.beat_q.value) == self.beat, writes
+        assert int(dut.resp_error_q.value) == self.failed, writes
+        assert int(dut.o_done.value) == self.done, writes
+        assert int(dut.o_busy.value) == (not self.done), writes
+        assert int(dut.o_bready.value) == (self.started and not self.done), writes
+        if self.done:
+            assert not int(dut.o_awvalid.value)
+            assert not int(dut.o_wvalid.value)
 
 
 class WriteSlave:
@@ -132,6 +188,7 @@ class WriteSlave:
 
     async def _run(self) -> None:
         dut = self._dut
+        sweep = Sweep()
         bvalid = 0
         while True:
             await FallingEdge(dut.i_clk)
@@ -148,6 +205,7 @@ class WriteSlave:
             dut.i_bresp.value = self._bresp
 
             await ReadOnly()
+            sweep.sample(dut)
             self._check_persistence(dut)
             aw_fire = int(dut.o_awvalid.value) and int(dut.i_awready.value)
             w_fire = int(dut.o_wvalid.value) and int(dut.i_wready.value)
@@ -189,6 +247,8 @@ class WriteSlave:
             if b_fire:
                 self._responses_sent += 1
                 bvalid = 0
+            await ReadOnly()
+            sweep.check_registered(dut)
 
 
 def _idle_inputs(dut: Any) -> None:
@@ -210,6 +270,148 @@ async def _reset(dut: Any) -> Clock:
     dut.i_rst_n.value = 1
     await FallingEdge(dut.i_clk)
     return clock
+
+
+async def _cycle(
+    dut: Any,
+    sweep: Sweep,
+    *,
+    aw: bool = False,
+    w: bool = False,
+    b: bool = False,
+    error: bool = False,
+    reject: str = "",
+) -> WriteEdge:
+    """Drive READY and B on the falling edge and sample before the rising edge."""
+    await FallingEdge(dut.i_clk)
+    dut.i_awready.value = int(aw)
+    dut.i_wready.value = int(w)
+    dut.i_bvalid.value = int(b)
+    dut.i_bresp.value = RESP_DECERR if error else RESP_OKAY
+    await ReadOnly()
+    if reject:
+        edge = WriteEdge.sample(dut, "o_", "i_", implicit_id=0)
+        assert edge.bid == 0 and edge.bready == sweep.started, edge
+        with pytest.raises(AssertionError, match=reject):
+            sweep.sample(dut)
+        dut._log.info("Rejected %s on %s with prior %s", reject, edge, sweep.writes)
+        # Clock the illegal input once. Reset before the RTL checks the
+        # resulting counts so only the pre-edge observer decides this case.
+        await RisingEdge(dut.i_clk)
+        await FallingEdge(dut.i_clk)
+        _idle_inputs(dut)
+        await RisingEdge(dut.i_clk)
+        return edge
+    edge = sweep.sample(dut)
+    if b:
+        assert edge.bready, "expected the running initializer to accept B"
+    await RisingEdge(dut.i_clk)
+    await ReadOnly()
+    sweep.check_registered(dut)
+    return edge
+
+
+async def _burst(
+    dut: Any,
+    sweep: Sweep,
+    *,
+    aw: bool = True,
+    w: bool = True,
+    b: bool = False,
+    reject: str = "",
+) -> None:
+    """Arrange any AW and B transfers on the edge accepting the last beat."""
+    for _ in range(BEATS_PER_BURST - 1 if w else 0):
+        await _cycle(dut, sweep)
+        edge = await _cycle(dut, sweep, w=True)
+        assert edge.wlast is False, edge
+    # Allow a registered VALID to rearm, with both READYs low.
+    await _cycle(dut, sweep)
+    edge = await _cycle(dut, sweep, aw=aw, w=w, b=b, reject=reject)
+    assert edge.aw == (0 if aw else None), edge
+    assert edge.wlast == (True if w else None), edge
+
+
+@cocotb.test()
+@cocotb.parametrize(
+    case=(
+        "idle",
+        "unmatched",
+        "aw_only",
+        "wlast_only",
+        "first_pair",
+        "with_wlast",
+        "with_aw",
+        "duplicate",
+    )
+)
+async def test_write_response_rejected(dut: Any, case: str) -> None:
+    """Reject B without a previously accepted, still unacknowledged pair."""
+    await _reset(dut)
+    dut.i_start.value = int(case != "idle")
+    sweep = Sweep()
+    if case in ("aw_only", "with_wlast"):
+        await _burst(dut, sweep, w=False)
+    elif case in ("wlast_only", "with_aw"):
+        await _burst(dut, sweep, aw=False)
+    elif case == "duplicate":
+        await _burst(dut, sweep)
+        await _cycle(dut, sweep, b=True)
+    # A simultaneous first AW, WLAST and B leaves all three counters equal.
+    missing = "WLAST" if case in ("aw_only", "with_wlast") else "AW"
+    await _burst(
+        dut,
+        sweep,
+        aw=case in ("first_pair", "with_aw"),
+        w=case in ("first_pair", "with_wlast"),
+        b=True,
+        reject=f"B without prior {missing}",
+    )
+
+
+@cocotb.test()
+@cocotb.parametrize(lead=("aw", "wlast"))
+async def test_write_response_limits(dut: Any, lead: str) -> None:
+    """Fill each channel alone, delay B at capacity, then drain the whole sweep."""
+    await _reset(dut)
+    dut.i_start.value = 1
+    sweep = Sweep()
+    for channel in (lead, "wlast" if lead == "aw" else "aw"):
+        for _ in range(OUTSTANDING_CAP):
+            await _burst(dut, sweep, aw=channel == "aw", w=channel == "wlast")
+        for _ in range(5):
+            await _cycle(dut, sweep, aw=channel == "aw", w=channel == "wlast")
+    assert sweep.writes.aw == sweep.writes.wlast == OUTSTANDING_CAP
+    assert sweep.writes.b == 0
+
+    # Return one credit. Each later pair can overlap B for an older burst.
+    await _cycle(dut, sweep, b=True)
+    for _ in range(TOTAL_BURSTS - OUTSTANDING_CAP):
+        await _burst(dut, sweep, b=True)
+    for _ in range(OUTSTANDING_CAP - 2):
+        await _cycle(dut, sweep, b=True)
+    assert sweep.writes.b == TOTAL_BURSTS - 1
+    for _ in range(7):
+        await _cycle(dut, sweep, aw=True, w=True)
+    await _cycle(dut, sweep, b=True)
+    for _ in range(4):
+        await _cycle(dut, sweep, aw=True, w=True)
+    assert sweep.done
+
+
+@cocotb.test()
+async def test_write_response_last_error(dut: Any) -> None:
+    """Overlap B with the next pair, then refuse only the last write."""
+    await _reset(dut)
+    dut.i_start.value = 1
+    sweep = Sweep()
+    for burst in range(TOTAL_BURSTS):
+        await _burst(dut, sweep, b=burst > 0)
+    await _cycle(dut, sweep, b=True, error=True)
+    assert sweep.writes.b == TOTAL_BURSTS
+    for _ in range(12):
+        await _cycle(dut, sweep, aw=True, w=True)
+    assert sweep.failed and not sweep.done
 
 
 async def _run_to_done(dut: Any) -> int:
@@ -398,7 +600,7 @@ async def test_a_refused_write_never_completes(dut: Any) -> None:
     slave.stop()
 
 
-@cocotb.test(skip=os.environ.get("DDR_INIT_ASYNC_RESET") != "1")
+@cocotb.test()
 @cocotb.parametrize(pulse=("between_edges", "stopped_clock", "mid_sweep"))
 async def test_async_restart(dut: Any, pulse: str) -> None:
     """A clockless reset drops DONE or outstanding work and restarts at zero."""

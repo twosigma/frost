@@ -234,15 +234,11 @@ module axi_checker #(
     end
   end
 `else
-  /* verilator lint_off UNUSEDSIGNAL */
   logic unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign unused = ^{i_clk, i_rst};
 `endif
 `else
-  /* verilator lint_off UNUSEDSIGNAL */
   logic unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign unused = ^{i_clk, i_rst};
 `endif
 
