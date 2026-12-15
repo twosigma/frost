@@ -1,0 +1,47 @@
+[tasks]
+f16_due_bmc half bmc
+f16_due_cover half witness
+sum_due_bmc sum bmc
+sum_due_cover sum witness
+
+[options]
+bmc: mode bmc
+witness: mode cover
+depth 120
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+half: read_slang --single-unit -DSYNTHESIS -DVEC_FP_REAL -DF16_DUE --top vec_fp_stream_formal -GVRF_REG_DATA=1 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv
+sum: read_slang --single-unit -DSYNTHESIS -DVEC_FP_REAL --top vec_fp_stream_formal -GVRF_REG_DATA=1 riscv_pkg.sv vec_pkg.sv fp_pipe_lzc.sv fp_fma_pipe.sv vec_fma.sv vec_ordered_add.sv vec_f2f.sv vec_ordered_sum.sv vec_fp_misc.sv vec_f2i.sv vec_i2f.sv vec_fdivsqrt.sv vec_fp_estimate.sv vec_fd_fma.sv vec_fp_lane.sv vec_fp_contexts.sv vec_fp_forward.sv vec_fp_exec.sv vec_fp_stream_formal.sv
+hierarchy -top vec_fp_stream_formal
+script free_undefined.ys
+prep -top vec_fp_stream_formal -flatten
+half: select -assert-count 11 t:$check r:FLAVOR=assert %i
+half: select -assert-count 5 t:$check r:FLAVOR=cover %i
+sum: select -assert-count 8 t:$check r:FLAVOR=assert %i
+sum: select -assert-count 2 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_add.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_ordered_sum.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_misc.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_f2i.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_i2f.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fdivsqrt.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_estimate.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fd_fma.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_lane.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_contexts.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_forward.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_fp_exec.sv
+vec_fp_stream_formal.sv
+free_undefined.ys

@@ -528,6 +528,11 @@ Vivado does on the X3. The debug slice writer's crossing to the
 program-loading port depends on that timing: its `dc_fifo` passes binary
 pointers through synchronizers whose first stage must meet timing.
 
+Hold `platform_top.i_rst` high for at least 20 `i_clk` cycles (five
+`i_clk_div4` cycles). The divided-clock reset passes through two flops, so
+the pulse must reach the divided-clock side of each `dc_fifo` while the
+main-clock side is held in reset.
+
 **External TAP reset.** With power-on reset inactive, `i_jtag_trst_n`
 directly resets the rising-edge TAP state and falling-edge instruction
 register. Assert it asynchronously. Release it 10–20 ns after TCK falls
@@ -589,8 +594,9 @@ flow; clock membership alone would not establish them for another design:
    [`soc_top.sv`](../hw/rtl/soc_top/soc_top.sv) and
    [`frost_sram_2rw.sv`](sram/frost_sram_2rw.sv). The query requests
    `core_clk_div4`, rejecting `clk1` on `core_clk`; the instruction-memory
-   cone stops at its write-data register on `i_clk_div4`. The other five
-   reference ports reach ordinary registers rather than dual-clock macros.
+   cone stops at its write-data register on `i_clk_div4`. The same input also
+   reaches the debug slice writer's `mirror_word_q[0]` on `i_clk_div4`.
+   The other five reference ports reach ordinary registers.
    A future reference driving only `din1` could incorrectly select `clk0`
    if queried for its domain; it would need a data-pin-to-clock check before
    reusing this lookup.

@@ -245,9 +245,11 @@ module divider #(
 
   logic f_past_valid = 1'b0;
   always @(posedge i_clk) f_past_valid <= 1'b1;
+`ifndef DIVIDER_RESTART_PROOF
   always @(posedge i_clk) begin
     if (f_past_valid) assume (!i_rst);
   end
+`endif
 
   logic f_word;
   logic [CountWidth:0] f_cycles;
@@ -259,6 +261,47 @@ module divider #(
       f_cycles <= f_cycles + 1'b1;
     end
   end
+
+`ifdef DIVIDER_RESTART_PROOF
+  // Check the arithmetic at every real-width radix-4 step. An independent
+  // multiply/add and the remainder bound uniquely determine the digit.
+  logic f_reset_run, f_restarted;
+  always @(posedge i_clk) begin
+    if (i_rst) begin
+      f_reset_run <= f_past_valid && running_q && !i_kill;
+      f_restarted <= 0;
+    end else if (i_kill) begin
+      f_reset_run <= 0;
+      f_restarted <= 0;
+    end else if (o_idle && i_start) begin
+      f_restarted <= f_reset_run;
+      f_reset_run <= 0;
+    end
+    if (f_past_valid && !i_rst) begin
+      if (state_q == ST_ALIGN || running_q) begin
+        p_reduced : assert (remainder_q < d1_q);
+        p_multiples : assert (d2_q == {d1_q, 1'b0} && d3_q == d2_q + d1_q);
+      end
+      if (running_q) begin
+        p_division_step : assert (shifted == q_digit * d1_q + next_remainder);
+        p_next_reduced : assert (next_remainder < d1_q);
+      end
+      if ($past(i_rst)) p_reset_idle : assert (o_idle);
+      c_kill_prep : cover (state_q == ST_PREP && i_kill);
+      c_kill_align : cover (state_q == ST_ALIGN && i_kill);
+      c_kill_run : cover (running_q && i_kill);
+      if (done_q && !i_kill && i_accept) begin
+        c_long : cover (!word_q && !fast_exit_q && f_cycles == 32);
+        c_overflow : cover (fast_exit_q && overflow_q && !rem_q);
+        c_zero : cover (fast_exit_q && d1_q == 0 && !rem_q);
+        c_remainder : cover (!fast_exit_q && rem_q && remainder_q != 0);
+        c_negative_word : cover (!fast_exit_q && word_q && negate_q && o_result[WIDTH-1]);
+        c_held_accept : cover ($past(!i_rst && done_q && !i_accept && !i_kill));
+        c_reset_restart : cover (f_restarted && !fast_exit_q);
+      end
+    end
+  end
+`endif
 
 `ifndef DIVIDER_FORMAL_NO_REFERENCE
   function automatic logic [WIDTH-1:0] reference(

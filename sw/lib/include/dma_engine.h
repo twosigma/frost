@@ -110,7 +110,10 @@ static inline void dma_engine_write64(uint32_t offset, uint64_t value)
     *(volatile uint64_t *) (DMA_ENGINE_BASE + offset) = value;
 }
 
-/** Select only while idle; the hardware clears all address registers. */
+/**
+ * Select wide mode while idle. A mode change clears SRC, DST and STATUS_ADDR.
+ * Writing the current mode preserves all three addresses.
+ */
 static inline void dma_engine_select_wide(void)
 {
     dma_engine_write(DMA_ENGINE_ABI_CTRL, DMA_ENGINE_ABI_WIDE);
