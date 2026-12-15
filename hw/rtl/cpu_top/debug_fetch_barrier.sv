@@ -91,5 +91,20 @@ module debug_fetch_barrier (
       cover (f_completed && !i_req_valid);
     end
   end
+
+  // A withdrawn, already invalidated GO must allow a different request.
+  logic f128_withdrawn;
+  logic [31:0] f128_old_addr;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) f128_withdrawn <= 1'b0;
+    else if (f_request_seen && !i_req_valid) begin
+      f128_withdrawn <= f_invalidated && !f_completed;
+      f128_old_addr  <= f_addr;
+    end else if (i_go_taken) f128_withdrawn <= 1'b0;
+    if (f_past_valid[0] && !i_rst)
+      c_f128_reoffer :
+      cover (f128_withdrawn && f_invalidated && o_go_valid &&
+                              i_go_taken && o_go_addr != f128_old_addr);
+  end
 `endif
 endmodule

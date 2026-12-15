@@ -101,10 +101,8 @@ build files in place until the load finishes and debug with the ELF you
 loaded. The CoreMark-PRO workloads share a build directory, so building
 another one replaces those files.
 
-The compile-time vector-width applications (`vec_crypto_exec_test`, `vec_ff_test`,
-`vec_fp_test`, `vec_integer_test`, `vec_source_eew_test`, `vec_state_test`,
-`vec_vstart_reload_test`, and `vec_vtype_handoff_test`) use the board's vector
-width and advertisement defaults. For VCU118 with `--vector`, the loader uses the
+The applications in the loader's [`VEC_VLEN_APPS`](load_software/load_software.py)
+set use the board's vector width and advertisement defaults. For VCU118 with `--vector`, the loader uses the
 recorded VLEN for those applications and for `linux_boot`. It checks the
 programmed image record first and uses the default work image's metadata if
 there is no programmed record. With no known width, the default is 256 bits.
