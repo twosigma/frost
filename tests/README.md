@@ -473,6 +473,14 @@ and reload the complete line after successful DDR write-back.
 | `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
 | `coherence_cbo_mgmt_misses`, `coherence_cbo_mgmt_equal_lines`, `coherence_cbo_mgmt_links` | The same data and ordering checks with three miss endpoints, 32-byte home lines or registered links. |
 
+The Svpbmt and `cbo_zero_pages` benches check the marked physical block and
+its contents against the program's store patterns and freelist addresses.
+The watch observes the hart's CMO request and completion or the L2 victim
+selection on the CPU clock. On the DDR clock it pairs AW and W in either
+order, checks every byte and strobe and requires a successful B by ID for
+each dirty home line before CMO completion and the fenced window close.
+A 64-byte block can require two separate 32-byte write-backs.
+
 The `coherence_endpoints`, `coherence_endpoints_single`, and
 `coherence_endpoints_wide` unit benches exercise channel layout, delayed grants,
 identity reuse, independent probe queues, keyed PutAck cancellation, errors,
@@ -505,8 +513,15 @@ home accept the same selected read or write on the first stop edge. It
 also checks for exactly one response when stop follows a read grant or
 coincides with a write release, then verifies ID reuse after reset. The
 `coherent_axi_ingress` benches connect the AXI bridge to that ingress with
-independent home peers. They hold four results behind C, reorder line replies,
-and check AXI burst order, byte masks, allocation hints, errors and reset on both bus widths.
+independent home peers. They hold four results behind C, fill four or eight
+credits with U blocked, and present another request. The peers check stalled
+line, D and C offers, all 20 main TIDs, read responses from G+2 and outstanding
+responses due at U+1. Both standalone and connected bridge benches predict
+segments, byte effects, allocation hints and AXI response eligibility from the
+accepted AXI transfers. They stall R with every read ID occupied, track IDs
+through each segment's last R transfer, and watch for duplicates after drain.
+`FROST_DDR_MODEL_SEED` varies these peer schedules and the Python AXI memory's
+reset and mux traffic reproducibly. Leaving it unset keeps the per-test seeds.
 
 The connected and standalone `axi_coherent_bridge` tests predict each
 ordered line segment from accepted AXI inputs. They check the exact mask
@@ -4368,6 +4383,12 @@ DMA and AXI4-Lite traffic with a DDR reset. The CLI-only
 32-byte L2 line build. It holds the real home's last Release for a four-beat
 write, checks the stalled response and immediate byte-for-byte readback,
 and checks that a last-line fill error produces one SLVERR B.
+
+`platform_ext_ddr_reset` and `platform_ext_ddr_reset_link` distinguish a
+stalled external DMA fill AR from an accepted DDR read with the old data
+queued. A conflicting streaming write forces a dirty victim. Separate pulses
+interrupt AW alone, W alone and a paired DDR write waiting for B. The tests
+reuse the external DMA IDs and check fresh data, with zero or one link stage.
 
 `ddr_dma_reset` and `ddr_dma_reset_link` interrupt a coherent read or write
 when its completion is due, or a fresh DMA request when the bridge offers it.

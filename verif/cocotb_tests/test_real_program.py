@@ -1213,30 +1213,22 @@ async def ddr_write_watch(dut: Any) -> None:
     if hi <= lo:
         return
     base = "cpu_and_memory_subsystem.soc.gen_behavioral_ddr.ddr_model"
-    awv = _get_signal(dut, f"{base}.i_axi_awvalid")
-    awr = _get_signal(dut, f"{base}.o_axi_awready")
-    awa = _get_signal(dut, f"{base}.i_axi_awaddr")
-    wv = _get_signal(dut, f"{base}.i_axi_wvalid")
-    wr = _get_signal(dut, f"{base}.o_axi_wready")
-    wd = _get_signal(dut, f"{base}.i_axi_wdata")
-    ws = _get_signal(dut, f"{base}.i_axi_wstrb")
-    if None in (awv, awr, awa, wv, wr, wd, ws):
+    from cocotb_tests.cache.cmo_ddr_watch import WritePairs
+
+    ddr = _get_signal(dut, base)
+    if ddr is None:
         cocotb.log.warning("ddr_write_watch: model signals not resolvable; disabled")
         return
     cocotb.log.info(f"ddr_write_watch: armed for [{lo:#x}, {hi:#x}) (region-relative)")
-    pending: list[int] = []
+    pairs = WritePairs()
     hits = 0
     while True:
         await RisingEdge(dut.i_clk)
-        if _read_bool(awv) and _read_bool(awr):
-            addr = _read_int(awa) or 0
-            pending.append(addr)
-        if _read_bool(wv) and _read_bool(wr) and pending:
-            addr = pending.pop(0)
+        pair = pairs.sample(ddr)
+        if pair is not None:
+            _, addr, data, strb, _ = pair
             if lo <= addr < hi:
                 hits += 1
-                data = _read_int(wd) or 0
-                strb = _read_int(ws) or 0
                 cocotb.log.info(
                     f"DDRWATCH t={get_sim_time('ns')} "
                     f"addr={addr:#010x} abs={addr + 0x80000000:#010x} "

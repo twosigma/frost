@@ -2470,7 +2470,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "cbo.clean, cbo.flush and cbo.inval through cacheable, NC and IO views of "
             "a DDR line whose cacheable copy is dirty: no trap; clean and flush write the "
-            "line to DDR inside the CBO's window and keep the data in every view; inval "
+            "predicted line to DDR through successful B before CMO done and keep it in every view; inval "
             "writes nothing and exposes the DDR baseline. Adjacent CMO/load pairs exercise "
             "all nine PMA, NC and IO mapping combinations; nine hashed-set eviction "
             "windows check the DDR address, strobes, data, response and reload. CBIE must read 3"
@@ -7473,15 +7473,20 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
                 "cocotb_tests.axi.test_coherent_axi_ingress"
             ),
             hdl_toplevel_module="coherent_axi_test_harness",
-            description="Ordered AXI segments through coherent credits, delayed replies, release before B and reset",
+            description=f"AXI bursts through {slots} coherent credits, ordered segments, held offers, response deadlines, release before B and reset",
+            extra_env=(
+                ("FROST_INGRESS_SLOTS", str(slots)),
+                ("FROST_AXI_LINE_IDS", str(slots)),
+            ),
             verilator_extra_args=("--assert", *args),
         )
-        for suffix, args in (
-            ("", ()),
-            ("_64", ("-GDATA_WIDTH=64",)),
+        for suffix, slots, args in (
+            ("", 4, ()),
+            ("_64", 4, ("-GDATA_WIDTH=64",)),
             # The SoC's widths: eight line IDs per direction and eight credits.
             (
                 "_8",
+                8,
                 (
                     "-GLINE_ID_BITS=4",
                     "-GWRITE_BURSTS=8",
