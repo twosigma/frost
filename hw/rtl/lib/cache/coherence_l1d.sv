@@ -323,8 +323,9 @@ module coherence_l1d #(
   // The gather window: the last write carried i_write_more and fewer than
   // three cycles have passed, the store queue's cadence for cached writes.
   // The pair window: fewer than twelve cycles have passed since the last
-  // write, for a full lower record whose upper record is still growing.
+  // write, for a full lower record whose upper record is growing.
   logic write_more_q, gather_open, pair_open;
+  logic upper_dword, upper_first_q, upper_burst_q;
   // The claim that the next write combines into the youngest record.
   logic merge_claim;
   logic [3:0] gather_gap_q;
@@ -1532,10 +1533,20 @@ module coherence_l1d #(
   assign merge_claim = FULL_LINE && i_next_same;
   assign gather_open = FULL_LINE && write_more_q && gather_gap_q < 4'd3;
   assign pair_open = FULL_LINE && gather_gap_q < 4'd12;
-  // A record may still grow when it is the youngest, unsealed and not a zero
+  // Two consecutive full dwords at offsets 32 and 40 with combining
+  // claims let Idle start the lower lookup while the upper finishes.
+  // This predicts only the cadence. LookupWait checks the actual masks
+  // and sibling conflicts before it can select GetMZero.
+  assign upper_dword = store_push && !i_write_zero && &i_write_mask &&
+      i_address[5] && i_next_same;
+  always_ff @(posedge i_clk) begin
+    upper_first_q <= !i_rst && upper_dword && i_address[4:3] == 2'b00;
+    upper_burst_q <= !i_rst && upper_first_q && upper_dword && i_address[4:3] == 2'b01;
+  end
+  // A record may grow when it is the youngest, unsealed and not a zero
   // record; a full record grows no further, except that a full lower record
   // (64-byte home lines) waits for its upper record. A full lower record waits
-  // while its upper record is the youngest and may still grow. Each hold
+  // for its growing youngest sibling unless Idle sees a burst. Each hold
   // needs the window, so it lasts only while the store queue keeps writing.
   always_comb
     for (int slot = 0; slot < STORE_RECORDS; slot++) begin
@@ -1550,7 +1561,8 @@ module coherence_l1d #(
     end
   assign gather_hold_head =
       (gather_open && store_count == StoreCountBits'(1) && gather_grow[store_head_index]) ||
-      (pair_open && store_count == StoreCountBits'(2) && gather_pair_wait[store_head_index]);
+      (pair_open && !upper_burst_q && store_count == StoreCountBits'(2) &&
+       gather_pair_wait[store_head_index]);
   assign gather_hold_next =
       (gather_open && store_count == StoreCountBits'(2) && gather_grow[store_next_index]) ||
       (pair_open && store_count == StoreCountBits'(3) && gather_pair_wait[store_next_index]);

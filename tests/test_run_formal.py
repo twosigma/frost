@@ -12697,7 +12697,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=238,
-        all_points=34155,
+        all_points=34158,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12707,7 +12707,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=604,
+        registers=606,
         clock="i_clk",
         paired_free=550,
         gold_only_free=57,
@@ -12720,7 +12720,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=241,
-        all_points=43873,
+        all_points=43876,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12730,7 +12730,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=644,
+        registers=646,
         clock="i_clk",
         paired_free=568,
         gold_only_free=52,
@@ -12743,7 +12743,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=243,
-        all_points=68251,
+        all_points=68254,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12753,7 +12753,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=771,
+        registers=773,
         clock="i_clk",
         paired_free=620,
         gold_only_free=56,
@@ -12766,7 +12766,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=243,
-        all_points=68208,
+        all_points=68211,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -12776,7 +12776,7 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=761,
+        registers=763,
         clock="i_clk",
         paired_free=620,
         gold_only_free=56,
@@ -19091,7 +19091,12 @@ def test_store_boundary_combined_cover() -> None:
         )
     assert [line for line in script if line.startswith("chparam ")] == [
         f"chparam -set {setting} coherence_store_boundary_formal"
-        for setting in ("COVER_BOUNDARIES 1", "SECTOR_CASE 0", "MODE 0")
+        for setting in (
+            "STORE_RECORDS 4",
+            "COVER_BOUNDARIES 1",
+            "SECTOR_CASE 0",
+            "MODE 0",
+        )
     ]
     # These wires observe the production buffer. A free input or a constant
     # in their place could manufacture a merge or hide a pop.
