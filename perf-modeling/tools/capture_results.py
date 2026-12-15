@@ -76,6 +76,7 @@ DRAM_GROUPS = (
 
 PERIODIC_CYCLES = 131072
 PERIODIC_BYTES = 2048
+PREFETCH_PAUSE_COUNTER = 139
 
 
 def set_handler_bound(
@@ -102,7 +103,59 @@ def set_handler_bound(
     )
 
 
-def read_capture(path: Path) -> dict[str, Any]:
+def check_service_capture(
+    case: str, text: str, records: list[dict[str, Any]], periodic: bool
+) -> dict[str, int]:
+    """Check a routed simulation against the shift-3 workload and DMA contract."""
+    service = re.findall(
+        r"^CAPTURE_SERVICE paused=(\d+) unpaused=(\d+) timer_handler=([01])$",
+        text,
+        re.M,
+    )
+    if len(service) != 1:
+        raise ValueError(f"{case}: require one service monitor report")
+    paused, unpaused, timer_handler = map(int, service[0])
+    dma = case in {"copy_pair_main_dma_cont", "copy_pair_main_dma_periodic"}
+    if not unpaused or bool(paused) != dma:
+        raise ValueError(f"{case}: wrong prefetch pause activity")
+    if bool(timer_handler) != periodic:
+        raise ValueError(f"{case}: wrong timer handler for this image")
+    for row in records:
+        kernel = row["kernel"]
+        if kernel in {"seven_banks", "one_bank"}:
+            # Full groups of seven, with the last four of 2048 loads omitted.
+            payload, moved = 2044, 2044 * 8
+        elif case.startswith("dram_timing_") or case == "copy_pair_main_chases":
+            payload, moved = 2048, 2048 * 8
+        else:
+            payload = (64 if case == "copy_pair_main_pairs" else 512) * 1024
+            moved = payload
+            if kernel.startswith("copy_"):
+                moved *= 2
+            elif kernel.startswith("stride16"):
+                moved //= 2
+            elif kernel.startswith("stride32"):
+                moved //= 4
+        if (row["bytes"], row["moved"]) != (payload, moved):
+            raise ValueError(f"{case}:{kernel}: wrong payload or movement")
+        if row["observed_instret"] < moved // 8:
+            raise ValueError(f"{case}:{kernel}: too few retirements for the work")
+        pause_cycles = row["pc"][PREFETCH_PAUSE_COUNTER]
+        if dma and (not row["dma_lines"] or not pause_cycles):
+            raise ValueError(f"{case}:{kernel}: no DMA progress or pause in the window")
+        if not dma and (row["dma_lines"] or row["dma_busy_end"] or pause_cycles):
+            raise ValueError(f"{case}:{kernel}: unexpected DMA activity")
+        if periodic and (
+            not row.get("interrupts")
+            or not row.get("observed_request_cycles")
+            or row["handler_duty_source"] != "deadline_resume_v1"
+            or not row.get("observer_handler_cycles_upper_bound")
+        ):
+            raise ValueError(f"{case}:{kernel}: missing periodic interrupt evidence")
+    return {"paused": paused, "unpaused": unpaused, "timer_handler": timer_handler}
+
+
+def read_capture(path: Path, *, service_case: str | None = None) -> dict[str, Any]:
     """Require a successful program and complete, nonzero measured windows."""
     text = path.read_text(errors="replace").replace("\r", "\n")
     if not re.search(r"^<<PASS>>", text, re.M):
@@ -267,16 +320,17 @@ def read_capture(path: Path) -> dict[str, Any]:
             raise ValueError(f"{path.name}: incomplete histogram or delta sequence")
         samples = {"histogram": bins, "deltas": values}
     matched = re.fullmatch(r"(.+)_L(38|80|160)\.log", path.name)
-    if matched and matched[1] in GROUPS:
+    group = service_case or (matched[1] if matched and matched[1] in GROUPS else None)
+    if group is not None:
         if (
             not windows
-            or len(records) != GROUPS[matched[1]]
-            or mask != MASKS[matched[1]]
-            or app.lower() != matched[1].split("_main_")[0]
+            or len(records) != GROUPS[group]
+            or mask != MASKS[group]
+            or app.lower() != group.split("_main_")[0]
             or int(shift) != 3
         ):
             raise ValueError(f"{path.name}: wrong simulation group or scale")
-    return {
+    capture = {
         "log": path.name,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "latency": int(matched[2]) if matched else None,
@@ -300,6 +354,11 @@ def read_capture(path: Path) -> dict[str, Any]:
         "records": records,
         "samples": samples,
     }
+    if service_case is not None:
+        capture["service"] = check_service_capture(
+            service_case, text, records, periodic
+        )
+    return capture
 
 
 def summarize(captures: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -398,6 +457,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument(
+        "--service-case", choices=GROUPS, help="check one named BRAM service capture"
+    )
     parser.add_argument("--require-matrix", action="store_true")
     parser.add_argument(
         "--check-gates",
@@ -408,6 +470,8 @@ def main() -> None:
     args = parser.parse_args()
     if not 1 <= args.min_runs <= 15:
         parser.error("--min-runs must be between 1 and 15")
+    if args.service_case is not None and (len(args.logs) != 1 or args.require_matrix):
+        parser.error("--service-case requires exactly one capture log")
     if args.require_matrix:
         required = {
             f"{entry}_L{latency}.log" for entry in GROUPS for latency in (38, 80, 160)
@@ -416,7 +480,9 @@ def main() -> None:
         if missing:
             parser.error("missing simulations: " + ", ".join(sorted(missing)))
     try:
-        captures = [read_capture(path) for path in args.logs]
+        captures = [
+            read_capture(path, service_case=args.service_case) for path in args.logs
+        ]
     except ValueError as error:
         parser.error(str(error))
     args.out.parent.mkdir(parents=True, exist_ok=True)

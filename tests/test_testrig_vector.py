@@ -68,6 +68,25 @@ def test_trace_shape(vlen: int) -> None:
     assert len(readout) == 32 * (2 * elements - 1)
 
 
+def test_random_vector_fields() -> None:
+    """Inspect final words for v31 reachability and source-width conflicts."""
+    rng = random.Random(1755)
+    fields: set[int] = set()
+    for lm in (1, 2, 4, 8):
+        for word, _ in vector._random_operations(rng, lm, 2000):
+            f3 = (word >> 12) & 7
+            source = (word >> 15) & 31
+            regs = [(word >> 7) & 31, (word >> 20) & 31]
+            if f3 in (0, 2):
+                regs.append(source)
+            if f3 in (4, 6):
+                assert source == 14
+            assert all(reg % lm == 0 for reg in regs)
+            assert word >> 25 & 1 or 0 not in regs
+            fields.update(i for i, reg in enumerate(regs) if reg == 31)
+    assert fields == {0, 1, 2}
+
+
 def test_unsupported_vlen_rejected(tmp_path: Path) -> None:
     """Only the vector lengths with a Sail configuration are accepted."""
     with pytest.raises(ValueError):
@@ -251,7 +270,7 @@ def test_arguments() -> None:
 
 @pytest.mark.parametrize("vector_directed", (False, True))
 @pytest.mark.parametrize(
-    ("vlen", "instructions"), ((128, 2788), (256, 4324), (512, 7396))
+    ("vlen", "instructions"), ((128, 3466), (256, 5002), (512, 8074))
 )
 def test_vector_directed_replay(
     tmp_path: Path, vlen: int, instructions: int, vector_directed: bool
@@ -899,23 +918,113 @@ def _check_posted_order_readbacks(
             omit.add(index + offset)
         seen.append(words[index])
     assert sorted(seen) == sorted(windows), f"{trace.name}: missing an overlap case"
-    # The second store into the sector and the uncached store are read back
-    # word by word after the windows, with asserted values.
-    loads = {
-        (word >> 15 & 0x1F, (word >> 20) & 0xFFF)
-        for i, word in enumerate(words)
-        if word & 0x707F == 0x6003
-        and re.search(r"(?m)^\.assert rd_wdata == ", blocks[i])
-    }
-    for offset in (8, 12, 16, 20):
-        assert (30, offset) in loads, f"{trace.name}: second sector store byte {offset}"
-    for offset in (0, 4, 8, 12):
-        assert (9, offset) in loads, f"{trace.name}: uncached store byte {offset}"
+    # A trace-wide occurrence cannot establish that an observation was
+    # made after its store. Bind these fixture windows to adjacent reads,
+    # including the base's effective value before each instruction.
+    regs: dict[int, int | None] = {0: 0}
+    bases = []
+    for word in words:
+        bases.append(regs.get(word >> 15 & 31))
+        _update_int_reg_tracking(regs, word)
+
+    def result(pos: int, rd: int, value: int) -> None:
+        assert (words[pos] >> 7) & 31 == rd
+        assert re.search(rf"(?m)^\.assert rd_addr == {rd}\b", blocks[pos])
+        assert re.search(rf"(?m)^\.assert rd_wdata == {value:#x}\b", blocks[pos])
+
+    def readback(pos: int, base: int, address: int, values: tuple[int, ...]) -> int:
+        for n, value in enumerate(values):
+            word = words[pos]
+            assert word & 0x707F == 0x6003 and (word >> 15) & 31 == base
+            assert bases[pos] == address and _signed12(word) == 4 * n
+            result(pos, 10, value)
+            pos += 1
+        return pos
+
+    cached = 0x80010000
+    # The other overlap starts with a load. Check the overwrite and the
+    # copy of the original bytes independently, in their own intervals.
+    assert words.count(0x0203E687) == 1
+    load = words.index(0x0203E687)
+    assert words[load + 1] == 0x0203E5A7
+    assert bases[load] == bases[load + 1] == cached + 128
+    for pos in (load, load + 1):
+        assert re.search(r"(?m)^\.assert trap == 0\b", blocks[pos])
+    copy = readback(load + 2, 7, cached + 128, (0x44,) * 4)
+    assert words[copy] == 0x020EE6A7 and bases[copy] == cached + 192
+    readback(copy + 1, 29, cached + 192, (0x31, 0x32, 0x33, 0x34))
+    for store_word, base, offset, expected in (
+        (0x02046427, 8, 0, (0x99, 0x11, 0x11, 0x11)),
+        (0x020F65A7, 30, 256, (0x44, 0x44, 0x55, 0x55, 0x55, 0x55)),
+        (0x0206E727, 13, 320, (0x77,) * 4),
+        (0x0207E627, 15, 448, (0x55,) * 4),
+        (0x020E6727, 28, 512, (0x87, 0x10, 0x77, 0x77)),
+    ):
+        index = words.index(store_word)
+        assert bases[index] == cached + offset
+        assert re.search(r"(?m)^\.assert trap == 0\b", blocks[index])
+        if base == 30:
+            assert bases[index + 1] == cached + 264
+        if base == 13:
+            assert bases[index + 1] == bases[index + 2] == 0x20000
+        if base == 28:
+            assert bases[index + 1 : index + 4] == [
+                cached + 512,
+                cached + 516,
+                cached + 516,
+            ]
+            # One-shot SC success is a FROST expectation in this fixture.
+            for k, (rd, value) in enumerate(((10, 0x77), (10, 0x77), (11, 0)), 1):
+                result(index + k, rd, value)
+        after = readback(
+            index + 1 + len(windows[store_word]), base, cached + offset, expected
+        )
+        if base == 8:
+            assert words[after] == 0x020E64A7 and bases[after] == cached + 64
+            readback(after + 1, 28, cached + 64, expected)
+        if base == 13:
+            assert words[after] == 0x020767A7 and bases[after] == cached + 384
+            after = readback(after + 1, 14, cached + 384, (0x61, 0x62, 0x63, 0x64))
+            readback(after, 9, 0x20000, (0x77,) * 4)
     _check_vector_mem_store_readbacks(
         trace,
         [b for i, b in enumerate(blocks) if i not in omit],
         [w for i, w in enumerate(words) if i not in omit],
     )
+
+
+@pytest.mark.parametrize(
+    "mutation", ("early", "base", "clobber", "value", "rd", "old", "amo", "lr", "sc")
+)
+def test_posted_order_rejects_missing_evidence(mutation: str) -> None:
+    """Keep the same trace-wide instructions or remove only an assertion."""
+    trace = VERIF_DIR / "testrig" / "vector_posted_order.S"
+    blocks = TRACE_WORD.split(trace.read_text())[1:]
+    words = [int(b.split()[1], 0) for b in blocks]
+    _check_posted_order_readbacks(trace, blocks, words)
+    i = words.index(0x014F6503)
+    if mutation == "early":
+        blocks.insert(words.index(0x020F65A7), blocks.pop(i))
+    elif mutation == "base":
+        blocks[i] = blocks[i].replace("0x014f6503", "0x014fe503")
+    elif mutation == "clobber":
+        blocks.insert(i, ".4byte 0x004f0f13  # addi t5, t5, 4\n")
+    elif mutation == "value":
+        blocks[i] = blocks[i].replace("== 0x55", "== 0x44")
+    elif mutation == "rd":
+        blocks[i] = blocks[i].replace("rd_addr == 10", "rd_addr == 11")
+    elif mutation == "old":
+        pos = words.index(0x00CEE503)
+        blocks[pos] = blocks[pos].replace("== 0x34", "== 0x44")
+    else:
+        pos = words.index(
+            {"amo": 0x006E252F, "lr": 0x100EA52F, "sc": 0x186EA5AF}[mutation]
+        )
+        blocks[pos] = re.sub(r"(?m)^\.assert rd_wdata .*", "", blocks[pos])
+    with pytest.raises(AssertionError):
+        _check_posted_order_readbacks(
+            trace, blocks, [int(b.split()[1], 0) for b in blocks]
+        )
 
 
 def _check_vector_store_readbacks(traces: Iterable[Path]) -> None:

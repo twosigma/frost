@@ -14,6 +14,9 @@
 
 """Check DMA queue ownership against independently delayed home responses."""
 
+from collections import deque
+from dataclasses import dataclass
+import random
 from typing import Any
 
 import cocotb
@@ -21,6 +24,26 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
 from cocotb_tests.cache.test_coherence_home import unpack
+
+
+@dataclass
+class Request:
+    """Save one generation of an opaque ID, including its independent home result."""
+
+    ident: int
+    address: int
+    write: bool
+    non_alloc: int
+    mask: int
+    data: int
+    tid: int
+    result: int
+    error: int = 0
+    sent: bool = False
+    grant: int | None = None
+    completed: bool = False
+    released: bool = False
+    response: tuple[int, int, int] | None = None
 
 
 class Ingress:
@@ -31,6 +54,11 @@ class Ingress:
         self.dut = dut
         self.p = len(dut.i_req_addr)
         self.base = (1 << (self.p - 1)) + 0x100
+        self.rng = random.Random(91837)
+        self.edge = 0
+        self.issue: deque[Request] = deque()
+        self.live: dict[int, Request] = {}
+        self.history: list[Request] = []
         self.responses: list[tuple[int, int, int]] = []
         self.completions: list[tuple[int, ...]] = []
 
@@ -44,23 +72,95 @@ class Ingress:
             getattr(self.dut, name).value = value
         await Timer(1, unit="ns")
 
+    def sample(self) -> None:
+        """Match every handshake and pulse to its live request, even during waits."""
+        d_valid = self.get("o_d_valid")
+        if not self.get("i_fatal_stop"):
+            assert d_valid == bool(self.issue), self.issue
+        if d_valid:
+            assert self.issue, "demand with no queued owner"
+            r = self.issue[0]
+            expected = pack(
+                (4, 8 if r.write else 7),
+                (9, self.q(r.ident)),
+                (self.p, r.address),
+                (5, 0),
+                (3, 5),
+                (32, r.mask),
+                (1, 0),
+                (1, r.non_alloc),
+                (1, 0),
+                (256, r.data),
+            )
+            assert self.get("o_d") == expected, r
+            if self.get("i_d_ready"):
+                self.issue.popleft()
+                r.sent = True
+        due = {i for i, r in self.live.items() if r.released}
+        early = {
+            i
+            for i, r in self.live.items()
+            if not r.write
+            and r.grant is not None
+            and self.edge >= r.grant + 2
+            and r.response is None
+        }
+        assert self.get("o_resp_valid") == bool(due or early), (self.edge, due, early)
+        if self.get("o_resp_valid"):
+            ident = self.get("o_resp_id")
+            assert ident in (due or early), (ident, due, early)
+            r = self.live[ident]
+            assert r.response is None
+            data = self.get("o_resp_data")
+            error = self.get("o_resp_error")
+            assert error == r.error
+            if not r.write and not r.error:
+                assert data == r.result
+            else:
+                # Additional implementation property (coherence_dma_ingress):
+                # even an ack or error forwards the G bits through the register.
+                assert data == r.result, "G payload forwarding"
+            r.response = (ident, data, error)
+            self.responses.append(r.response)
+            if r.released:
+                del self.live[ident]
+        if self.get("i_u_valid") and self.get("o_u_ready"):
+            q, tid, address = unpack(self.get("i_u"), (9, 6, self.p))
+            r = self.live[q >> 1 & 15]
+            assert r.completed and not r.released
+            assert (q, tid, address) == (self.q(r.ident), r.tid, r.address)
+            r.released = True
+            if r.response is not None:
+                del self.live[r.ident]
+        if self.get("o_c_valid"):
+            c = unpack(self.get("o_c"), (9, 6, self.p, 2, 1))
+            r = self.live[c[0] >> 1 & 15]
+            assert r.grant is not None and not r.completed
+            assert c == (self.q(r.ident), r.tid, r.address, 2 if r.error else 0, 1)
+            if self.get("i_c_ready"):
+                self.completions.append(c)
+                r.completed = True
+        if self.get("i_g_valid") and self.get("o_g_ready"):
+            g = unpack(self.get("i_g"), (3, 9, 6, self.p, 256, 1))
+            r = self.live[g[1] >> 1 & 15]
+            assert r.sent and r.grant is None
+            assert g == (
+                4 if r.write else 3,
+                self.q(r.ident),
+                r.tid,
+                r.address,
+                r.result,
+                r.error,
+            )
+            r.grant = self.edge
+
     async def tick(self, count: int = 1) -> None:
         """Advance bounded clock edges."""
         for _ in range(count):
             await self.set(i_clk=0)
             if not self.get("i_rst"):
-                if self.get("o_resp_valid"):
-                    self.responses.append(
-                        (
-                            self.get("o_resp_id"),
-                            self.get("o_resp_data"),
-                            self.get("o_resp_error"),
-                        )
-                    )
-                if self.get("o_c_valid") and self.get("i_c_ready"):
-                    self.completions.append(
-                        unpack(self.get("o_c"), (9, 6, self.p, 2, 1))
-                    )
+                self.sample()
+            self.edge += 1
             await self.set(i_clk=1)
             await self.set(i_clk=0)
 
@@ -72,6 +172,8 @@ class Ingress:
         await self.set(i_rst=1)
         await self.tick(cycles)
         await self.set(i_rst=0)
+        self.issue.clear()
+        self.live.clear()
         self.responses.clear()
         self.completions.clear()
 
@@ -87,58 +189,73 @@ class Ingress:
         """Keep source and class separate from the opaque ingress identity."""
         return pack((2, 2), (2, 3), (4, ident), (1, 0))
 
-    def address(self, ident: int) -> int:
-        """Make adjacent requests share sectors without changing their identity."""
-        return self.base + 32 * (ident // 4)
-
-    async def enqueue(self, ident: int) -> None:
-        """Admit one request with distinguishable data and byte enables."""
+    async def enqueue(self, ident: int, write: bool, non_alloc: int = 0) -> None:
+        """Vary payload, sector and main tid independently of the opaque ID."""
+        busy = {r.tid for r in self.live.values()}
+        tid = self.rng.choice([i for i in range(20) if i not in busy])
+        # Adjacent requests share sectors. Reuse rotates to a different group.
+        sector = len(self.history) // 2
+        r = Request(
+            ident,
+            self.base + sector * 32,
+            write,
+            non_alloc,
+            self.rng.randrange(1, 1 << 32),
+            self.rng.getrandbits(256),
+            tid,
+            self.rng.getrandbits(256),
+        )
         await self.set(
             i_req_valid=1,
             i_req_id=ident,
-            i_req_addr=self.address(ident),
-            i_req_write=ident & 1,
-            i_req_data=(1 << (16 * ident)) | ident,
-            i_req_mask=0x80000001 | (1 << ident),
-            i_req_non_alloc=(ident >> 1) & 1,
+            i_req_addr=r.address,
+            i_req_write=int(write),
+            i_req_data=r.data,
+            i_req_mask=r.mask,
+            i_req_non_alloc=non_alloc,
         )
-        assert self.get("o_req_ready")
+        assert ident not in self.live and self.get("o_req_ready")
         await self.tick()
+        self.live[ident] = r
+        self.history.append(r)
+        self.issue.append(r)
         await self.set(i_req_valid=0)
 
     async def demand(self, ident: int) -> None:
-        """Verify the oldest complete payload, including a stalled presentation."""
-        expected = pack(
-            (4, 8 if ident & 1 else 7),
-            (9, self.q(ident)),
-            (self.p, self.address(ident)),
-            (5, 0),
-            (3, 5),
-            (32, 0x80000001 | (1 << ident)),
-            (1, 0),
-            (1, (ident >> 1) & 1),
-            (1, 0),
-            (256, (1 << (16 * ident)) | ident),
-        )
+        """Stall D, checking valid and the entire oldest payload through fire."""
+        assert self.issue[0].ident == ident
         for _ in range(3):
-            assert self.get("o_d_valid") and self.get("o_d") == expected
+            assert self.get("o_d_valid")
             assert not self.get("o_resp_valid")
             await self.tick()
         await self.set(i_d_ready=1)
-        assert self.get("o_d_valid") and self.get("o_d") == expected
+        assert self.get("o_d_valid")
         await self.tick()
         await self.set(i_d_ready=0)
+        assert self.live[ident].sent
+
+    def grant_packet(self, ident: int, error: int = 0) -> int:
+        """Build G for this generation only."""
+        r = self.live[ident]
+        r.error = error
+        return pack(
+            (3, 4 if r.write else 3),
+            (9, self.q(ident)),
+            (6, r.tid),
+            (self.p, r.address),
+            (256, r.result),
+            (1, error),
+        )
+
+    def release_packet(self, ident: int) -> int:
+        """Use the same home identity through U."""
+        r = self.live[ident]
+        return pack((9, self.q(ident)), (6, r.tid), (self.p, r.address))
 
     async def grant(self, ident: int, error: int = 0) -> None:
         """Reject a wrong identity and preserve a delayed valid grant."""
-        grant = pack(
-            (3, 4 if ident & 1 else 3),
-            (9, self.q(ident)),
-            (6, ident + 19),
-            (self.p, self.address(ident)),
-            (256, (1 << (ident * 16)) | 0xA55A),
-            (1, error),
-        )
+        r = self.live[ident]
+        grant = self.grant_packet(ident, error)
         # A wrong ID or epoch names no slot. G and U match by identity; the
         # address is the home's contract, checked by the RTL's assertion.
         for bit in (self.p + 257 + 6 + 1, self.p + 257 + 6):
@@ -156,8 +273,8 @@ class Ingress:
         assert self.get("o_c_valid")
         expected = (
             self.q(ident),
-            ident + 19,
-            self.address(ident),
+            r.tid,
+            r.address,
             2 if error else 0,
             1,
         )
@@ -165,16 +282,18 @@ class Ingress:
             assert self.get("o_c_valid")
             assert unpack(self.get("o_c"), (9, 6, self.p, 2, 1)) == expected
             # A read responds once its G data is held; a write waits for U.
-            early = cycle == 0 and not ident & 1
+            early = cycle == 0 and not r.write
             assert self.get("o_resp_valid") == int(early)
             if early:
                 self.check_response(ident, error)
             await self.tick()
 
     def check_response(self, ident: int, error: int) -> None:
-        """Match the response register to the request's G."""
+        """Check status on every line response and data on successful reads."""
         assert self.get("o_resp_id") == ident
-        assert self.get("o_resp_data") == (1 << (ident * 16)) | 0xA55A
+        r = self.live[ident]
+        if not r.write and not error:
+            assert self.get("o_resp_data") == r.result
         assert self.get("o_resp_error") == error
 
     async def complete(self, ident: int, error: int = 0) -> None:
@@ -182,9 +301,8 @@ class Ingress:
         await self.set(i_c_ready=1)
         await self.tick()
         await self.set(i_c_ready=0)
-        release = pack(
-            (9, self.q(ident)), (6, ident + 19), (self.p, self.address(ident))
-        )
+        r = self.live[ident]
+        release = self.release_packet(ident)
         for bit in (self.p, self.p + 6 + 1, self.p + 6):
             await self.set(i_u_valid=1, i_u=release ^ (1 << bit))
             assert not self.get("o_u_ready")
@@ -197,7 +315,7 @@ class Ingress:
         assert self.get("o_u_ready")
         await self.tick()
         await self.set(i_u_valid=0)
-        if not ident & 1:
+        if not r.write:
             # The read has responded, so its U frees the slot and its ID.
             assert self.get("o_req_ready") and not self.get("o_resp_valid")
             return
@@ -214,17 +332,22 @@ async def all_ids_and_completion_delay(dut: Any) -> None:
     b = Ingress(dut)
     await b.reset()
     slots = len(dut.c_valid)
-    for start in range(0, 16, slots):
-        for ident in range(start, start + slots):
-            await b.enqueue(ident)
-        await b.set(i_req_valid=1, i_req_id=(start + slots) % 16)
-        assert not b.get("o_req_ready")
-        await b.tick(3)
-        await b.set(i_req_valid=0)
-        for ident in range(start, start + slots):
-            await b.demand(ident)
-            await b.grant(ident, error=ident % 3 == 0)
-            await b.complete(ident, error=ident % 3 == 0)
+    for write, non_alloc in ((False, 1), (True, 0), (False, 0), (True, 1)):
+        ids = b.rng.sample(range(16), 16)
+        for start in range(0, 16, slots):
+            batch = ids[start : start + slots]
+            for ident in batch:
+                await b.enqueue(ident, write, non_alloc)
+            await b.set(i_req_valid=1, i_req_id=ids[(start + slots) % 16])
+            assert not b.get("o_req_ready")
+            await b.tick(3)
+            await b.set(i_req_valid=0)
+            for ident in batch:
+                await b.demand(ident)
+                error = int((ident + non_alloc) % 3 == 0)
+                await b.grant(ident, error=error)
+                await b.complete(ident, error=error)
+    assert not b.live and all(r.response is not None for r in b.history)
     assert not b.get("o_d_valid")
 
 
@@ -233,7 +356,7 @@ async def fatal_stop_before_first_demand(dut: Any) -> None:
     """Keep D idle when stop follows admission before the first stalled edge."""
     b = Ingress(dut)
     await b.reset()
-    await b.enqueue(15)
+    await b.enqueue(15, write=True, non_alloc=1)
     # No clock edge between accepting the request and asserting stop.
     await b.set(i_fatal_stop=1, i_d_ready=1, i_req_valid=1, i_req_id=2)
     for _ in range(4):
@@ -247,10 +370,10 @@ async def fatal_stop_holds_only_the_stalled_demand(dut: Any) -> None:
     """Check that only the stalled head can transfer during fatal stop."""
     b = Ingress(dut)
     await b.reset()
-    await b.enqueue(15)
+    await b.enqueue(15, write=True, non_alloc=1)
     assert b.get("o_d_valid") and not b.get("i_d_ready")
     await b.tick()  # Sample the stalled head before queueing the successor.
-    await b.enqueue(8)
+    await b.enqueue(8, write=False)
     await b.set(i_fatal_stop=1, i_req_valid=1, i_req_id=2)
     assert not b.get("o_req_ready")
     await b.demand(15)
@@ -270,7 +393,7 @@ async def reset_at_each_home_stage(dut: Any) -> None:
     for stage, cycles in [(stage, cycles) for cycles in (2, 1) for stage in range(6)]:
         await b.reset()
         for ident in (15, 8, 0, 7):
-            await b.enqueue(ident)
+            await b.enqueue(ident, ident in (15, 7), 1)
         if stage >= 1:
             await b.demand(15)
         if stage >= 2:
@@ -280,9 +403,7 @@ async def reset_at_each_home_stage(dut: Any) -> None:
             await b.tick()
             await b.set(i_c_ready=0)
         if stage >= 4:
-            await b.set(
-                i_u_valid=1, i_u=pack((9, b.q(15)), (6, 34), (b.p, b.address(15)))
-            )
+            await b.set(i_u_valid=1, i_u=b.release_packet(15))
             await b.wait("o_u_ready")
             await b.tick()
             await b.set(i_u_valid=0)
@@ -294,7 +415,7 @@ async def reset_at_each_home_stage(dut: Any) -> None:
         assert not b.get("o_req_ready")
         await b.tick(3)
         await b.set(i_fatal_stop=0, i_req_valid=0)
-        await b.enqueue(15)
+        await b.enqueue(15, True)
         await b.demand(15)
         await b.grant(15)
         await b.complete(15)
@@ -310,20 +431,13 @@ async def issue_all_credits_and_complete_out_of_order(dut: Any) -> None:
     await b.reset()
     ids = (0, 1, 8, 15)
     for ident in ids:
-        await b.enqueue(ident)
+        await b.enqueue(ident, ident in (1, 15), int(ident in (0, 15)))
     for ident in ids:
         await b.demand(ident)
     assert not b.get("o_d_valid") and not b.get("o_resp_valid")
     held = None
     for ident in (8, 1, 15, 0):
-        grant = pack(
-            (3, 4 if ident & 1 else 3),
-            (9, b.q(ident)),
-            (6, ident + 19),
-            (b.p, b.address(ident)),
-            (256, (1 << (ident * 16)) | 0xA55A),
-            (1, int(ident == 15)),
-        )
+        grant = b.grant_packet(ident, int(ident == 15))
         await b.set(i_g_valid=1, i_g=grant)
         assert b.get("o_g_ready")
         await b.tick()
@@ -345,8 +459,8 @@ async def issue_all_credits_and_complete_out_of_order(dut: Any) -> None:
     for q, tid, address, status, written in b.completions:
         ident = (q >> 1) & 15
         assert (tid, address, status, written) == (
-            ident + 19,
-            b.address(ident),
+            b.live[ident].tid,
+            b.live[ident].address,
             2 if ident == 15 else 0,
             1,
         )
@@ -354,12 +468,12 @@ async def issue_all_credits_and_complete_out_of_order(dut: Any) -> None:
     for ident in (1, 0, 15, 8):
         await b.set(
             i_u_valid=1,
-            i_u=pack((9, b.q(ident)), (6, ident + 19), (b.p, b.address(ident))),
+            i_u=b.release_packet(ident),
         )
         assert b.get("o_u_ready")
         await b.tick()
-        assert b.get("o_resp_valid") == ident & 1
-        if ident & 1:
+        assert b.get("o_resp_valid") == (ident in (1, 15))
+        if ident in (1, 15):
             assert b.get("o_resp_id") == ident
         await b.set(i_u_valid=0)
     for _ in range(30):
@@ -368,13 +482,20 @@ async def issue_all_credits_and_complete_out_of_order(dut: Any) -> None:
         await b.tick()
     assert len(b.responses) == 4
     assert {r[0] for r in b.responses} == set(ids)
-    for ident, data, error in b.responses:
-        assert data == (1 << (ident * 16)) | 0xA55A
-        assert error == int(ident == 15)
+    assert not b.live
     for ident in ids:
-        await b.enqueue(ident)
+        await b.enqueue(ident, ident in (0, 8), int(ident in (1, 8)))
     for ident in ids:
         await b.demand(ident)
+    for ident in (8, 15, 0, 1):
+        # Bypass the wrong-ID stimulus while both neighbouring IDs are live.
+        await b.set(i_g_valid=1, i_g=b.grant_packet(ident))
+        assert b.get("o_g_ready")
+        await b.tick()
+        await b.set(i_g_valid=0)
+        await b.wait("o_c_valid")
+        await b.complete(ident)
+    assert not b.live and len(b.responses) == 8
 
 
 @cocotb.test()
@@ -383,13 +504,13 @@ async def younger_response_reuses_credit_before_oldest_grant(dut: Any) -> None:
     b = Ingress(dut)
     await b.reset()
     for ident in (0, 4, 8, 12):
-        await b.enqueue(ident)
+        await b.enqueue(ident, False, 1)
     for ident in (0, 4, 8, 12):
         await b.demand(ident)
     await b.grant(4, error=1)
     await b.complete(4, error=1)
     assert [response[0] for response in b.responses] == [4]
-    await b.enqueue(4)
+    await b.enqueue(4, True)
     await b.demand(4)
     await b.grant(4)
     await b.complete(4)
@@ -407,21 +528,13 @@ async def read_responses_contend_with_releases(dut: Any, stop: bool) -> None:
     b = Ingress(dut)
 
     def grant(ident: int) -> int:
-        return pack(
-            (3, 4 if ident & 1 else 3),
-            (9, b.q(ident)),
-            (6, ident + 19),
-            (b.p, b.address(ident)),
-            (256, (1 << (ident * 16)) | 0xA55A),
-            (1, int(stop and ident in (1, 4))),
-        )
+        return b.grant_packet(ident, error=int(stop and ident in (1, 4)))
 
-    def release(ident: int) -> int:
-        return pack((9, b.q(ident)), (6, ident + 19), (b.p, b.address(ident)))
+    release = b.release_packet
 
     await b.reset()
     for ident in (1, 3, 4):
-        await b.enqueue(ident)
+        await b.enqueue(ident, ident != 4, 1)
     for ident in (1, 3, 4):
         await b.demand(ident)
     # Writes 1 and 3 reach WaitRelease.
@@ -462,7 +575,7 @@ async def read_responses_contend_with_releases(dut: Any, stop: bool) -> None:
     # while its C and U were outstanding.
     for wait in (0, 2):
         await b.reset()
-        await b.enqueue(6)
+        await b.enqueue(6, False)
         await b.demand(6)
         await b.set(i_g_valid=1, i_g=grant(6))
         await b.tick()
@@ -473,7 +586,7 @@ async def read_responses_contend_with_releases(dut: Any, stop: bool) -> None:
         assert not b.get("o_resp_valid") and not b.get("o_c_valid")
         await b.tick(3)
         assert not b.responses
-        await b.enqueue(6)
+        await b.enqueue(6, False)
         await b.demand(6)
         await b.grant(6)
         await b.complete(6)
