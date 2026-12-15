@@ -332,6 +332,22 @@ def test_fp_program_negative_control(tmp_path: Path) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("program", "operation"),
+    (("vec_fp_test", "add"), ("vec_integer_test", "aaddu")),
+)
+def test_skipped_vector_operation(program: str, operation: str, tmp_path: Path) -> None:
+    """Omitting the operation on the second image must expose the old vd."""
+    with pytest.raises(AssertionError, match=f"FAIL {operation} line"):
+        build_and_run(
+            program,
+            128,
+            128,
+            tmp_path,
+            extra_cflags="-DVEC_VLEN=128 -DVEC_OMIT_OPERATION",
+        )
+
+
 @pytest.mark.parametrize("vlen", (128, 256, 512))
 def test_crypto_execution_program(vlen: int, tmp_path: Path) -> None:
     """Crypto register groups and reserved geometry agree with the reference ISA."""

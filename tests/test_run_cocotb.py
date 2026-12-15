@@ -1772,8 +1772,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             nic_mac_clocks=False,
             description=(
                 f"FP arithmetic, reductions, masks and conversions at VLEN {vlen}, "
-                "including scalar dependencies and discards, bounded inference numerics, "
-                "ordered flag readback and FS on FP CSR accesses"
+                "with checks for skipped operations, scalar dependencies and discards, "
+                "bounded inference numerics, ordered flag readback and FS on FP CSR accesses"
             ),
             verilator_extra_args=("-GVECTOR=1", f"-GVLEN={vlen}"),
             extra_env=(
@@ -2077,41 +2077,26 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
         include_in_pytest=False,
     ),
-    "vec_ff_test_v256": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="vec_ff_test",
-        nic_mac_clocks=False,
-        description=(
-            "Fault-only-first vector loads at VLEN 256: vl trimmed past element 0, traps on "
-            "element 0, vstart, masks and segment forms"
-        ),
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=256"),
-        rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
-    ),
-    "vec_ff_test_v128": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="vec_ff_test",
-        nic_mac_clocks=False,
-        description="Fault-only-first vector loads at VLEN 128; CLI-only",
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=128"),
-        rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
-        include_in_pytest=False,
-    ),
-    "vec_ff_test_v512": CocotbRunConfig(
-        python_test_module="cocotb_tests.test_real_program",
-        hdl_toplevel_module="frost",
-        app_name="vec_ff_test",
-        nic_mac_clocks=False,
-        description="Fault-only-first vector loads at VLEN 512; CLI-only",
-        verilator_extra_args=("--assert", "-GVECTOR=1", "-GVLEN=512"),
-        rerun_after_reset=False,
-        extra_env=(("COCOTB_MAX_CYCLES", "8000000"),),
-        include_in_pytest=False,
-    ),
+    **{
+        f"vec_ff_test_v{vlen}": CocotbRunConfig(
+            python_test_module="cocotb_tests.test_real_program",
+            hdl_toplevel_module="frost",
+            app_name="vec_ff_test",
+            nic_mac_clocks=False,
+            description=(
+                f"Fault-only-first vector loads at VLEN {vlen} with full destination "
+                "and guard checks across m8 trims, element 0 traps, vstart, masks and segments"
+            ),
+            verilator_extra_args=("--assert", "-GVECTOR=1", f"-GVLEN={vlen}"),
+            rerun_after_reset=False,
+            extra_env=(
+                ("EXTRA_CFLAGS", f"-DVEC_VLEN={vlen}"),
+                ("COCOTB_MAX_CYCLES", "8000000"),
+            ),
+            include_in_pytest=(vlen == 256),
+        )
+        for vlen in (256, 128, 512)
+    },
     "vec_segment_test_v256": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -3751,8 +3736,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="fp_dyn_rm_test",
         nic_mac_clocks=False,
         description=(
-            "Dynamic FP rounding traps for reserved frm values and works for valid "
-            "modes"
+            "Dynamic FP rounding distinguishes RNE and RMM ties and preserves "
+            "flags and destinations on reserved modes"
         ),
     ),
     "fplat_probe": CocotbRunConfig(
@@ -4803,9 +4788,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, writeback under slot reuse, two-context programs and "
-            "copies whose stores read partly written registers or v0 windows below the "
-            "register file, against in-order "
+            "VMU sector ordering, per-command masks and data, stalled slots, writeback "
+            "under slot reuse, two-context programs and copies whose stores read partly "
+            "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 128"
         ),
         verilator_extra_args=("--assert", "-GVLEN=128"),
@@ -4814,9 +4799,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, writeback under slot reuse, two-context programs and "
-            "copies whose stores read partly written registers or v0 windows below the "
-            "register file, against in-order "
+            "VMU sector ordering, per-command masks and data, stalled slots, writeback "
+            "under slot reuse, two-context programs and copies whose stores read partly "
+            "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 256"
         ),
         verilator_extra_args=("--assert", "-GVLEN=256"),
@@ -4825,9 +4810,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.vector.test_vec_vmu",
         hdl_toplevel_module="vec_vmu",
         description=(
-            "VMU sector ordering, byte masks, writeback under slot reuse, two-context programs and "
-            "copies whose stores read partly written registers or v0 windows below the "
-            "register file, against in-order "
+            "VMU sector ordering, per-command masks and data, stalled slots, writeback "
+            "under slot reuse, two-context programs and copies whose stores read partly "
+            "written registers or v0 windows below the register file, against in-order "
             "execution at VLEN 512"
         ),
         verilator_extra_args=("--assert", "-GVLEN=512"),
