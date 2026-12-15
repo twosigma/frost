@@ -85,6 +85,7 @@ VALID_APPS = [
     "ddr_heap_test",
     "ddr_smc_test",
     "ddr_test",
+    "ddr_walk",
     "dma_torture",
     "fencei_jit_bench",
     "fplat_probe",
@@ -154,6 +155,7 @@ VALID_APPS = [
     "vec_vstart_reload_test",
     "vec_vtype_handoff_test",
     "vm_test",
+    "x3_ecc_capture_order",
 ]
 
 SUPPORTED_VECTOR_VLENS = (128, 256, 512)
@@ -187,6 +189,7 @@ VEC_ADVERTISE_APPS = frozenset({"vec_state_test"})
 BOARD_SPECIFIC_APPS = {
     "bootrom": frozenset({"vcu118"}),
     "memerr_readback": CPU_ECC_READER_BOARDS,
+    "x3_ecc_capture_order": CPU_ECC_READER_BOARDS,
     "nic_bench": frozenset({"vcu118"}),
     # This test uses cacheable, NC and IO mappings of the same DDR memory.
     "svpbmt_cmo_test": frozenset({"x3"}),
@@ -323,6 +326,7 @@ DDR_APPS = frozenset(COREMARK_PRO_APP_NAMES) | {
     "ddr_heap_test",
     "ddr_smc_test",
     "ddr_test",
+    "ddr_walk",
     "fencei_jit_bench",
     "full_line_test",
     "l1i_set_test",
@@ -349,6 +353,7 @@ DDR_APPS = frozenset(COREMARK_PRO_APP_NAMES) | {
     "vec_segment_test",
     "vec_stride_test",
     "vec_vstart_reload_test",
+    "x3_ecc_capture_order",
 }
 
 
@@ -1458,6 +1463,12 @@ def main() -> None:
 
     if not args.software_app:
         parser.error("software_app is required unless using --list-targets")
+    if args.software_app in {"ddr_walk", "x3_ecc_capture_order"} and (
+        args.ddr or os.environ.get("MEM_CONFIG", "bram") != "bram"
+    ):
+        parser.error(
+            f"{args.software_app} must run from BRAM to preserve initialized DDR"
+        )
     if (args.debug or args.skip_build) and args.software_app not in DEBUG_APPS:
         parser.error(f"'{args.software_app}': {DEBUG_UNSUPPORTED[args.software_app]}")
 

@@ -30,6 +30,17 @@
   place and that no older arithmetic waits to issue (i_span_admit); vec_unit
   then orders its memory work behind that older work. Faults, fallbacks to
   an element run and every other form wait for the backend to drain.
+  The last legal ordinary load and store retain their element width and
+  register-group size. The operation, encoding modifiers and vtype must match
+  and the current vector group must be aligned. A matching head requests its
+  current base in the first wait cycle and registers both endpoints on the
+  next edge. A newly decoded Bare span can use that address path after its
+  extra head check when the store drain and admission credit are ready.
+  A Bare span with registered endpoints checks PMA with the page split.
+  Other page checks and fallbacks keep their service sequence. The tag check
+  is registered against the candidate before acceptance. Configuration is
+  sampled again, and translation and epoch checks run anew on every strip.
+
   Publication stays in instruction order:
 
     1. Reads architectural vl, vtype, vstart, integer base rs1 (via the extra
@@ -76,14 +87,16 @@
   field either through vec_vmu (on a cached DDR page) or as a single exact-width
   beat on the uncached port (on an uncached page), waiting for completion
   before the next field or element. Ordered and unordered indexed forms both
-  run in element order. A fault on a segment is reported before any of its
-  fields is accessed. A bus error on an uncached element raises a precise
-  load/store access fault with vstart = i (without writing VRF on a load), or
+  run in element order. Translation, PMA and alignment faults precede all
+  fields of a segment. A cached or uncached response error stops at the
+  failing field, retaining completed fields and suppressing that field's
+  load writeback. It raises a load/store access fault with vstart = i, or
   trims vl to i for fault-only-first loads at i > 0. Each active element (or
   whole segment) raises the interrupt shield before launch (settling for a
   full cycle before any uncached beat) and drops it on completion so an armed
   interrupt or debug halt stops the run at an element boundary with vstart
-  naming the next element (or next segment) and never replays a device read.
+  naming the next element (or next segment). Restarting a faulted segment
+  can repeat accesses to earlier fields.
   The VMT range is never written for element-run instructions, so younger
   scalar loads and stores wait for the whole instruction; the VMT entry is
   freed when the instruction retires.
@@ -213,7 +226,7 @@ module vec_head_mmu #(
     output logic [15:0] o_vl_trim,
 
     // Command launch to vec_unit / vec_vmu (retired, Case-C partial Page-0, or
-    // one element of a strided or indexed run)
+    // one element, segment field or sector group of a run)
     output logic                             o_desc_valid,
     output logic [riscv_pkg::VmtPpnBits-1:0] o_desc_ppn0,
     output logic [riscv_pkg::VmtPpnBits-1:0] o_desc_ppn1,
@@ -221,7 +234,9 @@ module vec_head_mmu #(
     output logic [                     15:0] o_desc_first_elem,
     output logic [                     15:0] o_desc_last_elem,
     output logic [                      1:0] o_desc_eew_log2,
-    // An isolated, checked sector load; stride2 gathers four-byte words.
+    // A checked run covers a single element/field or a group of loads
+    // within a sector. Only a group can gather stride-8 words.
+    output logic                             o_desc_run_element,
     output logic                             o_desc_run_sector,
     output logic                             o_desc_stride2,
     output logic [                 VLEN-1:0] o_desc_active_mask,
@@ -236,6 +251,7 @@ module vec_head_mmu #(
     input logic i_vmu_done,
     input logic i_vmu_fatal,
     input logic i_vmu_run_error = 1'b0,
+    input logic i_vmu_run_error_upper = 1'b0,
 
     // Head-executed uncached element load/store port (single in-flight beat)
     input  logic                                               i_unc_port_ready = 1'b1,
@@ -463,18 +479,15 @@ module vec_head_mmu #(
   assign dec_is_whole = (dec_mop == 2'b00) && (dec_umop == 5'b01000);
   assign dec_is_mask  = (dec_mop == 2'b00) && (dec_umop == 5'b01011);
 
-  always_comb begin
-    if (dec_is_mask) begin
-      dec_weew_log2 = 2'd0;
-    end else begin
-      unique case (dec_width)
-        3'b000:  dec_weew_log2 = 2'd0;
-        3'b101:  dec_weew_log2 = 2'd1;
-        3'b110:  dec_weew_log2 = 2'd2;
-        default: dec_weew_log2 = 2'd3;
-      endcase
-    end
-  end
+  function automatic logic [1:0] memory_width_log2(input logic [2:0] width);
+    case (width)
+      3'b000:  memory_width_log2 = 2'd0;
+      3'b101:  memory_width_log2 = 2'd1;
+      3'b110:  memory_width_log2 = 2'd2;
+      default: memory_width_log2 = 2'd3;
+    endcase
+  endfunction
+  assign dec_weew_log2 = dec_is_mask ? 2'd0 : memory_width_log2(dec_width);
 
   logic dec_vill;
   logic [2:0] dec_vsew, dec_vlmul;
@@ -497,9 +510,59 @@ module vec_head_mmu #(
   logic [15:0] dec_span_last;
   assign dec_ordinary_span = dec_vm && (dec_mop == 2'b00) &&
       (dec_nf == 3'd0) && (dec_umop == 5'd0) && (vstart_q == 16'd0);
+  // Ordinary spans are unmasked, non-segmented and unit stride. Only the
+  // configuration, EMUL and group alignment can reject one. Keep indexed
+  // overlap and segment bounds out of the descriptor write enable.
+  wire dec_group_illegal = dec_vill || dec_vsew[2] || (dec_vlmul == 3'b100) ||
+      (dec_emul_log2 < -5'sd3) || (dec_emul_log2 > 5'sd3) ||
+      ((dec_vd_vs3 & dec_align_mask) != 5'd0);
+  wire dec_legal_span = dec_ordinary_span && !dec_group_illegal;
   // Match the bounded active mask even for an out-of-range CSR input.
   assign dec_span_last = ((vl_q < 16'(VLEN)) ? vl_q : 16'(VLEN)) - 16'd1;
   logic [VLEN-1:0] dec_active_mask;
+
+  // Keep the last checked ordinary load and store descriptors separately so
+  // alternating strips reuse both. Only decode is cached: each instruction
+  // still samples its base and CSRs, checks its pages and owns a fresh epoch.
+  logic [1:0] decode_valid_q;
+  logic [31:0] decode_insn_q[2];
+  logic [8:0] decode_vtype_q[2];
+  logic [3:0] decode_desc_q[2];
+  logic cached_head, cached_decode_q, use_cached_decode;
+  logic checked_span_q;
+  logic [3:0] cached_desc;
+  logic [1:0] span_eew_q;
+  logic capture_span;
+  // With credit available, a newly decoded Bare span can register its
+  // endpoints on the operand edge. The page check still validates the range
+  // and takes fresh credit before reserving the descriptor.
+  assign capture_span = use_cached_decode || (preparing_q && !translate_q &&
+      dec_legal_span && i_sq_committed_empty && (i_vec_idle || i_span_admit));
+
+  // Base and data register numbers are operands. The data group must be
+  // aligned for the retained EMUL, and every other encoding bit must match.
+  function automatic logic same_ordinary_decode(input logic [31:0] insn, input logic [31:0] saved,
+                                                input logic [1:0] group_log2);
+    logic [2:0] align_mask;
+    align_mask = {group_log2 == 2'd3, group_log2 >= 2'd2, group_log2 != 0};
+    same_ordinary_decode = {insn[31:20], insn[14:12], insn[6:0]} ==
+        {saved[31:20], saved[14:12], saved[6:0]} && (insn[9:7] & align_mask) == 0;
+  endfunction
+  // Recheck the sampled configuration after the operand-read cycle. A CSR
+  // change may discard preparation; it can never select an obsolete decode.
+  assign use_cached_decode = cached_decode_q && decode_valid_q[insn_q[5]] && same_ordinary_decode(
+      insn_q, decode_insn_q[insn_q[5]], cached_desc[1:0]
+  ) && (decode_vtype_q[insn_q[5]] == vtype_q) && dec_ordinary_span;
+  assign cached_desc = decode_desc_q[insn_q[5]];
+  always_ff @(posedge i_clk) begin
+    if (i_rst) decode_valid_q <= '0;
+    else if ((state_q == HM_DECODE) && dec_legal_span) begin
+      decode_valid_q[insn_q[5]] <= 1'b1;
+      decode_insn_q[insn_q[5]]  <= insn_q;
+      decode_vtype_q[insn_q[5]] <= vtype_q;
+      decode_desc_q[insn_q[5]]  <= {dec_eew_log2, dec_emul_regs_log2};
+    end
+  end
 
   assign dec_vill  = vtype_q[8];
   assign dec_vsew  = vtype_q[5:3];
@@ -551,7 +614,9 @@ module vec_head_mmu #(
     dec_idx_overlap_ok = (dec_weew_log2 == dec_vsew[1:0]) ||
         ((dec_vsew[1:0] < dec_weew_log2) && (dec_vd_vs3 == dec_umop)) ||
         ((dec_vsew[1:0] > dec_weew_log2) && (dec_emul_log2 >= 5'sd0) && (dec_i_hi == dec_d_hi));
+  end
 
+  always_comb begin
     if (dec_is_whole) begin
       dec_illegal = ((dec_vd_vs3 & {2'b00, dec_nf}) != 5'd0);
       dec_evl     = (({12'd0, dec_nf} + 16'd1) * 16'(VlenBytes)) >> dec_eew_log2;
@@ -571,10 +636,7 @@ module vec_head_mmu #(
                      (dec_seg ? dec_seg_idx_overlap : dec_idx_overlap));
       dec_evl = vl_q;
     end else begin
-      dec_illegal = dec_vill || dec_vsew[2] || (dec_vlmul == 3'b100) ||
-                    (dec_emul_log2 < -5'sd3) || (dec_emul_log2 > 5'sd3) ||
-                    ((dec_vd_vs3 & dec_align_mask) != 5'd0) ||
-                    (!dec_vm && (dec_vd_vs3 == 5'd0)) || dec_seg_bad;
+      dec_illegal = dec_group_illegal || (!dec_vm && (dec_vd_vs3 == 5'd0)) || dec_seg_bad;
       dec_evl = vl_q;
     end
 
@@ -653,6 +715,17 @@ module vec_head_mmu #(
   };
   assign span_va_first = rs1_q + (64'(first_p0_elem_q) << eew_log2_q);
   assign span_va_last_end = rs1_q + ((64'(last_active_elem_q) << eew_log2_q) | eew_last_byte_mask);
+  // The candidate supplies the width before the scalar operand arrives. An
+  // ordinary span can register the base and last byte on its decode edge.
+  // Page splitting and PMA then use the registered address pair.
+  logic [XLEN-1:0] operand_base, operand_last_end, operand_byte_mask;
+  logic [12:0] operand_page_bytes;
+  assign operand_base = (dec_rs1 == 5'd0) ? '0 : i_rf_read_data;
+  assign operand_byte_mask = {
+    61'd0, (span_eew_q == 2'd3), (span_eew_q >= 2'd2), (span_eew_q >= 2'd1)
+  };
+  assign operand_last_end = operand_base + ((64'(dec_span_last) << span_eew_q) | operand_byte_mask);
+  assign operand_page_bytes = 13'd4096 - {1'b0, operand_base[11:0]};
   assign span_has_p1 = (va_first_q[XLEN-1:12] != va_last_end_q[XLEN-1:12]);
   // The first element on page 1, taken in HM_SPAN1_ADD from the
   // untransformed first address: pointer masking changes no bit below 12.
@@ -728,7 +801,8 @@ module vec_head_mmu #(
   logic [4:0] elem_vrf_reg;
   logic [Log2VlenBytes-1:0] elem_vrf_byte;
   logic [riscv_pkg::PhysAddrBits-1:0] unc_field_pa;
-  logic [XLEN-1:0] unc_field_va;
+  logic [XLEN-1:0] field_va, field_upper_va;
+  logic [12:0] field_last_off;
   logic [63:0] store_vrf_word, store_vrf_shifted, unc_store_wdata;
   logic [riscv_pkg::MemStrbBits-1:0] unc_store_wstrb;
   logic [63:0] load_mem_shifted, load_word_rep;
@@ -740,7 +814,17 @@ module vec_head_mmu #(
   assign elem_vrf_reg = field_vd_q + {2'b00, elem_byte[Log2VlenBytes+:3]};
   assign elem_vrf_byte = elem_byte[Log2VlenBytes-1:0];
   assign unc_field_pa = {field_off[12] ? ppn1_q : ppn0_q, field_off[11:0]};
-  assign unc_field_va = va_first_q + (XLEN'(field_q) << eew_log2_q);
+  assign field_va = va_first_q + (XLEN'(field_q) << eew_log2_q);
+
+  // First accessed byte in the field's last sector. A split starts its
+  // upper part at the sector base. Use the segment's transformed page
+  // addresses so this also works across pages without another XLEN adder.
+  assign field_last_off = field_off + eew_last_byte_mask[12:0];
+  assign field_upper_va = {
+    field_last_off[12] ? va_last_end_q[XLEN-1:12] : va_first_q[XLEN-1:12],
+    field_last_off[11:5],
+    (field_last_off[5] != field_off[5]) ? 5'd0 : field_off[4:0]
+  };
 
   always_comb begin
     store_vrf_word = '0;
@@ -936,14 +1020,20 @@ module vec_head_mmu #(
   // --------------------------------------------------------------------------
   // Control & datapath state machine
   // --------------------------------------------------------------------------
-  // Head metadata and cancellation are sampled locally. The first HM_WAIT
-  // cycle lets the tag comparison catch up with the captured instruction.
+  // Head metadata and cancellation are sampled locally. While idle, compare
+  // against the candidate being captured on this edge. A checked descriptor
+  // can therefore use the first HM_WAIT cycle to settle the scalar base read.
+  // Cold descriptors retain the extra wait before the full decode.
   logic head_matches_q;
   logic head_vmem_q, flush_q, fatal_q;
   logic [TagW-1:0] head_tag_q;
   logic [31:0] head_insn_q;
   logic [VmtIdxW-1:0] head_vmt_idx_q;
   logic cancel_outputs;
+
+  assign cached_head = prepare_eligible && decode_valid_q[head_insn_q[5]] && same_ordinary_decode(
+      head_insn_q, decode_insn_q[head_insn_q[5]], decode_desc_q[head_insn_q[5]][1:0]
+  ) && (decode_vtype_q[head_insn_q[5]] == i_vtype);
 
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
@@ -953,7 +1043,8 @@ module vec_head_mmu #(
       fatal_q <= 1'b0;
     end else begin
       head_vmem_q <= !i_rob_empty && i_head_is_vmem && i_head_safe;
-      head_matches_q <= !i_rob_empty && (i_head_tag == tag_q) && i_head_safe;
+      head_matches_q <= !i_rob_empty && i_head_safe &&
+          (i_head_tag == ((state_q == HM_IDLE) ? head_tag_q : tag_q));
       flush_q <= i_flush_all;
       fatal_q <= i_fatal_stop || i_vmu_fatal;
     end
@@ -990,8 +1081,8 @@ module vec_head_mmu #(
       ((i_vl != vl_q) || (i_vtype != vtype_q) || (i_vstart != vstart_q) ||
        (i_translate != translate_q) || (i_eff_priv_u != eff_priv_u_q) ||
        (i_sum != sum_q) || (i_mxr != mxr_q) || (i_pm_mode != pm_mode_q));
-  // Any partial flush conservatively restarts unpublished preparation. The
-  // first WAIT bubble lets the registered head comparison catch up. A started
+  // Any partial flush conservatively restarts unpublished preparation. A cold
+  // descriptor keeps a WAIT bubble; a cached one already compared its candidate. A started
   // element run is never unpublished preparation: only a full flush or fatal
   // stop ends it, and a head mismatch holds it (midrun_mismatch_hold below).
   assign prepare_cancel = preparing_q && !run_started_q &&
@@ -1148,6 +1239,7 @@ module vec_head_mmu #(
       prepared_resume_q     <= HM_IDLE;
       prepare_epoch_q       <= '0;
       wait_q                <= 1'b0;
+      cached_decode_q       <= 1'b0;
       walk_reissue_q        <= 1'b0;
       xlate_stale_q         <= 1'b0;
       walk_eval_kind_q      <= WE_PAGE_FAULT;
@@ -1172,7 +1264,7 @@ module vec_head_mmu #(
       // writebacks write the VRF before the instruction retires or traps.
       vs_dirty_q <= (!is_store_q && i_vmu_done && !cancel_outputs &&
                      ((state_q == HM_PARTIAL_RUN) ||
-                      ((state_q == HM_RUN_WAIT) && !(run_sector_q && i_vmu_run_error)))) ||
+                      ((state_q == HM_RUN_WAIT) && !i_vmu_run_error))) ||
                     (!cancel_outputs && (state_q == HM_RUN_UNC_WB));
 
       if (fatal_q) begin
@@ -1238,7 +1330,8 @@ module vec_head_mmu #(
               tag_q           <= head_tag_q;
               insn_q          <= head_insn_q;
               vmt_idx_q       <= head_vmt_idx_q;
-              wait_q          <= 1'b0;
+              wait_q          <= cached_head;
+              cached_decode_q <= cached_head;
               state_q         <= HM_WAIT;
             end
           end
@@ -1282,7 +1375,7 @@ module vec_head_mmu #(
               is_mask_q          <= dec_is_mask;
               vm_q               <= dec_vm;
               vd_vs3_q           <= dec_vd_vs3;
-              eew_log2_q         <= dec_eew_log2;
+              eew_log2_q         <= use_cached_decode ? cached_desc[3:2] : dec_eew_log2;
               evl_q              <= dec_evl;
               active_mask_q      <= dec_active_mask;
               run_q              <= dec_strided || dec_indexed || dec_unit_seg;
@@ -1293,7 +1386,7 @@ module vec_head_mmu #(
               vs2_q              <= dec_umop;
               ieew_log2_q        <= dec_weew_log2;
               nf_q               <= dec_seg ? dec_nf : 3'd0;
-              emul_regs_log2_q   <= dec_emul_regs_log2;
+              emul_regs_log2_q   <= use_cached_decode ? cached_desc[1:0] : dec_emul_regs_log2;
               seg_last_q         <= XLEN'(dec_seg_bytes - 7'd1);
               // Preload the element/segment byte step (EEW when nf = 0) so
               // unit-stride span fallback reuses stride_q without an extra
@@ -1306,13 +1399,22 @@ module vec_head_mmu #(
               zero_active_q      <= (vl_q == 16'd0);
               first_p0_elem_q    <= 16'd0;
               last_active_elem_q <= dec_span_last;
-              if (dec_illegal) begin
+              checked_span_q     <= capture_span && (vl_q != 16'd0);
+              if (!use_cached_decode && dec_illegal) begin
                 fault_vstart_en_q <= 1'b0;
                 state_q           <= HM_FAULT_ARM;
               end else if (dec_ordinary_span) begin
-                // Bounds come directly from vl; the next two states still
-                // register the address sums and the page-boundary checks.
-                state_q <= (vl_q == 16'd0) ? HM_COMMIT_ARM : HM_SPAN1_ADD;
+                if (vl_q == 16'd0) begin
+                  state_q <= HM_COMMIT_ARM;
+                end else if (capture_span) begin
+                  va_first_q <= riscv_pkg::pm_tval(operand_base, pm_mode_q, translate_q);
+                  va_last_end_q <= riscv_pkg::pm_tval(operand_last_end, pm_mode_q, translate_q);
+                  run_addr_q <= operand_base;
+                  cand_p1_q <= 16'(operand_page_bytes >> span_eew_q);
+                  state_q <= HM_SPAN2;
+                end else begin
+                  state_q <= HM_SPAN1_ADD;
+                end
               end else begin
                 state_q <= dec_strided ? HM_STRIDE_RD : HM_SPAN0;
               end
@@ -1368,7 +1470,32 @@ module vec_head_mmu #(
             p0_only_mask_q <= p0_only_mask_d;
             if (!span_has_p1) begin
               has_p0_only_elems_q <= 1'b0;
-              state_q             <= HM_CHECK_P0;
+              // A checked ordinary Bare span in one cached page can take
+              // its PMA verdict alongside the registered-address split check.
+              // Translation, uncached regions and page splits keep their
+              // existing checks and fault/fallback transitions.
+              if (checked_span_q && !run_q && !translate_q && bare_cached_ok[0]) begin
+                ppn0_q <= check_va[0][12+:riscv_pkg::VmtPpnBits];
+                p0_cached_q <= 1'b1;
+                fault_vstart_q <= first_p0_elem_q;
+                if (head_matches_q && !i_int_take_armed && i_sq_committed_empty &&
+                    (i_vec_idle || i_span_admit)) begin
+                  // Both addresses and the admission verdict are registered.
+                  // Reserve the entry and its single Bare range together.
+                  preparing_q <= 1'b0;
+                  shield_q <= 1'b1;
+                  seg0_q.valid <= 1'b1;
+                  seg0_q.ppn <= va_first_q[12+:riscv_pkg::VmtPpnBits];
+                  seg0_q.s_lo <= va_first_q[11:5];
+                  seg0_q.s_hi <= va_last_end_q[11:5];
+                  seg1_q <= '0;
+                  state_q <= HM_COMMIT_SETTLE;
+                end else begin
+                  state_q <= HM_COMMIT_ARM;
+                end
+              end else begin
+                state_q <= HM_CHECK_P0;
+              end
             end else begin
               span_p1_q <= 1'b1;
               state_q   <= HM_P1_SPAN0;
@@ -1889,16 +2016,17 @@ module vec_head_mmu #(
           end
 
           HM_RUN_WAIT: begin
-            if (i_vmu_done && run_sector_q && i_vmu_run_error) begin
-              // A sector response is atomic: no byte from the failed
-              // sector reached the VRF. Earlier sectors have completed.
+            if (i_vmu_done && i_vmu_run_error) begin
+              // The VMU has drained the whole field or group without
+              // writing any of its load bytes. Keep the shield up through
+              // the trap or trim, even when more segment fields remain.
               if (ff_trim) begin
                 trim_q    <= 1'b1;
                 trim_vl_q <= run_elem_q;
                 state_q   <= HM_CDB_OK;
               end else begin
                 fault_cause_q     <= access_fault_cause;
-                fault_tval_q      <= va_first_q;
+                fault_tval_q      <= i_vmu_run_error_upper ? field_upper_va : field_va;
                 fault_vstart_q    <= run_elem_q;
                 fault_vstart_en_q <= 1'b1;
                 fault_pending_q   <= 1'b1;
@@ -2022,7 +2150,7 @@ module vec_head_mmu #(
                   state_q   <= HM_CDB_OK;
                 end else begin
                   fault_cause_q     <= access_fault_cause;
-                  fault_tval_q      <= unc_field_va;
+                  fault_tval_q      <= field_va;
                   fault_vstart_q    <= run_elem_q;
                   fault_vstart_en_q <= 1'b1;
                   fault_pending_q   <= 1'b1;
@@ -2129,12 +2257,21 @@ module vec_head_mmu #(
                          !i_csr_wb_pending &&
                          (!dec_needs_mask || i_vrf_read_grant);
 
+  // Capture the scalar register number and ordinary element width with the
+  // candidate. Both are ready before the register-file-to-span sum.
+  logic [4:0] rf_read_addr_q;
+  always_ff @(posedge i_clk) begin
+    if (state_q == HM_IDLE) begin
+      rf_read_addr_q <= head_insn_q[19:15];
+      span_eew_q <= memory_width_log2(head_insn_q[14:12]);
+    end else if (state_q == HM_DECODE && dec_strided) rf_read_addr_q <= dec_umop;
+  end
+
   logic read_stride_now;
   assign read_stride_now = !cancel_outputs &&
                            ((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP));
   assign o_rf_read_en = read_regs_now || read_stride_now;
-  assign o_rf_read_addr = ((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ?
-      dec_umop : dec_rs1;
+  assign o_rf_read_addr = rf_read_addr_q;
   logic read_index_now, read_store_vrf_now;
   assign read_index_now = !cancel_outputs && !midrun_mismatch_hold &&
       (state_q == HM_RUN_IDX) && i_vrf_read_grant;
@@ -2233,6 +2370,7 @@ module vec_head_mmu #(
                             (state_q == HM_PARTIAL_SETTLE) ? last_p0_only_elem_q :
                             last_active_elem_q;
   assign o_desc_eew_log2 = eew_log2_q;
+  assign o_desc_run_element = run_q && !run_sector_q;
   assign o_desc_run_sector = run_q && run_sector_q;
   assign o_desc_stride2 = run_q && run_stride2_q;
   assign o_desc_active_mask = active_mask_q;
@@ -2249,6 +2387,8 @@ module vec_head_mmu #(
   always @(posedge i_clk) begin
     if (i_rst) hm_reset_seen_q <= 1'b1;
     if (hm_reset_seen_q && !i_rst) begin
+      assert (!use_cached_decode || (!dec_illegal &&
+          cached_desc == {dec_eew_log2, dec_emul_regs_log2}));
       // Preparation owns metadata only. The terminal arm clears preparing_q
       // before any shield, publication or data access becomes visible.
       assert (!preparing_q || !(o_vmt_range_valid || o_desc_valid || o_cdb_done ||
@@ -2318,6 +2458,7 @@ module vec_head_mmu #(
 
 
 `ifdef FORMAL
+`ifndef VEC_HEAD_MMU_DECODE_CACHE_PROOF
   // The run-hold proof leaves the shared read grant free with every other
   // input; its cover task and the other component tasks assume it.
 `ifndef VEC_HEAD_MMU_RUN_HOLD_PROOF
@@ -2335,6 +2476,7 @@ module vec_head_mmu #(
     assume (!i_prepare_enable && !i_span_admit && !i_older_vec_store_busy);
     assume (!i_vcfg_commit_valid && !i_vl_trim_pending && !i_flush_en);
   end
+`endif
 `endif
 `endif
 `endif
@@ -2645,8 +2787,9 @@ module vec_head_mmu #(
   // vluxei32.v or vloxei32.v (or the stores) with v16 = {0, 0x800, 0x1000},
   // reaches the same elements through its index reads. The walker accepts every
   // request and answers in the next cycle, and the memory unit completes an
-  // element in the cycle after its launch; the order, translation, fault and
-  // shield properties do not depend on those latencies. Element 0 walks pages
+  // element in the cycle after its launch. Any completion can signal a bus
+  // error, including on either sector of a split element. The order, translation,
+  // fault and shield properties do not depend on those latencies. Element 0 walks pages
   // 0x400 and 0x401; elements 1 and 2 take page 0x401 from the reuse table, so
   // only element 2's second page walks again: three walks in all.
   logic f_past_valid = 1'b0;
@@ -2659,10 +2802,20 @@ module vec_head_mmu #(
   logic [1:0] f_walks = '0;  // walk requests accepted
   logic [2:0] f_launches = '0;
   logic f_vmu_busy = 1'b0;
-  logic [2:0] f_dones = '0;
+  logic [2:0] f_dones = '0;  // successful elements
+  logic f_bus_fault = 1'b0, f_bus_upper;
+  // On a bus error the faulting descriptor has launched, but its element
+  // does not join the completed prefix. Use that prefix to predict xtval.
+  wire [XLEN-1:0] f_bus_tval =
+      (f_dones == 3'd1) ? (f_bus_upper ? 64'h401800 : 64'h4017fe) :
+      (f_dones == 3'd0) ? (f_bus_upper ? 64'h401000 : 64'h400ffe) :
+                          (f_bus_upper ? 64'h402000 : 64'h401ffe);
   logic [2:0] f_dirties = '0;
   logic f_drained = 1'b0;
   (* anyconst *) logic f_store;
+  wire [riscv_pkg::ExcCauseWidth-1:0] f_expected_cause = f_bus_fault ?
+      (f_store ? riscv_pkg::ExcStoreAccessFault : riscv_pkg::ExcLoadAccessFault) :
+      (f_store ? riscv_pkg::ExcStorePageFault : riscv_pkg::ExcLoadPageFault);
   (* anyconst *) logic f_indexed;
   (* anyconst *) logic f_ordered;
   logic [4:0] f_vrf_addr_q = '0;
@@ -2722,6 +2875,7 @@ module vec_head_mmu #(
   // The first element touching the faulting page, and the fault's xtval.
   logic [2:0] f_fault_elem;
   logic [XLEN-1:0] f_fault_tval;
+  wire [XLEN-1:0] f_expected_tval = f_bus_fault ? f_bus_tval : f_fault_tval;
   always_comb begin
     unique case (f_fault_page)
       2'd0: begin
@@ -2812,6 +2966,7 @@ module vec_head_mmu #(
       f_launches <= '0;
       f_vmu_busy <= 1'b0;
       f_dones <= '0;
+      f_bus_fault <= 1'b0;
       f_dirties <= '0;
       f_drained <= 1'b0;
       f_irq_wait_q <= '0;
@@ -2847,7 +3002,7 @@ module vec_head_mmu #(
         // never past an armed interrupt boundary.
         p_order :
         assert (o_desc_first_elem == 16'(f_launches) && o_desc_last_elem == 16'(f_launches));
-        p_before_fault : assert (f_launches < f_fault_elem);
+        p_before_fault : assert (!f_bus_fault && f_launches < f_fault_elem);
         if (f_irq_mode == 2'd1) begin
           p_stop_at_irq_boundary : assert (f_launches < 3'd1);
         end
@@ -2880,36 +3035,45 @@ module vec_head_mmu #(
       end
       if (i_vmu_done) begin
         f_vmu_busy <= 1'b0;
-        f_dones <= f_dones + 3'd1;
+        if (i_vmu_run_error) begin
+          f_bus_fault <= 1'b1;
+          f_bus_upper <= i_vmu_run_error_upper;
+        end else f_dones <= f_dones + 3'd1;
       end
       if (o_vmem_vs_dirty) f_dirties <= f_dirties + 3'd1;
       if (o_vmem_vs_dirty) p_dirty_load_only : assert (!f_store);
       if (o_cdb_done) begin
         f_cdb_accepted <= 1'b1;
         p_single_completion : assert (!f_cdb_accepted);
-        p_stride_head_fault_exact : assert (o_vmem_head_fault == (f_fault_page != 2'd3));
-        // Each page walks once: elements 1 and 2 reuse page 0x401.
+        p_stride_head_fault_exact :
+        assert (o_vmem_head_fault == (f_bus_fault || f_fault_page != 2'd3));
+        // Each page walks once. A bus fault on 0 or 1 stops before page 0x402.
         p_reuse_walks :
-        assert (f_walks == ((f_fault_page == 2'd0) ? 2'd1 : (f_fault_page == 2'd1) ? 2'd2 : 2'd3));
-        if (f_fault_page == 2'd3) begin
+        assert (f_walks == ((f_fault_page == 2'd0) ? 2'd1 :
+                ((f_fault_page == 2'd1) || (f_bus_fault && f_dones < 3'd2)) ? 2'd2 : 2'd3));
+        if (f_fault_page == 2'd3 && !f_bus_fault) begin
           p_complete_all :
           assert (f_launches == 3'd3 && f_dones == 3'd3 && !o_vhead_complete.exception);
         end else begin
           // Precise: every element before the faulting one is performed.
           p_fault_precise :
-          assert (o_vhead_complete.exception && f_launches == f_fault_elem &&
-                  f_dones == f_fault_elem && o_vmem_fault_vstart_valid &&
-                  o_vmem_fault_vstart == 16'(f_fault_elem) &&
-                  o_vhead_complete.exc_cause == (f_store ?
-                    riscv_pkg::ExcStorePageFault : riscv_pkg::ExcLoadPageFault) &&
-                  o_vhead_complete.value == riscv_pkg::FLEN'(f_fault_tval));
+          assert (o_vhead_complete.exception && o_vmem_fault_vstart_valid &&
+                  (f_bus_fault ? (f_dones < f_fault_elem && f_launches == f_dones + 3'd1) :
+                                 (f_launches == f_fault_elem && f_dones == f_fault_elem)) &&
+                  o_vmem_fault_vstart == 16'(f_dones) &&
+                  o_vhead_complete.exc_cause == f_expected_cause &&
+                  o_vhead_complete.value == riscv_pkg::FLEN'(f_expected_tval));
         end
       end
       if (f_cdb_accepted) f_cdb_registered <= 1'b1;
-      if (i_commit_valid) f_retired <= 1'b1;
-      // Nothing launches at retirement; the entry is freed instead.
-      if (i_commit_valid) p_commit_no_launch : assert (!o_desc_valid && o_retire_vload != f_store);
-      if (f_past_valid && $past(i_commit_valid)) p_commit_frees : assert (o_zero_vmt_done_valid);
+      if (i_commit_valid && !f_bus_fault) f_retired <= 1'b1;
+      // A commit input following a bus fault cannot retire the faulting head.
+      if (i_commit_valid)
+        p_commit_no_launch :
+        assert (!o_desc_valid && (f_bus_fault ? (!o_retire_vload && !o_retire_vstore) :
+                                                (o_retire_vload != f_store)));
+      if (f_past_valid && $past(i_commit_valid))
+        p_commit_frees : assert (o_zero_vmt_done_valid == !$past(f_bus_fault));
       p_no_range : assert (!o_vmt_range_valid);
       if (state_q == HM_WAIT_RETIRE) p_stride_head_fault_low_retire : assert (!o_vmem_head_fault);
       if (o_vhead_complete.valid) begin
@@ -2919,12 +3083,12 @@ module vec_head_mmu #(
       // (none can be added while the instruction is at the head).
       if (i_sq_committed_empty) f_drained <= 1'b1;
       if (o_desc_valid) p_store_drain : assert (f_drained);
-      // The shield stays up while an element executes in the VMU, and drops
-      // on completion of any non-final element with vstart naming the next one.
+      // A successful non-final element drops the shield with vstart naming
+      // the next element. A bus fault keeps it up at the failed element.
       p_shield_in_flight : assert (!f_vmu_busy || o_vmem_head_shield);
       if (f_past_valid && !$past(i_rst) && $past(i_vmu_done) && (f_dones != 3'd3)) begin
         p_boundary_drops_shield :
-        assert (!o_vmem_head_shield && o_vmem_fault_vstart_valid &&
+        assert ((o_vmem_head_shield == f_bus_fault) && o_vmem_fault_vstart_valid &&
                 (o_vmem_fault_vstart == 16'(f_dones)));
       end
       if ((f_dones != 3'd0) && !o_vmem_head_shield && !f_retired && !f_irq_flushed_q) begin
@@ -2941,19 +3105,21 @@ module vec_head_mmu #(
       // registered one cycle after the element's completion).
       if (o_cdb_done && !f_store)
         p_dirty_count : assert (f_dirties + 3'(o_vmem_vs_dirty) == f_dones);
-      c_stride_retired : cover (f_irq_mode == 2'd0 && i_commit_valid);
-      c_stride_mid_fault : cover (f_irq_mode == 2'd0 && o_cdb_done && f_launches == 3'd2);
+      c_stride_retired : cover (f_irq_mode == 2'd0 && !f_bus_fault && i_commit_valid);
+      c_stride_mid_fault :
+      cover (f_irq_mode == 2'd0 && !f_bus_fault && o_cdb_done && f_launches == 3'd2);
 `ifdef VEC_HEAD_MMU_INDEXED
-      c_indexed_retired : cover (f_irq_mode == 2'd0 && i_commit_valid && f_indexed);
+      c_indexed_retired : cover (f_irq_mode == 2'd0 && !f_bus_fault && i_commit_valid && f_indexed);
       c_indexed_mid_fault :
-      cover (f_irq_mode == 2'd0 && o_cdb_done && f_launches == 3'd2 && f_indexed);
+      cover (f_irq_mode == 2'd0 && !f_bus_fault && o_cdb_done && f_launches == 3'd2 && f_indexed);
       c_indexed_irq_stop :
       cover (f_irq_mode == 2'd1 && f_irq_flushed_q && (state_q == HM_IDLE) && f_indexed);
-      c_indexed_irq_withdraw : cover (f_irq_mode == 2'd3 && i_commit_valid && f_indexed);
+      c_indexed_irq_withdraw :
+      cover (f_irq_mode == 2'd3 && !f_bus_fault && i_commit_valid && f_indexed);
 `else
       // The indexed tasks fix pointer masking off and prove mid-run interrupt
       // pausing, flush, and withdrawal.
-      c_stride_tagged : cover (f_irq_mode == 2'd0 && i_commit_valid && f_tag != 0);
+      c_stride_tagged : cover (f_irq_mode == 2'd0 && !f_bus_fault && i_commit_valid && f_tag != 0);
 `endif
     end
   end
@@ -3037,14 +3203,14 @@ module vec_head_mmu #(
   assign f_l_k0_pre = f_l_wait || f_l_prep || f_l_fresh ||
       ((f_l_k == 3'd0) && (f_l_seek || f_l_split || f_l_p0 ||
                            (f_l_fault && (f_fault_page == 2'd0))));
-  assign f_l_k2_post = ((f_l_k == 3'd2) && (f_l_arm || f_l_vmu || f_l_done)) ||
+  assign f_l_k2_post = ((f_l_k == 3'd2) && (f_l_arm || f_l_vmu || f_l_done || f_bus_fault)) ||
                        (f_l_idle && f_retired);
   always_comb begin
     if (f_l_k0_pre) begin
       f_l_ok    = 3'b000;
       f_l_walks = (state_q == HM_WALK_WAIT_P0) || f_l_fault ? 2'd1 : 2'd0;
       f_l_valid = 2'b00;
-    end else if ((f_l_k == 3'd0) && (f_l_p1 || f_l_fault)) begin
+    end else if ((f_l_k == 3'd0) && (f_l_p1 || (f_l_fault && !f_bus_fault))) begin
       f_l_ok    = 3'b001;
       f_l_walks = (state_q == HM_WALK_WAIT_P1) || f_l_fault ? 2'd2 : 2'd1;
       f_l_valid = 2'b01;
@@ -3058,7 +3224,8 @@ module vec_head_mmu #(
       f_l_valid = 2'b11;
     end
   end
-  assign f_l_victim = ((f_l_k == 3'd0) && (f_l_p1 || f_l_fault) && !f_l_k0_pre) || f_l_k2_post;
+  assign f_l_victim = ((f_l_k == 3'd0) && (f_l_p1 || (f_l_fault && !f_bus_fault)) &&
+                       !f_l_k0_pre) || f_l_k2_post;
   assign f_l_vpn0 = f_l_k2_post ? 27'h402 : 27'h400;
   assign f_l_ppn0_e = f_l_k2_post ? riscv_pkg::VmtPpnBits'(20'h83200) :
                                     riscv_pkg::VmtPpnBits'(20'h83000);
@@ -3066,7 +3233,8 @@ module vec_head_mmu #(
   assign f_l_before_arm1 = f_l_wait || f_l_prep || f_l_fresh ||
       (f_l_elem && (f_l_k == 3'd0)) ||
       ((f_l_k == 3'd1) && (f_l_seek || f_l_split || f_l_p0 || f_l_p1));
-  assign f_l_after_arm1 = ((f_l_k == 3'd1) && ((state_q == HM_RUN_LAUNCH) || f_l_vmu)) ||
+  assign f_l_after_arm1 = ((f_l_k == 3'd1) &&
+      ((state_q == HM_RUN_LAUNCH) || f_l_vmu || f_bus_fault)) ||
       (f_l_elem && (f_l_k == 3'd2)) || (f_l_idle && f_retired);
   // Set on the edge out of the first HM_RUN_SPLIT, before any drain wait, so
   // it has the same value in every trace of a given length; the facts fixed
@@ -3079,7 +3247,8 @@ module vec_head_mmu #(
   always_comb begin
     if (f_past_valid) begin
       `VHM_LEMMA(l_states,
-          f_l_idle || f_l_wait || f_l_prep || f_l_elem)
+          (f_l_idle || f_l_wait || f_l_prep || f_l_elem) &&
+          (!f_bus_fault || (state_q == HM_CDB_FAULT) || (state_q == HM_WAIT_TRAP)))
       `VHM_LEMMA(l_split_seen,
           f_l_split_seen == !(f_l_fresh || f_l_wait || f_l_prep ||
                               ((f_l_k == 3'd0) && (f_l_seek || f_l_split))))
@@ -3119,7 +3288,8 @@ module vec_head_mmu #(
             (run_elem_q <= 16'({1'b0, f_fault_elem})) && (run_elem_q <= 16'd2) &&
             (!(f_l_arm || f_l_vmu) || (f_l_k < f_fault_elem)) &&
             (!f_l_done || (f_fault_page == 2'd3)) &&
-            (!f_l_fault || ((f_l_k == f_fault_elem) && (f_fault_page != 2'd3))))
+            (!f_l_fault || (f_bus_fault ? (f_l_k < f_fault_elem) :
+                             ((f_l_k == f_fault_elem) && (f_fault_page != 2'd3)))))
       end
       if ((f_l_elem && !f_indexed) || (f_indexed && ((state_q == HM_RUN_ADDR) ||
                                                     f_l_addressed))) begin
@@ -3212,7 +3382,7 @@ module vec_head_mmu #(
       if (f_l_seek || f_l_split || f_l_p0 || f_l_p1 || f_l_arm || f_l_fault ||
           (f_l_idle && f_irq_flushed_q)) begin
         `VHM_LEMMA(l_count_elem,
-            (f_launches == f_l_k) && (f_dones == f_l_k) && !f_vmu_busy)
+            (f_launches == f_l_k + 3'(f_bus_fault)) && (f_dones == f_l_k) && !f_vmu_busy)
       end
       if (f_l_vmu) begin
         `VHM_LEMMA(l_count_vmu,
@@ -3237,9 +3407,8 @@ module vec_head_mmu #(
       if (f_l_fault) begin
         `VHM_LEMMA(l_fault_regs,
             (fault_vstart_q == run_elem_q) &&
-            (fault_cause_q == (f_store ? riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcStorePageFault) :
-                                         riscv_pkg::ExcCauseWidth'(riscv_pkg::ExcLoadPageFault))) &&
-            (fault_tval_q == f_fault_tval))
+            (fault_cause_q == f_expected_cause) &&
+            (fault_tval_q == f_expected_tval))
       end
       // Completion and retirement.
       if ((state_q == HM_CDB_OK) || (state_q == HM_CDB_FAULT)) begin
@@ -3293,7 +3462,7 @@ module vec_head_mmu #(
         f_l_drain_wait_q <= '0;
       end
       if (f_l_drain_wait_q == 5'd24) f_l_long_drain_q <= 1'b1;
-      c_l_long_drain_complete : cover (f_l_long_drain_q && o_cdb_done);
+      c_l_long_drain_complete : cover (f_l_long_drain_q && o_cdb_done && !f_bus_fault);
     end
   end
 `endif
@@ -4134,6 +4303,8 @@ module vec_head_mmu #(
   //   in flight. (The rules proof covers any sequence of invalidations, one
   //   transition at a time.)
   // The memory unit completes an element in the cycle after its launch.
+  // A bus fault can precede a later page fault. Check the failed element's
+  // two possible addresses independently of the head's translation state.
   logic f_past_valid = 1'b0;
   (* anyconst *) logic f_store;
 `ifdef VEC_HEAD_MMU_REUSE_EVICT
@@ -4163,6 +4334,9 @@ module vec_head_mmu #(
   // Pages 0x3ff..0x401 answered without a fault since the last invalidation
   logic [2:0] f_fresh = '0;
   logic [1:0] f_launches = '0;
+  logic f_bus_fault = 1'b0;
+  logic [XLEN-1:0] f_bus_tval;
+  logic [1:0] f_bus_elem;
   logic f_vmu_busy = 1'b0;
   logic [4:0] f_vrf_addr_q = '0;
   // Races seen: an invalidation in page 0's check holding a hit, in page 0's
@@ -4270,6 +4444,7 @@ module vec_head_mmu #(
       f_walk_pending <= 1'b0;
       f_fresh <= '0;
       f_launches <= '0;
+      f_bus_fault <= 1'b0;
       f_vmu_busy <= 1'b0;
       f_inval_p0_hit <= 1'b0;
       f_inval_wait0 <= 1'b0;
@@ -4325,40 +4500,59 @@ module vec_head_mmu #(
         // One element at a time, in order, before any faulting element, with
         // each page's own frame (element 2's second page from its copy).
         p_reuse_order :
-        assert (!f_vmu_busy && (o_desc_first_elem == 16'(f_launches)) &&
+        assert (!f_bus_fault && !f_vmu_busy && (o_desc_first_elem == 16'(f_launches)) &&
                 (o_desc_last_elem == 16'(f_launches)) && (f_launches < f_fault_elem));
         p_reuse_frames :
         assert ((o_desc_ppn0 == f_frame(f_pg0)) && (!f_strad || (o_desc_ppn1 == f_frame(f_pg1))) &&
                 (o_desc_page_offset == f_off) && (o_desc_is_store == f_store));
       end
-      if (i_vmu_done) f_vmu_busy <= 1'b0;
+      if (i_vmu_done) begin
+        f_vmu_busy <= 1'b0;
+        if (i_vmu_run_error) begin
+          f_bus_fault <= 1'b1;
+          f_bus_elem <= f_launches - 2'd1;
+          case (f_launches)
+            2'd1: f_bus_tval <= i_vmu_run_error_upper ? 64'h401000 : 64'h400ffe;
+            2'd2: f_bus_tval <= FEvict ? 64'h401010 :
+                                (i_vmu_run_error_upper ? 64'h401800 : 64'h4017fe);
+            default: f_bus_tval <= i_vmu_run_error_upper ? 64'h400000 : 64'h3ffffe;
+          endcase
+        end
+      end
       if (o_cdb_done) begin
         f_cdb_accepted <= 1'b1;
         // The first fault is reported exactly, after the elements before it.
         p_reuse_completion :
-        assert ((o_vhead_complete.exception == (f_fault_page != 2'd3)) &&
-                (f_launches == ((f_fault_page == 2'd3) ? f_elems : f_fault_elem)) && !f_vmu_busy &&
-                ((f_fault_page == 2'd3) ||
-                 (o_vmem_fault_vstart_valid && (o_vmem_fault_vstart == 16'(f_fault_elem)) &&
-                  (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStorePageFault :
-                                                            riscv_pkg::ExcLoadPageFault)) &&
-                  (o_vhead_complete.value == riscv_pkg::FLEN'(f_fault_tval)))));
+        assert (!f_vmu_busy && (f_bus_fault ?
+                (o_vhead_complete.exception && f_launches == f_bus_elem + 2'd1 &&
+                 f_bus_elem < f_fault_elem && o_vmem_fault_vstart_valid &&
+                 (o_vmem_fault_vstart == 16'(f_bus_elem)) &&
+                 (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStoreAccessFault :
+                                                           riscv_pkg::ExcLoadAccessFault)) &&
+                 (o_vhead_complete.value == riscv_pkg::FLEN'(f_bus_tval))) :
+                ((o_vhead_complete.exception == (f_fault_page != 2'd3)) &&
+                 (f_launches == ((f_fault_page == 2'd3) ? f_elems : f_fault_elem)) &&
+                 ((f_fault_page == 2'd3) ||
+                  (o_vmem_fault_vstart_valid && (o_vmem_fault_vstart == 16'(f_fault_elem)) &&
+                   (o_vhead_complete.exc_cause == (f_store ? riscv_pkg::ExcStorePageFault :
+                                                             riscv_pkg::ExcLoadPageFault)) &&
+                   (o_vhead_complete.value == riscv_pkg::FLEN'(f_fault_tval)))))));
       end
       if (f_cdb_accepted) f_cdb_registered <= 1'b1;
       if (i_commit_valid) f_retired <= 1'b1;
-      c_reuse_retire : cover (i_commit_valid);
+      c_reuse_retire : cover (i_commit_valid && !f_bus_fault);
       c_reuse_p0_hit :
       cover (o_desc_valid && (f_launches == 2'd1) && (f_walks_since_launch == 2'd0));
 `ifdef VEC_HEAD_MMU_REUSE_EVICT
       c_reuse_evicted_copy :
       cover (o_desc_valid && (f_launches == 2'd2) && (reuse_vpn[0] != 27'h400) &&
              (reuse_vpn[1] != 27'h400));
-      c_reuse_fault : cover (o_cdb_done && (f_fault_page == 2'd0));
+      c_reuse_fault : cover (o_cdb_done && !f_bus_fault && (f_fault_page == 2'd0));
 `else
-      c_reuse_inval_p0_hit : cover (f_inval_p0_hit && i_commit_valid);
-      c_reuse_inval_wait0 : cover (f_inval_wait0 && i_commit_valid);
-      c_reuse_inval_p1 : cover (f_inval_p1 && i_commit_valid);
-      c_reuse_inval_arm : cover (f_inval_arm && i_commit_valid);
+      c_reuse_inval_p0_hit : cover (f_inval_p0_hit && i_commit_valid && !f_bus_fault);
+      c_reuse_inval_wait0 : cover (f_inval_wait0 && i_commit_valid && !f_bus_fault);
+      c_reuse_inval_p1 : cover (f_inval_p1 && i_commit_valid && !f_bus_fault);
+      c_reuse_inval_arm : cover (f_inval_arm && i_commit_valid && !f_bus_fault);
 `endif
     end
   end
@@ -4480,6 +4674,9 @@ module vec_head_mmu #(
   // request ownership and survive ordinary flush; invalidation discards them.
   logic f_past_valid = 1'b0;
   (* anyconst *) logic f_translated, f_fault, f_uncached, f_older_store;
+`ifdef VEC_HEAD_MMU_ADMISSION_PROOF
+  (* anyconst *) logic f_decode_store;
+`endif
   (* anyseq *) logic f_older_done, f_scalar_done, f_reply;
   logic f_older_done_q, f_scalar_done_q, f_pending_q;
   logic [riscv_pkg::Sv39VpnBits-1:0] f_vpn_q;
@@ -4489,7 +4686,12 @@ module vec_head_mmu #(
   always_comb begin
     assume (i_prepare_enable && i_vrf_read_grant);
     assume (i_head_tag == 3 && !i_rob_empty && i_head_safe);
+`ifdef VEC_HEAD_MMU_ADMISSION_PROOF
+    assume (i_head_is_vmem == f_head_live &&
+            i_head_insn == (f_decode_store ? 32'h02056427 : 32'h02056407));
+`else
     assume (i_head_is_vmem == f_head_live && i_head_insn == 32'h02056407);
+`endif
     assume (i_head_vmt_idx == 1 && i_vl == 4 && i_vtype == 9'h10 && i_vstart == 0);
     assume (i_rf_read_data == (f_translated ? 64'h400100 : 64'h80000100));
     assume (i_translate == f_translated && !i_eff_priv_u && !i_sum && !i_mxr &&
@@ -4610,6 +4812,163 @@ module vec_head_mmu #(
           !i_rst && state_q == HM_RUN_UNC_PRE && i_unc_port_ready
       ));
 `endif
+    end
+  end
+`endif
+
+`ifdef VEC_HEAD_MMU_DECODE_CACHE_PROOF
+  // Independent ordinary-form reference for both retained entries. Inputs
+  // remain arbitrary, including configuration changes, tag reuse and flushes.
+  // The retained descriptors are proved here, never supplied as assumptions.
+  function automatic logic [4:0] f_decode_reference(input logic [31:0] insn,
+                                                    input logic [8:0] vtype);
+    logic [1:0] eew;
+    logic signed [4:0] emul;
+    logic [4:0] alignment;
+    logic legal;
+    eew = (insn[14:12] == 0) ? 2'd0 : (insn[14:12] == 5) ? 2'd1 : (insn[14:12] == 6) ? 2'd2 : 2'd3;
+    emul = 5'($signed(vtype[2:0])) + $signed({3'd0, eew}) - $signed({3'd0, vtype[4:3]});
+    alignment = (emul > 0) ? (5'd1 << emul) - 5'd1 : 5'd0;
+    legal = insn[25] && insn[27:26] == 0 && insn[31:29] == 0 &&
+        insn[24:20] == 0 && !vtype[8] && !vtype[5] && vtype[2:0] != 4 &&
+        emul >= -3 && emul <= 3 && (insn[11:7] & alignment) == 0;
+    f_decode_reference = {legal, eew, (emul > 0) ? emul[1:0] : 2'd0};
+  endfunction
+  logic f_decode_past = 1'b0;
+  logic f_fast_span_q;
+  always_ff @(posedge i_clk) begin
+    f_decode_past <= 1'b1;
+    assume (i_rst == !f_decode_past);
+    f_fast_span_q <= !i_rst && state_q == HM_DECODE && capture_span && vl_q != 0 &&
+        head_matches_q && !i_int_take_armed && !cancel_outputs && !prepare_cancel;
+    if (f_decode_past) begin
+      // A parked head resumes a terminal decision. It cannot replay IDLE
+      // or an operand read with a different saved instruction.
+      p_prepared_resume_terminal :
+      assert (state_q != HM_PREPARED || prepared_resume_q == HM_COMMIT_ARM ||
+          prepared_resume_q == HM_PARTIAL_ARM || prepared_resume_q == HM_FAULT_ARM ||
+          prepared_resume_q == HM_RUN_SEEK);
+      p_scalar_base_address :
+      assert (!((state_q == HM_WAIT) || (state_q == HM_DECODE)) || o_rf_read_addr == dec_rs1);
+      p_scalar_stride_address :
+      assert (!((state_q == HM_STRIDE_RD) || (state_q == HM_STRIDE_CAP)) ||
+          o_rf_read_addr == dec_umop);
+      p_operand_width_key :
+      assert (!(state_q == HM_WAIT || state_q == HM_DECODE) || span_eew_q == memory_width_log2(
+          insn_q[14:12]
+      ));
+      p_captured_width :
+      assert (!(state_q == HM_DECODE && dec_ordinary_span) || span_eew_q == dec_eew_log2);
+      p_ordinary_legality : assert (dec_legal_span == (dec_ordinary_span && !dec_illegal));
+      c_new_span_capture :
+      cover (state_q == HM_DECODE && !use_cached_decode && capture_span &&
+          vl_q != 0 && head_matches_q && !cancel_outputs && !prepare_cancel);
+      p_load_decode :
+      assert (!decode_valid_q[0] || f_decode_reference(
+          decode_insn_q[0], decode_vtype_q[0]
+      ) == {1'b1, decode_desc_q[0]});
+      p_store_decode :
+      assert (!decode_valid_q[1] || f_decode_reference(
+          decode_insn_q[1], decode_vtype_q[1]
+      ) == {1'b1, decode_desc_q[1]});
+      p_hit_decode :
+      assert (!use_cached_decode || (!dec_illegal &&
+          cached_desc == {dec_eew_log2, dec_emul_regs_log2}));
+      if (f_fast_span_q) begin
+        p_cached_first :
+        assert (va_first_q == riscv_pkg::pm_tval(span_va_first, pm_mode_q, translate_q));
+        p_cached_last :
+        assert (va_last_end_q == riscv_pkg::pm_tval(span_va_last_end, pm_mode_q, translate_q));
+        p_cached_run_base : assert (run_addr_q == span_va_first);
+        p_cached_page_split :
+        assert (cand_p1_q == first_p0_elem_q + 16'(bytes_rem_p0 >> eew_log2_q));
+      end
+      c_load_decode : cover (state_q == HM_DECODE && use_cached_decode && !dec_is_store);
+      c_store_decode : cover (state_q == HM_DECODE && use_cached_decode && dec_is_store);
+      c_changed_operands :
+      cover (state_q == HM_DECODE && use_cached_decode &&
+          insn_q[19:15] != decode_insn_q[insn_q[5]][19:15] &&
+          insn_q[11:7] != decode_insn_q[insn_q[5]][11:7]);
+      c_misaligned_operand :
+      cover (state_q == HM_DECODE && !use_cached_decode &&
+          decode_valid_q[insn_q[5]] && dec_ordinary_span && dec_illegal &&
+          vtype_q == decode_vtype_q[insn_q[5]] &&
+          (insn_q ^ decode_insn_q[insn_q[5]]) == 32'h0000_0080);
+    end
+  end
+`endif
+
+`ifdef VEC_HEAD_MMU_ADMISSION_PROOF
+  // Track a ready ordinary Bare span from its first operand read. All readiness
+  // inputs are observed. A cancelled or stalled interval creates no deadline.
+  logic [5:0] f_ready_span_q;
+  logic f_span_ready;
+  assign f_span_ready = !f_translated && !f_fault && !f_uncached &&
+      (!preparing_q || (i_sq_committed_empty && (i_vec_idle || i_span_admit))) &&
+      i_grant && !i_flush_en && !i_vcfg_commit_valid && !i_vl_trim_pending &&
+      !i_csr_wb_pending && !i_tlb_invalidate && !i_int_take_armed &&
+      !cancel_outputs && !prepare_cancel;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || !f_span_ready) f_ready_span_q <= '0;
+    else f_ready_span_q <= {f_ready_span_q[4:0], read_regs_now && (cached_decode_q || preparing_q)};
+    if (!i_rst && f_span_ready && f_ready_span_q[5]) begin
+      p_checked_retire_progress : assert (o_desc_valid && i_commit_valid);
+      c_checked_retire_overlap : cover (cached_decode_q && !i_vec_idle && o_desc_valid);
+      c_cold_retire_overlap : cover (!cached_decode_q && !i_vec_idle && o_desc_valid);
+    end
+  end
+
+  logic f_cached_read_q, f_cached_decode_q, f_cached_cancel_q;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_cached_read_q   <= 1'b0;
+      f_cached_decode_q <= 1'b0;
+      f_cached_cancel_q <= 1'b0;
+    end else begin
+      f_cached_read_q <= read_regs_now && cached_decode_q && !cancel_outputs && !prepare_cancel;
+      f_cached_decode_q <= state_q == HM_DECODE && use_cached_decode &&
+          !cancel_outputs && !prepare_cancel && head_matches_q && !i_int_take_armed;
+      if (cached_decode_q && prepare_cancel) f_cached_cancel_q <= 1'b1;
+      p_cached_decode :
+      assert (!use_cached_decode || (!dec_illegal &&
+          cached_desc == {dec_eew_log2, dec_emul_regs_log2}));
+      p_cached_read_head :
+      assert (!(read_regs_now && cached_decode_q) ||
+          (head_matches_q && preparing_q && !walk_owner_pending_q));
+      p_cached_read_progress : assert (!f_cached_read_q || state_q == HM_DECODE);
+      p_cached_decode_progress : assert (!f_cached_decode_q || state_q == HM_SPAN2);
+      if (f_past_valid && !$past(
+              i_rst
+          ) && $past(
+              state_q == HM_IDLE && cached_head && !cancel_outputs &&
+              !walk_owner_pending_q && !i_csr_wb_pending && !i_int_take_armed &&
+              !i_vcfg_commit_valid && !i_vl_trim_pending && !i_tlb_invalidate &&
+              !i_flush_en && !prepare_cancel && head_vmem_q
+          )) begin
+        p_cached_admission : assert (state_q == HM_WAIT && wait_q && cached_decode_q);
+        p_cached_epoch : assert (prepare_epoch_q == $past(prepare_epoch_q) + 2'd1);
+      end
+      if (f_past_valid && !$past(
+              i_rst
+          ) && $past(
+              state_q == HM_SPAN2
+          ) && state_q == HM_COMMIT_SETTLE) begin
+        p_direct_arm_range : assert (seg0_q == full_seg0_d && seg1_q == full_seg1_d);
+        p_direct_arm_credit :
+        assert (o_desc_reserved && shield_q && !preparing_q && $past(
+            i_sq_committed_empty && (i_vec_idle || i_span_admit)
+        ));
+      end
+      p_checked_completion_shield :
+      assert (!(checked_span_q && o_cdb_done) || (shield_q && $past(shield_q)));
+      c_direct_arm :
+      cover (f_past_valid && $past(
+          state_q == HM_SPAN2 && !i_vec_idle
+      ) && state_q == HM_COMMIT_SETTLE && o_vmt_range_valid);
+      c_cached_load_overlap : cover (f_cached_decode_q && !i_vec_idle && !f_decode_store);
+      c_cached_store_overlap : cover (f_cached_decode_q && !i_vec_idle && f_decode_store);
+      c_cached_cancel_retry : cover (f_cached_cancel_q && f_cached_decode_q);
+      c_cached_admitted : cover (cached_decode_q && o_cdb_done && !i_vec_idle);
     end
   end
 `endif

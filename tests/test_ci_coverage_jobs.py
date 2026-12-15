@@ -236,7 +236,7 @@ def test_cocotb_matrix_output(tmp_path: Path, toggle: bool) -> None:
     matrix = job_matrix(coverage_only=toggle)
     assert json.loads(data) == matrix
     assert len(matrix["include"]) == (
-        EXPECTED_TOGGLE_JOBS if toggle else 98 + len(STRING_CI_NAMES)
+        EXPECTED_TOGGLE_JOBS if toggle else 99 + len(STRING_CI_NAMES)
     )
 
 

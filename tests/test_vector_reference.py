@@ -363,6 +363,21 @@ def test_mem_reserved_forms_program(vlen: int, tmp_path: Path) -> None:
     assert " 0 failures" in output
 
 
+def test_mem_first_pass_failure_survives_clean_replay(tmp_path: Path) -> None:
+    """Only the fast runner sees the injected illegal instruction."""
+    with pytest.raises(AssertionError, match="FAIL defined mop00") as failure:
+        build_and_run(
+            "vec_mem_reserved_forms_test",
+            128,
+            128,
+            tmp_path,
+            extra_cflags="-DVEC_NEGATIVE_CONTROL",
+        )
+    output = str(failure.value)
+    assert "case=7979" in output and "completed=214/214 mismatches=1" in output
+    assert "replay mismatches=0" in output and "<<FAIL>>" in output
+
+
 @pytest.mark.skipif(
     shutil.which("sail_riscv_sim") is None,
     reason="needs sail_riscv_sim (the frost image)",

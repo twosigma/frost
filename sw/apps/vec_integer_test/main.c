@@ -3851,14 +3851,28 @@ static const struct test_case cases[] = {
 #endif
 
 #define EMIT(word) __asm__ volatile(".word %0" ::"i"(word) : "memory")
-#define ILLEGAL(word)                                                                              \
+
+/* Clear only records already checked. Any trap in the intervening legal
+ * instructions must fail before the next expected exception. */
+static void check_illegal(uintptr_t pc, uint32_t word, unsigned vstart)
+{
+    VT_EQ(vt_trap_count, 1, "reserved form traps");
+    VT_EQ(vt_trap_epc, pc, "reserved form fault PC");
+    VT_EQ(vt_trap_cause, 2, "illegal-instruction cause");
+    VT_EQ(vt_trap_tval, word, "illegal instruction word");
+    VT_EQ(vt_trap_vstart, vstart, "vstart at illegal instruction");
+    vt_trap_clear();
+}
+
+#define ILLEGAL_AT(word, start)                                                                    \
     do {                                                                                           \
-        vt_trap_clear();                                                                           \
-        EMIT(word);                                                                                \
-        VT_EQ(vt_trap_count, 1, "reserved form traps");                                            \
-        VT_EQ(vt_trap_cause, 2, "illegal-instruction cause");                                      \
-        VT_EQ(vt_trap_tval, word, "illegal instruction word");                                     \
+        uintptr_t pc_;                                                                             \
+        VT_EQ(vt_trap_count, 0, "legal setup does not trap");                                      \
+        __asm__ volatile("la %0, 1f\n1: .word %1" : "=r"(pc_) : "i"(word) : "memory");             \
+        check_illegal(pc_, word, start);                                                           \
     } while (0)
+#define ILLEGAL(word) ILLEGAL_AT(word, 0)
+
 static void special_cases(void)
 {
     setvl(~0ul, 0);
@@ -3924,12 +3938,13 @@ static void special_cases(void)
         register unsigned long a0 __asm__("a0") = 0x1234;
         __asm__ volatile(".word %1" ::"r"(a0), "i"(OPV(0x10, 1, 0, 10, 6, 16)) : "memory");
     }
+    VT_EQ(vt_trap_count, 0, "scalar insert at vstart equal to vl does not trap");
+    VT_EQ(VT_CSR_READ(vstart), 0, "scalar insert at vstart equal to vl clears vstart");
     VT_EQ(extract(16), 0x4321, "scalar insert at vstart equal to vl is a no-op");
     setvl(~0ul, 0);
     /* This implementation never interrupts arithmetic mid-instruction. */
     VT_CSR_WRITE(vstart, 1);
-    ILLEGAL(OPV(0, 1, 8, 24, 0, 16));
-    VT_EQ(vt_trap_vstart, 1, "nonzero arithmetic vstart is reserved");
+    ILLEGAL_AT(OPV(0, 1, 8, 24, 0, 16), 1);
 #endif
     setvl(~0ul, 0x20); /* Whole moves depend on SEW and require a valid vtype. */
     ILLEGAL(OPV(0x27, 1, 8, 0, 3, 16));
@@ -3952,14 +3967,15 @@ static void special_cases(void)
     setvl(~0ul, 2);
     ILLEGAL(OPV(0x25, 1, 8, 24, 2, 17)); /* LMUL 4 destination misaligned */
     /* A reserved form right behind a legal one is judged on its own. */
-    vt_trap_clear();
-    EMIT(OPV(0x00, 1, 8, 24, 0, 16)); /* vadd.vv v16, v8, v24 at LMUL 4 */
-    EMIT(OPV(0x00, 1, 8, 24, 0, 17)); /* the same with v17, misaligned */
-    VT_EQ(vt_trap_count, 1, "reserved form behind a legal one traps");
-    VT_EQ(vt_trap_tval, OPV(0x00, 1, 8, 24, 0, 17), "the reserved form's word");
+    VT_EQ(vt_trap_count, 0, "legal setup does not trap");
+    uintptr_t pc;
+    __asm__ volatile("la %0, 1f\n.word %1\n1: .word %2"
+                     : "=r"(pc)
+                     : "i"(OPV(0x00, 1, 8, 24, 0, 16)), "i"(OPV(0x00, 1, 8, 24, 0, 17))
+                     : "memory");
+    check_illegal(pc, OPV(0x00, 1, 8, 24, 0, 17), 0);
     setvl(~0ul, 0x0f); /* e16,mf2: widening overlap has fractional source. */
     ILLEGAL(OPV(0x30, 1, 8, 24, 2, 8));
-    vt_trap_clear();
 }
 
 /* Re-exercise fixed images that can equal the old vd. */

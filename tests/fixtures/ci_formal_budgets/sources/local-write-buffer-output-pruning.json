@@ -1,0 +1,5 @@
+{
+  "local-write-buffer-output-pruning": {
+    "description": "On 2026-12-14 each task ran separately in frost:verilator-5.054 with tests/test_run_formal.py --target tomasulo_wbuf --task TASK --verbose. Each run used a fresh work directory without reuse on a shared host. The seconds and cpu_seconds fields measure the complete runner invocation and its aggregate CPU time. The sby_seconds and sby_cpu_seconds fields retain SBY clock and process times in whole seconds."
+  }
+}

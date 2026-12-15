@@ -69,6 +69,7 @@ module nic_tx_hold_formal (
       .i_resp_tag      (resp_tag),
       .i_resp_error    (resp_error),
       .i_resp_rdata    (resp_data),
+      .o_desc_err      (),
       .o_complete      (),
       .o_complete_flags(),
       .o_complete_bytes()
