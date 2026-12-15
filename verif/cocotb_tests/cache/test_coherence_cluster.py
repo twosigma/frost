@@ -20,7 +20,7 @@ import cocotb
 from cocotb.triggers import Timer
 
 from cocotb_tests.cache.test_coherence_endpoints import pack
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.coherence_oracle import AgentPort, MemoryPort, unpack
 
 
 class Cluster:
@@ -32,6 +32,8 @@ class Cluster:
         self.p = len(dut.i_address)
         self.line = len(dut.i_mem_resp_data) // 8
         self.cycle = 0
+        self.mem = MemoryPort(dut.home, self.line)
+        self.agent = AgentPort(self.p)
         self.memory: dict[int, int] = {}
         self.responses: list[tuple[int, int, int, int]] = []
         self.read_delay = 7
@@ -92,11 +94,10 @@ class Cluster:
                 i_cut_admit_ready=int(self.cut_admit_age >= self.cut_admit_delay),
                 i_cut_inval_done=int(self.cut_age >= self.cut_inval_delay),
             )
-            if response:
-                self.responses.remove(response)
-                if response[1] & 16:
-                    self.memory[response[3]] = response[2]
-            if self.cut_age == self.cut_inval_delay:
+            if self.get("i_rst"):
+                self.mem.live.clear()
+                self.responses.clear()
+            if self.get("o_cut_inval_valid") and self.cut_age == self.cut_inval_delay:
                 address = self.get("o_cut_address")
                 self.cuts.append(address)
                 if self.get("i_reservation_addr") & -32 == address:
@@ -113,23 +114,29 @@ class Cluster:
                     (2, 6, 1, 1, self.p, 2, 1, 1, 256, 1, 1, 1, 1, 1),
                 )
                 self.probe_replies.append(reply)
-            if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
-                address = self.get("o_mem_req_addr")
-                write = self.get("o_mem_req_write")
-                if not write:
-                    self.memory_reads.append(address)
-                data = (
-                    self.get("o_mem_req_data") if write else self.memory.get(address, 0)
-                )
-                self.responses.append(
-                    (
-                        self.cycle + (31 if write else self.read_delay),
-                        self.get("o_mem_req_id"),
-                        data,
-                        address,
-                    )
-                )
+            self.agent.edge(self.get)
             if not self.get("i_rst"):
+                if self.get("o_mem_req_valid") and self.get("i_mem_req_ready"):
+                    addr = self.get("o_mem_req_addr")
+                    op = self.mem.accept(self.get, self.cycle, self.memory.get(addr, 0))
+                    if not op.write:
+                        self.memory_reads.append(addr)
+                    self.responses.append(
+                        (
+                            self.cycle + (31 if op.write else self.read_delay),
+                            op.ident,
+                            op.data,
+                            op.address,
+                        )
+                    )
+                if response:
+                    self.responses.remove(response)
+                    self.mem.complete(
+                        self.get,
+                        self.cycle,
+                        self.memory,
+                        bool(self.get("i_mem_resp_error")),
+                    )
                 accepted = int(self.dut.hart_d_valid.value) & int(
                     self.dut.hart_d_ready.value
                 )

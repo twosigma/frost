@@ -430,12 +430,18 @@ Run the memory-region checks with `./scripts/frost.py cocotb <target>`.
 | `platform_no_cached_tier` | At `0x80000000`, LD (including after an SD to that address) and LR.W fault locally with cause 5. AMOADD.W faults locally with cause 7. VLE64 faults on DECERR with cause 5. Each trap must report the faulting PC and the DDR address in `mtval`. |
 | `rvfi_no_cached_tier` | The standalone RVFI platform must return the programmed doublewords at `0x20000` and `0x3fff8` with its default RAM size. VLE64 and VSE64 at `0x80000000` must receive DECERR without returning low BRAM data or enabling a BRAM write. Their fault causes are 5 and 7 respectively. |
 
+The standalone `frost_cache_errors` bench checks full-line no-fetch installs
+on a cache with no probe port. It holds an older dirty write-back, checks
+that a replacement of the same line waits, and verifies both generations
+at the downstream bus. The hierarchy bench drives dword stores on its
+probed CPU port.
+
 The Zicbom programs and cluster benches run the following cases.
 
 | Registry entry | Checks |
 | --- | --- |
 | `cbo_mgmt_test`, `cbo_mgmt_test_assert` | Cacheable DDR, low BRAM and device accesses, S/U privilege gates, dirty-line policy, translation faults, ordering with stores, atomics, DMA and timer interrupts. |
-| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. Nine hashed-set eviction windows must each write the marked line back to DDR. |
+| `svpbmt_cmo_test`, `svpbmt_cmo_test_inval_flush` | Cacheable, NC and IO mappings of the same physical block, with per-operation DDR write checks in the default and flush-only configurations. Adjacent CMO/load pairs exercise every combination of the two mappings with a dirty cached line. Nine hashed-set eviction windows must each write the marked line back to DDR. The watch checks all dirty bytes and requires a successful B before GrantAck and window close. The page-clearing variants also check the freelist pointers and zeros in the evicted line. |
 | `nic_cmo_loopback` | Eight transmitted payloads and descriptor completions while the CPU cleans packet blocks that DMA is reading, in both memory tiers. |
 | `coherence_home`, `coherence_home_equal` | An older DMA fill, a management request and a younger DMA read complete in order with 64-byte and 32-byte home lines. |
 | `coherence_cbo_mgmt`, `coherence_cbo_mgmt_fast_tag` | Dirty private and home copies, either dirty sector, absent or clean lines, DMA and write-backs in flight, with default and direct tag launch in the home. |
@@ -600,7 +606,8 @@ and the three `ddr_dma_reset*` benches run in B.
 See the [unit-bench shard budgets](#unit-bench-shard-budgets).
 The stress cases vary memory response order and delay, grant and release
 backpressure, and masked CPU and DMA writes. They check that every DMA read
-matches a whole installed prefix of the CPU store stream, and check CPU
+matches an installed record boundary in the CPU store stream, using the
+probe snapshot when present. They check each buffered record and CPU
 loads, store acknowledgements, contributor counts and final sector data.
 A hart load can see a DMA write's merged bytes from write acceptance onward.
 A load issued after the write's grant must include that write, subject to
@@ -610,15 +617,20 @@ A DMA request orders later hart and DMA requests to the same 32-byte sector
 at its result, after probe service and the array update, as described in the
 [cache README](../hw/rtl/lib/cache/README.md#coherent-one-hart-cache-path).
 
-Each profile requires DMA reads during the store stream, including reads
+Each pinned profile requires DMA reads during the store stream, including reads
 whose acceptance-to-grant window contains an installed store to the same
-sector. Each seed ends with a masked DMA write and three hart reads of
+sector. The disjoint-byte phase ends with a masked DMA write and three hart reads of
 the written doubleword while release is held. Each profile requires a
 hart read issued to the same sector strictly between write grant and
 release. The profiles also require combined stores, held younger grants
 and store installs from borrowed endpoints. The direct-mapped and wide
 profiles require two simultaneously live write-backs. The wide profile
 also requires AMOs and non-allocating DMA reads.
+
+A separate phase races an AMO with a DMA write to the same bytes. The
+invalidation orders the two writes. The AMO read and final DMA read must
+agree with that order. Memory requests and CPU read responses stall
+independently, and cut admission waits zero to three stalled edges.
 
 | Registry entry | Seed | Scalar writes | Configuration |
 | --- | ---: | ---: | --- |
@@ -642,8 +654,10 @@ FROST_CLUSTER_STRESS_SEEDS=1,2 ./scripts/frost.py cocotb coherence_cluster_stres
 ```
 
 `FROST_CLUSTER_STRESS_SEEDS` selects a comma-separated list of seeds and
-`FROST_CLUSTER_STRESS_STORES` sets the scalar write count. Each seed must
-meet its profile's coverage floors.
+`FROST_CLUSTER_STRESS_STORES` sets the scalar write count. The registered seed and
+store count must meet their profile's coverage floors. Exploratory runs with
+a different seed or count report missed bins while retaining data, ownership
+and progress checks.
 `FROST_CLUSTER_STRESS_TRACE` writes the L1D state before each rising edge to
 a path inside the container. Relative paths start in `tests/`. The
 [read-turn trace](fixtures/coherence_cluster_read_turn_trace.txt) records

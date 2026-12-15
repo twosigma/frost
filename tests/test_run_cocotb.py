@@ -5418,7 +5418,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "frost_cache_errors": CocotbRunConfig(
         python_test_module="cocotb_tests.cache.test_frost_cache_errors",
         hdl_toplevel_module="frost_cache",
-        description="Refill progress under hit traffic, read errors without poisoning and dirty data retention",
+        description=(
+            "Refill progress under hit traffic, read errors without cache poisoning, dirty data retention, "
+            "and probe-free no-fetch installs behind older dirty writebacks"
+        ),
         verilator_extra_args=(
             "-GENABLE_RESPONSE_ERRORS=1",
             "-GCACHE_SIZE_BYTES=1024",
