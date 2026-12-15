@@ -181,6 +181,13 @@ module wfi_commit_guard_formal (
     end
 
     if (reset_seen && !i_rst) begin
+      // The connected driver checks the standalone contracts on their real sources.
+`ifdef FVTRI_049
+      a_csr_serializes_wfi : assert (!(i_csr_commit_fire && i_legal_head_wfi));
+      a_trap_mret_owns_head :
+      assert (!((i_trap_pending || i_mret_start || hold_from_trap_mret_q) && i_legal_head_wfi));
+      if (i_legal_head_wfi) a_wfi_complete : assert (i_head_stored_ready);
+`else
       // Surrounding contracts of blackboxed dispatch/commit_actions/trap_unit:
       // 1. CSR dispatch serialization prevents a following WFI from occupying
       //    the ROB head during csr_commit_fire.
@@ -193,6 +200,7 @@ module wfi_commit_guard_formal (
       // 3. A legal WFI completes at allocation and has no held result. The
       //    serializer can still wait for an interrupt.
       if (i_legal_head_wfi) a_wfi_complete : assume (i_head_stored_ready);
+`endif
 
       // Illegal, flushed, commit-recovering, or debug/stepped heads never seed.
       if (!i_legal_head_wfi || i_full_flush || i_commit_recovery || !i_debug_allows_seed)
@@ -240,6 +248,26 @@ module wfi_commit_guard_formal (
       cover (i_legal_head_wfi && hold_from_step_q && !i_wfi_resume_seed);
     end
   end
+`ifdef FVTRI_049
+  logic csr_prev, ret_seen;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      csr_prev <= 0;
+      ret_seen <= 0;
+    end else begin
+      if (i_csr_commit_fire) csr_prev <= 1;
+      else if (i_slot1_retires || i_full_flush) csr_prev <= 0;
+      if (i_mret_start) ret_seen <= 1;
+      else if (i_legal_head_wfi) ret_seen <= 0;
+      if (reset_seen && i_legal_head_wfi) begin
+        c_csr_then_wait : cover (csr_prev && i_wfi_resume_seed);
+        c_return_then_wait : cover (ret_seen && !i_trap_mret_commit_hold_q && i_wfi_resume_seed);
+        c_priority : cover (i_wfi_resume_seed && i_higher_arm_d);
+      end
+    end
+  end
+`endif
+
 endmodule
 
 bind cpu_ooo wfi_commit_guard_formal wfi_guard (

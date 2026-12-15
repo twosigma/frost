@@ -1,0 +1,41 @@
+[tasks]
+cover
+
+[options]
+mode cover
+depth 10
+timeout 600
+
+[engines]
+smtbmc boolector
+
+[script]
+# coherent_cpu:coh_lq_reg_sector_cover with the same cut and response contracts.
+read -sv riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv
+read -sv load_unit.sv lq_l0_cache.sv coherent_l0_flags.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv
+read -formal -sv -D COHERENT_LQ_REG_SECTOR_PROOF coherent_lq_address_store.sv
+read -formal -sv -D F_LQ_PREMATCH_ONLY -D COHERENT_LQ_LOCAL_PROOF -D F_LQ_CUT_CONTRACT -D COHERENT_LQ_PROBE_PROOF -D F_LQ_RESPONSE_FINAL_PROOF -D COHERENT_LQ_REG_SECTOR_PROOF -D LQ_HOLDER_WITNESS load_queue.sv
+chparam -set ENABLE_SQ_FORWARD_FAST_PATH 1 load_queue
+chparam -set CACHE_NORMAL_MEMORY 1 -set CACHE_UNCACHED_DATA 0 -set MEM_RESPONSE_ERRORS 1 load_queue
+chparam -set PROBE_LAUNCH 1 -set REGISTERED_SECTOR_MATCH 1 load_queue
+hierarchy -top load_queue
+script free_undefined.ys
+prep -flatten -top load_queue
+select -assert-count 107 t:$check r:FLAVOR=assert %i
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_witness_* %d c:*c_lq_coherent_cut_slot_match %d
+select -assert-count 5 t:$check r:FLAVOR=cover %i
+
+[files]
+../../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../../hw/rtl/lib/ram/sdp_dist_ram.sv
+../../hw/rtl/lib/ram/mwp_dist_ram.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../free_undefined.ys

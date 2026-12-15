@@ -2367,9 +2367,8 @@ module frost_rvfi_platform #(
     logic dma_resp_valid, dma_resp_error;
     logic [LineIdBits-1:0] dma_resp_id;
     logic [L1LineBytes*8-1:0] dma_resp_rdata;
-    /* verilator lint_off UNUSEDSIGNAL */  // the bridge's ids fill the low bits
+    // The bridge's IDs occupy the low bits.
     logic dma_resp_id_high_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     assign dma_req_id = LineIdBits'(dma_line_req_id);
     assign dma_resp_id_high_unused = |dma_resp_id[LineIdBits-1:DmaLineIdBits];
 

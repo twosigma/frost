@@ -212,8 +212,10 @@ When both slots write the same register, slot 2 holds the newer value. The
 register files (two write ports merged by an LVT) give its write priority.
 The RAT cannot still map the register to slot 1, because slot 2 renamed it
 later, so only slot 2's commit can clear the mapping, and only if nothing
-younger has renamed the register since. The store queue has a second commit
-port for slot 2, which retires only plain stores.
+younger has renamed the register since.
+
+The store queue's second commit port accepts a plain store, `cbo.zero`, or a
+Zicbom operation marked done in the ROB. SCs and AMOs retire alone.
 
 ### Commit buses
 
@@ -425,6 +427,9 @@ holds a ready head, and the two-wide funnel (`head_and_next_done`,
 cycle does not count as waiting.
 
 ## Verification
+
+The mixed-traffic bench requires 50 accepted instructions. It checks PCs,
+tags, destinations, results, FP flags and branch outcomes across both slots.
 
 The `reorder_buffer` cocotb bench covers allocation, completion, branch
 resolution, two-wide commit, serialization (including translation CSRs),
