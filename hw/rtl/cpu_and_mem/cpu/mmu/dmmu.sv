@@ -50,8 +50,9 @@ module dmmu (
     input logic i_mxr,
     input logic i_eff_priv_u, // effective data privilege == U
 
-    // Misaligned accesses trap only while this is set (mtvec's base is
-    // nonzero). The LQ and wrapper alignment checks use the same input.
+    // Enable VA alignment checks before translation. The LQ and wrapper use
+    // the same setting. AXI and TestRIG keep the checks enabled regardless of
+    // mtvec. The legacy standalone path can disable them with a zero mtvec base.
     input logic i_trap_misaligned,
 
     // Translation changed: an SFENCE.VMA window, or the CSR file's

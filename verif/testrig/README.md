@@ -332,10 +332,12 @@ different implementation choice:
 The `--sscofpmf` replay checks `mideleg`'s full WARL mask and register and
 immediate read-modify-write operations, `mhpmevent3..10` OF and inhibit fields
 (keeping event selectors disabled), `scountovf`, machine counter storage and
-user aliases 9/10. With `Zihpm` and `Sscofpmf` enabled in `sail_frost.json`,
-default random and saved-trace runs also include `mideleg`, `scountovf` and
-`hpmcounter3..31` while leaving `mhpmevent3..10` out so event selectors stay
-disabled. The [Sscofpmf specification](https://docs.riscv.org/reference/isa/v20260120/priv/sscofpmf.html)
+user aliases 9/10. Default random generation can select `mideleg` and
+`hpmcounter3..31` and leaves `mhpmevent3..10` out so event selectors stay
+disabled. The pinned QuickCheckVEngine lacks a CSR table entry for
+`scountovf` and labels its address `reserved`. The default CSR filter excludes
+that label. Saved traces replay the CSR accesses encoded in their instructions.
+The [Sscofpmf specification](https://docs.riscv.org/reference/isa/v20260120/priv/sscofpmf.html)
 assigns local counter overflow interrupt number 13 and specifies that
 `mideleg` controls its delegation to S-mode versus M-mode.
 
