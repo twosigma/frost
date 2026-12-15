@@ -51,11 +51,27 @@ JTAG master and the ECC reader.
 After calibration, `x3_ddr_init` zeroes the region so every word has valid ECC
 (about 0.1 seconds). It writes whole 512-bit controller words, one per beat:
 a partial-word write would make the controller read the uninitialized rest of
-the word to recompute ECC. Calibration starts the initializer. The CPU
-waits for clock lock, calibration and initialization. The DDR loader
-synchronizes clock lock and initialization done into the CPU/4 domain.
-A loss of calibration alone after initialization can hold the CPU in reset
-while the DDR loader's reset stays released. Check for ECC errors with
+the word to recompute ECC. Loss of CPU clock lock asserts reset even when
+the clocks stop. It clears the calibration samples and holds the transport,
+initializer, ECC reader and both requesters in reset across clock restart.
+
+The DDR controller leaves system reset after 16 CPU/4 edges with clock
+lock. Its independent UI reset also asserts the controller's AXI reset and
+can discard accepted requests. Either reset immediately clears the
+initializer, ECC reader and DDR loader and holds the CPU and SmartConnect
+in reset. SmartConnect and its CPU-side masters leave reset together on
+the CPU clock after both sources have been clear for 16 CPU/4 edges.
+The UI reset never feeds back to the controller's system reset.
+
+After fresh calibration the initializer starts over at offset zero. The DDR
+loader leaves reset two CPU/4 edges after initialization completes. The CPU
+requires 20 consecutive clocks with initialization complete and synchronized
+calibration high, spanning at least five CPU/4 edges. Even one low sample
+restarts that hold. Calibration loss alone after initialization leaves
+the DDR loader released. It preserves the completed sweep and outstanding
+AXI transactions, including any ECC read awaiting its response. A controller
+AXI reset restarts polling at ECC_ON_OFF after the new sweep. Check for
+ECC errors with
 `fpga/ddr_ecc/ddr_ecc_status.py`.
 
 Once initialization is done, `x3_ecc_reader` polls the ECC registers.
@@ -123,10 +139,10 @@ they can be stale or hang in OpenSBI, so reload them for a fresh boot.
 The loader writes images through two JTAG-to-AXI masters, one for low BRAM
 and one for DDR (`jtag_axi_ddr`):
 
-1. If `sw_ddr.txt` exceeds 12 bytes, a first BRAM write puts the CPU in reset.
-2. The loader writes that DDR image range. Periodic BRAM writes hold the CPU
-   in reset during the transfer. Empty and single-word DDR images skip these
-   first two steps.
+1. If `sw_ddr.txt` is nonempty, a first BRAM write puts the CPU in reset.
+2. The loader writes the DDR image, even if it contains only one word.
+   Periodic BRAM writes hold the CPU in reset during the transfer.
+   Only an empty DDR image skips the first two steps.
 3. The loader writes the BRAM image (`sw.txt`).
 
 The synchronized board reset clears a 16-bit startup timer and holds the

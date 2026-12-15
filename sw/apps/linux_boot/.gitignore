@@ -8,3 +8,6 @@ shim.elf
 shim.bin
 frost.dts
 frost.dtb
+
+.pack-config.stamp
+.pack-config.stamp.tmp
