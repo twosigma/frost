@@ -57,6 +57,22 @@ LOCAL = {
         "compressed",
         "directed_atomics",
     ],
+    "Alias ordering, memory errors and reset with directed bus traffic": [
+        "cluster_alias_redirect",
+        "cluster_alias_two_fetch_progress",
+        "coherence_home_progress_cpu",
+        "cpu_top_memory_errors",
+        "memory_cdc_late_alias_core_reset",
+    ],
+    "Alternate issue configurations and the one-row dispatch reserve": [
+        "rs_reserve_one",
+        "tomasulo_issue_default",
+        "tomasulo_issue_split",
+    ],
+    "UART backpressure and MMIO reproducers": [
+        "uart_mmio_repro",
+        "uart_rx_backpressure",
+    ],
     "Intermediate PA capacities between CI boundary points": [
         f"{base}_{width}g"
         for base in (

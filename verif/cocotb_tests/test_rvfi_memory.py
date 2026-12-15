@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Execute real memory in the RVFI platform and require cached fetch activity."""
+"""Run the CLINT checks from DDR and require RVFI cached fetch activity."""
 
 from collections import Counter
 from typing import Any

@@ -69,30 +69,34 @@ translation and home/controller limitations.
 
 ## Reproduction
 
-Run from the repository root using its image. The fit/replay commands write
-reports; exit zero means report generation, not numerical acceptance. The
-`passed` field in `acceptance.json` is authoritative. No command promotes a
-configuration or changes a tolerance.
+Use the model checkout at `6e006ad68` and run from its root using the
+repository image. The board tools in that checkout use the opt-in
+stream, recall, and coherent home settings for these comparisons. Save
+outputs under the checkout so subsequent invocations can read them. Exit
+zero means the reports were written. Read `acceptance.json` for the
+gate results.
 
 ```sh
+mkdir -p tests/calibration
+results_dir=$(mktemp -d tests/calibration/full-line-service.XXXXXX)
 ./scripts/frost.py run python3 perf-modeling/tools/memory_service_replay.py \
   --fit --parameters perf-modeling/results/memory_service_r5/fit_seed.json \
-  --out /tmp/service-captures.json
+  --out "$results_dir/service-captures.json"
 ./scripts/frost.py run python3 perf-modeling/tools/lookahead_validation.py \
-  --out /tmp/lookahead-validation.json
+  --out "$results_dir/lookahead-validation.json"
 ./scripts/frost.py run python3 perf-modeling/tools/board_calibration.py \
-  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/calibration.json
+  --data-set perf-modeling/results/vcu118_sync10i --out "$results_dir/calibration.json"
 ./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
-  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/residual-study.json
+  --data-set perf-modeling/results/vcu118_sync10i --out "$results_dir/residual-study.json"
 ./scripts/frost.py run python3 perf-modeling/tools/memory_service_report.py \
-  --captures /tmp/service-captures.json --rtl /tmp/lookahead-validation.json \
-  --study /tmp/residual-study.json --out /tmp/acceptance.json \
-  --markdown /tmp/acceptance.md
+  --captures "$results_dir/service-captures.json" --rtl "$results_dir/lookahead-validation.json" \
+  --study "$results_dir/residual-study.json" --out "$results_dir/acceptance.json" \
+  --markdown "$results_dir/acceptance.md"
 ./scripts/frost.py run python3 -m pytest \
   tests/test_perf_full_line.py tests/test_perf_service_replay.py
 ./scripts/frost.py run python3 perf-modeling/tools/memory_service_calibration.py \
   --store-witness --full-line-stores --shift 0 --latencies 41 \
-  --out /tmp/full-line-traffic.json
+  --out "$results_dir/full-line-traffic.json"
 ```
 
 The final model suite passes all 346 tests and the trace suite passes both tests.

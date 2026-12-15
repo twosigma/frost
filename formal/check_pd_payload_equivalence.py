@@ -172,6 +172,15 @@ def prove(vector, mutation=None):
         )
         for path in [PD, ID]
     }
+    # The pre-payload reference predates ITTAGE call replay. Remove just
+    # its two fast-taken vetoes, keeping the original registers and masks.
+    # Comparing the uncorrected reference must expose the lost push.
+    if mutation != "lost_push":
+        for suffix in ("", "_2"):
+            redirect = f"pd_itt_redirect{suffix}_r"
+            veto = f"({redirect} && !o_from_pd_to_id{suffix}.btb_predicted_taken)"
+            assert old[PD].count(veto) == 1
+            old[PD] = old[PD].replace(veto, redirect)
     new = {path: (ROOT / path).read_text() for path in [PD, ID]}
     if mutation == "payload":
         needle = r"o_from_pd_to_id_2\.is_compressed\s*<=\s*pd_sel_compressed_2;"
@@ -364,6 +373,7 @@ def prove(vector, mutation=None):
     assert (not passed and witness.exists()) if mutation else passed, tail
     result = dict(
         reference=REFERENCE,
+        reference_pd_sha256=hashlib.sha256(old[PD].encode()).hexdigest(),
         vector=vector,
         mutation=mutation,
         proved=passed,
@@ -386,3 +396,4 @@ if __name__ == "__main__":
     prove(1, "payload")
     prove(1, "valid")
     prove(1, "unmask")
+    prove(1, "lost_push")

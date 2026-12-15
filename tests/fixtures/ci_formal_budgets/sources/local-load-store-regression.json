@@ -1,0 +1,6 @@
+{
+  "local-load-store-regression": {
+    "description": "Completed load, store and coherence proofs and covers in frost:toolchain-linux. Each elapsed wall time includes container startup and a complete runner invocation without result reuse. Each container ran one task, with at most one other container active.",
+    "commit": "b332a8ecac6de53f12e7cf46525fda918040f698"
+  }
+}
