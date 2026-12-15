@@ -480,6 +480,7 @@ The standalone bench executes real instructions while an external AXI model vari
 | Interface requirement | Directed coverage |
 | --- | --- |
 | Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
+| Abandoned MRET refill | `cpu_top_boundary` holds one cached fill, borrows the other engine for MRET and interrupts to low memory. The cached error and the handler reply arrive together with the same local ID. The handler entry retires once without a fetch fault. |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
 | Debug data | `cpu_debug_slice_cross_page` checks narrow reads on both pages of a relocated slice. `cpu_top_writethrough` checks narrow access and a precise store fault at the last debug byte and a cacheable fill on the following page. |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |

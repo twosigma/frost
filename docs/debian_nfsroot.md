@@ -224,7 +224,8 @@ FROST_LINUX_INITRD=/srv/nfs/debian/boot/initrd.img-$K \
 
 - For a divided-clock build, set `FROST_CPU_CLK_HZ` to the configured CPU clock in Hz.
 - Give each board its own `FROST_LINUX_MAC`.
-- `FROST_LINUX_IP` takes the kernel's `ip=` syntax; unset means DHCP.
+- `FROST_LINUX_IP` takes the kernel's `ip=` syntax. For a manual load with a
+  generated device tree, leaving it unset selects DHCP.
 - Kernel and initramfs paths must be absolute and readable on the loading
   host. Debian's `vmlinux-<version>` is an uncompressed RISC-V `Image` and
   needs no conversion; the compressed `vmlinuz-<version>` does not work. The
@@ -308,25 +309,29 @@ A kernel update takes effect only at the next load; see
 
 ## Hardware regression
 
-The `linux_boot` stage of the hardware regression boots this root. Record the
-export and the board's address in the Git-ignored `fpga/site.env`:
+The `linux_boot` stage requires `FROST_LINUX_NFSROOT` and `FROST_LINUX_IP`.
+Set them in the environment or in the Git-ignored `fpga/site.env`.
 
 ```
 FROST_LINUX_NFSROOT=192.0.2.1:/srv/nfs/debian
 FROST_LINUX_IP=192.0.2.2::192.0.2.1:255.255.255.0:frost:eth0:off
 ```
 
-Run the stage alone, or leave off `linux_boot` to run the whole regression:
+For an X3 image that exposes V to Linux, select `present`. Leave off
+`linux_boot` to run the default stage list.
 
 ```bash
-./fpga/hw_regression.py --board x3 linux_boot
+./fpga/hw_regression.py --board x3 --linux-isa-expect present linux_boot
 ```
 
 The stage packs the pinned kernel from the checkout's cache
 (`linux/debian-kernel`) and that release's `boot/initrd.img-<version>` from
 the export. `FROST_LINUX_KERNEL` and `FROST_LINUX_INITRD` override either
 file. `site.env` accepts these overrides too, and the environment wins over
-the file.
+the file. The packer uses a supplied DTB (`--linux-dtb` or
+`FROST_LINUX_DTB`) as-is. Include the NFS boot arguments and IP settings in
+its `/chosen/bootargs`, and match `/chosen/linux,initrd-start` and
+`/chosen/linux,initrd-end` to the packed initramfs.
 
 Beyond a root that boots by hand, the stage needs:
 
@@ -341,7 +346,7 @@ Beyond a root that boots by hand, the stage needs:
 | NFSv3 over TCP | Step 4. The preflight sends the server an NFSv3 NULL call. |
 | A server on the board's own subnet | `frost_nettest` takes the root's interface down and loops it back. The kernel may send ARP requests for the server meanwhile; the test captures them and accounts for them in its counter checks. When the interface comes back, the kernel restores its connected route but not a route through a gateway, so a server behind a gateway can leave the root stranded. The preflight reports which case applies. |
 | An executable `/dev/shm` | `frost_nettest` runs from a copy in `/dev/shm` while the root's link is down, so that tmpfs must not be mounted `noexec`. |
-| A fresh initramfs after driver changes | The initramfs carries the DKMS build from step 3. After editing `linux/frost-net10g`, repeat step 3. The preflight unpacks the early section and first compressed archive of the initramfs with `unmkinitramfs`, reads every unpacked `frost_net10g.ko` (or `.xz`, `.zst`, `.gz`) copy with `modinfo -F version`, and fails, naming the file and both versions, unless at least one copy exists and every copy matches `MODULE_VERSION` in `linux/frost-net10g/frost_net10g.c`. Because `unmkinitramfs` unpacks only the early section and first compressed archive (what `update-initramfs` writes), the Linux stage also performs the authoritative check after boot by reading `/sys/module/frost_net10g/version` before the network test. Raise `MODULE_VERSION` and `PACKAGE_VERSION` in `dkms.conf` with every driver change. |
+| A fresh initramfs after driver changes | The initramfs carries the DKMS build from step 3. After editing `linux/frost-net10g`, repeat step 3. Preflight unpacks the early section and first compressed archive with `unmkinitramfs`. It requires at least one `frost_net10g.ko` (including `.xz`, `.zst`, and `.gz` copies) and uses `modinfo -F version` to check each copy against `MODULE_VERSION` in `linux/frost-net10g/frost_net10g.c`. For a mismatch it names the file and both versions. If the module is missing or a tool fails, it reports the problem and the required version. The Linux stage checks the loaded driver's version after boot through `/sys/module/frost_net10g/version`. Raise `MODULE_VERSION` and `PACKAGE_VERSION` in `dkms.conf` with every driver change. |
 | `unmkinitramfs` and `modinfo` on the loading host | Required on `PATH` (`initramfs-tools-core` and `kmod`) so the preflight can unpack the initramfs (early section and first compressed archive) and check every unpacked copy of `frost_net10g`. |
 
 Before any stage touches the board, a preflight checks the export, the NFS
@@ -363,16 +368,17 @@ build that must download the Buildroot toolchain or the kernel.
 
 To diagnose an intermittent `frost_nettest` failure, set
 `FROST_HW_NETTEST_REPEAT=<n>` (1 to 20) to run the test n times in one boot.
-Each repetition restores the interface and checks the root before the next.
+Each repetition restores the MTU and flags, enables IPv6, and checks the
+root before the next.
 Repetitions before the last report `FROST_NET_DIAG_PASS rep=<r>` or
 `FROST_NET_DIAG_FAIL rep=<r> <reason>`, which do not end the capture, and any
 failed repetition fails the stage. A repetition holds the link down for 65
 seconds and takes about 80 in all, so raise `--linux-timeout` to match.
 `FROST_HW_NETTEST_POKE_NFS=<s>` schedules a background lookup of a fresh name
 under `/root`. It accepts delays from 1 to 300 seconds, measured from just
-before each repetition runs the test. Choose a delay within the link-down
-interval to exercise an NFS request waiting for the link to return. The stage
-prints `FROST_NET_DIAG: nfs poke scheduled at +<s> s`.
+before each repetition runs the test. Choose a delay well inside the
+65-second hold to target the outage. The stage prints
+`FROST_NET_DIAG: nfs poke scheduled at +<s> s` and discards the lookup result.
 
 The stage checks the NFS mount and systemd and runs the stress and counter
 tests. Systemd must report `running`, or `degraded` with only failed
@@ -385,11 +391,10 @@ CPU-visible ECC poll count.
 VCU118 reports the controller's ECC state separately through JTAG in the
 `ddr_ecc` stage. The patrol check allows 150 one-second waits. It then runs
 `frost_isa_probe` to check ISA discovery and register-state handling against
-the configured expectation (`--linux-isa-expect`, defaulting to `absent`;
-`--linux-dtb` or `FROST_LINUX_DTB` overrides the packed device tree), and
-`frost_supm_probe` to check the Supm tagged-address ABI through
-`prctl(PR_SET_TAGGED_ADDR_CTRL)`. The
-stage runs the NIC loopback test from `/dev/shm` on the interface named in the
+`--linux-isa-expect`. The default `absent` applies when Linux reports no V.
+It also runs `frost_supm_probe` to check the Supm tagged-address ABI through
+`prctl(PR_SET_TAGGED_ADDR_CTRL)`. The stage runs the NIC loopback test from
+`/dev/shm` on the interface named in the
 kernel `ip=` parameter and checks the interface reported by each run. It drops
 dentry and inode caches before the test. Sysfs counters and carrier are
 opened before the link goes down.
@@ -397,11 +402,12 @@ The test holds the interface down for 65 seconds before reading counters,
 exceeding NFS's default directory attribute cache lifetime.
 It verifies a queued burst at MTU 1500, including frame lengths around the
 RX copybreak threshold, before checking jumbo frames and teardown at MTU 9000.
-The shell opens the MTU, flags, and `disable_ipv6` files before dropping the
-link. It restores the saved MTU and flags and writes `0` to `disable_ipv6`
-through those descriptors, since absolute sysfs or proc lookups can revalidate
-the NFS root. It writes, syncs and removes a file on the root to prove that
-the root came back after the test took its link down. It leaves
+The shell saves the MTU and flags, disables IPv6, and opens the MTU, flags,
+and `disable_ipv6` files before the test drops the link. It restores the
+saved MTU and flags and writes `0` to `disable_ipv6` regardless of the
+previous IPv6 setting. The open descriptors avoid absolute sysfs or proc
+lookups that can revalidate the NFS root. It writes, syncs, and removes a
+file on the root to check that the root is reachable again. It leaves
 `frost_stress`, `frost_nettest`, `frost_isa_probe`, `frost_supm_probe`, and
 `frost_memerr.ko` in `/usr/local/bin`.
 Reload the X3 images for a fresh boot: SYSRESET does not restore the mutable

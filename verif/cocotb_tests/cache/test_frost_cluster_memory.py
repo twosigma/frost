@@ -23,7 +23,7 @@ from cocotb.triggers import Timer
 
 from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
 from cocotb_tests.cache.test_coherence_endpoints import pack
-from cocotb_tests.cache.test_coherence_home import unpack
+from cocotb_tests.cache.coherence_oracle import Demand, unpack
 
 GET_S = 0
 DMA_READ = 7
@@ -57,6 +57,9 @@ class ClusterMemoryBench:
         self.axi_write_delay = 3
         self.probe_delay = 1
         self.memory: dict[int, int] = {}
+        self.requests: dict[int, Demand] = {}
+        self.image: dict[int, int] = {}
+        self.dma_live: dict[int, tuple[int, int | None]] = {}
         self.axi_reads: list[tuple[int, int]] = []
         self.axi_writes: list[tuple[int, int]] = []
         self.write_trace: list[WriteEdge] = []
@@ -90,9 +93,9 @@ class ClusterMemoryBench:
         )
 
     def expected_sector(self, addr: int) -> int:
-        """Read a 32-byte sector from the behavioral memory image."""
+        """Start from initial bytes, independent of subsequent AXI writebacks."""
         line_addr = addr & -(self.line)
-        data = self.memory.get(line_addr, self.initial_line(line_addr))
+        data = self.initial_line(line_addr)
         shift = 8 * (addr - line_addr)
         return (data >> shift) & ((1 << 256) - 1)
 
@@ -154,6 +157,64 @@ class ClusterMemoryBench:
             (256, wdata),
         )
         return q, pkt
+
+    def check_requests(self) -> None:
+        """Bind each grant to the accepted client request before generating C."""
+        for client in ("coherent", "line"):
+            if self.get(f"i_{client}_d_valid") and self.get(f"o_{client}_d_ready"):
+                op = Demand.decode(self.get(f"i_{client}_d"), self.p)
+                assert op.q not in self.requests
+                assert (op.q >> 5) == (3 if client == "line" else 0)
+                op.image = self.image.get(op.address, self.expected_sector(op.address))
+                self.requests[op.q] = op
+            if self.get(f"i_{client}_c_valid") and self.get(f"o_{client}_c_ready"):
+                c = unpack(self.get(f"i_{client}_c"), (9, 6, self.p, 2, 1))
+                req = self.requests[c[0]]
+                req.complete(c, req.opcode == DMA_WRITE)
+            for channel in ("g", "u"):
+                if not self.get(f"o_{client}_{channel}_valid"):
+                    continue
+                if client == "coherent" and not self.get(f"i_coherent_{channel}_ready"):
+                    continue
+                packet = self.get(f"o_{client}_{channel}")
+                if channel == "g":
+                    grant = unpack(packet, (3, 9, 6, self.p, 256, 1))
+                    op = self.requests[grant[1]]
+                    assert op.q >> 5 == (3 if client == "line" else 0)
+                    op.check_grant(grant, self.line)
+                    assert all(r.tid != grant[2] for r in self.requests.values())
+                    op.tid = grant[2]
+                    if op.opcode == DMA_WRITE:
+                        assert op.image is not None
+                        self.image[op.address] = merge_sector(
+                            op.image, op.data, op.mask
+                        )
+                else:
+                    u = unpack(packet, (9, 6, self.p))
+                    assert u[0] >> 5 == (3 if client == "line" else 0)
+                    self.requests.pop(u[0]).release(u)
+        if self.get("o_coherent_resp_valid"):
+            rid = self.get("o_coherent_resp_id")
+            address, updated = self.dma_live.pop(rid)
+            assert not self.get("o_coherent_resp_error")
+            if updated is not None:
+                self.image[address] = updated
+            else:
+                assert self.get("o_coherent_resp_rdata") == self.image.get(
+                    address, self.expected_sector(address)
+                )
+        if self.get("i_coherent_req_valid") and self.get("o_coherent_req_ready"):
+            rid = self.get("i_coherent_req_id")
+            addr = self.get("i_coherent_req_addr")
+            assert rid not in self.dma_live
+            updated = None
+            if self.get("i_coherent_req_write"):
+                updated = merge_sector(
+                    self.image.get(addr, self.expected_sector(addr)),
+                    self.get("i_coherent_req_wdata"),
+                    self.get("i_coherent_req_wstrb"),
+                )
+            self.dma_live[rid] = (addr, updated)
 
     def c_packet(self, grant: tuple[int, ...], written: bool = False) -> int:
         """Encode a C completion for a received grant."""
@@ -222,6 +283,8 @@ class ClusterMemoryBench:
             )
 
             # Sample handshakes before rising edge.
+            if not self.get("i_rst"):
+                self.check_requests()
             if self.before_edge is not None:
                 self.before_edge()
             if not self.get("i_axi_rst"):
@@ -855,8 +918,8 @@ async def late_write_data_survives_fast_and_registered_d_transitions(dut: Any) -
     orig: dict[int, int] = {}
     for slot, addr in enumerate((a0, a1, b0, b1)):
         grant = await b.hart_gets(addr, slot=slot)
-        orig[addr] = grant[4]
-        assert grant[4] == b.expected_sector(addr)
+        orig[addr] = b.expected_sector(addr)
+        assert grant[4] == orig[addr]
     await b.wait_fills_idle()
     await b.tick(4)
 
@@ -902,7 +965,8 @@ async def late_write_data_survives_fast_and_registered_d_transitions(dut: Any) -
     await b.set(i_coherent_req_valid=0)
 
     # Finish presenting any remaining hart demand while the two DMA writes drain.
-    hart_done = 0
+    waiting = {0: b0, 2: b1}
+    releases = set()
     for _ in range(300):
         popped = bool(b.get("i_coherent_d_valid") and b.get("o_coherent_d_ready"))
         await b.tick()
@@ -914,15 +978,26 @@ async def late_write_data_survives_fast_and_registered_d_transitions(dut: Any) -
                 await b.set(i_coherent_d_valid=0)
         while b.hart_grants:
             grant = b.hart_grants.popleft()
-            assert grant[5] == 0 and grant[4] == orig[grant[3]]
-            hart_done += 1
-        if hart_done == 2 and len(b.dma_responses) == 2 and len(b.hart_releases) == 2:
+            expected_addr = waiting.pop(grant[1])
+            assert (
+                grant[3] == expected_addr
+                and not grant[5]
+                and grant[4] == orig[expected_addr]
+            )
+            releases.add((grant[1], grant[2], expected_addr))
+        if not waiting and len(b.dma_responses) == 2 and len(b.hart_releases) == 2:
             break
-    assert hart_done == 2
-    assert len(b.dma_responses) == 2
-    assert all(err == 0 for _, _, err in b.dma_responses)
-    b.dma_responses.clear()
-    b.hart_releases.clear()
+    else:
+        raise AssertionError(
+            f"overlap timed out: {waiting=} {b.hart_releases=} {b.dma_responses=}"
+        )
+    assert not b.requests and not b.dma_live
+    assert sorted((rid, err) for rid, _, err in b.dma_responses) == [(0, 0), (1, 0)]
+    for _ in range(2):
+        q, tid, addr = b.hart_releases.popleft()
+        releases.remove((q, tid, addr))
+        b.dma_responses.popleft()
+    assert not releases
 
     # Verify both fast-path admissions and registered D DMAWrite admissions occurred.
     assert any(op == GET_S for _, op, _ in b.fast_admits)
