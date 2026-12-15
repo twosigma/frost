@@ -313,9 +313,10 @@ a live display and a terminal too narrow to draw. Its closing table requires
 final statistics with measured cycles and retired instructions for both
 rendering and CoreMark's timed loop. The loop cycles must equal CoreMark's ticks.
 
-`wfi_seed_recovery` disables branch prediction, holds the JAL's
-allocation-time recovery request (`jal_launch`) low so the jump recovers at
-commit, and holds retirement at an older WFI. The bench raises the external interrupt once the direct JAL and its
+`wfi_seed_recovery` disables fast-BTB steering and masks backing-BTB and ITTAGE
+hits in PD. It holds the JAL's allocation-time recovery request (`jal_launch`)
+low so the jump recovers at commit, and holds retirement at an older WFI.
+The bench raises the external interrupt once the direct JAL and its
 fall-through WFI are both in the ROB. Each run must see the younger WFI at
 the valid head during commit recovery and see it flushed. The interrupt
 resume PC must hold the linked JAL target until that target retires. Each
@@ -2724,12 +2725,13 @@ instruction sequences to the Sail RISC-V model and to the simulated SoC over
 RVFI-DII and compares each retired instruction's destination register, store,
 next PC, trap, and privilege mode. The `rvfi_dii` entry of the test registry
 builds the SoC with the simulation-only injection harness, and the image
-provides Sail and the engine. DII disables branch prediction and the cached
-instruction provider; these comparisons check retirement and recovery rather
-than instruction-cache coverage. The separate `rvfi_memory` cocotb entry runs
-`hello_world` from real DDR in the same fixture, with prediction enabled. It
-requires the selected 64-line direct provider, nonzero cached fills and hits,
-and reports provider and L1I geometry.
+provides Sail and the engine. DII disables fast-BTB steering, masks
+backing-BTB and ITTAGE hits in PD, and omits the cached instruction
+provider. Bimodal and tagged direction predictions can still redirect through
+PD. These comparisons check retirement and recovery. The separate
+`rvfi_memory` cocotb entry runs `hello_world` from real DDR in the same fixture
+with prediction enabled. It requires the selected 64-line direct provider
+and nonzero cached fills and hits, and reports provider and L1I geometry.
 `rvfi_memory_l1i32` repeats that check with a 32 KiB L1I. Both smoke
 configurations use a 4 KiB L1D and 16 KiB shared cache to limit setup cost.
 They force full VPI visibility to inspect fixture geometry and fetch activity.
@@ -4016,13 +4018,15 @@ requires a nonempty Node suite with zero failures, skips, cancellations or TODOs
 [`test_ci_ownership.py`](test_ci_ownership.py) accounts for every registry
 key, including local performance experiments, intermediate apertures,
 additional widths and debug configurations. It audits slow and Cocotb
-pytest discovery against these jobs and standalone runners. Three developer
+pytest discovery against these jobs and standalone runners. Some developer
 checks stay local. `test_rtl_sample` exercises a small subset of the generated
 vector campaign. `test_home_lookup_calibration` checks lookup latency and
 initiation interval at two RTL revisions and uses `FROST_LOOKUP_CALIBRATION_REV`
 to select the current revision. `test_native_exactness_and_checkpoints`
 requires a separate savable build and an extra live CoreMark run. The native
-CI job checks the portable runner with `--ci`.
+CI job checks the portable runner with `--ci`. The
+[Linux stress suite](test_linux_stress.py) boots one-hart QEMU guests from
+a locally built Buildroot image to check perf counters and vector context.
 
 The initramfs integration test
 `test_real_unmkinitramfs_and_modinfo_check_a_real_initramfs` stays local
