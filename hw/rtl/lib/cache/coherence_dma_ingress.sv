@@ -17,9 +17,9 @@
 `include "coherence_types.svh"
 
 // Accepted line identities remain occupied until their slot frees: at the
-// later of the external response edge and the home's U. A read responds from
-// the cycle after its G, which carries its final data; a write responds after
-// its U.
+// later of the external response edge and the home's U. A read can respond
+// from two cycles after G and a write responds one cycle after U. Fatal
+// stop leaves these registered responses enabled.
 //
 // SOURCE and PORT_CLASS name the request identity's source and class: source
 // 2, class 3 for the SoC's DMA port, and a hart's source with class 3 for that
@@ -99,6 +99,7 @@ module coherence_dma_ingress #(
   logic [SlotBits-1:0] head_q, tail_q, free_slot, response_slot_q;
   logic [CountBits-1:0] count_q, queued_q;
   logic [15:0] occupied_q;
+  logic d_stalled_q;
   logic available;
   logic [SLOTS-1:0] grant_match, release_match, c_valid, c_ready;
   logic [SLOTS-1:0][ADDR_WIDTH+17:0] completions;
@@ -153,7 +154,9 @@ module coherence_dma_ingress #(
     assign head_slot[slot] = queue_q[head_q] == SlotBits'(slot);
   end
   assign release_request = i_u_valid && o_u_ready;
-  assign o_d_valid = !i_fatal_stop && queued_q != 0;
+  // The arbiter may already hold the head's packet while D waits for ready.
+  // Stop blocks the next offer, but the current one must survive until ready.
+  assign o_d_valid = queued_q != 0 && (!i_fatal_stop || d_stalled_q);
   assign o_d = demand;
   assign o_g_ready = |grant_match;
   assign o_u_ready = |release_match;
@@ -278,6 +281,7 @@ module coherence_dma_ingress #(
       tail_q <= '0;
       count_q <= '0;
       queued_q <= '0;
+      d_stalled_q <= 1'b0;
       occupied_q <= '0;
       error_q <= '0;
       responded_q <= '0;
@@ -291,6 +295,7 @@ module coherence_dma_ingress #(
         tid_q[slot]   <= '0;
       end
     end else begin
+      d_stalled_q  <= o_d_valid && !i_d_ready;
       o_resp_valid <= pick_valid;
       if (pick_valid) response_slot_q <= pick_slot;
       for (int slot = 0; slot < SLOTS; slot++) begin
@@ -521,6 +526,10 @@ module coherence_dma_ingress #(
       f_released <= '0;
     end else begin
       if (accept_request) assume (i_req_addr[4:0] == 0);
+      if (i_fatal_stop) begin
+        p_stop_no_admission : assert (!o_req_ready);
+        p_stop_no_new_d : assert (!o_d_valid || $past(!i_rst && o_d_valid && !i_d_ready));
+      end
       // The home's contract (checked as an assertion in simulation): a G or
       // U that names a slot by identity carries that slot's address and, for
       // G, its grant opcode. coherence_home_completions proves the G's q,
@@ -612,7 +621,7 @@ module coherence_dma_ingress #(
       end
     end
     if (f_past_valid && !i_rst && !$past(i_rst)) begin
-      if ($past(o_d_valid && !i_d_ready) && !i_fatal_stop) begin
+      if ($past(o_d_valid && !i_d_ready)) begin
         assert (o_d_valid);
         assert (o_d == $past(o_d));
       end
@@ -624,6 +633,14 @@ module coherence_dma_ingress #(
       // A slot whose U arrives before its response responds the next cycle.
       if ($past(|release_due))
         assert (o_resp_valid && $past(release_due) == (SLOTS'(1) << response_slot_q));
+`ifdef COHERENCE_DMA_INGRESS_CONTRACT
+      c_d_stop_hold : cover ($past(o_d_valid && !i_d_ready) && i_fatal_stop && o_d_valid);
+      c_d_stop_transfer : cover ($past(o_d_valid && !i_d_ready) && i_fatal_stop && accept_demand);
+      c_d_stop_successor :
+      cover ($past(
+          i_fatal_stop && d_stalled_q && accept_demand && queued_q > 1
+      ) && i_fatal_stop && queued_q != 0 && !o_d_valid);
+`endif
 `ifndef COHERENCE_DMA_SOC_COVER
       cover (o_resp_valid && phase_q[response_slot_q] != Respond);
       cover (pulse_free && |release_free);
@@ -644,9 +661,9 @@ module coherence_dma_ingress #(
     end
   end
 `ifdef COHERENCE_DMA_SOC_COVER
-  // The cover driver fills the issue queue, drains writes through G/C/U,
-  // and reuses the first ID. The proof tasks permit arbitrary input traffic.
-  (* anyconst *) logic f_cover_overlap;
+  // After filling the queue, either stop on the first D transfer or drain
+  // through G/C/U and reuse the first ID. Proof tasks permit arbitrary traffic.
+  (* anyconst *) logic f_cover_overlap, f_cover_stop;
   logic [15:0] f_old_ids_q;
   logic [SlotBits-1:0] f_cover_id_q;
   logic f_cover_g_valid, f_cover_u_valid;
@@ -679,7 +696,8 @@ module coherence_dma_ingress #(
     end
     assume (i_rst == !f_past_valid);
     if (!i_rst) begin
-      assume (!i_fatal_stop && i_c_ready);
+      assume (i_fatal_stop == (f_cover_stop && f_full_q));
+      assume (i_c_ready);
       assume (i_req_write && i_req_addr == 0 && i_req_data == 0 && (&i_req_mask));
       assume (i_req_id == 4'(f_cover_id_q));
       assume (i_req_valid == (!f_full_q || f_drained_q || f_cover_overlap));

@@ -1,0 +1,23 @@
+[tasks]
+equal_bmc
+
+[options]
+equal_bmc: mode bmc
+depth 96
+
+[engines]
+smtbmc boolector
+
+[script]
+equal_bmc: read_slang --top nic_dma_front_formal --single-unit -DSYNTHESIS -DFV092 -GADDR_WIDTH=32 -GLINE_BYTES=32 -GNUM_ENTRIES=8 -GSIDE_CAP=6 -GSTARVATION_LIMIT=8 -GHOLD_LIMIT=64 -GTAG_BITS=4 nic_dma_front.sv nic_dma_front_formal.sv
+hierarchy -top nic_dma_front_formal
+script free_undefined.ys
+prep -top nic_dma_front_formal -flatten
+select -assert-count 19 t:$check r:FLAVOR=assert %i
+equal_bmc: select -assert-count 3 t:$check r:FLAVOR=assume %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/peripherals/nic/nic_dma_front.sv
+nic_dma_front_formal.sv
+free_undefined.ys

@@ -1,0 +1,42 @@
+[tasks]
+fp_pipe_full_reuse_bmc
+fp_pipe_full_reuse_cover
+
+[options]
+fp_pipe_full_reuse_bmc: mode bmc
+fp_pipe_full_reuse_cover: mode cover
+depth 48
+vcd_sim on
+timeout 2400
+
+[engines]
+btor btormc
+
+[script]
+read -formal -sv riscv_pkg.sv sdp_dist_ram.sv
+read -sv -D SYNTHESIS dsp_tiled_multiplier_unsigned.sv fp_engine.sv fp_pipe_lzc.sv fp_fma_pipe.sv
+read -sv fp_div_unit.sv
+read -formal -sv -D FP_SHIM_REAL_ENGINES -D FP_FULL_REUSE fp_shim.sv
+read -formal -sv fp_pipe_full_reuse.sv
+hierarchy -top fp_pipe_full_reuse
+script free_undefined.ys
+select -assert-min 57 t:$check r:FLAVOR=assert %i
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:*c_reuse_* %d
+select -assert-count 6 t:$check r:FLAVOR=cover %i
+prep -flatten -top fp_pipe_full_reuse
+select -assert-min 1 t:$check r:FLAVOR=assert %i
+memory_map -keepdc
+opt -keepdc
+
+[files]
+fp_pipe_full_reuse.svh
+fp_pipe_full_reuse.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_pipe_lzc.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_fma_pipe.sv
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/dsp_tiled_multiplier_unsigned.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_engine.sv
+../hw/rtl/cpu_and_mem/cpu/ex_stage/fpu/fp_div_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/fu_shims/fp_shim.sv
+free_undefined.ys
