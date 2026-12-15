@@ -31,9 +31,9 @@
  *     branch's saved lookup history and pushes the new fetch PC if the branch
  *     was taken; a PD redirect does the same with the PD branch's lookup
  *     history and its new direction. Reset clears the history at its flop.
- * The lookup history is the registered history with that event applied, so
- * each lookup sees every older event, and a lookup never includes its own
- * branch.
+ * The lookup history is the registered history with that event applied.
+ * F1 resteers leave the path history unchanged. This can retain bits from
+ * a rejected target or from an earlier prediction of a retried branch.
  *
  * The retirement history applies the same pushes for retired taken
  * control-flow instructions, from the registered commit bus. The indirect
@@ -63,12 +63,15 @@
  * its histories, for its early recovery from allocation, and never trains.
  * Dispatch gives the instruction the same index from a pointer of its own
  * and records it by ROB tag. Early recovery reads both histories from that
- * entry. Retirement trains the tagged predictor or an eligible JALR's
- * indirect predictor entry, one instruction per cycle, holding a slot-2
- * branch for a cycle in which slot 1 does not train. A newer slot-2 branch
- * replaces a held one, and reusing its entry drops it. Both pointers rewind
- * past the recovered branch on early recovery and past the youngest retired
- * branch on any other pipeline flush.
+ * entry. Retirement trains the tagged predictor for a covered conditional
+ * branch or the indirect predictor for a covered non-return JALR, one
+ * instruction per cycle, holding a slot-2 branch for a cycle in which slot 1
+ * does not train. A newer slot-2 branch replaces a held one, and reusing its
+ * entry drops it. Both speculative pointers rewind past the recovered branch
+ * on early recovery. A full flush loads both from the pre-edge commit pointer.
+ * When commit-time recovery retires the owner at that pointer, the commit
+ * pointer advances and any training read samples the retiring row on the
+ * same edge. The first new lookup reuses that row.
  */
 module tage_history #(
     parameter int unsigned HIST_BITS = riscv_pkg::TageHistBits,

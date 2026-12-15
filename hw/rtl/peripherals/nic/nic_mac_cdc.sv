@@ -320,9 +320,10 @@ module nic_mac_cdc #(
   logic [1:0] cfg_ctrl;
   assign {cfg_low_water, cfg_high_water, cfg_ctrl, rx_limit_q} = rx_cfg_q;
 
-  // Zero selects three quarters / one quarter of the limit. High-water stays below
-  // the FIFO stop at limit - 2 and low-water below high-water. Register the send
-  // enable with both thresholds so the first comparison uses one message.
+  // Zero selects limit minus floor(limit/4) for high and floor(limit/4) for low.
+  // High is capped at limit - 4. Low at or above the effective high becomes floor(high/2).
+  // A limit of 8 gives default thresholds of 4 and 2. Register the send enable with
+  // both thresholds so the first comparison uses one message.
   logic pause_tx_en_q;
   logic [LimitBits-1:0]
       high_water_eff_q, low_water_eff_q, high_water_cap, high_water_next, low_water_next;
