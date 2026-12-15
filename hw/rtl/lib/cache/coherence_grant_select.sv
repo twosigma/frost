@@ -108,4 +108,17 @@ module coherence_grant_select #(
     p_grant_failure_exact : assert (o_failure == (ref_valid && |(ref_onehot & i_failure)));
   end
 `endif
+
+`ifdef COHERENCE_HELPER_COVER
+wire duel68 = i_offer == (SLOTS'(1) | (SLOTS'(1) << (SLOTS-1))) &&
+              o_other_first[SLOTS-1] &&
+              i_other_credit && i_grant_error[0] != i_grant_error[SLOTS-1];
+always_comb begin
+  c_zero: cover (duel68 && i_zero_credit && o_valid && o_onehot[0] &&
+      o_index == 0 && o_grant_error == i_grant_error[0]);
+  c_last: cover (duel68 && !i_zero_credit && o_valid && o_onehot[SLOTS-1] &&
+      o_index == IndexBits'(SLOTS-1) && o_grant_error == i_grant_error[SLOTS-1]);
+end
+`endif
+
 endmodule

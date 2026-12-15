@@ -20,8 +20,8 @@ timing, 32-bit write lanes and aligned 64-bit read pairs. Frames use
 nic_mac_10g's raw loopback or the independent net10g 64b/66b wire model.
 
 RAW_LOOPBACK=1 uses aligned TX and RX clocks. RAW_LOOPBACK=0 runs the
-unrelated-clock case, reports no shared clock in PHY_STATUS, and exchanges
-frames in both directions over the wire.
+unrelated-clock case, reports no shared clock in PHY_STATUS, exchanges
+frames in both directions and checks LINK across resets with and without clocks.
 """
 
 import random
@@ -30,7 +30,8 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
+from cocotb.handle import Force, Release
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer, with_timeout
 
 from cocotb_tests.axi.axil_model import AxilMaster
 from cocotb_tests.nic.dma_model import (
@@ -44,6 +45,7 @@ from cocotb_tests.nic.dma_model import (
     post_desc,
     post_desc64,
 )
+from cocotb_tests.nic.test_nic_pause import PAUSE_DA, StationChange, _check_pause_body
 from net10g.test_codec import encode_reference
 from net10g.test_integration import WireReceiver, frame_words
 from net10g.test_mac_rx import frame_symbols, pack_symbols
@@ -91,7 +93,7 @@ CNT_RX_FRAMES, CNT_RX_BYTES, CNT_RX_FILTERED, CNT_TX_FRAMES, CNT_TX_BYTES = (
     7,
 )
 CNT_RX_MAC_OVERFLOW, CNT_RX_MAC_BAD_FRAME, CNT_RX_MAC_BAD_FCS = 10, 11, 12
-CNT_TX_ABORTED, CNT_TX_MAC_DROP = 9, 14
+CNT_TX_DESC_ERR, CNT_TX_ABORTED, CNT_TX_MAC_DROP = 8, 9, 14
 CNT_RX_MAC_OVERFLOW_NO_DESC = 25
 
 RX_RING, TX_RING = 0x8010_0000, 0x8011_0000
@@ -120,6 +122,11 @@ def _raw_loopback_built() -> bool:
 RAW_LOOPBACK = _raw_loopback_built()
 
 
+def _has_mac_ready_override() -> bool:
+    top: Any = getattr(cocotb, "top", None)
+    return hasattr(top, "RX_FIFO_DEPTH") and int(top.RX_FIFO_DEPTH.value) == 8192
+
+
 class _AxiPort:
     """The NIC's DMA AXI4 master's slave: a memory, gaps, reordered responses.
 
@@ -128,13 +135,15 @@ class _AxiPort:
     any order across ids, and checks the burst forms the NIC must use. A
     burst to a line in one of error_ranges ([start, end) pairs) is answered
     SLVERR: a failed read returns zeros and a failed write leaves memory
-    unchanged.
+    unchanged. Directed engine tests can select fixed response latency
+    and remove random channel stalls.
     """
 
     def __init__(self, dut: Any, mem: Memory, seed: int) -> None:
         self.dut = dut
         self.mem = mem
         self.rng = random.Random(seed)
+        self.fixed_latency: int | None = None
         self.pending: list[list[Any]] = []  # [cycles left, "b" or "r", id, rdata]
         self.requests = 0
         self.writes = 0
@@ -164,6 +173,7 @@ class _AxiPort:
 
     async def _run(self) -> None:
         dut = self.dut
+        prefer_read = False
         for sig in (dut.i_dma_axi_awready, dut.i_dma_axi_wready, dut.i_dma_axi_arready):
             sig.value = 0
         dut.i_dma_axi_bvalid.value = 0
@@ -190,12 +200,23 @@ class _AxiPort:
                 dut.i_dma_axi_rdata.value = self._r[3]
                 dut.i_dma_axi_rresp.value = self._r[4]
                 dut.i_dma_axi_rlast.value = 1
-            room = len(self.pending) + len(self._aw) < 3
-            awready = room and rng.random() >= 0.15
-            arready = room and not awready and rng.random() >= 0.15
+            room = 3 - len(self.pending) - len(self._aw)
+            if self.fixed_latency is None:
+                awready = room > 0 and rng.random() >= 0.15
+                arready = room > 0 and not awready and rng.random() >= 0.15
+                wready = bool(self._aw) and rng.random() >= 0.15
+            else:
+                awready = arready = room > 0
+                if room == 1:
+                    read = bool(dut.o_dma_axi_arvalid.value)
+                    write = bool(dut.o_dma_axi_awvalid.value)
+                    awready = write and not (read and prefer_read)
+                    arready = not awready
+                    prefer_read = awready
+                wready = bool(self._aw)
             dut.i_dma_axi_awready.value = int(awready)
             dut.i_dma_axi_arready.value = int(arready)
-            dut.i_dma_axi_wready.value = int(bool(self._aw) and rng.random() >= 0.15)
+            dut.i_dma_axi_wready.value = int(wready)
             await ReadOnly()
             for channel in ("aw", "ar"):
                 if int(getattr(dut, f"o_dma_axi_{channel}valid").value):
@@ -232,7 +253,12 @@ class _AxiPort:
                 self.requests += 1
                 self.seen_addrs.append(addr)
                 self.pending.append(
-                    [rng.randint(2, 10), "b", wid, SLVERR if fails else 0]
+                    [
+                        self.fixed_latency or rng.randint(2, 10),
+                        "b",
+                        wid,
+                        SLVERR if fails else 0,
+                    ]
                 )
             if arready and int(dut.o_dma_axi_arvalid.value):
                 addr = int(dut.o_dma_axi_araddr.value)
@@ -248,7 +274,7 @@ class _AxiPort:
                 rdata = 0 if resp else self.mem.read_line(addr)
                 self.pending.append(
                     [
-                        rng.randint(2, 10),
+                        self.fixed_latency or rng.randint(2, 10),
                         "r",
                         int(dut.o_dma_axi_arid.value),
                         rdata,
@@ -333,8 +359,9 @@ class _Wire:
 
 
 class _Nic:
-    def __init__(self, dut: Any, seed: int) -> None:
+    def __init__(self, dut: Any, seed: int, tx_clk: Clock, rx_clk: Clock) -> None:
         self.dut = dut
+        self.mac_clocks = (tx_clk, rx_clk)
         self.rng = random.Random(seed)
         self.mem = Memory()
         self.port = _AxiPort(dut, self.mem, seed + 1)
@@ -454,10 +481,10 @@ class _Nic:
         return da + bytes(self.rng.getrandbits(8) for _ in range(length - 6))
 
 
-async def _start_clock_after(signal: Any, period_ps: int, delay_ps: int) -> None:
-    signal.value = 0
+async def _start_clock_after(clock: Clock, delay_ps: int) -> None:
+    clock.signal.value = 0
     await Timer(delay_ps, unit="ps")
-    Clock(signal, period_ps, unit="ps").start()
+    clock.start()
 
 
 async def _start(
@@ -474,11 +501,13 @@ async def _start(
     "clock shared, transceiver ready".
     """
     Clock(dut.i_clk, CORE_PS, unit="ps").start()
-    Clock(dut.i_tx_clk, MAC_PS, unit="ps").start()
+    tx_clk = Clock(dut.i_tx_clk, MAC_PS, unit="ps")
+    rx_clk = Clock(dut.i_rx_clk, rx_ps, unit="ps")
+    tx_clk.start()
     if rx_delay_ps:
-        cocotb.start_soon(_start_clock_after(dut.i_rx_clk, rx_ps, rx_delay_ps))
+        cocotb.start_soon(_start_clock_after(rx_clk, rx_delay_ps))
     else:
-        Clock(dut.i_rx_clk, rx_ps, unit="ps").start()
+        rx_clk.start()
     AxilMaster(dut, "reg_axil").idle()
     for sig in (
         dut.i_dma_axi_awready,
@@ -500,7 +529,7 @@ async def _start(
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
-    nic = _Nic(dut, seed)
+    nic = _Nic(dut, seed, tx_clk, rx_clk)
     await nic.wait_status(
         ST_RX_READY | ST_TX_READY, ST_RX_READY | ST_TX_READY, what="READY at start"
     )
@@ -707,7 +736,8 @@ async def test_rx_fifo_limit_register(dut: Any) -> None:
     # DEPTH is read-only.
     await nic.wr(RX_FIFO_DEPTH_REG, 4)
     assert await nic.rd(RX_FIFO_DEPTH_REG) == depth
-    # A write is clamped to 8..depth; the readback is the value in effect.
+    # A write is clamped to 8..depth and reads back immediately. The FIFO applies
+    # the programmed limit one RX clock edge after mailbox delivery.
     for value, expected in (
         (100, 100),
         (0, RX_FIFO_LIMIT_MIN),
@@ -941,6 +971,11 @@ async def test_dma_error_responses(dut: Any) -> None:
         desc_status(nic.mem, TX_RING, 3) == DONE
         and desc_status(nic.mem, TX_RING, 4) == DONE
     )
+    # All five status writes succeeded, including the descriptor with a failed buffer read.
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_FRAMES) == 5
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_BYTES) == sum(map(len, frames + more))
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_DESC_ERR) == 1
+    assert await nic.rd64(COUNTERS + 8 * CNT_TX_ABORTED) == 0
     nic.stop()
 
 
@@ -1098,6 +1133,152 @@ async def test_unrelated_mac_clocks(dut: Any) -> None:
     nic.stop()
 
 
+async def _link_after_live_reset(
+    dut: Any, *, stop_clocks: bool, extra_reset: bool = True
+) -> None:
+    """Compare loss of clock-OK alone with loss of the actual clock edges too."""
+    nic = await with_timeout(
+        _start(dut, 17, False, UNRELATED_RX_PS, UNRELATED_RX_DELAY_PS, 0xE),
+        100,
+        "us",
+    )
+    engine = dut.u_engine
+    edges = [0, 0]
+    changes: list[int] = []
+    busy_cycles = 0
+
+    async def count_edges(index: int, clock: Clock) -> None:
+        while True:
+            await with_timeout(RisingEdge(clock.signal), 5, "us")
+            edges[index] += 1
+
+    async def monitor() -> None:
+        nonlocal busy_cycles
+        while True:
+            await with_timeout(RisingEdge(dut.i_clk), 10, "ns")
+            busy_cycles += int(engine.reset_busy.value)
+            # IRQ_STATUS is sticky. Count pulses and their direction independently.
+            if int(engine.link_change.value):
+                changes.append(int(engine.u_csr.carrier_q.value))
+                if changes[-1]:
+                    assert int(dut.mac_ready.value) == 3, "carrier rose before READY"
+
+    async def acknowledge() -> None:
+        await nic.wr(IRQ_STATUS, IRQ_LINK)
+        assert await nic.rd(IRQ_STATUS) == 0 and not int(dut.o_irq.value)
+        changes.clear()
+
+    async def live() -> None:
+        await with_timeout(nic.wait_carrier(), 500, "us")
+        await with_timeout(nic.cycles(64), 1, "us")
+        link = await nic.rd(LINK)
+        assert link == 0x1F1, f"expected clean RX lock and TX ready, LINK={link:#x}"
+        assert int(dut.mac_ready.value) == 3
+        dut._log.info("Live LINK=%#x MAC edges=%s changes=%s", link, edges, changes)
+
+    tasks = [
+        cocotb.start_soon(count_edges(i, clk)) for i, clk in enumerate(nic.mac_clocks)
+    ]
+    tasks.append(cocotb.start_soon(monitor()))
+    try:
+        # Exercise both possible generations of the last live acknowledgement.
+        if extra_reset:
+            await with_timeout(nic.reset_and_ready(), 10, "us")
+        await live()
+        assert min(edges) > 0, "missing live MAC edges"
+        await nic.wr(IRQ_MASK, IRQ_LINK)
+        await acknowledge()
+        if stop_clocks:
+            for clk in nic.mac_clocks:
+                clk.stop()
+        dut.i_tx_clk_ok.value = 0
+        dut.i_rx_clk_ok.value = 0
+        for phase in ("clock loss", "CTRL.RESET", "i_rst"):
+            before = edges.copy()
+            busy_cycles = 0
+            if phase == "CTRL.RESET":
+                await nic.wr(CTRL, CTRL_RESET)
+            elif phase == "i_rst":
+                dut.i_rst.value = 1
+                await with_timeout(nic.cycles(6), 100, "ns")
+                dut.i_rst.value = 0
+            if phase != "clock loss":
+                await with_timeout(nic.wait_status(ST_RESET_BUSY, 0), 5, "us")
+                assert busy_cycles, f"{phase} missed RESET_BUSY"
+            await with_timeout(nic.cycles(64), 1, "us")
+            link = await nic.rd(LINK)
+            irq = await nic.rd(IRQ_STATUS)
+            assert not (
+                await nic.rd(STATUS) & (ST_RESET_BUSY | ST_RX_READY | ST_TX_READY)
+            )
+            # Both resets clear the mask. A pending LINK must be visible on unmask.
+            await nic.wr(IRQ_MASK, IRQ_LINK)
+            await with_timeout(nic.cycles(4), 100, "ns")
+            pin = int(dut.o_irq.value)
+            delta = [n - old for n, old in zip(edges, before)]
+            dut._log.info(
+                "%s: MAC edges=%s busy=%d LINK=%#x IRQ_STATUS=%#x IRQ=%d changes=%s",
+                phase,
+                delta,
+                busy_cycles,
+                link,
+                irq,
+                pin,
+                changes,
+            )
+            assert all((n == 0) == stop_clocks for n in delta), "MAC clock coverage"
+            assert not int(dut.i_tx_clk_ok.value) and not int(dut.i_rx_clk_ok.value)
+            assert link & (LINK_CARRIER | 0xC0) == 0
+            assert changes == ([0] if phase == "clock loss" else []), phase
+            assert irq == (IRQ_LINK if changes else 0) and pin == bool(changes)
+            await acknowledge()
+
+        before = edges.copy()
+        if stop_clocks:
+            for clk in nic.mac_clocks:
+                clk.start()
+        dut.i_tx_clk_ok.value = 1
+        dut.i_rx_clk_ok.value = 1
+        await with_timeout(
+            nic.wait_status(ST_RX_READY | ST_TX_READY, ST_RX_READY | ST_TX_READY),
+            10,
+            "us",
+        )
+        await live()
+        assert all(n > old for n, old in zip(edges, before)), "MAC clock restart"
+        assert changes == [1]
+        assert await nic.rd(IRQ_STATUS) == IRQ_LINK and int(dut.o_irq.value)
+        await acknowledge()
+    finally:
+        # The MAC clocks may still be stopped if an assertion failed.
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            await task.complete
+        nic.stop()
+
+
+@cocotb.skipif(RAW_LOOPBACK, reason="needs RAW_LOOPBACK = 0")
+@cocotb.test(timeout_time=1200, timeout_unit="us")
+async def test_clock_ok_low_link_after_live_reset(dut: Any) -> None:
+    """Keep both MAC clocks running while their clock-OK inputs are low."""
+    await _link_after_live_reset(dut, stop_clocks=False)
+
+
+@cocotb.skipif(RAW_LOOPBACK, reason="needs RAW_LOOPBACK = 0")
+@cocotb.test(timeout_time=1200, timeout_unit="us")
+async def test_no_clock_link_after_live_reset(dut: Any) -> None:
+    """Reset a live NIC twice with both MAC clocks stopped, then restore link."""
+    await _link_after_live_reset(dut, stop_clocks=True)
+
+
+@cocotb.skipif(RAW_LOOPBACK, reason="needs RAW_LOOPBACK = 0")
+@cocotb.test(timeout_time=1200, timeout_unit="us")
+async def test_no_clock_link_from_startup(dut: Any) -> None:
+    """The pre-reset startup acknowledgement cannot release a new request."""
+    await _link_after_live_reset(dut, stop_clocks=True, extra_reset=False)
+
+
 @cocotb.test()
 async def test_reject_with_full_tx_fifo(dut: Any) -> None:
     """Use PAUSE to fill the TX FIFO and follow a rejected frame through the MAC.
@@ -1214,4 +1395,153 @@ async def test_reject_with_full_tx_fifo(dut: Any) -> None:
     dut._log.info(
         "TX_MAC_DROP 0 -> 1, TX_ABORTED 1, wire captured only the 80-byte successor"
     )
+    nic.stop()
+
+
+@cocotb.test(timeout_time=50, timeout_unit="us")
+@cocotb.parametrize(old_da=[True, False])
+async def test_pause_station_change_dma(dut: Any, old_da: bool) -> None:
+    """Compare the wire counter with marked DMA packets across a live MAC write."""
+    nic = await _start(dut, 47, loopback=False)
+    await nic.program_rings()
+    await nic.wr(RX_FIFO_LIMIT, 16)
+    await nic.wr(PAUSE_CTRL, 1)
+    await nic.cycles(64)
+    await nic.wr(CTRL, CTRL_RX_EN | CTRL_PROMISC)
+    assert await nic.rd(CTRL) == CTRL_RX_EN | CTRL_PROMISC
+    await nic.wait_carrier(limit=4096)
+    case = StationChange(dut.gen_mac_10g.u_mac, old_da)
+    nic.wire.send(case.before)
+    await case.wait_stall()
+    nic.wire.send([case.target])
+    await case.wait_target()
+    await nic.wr(MAC_LO, int.from_bytes(case.new[:4], "little"))
+    await nic.wr(MAC_HI, int.from_bytes(case.new[4:], "little"))
+    await case.wait_change()
+    count = await nic.rd64(COUNTERS + 8 * 18)
+    nic.wire.send([case.after])
+    await nic.post_rx(6)
+    received = []
+    for index in range(5):
+        status = await nic.wait_done(RX_RING, index, limit=2048)
+        frame = nic.rx_frame(index)
+        assert status == DONE | len(frame)
+        received.append(frame)
+        if frame == case.after:
+            break
+    await nic.cycles(128)
+    assert await nic.rd(RX_HEAD) == len(received)
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_MAC_OVERFLOW) == 0
+    assert await nic.rd64(COUNTERS + 8 * CNT_RX_FILTERED) == 0
+    assert await nic.rd64(COUNTERS + 8 * 18) == count
+    nic.stop()
+    case.check(received, count)
+
+
+@cocotb.skipif(
+    not _has_mac_ready_override(),
+    reason="nic_top_rx_fifo provides the MAC READY override",
+)
+@cocotb.test(timeout_time=30, timeout_unit="us")
+async def test_pause_mac_lo_write(dut: Any) -> None:
+    """Hold PAUSE beat zero through one AXI-Lite MAC_LO write and TX capture."""
+    nic = await _start(dut, 52, loopback=False)
+    await nic.wr(PAUSE_INTERVAL, 0x1234)
+    await nic.wr(PAUSE_HIGH_WATER, 8)
+    await nic.wr(PAUSE_CTRL, 2)
+    await nic.wait_carrier()
+    await nic.cycles(100)
+    mac = dut.gen_mac_10g.u_mac
+    cdc = mac.u_cdc
+    ready = mac.u_mac.mac_tx.s_axis_tready
+    ready.value = Force(0)
+    try:
+        nic.wire.send([nic.frame(144)])
+        await RisingEdge(cdc.t_valid)
+        await FallingEdge(dut.i_tx_clk)
+        first = int(cdc.o_mac_tx_tdata.value)
+        assert first == int.from_bytes(PAUSE_DA + STATION[:2], "little")
+        new_lo = bytes.fromhex("06 aa bb cc")
+        await nic.wr(MAC_LO, int.from_bytes(new_lo, "little"))
+        await nic.cycles(64)
+        assert int(cdc.mac_tx_s.value) == int.from_bytes(new_lo + STATION[4:], "little")
+        assert int(cdc.t_valid.value) and not int(cdc.t_ready.value)
+        assert int(cdc.o_mac_tx_tdata.value) == first
+    finally:
+        await FallingEdge(dut.i_tx_clk)
+        ready.value = Release()
+    await nic.cycles(256)
+    nic.stop()
+    assert len(nic.wire.frames) == 1
+    _check_pause_body(nic.wire.frames[0], 0x1234)
+
+
+@cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_pause_enable_while_limit_busy(dut: Any) -> None:
+    """Coalesce HIGH_WATER and PAUSE_CTRL behind an outstanding RX_FIFO_LIMIT."""
+    # Slow RX enough to complete both AXI-Lite writes before the first capture.
+    nic = await _start(dut, 51, loopback=False, rx_ps=24000)
+    await nic.program_rings()
+    await nic.wr(PAUSE_HIGH_WATER, 8)
+    await nic.wr(PAUSE_LOW_WATER, 4)
+    await nic.wait_carrier()
+    await nic.cycles(160)
+    cdc = dut.gen_mac_10g.u_mac.u_cdc
+    assert int(cdc.high_water_eff_q.value) == 8
+    assert int(cdc.low_water_eff_q.value) == 4
+    assert int(cdc.cfg_ctrl.value) == 0
+    frames = [nic.frame(144), nic.frame(128)]
+    nic.wire.send(frames[:1])
+    await nic.cycles(512)
+    assert int(cdc.rx_occupancy.value) == 16
+    assert not int(cdc.want_pause.value)
+    messages = []
+
+    async def observe() -> None:
+        while True:
+            await RisingEdge(dut.i_rx_clk)
+            if int(cdc.rx_limit_msg_valid.value):
+                await ReadOnly()
+                messages.append(
+                    tuple(
+                        int(s.value)
+                        for s in (
+                            cdc.rx_limit_q,
+                            cdc.cfg_high_water,
+                            cdc.cfg_low_water,
+                            cdc.cfg_ctrl,
+                        )
+                    )
+                )
+
+    monitor = cocotb.start_soon(observe())
+    await nic.wr(RX_FIFO_LIMIT, 512)
+    await nic.wr(PAUSE_HIGH_WATER, 32)
+    assert int(cdc.o_rx_fifo_limit_busy.value)
+    await nic.wr(PAUSE_CTRL, 2)
+    assert int(cdc.o_rx_fifo_limit_busy.value) and not messages
+    await nic.cycles(384)
+    monitor.cancel()
+    assert messages == [(512, 8, 4, 0), (512, 32, 4, 2)]
+    assert int(cdc.rx_occupancy.value) == 16
+    dut._log.info(
+        "RX messages %s, at 16 words want_pause=%d frames=%d",
+        messages,
+        int(cdc.want_pause.value),
+        len(nic.wire.frames),
+    )
+    assert not int(cdc.want_pause.value) and not nic.wire.frames
+    nic.wire.send(frames[1:])
+    await nic.cycles(512)
+    assert int(cdc.rx_occupancy.value) == 32 and int(cdc.want_pause.value)
+    assert len(nic.wire.frames) == 1
+    _check_pause_body(nic.wire.frames[0], 0xFFFF)
+    await nic.post_rx(2)
+    await nic.wr(CTRL, CTRL_RX_EN)
+    for index, frame in enumerate(frames):
+        assert await nic.wait_done(RX_RING, index) == DONE | len(frame)
+        assert nic.rx_frame(index) == frame
+    await nic.cycles(256)
+    assert not int(cdc.want_pause.value) and len(nic.wire.frames) == 2
+    _check_pause_body(nic.wire.frames[1], 0)
     nic.stop()

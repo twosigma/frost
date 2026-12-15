@@ -91,16 +91,18 @@ module nic_mac_1g #(
     output logic        o_rx_block_lock    // link-up level, synchronized to i_clk (a flop)
 );
   logic tx_rst, rx_rst;
+  logic mac_tx_pause, tx_paused;
   logic mac_tx_tvalid, mac_tx_tready, mac_tx_tlast, mac_tx_tuser, mac_tx_csum_en;
   logic [63:0] mac_tx_tdata;
   logic [7:0] mac_tx_tkeep, mac_tx_csum_start, mac_tx_csum_offset;
   logic mac_rx_tvalid, mac_rx_tready, mac_rx_tlast;
   logic [63:0] mac_rx_tdata;
-  logic [7:0] mac_rx_tkeep;
+  logic [ 7:0] mac_rx_tkeep;
+  logic [1:0] rx_commit_tag, rx_packet_tag;
   logic [63:0] xgmii_rx_data_q;
   logic [7:0] xgmii_rx_ctrl_q;
   logic xgmii_rx_en_q;
-  logic tx_tick, tx_link_ready, rx_signal_ok;
+  logic tx_tick, tx_busy, tx_no_prefetch, tx_link_ready, rx_signal_ok;
   logic tx_drop, rx_bad_frame, rx_bad_fcs, rx_overflow;
   logic gmii_preamble_drop, gmii_rx_er_event;
   logic gmii_er_preamble_event, gmii_er_ext_event, gmii_short_ifg_event, gmii_pre_accept_event;
@@ -155,15 +157,21 @@ module nic_mac_1g #(
       .o_mac_tx_tkeep          (mac_tx_tkeep),
       .o_mac_tx_tlast          (mac_tx_tlast),
       .o_mac_tx_tuser          (mac_tx_tuser),
+      .o_mac_tx_pause          (mac_tx_pause),
+      .o_tx_paused             (tx_paused),
       .o_mac_tx_csum_en        (mac_tx_csum_en),
       .o_mac_tx_csum_start     (mac_tx_csum_start),
       .o_mac_tx_csum_offset    (mac_tx_csum_offset),
       .i_tx_tick               (tx_tick),
+      .i_tx_busy               (tx_busy),
+      .i_tx_no_prefetch        (tx_no_prefetch),
       .i_mac_rx_tvalid         (mac_rx_tvalid),
       .o_mac_rx_tready         (mac_rx_tready),
       .i_mac_rx_tdata          (mac_rx_tdata),
       .i_mac_rx_tkeep          (mac_rx_tkeep),
       .i_mac_rx_tlast          (mac_rx_tlast),
+      .o_rx_commit_tag         (rx_commit_tag),
+      .i_mac_rx_tag            (rx_packet_tag),
       .i_rx_wire_data          (xgmii_rx_data_q),
       .i_rx_wire_ctrl          (xgmii_rx_ctrl_q),
       .i_rx_wire_valid         (xgmii_rx_en_q),
@@ -208,25 +216,31 @@ module nic_mac_1g #(
   eth10g_mac_tx #(
       .MAX_FRAME_BYTES(MAX_FRAME_BYTES)
   ) u_mac_tx (
-      .i_clk        (i_tx_clk),
-      .i_rst        (tx_rst),
-      .i_enable     (tx_xgmii_en),
-      .s_axis_tdata (mac_tx_tdata),
-      .s_axis_tkeep (mac_tx_tkeep),
-      .s_axis_tvalid(mac_tx_tvalid && tx_link_ready),
-      .s_axis_tready(eth_tx_ready),
-      .s_axis_tlast (mac_tx_tlast),
-      .s_axis_tuser (mac_tx_tuser),
-      .i_csum_en    (mac_tx_csum_en),
-      .i_csum_start (mac_tx_csum_start),
-      .i_csum_offset(mac_tx_csum_offset),
-      .o_xgmii_data (xgmii_tx_data),
-      .o_xgmii_ctrl (xgmii_tx_ctrl),
-      .o_drop       (tx_drop)
+      .i_clk           (i_tx_clk),
+      .i_rst           (tx_rst),
+      .i_enable        (tx_xgmii_en),
+      .i_paused        (tx_paused),
+      .i_tx_pause      (mac_tx_pause),
+      .o_tx_no_prefetch(tx_no_prefetch),
+      .s_axis_tdata    (mac_tx_tdata),
+      .s_axis_tkeep    (mac_tx_tkeep),
+      .s_axis_tvalid   (mac_tx_tvalid && tx_link_ready),
+      .s_axis_tready   (eth_tx_ready),
+      .s_axis_tlast    (mac_tx_tlast),
+      .s_axis_tuser    (mac_tx_tuser),
+      .i_csum_en       (mac_tx_csum_en),
+      .i_csum_start    (mac_tx_csum_start),
+      .i_csum_offset   (mac_tx_csum_offset),
+      .o_xgmii_data    (xgmii_tx_data),
+      .o_xgmii_ctrl    (xgmii_tx_ctrl),
+      .o_drop          (tx_drop)
   );
 
   assign cur_tx_byte = xgmii_tx_data[gmii_tx_lane_q*8+:8];
   assign cur_tx_ctrl = xgmii_tx_ctrl[gmii_tx_lane_q];
+  // Include a committed /S/ still entering the output register, then count
+  // the final enabled FCS byte on GMII as part of the transmission.
+  assign tx_busy = gmii_tx_en_q || (cur_tx_ctrl && cur_tx_byte == 8'hfb);
 
   always_ff @(posedge i_tx_clk) begin
     if (tx_rst) begin
@@ -290,18 +304,14 @@ module nic_mac_1g #(
     assign gmii_rx_clk_en = i_gmii_rx_clk_en;
     assign pcs_status     = i_pcs_status;
     assign rx_signal_ok   = i_rx_signal_ok;
-    /* verilator lint_off UNUSEDSIGNAL */
     logic mac_loopback_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     assign mac_loopback_unused = i_mac_loopback;
   end
 
   // ---- PCS status_vector monitor ----------------------------------------------------------
   // Bit 1 is link synchronisation, 2 RUDI(/C/), 4 RUDI(INVALID), 5 RXDISPERR,
   // 6 RXNOTINTABLE.
-  /* verilator lint_off UNUSEDSIGNAL */
   wire        pcs_status_unused = |{pcs_status[15:7], pcs_status[3], pcs_status[0]};
-  /* verilator lint_on UNUSEDSIGNAL */
   logic [1:0] pcs_prev_q;
   logic       pcs_sync_prev_q;
   always_ff @(posedge i_rx_clk) begin
@@ -482,6 +492,8 @@ module nic_mac_1g #(
       .i_enable     (xgmii_rx_en_q),
       .i_xgmii_data (xgmii_rx_data_q),
       .i_xgmii_ctrl (xgmii_rx_ctrl_q),
+      .i_commit_tag (rx_commit_tag),
+      .o_packet_tag (rx_packet_tag),
       .m_axis_tdata (mac_rx_tdata),
       .m_axis_tkeep (mac_rx_tkeep),
       .m_axis_tvalid(mac_rx_tvalid),
@@ -492,8 +504,7 @@ module nic_mac_1g #(
       .o_bad_fcs    (rx_bad_fcs),
       .o_overflow   (rx_overflow)
   );
-  /* verilator lint_off UNUSEDSIGNAL */  // the RX MAC publishes complete frames only: tuser is 0
+  // The RX MAC only publishes complete frames and drives TUSER low.
   logic m_user_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign m_user_unused = m_user;
 endmodule : nic_mac_1g

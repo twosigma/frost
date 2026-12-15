@@ -119,9 +119,7 @@ module async_fifo #(
     end
     assign stop_at = stop_at_q;
   end else begin : gen_fixed_limit
-    /* verilator lint_off UNUSEDSIGNAL */
     logic limit_unused;
-    /* verilator lint_on UNUSEDSIGNAL */
     assign limit_unused = |i_limit;
     assign stop_at = PtrBits'(DEPTH - READY_MARGIN);
   end

@@ -24,8 +24,9 @@
  * twice, or collides with a later cached-tier store and wedges the queue.
  *
  * Each iteration arms mtimecmp=now+K, with K swept across the burst, then runs
- * amoadd.w +1 over counters forced out of L1 by an eviction stream. The final
- * sum must equal ITERS*BURST_AMOS; a queue wedge times out before <<PASS>>.
+ * amoadd.w +1 over counters forced out of L1 by an eviction stream. Check
+ * every counter and padding word. Cocotb also checks the old values and
+ * observes timer interrupts deferred by unfinished AMOs at the ROB head.
  */
 
 #include <stdint.h>
@@ -73,7 +74,7 @@ typedef uint64_t frame_word_t;
 volatile uint32_t g_ticks;
 volatile uint32_t g_spurious;
 
-static uint32_t g_counters[COUNTERS * COUNTER_STRIDE_WORDS] __attribute__((aligned(32)));
+static volatile uint32_t g_counters[COUNTERS * COUNTER_STRIDE_WORDS] __attribute__((aligned(32)));
 static uint32_t g_evict[EVICT_WORDS] __attribute__((aligned(32)));
 static uint8_t g_ddr_stack[DDR_STACK_SIZE] __attribute__((aligned(16)));
 
@@ -167,7 +168,7 @@ __attribute__((noreturn, noinline, used)) void main_on_ddr_stack(void)
                 K_STEP);
 
     for (uint32_t i = 0; i < COUNTERS * COUNTER_STRIDE_WORDS; i++) {
-        g_counters[i] = 0u;
+        g_counters[i] = i % COUNTER_STRIDE_WORDS ? ~i : 0u;
     }
 
     set_trap_handler(&amo_irq_entry);
@@ -207,10 +208,17 @@ __attribute__((noreturn, noinline, used)) void main_on_ddr_stack(void)
     clint_set_timer_cmp(0xFFFFFFFFFFFFFFFFull);
 
     uint64_t sum = 0;
-    for (uint32_t c = 0; c < COUNTERS; c++) {
-        sum += g_counters[c * COUNTER_STRIDE_WORDS];
-    }
     uint64_t expected = (uint64_t) ITERS * BURST_AMOS;
+    uint32_t bad_words = 0;
+    for (uint32_t c = 0; c < COUNTERS; c++) {
+        uint32_t base = c * COUNTER_STRIDE_WORDS;
+        uint32_t count = g_counters[base];
+        sum += count;
+        bad_words += count != expected / COUNTERS + (c < expected % COUNTERS);
+        for (uint32_t j = 1; j < COUNTER_STRIDE_WORDS; j++) {
+            bad_words += g_counters[base + j] != ~(base + j);
+        }
+    }
 
     uart_printf("sum=%08x%08x expected=%08x%08x ticks=%u spurious=%u\n",
                 (uint32_t) (sum >> 32),
@@ -220,9 +228,12 @@ __attribute__((noreturn, noinline, used)) void main_on_ddr_stack(void)
                 g_ticks,
                 g_spurious);
 
-    if (sum == expected && g_spurious == 0u && g_ticks > 0u) {
+    if (sum == expected && !bad_words && g_spurious == 0u && g_ticks > 0u) {
         uart_printf("<<PASS>>\n");
     } else {
+        if (bad_words) {
+            uart_printf("Incorrect counter or padding words: %u\n", bad_words);
+        }
         if (sum > expected) {
             uart_printf("DOUBLE-APPLIED AMOs: +%u atomic(s) applied twice "
                         "(interrupt orphaned an in-flight AMO write)\n",
