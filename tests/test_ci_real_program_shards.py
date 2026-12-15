@@ -438,6 +438,7 @@ def test_registered_programs_have_one_ci_shard(
         "ddr_test",
         "ddr_test_equal_lines",
         "ddr_test_sram_macros",
+        "ddr_walk",
         "device_shield_test",
         "ecc_scrub_test",
         "fencei_jit_bench",

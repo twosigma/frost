@@ -1,6 +1,17 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_drain_bmc]": {
-    "seconds": 406.728,
-    "source": "local-wrapper-write-buffer"
+    "seconds": 484.417,
+    "source": "local-wrapper-deferred-l0",
+    "observations": [
+      {
+        "seconds": 406.728,
+        "source": "local-wrapper-write-buffer"
+      },
+      {
+        "seconds": 786.898,
+        "source": "local-wrapper-deferred-l0",
+        "superseded": "Measured with CaDiCaL before switching the depth-16 progress check to Glucose."
+      }
+    ]
   }
 }
