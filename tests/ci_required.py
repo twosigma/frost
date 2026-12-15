@@ -21,28 +21,53 @@ from pathlib import Path
 import pytest
 
 
+AXIL_CHECKER_VIOLATIONS = (
+    "aw.valid",
+    "aw.addr",
+    "aw.prot",
+    "w.valid",
+    "w.data",
+    "w.strb",
+    "b.valid",
+    "b.resp",
+    "ar.valid",
+    "ar.addr",
+    "ar.prot",
+    "r.valid",
+    "r.data",
+    "r.resp",
+)
+
 NEGATIVE_PROBES = {
-    "frost_unlisted_signal_probe": "test_unlisted_signal_probe_fails_with_clear_message",
-    "frost_deliberate_assertion_violation": "test_deliberate_assertion_violation_fires_in_selective_flow",
-    "device_shield_stall_probe": "test_device_shield_stall_trips_the_shield_check",
-    "completion_owner_drop_debug": "test_completion_owner_catches_dropped_dispatch[debug]",
-    "completion_owner_drop_step": "test_completion_owner_catches_dropped_dispatch[step]",
+    "frost_unlisted_signal_probe": (
+        "test_unlisted_signal_probe_fails_with_clear_message",
+    ),
+    "frost_deliberate_assertion_violation": (
+        "test_deliberate_assertion_violation_fires_in_selective_flow",
+    ),
+    "device_shield_stall_probe": ("test_device_shield_stall_trips_the_shield_check",),
+    "completion_owner_drop_debug": (
+        "test_completion_owner_catches_dropped_dispatch[debug]",
+    ),
+    "completion_owner_drop_step": (
+        "test_completion_owner_catches_dropped_dispatch[step]",
+    ),
+    "axil_checker_violation": tuple(
+        f"test_axil_checker_rejects_held_change[{pin}]"
+        for pin in AXIL_CHECKER_VIOLATIONS
+    ),
 }
 
 GROUPS = {
     "negative": [
         f"tests/test_frost_signal_visibility.py::{case}"
-        for case in NEGATIVE_PROBES.values()
+        for cases in NEGATIVE_PROBES.values()
+        for case in cases
     ],
     "reference": [
-        f"tests/test_vector_legality_reference.py::test_{kind}_legality_reference{width}"
-        for kind, width in [
-            ("integer", ""),
-            ("fp", ""),
-            ("crypto", "[128]"),
-            ("crypto", "[256]"),
-            ("crypto", "[512]"),
-        ]
+        f"tests/test_vector_legality_reference.py::test_{kind}_legality_reference[{width}]"
+        for kind in ("integer", "fp", "crypto")
+        for width in (128, 256, 512)
     ]
     + [
         f"tests/test_riscv_vector_tests.py::test_complete_rtl_inventory[{width}]"

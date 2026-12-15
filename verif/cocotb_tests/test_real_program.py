@@ -22,9 +22,12 @@ CRCs. Its cycle measurement ends at the marker.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
 
-FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
-to check the TX FIFO crossing and transmitter. Registry entries can lower
+FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes.
+For uart_burst both streams must equal the complete 23-byte message, including
+the final newline, with no trailing bytes. Registry entries can lower
 CLK_FREQ_HZ to shorten the simulated bit time.
+FROST_NATIVE_CAPTURE selects a fresh directory for Run 1 CPU writes and
+counters used by native parity.
 """
 
 import functools
@@ -53,6 +56,13 @@ from cocotb.utils import get_sim_time
 from typing import Any, TextIO
 
 from config import XLEN
+from native_result import (
+    CAPTURE_SUMMARY,
+    CAPTURE_UART,
+    COREMARK_CHECK_CYCLES,
+    HELLO_LINE,
+    image_hash,
+)
 from real_program_limits import real_program_cycle_limit, real_program_runs
 from sw.apps.coremark_report import parse_coremark_simulation_reports
 from cocotb_tests.calibration_trace import CalibrationTrace
@@ -63,6 +73,7 @@ from cocotb_tests.cpu_structs import (
     ID_TO_EX_FIELDS,
     IF_TO_PD_FIELDS,
     PD_TO_ID_FIELDS,
+    ROB_ALLOC_REQ_FIELDS,
 )
 
 CLK_PERIOD_NS = 3
@@ -781,6 +792,10 @@ class UartMonitor:
                     self.output_buffer += char
                     print(char, end="", flush=True)
 
+    def cpu_bytes(self) -> bytes:
+        """Invert chr(byte) one for one, independent of stdout encoding and logs."""
+        return self.output_buffer.encode("latin-1")
+
     def contains(self, text: str) -> bool:
         """Check if the output buffer contains the given text."""
         return text in self.output_buffer
@@ -876,25 +891,40 @@ class UartLineMonitor:
 
 
 async def check_uart_line(
-    dut: Any, uart_monitor: UartMonitor, line_monitor: UartLineMonitor
+    dut: Any,
+    uart_monitor: UartMonitor,
+    line_monitor: UartLineMonitor,
+    app_name: str | None = None,
 ) -> None:
-    """Require the TX pin to carry exactly the bytes the CPU wrote this run.
+    """Compare complete 8N1 frames through FIFO and transmitter idle.
 
-    The transmitter lags the CPU, so wait until the line has carried as many
-    bytes as the CPU had written when the run finished, allowing twelve bit
-    times per byte still owed.
+    Include writes such as the newline following PASS. Allow twelve bit times
+    per outstanding byte and watch another frame time for surplus bytes.
     """
-    expected = bytes(ord(char) for char in uart_monitor.get_output())
-    owed = len(expected) - len(line_monitor.decoded)
-    budget = (owed + 2) * 12 * line_monitor.bit_cycles * 4 + 1000
-    for _ in range(budget):
-        if len(line_monitor.decoded) >= len(expected):
-            break
+    owed = max(0, len(uart_monitor.get_output()) - len(line_monitor.decoded))
+    frame = 12 * line_monitor.bit_cycles * 4
+    idle = 0
+    for _ in range((owed + 4) * frame + 1000):
         await RisingEdge(dut.i_clk)
-    decoded = bytes(line_monitor.decoded[: len(expected)])
-    assert line_monitor.framing_errors == 0, (
-        f"UART TX line: {line_monitor.framing_errors} framing error(s)"
-    )
+        if int(dut.uart_tx_empty.value) and int(dut.o_uart_tx.value):
+            idle += 1
+            if idle >= frame:
+                break
+        else:
+            idle = 0
+    else:
+        raise AssertionError("UART TX did not become idle")
+    expected = uart_monitor.cpu_bytes()
+    if app_name == "uart_burst":
+        burst = b"ABC0123456789\n<<PASS>>\n"
+        assert expected == burst, f"UART burst writes: {expected!r}, expected {burst!r}"
+    decoded = bytes(line_monitor.decoded)
+    if uart_monitor.contains(FAIL_MARKER):
+        raise AssertionError("Program printed <<FAIL>> while draining UART TX")
+    if line_monitor.framing_errors:
+        raise AssertionError(
+            f"UART TX line: {line_monitor.framing_errors} framing error(s)"
+        )
     if decoded != expected:
         mismatch = next(
             (
@@ -1184,30 +1214,22 @@ async def ddr_write_watch(dut: Any) -> None:
     if hi <= lo:
         return
     base = "cpu_and_memory_subsystem.soc.gen_behavioral_ddr.ddr_model"
-    awv = _get_signal(dut, f"{base}.i_axi_awvalid")
-    awr = _get_signal(dut, f"{base}.o_axi_awready")
-    awa = _get_signal(dut, f"{base}.i_axi_awaddr")
-    wv = _get_signal(dut, f"{base}.i_axi_wvalid")
-    wr = _get_signal(dut, f"{base}.o_axi_wready")
-    wd = _get_signal(dut, f"{base}.i_axi_wdata")
-    ws = _get_signal(dut, f"{base}.i_axi_wstrb")
-    if None in (awv, awr, awa, wv, wr, wd, ws):
+    from cocotb_tests.cache.cmo_ddr_watch import WritePairs
+
+    ddr = _get_signal(dut, base)
+    if ddr is None:
         cocotb.log.warning("ddr_write_watch: model signals not resolvable; disabled")
         return
     cocotb.log.info(f"ddr_write_watch: armed for [{lo:#x}, {hi:#x}) (region-relative)")
-    pending: list[int] = []
+    pairs = WritePairs()
     hits = 0
     while True:
         await RisingEdge(dut.i_clk)
-        if _read_bool(awv) and _read_bool(awr):
-            addr = _read_int(awa) or 0
-            pending.append(addr)
-        if _read_bool(wv) and _read_bool(wr) and pending:
-            addr = pending.pop(0)
+        pair = pairs.sample(ddr)
+        if pair is not None:
+            _, addr, data, strb, _ = pair
             if lo <= addr < hi:
                 hits += 1
-                data = _read_int(wd) or 0
-                strb = _read_int(ws) or 0
                 cocotb.log.info(
                     f"DDRWATCH t={get_sim_time('ns')} "
                     f"addr={addr:#010x} abs={addr + 0x80000000:#010x} "
@@ -1584,6 +1606,74 @@ class PointerMaskingInterruptCoverage:
         )
 
 
+class RasRepairCoverage:
+    """Check the RAS entry overwritten by g_short on f_slow's wrong path."""
+
+    def __init__(self, dut: Any) -> None:
+        """Locate both return PCs and the branch that triggers recovery."""
+        self.dut = dut
+        self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        self.stage = self.cpu.if_stage_inst
+        self.slow = _load_symbol_address("repair_slow_link", "ras_repair_bench")
+        self.short = _load_symbol_address("repair_short_link", "ras_repair_bench")
+        self.branch = _load_symbol_address("slow_branch", "ras_repair_bench")
+        assert None not in (self.slow, self.short, self.branch)
+        self.clear()
+
+    def clear(self) -> None:
+        """Require a fresh overwrite and repair on each boot."""
+        self.repairs = 0
+        self.slot: int | None = None
+        self.depth = 0
+        self.overwritten = False
+
+    async def run(self) -> None:
+        """Follow one stack slot through the speculative pop, push and restore."""
+        stage = self.stage
+        clock = cpu_clock(self.dut)
+        while True:
+            await RisingEdge(clock)
+            await ReadOnly()
+            if int(self.cpu.i_rst.value):
+                continue
+            slot = int(stage.ras_tos.value)
+            depth = int(stage.ras_valid_count.value)
+            if depth:
+                top = int(stage.ras_top.value)
+                if top == self.slow:
+                    self.slot = slot
+                    self.depth = depth
+                    self.overwritten = False
+                elif top == self.short and slot == self.slot:
+                    self.overwritten = True
+            if (
+                self.overwritten
+                and int(self.cpu.early_mispredict_active.value)
+                and int(self.cpu.early_mispredict_pc.value) == self.branch
+            ):
+                assert int(self.cpu.restored_ras_top.value) == self.slow
+                assert int(self.cpu.restored_ras_tos.value) == self.slot
+                assert int(self.cpu.restored_ras_valid_count.value) == self.depth
+                # IF registers the restore before the stack applies it.
+                await RisingEdge(clock)
+                await ReadOnly()
+                assert int(stage.ras_restore_q.value)
+                await RisingEdge(clock)
+                await ReadOnly()
+                assert int(stage.ras_valid_count.value) == self.depth
+                assert int(stage.ras_tos.value) == self.slot
+                assert int(stage.ras_top.value) == self.slow
+                self.repairs += 1
+                self.overwritten = False
+
+    def verify(self, run_number: int) -> None:
+        """Reject a run in which the correct return was never at risk."""
+        assert self.repairs, (
+            f"Run {run_number}: no speculative RAS overwrite and repair"
+        )
+        self.dut._log.info("Run %d: witnessed %d RAS repairs", run_number, self.repairs)
+
+
 class FastBtbContractCoverage:
     """Assert that every case of fast_btb_contract_test actually reaches its scenario.
 
@@ -1890,6 +1980,81 @@ class FastBtbContractCoverage:
         )
 
 
+class VectorConfigCoverage:
+    """Check both immediate fields with a completed, unretired x19 producer."""
+
+    def __init__(self, dut: Any) -> None:
+        """Bind the two producer/consumer pairs in the linked program."""
+        self.clock = cpu_clock(dut)
+        self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        self.rob = self.cpu.u_tomasulo.u_rob
+        symbols = _load_symbol_ranges(
+            [
+                f"{op}_{role}"
+                for op in ("vsetvli", "vsetivli")
+                for role in ("producer", "consumer")
+            ],
+            "vec_vsetvl_test",
+        )
+        self.pairs = {
+            symbols["vsetvli_consumer"][0]: (
+                symbols["vsetvli_producer"][0],
+                self.cpu.dbg_rs_dispatch_src2_ready,
+            ),
+            symbols["vsetivli_consumer"][0]: (
+                symbols["vsetivli_producer"][0],
+                self.cpu.dbg_rs_dispatch_src1_ready,
+            ),
+        }
+        self.alloc = _PackedStruct(
+            self.cpu.rob_alloc_req, ROB_ALLOC_REQ_FIELDS, "rob_alloc_req"
+        )
+        self.pending: dict[int, int] = {}
+        self.seen: set[int] = set()
+
+    def clear(self) -> None:
+        """Start a new program run."""
+        self.seen.clear()
+        self.pending.clear()
+
+    async def run(self) -> None:
+        """Sample the dispatch packet before the accepting edge."""
+        slots = (
+            (self.rob.alloc_en, self.rob.tail_idx, self.cpu.rob_alloc_req),
+            (self.rob.alloc_en_2, self.rob.tail_idx_2, self.cpu.rob_alloc_req_2),
+        )
+        producers = {pc for pc, _ in self.pairs.values()}
+        while True:
+            await FallingEdge(self.clock)
+            if int(self.cpu.i_rst.value):
+                continue
+            for tag in self.pending.values():
+                assert int(self.rob.rob_valid.value) & (1 << tag), (
+                    "x19 retired before immediate dispatch"
+                )
+            for enable, tail, request in slots:
+                if int(enable.value):
+                    bits = int(request.value)
+                    pc = self.alloc.field(bits, "pc")
+                    if pc in producers:
+                        assert self.alloc.field(bits, "dest_reg") == 19
+                        self.pending[pc] = int(tail.value)
+            if not self.pending or not int(self.cpu.dbg_rs_dispatch_valid.value):
+                continue
+            pc = int(self.cpu.dbg_rs_dispatch_pc.value)
+            if pc not in self.pairs:
+                continue
+            producer, ready = self.pairs[pc]
+            tag = self.pending.pop(producer)
+            assert int(self.rob.rob_done.value) & (1 << tag), f"x19 not done at {pc:#x}"
+            assert int(ready.value), f"immediate waited on x19 at {pc:#x}"
+            self.seen.add(pc)
+
+    def verify(self, run_number: int) -> None:
+        """Require the two distinct dispatches in every run."""
+        assert self.seen == self.pairs.keys(), (run_number, self.seen, self.pairs)
+
+
 class CmoTimerCoverage:
     """Check for a timer interrupt arriving while a flush awaits the home."""
 
@@ -1922,6 +2087,65 @@ class CmoTimerCoverage:
             f"run {run_number}: no timer arrival during an outstanding flush"
         )
         cocotb.log.info(f"run {run_number}: {self.hits} timer arrivals during a flush")
+
+
+class FpuSquashCoverage:
+    """Count actual wrong-path FLDs discarded by branch and JAL recovery."""
+
+    def __init__(self, dut: Any) -> None:
+        """Locate the two fall-through instructions and both decode slots."""
+        self.cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
+        self.clock = cpu_clock(dut)
+        labels = ["test1a_wrong_fld", "test1b_wrong_fld"]
+        ranges = _load_symbol_ranges(labels, "fpu_assembly_test")
+        self.sites = {ranges[label][0]: label for label in labels}
+        self.slots = [
+            _PackedStruct(self.cpu.decoded_packet, ID_TO_EX_FIELDS, "decoded_packet"),
+            _PackedStruct(
+                self.cpu.decoded_packet_2, ID_TO_EX_FIELDS, "decoded_packet_2"
+            ),
+        ]
+        self.clear()
+
+    def clear(self) -> None:
+        """Require fresh coverage on every boot."""
+        self.pending: set[int] = set()
+        self.hits: Counter[int] = Counter()
+
+    async def run(self) -> None:
+        """Count a held decoded load once, and reject retirement on either lane."""
+        cpu = self.cpu
+        while True:
+            await FallingEdge(self.clock)
+            if int(cpu.i_rst.value):
+                continue
+            if int(cpu.dbg_pd_valid_q.value):
+                for slot in self.slots:
+                    packet = int(slot.handle.value)
+                    pc = slot.field(packet, "program_counter")
+                    if pc in self.sites and slot.field(packet, "is_real"):
+                        assert (
+                            slot.field(packet, "is_fp_load")
+                            and slot.field(packet, "instruction") & 0x707F == 0x3007
+                        ), self.sites[pc]
+                        self.pending.add(pc)
+            if int(cpu.flush_pipeline.value):
+                self.hits.update(self.pending)
+                self.pending.clear()
+            for valid, retired in (
+                (cpu.dbg_commit_valid, cpu.dbg_commit_pc),
+                (cpu.dbg_commit_2_valid, cpu.dbg_commit_2_pc),
+            ):
+                if int(valid.value):
+                    assert int(retired.value) not in self.sites, (
+                        "wrong-path FLD retired"
+                    )
+
+    def verify(self, run_number: int) -> None:
+        """Predicted transfers may bypass the fall-through entirely."""
+        counts = {label: self.hits[pc] for pc, label in self.sites.items()}
+        cocotb.log.info("Run %d squashed FLDs: %s", run_number, counts)
+        assert all(counts.values()), f"missing FLD squash: {counts}"
 
 
 class WfiRecoveryWatch:
@@ -3094,10 +3318,87 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
                     # Interactive test handled separately (UART input injection)
                     return (None, None, False, app_name)
                 else:
-                    # CoreMark's pass marker ends capture for report validation.
+                    # CoreMark also checks the complete line after the marker.
                     return (PASS_MARKER, None, True, app_name)
 
     return (PASS_MARKER, None, True, None)
+
+
+def _check_mispen(output: str) -> None:
+    """Validate the full measurement table and the conditional penalty divisor."""
+    names = "COND JR CALL RET CONDL JRL CALLL RETL BTB BTBL".split()
+    expected = [(name, phase) for name in names for phase in "WPR"]
+    rows = re.findall(
+        r"^MISPEN (\w+) ([WPR]) mispredicts=(\d+) cycles=(\d+) instret=(\d+)\r?$",
+        output,
+        re.MULTILINE,
+    )
+    assert [(name, phase) for name, phase, *_ in rows] == expected, rows
+    for name, phase, _, cycles, retired in rows:
+        assert int(cycles) > 0 and int(retired) > 0, (name, phase, cycles, retired)
+    predictable, varying = int(rows[1][2]), int(rows[2][2])
+    assert varying > predictable, (
+        f"Invalid COND miss contrast: P={predictable} R={varying}"
+    )
+
+
+def _native_cycle() -> int:
+    """Return the edge number in the synchronous Run 1 measurement.
+
+    The first rise is at 1 ps. The program loop observes each CPU write
+    on the next edge, at the completed cycle count used by the native bench.
+    """
+    cycle, phase = divmod(int(get_sim_time("ps")) - 1, CLK_PERIOD_NS * 1000)
+    if phase or os.environ.get("FROST_CPU_PERIOD_PS"):
+        raise AssertionError("native parity requires synchronous system clock edges")
+    return cycle
+
+
+def _write_native_capture(
+    directory: Path,
+    app: str | None,
+    uart: bytes,
+    *,
+    reset_cycles: int,
+    program_cycles: int,
+    marker_cycle: int,
+    image_sha256: str,
+) -> None:
+    """Publish one successful Run 1 before the separate serial pin check."""
+    from cocotb_tests.sim_assertions import simulation_assertions_enabled
+
+    cycles = _native_cycle()
+    check_cycles = 0
+    drain_cycles = 0
+    if app == "coremark":
+        check_cycles = cycles - marker_cycle
+        cycles = marker_cycle
+    elif app != "hello_world" or uart != HELLO_LINE:
+        raise AssertionError("native parity requires CoreMark or the first hello line")
+    else:
+        drain_cycles = cycles - marker_cycle
+    with (directory / CAPTURE_UART).open("xb") as stream:
+        stream.write(uart)
+    with (directory / CAPTURE_SUMMARY).open("x") as stream:
+        json.dump(
+            dict(
+                app=app,
+                mem_config=os.environ.get("FROST_COCOTB_MEM_CONFIG", "bram"),
+                image_sha256=image_sha256,
+                reset_cycles=reset_cycles,
+                program_cycles=program_cycles,
+                marker_cycle=marker_cycle,
+                drain_cycles=drain_cycles,
+                cycles=cycles,
+                verdict_check_cycles=check_cycles,
+                uart_bytes=len(uart),
+                assertions_armed=simulation_assertions_enabled(),
+                stop_reason="marker",
+                passed=True,
+                failed=False,
+            ),
+            stream,
+        )
 
 
 async def run_until_complete(
@@ -3114,7 +3415,8 @@ async def run_until_complete(
     """Observe the program endpoint and reject failures through the UART drain.
 
     uart_monitor must already be running. Open-ended tests use initial_text
-    instead of success_marker. max_cycles bounds the run; run_number is a
+    instead of success_marker. max_cycles bounds the wait for a marker.
+    The drain and final verdict checks follow that edge. run_number is a
     1-based log index, and app_name selects tracing and diagnostics.
     On timeout, call on_timeout with the run number and cycle budget before
     raising the UART timeout. Raise AssertionError on failure or timeout.
@@ -3131,6 +3433,11 @@ async def run_until_complete(
         from cocotb_tests.mret_watch import MretWatch
 
         mret_watch = MretWatch(dut, app_name)
+    capture = os.environ.get("FROST_NATIVE_CAPTURE") if run_number == 1 else None
+    reset_cycles = _native_cycle() + 1 if capture else 0
+    image_sha256 = image_hash(Path.cwd()) if capture else ""
+    capture_marker = (success_marker or initial_text) if capture else None
+    marker_cycle: int | None = None
     progress_interval = 0
     if os.environ.get("COCOTB_PROGRESS_INTERVAL") is not None:
         progress_interval = int(os.environ["COCOTB_PROGRESS_INTERVAL"])
@@ -5742,6 +6049,8 @@ async def run_until_complete(
 
         if not output_changed:
             continue
+        if capture_marker and uart_monitor.contains(capture_marker):
+            marker_cycle = _native_cycle()
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
@@ -5761,9 +6070,19 @@ async def run_until_complete(
                         in output
                     )
                 if app_name == "coremark":
+                    # Keep the measured loop endpoint at PASS. Include the
+                    # final CRLF and reject a failure or other trailing data.
+                    for _ in range(COREMARK_CHECK_CYCLES):
+                        await clock_edge
+                    report = uart_monitor.get_output()
+                    if report.count(PASS_MARKER) != 1 or not report.endswith(
+                        "\r\n<<PASS>>\r\n"
+                    ):
+                        failure_reason = "CoreMark missing a unique final <<PASS>> line"
+                        break
                     try:
                         parse_coremark_simulation_reports(
-                            uart_monitor.get_output(),
+                            report,
                             seed_set=os.environ.get("COREMARK_SEED_SET", "performance"),
                         )
                     except ValueError as error:
@@ -5966,6 +6285,19 @@ async def run_until_complete(
     if capture_service is not None:
         capture_service.finish()
 
+    if capture:
+        if marker_cycle is None:
+            raise AssertionError("native parity requires an observed program marker")
+        _write_native_capture(
+            Path(capture),
+            app_name,
+            uart_monitor.cpu_bytes(),
+            reset_cycles=reset_cycles,
+            program_cycles=cycle + 1,
+            marker_cycle=marker_cycle,
+            image_sha256=image_sha256,
+        )
+
 
 async def run_uart_echo_interaction(
     dut: Any,
@@ -6150,15 +6482,21 @@ async def test_real_program(dut: Any) -> None:
     if os.environ.get("FROST_CMO_DDR_CHECK") == "1":
         from cocotb_tests.cache.cmo_ddr_watch import CmoDdrWatch
 
-        cmo_watch = CmoDdrWatch(dut)
+        assert app_name is not None
+        cmo_watch = CmoDdrWatch(dut, app_name)
+        cocotb.start_soon(cmo_watch.run_cpu(cpu_clock(dut)))
         cocotb.start_soon(cmo_watch.run())
     nic_peer = NicEchoPeer(dut, uart_monitor) if app_name == "nic_echo" else None
     ecc_driver = EccReportDriver(dut) if app_name == "memerr_test" else None
     if app_name in ("memerr_readback", "ddr_walk"):
         cocotb.start_soon(EccReportDriver(dut).poll())
     coverage = (
-        DelayedBranchFetchCoverage(dut)
+        FpuSquashCoverage(dut)
+        if app_name == "fpu_assembly_test"
+        else DelayedBranchFetchCoverage(dut)
         if app_name == "served_window_resteer"
+        else VectorConfigCoverage(dut)
+        if app_name == "vec_vsetvl_test"
         else CmoTimerCoverage(dut)
         if app_name == "cbo_mgmt_test"
         else AmoInterruptCoverage(dut, uart_monitor)
@@ -6167,6 +6505,8 @@ async def test_real_program(dut: Any) -> None:
         if app_name == "pm_test"
         else WfiRecoveryWatch(dut)
         if app_name == "wfi_seed_recovery"
+        else RasRepairCoverage(dut)
+        if app_name == "ras_repair_bench"
         else FastBtbContractCoverage(dut)
         if app_name == "fast_btb_contract_test"
         else OddHalfwordPredictionCoverage(dut)
@@ -6308,7 +6648,9 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
-        if app_name == "vec_perf_bench":
+        if app_name == "mispen_probe":
+            _check_mispen(uart_monitor.get_output())
+        elif app_name == "vec_perf_bench":
             from vector_perf import check_output
 
             rows = check_output(uart_monitor.get_output(), int(os.environ["VLEN"]))
@@ -6321,7 +6663,7 @@ async def test_real_program(dut: Any) -> None:
             )
             cocotb.log.info("FP software method ratchet checked %d pairs", len(rows))
         if line_monitor is not None:
-            await check_uart_line(dut, uart_monitor, line_monitor)
+            await check_uart_line(dut, uart_monitor, line_monitor, app_name)
         if coverage is not None:
             coverage.verify(run_number)
         if store_watch is not None:

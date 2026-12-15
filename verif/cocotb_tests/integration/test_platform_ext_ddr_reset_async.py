@@ -1,0 +1,222 @@
+#    Copyright 2026 Two Sigma Open Source, LLC
+#
+#    Licensed under the Apache License, Version 2.0 (the "License");
+#    you may not use this file except in compliance with the License.
+#    You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#    Unless required by applicable law or agreed to in writing, software
+#    distributed under the License is distributed on an "AS IS" BASIS,
+#    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#    See the License for the specific language governing permissions and
+#    limitations under the License.
+
+"""External coherent DMA burst ownership across reset with a stopped CPU clock."""
+
+from typing import Any
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
+
+from cocotb_tests.axi.test_soc_ext_plugins import DDR_BASE, PackedExtDmaDriver
+from cocotb_tests.integration.test_platform_dma_reset import CPU_PERIOD_PS
+from cocotb_tests.integration.test_platform_ext_ddr_reset import _boot
+from encoders.instruction_encode import enc_j
+
+# Streaming misses use way 0. A 4 KiB stride within this four-way 16 KiB
+# cache preserves the hashed set, so another line forces dirty bytes to DDR.
+OLD = DDR_BASE
+NEW = DDR_BASE + 0x1000
+CONFLICT = DDR_BASE + 0x2000
+WID, RID = 9, 5
+OLD_BEAT = bytes(range(32))
+HELD = bytes([0x73]) * 32
+FRESH = [bytes(range(64, 96)), bytes(range(128, 160))]
+MASKS = [0xFFFFFFFF, 0xFFFF0000]
+FIELDS = {
+    "aw": ("id", "addr", "len", "size", "burst"),
+    "w": ("data", "strb", "last"),
+    "b": ("id", "resp"),
+    "ar": ("id", "addr", "len", "size", "burst"),
+    "r": ("id", "data", "resp", "last"),
+}
+Trace = dict[str, list[tuple[int, ...]]]
+
+
+async def _monitor(
+    clk: Any, rst: Any, tier: Any, prefix: str, epochs: list[Trace]
+) -> None:
+    """Record each channel at its receiving edge, starting a new trace on reset."""
+
+    def pin(name: str) -> int:
+        return int(getattr(tier, prefix + name).value)
+
+    while True:
+        await RisingEdge(clk)
+        if int(rst.value):
+            if len(epochs) == 1:
+                epochs.append({ch: [] for ch in FIELDS})
+            continue
+        trace = epochs[-1]
+        for ch, fields in FIELDS.items():
+            if pin(ch + "valid") and pin(ch + "ready"):
+                if ch == "b":
+                    assert trace["aw"] and trace["w"] and trace["w"][-1][-1], (
+                        "B before AW/WLAST"
+                    )
+                if ch == "r":
+                    assert len(trace["ar"]) > sum(beat[-1] for beat in trace["r"]), (
+                        "R without AR"
+                    )
+                trace[ch].append(tuple(pin(ch + field) for field in fields))
+
+
+async def _send(dma: PackedExtDmaDriver, ch: str, *values: int) -> None:
+    """Offer one channel transfer on port zero, leaving R and B stalled."""
+    await FallingEdge(dma.dut.i_clk)
+    for field, value in zip(FIELDS[ch], values, strict=True):
+        dma.set_lane("i_ext_dma_" + ch + field, 0, value)
+    dma.set_lane("i_ext_dma_" + ch + "valid", 0, 1)
+    for _ in range(100):
+        await RisingEdge(dma.dut.i_clk)
+        if dma.get_lane("o_ext_dma_" + ch + "ready", 0, 1):
+            await FallingEdge(dma.dut.i_clk)
+            dma.set_lane("i_ext_dma_" + ch + "valid", 0, 0)
+            return
+    raise AssertionError(f"Unaccepted {ch} before reset")
+
+
+@cocotb.test(timeout_time=30, timeout_unit="us")
+@cocotb.parametrize(evict=[False, True])
+async def partial_write_and_held_read(dut: Any, evict: bool) -> None:
+    """Reuse both IDs after an incomplete burst, with and without a prior writeback."""
+    cpu_clock = Clock(dut.i_cpu_clk, CPU_PERIOD_PS, unit="ps")
+    initial = {i: 0xA6 for i in range(64)}
+    initial.update({0x1000 + i: 0xCC for i in range(64)})
+    initial.update(enumerate(HELD, 0x2000))
+    ram = await _boot(dut, [enc_j(0, 0)], initial, cpu_clock=cpu_clock)
+    dma = PackedExtDmaDriver(dut)
+    tier = dut.soc.gen_cached_tier
+    bridge = tier.dma_bridge
+    cdc = tier.gen_dma_cdc.dma_cdc
+    src: list[Trace] = [{ch: [] for ch in FIELDS}]
+    dst: list[Trace] = [{ch: [] for ch in FIELDS}]
+    soc_task = cocotb.start_soon(_monitor(dut.i_clk, cdc.i_src_rst, tier, "dn_", src))
+    cpu_task = cocotb.start_soon(
+        _monitor(dut.i_cpu_clk, cdc.i_dst_rst, tier, "cdc_dn_", dst)
+    )
+
+    async def hold_read() -> None:
+        await _send(dma, "ar", RID, CONFLICT, 0, 5, 1)
+        for _ in range(400):
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_ext_dma_rvalid.value) == 1:
+                return
+        raise AssertionError("No external read response to hold")
+
+    if not evict:
+        await hold_read()
+    await _send(dma, "aw", WID, OLD, 1, 5, 1)
+    await _send(dma, "w", int.from_bytes(OLD_BEAT, "little"), 0xFFFFFFFF, 0)
+    for _ in range(400):
+        await RisingEdge(dut.i_cpu_clk)
+        if dst[0]["w"] and int(bridge.w_pend_q.value):
+            break
+    else:
+        raise AssertionError("First W beat did not cross into an open burst")
+
+    if evict:
+        # Wait for the first line's release before the conflicting read.
+        for _ in range(400):
+            await RisingEdge(dut.i_cpu_clk)
+            if int(bridge.i_line_resp_valid.value):
+                break
+        else:
+            raise AssertionError("No line response for the first W")
+        await hold_read()
+        for _ in range(400):
+            await RisingEdge(dut.i_clk)
+            if ram.writes and ram.mem[0] == OLD_BEAT[0]:
+                break
+        else:
+            raise AssertionError("Expected the dirty old beat in DDR")
+
+    old_image = (OLD_BEAT if evict else bytes([0xA6]) * 32) + bytes([0xA6]) * 32
+    initial.update(enumerate(old_image))
+    assert ram.mem == initial
+    assert int(bridge.w_pend_q.value) == 1
+    for _ in range(2):
+        await RisingEdge(dut.i_clk)
+        assert int(dut.o_ext_dma_rvalid.value) == 1 and not int(
+            dut.i_ext_dma_rready.value
+        )
+        assert dma.get_lane("o_ext_dma_rid", 0, dma.id_bits) == RID
+        assert dma.get_lane("o_ext_dma_rresp", 0, 2) == 0
+        assert dma.get_lane("o_ext_dma_rlast", 0, 1) == 1
+        assert dma.get_lane("o_ext_dma_rdata", 0, 256) == int.from_bytes(HELD, "little")
+        assert not int(dut.o_ext_dma_bvalid.value)
+
+    await FallingEdge(dut.i_cpu_clk)
+    cpu_clock.stop()
+    await FallingEdge(dut.i_clk)
+    dut.i_ddr_axi_rst.value = 1
+    await FallingEdge(dut.i_clk)
+    dut.i_ddr_axi_rst.value = 0
+    for _ in range(6):
+        await RisingEdge(dut.i_clk)
+        assert int(cdc.i_src_rst.value) and int(cdc.i_dst_rst.value)
+        assert int(bridge.w_pend_q.value) == 1
+    await FallingEdge(dut.i_clk)
+    assert not int(dut.o_ext_dma_rvalid.value) and not int(dut.o_ext_dma_bvalid.value)
+    cpu_clock.start(start_high=False)
+    for _ in range(32):
+        await RisingEdge(dut.i_clk)
+        if not int(cdc.i_src_rst.value) and not int(cdc.i_dst_rst.value):
+            break
+    else:
+        raise AssertionError("Paired resets did not release")
+    assert not int(bridge.w_pend_q.value)
+    assert not int(dut.o_ext_dma_rvalid.value) and not int(dut.o_ext_dma_bvalid.value)
+    await dma.write_burst(0, WID, NEW, FRESH, MASKS, cache=0)
+    new_image = FRESH[0] + bytes([0xCC]) * 16 + FRESH[1][16:]
+    assert await dma.read_burst(0, RID, NEW, 2) == new_image
+    assert await dma.read_burst(0, RID, OLD, 2) == old_image
+    initial.update(enumerate(new_image, 0x1000))
+    await ClockCycles(dut.i_clk, 64)
+    soc_task.cancel()
+    cpu_task.cancel()
+    assert not ram.violations, ram.violations
+    assert [addr for _, addr, *_ in ram.writes] == ([0] if evict else []) + [0x1000]
+    assert ram.mem == initial
+    assert not int(dut.o_ext_dma_rvalid.value) and not int(dut.o_ext_dma_bvalid.value)
+
+    # The mux prepends port 3 (external lane zero) to each four-bit ID.
+    wid, rid = (3 << dma.id_bits) | WID, (3 << dma.id_bits) | RID
+    old: Trace = {
+        "aw": [(wid, OLD, 1, 5, 1)],
+        "w": [(int.from_bytes(OLD_BEAT, "little"), 0xFFFFFFFF, 0)],
+        "b": [],
+        "ar": [(rid, CONFLICT, 0, 5, 1)],
+        "r": [(rid, int.from_bytes(HELD, "little"), 0, 1)],
+    }
+    fresh: Trace = {
+        "aw": [(wid, NEW, 1, 5, 1)],
+        "w": [
+            (int.from_bytes(data, "little"), MASKS[n], n)
+            for n, data in enumerate(FRESH)
+        ],
+        "b": [(wid, 0)],
+        "ar": [(rid, addr, 1, 5, 1) for addr in (NEW, OLD)],
+        "r": [
+            (rid, int.from_bytes(data[i : i + 32], "little"), 0, int(i == 32))
+            for data in (new_image, old_image)
+            for i in (0, 32)
+        ],
+    }
+    assert src == [old, fresh]
+    assert dst == [old, fresh]
+    dut._log.info(
+        "Both CDC sides matched WID=%d RID=%d, DDR writebacks=%s", WID, RID, ram.writes
+    )

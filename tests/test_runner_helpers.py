@@ -1414,11 +1414,12 @@ def test_registry_selection_is_never_substituted(
         selected.restore_environment()
 
 
+@pytest.mark.parametrize("original_filter", (None, "other$"))
 @pytest.mark.parametrize("fail_first", (False, True))
 def test_seed_sweep_keeps_each_result_and_restores_environment(
-    monkeypatch: pytest.MonkeyPatch, fail_first: bool
+    monkeypatch: pytest.MonkeyPatch, fail_first: bool, original_filter: str | None
 ) -> None:
-    """Each job keeps its own result and the sweep undoes registry overrides."""
+    """Keep every result, apply the testcase and restore the environment."""
     from concurrent.futures import Future
 
     class _InlineExecutor:
@@ -1435,27 +1436,38 @@ def test_seed_sweep_keeps_each_result_and_restores_environment(
             self, function: Callable[..., object], *args: object
         ) -> Future[object]:
             del function
-            passed = bool(worker_cores) or not fail_first
-            worker_cores.append(os.environ.get("NUMBER_OF_CPU_CORES"))
+            passed = bool(worker_settings) or not fail_first
+            worker_settings.append(
+                (
+                    os.environ.get("NUMBER_OF_CPU_CORES"),
+                    os.environ.get("COCOTB_TEST_FILTER"),
+                )
+            )
             future: Future[object] = Future()
             future.set_result((args[1], passed, "" if passed else "failure"))
             return future
 
-    worker_cores: list[str | None] = []
+    worker_settings: list[tuple[str | None, str | None]] = []
 
     config = test_run_cocotb.CocotbRunConfig(
         python_test_module="cocotb_tests.sweep_probe",
         hdl_toplevel_module="sweep_probe",
-        extra_env=(("FROST_SWEEP_ENV_PROBE", "set"),),
+        extra_env=(("FROST_SWEEP_ENV_PROBE", "set"), ("COCOTB_TEST_FILTER", "chosen$")),
     )
     monkeypatch.setitem(test_run_cocotb.TEST_REGISTRY, "sweep_probe", config)
     monkeypatch.setattr(test_run_cocotb, "ProcessPoolExecutor", _InlineExecutor)
-    monkeypatch.setattr(test_run_cocotb.random, "randint", lambda *_: 42)
     monkeypatch.delenv("FROST_SWEEP_ENV_PROBE", raising=False)
     monkeypatch.delenv("NUMBER_OF_CPU_CORES", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(test_run_cocotb.random, "sample", lambda *_: [123, 456])
+    if original_filter is None:
+        monkeypatch.delenv("COCOTB_TEST_FILTER", raising=False)
+    else:
+        monkeypatch.setenv("COCOTB_TEST_FILTER", original_filter)
 
-    report = test_run_cocotb.run_seed_sweep("sweep_probe", num_seeds=2)
+    report = test_run_cocotb.run_seed_sweep(
+        "sweep_probe", num_seeds=2, testcase="chosen"
+    )
 
     assert report["total"] == len(report["details"]) == 2
     assert report["failed"] == int(fail_first)
@@ -1463,8 +1475,30 @@ def test_seed_sweep_keeps_each_result_and_restores_environment(
     assert "FROST_SWEEP_ENV_PROBE" not in os.environ
     # The two workers split the eight cores for their builds, and the
     # setting ends with the sweep.
-    assert worker_cores == ["4", "4"]
+    assert worker_settings == [("4", "chosen$"), ("4", "chosen$")]
     assert "NUMBER_OF_CPU_CORES" not in os.environ
+    assert os.environ.get("COCOTB_TEST_FILTER") == original_filter
+
+
+@pytest.mark.parametrize("testcase", (None, "other"))
+def test_seed_sweep_rejects_an_invalid_effective_filter(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    testcase: str | None,
+) -> None:
+    """Reject the effective testcase before drawing seeds or announcing a sweep."""
+    target = "coherence_stale_line"
+    key = "COCOTB_TEST_FILTER"
+    pinned = dict(test_run_cocotb.TEST_REGISTRY[target].extra_env)[key]
+    original = "other$" if testcase is None else pinned
+    monkeypatch.setenv(key, original)
+    monkeypatch.setattr(
+        test_run_cocotb.random, "sample", lambda *_: pytest.fail("drew a seed")
+    )
+    with pytest.raises(test_run_cocotb.SelectionError, match=key):
+        test_run_cocotb.run_seed_sweep(target, num_seeds=2, testcase=testcase)
+    assert "Seed Sweep:" not in capsys.readouterr().out
+    assert os.environ[key] == original
 
 
 def test_seed_sweep_api_rejects_empty_runs() -> None:

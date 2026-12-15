@@ -102,6 +102,30 @@ int main(void)
         failures++;
     }
 
+    if (FROST_DDR_CAPACITY_LOG2_BYTES >= 31 && FROST_DDR_CAPACITY_LOG2_BYTES <= 35) {
+        const uint64_t last_addr = DDR_END - WORDS * sizeof(uint64_t);
+        volatile uint64_t *last = (volatile uint64_t *) last_addr;
+        for (unsigned i = 0; i < WORDS; ++i)
+            last[i] = 0xdeadbeefcafebabeull;
+        *status_word = 0;
+        __asm__ volatile("fence rw,rw" ::: "memory");
+
+        ctrl = run(SRC_ADDR, last_addr, WORDS * sizeof(uint64_t), STATUS_ADDR);
+        __asm__ volatile("fence rw,rw" ::: "memory");
+        if (!(ctrl & DMA_ENGINE_STATUS_DONE) || (ctrl & DMA_ENGINE_STATUS_ERROR) ||
+            *status_word != 0x12345678u) {
+            uart_printf("PA DMA last-line completion failed: %x\n", ctrl);
+            failures++;
+        }
+        for (unsigned i = 0; i < WORDS; ++i) {
+            uint64_t expected = 0x0123456789abcdefull ^ ((uint64_t) i << 36);
+            if (last[i] != expected) {
+                uart_printf("PA DMA last-line word %u failed\n", i);
+                failures++;
+            }
+        }
+    }
+
     /* Both invalid addresses must error before a low-width cast. The second
      * one shares the valid sentinel's bits below the physical port width. */
     ctrl = run(SRC_ADDR, DDR_END, 32u, STATUS_ADDR);
@@ -118,6 +142,9 @@ int main(void)
         failures++;
     }
 
+    if (!failures && FROST_DDR_CAPACITY_LOG2_BYTES >= 31 && FROST_DDR_CAPACITY_LOG2_BYTES <= 35)
+        uart_printf(
+            "PA DMA last line=%lx rejected end=%lx\n", DDR_END - WORDS * sizeof(uint64_t), DDR_END);
     uart_printf(failures ? "<<FAIL>>\n" : "<<PASS>>\n");
     for (;;) {
     }

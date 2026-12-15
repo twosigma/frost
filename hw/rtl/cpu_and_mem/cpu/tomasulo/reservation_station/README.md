@@ -533,7 +533,8 @@ station does:
 - The `reservation_station` cocotb bench builds an eight-entry station with
   dual issue, indexed repair, speculative and broadcast writes, the tag
   shadow, and the branch side RAM, and covers dispatch, deferred delivery,
-  repair, wakeup, issue, stalls, flushes, and tag reuse. The capacity case
+  repair, wakeup, issue, stalls, flushes, and tag reuse. Random flushes
+  check the surviving issue packets against the model. The capacity case
   exercises port 1 alone and both ports together. The bench leaves
   `TRUST_DISPATCH_VALID` and `ISSUE_CDB_META_ANCHORS` off.
 - The `rs_mem_broadcast` formal target compares two copies of the eight-entry

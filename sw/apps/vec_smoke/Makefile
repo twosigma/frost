@@ -13,9 +13,9 @@
 #    limitations under the License.
 
 # vsetvli, vsetivli, vsetvl, vl, vtype, vstart, vxrm, vxsat and mstatus.VS checks; no vector memory access.
-# Vector-length agnostic: it reads vlenb at run time. VLEN selects the
+# Standalone without -DVEC_VLEN: it reads vlenb at run time. VLEN selects the
 # -march vector length floor (128, 256 or 512); the program runs on any
-# hardware vector length at or above it.
+# hardware vector length at or above it. Cocotb also checks the exact VEC_VLEN.
 VLEN ?= 128
 SRC_C := ../../lib/src/uart.c ../../lib/src/string.c main.c
 

@@ -45,6 +45,7 @@ from cocotb_tests.debug.test_debug import (
     _read_symbols,
     _reset,
     _wait_text,
+    _watch_park,
 )
 from cocotb_tests.test_real_program import (
     CLK_PERIOD_NS,
@@ -218,10 +219,12 @@ if {{$priv != 0}} {{error "hart did not reach U-mode within 64 halt attempts"}}
 puts [format "FROST_U_POLLS=%d" [expr {{$i + 1}}]]
 write_memory {syms["flag"]:#x} 64 {{2}}
 resume
-sleep 50
+runtest 1024
 halt
 wait_halt {2000 * wall_scale}
 puts [format "FROST_WFI_PC=0x%x" [dict get [get_reg -force pc] pc]]
+resume
+runtest 128
 reset halt
 puts [format "FROST_RESET_PC=0x%x" [dict get [get_reg -force pc] pc]]
 resume
@@ -245,6 +248,7 @@ async def test_debug_openocd(dut: Any) -> None:
     monitor = UartMonitor(dut)
     await monitor.start()
     await _wait_text(monitor, dut, BANNER_START)
+    watch = cocotb.start_soon(_watch_park(dut, monitor, syms["park_forever"]))
     cocotb.start_soon(server.serve())
 
     wall_scale = _wall_timeout_scale()
@@ -292,6 +296,10 @@ async def test_debug_openocd(dut: Any) -> None:
     assert value("FROST_STEP1_PC") == bp + 4
     assert value("FROST_STEP2_PC") == bp + 6
     assert value("FROST_PRIV") == 0, "the halt after flag=1 should land in U-mode"
+    assert value("FROST_WFI_PC") == syms["park_forever"] + 4
+    assert watch.done() and watch.result(), (
+        "expected waiting WFI at halt and after resume"
+    )
     assert value("FROST_RESET_PC") < 0x1000
     assert monitor.contains(BANNER_PHASE_U) and monitor.contains(BANNER_PASS), (
         monitor.get_output()

@@ -30,6 +30,13 @@ Both programs use the framing and drain protocol described in
 [copy_pair](../copy_pair/README.md). Any zero-cycle window latches a failure;
 a later successful window cannot restore PASS.
 
+The [opt-in CI service job](../../../tests/README.md#explicit-memory-capture-groups)
+runs `dram_timing_main_{chases,rows,refresh,banks}` with respective masks
+`003`, `00c`, `010` and `020` in hexadecimal. Each uses the disassembly from
+its own BRAM build. These images have no timer handler and report no DMA
+activity. Each window still requires a preceding drain and paired retirement
+markers. The refresh shard also validates the histogram and sample counts.
+
 The 8 KiB permutation table, 512 32-bit histogram bins and 4,096 16-bit
 samples stay within the BRAM data budget. Histogram bin 511 includes all
 samples at least 511 cycles. `overflow` counts samples beyond 65,535 cycles;

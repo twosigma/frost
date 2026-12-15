@@ -1,0 +1,40 @@
+//    Copyright 2026 Two Sigma Open Source, LLC
+//
+//    Licensed under the Apache License, Version 2.0 (the "License");
+//    you may not use this file except in compliance with the License.
+//    You may obtain a copy of the License at
+//
+//        http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS,
+//    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+//    See the License for the specific language governing permissions and
+//    limitations under the License.
+
+// Unit bench probes for --no-public-flat-rw -fico-change-detect. Only
+// bench inputs and the home reset test's initial state need write access.
+`verilator_config
+public_flat_rw -module "int_muldiv_shim" -var "i_*"
+public_flat_rd -module "int_muldiv_shim" -var "o_*"
+public_flat_rd -module "dsp_tiled_multiplier_unsigned" -var "valid_pipe"
+public_flat_rd -module "dsp_tiled_multiplier_unsigned" -var "pipe_terms"
+public_flat_rd -module "dsp_tiled_multiplier_unsigned" -var "o_*"
+
+public_flat_rw -module "fp_shim" -var "i_*"
+public_flat_rd -module "fp_shim" -var "o_*"
+public_flat_rd -module "fp_shim" -var "trk_*"
+public_flat_rd -module "fp_shim" -var "pipe_valid_unused"
+public_flat_rw -module "fp_*_equiv_harness" -var "i_*"
+public_flat_rd -module "fp_*_equiv_harness" -var "o_*"
+
+public_flat_rw -module "coherence_home_array" -var "i_*"
+public_flat_rd -module "coherence_home_array" -var "o_*"
+public_flat_rw -module "coherence_home_array" -var "sim_reset_seen_q"
+public_flat_rw -module "coherence_home_array" -var "phase_q"
+public_flat_rd -module "coherence_home_array" -var "init_bulk_clear"
+public_flat_rd -module "coherence_home_array" -var "tag_raddr"
+public_flat_rd -module "coherence_home_array" -var "ULTRA"
+public_flat_rd -module "coherence_home_array" -var "*_LATENCY"
+public_flat_rd -module "coherence_home_array" -var "read_*_q"
+public_flat_rd -module "coherence_home_array" -var "write_*_q"
