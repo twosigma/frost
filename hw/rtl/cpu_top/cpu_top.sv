@@ -21,14 +21,14 @@
 // master; it latches the fatal indication and assembles the cache performance
 // events for the hart's counters.
 module cpu_top #(
-    // Build this module's reset leaves (the reset-leaf block below); 0 keeps one reset net.
+    // Build local reset leaves for the tile and its children. With 0, loads use the hart and memory reset copies.
     parameter bit RESET_LEAVES = 1'b1,
     // i_rst_next carries i_rst one clock edge ahead (soc_top's o_cpu_rst_next): the reset copies and leaves load
     // it and follow i_rst on every edge, so the hart and the cluster memory enter and leave reset with the SoC side
     // of their transactions (the DMA bridge). 0: the copies load i_rst and follow it one or two edges later.
     parameter bit RESET_NEXT = 1'b0,
-    // With RESET_NEXT: i_rst asserts without a clock edge (independent CPU clock, cdc_reset_pair), so every copy
-    // and leaf also sets asynchronously while i_rst_next is high, as i_rst itself does.
+    // With RESET_NEXT && RESET_ASYNC, i_rst_next and i_rst assert together without a CPU clock edge
+    // (independent CPU clock, cdc_reset_pair). The copies or leaves assert asynchronously too.
     parameter bit RESET_ASYNC = 1'b0,
     // Optional private Normal-memory read caches and buffered write-through
     // stores. Device accesses retain precise, narrow AXI completion.
@@ -81,7 +81,7 @@ module cpu_top #(
     input logic i_clk,
     input logic i_rst,
     // i_rst one edge ahead; read only with RESET_NEXT.
-    input logic i_rst_next,
+    input logic i_rst_next = 1'b0,
     input logic i_axi_rst,
     input logic [riscv_pkg::XLEN-1:0] i_boot_addr,
     input riscv_pkg::interrupt_t i_interrupts,
@@ -171,61 +171,47 @@ module cpu_top #(
     input logic i_axi_rlast,
     input logic [AXI_USER_BITS-1:0] i_axi_ruser
 );
-  // Registered copies of the CPU-side reset, one for the hart (rst_hart_q) and one for the cluster memory
-  // (rst_mem_q), each placed beside its loads: on a multi-SLR part the reset source, the hart and the coherent home
-  // can sit in different SLRs, and one net reaching all of them in a cycle limits timing. The copies carry no
-  // dont_touch or keep, which would stop Vivado replicating them; with max_fanout each replica sits beside its
-  // loads, and equivalent_register_removal keeps the two copies apart. i_axi_rst stays unregistered because it
-  // gates VALID immediately. The copies power up in reset (INIT 1), so a reset that lasts a single cycle from the
-  // first edge is still seen.
-  // Without RESET_NEXT the copies load i_rst and delay assertion and release by the same one cycle for the hart and
-  // the cluster memory. With RESET_NEXT the copies and leaves load i_rst_next, one edge ahead, so each equals i_rst
-  // on every edge and the CPU side no longer trails the SoC side of its transactions (a DMA bridge reset with a read
-  // outstanding must not see the cluster memory answer that read). With RESET_LEAVES the leaves are the copies, one
-  // register from i_rst_next, and the children receive i_rst_next for theirs; without, rst_hart_q and rst_mem_q are
-  // the copies. RESET_ASYNC adds the asynchronous set from i_rst_next, which rises with i_rst, so a stopped CPU clock
-  // still holds every copy in reset.
-  /* verilator lint_off PROCASSINIT */
-  (* equivalent_register_removal = "no", max_fanout = 64 *)
-  logic rst_hart_q = 1'b1;
-  // With RESET_NEXT and RESET_LEAVES the leaves replace both copies, which then have no load.
-  /* verilator lint_off UNUSEDSIGNAL */
-  (* equivalent_register_removal = "no", max_fanout = 64 *)
-  logic rst_mem_q = 1'b1;
-  /* verilator lint_on UNUSEDSIGNAL */
-  /* verilator lint_on PROCASSINIT */
-  if (RESET_NEXT && RESET_ASYNC) begin : g_rst_copy_set
-    /* verilator lint_off SYNCASYNCNET */
-    always_ff @(posedge i_clk or posedge i_rst_next) begin
-      if (i_rst_next) begin
-        rst_hart_q <= 1'b1;
-        rst_mem_q  <= 1'b1;
-      end else begin
-        rst_hart_q <= 1'b0;
-        rst_mem_q  <= 1'b0;
-      end
-    end
-    /* verilator lint_on SYNCASYNCNET */
-  end else begin : g_rst_copy
-    always_ff @(posedge i_clk) begin
-      rst_hart_q <= RESET_NEXT ? i_rst_next : i_rst;
-      rst_mem_q  <= RESET_NEXT ? i_rst_next : i_rst;
-    end
-  end
-  // Reset of each child: with RESET_NEXT and RESET_LEAVES the child's own leaves are the copies and load i_rst_next.
+  // With RESET_NEXT, local reset registers load i_rst_next and track i_rst so the CPU and the SoC DMA bridge
+  // discard outstanding transactions together. The children load their own leaves directly in this mode when
+  // RESET_LEAVES is enabled. Standalone, the copies load i_rst and add one cycle at assertion and release.
+  // The optional leaf stage adds a second cycle for both children and this module's own registers.
+  // i_axi_rst stays unregistered so the AXI transport can block handshakes immediately.
+  wire _unused_rst = i_rst;  // RESET_NEXT uses the look-ahead input for all local resets.
   logic rst_hart, rst_mem;
   if (RESET_NEXT && RESET_LEAVES) begin : g_rst_children_next
     assign rst_hart = i_rst_next;
     assign rst_mem  = i_rst_next;
   end else begin : g_rst_children_copy
+    // Separate initialized copies let Vivado replicate reset beside the hart and cluster memory loads.
+    /* verilator lint_off PROCASSINIT */
+    (* equivalent_register_removal = "no", max_fanout = 64 *)
+    logic rst_hart_q = 1'b1;
+    (* equivalent_register_removal = "no", max_fanout = 64 *)
+    logic rst_mem_q = 1'b1;
+    /* verilator lint_on PROCASSINIT */
+    if (RESET_NEXT && RESET_ASYNC) begin : g_set
+      /* verilator lint_off SYNCASYNCNET */
+      always_ff @(posedge i_clk or posedge i_rst_next) begin
+        if (i_rst_next) begin
+          rst_hart_q <= 1'b1;
+          rst_mem_q  <= 1'b1;
+        end else begin
+          rst_hart_q <= 1'b0;
+          rst_mem_q  <= 1'b0;
+        end
+      end
+      /* verilator lint_on SYNCASYNCNET */
+    end else begin : g_load
+      always_ff @(posedge i_clk) begin
+        rst_hart_q <= RESET_NEXT ? i_rst_next : i_rst;
+        rst_mem_q  <= RESET_NEXT ? i_rst_next : i_rst;
+      end
+    end
     assign rst_hart = rst_hart_q;
     assign rst_mem  = rst_mem_q;
   end
-  // Reset leaves (RESET_LEAVES). With RESET_LEAVES each link below and this module's own registers take a register
-  // of their own, so every replica Vivado makes of a leaf drives loads of one child; a single copy with max_fanout
-  // lets synthesis group its loads by netlist order across children placed far apart. Without RESET_NEXT the leaves
-  // load rst_hart_q, so every consumer of the CPU reset sees the same depth, two registers after i_rst; with it they
-  // load i_rst_next and equal i_rst. A child that builds its own leaves takes rst_hart or rst_mem itself.
+  // Each link and this module's own registers get a leaf with RESET_LEAVES enabled. The leaves use the same
+  // source as the hart leaves and start asserted, so the tile and its children enter and leave reset together.
   localparam int unsigned RstLeafSelf   = 0;
   localparam int unsigned RstLeafLink0  = 1;
   localparam int unsigned RstLeafLink1  = RstLeafLink0 + 1;
@@ -258,11 +244,11 @@ module cpu_top #(
         else rst_leaf_q <= '0;
       /* verilator lint_on SYNCASYNCNET */
     end else begin : g_load
-      always_ff @(posedge i_clk) rst_leaf_q <= {RstLeafCount{RESET_NEXT ? i_rst_next : rst_hart_q}};
+      always_ff @(posedge i_clk) rst_leaf_q <= {RstLeafCount{rst_hart}};
     end
     assign rst_leaf = rst_leaf_q;
   end else begin : g_rst_direct
-    assign rst_leaf = {RstLeafCount{rst_hart_q}};
+    assign rst_leaf = {RstLeafCount{rst_hart}};
   end
   wire rst_self = rst_leaf[RstLeafSelf];
 `ifndef SYNTHESIS
