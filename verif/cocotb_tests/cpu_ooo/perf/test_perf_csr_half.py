@@ -28,7 +28,7 @@ from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
-from config import RVY
+from config import RVY, RVY_HYBRID
 
 from cocotb_tests.directed import CheckedBins
 from .csr_state import ADDRESSES, CSR_CASES, FCSR, FFLAGS, FRM, MSCRATCH, CsrState
@@ -1121,9 +1121,9 @@ async def test_pbmte_readback_and_rmw(dut: Any) -> None:
     menvcfg, senvcfg = 0x30A, 0x10A
     pbmte = 1 << 62
     cbo = 0xD1
-    # With RVY both registers also read their Y bit (bit 9), which is
-    # read-only one.
-    y = (1 << 9) if RVY else 0
+    # With RVY both registers also read their Y bit (bit 9): read-only one, or
+    # in the hybrid build a writable bit that is zero from reset.
+    y = (1 << 9) if RVY and not RVY_HYBRID else 0
     assert await s.access(menvcfg) == y
     await s.access(menvcfg, pbmte | cbo, 1)
     assert await s.access(menvcfg) == pbmte | cbo | y

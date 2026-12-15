@@ -11627,12 +11627,12 @@ for _name, _config in tuple(TEST_REGISTRY.items()):
             )
 
 # The RVY directed programs (sw/apps/rvy_directed): one lane for each program
-# of tests/MANIFEST and each build profile the design has, purecap on a build
-# with FROST_RVY=1 and rvy0 on a build without RVY. The manifest's hybrid and
-# hybridcap profiles have no lane yet: the hybrid build (FROST_RVY_HYBRID=1)
-# does not yet switch to integer pointer mode, which their programs need.
-# A lane does not choose the build; like every other lane it runs on the one
-# FROST_VERILATOR_EXTRA_ARGS selects (+define+FROST_RVY=1 for purecap). Each
+# of tests/MANIFEST and each build profile, purecap on a build with
+# FROST_RVY=1, rvy0 on a build without RVY, and hybridcap (purecap programs
+# built for the hybrid design) and hybrid on the Zyhybrid build
+# (FROST_RVY=1 and FROST_RVY_HYBRID=1). A lane does not choose the build;
+# like every other lane it runs on the one FROST_VERILATOR_EXTRA_ARGS
+# selects (+define+FROST_RVY=1 for purecap). Each
 # program prints one line per check and <<PASS>> or <<FAIL>>;
 # sw/apps/rvy_directed/compare_console.py compares a lane's log with the
 # reference model's console. The programs are assembled by the RVY LLVM
@@ -11678,6 +11678,69 @@ RVY_DIRECTED_PROGRAMS: dict[str, tuple[str, ...]] = {
         "tests/purecap/capsoak_sv39.S",
         "tests/purecap/cbo.S",
         "tests/purecap/misaligned.S",
+    ),
+    "hybridcap": (
+        "tests/purecap/asr.S",
+        "tests/purecap/capatomic.S",
+        "tests/purecap/capatomic_lowram.S",
+        "tests/purecap/capmem.S",
+        "tests/purecap/copypair.S",
+        "tests/purecap/devcap.S",
+        "tests/purecap/jumps.S",
+        "tests/purecap/pairsoak.S",
+        "tests/purecap/pte.S",
+        "tests/purecap/rvc.S",
+        "tests/purecap/traps.S",
+        "tests/purecap/tvec.S",
+        "tests/purecap/xepc.S",
+        "tests/purecap/yaddr.S",
+        "tests/purecap/ybounds.S",
+        "tests/purecap/yhi.S",
+        "tests/purecap/ypermc.S",
+        "tests/purecap/yseal.S",
+        "tests/purecap/zylg.S",
+        "tests/purecap/svyrg_store.S",
+        "tests/purecap/svyrg_order.S",
+        "tests/purecap/svyrg_load.S",
+        "tests/purecap/svyrg_base.S",
+    ),
+    "hybrid": (
+        "tests/hybrid/h_cap_traps.S",
+        "tests/hybrid/h_capmode_auth.S",
+        "tests/hybrid/h_copypair.S",
+        "tests/hybrid/h_csr_xlen.S",
+        "tests/hybrid/h_ddc_atomic.S",
+        "tests/hybrid/h_ddc_cap.S",
+        "tests/hybrid/h_ddc_csr.S",
+        "tests/hybrid/h_ddc_fp.S",
+        "tests/hybrid/h_ddc_inva.S",
+        "tests/hybrid/h_ddc_int.S",
+        "tests/hybrid/h_ddc_trap.S",
+        "tests/hybrid/h_ddc_u.S",
+        "tests/hybrid/h_fetch_int.S",
+        "tests/hybrid/h_int_jumps.S",
+        "tests/hybrid/h_int_rvy.S",
+        "tests/hybrid/h_jalr_mode.S",
+        "tests/hybrid/h_modesw.S",
+        "tests/hybrid/h_modesw_pair.S",
+        "tests/hybrid/h_pairsoak.S",
+        "tests/hybrid/h_pte_int.S",
+        "tests/hybrid/h_reset.S",
+        "tests/hybrid/h_rvc_hints.S",
+        "tests/hybrid/h_rvc_int.S",
+        "tests/hybrid/h_rvc_zcd.S",
+        "tests/hybrid/h_trap_mode.S",
+        "tests/hybrid/h_trap_mode_s.S",
+        "tests/hybrid/h_xepc_int.S",
+        "tests/hybrid/h_y_off_rvc.S",
+        "tests/hybrid/h_y_off_s.S",
+        "tests/hybrid/h_y_off_u.S",
+        "tests/hybrid/h_ymode.S",
+        "tests/csr/csr_envcfg_y.S",
+        "tests/csr/csr_medeleg.S",
+        "tests/csr/csr_pmm.S",
+        "tests/csr/csr_svyrg.S",
+        "tests/hybrid/h_svyrg_int.S",
     ),
     "rvy0": (
         "tests/csr/csr_envcfg_y.S",

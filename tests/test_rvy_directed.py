@@ -14,7 +14,8 @@
 
 """Keep the RVY directed lanes equal to the suite's manifest and references.
 
-The RVY CI job's lanes and time limits are checked here as well.
+The RVY CI jobs' lanes and time limits (test-rvy on the purecap build and
+test-rvy-hybrid on the Zyhybrid build) are checked here as well.
 """
 
 import importlib.util
@@ -40,9 +41,6 @@ from test_run_cocotb import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITE = ROOT / "sw/apps/rvy_directed"
-# The build profiles of the manifest that have no lane: the hybrid build of
-# the design does not yet switch pointer mode, which their programs need.
-PROFILES_WITHOUT_A_DESIGN = {"hybrid", "hybridcap"}
 
 
 def ruled_sources() -> set[str]:
@@ -81,9 +79,9 @@ def compare_console() -> ModuleType:
 
 
 def test_every_manifest_program_of_a_built_profile_has_a_lane() -> None:
-    """The lanes are the manifest's programs for the profiles the design has."""
+    """The lanes are the manifest's programs, every profile included."""
     listed = manifest()
-    assert set(listed) == set(RVY_DIRECTED_PROGRAMS) | PROFILES_WITHOUT_A_DESIGN
+    assert set(listed) == set(RVY_DIRECTED_PROGRAMS)
     for profile, sources in RVY_DIRECTED_PROGRAMS.items():
         assert sorted(sources) == sorted(listed[profile]), profile
         assert len(set(sources)) == len(sources), profile
@@ -288,22 +286,31 @@ def test_compare_console_rejects_a_different_run(
 
 
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
-RVY_CI_BUDGETS = ROOT / "tests/fixtures/ci_rvy_budgets.json"
+# Each RVY build job: its budget fixture and the Verilator defines of its
+# build (tests/test_run_cocotb.py, rvy_design_profile).
+RVY_CI_JOBS = {
+    "test-rvy": (ROOT / "tests/fixtures/ci_rvy_budgets.json", "+define+FROST_RVY=1"),
+    "test-rvy-hybrid": (
+        ROOT / "tests/fixtures/ci_rvy_hybrid_budgets.json",
+        "+define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1",
+    ),
+}
 
 
-def rvy_ci_shards() -> list[dict[str, Any]]:
-    """Return the shards of the workflow's RVY build job."""
+def rvy_ci_shards(job: str) -> list[dict[str, Any]]:
+    """Return the shards of one of the workflow's RVY build jobs."""
     import yaml  # type: ignore[import-untyped]
 
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-    test = jobs["test-rvy"]
-    assert test["env"]["FROST_VERILATOR_EXTRA_ARGS"] == "+define+FROST_RVY=1"
+    test = jobs[job]
+    assert test["env"]["FROST_VERILATOR_EXTRA_ARGS"] == RVY_CI_JOBS[job][1]
     return list(test["strategy"]["matrix"]["shard"])
 
 
-def test_rvy_ci_job_runs_registered_benches_on_the_rvy_build() -> None:
-    """test-rvy lints once and runs registered unit benches, each once, on FROST_RVY=1."""
-    shards = rvy_ci_shards()
+@pytest.mark.parametrize("job", sorted(RVY_CI_JOBS))
+def test_rvy_ci_job_runs_registered_benches_on_the_rvy_build(job: str) -> None:
+    """Each RVY job lints once and runs registered unit benches once each."""
+    shards = rvy_ci_shards(job)
     lanes = [lane for shard in shards for lane in shard["tests"].split()]
     assert len(lanes) == len(set(lanes)), "a lane is in two shards"
     assert set(lanes) <= set(TEST_REGISTRY), set(lanes) - set(TEST_REGISTRY)
@@ -312,19 +319,35 @@ def test_rvy_ci_job_runs_registered_benches_on_the_rvy_build() -> None:
     assert [shard["lint"] for shard in shards].count(True) == 1
 
 
-def test_rvy_ci_shards_fit_their_limits() -> None:
+def test_rvy_ci_lint_steps_build_their_profile() -> None:
+    """Each RVY job's lint step defines exactly its build's macros."""
+    import yaml
+
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    for job, (_, defines) in RVY_CI_JOBS.items():
+        steps = jobs[job]["steps"]
+        lint = [step for step in steps if step.get("if") == "${{ matrix.shard.lint }}"]
+        assert len(lint) == 1, job
+        script = lint[0]["run"]
+        for define in defines.split():
+            assert define in script, (job, define)
+        assert ("FROST_RVY_HYBRID" in script) == ("FROST_RVY_HYBRID" in defines), job
+
+
+@pytest.mark.parametrize("job", sorted(RVY_CI_JOBS))
+def test_rvy_ci_shards_fit_their_limits(job: str) -> None:
     """Measured steps, with their allowance and setup, stay below 80% of the limit."""
-    budgets = json.loads(RVY_CI_BUDGETS.read_text(encoding="utf-8"))
+    budgets = json.loads(RVY_CI_JOBS[job][0].read_text(encoding="utf-8"))
     measured = budgets["measured_seconds"]
     multiplier = budgets["allowance_multiplier"]
     overhead = budgets["job_overhead_seconds"]
     assert multiplier >= 2.2 and type(overhead) is int and overhead > 0
     assert all(type(seconds) is int and seconds > 0 for seconds in measured.values())
     steps = []
-    for shard in rvy_ci_shards():
+    for shard in rvy_ci_shards(job):
         names = (["lint"] if shard["lint"] else []) + shard["tests"].split()
         steps.extend(names)
         planned = overhead + sum(ceil(multiplier * measured[name]) for name in names)
         limit = shard["timeout_minutes"] * 60
         assert planned < limit * 80 // 100, (shard["name"], planned, limit)
-    assert set(measured) == set(steps), "update fixtures/ci_rvy_budgets.json"
+    assert set(measured) == set(steps), f"update {RVY_CI_JOBS[job][0].name}"

@@ -38,6 +38,7 @@ from config import (
     NOP_INSTRUCTION,
     PIPELINE_DEPTH,
     RVY,
+    RVY_HYBRID,
     RVY_TAG_TABLE,
     XLEN,
     pma_cached_limit,
@@ -64,9 +65,10 @@ _BOOT_PC = 0
 _PROGRAM_PC = 0x480
 _MTVEC = 0x1000
 _FFLAGS = 0x001
-# RVY leaves reset in Capability Pointer Mode: a code pointer written whole
-# to mtvec or mepc, and a load's base, must be a capability.
-_CAP_MODE = RVY
+# RVY purecap leaves reset in Capability Pointer Mode: a code pointer written
+# whole to mtvec or mepc, and a load's base, must be a capability. The hybrid
+# build leaves reset in Integer Pointer Mode, where the addresses serve.
+_CAP_MODE = RVY and not RVY_HYBRID
 
 
 class _ProgramTrace:
@@ -2516,7 +2518,10 @@ if RVY:
         CSRRW with a register writes metadata and tag; the other forms write
         the address by the address-set rule; an odd write to mepc clears the
         tag; an integer result has no metadata; menvcfg.Y and senvcfg.Y read
-        one.
+        one. In the hybrid build the core leaves reset in Integer Pointer
+        Mode, where mtvec reads its address alone; a YMODESW switches to
+        Capability Pointer Mode for the rest, and the Y bits read their
+        reset value, zero.
         """
         from encoders.op_tables import CSRS, I_ALU
 
@@ -2547,6 +2552,14 @@ if RVY:
         root = rvy_value(0, RVY_ROOT_META, 1)
 
         await run()
+
+        if RVY_HYBRID:
+            # Integer Pointer Mode from reset (the Infinite capability's P):
+            # a widened CSR reads its address alone. ymodeswy then switches
+            # to Capability Pointer Mode.
+            await run(csrrs(5, mtvec, 0))
+            assert dut_if.read_register_value(5) == 0
+            await run(0x5600007B)
 
         # mtvec resets to the Infinite capability, and a read gives it whole.
         await run(csrrs(5, mtvec, 0))
@@ -2580,10 +2593,13 @@ if RVY:
         await run(csrrsi(0, stidc, 5), csrrs(13, stidc, 0))
         assert dut_if.read_register_value(13) == rvy_value(5)
 
-        # The Y bit (bit 9) of both environment configuration registers.
+        # The Y bit (bit 9) of both environment configuration registers:
+        # read-only one with RVY alone, stored and reset to zero with
+        # Zyhybrid (Smyhybrid, Ssyhybrid).
         await run(csrrs(14, senvcfg, 0), csrrs(15, menvcfg, 0))
-        assert dut_if.read_register_value(14) == 1 << 9
-        assert dut_if.read_register_value(15) == 1 << 9
+        y_bit = 0 if RVY_HYBRID else 1 << 9
+        assert dut_if.read_register_value(14) == y_bit
+        assert dut_if.read_register_value(15) == y_bit
 
         # Integer arithmetic on a capability gives an integer.
         await run(addi(16, 5, 4))

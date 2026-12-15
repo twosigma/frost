@@ -30,6 +30,11 @@ from cocotb_tests.integration.test_cpu_top import (
 )
 from cocotb_tests.cache.l2_index import l2_alias, l2_set
 from cocotb_tests.cache.test_coherence_home import CTAG_BITS, unpack
+from config import RVY_HYBRID
+
+# PBMTE. In the hybrid RVY build menvcfg.Y (bit 9) also has to be set for the
+# instructions of ``pointers`` to be legal in S mode.
+MENVCFG = 1 << 62 | (1 << 9 if RVY_HYBRID else 0)
 
 
 class System(MemorySystem):
@@ -1027,7 +1032,7 @@ def _pbmt_load_program(s: System, pbmt: int, frame: int, *, sweep: bool) -> int:
     word(level1, 0xCF)  # Ordinary executable low memory for S-mode code.
     word(level1 + 8, ((frame >> 12) << 10) | 0xC7 | (pbmt << 61))
     boot = literal(2, 0x1400) + pointers(2) + [csr(0, 2, 0x305)]
-    boot += literal(2, 1 << 62) + [csr(0, 2, 0x30A)]  # menvcfg.PBMTE
+    boot += literal(2, MENVCFG) + [csr(0, 2, 0x30A)]
     boot += literal(2, (8 << 60) | (root >> 12))
     boot += [csr(0, 2, 0x180), 0x12000073]
     boot += [addi(2, 0, 8), csr(0, 2, 0x304)]  # mie.MSIE
@@ -1314,7 +1319,7 @@ async def pbmt_alias_window_leaf_store_faults(dut: Any) -> None:
     word(level1, 0xCF)  # Ordinary executable low memory for S-mode code.
     word(level1 + 8, ((alias >> 12) << 10) | 0xC7 | (1 << 61))  # NC, RW
     word(ddr, old)
-    boot = literal(2, 1 << 62) + [csr(0, 2, 0x30A)]  # menvcfg.PBMTE
+    boot = literal(2, MENVCFG) + [csr(0, 2, 0x30A)]
     boot += literal(2, (8 << 60) | (root >> 12))
     boot += [csr(0, 2, 0x180), 0x12000073]  # satp, sfence.vma
     boot += literal(2, 1 << 11) + [csr(0, 2, 0x300)]  # mstatus.MPP = S

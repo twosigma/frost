@@ -20,6 +20,7 @@ from cocotb_tests.integration.test_coherent_cpu_faults import literal
 from cocotb_tests.integration.test_cpu_top import csr
 from cocotb_tests.mmu.test_ptw_walk_cache import A, D, PBMT_IO, PBMT_NC, R, V, W, X, pte
 from cocotb_tests.rvy_pointers import rvy_pointer_instructions
+from config import RVY_HYBRID
 
 DDR_BASE = 0x80000000
 ROOT = DDR_BASE + 0x4000
@@ -49,6 +50,8 @@ def map_page(memory: dict[int, int], pa: int, attribute: str, *, base: int = 0) 
 
 def pointers(*registers: int) -> list[int]:
     """Make the addresses in registers capabilities in a purecap build (x31 is scratch)."""
+    if RVY_HYBRID:
+        return []  # Integer pointer mode: ddc authorises the addresses.
     return rvy_pointer_instructions(31, registers)
 
 

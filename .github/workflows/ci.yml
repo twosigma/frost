@@ -966,6 +966,86 @@ jobs:
           ./scripts/frost.py --image frost-dev:latest run \
             python3 tests/ci_parallel.py cocotb-names --workers 1 -- "${tests[@]}"
 
+  # The Zyhybrid build (FROST_RVY=1 with FROST_RVY_HYBRID=1): the lint and
+  # unit benches of test-rvy, on the build that switches pointer mode. Its
+  # directed programs need the RVY LLVM, which CI does not have, so they
+  # run locally (tests/test_run_cocotb.py, RVY_DIRECTED_PROGRAMS). Sized by
+  # measured plan: tests/fixtures/ci_rvy_hybrid_budgets.json.
+  test-rvy-hybrid:
+    name: RVY hybrid build (${{ matrix.shard.name }})
+    runs-on: ubuntu-26.04
+    needs: [build-docker, gate]
+    if: ${{ needs.gate.outputs.full == 'true' }}
+    timeout-minutes: ${{ matrix.shard.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: Lint and unit benches
+            lint: true
+            timeout_minutes: 65
+            tests: >-
+              soc_bram_tags soc_bram_tags_split_clock
+              cpu_axi_master_tag_clear axi_behavioral_memory_dense
+              frost_tag_controller
+              frost_tag_controller_reduced frost_tag_controller_1g
+              frost_tag_controller_2g dmmu dmmu_rvy_4g l2tlb ptw_walk_cache
+              id_stage dispatch rvc_decompressor pd_stage branch_resolution
+              trap_unit debug_module soc_ext_plugins soc_ext_axil_bram
+              soc_axil cpu_uncached_adapter reorder_buffer reservation_station
+              register_alias_table ooo_register_files int_alu_shim
+              int_muldiv_shim load_queue store_queue store_wbuf
+              coherence_store_buffer
+              tomasulo_wrapper tomasulo_coherence coherence_l1d
+              coherence_l1d_stream_4 coherence_home soc_axi_slave_rvy
+              tomasulo_wrapper_low_ram_caps load_queue_writethrough
+              load_queue_probe_launch
+              coherence_home_array coherence_home_array_packed
+              coherence_cbo_mgmt coherence_cbo_zero coherence_line_client
+              coherence_dma_ingress coherence_cluster cpu_memory_fabric
+              line_port_axi_bridge line_port_axi_bridge_wide
+              frost_cluster_memory coherent_cut ma_engine
+              fetch_provider_direct data_mem_response_mux directed_traps
+    env:
+      FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_VERILATOR_EXTRA_ARGS: +define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1
+      FROST_VERILATOR_THREADS: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Download Docker image
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: frost-docker-image
+          path: /tmp
+
+      - name: Load Docker image
+        run: |
+          set -o pipefail
+          zstd -dc /tmp/frost-dev.tar.zst | docker load
+          rm -f /tmp/frost-dev.tar.zst
+
+      # Warnings are errors, as in the cocotb builds, with the internal tag
+      # table and with external tags.
+      - name: Lint the RVY hybrid build
+        if: ${{ matrix.shard.lint }}
+        run: |
+          ./scripts/frost.py --image frost-dev:latest run bash -c '
+            for tags in 0 1; do
+              ROOT=/workspace verilator --lint-only -Wno-UNOPTFLAT -Wno-MODDUP \
+                --top-module frost -f hw/rtl/frost.f +define+FROST_RVY=1 \
+                +define+FROST_RVY_HYBRID=1 +define+FROST_RVY_EXTERNAL_TAGS=$tags || exit 1
+            done'
+
+      - name: Run the shard's lanes
+        env:
+          RVY_TESTS: ${{ matrix.shard.tests }}
+        run: |
+          read -r -a tests <<< "$RVY_TESTS"
+          ./scripts/frost.py --image frost-dev:latest run \
+            python3 tests/ci_parallel.py cocotb-names --workers 1 -- "${tests[@]}"
+
   # Architecture tests: bram puts code, data, and signatures in low BRAM; ddr
   # puts them in cached DDR to exercise instruction and data caches. Regular
   # manual runs can add one shard of long or oversized F/D tests to each DDR job.
