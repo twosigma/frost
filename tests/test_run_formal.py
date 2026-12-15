@@ -231,6 +231,12 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_head_mmu", "reuse_rules_prove"): 60,
     ("vec_head_prepare", "prepare_bmc"): 3600,
     ("vec_head_prepare", "prepare_cover"): 720,
+    ("vec_issue_admission", "prove"): 240,
+    ("vec_issue_admission", "cover"): 360,
+    ("vec_head_admission", "decode_prove"): 180,
+    ("vec_head_admission", "decode_cover"): 180,
+    ("vec_head_admission", "overlap_bmc"): 3600,
+    ("vec_head_admission", "overlap_cover"): 720,
     ("vec_unit_prepare", "write_port_bmc"): 12000,
     ("vec_head_prepare", "bounds_prove_v128"): 90,
     ("vec_head_prepare", "bounds_cover_v128"): 90,
@@ -490,8 +496,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("vec_fp_stream", "cover_reg"): 120,
     ("vec_fp_stream", "ring_cover"): 300,
     ("vec_fp_stream", "ring_cover_reg"): 300,
-    ("store_queue_twin", "sq_twin"): 180,
-    ("store_queue_twin", "sq_twin_cpu"): 180,
+    ("store_queue_twin", "sq_twin"): 240,
+    ("store_queue_twin", "sq_twin_cpu"): 240,
     ("id_stage_kill_equiv", "id_kill_equiv"): 120,
     ("id_stage_kill_equiv", "id_kill_equiv_vector"): 120,
     ("immu_twin", "immu_twin"): 180,
@@ -565,8 +571,9 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
     ("store_wbuf", "bmc_deep"): 15600,
-    ("tomasulo_wbuf", "wbuf_bmc"): 2880,
-    ("tomasulo_wbuf", "wbuf_cover"): 2640,
+    ("tomasulo_wbuf", "wbuf_bmc"): 6000,
+    ("tomasulo_wbuf", "wbuf_cover"): 3600,
+    ("tomasulo_wbuf", "wbuf_cover_l0"): 3300,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
     ("vec_vmu", "bmc"): 5880,
@@ -772,18 +779,18 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_eight_bmc"): 6000,
     ("line_client_link", "line_link1_eight_cover"): 1140,
     ("line_client_link", "line_link1_cover"): 2400,
-    ("load_queue", "bmc"): 2520,
+    ("load_queue", "bmc"): 3300,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
     ("load_queue", "bmc_no_prepare_busy_amo"): 1200,
     ("load_queue", "bmc_no_prepare_busy_queue"): 2400,
     ("load_queue", "cover_no_prepare_busy"): 1680,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
-    ("load_queue", "bmc_probe_launch"): 3000,
+    ("load_queue", "bmc_probe_launch"): 3300,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config_amo"): 1440,
-    ("load_queue", "bmc_core_config_queue"): 2400,
+    ("load_queue", "bmc_core_config_amo"): 1800,
+    ("load_queue", "bmc_core_config_queue"): 3600,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -791,6 +798,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("load_queue", "prove_port1_amo"): 300,
     ("load_queue", "cover_port1_amo"): 540,
     ("load_queue", "bmc_cut"): 2700,
+    ("load_queue", "bmc_l0_defer"): 2700,
     ("imsic", "bmc_ids2047"): 2400,
     ("imsic", "prove_ids2047_prio_oh"): 600,
     ("imsic", "prove_ids2047_prio_top"): 1200,
@@ -1170,7 +1178,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "zvkt_vtox.sby",
-        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, and retain older results across partial flushes",
+        "Off-head VMV.X.S control and data capture from vec_unit preserve read requests and granted completions with independent VRF port-4 data, retain older results across partial flushes, and admit the next tag on a granted completion",
         tasks=(
             "move128_prove",
             "move128_cover",
@@ -2360,7 +2368,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_ram_payload.sby",
-        "Load-result RAM writes and CDB values match reference selection",
+        "Load-result RAM writes, CDB selection and aligned integer load extension",
         tasks=("bmc", "bmc_forward", "bmc_forward_only", "bmc_core", "cover"),
     ),
     FormalTarget(
@@ -2470,8 +2478,13 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "lq_response_bypass.sby",
-        "Load-response bypass matches full acceptance under the partial-flush guard",
+        "Check address writes, load-response bypass, early tag capture and store overlap on L0 fills",
         tasks=("bmc",),
+    ),
+    FormalTarget(
+        "lq_sq_exclusion.sby",
+        "Live SQ dependencies and aligned load beat exclusion across slot reuse",
+        tasks=("prove", "cover"),
     ),
     FormalTarget(
         "lq_capacity.sby",
@@ -2836,6 +2849,17 @@ FORMAL_TARGETS = [
         ),
     ),
     FormalTarget(
+        "vec_issue_admission.sby",
+        "Disjoint group issue beside a waiting retired span, ordered credits and bounded progress",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "vec_head_admission.sby",
+        "Retained ordinary decode, cold and warm span addresses, two-cycle warm admission, "
+        "range reservation and retirement beside older work, cancellation, fresh epochs and bounded progress",
+        tasks=("decode_prove", "decode_cover", "overlap_bmc", "overlap_cover"),
+    ),
+    FormalTarget(
         "vec_head_prepare.sby",
         "Cancellable head preparation, unpublished faults, non-reused walk ownership, older-store drain and serialized publication",
         tasks=(
@@ -3110,9 +3134,11 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "ma_engine.sby",
-        "Misaligned-access engine: unbounded equality of request controls and issue-state "
-        "decodes from reset. Bounded checks cover translation before requests, lower sector "
-        "first, refused upper requests, split load faults and terminal store errors with outstanding replies",
+        "Unbounded checks of misaligned-access request controls against issue-state "
+        "decodes and of sticky write error reporting through hart stops. "
+        "Bounded checks cover translation before requests, lower sector first, "
+        "refused upper requests, unique identities, completion, split load faults, "
+        "write-back and terminal store errors with outstanding replies",
         tasks=("bmc", "cover", "prove", "ma_request_cover"),
     ),
     FormalTarget(
@@ -3433,8 +3459,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "axi_mux.sby",
-        "AXI4 rules on every port, reset with active offers, W in AW-grant order, "
-        "and B and R steered by port, unbounded",
+        "AXI4 skid conservation, reset with active offers, W in AW presentation "
+        "order, and B and R steered by port, unbounded",
         tasks=("prove", "prove_soc", "prove_soc4", "cover"),
     ),
     FormalTarget(
@@ -3524,8 +3550,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "pd_history_twin.sby",
-        "Both full decode packets, fetch redirects, return stack operations, history "
-        "folds, training and FTQ RAM pins match the original PD and history stages together",
+        "Decode packets, redirects, stack operations, history folds, training and FTQ RAM "
+        "pins match the original PD and history stages with fast-taken ITTAGE call links restored",
         tasks=("bmc", "prove", "cover"),
     ),
     FormalTarget(
@@ -3566,7 +3592,7 @@ FORMAL_TARGETS = [
         "equations, both history outputs match the branch direction or jump target bit, "
         "a reserved compressed jump preserves only its trap, and stack operations, "
         "refreshes, directions and targets match PD's reference models across address regions; induction checks "
-        "indirect eligibility, payloads and reserved traps. "
+        "indirect eligibility, targets, call pushes, non-call stack preservation and reserved traps. "
         "Each redirect has sources in only one slot. Redirects from aligned inputs "
         "are aligned, indirect targets select a taken "
         "JALR, and taken direction redirects select the decoded branch target",
@@ -6930,6 +6956,22 @@ SBY_TASKS = [
     ("bounds_prove_v512", "Ordinary-span bounds prove at VLEN 512."),
     ("bounds_cover_v512", "Ordinary-span bounds cover at VLEN 512."),
     (
+        "decode_prove",
+        "Retained ordinary decode, captured width and cold and warm span addresses.",
+    ),
+    (
+        "decode_cover",
+        "Reach ordinary decode hits, an alignment miss and cold address capture.",
+    ),
+    (
+        "overlap_bmc",
+        "Cached head admission safety and progress through retirement beside older work.",
+    ),
+    (
+        "overlap_cover",
+        "Reach cached load/store overlap, cancellation and admitted completion.",
+    ),
+    (
         "prepare_bmc",
         "Head preparation ownership, admission and memory order prepare_bmc.",
     ),
@@ -7384,7 +7426,7 @@ SBY_TASKS = [
     ),
     (
         "drain_bmc",
-        "Write buffer at wrapper level: the buffer drains once its gather window passes",
+        "Check wrapper drains after four quiet cycles or five for a repeated byte",
     ),
     (
         "wbuf_cover",
@@ -7396,7 +7438,7 @@ SBY_TASKS = [
     ),
     (
         "wbuf_cover_drain",
-        "Write buffer at wrapper level: SQ pass-through, a drained buffer and drain progress reached",
+        "Reach SQ pass-through, an empty buffer and drains at both the four- and five-cycle deadlines",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
@@ -7880,11 +7922,13 @@ SBY_TASKS = [
     ),
     (
         "bmc_core_config_amo",
-        "AMO assertions in the 16-entry load-queue core configuration.",
+        "AMO assertions in the 8-entry core load-queue configuration "
+        "with SQ exclusion at capture.",
     ),
     (
         "bmc_core_config_queue",
-        "Remaining queue assertions in the 16-entry load-queue core configuration.",
+        "Queue assertions in the 8-entry core load queue, "
+        "including SQ exclusion at capture.",
     ),
     (
         "bmc_free_pressure",
@@ -8136,7 +8180,7 @@ SBY_TASKS = [
     ),
     (
         "cover_core_config",
-        "Reachability of load-queue scenarios in the full 16-entry core configuration.",
+        "Core load-queue reachability including SQ exclusion for arriving and queued integer loads.",
     ),
     (
         "cover_depth14",
@@ -10630,7 +10674,8 @@ def test_store_walk_bindings_preserve_the_original_checks() -> None:
         cover_options = dict(line.split(maxsplit=1) for line in cover["[options]"])
         assert options["mode"] == "bmc" and cover_options["mode"] == "cover"
         assert options["depth"] == cover_options["depth"] == "75"
-        assert bmc["[engines]"] == ["abc bmc3"]
+        engine = "abc dc2; bmc3 -g" if case == "_uncached" else "abc bmc3"
+        assert bmc["[engines]"] == [engine]
         assert inputs["[engines]"] == ["abc pdr"]
         assert "mode prove" in inputs["[options]"]
         assert bmc["[script]"] == cover["[script]"]
@@ -11972,7 +12017,7 @@ TWIN_COMPARISONS = {
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_SMALL_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_SMALL_PARAMS),
-        registers=321,
+        registers=319,
         clock="i_clk",
         gold_only_free=745,
         gate_only_free=745,
@@ -11987,7 +12032,7 @@ TWIN_COMPARISONS = {
         top="coherence_home",
         gold_inputs=(*HOME_TWIN_GOLD_READS, HOME_TWIN_FOUR_PARAMS),
         gate_inputs=(*HOME_TWIN_GATE_READS, HOME_TWIN_FOUR_PARAMS),
-        registers=513,
+        registers=512,
         clock="i_clk",
         gold_only_free=1626,
         gate_only_free=1626,
@@ -12010,7 +12055,7 @@ TWIN_COMPARISONS = {
             HOME_TWIN_SMALL_PARAMS,
             "chparam -set ADDR_WIDTH 40 coherence_home",
         ),
-        registers=321,
+        registers=319,
         clock="i_clk",
         gold_only_free=745,
         gate_only_free=745,
@@ -12084,8 +12129,8 @@ TWIN_COMPARISONS = {
         ),
         registers=63,
         clock="i_clk",
-        gold_only_free=679,
-        gate_only_free=679,
+        gold_only_free=680,
+        gate_only_free=680,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
     ),
     ("store_queue_twin", "sq_twin"): TwinComparison(
@@ -12148,7 +12193,7 @@ TWIN_COMPARISONS = {
         ),
         registers=307,
         clock="i_clk",
-        paired_free=475,
+        paired_free=474,
         gold_only_free=57,
         gate_only_free=155,
         equiv_free=40,
@@ -12171,7 +12216,7 @@ TWIN_COMPARISONS = {
         ),
         registers=348,
         clock="i_clk",
-        paired_free=493,
+        paired_free=492,
         gold_only_free=52,
         gate_only_free=150,
         equiv_free=28,
@@ -12194,7 +12239,7 @@ TWIN_COMPARISONS = {
         ),
         registers=453,
         clock="i_clk",
-        paired_free=535,
+        paired_free=534,
         gold_only_free=56,
         gate_only_free=154,
         equiv_free=3,
@@ -12217,7 +12262,7 @@ TWIN_COMPARISONS = {
         ),
         registers=447,
         clock="i_clk",
-        paired_free=535,
+        paired_free=534,
         gold_only_free=56,
         gate_only_free=154,
         equiv_free=3,
@@ -12386,7 +12431,7 @@ PREDICTOR_ASSERTION_TASKS = {
         (
             "pd_history_twin",
             ("pd_history_twin.sv", "predictor_fetch_contract.sv"),
-            "829871a49e6eff8f602c4c23d19e9bdbb0f881366ece942162ee506a5feee49d",
+            "a7749f2cc402fc492d8088e7347c9ad8c3100dbef032eadb9946b84231ce13e6",
             (12, 3, 7),
         ),
         (

@@ -22,19 +22,19 @@
  * cache hierarchy's AXI bridge receives from DDR. The X3 reader waits 262,144
  * main-clock cycles between polls. The unit's 256-byte window at
  * MEMORY_ERROR_BASE holds 32-bit registers. The 64-bit address registers read
- * with one 64-bit load. STATUS bits are cleared by writing ones, and the unit's
- * interrupt (APLIC source 5) is STATUS & IRQ_EN. STATUS also flags a new
- * CE_ADDR or UE_ADDR, so software can tell a report with an address from one
- * without.
+ * with one 64-bit load. STATUS and IRQ_EN write fields occupy the low byte.
+ * Writing ones clears STATUS bits. The interrupt (APLIC source 5) is STATUS & IRQ_EN. STATUS also
+ * flags a new CE_ADDR or UE_ADDR, so software can tell a report with an address from one without.
  *
  * Counts start at reset. CE_ADDR and UE_ADDR hold the physical address of
  * the 64-byte line of the latest report of each kind that had one. On the X3
  * the controller captures one corrected-error address per poll interval and
  * one uncorrectable-error address until its UE status is cleared over JTAG,
  * and a capture that a clear overlapped leaves its error without an address.
+ * An uncorrectable CPU read also returns an AXI error.
  * Each accepted DDR read error response increments AXI_RD_ERRS up to its
  * maximum value. A failed fill leaves the line out of the cache, and loads
- * waiting for it take a load access fault.
+ * waiting for it take a precise load access fault (cause 5).
  * ECC_POLLS stops advancing when the reader stops.
  *
  * The reader reports a UE when a poll finds the bit set after a clear

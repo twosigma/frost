@@ -343,6 +343,39 @@ async def test_slot2_only_alloc_with_initial_address(dut: Any) -> None:
     assert dut_if.empty, "SQ should be empty after slot-2-only store drains"
 
 
+@cocotb.test()
+async def test_issue_and_both_early_addresses_at_even_slots(dut: Any) -> None:
+    """A younger load sees all three addresses after one update edge."""
+    dut_if, _ = await setup(dut)
+    # Same parity and half. In particular, a store issuing from entry 8
+    # must not discard the second early slot's repair for entry 12.
+    updates = {8: 0x8000_75B8, 10: 0x8000_75C8, 12: 0x8000_75D8}
+    for slot in range(13):
+        dut_if.drive_alloc(
+            rob_tag=slot,
+            size=MEM_SIZE_DOUBLE,
+            addr_valid=slot not in updates,
+            address=0 if slot in updates else 0x8000_7578 + 8 * slot,
+        )
+        await dut_if.step()
+    dut_if.clear_alloc()
+
+    dut_if.drive_sq_check(addr=0x8000_8760, rob_tag=13)
+    dut_if.drive_addr_update(8, updates[8])
+    dut_if.drive_early_addr_update(10, updates[10])
+    dut_if.drive_early_addr_update_2(12, updates[12])
+    await dut_if.step()
+    dut_if.clear_addr_update()
+    dut_if.clear_early_addr_update()
+    dut_if.clear_early_addr_update_2()
+    assert not dut_if.read_all_older_addrs_known()
+    addresses = int(dut.sq_address_flat.value)
+    for slot, address in updates.items():
+        assert (addresses >> (64 * slot)) & MASK_XLEN == address
+    await dut_if.step()
+    assert dut_if.read_all_older_addrs_known()
+
+
 # ============================================================================
 # Dual allocation, dual early-address update, and widen commit
 # ============================================================================

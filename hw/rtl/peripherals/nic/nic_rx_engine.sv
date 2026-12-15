@@ -24,7 +24,7 @@
  * out-of-aperture buffers complete with DD|ERR. Other frames pass through
  * nic_byte_pack; bytes beyond the buffer length are dropped and set TRUNC.
  * After the last beat and all data responses, write descriptor word 2
- * (received length, DD, TRUNC, ERR, ABORT). Its response reports completion.
+ * (received length, DD, TRUNC, ERR, ABORT). A successful response reports completion.
  * With i_rx_csum_en (ABI_CTRL bit 2) the status write is 8 bytes and also carries
  * the Internet checksum of the frame from byte 14 to its end (the bytes after the
  * Ethernet header; Linux CHECKSUM_COMPLETE), in the order the bytes would sit in
@@ -99,15 +99,14 @@ module nic_rx_engine #(
     input  logic [LINE_BYTES*8-1:0] i_resp_rdata,
 
     // Events (one-cycle pulses).
-    output logic        o_complete,        // a status write's response returned
+    output logic        o_desc_err,
+    output logic        o_complete,        // a status write succeeded
     output logic [ 2:0] o_complete_flags,  // {ABORT, ERR, TRUNC}
     output logic [15:0] o_complete_bytes,  // received length
     output logic        o_filtered,        // a frame was rejected by the filter
     // Registered level: a frame waits in the FIFO and no descriptor is cached.
     output logic        o_desc_starved
 );
-  localparam int unsigned OffsetBits = $clog2(LINE_BYTES);
-
   typedef enum logic [2:0] {
     S_IDLE,
     S_ADMIT,
@@ -205,9 +204,6 @@ module nic_rx_engine #(
   logic accept_q, desc_ok_q;  // the admit decision, registered
   logic [2:0] outstanding_q;  // data writes accepted by the front-end, not yet answered
   logic [TAG_BITS-1:0] seq_q;
-  logic dd_inflight_q;
-  logic [2:0] dd_flags_q;
-  logic [15:0] dd_bytes_q;
 
   function automatic logic in_aperture(input logic [63:0] addr, input logic [15:0] len);
     logic [64:0] last_plus_one;
@@ -260,8 +256,7 @@ module nic_rx_engine #(
   assign pk_flush = abandon;
 
   // ---- requests: status write, then data writes, then descriptor reads ----------------
-  logic st_valid, st_fire, data_fire;
-  assign st_valid = (state_q == S_STATUS) && !dd_inflight_q && !i_stop;
+  logic data_fire;
   // ---- the frame checksum (bytes 14 to the end, sixteen-bit big-endian words) --------
   // The beats are 8-byte aligned, so each beat holds four whole words. The first
   // beat is skipped and the second keeps only its last word. A final odd byte is
@@ -303,9 +298,45 @@ module nic_rx_engine #(
     1'b1,
     frame_len_q
   };
-  logic [OffsetBits-1:0] status_off, status_pair_off;
-  assign status_off = status_addr_q[OffsetBits-1:0];
-  assign status_pair_off = {status_addr_q[OffsetBits-1:3], 3'b000};
+  logic st_valid, st_taken, st_busy;
+  logic [ADDR_WIDTH-1:0] st_addr;
+  logic [LINE_BYTES*8-1:0] st_wdata;
+  logic [LINE_BYTES-1:0] st_wstrb;
+  nic_completion #(
+      .ADDR_WIDTH(ADDR_WIDTH),
+      .LINE_BYTES(LINE_BYTES)
+  ) u_completion (
+`ifndef SYNTHESIS
+`ifndef FORMAL
+      .i_sim_hold      (i_sim_hold),
+`endif
+`endif
+      .i_clk           (i_clk),
+      .i_rst           (i_rst),
+      .i_stop          (i_stop),
+      .i_valid         (state_q == S_STATUS),
+      .o_taken         (st_taken),
+      .o_busy          (st_busy),
+      .i_addr          (status_addr_q),
+      .i_word          (status_word),
+      .i_bytes         (frame_len_q),
+      .i_write_pair    (i_rx_csum_en),
+      .i_other_word    (i_wide_mode ? {csum_field, buf_len_q} : {16'b0, csum_field}),
+      .o_req_valid     (st_valid),
+      .i_req_ready     (i_req_ready),
+      .o_req_addr      (st_addr),
+      .o_req_wdata     (st_wdata),
+      .o_req_wstrb     (st_wstrb),
+      .i_resp_valid    (i_resp_valid),
+      .i_resp_kind     (i_resp_kind),
+      .i_resp_error    (i_resp_error),
+      .i_data_err_seen (err_q),
+      .o_desc_err      (o_desc_err),
+      .o_complete      (o_complete),
+      .o_complete_flags(o_complete_flags),
+      .o_complete_bytes(o_complete_bytes)
+  );
+
   // Withdraw the packer's held write on abandonment. Writes already accepted
   // by the front-end still drain.
   logic pk_wr_present;
@@ -314,18 +345,9 @@ module nic_rx_engine #(
     o_req_valid = st_valid || pk_wr_present || df_rd_valid;
     if (st_valid) begin
       o_req_write = 1'b1;
-      o_req_addr  = {status_addr_q[ADDR_WIDTH-1:OffsetBits], {OffsetBits{1'b0}}};
-      if (i_rx_csum_en) begin
-        // An 8-byte write of the descriptor's words 2 and 3, status and checksum
-        // together so that DD never shows before the checksum.
-        o_req_wdata = (LINE_BYTES * 8)'(i_wide_mode ?
-            {status_word, csum_field, buf_len_q} : {16'b0, csum_field, status_word}) <<
-            (8 * status_pair_off);
-        o_req_wstrb = LINE_BYTES'(8'hFF) << status_pair_off;
-      end else begin
-        o_req_wdata = (LINE_BYTES * 8)'(status_word) << (8 * status_off);
-        o_req_wstrb = LINE_BYTES'(4'hF) << status_off;
-      end
+      o_req_addr  = st_addr;
+      o_req_wdata = st_wdata;
+      o_req_wstrb = st_wstrb;
       o_req_kind = nic_pkg::ReqKindStatus;
       o_req_tag  = '0;
     end else if (pk_wr_present) begin
@@ -344,16 +366,14 @@ module nic_rx_engine #(
       o_req_tag   = df_rd_tag;
     end
   end
-  assign st_fire     = st_valid && i_req_ready;
   assign pk_wr_ready = i_req_ready && !st_valid && !abandon;
   assign data_fire   = pk_wr_present && pk_wr_ready;
   assign df_rd_ready = i_req_ready && !st_valid && !pk_wr_present;
 
-  logic data_resp, status_resp;
+  logic data_resp;
   assign data_resp = i_resp_valid && (i_resp_kind == nic_pkg::ReqKindData);
-  assign status_resp = i_resp_valid && (i_resp_kind == nic_pkg::ReqKindStatus);
 
-  assign o_idle = (state_q == S_IDLE) && (outstanding_q == 3'd0) && !dd_inflight_q && !df_pending &&
+  assign o_idle = (state_q == S_IDLE) && (outstanding_q == 3'd0) && !st_busy && !df_pending &&
       !pk_busy;
 
 
@@ -362,8 +382,6 @@ module nic_rx_engine #(
       state_q          <= S_IDLE;
       outstanding_q    <= '0;
       seq_q            <= '0;
-      dd_inflight_q    <= 1'b0;
-      o_complete       <= 1'b0;
       o_filtered       <= 1'b0;
       bad_desc_q       <= 1'b0;
       err_q            <= 1'b0;
@@ -372,22 +390,11 @@ module nic_rx_engine #(
       frame_len_q      <= '0;
       csum_acc_q       <= '0;
       buf_len_q        <= '0;
-      o_complete_flags <= '0;
-      o_complete_bytes <= '0;
     end else begin
-      o_complete <= 1'b0;
       o_filtered <= 1'b0;
       outstanding_q <= outstanding_q + 3'(data_fire) - 3'(data_resp);
       if (data_fire) seq_q <= seq_q + 1'b1;
       if (data_resp && i_resp_error) err_q <= 1'b1;
-      // A status response with the error flag is a write the drain withdrew
-      // (the ring itself was validated): the slot frees, nothing completed.
-      if (status_resp) begin
-        dd_inflight_q    <= 1'b0;
-        o_complete       <= !i_resp_error;
-        o_complete_flags <= dd_flags_q;
-        o_complete_bytes <= dd_bytes_q;
-      end
       if (beat_fire) frame_len_q <= frame_len_sum[16] ? 16'hFFFF : frame_len_sum[15:0];
       if (beat_fire && (state_q == S_DATA)) csum_acc_q <= csum_acc_q + 32'(csum_beat_sum);
 
@@ -460,14 +467,7 @@ module nic_rx_engine #(
             state_q <= (stop_q || i_stop) ? S_IDLE : S_STATUS;
         end
         S_STATUS: begin
-          if (i_stop) begin
-            state_q <= S_IDLE;
-          end else if (st_fire) begin
-            dd_inflight_q <= 1'b1;
-            dd_flags_q    <= status_word[19:17];
-            dd_bytes_q    <= frame_len_q;
-            state_q       <= S_IDLE;
-          end
+          if (i_stop || st_taken) state_q <= S_IDLE;
         end
         default: state_q <= S_IDLE;
       endcase
@@ -485,11 +485,6 @@ module nic_rx_engine #(
         assert (1'b0) else
 `endif
         $error("nic_rx_engine: data response with nothing outstanding");
-      if (reset_seen_q && !i_rst && status_resp && !dd_inflight_q)
-`ifdef FROST_SIM_ASSERTIONS
-        assert (1'b0) else
-`endif
-        $error("nic_rx_engine: status response with no status write in flight");
     end
   end
 `endif

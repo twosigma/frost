@@ -437,6 +437,9 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/ram/sdp_block_ram_dc.sv \
         $(ROOT)/hw/rtl/lib/fifo/dc_fifo.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),uart_rx)
+COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/uart_rx.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),hang_triage)
 # Hang-triage console takeover unit bench
 COMPILE_ARGS := \
@@ -475,6 +478,7 @@ else ifeq ($(TOPLEVEL),nic_rx_engine)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
         $(ROOT)/hw/rtl/peripherals/nic/nic_desc_fetch.sv \
+        $(ROOT)/hw/rtl/peripherals/nic/nic_completion.sv \
         $(ROOT)/hw/rtl/peripherals/nic/nic_byte_pack.sv \
         $(ROOT)/hw/rtl/peripherals/nic/nic_rx_engine.sv
 VERILOG_SOURCES :=
@@ -483,6 +487,7 @@ else ifeq ($(TOPLEVEL),nic_tx_engine)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
         $(ROOT)/hw/rtl/peripherals/nic/nic_desc_fetch.sv \
+        $(ROOT)/hw/rtl/peripherals/nic/nic_completion.sv \
         $(ROOT)/hw/rtl/peripherals/nic/nic_byte_unpack.sv \
         $(ROOT)/hw/rtl/peripherals/nic/nic_tx_beat_merge.sv \
         $(ROOT)/hw/rtl/peripherals/nic/nic_tx_segment.sv \
@@ -555,6 +560,7 @@ VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_mux_test_harness)
 # AXI4 N:1 mux unit bench (three ports, each named separately)
 COMPILE_ARGS := \
+        $(ROOT)/hw/rtl/lib/axi/axi_channel_skid.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_mux.sv \
         $(ROOT)/hw/rtl/lib/axi/axi_mux_test_harness.sv
 VERILOG_SOURCES :=
@@ -589,6 +595,7 @@ VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),soc_axi_slave)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+        $(ROOT)/hw/rtl/lib/axi/axi_channel_skid.sv \
         $(ROOT)/hw/rtl/soc_top/soc_axi_slave.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),cpu_axi_master)
@@ -600,7 +607,7 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_top/cpu_uncached_adapter.sv
 VERILOG_SOURCES :=
-else ifeq ($(TOPLEVEL),frost_cluster_memory)
+else ifneq ($(filter $(TOPLEVEL),frost_cluster_memory cluster_alias_read_tb),)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
@@ -608,6 +615,12 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_top/cpu_axi_master.sv \
         $(ROOT)/hw/rtl/cpu_top/cpu_memory_fabric.sv \
         $(ROOT)/hw/rtl/cpu_top/frost_cluster_memory.sv
+ifeq ($(TOPLEVEL),cluster_alias_read_tb)
+COMPILE_ARGS += \
+        $(ROOT)/hw/rtl/lib/axi/axi_channel_skid.sv \
+        $(ROOT)/hw/rtl/soc_top/soc_axi_slave.sv \
+        $(ROOT)/hw/sim/cluster_alias_read_tb.sv
+endif
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),line_port_axi_bridge)
 # Line-port AXI bridge unit bench (the bench plays an AXI slave it never resets)
