@@ -14,7 +14,7 @@
 
 # Directed test: translated strided, indexed and segment vector loads and
 # stores whose element runs reuse earlier page translations, with timing of
-# warm same-page forms.
+# warm same-page forms and VLEN 256 Sv39 address edges in S mode.
 SRC_C := ../../lib/src/uart.c main.c
 INCLUDE_DIR := ../vec_common
 FROST_MARCH_EXTENSIONS := imafdcv_zicsr_zicntr_zifencei

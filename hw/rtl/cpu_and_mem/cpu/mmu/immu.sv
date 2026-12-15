@@ -290,6 +290,7 @@ module immu #(
       .o_entry_load_ok(),
       .o_entry_store_ok(),
       .o_entry_device(),
+      .o_entry_pbmt_io(),
       .o_entry_atomic_ok(),
       .o_entry_whole_leaf(),
       .i_fetch_priv_u(i_priv_u),

@@ -209,16 +209,14 @@ def test_sbi_layout_ends_inside_memory() -> None:
     room = packer.MEM_SIZE - highest.initrd_offset
     for initrd in (None, b"", bytes(room)):
         packer.check_layout(highest, firmware, dtb, initrd)
-    with pytest.raises(
-        AssertionError, match=rf"initramfs 0x{room + 1:x} bytes .* memory"
-    ):
+    with pytest.raises(ValueError, match=rf"initramfs 0x{room + 1:x} bytes .* memory"):
         packer.check_layout(highest, firmware, dtb, bytes(room + 1))
     # One more byte of payload puts the DTB slot past the end of memory.
     crossing = packer.plan_layout(highest.footprint + 1)
     assert crossing.dtb_offset + packer.DTB_SLOT_BYTES > packer.MEM_SIZE
     for initrd in (None, b""):
         with pytest.raises(
-            AssertionError, match=rf"DTB slot at \+0x{crossing.dtb_offset:x}, .* memory"
+            ValueError, match=rf"DTB slot at \+0x{crossing.dtb_offset:x}, .* memory"
         ):
             packer.check_layout(crossing, firmware, dtb, initrd)
 
@@ -1713,7 +1711,7 @@ def test_sbi_layout_checks_use_the_memory_size(
     firmware, dtb = bytes(0x1000), bytes(0x800)
     # A payload whose DTB slot ends past 64 MiB fits a 1 GiB memory node.
     beyond = packer.plan_layout(packer.MEM_SIZE)
-    with pytest.raises(AssertionError, match=r"overruns the 0x4000000 memory node"):
+    with pytest.raises(ValueError, match=r"overruns the 0x4000000 memory node"):
         packer.check_layout(beyond, firmware, dtb, None)
     packer.check_layout(beyond, firmware, dtb, None, packer.CACHED_REGION_BYTES)
     # An 18 MiB node leaves room for the initramfs up to its end and not past it.
@@ -1721,10 +1719,10 @@ def test_sbi_layout_checks_use_the_memory_size(
     layout = packer.plan_layout(0x1000)
     room = small - layout.initrd_offset
     packer.check_layout(layout, firmware, dtb, bytes(room), small)
-    with pytest.raises(AssertionError, match=r"overruns the 0x1200000 memory node"):
+    with pytest.raises(ValueError, match=r"overruns the 0x1200000 memory node"):
         packer.check_layout(layout, firmware, dtb, bytes(room + 1), small)
     # 16 MiB cannot hold the DTB slot at +16 MiB.
-    with pytest.raises(AssertionError, match=r"overruns the 0x1000000 memory node"):
+    with pytest.raises(ValueError, match=r"overruns the 0x1000000 memory node"):
         _pack_minimal(packer, tmp_path, "--mem-size", "0x1000000")
 
 
@@ -1743,7 +1741,7 @@ def test_sbi_layout_fits_debian_kernel_and_initramfs_in_1_gib() -> None:
         r"initramfs 0x2625a00 bytes at \+0x2610000 overruns the 0x4000000 memory "
         r"node \(its size is --mem-size\)"
     )
-    with pytest.raises(AssertionError, match=overrun):
+    with pytest.raises(ValueError, match=overrun):
         packer.check_layout(layout, firmware, dtb, initrd)
 
 
@@ -3345,6 +3343,16 @@ def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(
     assert (repacked / "sw_ddr.mem").read_bytes() == (stock / "sw_ddr.mem").read_bytes()
     assert (repacked / "sw_ddr.txt").read_bytes() == (stock / "sw_ddr.txt").read_bytes()
 
+    for path in (stock / "sw_ddr.mem", stock / "sw_ddr.txt"):
+        packer.check_prebuilt_memory(path, supplied.read_bytes(), 64 << 20)
+    extra = tmp_path / "oversize.mem"
+    extra.write_text("@01000000\n00000001\n")
+    with pytest.raises(ValueError, match="exceeds the DTB memory bank"):
+        packer.check_prebuilt_memory(extra, supplied.read_bytes(), 64 << 20)
+    extra.write_text("@00000000\n00000001\n")
+    with pytest.raises(ValueError, match="initrd end"):
+        packer.check_prebuilt_memory(extra, supplied.read_bytes(), 64 << 20)
+
     # Reject a DTB whose initrd range disagrees with the packed initrd.
     other_initrd = tmp_path / "other.cpio"
     other_initrd.write_bytes(initrd + b"\x00" * 64)
@@ -3363,6 +3371,27 @@ def test_sbi_packer_accepts_supplied_dtb_and_checks_initrd_range(
                 str(tmp_path / "mismatch"),
             ]
         )
+
+    with pytest.raises(ValueError, match="outside DDR"):
+        packer.main(
+            [
+                *common,
+                "--mem-size",
+                str(32 << 20),
+                "--dtb",
+                str(supplied),
+                "--out",
+                str(repacked),
+            ]
+        )
+    with pytest.raises(ValueError, match="linux,initrd range"):
+        packer.load_dtb(supplied, tmp_path, None)
+    with pytest.raises(ValueError, match="firmware footprint"):
+        packer.main(
+            [*common, "--firmware-footprint", "0x200001", "--out", str(repacked)]
+        )
+    with pytest.raises(ValueError, match="payload footprint"):
+        packer.main([*common, "--payload-footprint", "0x10", "--out", str(repacked)])
 
     # Reject a corrupt or truncated DTB.
     bad_dtb = tmp_path / "bad.dtb"
