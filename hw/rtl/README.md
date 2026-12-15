@@ -235,6 +235,19 @@ If a frame completes while the receiver is still waiting to enqueue a
 byte and the RX FIFO has no room, the receiver keeps the pending byte and
 drops the newly completed frame.
 
+Holding RX low for more than ten bit times signals a break. The receiver
+queues one zero byte and waits for mark (high) and a fresh start bit (low)
+before receiving again. A low stop bit alone discards the frame. The same
+low cannot start another frame, even if software clears the RX FIFO.
+
+When the break byte reaches the head of the queue, LSR at `0x4000_1014`
+reports FE (bit 3) and BI (bit 4) together with DR (bit 0). Reading LSR
+clears FE and BI for that byte. Reading RBR or `UART_RX_DATA` removes the
+byte and its flags. With IER bit 2 enabled, the line status interrupt
+(IIR code 6) takes priority over received data (code 4) and THRE (code 2).
+With IER bit 0 enabled, received data keeps the interrupt asserted until
+the queue is empty, including after the LSR read.
+
 At `0x4000_1008` a write accesses FCR and a read accesses IIR. FCR bit 0
 resets to 0 and sets both IIR bits 7:6 when enabled. A write that changes
 bit 0 clears both queues. With bit 0 set, writing a 1 to FCR bit 1 clears

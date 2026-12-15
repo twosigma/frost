@@ -317,6 +317,10 @@ separate valid-frame and break trials. In this build the firmware enables
 RX interrupts before the prompt and waits 32 UART bit times on the SoC timer
 before reading the 16550 registers. The runner derives the wait from the
 simulation's `CLK_FREQ_HZ` and `SIM_TIMER_SPEEDUP` parameters.
+The bench checks for one RX interrupt in
+each trial and one zero byte with LSR.FE and LSR.BI on break. Read LSR
+before RBR to see the [break status](../hw/rtl/README.md#memory-map)
+for the current byte.
 
 In the BRAM tier the harness runs most programs twice, with a reset but no
 reload in between, so a program must reinitialize its own state. `crt0.S`

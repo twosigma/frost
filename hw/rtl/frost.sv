@@ -443,6 +443,7 @@ module frost #(
   // UART RX interface signals - received data from UART to CPU
   logic        uart_rx_data_valid_to_cpu;
   logic [ 7:0] uart_rx_data_to_cpu;
+  logic        uart_rx_break_to_cpu;
   logic        uart_rx_data_ready_from_cpu;
   logic        uart_rx_clear;
 
@@ -593,6 +594,7 @@ module frost #(
       .i_uart_tx_empty(uart_tx_empty),
       // UART RX interface
       .i_uart_rx_data(uart_rx_data_to_cpu),
+      .i_uart_rx_break(uart_rx_break_to_cpu),
       .i_uart_rx_valid(uart_rx_data_valid_to_cpu),
       .o_uart_rx_ready(uart_rx_data_ready_from_cpu),
       .o_uart_rx_clear(uart_rx_clear),
@@ -894,11 +896,12 @@ module frost #(
 
   /*
     UART RX subsystem. uart_rx runs in the clk_div4 domain like TX, so both
-    derive the same baud rate. A dual-clock FIFO carries received bytes into
-    the SoC domain, where MMIO reads collect them.
+    derive the same baud rate. The dual-clock FIFO carries the break tag
+    with its byte so LSR always describes the head of the receive queue.
   */
 
   logic [7:0] uart_rx_data_from_receiver;
+  logic       uart_rx_break_from_receiver;
   logic       uart_rx_valid_from_receiver;
   logic       uart_rx_ready_to_receiver;
 
@@ -912,6 +915,7 @@ module frost #(
       .i_clear(uart_rx_clear_div4),
       .i_uart (i_uart_rx),
       .o_data (uart_rx_data_from_receiver),
+      .o_break(uart_rx_break_from_receiver),
       .o_valid(uart_rx_valid_from_receiver),
       .i_ready(uart_rx_ready_to_receiver)
   );
@@ -920,7 +924,7 @@ module frost #(
     Buffer received bytes across the UART-to-SoC clock boundary.
   */
   dc_fifo #(
-      .DATA_WIDTH(8)  // 8 bits per UART character
+      .DATA_WIDTH(9)  // Break tag and eight data bits
   ) uart_receive_clock_domain_crossing_fifo (
       .i_clk(i_clk_div4),  // Input: UART clock domain (slow)
       .o_clk(i_clk),  // Output: SoC clock domain
@@ -928,13 +932,13 @@ module frost #(
       .o_rst((ASYNC_CPU_CLOCK ? async_soc_reset : reset_synchronized)),
       .i_write_clear(1'b0),
       .i_read_clear(uart_rx_clear),
-      .i_data(uart_rx_data_from_receiver),
+      .i_data({uart_rx_break_from_receiver, uart_rx_data_from_receiver}),
       // Discard the old receiver offer on the same edge that clears it.
       .i_valid(uart_rx_valid_from_receiver && !uart_rx_clear_div4),
       .o_ready(uart_rx_ready_to_receiver),
       .o_almost_full(),
       .o_empty(),
-      .o_data(uart_rx_data_to_cpu),
+      .o_data({uart_rx_break_to_cpu, uart_rx_data_to_cpu}),
       .o_valid(uart_rx_data_valid_to_cpu),
       .i_ready(uart_rx_data_ready_from_cpu)
   );

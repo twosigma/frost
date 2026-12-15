@@ -38,6 +38,7 @@ NATIVE_RX = 4
 RBR = 0
 IER = 4
 IIR_FCR = 8
+MCR = 0x10
 LSR = 0x14
 
 # The probe programs use x5 for the UART base and x6 and x7 as scratch.
@@ -250,3 +251,58 @@ async def l3_fcr_clears_fifos_and_controls_iir(dut: Any, fcr: int) -> None:
     if rx_remaining:
         assert after_rbr == (0x41, 0x42)
     assert not int(dut.uart_rx_data_valid_to_cpu.value)
+
+
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+@cocotb.parametrize(ier=[4, 5])
+async def break_status_at_fifo_head(dut: Any, ier: int) -> None:
+    """Line status follows each queued break and takes priority over RX data."""
+    data_irq = 0xC4 if ier & 1 else 0xC1
+    reads = [
+        (IIR_FCR, data_irq),
+        (LSR, 0x61),
+        (RBR, 0x41),
+        (IIR_FCR, 0xC6),
+        (MCR, 0),  # Reading the other word in the LSR beat cannot clear FE/BI.
+        (LSR, 0x79),
+        (IIR_FCR, data_irq),
+        (LSR, 0x61),  # LSR cleared both flags but left the zero in the FIFO.
+        (RBR, 0),
+        (IIR_FCR, 0xC6),
+        (LSR, 0x79),
+        (RBR, 0),
+        (LSR, 0x61),  # The last zero was a valid frame.
+        (RBR, 0),
+        (LSR, 0x60),
+        (IIR_FCR, 0xC1),
+    ]
+    await _boot(
+        dut,
+        [
+            enc_lui(5, UART_BASE >> 12),
+            enc_i(1, 0, 0, 6),
+            enc_s(6, 5, 2, IIR_FCR),
+            enc_i(ier, 0, 0, 6),
+            enc_s(6, 5, 2, IER),
+            enc_i_load(IIR_FCR, 5, 2, 7),
+            *WAIT_FOR_RX,
+            enc_lui(9, 2),  # Wait 8192 iterations for the other three bytes.
+            enc_i(-1, 9, 0, 9),
+            enc_b(0, 9, 1, -4),
+            *(enc_i_load(offset, 5, 2, 7) for offset, _ in reads),
+            enc_j(0, 0),
+        ],
+    )
+    rx = UartRxDriver(dut)
+    assert await _read_capture(dut, IIR_FCR) == 0xC1
+    await rx.send_byte(0x41)
+    for _ in range(2):
+        await rx.send_break(11, 1)
+    await rx.send_byte(0)
+    for offset, expected in reads:
+        value = await _read_capture(dut, offset)
+        assert value == expected, (
+            f"UART +{offset:#x}: {value:#x}, expected {expected:#x}"
+        )
+        if offset == IIR_FCR:
+            assert int(_soc(dut).aplic_inst.i_src.value) & 1 == int(expected != 0xC1)

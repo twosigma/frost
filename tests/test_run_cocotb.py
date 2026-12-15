@@ -3959,7 +3959,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="uart_echo",
         nic_mac_clocks=False,
         extra_env=(("EXTRA_CFLAGS", "-DUART_ECHO_RX_TEST"),),
-        description="UART receive, echo and RX interrupt on a valid frame and after break",
+        description="UART echo, valid-frame RX and one zero with FE, BI and RX interrupt on break",
     ),
     # Fetch-latency fuzz: the same real programs with the simulation-only
     # variable-latency fetch provider (random i_instr_valid gaps), which
@@ -6708,14 +6708,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "uart_rx_backpressure": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_rx_backpressure",
         hdl_toplevel_module="uart_rx",
-        description="Preserve a pending UART RX byte when a second frame arrives",
+        description="UART RX backpressure, break duration, clear and recovery",
         include_in_pytest=False,
         verilator_extra_args=("-GCLK_FREQ_HZ=1843200",),
     ),
     "uart_mmio_repro": CocotbRunConfig(
         python_test_module="cocotb_tests.test_uart_mmio_repro",
         hdl_toplevel_module="frost",
-        description="UART empty-read safety, 16550 FIFO clears and IIR reporting",
+        description="UART empty reads, 16550 FIFO clears, break status and interrupt priority",
         include_in_pytest=False,
         extra_env=(("FROST_FULL_VISIBILITY", "1"),),
         verilator_extra_args=(
