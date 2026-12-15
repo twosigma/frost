@@ -6734,11 +6734,13 @@ module tomasulo_wrapper #(
   // and the L1D and the L0 hold an older value. An AMO write of the byte's
   // dword stops the value checks (f_wb_untracked_q).
   //   - ordering: a load of the byte checked while it is stale matches the
-  //     store check, and a forward from the buffer carries the latest value;
+  //     store check. A buffer forward carries the latest value and cannot
+  //     overlap an absorb of the byte on the probe edge.
   //   - L0 coherence: no L0 hit returns the byte while it is stale, and no
   //     L0 hit is for the dword (or zero block) of a drain beat on the port;
   //     every drain beat drives the L0 store port with its address, block,
-  //     hashed index bits and write-through permission;
+  //     hashed index bits and write-through permission. lq_l0_cache checks
+  //     the deferred action and lookup suppression on the next cycle.
   //   - drain: beats follow the L1D's store credit, pass-through writes find
   //     the buffer empty with no beat outstanding, an empty buffer has
   //     written the latest value, and a buffer with credit drains once
@@ -6824,11 +6826,14 @@ module tomasulo_wrapper #(
     // the LQ still holds the load; the ROB then ignores the L0 hit's result.
     wire wb_ld_live = ({1'b0, sq_check_rob_tag - head_tag} < o_rob_count) &&
         !rob_entry_done[sq_check_rob_tag];
-    logic f_wb_chk_q, f_wb_chk_stale_q;
+    logic f_wb_chk_q, f_wb_chk_stale_q, f_wb_chk_absorb_q;
     logic [7:0] f_wb_chk_latest_q;
     always_ff @(posedge i_clk) begin
       f_wb_chk_q <= i_rst_n && sq_check_capture_valid && wb_ld_hits && !f_wb_untracked_q;
       f_wb_chk_stale_q <= i_rst_n && sq_check_capture_valid && wb_ld_hits && f_wb_stale;
+      // The buffer's data read precedes this edge's absorb. An overlapping
+      // load must retry even when an older entry covers the whole load.
+      f_wb_chk_absorb_q <= wb_absorb && wb_sq_hits;
       f_wb_chk_latest_q <= f_wb_latest_q;
     end
 
@@ -6861,7 +6866,7 @@ module tomasulo_wrapper #(
         if (f_wb_chk_stale_q) p_wbuf_stale_load_matches : assert (sq_forward.match);
         if (f_wb_chk_q && sq_forward.can_forward && !sq_forward_sq.match)
           p_wbuf_forward_latest :
-          assert (sq_forward.data[f_wb_addr[2:0]*8+:8] == f_wb_chk_latest_q);
+          assert (!f_wb_chk_absorb_q && sq_forward.data[f_wb_addr[2:0]*8+:8] == f_wb_chk_latest_q);
         // L0 coherence.
         if (lq_l0_hit && wb_ld_hits && wb_ld_live)
           p_wbuf_l0_hit_not_stale : assert (!f_wb_stale);
@@ -6897,6 +6902,7 @@ module tomasulo_wrapper #(
         cover (lq_l0_hit && wb_ld_hits && !wb_ld_live && f_wb_stale);
         cover_wbuf_l0_hit_after_drain :
         cover (lq_l0_hit && wb_ld_hits && f_wb_absorbed_q && !f_wb_stale);
+        cover_wbuf_sq_pass : cover (wb_sq_pass);
         cover_wbuf_drained_empty :
         cover (f_wb_absorbed_q && wbuf_count == 3'd0 && f_wb_mem_q != f_wb_init);
         cover_wbuf_progress : cover (f_wb_idle_q);

@@ -1901,7 +1901,7 @@ runner allowances are 3,000 seconds, retaining the same 100-cycle bound.
 | `rs_issue_tag_copies` | Each of `tomasulo_wrapper`'s INT_RS issue-tag copies equals its tag after one clock edge, from any initial state: the wrapper is read as `tomasulo_wrapper` reads it, the eight copy assertions (the wrapper's only checks gated by `$initstate`) are kept, every other assertion, every assumption and every cover is removed, the outputs are deleted and the two next-tag nets are cut to free values; induction of depth 2 |
 | `tomasulo_wrapper` | The back end together (ROB, RAT, four stations, CDB arbiter, and memory queues): a full flush or reset empties every structure, each station's copy of the CDB matches the bus, and the stations' ROB-tag rule holds with the real ROB allocator. See below |
 | `tomasulo_wrapper_commit_bus` | The wrapper's ROB, commit pipeline, RAT and fence flush, with both retirement and rename lanes. See below |
-| `tomasulo_wbuf` | The back end in the core's memory configuration (Normal memory with the coherent hierarchy, the post-commit write buffer and the deferred L0 store write, as `cpu_ooo` sets them). `bmc` checks the wrapper's own assertions in that configuration to depth 4. The other tasks use an eight-entry L0 (hashed index), abstract functional units and a memory-only program, and follow one symbolic byte of cached memory: its latest committed value as stores leave the SQ and its value as the router port writes it. `wbuf_bmc` (depth 12 from reset, ABC) checks eight assertions: a load checked while the byte is stale matches the store check and a buffer forward carries the latest value; no L0 hit for a load the ROB still waits on returns a stale byte, and no L0 hit is for the dword or zero block of a drain beat; every drain beat drives the L0 store port with its address, block, hashed index bits and write-through permission; beats follow the L1D store credit, a pass-through write finds the buffer empty with no beat outstanding, and an empty buffer has written the latest value. `drain_bmc` (depth 16) checks that a buffer with credit drains once its gather window passes without an absorb; the window first closes beyond depth 12. The environment acknowledges only outstanding router writes, allocates no instruction already done (JAL, FENCE, FENCE.I, WFI, MRET), and ties the early-recovery flush to a partial flush that is not a commit-time recovery. Three BTOR cover searches reach the stale load, a buffer forward and a stale L0 hit for a retired load (`wbuf_cover`, depth 12), L0 hits beside and after a drain (`wbuf_cover_l0`, depth 14), and a drained buffer and the drain-progress state (`wbuf_cover_drain`, depth 16). Bounded proofs only |
+| `tomasulo_wbuf` | Bounded checks of store ordering, forwarding, deferred L0 updates and clears, and drain progress in the wrapper. See [Write buffer and deferred L0 stores](#write-buffer-and-deferred-l0-stores) for the configuration and coverage. |
 | `reservation_station_twin` | The indexed source-write selects (LUT5 and LUT3) in the INT-station configuration equal their portable form. Both forms open undefined values, preserve matching compiled RAM initializers, cut every register, verify matching compiled ports and prove every comparison point including the LUT cone, within a 600-second limit (see Primitive twins) |
 
 `reservation_station` checks the module's default parameters at BMC depth
@@ -2059,6 +2059,71 @@ and a `satp` write followed by its delayed flush. Both tasks run in the
 parallel `test-formal` matrix (limits in `formal/tomasulo_wrapper_commit_bus.sby`
 and `tests/test_run_formal.py`). BMC uses ABC and replays failures with Boolector to report
 the failing assertion.
+
+#### Write buffer and deferred L0 stores
+
+`tomasulo_wbuf` enables `CACHE_NORMAL_MEMORY`, `CMO_HOME`, `STORE_WBUF`,
+`L0_STORE_DEFER`, `REGISTERED_SECTOR_MATCH` and `LQ_PROBE_LAUNCH` together.
+The scalar wrapper runs with translation off. These bounded checks differ
+from the full coherent `cpu_ooo` configuration in several ways.
+
+- `bmc` checks the wrapper and station assertions to depth 4 with the default
+  128-entry L0. The other tasks abstract arithmetic units and use eight L0
+  entries. The LQ, SQ and buffer still hash `PA[5:3] ^ PA[8:6]`, but the L0
+  uses one RAM bank. The 512-entry configuration uses eight banks and folds
+  in `PA[14:12]`. All eight entries in the small cache share one block
+  index, so a tag-blind `cbo.zero` invalidation suppresses every lookup on
+  its launch cycle.
+- `SPLIT_RS_DISPATCH`, `ENABLE_DISPATCH_DONE_REPAIR` and
+  `ROB_SHARED_LINK_BANK` stay at zero. The core enables all three.
+  `MEM_RESPONSE_ERRORS=0` gives the SQ `PRECISE_UNCACHED=0` and the LQ
+  `CACHE_UNCACHED_DATA=1`, permitting uncached fills. The precise uncached
+  store and bus-error paths used with `VARIABLE_UNCACHED=1` are outside
+  these checks.
+- The abstract tasks allow only memory-station dispatch and tie the eight
+  completion injection ports low. Neither ROB slot allocates an instruction
+  that starts done (JAL, FENCE, FENCE.I, WFI or MRET). The
+  `tomasulo_wrapper_wbuf` simulation exercises commit-time fence drains.
+  Early recovery follows a partial flush outside head-commit recovery.
+  The router can acknowledge only outstanding writes.
+
+`wbuf_bmc` checks 11 assertions from reset through frame 11. The proof
+tracks one symbolic cached byte, comparing the latest value leaving the SQ
+with the value written at the router port. An AMO write to its dword ends
+value tracking. While the two values differ, a load probing that byte must
+match the store check and a load still awaited by the ROB cannot hit in L0.
+A buffer forward must carry the latest byte. If the buffer absorbs that
+byte on the probe edge, even an older entry covering the whole load cannot
+forward. An SQ match retains priority.
+
+Each drain beat requires prior L1D credit and drives the L0 store port with
+its address, block flag, hash and write-through permission. The lookup must
+miss on the draining dword or zero block. Inside `lq_l0_cache`, the proof
+predicts the action of each non-block launch from the strobes, resident
+tag, previous store, fill and invalidations. One cycle later it checks the
+RAM write enable, index, tag, data, byte enables and next valid bit for an
+update, or the invalidation for a clear, allowing a different-tag fill to
+replace the entry. `lookup_pending` must identify exactly a lookup of the
+pending dword and suppress its hit. These checks include pass-through
+writes and use the wrapper inputs without standalone cache assumptions.
+External read data remains unconstrained.
+
+A pass-through write requires an empty buffer with no drain outstanding.
+An empty buffer must have written the latest tracked value. `drain_bmc`
+extends to depth 16 to check progress with credit after four quiet cycles
+without an absorb, once the port is free and no blocked load takes priority.
+
+Both tasks use ABC `bmc3`. The 11 assertions took 1,199.563 seconds with
+CaDiCaL against a 2,880-second runner limit. The deeper progress
+check uses Glucose. The three BTOR cover searches keep word-level
+operations. For `wbuf_cover_l0`, Yosys propagates the existing
+translation-off assumption before the search.
+
+| Cover task | Depth | Scenarios |
+| --- | ---: | --- |
+| `wbuf_cover` | 12 | A stale load probe, a buffer forward and a stale L0 hit for a retired load allowed by the free branch update |
+| `wbuf_cover_l0` | 14 | L0 hits beside and after a drain |
+| `wbuf_cover_drain` | 16 | SQ pass-through, a drained buffer and the drain-progress condition |
 
 #### Slot-two memory forwarding scope and trigger witnesses
 
