@@ -24,11 +24,17 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from native_result import (
+    IMAGE_FILES as IMAGE_FILES,
+    RESET_PREFIX,
+    VERDICT_CHECK_CYCLES,
+    check_completion,
+    image_hash as image_hash,
+    read_summary,
+    require,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
-IMAGE_FILES = ("sw.mem", "sw64.mem", "sw_ddr.mem")
-# The cocotb program loop counts from the edge that releases the 20-edge reset.
-# The native harness counts from its first edge, including the preceding 19.
-RESET_PREFIX = 19
 NATIVE_INPUTS = (
     "sim/native/Makefile",
     "sim/native/coremark_report.h",
@@ -84,14 +90,29 @@ class VectorTestResult:
     image_sha256: str | None = None
 
 
-def image_hash(directory: Path) -> str:
-    """Hash the three memory files in load order with unambiguous boundaries."""
-    digest = hashlib.sha256()
-    for name in IMAGE_FILES:
-        data = (directory / name).read_bytes()
-        digest.update(len(data).to_bytes(8, "big"))
-        digest.update(data)
-    return digest.hexdigest()
+def _check_native_result(
+    result: VectorTestResult, summary: Path, capture: Path, max_cycles: int
+) -> None:
+    """Require fresh, checked execution of the generated guest's exact verdict."""
+    info = read_summary(summary)
+    result.assertions_armed = (
+        info.get("assertions_compiled") is True and info.get("assertions_armed") is True
+    )
+    if type(info.get("cycles")) is int:
+        result.cycles = max(0, info["cycles"] - RESET_PREFIX)
+    uart = capture.read_bytes()
+    check_completion(result.name, info, uart, drain=0, check=VERDICT_CHECK_CYCLES)
+    require(
+        type(info.get("advanced_cycles")) is int
+        and info["advanced_cycles"] == info["cycles"]
+        and info["cycles"] + info["verdict_check_cycles"] <= max_cycles + RESET_PREFIX
+        and info.get("unchecked_prefix", False) is False,
+        f"{result.name}: invalid native cycle evidence",
+    )
+    require(
+        uart == b"<<PASS>>\n" and info["coremark_ticks"] is None,
+        f"{result.name}: expected only the vector guest's <<PASS>> line",
+    )
 
 
 class VectorSimulator:
@@ -268,14 +289,18 @@ class VectorSimulator:
         log = directory / f"{self.backend}.log"
         summary = directory / "native-summary.json"
         env = self.env.copy()
+        capture = directory / "native.uart"
         if self.backend == "native":
             summary.unlink(missing_ok=True)
+            capture.unlink(missing_ok=True)
             command = [
                 str(self.binary),
                 "--mem-dir",
                 str(directory),
                 "--summary-json",
                 str(summary),
+                "--uart-out",
+                str(capture),
                 "--max-cycles",
                 str(self.max_cycles + RESET_PREFIX),
             ]
@@ -321,15 +346,13 @@ class VectorSimulator:
             finally:
                 result.wall_seconds = time.monotonic() - start
         output = log.read_text(errors="replace")
+        evidence_error = ""
         if self.backend == "native":
-            if summary.is_file():
-                info = json.loads(summary.read_text())
-                result.assertions_armed = (
-                    info["assertions_compiled"] is True
-                    and info["assertions_armed"] is True
-                )
-                result.cycles = max(0, info["cycles"] - RESET_PREFIX)
-                result.passed = info["passed"] is True and info["failed"] is False
+            try:
+                _check_native_result(result, summary, capture, self.max_cycles)
+                result.passed = sim.returncode == 0 and result.assertions_armed is True
+            except (AssertionError, KeyError, OSError, ValueError) as error:
+                evidence_error = f"invalid native evidence: {error}"
         else:
             result.assertions_armed = (
                 "Simulation assertions armed after reset" in output
@@ -338,17 +361,21 @@ class VectorSimulator:
             if count:
                 result.cycles = int(count[1])
             result.passed = "Run 1 PASSED: Program printed success marker" in output
-        result.passed = bool(
-            result.passed
-            and sim.returncode == 0
-            and result.assertions_armed
-            and result.cycles is not None
-            and "<<PASS>>" in output
-            and "<<FAIL>>" not in output
-        )
+            result.passed = bool(
+                result.passed
+                and sim.returncode == 0
+                and result.assertions_armed
+                and result.cycles is not None
+                and result.cycles > 0
+                and "<<PASS>>" in output
+                and "<<FAIL>>" not in output
+            )
         if not result.passed:
             detail = re.search(r"(?m)^.*(?:%Error|Assertion failed).*", output)
-            reason = f"simulator exited {sim.returncode}, assertions armed={result.assertions_armed}"
+            reason = (
+                evidence_error
+                or f"simulator exited {sim.returncode}, assertions armed={result.assertions_armed}"
+            )
             if detail:
                 reason = detail[0].strip()
             elif "<<FAIL>>" in output:

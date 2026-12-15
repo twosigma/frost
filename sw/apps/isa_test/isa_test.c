@@ -17,10 +17,10 @@
 /**
  * Self-checks FROST's RV64 instructions, machine-mode CSRs and traps.
  *
- * Each check runs an instruction on known inputs; the summary reports results by
- * extension. TEST compares the low 32 bits of a result and TEST64 all 64. A 32-bit
- * inline-asm operand arrives sign-extended in its 64-bit register, so an operand
- * written 0x80000000 is 0xFFFFFFFF80000000 to the instruction.
+ * The summary requires the full case count for every extension. TEST compares
+ * the low 32 bits of a result and TEST64 compares all 64. A 32-bit inline-asm
+ * operand arrives sign-extended in its 64-bit register, so an operand written
+ * 0x80000000 is 0xFFFFFFFF80000000 to the instruction.
  */
 
 #include "csr.h"
@@ -32,11 +32,14 @@
 #include <stdint.h>
 
 /* -- Test Framework -- */
-/* Per-extension test capacity. */
+/* Maximum number of failure names saved per extension in verbose mode. */
 #define MAX_TESTS_PER_EXT 64
 
-/* Compact mode: use test numbers instead of names to save space */
+/* Use test numbers to fit in low BRAM. Build with COMPACT_MODE=0 in DDR
+ * to print the instruction names. */
+#ifndef COMPACT_MODE
 #define COMPACT_MODE 1
+#endif
 
 /* Extension IDs. */
 typedef enum {
@@ -81,6 +84,28 @@ static const char *extension_names[EXT_COUNT] = {
     "MachMode"     /* Machine mode (RTOS support) */
 };
 
+/* Compact and verbose builds run the same cases. Keep these counts
+ * independent of the calls in main so an omitted group fails the summary. */
+static const uint8_t expected_tests[EXT_COUNT] = {
+    [EXT_RV64I] = 87,
+    [EXT_M] = 49,
+    [EXT_A] = 37,
+    [EXT_C] = 35,
+    [EXT_F] = 97,
+    [EXT_D] = 96,
+    [EXT_ZICSR] = 3,
+    [EXT_ZICNTR] = 4,
+    [EXT_ZIFENCEI] = 1,
+    [EXT_ZBA] = 14,
+    [EXT_ZBB] = 64,
+    [EXT_ZBS] = 31,
+    [EXT_ZBC] = 4,
+    [EXT_ZICOND] = 8,
+    [EXT_ZBKB] = 8,
+    [EXT_ZIHINTPAUSE] = 2,
+    [EXT_MMODE] = 23,
+};
+
 /* Test result tracking */
 typedef struct {
     uint32_t tests_passed;
@@ -96,6 +121,12 @@ static const char *failed_instructions[EXT_COUNT][MAX_TESTS_PER_EXT];
 static uint32_t failed_count[EXT_COUNT];
 #endif
 
+static bool extension_passed(extension_id_t ext)
+{
+    return expected_tests[ext] != 0 && results[ext].tests_passed == expected_tests[ext] &&
+           results[ext].tests_failed == 0;
+}
+
 static extension_id_t current_ext;
 static uint32_t current_test_index;
 
@@ -109,7 +140,7 @@ static uint32_t current_test_index;
 
 #define END_EXTENSION()                                                                            \
     do {                                                                                           \
-        if (results[current_ext].tests_failed == 0) {                                              \
+        if (extension_passed(current_ext)) {                                                       \
             uart_printf(" OK (%lu)\n", (unsigned long) results[current_ext].tests_passed);         \
         } else {                                                                                   \
             uart_printf(" FAIL\n");                                                                \
@@ -199,6 +230,15 @@ static uint32_t current_test_index;
         current_test_index++;                                                                      \
     } while (0)
 
+/* Keep both inputs and the raw output at XLEN, including for instructions
+ * that must sign-extend a word result. */
+#define TEST_RR64(name, op, a, b, expected)                                                        \
+    do {                                                                                           \
+        uint64_t rd;                                                                               \
+        __asm__ volatile(op " %0, %1, %2" : "=r"(rd) : "r"((uint64_t) (a)), "r"((uint64_t) (b)));  \
+        TEST64(name, rd, expected);                                                                \
+    } while (0)
+
 /* -- RV64I Base Integer Tests -- */
 
 static void test_rv64i(void)
@@ -209,16 +249,11 @@ static void test_rv64i(void)
     int32_t signed_result;
 
     /* ===== ADD: rd = rs1 + rs2 ===== */
-    __asm__ volatile("add %0, %1, %2" : "=r"(result) : "r"(100), "r"(23));
-    TEST("ADD basic", result, 123);
-    __asm__ volatile("add %0, %1, %2" : "=r"(result) : "r"(0), "r"(0));
-    TEST("ADD 0+0", result, 0);
-    __asm__ volatile("add %0, %1, %2" : "=r"(result) : "r"(0xFFFFFFFF), "r"(1));
-    TEST("ADD overflow", result, 0); /* Wraps around */
-    __asm__ volatile("add %0, %1, %2" : "=r"(result) : "r"(0x7FFFFFFF), "r"(1));
-    TEST("ADD sign flip", result, 0x80000000);
-    __asm__ volatile("add %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(0x80000000));
-    TEST("ADD MIN+MIN", result, 0);
+    TEST_RR64("ADD basic", "add", 100, 23, 123);
+    TEST_RR64("ADD 0+0", "add", 0, 0, 0);
+    TEST_RR64("ADD overflow", "add", UINT64_MAX, 1, 0);
+    TEST_RR64("ADD past INT32_MAX", "add", INT32_MAX, 1, 0x80000000ull);
+    TEST_RR64("ADD MIN+MIN", "add", INT32_MIN, INT32_MIN, 0xFFFFFFFF00000000ull);
 
     /* ===== SUB: rd = rs1 - rs2 ===== */
     __asm__ volatile("sub %0, %1, %2" : "=r"(result) : "r"(100), "r"(23));
@@ -329,10 +364,11 @@ static void test_rv64i(void)
     TEST("SLTIU 5<10", result, 1);
 
     /* ===== Shift immediates ===== */
-    __asm__ volatile("slli %0, %1, 0" : "=r"(result) : "r"(0x12345678));
-    TEST("SLLI by 0", result, 0x12345678);
-    __asm__ volatile("slli %0, %1, 31" : "=r"(result) : "r"(1));
-    TEST("SLLI by 31", result, 0x80000000);
+    uint64_t shifted;
+    __asm__ volatile("slli %0, %1, 0" : "=r"(shifted) : "r"(0x12345678ull));
+    TEST64("SLLI by 0", shifted, 0x12345678);
+    __asm__ volatile("slli %0, %1, 31" : "=r"(shifted) : "r"(1ull));
+    TEST64("SLLI by 31", shifted, 0x80000000ull);
     __asm__ volatile("srli %0, %1, 0" : "=r"(result) : "r"(0x12345678));
     TEST("SRLI by 0", result, 0x12345678);
     __asm__ volatile("srli %0, %1, 31" : "=r"(result) : "r"(0x80000000));
@@ -524,73 +560,40 @@ static void test_m_extension(void)
     uint32_t result;
     int32_t signed_result;
 
-    /* ===== MUL: rd = (rs1 * rs2)[63:0]; result keeps the low word ===== */
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(7), "r"(6));
-    TEST("MUL basic", result, 42);
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(0), "r"(0x12345678));
-    TEST("MUL 0*x", result, 0);
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(0x12345678), "r"(0));
-    TEST("MUL x*0", result, 0);
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(1), "r"(0xDEADBEEF));
-    TEST("MUL 1*x", result, 0xDEADBEEF);
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(-1), "r"(5));
-    TEST("MUL -1*5", result, (uint32_t) -5);
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(-1), "r"(-1));
-    TEST("MUL -1*-1", result, 1);
-    /* Products wider than 32 bits: result keeps the low word */
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(0x10000), "r"(0x10000));
-    TEST("MUL overflow", result, 0); /* Lower 32 bits of 0x100000000 */
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(2));
-    TEST("MUL MIN*2", result, 0); /* -2^32, low word 0 */
-    __asm__ volatile("mul %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(0x80000000));
-    TEST("MUL MIN*MIN", result, 0); /* Lower 32 bits of 2^62 */
+    /* ===== MUL: low 64 bits of the product ===== */
+    TEST_RR64("MUL basic", "mul", 7, 6, 42);
+    TEST_RR64("MUL 0*x", "mul", 0, 0x12345678, 0);
+    TEST_RR64("MUL x*0", "mul", 0x12345678, 0, 0);
+    TEST_RR64("MUL 1*x", "mul", 1, 0xFFFFFFFFDEADBEEFull, 0xFFFFFFFFDEADBEEFull);
+    TEST_RR64("MUL -1*5", "mul", -1, 5, -5);
+    TEST_RR64("MUL -1*-1", "mul", -1, -1, 1);
+    TEST_RR64("MUL past UINT32_MAX", "mul", 0x10000, 0x10000, 0x100000000ull);
+    TEST_RR64("MUL MIN*2", "mul", INT32_MIN, 2, 0xFFFFFFFF00000000ull);
+    TEST_RR64("MUL MIN*MIN", "mul", INT32_MIN, INT32_MIN, 0x4000000000000000ull);
 
-    /* ===== MULH: rd = (rs1 * rs2)[127:64] (signed * signed); result keeps rd[31:0] ===== */
-    __asm__ volatile("mulh %0, %1, %2" : "=r"(result) : "r"(0x10000), "r"(0x10000));
-    TEST("MULH basic", result, 0); /* rv64: product fits 64b, high is sign */
-    __asm__ volatile("mulh %0, %1, %2" : "=r"(result) : "r"(0), "r"(0xFFFFFFFF));
-    TEST("MULH 0*x", result, 0);
-    __asm__ volatile("mulh %0, %1, %2" : "=r"(signed_result) : "r"(-2), "r"(0x80000000));
-    TEST("MULH -2*MIN", signed_result, 0); /* rv64: positive, high 64 = 0 */
-    __asm__ volatile("mulh %0, %1, %2" : "=r"(signed_result) : "r"(-1), "r"(-1));
-    TEST("MULH -1*-1", signed_result, 0); /* 1, high bits = 0 */
-    /* MIN * MIN signed: (-2^31)^2 = 2^62 fits in 64 bits, so the high half is 0 */
-    __asm__ volatile("mulh %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(0x80000000));
-    TEST("MULH MIN*MIN", result, 0);
-    /* MAX * MAX signed: (2^31-1)^2 = 2^62 - 2^32 + 1 fits in 64 bits, high half 0 */
-    __asm__ volatile("mulh %0, %1, %2" : "=r"(result) : "r"(0x7FFFFFFF), "r"(0x7FFFFFFF));
-    TEST("MULH MAX*MAX", result, 0);
-    /* MIN * MAX signed: -2^31 * (2^31-1) is negative and fits in 64 bits, high half all ones */
-    __asm__ volatile("mulh %0, %1, %2" : "=r"(signed_result) : "r"(0x80000000), "r"(0x7FFFFFFF));
-    TEST("MULH MIN*MAX", signed_result, (int32_t) 0xFFFFFFFF);
+    /* ===== MULH: signed x signed high half ===== */
+    TEST_RR64("MULH basic", "mulh", 0x10000, 0x10000, 0);
+    TEST_RR64("MULH 0*x", "mulh", 0, -1, 0);
+    TEST_RR64("MULH -2*MIN", "mulh", -2, INT32_MIN, 0);
+    TEST_RR64("MULH -1*-1", "mulh", -1, -1, 0);
+    TEST_RR64("MULH MIN*MIN", "mulh", INT32_MIN, INT32_MIN, 0);
+    TEST_RR64("MULH MAX*MAX", "mulh", INT32_MAX, INT32_MAX, 0);
+    TEST_RR64("MULH MIN*MAX", "mulh", INT32_MIN, INT32_MAX, UINT64_MAX);
 
-    /* ===== MULHU: rd = (rs1 * rs2)[127:64] (unsigned * unsigned) ===== */
-    /* The 32-bit operands are sign-extended into 64-bit registers, so 0xFFFFFFFF is 2^64-1. */
-    __asm__ volatile("mulhu %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(2));
-    TEST("MULHU basic", result, 1);
-    __asm__ volatile("mulhu %0, %1, %2" : "=r"(result) : "r"(0), "r"(0xFFFFFFFF));
-    TEST("MULHU 0*MAX", result, 0);
-    /* MAX * MAX unsigned: (2^64-1)^2 = 2^128 - 2^65 + 1, high half 2^64-2, low word 0xFFFFFFFE */
-    __asm__ volatile("mulhu %0, %1, %2" : "=r"(result) : "r"(0xFFFFFFFF), "r"(0xFFFFFFFF));
-    TEST("MULHU MAX*MAX", result, 0xFFFFFFFE);
-    /* 0x80000000 extends to 2^64-2^31; its square has high half 2^64-2^32, low word 0 */
-    __asm__ volatile("mulhu %0, %1, %2" : "=r"(result) : "r"(0x80000000), "r"(0x80000000));
-    TEST("MULHU 0x8*0x8", result, 0x00000000);
+    /* ===== MULHU: unsigned x unsigned high half ===== */
+    const uint64_t high_word = 0xFFFFFFFF80000000ull;
+    TEST_RR64("MULHU basic", "mulhu", high_word, 2, 1);
+    TEST_RR64("MULHU 0*MAX", "mulhu", 0, UINT64_MAX, 0);
+    TEST_RR64("MULHU MAX*MAX", "mulhu", UINT64_MAX, UINT64_MAX, UINT64_MAX - 1);
+    /* (2^64 - 2^31)^2 = 2^128 - 2^96 + 2^62. */
+    TEST_RR64("MULHU high bits", "mulhu", high_word, high_word, 0xFFFFFFFF00000000ull);
 
-    /* ===== MULHSU: rd = (rs1 * rs2)[127:64] (signed * unsigned) ===== */
-    __asm__ volatile("mulhsu %0, %1, %2" : "=r"(signed_result) : "r"(-1), "r"(1));
-    TEST("MULHSU -1*1", signed_result, -1); /* -1 * 1 = -1, sign-extended high bits */
-    __asm__ volatile("mulhsu %0, %1, %2" : "=r"(result) : "r"(1), "r"(0xFFFFFFFF));
-    TEST("MULHSU 1*MAX", result, 0); /* 1 * (2^64-1), high = 0 */
-    __asm__ volatile("mulhsu %0, %1, %2" : "=r"(signed_result) : "r"(-1), "r"(0xFFFFFFFF));
-    TEST("MULHSU -1*MAX", signed_result, -1); /* -1 * MAX = -MAX, high = -1 */
-    /* MIN (signed) * MAX (unsigned): -2^31 * (2^64-1) = -2^95 + 2^31; high half 2^64-2^31,
-     * low word 0x80000000 */
-    __asm__ volatile("mulhsu %0, %1, %2" : "=r"(signed_result) : "r"(0x80000000), "r"(0xFFFFFFFF));
-    TEST("MULHSU MIN*MAX", signed_result, (int32_t) 0x80000000);
-    /* MAX (signed) * MAX (unsigned): (2^31-1) * (2^64-1), high half 2^31-2 = 0x7FFFFFFE */
-    __asm__ volatile("mulhsu %0, %1, %2" : "=r"(result) : "r"(0x7FFFFFFF), "r"(0xFFFFFFFF));
-    TEST("MULHSU SMAX*UMAX", result, 0x7FFFFFFE);
+    /* ===== MULHSU: signed x unsigned high half ===== */
+    TEST_RR64("MULHSU -1*1", "mulhsu", -1, 1, UINT64_MAX);
+    TEST_RR64("MULHSU 1*MAX", "mulhsu", 1, UINT64_MAX, 0);
+    TEST_RR64("MULHSU -1*MAX", "mulhsu", -1, UINT64_MAX, UINT64_MAX);
+    TEST_RR64("MULHSU MIN*MAX", "mulhsu", INT32_MIN, UINT64_MAX, 0xFFFFFFFF80000000ull);
+    TEST_RR64("MULHSU SMAX*UMAX", "mulhsu", INT32_MAX, UINT64_MAX, 0x7FFFFFFE);
 
     /* ===== DIV: rd = rs1 / rs2 (signed) ===== */
     __asm__ volatile("div %0, %1, %2" : "=r"(signed_result) : "r"(42), "r"(7));
@@ -671,7 +674,8 @@ static void test_a_extension(void)
      * intervening writes and coherence invalidations clear the reservation. */
     volatile uint32_t atomic_mem __attribute__((aligned(8))) = 0;
     volatile uint32_t atomic_mem2 __attribute__((aligned(8))) = 0;
-    uint32_t result, result2;
+    uint32_t result;
+    uint64_t lr_value, result2;
 
     /* ===== LR.W / SC.W: Load-reserved / Store-conditional ===== */
     /* Basic success case */
@@ -679,20 +683,20 @@ static void test_a_extension(void)
     __asm__ volatile("lr.w %0, (%2)\n"     /* Load-reserved */
                      "addi %0, %0, 1\n"    /* Modify */
                      "sc.w %1, %0, (%2)\n" /* Store-conditional */
-                     : "=&r"(result), "=&r"(result2)
+                     : "=&r"(lr_value), "=&r"(result2)
                      : "r"(&atomic_mem)
                      : "memory");
     TEST("LR.W/SC.W value", atomic_mem, 0x12345679);
-    TEST("SC.W success=0", result2, 0); /* 0 = success */
+    TEST64("SC.W success=0", result2, 0); /* 0 = success */
 
     /* Back-to-back LR/SC storing zero (tests pipeline forwarding) */
     atomic_mem = 100;
     __asm__ volatile("lr.w %0, (%2)\n"       /* LR to atomic_mem */
                      "sc.w %1, zero, (%2)\n" /* SC should succeed (store 0) */
-                     : "=&r"(result), "=&r"(result2)
+                     : "=&r"(lr_value), "=&r"(result2)
                      : "r"(&atomic_mem)
                      : "memory");
-    TEST("SC.W store zero", result2, 0);
+    TEST64("SC.W store zero", result2, 0);
     TEST("SC.W zero value", atomic_mem, 0);
 
     /* SC.W failure case: SC to different address than LR (reservation lost) */
@@ -700,10 +704,11 @@ static void test_a_extension(void)
     atomic_mem2 = 0xBBBBBBBB;
     __asm__ volatile("lr.w %0, (%2)\n"     /* LR from atomic_mem */
                      "sc.w %1, %0, (%3)\n" /* SC to atomic_mem2, a different address */
-                     : "=&r"(result), "=&r"(result2)
+                     : "=&r"(lr_value), "=&r"(result2)
                      : "r"(&atomic_mem), "r"(&atomic_mem2)
                      : "memory");
-    TEST("SC.W fail=1", result2, 1);                  /* 1 = failure (wrong address) */
+    TEST64("LR.W sign extension", lr_value, 0xFFFFFFFFAAAAAAAAull);
+    TEST64("SC.W fail=1", result2, 1);                /* 1 = failure (wrong address) */
     TEST("SC.W fail no-wr", atomic_mem2, 0xBBBBBBBB); /* Should not have written */
 
     /* SC.W without prior LR (should fail) */
@@ -712,7 +717,7 @@ static void test_a_extension(void)
                      : "=r"(result2)
                      : "r"(0x12345678), "r"(&atomic_mem)
                      : "memory");
-    TEST("SC.W no LR", result2, 1);                   /* 1 = failure */
+    TEST64("SC.W no LR", result2, 1);                 /* 1 = failure */
     TEST("SC.W no LR no-wr", atomic_mem, 0xDEADBEEF); /* Should not have written */
 
     /* ===== AMOSWAP.W ===== */
@@ -1643,74 +1648,75 @@ static void test_f_extension(void)
 
     /* -- FCVT.W.S / FCVT.WU.S - Float to Integer Conversion -- */
 
-    /* FCVT.W.S: Convert float to signed 32-bit integer */
+    /* RV64 sign-extends the converted word to XLEN. */
+    uint64_t converted;
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_POS_ONE)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_POS_ONE)
                      : "ft0");
-    TEST("FCVT.W.S 1.0", result, 1);
+    TEST64("FCVT.W.S 1.0", converted, 1);
 
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_NEG_ONE)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_NEG_ONE)
                      : "ft0");
-    TEST("FCVT.W.S -1.0", result, (uint32_t) -1);
+    TEST64("FCVT.W.S -1.0", converted, UINT64_MAX);
 
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_PI)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_PI)
                      : "ft0");
-    TEST("FCVT.W.S pi->3", result, 3);
+    TEST64("FCVT.W.S pi->3", converted, 3);
 
     /* Overflow: +inf -> INT32_MAX */
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_POS_INF)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_POS_INF)
                      : "ft0");
-    TEST("FCVT.W.S +inf", result, 0x7FFFFFFF);
+    TEST64("FCVT.W.S +inf", converted, 0x7FFFFFFF);
 
     /* Overflow: -inf -> INT32_MIN */
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_NEG_INF)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_NEG_INF)
                      : "ft0");
-    TEST("FCVT.W.S -inf", result, 0x80000000);
+    TEST64("FCVT.W.S -inf", converted, 0xFFFFFFFF80000000ull);
 
     /* NaN -> INT32_MAX */
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.w.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_QNAN)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_QNAN)
                      : "ft0");
-    TEST("FCVT.W.S NaN", result, 0x7FFFFFFF);
+    TEST64("FCVT.W.S NaN", converted, 0x7FFFFFFF);
 
     /* FCVT.WU.S: Convert float to unsigned 32-bit integer */
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.wu.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_POS_ONE)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_POS_ONE)
                      : "ft0");
-    TEST("FCVT.WU.S 1.0", result, 1);
+    TEST64("FCVT.WU.S 1.0", converted, 1);
 
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.wu.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_POS_TWO)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_POS_TWO)
                      : "ft0");
-    TEST("FCVT.WU.S 2.0", result, 2);
+    TEST64("FCVT.WU.S 2.0", converted, 2);
 
     /* Negative -> 0 (saturates) */
     __asm__ volatile("fmv.w.x ft0, %1\n\t"
                      "fcvt.wu.s %0, ft0, rtz"
-                     : "=r"(result)
-                     : "r"(FP_NEG_ONE)
+                     : "=r"(converted)
+                     : "r"((uint64_t) FP_NEG_ONE)
                      : "ft0");
-    TEST("FCVT.WU.S -1.0", result, 0);
+    TEST64("FCVT.WU.S -1.0", converted, 0);
 
     /* -- FCVT.S.W / FCVT.S.WU - Integer to Float Conversion -- */
 
@@ -3037,44 +3043,22 @@ static void test_zbkb(void)
 {
     BEGIN_EXTENSION(EXT_ZBKB);
 
-    uint32_t result;
+    /* PACK combines the low words, PACKH zero-extends two bytes. */
+    TEST_RR64("PACK", "pack", 0xAAAA1234, 0xBBBB5678, 0xBBBB5678AAAA1234ull);
+    TEST_RR64("PACK (2)", "pack", 0xFFFF, 0xFFFF, 0x0000FFFF0000FFFFull);
+    TEST_RR64("PACKH", "packh", 0xABCDEF12, 0x12345678, 0x7812);
+    TEST_RR64("PACKH (2)", "packh", 0xFF, 0xFF, 0xFFFF);
 
-    /* PACK: pack the low halves of rs1 and rs2. At rv64 the halves are words:
-     * rd[31:0] = rs1[31:0], rd[63:32] = rs2[31:0]. result keeps the low word. */
-    __asm__ volatile("pack %0, %1, %2" : "=r"(result) : "r"(0xAAAA1234), "r"(0xBBBB5678));
-    TEST("PACK", result, 0xAAAA1234);
+    /* BREV8 reverses the bits in each byte independently. */
+    uint64_t result;
+    __asm__ volatile("brev8 %0, %1" : "=r"(result) : "r"(0x12345678ull));
+    TEST64("BREV8", result, 0x482C6A1E);
+    __asm__ volatile("brev8 %0, %1" : "=r"(result) : "r"(0x80808080ull));
+    TEST64("BREV8 (2)", result, 0x01010101);
 
-    __asm__ volatile("pack %0, %1, %2" : "=r"(result) : "r"(0x0000FFFF), "r"(0x0000FFFF));
-    TEST("PACK (2)", result, 0x0000FFFF);
-
-    /* PACKH: pack low bytes of rs1 and rs2
-     * rd[7:0] = rs1[7:0], rd[15:8] = rs2[7:0], rd[63:16] = 0 */
-    __asm__ volatile("packh %0, %1, %2" : "=r"(result) : "r"(0xABCDEF12), "r"(0x12345678));
-    TEST("PACKH", result, 0x00007812);
-
-    __asm__ volatile("packh %0, %1, %2" : "=r"(result) : "r"(0xFF), "r"(0xFF));
-    TEST("PACKH (2)", result, 0x0000FFFF);
-
-    /* BREV8: bit-reverse each byte independently */
-    /* Input: 0x12345678 -> bytes are [0x78, 0x56, 0x34, 0x12] (LSB to MSB) */
-    /* 0x78 = 0111_1000 -> reversed: 0001_1110 = 0x1E (byte 0) */
-    /* 0x56 = 0101_0110 -> reversed: 0110_1010 = 0x6A (byte 1) */
-    /* 0x34 = 0011_0100 -> reversed: 0010_1100 = 0x2C (byte 2) */
-    /* 0x12 = 0001_0010 -> reversed: 0100_1000 = 0x48 (byte 3) */
-    /* Result: 0x482C6A1E */
-    __asm__ volatile("brev8 %0, %1" : "=r"(result) : "r"(0x12345678));
-    TEST("BREV8", result, 0x482C6A1E);
-
-    __asm__ volatile("brev8 %0, %1" : "=r"(result) : "r"(0x80808080));
-    TEST("BREV8 (2)", result, 0x01010101);
-
-    /* PACKW (RV64 Zbkb): pack the low halfwords of rs1/rs2 into a
-     * sign-extended 32-bit result. */
-    __asm__ volatile("packw %0, %1, %2" : "=r"(result) : "r"(0x1234u), "r"(0xABCDu));
-    TEST("PACKW", result, 0xABCD1234);
-
-    __asm__ volatile("packw %0, %1, %2" : "=r"(result) : "r"(0xFFFFu), "r"(0x8000u));
-    TEST("PACKW (sext)", result, 0x8000FFFF);
+    /* PACKW sign-extends the packed word. */
+    TEST_RR64("PACKW", "packw", 0x1234, 0xABCD, 0xFFFFFFFFABCD1234ull);
+    TEST_RR64("PACKW (sext)", "packw", 0xFFFF, 0x8000, 0xFFFFFFFF8000FFFFull);
 
     END_EXTENSION();
 }
@@ -3284,8 +3268,9 @@ static void print_summary(void)
         total_passed += passed;
         total_failed += failed;
 
-        const char *status = (failed == 0) ? "PASS" : "FAIL";
-        if (failed == 0) {
+        bool ok = extension_passed(i);
+        const char *status = ok ? "PASS" : "FAIL";
+        if (ok) {
             extensions_passed++;
         } else {
             extensions_failed++;
@@ -3299,6 +3284,10 @@ static void print_summary(void)
                     status,
                     (unsigned long) passed,
                     (unsigned long) (passed + failed));
+        if (passed + failed != expected_tests[i])
+            uart_printf("    Expected %u checks, ran %lu\n",
+                        (unsigned) expected_tests[i],
+                        (unsigned long) (passed + failed));
 
 #if !COMPACT_MODE
         if (failed > 0) {
@@ -3322,7 +3311,7 @@ static void print_summary(void)
                 (unsigned long) total_failed);
     uart_printf("------------------------------------------------------------\n\n");
 
-    if (total_failed == 0) {
+    if (extensions_passed == EXT_COUNT) {
         uart_printf("  *** ALL TESTS PASSED - PROCESSOR IS COMPLIANT ***\n\n");
         uart_printf("<<PASS>>\n");
     } else {

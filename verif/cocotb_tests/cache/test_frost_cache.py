@@ -39,6 +39,8 @@ from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
 
+from cocotb_tests.cache.line_scoreboard import LinePort, drained, ports
+
 CLOCK_PERIOD_NS = 10
 LINE_BYTES = 32
 BASE_ADDR = 0x8000_0000
@@ -509,6 +511,8 @@ async def _setup(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
+    for name in _port_ids:
+        ports[name] = LinePort(dut, name)
     for _ in range(SWEEP_TIMEOUT_CYCLES):
         await FallingEdge(dut.i_clk)
         if (
@@ -522,7 +526,14 @@ async def _setup(dut: Any) -> None:
 
 
 async def _port_transaction(
-    dut: Any, port: str, *, write: bool, addr: int, wdata: int = 0, wstrb: int = 0
+    dut: Any,
+    port: str,
+    *,
+    write: bool,
+    addr: int,
+    wdata: int = 0,
+    wstrb: int = 0,
+    expect_error: bool = False,
 ) -> int:
     """Run one tagged line transaction on an upstream port.
 
@@ -530,17 +541,22 @@ async def _port_transaction(
     "dma" = DMA.
 
     Returns the response's 256-bit rdata, which is don't-care for a write.
-    Inputs are driven at falling edges so they are stable across the rising
-    edge that samples them; ready / resp_valid are likewise sampled mid-cycle
-    at falling edges. The request carries the port's next id and the response
-    must echo it.
+    Drive on falling edges. The continuous monitor captures responses on
+    rising edges. Expand CPU line seeds into four legal dword stores.
     """
+    if port == "up" and write and wstrb == 0xFFFFFFFF:
+        for offset in range(0, LINE_BYTES, 8):
+            await _port_transaction(
+                dut, port, write=True, addr=addr, wdata=wdata, wstrb=0xFF << offset
+            )
+        return 0
     req_valid = getattr(dut, f"i_{port}_req_valid")
     req_ready = getattr(dut, f"o_{port}_req_ready")
-    resp_valid = getattr(dut, f"o_{port}_resp_valid")
-    resp_rdata = getattr(dut, f"o_{port}_resp_rdata")
-    resp_id = getattr(dut, f"o_{port}_resp_id")
     req_id = next(_port_ids[port])
+    monitor = ports[port]
+    assert not monitor.collect
+    if expect_error:
+        monitor.expect_errors.add(req_id)
 
     await FallingEdge(dut.i_clk)
     req_valid.value = 1
@@ -561,16 +577,13 @@ async def _port_transaction(
     else:
         raise AssertionError(f"{port} request never accepted (addr=0x{addr:08x})")
 
-    await FallingEdge(dut.i_clk)  # Cycle after acceptance
+    await FallingEdge(dut.i_clk)
     req_valid.value = 0
-
-    for cycle in range(RESP_TIMEOUT_CYCLES):
-        if int(resp_valid.value) == 1:
-            got_id = int(resp_id.value)
-            assert got_id == req_id, (
-                f"{port} response id {got_id} != request id {req_id} (addr=0x{addr:08x})"
-            )
-            return int(resp_rdata.value)
+    op = monitor.live[req_id]
+    assert (op.address, op.write) == (addr, write)
+    for _ in range(RESP_TIMEOUT_CYCLES):
+        if op.finish:
+            return op.data
         await FallingEdge(dut.i_clk)
     raise AssertionError(f"no {port} response (addr=0x{addr:08x}, write={write})")
 
@@ -624,6 +637,30 @@ class ReferenceModel:
         for b in range(LINE_BYTES):
             value |= self._bytes[addr + b] << (8 * b)
         return value
+
+    def check_backing(self, base: int, count: int) -> None:
+        """Check DDR against bytes captured before traffic and accepted writes."""
+        assert self._memory is not None
+        for addr in range(base, base + count * LINE_BYTES, LINE_BYTES):
+            assert addr in self._bytes
+            actual = sum(
+                int(self._memory[((addr + i) >> 2) % len(self._memory)].value)
+                << (8 * i)
+                for i in range(0, LINE_BYTES, 4)
+            )
+            assert actual == self.read_line(addr), f"DDR mismatch at {addr:#x}"
+
+
+async def check_window(dut: Any, model: ReferenceModel, base: int, count: int) -> None:
+    """Check every line, then force all dirty data to the backing store."""
+    for addr in range(base, base + count * LINE_BYTES, LINE_BYTES):
+        await _check_read(dut, model, addr)
+    await _fence_sync(dut)
+    geom = cache_geometry(dut)
+    for offset in range(0, geom.l2_way_bytes, geom.l2_line):
+        await evict_l2(dut, base + offset)
+    await _settle(dut, 200)
+    model.check_backing(base, count)
 
 
 def _line_int(data: bytes) -> int:
@@ -693,8 +730,9 @@ async def _check_read(dut: Any, model: ReferenceModel, addr: int) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_smoke_write_read(dut: Any) -> None:
-    """Whole-line write then read back (allocate-without-fetch + read hit)."""
+    """Four dword stores then read back the complete line."""
     await _setup(dut)
     model = ReferenceModel(dut)
     addr = SMOKE_BASE + 0x40
@@ -715,8 +753,6 @@ async def _read_cycles(dut: Any, port: str, addr: int) -> int:
     """
     req_valid = getattr(dut, f"i_{port}_req_valid")
     req_ready = getattr(dut, f"o_{port}_req_ready")
-    resp_valid = getattr(dut, f"o_{port}_resp_valid")
-    resp_id = getattr(dut, f"o_{port}_resp_id")
     req_id = next(_port_ids[port])
 
     await FallingEdge(dut.i_clk)
@@ -732,16 +768,18 @@ async def _read_cycles(dut: Any, port: str, addr: int) -> int:
     else:
         raise AssertionError(f"{port} request never accepted (addr=0x{addr:08x})")
 
-    for cycles in range(1, RESP_TIMEOUT_CYCLES):
+    await FallingEdge(dut.i_clk)
+    req_valid.value = 0
+    op = ports[port].live[req_id]
+    for _ in range(RESP_TIMEOUT_CYCLES):
         await FallingEdge(dut.i_clk)
-        req_valid.value = 0
-        if int(resp_valid.value) == 1:
-            assert int(resp_id.value) == req_id, f"{port} response for another id"
-            return cycles
+        if op.finish:
+            return op.finish - op.start
     raise AssertionError(f"no {port} response (addr=0x{addr:08x})")
 
 
 @cocotb.test()
+@drained
 async def test_l1_read_hits_answer_in_three_cycles(dut: Any) -> None:
     """An L1D or L1I read hit answers as a direct-mapped cache's would."""
     await _setup(dut)
@@ -764,6 +802,7 @@ async def test_l1_read_hits_answer_in_three_cycles(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_partial_write_merges_on_miss(dut: Any) -> None:
     """A sparse-strobe write miss must fetch and preserve untouched bytes."""
     await _setup(dut)
@@ -777,6 +816,7 @@ async def test_partial_write_merges_on_miss(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_dirty_eviction_roundtrip(dut: Any) -> None:
     """Lines sharing one L1 set: every dirty victim must survive eviction."""
     await _setup(dut)
@@ -823,6 +863,7 @@ async def test_write_response_ownership(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_word_strobe_writes(dut: Any) -> None:
     """4-byte strobe groups in every word lane (cached_tier_adapter's word-store pattern)."""
     await _setup(dut)
@@ -838,6 +879,7 @@ async def test_word_strobe_writes(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_random_traffic_vs_model(dut: Any) -> None:
     """Randomized reads/writes over a window far larger than both caches."""
     await _setup(dut)
@@ -854,11 +896,11 @@ async def test_random_traffic_vs_model(dut: Any) -> None:
             wdata = rng.getrandbits(256)
             style = rng.random()
             if style < 0.4:
-                wstrb = full  # whole line (eviction-shaped)
+                wstrb = 0xFF << (8 * rng.randrange(4))
             elif style < 0.8:
                 wstrb = 0xF << (4 * rng.randrange(8))  # one word (a CPU word store)
             else:
-                wstrb = rng.getrandbits(32)  # arbitrary sparse bytes
+                wstrb = rng.randrange(full)  # arbitrary sparse bytes
                 if wstrb == 0:
                     wstrb = 1
             model.write_line(addr, wdata, wstrb)
@@ -868,12 +910,11 @@ async def test_random_traffic_vs_model(dut: Any) -> None:
         else:
             await _check_read(dut, model, addr)
 
-    # Final sweep: every 7th line of the window must read back exactly.
-    for line in range(0, WINDOW_LINES, 7):
-        await _check_read(dut, model, RANDOM_BASE + line * LINE_BYTES)
+    await check_window(dut, model, RANDOM_BASE, WINDOW_LINES)
 
 
 @cocotb.test()
+@drained
 async def test_thrash_same_index(dut: Any) -> None:
     """Six tags on one L1 set, more than it holds: continuous evict/fill."""
     await _setup(dut)
@@ -908,6 +949,7 @@ async def _force_l1d_writeback(dut: Any, addr: int) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_iport_reads_written_back_data(dut: Any) -> None:
     """The I-side reads D-side data once it reaches the shared level."""
     await _setup(dut)
@@ -928,6 +970,7 @@ async def test_iport_reads_written_back_data(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_iport_does_not_snoop_l1d_dirty(dut: Any) -> None:
     """L1D-dirty data is invisible to the I-side.
 
@@ -950,6 +993,7 @@ async def test_iport_does_not_snoop_l1d_dirty(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_mixed_id_traffic(dut: Any) -> None:
     """Concurrent D-side write/read traffic and I-side reads stay isolated."""
     await _setup(dut)
@@ -1004,6 +1048,7 @@ async def test_mixed_id_traffic(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_ports_overlap_below_arbiter(dut: Any) -> None:
     """D and I misses overlap at the L2 without a grant lock.
 
@@ -1066,6 +1111,7 @@ async def test_ports_overlap_below_arbiter(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_walker_port_reads_shared_level(dut: Any) -> None:
     """The walker port reads what the shared level holds, uncached.
 
@@ -1090,6 +1136,7 @@ async def test_walker_port_reads_shared_level(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_three_ports_overlap_below_arbiters(dut: Any) -> None:
     """D, I, and walker misses overlap through both arbiter levels.
 
@@ -1152,6 +1199,7 @@ async def test_three_ports_overlap_below_arbiters(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_walker_mixed_id_traffic(dut: Any) -> None:
     """All three masters hammer concurrently; ids route every response home."""
     await _setup(dut)
@@ -1220,6 +1268,7 @@ async def _fence_sync(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_fence_sync_publishes_dirty_lines(dut: Any) -> None:
     """Fence sync alone (no manual eviction) makes L1D-dirty data fetchable.
 
@@ -1254,6 +1303,7 @@ async def test_fence_sync_publishes_dirty_lines(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_fence_sync_invalidates_stale_l1i(dut: Any) -> None:
     """A line already cached in the L1I is refetched fresh after a fence."""
     await _setup(dut)
@@ -1279,6 +1329,7 @@ async def test_fence_sync_invalidates_stale_l1i(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_fence_waits_for_inflight_instruction_fill(dut: Any) -> None:
     """L1I invalidation waits for a held fill, then the line misses again."""
     await _setup(dut)
@@ -1340,6 +1391,7 @@ async def test_fence_waits_for_inflight_instruction_fill(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_walker_sees_dirty_l1d_lines(dut: Any) -> None:
     """The walker port is coherent with the L1D without any fence.
 
@@ -1381,34 +1433,19 @@ async def test_walker_sees_dirty_l1d_lines(dut: Any) -> None:
 
 
 class _WritebackHazardMonitor:
-    """Count cycles when a writeback of the same line blocks progress.
-
-    hit_stalls counts write hits held in T by stall_wb_snapshot.
-    install_waits counts MS_WRITE entries blocked by mshr_wb_wait_q.
-    Tests require nonzero counts to confirm that the hazards occurred.
-    """
-
-    MS_WRITE = 4  # mshr_state_e ordinal: FREE, PEND, SENT, MERGE, WRITE, ...
+    """Count write hits that wait behind their writeback snapshots."""
 
     def __init__(self, dut: Any) -> None:
         self._dut = dut
         self.hit_stalls = 0
-        self.install_waits = 0
         self._task = cocotb.start_soon(self._run())
 
     async def _run(self) -> None:
         l1 = self._dut.cache_hierarchy.hart_cache.l1_cache
-        num_mshr = int(l1.NUM_MSHR.value)
         while True:
             await FallingEdge(self._dut.i_clk)
             if int(l1.stall_wb_snapshot.value) == 1:
                 self.hit_stalls += 1
-            for i in range(num_mshr):
-                if (
-                    int(l1.mshr_state_q[i].value) == self.MS_WRITE
-                    and int(l1.mshr_wb_wait_q[i].value) != 0
-                ):
-                    self.install_waits += 1
 
     def stop(self) -> None:
         self._task.cancel()
@@ -1417,11 +1454,11 @@ class _WritebackHazardMonitor:
 async def _fire_read(dut: Any, port: str, addr: int) -> None:
     """Present one read on a port and return once it has fired.
 
-    Its response is never collected: the read exists only to occupy a miss
-    slot of the L2 for one memory round trip, or for as long as the bench
-    holds the level below.
+    The continuous monitor checks the untouched line on return, including
+    while other ports are busy.
     """
     req_id = next(_port_ids[port])
+    ports[port].check_data[req_id] = ReferenceModel(dut).read_line(addr)
     await FallingEdge(dut.i_clk)
     getattr(dut, f"i_{port}_req_valid").value = 1
     getattr(dut, f"i_{port}_req_write").value = 0
@@ -1445,11 +1482,12 @@ async def _hold_shared_level(
 
     Interleave three early-acknowledged partial writes with two I-side reads,
     each on an L2 line of its own. A following writeback miss waits for a
-    memory response. Distinct L1 sets avoid evictions and writebacks from
-    this setup.
+    memory response. Use even L1D sets for the partial stores so they
+    cannot evict the dirty target in set 5 or 7 while the bridge is held.
     """
     l2_line = l2_line_bytes(dut)
-    lines = [base + (8 + 3 * k + n) * l2_line for n in range(3)]
+    stride = max(l2_line, 2 * LINE_BYTES)
+    lines = [base + (8 + 3 * k + n) * stride for n in range(3)]
     instr = [base + 0x800 + (2 * k + n) * l2_line for n in range(2)]
     await _line_transaction(dut, write=True, addr=lines[0], wdata=0, wstrb=1)
     model.write_line(lines[0], 0, 1)
@@ -1460,40 +1498,8 @@ async def _hold_shared_level(
         model.write_line(addr, 0, 1)
 
 
-async def _write_until_evicted(
-    dut: Any, model: ReferenceModel, addr: int, seed: int, promote: bool = True
-) -> list[int]:
-    """Write whole new lines of addr's L1D set until addr's line leaves it.
-
-    Whole-line writes install without a fetch, so each is acknowledged at
-    once and the eviction follows the previous step closely. With promote,
-    each line is read back after its install, a hit that makes it the set's
-    most recently used (see evicting_misses); without it, only a line that
-    is already its set's next victim leaves (a read back could wait on a
-    held fill). Returns the lines written.
-    """
-    geom = cache_geometry(dut)
-    full = (1 << LINE_BYTES) - 1
-    written = []
-    for n, alias in enumerate(
-        fresh_aliases(addr, geom.l1d_way_bytes, geom.evicting_misses(geom.l1d_ways))
-    ):
-        data = _line_int(bytes([(seed + 7 * n + b) & 0xFF for b in range(32)]))
-        model.write_line(alias, data, full)
-        await _line_transaction(dut, write=True, addr=alias, wdata=data, wstrb=full)
-        written.append(alias)
-        # The acknowledgement can leave before the W stage's tag write lands.
-        for _ in range(2):
-            await FallingEdge(dut.i_clk)
-        if not l1d_tag_state(dut, addr)[0]:
-            return written
-        if promote:
-            got = await _line_transaction(dut, write=False, addr=alias)
-            assert got == data, f"0x{alias:08x} lost its whole-line write"
-    raise AssertionError(f"0x{addr:08x} stayed in the L1D past {len(written)} misses")
-
-
 @cocotb.test()
+@drained
 async def test_store_after_walker_probe_then_evict(dut: Any) -> None:
     """A store after a walk's probe must survive a subsequent eviction.
 
@@ -1518,6 +1524,7 @@ async def test_store_after_walker_probe_then_evict(dut: Any) -> None:
         wdata = _line_int(bytes([(0xC0 + 3 * k + b) & 0xFF for b in range(32)]))
         model.write_line(addr, wdata, full)
         await _line_transaction(dut, write=True, addr=addr, wdata=wdata, wstrb=full)
+        await evict_l2(dut, addr)
         await _hold_shared_level(dut, model, hold_base, k)
 
         # The walk snapshots the dirty line; the store and the eviction chase it.
@@ -1529,8 +1536,8 @@ async def test_store_after_walker_probe_then_evict(dut: Any) -> None:
         await _line_transaction(
             dut, write=True, addr=addr, wdata=store, wstrb=0x0000_FF00
         )
-        # Whole-line writes of new lines of its set evict it next.
-        aliases = await _write_until_evicted(dut, model, addr, 0x3C + 16 * k)
+        # Legal CPU misses evict the updated line immediately after the store.
+        aliases = await evict_l1d(dut, addr)
         got = await walk
         assert got in (wdata, model.read_line(addr)), f"walk read torn @0x{addr:08x}"
 
@@ -1547,81 +1554,13 @@ async def test_store_after_walker_probe_then_evict(dut: Any) -> None:
     )
 
 
-@cocotb.test()
-async def test_no_fetch_refill_waits_for_own_writeback(dut: Any) -> None:
-    """A whole-line write waits for its line's pending eviction writeback.
-
-    Without mshr_wb_wait_q, the no-fetch install could create a newer dirty
-    copy whose eviction overtakes the old writeback. Protocol checks reject
-    installs while a writeback of the same line remains pending.
-
-    Use fresh lines that miss in L2, hold the L2 miss slots full, and hold
-    the bridge so those fills, and with them the L1D's writebacks, wait.
-    Whole-line writes of new lines of A's L1 set evict A; the whole-line
-    write of A then evicts another line and must wait to install. The bridge
-    is released, and more new lines evict A again. The monitor must see an
-    install wait, and every reader must see the last write.
-    """
-    await _setup(dut)
-    mon = _WritebackHazardMonitor(dut)
-    model = ReferenceModel(dut)
-    full = (1 << LINE_BYTES) - 1
-    base = WALK3_BASE + 0x20000
-    hold_base = base + 0x8000
-
-    for k in range(4):
-        a = base + k * 0x1000 + 5 * LINE_BYTES
-        v0 = _line_int(bytes([(0x90 + 5 * k + b_) & 0xFF for b_ in range(32)]))
-        model.write_line(a, v0, full)
-        await _line_transaction(dut, write=True, addr=a, wdata=v0, wstrb=full)
-        # A new line becomes the next victim (bimodal insertion), so make A
-        # that before the bridge is held, while reads can still complete. The
-        # acknowledgement leaves before the install lands.
-        for _ in range(64):
-            await FallingEdge(dut.i_clk)
-            if l1d_tag_state(dut, a)[0]:
-                break
-        await make_l1d_next_victim(dut, a)
-        await FallingEdge(dut.i_clk)
-        dut.i_down_hold.value = 1
-        await _hold_shared_level(dut, model, hold_base, k)
-
-        # New lines X evict A (its snapshot goes to a slot) and install
-        # without a fetch; the whole-line write of A evicts one of them and
-        # must wait for A's snapshot to be acknowledged before it installs;
-        # new lines C evict A again.
-        xs = await _write_until_evicted(dut, model, a, 0x40 + 16 * k, promote=False)
-        v1 = _line_int(bytes([(0x21 * (k + 1) + b_) & 0xFF for b_ in range(32)]))
-        model.write_line(a, v1, full)
-        await _line_transaction(dut, write=True, addr=a, wdata=v1, wstrb=full)
-        waits_before = mon.install_waits
-        await _settle(dut, 20)
-        assert mon.install_waits > waits_before, (
-            f"round {k}: A's install did not wait for its writeback"
-        )
-        await FallingEdge(dut.i_clk)
-        dut.i_down_hold.value = 0
-        cs = await _write_until_evicted(dut, model, a, 0x70 + 16 * k)
-
-        await _settle(dut)
-        await _check_read(dut, model, a)
-        got = await _port_transaction(dut, "wup", write=False, addr=a)
-        assert got == model.read_line(a), f"older writeback landed last @0x{a:08x}"
-        for line in xs + cs:
-            await _check_read(dut, model, line)
-
-    mon.stop()
-    assert mon.install_waits > 0, (
-        "no install was ever held behind its line's pending writeback"
-    )
-
-
 # fence_state_e ordinal of FENCE_L1I_REQ (frost_hart_cache.sv): IDLE,
 # L1D_REQ, L1D_WAIT, L1I_REQ, ...
 FENCE_L1I_REQ = 3
 
 
 @cocotb.test()
+@drained
 async def test_fence_request_raised_again_mid_sequence(dut: Any) -> None:
     """A repeated fence request requires a writeback covering intervening stores.
 
@@ -1638,6 +1577,7 @@ async def test_fence_request_raised_again_mid_sequence(dut: Any) -> None:
     code = FENCE2_BASE + 0x20000 + 5 * LINE_BYTES
     held = FENCE2_BASE + 0x30000 + 9 * LINE_BYTES
 
+    await _check_read(dut, model, code)  # clean hit for stores during the hold
     await FallingEdge(dut.i_clk)
     dut.i_down_hold.value = 1
     await _fire_read(dut, "iup", held)
@@ -1651,9 +1591,7 @@ async def test_fence_request_raised_again_mid_sequence(dut: Any) -> None:
             break
     else:
         raise AssertionError("the fence sequence never reached its L1I phase")
-    # The flush drops the request, and a store then reaches the L1D. A
-    # whole-line write installs without a fetch, so it completes while the
-    # level below is held.
+    # The flush drops the request. Stores hit the warmed line during the hold.
     dut.i_fence_sync.value = 0
     wdata = _line_int(bytes([(0x6B + 3 * b) & 0xFF for b in range(32)]))
     model.write_line(code, wdata, full)
@@ -1683,6 +1621,7 @@ async def test_fence_request_raised_again_mid_sequence(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_fence_sync_idle_cache(dut: Any) -> None:
     """A fence with nothing dirty completes and disturbs nothing."""
     await _setup(dut)
@@ -1694,6 +1633,7 @@ async def test_fence_sync_idle_cache(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_perf_events_partition_known_traffic_and_exclude_maintenance(
     dut: Any,
 ) -> None:
@@ -1743,25 +1683,24 @@ async def test_perf_events_partition_known_traffic_and_exclude_maintenance(
     assert await _port_transaction(dut, "iup", write=False, addr=i_addr) == i_initial
     assert await _port_transaction(dut, "iup", write=False, addr=i_addr) == i_initial
 
-    # Whole-line writes of new lines that share both an L1D set and an L2 set
-    # (one L2 way apart, a multiple of the L1D way). The first L1D_WAYS fill
-    # the L1D set and each later one evicts a dirty line. Those writebacks
-    # miss in the L2 and fill its set, and the one past L2_WAYS evicts a dirty
-    # L2 line: one positive, ordinary-traffic L2 writeback. L1D_WAYS lines
-    # stay dirty in the L1D for the maintenance-exclusion check below.
-    full = (1 << LINE_BYTES) - 1
+    # Each dword store misses. After its fill, displace the L2 copy with
+    # fresh walker aliases (one miss and one hit apiece). Thus every dirty
+    # L1D victim misses in L2 and is itself written back during displacement.
     geom = cache_geometry(dut)
     assert geom.l2_way_bytes % geom.l1d_way_bytes == 0
     writes = geom.l1d_ways + geom.l2_ways + 1
     l1d_writebacks = writes - geom.l1d_ways
+    aliases = geom.evicting_misses(geom.l2_ways) * writes
     for n in range(writes):
         await _line_transaction(
             dut,
             write=True,
             addr=PERF_BASE + 7 * LINE_BYTES + n * geom.l2_way_bytes,
             wdata=_line_int(bytes([(0x4A + 0x3B * n) & 0xFF] * LINE_BYTES)),
-            wstrb=full,
+            wstrb=0xFF,
         )
+        await _settle(dut, 150)
+        await evict_l2(dut, PERF_BASE + 7 * LINE_BYTES + n * geom.l2_way_bytes)
 
     await _settle(dut)
     await Timer(1, unit="ns")
@@ -1780,11 +1719,11 @@ async def test_perf_events_partition_known_traffic_and_exclude_maintenance(
     assert counts["l1i"]["hit"] + counts["l1i"]["miss"] == counts["l1i"]["access"]
     assert counts["l1d"]["hit"] + counts["l1d"]["miss"] == counts["l1d"]["access"]
 
-    # Cold D/I reads + the ordinary dirty L1D victims written to L2.
-    assert counts["l2"]["access"] == 2 + l1d_writebacks
-    assert counts["l2"]["hit"] == 0
-    assert counts["l2"]["miss"] == 2 + l1d_writebacks
-    assert counts["l2"]["writeback"] == 1
+    misses = 2 + writes + aliases + l1d_writebacks
+    assert counts["l2"]["access"] == misses + aliases
+    assert counts["l2"]["hit"] == aliases
+    assert counts["l2"]["miss"] == misses
+    assert counts["l2"]["writeback"] == l1d_writebacks
     assert counts["l2"]["miss_outstanding"] > 0
     assert counts["l2"]["hit"] + counts["l2"]["miss"] == counts["l2"]["access"]
 
@@ -1797,13 +1736,12 @@ async def test_perf_events_partition_known_traffic_and_exclude_maintenance(
     assert counts["l2_write"]["write_read_wait"] == 0
     assert counts["l2_write"]["write_read_waiting"] == 0
 
-    # Refills: each L1's cold read fetches its line; the whole-line writes
-    # allocate in the L1D without a fetch; the L2 fetches for the two cold
-    # reads and, with wider lines, for each victim writeback. No level
-    # prefetches. Every refill is one line read sent below.
+    # Demand reads and partial-line allocations each require one refill.
     assert counts["l1i"]["fill"] == 1
-    assert counts["l1d"]["fill"] == 1
-    assert counts["l2"]["fill"] == 2 + (l1d_writebacks if wide else 0)
+    assert counts["l1d"]["fill"] == 1 + writes
+    assert counts["l2"]["fill"] == 2 + writes + aliases + (
+        l1d_writebacks if wide else 0
+    )
     for level in levels:
         assert counts[level]["fill"] == down_reads[level], level
         assert counts[level]["fill_prefetch"] == 0, level
@@ -1813,9 +1751,8 @@ async def test_perf_events_partition_known_traffic_and_exclude_maintenance(
     await _settle(dut)
     await Timer(1, unit="ns")
 
-    # The fence writes the L1D's dirty lines back; in the L2 they miss in a
-    # set of dirty lines, fetch their lines when those are wider, and force
-    # more L2 victim writebacks. Neither the walk nor that lower-level work is
+    # The fence writes the remaining dirty L1D lines back. Neither the walk
+    # nor the resulting misses and fills at the L2 are
     # ordinary traffic, so no event or miss-occupancy total may move.
     assert counts == before_fence
 
@@ -1826,6 +1763,7 @@ async def test_perf_events_partition_known_traffic_and_exclude_maintenance(
 
 
 @cocotb.test()
+@drained
 async def test_l2_stall_events_exclude_fence_writebacks(dut: Any) -> None:
     """The L2's stall events leave out the stalls of fence.i writeback traffic.
 
@@ -1871,6 +1809,8 @@ async def test_l2_stall_events_exclude_fence_writebacks(dut: Any) -> None:
         """Dirty one L1D line, hold fills of `reads` at the L2, and fence."""
         wdata = _line_int(bytes([(0xA7 + b) & 0xFF for b in range(32)]))
         await _line_transaction(dut, write=True, addr=dirty, wdata=wdata, wstrb=full)
+        await _settle(dut)  # avoid aliasing the write-allocate fill in a one-way L2
+        await evict_l2(dut, dirty)
         await FallingEdge(dut.i_clk)
         dut.i_down_hold.value = 1
         for port, addr in reads:

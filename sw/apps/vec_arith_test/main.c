@@ -16,11 +16,9 @@
 
 
 /*
- * Vector integer arithmetic through the engine. Without vector loads, results
- * are observed through vmv.x.s (element 0), vcpop.m and vfirst.m, and every
- * element is checked through identities: a value built two ways must compare
- * equal (vmsne, then vcpop.m == 0). Element values differ because 64-bit
- * splats are read back at narrower SEW. Instructions are emitted with .insn.
+ * Vector integer arithmetic through the engine. Retain the identities and
+ * scalar extractions, and check full images with per-index scalar arithmetic
+ * at the configured VEC_VLEN. Raw encodings work without V in -march.
  */
 
 #include <stdint.h>
@@ -40,7 +38,10 @@
 #define VINSN(word) __asm__ volatile(".word " S(word)::: "memory")
 
 static int g_ok = 1;
-static unsigned long g_vlen;
+#ifndef VEC_VLEN
+#define VEC_VLEN 256
+#endif
+static const unsigned long g_vlen = VEC_VLEN;
 
 static void check(const char *name, unsigned long got, unsigned long want)
 {
@@ -99,12 +100,69 @@ static void splat(unsigned long x, int vd)
         r__;                                                                                       \
     })
 
+/* Whole-register transfers, independent of the SEW and current vl. */
+#define TRANSFER(op, reg, ptr)                                                                     \
+    do {                                                                                           \
+        register void *base __asm__("a0") = (ptr);                                                 \
+        __asm__ volatile(".word " S((0x02850000 | ((reg) << 7) | (op)))::"r"(base) : "memory");    \
+    } while (0)
+#define LOAD(reg, ptr) TRANSFER(0x07, reg, ptr)
+#define DUMP(reg, ptr) TRANSFER(0x27, reg, ptr)
+
+static void check_images(void)
+{
+    enum { N = VEC_VLEN / 8 };
+    union image {
+        uint8_t byte[N];
+        uint16_t half[N / 2];
+        int32_t word[N / 4];
+        uint64_t align;
+    } x, y, mask, got, other;
+    for (unsigned i = 0; i < N; i++) {
+        x.byte[i] = 0x17 + i * 71;
+        y.byte[i] = 0xf3 - i * 29;
+        mask.byte[i] = 0xa6 ^ (i * 53);
+        got.byte[i] = 0xcd;
+        other.byte[i] = 0x3a;
+    }
+    LOAD(0, &mask);
+    LOAD(1, &x);
+    LOAD(2, &y);
+    check("vl e8", setvl(~0ul, 0), N);
+    VINSN(OPV(0x17, 1, 0, 1, 0, 10));
+    VINSN(OPV(0x00, 0, 10, 2, 0, 10));
+    DUMP(10, &got);
+    for (unsigned i = 0; i < N; i++) {
+        int enabled = (mask.byte[i / 8] >> (i % 8)) & 1;
+        check("masked byte", got.byte[i], (uint8_t) (x.byte[i] + (enabled ? y.byte[i] : 0)));
+    }
+    check("vl e16", setvl(~0ul, 8), N / 2);
+    VINSN(OPV(0x25, 1, 1, 4, 3, 13));
+    VINSN(OPV(0x28, 1, 13, 4, 3, 14));
+    DUMP(13, &got);
+    DUMP(14, &other);
+    for (unsigned i = 0; i < N / 2; i++) {
+        check("sll 4", got.half[i], (uint16_t) (x.half[i] << 4));
+        check("srl 4", other.half[i], x.half[i] & 0xfff);
+    }
+    check("vl e32", setvl(~0ul, 16), N / 4);
+    VINSN(OPV(0x05, 1, 1, 2, 0, 16));
+    VINSN(OPV(0x07, 1, 1, 2, 0, 17));
+    DUMP(16, &got);
+    DUMP(17, &other);
+    for (unsigned i = 0; i < N / 4; i++) {
+        int32_t a = x.word[i], b = y.word[i];
+        check("min", got.word[i], a < b ? a : b);
+        check("max", other.word[i], a > b ? a : b);
+    }
+}
+
 int main(void)
 {
     unsigned long v;
     csr_set(mstatus, VS_INITIAL);
     __asm__ volatile("csrr %0, 0xC22" : "=r"(v));
-    g_vlen = v * 8;
+    check("configured vlenb", v, VEC_VLEN / 8);
     uart_printf("VLEN %lu\n", g_vlen);
 
     const unsigned long a = 0x8877665544332211ul, b = 0x0123456789abcdeful;
@@ -181,6 +239,7 @@ int main(void)
     VINSN(OPV(0x18, 1, 28, 0, 3, 7));   /* vmseq.vi v7, v28, 0 */
     check("LMUL 4 identity", VCPOP(7), vl);
 
+    check_images();
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {
     }
