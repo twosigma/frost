@@ -17,10 +17,14 @@
 /*
  * hang_triage: UART diagnostics for a hardware hang (ENABLE_HANG_TRIAGE=1).
  *
- * After QUIET_CYCLES without a CPU console write, take the UART and print a
- * snapshot. Repeat REEMIT_CYCLES after each print while the console is quiet.
- * Takeover waits for an edge with no CPU byte; soc_top drops CPU bytes
- * while o_active is high. Each value is eight hex digits:
+ * After QUIET_CYCLES without a CPU console write, take the UART and print.
+ * Repeat REEMIT_CYCLES after each print while the console is quiet. Takeover
+ * waits for an edge with no CPU byte. soc_top drops CPU bytes while o_active
+ * is high. At the start of the print, capture the event counts, fetch-PC range,
+ * last retired PCs, CLINT time and compare, their low-word difference, and
+ * IRQ/status for the !!HANG line. The H line reads the live histogram one hex
+ * digit at a time. Buckets keep counting and clear on a CPU console write, so
+ * a bucket can change between digits. Each value uses eight hex digits.
  *
  *   "\n!!HANG c=<commits> t=<timer> q=<cread_req> v=<cread_resp> w=<wreq:wdone>"
  *   " l=<pc_lo> h=<pc_hi> r=<commit0_pc> s=<commit1_pc> m=<mtime_lo>"
