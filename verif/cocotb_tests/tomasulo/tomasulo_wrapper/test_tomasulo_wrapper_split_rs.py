@@ -375,7 +375,7 @@ async def test_split_rs_slot2_same_family_allocates_second_entry(dut: Any) -> No
 
 @cocotb.test()
 async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -> None:
-    """Mixed fence/store pairs retain every packet at memory-station capacity."""
+    """Only plain FENCE bypasses MEM_RS, in either lane of a mixed pair."""
     dut_if = await setup_test(dut)
     dut_if.set_commit_hold(True)
     producer = await dut_if.dispatch(AllocationRequest(pc=0x2000))
@@ -395,7 +395,8 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
                 )
             )
             packets.append((op, tag))
-            packets_in_order.append((instr_op_value(op), tag))
+            if op != "FENCE":
+                packets_in_order.append((instr_op_value(op), tag))
             if op == "STORE":
                 stores.append(tag)
         for lane, (op, tag) in enumerate(packets):
@@ -424,6 +425,7 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
     for _ in range(2):
         await enqueue("STORE", "STORE")
     await enqueue("FENCE", "STORE")
+    await enqueue("STORE", "FENCE")
     await enqueue("STORE", "FENCE_I")
     assert dut_if.rs_full_for(RS_MEM)
 
@@ -451,7 +453,7 @@ async def test_split_fences_preserve_memory_capacity_and_issue_order(dut: Any) -
 
 @cocotb.test()
 async def test_split_fences_retain_retirement_ordering(dut: Any) -> None:
-    """Split fence issue preserves store draining and instruction synchronization."""
+    """Split dispatch preserves fence store draining and instruction synchronization."""
     dut_if = await setup_test(dut)
     await check_fence_retirement(dut_if, split=True)
 

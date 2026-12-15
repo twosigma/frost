@@ -1,8 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_capture_pins_capture_pins_xilinx_prove]": {
-    "seconds": 5.84,
-    "source": "ci-46098319719",
+    "seconds": 21,
+    "source": "local-load-store-regression",
     "memory_peak_bytes": 1323835392,
-    "memory_source": "ci-48579603996"
+    "memory_source": "ci-48579603996",
+    "observations": [
+      {
+        "seconds": 5.84,
+        "source": "ci-46098319719",
+        "memory_peak_bytes": 1323835392,
+        "memory_source": "ci-48579603996"
+      }
+    ]
   }
 }

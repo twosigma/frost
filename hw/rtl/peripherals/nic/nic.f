@@ -13,6 +13,7 @@ $(ROOT)/hw/rtl/peripherals/nic/nic_dma_front.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_byte_pack.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_byte_unpack.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_desc_fetch.sv
+$(ROOT)/hw/rtl/peripherals/nic/nic_completion.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_rx_engine.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_tx_beat_merge.sv
 $(ROOT)/hw/rtl/peripherals/nic/nic_tx_segment.sv

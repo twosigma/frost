@@ -586,6 +586,28 @@ def test_cocotb_runner_removes_every_program_memory_symlink(
         assert not (test_directory / mem_name).is_symlink()
 
 
+def test_seed_sweep_links_program_images_from_repository_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Shared memory targets are relative to the link in tests/."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    image = tmp_path / "sw" / "apps" / "hello_world" / "sw.mem"
+    image.parent.mkdir(parents=True)
+    image.write_text("00\n")
+    link = tests / "sw.mem"
+    target = "../sw/apps/hello_world/sw.mem"
+
+    monkeypatch.chdir(tmp_path)
+    test_run_cocotb.CocotbRunner._ensure_symlink(link, target)
+    assert os.readlink(link) == target
+    assert link.resolve() == image
+
+    image.unlink()
+    with pytest.raises(FileNotFoundError, match="program memory image"):
+        test_run_cocotb.CocotbRunner._ensure_symlink(link, target)
+
+
 @pytest.mark.parametrize(
     ("fresh_report", "test_filter"),
     (
@@ -652,6 +674,35 @@ def test_cocotb_report_counts_only_executed_cases(tmp_path: Path) -> None:
     assert test_run_cocotb.check_cocotb_report(path, r"^bench\.sync$") == 1
     with pytest.raises(RuntimeError, match="matching"):
         test_run_cocotb.check_cocotb_report(path, "async$")
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "returncode", "failed"),
+    (
+        ("verilator -GMEM_RESPONSE_ERRORS=1\nTESTS=1 PASS=1 FAIL=0", "", 0, False),
+        ("verilator -GENABLE_RESPONSE_ERRORS=1", "", 0, False),
+        ("", "   15.00ns ERROR    cocotb.frost  failed to start", 0, True),
+        (
+            "",
+            "   15.00ns \x1b[31mERROR\x1b[0m    cocotb.frost  failed to start",
+            0,
+            True,
+        ),
+        ("", "%Error: failure to elaborate", 0, True),
+        ("", "AssertionError: unexpected value", 0, True),
+        ("** TESTS=2 PASS=1 FAIL=1 SKIP=0 **", "", 0, True),
+        ("passed=1 failed=1", "", 0, True),
+        (None, None, 2, True),
+    ),
+)
+def test_cocotb_failure_scan_recognizes_diagnostics(
+    stdout: str | None, stderr: str | None, returncode: int, failed: bool
+) -> None:
+    """A captured compiler command is distinct from a failure diagnostic."""
+    runner = test_run_cocotb.CocotbRunner.for_test("cdb_arbiter")
+    result = subprocess.CompletedProcess(["make"], returncode, stdout, stderr)
+
+    assert runner.check_for_failures(result) == failed
 
 
 @pytest.mark.parametrize(
@@ -1190,7 +1241,7 @@ def test_cli_rejects_an_unavailable_selection_before_running(
         pytest.fail("selection should have failed before starting work")
 
     monkeypatch.setattr(sys, "argv", ["runner", target, *args])
-    monkeypatch.setattr(test_run_cocotb.random, "randint", unexpected)
+    monkeypatch.setattr(test_run_cocotb.random, "sample", unexpected)
     runner = test_run_cocotb.CocotbRunner
     monkeypatch.setattr(runner, "run_simulation", unexpected)
     monkeypatch.setattr(runner, "_compile_app", unexpected)
@@ -1234,8 +1285,11 @@ def test_registry_selection_is_never_substituted(
         selected.restore_environment()
 
 
-def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A seed sweep undoes its registry entry's environment overrides."""
+@pytest.mark.parametrize("fail_first", (False, True))
+def test_seed_sweep_keeps_each_result_and_restores_environment(
+    monkeypatch: pytest.MonkeyPatch, fail_first: bool
+) -> None:
+    """Each job keeps its own result and the sweep undoes registry overrides."""
     from concurrent.futures import Future
 
     class _InlineExecutor:
@@ -1252,9 +1306,10 @@ def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) ->
             self, function: Callable[..., object], *args: object
         ) -> Future[object]:
             del function
+            passed = bool(worker_cores) or not fail_first
             worker_cores.append(os.environ.get("NUMBER_OF_CPU_CORES"))
             future: Future[object] = Future()
-            future.set_result((args[1], True, ""))
+            future.set_result((args[1], passed, "" if passed else "failure"))
             return future
 
     worker_cores: list[str | None] = []
@@ -1266,18 +1321,65 @@ def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) ->
     )
     monkeypatch.setitem(test_run_cocotb.TEST_REGISTRY, "sweep_probe", config)
     monkeypatch.setattr(test_run_cocotb, "ProcessPoolExecutor", _InlineExecutor)
+    monkeypatch.setattr(test_run_cocotb.random, "randint", lambda *_: 42)
     monkeypatch.delenv("FROST_SWEEP_ENV_PROBE", raising=False)
     monkeypatch.delenv("NUMBER_OF_CPU_CORES", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
 
     report = test_run_cocotb.run_seed_sweep("sweep_probe", num_seeds=2)
 
-    assert report["passed"] == 2
+    assert report["total"] == len(report["details"]) == 2
+    assert report["failed"] == int(fail_first)
+    assert report["passed"] == 2 - int(fail_first)
     assert "FROST_SWEEP_ENV_PROBE" not in os.environ
     # The two workers split the eight cores for their builds, and the
     # setting ends with the sweep.
     assert worker_cores == ["4", "4"]
     assert "NUMBER_OF_CPU_CORES" not in os.environ
+
+
+def test_seed_sweep_api_rejects_empty_runs() -> None:
+    """A caller must request at least one result."""
+    with pytest.raises(test_run_cocotb.SelectionError, match="positive integer"):
+        test_run_cocotb.run_seed_sweep("cdb_arbiter", num_seeds=0, max_workers=1)
+
+
+@pytest.mark.parametrize(
+    ("count", "seed_args", "diagnostic"),
+    (
+        ("-1", [], "requires a positive integer"),
+        ("0", [], "requires a positive integer"),
+        ("0", ["--random-seed", "123"], "requires a positive integer"),
+        ("1", ["--random-seed", "123"], "are mutually exclusive"),
+    ),
+)
+def test_cocotb_cli_rejects_invalid_sweep_options(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    count: str,
+    seed_args: list[str],
+    diagnostic: str,
+) -> None:
+    """A bad sweep request cannot fall through to a single simulation."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["test_run_cocotb.py", "cdb_arbiter", "--seed-sweep", count, *seed_args],
+    )
+    monkeypatch.setattr(
+        test_run_cocotb.CocotbRunner,
+        "for_test",
+        lambda *_: pytest.fail("started one run"),
+    )
+    monkeypatch.setattr(
+        test_run_cocotb, "run_seed_sweep", lambda **_: pytest.fail("started a sweep")
+    )
+
+    with pytest.raises(SystemExit) as error:
+        test_run_cocotb.main()
+
+    assert error.value.code == 2
+    assert diagnostic in capsys.readouterr().err
 
 
 def test_coverage_runs_rebuild_and_write_a_file_each(

@@ -77,7 +77,7 @@ the CPU starts when the board's image-reset timer expires (see the
 
 | Option | Behavior |
 |--------|----------|
-| `--ddr` | Build an eligible application to run from cached DDR. Keep `bootrom` and `ddr_test` in BRAM so the reset entry and DDR scratch addresses stay fixed. |
+| `--ddr` | Build an eligible application to run from cached DDR. `bootrom` runs from BRAM to keep the reset entry fixed. `ddr_test`, `ddr_walk` and `x3_ecc_capture_order` run from BRAM to preserve their DDR test regions. |
 | `--debug` | Debug build (`-Og -g3` for C) |
 | `--build-only` | Build without accessing the cable. For single-ELF applications, validate the ELF, build settings and JTAG images and print their build configuration hash. |
 | `--skip-build` | Load the existing build after checking its images and build settings |
@@ -422,8 +422,9 @@ forwards `--vec-advertise` or `--no-vec-advertise` only to `vec_state_test`.
 It rejects `--vlen 0` alongside vector-unit stages or VCU118 vector
 `linux_boot`.
 
-The interactive `debug_target` and external-link `nic_echo` and `nic_bench`
-applications are excluded from the default sequence.
+The interactive `debug_target` and [X3 ECC capture diagnostic](ddr_ecc/README.md)
+and external-link `nic_echo` and `nic_bench` applications are excluded from the
+default sequence. Run `x3_ecc_capture_order` only with its JTAG and UART driver.
 On VCU118, load `bpred_probe`, `fplat_probe`, `mispen_probe`, `print_clock_speed`,
 and `tomasulo_perf` individually for diagnostics. These applications report
 observations without an acceptance limit for that target.
@@ -463,6 +464,44 @@ count after application traffic. Use `--clear` to report, clear the status
 and count, and read them again. With the NFS and image overrides unset,
 `linux_boot_soak.py` repeatedly boots the Buildroot test image on X3 and
 scalar VCU118.
+
+### DDR walk
+
+Select `ddr_walk` explicitly. It overwrites test lines and runs before any
+other selected application. On X3 start from a freshly programmed image
+running Hello World. A CPU reset or a BRAM reload leaves the old DDR data
+in place. On VCU118 let flash boot finish first. Use the matching
+`--vector` setting on a vector VCU118.
+
+```bash
+./fpga/hw_regression.py --board x3 ddr_walk ddr_ecc
+./fpga/hw_regression.py --board vcu118 ddr_walk ddr_ecc
+```
+
+Code, stack and data stay in BRAM. The loader identifies the DDR master by
+cell name or protocol and skips its usual fallback write to offset zero.
+On X3 the program reads every byte of all 16,777,216 initialized lines
+before its first DDR store. It then walks a one and a zero through all
+512 positions on each of twelve lines spanning the two bank groups,
+four banks, column and row transitions, and the region ends. The CPU must
+see advancing ECC polls and no memory errors.
+
+Both boards write four lines of distinct byte tags, flush them with
+`cbo.flush` and issue four independent loads before using any result.
+When profiling is enabled, L2 misses must overlap. VCU118 uses
+`FROST_DDR_CAPACITY_LOG2_BYTES=31` and CPU addresses `0x80000000`,
+`0xbfffffc0`, `0xc0000000` and `0xffffffc0`. Its flash boot can write DDR,
+so it skips the zero sweep and walking bits. The UART summary gives the
+capacity, zero-line and pattern counts, 256 tags, cycles and elapsed
+microseconds before `<<PASS>>`. A mismatch or trap prints `<<FAIL>>`.
+
+The runner always follows the walk immediately with `ddr_ecc --check-walk`
+(the option belongs to `ddr_ecc_status.py`). In the same JTAG session it
+reads the first and last 64-byte lines of each half at controller offsets
+`0`, `0x1fffffc0`, `0x20000000`, `0x3fffffc0` on X3 or `0`, `0x3fffffc0`,
+`0x40000000`, `0x7fffffc0` on VCU118. All bytes must match before the
+usual clean ECC verdict. A separate closing ECC check still runs if
+selected after additional applications.
 
 ## Building
 
