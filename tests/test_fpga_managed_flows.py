@@ -1085,6 +1085,117 @@ source $actual_script
             assert f"Loaded {ddr_words} DDR words" in result.stdout
 
 
+@pytest.mark.parametrize("name", ["ddr_walk", "x3_ecc_capture_order"])
+@pytest.mark.parametrize(
+    ("protocol", "ddr_image", "error"),
+    [
+        ("AXI4", "", ""),
+        ("", "", "without writing DDR"),
+        ("AXI4", "00000013\n", "Expected a BRAM-only image"),
+    ],
+)
+def test_bram_diagnostic_loader_never_probes_ddr(
+    tmp_path: Path, protocol: str, ddr_image: str, error: str, name: str
+) -> None:
+    """Detect the full master without writing DDR, including image validation."""
+    app = tmp_path / "sw/apps" / name
+    app.mkdir(parents=True)
+    (app / "sw.txt").write_text("00000013\n")
+    (app / "sw_ddr.txt").write_text(ddr_image)
+    harness = tmp_path / "walk.tcl"
+    harness.write_text("""
+set script [lindex $argv 0]
+set argv [list [lindex $argv 1] [lindex $argv 2] cable "" 1]
+set argc [llength $argv]
+proc open_hw_manager {} {}
+proc connect_hw_server {} {}
+proc get_hw_targets {} {return cable}
+proc current_hw_target {target} {}
+proc open_hw_target {} {}
+proc get_hw_devices {} {return device0}
+proc refresh_hw_device {device} {}
+proc reset_hw_axi {axi} {}
+proc get_hw_axis {args} {
+    if {[llength $args] == 1} {return [lindex $args 0]}
+    return {ddr bram}
+}
+proc get_property {key object} {
+    if {$key eq "CELL_NAME"} {return ""}
+    if {$key eq "PROTOCOL"} {
+        if {$object eq "bram"} {return AXI4LITE}
+        return $::env(TEST_PROTOCOL)
+    }
+    return $object
+}
+proc create_hw_axi_txn {name axi args} {puts "TXN $name $axi"}
+proc get_hw_axi_txns {args} {return [lindex $args end]}
+proc delete_hw_axi_txn {args} {}
+proc run_hw_axi {args} {}
+proc close_hw_target {} {}
+proc disconnect_hw_server {} {}
+proc close_hw_manager {} {}
+source $script
+""")
+    result = subprocess.run(
+        [
+            "tclsh",
+            str(harness),
+            str(ROOT / "fpga/load_software/load_software.tcl"),
+            str(tmp_path),
+            name,
+        ],
+        env={**os.environ, "TEST_PROTOCOL": protocol},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == int(bool(error)), result.stderr
+    assert [line for line in result.stdout.splitlines() if line.startswith("TXN ")] == (
+        [] if error else ["TXN bramwr0 bram"]
+    )
+    if error:
+        assert error in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("board", "app", "options", "error"),
+    [
+        ("x3", "ddr_walk", ["--ddr"], "ddr_walk must run from BRAM"),
+        (
+            "x3",
+            "x3_ecc_capture_order",
+            ["--ddr"],
+            "x3_ecc_capture_order must run from BRAM",
+        ),
+        (
+            "vcu118",
+            "x3_ecc_capture_order",
+            [],
+            "x3_ecc_capture_order is not supported on vcu118",
+        ),
+    ],
+)
+def test_bram_diagnostic_rejects_invalid_target(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    board: str,
+    app: str,
+    options: list[str],
+    error: str,
+) -> None:
+    """Check memory placement and board support before setup touches hardware."""
+    monkeypatch.setattr(sys, "argv", ["load_software.py", board, app, *options])
+    monkeypatch.setattr(
+        loader, "compile_app_for_board", lambda *a, **kw: pytest.fail("app build")
+    )
+    monkeypatch.setattr(loader, "select_target", lambda *a, **kw: pytest.fail("JTAG"))
+    with pytest.raises(SystemExit) as rejected:
+        loader.main()
+    assert rejected.value.code == 2
+    assert error in capsys.readouterr().err
+    assert app in loader.valid_apps_for_board("x3")
+
+
 # --- DDR4 ECC state ----------------------------------------------------------
 #
 # The hardware regression consumes these ECC offsets and verdict() results.
@@ -1116,6 +1227,7 @@ proc get_property {key object} {
         CELL_NAME {return [dict get {bram jtag_to_axi_bridge ddr ddr_subsys/jtag_axi_ddr} $object]}
         NAME {return $object}
         DATA {
+            if {$object eq "walkrd"} {return [dict get $::env(TEST_WALK_DATA) $::address]}
             if {[info exists ::env(TEST_ECC_WRONG_WINDOW)]} {
                 switch -- $::address {
                     0x80000000 {return 00000003}
@@ -1426,6 +1538,60 @@ def test_ecc_cli_rejects_invalid_design_windows(
     )
     assert ecc.main() == 1
     assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "board,part,offsets",
+    [
+        ("x3", "xcu26_ux35", (0, 0x1FFFFFC0, 0x20000000, 0x3FFFFFC0)),
+        ("vcu118", "xcvu9p", (0, 0x3FFFFFC0, 0x40000000, 0x7FFFFFC0)),
+    ],
+)
+def test_walk_jtag_readback(
+    ecc_tcl_harness: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    board: str,
+    part: str,
+    offsets: tuple[int, ...],
+) -> None:
+    """Read all four complete lines before status. Reject alias and lane errors."""
+    monkeypatch.setattr(sys, "argv", ["ddr_ecc_status.py", board, "--check-walk"])
+    monkeypatch.setenv("TEST_ECC_PART", part)
+    monkeypatch.setattr(ecc, "select_target", lambda *a, **kw: TARGET)
+    results = run_ecc_with_tcl_harness(monkeypatch, ecc_tcl_harness)
+    lines = [
+        bytes((base ^ lane) for lane in reversed(range(64))).hex()
+        for base in (0xA5, 0xE5, 0x25, 0x65)
+    ]
+    for fault in ("none", "alias", "wrong_byte", "short"):
+        data = lines.copy()
+        if fault == "alias":
+            data[2] = data[0]
+        if fault == "wrong_byte":
+            data[-1] = "00" + data[-1][2:]
+        if fault == "short":
+            data[1] = data[1][8:]
+        monkeypatch.setenv(
+            "TEST_WALK_DATA",
+            " ".join(
+                f"{addr:#010x} {value}"
+                for addr, value in zip(offsets, data, strict=True)
+            ),
+        )
+        assert ecc.main() == int(fault != "none")
+        captured = capsys.readouterr()
+        if fault == "none":
+            assert "all 256 bytes match" in captured.out
+        else:
+            assert "DDR walk" in captured.err
+        txns = [
+            line for line in results[-1].stdout.splitlines() if line.startswith("TXN ")
+        ]
+        assert txns[:4] == [
+            f"TXN ddr -type read -address {a:#010x} -len 16" for a in offsets
+        ]
+        assert txns[4] == f"TXN ddr -type read -address {offsets[-1] + 64:#010x} -len 1"
 
 
 def test_ecc_register_offsets_match_the_controller() -> None:

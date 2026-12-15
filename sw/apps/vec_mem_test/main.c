@@ -665,6 +665,8 @@ static void test_mask_vstart_and_vs(void)
 /* ========================================================================== */
 /* 4. Head-executed legality checks                                           */
 /* ========================================================================== */
+/* The bounce handler clobbers t0 and t1. GCC keeps ptr out of both registers
+ * and the early-clobber output keeps ptr separate from the probe PC. */
 #define RUN_TRAP_INSN(asm_body, ptr)                                                               \
     ({                                                                                             \
         unsigned long exp_epc__;                                                                   \
@@ -676,7 +678,7 @@ static void test_mask_vstart_and_vs(void)
                          "2:\n csrw mscratch, zero\n"                                              \
                          : "=&r"(exp_epc__)                                                        \
                          : "r"(ptr)                                                                \
-                         : "t0", "memory");                                                        \
+                         : "t0", "t1", "memory");                                                  \
         exp_epc__;                                                                                 \
     })
 

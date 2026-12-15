@@ -150,6 +150,8 @@
     "coherent_stream_order_probe_launch": 19,
     "commit_actions": 15,
     "cpu_axi_master": 15,
+    "cpu_cdb_progress": 379,
+    "cpu_debug_slice_cross_page": 45,
     "cpu_memory_fabric": 18,
     "cpu_memory_fabric_line": 19,
     "cpu_top_boundary": 521,
@@ -170,6 +172,7 @@
     "ddr_dma_reset_stopped": 569,
     "debug_fetch_barrier": 24,
     "debug_module": 16,
+    "debug_slice_writer": 30,
     "decoded_bundle_queue": 17,
     "decoded_bundle_queue_depth2": 17,
     "decoded_bundle_queue_split_stall": 17,
@@ -222,6 +225,8 @@
     "frost_cache_wide_addr": 59,
     "frost_cluster_memory": 55,
     "frost_reset_release": 581,
+    "frost_reset_release_vcu118": 600,
+    "frost_reset_release_x3": 600,
     "fu_cdb_adapter": 15,
     "fu_cdb_adapter_payload_no_refill": 14,
     "hang_triage": 14,
@@ -251,6 +256,7 @@
     "l2_stream_prefetcher_if": 17,
     "l2tlb": 22,
     "line_port_arbiter": 20,
+    "line_port_arbiter_fixed": 30,
     "line_port_arbiter_reorder": 20,
     "line_port_axi_bridge": 14,
     "line_port_axi_bridge_128g": 15,
@@ -281,10 +287,12 @@
     "nic_dma_front": 15,
     "nic_engine": 24,
     "nic_irq": 14,
+    "nic_mac_cdc": 60,
     "nic_mac_gmii": 39,
     "nic_pause_10g": 48,
-    "nic_pause_gmii": 94,
+    "nic_pause_gmii": 1235,
     "nic_pause_rx_wire": 16,
+    "nic_pause_tx": 25,
     "nic_reset": 17,
     "nic_rx_engine": 17,
     "nic_rx_fifo_limit": 198,
@@ -308,10 +316,13 @@
     "perf_csr_half": 25,
     "perf_held_jalr_link": 320,
     "perf_vector_and_store_accounting": 2500,
+    "platform_asic_bram": 560,
     "platform_dma_reset": 532,
     "platform_dma_reset_async": 553,
     "platform_ext_ddr_reset": 509,
     "platform_ext_ddr_reset_link": 505,
+    "platform_no_cached_tier": 560,
+    "pmu_accounting": 840,
     "ptw_errors": 16,
     "ptw_walk_cache": 17,
     "register_alias_table": 17,
@@ -323,6 +334,7 @@
     "rs_issue2_selector": 15,
     "rs_issue2_shamt": 26,
     "rvc_decompressor": 20,
+    "rvfi_no_cached_tier": 560,
     "rvfi_recorder": 22,
     "soc_axi_slave": 16,
     "soc_axil": 57,
@@ -361,7 +373,7 @@
     "tomasulo_wrapper_wbuf": 256,
     "trap_unit": 17,
     "vcu118_ddr_init": 15,
-    "vcu118_ddr_init_reset": 16,
+    "vcu118_ddr_init_reset": 36,
     "vcu118_phy_mdio": 21,
     "vcu118_sgmii_link": 15,
     "vec_aes_group": 22,
@@ -454,13 +466,19 @@
     "vec_vmu_v512": 19,
     "vec_vrf": 23,
     "vec_vrf_3w": 23,
+    "vec_vrf_read_arbiter": 25,
     "vec_vtype_tracker": 17,
     "vec_xbar": 19,
     "vec_xbar_512": 17,
+    "walk_request_select": 25,
     "x3_ddr_init": 15,
     "x3_ddr_init_shallow": 15,
     "x3_ddr_init_two_beats": 14,
     "x3_ecc_reader": 15,
+    "x3_frost_reset": 40,
+    "x3_frost_reset_div2": 40,
+    "x3_frost_reset_div3": 40,
+    "x3_frost_reset_div4": 40,
     "load_queue_l0_defer": 35,
     "lq_l0_cache_128_defer": 29,
     "lq_l0_cache_512_defer": 27,
@@ -654,11 +672,14 @@
     }
   },
   "shard_planned_seconds": {
-    "Unit Tests A": 9776,
-    "Unit Tests B": 9733,
-    "Unit Tests C": 8962,
+    "Unit Tests A": 9534,
 
-    "Unit Tests D": 4710,
+    "Unit Tests B": 9733,
+
+    "Unit Tests C": 9575,
+
+    "Unit Tests D": 9396,
+
     "Unit Tests E": 8036
   },
   "parallel_benchmark": {
@@ -694,7 +715,7 @@
     "perf_vector_and_store_accounting": 10500000000
   },
   "memory_peak_measurements": {
-    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (141 ceilings: 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
+    "description": "Clean Verilator toggle-coverage unit builds measured in a 4-CPU / 16 GB container (FROST_COVERAGE=1, FROST_COVERAGE_TOGGLE=1). Full-core/platform toplevels (frost, platform_top, cpu_top, cpu_tb) run at -j4 under heavy-build.lock; subsystem and newly added vector FP toplevels were measured at -j2 (an upper bound on -j1). Each entry in toplevel_memory_peak_bytes carries source=\"measured\" (24 toplevels) or source=\"assumed\" (148 ceilings: 8.7 GB for frost_rvfi_platform, 2.0 GB for remaining coherence_home.f sub-modules and 1.5 GB for remaining leaf unit toplevels). A bench-specific estimate takes precedence over its toplevel estimate. Benches without either estimate run alone.",
     "cpu_limit": 4,
     "memory_limit_gib": 16,
     "measured_toplevels": {
@@ -1065,7 +1086,11 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
-    "decoded_bundle_queue": {
+    "debug_slice_writer": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "decoded_bundle_queue_tb": {
       "bytes": 1500000000,
       "source": "assumed"
     },
@@ -1140,6 +1165,10 @@
     "frost_rvfi_dii": {
       "bytes": 1300000000,
       "source": "measured"
+    },
+    "frost_rvfi_platform": {
+      "bytes": 8700000000,
+      "source": "assumed"
     },
     "fu_cdb_adapter": {
       "bytes": 1500000000,
@@ -1257,7 +1286,15 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "nic_mac_cdc": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "nic_pause_rx_wire": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "nic_pause_tx": {
       "bytes": 1500000000,
       "source": "assumed"
     },
@@ -1537,6 +1574,10 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "vec_vrf_read_arbiter": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "vec_vtype_tracker": {
       "bytes": 1500000000,
       "source": "assumed"
@@ -1545,7 +1586,15 @@
       "bytes": 1500000000,
       "source": "assumed"
     },
+    "walk_request_select": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
     "x3_ddr_init": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "x3_frost": {
       "bytes": 1500000000,
       "source": "assumed"
     },

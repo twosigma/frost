@@ -139,7 +139,7 @@ class CryptoIrqWatch:
         """Wake prepared ECALL gates and sample accepted trap controls."""
         while True:
             await FallingEdge(self.hart.i_clk)
-            if int(self.hart.i_rst.value):
+            if int(self.hart.rst_self.value):
                 self.hits.clear()
                 self.sha256_hits.clear()
                 self.gate_hits.clear()
@@ -476,7 +476,7 @@ class GrantWatch:
         while True:
             await FallingEdge(self.hart.i_clk)
             now += 1
-            if int(self.hart.i_rst.value):
+            if int(self.hart.rst_self.value):
                 continue
             q = self.trial
             if int(v.xs.value) == 3:  # X_OUT, held until grant or flush

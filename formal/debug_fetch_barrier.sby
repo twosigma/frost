@@ -16,7 +16,7 @@ hierarchy -top debug_fetch_barrier
 script free_undefined.ys
 prep -top debug_fetch_barrier
 select -assert-count 6 t:$check r:FLAVOR=assert %i
-select -assert-count 3 t:$check r:FLAVOR=cover %i
+select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_top/debug_fetch_barrier.sv
