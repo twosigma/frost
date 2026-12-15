@@ -217,14 +217,11 @@ address in `xtval`, as Sstvala requires: the load, store or atomic's address
 failed part, or the fetch address of the failed instruction parcel. See the
 [privileged architecture](https://docs.riscv.org/reference/isa/priv/machine.html).
 
-The standalone default currently misses the same-address guarantee for a
-Normal fetch that returns SLVERR on the registered branch redirect. With
-`CACHE_NORMAL_MEMORY=0`, `frost_hart` invalidates the fetch slots and the
-provider reads the address again. The test
-`instruction_bus_error_on_same_pc_retarget` records execution of the retried
-EBREAK as an expected failure in `cpu_top_boundary`. With
-`CACHE_NORMAL_MEMORY=1`, `cpu_top_writethrough` observes the instruction
-access fault from the first response.
+With `CACHE_NORMAL_MEMORY=0`, a registered retarget discards buffered
+instruction bytes and outstanding fills. An error returning on that edge
+keeps its tag if the PC is unchanged and the old and new translations
+still require the failed line. This includes word 1 of a straddling pair.
+An explicit flush such as FENCE.I takes precedence and discards the error.
 
 For a vector element run at the reorder-buffer head, a failed cache fill
 reports a load or store access fault at the first byte of the lowest
@@ -481,9 +478,15 @@ Run tests in the pinned repository container:
 
 The standalone bench executes real instructions while an external AXI model varies channel readiness and response latency. It checks every aligned byte, halfword, word and dword lane for uncached Normal memory and Device traffic, including retained RAM across reset and exact AXI sizes/attributes. Unit benches separately exercise ownership, reset draining, held responses, cache faults, narrow strobes, and precise uncached store completion. Fetch tests cover replay handoff between cached and uncached memory, including delivery of an instruction-page fault without issuing a memory read.
 
+In both `cpu_top_boundary` and `cpu_top_writethrough`,
+`instruction_bus_error_on_same_pc_retarget` delays a branch with a load
+and returns one SLVERR for its target as the branch redirects there.
+The bench checks response ownership, the first trap and the absence of
+a second read of the target.
+
 | Interface requirement | Directed coverage |
 | --- | --- |
-| Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache; `fetch_provider_uncached` checks memory-tier handoff and page faults |
+| Cached traffic and uncached instruction fetch | `cpu_top_boundary` boots real code and exercises the cache. `fetch_provider_uncached` checks memory-tier handoff, page faults and response ownership across redirects and flushes |
 | Narrow MMIO and side-effecting reads | `cpu_top_boundary` and `cpu_uncached_adapter` check all aligned sizes/lanes, exact attributes/strobes, and one side effect per accepted access |
 | Debug data | `cpu_debug_slice_cross_page` checks narrow reads on both pages of a relocated slice. `cpu_top_writethrough` checks narrow access and a precise store fault at the last debug byte and a cacheable fill on the following page. |
 | Backpressure and response ownership | `cpu_axi_master` and `cpu_memory_fabric` stall channels, reorder responses, and check stable payloads and IDs |

@@ -703,8 +703,8 @@ module frost_hart #(
   assign instruction_fault1 = served_fault1[provider_ctl_q];
   assign instruction_fault0_page = served_page0[provider_q];
   assign instruction_fault1_page = served_page1[provider_q];
-  wire normal_fetch_invalidate = fence_i_flush ||
-      (CACHE_NORMAL_MEMORY ? debug_fetch_invalidate : fetch_cached_retarget);
+  // The strict uncached provider handles registered retargets locally.
+  wire normal_fetch_invalidate = fence_i_flush || debug_fetch_invalidate;
   fetch_provider #(
       .LINE_BYTES(NormalFetchBytes),
       .LINE_ID_BITS(1),

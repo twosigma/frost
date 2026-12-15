@@ -679,10 +679,6 @@ async def instruction_bus_error_is_instruction_access_fault(
     assert 0x40000008 not in values
 
 
-class RetriedFetchError(AssertionError):
-    """A same-PC redirect discards the owned SLVERR and executes the retried EBREAK."""
-
-
 async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
     """Score a coincident response or return the timing correction in clocks."""
     b = TrapBench(dut)
@@ -713,10 +709,9 @@ async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
     tag_mask = (1 << (len(p.fill_line_q) // 2)) - 1
     reads: list[int] = []
     branch = retarget = error = retry = 0
-    invalidated = False
 
     def observe() -> None:
-        nonlocal branch, retarget, error, retry, invalidated
+        nonlocal branch, retarget, error, retry
         b.observe()
         if (
             dut.o_axi_arvalid.value
@@ -758,7 +753,7 @@ async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
                 assert not int(p.fill_discard_q.value) & 1
                 assert int(p.fill_line_q.value) & tag_mask == target // line_bytes
                 assert int(p.fill_error_owned.value) & 1
-                invalidated = bool(dut.hart.normal_fetch_invalidate.value)
+                invalidated = bool(p.invalidate.value)
                 dut._log.info(
                     "c%d owned SLVERR slot=%d P=%#x invalidate=%d slot_valid=%d",
                     error,
@@ -800,20 +795,12 @@ async def fetch_retarget_trial(dut: Any, delay: int, trial: int) -> int:
     saved = await b.wait_for_save(error + 2048 - b.trigger)
     assert b.retired == [pc, pc + 4] and (b.reg(5), b.reg(6)) == (99, 41)
     assert not b.effects
-    if (
-        not NORMAL_CACHE
-        and invalidated
-        and not valid
-        and retry
-        and saved == ("m", (3, target, target), MTVEC)
-    ):
-        raise RetriedFetchError("EBREAK executed after the failed fetch was repeated")
     assert saved == ("m", (1, target, target), MTVEC)
-    assert len(reads) == 1 and not retry, f"redundant fetch at {target:#x}: {reads}"
+    assert len(reads) == 1, f"repeated fetch of {target:#x} at cycles {reads}"
     return 0
 
 
-@cocotb.test(expect_error=() if NORMAL_CACHE else RetriedFetchError)
+@cocotb.test()
 async def instruction_bus_error_on_same_pc_retarget(dut: Any) -> None:
     """Return one fetch SLVERR on the registered redirect to the same PC."""
     # Measure the provider delay with a late reply, start one clock early,
