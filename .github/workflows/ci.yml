@@ -63,6 +63,10 @@ on:
         description: Add DDR Zvk bit operations, AES, GCM and SHA at VLEN 128, 256 and 512 to regular CI
         type: boolean
         default: false
+      arch_ddr:
+        description: Check all 26 long or BRAM-overflowing F/D architecture tests in DDR
+        type: boolean
+        default: false
 
 # The workflow only reads source and publishes its own artifacts.
 permissions:
@@ -772,8 +776,8 @@ jobs:
             tests/net10g/sim_build/synthesis/synthesis.ys
 
   # Architecture tests: bram puts code, data, and signatures in low BRAM; ddr
-  # puts them in cached DDR to exercise instruction and data caches. Each job
-  # runs a group of extensions in one tier, at most about an hour of tests.
+  # puts them in cached DDR to exercise instruction and data caches. Regular
+  # manual runs can add one shard of long or oversized F/D tests to each DDR job.
   # Local-only ``icache`` (code in DDR, data/signature in BRAM) isolates fetch;
   # it is diagnostic, not a compliance target.
   test-arch-compliance:
@@ -782,7 +786,8 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-26.04
-    timeout-minutes: ${{ matrix.timeout_minutes || (inputs.arch_zvk && matrix.zvk_vlen && 165) || 120 }}
+    # Add the budgets for both optional steps when they share a DDR row.
+    timeout-minutes: ${{ matrix.timeout_minutes || (github.event_name == 'workflow_dispatch' && inputs.arch_ddr && matrix.fd_ddr_shard != '' && ((inputs.arch_zvk && matrix.zvk_vlen && 360) || 315)) || (inputs.arch_zvk && matrix.zvk_vlen && 165) || 120 }}
     needs: [build-docker, gate, build-sim-models]
     if: ${{ !cancelled() && needs.build-docker.result == 'success' && needs.gate.outputs.full == 'true' }}
     strategy:
@@ -791,8 +796,8 @@ jobs:
       matrix:
         # Zcf is RV32-only; its C.FLW/C.FSW slots encode C.LD/C.SD on RV64.
         # Zifencei self-modifying code needs cached DDR. Low BRAM is Harvard:
-        # ordinary CPU stores update only the data copy. F and D run only in
-        # BRAM, split by --shard K/N. Only the first group collects coverage
+        # ordinary CPU stores update only the data copy. The regular F and D
+        # groups run in BRAM, split by --shard K/N. Only I B C collects coverage
         # (tests/README.md#coverage).
         # Start with the F/D shards in the first two slots on main.
         include:
@@ -801,15 +806,20 @@ jobs:
           - {extensions: F D, mem_config: bram, shard: 3/3, coverage: 0, timeout_minutes: 136}
           - {extensions: I B C, mem_config: bram, coverage: 1, timeout_minutes: 123}
           # On arch_zvk dispatches the disjoint shards share one build per width.
-          - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 128}
+          - {extensions: B C A K Zicond Zifencei privilege D_Zcd, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 128, fd_ddr_shard: 1/3}
           - {extensions: M A K Zicond privilege D_Zcd hints CMO Zimop, mem_config: bram, coverage: 0}
-          - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 256}
+          - {extensions: F_Zfa D_Zfa Zfh, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 256, fd_ddr_shard: 2/3}
           - {extensions: F_Zfa D_Zfa Zfh, mem_config: bram, coverage: 0}
-          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 512}
+          - {extensions: I M hints CMO Zimop, mem_config: ddr, coverage: 0, zvk_shard: bits aes keys sha vx, zvk_vlen: 512, fd_ddr_shard: 3/3}
     # The job fetches only the submodules it builds against; the entrypoint
     # must not fetch the rest.
     env:
       FROST_SKIP_SUBMODULE_INIT: "1"
+      FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+      FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
+      FROST_COVERAGE: ${{ matrix.coverage }}
+      FROST_VERILATOR_THREADS: "1"
+      FROST_ARCH_SIM_TIMEOUT_SEC: "1200"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -853,20 +863,22 @@ jobs:
           selection: ${{ toJSON(fromJSON(needs.build-docker.outputs.sim_consumers)[github.job][strategy.job-index]) }}
 
       - name: Run arch compliance tests (${{ matrix.extensions }} / ${{ matrix.mem_config }}${{ matrix.shard && format(' / {0}', matrix.shard) || '' }})
-        env:
-          FROST_DDR_MODEL_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          FROST_RANDOM_START_SEED: ${{ github.run_id }}-${{ github.job }}-${{ strategy.job-index }}
-          # Line and branch coverage and the cover points (tests/README.md#coverage).
-          FROST_COVERAGE: ${{ matrix.coverage }}
-          FROST_VERILATOR_THREADS: "1"
-          # Fail a hung test after 20 minutes, well before the job timeout.
-          FROST_ARCH_SIM_TIMEOUT_SEC: "1200"
         run: |
           docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
             -v ${{ github.workspace }}:/workspace frost-dev:latest \
             python3 tests/test_arch_compliance.py --extensions ${{ matrix.extensions }} \
               --mem-config ${{ matrix.mem_config }} \
               ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
+
+      - name: Check long and oversized F/D signatures in DDR (${{ matrix.fd_ddr_shard }})
+        if: github.event_name == 'workflow_dispatch' && inputs.arch_ddr && matrix.fd_ddr_shard
+        timeout-minutes: 195
+        env:
+          FROST_ARCH_SIM_TIMEOUT_SEC: "3600"
+        run: |
+          docker run --rm -e FROST_SKIP_SUBMODULE_INIT -e FROST_SIM_MODELS -e FROST_SIM_SCOPE -e FROST_DDR_MODEL_SEED -e FROST_RANDOM_START_SEED -e FROST_COVERAGE -e FROST_VERILATOR_THREADS -e FROST_ARCH_SIM_TIMEOUT_SEC \
+            -v ${{ github.workspace }}:/workspace frost-dev:latest \
+            python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard ${{ matrix.fd_ddr_shard }}
 
       - name: Merge the job's coverage
         if: ${{ !cancelled() && matrix.coverage == 1 }}

@@ -1816,25 +1816,41 @@ matrix excludes this directory. Five upstream tests have no signature:
 `vsha2ch-e32` and `vsha2cl-e32` use reserved overlapping registers. The
 suite skips cases whose AVL times SEW exceeds VLEN.
 
-CI skips Zifencei in BRAM, because ordinary stores cannot reach the separate
-instruction BRAM (the runner reports it as SKIP there, so `--all --mem-config
-bram` passes), and F and D in DDR, to save runner time; the BRAM jobs
-cover FPU conformance. The dependency job checks the exact extension and
-shard assignments and the selected source union. A group fails if any
-requested, supported extension runs no tests. The reviewed exceptions are
-listed in `FD_LONG` (12 files) and `FD_BRAM_OVERFLOW` (14 files) in `test_arch_compliance.py`.
-Any other F or D linker overflow fails CI.
-The F and D tests that do not fit low BRAM (the larger
-`*_b8` and `*_b9` arithmetic sets) and those above 5,000 cases (the `*_b1`
-fused multiply-adds and the `*_b11` adds and subtracts) therefore run only
-locally, for example with
-`--test rv32i_m/F/src/fmadd_b1-01.S --mem-config ddr`. `icache` runs only
-locally. Each CI job runs a group of extensions in one tier, and three jobs
-share F and D through `--shard K/3`, so that no job runs much longer than an
-hour. `FROST_ARCH_SIM_TIMEOUT_SEC=1200` fails a hung test there after 20
-minutes; the runner's default limit of an hour is sized for the largest
-tests in DDR. Only the first BRAM group (I B C) collects line and branch
-coverage and cover points.
+Regular CI assigns 671 files to BRAM and 350 to DDR. Ordinary stores
+cannot reach the separate instruction BRAM, so CI runs Zifencei in DDR.
+The runner reports Zifencei as SKIP in BRAM so `--all --mem-config bram`
+passes. Three BRAM jobs share F and D through `--shard K/3`. They attempt
+all 322 files within the case limit. Of those, 308 fit and the 14 in
+`FD_BRAM_OVERFLOW` may skip on linker overflow. Any other F/D BRAM overflow
+fails CI. The I B C BRAM group collects line and branch coverage and cover
+points. The `icache` tier runs locally.
+
+Enable `arch_ddr` on a regular manual CI run to check the twelve files
+above the case limit (`FD_LONG`) and all fourteen BRAM overflows in DDR.
+Together the BRAM and optional DDR shards cover all 334 supported F/D
+files. Each of the three existing DDR jobs adds one `FD_DDR_SHARDS`
+selection, for 376 DDR files in total. The shards have four long files
+each and are balanced by measured wall time. Every named file must pass
+against its complete committed Spike signature. A SKIP fails the shard.
+Run the same selection locally with
+
+```bash
+set -e
+for shard in 1/3 2/3 3/3; do
+    ./scripts/frost.py run make -C tests clean
+    ./scripts/frost.py run python3 tests/test_arch_compliance.py --mem-config ddr --fd-ddr-shard "$shard"
+done
+```
+
+Regular CI allows 1,200 seconds per simulation. The optional step uses
+`FROST_ARCH_SIM_TIMEOUT_SEC=3600`, a 10,000,000-cycle watchdog and a
+195-minute step limit within a 315-minute job. Enabling both `arch_ddr`
+and `arch_zvk` gives each DDR job 360 minutes. The dependency job checks
+the extensions, shards and source assignments against the pinned suite.
+Fast Python checks the manual selection and rejects missing and duplicate
+paths, skipped or mislabeled results and invalid signatures in
+`test_ci_result_guards.py`. An extension group fails if a requested,
+supported extension runs no tests.
 
 In many of the pinned F and D sources, most `NAN_BOXED` data constants run
 the intended hex value together with its own decimal digits, less the first:
@@ -4422,7 +4438,7 @@ initramfs validation logic with fixtures.
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
 | Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A, B and C at 3 workers and Unit Tests D and E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
-| Architecture compliance | BRAM and DDR, in groups of extensions ordered longest-first, including CMO's Zicboz `cbo.zero` case in both tiers; excludes Zifencei on BRAM and F/D on DDR; F and D share three BRAM shards; only the I B C group in BRAM collects coverage; a fast check compares the workflow's groups with the runner's supported extensions |
+| Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei runs in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
 | Torture | All 20 source and golden signature pairs in BRAM, DDR, and paged DDR |
 | Vector programs on Spike | In the fast Python job: the bring-up programs at three vector lengths, and a sample of riscv-vector-tests at VLEN 128 and 256 |
