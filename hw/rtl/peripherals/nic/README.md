@@ -821,7 +821,7 @@ final scan.
 | `nic_rx_engine`, `nic_tx_engine` | Rings, filtering, buffer and status ordering, RX checksum retries in both layouts, malformed descriptors, aborts, disables, and TX offers stalled across rejection and the reset drain |
 | `nic_tx_segment` | IPv4/IPv6 and VLAN segmentation, IPv4 version and IHL checks, header and checksum updates, short or excess input, and stalled frame boundaries |
 | `nic_pause_rx_wire` | Both XGMII starts, all termination lanes, enable gaps, CRC, length, header validation and partial-frame reset |
-| `nic_pause_gmii`, `nic_pause_10g` | PAUSE reception through blocked RX and MAC overflow, TX restart replay, station snapshots, threshold updates, timer duration, wire start deadlines, refresh coverage with a staged jumbo and release |
+| `nic_pause_gmii`, `nic_pause_10g` | RX lock and TX link, PAUSE reception through blocked RX and MAC overflow, TX restart replay, station snapshots, threshold updates, timer duration, wire start deadlines, refresh coverage with a staged jumbo, release, and TX READY through a partial-frame restart |
 | `nic_rx_fifo_limit`, `nic_top_rx_fifo` | Runtime FIFO limits and the 8192-word configuration, including GMII receive diagnostic counters, a live MAC_LO write and coalesced PAUSE register writes |
 | `nic_rx_preamble_er`, `nic_mac_gmii` | Strict and tolerant preamble symbol classes, shortened preambles, errored delimiters and recovery from mid-frame signal loss at all GMII rates |
 | `nic_top_gmii_diag` | Diagnostic register offsets, event counts, PHY payload transfer and reset |

@@ -518,7 +518,7 @@ A queued SC.D or AMOADD.D can still retire before the timer interrupt that
 woke WFI. The two WFI wake tests expect that specific failure. The ADDI
 control requires the interrupt to enter before ADDI retires.
 
-The full-platform `debug_openocd_test` additionally checks halt, resume,
+The full-platform `debug_openocd_test` additionally checks halt and resume at WFI,
 single-step, breakpoints, register/memory access, privilege, and reset through
 the external Debug Module and transport. Set `FROST_REQUIRE_OPENOCD=1` when
 running it to require the OpenOCD and GDB sessions. GDB checks register and

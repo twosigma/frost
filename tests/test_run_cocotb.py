@@ -1185,7 +1185,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="l2_capacity_chase",
         nic_mac_clocks=False,
-        description="Warmed rings below and above L2 capacity check DDR read counts",
+        description=(
+            "Count retired pointer loads and ring DDR reads below and above "
+            "L2 capacity on every boot"
+        ),
         verilator_extra_args=(
             "-GL1_CACHE_BYTES=4096",
             "-GL1I_CACHE_BYTES=4096",
@@ -1787,10 +1790,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vec_crypto_irq_test",
             nic_mac_clocks=False,
             description=(
-                f"Timer interrupts in each cycle of a crypto instruction's ROB-head service "
-                f"and engine execution at VLEN {vlen}, with a handler that saves, changes "
-                "and restores vector state; forward and reverse SHA-512 beat-gap sweeps "
-                "at VLEN 128, WFI-gated and swept younger ECALLs and dependent scalar reads for both SHA widths"
+                "Timer interrupts across crypto ROB-head service and engine execution "
+                f"at VLEN {vlen}, handler save/change/restore, known answers, forward "
+                "and reverse SHA-512 beat-gap sweeps at VLEN 128, WFI-gated and swept "
+                "younger ECALLs and dependent scalar reads for both SHA widths"
             ),
             verilator_extra_args=(
                 "-GVECTOR=1",
@@ -1812,7 +1815,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             app_name="vec_crypto_irq_test",
             nic_mac_clocks=False,
             description=(
-                f"Timer interrupts and younger ECALLs during vector crypto ({label}) "
+                f"Timer interrupts, younger ECALLs and known answers for vector crypto ({label}) "
                 f"at VLEN {vlen}"
             ),
             verilator_extra_args=(
@@ -2778,7 +2781,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="debug_target",
         description=(
             "JTAG debug control, register and memory access, stepping (including "
-            "misaligned accesses and U pointer masking), absent trigger CSRs, and reset"
+            "misaligned accesses and U pointer masking), absent trigger CSRs, WFI halt and resume, and reset"
         ),
     ),
     "debug_fence_test": CocotbRunConfig(
@@ -3355,7 +3358,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         app_name="uart_burst",
         nic_mac_clocks=False,
         description=(
-            "Back-to-back UART stores produce each serial TX byte once, in order"
+            "Exactly 23 burst bytes on UART stores and serial TX, including the final newline"
         ),
         **UART_LINE_CHECK,
     ),
@@ -3364,8 +3367,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="clint_test",
         nic_mac_clocks=False,
-        description="CLINT and native timer aliases share byte through doubleword "
-        "stores and deliver timer interrupts",
+        description=(
+            "CLINT and native timer aliases share byte through doubleword stores, "
+            "with advancing mtime bracketed by native reads and a timer interrupt deadline"
+        ),
     ),
     "jal_target_seam": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3724,7 +3729,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="fpu_assembly_test",
         nic_mac_clocks=False,
-        description="Floating-point load-use and wrong-path hazards",
+        description=(
+            "Bit-exact FSGNJ.D and FADD.D results across load-use hazards "
+            "and branch/JAL FLD squashes"
+        ),
     ),
     "fp_dyn_rm_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -6865,7 +6873,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GRX_FIFO_DEPTH=2048",
             "../verif/cocotb_tests/nic/pause_ready.vlt",
         ),
-        description="802.3x pause on the GMII path: wire timing, TX replay, station and threshold updates, refresh and release",
+        description=(
+            "GMII link status, 802.3x pause wire timing, TX replay and restart, "
+            "station and threshold updates, refresh and release"
+        ),
     ),
     "nic_pause_10g": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_pause",
@@ -6875,7 +6886,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "-GRX_FIFO_DEPTH=2048",
             "../verif/cocotb_tests/nic/pause_ready.vlt",
         ),
-        description="802.3x pause on the 10GBASE-R path: wire timing, TX replay, station and threshold updates, refresh and release",
+        description=(
+            "10GBASE-R link status, 802.3x pause wire timing, TX replay and restart, "
+            "station and threshold updates, refresh and release"
+        ),
     ),
     "nic_engine": CocotbRunConfig(
         python_test_module="cocotb_tests.nic.test_nic_engine",

@@ -855,9 +855,10 @@ with 8, 16 and 32 KiB working sets and a 4 MiB L2 in the real-program shards.
 The CLI-only `l2_capacity_chase` entry retains its full-size working sets
 for capacity measurements; `FROST_VERILATOR_EXTRA_ARGS=-GL2_CACHE_BYTES=4194304`
 selects the VCU118 capacity for that run.
-`l2_capacity_chase_capacity` uses a 32 KiB L2 and 4 KiB private caches,
-checking that a warmed 8 KiB ring produces at most four DDR reads and a
-128 KiB ring produces at least 256 during its timed walk. Fast Python tests
+`l2_capacity_chase_capacity` uses a 32 KiB L2 and 4 KiB private caches.
+Each boot must retire 128 dependent loads on the warmed 8 KiB ring and
+2,048 on the 128 KiB ring. Only DDR reads within each ring count toward
+the respective limits of at most four and at least 256. Fast Python tests
 also compile and execute the C helpers against invalid sizes, short cycles,
 misaligned pointers and out-of-bounds pointers.
 Local Modified-sector AMO and SC cases hold each probe class across lookup,
@@ -880,6 +881,11 @@ program-buffer termination on a trigger CSR read, and single-step stops at
 the probe and its illegal-instruction trap handler. A running probe waits
 for an older cached store to drain, and a probe allocated on a squashed
 branch path leaves the trap state intact.
+
+Both `debug_test` and the OpenOCD session in `debug_openocd_test` require
+a waiting WFI at `park_forever` when HALTREQ arrives, a saved PC four bytes
+past that WFI and another wait after resume. A UART failure remains fatal
+across reset.
 `debug_fence_test` warms BRAM and cached DDR instructions, patches both
 executed words, executes FENCE.I and calls the patch in one command. The BRAM
 case stalls the mirror, then gives it isolated openings between loader
@@ -1042,6 +1048,12 @@ matching and unknown stores, partial-key aliases, buffer and translation
 vetoes, faults and misaligned loads. A rejected Normal SC exercises a younger
 hit on the delayed clear edge, tag reuse after flush, simultaneous fill and
 DMA invalidation, and reservation preservation until the trap.
+
+The `tomasulo_wrapper` LR.W/SC.W cases check sign extension at broadcast
+and retirement and the exact store-queue transfers. A successful SC.W
+writes one word. After an intervening SW, only that SW may write.
+Each AMO.W operation checks both word lanes, the write width, the preserved
+neighbor and the signed old value. LWU provides an unsigned control.
 
 `store_wbuf` checks merging, byte ordering and load forwarding while two
 drains can await delayed completions. Its two merge-rate benchmarks keep
@@ -1784,6 +1796,9 @@ held, live station writes during a stalled TX beat or queued RX frame, and
 enable with new thresholds. `nic_top` compares counter 18 with promiscuous DMA
 and writes PAUSE_HIGH_WATER and PAUSE_CTRL while RX_FIFO_LIMIT is crossing.
 `nic_top_rx_fifo` also changes MAC_LO through AXI-Lite with PAUSE beat zero stalled.
+Both MAC PAUSE benches require RX lock and TX link status. After part of a
+jumbo frame is accepted they check TX ready drops on clock loss and both
+domains recover before sending a fresh frame.
 `nic_mac_gmii` checks signal loss mid-frame, including RX recovery with and
 without a successor.
 `nic_top` and `nic_top_unrelated_clocks` check the zeroed 10G diagnostic slots and
@@ -3073,7 +3088,9 @@ saves and overwrites the vector registers, changes vl and vtype, and restores
 everything. The registers it saves must be the instruction's sources when
 `mepc` is at or before the instruction and its complete result when `mepc` is
 after it. The result, vl, vtype and vstart after the handler must equal an
-uninterrupted run's. The cases are `vaesz.vs`, `vaesz.vs` directly after
+uninterrupted run's. The program checks that run against the AES round-key
+XOR or fixed carryless-product and SHA answers, including unchanged tails.
+The cases are `vaesz.vs`, `vaesz.vs` directly after
 `csrw vstart`, `vclmul.vv`, and `vsha2ms/ch/cl` at e32/m2 and e64/m2.
 For each SHA-512 form the simulation monitor requires an accepted timer interrupt
 between the two operand beats and between the two result beats at VLEN 128.

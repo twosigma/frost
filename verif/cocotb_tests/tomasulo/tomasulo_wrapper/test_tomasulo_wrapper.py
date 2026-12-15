@@ -3929,17 +3929,26 @@ async def test_integrated_fu_partial_flush_inflight(dut: Any) -> None:
 @cocotb.test()
 async def test_lq_end_to_end_lw(dut: Any) -> None:
     """LW sign-extends a word with bit 31 set on the CDB and at commit."""
-    cocotb.log.info("=== Test: LQ End-to-End LW ===")
+    await _check_lq_word_extension(dut, signed=True)
+
+
+@cocotb.test()
+async def test_lq_end_to_end_lwu(dut: Any) -> None:
+    """LWU zero-extends a word with bit 31 set on the CDB and at commit."""
+    await _check_lq_word_extension(dut, signed=False)
+
+
+async def _check_lq_word_extension(dut: Any, *, signed: bool) -> None:
     dut_if, model = await setup_test(dut)
 
     dut_if.set_fu_ready(RS_MEM, True)
 
-    # Dispatch LW to ROB (rd=5, dest_valid=True)
+    # Dispatch the load to the ROB (rd=5, dest_valid=True)
     req = make_int_req(pc=0x2000, rd=5)
     tag = await dut_if.dispatch(req)
     model.dispatch(req)
 
-    # Dispatch to MEM_RS as LW with src1 ready (base address) and immediate
+    # Dispatch to MEM_RS with src1 ready (base address) and immediate
     base_addr = 0x1000
     imm = 0x10
     dut_if.drive_rs_dispatch(
@@ -3953,7 +3962,7 @@ async def test_lq_end_to_end_lw(dut: Any) -> None:
         imm=imm,
         use_imm=True,
         mem_size=2,  # MEM_SIZE_WORD
-        mem_signed=True,
+        mem_signed=signed,
     )
     model.rs_dispatch(
         rs_type=RS_MEM,
@@ -3966,7 +3975,7 @@ async def test_lq_end_to_end_lw(dut: Any) -> None:
         imm=imm,
         use_imm=True,
         mem_size=2,
-        mem_signed=True,
+        mem_signed=signed,
     )
     await dut_if.step()
     dut_if.clear_rs_dispatch()
@@ -4004,7 +4013,7 @@ async def test_lq_end_to_end_lw(dut: Any) -> None:
     dut_if.drive_lq_mem_response(mem_data)
     cdb = await wait_for_cdb(dut_if)
     dut_if.clear_lq_mem_response()
-    expected_value = sext_word_to_xlen(mem_data)
+    expected_value = sext_word_to_xlen(mem_data) if signed else mem_data
     assert cdb.tag == tag, f"CDB tag={cdb.tag} expected={tag}"
     assert cdb.value == expected_value, (
         f"CDB value={cdb.value:#x} expected={expected_value:#x}"

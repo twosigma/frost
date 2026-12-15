@@ -63,6 +63,9 @@ that build their own flags take the names from `common/arch.mk`:
 
 ### Vector configuration
 
+The vector crypto interrupt application compares AES, CLMUL and SHA results
+against independent expected values while sweeping the interrupt boundary.
+
 The X3 and the opt-in VCU118 `--vector` build include the vector unit with
 `VLEN=256` and advertise it through `misa.V`. Their device trees list V, Zvbb,
 Zvbc, Zve32f, Zve32x, Zve64d, Zve64f, Zve64x, Zvfh, Zvfhmin, Zvkb, Zvkg, Zvkn,
@@ -385,7 +388,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `cbo_zero_pages/` | S-mode Sv39 Linux-style `clear_page` loops using 64-byte `cbo.zero` blocks from cached DDR across 1 GiB linear and 4 KiB page-table mappings; each round uses at least eight pages in colliding hashed L2 sets and must write the first page's marked block back to DDR |
 | `cbo_zero_test/` | Zicboz `cbo.zero`: the 64-byte block containing an unaligned `rs1` in cached DDR and low BRAM, neighbours untouched, younger loads and stores in program order, LR/SC reservation invalidation in both cached sectors with successful no-zero controls, the CBZE gate across adjacent environment-CSR writes and privilege returns, forbidden lower-privilege CSR accesses with exact fault PCs, and store access and page faults with `mtval` = `rs1` |
 | `cf_ext_test/` | Compressed double-precision FP loads and stores (Zcd) |
-| `clint_test/` | SiFive CLINT alias: writes reach the native timer registers, and a timer interrupt armed through the alias fires |
+| `clint_test/` | Byte through doubleword writes reach the aliased timer, advancing mtime reads fall between native samples, and the timer interrupt respects the programmed deadline |
 | `copy_pair/` | Paired cached-DDR copy, write, read, stride and chase measurements with optional continuous or periodic DMA. |
 | `coremark/` | EEMBC CoreMark, built without the C extension by default; see its [README](apps/coremark/README.md) and [Spike tools](apps/coremark/iss/README.md) |
 | `coremark_pro/` | All nine EEMBC CoreMark-PRO workloads, loaded as `coremark_pro_<workload>`; the heap and large datasets live in DDR. `COREMARK_PRO_CACHE_COUNTERS=1` prints the cache counters' deltas over the timed region as one `FROST_CACHE_COUNTERS` line |
@@ -400,7 +403,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `ddr_smc_test/` | Self-modifying code in DDR: store, `fence.i`, then execute cold and warm |
 | `ddr_test/` | Cached-DDR loads and stores, byte strobes, evictions, the preloaded `.ddr_rodata` image, and AMOs |
 | `ddr_walk/` | BRAM-only [DDR walk](apps/ddr_walk/main.c) with an X3 zero sweep and walking bits, and flushed byte tags across both halves of X3 and VCU118 DDR |
-| `debug_target/` | Debuggee with known symbols for the JTAG debug tests; waits for a debugger to write its flags |
+| `debug_target/` | Debuggee with known symbols for JTAG flag writes and a WFI park loop for halt and resume checks |
 | `device_shield_test/` | With the hardware's L2 reset sweep (`SIM_FAST_MAINT=0`), a device store at the ROB head waits under the interrupt shield for cached-DDR stores held by the sweep and a device read for later stores' cache misses, a timer interrupt due during the store's wait is taken once, the data reads back intact, and 1,024 device stores back to back with interrupts off stay within the shield check's per-access bound; `-DSTALL_EXTERNAL_WINDOW` sends the store to the external AXI4-Lite window, which the bench never answers, for the shield check's negative probe |
 | `dma_torture/` | DMA test engine against the CPU caches, including visibility, overlapping copy order, atomics and evictions racing engine writes, completion interrupts, restart without ACK, abort and reuse |
 | `drain_trapframe_test/` | Trap-frame stores to DDR must survive the L1D evicting their line during a timer interrupt |
@@ -474,7 +477,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `linux_irq_find_next_slot_test/` | Timer interrupts swept across a `_find_next_bit`-shaped loop whose saved-`ra` slot is poisoned |
 | `linux_irq_stack_slot_test/` | A timer interrupt inside a callee whose saved-`ra` stack slot was poisoned beforehand |
 | `l1i_set_test/` | Every L1I set filled, hit, patched and cleared: lines differing only in PA[12], 8 KiB-apart lines sharing a set, an over-subscribed upper set, and an Sv39 page crossing whose PA[12] differs from its VA[12]; `L1I_TEST_BYTES` (16384 or 32768) selects the residence and refill bounds |
-| `l2_capacity_chase/` | Dependent-load cycles over checked random cycles of 64-byte lines; `L2CC_SIZES_KIB` selects 1 to 16384 KiB working sets (default 1024, 3072, 4096, 5120). CI checks short rings with a 4 MiB L2 and DDR read counts below and above a reduced L2 capacity |
+| `l2_capacity_chase/` | Dependent-load cycles over checked random cycles of 64-byte lines. `L2CC_SIZES_KIB` selects 1 to 16384 KiB working sets (default 1024, 3072, 4096, 5120). CI checks short rings with a 4 MiB L2 and counts retired pointer loads and ring DDR reads below and above a reduced L2 capacity on each boot |
 | `ldlat_probe/` | Load-to-use cycles of dependent-load rings with translation off and under Sv39 over 1, 2, 4 and 16 pages: one node per page at distinct or equal page offsets, and random 64-byte lines (the 16-page random ring spans 64 KiB, within the default 128 KiB L1D); with `-DLDLAT_LIMITS` (its CI entry) each ring must meet its cycle limit (L0 hit 3.1, L1D hit 9.1, plus one cycle for every Sv39 case at every page count) |
 | `lq_stale_slot_probe/` | Cached-load results must reach the right load across two partial flushes and ROB-tag reuse, with slow, reordered DDR responses; eviction aliases preserve the hashed set and follow `FROST_L2_CACHE_BYTES` (2 MiB by default, 4 MiB on VCU118) |
 | `mem_divergence_probe/` | Cold versus warm reads of cached DDR (both dword halves, 64-bit reads, store forwarding) |
@@ -569,7 +572,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `tomasulo_perf/` | IPC of dependent and independent integer and FP instruction chains, and of a load/AMO loop; `-DTOMASULO_PERF_ENABLE_PROFILE=1` adds profiling-counter reports and fails the run unless the head-load counter split adds up and the reserved counters read 0. Simulation allows 750,000 cycles for all 14 benchmarks and reports |
 | `tomasulo_test/` | RAW/WAR/WAW hazards, register renaming, and out-of-order execution, with order-independent results |
 | `trap_s2l_fwd/` | A counter a timer handler stores to cached DDR must be visible to later loads (Linux `handle_exception` pattern) |
-| `uart_burst/` | UART bytes written by back-to-back stores into an idle transmitter; the bench checks the serial TX line |
+| `uart_burst/` | Back-to-back UART stores into an idle transmitter. The bench requires exactly the same fixed 23 bytes on the write port and serial TX after drain |
 | `uart_echo/` | Interactive UART receive demo with `echo`, `hex`, and `count` commands |
 | `umode_test/` | U-mode: `ecall`, timer preemption, illegal CSR and `mret` access, and `mcounteren` gating |
 | `vm_test/` | Sv39 data translation through MPRV: page sizes, permissions, Svade, malformed PTEs, `sfence.vma`, atomics, MMIO, and precise stores to the same unmapped device address in Bare and Sv39 modes |
