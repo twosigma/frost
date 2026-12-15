@@ -56,8 +56,8 @@ L1_NEG = 0x8010_7000
 L1_SYS = 0x8010_8000
 L1_MEGA_THRASH = 0x8010_9000
 
-PA_POOL_A = 0x8020_0000  # 24 x 4 KiB pages for ROOT_A
-PA_POOL_B = 0x8024_0000  # 24 x 4 KiB pages for ROOT_B
+PA_POOL_A = 0x8020_0000  # 18 x 4 KiB pages for ROOT_A
+PA_POOL_B = 0x8024_0000  # 18 x 4 KiB pages for ROOT_B
 PA_SPECIAL = 0x8028_0000  # backing pages for permission and mutable slots
 PA_MUT_B0 = 0x8029_0000
 PA_MUT_B1 = 0x8029_1000

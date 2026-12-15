@@ -32,13 +32,16 @@ from ci_verilator import job_matrix
 from test_run_cocotb import TEST_REGISTRY
 
 
-# Local configurations by reason. Enumerate the bases and widths explicitly so
-# neither a new variant nor an inherited include_in_pytest=False opts itself out.
+# Configurations that stay local unless assigned to a dedicated manual job.
+# Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
     "Long board-scale benchmarks and stress sweeps": """
-        amo_irq_torture amo_irq_torture_jitter ddr_mlp_test_full_cache
-        full_line_test_board l2_capacity_chase l2_slots_16x4 l2_slots_8x2
-        mmu_reach mmu_resident node_reuse_dup_test node_reuse_test_board
+        amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
+        copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs
+        copy_pair_main_steady copy_pair_main_strides ddr_mlp_test_full_cache
+        dram_timing_main_banks dram_timing_main_chases dram_timing_main_refresh
+        dram_timing_main_rows full_line_test_board l2_capacity_chase l2_slots_16x4
+        l2_slots_8x2 mmu_reach mmu_resident node_reuse_dup_test node_reuse_test_board
         store_fill_bench_board tick_torture
     """.split(),
     "Performance instrumentation, parameter sweeps and debug reproducers": """
@@ -47,7 +50,7 @@ LOCAL = {
         dma_envelope_lock3 dma_envelope_lock3_big_l2 dma_envelope_lock3_mem30
         dma_envelope_lock4 dma_envelope_lock6 dma_envelope_lock8 dma_test_engine_wide
         exec_latency_probe exec_latency_short fence_speed_fast fence_speed_slow
-        mem_divergence_probe window_skip_repro_fetch_fuzz
+        mem_divergence_probe tomasulo_wrapper_sc_checker window_skip_repro_fetch_fuzz
     """.split(),
     "Additional asynchronous reset and clock-ratio experiments": """
         frost_async_reset soc_async_reset soc_axil_async_1300 soc_axil_async_3000
@@ -97,7 +100,7 @@ LOCAL = {
 
 
 def _assert_registry_owners(jobs: dict[str, Any]) -> None:
-    """Require the union of the workflow lanes and local exceptions."""
+    """Each registry key has a CI owner or an explicit local reason."""
     ordinary = [
         name
         for row in expand_matrix(job_matrix(coverage_only=False))
@@ -122,6 +125,14 @@ def _assert_registry_owners(jobs: dict[str, Any]) -> None:
     capture_job = jobs["test-service-captures"]
     rows = expand_matrix(capture_job["strategy"]["matrix"])
     captures = [row["case"] for row in rows]
+    capture_keys = {
+        key
+        for key, config in TEST_REGISTRY.items()
+        if ("FROST_CAPTURE_SERVICE_CHECK", "1") in config.extra_env
+    }
+    local = [
+        key for group in LOCAL.values() for key in group if key not in capture_keys
+    ]
     assert capture_job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
     assert all(row["timeout_minutes"] > 0 for row in rows)
     (capture_step,) = (
@@ -140,7 +151,7 @@ def _assert_registry_owners(jobs: dict[str, Any]) -> None:
             *captures,
             "rvfi_dii",
             *NEGATIVE_PROBES,
-            *(key for group in LOCAL.values() for key in group),
+            *local,
         ]
     )
     expected = Counter(TEST_REGISTRY.keys()) + Counter(overlap)
@@ -152,23 +163,6 @@ def _assert_registry_owners(jobs: dict[str, Any]) -> None:
 def test_registry_owners() -> None:
     """Each registry key has a CI owner or an explicit local reason."""
     _assert_registry_owners(workflow_jobs())
-
-
-@pytest.mark.parametrize("change", ["drop", "double"])
-def test_capture_selection_control(change: str) -> None:
-    """Reject a missing or a double-selected capture with its specific key."""
-    jobs = workflow_jobs()
-    rows = jobs["test-service-captures"]["strategy"]["matrix"]["include"]
-    key = "copy_pair_main_steady"
-    (row,) = (row for row in rows if row["case"] == key)
-    if change == "drop":
-        rows.remove(row)
-        expected = f"missing {{{key!r}: 1}}, extra {{}}"
-    else:
-        rows.append(row)
-        expected = f"missing {{}}, extra {{{key!r}: 1}}"
-    with pytest.raises(AssertionError, match=re.escape(expected)):
-        _assert_registry_owners(jobs)
 
 
 @pytest.mark.parametrize("toggle", [False, True])
@@ -255,8 +249,30 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_riscv_vector_tests.py::test_rtl_sample",
         # Home lookup calibration requires FROST_LOOKUP_CALIBRATION_REV.
         "tests/test_capture_home_lookup.py::test_home_lookup_calibration",
+        # One-hart QEMU guests boot from a locally built Buildroot image.
+        "tests/test_linux_stress.py::test_stress_counter_window",
+        "tests/test_linux_stress.py::test_stress_counters_exec",
+        "tests/test_linux_stress.py::test_unavailable_counters",
+        "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
+
+
+@pytest.mark.parametrize("change", ["drop", "double"])
+def test_capture_selection_control(change: str) -> None:
+    """Reject a missing or a double-selected capture with its specific key."""
+    jobs = workflow_jobs()
+    rows = jobs["test-service-captures"]["strategy"]["matrix"]["include"]
+    key = "copy_pair_main_steady"
+    (row,) = (row for row in rows if row["case"] == key)
+    if change == "drop":
+        rows.remove(row)
+        expected = f"missing {{{key!r}: 1}}, extra {{}}"
+    else:
+        rows.append(row)
+        expected = f"missing {{}}, extra {{{key!r}: 1}}"
+    with pytest.raises(AssertionError, match=re.escape(expected)):
+        _assert_registry_owners(jobs)
 
 
 def test_benchmark_checks_are_required() -> None:

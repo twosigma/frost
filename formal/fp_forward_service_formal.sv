@@ -112,12 +112,21 @@ module fp_forward_service_formal (
       .i_fu_complete_5(in5),
       .i_fu_complete_6(in6.valid ? in6 : adapter_to_arb),
       .i_fu_complete_7(in7),
+`ifdef LIVE_SERVICE
+      .i_alu_value_is_live(in0.valid),
+      .i_alu_live_value(in0.value),
+      .i_alu_tree_fallback_value('0),
+      .i_alu2_value_is_live(in7.valid),
+      .i_alu2_live_value(in7.value),
+      .i_alu2_tree_fallback_value('0),
+`else
       .i_alu_value_is_live(1'b0),
       .i_alu_live_value('0),
       .i_alu_tree_fallback_value(in0.value),
       .i_alu2_value_is_live(1'b0),
       .i_alu2_live_value('0),
       .i_alu2_tree_fallback_value(in7.value),
+`endif
       .i_kill(full),
       .o_cdb(cdb_bus_comb),
       .o_cdb_2(cdb_bus_2_comb),
@@ -213,6 +222,25 @@ module fp_forward_service_formal (
 
   always @(posedge clk)
     if (rst_n) begin
+
+`ifdef LIVE_SERVICE
+      c_live_last :
+      cover (held_q && !killed(
+          tag_q
+      ) && services_q == 16 && service && in0.valid && in0.tag != tag_q &&
+          in0.value != adapter_to_arb.value);
+      if (held_q && !killed(tag_q) && services_q == 16 && service && in0.valid)
+        p_final_grant : assert (pipe_grant);
+      if (bcast_q && services_q == 17 && $past(held_q && service && in0.valid))
+        p_final_words :
+        assert (bus1 && cdb_bus_2_q.value == $past(
+            adapter_to_arb.value
+        ) && cdb_bus_valid_q && cdb_bus_q.tag == $past(
+            in0.tag
+        ) && cdb_bus_q.value == $past(
+            in0.value
+        ));
+`endif
       p_credit : assert (occupancy <= Depth && fp_pipe_busy == (occupancy == Depth));
       p_pointers :
       assert (u_fp_shim.g_pipe.fifo_wr_ptr - u_fp_shim.g_pipe.fifo_rd_ptr ==

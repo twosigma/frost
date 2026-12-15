@@ -71,4 +71,12 @@ module ddr_subsys_wrapper (
     ddr4_sdram_c0_dqs_t,
     inout wire [71:0] ddr4_sdram_c0_dq
 );
+  int unsigned cpu_edges = 0, jtag_edges = 0;
+  always_ff @(posedge cpu_clk) cpu_edges <= cpu_edges + 1;
+  always_ff @(posedge jtag_clk) jtag_edges <= jtag_edges + 1;
+
+  jtag_write_model s01 (
+      .clk(jtag_clk),
+      .aresetn(jtag_aresetn)
+  );
 endmodule

@@ -19,6 +19,7 @@
 // eth10g_mac_rx, with no storage-credit checks. Only the first 18 frame bytes
 // are retained. Publish the interval with its event after a valid /T/ and FCS;
 // the bus remains stable until the next event for the TX-domain crossing.
+// The RX MAC samples o_commit_tag on the same commit edge for stored frames.
 module nic_pause_rx_wire #(
     parameter int unsigned MAX_FRAME_BYTES = 9216
 ) (
@@ -28,11 +29,11 @@ module nic_pause_rx_wire #(
     input logic [63:0] i_xgmii_data,
     input logic [7:0] i_xgmii_ctrl,
     input logic [47:0] i_mac,
+    output logic [1:0] o_commit_tag,
     output logic o_pause_ev,
     output logic o_pause_tog,
     output logic [15:0] o_pause_interval
 );
-  import eth10g_crc_pkg::*;
   localparam int unsigned CountWidth = $clog2(MAX_FRAME_BYTES + 5);
   localparam logic [31:0] CrcResidue = 32'hdebb20e3;
 
@@ -40,9 +41,9 @@ module nic_pause_rx_wire #(
     logic [31:0] value;
     value = seed;
     for (int step = 0; step < 8; step++) begin
-      if (step < count) value = crc32_byte(value, 8'h00);
+      if (step < count) value = eth10g_crc_pkg::crc32_byte(value, 8'h00);
     end
-    return value;
+    crc32_advance = value;
   endfunction
 
   logic decode_valid;
@@ -54,7 +55,7 @@ module nic_pause_rx_wire #(
   logic [31:0] lane_crc[8], prefix_crc[9], upper_crc;
   always_comb begin
     for (int lane = 0; lane < 8; lane++) begin
-      lane_crc[lane] = crc32_byte(32'h0, i_xgmii_data[lane*8+:8]);
+      lane_crc[lane] = eth10g_crc_pkg::crc32_byte(32'h0, i_xgmii_data[lane*8+:8]);
     end
     for (int count = 0; count < 9; count++) begin
       prefix_crc[count] = '0;
@@ -159,9 +160,11 @@ module nic_pause_rx_wire #(
       end
     end
   end
-  logic is_pause;
-  assign is_pause = ((header_q[47:0] == 48'h0100_00C2_8001) ||
-      (header_q[47:0] == i_mac)) && header_q[127:96] == 32'h0100_0888;
+  logic pause_header, is_pause;
+  assign pause_header = header_q[127:96] == 32'h0100_0888;
+  assign is_pause = pause_header && ((header_q[47:0] == 48'h0100_00C2_8001) ||
+      (header_q[47:0] == i_mac));
+  assign o_commit_tag = {pause_header, is_pause};
   always_ff @(posedge i_clk) begin
     if (i_rst) begin
       state <= IDLE;

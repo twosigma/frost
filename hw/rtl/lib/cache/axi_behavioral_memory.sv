@@ -576,7 +576,7 @@ module axi_behavioral_memory #(
   end
 
 `ifndef SYNTHESIS
-  // Dump both channels if AR remains blocked for 1024 cycles.
+  // Dump the read and write slots if AR stays blocked for more than 1024 clock edges.
   int unsigned ar_stall_cnt;
   always_ff @(posedge i_clk) begin
     if (!reset_seen_q || i_rst || !(i_axi_arvalid && !o_axi_arready)) begin
@@ -608,7 +608,7 @@ module axi_behavioral_memory #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("axi_behavioral_memory: AR stalled for 1024 cycles");
+        $error("axi_behavioral_memory: AR stalled for more than 1024 clock edges");
       end
     end
   end
