@@ -42,7 +42,7 @@ from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 CLOCK_PERIOD_NS = 10
 # Must match the registry's -GPOLL_CYCLES.
@@ -483,6 +483,48 @@ def _check(model: EccRegisters, reports: Reports) -> None:
     )
     if model.counted:
         assert model.ce_cnt != 0, "CE_CNT reads 0 after corrected errors"
+
+
+@cocotb.test(timeout_time=5, timeout_unit="us")
+@cocotb.parametrize(stalled=("aw", "w"))
+async def test_reset_split_write(dut: Any, stalled: str) -> None:
+    """Interrupt a CE_CNT write between clock edges after just one handshake."""
+    await _start(dut)
+    for offset, value in ((ECC_ON_OFF, 1), (ECC_STATUS, 0), (CE_CNT, 128)):
+        while not dut.o_arvalid.value:
+            await FallingEdge(dut.i_clk)
+        assert int(dut.o_araddr.value) == CTRL_BASE + offset
+        dut.i_arready.value = 1
+        await FallingEdge(dut.i_clk)
+        assert not dut.o_arvalid.value and dut.o_rready.value
+        dut.i_arready.value = 0
+        dut.i_rdata.value = value
+        dut.i_rvalid.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_rvalid.value = 0
+
+    assert dut.o_awvalid.value and dut.o_wvalid.value
+    assert int(dut.o_awaddr.value) == CTRL_BASE + CE_CNT
+    dut.i_awready.value = int(stalled != "aw")
+    dut.i_wready.value = int(stalled != "w")
+    await FallingEdge(dut.i_clk)
+    assert bool(dut.o_awvalid.value) == (stalled == "aw")
+    assert bool(dut.o_wvalid.value) == (stalled == "w")
+
+    dut.i_rst.value = 1
+    await Timer(1, unit="ns")
+    assert (
+        not dut.o_awvalid.value and not dut.o_wvalid.value and not dut.o_arvalid.value
+    )
+    assert not dut.o_active.value and not dut.o_poll.value
+    dut.i_awready.value = dut.i_wready.value = 1
+    dut.i_rst.value = 0
+    await RisingEdge(dut.i_clk)
+    assert (
+        not dut.o_awvalid.value and not dut.o_wvalid.value and not dut.o_arvalid.value
+    )
+    await ReadOnly()
+    assert dut.o_arvalid.value and int(dut.o_araddr.value) == CTRL_BASE + ECC_ON_OFF
 
 
 @cocotb.test()

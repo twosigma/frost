@@ -161,7 +161,8 @@ FROST_COCOTB_MEM_CONFIG=ddr ./scripts/frost.py cocotb hello_world           # th
 the wrapper, which cleans `tests/` and runs the pinned image. Running `make`
 in `tests/` with no arguments runs the `directed_traps` suite. Pass a quoted
 regex to `--testcase`. The runner appends `$` and sets `COCOTB_TEST_FILTER`.
-Targets with a fixed filter or seed reject conflicting selections. The
+Targets with a fixed filter or seed reject conflicting selections. At least
+one matching test must execute. The
 [environment table](../tests/README.md#environment-and-output) lists the
 cycle budgets and run counts for applications.
 
@@ -193,6 +194,18 @@ riscv-torture suite checks them against Spike.
 | `directed_traps`, `mops` | Run in CI |
 | `directed_atomics`, `compressed` | Run from the command line only |
 
+The following commands run the two WFI regressions, the `mideleg` write
+followed by LR.D and MRET, interrupt priority after MTIP withdrawal and
+the profiling check.
+
+```bash
+./scripts/frost.py cocotb directed_traps --testcase test_second_wfi_after_wake_keeps_its_pc
+./scripts/frost.py cocotb directed_traps --testcase test_wfi_wake_survives_branch_recovery
+./scripts/frost.py cocotb directed_traps --testcase test_mideleg_clear_traps_before_lr
+./scripts/frost.py cocotb directed_traps --testcase test_withdrawn_mtip_keeps_m_ahead_of_s
+./scripts/frost.py cocotb perf_csr_half --testcase test_profiling_sets_misa_x
+```
+
 | Component | Role |
 |-----------|------|
 | `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queues |
@@ -219,8 +232,9 @@ at any point through the drain or serial TX check fails the boot.
 `hello_world` starts the same drain at its first greeting and may keep
 printing. `uart_echo` uses an interactive exchange. CoreMark stops exactly
 at the marker for comparison with the native simulator and requires its
-validation report. `memerr_test` and `ecc_scrub_test` require
-`<<EXPECT_FATAL>>`, the expected writeback error and a stopped CPU.
+validation report. For `print_clock_speed`, the exact frequency for
+`FPGA_CPU_CLK_FREQ` must precede the success marker. `memerr_test` and
+`ecc_scrub_test` require `<<EXPECT_FATAL>>`, the expected writeback error and a stopped CPU.
 The `fatal_stop_irq` and `fatal_stop_irq_with_engine` tests each boot once per interrupt case.
 SYSRESET and OpenSBI reboot tests use dedicated benches.
 

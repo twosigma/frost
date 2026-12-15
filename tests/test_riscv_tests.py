@@ -17,11 +17,20 @@
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
 Each case needs a passing cocotb report and a terminal <<PASS>> on the
-guest UART. The tests check their own results and report <<FAIL>> over UART
-on failure. Makefile.bench stages local drivers for the warmup and result checks.
-Run in the frost image from the repository root, cleaning tests/ before
-each invocation:
+guest UART. A <<FAIL>> on the guest UART fails the case. The ISA runner
+checks the UART verdict without a signature comparison. Physical ISA tests use a labeled
+exit ECALL with a7=93. In rv64mi/scall the preceding U-mode ECALL must reach
+the test's M-mode handler. In rv64si/csr the supervisor checks the user exit
+before relaying it. Paged tests pass with a0=1 at the user pass site, and F/D
+tests must reach their expected final case. Only the rv64ui/simple boot test
+and the rv64si/wfi progress test are unnumbered.
 
+Makefile.bench stages local drivers for the warmup and result checks.
+
+Run these commands in the frost image from the repository root. Clean
+tests/ before each cocotb invocation.
+
+    ./scripts/frost.py run pytest tests/test_riscv_test_exits.py
     ./scripts/frost.py run make -C tests clean
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all

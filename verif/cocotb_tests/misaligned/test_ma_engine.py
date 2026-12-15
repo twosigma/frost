@@ -316,12 +316,7 @@ def expected_load(env: Env, a: Access, parts: list[tuple[int, int]]) -> int:
     return raw
 
 
-async def setup(dut: Any, seed: int) -> Env:
-    """Start the clock and models, and reset the engine."""
-    assert_port_width(dut.i_walk_resp, PTW_RESP_FIELDS)
-    rng = random.Random(seed)
-    Clock(dut.i_clk, 10, unit="ns").start()
-    env = Env(dut, rng)
+async def _reset(dut: Any) -> None:
     for name in (
         "i_start",
         "i_va",
@@ -354,6 +349,14 @@ async def setup(dut: Any, seed: int) -> Env:
         await RisingEdge(dut.i_clk)
     await FallingEdge(dut.i_clk)
     dut.i_rst.value = 0
+
+
+async def setup(dut: Any, seed: int) -> Env:
+    """Start the clock and models, and reset the engine."""
+    assert_port_width(dut.i_walk_resp, PTW_RESP_FIELDS)
+    Clock(dut.i_clk, 10, unit="ns").start()
+    env = Env(dut, random.Random(seed))
+    await _reset(dut)
     cocotb.start_soon(env.regfile())
     cocotb.start_soon(env.walker())
     cocotb.start_soon(env.line_client())
@@ -736,6 +739,58 @@ async def test_store_error_stops_upper_request(dut: Any) -> None:
         assert not int(dut.o_lc_req_valid.value), "request after a failed write"
         assert not int(dut.o_done.value) and not int(dut.o_fault.value)
     assert [r[0] for r in env.requests] == [0], env.requests
+
+
+class _MissingFatalError(AssertionError):
+    """A concurrent hart stop masked the upper write failure."""
+
+
+@cocotb.test(expect_error=_MissingFatalError)
+async def test_hart_stop_masks_upper_write_error(dut: Any) -> None:
+    """Latch the failed half of a split SD even when the hart stops on that edge."""
+    Clock(dut.i_clk, 10, unit="ns").start()
+    for stop in ("never", "late", "same"):
+        await _reset(dut)
+        assert not int(dut.o_fatal_error.value) and not int(dut.o_busy.value)
+        dut.i_va.value = DDR_BASE + SECTOR - 1
+        dut.i_store.value = 1
+        dut.i_size.value = SIZE_CODE[8]
+        dut.i_lc_req_ready.value = 1
+        dut.i_start.value = 1
+        await FallingEdge(dut.i_clk)
+        dut.i_start.value = 0
+        ids = []
+        for _ in range(16):
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_lc_req_valid.value):
+                assert int(dut.o_lc_req_write.value)
+                ids.append(int(dut.o_lc_req_id.value))
+                if len(ids) == 2:
+                    break
+        assert ids == [0, 1]
+        await FallingEdge(dut.i_clk)
+        dut.i_lc_resp_valid.value = 1  # ID 0, OK
+        await FallingEdge(dut.i_clk)
+        assert not int(dut.o_fatal_error.value)
+        dut.i_lc_resp_id.value = 1
+        dut.i_lc_resp_error.value = 1
+        dut.i_fatal_stop.value = int(stop == "same")
+        fatal = []
+        for cycle in range(5):
+            await ReadOnly()
+            assert int(dut.o_busy.value) and not int(dut.o_lc_req_valid.value)
+            assert not int(dut.o_done.value) and not int(dut.o_fault.value)
+            assert not int(dut.o_wb_valid.value)
+            if cycle:
+                fatal.append(int(dut.o_fatal_error.value))
+            await FallingEdge(dut.i_clk)
+            dut.i_lc_resp_valid.value = 0
+            dut.i_lc_resp_error.value = 0
+            dut.i_fatal_stop.value = int(stop == "late" and cycle == 0)
+        dut._log.info("SD ids=%s responses=OK,ERR stop=%s fatal=%s", ids, stop, fatal)
+        if stop == "same" and not any(fatal):
+            raise _MissingFatalError("ID 1 error + hart stop left o_fatal_error low")
+        assert all(fatal)
 
 
 @cocotb.test()

@@ -27,6 +27,9 @@ module coherence_read_select #(
     // asserts it.
     parameter bit FORMAL_STANDALONE_ENV = 1'b1
 ) (
+`ifdef L1D_FORWARD_COVER
+    input logic sample68,
+`endif
     input logic i_clk,
     input logic [7:0] i_valid,
     input logic [7:0] i_ready,
@@ -401,4 +404,25 @@ module coherence_read_select #(
           i_stored_addr[index*ADDR_WIDTH+:ADDR_WIDTH]));
   end
 `endif
+
+`ifdef COHERENCE_HELPER_COVER
+`ifndef L1D_FORWARD_COVER
+  wire sample68 = 1'b1;
+`endif
+wire [7:0] stale_block68, other_load68;
+for (genvar k = 0; k < 8; k++) begin : g_compare68
+  assign stale_block68[k] = |blocked_parts[k];
+  assign other_load68[k] = stored_candidate[k] && i_kind[2*k+:2] == 0;
+end
+always_comb if (sample68) begin
+  c_forward_wins: cover ($onehot(i_write_mask) && o_found &&
+      i_write_mask[o_index] && i_kind[2*o_index+:2] == 0 &&
+      i_stored_addr[o_index*ADDR_WIDTH+:ADDR_WIDTH] != 0 &&
+      stale_block68[o_index] && !write_blocked && (|other_load68) &&
+      o_address == i_write_addr);
+  c_load_retry: cover (o_found && o_load_miss && i_kind[2*o_index+:2] == 0 &&
+      i_miss[o_index] && i_miss_retry[o_index] && !i_write_mask[o_index]);
+end
+`endif
+
 endmodule

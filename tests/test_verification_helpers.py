@@ -574,7 +574,7 @@ def test_fefuzz_requires_each_activity_in_the_generated_code(
     cpu = SimpleNamespace(
         pd_stage_inst=pd,
         if_stage_inst=SimpleNamespace(pc_controller_inst=pc),
-        i_rst=_Signal(),
+        rst_self=_Signal(),
         tage_pd_accept=_Signal(),
         early_mispredict_active=_Signal(),
         early_mispredict_pc=_Signal(),

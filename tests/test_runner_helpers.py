@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -90,6 +91,30 @@ def test_misa_expectation_follows_simulation_parameters(
         assert runner._compile_app()
         assert observed == [f"-DVEC_VLEN=256 -DVEC_ADVERTISE={expected}"]
         assert os.environ["EXTRA_CFLAGS"] == "-DVEC_VLEN=256"
+    finally:
+        runner.restore_environment()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "external", "expected"),
+    [
+        ((), "", "0"),
+        (("-GPERF_COUNTERS=1",), "", "1"),
+        (("-GPERF_COUNTERS=1",), "-GPERF_COUNTERS=0", "0"),
+        (("-GVECTOR=1", "-GVECTOR_ADVERTISE=1"), "-GPERF_COUNTERS=1", "1"),
+    ],
+)
+def test_debug_misa_x_follows_profiling(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: tuple[str, ...],
+    external: str,
+    expected: str,
+) -> None:
+    """Debug reads include X exactly when the build has profiling counters."""
+    monkeypatch.setenv("FROST_VERILATOR_EXTRA_ARGS", external)
+    runner = _soc_runner(arguments)
+    try:
+        assert runner.setup_environment()["FROST_EXPECT_MISA_X"] == expected
     finally:
         runner.restore_environment()
 
@@ -172,7 +197,7 @@ def test_suite_requires_guest_verdict(
     """Only this invocation's completed boot and passing XML can earn a pass."""
     app = "riscv_torture" if torture else "riscv_tests"
     source = tmp_path / "test.S"
-    signature = "00000001\n" * 128 if torture else ""
+    signature = "00000001\n" * test_riscv_torture._TOTAL_WORDS if torture else ""
     source.with_suffix(".reference_output").write_text(signature)
     xml = tmp_path / "custom.xml"
     case = '<testcase name="test_real_program"/>'
@@ -356,6 +381,105 @@ def test_arch_missing_reference_fails_the_run(
     assert test_arch_compliance.main() == 1
 
 
+def _torture_generator() -> ModuleType:
+    path = test_riscv_torture.TORTURE_APP_DIR / "generate_tests.py"
+    spec = importlib.util.spec_from_file_location("generate_tests", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(
+    not shutil.which("spike") or not shutil.which("riscv64-linux-gcc"),
+    reason="needs Spike and the RISC-V compiler",
+)
+def test_torture_footer(tmp_path: Path) -> None:
+    """Exercise the shared footer independently of the generated references."""
+    source = tmp_path / "sentinel.S"
+    source.write_text(
+        """
+        .section .text.init
+        .globl _start
+    _start:
+        li t0, 0x6000
+        csrs mstatus, t0
+        csrwi fflags, 1
+        li x5, 0x123456789abcdef0
+        j _torture_test_end
+        .data
+        .align 3
+    _torture_data:
+        .word 0x01020304
+        .space 1016
+        .word 0xfedcba98
+    #include "frost_footer.S"
+    """
+    )
+    _, status, message = _torture_generator().generate_one_reference(
+        source, output_dir=tmp_path
+    )
+    assert status == "OK", message
+    signature = test_riscv_torture.load_reference(
+        tmp_path / "sentinel.reference_output"
+    )
+    assert signature[10:12] == ["9abcdef0", "12345678"]
+    assert signature[128:132] == ["00000001", "00000000", "00000008", "01020304"]
+    assert signature[386] == "fedcba98"
+    assert test_riscv_torture.compare_signatures(signature, signature)[0]
+    for i in (10, 11, 128, 129, 130, 131, 386):
+        wrong = signature.copy()
+        wrong[i] = "aaaaaaaa"
+        assert not test_riscv_torture.compare_signatures(wrong, signature)[0]
+
+
+def test_torture_incomplete_roster(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A missing source or reference must fail the batch before simulation."""
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_TESTS_DIR", tmp_path)
+    monkeypatch.setattr(test_riscv_torture, "TORTURE_REFERENCES_DIR", tmp_path)
+    (tmp_path / "paired.S").touch()
+    (tmp_path / "paired.reference_output").touch()
+    missing = tmp_path / "missing.S"
+    missing.touch()
+    (tmp_path / "orphan.reference_output").touch()
+    assert test_riscv_torture.run_single_test(missing, "verilator").status == "FAIL"
+    results = test_riscv_torture.run_all_tests("verilator")
+    assert [(r.test_name, r.status) for r in results] == [
+        ("missing", "FAIL"),
+        ("orphan", "FAIL"),
+    ]
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_torture_generation_failure_preserves_pair(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, timeout: bool
+) -> None:
+    """A compiler failure or a Spike timeout must leave the old pair intact."""
+    generator = _torture_generator()
+    for name in ("SCRIPT_DIR", "TESTS_DIR", "REFERENCES_DIR"):
+        monkeypatch.setattr(generator, name, tmp_path)
+    src = tmp_path / "test_001.S"
+    ref = tmp_path / "test_001.reference_output"
+    src.write_text("old source")
+    ref.write_text("old reference")
+
+    def run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "spike":
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return subprocess.CompletedProcess(cmd, 0 if timeout else 1, "", "bad input")
+
+    monkeypatch.setattr(shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(
+        sys, "argv", ["generate_tests.py", "--generate", "--count", "1"]
+    )
+    assert generator.main() == 1
+    assert src.read_text() == "old source"
+    assert ref.read_text() == "old reference"
+
+
 def test_torture_timeout_is_a_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -475,7 +599,7 @@ def test_torture_rejects_matching_log_with_failure(
 ) -> None:
     """Even a complete matching signature in the simulator log cannot pass a case."""
     source = tmp_path / "test.S"
-    reference = "00000001\n" * 128
+    reference = "00000001\n" * test_riscv_torture._TOTAL_WORDS
     source.with_suffix(".reference_output").write_text(reference)
     monkeypatch.setattr(test_riscv_torture, "TORTURE_REFERENCES_DIR", tmp_path)
     monkeypatch.setattr(test_riscv_torture, "compile_test", lambda *_: True)
@@ -484,13 +608,23 @@ def test_torture_rejects_matching_log_with_failure(
     assert test_riscv_torture.run_single_test(source, "verilator").status == "FAIL"
 
 
-@pytest.mark.parametrize("words", [0, 127, 129, 256, "malformed", "mismatch"])
+@pytest.mark.parametrize(
+    "words",
+    [
+        0,
+        test_riscv_torture._TOTAL_WORDS - 1,
+        test_riscv_torture._TOTAL_WORDS + 1,
+        2 * test_riscv_torture._TOTAL_WORDS,
+        "malformed",
+        "mismatch",
+    ],
+)
 def test_torture_requires_one_complete_matching_signature(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, words: int | str
 ) -> None:
     """An actual pass marker cannot rescue a bad dump, even with a good log."""
     source = tmp_path / "test.S"
-    reference = "00000001\n" * 128
+    reference = "00000001\n" * test_riscv_torture._TOTAL_WORDS
     source.with_suffix(".reference_output").write_text(reference)
     monkeypatch.setattr(test_riscv_torture, "TORTURE_REFERENCES_DIR", tmp_path)
     monkeypatch.setattr(test_riscv_torture, "compile_test", lambda *_: True)
@@ -581,33 +715,68 @@ def test_cocotb_runner_removes_every_program_memory_symlink(
         assert not (test_directory / mem_name).is_symlink()
 
 
+def test_seed_sweep_links_program_images_from_repository_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Shared memory targets are relative to the link in tests/."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    image = tmp_path / "sw" / "apps" / "hello_world" / "sw.mem"
+    image.parent.mkdir(parents=True)
+    image.write_text("00\n")
+    link = tests / "sw.mem"
+    target = "../sw/apps/hello_world/sw.mem"
+
+    monkeypatch.chdir(tmp_path)
+    test_run_cocotb.CocotbRunner._ensure_symlink(link, target)
+    assert os.readlink(link) == target
+    assert link.resolve() == image
+
+    image.unlink()
+    with pytest.raises(FileNotFoundError, match="program memory image"):
+        test_run_cocotb.CocotbRunner._ensure_symlink(link, target)
+
+
 @pytest.mark.parametrize(
-    "fresh_report",
+    ("fresh_report", "test_filter"),
     (
-        None,
-        "invalid XML",
-        "<testsuites/>",
-        "<testsuites><testsuite><testcase><skipped/></testcase></testsuite></testsuites>",
-        "<testsuites><testsuite><testcase><failure/></testcase></testsuite></testsuites>",
-        "<testsuites><testsuite><testcase><error/></testcase></testsuite></testsuites>",
+        (None, None),
+        ("invalid XML", None),
+        ("<testsuites/>", None),
+        ("<testsuite><testcase><failure/></testcase></testsuite>", None),
+        ("<testsuite><testcase><error/></testcase></testsuite>", None),
+        ('<testsuite><testcase name="sample"><skipped/></testcase></testsuite>', None),
+        (
+            '<testsuite><testcase name="sample"><skipped/></testcase>'
+            '<testcase name="other"/></testsuite>',
+            "sample$",
+        ),
     ),
 )
 def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fresh_report: str | None
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fresh_report: str | None,
+    test_filter: str | None,
 ) -> None:
     """A stale pass and zero make exit cannot stand in for a simulator run."""
     report_path = tmp_path / "custom-results.xml"
     report_path.write_text(
         '<testsuites><testsuite><testcase name="stale"/></testsuite></testsuites>'
     )
+    if test_filter:
+        # A skipped matching case cannot satisfy the requested selection.
+        monkeypatch.setenv("COCOTB_TEST_FILTER", test_filter)
     runner = test_run_cocotb.CocotbRunner(
         python_test_module="cocotb_tests.test_sample",
         hdl_toplevel_module="cdb_arbiter",
+        extra_env=(("COCOTB_TEST_FILTER", test_filter),) if test_filter else (),
     )
     runner.test_directory = tmp_path
-    monkeypatch.setattr(
-        runner, "setup_environment", lambda: {"COCOTB_RESULTS_FILE": str(report_path)}
-    )
+    env = {"COCOTB_RESULTS_FILE": str(report_path)}
+    if test_filter:
+        env["COCOTB_TEST_FILTER"] = os.environ["COCOTB_TEST_FILTER"]
+    monkeypatch.setattr(runner, "setup_environment", lambda: env)
     monkeypatch.setattr(runner, "_verilator_needs_rebuild", lambda _path: False)
 
     def simulation_run(
@@ -621,6 +790,48 @@ def test_cocotb_runner_rejects_zero_exit_without_fresh_passing_tests(
     monkeypatch.setattr(subprocess, "run", simulation_run)
     with pytest.raises(RuntimeError, match="report"):
         runner.run_simulation()
+
+
+def test_cocotb_report_counts_only_executed_cases(tmp_path: Path) -> None:
+    """A skip cannot satisfy a filter or increase the number of passes."""
+    path = tmp_path / "results.xml"
+    path.write_text(
+        '<testsuite><testcase name="async"><skipped/></testcase>'
+        '<testcase classname="bench" name="sync"/></testsuite>'
+    )
+    assert test_run_cocotb.check_cocotb_report(path) == 1
+    assert test_run_cocotb.check_cocotb_report(path, r"^bench\.sync$") == 1
+    with pytest.raises(RuntimeError, match="matching"):
+        test_run_cocotb.check_cocotb_report(path, "async$")
+
+
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "returncode", "failed"),
+    (
+        ("verilator -GMEM_RESPONSE_ERRORS=1\nTESTS=1 PASS=1 FAIL=0", "", 0, False),
+        ("verilator -GENABLE_RESPONSE_ERRORS=1", "", 0, False),
+        ("", "   15.00ns ERROR    cocotb.frost  failed to start", 0, True),
+        (
+            "",
+            "   15.00ns \x1b[31mERROR\x1b[0m    cocotb.frost  failed to start",
+            0,
+            True,
+        ),
+        ("", "%Error: failure to elaborate", 0, True),
+        ("", "AssertionError: unexpected value", 0, True),
+        ("** TESTS=2 PASS=1 FAIL=1 SKIP=0 **", "", 0, True),
+        ("passed=1 failed=1", "", 0, True),
+        (None, None, 2, True),
+    ),
+)
+def test_cocotb_failure_scan_recognizes_diagnostics(
+    stdout: str | None, stderr: str | None, returncode: int, failed: bool
+) -> None:
+    """A captured compiler command is distinct from a failure diagnostic."""
+    runner = test_run_cocotb.CocotbRunner.for_test("cdb_arbiter")
+    result = subprocess.CompletedProcess(["make"], returncode, stdout, stderr)
+
+    assert runner.check_for_failures(result) == failed
 
 
 @pytest.mark.parametrize(
@@ -1159,7 +1370,7 @@ def test_cli_rejects_an_unavailable_selection_before_running(
         pytest.fail("selection should have failed before starting work")
 
     monkeypatch.setattr(sys, "argv", ["runner", target, *args])
-    monkeypatch.setattr(test_run_cocotb.random, "randint", unexpected)
+    monkeypatch.setattr(test_run_cocotb.random, "sample", unexpected)
     runner = test_run_cocotb.CocotbRunner
     monkeypatch.setattr(runner, "run_simulation", unexpected)
     monkeypatch.setattr(runner, "_compile_app", unexpected)
@@ -1203,8 +1414,11 @@ def test_registry_selection_is_never_substituted(
         selected.restore_environment()
 
 
-def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A seed sweep undoes its registry entry's environment overrides."""
+@pytest.mark.parametrize("fail_first", (False, True))
+def test_seed_sweep_keeps_each_result_and_restores_environment(
+    monkeypatch: pytest.MonkeyPatch, fail_first: bool
+) -> None:
+    """Each job keeps its own result and the sweep undoes registry overrides."""
     from concurrent.futures import Future
 
     class _InlineExecutor:
@@ -1221,9 +1435,10 @@ def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) ->
             self, function: Callable[..., object], *args: object
         ) -> Future[object]:
             del function
+            passed = bool(worker_cores) or not fail_first
             worker_cores.append(os.environ.get("NUMBER_OF_CPU_CORES"))
             future: Future[object] = Future()
-            future.set_result((args[1], True, ""))
+            future.set_result((args[1], passed, "" if passed else "failure"))
             return future
 
     worker_cores: list[str | None] = []
@@ -1235,18 +1450,65 @@ def test_seed_sweep_restores_the_environment(monkeypatch: pytest.MonkeyPatch) ->
     )
     monkeypatch.setitem(test_run_cocotb.TEST_REGISTRY, "sweep_probe", config)
     monkeypatch.setattr(test_run_cocotb, "ProcessPoolExecutor", _InlineExecutor)
+    monkeypatch.setattr(test_run_cocotb.random, "randint", lambda *_: 42)
     monkeypatch.delenv("FROST_SWEEP_ENV_PROBE", raising=False)
     monkeypatch.delenv("NUMBER_OF_CPU_CORES", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
 
     report = test_run_cocotb.run_seed_sweep("sweep_probe", num_seeds=2)
 
-    assert report["passed"] == 2
+    assert report["total"] == len(report["details"]) == 2
+    assert report["failed"] == int(fail_first)
+    assert report["passed"] == 2 - int(fail_first)
     assert "FROST_SWEEP_ENV_PROBE" not in os.environ
     # The two workers split the eight cores for their builds, and the
     # setting ends with the sweep.
     assert worker_cores == ["4", "4"]
     assert "NUMBER_OF_CPU_CORES" not in os.environ
+
+
+def test_seed_sweep_api_rejects_empty_runs() -> None:
+    """A caller must request at least one result."""
+    with pytest.raises(test_run_cocotb.SelectionError, match="positive integer"):
+        test_run_cocotb.run_seed_sweep("cdb_arbiter", num_seeds=0, max_workers=1)
+
+
+@pytest.mark.parametrize(
+    ("count", "seed_args", "diagnostic"),
+    (
+        ("-1", [], "requires a positive integer"),
+        ("0", [], "requires a positive integer"),
+        ("0", ["--random-seed", "123"], "requires a positive integer"),
+        ("1", ["--random-seed", "123"], "are mutually exclusive"),
+    ),
+)
+def test_cocotb_cli_rejects_invalid_sweep_options(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    count: str,
+    seed_args: list[str],
+    diagnostic: str,
+) -> None:
+    """A bad sweep request cannot fall through to a single simulation."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["test_run_cocotb.py", "cdb_arbiter", "--seed-sweep", count, *seed_args],
+    )
+    monkeypatch.setattr(
+        test_run_cocotb.CocotbRunner,
+        "for_test",
+        lambda *_: pytest.fail("started one run"),
+    )
+    monkeypatch.setattr(
+        test_run_cocotb, "run_seed_sweep", lambda **_: pytest.fail("started a sweep")
+    )
+
+    with pytest.raises(SystemExit) as error:
+        test_run_cocotb.main()
+
+    assert error.value.code == 2
+    assert diagnostic in capsys.readouterr().err
 
 
 def test_coverage_runs_rebuild_and_write_a_file_each(

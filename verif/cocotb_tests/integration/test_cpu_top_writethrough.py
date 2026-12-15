@@ -16,13 +16,17 @@
 
 from typing import Any
 import cocotb
+from cocotb_tests.integration.test_coherent_cpu_faults import literal
 from cocotb_tests.integration.test_cpu_top import (
     System,
     addi,
+    csr,
     load,
     store,
     trap_program,
+    watch_errors,
 )
+from encoders.instruction_encode import enc_csr, enc_i, enc_j, enc_lui, enc_r
 
 
 def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
@@ -35,6 +39,434 @@ def atomic(funct5: int, rd: int, address_reg: int, value_reg: int = 0) -> int:
         | (rd << 7)
         | 0x2F
     )
+
+
+def _write_u64(memory: dict[int, int], address: int, value: int) -> None:
+    """Write one 64-bit little-endian word into byte-addressed backing memory."""
+    for byte_index in range(8):
+        memory[address + byte_index] = (value >> (8 * byte_index)) & 0xFF
+
+
+def _build_sv39_io_order_program(
+    *,
+    warm_ddr_store_hit: bool,
+    overlap_load: bool,
+) -> list[int]:
+    """Assemble M-mode Sv39+PBMTE setup plus S-mode cached/IO store-load test."""
+    t0, t1, t2 = 5, 6, 7
+    s0, s1, a0, a1, a2 = 8, 9, 10, 11, 12
+    prologue = [
+        addi(t1, 0, 1),
+        enc_i(62, t1, 1, t1),  # menvcfg.PBMTE (bit 62)
+        csr(0, t1, 0x30A, 2),
+        addi(t1, 0, 8),
+        enc_i(60, t1, 1, t1),  # satp.MODE = Sv39
+        enc_lui(t2, 0x80),
+        addi(t2, t2, 2),  # root PT PPN = 0x80002 (PA 0x8000_2000)
+        enc_r(0, t2, t1, 6, t1),
+        csr(0, t1, 0x180, 1),
+        0x12000073,  # sfence.vma x0, x0
+        enc_lui(t1, 2),
+        addi(t1, t1, -2048),  # 0x1800 = mstatus.MPP mask
+        enc_csr(0x300, t1, 3, 0),
+        addi(t1, 0, 1),
+        enc_i(11, t1, 1, t1),  # MPP = S (01)
+        csr(0, t1, 0x300, 2),
+    ]
+    s_entry_pc = 0x1000 + 4 * (len(prologue) + 4)
+    prologue.extend(
+        [
+            enc_lui(t1, (s_entry_pc >> 12) & 0xFFFFF),
+            addi(t1, t1, s_entry_pc & 0xFFF),
+            csr(0, t1, 0x341, 1),  # mepc = S-mode entry
+            0x30200073,  # mret
+        ]
+    )
+    body = [
+        enc_lui(a0, 0x200),  # VA 0x0020_0000 -> PA 0x0002_0000 (PBMT=IO)
+        enc_lui(a1, 0x201),
+        addi(a1, a1, 0x200),  # VA 0x0020_1200 -> PA 0x8001_1200 (cached DDR)
+        enc_lui(a2, 0x40000),  # VA 0x4000_0000 -> PA 0x4000_0000 (done port)
+        addi(s0, 0, 0x5A),
+        enc_lui(s1, 0x12345),
+        addi(s1, s1, 0x678),
+        enc_i(32, s1, 1, s1),
+        enc_i(0x55, s1, 6, s1),  # s1 = 0x1234567800000055
+        # Warm both DTLB entries without touching target lines/offsets.
+        load(t2, a0, 0x100, 3),  # PA 0x0002_0100
+        load(t2, a1, 0x500, 3),  # PA 0x8001_1700
+    ]
+    if warm_ddr_store_hit:
+        # Allocate 0(a1) in L1D Modified state and drain before target sequence.
+        body.extend([store(t2, a1, 0, 3), load(t2, a1, 0, 3)])
+    body.extend(
+        [
+            0x0FF0000F,  # fence iorw, iorw: complete warm-up accesses first
+            store(0, a2, 0x10, 3),  # warm-up boundary marker at 0x4000_0010
+            0x0FF0000F,  # fence iorw, iorw: keep target sequence after marker B
+            store(s0, a1, 0, 3),  # sd s0, 0(a1)
+            store(s1, a0, 0, 3),  # sd s1, 0(a0)
+        ]
+    )
+    # Independent ALU spacers let sd s0 enqueue into L1D (and let a hit drain
+    # sd s1 to BRAM) without serializing memory with a fence before ld t0.
+    body.extend([0x0000_0013] * 40)
+    body.extend(
+        [
+            load(t0, a0, 0 if overlap_load else 8, 3),  # ld t0, 0(a0) or 8(a0)
+            store(t0, a2, 8, 3),  # observe t0 at 0x4000_0008
+            store(0, a2, 0, 3),  # completion marker at 0x4000_0000
+            enc_j(0, 0),
+        ]
+    )
+    return prologue + body
+
+
+async def _run_svpbmt_io_store_load_order(
+    dut: Any,
+    *,
+    delay_ddr_miss_cycles: int,
+    warm_ddr_store_hit: bool,
+    overlap_load: bool,
+) -> dict[str, Any]:
+    """Run the cached-store, IO-store, IO-load sequence under Sv39 PBMT=IO."""
+    root_pt = 0x8000_2000
+    l1_pt = 0x8000_3000
+    l0_pt = 0x8000_4000
+    io_pa = 0x0002_0000
+    ddr_pa = 0x8001_1200
+    load_pa = io_pa if overlap_load else io_pa + 8
+    io_store_value = 0x1234_5678_0000_0055
+    io_old_low = 0x0102_0304_0506_0708
+    io_old_high = 0xCAFE_BABE_DEAD_BEEF
+
+    s = System(dut)
+    s.program(
+        _build_sv39_io_order_program(
+            warm_ddr_store_hit=warm_ddr_store_hit,
+            overlap_load=overlap_load,
+        )
+    )
+    # Sv39 page tables in DDR:
+    # - 0x0000_0000..0x001F_FFFF: 2 MiB RWXAD identity leaf for S-mode code
+    # - 0x4000_0000..0x7FFF_FFFF: 1 GiB RWAD identity leaf for done reporting
+    # - 0x0020_0000: 4 KiB supervisor RWAD PBMT=IO -> PA 0x0002_0000 (a0)
+    # - 0x0020_1000: 4 KiB supervisor RWAD PBMT=0  -> PA 0x8001_1000 (a1)
+    _write_u64(s.memory, root_pt + 0, ((l1_pt >> 12) << 10) | 0x01)
+    _write_u64(s.memory, root_pt + 8, ((0x4000_0000 >> 12) << 10) | 0xC7)
+    _write_u64(s.memory, l1_pt + 0, ((0x0000_0000 >> 12) << 10) | 0xCF)
+    _write_u64(s.memory, l1_pt + 8, ((l0_pt >> 12) << 10) | 0x01)
+    _write_u64(s.memory, l0_pt + 0, (2 << 61) | ((io_pa >> 12) << 10) | 0xC7)
+    _write_u64(s.memory, l0_pt + 8, ((0x8001_1000 >> 12) << 10) | 0xC7)
+    _write_u64(s.memory, io_pa, io_old_low)
+    _write_u64(s.memory, io_pa + 8, io_old_high)
+    _write_u64(s.memory, io_pa + 0x100, 0x1111_2222_3333_4444)
+    _write_u64(s.memory, 0x8001_1700, 0x5555_6666_7777_8888)
+    _write_u64(s.memory, ddr_pa, 0x9999_AAAA_BBBB_CCCC)
+
+    await s.reset()
+    hart = dut.hart
+    cpu = hart.cpu_inst
+    lq = cpu.u_tomasulo.u_lq
+    wbuf_count = cpu.u_tomasulo.wbuf_count
+
+    held_ids: set[int] = set()
+    held_reads: list[tuple[int, int, int, int]] = []
+    ddr_ar_cycles: list[int] = []
+    cached_store_acks: list[int] = []
+    lq_io_issues: list[tuple[int, int, int, int]] = []
+    port_io_events: list[tuple[int, str, int, int]] = []
+    in_target_window = False
+    release_cycle: int | None = None
+
+    def observe() -> None:
+        nonlocal in_target_window, release_cycle
+        assert not int(cpu.trap_taken.value), f"Unexpected trap at cycle {s.cycle}"
+        if not in_target_window:
+            if (
+                any(addr == 0x4000_0010 for _, addr in s.completed_writes)
+                and int(cpu.sq_committed_empty.value)
+                and int(wbuf_count.value) == 0
+                and not int(hart.coherent_store_pending.value)
+            ):
+                in_target_window = True
+        if int(dut.o_axi_arvalid.value) and int(dut.i_axi_arready.value):
+            ar_addr = int(dut.o_axi_araddr.value)
+            if in_target_window and (ar_addr & ~0x3F) == (ddr_pa & ~0x3F):
+                ddr_ar_cycles.append(s.cycle)
+                if delay_ddr_miss_cycles > 0:
+                    held_ids.add(int(dut.o_axi_arid.value))
+                    if release_cycle is None:
+                        release_cycle = s.cycle + delay_ddr_miss_cycles
+        if not in_target_window:
+            return
+        if int(hart.data_memory_cached_write_done.value):
+            cached_store_acks.append(s.cycle)
+        pending = int(hart.coherent_store_pending.value)
+        uncached_idle = int(
+            not int(hart.uncached_write_inflight.value)
+            and not int(hart.uncached_read_valid.value)
+            and int(hart.uncached_read_request_ready.value)
+        )
+        if int(lq.o_mem_read_en.value) and int(lq.o_mem_read_addr.value) == load_pa:
+            lq_io_issues.append(
+                (s.cycle, pending, uncached_idle, int(hart.uncached_read_enable.value))
+            )
+        if (
+            int(hart.uncached_read_enable.value)
+            and int(hart.uncached_read_request_ready.value)
+            and int(hart.uncached_memory_address.value) == load_pa
+        ):
+            port_io_events.append((s.cycle, "read", load_pa, pending))
+        if (
+            int(hart.uncached_write_strb.value) != 0
+            and int(hart.uncached_memory_address.value) == io_pa
+        ):
+            port_io_events.append((s.cycle, "write", io_pa, pending))
+
+    s.before_edge = observe
+    done = False
+    for _ in range(25000):
+        if delay_ddr_miss_cycles > 0:
+            if release_cycle is None or s.cycle < release_cycle:
+                held_reads.extend(r for r in s.reads if r[1] in held_ids)
+                s.reads = [r for r in s.reads if r[1] not in held_ids]
+            elif held_reads:
+                s.reads.extend(
+                    (s.cycle, ident, value, status)
+                    for _, ident, value, status in held_reads
+                )
+                held_reads.clear()
+        await s.step()
+        if any(addr == 0x4000_0000 for _, addr in s.completed_writes):
+            done = True
+            break
+
+    assert done, "Program did not complete within 25000 cycles"
+    loaded_values = [scalar for _, addr, scalar in s.effects if addr == 0x4000_0008]
+    assert loaded_values, "Missing observed load value at 0x4000_0008"
+    axi_io_events = [
+        (cycle, kind, addr)
+        for cycle, kind, addr, _, _, _ in s.transactions
+        if addr in (io_pa, load_pa)
+    ]
+    result = {
+        "ddr_ar_cycles": ddr_ar_cycles,
+        "cached_store_acks": cached_store_acks,
+        "lq_io_issues": lq_io_issues,
+        "port_io_events": port_io_events,
+        "axi_io_events": axi_io_events,
+        "loaded_t0": loaded_values[-1],
+        "expected_old_high": io_old_high,
+        "expected_store_val": io_store_value,
+    }
+    dut._log.info(
+        "svpbmt_io_order(hit=%s, overlap=%s): %s",
+        warm_ddr_store_hit,
+        overlap_load,
+        result,
+    )
+    return result
+
+
+@cocotb.test()
+async def svpbmt_io_load_respects_older_io_store_behind_missed_cached_store(
+    dut: Any,
+) -> None:
+    """Disjoint PBMT=IO load must not pass an older IO store held behind a missed cached store."""
+    res = await _run_svpbmt_io_store_load_order(
+        dut,
+        delay_ddr_miss_cycles=150,
+        warm_ddr_store_hit=False,
+        overlap_load=False,
+    )
+    assert res["ddr_ar_cycles"], "Expected first store sd s0,0(a1) to miss L1D"
+    assert res["cached_store_acks"], "Expected enqueue acknowledgement for first store"
+    assert res["lq_io_issues"], "Expected ld t0,8(a0) to issue from load queue"
+    issue_cycle, pending_at_issue, uncached_idle_at_issue, _ = res["lq_io_issues"][0]
+    assert pending_at_issue == 1, (
+        f"Precondition failed: cached store was not pending when load issued: {res}"
+    )
+    assert uncached_idle_at_issue == 1, (
+        f"Precondition failed: uncached path was not idle when load issued: {res}"
+    )
+    assert issue_cycle > res["cached_store_acks"][0], (
+        f"Precondition failed: expected load issue after store_ack: {res}"
+    )
+    port_kinds = [kind for _, kind, _, _ in res["port_io_events"]]
+    axi_kinds = [kind for _, kind, _ in res["axi_io_events"]]
+    assert port_kinds == ["write", "read"], (
+        f"IO load passed older IO store at local-memory port: {res}"
+    )
+    assert axi_kinds == ["write", "read"], (
+        f"IO load passed older IO store on AXI bus: {res}"
+    )
+    assert res["loaded_t0"] == res["expected_old_high"]
+
+
+@cocotb.test()
+async def svpbmt_io_load_orders_after_io_store_when_cached_store_hits(
+    dut: Any,
+) -> None:
+    """Control: with the cached store hitting L1D, the IO store writes before the IO read."""
+    res = await _run_svpbmt_io_store_load_order(
+        dut,
+        delay_ddr_miss_cycles=0,
+        warm_ddr_store_hit=True,
+        overlap_load=False,
+    )
+    assert not res["ddr_ar_cycles"], (
+        f"Hit control expected zero L1D miss AR traffic during sequence: {res}"
+    )
+    assert res["port_io_events"] and res["axi_io_events"], res
+    assert [kind for _, kind, _, _ in res["port_io_events"]] == ["write", "read"], res
+    assert [kind for _, kind, _ in res["axi_io_events"]] == ["write", "read"], res
+    assert res["loaded_t0"] == res["expected_old_high"]
+
+
+@cocotb.test()
+async def svpbmt_overlapping_io_load_respects_older_io_store(dut: Any) -> None:
+    """Control: an overlapping IO load observes the older IO store (wait or forward)."""
+    res = await _run_svpbmt_io_store_load_order(
+        dut,
+        delay_ddr_miss_cycles=150,
+        warm_ddr_store_hit=False,
+        overlap_load=True,
+    )
+    assert res["ddr_ar_cycles"], "Expected first store sd s0,0(a1) to miss L1D"
+    port_kinds = [kind for _, kind, _, _ in res["port_io_events"]]
+    # Either SQ forwarding avoids an external read or the read waits until after the write.
+    assert port_kinds in (["write"], ["write", "read"]), (
+        f"Overlapping IO load must not read stale bytes before IO store writes: {res}"
+    )
+    assert res["loaded_t0"] == res["expected_store_val"], (
+        f"Overlapping IO load missed older IO store value: {res}"
+    )
+
+
+def _bram_mapping(s: System, pbmt: int) -> list[int]:
+    """Map x4 (VA 0x200000) to a writable, dirty Sv39 leaf at PA 0x18000."""
+    root, l1, l0 = 0x80002000, 0x80003000, 0x80004000
+    for addr, pte in (
+        (root, (l1 >> 2) | 1),
+        (l1 + 8, (l0 >> 2) | 1),
+        (l0, (pbmt << 61) | (0x18 << 10) | 0xC7),  # D, A, W, R, V
+    ):
+        for offset, byte in enumerate(pte.to_bytes(8, "little")):
+            s.memory[addr + offset] = byte
+    return [
+        *literal(11, 1 << 62),
+        csr(0, 11, 0x30A),  # menvcfg.PBMTE
+        *literal(11, (8 << 60) | (root >> 12)),
+        csr(0, 11, 0x180),
+        0x12000073,  # sfence.vma
+        *literal(11, 0x20800),
+        csr(0, 11, 0x300),  # MPRV=1, MPP=S
+        *literal(4, 0x200000),
+    ]
+
+
+@cocotb.test()
+@cocotb.parametrize(pbmt=[1, 2])
+async def retired_pbmt_store_error(dut: Any, pbmt: int) -> None:
+    """Require a late SW failure to stop the hart before a post-fence marker."""
+    s = System(dut)
+    s.allow_fatal = True
+    s.error_writes.add(0x18000)
+    setup = _bram_mapping(s, pbmt) + [addi(6, 0, 0x5A)]
+    body = [store(6, 4, 0, 2), 0x0FF0000F, csr(0, 0, 0x300)]
+    pc = trap_program(s, setup + body) + 4 * len(setup)
+    await s.reset()
+    retired: list[int] = []
+
+    def observe() -> None:
+        valid = int(dut.o_debug_commit_valid.value)
+        if (valid & 1 and dut.o_debug_commit_pc.value == pc) or (
+            valid & 2 and dut.o_debug_commit_2_pc.value == pc
+        ):
+            retired.append(s.cycle)
+
+    s.before_edge = observe
+    for _ in range(4000):
+        await s.step()
+        if s.completed_writes == [(s.cycle, 0x18000)]:
+            assert dut.i_axi_bresp.value == 2
+        if dut.o_fatal_error.value:
+            break
+        assert all(addr == 0x18000 for _, addr, _ in s.effects), s.effects
+    else:
+        raise AssertionError("No fatal stop after a retired store failed")
+
+    [(response, addr)] = s.completed_writes
+    assert addr == 0x18000 and dut.o_fatal_addr.value == addr
+    assert len(retired) == 1 and retired[0] < response <= s.cycle
+    dut._log.info(
+        "PBMT=%d SW PC=%#x PA=%#x retired=%d SLVERR=%d fatal=%d",
+        pbmt,
+        pc,
+        addr,
+        retired[0],
+        response,
+        s.cycle,
+    )
+    for _ in range(200):
+        await s.step()
+        assert dut.o_fatal_error.value and dut.o_fatal_addr.value == addr
+    assert [(pa, value) for _, pa, value in s.effects] == [(addr, 0x5A)]
+    writes = [(pa, size) for _, kind, pa, size, *_ in s.transactions if kind == "write"]
+    assert writes == [(addr, 2)]
+
+
+@cocotb.test()
+async def io_bram_byte_read(dut: Any) -> None:
+    """Check the address, width and Device attributes of two IO reads in one dword."""
+    s = System(dut)
+    s.memory[0x18003] = 0xA5
+    s.memory[0x18006] = 0xFE
+    s.memory[0x18007] = 0xCA
+    body = _bram_mapping(s, 2)
+    body += [
+        load(5, 4, 3, 4),  # LBU
+        load(6, 4, 6, 5),  # LHU on the same page
+        csr(0, 0, 0x300),
+        store(5, 1, 0x28, 0),
+        store(6, 1, 0x30, 1),
+    ]
+    trap_program(s, body)
+    await s.reset()
+    mmu = dut.hart.cpu_inst.u_tomasulo
+    adapter = dut.hart.uncached_adapter
+    mmio: list[int] = []
+    accepted: list[tuple[int, int, int]] = []
+
+    def observe() -> None:
+        if mmu.dmmu_out_valid.value and int(mmu.dmmu_out_addr.value) in (
+            0x18003,
+            0x18006,
+        ):
+            mmio.append(int(mmu.dmmu_out_is_mmio.value))
+        if adapter.i_read_enable.value and adapter.o_read_ready.value:
+            accepted.append(
+                (
+                    int(adapter.i_read_addr.value),
+                    int(adapter.i_read_size.value),
+                    int(adapter.i_read_device.value),
+                )
+            )
+
+    s.before_edge = observe
+    assert await s.until_write(0x40000028) == 0xA5
+    assert await s.until_write(0x40000030) == 0xCAFE
+    assert mmio == [1, 1]
+    reads = [
+        (addr, size, cache)
+        for _, kind, addr, size, cache, _ in s.transactions
+        if kind == "read" and addr & ~7 == 0x18000
+    ]
+    for addr, size, cache in reads:
+        dut._log.info("IO ARADDR=%#x ARSIZE=%d ARCACHE=%#x", addr, size, cache)
+    assert accepted == [(0x18003, 0, 1), (0x18006, 1, 1)]
+    assert reads == [(0x18003, 0, 0), (0x18006, 1, 0)]
 
 
 @cocotb.test()
@@ -85,13 +517,23 @@ async def device_read_waits_for_buffered_store(dut: Any) -> None:
 
 
 @cocotb.test()
-async def normal_load_error_is_precise_and_does_not_fill_l0(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def normal_load_error_is_precise_and_does_not_fill_l0(
+    dut: Any, status: int
+) -> None:
     """Report a widened Normal-read fault against the requesting load."""
     s = System(dut)
     pc = trap_program(s, [0x00005237, load(5, 4, 3, 4)]) + 4
     s.error_reads.add(0x5000)
     await s.reset()
+    errors = watch_errors(s, status)
     await s.until_write(0x40000020)
+    assert errors == [("R", status)]
+    assert [
+        (size, cache)
+        for _, kind, addr, size, cache, _ in s.transactions
+        if kind == "read" and addr == 0x5000
+    ] == [(3, 14)]
     values = {a: v for _, a, v in s.effects}
     assert values[0x40000010] == 5 and values[0x40000018] == pc
     assert values[0x40000020] == 0x5003
@@ -100,7 +542,8 @@ async def normal_load_error_is_precise_and_does_not_fill_l0(dut: Any) -> None:
 
 
 @cocotb.test()
-async def normal_sc_and_amo_b_errors_remain_precise(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def normal_sc_and_amo_b_errors_remain_precise(dut: Any, status: int) -> None:
     """SC and AMO stay in the ROB until B even in the write-through region."""
     for kind in (3, 0):
         s = System(dut)
@@ -111,7 +554,9 @@ async def normal_sc_and_amo_b_errors_remain_precise(dut: Any) -> None:
         pc = trap_program(s, body) + 4 * (len(body) - 1)
         s.error_writes.add(0x5000)
         await s.reset()
+        errors = watch_errors(s, status)
         await s.until_write(0x40000020)
+        assert errors == [("B", status)]
         values = {a: v for _, a, v in s.effects}
         assert values[0x40000010] == 7 and values[0x40000018] == pc
         assert values[0x40000020] == 0x5000
@@ -121,7 +566,8 @@ async def normal_sc_and_amo_b_errors_remain_precise(dut: Any) -> None:
 
 
 @cocotb.test()
-async def retired_normal_store_failure_stops_at_fence(dut: Any) -> None:
+@cocotb.parametrize(status=[2, 3])
+async def retired_normal_store_failure_stops_at_fence(dut: Any, status: int) -> None:
     """Make a late Normal-store failure fatal without releasing FENCE."""
     s = System(dut)
     s.allow_fatal = True
@@ -138,13 +584,25 @@ async def retired_normal_store_failure_stops_at_fence(dut: Any) -> None:
     )
     s.error_writes.add(0x5003)
     await s.reset()
+    errors = watch_errors(s, status)
+    retired: list[int] = []
     for _ in range(4000):
         await s.step()
+        valid = int(dut.o_debug_commit_valid.value)
+        if valid & 1:
+            retired.append(int(dut.o_debug_commit_pc.value))
+        if valid & 2:
+            retired.append(int(dut.o_debug_commit_2_pc.value))
+        if valid:
+            assert not errors, "retirement reached or followed the bad B response"
         if int(dut.o_fatal_error.value):
             break
+    assert retired == [s.boot + 4 * i for i in range(4)]  # through SB, before FENCE
+    assert errors == [("B", status)]
     assert int(dut.o_fatal_error.value)
-    assert int(dut.o_fatal_addr.value) == 0x5003
     for _ in range(200):
+        assert int(dut.o_fatal_error.value) and int(dut.o_fatal_addr.value) == 0x5003
+        assert not dut.o_debug_commit_valid.value
         await s.step()
     assert sum(a == 0x5003 for _, a, _ in s.effects) == 1
     assert all(a != 0x40000008 for _, a, _ in s.effects)

@@ -12,7 +12,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Cache response errors: recoverable reads and fatal buffered-write failures."""
+"""Cache fill progress, recoverable read errors and fatal buffered-write failures."""
 
 from typing import Any
 
@@ -240,3 +240,89 @@ async def test_failed_waiter_pair_beside_successful_fill(dut: Any) -> None:
     await b.step(24)
     assert b.up[-1] == (4, 0xA55AA55A, 0)
     assert len(b.up) == 4
+
+
+class FillStarvedError(AssertionError):
+    """Hits can monopolize the fill write port or the installed miss's reply port."""
+
+
+@cocotb.test(expect_error=FillStarvedError)
+@cocotb.parametrize(traffic=["reads", "writes", "acks"])
+async def test_returned_fill_under_hits(dut: Any, traffic: str) -> None:
+    """Rotate hot sets every clock and return a cold line into the busy cache."""
+    b = Bench(dut)
+    await b.reset()
+    hot = [0x1000 + 32 * i for i in range(4)]
+    for i, addr in enumerate(hot):
+        await b.request(addr, i)
+        miss = await b.wait_down(i + 1)
+        await b.response(miss[2], data=100 + i)
+        await b.step(12)
+        assert b.up[-1] == (i, 100 + i, 0)
+    b.up.clear()
+    await b.request(0x1080, 7)
+    cold = await b.wait_down(5)
+    assert cold[:2] == (0, 0x1080)
+    # Start stores later for "acks" so the fill writes its RAM row just
+    # before the first store reaches W. Only its response then competes.
+    stores = traffic != "reads"
+    installing = traffic == "writes"
+    start = 10 if traffic == "acks" else 0
+    pending = dut.fw_valid_q if installing else dut.mshr_resp_any
+    fire = dut.mshr_write_fire if installing else dut.mshr_resp_fire
+    winner = dut.ack_pop if stores else dut.resp_data_now
+    sel = dut.fw_sel_q if installing else dut.mshr_resp_sel
+    offered = replied = 0
+    live: set[int] = set()
+    waited = 0
+    cold_cycle = None
+    first_loss = None
+    for cycle in range(2080):
+        # The cold request owns ID 7. Seven other IDs cover the hit pipeline.
+        sending = start <= cycle < start + 2064
+        if sending:
+            ident = offered % 7
+            assert ident not in live
+            dut.i_up_req_valid.value = 1
+            dut.i_up_req_write.value = int(stores)
+            dut.i_up_req_id.value = ident
+            dut.i_up_req_addr.value = hot[offered % 4]
+            dut.i_up_req_wstrb.value = 0xFF if stores else 0
+            dut.i_up_req_wdata.value = cycle
+            live.add(ident)
+            offered += 1
+        else:
+            dut.i_up_req_valid.value = 0
+        dut.i_down_resp_valid.value = int(cycle == 8)
+        dut.i_down_resp_id.value = cold[2]
+        dut.i_down_resp_rdata.value = 0xC01D
+        await Timer(1, unit="ns")
+        assert not sending or dut.o_up_req_ready.value
+        if pending.value and not fire.value:
+            if first_loss is None:
+                first_loss = cycle
+            assert cycle == first_loss + waited
+            assert int(sel.value) == cold[2] and winner.value
+            waited += 1
+        await b.step()
+        if b.up:
+            rid, data, error = b.up.pop()
+            assert not error
+            if rid == 7:
+                assert data == 0xC01D
+                assert cold_cycle is None
+                cold_cycle = cycle
+            else:
+                assert rid == replied % 7
+                live.remove(rid)
+                if not stores:
+                    assert data == 100 + replied % 4
+                replied += 1
+    assert (
+        len(b.down) == 5 and not live and replied == offered and cold_cycle is not None
+    )
+    if waited >= 2048:
+        raise FillStarvedError(
+            f"{traffic}, {waited} lost cycles, {cold_cycle - 8} from memory to reply, "
+            f"{replied} hit replies"
+        )

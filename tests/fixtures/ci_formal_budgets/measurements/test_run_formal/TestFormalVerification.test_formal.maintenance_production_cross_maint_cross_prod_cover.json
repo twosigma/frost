@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[maintenance_production_cross_maint_cross_prod_cover]": {
+    "seconds": 220,
+    "source": "local-formal-history",
+    "memory_peak_bytes": 3262443520
+  }
+}
