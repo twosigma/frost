@@ -58,7 +58,7 @@ Each channel uses one kind of `coherence_link`
 | G, U, WA | home to hart | always taken: the requester or put slot waits for each one |
 | line client D, C; G, U | hart to home; home to hart | credit; always taken, as for the L1D's channels |
 | fatal stop, L2 events | both | always taken |
-| coherent DMA request, response | SoC to cluster memory and back | credit (enable and address checks precede the link), always taken |
+| coherent DMA request, response | SoC to cluster memory and back | Requests use credits. With stages, acceptance requires enabled coherence and cached tier and a cached, 32-byte-aligned address. Reset clears the link's credits. After a fatal stop the link can still take requests on any remaining credits. They wait until CPU reset discards them. Responses are always taken. |
 | memory request, response | home to `cpu_memory_fabric` and back | credit, always taken |
 
 The hart's uncached data and instruction ports are not staged: they reach
@@ -81,9 +81,34 @@ sample arrives after reset, even if the link is deeper than the reset duration.
 
 ## Clock, reset and boot
 
-All ports are synchronous to the rising edge of `i_clk`. There are no clock crossings in `cpu_top`; the integrating wrapper must synchronize external controls and interrupt levels and provide a coherent snapshot of multibit inputs.
+The CPU tile runs on the rising edge of `i_clk`. Its integrating wrapper
+synchronizes external controls and interrupt levels and supplies coherent
+snapshots of multibit inputs.
 
-- `i_rst` is the active-high synchronous CPU reset. Hold it for at least two clock edges. Keep the halfword-aligned `i_boot_addr` stable throughout reset. The shared fetch PC samples it on reset edges and the predictor lookup registers capture the corresponding address bits. Both fetch providers use that PC. After release, cache initialization and normal fetch handshakes determine when execution starts. `o_rst_done` clears on reset and rises after 255 rising edges without CPU reset. It is a reset-duration indication; it does not gate execution or indicate fabric idle.
+- `i_rst` is the active-high CPU reset. In a standalone tile, hold it high
+  for at least two clock edges. With `RESET_NEXT=0` and `RESET_LEAVES=1`
+  (the defaults), the local resets in the tile, hart and cluster memory
+  assert and release two rising edges after changes on `i_rst`. With
+  `RESET_LEAVES=0`, the reset copies feed those loads directly and the
+  delay is one edge.
+- With `RESET_NEXT=1`, connect `i_rst_next` to the value that `i_rst`
+  will take at the next rising edge. The reset leaves or copies load
+  `i_rst_next` directly so the local resets track `i_rst` in either
+  `RESET_LEAVES` setting. `platform_top` connects these inputs to
+  `soc_top.o_cpu_rst_next` and `soc_top.o_cpu_rst`, respectively, to align
+  the CPU and DMA bridge resets. `i_rst_next` defaults to zero and may be
+  omitted with `RESET_NEXT=0`.
+- `RESET_ASYNC=1` applies with `RESET_NEXT=1`. On an independent CPU clock,
+  supply `i_rst_next` and `i_rst` from adjacent stages of the reset
+  synchronizer. Both assert asynchronously, so the local reset copies or
+  leaves assert even with the CPU clock stopped. `i_rst_next` releases
+  one CPU edge before `i_rst`, and the local resets release with `i_rst`.
+- Keep the halfword-aligned `i_boot_addr` stable through the local reset.
+  The shared fetch PC samples it on reset edges and the predictor lookup
+  registers capture the corresponding address bits. Both fetch providers
+  use that PC. After release, cache initialization and normal fetch
+  handshakes determine when execution starts. `o_rst_done` clears on reset
+  and rises after 255 rising edges without CPU reset.
 - `i_axi_rst` resets **both sides** of the AXI connection. Assert it during initial system reset and whenever the fabric discards outstanding transactions. The CPU must discard its owners before the transport accepts new work. On the first common-clock fabric reset edge, the transport blocks outgoing VALID and incoming READY. The SoC sets the CPU and DMA bridge reset registers on that edge. Both discard their owners on the next edge, and the CPU remains in reset for one edge after the bridge reset clears. Transport reset releases synchronously to `i_clk`.
 - A CPU-only reset does not withdraw an already presented AXI request. The master completes outstanding AW/W/AR handshakes, drains R/B responses from the old CPU epoch, and blocks new requests until that debt is gone. The fabric must continue making progress. A previously accepted device access can still have its side effect during this drain.
 - CPU reset invalidates caches and discards dirty lines in the writeback region. The Normal read-cache policy creates no dirty lines. Drain stores and write back cached data that must survive reset before asserting it; reset itself performs no cache writeback.
@@ -262,8 +287,8 @@ indirect register map and simultaneous-event rules.
 The Debug Module interface uses the core clock:
 
 - `i_dbg_haltreq`: halt-request level; CPU entry is precise at the architectural boundary. A fatal stop ignores it until reset.
-- `i_dbg_go` and `i_dbg_go_addr`: hold the request and 32-bit execution address until `o_dbg_go_taken` pulses. Go releases a parked hart to its debug code.
-- `i_dbg_data`: stable 64-bit debug data input. `o_dbg_data_we` is a one-cycle write pulse with `o_dbg_data_wdata`.
+- `i_dbg_go` and `i_dbg_go_addr`: hold the request and 32-bit execution address until `o_dbg_go_taken` pulses. Go releases a parked hart to its debug code. The address must be halfword-aligned (bit 0 zero). The fetch PC retains bit 0 of an odd address, and the fetched packet starts at the halfword-aligned address. The debug module supplies aligned addresses.
+- `i_dbg_data`: stable 64-bit debug data input. `o_dbg_data_we` pulses for one cycle with `o_dbg_data_wdata` on every committed access to the `ddata` CSR (`0x7B4`), including reads. A plain read writes back the value it read.
 - `o_debug_mode` is high throughout Debug Mode; `o_dbg_parked` is high there while no debug command runs. `o_dbg_cmd_err` latches a debug-command exception until the next accepted go or CPU reset. All three clear on CPU reset. Transport and Debug Module state belong outside the tile.
 
 An integration without debug ties the input controls/data low and supplies ordinary executable memory at its boot address. The optional commit and IRQ-status outputs are passive observations, not execution-control handshakes.

@@ -492,6 +492,7 @@ static void test_geometry(void)
 /* ========================================================================== */
 /* 3. Precise faults and resumption                                           */
 /* ========================================================================== */
+/* The bounce handler clobbers t0 and t1, so both inputs must avoid them. */
 #define RUN_TRAP_STRIDED(insn_asm, base, stride)                                                   \
     do {                                                                                           \
         g_cause = ~0ul;                                                                            \
@@ -500,7 +501,7 @@ static void test_geometry(void)
         __asm__ volatile("la t0, 1f\n csrw mscratch, t0\n" insn_asm "\n1:\n csrw mscratch, zero\n" \
                          :                                                                         \
                          : "r"(base), "r"(stride)                                                  \
-                         : "t0", "memory");                                                        \
+                         : "t0", "t1", "memory");                                                  \
     } while (0)
 
 #define MPRV_S_ON                                                                                  \

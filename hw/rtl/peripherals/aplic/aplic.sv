@@ -255,9 +255,7 @@ module aplic #(
   // Register writes
   // ---------------------------------------------------------------------------
   // Accesses are whole words, so the byte offset inside the word is unused.
-  /* verilator lint_off UNUSEDSIGNAL */
   logic [3:0] byte_offsets_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign byte_offsets_unused = {i_wr_offset[1:0], i_rd_offset[1:0]};
 
   logic wr_hit, wr_dom;
