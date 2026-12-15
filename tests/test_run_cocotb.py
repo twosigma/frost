@@ -9239,6 +9239,8 @@ class CocotbRunner:
         app_name: str | None = None,
         verilator_extra_args: tuple[str, ...] = (),
         extra_env: tuple[tuple[str, str], ...] = (),
+        *,
+        testcase: str | None = None,
     ) -> None:
         """Initialize the runner and apply the registry environment overrides.
 
@@ -9249,6 +9251,7 @@ class CocotbRunner:
             app_name: Application to compile and load (e.g. "hello_world").
             verilator_extra_args: Extra Verilator args for this build.
             extra_env: (key, value) pairs written into os.environ.
+            testcase: Explicit test regex, anchored at the end for this run.
         """
         self.required_cases: tuple[str, ...] = ()
         self.python_test_module = python_test_module
@@ -9256,7 +9259,9 @@ class CocotbRunner:
         self.app_name = app_name
         self.verilator_extra_args = verilator_extra_args
         # Apply overrides to both the app build and simulation.
-        check_registry_selection(extra_env)
+        check_registry_selection(extra_env, testcase=testcase)
+        if testcase:
+            extra_env = (*extra_env, ("COCOTB_TEST_FILTER", f"{testcase}$"))
         self.extra_env = extra_env
         # Restore overrides after each run so they cannot leak between tests.
         self._environment_before_overrides = {
@@ -9290,8 +9295,10 @@ class CocotbRunner:
         return Path(work_dir_env).resolve() if work_dir_env else self.test_directory
 
     @classmethod
-    def from_config(cls, config: CocotbRunConfig) -> "CocotbRunner":
-        """Create a CocotbRunner from a CocotbRunConfig."""
+    def from_config(
+        cls, config: CocotbRunConfig, *, testcase: str | None = None
+    ) -> "CocotbRunner":
+        """Create a runner with optional explicit testcase selection."""
         extra_env = config.extra_env
         if not config.rerun_after_reset:
             extra_env = (*extra_env, ("COCOTB_NUM_RUNS", "1"))
@@ -9303,6 +9310,7 @@ class CocotbRunner:
             app_name=config.app_name,
             verilator_extra_args=config.verilator_extra_args,
             extra_env=extra_env,
+            testcase=testcase,
         )
         runner.required_cases = config.required_cases
         return runner
@@ -10284,7 +10292,8 @@ def run_seed_sweep(
     Args:
         test_name: Entry in TEST_REGISTRY.
         num_seeds: Number of distinct seeds to run.
-        testcase: Optional cocotb test function.
+        testcase: Optional test regex, anchored at the end. It overrides
+            COCOTB_TEST_FILTER for the duration of the sweep.
         max_workers: Parallel worker limit; defaults to num_seeds capped at
             the CPU count.
     """
@@ -10302,7 +10311,9 @@ def run_seed_sweep(
     print(f"{'=' * 60}\n")
 
     # Prepare shared app images and links before any worker can read them.
-    parent_runner = CocotbRunner.from_config(TEST_REGISTRY[test_name])
+    parent_runner = CocotbRunner.from_config(
+        TEST_REGISTRY[test_name], testcase=testcase
+    )
     workers = max_workers if max_workers else min(num_seeds, os.cpu_count() or 4)
     # Every worker compiles its own model, so the workers share the cores
     # unless NUMBER_OF_CPU_CORES says otherwise.
@@ -10494,7 +10505,8 @@ Available tests:
         parser.error("--seed-sweep and --random-seed are mutually exclusive")
     if args.testcase == "" or args.random_seed == "":
         parser.error("--testcase and --random-seed require nonempty values")
-    if args.testcase:
+
+    if args.testcase and args.seed_sweep is None:
         # Anchor only at the end because cocotb may prefix the module path.
         os.environ["COCOTB_TEST_FILTER"] = f"{args.testcase}$"
     if args.random_seed:

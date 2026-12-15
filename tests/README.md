@@ -947,11 +947,11 @@ repository root, use `./scripts/frost.py cocotb <target> --random-seed=<seed>`
 with the same options as the failing run.
 
 Some targets fix a test filter or a random seed in the registry. A supplied
-`COCOTB_TEST_FILTER` or `COCOTB_RANDOM_SEED` must match that value exactly.
-The same rule applies to `--testcase` after the runner appends `$` and to
-`--random-seed`. Omit the conflicting option or variable to use the target's
-selection. Fixed-seed targets such as `vec_perf_bench_v128` reject
-`--seed-sweep` before building the program.
+selection must match the registry value exactly. `--testcase` takes precedence
+over `COCOTB_TEST_FILTER` after the runner appends `$`. `--random-seed` takes
+precedence over `COCOTB_RANDOM_SEED`. Omit the conflicting option or variable
+to use the target's selection. Fixed-seed targets such as `vec_perf_bench_v128`
+reject `--seed-sweep` before building the program.
 
 The arbitration tests hold a request through sustained competition and
 check delivery during contention or after release. Reproduce a case with
@@ -5066,13 +5066,14 @@ computes a key for each one, a SHA-256 over:
   and hashes `tests/sby_config.py`, `tests/sby_dump.sby`,
   `tests/formal_model.cc` and `tests/formal_predicates.py`.
   The `rs_int_equiv`, `dmmu_ppn_equiv` and `l0_store_boundary_twin` keys
-  include the Python validator for the corresponding elaborated model.
+  include the Python validator for the corresponding elaborated model. The
+  reuse tests copy these validators into their fixtures after `stage_proof`.
   The `coh_home_cmo_cover` and `coh_home_cmo_fast_cover` keys also include
   their Python replay helper. Both
   `store_completion_cofactor` keys include their source projection helper.
   All six `zvkt_vtox` keys include `tests/zvkt_vtox_projection.py` and the
   production `hw/rtl/cpu_and_mem/cpu/vector/vec_unit.sv` that it reads.
-  Private proof fixtures copy these helpers and their source inputs;
+  `stage_proof` copies the replay and projection helpers and their source inputs.
 - `tests/conftest.py`, the pytest settings in `pyproject.toml`, other pytest
   configuration files (present or absent), and `scripts/frost.py`;
 - the identity of the tool image (a digest of its layers and environment,
