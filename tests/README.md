@@ -879,7 +879,9 @@ next-cycle acknowledgements for comparable drain counts.
 `tomasulo_wrapper_wbuf` enables the post-commit buffer, deferred L0 store
 writes and probe-cycle launches. It checks load forwarding and retries
 with stale probe data, then holds a drain response across fences, atomics,
-Zicbom, CBO.ZERO and MMIO stores.
+Zicbom, CBO.ZERO and MMIO stores. The wrapper checks the store port's address,
+width, byte lanes and tag, and checks the full AMOADD.W write payload before
+acknowledging it.
 `cpu_top_writethrough` checks device-read acceptance at the router.
 
 By default, `frost` builds expose top-level ports and the internal signals in

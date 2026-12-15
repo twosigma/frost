@@ -231,6 +231,19 @@ class Atomic:
     installed: bool = False
 
 
+@dataclass(frozen=True)
+class StoreWrite:
+    """Dispatched store and its expected path to the external write port."""
+
+    addr: int
+    size: int
+    value: int
+    sc: bool = False
+    buffered: bool = False
+    cached: bool = True
+    mmio: bool = False
+
+
 class TomasuloInterface:
     """Interface to the Tomasulo integration wrapper DUT."""
 
@@ -310,7 +323,8 @@ class TomasuloInterface:
         self.cut_clean: bool | None = None
         self.sc_fired = False
         self.write_outstanding: int | None = None
-        self.stores: dict[int, tuple[int, int, int, bool]] = {}
+        # The write port carries a ROB tag for direct writes and zero for buffer drains.
+        self.stores: dict[int, StoreWrite] = {}
         self.image: dict[int, int] = {}
         self.home_release = 0
         self.coherence_admit_requested = False
@@ -490,8 +504,8 @@ class TomasuloInterface:
         if d.o_sq_mem_write_en.value:
             tag = int(d.o_coherent_sq_write_tag.value)
             assert self.write_outstanding is None and tag in self.stores
-            addr, size, value, sc = self.stores.pop(tag)
-            if sc:
+            store = self.stores.pop(tag)
+            if store.sc:
                 assert (
                     op
                     and op.committed
@@ -499,21 +513,26 @@ class TomasuloInterface:
                     and active
                     and live
                 )
-            assert int(d.o_coherent_write_sc.value) == sc
-            assert (
-                d.o_sq_mem_write_is_cached.value and not d.o_sq_mem_write_is_mmio.value
-            )
-            assert int(d.o_sq_mem_write_size.value) == size
+            assert bool(d.o_coherent_write_sc.value) == store.sc
+            assert bool(d.o_sq_mem_write_is_cached.value) == store.cached
+            assert bool(d.o_sq_mem_write_is_mmio.value) == store.mmio
+            port_size = 3 if store.buffered else store.size
+            assert int(d.o_sq_mem_write_size.value) == port_size
+            width = 1 << store.size
+            value_mask = (1 << (8 * width)) - 1
+            # Replicate the store value across the beat. The mask selects its lanes.
+            beat = (store.value & value_mask) * (MASK64 // value_mask)
             assert self.read_sq_mem_write() == dict(
                 en=True,
-                addr=addr,
-                data=value if size == 3 else value * 0x100000001,
-                byte_en=((1 << (1 << size)) - 1) << (addr & 7),
+                addr=store.addr & ~7 if store.buffered else store.addr,
+                data=beat,
+                byte_en=((1 << width) - 1) << (store.addr & 7),
             )
             self.write_outstanding = tag
-            self.image[addr] = value
-            if self.reservation and self.reservation[0] >> 5 == addr >> 5:
-                self.reservation = None
+            if store.cached:
+                self.image[store.addr] = store.value
+                if self.reservation and self.reservation[0] >> 5 == store.addr >> 5:
+                    self.reservation = None
         if d.i_sq_mem_write_done.value:
             assert self.write_outstanding is not None
             if self.coherence_sc_pending:

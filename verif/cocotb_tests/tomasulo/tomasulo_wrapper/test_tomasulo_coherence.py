@@ -45,6 +45,7 @@ from cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper import (
 )
 from cocotb_tests.tomasulo.tomasulo_wrapper.tomasulo_interface import (
     Atomic,
+    StoreWrite,
     TomasuloInterface,
 )
 
@@ -326,7 +327,7 @@ async def _lr_then_sc(
     ready, tag_sc, _ = dut_if.read_alloc_response()
     assert ready and tag_sc == 1
     dut_if.atomic = Atomic("sc", 1, WORD, 2, 7, req_sc.pc, 6)
-    dut_if.stores[1] = (WORD, 2, 7, True)
+    dut_if.stores[1] = StoreWrite(WORD, 2, 7, sc=True)
     dut_if.drive_rat_rename(req_sc.dest_rf, req_sc.dest_reg, tag_sc)
     dut_if.drive_rs_dispatch(**_mem_rs(tag_sc, OP_SC_W, WORD, value=0x7))
     await dut_if.step()
@@ -585,7 +586,7 @@ async def test_forwarded_load_is_validated(dut: Any) -> None:
     # Hold an SW to WORD uncommitted in the store queue.
     tag_sw = await dut_if.dispatch(make_store_req(pc=0x3000))
     assert tag_sw == 0
-    dut_if.stores[0] = (WORD, 2, 0x11112222, False)
+    dut_if.stores[0] = StoreWrite(WORD, 2, 0x11112222)
     dut_if.drive_rs_dispatch(**_mem_rs(tag_sw, OP_SW, WORD, value=0x1111_2222))
     await dut_if.step()
     dut_if.clear_rs_dispatch()
