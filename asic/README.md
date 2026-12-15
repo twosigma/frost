@@ -594,8 +594,9 @@ flow; clock membership alone would not establish them for another design:
    [`soc_top.sv`](../hw/rtl/soc_top/soc_top.sv) and
    [`frost_sram_2rw.sv`](sram/frost_sram_2rw.sv). The query requests
    `core_clk_div4`, rejecting `clk1` on `core_clk`; the instruction-memory
-   cone stops at its write-data register on `i_clk_div4`. The other five
-   reference ports reach ordinary registers rather than dual-clock macros.
+   cone stops at its write-data register on `i_clk_div4`. The same input also
+   reaches the debug slice writer's `mirror_word_q[0]` on `i_clk_div4`.
+   The other five reference ports reach ordinary registers.
    A future reference driving only `din1` could incorrectly select `clk0`
    if queried for its domain; it would need a data-pin-to-clock check before
    reusing this lookup.

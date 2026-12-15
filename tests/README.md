@@ -839,7 +839,7 @@ for the limits that retirement and recovery impose on a running program.
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
 | PAUSE and data frames | `nic_pause_tx` |
 | Gather reads, head and off-head service and sector writeback | `vec_vrf_read_arbiter`, `vec_unit_offhead_v128`, `vec_vmu_v128` |
-| Fixed interrupt priority and mirror copies in isolated openings | `imsic_default`, `imsic_msi_test`, `debug_slice_writer`, `debug_fence_test` |
+| Fixed interrupt priority, mirror copies in isolated openings and writes queued behind mirrors | `imsic_default`, `imsic_msi_test`, `debug_slice_writer`, `debug_fence_test` |
 
 The explicit `exec_latency_probe` target records arithmetic issues, unit results,
 adapter results and CDB broadcasts in `.exec_latency/baseline.jsonl`. `FROST_EXECLAT_TRACE`
@@ -3773,7 +3773,8 @@ cold reset waits for a delayed CPU clock while programming clocks continue.
 
 The board reset benches use the physical tops with clock and DDR peers and a
 four-word sweep. `vcu118_ddr_init_reset` interrupts split writes with SW5
-and lock loss and sweeps calibration bounces at all four CPU/4 phases.
+and lock loss and sweeps calibration bounces around the release threshold
+at all four CPU/4 phases.
 `x3_frost_reset` and `x3_frost_reset_div2` exercise the GTY clock path.
 `x3_frost_reset_div3` and `x3_frost_reset_div4` select the MMCM. They stop
 and restart clocks with pending writes and ECC reads, check the resets
@@ -3781,7 +3782,8 @@ and AXI offers at the interconnect, and test recalibration. The X3 peer
 shortens the poll interval to 16 cycles. A passive copy of the subsystem's
 programming reset flops checks the first uninterrupted reset interval.
 Both boards require 20 good CPU clocks after the last sampled calibration
-drop. X3 also checks at least 16 overlapping CPU/4 reset edges, loss of a
+drop. X3 also checks at least 16 overlapping CPU/4 reset edges, including
+after a second UI reset with both CPU clocks running. It checks loss of a
 pending ECC read on a controller UI reset and a delayed reply through
 calibration loss alone. A separate negative control discards accepted sweep
 work without signaling reset and verifies that the CPU stays held. The
@@ -4397,21 +4399,23 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 458 benches, with 238 in A, 194 in B, 15 in C, seven in D
+The five jobs run 458 benches, with 237 in A, 194 in B, 15 in C, eight in D
 and four in E. A includes `cpu_top_writethrough` to keep the expanded
 coverage run within budget. C contains the other five `cpu_top_*` cases,
 the four `platform_*_reset*` cases, the three `coherence_stale_line*` cases,
 `cpu_cdb_progress`, `directed_traps` and `vec_integer_exec_v256`. D and E split
 the four VLEN 256 and 512 vector FP executor benches. D also runs the two
 external-DDR reset variants, `platform_asic_bram`, `platform_no_cached_tier`
-and `rvfi_no_cached_tier`. E pairs `pmu_accounting` with
-`perf_vector_and_store_accounting`.
+and `rvfi_no_cached_tier`, along with `nic_pause_gmii`. E pairs
+`pmu_accounting` with `perf_vector_and_store_accounting`.
 The shard checks require each unit bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
 and each test's largest elapsed time across the three runs, rounded up to
-seconds. The expanded crypto transfer benches also record local clean-build
-measurements, with a 2.2-times allowance in their planned seconds. The same
+seconds. The GMII PAUSE bench uses a local full-suite measurement of 1,235
+seconds after adding refresh and held-frame cases. The expanded crypto
+transfer benches also record local clean-build measurements, with a
+2.2-times allowance in their planned seconds. The same
 allowance covers the split-engine crypto handoff cases and clean coverage
 runs of `store_wbuf`, `tomasulo_wrapper_wbuf` and `cpu_top_writethrough`.
 Each job also receives ten minutes for setup and coverage uploads, more
