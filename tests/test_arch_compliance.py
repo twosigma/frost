@@ -1091,11 +1091,13 @@ def test_zvk_ci_coverage() -> None:
         == "github.event_name == 'workflow_dispatch' && inputs.arch_zvk && matrix.zvk_vlen"
     )
     assert 0 < step["timeout-minutes"] <= 45
-    assert "test_arch_compliance.py --zvk-shard ${{ matrix.zvk_shard }}" in step["run"]
+    run = step["run"]
+    assert "make -C tests clean &&" in run
     assert (
-        "--vlen ${{ matrix.zvk_vlen }} --mem-config ${{ matrix.mem_config }}"
-        in step["run"]
+        "python3 tests/test_arch_compliance.py --zvk-shard ${{ matrix.zvk_shard }}"
+        in run
     )
+    assert "--vlen ${{ matrix.zvk_vlen }} --mem-config ${{ matrix.mem_config }}" in run
     _check_zvk_selection(job["strategy"]["matrix"]["include"])
     assert set(ZVK_SHARDS["aes"]) == {
         f"vaes{op}.{form}-01.S"

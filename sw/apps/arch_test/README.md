@@ -9,7 +9,9 @@ With the pinned `riscv-arch-test` submodule checked out, run any combination
 of shards from the repository root. Use 128, 256 or 512 for `--vlen`.
 
 ```sh
-./scripts/frost.py run bash -c 'cd tests && make clean && python3 test_arch_compliance.py --zvk-shard keys sha vx --vlen 256 --mem-config ddr'
+./scripts/frost.py run bash -c '
+  make -C tests clean &&
+  python3 tests/test_arch_compliance.py --zvk-shard keys sha vx --vlen 256 --mem-config ddr'
 ```
 
 | Shard | Files | What the runner checks |

@@ -827,8 +827,8 @@ jobs:
           FROST_ARCH_SIM_TIMEOUT_SEC: "1200"
         run: |
           ./scripts/frost.py --image frost-dev:latest run bash -c '
-            cd tests && make clean &&
-            python3 test_arch_compliance.py --zvk-shard ${{ matrix.zvk_shard }} \
+            make -C tests clean &&
+            python3 tests/test_arch_compliance.py --zvk-shard ${{ matrix.zvk_shard }} \
               --vlen ${{ matrix.zvk_vlen }} --mem-config ${{ matrix.mem_config }}'
 
       - name: Fetch the simulators selected for this job
