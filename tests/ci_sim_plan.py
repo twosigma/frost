@@ -229,7 +229,12 @@ def plan(
                 "shared": [key for key in keys if counts[key] > 1],
                 "local": [key for key in keys if counts[key] == 1],
             }
-    for width, count in Counter(row["vlen"] for row in vectors).items():
+    # The Spike corner shards each build an assertion-enabled simulator locally.
+    regular_counts = Counter(
+        row["vlen"] for row in vectors if row.get("mode") != "corners"
+    )
+    for width in dict.fromkeys(row["vlen"] for row in vectors):
+        count = regular_counts[width]
         key = f"rvv-{width}"
         consumers["test-rvv"][str(width)] = {
             "shared": [key] if count > 1 else [],

@@ -954,6 +954,12 @@ AVERAGING_SUBTRACTIONS = {
     for geometry in ("wide", "fractional")
 }
 
+SIGNED_CLIPS = {
+    f"vnclip_{operand}_{geometry}"
+    for operand in ("wi", "wv", "wx")
+    for geometry in ("wide", "fractional")
+}
+
 
 def test_integer_corner_dispatch(tmp_path: Path) -> None:
     """Exercise the dispatch selector and audit every (VLEN, stem) exactly once."""
@@ -994,14 +1000,34 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
     assert key == "matrix"
     rows = json.loads(data)["include"]
     assert all(r["mode"] == "corners" and r["tests"] for r in rows)
+    assert Counter((r["vlen"], r["part"]) for r in rows) == Counter(
+        (width, part)
+        for width in SUPPORTED_VLENS
+        for part in ("averaging-subtract", "signed-clip")
+    )
+    for row in rows:
+        expected = (
+            SIGNED_CLIPS if row["part"] == "signed-clip" else AVERAGING_SUBTRACTIONS
+        )
+        assert set(row["tests"].split()) == expected
+
+    from ci_sim_plan import plan
+
+    models, consumers = plan(False, rows, event="workflow_dispatch")
+    assert not models
+    assert consumers == {
+        "test-rvv": {
+            str(width): {"shared": [], "local": []} for width in SUPPORTED_VLENS
+        }
+    }
     assert all(0 < r["step_minutes"] < r["job_minutes"] <= 140 for r in rows)
     selected = [(r["vlen"], name) for r in rows for name in r["tests"].split()]
 
     def check_union(actual: list[tuple[int, str]]) -> None:
         expected = Counter(
             (width, name)
-            for width in (128, 256, 512)
-            for name in AVERAGING_SUBTRACTIONS
+            for width in SUPPORTED_VLENS
+            for name in AVERAGING_SUBTRACTIONS | SIGNED_CLIPS
         )
         assert Counter(actual) == expected, "missing or repeated integer corner"
 
@@ -1011,6 +1037,16 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
             check_union(broken)
     job = jobs["test-rvv"]
     assert job["env"]["CORNER_TESTS"] == "${{ matrix.tests }}"
+    checkout = "sw/apps/riscv_tests/riscv-tests"
+    assert any(
+        f"git submodule update --init --recursive {checkout}"
+        in " ".join(s.get("run", "").replace("\\\n", "").split())
+        or (
+            s.get("uses") == "./.github/actions/submodules"
+            and checkout in s["with"].get("recursive", "").split()
+        )
+        for s in job["steps"]
+    )
     run = next(s["run"] for s in job["steps"] if s.get("id") == "programs")
     assert 'if [[ "$MODE" == corners ]]' in run
     assert 'FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=$VLEN"' in run
@@ -1027,6 +1063,11 @@ def test_integer_corner_filter() -> None:
     import test_vector_integer_corners as corners
 
     assert len(corners.programs()) == 80
+    assert set(corners.programs(sorted(SIGNED_CLIPS))) == SIGNED_CLIPS
+    with pytest.raises(ValueError, match="unknown"):
+        corners.programs(["vnclip_wi"])
+    with pytest.raises(ValueError, match="duplicate"):
+        corners.programs(["vnclip_wi_wide"] * 2)
     assert (
         set(corners.programs(sorted(AVERAGING_SUBTRACTIONS))) == AVERAGING_SUBTRACTIONS
     )
@@ -1069,6 +1110,74 @@ def test_integer_corner_references(tmp_path: Path, vlen: int) -> None:
                     b"".join(int(w, 16).to_bytes(8, "little") for w in words)
                     == expected
                 )
+
+
+@needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+@pytest.mark.parametrize("name", sorted(SIGNED_CLIPS))
+def test_integer_corner_signed_clip(tmp_path: Path, vlen: int, name: str) -> None:
+    """Check all 96 Spike results against the signed limits and rounding ties."""
+    import test_vector_integer_corners as corners
+
+    assert corners.prepare(tmp_path, vlen, [name]) == [name]
+    (path,) = (tmp_path / "stage2").glob("*.S")
+    assert path.stem == name
+    (row,) = json.loads((tmp_path / "manifest.json").read_text())
+    fractional = name.endswith("_fractional")
+    sew = 8 if fractional else 32
+    size = sew // 8
+    lanes = vlen // (64 if fractional else sew)
+    assert row["form"] == name.rsplit("_", 1)[0].replace("_", ".")
+    assert (row["sew"], row["source_eew"]) == (sew, 2 * sew)
+    assert row["vlen"] == vlen and f"_zvl{vlen}b_" in row["spike_isa"]
+    text = path.read_text()
+    assert text.count(f"vl{1 if fractional else 2}re8.v v8, (a0)") == 96
+    cases = text.split("vs1r.v v24, (a0)\n")[1:]
+    assert len(cases) == row["cases"] == 96
+
+    # The second pair shifts the minimum by 63 in .wv/.wx at e32.
+    # The five-bit immediate instead shifts by 31 and still saturates.
+    minimum = -(1 << (sew - 1))
+    maximum = -minimum - 1
+    for mode in range(4):
+        up = mode in (0, 1)  # RNU and RNE round 1.5 to 2.
+        # (signed lane, vxsat) in operand-pair order. The last two
+        # pairs distinguish rounding into saturation from clipping.
+        expected = [
+            (minimum, 1),
+            (minimum, 1) if name == "vnclip_wi_wide" else (-1, 0),
+            (-1, 0),
+            (0 if up else -1, 0),
+            (2 if up else 1, 0),
+            (int(mode in (0, 3)), 0),
+            (0, 0),
+            ((maximum >> 1) + int(up), 0),
+            (0, 0),
+            (minimum, 1),
+            (maximum, int(up)),
+            (maximum, 1),
+        ]
+        for masked in (False, True):
+            for pair, (lane, sat) in enumerate(expected):
+                index = mode * 24 + int(masked) * 12 + pair
+                case = cases[index]
+                # Tail and odd masked lanes must retain the preloaded bytes.
+                dest = bytearray([0xA5] * (vlen // 8))
+                for i in range(0, lanes, 2 if masked else 1):
+                    dest[i * size : (i + 1) * size] = lane.to_bytes(
+                        size, "little", signed=True
+                    )
+                words = re.findall(r"t0, (0x[0-9a-f]+), ld t0,", case)
+                actual = b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+                assert actual == dest, f"v24 case {index}"
+                assert f"t0, {sat:#x}, csrr t0, vxsat)" in case, f"vxsat case {index}"
+    result = run_on_spike(tmp_path, name, vlen)
+    assert result.passed, result.message
+    # Dropping either comparison must fail before the program can reach RTL.
+    for check in ("ld t0, 0(a0)", "csrr t0, vxsat"):
+        path.write_text(text.replace(check, "nop", 1))
+        with pytest.raises(ValueError, match="incomplete Spike checks"):
+            corners.check_signed_clips(path, row["form"], fractional, vlen)
 
 
 @needs_suite

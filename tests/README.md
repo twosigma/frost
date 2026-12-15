@@ -2556,10 +2556,12 @@ To replay one slice, keep `rotation` and set `slice` to 0 through 19.
 Only the image build and three vector shards run. To run all 9,051
 programs, choose `complete` and leave `slice` empty. The image build,
 one simulator build per width, the complete vector shards and the
-campaign report run. To check the eight directed `vasub` and `vasubu`
-programs against Spike, enable `integer_corners` with `campaign` at
-`rotation` and `slice` empty. This runs one DDR shard each at VLEN 128,
-256 and 512 with a fresh Verilator build and a flipped-expectation control.
+campaign report run. To compare directed integer corners with Spike, enable
+`integer_corners` with `campaign` at `rotation` and `slice` empty. At each
+of VLEN 128, 256 and 512, one DDR shard runs eight `vasub` and `vasubu`
+programs and another runs six signed `vnclip.wi`, `vnclip.wv` and
+`vnclip.wx` programs. Each shard uses a fresh Verilator build and a
+flipped-expectation control.
 
 Each manual vector dispatch gets its own concurrency group and skips regular
 CI jobs, including lint, fast Python tests, formal and synthesis, even with

@@ -2921,12 +2921,16 @@ jobs:
               all(.[]; .vlen == $width and .status == "PASS" and .cycles > 0)
             ' "$work/results.json"
             "${frost[@]}" "${corners[@]}" --resume --negative-control | tee -a rvv-results/shard.log
+            test -s "$work/negative.xml"
+            grep -Fq "Negative control detected the corrupted expectation in ${names[0]} check " rvv-results/shard.log
             jq -c '.[]' "$work/results.json" > rvv-results/results.jsonl
             jq -n --arg args "$FROST_VERILATOR_EXTRA_ARGS" --arg seed "$FROST_DDR_MODEL_SEED" \
               '{simulator:"verilator", args:$args, ddr_seed:$seed}' > rvv-results/simulator.json
             jq -r '.[] | "- \(.name) at VLEN \(.vlen) passed in \(.wall_seconds)s"' \
               "$work/results.json" > rvv-results/summary.md
             echo "- Detected the flipped Spike expectation in ${names[0]}" >> rvv-results/summary.md
+            # Save the case manifest, UART logs and XML with the shard log.
+            cat "$work"/manifest.json "$work"/*.log "$work"/*.xml >> rvv-results/shard.log
             # Failed shards keep the work directory for the diagnostic archive.
             mv "$work" "$RUNNER_TEMP/"
             python3 tests/rvv_ci.py manifest "$VLEN" "$MODE" "$PART"
