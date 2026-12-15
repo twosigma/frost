@@ -471,7 +471,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="branch_pred_test",
         nic_mac_clocks=False,
-        description="Branch and jump correctness across prediction patterns",
+        description="All 45 branch and jump patterns must pass exactly once",
     ),
     "c_ext_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3793,7 +3793,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="isa_test",
         nic_mac_clocks=False,
-        description="Instruction checks for RV64GCB and supported extensions",
+        description="RV64GCB and extension checks for 64-bit results and group counts",
     ),
     "memory_test": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
@@ -3947,7 +3947,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="frost",
         app_name="branch_pred_test",
         nic_mac_clocks=False,
-        description="Branch and jump correctness with randomized fetch latency",
+        description="All 45 branch and jump patterns with randomized fetch latency",
         verilator_extra_args=("-GFETCH_VALID_FUZZ=1",),
     ),
     "c_ext_test_fetch_fuzz": CocotbRunConfig(
@@ -4131,7 +4131,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.reorder_buffer.test_reorder_buffer",
         hdl_toplevel_module="reorder_buffer",
         description=(
-            "Reorder-buffer allocation, completion, in-order retirement, and recovery"
+            "Reorder-buffer allocation, ordered retirement on both ports, "
+            "flush survivors and tag reuse"
         ),
     ),
     "register_alias_table": CocotbRunConfig(
@@ -4150,8 +4151,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.reservation_station.test_reservation_station",
         hdl_toplevel_module="reservation_station",
         description=(
-            "Reservation-station dispatch, wakeup, and issue with INT features at "
-            "eight-entry capacity and sustained low-entry reuse"
+            "Eight-entry INT reservation station dispatch, wakeup and issue packets "
+            "across full and partial flushes and sustained low-entry reuse"
         ),
         verilator_extra_args=(
             # The shipped INT station is dual-issue; build the directed suite
@@ -4238,7 +4239,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.load_queue.test_load_queue",
         hdl_toplevel_module="load_queue",
         description=(
-            "Load-queue ordering, fault progress during cached replies, atomics, recovery, zero-block fill exclusion "
+            "Load-queue request ownership, completion, fault progress during cached replies, "
+            "atomic ordering, flush and slot reuse, zero-block fill exclusion "
             "and older-vector NC/IO alias holds"
         ),
     ),
@@ -8044,15 +8046,16 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_coherence",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "DMA coherence races with atomics and forwarded loads at the Tomasulo "
-            "wrapper"
+            "DMA coherence races with atomics and observed store-to-load forwarding "
+            "across partial flushes"
         ),
     ),
     "tomasulo_coherence_l0_256": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_coherence",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "DMA coherence races with a 256-entry L0 cache and early load wakeup"
+            "DMA coherence and forwarding across flushes with a 256-entry L0 cache "
+            "and early load wakeup"
         ),
         verilator_extra_args=("-GL0_CACHE_DEPTH=256",),
     ),
@@ -8076,8 +8079,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.test_directed_traps",
         hdl_toplevel_module="cpu_tb",
         description=(
-            "Precise trap entry, interrupt priority, WFI wake and resume, "
-            "delegation changes and MRET in cpu_tb"
+            "Precise trap records, cycle-by-cycle interrupt entry and priority, "
+            "WFI wake and resume, delegation changes and MRET redirects in cpu_tb"
         ),
     ),
     "cpu_cdb_progress": CocotbRunConfig(
@@ -8096,7 +8099,10 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "compressed": CocotbRunConfig(
         python_test_module="cocotb_tests.test_compressed",
         hdl_toplevel_module="cpu_tb",
-        description="Directed and random compressed-instruction checks in cpu_tb",
+        description=(
+            "Directed and random compressed instructions with ordered pair "
+            "retirement in cpu_tb"
+        ),
         include_in_pytest=False,
     ),
     "mops": CocotbRunConfig(

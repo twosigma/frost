@@ -307,6 +307,11 @@ Library limits:
 
 ## Testing and debugging
 
+The ISA self-test checks full-width arithmetic, packing and sign extension
+and requires the expected case count for each instruction group. The memory
+self-test checks disjoint live blocks, freed-address reuse and overflow
+rejection.
+
 Test apps print `<<PASS>>` or `<<FAIL>>` on the UART. The execution-latency probe
 uses completion PCs checked by its dedicated simulation bench. The simulation harness
 fails a program that prints `<<FAIL>>` or exceeds its cycle budget: 500,000
@@ -357,7 +362,7 @@ can be debugged and where each one first stops.
 | `amo_irq_torture/` | Checks every cached-DDR AMO counter and padding word under timer interrupts. Cocotb checks each returned value and requires a timer trap deferred by an unfinished AMO |
 | `arch_test/` | riscv-arch-test cases, whose signatures the bench reads from low BRAM and compares with committed Spike references (Sail references for the misaligned load and store tests in the DDR tier); built per test with `TEST_SRC`; see the [architecture-test runner](../tests/README.md#test_arch_compliancepy) |
 | `bootrom/` | Stage-1 VCU118 SPI NOR flash boot ROM: initializes UART and SPI flash, validates and loads the FSBL into on-chip SRAM with CRC-32 verification, and jumps to it |
-| `branch_pred_test/` | Self-checking branch, loop, call, and indirect-jump cases in assembly |
+| `branch_pred_test/` | Checks that each of 45 branch, loop, call and indirect-jump cases passes exactly once |
 | `btb_mode_alias_test/` | One address holds a taken `beq` under Sv39 S-mode fetch and an `addi` under bare M-mode fetch, or the reverse: after S-mode training and a trap, or M-mode training and an `mret` or `sret`, the other mode's BTB entry must not redirect the `addi` |
 | `fast_btb_contract_test/` | Exercises the fast-BTB and backing-BTB contract in full-system simulation with per-case reach assertions: same-side M-mode trap/return and `mstatus` write survival, flushed interior-halfword walk-past, Sv39 `SFENCE.VMA` and `satp` BTB invalidation, and stale backing-BTB safety across `FENCE.I` |
 | `c_ext_test/` | Calls and returns through mixed 16- and 32-bit code, plus value checks of the RV64C-only encodings |
