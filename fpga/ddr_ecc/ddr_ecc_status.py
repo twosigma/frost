@@ -187,6 +187,31 @@ def parse_report(
     return before, after, master
 
 
+def check_walk(output: str, board: str) -> None:
+    """Check every byte independently through the controller's JTAG port."""
+    offsets = {
+        "x3": (0, 0x1FFFFFC0, 0x20000000, 0x3FFFFFC0),
+        "vcu118": (0, 0x3FFFFFC0, 0x40000000, 0x7FFFFFC0),
+    }[board]
+    rows = [
+        s.strip() for s in output.splitlines() if s.strip().startswith("FROST_WALK")
+    ]
+    if len(rows) != len(offsets):
+        raise ValueError(f"expected four DDR walk lines, received {len(rows)}")
+    for index, (row, offset) in enumerate(zip(rows, offsets, strict=True)):
+        match = re.fullmatch(r"FROST_WALK (0x[0-9a-fA-F]{8})=([0-9a-fA-F]{128})", row)
+        if not match or int(match[1], 16) != offset:
+            raise ValueError(f"missing or malformed DDR walk line at {offset:#010x}")
+        # hw_axi returns the first 32-bit beat in the least significant word.
+        for lane, got in enumerate(bytes.fromhex(match[2])[::-1]):
+            expected = (64 * index + lane) ^ 0xA5
+            if got != expected:
+                raise ValueError(
+                    f"DDR walk at offset {offset + lane:#010x}: "
+                    f"expected {expected:#04x}, got {got:#04x}"
+                )
+
+
 def verdict(values: dict[str, int]) -> tuple[bool, list[str]]:
     """Return whether the report is clean, and the reasons it is not."""
     problems: list[str] = []
@@ -246,6 +271,11 @@ def main() -> int:
             "After reading, clear ECC_STATUS and CE_CNT and report the cleared "
             "values too; the result reflects the values before clearing"
         ),
+    )
+    parser.add_argument(
+        "--check-walk",
+        action="store_true",
+        help="Verify ddr_walk's four tagged lines before sampling ECC",
     )
     parser.add_argument("--json", action="store_true", help="Print the values as JSON")
     parser.add_argument(
@@ -320,11 +350,14 @@ def main() -> int:
         args.remote_host or "",
         args.hw_server_url or "",
         sys.executable,
+        *(["1"] if args.check_walk else []),
     ]
     completed = subprocess.run(command, capture_output=True, text=True, check=False)
     try:
         if completed.returncode != 0:
             raise ValueError(f"Vivado exited with status {completed.returncode}")
+        if args.check_walk:
+            check_walk(completed.stdout, args.board)
         before, after, master = parse_report(
             completed.stdout, window_base, clear=args.clear
         )
@@ -349,6 +382,8 @@ def main() -> int:
             )
         )
     else:
+        if args.check_walk:
+            print("DDR walk: all 256 bytes match at the four controller offsets.")
         print(format_report(before, f"DDR4 ECC state (read over {master}):"))
         if after:
             print(format_report(after, "After clearing:"))

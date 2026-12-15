@@ -21,26 +21,24 @@
  * top-of-stack pointer, plus a saturating count of valid entries. A push onto
  * a full stack overwrites the oldest entry.
  *
- * fetch_btb_2w reads the top entry as the target of a BTB hit
- * typed as a return, and IF drives the operations for the packets whose used prediction came from a typed entry, and for the calls and
- * returns PD redirects for the backing BTB:
+ * fetch_btb_2w reads the top entry for a predicted return. IF supplies
+ * the speculative operation for a typed fast BTB hit.
  *
  *   push       a call: write the link address above the top
  *   pop        a return: drop the top entry
  *   push+pop   a coroutine swap: replace the top entry
  *
- * A pop or swap on an empty stack changes nothing. IF presents a registered
- * operation one cycle after PD accepts the packet, or after PD's redirect.
- * Outputs include that pending operation, providing the recovery point for
- * this cycle's packet.
- * The edge stores it; its entry write occurs even if reset clears the stack.
+ * A pop or swap on an empty stack changes nothing. Outputs include the
+ * preceding cycle's registered fetch operation, providing the recovery
+ * point for this cycle's window. The edge stores the pending operation.
+ * Its entry write occurs even if reset clears the stack.
  *
  * Recovery restores a packet's pointer, count, and top entry, then applies
- * that instruction's operation. It replaces the pending operation. IF
- * accepts no packet in the cycle before or during restore, so no operation
- * is pending during restore or the following cycle. Restoring the saved top
- * repairs a wrong-path pop followed by a push; overwritten entries below
- * that top are not repaired.
+ * that instruction's operation in place of the pending operation. For a
+ * backing BTB or ITTAGE call redirect the checkpoint predates the call,
+ * so IF requests one push after restore even if the fast BTB pushed.
+ * Restoring the saved top repairs a wrong-path pop followed by a push.
+ * Overwritten entries below that top are not repaired.
  *
  * A restore that pushes writes two neighboring entries, the restored top and
  * the entry above it. The entries alternate between two banks by pointer
@@ -56,14 +54,12 @@ module return_address_stack #(
     input logic i_clk,
     input logic i_rst,
 
-    // The pending operation: IF's registered operation for the packet PD took
-    // in the cycle before, or for PD's backing BTB redirect in the cycle
-    // before
+    // Pending speculative operation registered by IF.
     input logic i_push,
     input logic i_pop,
     input logic [riscv_pkg::XLEN-1:0] i_push_address,
 
-    // Misprediction recovery
+    // Checkpoint restore and optional replay, including PD redirects.
     input logic i_misprediction,
     input logic [RAS_PTR_BITS-1:0] i_restore_tos,
     input logic [RAS_PTR_BITS:0] i_restore_valid_count,

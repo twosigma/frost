@@ -21,7 +21,8 @@
 //
 // i_rst resets the CPU's transaction owners, not the fabric. Presented AXI
 // beats remain valid through i_rst; their responses drain without reaching
-// the new CPU epoch. New requests wait until all old responses have drained.
+// the new CPU epoch. New requests wait until all old responses have drained,
+// except for work the fabric marks as needed to service an old request.
 // i_axi_rst resets both sides of the AXI connection and may withdraw VALID.
 // Both resets are synchronous to i_clk; i_axi_rst also gates VALID/READY low
 // combinationally, and i_rst gates request readiness. The integrating wrapper
@@ -43,6 +44,8 @@ module cpu_axi_master #(
 
     input logic i_req_valid,
     output logic o_req_ready,
+    input logic i_req_drain,
+    output logic [(1<<ID_BITS)-1:0] o_stale_ids,
     input logic i_req_write,
     input logic [ADDR_WIDTH-1:0] i_req_addr,
     input logic [2:0] i_req_size,
@@ -164,7 +167,10 @@ module cpu_axi_master #(
   logic r_known, b_known;
 
   // An accepted request reaches AXI registers that i_rst does not clear.
-  assign o_req_ready = !i_rst && !i_axi_rst && !stale_any_q && !busy_q[i_req_id] &&
+  // Even a drain request cannot reuse an ID still awaiting its old response.
+  assign o_stale_ids = stale_q;
+  assign o_req_ready = !i_rst && !i_axi_rst &&
+      (!stale_any_q || (i_req_drain && !stale_q[i_req_id])) && !busy_q[i_req_id] &&
       (i_req_write ? (!aw_valid_q && !w_valid_q) : !ar_valid_q);
   assign req_fire = i_req_valid && o_req_ready;
 
