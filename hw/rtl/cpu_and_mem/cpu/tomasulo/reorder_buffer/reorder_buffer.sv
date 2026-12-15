@@ -484,6 +484,10 @@ module reorder_buffer #(
     csr_is_rvy = (addr == riscv_pkg::CsrMtidc) || (addr == riscv_pkg::CsrStidc) ||
         (addr == riscv_pkg::CsrUtidc) || (addr == riscv_pkg::CsrDrootcsel) ||
         (addr == riscv_pkg::CsrDrootc);
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid adds ddc.
+    csr_is_rvy = csr_is_rvy || (addr == riscv_pkg::CsrDdc);
+`endif
   endfunction
 
   // CSR existence map. An access to an address outside this set raises

@@ -699,6 +699,10 @@ module cpu_ooo #(
   // ID, and the registered commit of a YMODESW with the mode it names.
   logic csr_rvy_y_enabled, id_rvy_y_enabled_q;
   logic rvy_modesw_commit, rvy_modesw_int;
+  // ddc decoded for the integer-pointer-mode data access check (csr_file).
+  riscv_pkg::yacc_t rvy_ddc_acc;
+  riscv_pkg::yauth_t rvy_ddc_yauth;
+  logic rvy_ddc_settling;
 `endif
   logic [riscv_pkg::YPccW-1:0] rvy_mtvec_cap, rvy_stvec_cap, rvy_mepc_cap, rvy_sepc_cap;
   logic [riscv_pkg::YPccW-1:0] rvy_dpc_cap;
@@ -3311,6 +3315,9 @@ module cpu_ooo #(
       .i_rvy_link_hi(rvy_link_hi),
 `ifdef FROST_RVY_HYBRID
       .i_rvy_int_mode(rvy_int_mode),
+      .i_rvy_ddc_acc(rvy_ddc_acc),
+      .i_rvy_ddc_yauth(rvy_ddc_yauth),
+      .i_rvy_ddc_settling(rvy_ddc_settling),
 `endif
       .i_sret_illegal(csr_sret_illegal),
       .i_sfence_illegal(csr_sfence_illegal),
@@ -6015,6 +6022,9 @@ module cpu_ooo #(
 `ifdef FROST_RVY_HYBRID
       .o_rvy_y_enabled(csr_rvy_y_enabled),
       .i_rvy_int_mode(rvy_int_mode),
+      .o_rvy_ddc_acc(rvy_ddc_acc),
+      .o_rvy_ddc_yauth(rvy_ddc_yauth),
+      .o_rvy_ddc_settling(rvy_ddc_settling),
 `endif
       .i_mret_taken(mret_taken),
       .i_sret_taken(sret_taken),

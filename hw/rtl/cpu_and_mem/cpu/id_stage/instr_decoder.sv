@@ -930,10 +930,11 @@ module instr_decoder #(
     // Zyhybrid: with the Y enable clear, the CSRs RVY adds do not exist
     // (riscv-priv-integration.adoc, "Y Enable"), so a CSR instruction naming
     // one is illegal: the thread identifier capabilities and the debug root
-    // capability with its selector.
+    // capability with its selector, and ddc.
     if (riscv_pkg::RVYHybrid && !rvy_y_enabled && (i_instr.opcode == riscv_pkg::OPC_CSR) &&
         (i_instr.funct3[1:0] != 2'b00) &&
-        (({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrMtidc) ||
+        (({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrDdc) ||
+         ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrMtidc) ||
          ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrStidc) ||
          ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrUtidc) ||
          ({i_instr.funct7, i_instr.source_reg_2} == riscv_pkg::CsrDrootcsel) ||

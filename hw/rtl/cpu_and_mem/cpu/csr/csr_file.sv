@@ -283,6 +283,11 @@ module csr_file #(
     // the capability CSRs RVY widens are accessed at XLEN.
     output logic o_rvy_y_enabled,
     input logic i_rvy_int_mode = 1'b0,
+    // ddc decoded for the integer-pointer-mode data access check, a cycle after
+    // it changes (rvy_csr_caps), and the cycle in which it settles.
+    output riscv_pkg::yacc_t o_rvy_ddc_acc,
+    output riscv_pkg::yauth_t o_rvy_ddc_yauth,
+    output logic o_rvy_ddc_settling,
 `endif
 
     // Entry enables from the trap unit, at most one set, built for timing.
@@ -3067,7 +3072,10 @@ module csr_file #(
         .o_dpc_cap(o_rvy_dpc_cap)
 `ifdef FROST_RVY_HYBRID
         ,
-        .i_int_mode(i_rvy_int_mode)
+        .i_int_mode(i_rvy_int_mode),
+        .o_ddc_acc(o_rvy_ddc_acc),
+        .o_ddc_yauth(o_rvy_ddc_yauth),
+        .o_ddc_settling(o_rvy_ddc_settling)
 `endif
     );
   end else begin : gen_no_rvy_csrs
@@ -3735,6 +3743,9 @@ module csr_file #(
             (i_csr_address != riscv_pkg::CsrDscratch1) &&
             (i_csr_address != riscv_pkg::CsrMtidc) && (i_csr_address != riscv_pkg::CsrStidc) &&
             (i_csr_address != riscv_pkg::CsrUtidc) && (i_csr_address != riscv_pkg::CsrDrootc) &&
+`ifdef FROST_RVY_HYBRID
+            (i_csr_address != riscv_pkg::CsrDdc) &&
+`endif
             (i_csr_address != riscv_pkg::CsrDdata))
           p_rvy_scalar_csr_read : assert (riscv_pkg::val_is_scalar(rvy_read_value));
       end

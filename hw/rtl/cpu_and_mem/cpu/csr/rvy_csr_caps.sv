@@ -57,8 +57,9 @@
  * a read gives the address with zero metadata and no tag, and every write,
  * CSRRW included, sets the address by the address-set rule, an odd mepc,
  * sepc or dpc address included (the Sail's handle_csr_op and
- * xepc_xlen_write_is_integer). The CSRs RVY adds (the thread identifiers
- * and the debug root) stay capabilities, and so does ddata, the debug
+ * xepc_xlen_write_is_integer). The CSRs RVY and Zyhybrid add (the thread
+ * identifiers, the debug root and ddc) stay capabilities, and so does
+ * ddata, the debug
  * module's data registers, which is not an architectural CSR: abstract
  * commands move a whole capability through it in either mode, and Debug
  * Mode runs in Integer Pointer Mode. dpc, dscratch0 and dscratch1 also
@@ -69,6 +70,9 @@
  * the debug root, so the Sail's rule would leave a debugger no way to read
  * or restore the capability state it must preserve. The mode changes only
  * at a flush, so it is the same at the head and at commit.
+ *
+ * ddc (Zyhybrid) authorises data accesses in Integer Pointer Mode; this
+ * module also gives its decode for that check, registered.
  *
  * The write arms and their priority are those of csr_file's address
  * registers: i_storage_csr_write and i_debug_csr_write are its write
@@ -153,7 +157,14 @@ module rvy_csr_caps #(
 `ifdef FROST_RVY_HYBRID
     // Zyhybrid: Integer Pointer Mode.
     ,
-    input logic i_int_mode
+    input logic i_int_mode,
+    // ddc, the default data capability, decoded for the integer-pointer-mode
+    // data access check (riscv_pkg::yaccess_decode) and its load and store
+    // rules, both registered a cycle after ddc changes; o_ddc_settling is set
+    // in that cycle.
+    output riscv_pkg::yacc_t  o_ddc_acc,
+    output riscv_pkg::yauth_t o_ddc_yauth,
+    output logic              o_ddc_settling
 `endif
 );
 
@@ -166,6 +177,11 @@ module rvy_csr_caps #(
   riscv_pkg::ypcc_t mtidc_cap_q, stidc_cap_q, utidc_cap_q;
   riscv_pkg::ypcc_t dpc_cap_q, dscratch0_cap_q, dscratch1_cap_q;
   logic [XLEN-1:0] mtidc_q, stidc_q, utidc_q;
+`ifdef FROST_RVY_HYBRID
+  // Zyhybrid: ddc, held whole like the thread identifiers.
+  riscv_pkg::ypcc_t ddc_cap_q;
+  logic [XLEN-1:0] ddc_q;
+`endif
 
   riscv_pkg::ypcc_t pcc;
   assign pcc = riscv_pkg::ypcc_t'(i_pcc);
@@ -232,7 +248,13 @@ module rvy_csr_caps #(
   // A CSR instruction writes at most one CSR, so one datapath serves all
   // twelve written capability CSRs, which a one-hot names (drootc and
   // drootcsel ignore writes and are not in it).
+`ifdef FROST_RVY_HYBRID
+  // With Zyhybrid, ddc is the thirteenth.
+  localparam int unsigned NCaps = 13;
+  localparam int unsigned KDdc = 12;
+`else
   localparam int unsigned NCaps = 12;
+`endif
   localparam int unsigned KMtvec = 0, KStvec = 1, KMepc = 2, KSepc = 3, KDpc = 4;
   localparam int unsigned KMscratch = 5, KSscratch = 6, KDscratch0 = 7, KDscratch1 = 8;
   localparam int unsigned KMtidc = 9, KStidc = 10, KUtidc = 11;
@@ -252,6 +274,9 @@ module rvy_csr_caps #(
       riscv_pkg::CsrMtidc: cap_onehot[KMtidc] = 1'b1;
       riscv_pkg::CsrStidc: cap_onehot[KStidc] = 1'b1;
       riscv_pkg::CsrUtidc: cap_onehot[KUtidc] = 1'b1;
+`ifdef FROST_RVY_HYBRID
+      riscv_pkg::CsrDdc: cap_onehot[KDdc] = 1'b1;
+`endif
       default: ;
     endcase
   endfunction
@@ -299,16 +324,22 @@ module rvy_csr_caps #(
         ({riscv_pkg::YPccW{s0_hot[KMtidc]}} & mtidc_cap_q) |
         ({riscv_pkg::YPccW{s0_hot[KStidc]}} & stidc_cap_q) |
         ({riscv_pkg::YPccW{s0_hot[KUtidc]}} & utidc_cap_q);
+`ifdef FROST_RVY_HYBRID
+    c1_old_cap = c1_old_cap | ({riscv_pkg::YPccW{s0_hot[KDdc]}} & ddc_cap_q);
+`endif
     c1_old_addr = ({XLEN{s0_hot[KMtvec]}} & i_mtvec) | ({XLEN{s0_hot[KStvec]}} & i_stvec) |
         ({XLEN{s0_hot[KMepc]}} & i_mepc) | ({XLEN{s0_hot[KSepc]}} & i_sepc) |
         ({XLEN{s0_hot[KDpc]}} & i_dpc) | ({XLEN{s0_hot[KMscratch]}} & i_mscratch) |
         ({XLEN{s0_hot[KSscratch]}} & i_sscratch) | ({XLEN{s0_hot[KDscratch0]}} & i_dscratch0) |
         ({XLEN{s0_hot[KDscratch1]}} & i_dscratch1) | ({XLEN{s0_hot[KMtidc]}} & mtidc_q) |
         ({XLEN{s0_hot[KStidc]}} & stidc_q) | ({XLEN{s0_hot[KUtidc]}} & utidc_q);
+`ifdef FROST_RVY_HYBRID
+    c1_old_addr = c1_old_addr | ({XLEN{s0_hot[KDdc]}} & ddc_q);
+`endif
 
 `ifdef FROST_RVY_HYBRID
     c1_ylen = (s0_op == riscv_pkg::CSR_RW) &&
-        (!i_int_mode || s0_hot[KMtidc] || s0_hot[KStidc] || s0_hot[KUtidc] ||
+        (!i_int_mode || s0_hot[KMtidc] || s0_hot[KStidc] || s0_hot[KUtidc] || s0_hot[KDdc] ||
          s0_hot[KDpc] || s0_hot[KDscratch0] || s0_hot[KDscratch1]);
 `else
     c1_ylen = (s0_op == riscv_pkg::CSR_RW);
@@ -442,6 +473,47 @@ module rvy_csr_caps #(
     end
   end
 
+`ifdef FROST_RVY_HYBRID
+  // ddc (Zyhybrid, riscv-hybrid-integration.adoc): reset to the Infinite
+  // capability at address zero (the Sail's root_cap), written like the
+  // thread identifiers: CSRRW with a register operand writes the whole
+  // capability in both pointer modes, dropping the tag of metadata failing
+  // integrity; every other form sets the address by the address-set rule.
+  // It has no invalid-address rule of its own: the data access check tests
+  // the access's addresses (riscv_pkg::yaccess_range_ok).
+  logic ddc_write;
+  assign ddc_write = i_storage_csr_write && i_csr_write_intent && s1_hot[KDdc];
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      ddc_cap_q <= riscv_pkg::YPccRoot;
+      ddc_q     <= '0;
+    end else if (ddc_write) begin
+      ddc_q     <= s1_to;
+      ddc_cap_q <= csr_wr;
+    end
+  end
+
+  // The data access check's view of ddc, decoded from the registers above
+  // a cycle later, so that the decode is not in series with the access
+  // check. In that cycle no data access issues: a CSR instruction holds
+  // dispatch until it commits (cpu_ooo, csr_in_flight), so nothing younger
+  // is in MEM_RS when it writes ddc; tomasulo_wrapper asserts it with
+  // o_ddc_settling.
+  riscv_pkg::yval_t ddc_val;
+  assign ddc_val = {ddc_cap_q.drv ^ riscv_pkg::YDrvZero, ddc_cap_q.ctag, ddc_cap_q.meta, ddc_q};
+  riscv_pkg::yacc_t ddc_acc_q;
+  riscv_pkg::yauth_t ddc_yauth_q;
+  logic ddc_settling_q;
+  always_ff @(posedge i_clk) begin
+    ddc_acc_q <= riscv_pkg::yaccess_decode(ddc_val);
+    ddc_yauth_q <= riscv_pkg::yauth_of(ddc_cap_q.meta, ddc_cap_q.drv.malformed);
+    ddc_settling_q <= i_rst || ddc_write;
+  end
+  assign o_ddc_acc = ddc_acc_q;
+  assign o_ddc_yauth = ddc_yauth_q;
+  assign o_ddc_settling = ddc_settling_q;
+`endif
+
   // Read value. csr_file's read multiplexer gives the address of every CSR
   // it holds; the thread identifiers join it here, and drootc and drootcsel
   // read a zero address.
@@ -488,6 +560,12 @@ module rvy_csr_caps #(
         end
         riscv_pkg::CsrDrootc: read_cap = riscv_pkg::YPccRoot;
         riscv_pkg::CsrDdata: read_cap = ddata_cap;
+`ifdef FROST_RVY_HYBRID
+        riscv_pkg::CsrDdc: begin
+          read_cap  = ddc_cap_q;
+          read_addr = ddc_q;
+        end
+`endif
         default: ;
       endcase
 `ifdef FROST_RVY_HYBRID
@@ -495,7 +573,7 @@ module rvy_csr_caps #(
           (i_csr_address != riscv_pkg::CsrStidc) && (i_csr_address != riscv_pkg::CsrUtidc) &&
           (i_csr_address != riscv_pkg::CsrDrootc) && (i_csr_address != riscv_pkg::CsrDdata) &&
           (i_csr_address != riscv_pkg::CsrDpc) && (i_csr_address != riscv_pkg::CsrDscratch0) &&
-          (i_csr_address != riscv_pkg::CsrDscratch1))
+          (i_csr_address != riscv_pkg::CsrDscratch1) && (i_csr_address != riscv_pkg::CsrDdc))
         read_cap = riscv_pkg::YPccNull;
 `endif
     end
@@ -594,7 +672,11 @@ module rvy_csr_caps #(
       (!f_int || (i_csr_address == riscv_pkg::CsrMtidc) ||
        (i_csr_address == riscv_pkg::CsrStidc) || (i_csr_address == riscv_pkg::CsrUtidc) ||
        (i_csr_address == riscv_pkg::CsrDpc) || (i_csr_address == riscv_pkg::CsrDscratch0) ||
-       (i_csr_address == riscv_pkg::CsrDscratch1));
+       (i_csr_address == riscv_pkg::CsrDscratch1)
+`ifdef FROST_RVY_HYBRID
+       || (i_csr_address == riscv_pkg::CsrDdc)
+`endif
+      );
   always_comb begin
     unique case (i_csr_op[1:0])
       2'b01: begin
@@ -663,6 +745,9 @@ module rvy_csr_caps #(
       p_mtidc_wellformed : assert (f_wellformed(mtidc_cap_q));
       p_stidc_wellformed : assert (f_wellformed(stidc_cap_q));
       p_utidc_wellformed : assert (f_wellformed(utidc_cap_q));
+`ifdef FROST_RVY_HYBRID
+      p_ddc_wellformed : assert (f_wellformed(ddc_cap_q));
+`endif
       // A read value is well formed too, so it may be written to a register,
       // and it keeps the CSRs' invariant: its tag implies integrity.
       p_read_wellformed :
@@ -709,6 +794,15 @@ module rvy_csr_caps #(
                 !wr_yval.addr[0]))
         p_int_dpc_whole_write :
         assert (dpc_cap_q.meta == $past(wr_yval.meta));
+      // ddc is a capability in both modes: a whole write keeps the value
+      // as written, its tag too unless its metadata fails integrity.
+      if ($past(f_wr_s && (i_csr_address == riscv_pkg::CsrDdc) && ylen_write))
+        p_ddc_whole_write :
+        assert ((ddc_cap_q.meta == $past(wr_yval.meta)) && (ddc_q == $past(wr_yval.addr)) &&
+                (ddc_cap_q.ctag == $past(wr_yval.ctag && !riscv_pkg::ymalformed(wr_yval.meta))));
+      // The access check's view of ddc is its decode a cycle later.
+      p_ddc_acc_decode :
+      assert (ddc_acc_q == riscv_pkg::yaccess_decode($past(ddc_val)));
 `endif
       // A whole write of an even address to mepc keeps a sentry as written,
       // its tag too unless its metadata fails integrity (cap_full_write drops

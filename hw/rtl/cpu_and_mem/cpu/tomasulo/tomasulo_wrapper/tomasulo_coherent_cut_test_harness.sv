@@ -476,6 +476,13 @@ module tomasulo_coherent_cut_test_harness #(
       // because the wildcard below needs a like-named signal for every
       // port left to it, a defaulted one included.
       .i_rvy_tidc_blocked('0),
+`ifdef FROST_RVY_HYBRID
+      // Capability mode: ddc authorises nothing.
+      .i_rvy_int_mode(1'b0),
+      .i_rvy_ddc_acc('0),
+      .i_rvy_ddc_yauth('0),
+      .i_rvy_ddc_settling(1'b0),
+`endif
       .i_coherent_cut_hold(cut_hold),
       .i_coh_admit_valid(cut_admit && !i_probe_delay_admit),
       .i_coh_admit_slot('0),

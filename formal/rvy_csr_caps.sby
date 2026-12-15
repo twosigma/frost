@@ -25,7 +25,9 @@ smtbmc boolector
 # vector is unrepresentable, and drootc reads the Infinite capability. The
 # hybrid tasks build it with Zyhybrid (FROST_RVY_HYBRID=1), where in Integer
 # Pointer Mode an odd mepc, sepc or dpc write keeps the tag, a write to a
-# widened CSR sets its address only, and a widened CSR reads its address.
+# widened CSR sets its address only, and a widened CSR reads its address;
+# ddc stays well formed and is written whole by CSRRW, and its decode for
+# the access check follows it a cycle later.
 ~hybrid: read_slang --top rvy_csr_caps --single-unit -DFORMAL -DFROST_RVY=1 riscv_pkg.sv rvy_csr_caps.sv
 hybrid: read_slang --top rvy_csr_caps --single-unit -DFORMAL -DFROST_RVY=1 -DFROST_RVY_HYBRID=1 riscv_pkg.sv rvy_csr_caps.sv
 hierarchy -top rvy_csr_caps
@@ -36,9 +38,9 @@ bmc: select -assert-count 28 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
 cover: select -assert-count 28 t:$check r:FLAVOR=assert %i
 cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
-hybrid_bmc: select -assert-count 32 t:$check r:FLAVOR=assert %i
+hybrid_bmc: select -assert-count 35 t:$check r:FLAVOR=assert %i
 hybrid_bmc: select -assert-count 4 t:$check r:FLAVOR=cover %i
-hybrid_cover: select -assert-count 32 t:$check r:FLAVOR=assert %i
+hybrid_cover: select -assert-count 35 t:$check r:FLAVOR=assert %i
 hybrid_cover: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]

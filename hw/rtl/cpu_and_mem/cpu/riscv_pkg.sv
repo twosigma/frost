@@ -1660,6 +1660,12 @@ package riscv_pkg;
   // so the selector is read-only zero.
   localparam bit [11:0] CsrDrootcsel = 12'h7BD;
   localparam bit [11:0] CsrDrootc = 12'h7BE;
+  // Zyhybrid (riscv-hybrid-integration.adoc, CHERI_CSR.csv): the default
+  // data capability ddc, which authorises data accesses in Integer Pointer
+  // Mode, and dddc, where Debug Mode entry saves it. They exist only in the
+  // hybrid build, ddc at every privilege and dddc in Debug Mode.
+  localparam bit [11:0] CsrDdc = 12'h03F;
+  localparam bit [11:0] CsrDddc = 12'h7BF;
   // menvcfg.Y and senvcfg.Y (bit 9, riscv-cheri img/menvcfgmodereg.edn and
   // img/senvcfgreg.edn): RVY is enabled below the CSR's level. Read-only one
   // with RVY, which has no integer-pointer mode to fall back to; read-only

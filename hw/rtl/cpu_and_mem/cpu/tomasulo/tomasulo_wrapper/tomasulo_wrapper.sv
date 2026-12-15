@@ -310,8 +310,13 @@ module tomasulo_wrapper #(
     // RVY: the bits above XLEN of a JAL or JALR link (reorder_buffer).
     input logic [riscv_pkg::YValW-1:riscv_pkg::XLEN] i_rvy_link_hi = '0,
 `ifdef FROST_RVY_HYBRID
-    // Zyhybrid: Integer Pointer Mode, where ddc authorises data accesses.
+    // Zyhybrid: Integer Pointer Mode, where ddc authorises data accesses;
+    // ddc decoded for that check and its load and store rules (csr_file,
+    // registered), and the cycle after ddc changes, when they settle.
     input logic i_rvy_int_mode = 1'b0,
+    input riscv_pkg::yacc_t i_rvy_ddc_acc = '0,
+    input riscv_pkg::yauth_t i_rvy_ddc_yauth = '0,
+    input logic i_rvy_ddc_settling = 1'b0,
 `endif
     input logic i_sret_illegal,
     input logic i_sfence_illegal,
@@ -5782,22 +5787,9 @@ module tomasulo_wrapper #(
   if (riscv_pkg::RVY) begin : gen_rvy_mem_auth
     // The authorising capability. In Capability Pointer Mode it is the base
     // register; this is the one place a build with Integer Pointer Mode
-    // selects ddc instead (the Sail's get_cheri_mode_cap_addr), with the
-    // base register's address, which the check takes relative to.
+    // selects ddc instead (the Sail's get_cheri_mode_cap_addr), below.
     riscv_pkg::yval_t mem_authority_cap;
-`ifdef FROST_RVY_HYBRID
-    // Software cannot yet write ddc, so it holds its reset value, the
-    // Infinite capability (the Sail's root_cap).
-    always_comb begin
-      mem_authority_cap = riscv_pkg::yval_t'(o_mem_rs_issue.src1_value);
-      if (i_rvy_int_mode) begin
-        mem_authority_cap = riscv_pkg::YRootVal;
-        mem_authority_cap.addr = o_mem_rs_issue.src1_value[riscv_pkg::XLEN-1:0];
-      end
-    end
-`else
     assign mem_authority_cap = riscv_pkg::yval_t'(o_mem_rs_issue.src1_value);
-`endif
     logic mem_access_needs_read, mem_access_needs_write, mem_rs_issue_is_cbo;
     // LQ residents read: loads, LR and the AMOs. SQ residents and the AMOs
     // write.
@@ -5838,11 +5830,46 @@ module tomasulo_wrapper #(
     assign mem_iss_offset_ok =
         (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '0) ||
         (o_mem_rs_issue.imm[riscv_pkg::XLEN-1:11] == '1);
+`ifdef FROST_RVY_HYBRID
+    // Zyhybrid: in Integer Pointer Mode the authority is ddc and the
+    // effective address is the base register's integer value plus the
+    // immediate (the Sail's get_cheri_mode_cap_addr), which is not ddc's
+    // address, so the relative form does not apply. ddc's bounds, decoded
+    // at its own address a cycle after it changed, are compared with the
+    // access at the address the queues take: the decode form that the
+    // relative form is proved equal to (riscv_pkg::yaccess_range_ok,
+    // yaccess_block_ok). The pointer mode is registered and changes only at
+    // a flush, so it selects between the two verdicts last.
+    logic mem_iss_cap_auth_ok, mem_iss_ddc_auth_ok;
+    assign mem_iss_cap_auth_ok = riscv_pkg::yaccess_rel_ok(
+        mem_authority_cap, o_mem_rs_issue.imm[11:0],
+        mem_iss_is_cap ? 5'd16 : (5'd1 << o_mem_rs_issue.mem_size),
+        mem_rs_issue_is_cbo ? (o_mem_rs_issue.op != riscv_pkg::CBO_ZERO) : mem_access_needs_read,
+        mem_access_needs_write, mem_rs_issue_is_cbo, mem_iss_cbo_whole, i_translation_active);
+    assign mem_iss_ddc_auth_ok = mem_rs_issue_is_cbo ?
+        riscv_pkg::yaccess_block_ok(
+        i_rvy_ddc_acc,
+        lq_effective_addr,
+        o_mem_rs_issue.op != riscv_pkg::CBO_ZERO,
+        mem_iss_cbo_whole,
+        i_translation_active
+    ) : riscv_pkg::yaccess_range_ok(
+        i_rvy_ddc_acc,
+        lq_effective_addr,
+        mem_iss_is_cap ? riscv_pkg::YAccLenW'(16) :
+                         riscv_pkg::YAccLenW'(riscv_pkg::YAccLenW'(1) << o_mem_rs_issue.mem_size),
+        mem_access_needs_read,
+        mem_access_needs_write,
+        i_translation_active
+    );
+    assign mem_iss_auth_ok = i_rvy_int_mode ? mem_iss_ddc_auth_ok : mem_iss_cap_auth_ok;
+`else
     assign mem_iss_auth_ok = riscv_pkg::yaccess_rel_ok(
         mem_authority_cap, o_mem_rs_issue.imm[11:0],
         mem_iss_is_cap ? 5'd16 : (5'd1 << o_mem_rs_issue.mem_size),
         mem_rs_issue_is_cbo ? (o_mem_rs_issue.op != riscv_pkg::CBO_ZERO) : mem_access_needs_read,
         mem_access_needs_write, mem_rs_issue_is_cbo, mem_iss_cbo_whole, i_translation_active);
+`endif
     assign mem_iss_cheri_fault = !(mem_iss_auth_ok && mem_iss_offset_ok);
 
     // A capability-width access must be aligned to 16 bytes and, without
@@ -5870,7 +5897,20 @@ module tomasulo_wrapper #(
     // the ASIC elaboration uses, takes no member of a function's result.)
     riscv_pkg::ydrv_t mem_authority_drv;
     assign mem_authority_drv = riscv_pkg::ydrv(mem_authority_cap);
+`ifdef FROST_RVY_HYBRID
+    assign mem_iss_yauth = i_rvy_int_mode ? i_rvy_ddc_yauth :
+        riscv_pkg::yauth_of(mem_authority_cap.meta, mem_authority_drv.malformed);
+`ifndef SYNTHESIS
+    // ddc's decoded view is a cycle behind ddc; no access issues in that
+    // cycle (rvy_csr_caps).
+    always_ff @(posedge i_clk) begin
+      if (i_rst_n && i_rvy_int_mode && i_rvy_ddc_settling)
+        p_rvy_ddc_settled_at_issue : assert (!o_mem_rs_issue.valid);
+    end
+`endif
+`else
     assign mem_iss_yauth = riscv_pkg::yauth_of(mem_authority_cap.meta, mem_authority_drv.malformed);
+`endif
     riscv_pkg::yval_t mem_store_cap;
     assign mem_store_cap = riscv_pkg::yval_t'(o_mem_rs_issue.src2_value);
     assign mem_iss_store_hi_tag = {
