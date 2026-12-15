@@ -14,6 +14,7 @@
 
 """Select Cocotb jobs for the CI workflow."""
 
+import argparse
 from decimal import Decimal
 import json
 import os
@@ -46,6 +47,18 @@ UNIT_WORKERS = 3
 UNIT_MEMORY_BUDGET_BYTES = 11_500_000_000
 TOGGLE_JOB_CEILING_MINUTES = 360
 
+# These registry entries run through the CLI on the BRAM axis. Each long
+# stale-line variant gets its own shard.
+EXTENDED_COCOTB_SHARDS = {
+    "stale-misses8": ("coherence_stale_line_misses8",),
+    "stale-stages": ("coherence_stale_line_stages",),
+    "stale-prefetch": ("coherence_stale_line_prefetch",),
+    "full-line-on": ("coherence_full_line_perf_on",),
+    "full-line-off": ("coherence_full_line_perf_off",),
+    "fence": ("fence_speed_slow", "fence_speed_fast"),
+    "l2-slots": ("l2_slots_8x2", "l2_slots_16x4"),
+}
+
 
 # Hosted job 144869385410 spent 1,435 s in the trap pair and 732 s in
 # mispen_probe. Give the trap pair only the three shortest fuzz seeds.
@@ -73,6 +86,82 @@ FETCH_BRAM = {
         "pd_itt_slot2",
     ),
 }
+
+
+# Keep the ordinary aperture rows in coverage-artifact index order. The manual
+# sweep appends disjoint program rows with no coverage collection.
+PA_BOUNDARY_PROGRAMS: tuple[tuple[str, str, list[int]], ...] = (
+    ("Bare access", "pa_width_test pma_fault_test", [1]),
+    ("Translation and fetch", "pa_vm_fetch_test vm_test itlb_test", []),
+    ("DMA", "pa_dma_test dma_torture", [128]),
+    ("NIC", "pa_nic_mmio_test pa_nic_packet_test nic_loopback", [128]),
+)
+PA_BOUNDARY_UNITS: tuple[tuple[int, str, list[int]], ...] = (
+    (
+        1,
+        "line_port_axi_bridge_1g data_mem_request_router_1g dmmu_1g immu_1g "
+        "tomasulo_wrapper_1g frost_cache frost_cache_dma dma_test_engine_wide_1g",
+        [1],
+    ),
+    (
+        64,
+        "line_port_axi_bridge_wide frost_cache_wide_addr dma_test_engine_wide_64g",
+        [],
+    ),
+    (128, "line_port_axi_bridge_128g dma_test_engine_wide_128g", []),
+)
+PA_SWEEP_PROGRAMS = (
+    # Pair each longer CPU or fetch check with an address-port check. Both
+    # shards at a given capacity can use the same sparse DDR model.
+    ("Bare access and DMA", ("pa_width_test", "pa_dma_test")),
+    ("Translated fetch and NIC", ("pa_vm_fetch_test", "pa_nic_mmio_test")),
+)
+
+
+def aperture_matrix(*, sweep: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """Select exact registry names for each physical address aperture job."""
+    boundary_programs = [
+        {
+            "capacity_gib": capacity,
+            "shard": {"name": name, "coverage": coverage},
+            "tests": [
+                f"{program}_{capacity}g"
+                for program in programs.split()
+                # These default-aperture programs already run in test-verilator.
+                if capacity != 1
+                or program not in ("pma_fault_test", "vm_test", "nic_loopback")
+            ],
+        }
+        for capacity in (1, 64, 128)
+        for name, programs, coverage in PA_BOUNDARY_PROGRAMS
+    ]
+    boundary_units = [
+        {
+            "capacity_gib": capacity,
+            "shard": {"name": "Unit boundaries", "coverage": coverage},
+            "tests": tests.split(),
+        }
+        for capacity, tests, coverage in PA_BOUNDARY_UNITS
+    ]
+    sweep_rows = (
+        [
+            {
+                "capacity_gib": capacity,
+                "shard": {
+                    "name": name,
+                    "coverage": [],
+                    "timeout_minutes": 45,
+                    "workers": 1,
+                },
+                "tests": [f"{program}_{capacity}g" for program in programs],
+            }
+            for capacity in (2, 4, 8, 16, 32)
+            for name, programs in PA_SWEEP_PROGRAMS
+        ]
+        if sweep
+        else []
+    )
+    return {"include": boundary_programs + boundary_units + sweep_rows}
 
 
 # Shards on the two memory axes use the shared RTL defaults. The include
@@ -788,7 +877,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests D",
-                "workers": 2,
+                "workers": UNIT_WORKERS,
                 "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_d",
@@ -799,7 +888,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests E",
-                "workers": 2,
+                "workers": UNIT_WORKERS,
                 "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_e",
@@ -929,6 +1018,23 @@ def job_matrix(*, coverage_only: bool) -> dict[str, list[dict[str, Any]]]:
     return {"include": rows}
 
 
+def extended_job_matrix() -> dict[str, list[dict[str, str]]]:
+    """Return the disjoint shards for a manual extended Cocotb run."""
+    return {
+        "include": [
+            {"shard": shard, "mem_config": "bram", "cases": " ".join(cases)}
+            for shard, cases in EXTENDED_COCOTB_SHARDS.items()
+        ]
+    }
+
+
 if __name__ == "__main__":
-    matrix = job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extended", action="store_true", help="select opt-in shards")
+    args = parser.parse_args()
+    matrix = (
+        extended_job_matrix()
+        if args.extended
+        else job_matrix(coverage_only=os.environ.get("TOGGLE_COVERAGE") == "true")
+    )
     print(json.dumps(matrix, separators=(",", ":")))

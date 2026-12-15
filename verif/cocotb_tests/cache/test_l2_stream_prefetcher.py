@@ -14,12 +14,14 @@
 
 """Test l2_stream_prefetcher: stream confirmation, distance, pages, and the read cap."""
 
+import os
 import random
+from dataclasses import dataclass
 from typing import Any
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import FallingEdge, RisingEdge
+from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
 CLOCK_PERIOD_NS = 10
 L1_LINE = 32
@@ -27,6 +29,15 @@ L2_LINE = 64
 PAGE = 4096
 DISTANCE = 8  # the module's default
 BACKWARD_DISTANCE = min(2 * DISTANCE - 1, PAGE // L2_LINE - 1)
+
+
+@dataclass
+class Stream:
+    """Last trained line and furthest reserved read, in byte addresses."""
+
+    last: int
+    frontier: int
+    confirmed: bool = False
 
 
 class PrefetchBench:
@@ -42,6 +53,57 @@ class PrefetchBench:
         self.reads: list[int] = []  # L2 line addresses, in issue order
         self.pending: list[tuple[int, int]] = []  # (due edge, id)
         self.max_outstanding = 0
+        args = os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
+        self.limit = 8 if "-GMAX_INFLIGHT=8" in args else 4
+        assert int(dut.MAX_INFLIGHT.value) == self.limit
+        self.instruction = "-GIGNORE_BACKWARD=1" in args
+        self.streams: list[Stream | None] = [None] * (2 if self.instruction else 4)
+        self.victim = 0
+        self.training: int | None = None
+        self.offer: tuple[int, int] | None = None
+        self.busy: set[int] = set()
+        self.reordered = self.reused_gap = False
+
+    def select(self, miss: int | None) -> None:
+        """Predict the new registered offer before this edge frees a response ID."""
+        line, self.training = self.training, miss
+        advances = []
+        allocate = False
+        if line is not None:
+            line -= line % L2_LINE
+            advances = [s for s in self.streams if s and line == s.last + L2_LINE]
+            backward = BACKWARD_DISTANCE * L2_LINE if self.instruction else 0
+            allocate = not advances and not any(
+                s and line // PAGE == s.last // PAGE and 0 <= s.last - line <= backward
+                for s in self.streams
+            )
+        free = sorted(set(range(self.limit)) - self.busy)
+        if self.offer is None and free and self.dut.i_enable.value:
+            for index, stream in enumerate(self.streams):
+                if not stream or not stream.confirmed:
+                    continue
+                addr = stream.frontier + L2_LINE
+                if (
+                    addr // PAGE != stream.last // PAGE
+                    or addr > stream.last + DISTANCE * L2_LINE
+                ):
+                    continue
+                if allocate and index == self.victim:
+                    break
+                rid = free[0]
+                self.reused_gap |= self.reordered and rid != 0 and 0 in self.busy
+                self.offer = (addr, rid)
+                self.busy.add(rid)
+                stream.frontier = addr
+                break
+        if line is not None:
+            for stream in advances:
+                stream.last = line
+                stream.confirmed = True
+                stream.frontier = max(stream.frontier, line)
+            if allocate:
+                self.streams[self.victim] = Stream(line, line)
+                self.victim = (self.victim + 1) % len(self.streams)
 
     async def start(self) -> None:
         """Start the clock and reset."""
@@ -66,20 +128,34 @@ class PrefetchBench:
         dut.i_miss_addr.value = miss if miss is not None else 0
         ready = self.rng.randrange(100) < self.ready_pct
         dut.i_req_ready.value = int(ready)
-        fire = ready and int(dut.o_req_valid.value)
+        assert bool(dut.o_req_valid.value) == (self.offer is not None), (
+            self.edge,
+            self.offer,
+        )
+        if self.offer is not None:
+            assert (int(dut.o_req_addr.value), int(dut.o_req_id.value)) == self.offer
+        fire = ready and self.offer is not None
         if fire:
             addr = int(dut.o_req_addr.value)
             rid = int(dut.o_req_id.value)
             assert addr % L2_LINE == 0, f"unaligned prefetch {addr:#x}"
             assert all(rid != pending_id for _, pending_id in self.pending), rid
             self.reads.append(addr)
-            self.pending.append((self.edge + 1 + self.resp_delay, rid))
+            delay = self.resp_delay
+            if delay == 200 and rid == 0:
+                delay += 40  # younger reads return and reuse IDs while 0 is live
+            self.pending.append((self.edge + 1 + delay, rid))
+            self.offer = None
+        await Timer(1, unit="ns")  # settle a same-cycle enable change
+        self.select(miss)
         due = [p for p in self.pending if p[0] <= self.edge + 1]
         resp = due[0] if due else None
         dut.i_resp_valid.value = int(resp is not None)
         dut.i_resp_id.value = resp[1] if resp else 0
         if resp:
+            self.reordered |= resp != self.pending[0]
             self.pending.remove(resp)
+            self.busy.remove(resp[1])
         await RisingEdge(dut.i_clk)
         self.edge += 1
         self.max_outstanding = max(self.max_outstanding, len(self.pending))
@@ -152,11 +228,13 @@ async def test_outstanding_reads_are_capped(dut: Any) -> None:
         await bench.cycle(stream)
         await bench.cycle(stream + L2_LINE)
     await bench.idle(80)
-    limit = int(dut.MAX_INFLIGHT.value)
+    limit = bench.limit
     assert len(bench.reads) == len(bench.pending) == limit
     bench.resp_delay = 3
     await bench.idle(300)
     assert bench.max_outstanding == limit, bench.max_outstanding
+    assert bench.reordered and bench.reused_gap
+    assert not bench.busy
     assert len(bench.reads) == 2 * DISTANCE, [hex(a) for a in bench.reads]
     assert not bench.pending
 

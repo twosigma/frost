@@ -17,7 +17,8 @@
 
 /* Vector stores ordered against fetch, page walks and the DMA doorbell.
  * DMA copies overlap vector reads and writes on shared and separate lines.
- * Racing reads must see a complete old or new image of each sector.
+ * Racing reads must see a complete old or new image of each sector. The
+ * simulation observer resolves the winner from home admission order.
  */
 #include "csr.h"
 #include "dma_engine.h"
@@ -155,14 +156,14 @@ static void concurrent_dma(unsigned mode)
     for (unsigned long i = 0; i < count; i++) {
         src[i] = pattern(i);
         dst[i] = mode == 2 ? pattern(i) ^ old_xor : 0;
-        copy[i] = 0;
+        copy[i] = mode == 3 ? pattern(i) ^ old_xor : 0;
     }
     __asm__ volatile("fence rw, ow" ::: "memory");
     dma_engine_setup(SRC, DST, 4096, DMA_ENGINE_MODE_COPY, 0, 0, 0);
     dma_engine_start();
     for (unsigned long offset = 0; offset < 4096; offset += bytes) {
-        void *from = (void *) ((mode == 2 ? DST : SRC) + offset);
-        void *to = (void *) ((mode == 1 ? DST : COPY) + offset);
+        void *from = (void *) ((mode == 2 ? DST : mode == 3 ? COPY : SRC) + offset);
+        void *to = (void *) ((mode == 1 || mode == 3 ? DST : COPY) + offset);
         __asm__ volatile(".insn r 0x07, 0, 0x71, x8, %0, x8\n"
                          ".insn r 0x27, 0, 0x71, x8, %1, x8"
                          :
@@ -171,13 +172,27 @@ static void concurrent_dma(unsigned mode)
     }
     __asm__ volatile("fence rw, rw" ::: "memory");
     dma_done();
+    if (mode == 3) {
+        /* After both writers drain, preserve a vector readback of the winner
+         * for each sector. Scalar loads below independently check the copy. */
+        for (unsigned long offset = 0; offset < 4096; offset += bytes)
+            __asm__ volatile(".insn r 0x07, 0, 0x71, x8, %0, x8\n"
+                             ".insn r 0x27, 0, 0x71, x8, %1, x8"
+                             :
+                             : "r"(DST + offset), "r"(COPY + offset)
+                             : "memory");
+        __asm__ volatile("fence rw, rw" ::: "memory");
+    }
     int ok = 1;
     for (unsigned long i = 0; i < count; i++) {
-        ok &= dst[i] == pattern(i);
+        if (mode == 3)
+            ok &= dst[i] == copy[i];
+        else
+            ok &= dst[i] == pattern(i);
         if (mode == 0)
             ok &= copy[i] == pattern(i);
     }
-    if (mode == 2) {
+    if (mode == 2 || mode == 3) {
         /* Each home read observes one complete old or new sector. Different
          * sectors may legally observe different sides of the DMA write. */
         for (unsigned long i = 0; i < count; i += 4) {
@@ -188,7 +203,8 @@ static void concurrent_dma(unsigned mode)
         }
     }
     check(ok,
-          mode == 2   ? "DMA write/vector load sector images"
+          mode == 3   ? "DMA/vector distinct writers and readback"
+          : mode == 2 ? "DMA write/vector load sector images"
           : mode == 1 ? "DMA/vector shared lines"
                       : "DMA/vector separate lines");
 }
@@ -239,6 +255,7 @@ int main(void)
     concurrent_dma(0);
     concurrent_dma(2);
     dma_read_race();
+    concurrent_dma(3);
     uart_printf(failures ? "<<FAIL>>\n" : "<<PASS>>\n");
     for (;;) {
     }

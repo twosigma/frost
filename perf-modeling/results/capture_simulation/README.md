@@ -11,8 +11,9 @@ byte rate while reserving at least 20% of the steady interrupt-duty budget.
 The observer still spans the last normal retirement before entry through the
 first normal retirement after return, including save/restore, MRET and adjacent
 stalls. Qualification requires at least one interrupt, zero refused starts,
-strict window duty below 0.5%, and observed cycles divided by complete interrupt
-periods at most 0.4%. Partial-period edges cannot create the required reserve.
+and a summed bound below 0.5% of the window. For the steady-duty check,
+divide the same sum by `interrupts × 131072` cycles. This window average
+must be at most 0.4%.
 See [the measured rationale](../../../sw/apps/copy_pair/README.md).
 
 All six periodic windows are collected and gate-checked at L38, L80 and L160.
@@ -32,18 +33,23 @@ interrupt duty remain separate analysis gates.
 `default_equivalence.json` records 15 Yosys/slang component proofs against the
 starting main commit, with source and log hashes. The tracked reproducer is
 [`check_capture_equivalence.py`](../../tools/check_capture_equivalence.py).
-From a clean checkout, run this in the repository image; choose a fresh output
-directory because the command refuses to overwrite prior evidence:
+Reproduce the component checks at `ff38f773f` in a clean standalone checkout
+with the listed base available to Git inside the container. The source guard
+allows the capture RTL changes and Markdown. Later RTL changes in the guarded
+paths make that historical comparison fail.
 
 ```sh
+mkdir -p tests/calibration
+results_dir=$(mktemp -d tests/calibration/capture-equivalence.XXXXXX)
 ./scripts/frost.py run python3 perf-modeling/tools/check_capture_equivalence.py \
   --base 5d65b43b9d3f8cdf828e4b6a920926fcbf397051 \
-  --out /tmp/capture-equivalence \
-  --report /tmp/capture-equivalence-report.json
+  --out "$results_dir/proofs" \
+  --report "$results_dir/report.json"
 ```
 
-The command archives the reference sources itself and regenerates all inputs,
-elaborations, contracts and logs. PERF_COUNTERS is zero throughout. Both
+The command creates the `proofs` subdirectory, archives the reference
+sources and regenerates all inputs, elaborations, contracts and logs.
+PERF_COUNTERS is zero throughout. Both
 ENABLE_COHERENCE=0 and 1 are covered; MEMORY_LINK_STAGES remains at its default
 zero. Each component retains its sequential logic. Child outputs are common
 arbitrary inputs; child inputs are compared outputs. Memory parameters and
@@ -94,11 +100,11 @@ log identity alongside the separate rerun result and unresolved-failure count.
 `program_equivalence.json` compares clean builds of the previous and revised C
 source for masks 0x001, 0x007, 0x018, 0x020, 0x040 and 0x100 at shift 3. Loaded
 bytes, entry and every PT_LOAD segment, including BSS extent, are identical.
-Every copy ELF in the current matrix, including the new periodic observations,
-matches the current source build at the loaded-byte level. Original ELF hashes are kept
-because unloaded metadata may differ. Both complete applications also build
-at shifts 0 and 3. All other recorded sources match this tree. No RTL changed
-in revisions 3 or 4; the 15 default proofs retain exact source identities.
+The archived copy ELF comparisons, including the periodic observations,
+are against the builds recorded in the validation files. Original ELF
+hashes are kept because unloaded metadata may differ. Both complete
+applications also built at shifts 0 and 3. The matrix source hashes and
+default proof hashes match the sources at `ff38f773f`.
 
 The earlier steady L80 simulator passed, but a wrapper edit lost its UART log.
 `collection_faults.json` retains the PASS XML identity and wrapper exit 127.
@@ -138,19 +144,20 @@ fraction of the 0.5% budget, not a discount from an incomplete final period.
 
 The separate copy_clean capture contains 43,019 validated instructions
 and 16,384 eight-byte DDR accesses covering the full 65,536-byte source and
-destination once each. Its sealed count matches retirements; the saved ELF
-matches both the stream identity and the current loaded program. The window
-excludes counter-array readout. The isolated source archive has no Git metadata,
-so the raw trace retains `rtl_commit=unknown`; exact source inventories and
-loaded-program checks bind it to this tree without rewriting its header.
+destination once each. Its sealed count matches retirements. The saved ELF
+matches the stream identity and the recorded loaded-program comparison.
+The window excludes counter-array readout. The isolated source archive was
+based on `cf4736435` and had no Git metadata, so the trace header records
+`rtl_commit=unknown`.
 `validation.json` retains this check, both fresh fast suites, directed duty and
 mixed-group parser checks, procedure fixtures and pre-commit.
 
-Native UART still lacks whole-interrupt evidence. Exactly exit 4 can accept
-acquisition when that is the sole unmeasured item; it cannot accept periodic
-calibration. Exit 1 fails known gates, exit 3 requests more retained runs, and
-only exit 0 accepts all analysis gates in an instrumented capture. A C-body
-lower bound at or above 0.5% already disproves the duty limit.
+The original native UART logs recorded handler-body cycles. The corrected
+periodic firmware emits `CAPTURE_DUTY` with a deadline-to-resume bound.
+With `--check-gates`, exit 4 means duty is unmeasured, exit 3 requests more
+retained runs, and exit 1 means a measured gate failed. The
+[corrected periodic series](../x3_copy_pair/README.md#periodic-duty-repair-and-qualification)
+passed with exit 0 and replaces the original periodic inputs for calibration.
 
 ## Outstanding executions
 
