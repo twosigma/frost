@@ -7732,6 +7732,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         "repair enabled",
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
+    "tomasulo_wrapper_sc_checker": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="SC completion checker across startup, sampled reset and LR/SC",
+        include_in_pytest=False,
+        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1", "--assert"),
+        extra_env=(
+            ("COCOTB_TEST_FILTER", "test_lr_sc_success_flow$"),
+            ("FROST_SC_CHECKER_STARTUP", "1"),
+        ),
+        required_cases=("test_lr_sc_success_flow",),
+    ),
     "tomasulo_wrapper_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_axi",
         hdl_toplevel_module="tomasulo_wrapper",
