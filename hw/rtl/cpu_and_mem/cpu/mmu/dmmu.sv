@@ -50,8 +50,9 @@ module dmmu (
     input logic i_mxr,
     input logic i_eff_priv_u, // effective data privilege == U
 
-    // Misaligned accesses trap only while this is set (mtvec's base is
-    // nonzero). The LQ and wrapper alignment checks use the same input.
+    // Enable VA alignment checks before translation. The LQ and wrapper use
+    // the same setting. AXI and TestRIG keep the checks enabled regardless of
+    // mtvec. The legacy standalone path can disable them with a zero mtvec base.
     input logic i_trap_misaligned,
 
     // Translation changed: an SFENCE.VMA window, or the CSR file's
@@ -1125,8 +1126,8 @@ module dmmu (
 
   // Pipeline S1 cache fills by one cycle so walk-response valid drives only a
   // local capture register instead of the distributed RAM write enables and
-  // valid array. A flush or invalidation before the write edge cancels the
-  // queued fill; the leaf is already in the 16-entry DTLB.
+  // valid array. Invalidation blocks a new capture. A captured fill writes
+  // with its saved ASID on the next edge unless i_tlb_flush.en cancels it.
   logic s1c_fill_cap;
   assign s1c_fill_cap = i_active && i_walk_resp_valid &&
       (i_walk_resp.fault_kind == riscv_pkg::DFAULT_NONE) && !i_tlb_invalidate &&

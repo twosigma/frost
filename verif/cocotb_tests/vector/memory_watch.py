@@ -311,7 +311,7 @@ class VectorMemoryWatch:
         c, d, h = self.cpu, self.dma, self.home
         while True:
             await RisingEdge(cpu_clock(self.dut))
-            if c.i_rst.value:
+            if int(c.rst_self.value):
                 if self.cycle:
                     self.clear()
                 continue

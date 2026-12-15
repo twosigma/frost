@@ -279,10 +279,9 @@ module early_misprediction_recovery #(
   end
   assign o_station_backend_recovery_hold = station_backend_recovery_hold_q;
 `ifdef FORMAL
-  // Both reset together and load the same D on every edge.
+  // Both reset together and load the same D, so the first edge establishes equality.
   always_comb
-    if ($initstate) assume (station_backend_recovery_hold_q == {4{backend_recovery_hold_q}});
-    else assert (station_backend_recovery_hold_q == {4{backend_recovery_hold_q}});
+    if (!$initstate) assert (station_backend_recovery_hold_q == {4{backend_recovery_hold_q}});
 `endif
 
   assign early_mispredict_active = early_mispredict_pending &&

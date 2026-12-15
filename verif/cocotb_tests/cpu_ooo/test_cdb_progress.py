@@ -40,8 +40,11 @@ from encoders.instruction_encode import (
 
 def _program(recover: bool, *, refill: bool) -> tuple[list[int], int]:
     """Return the program and the index of the long-latency instruction."""
+    # The direction table survives reset. Use different branch PCs for the
+    # refill program so the FP test cannot train its branches.
+    words = [0x13] * 16 if refill else []
     # Enable FS and convert 4 to double. Leave time for both to retire.
-    words = [
+    words += [
         enc_lui(1, 6),
         enc_csrrs(0, CSRAddress.MSTATUS, 1),
         enc_i(4, 0, 0, 2),
@@ -207,7 +210,7 @@ async def test_cdb_oldest_fp_add_progress(dut: Any, recover: bool) -> None:
 @cocotb.test()
 @cocotb.parametrize(recover=[False, True])
 async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
-    """Follow the last INT row from a full wakeup through ROB backpressure."""
+    """Check recovery before a full wakeup and track the last INT row to issue."""
     cpu = DUTInterface(dut)
     cpu.instruction = 0x13
     Clock(dut.i_clk, 10, unit="ns").start()
@@ -221,7 +224,7 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
     ready_cycle = -1
     passed: set[int] = set()
     rows: set[int] = set()
-    dual = 0
+    dual = recoveries = 0
     for cycle in range(2048):
         index = (int(dut.o_pc.value) - start) // 4
         cpu.instruction = words[index] if 0 <= index < len(words) else 0x13
@@ -239,8 +242,9 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
             assert len(passed) <= 31 and dual <= 15
             assert selected - head_cycle == len(passed) - dual
             dut._log.info(
-                "row=%d tag=%d ready=%d head=%d selected=%d delivered=%d "
+                "recoveries=%d row=%d tag=%d ready=%d head=%d selected=%d delivered=%d "
                 "younger issues=%d dual losses=%d distinct lower rows=%d",
+                recoveries,
                 last,
                 tag,
                 ready_cycle,
@@ -252,9 +256,12 @@ async def test_ready_last_int_row_at_head(dut: Any, recover: bool) -> None:
                 len(rows),
             )
             return
-        if tag is None and ready == (1 << (last + 1)) - 1:
-            tag = int(rs.rs_rob_tag[last].value)
-            ready_cycle = cycle
+        if tag is None:
+            recoveries += int(b.i_early_recovery_flush.value)
+            if ready == (1 << (last + 1)) - 1:
+                assert recoveries == (2 if recover else 0), f"{recoveries=}, {recover=}"
+                tag = int(rs.rs_rob_tag[last].value)
+                ready_cycle = cycle
         if tag is not None:
             assert ready & (1 << last) and int(rs.rs_rob_tag[last].value) == tag
             assert not rs.i_flush_all.value and not rs.i_flush_en.value

@@ -76,11 +76,9 @@ module vcu118_eth1g (
     input  logic        i_phy_diag_ack,
     input  logic        i_rx_block_lock
 );
-  /* verilator lint_off UNUSEDSIGNAL */
   logic tx_raw_valid_unused;
   logic tx_disable_unused;
   logic rx_block_lock_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign tx_raw_valid_unused  = i_tx_raw_valid;
   assign tx_disable_unused    = i_phy_ctrl[nic_pkg::PhyCtrlBitTxDisable];
   assign rx_block_lock_unused = i_rx_block_lock;

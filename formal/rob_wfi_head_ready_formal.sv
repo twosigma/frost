@@ -82,6 +82,18 @@ module rob_wfi_head_ready_formal (
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) reset_seen <= 1'b1;
     if (reset_seen && i_rst_n) begin
+      // The connected driver checks the standalone contracts on their real sources.
+`ifdef F071_SOURCE
+      if (alloc_wfi)
+        a_slot1_wfi_class :
+        assert (!(i_alloc_req.is_branch || i_alloc_req.is_jal || i_alloc_req.is_jalr));
+      if (alloc_wfi_2)
+        a_slot2_wfi_class :
+        assert (!(i_alloc_req_2.is_branch || i_alloc_req_2.is_jal || i_alloc_req_2.is_jalr));
+      a_single_result_held : assert ($onehot0(i_result_held));
+      a_held_complete_branch :
+      assert ((i_result_held & i_live_done & ~(i_branch & ~i_exception)) == '0);
+`else
       // The decoder supplies disjoint WFI and control-flow classes.
       if (alloc_wfi)
         a_slot1_wfi_class :
@@ -94,6 +106,7 @@ module rob_wfi_head_ready_formal (
       a_single_result_held : assume ($onehot0(i_result_held));
       a_held_complete_branch :
       assume ((i_result_held & i_live_done & ~(i_branch & ~i_exception)) == '0);
+`endif
 
       p_single_head : assert ($onehot(i_head_mask));
       p_live_wfi_complete : assert ((i_live_wfis & ~i_live_done) == '0);

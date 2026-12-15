@@ -1421,6 +1421,80 @@ module trap_unit #(
       cover (i_device_read_at_head && m_int_eligible && !o_trap_drain_wait);
     end
   end
+
+  // Check priority on the full sample even when a retry narrows the
+  // survivor set. Check the actual registered vector for each such pick.
+  wire f128_no_m = !(meip_enabled || msip_enabled || mtip_enabled);
+  wire f128_lower = f128_no_m && !seip_m_enabled;
+  wire f128_mv = take_trap_m && i_mtvec[1:0] == 2'b01;
+  wire f128_sv = take_trap_s && i_stvec[1:0] == 2'b01;
+  always @(posedge i_clk) begin
+    p_f128_go : assert (!o_dbg_go_taken || i_dbg_go);
+    if (f_past_valid && !i_rst && $past(!i_rst)) begin
+      if ($past(f128_no_m && seip_m_enabled)) p_f128_sei : assert (f_m_sample_offset == 6'd36);
+      if ($past(f128_lower && ssip_m_enabled))
+        p_f128_ssi :
+        assert (f_m_sample_cause == riscv_pkg::IntSupervisorSoftware && f_m_sample_offset == 6'd4);
+      if ($past(f128_lower && !ssip_m_enabled && stip_m_enabled))
+        p_f128_sti :
+        assert (f_m_sample_cause == riscv_pkg::IntSupervisorTimer && f_m_sample_offset == 6'd20);
+      if (m_pick_mask_q[3] && ~|m_pick_mask_q[2:0])
+        p_f128_pick_sei : assert (m_vectored_offset == 6'd36);
+      if (m_pick_mask_q[4] && ~|m_pick_mask_q[3:0])
+        p_f128_pick_ssi :
+        assert (m_int_cause == riscv_pkg::IntSupervisorSoftware && m_vectored_offset == 6'd4);
+      if (m_pick_mask_q[5] && ~|m_pick_mask_q[4:0])
+        p_f128_pick_sti :
+        assert (m_int_cause == riscv_pkg::IntSupervisorTimer && m_vectored_offset == 6'd20);
+      c_f128_ssi : cover (f128_lower && ssip_m_enabled && stip_m_enabled);
+      c_f128_sti : cover (f128_lower && !ssip_m_enabled && stip_m_enabled && lcof_m_enabled);
+      c_f128_mei :
+      cover (f128_mv && m_int_cause == riscv_pkg::IntMachineExternal && $past(
+          meip_enabled && msip_enabled
+      ));
+      c_f128_msi :
+      cover (f128_mv && m_int_cause == riscv_pkg::IntMachineSoftware && $past(
+          !meip_enabled && msip_enabled && mtip_enabled
+      ));
+      c_f128_mti :
+      cover (f128_mv && m_int_cause == riscv_pkg::IntMachineTimer && $past(
+          !meip_enabled && !msip_enabled && mtip_enabled && seip_m_enabled
+      ));
+      c_f128_m_sei :
+      cover (f128_mv && m_int_cause == riscv_pkg::IntSupervisorExternal && $past(
+          f128_no_m && seip_m_enabled && ssip_m_enabled
+      ));
+      c_f128_m_ssi :
+      cover (f128_mv && m_int_cause == riscv_pkg::IntSupervisorSoftware && $past(
+          f128_lower && ssip_m_enabled && stip_m_enabled
+      ));
+      c_f128_m_sti :
+      cover (f128_mv && m_int_cause == riscv_pkg::IntSupervisorTimer && $past(
+          f128_lower && !ssip_m_enabled && stip_m_enabled && lcof_m_enabled
+      ));
+      c_f128_s_sei :
+      cover (f128_sv && s_int_cause == riscv_pkg::IntSupervisorExternal && $past(
+          seip_s_enabled && ssip_s_enabled
+      ));
+      c_f128_s_ssi :
+      cover (f128_sv && s_int_cause == riscv_pkg::IntSupervisorSoftware && $past(
+          !seip_s_enabled && ssip_s_enabled && stip_s_enabled
+      ));
+      c_f128_s_sti :
+      cover (f128_sv && s_int_cause == riscv_pkg::IntSupervisorTimer && $past(
+          !seip_s_enabled && !ssip_s_enabled && stip_s_enabled && lcof_s_enabled
+      ));
+      c_f128_step :
+      cover (i_dbg_step_armed && !i_debug_mode && i_interrupts.meip &&
+          mie_meie && mstatus_mie && m_int_pending && !trap_taken_prev &&
+          !mret_interrupt_inhibit && !take_trap_m && !take_trap_s);
+      c_f128_wfi :
+      cover (!wfi_active && $past(
+          wfi_active && !i_wfi_start &&
+          any_int_pending_raw && i_mie == '0 && !m_int_pending && !s_int_pending
+      ));
+    end
+  end
 `endif  // TRAP_ENTRY_ENABLE_LOCAL_PROOF
 
 `endif  // FORMAL

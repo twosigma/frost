@@ -357,6 +357,36 @@ async def test_calibration_bounce(dut: Any, phase: int) -> None:
 
 
 @cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_repeated_ui_reset_with_running_clocks(dut: Any) -> None:
+    """A second UI pulse restarts the fabric hold while the CPU clocks run."""
+    b = X3Board(dut)
+    await b.boot()
+    quiet = Sample(False, False, False, True, False, ())
+    await b.pulse_ui_reset(running=True)
+    for _ in range(32):
+        assert await b.tick() == quiet
+    assert not b.d.cpu_aresetn.value
+    await b.pulse_ui_reset(running=True)
+    start = b.edges()[1]
+    while b.edges()[1] - start < 16:
+        assert await b.tick() == quiet
+        assert not b.d.sys_reset.value
+    assert not b.d.cpu_aresetn.value
+    for _ in range(4):
+        if b.d.cpu_aresetn.value:
+            break
+        assert await b.tick() == quiet
+    assert b.d.cpu_aresetn.value
+    for _ in range(128):
+        if b.responses != WORDS:
+            assert not (b.cpu.i_rst_n.value or b.d.jtag_aresetn.value)
+        await b.tick()
+    assert b.addresses == b.responses == WORDS and b.beats == 4
+    assert b.cpu.i_rst_n.value and b.d.jtag_aresetn.value
+    assert b.reads[:3] == [ON_OFF, STATUS, COUNT]
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
 @cocotb.parametrize(point=("stalled", "split", "final_b"), reset=(False, True))
 async def test_sweep_recalibration(dut: Any, point: str, reset: bool) -> None:
     """Compare silent loss of work with a signaled controller reset during a sweep."""
