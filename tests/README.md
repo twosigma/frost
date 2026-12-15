@@ -426,6 +426,8 @@ streams to both receivers. The presenter applies the same checks to a pipe,
 a live display and a terminal too narrow to draw. Its closing table requires
 final statistics with measured cycles and retired instructions for both
 rendering and CoreMark's timed loop. The loop cycles must equal CoreMark's ticks.
+The same module follows `hw/rtl/frost.f` and its nested filelists to check that
+inputs outside `hw/rtl/` enter the Docker context and reach their build paths.
 
 `wfi_seed_recovery` disables fast-BTB steering and masks backing-BTB and ITTAGE
 hits in PD. It holds the JAL's allocation-time recovery request (`jal_launch`)
@@ -1635,7 +1637,7 @@ Run the [standalone AXI bench](../verif/cocotb_tests/integration/test_cpu_top_me
 with `./scripts/frost.py cocotb cpu_top_memory_errors --random-seed 1`.
 This explicit target adds `VECTOR=1` and `MISALIGNED_HW=1` to the
 `cpu_top_writethrough` configuration. It runs outside pytest collection.
-The AXI slave returns SLVERR for one selected address. It leaves rejected
+The AXI slave returns SLVERR for selected addresses. It leaves rejected
 writes out of RAM. Cached accesses use 64-byte line fills for 32-byte sectors.
 
 The following traces show cycles counted from the start of each reset.
@@ -1672,9 +1674,15 @@ An error on the upper line traps with `mtval=0x80001000` and `vstart=0`
 for both fault-only-first loads or `vstart=1` for the indexed load.
 Both indexed stores preserve the completed first segment.
 The split-store address is a `cpu_top` output. Software has no fatal-address
-CSR. The bench also checks successful transfers and an upper-sector failure.
-The split-store cases check the physical base of the failed sector with
-Bare and Sv39 addressing. All cases must pass.
+CSR. The bench checks successful transfers and the physical base of a
+failed sector with Bare and Sv39 addressing. The cross-page Sv39 upper
+failure names `0x80005000`, including when the lower write succeeds first.
+When both writes fail, the first address stays latched through the second
+error. Adjacent Sv39 split stores reuse both sector IDs after the first
+store retires. The fatal address identifies the second store's failing
+sector. The `ma_engine` bench checks physical sector bases against its
+reference model and delivers late write errors after a local fatal error
+and a hart stop.
 
 #### Random power-up state
 

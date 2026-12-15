@@ -1,10 +1,11 @@
-# Ignore everything except the RTL, native runner, software libraries, and
+# Ignore everything except the RTL, simulator sources, software libraries, and
 # the applications packaged into the standalone RTL demonstration image.
 **
 !demo/
 !demo/**
 !hw/rtl/
 !hw/rtl/**
+!hw/sim/axi_behavioral_memory.sv
 !hw/sim/sim_assertions.cpp
 !hw/sim/fix_verilator_mtask_ids.py
 !hw/sim/native/

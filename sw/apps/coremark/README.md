@@ -60,3 +60,17 @@ seed sets, link orders, compressed code and memory tiers. Each simulation
 uses one iteration and a synthetic timer. The sweep compares the cycle
 counts of validated runs. These diagnostics are ineligible for benchmark
 scoring.
+
+## Benchmark results
+
+On X3, CoreMark 1.0 ran with GCC 16.2.0 and PGO, with code and stack in BRAM.
+Both data sets passed CRC verification over 20,000 iterations each.
+[PR #879](https://github.com/twosigma/frost/pull/879)
+
+| Data set | `seedcrc` | CoreMark/MHz | UART iterations/s | Cycles/iteration | Total ticks | Elapsed (s) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Performance | `0xe9f5` | 5.98 (5.977329) | 963.143899 | 167,298.79 | 3,345,975,864 | 20.765 |
+| Validation | `0x18f2` | 5.92 (5.921195) | 954.098815 | 168,884.83 | 3,377,696,507 | 20.962 |
+
+The single-iteration Verilator BRAM correctness run for that change measured
+176,345 ticks.
