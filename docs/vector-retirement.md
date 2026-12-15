@@ -140,9 +140,13 @@ the delayed completion alone to cause the transition; the software WAW
 checks verify that completion cannot cross a later architectural clear.
 
 `vec_device_shield_test_v*` checks exactly-once FIFO accesses and vector
-results, with two interrupts while the queue is full. Its monitor reports
-cycles from interrupt arming to trap, first handler retirement and first
-handler CSR retirement, and requires both retirements within 256 cycles.
+results. In each phase its monitor counts seven dependent divides entering
+the queue, issuing and completing. FIFO retirement and the first handler
+and handler CSR retirements must see six queued divides and a busy engine.
+Six waiting entries reach the pressure threshold because the commit pipeline
+reserves two slots. The monitor reports cycles from interrupt arming to
+trap, first handler retirement and first handler CSR retirement, and
+requires both retirements within 256 cycles.
 `EXTRA_CFLAGS=-DVDS_LONG_DIVIDES=7` selects seven long divides; the default
 uses one long divide and six short ones. The branch at each resume label
 keeps the before/after measurement at the same instruction even when

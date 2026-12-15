@@ -41,6 +41,7 @@
 extern void trap_entry(void);
 extern void bp_target(void);
 extern void u_loop(void);
+extern void park_forever(void) __attribute__((noreturn));
 
 volatile uint64_t counter = 0;
 volatile uint64_t flag = 0;
@@ -53,13 +54,6 @@ volatile uint64_t table[8] = {0x1000000000000001ULL,
                               0x1000000000000006ULL,
                               0x1000000000000007ULL,
                               0x1000000000000008ULL};
-
-static void park_forever(void)
-{
-    for (;;) {
-        __asm__ volatile("wfi");
-    }
-}
 
 /* Called from trap_entry (target.S) with a0 = mcause, a1 = mepc; returns the
  * mepc to resume at. Only ecall from U (8) and M (11) are expected; anything

@@ -209,8 +209,9 @@ are not excused by passing software tests.
 
 ## Reproduction and remaining work
 
-Run the commands in the [capture README](../results/x3_copy_pair/README.md)
-inside the repository image. The check record accompanies the new evidence.
+Use the model checkout at `737ae11c6` and run the commands in the
+[capture README](../results/x3_copy_pair/README.md) inside the repository
+image. The check record accompanies the evidence.
 Accepted acquisition constrains service means and falsifies constant-latency
 tails. The next model work is the full-line store path, complete home/controller
 scheduling, coherent DMA and pause, then a physical controller checked against

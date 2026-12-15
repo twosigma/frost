@@ -17,6 +17,7 @@
 from typing import Any, NamedTuple
 
 import cocotb
+from cocotb.clock import Clock
 from cocotb.handle import Immediate
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 
@@ -26,7 +27,13 @@ from cocotb_tests.integration.test_platform_dma_reset import _start_dma
 from encoders.instruction_encode import enc_i, enc_i_load, enc_j, enc_lui, enc_s
 
 
-async def _boot(dut: Any, words: list[int], initial: dict[int, int]) -> AxiSlaveMemory:
+async def _boot(
+    dut: Any,
+    words: list[int],
+    initial: dict[int, int],
+    *,
+    cpu_clock: Clock | None = None,
+) -> AxiSlaveMemory:
     for port, pins in (
         (
             "dma",
@@ -44,7 +51,9 @@ async def _boot(dut: Any, words: list[int], initial: dict[int, int]) -> AxiSlave
         for pin in pins.split():
             getattr(dut, f"i_ext_{port}_{pin}").value = Immediate(0)
     image = [(4 * pc, word) for pc, word in enumerate(words)]
-    ram = await _start_dma(dut, dut.i_cpu_clk, image=image, reset_ddr=True)
+    ram = await _start_dma(
+        dut, dut.i_cpu_clk, cpu_clock=cpu_clock, image=image, reset_ddr=True
+    )
     ram.mem.clear()
     ram.mem.update(initial)
     await ClockCycles(dut.i_clk, 8)

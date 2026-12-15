@@ -62,6 +62,7 @@ class _Sink:
         self.current = bytearray()
         self.beats = 0
         self.stall = False
+        self.always_ready = False
         self._task = cocotb.start_soon(self._run())
 
     async def _run(self) -> None:
@@ -87,8 +88,9 @@ class _Sink:
                 self.beats += 1
                 dut.i_fifo_ready.value = 1
                 await RisingEdge(dut.i_clk)
-                await FallingEdge(dut.i_clk)
-                dut.i_fifo_ready.value = 0
+                if not self.always_ready:
+                    await FallingEdge(dut.i_clk)
+                    dut.i_fifo_ready.value = 0
                 if last and abort:
                     self.aborted.append(bytes(self.current))
                     self.current = bytearray()
@@ -96,7 +98,7 @@ class _Sink:
                     self.frames.append(bytes(self.current))
                     self.current = bytearray()
             else:
-                dut.i_fifo_ready.value = 0
+                dut.i_fifo_ready.value = int(self.always_ready)
 
     def cut_frame(self) -> None:
         self.cut.append(bytes(self.current))
@@ -617,7 +619,7 @@ async def test_disable_in_the_admit_cycle_sends_nothing(dut: Any) -> None:
 
 @cocotb.test()
 async def test_tx_rate_against_memory_latency(dut: Any) -> None:
-    """Characterise the engine's sustained bytes per cycle against a fixed read latency.
+    """Measure verified payload bytes per cycle against a fixed read latency.
 
     An unconstrained memory model (no gaps, deep acceptance) answers every read after
     the same latency and the sink takes a beat every cycle, so the rate shown is the
@@ -628,16 +630,21 @@ async def test_tx_rate_against_memory_latency(dut: Any) -> None:
         env = await _setup(dut, 40 + latency, latency=(latency, latency), sink_gap=0.0)
         env.model.gap = 0.0
         env.model.cap = 6  # the DMA front-end admits at most SIDE_CAP (6) per engine
-        env.sink.stop()  # a sink that takes one beat every cycle, not every other cycle
+        env.sink.always_ready = True
         dut.i_fifo_ready.value = 1
         frames = 6
-        for i in range(frames):
-            env.place(i, BUF + i * 0x3000, 1514)
+        payloads = [env.place(i, BUF + i * 0x3000, 1514) for i in range(frames)]
         start = cocotb.utils.get_sim_time("ns")
         await env.doorbell(frames)
         await env.wait_completions(frames, limit=200000)
         elapsed = (cocotb.utils.get_sim_time("ns") - start) / 10.0
-        rates[latency] = frames * 1514 / elapsed
+        await env.wait_idle()
+        assert env.completions == [(0, len(p)) for p in payloads]
+        assert not env.model.violations, env.model.violations
+        assert env.sink.frames == payloads, latency
+        assert not env.sink.current and not env.sink.aborted
+        assert all(desc_status(env.mem, RING, i) == DONE for i in range(frames))
+        rates[latency] = sum(map(len, env.sink.frames)) / elapsed
         env.stop()
         dut.i_rst.value = 1
         for _ in range(4):

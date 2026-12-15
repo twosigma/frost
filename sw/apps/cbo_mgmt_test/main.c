@@ -172,9 +172,6 @@ static void fill_flushed(volatile uint64_t *buf, unsigned long dwords)
     __asm__ volatile("fence rw, rw" ::: "memory");
 }
 
-/* cbo.inval executes as cbo.flush (CBO_INVAL_AS_FLUSH build). */
-static int g_inval_flushes;
-
 /* Check the target block and both neighbors against their clean baseline. */
 static int check_intact(const char *name, int op, volatile uint64_t *buf)
 {
@@ -432,6 +429,11 @@ static int atomic_order(void)
     return old == expected && *word == expected + 8;
 }
 
+/* Standalone builds default to ordinary invalidation. */
+#ifndef EXPECT_CBIE
+#define EXPECT_CBIE 3
+#endif
+
 int main(void)
 {
     /* Both scalar images put the stack in low BRAM. In the DDR image even
@@ -446,9 +448,12 @@ int main(void)
     set_trap_handler(&cbo_trap_handler);
     csr_write(medeleg, 0);
     csr_write_num(0x30A, ENVCFG_CBIE(3));
-    g_inval_flushes = (csr_read_num(0x30A) & ENVCFG_CBIE_MASK) == ENVCFG_CBIE(1);
+    const int inval_flushes = EXPECT_CBIE == 1;
+    int cbie_ok = (csr_read_num(0x30A) & ENVCFG_CBIE_MASK) == ENVCFG_CBIE(EXPECT_CBIE);
+    report(cbie_ok, "configured CBIE", 0);
+    ok &= cbie_ok;
     csr_write_num(0x30A, 0);
-    uart_puts(g_inval_flushes ? "cbo.inval executes as flush\r\n" : "cbo.inval invalidates\r\n");
+    uart_puts(inval_flushes ? "cbo.inval executes as flush\r\n" : "cbo.inval invalidates\r\n");
 
     /* A: M executes each op on cached DDR and low BRAM with an unaligned rs1,
      * retires, and changes no data. */
@@ -483,7 +488,7 @@ int main(void)
      * implementation also maps 11 to 01. */
     {
         int c_ok = 1;
-        unsigned long cbie_max = g_inval_flushes ? 1 : 3;
+        unsigned long cbie_max = EXPECT_CBIE;
         for (unsigned long v = 0; v < 4; v++) {
             unsigned long want = (v == 2) ? 0 : (v == 3 ? cbie_max : v);
             csr_write_num(0x30A, ENVCFG_CBIE(v));
@@ -554,14 +559,14 @@ int main(void)
                 *target = ~base;
                 run_lower(cases[i].mpp, op, (unsigned long) target + 3);
                 int flush =
-                    g_inval_flushes || (cases[i].menv & ENVCFG_CBIE_MASK) == ENVCFG_CBIE(1) ||
+                    inval_flushes || (cases[i].menv & ENVCFG_CBIE_MASK) == ENVCFG_CBIE(1) ||
                     (cases[i].mpp == 0 && (cases[i].senv & ENVCFG_CBIE_MASK) == ENVCFG_CBIE(1));
                 int discard = legal && op == OP_INVAL && !flush;
                 int data_ok = g_cause == want && *target == (discard ? base : ~base);
                 /* M-mode inval exposes memory unless the implementation always flushes.
                  * A faulting instruction must leave the preceding store dirty. */
                 cbo_at(OP_INVAL, (unsigned long) target);
-                data_ok &= *target == (discard || (!legal && !g_inval_flushes) ? base : ~base);
+                data_ok &= *target == (discard || (!legal && !inval_flushes) ? base : ~base);
                 report(data_ok, "D cached data", op_name[op]);
                 ok &= data_ok;
             }
@@ -585,7 +590,7 @@ int main(void)
             unsigned long base = (unsigned long) &buf[BLOCK / 8];
             unsigned long seen, seen2, other;
             /* An invalidate of DDR drops the store before it. */
-            int drops = region == 0 && op == OP_INVAL && !g_inval_flushes;
+            int drops = region == 0 && op == OP_INVAL && !inval_flushes;
             fill_flushed(buf, 3 * BLOCK / 8);
             buf[BLOCK / 8 + 3] = PATTERN;
             cbo_at(op, base + 0x11);

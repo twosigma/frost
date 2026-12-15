@@ -1,0 +1,5 @@
+{
+  "local-formal-solver-choices": {
+    "description": "Completed runs on the a95dd9f4b formal models in frost:toolchain-linux (a02697a10cea), through the formal runner. Wall seconds include model preparation and artifact validation. Each container ran one task at a time."
+  }
+}

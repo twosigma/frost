@@ -18,7 +18,7 @@ The first model follows the Zvkg specification's algorithm (bytes bit-reversed,
 shift left, reduce with 0x87); the second is the GCM specification's
 right-shift algorithm on the unreversed block. They are compared with each
 other on random values before the bench starts. Random operands then run
-through vghsh and vgmul back to back; each result is compared four cycles
+through vghsh and vgmul in bursts with bubbles; each result is compared four cycles
 after the cycle that takes the input.
 """
 
@@ -28,6 +28,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from .pipeline import issue_slots
 
 LATENCY = 4
 M128 = (1 << 128) - 1
@@ -83,7 +85,7 @@ def check_models(rng: random.Random) -> None:
 
 @cocotb.test()
 async def test_vec_ghash_group_random(dut: Any) -> None:
-    """Vghsh and vgmul on random values, back to back."""
+    """Vghsh and vgmul on random values, in bursts with bubbles."""
     rng = random.Random(2034)
     check_models(rng)
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -98,8 +100,8 @@ async def test_vec_ghash_group_random(dut: Any) -> None:
     count = 3000
     pending: dict[int, tuple[int, int, int, int, int]] = {}
     checked = 0
-    for cycle in range(count + LATENCY + 1):
-        if cycle < count:
+    for cycle, index in enumerate(issue_slots(count, LATENCY)):
+        if index is not None:
             gmul = rng.getrandbits(1)
             y, h, x = (rng.getrandbits(128) for _ in range(3))
             if rng.random() < 0.05:
@@ -115,14 +117,16 @@ async def test_vec_ghash_group_random(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             gmul, y, h, x, want = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             got = int(dut.o_result.value)
             assert got == want, (
                 f"gmul={gmul} y={y:#x} h={h:#x} x={x:#x}: {got:#x} want {want:#x}"
             )
             checked += 1
         await FallingEdge(dut.i_clk)
-    assert checked == count
+    assert not pending and checked == count
     dut._log.info(f"{checked} GHASH operations checked")

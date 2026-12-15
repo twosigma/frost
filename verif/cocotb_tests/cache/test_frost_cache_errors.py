@@ -28,6 +28,8 @@ class Bench:
         self.dut = dut
         self.down: list[tuple[int, ...]] = []
         self.up: list[tuple[int, ...]] = []
+        self.live: set[int] = set()
+        self.failed: tuple[int, int, int, int] | None = None
         for name in (
             "i_clk",
             "i_rst",
@@ -64,6 +66,11 @@ class Bench:
                         for n in ("write", "addr", "id", "wdata", "wstrb")
                     )
                 )
+                wr, addr, ident, _, mask = self.down[-1]
+                assert addr % 32 == 0 and ident not in self.live
+                assert ident in (range(8, 10) if wr else range(4))
+                assert mask == (0xFFFFFFFF if wr else 0)
+                self.live.add(ident)
             if d.o_up_resp_valid.value:
                 self.up.append(
                     tuple(
@@ -74,9 +81,31 @@ class Bench:
             d.i_clk.value = 1
             await Timer(5, unit="ns")
             d.i_clk.value = 0
+            if self.failed is not None:
+                ident, addr, data, mask = self.failed
+                slot = ident & 7
+                assert d.o_fatal_error.value and int(d.o_fatal_addr.value) == addr
+                assert not d.o_up_req_ready.value
+                if ident & 8:
+                    assert int(d.wb_valid.value) & (1 << slot)
+                    assert int(d.wb_line_q[slot].value) == addr >> 5
+                    assert int(d.wb_data_q[slot].value) == data
+                    assert int(d.wb_state_q[slot].value) == 3  # WB_SENT
+                    assert d.o_maint_busy.value
+                else:
+                    assert int(d.mshr_valid.value) & (1 << slot)
+                    assert int(d.mshr_write_q.value) & (1 << slot)
+                    assert int(d.mshr_line_q[slot].value) == addr >> 5
+                    assert int(d.mshr_wstrb_q[slot].value) == mask
+                    protected = sum(255 << (8 * i) for i in range(32) if mask >> i & 1)
+                    assert (
+                        int(d.mshr_data_q[slot].value) & protected == data & protected
+                    )
 
     async def reset(self) -> None:
         """Reset the device and initialize its inputs."""
+        self.failed = None
+        self.live.clear()
         self.dut.i_rst.value = 1
         await self.step(3)
         self.dut.i_rst.value = 0
@@ -122,6 +151,7 @@ class Bench:
     async def response(self, ident: int, *, error: bool = False, data: int = 0) -> None:
         """Check response."""
         d = self.dut
+        self.live.remove(ident)
         d.i_down_resp_valid.value = 1
         d.i_down_resp_id.value = ident
         d.i_down_resp_error.value = int(error)
@@ -165,14 +195,25 @@ async def test_failed_write_allocate_is_fatal(dut: Any) -> None:
     await b.request(0x1800, 1, write=True, data=0x12345678, strobes=15)
     fill = await b.wait_down(1)
     await b.step(12)
-    assert b.up == [(1, b.up[0][1], 0)]  # Buffered store already acknowledged.
+    assert [(i, err) for i, _, err in b.up] == [(1, 0)]
+    assert fill[:2] == (0, 0x1800)
+    await b.request(0x1840, 2)
+    other = await b.wait_down(2)
+    assert other[:2] == (0, 0x1840)
+    b.failed = (fill[2], 0x1800, 0x12345678, 15)
     await b.response(fill[2], error=True, data=0)
     await b.step(12)
+    assert len(b.up) == 1
+    await b.response(other[2], data=0x89ABCDEF)
+    await b.step(30)
+    assert b.up[1:] == [(2, 0x89ABCDEF, 0)]
     assert dut.o_fatal_error.value
     assert int(dut.o_fatal_addr.value) == 0x1800
     assert not dut.o_up_req_ready.value
-    assert len(b.up) == 1 and len(b.down) == 1
+    assert len(b.up) == 2 and len(b.down) == 2
     assert int(dut.mshr_valid.value) != 0
+    await b.reset()
+    assert not dut.o_fatal_error.value and not dut.mshr_valid.value
 
 
 @cocotb.test()
@@ -187,6 +228,8 @@ async def test_failed_writeback_retains_dirty_slot(dut: Any) -> None:
     dut.i_writeback_all.value = 1
     write = await b.wait_down(1)
     assert write[0] == 1 and write[1] == 0x2000 and write[3] == data
+    assert write[4] == 0xFFFFFFFF
+    b.failed = (write[2], 0x2000, data, 0xFFFFFFFF)
     await b.response(write[2], error=True)
     await b.step(30)
     assert dut.o_fatal_error.value
@@ -194,6 +237,38 @@ async def test_failed_writeback_retains_dirty_slot(dut: Any) -> None:
     assert dut.o_maint_busy.value
     assert int(dut.wb_valid.value) != 0
     assert len(b.down) == 1, "Failed writes must not be automatically retried"
+    dut.i_writeback_all.value = 0
+    await b.reset()
+    assert not dut.o_fatal_error.value and not dut.wb_valid.value
+
+
+@cocotb.test()
+async def test_failed_writeback_beside_successful_slot(dut: Any) -> None:
+    """A second completion may free only its own dirty image."""
+    b = Bench(dut)
+    await b.reset()
+    words = [int.from_bytes(bytes(range(n, n + 32)), "little") for n in (1, 129)]
+    for n, data in enumerate(words):
+        await b.request(0x2000 + n * 32, n, write=True, data=data, strobes=0xFFFFFFFF)
+        await b.step(20)
+    assert [(i, err) for i, _, err in b.up] == [(0, 0), (1, 0)]
+    dut.i_writeback_all.value = 1
+    first, second = await b.wait_down(1), await b.wait_down(2)
+    for n, request in enumerate((first, second)):
+        assert request[:2] == (1, 0x2000 + 32 * n) and request[3:] == (
+            words[n],
+            0xFFFFFFFF,
+        )
+    b.failed = (first[2], 0x2000, words[0], 0xFFFFFFFF)
+    await b.response(first[2], error=True)
+    await b.step(6)
+    await b.response(second[2])
+    await b.step(30)
+    assert int(dut.wb_valid.value) == 1 << (first[2] & 7)
+    assert len(b.down) == 2 and not b.live
+    dut.i_writeback_all.value = 0
+    await b.reset()
+    assert not dut.o_fatal_error.value and not dut.wb_valid.value
 
 
 @cocotb.test()
@@ -326,3 +401,59 @@ async def test_returned_fill_under_hits(dut: Any, traffic: str) -> None:
             f"{traffic}, {waited} lost cycles, {cold_cycle - 8} from memory to reply, "
             f"{replied} hit replies"
         )
+
+
+@cocotb.test()
+async def test_no_fetch_refill_waits_for_own_writeback(dut: Any) -> None:
+    """Only a probe-free cache may install a full store without a fetch.
+
+    Hold the first dirty eviction until its replacement of the same address
+    has been blocked for twenty cycles. Check both generations downstream.
+    """
+    for k in range(4):
+        b = Bench(dut)
+        await b.reset()
+        base = 0x3000 + 32 * k
+        lines = [base + 256 * i for i in range(5)]
+        data = [
+            int.from_bytes(bytes((i * 37 + k + n) % 256 for n in range(32)), "little")
+            for i in range(6)
+        ]
+        for i, addr in enumerate(lines):
+            await b.request(addr, i, write=True, data=data[i], strobes=0xFFFFFFFF)
+            await b.step(15)
+            assert [(rid, err) for rid, _, err in b.up] == [
+                (n, 0) for n in range(i + 1)
+            ]
+        first = await b.wait_down(1)
+        assert first[:2] == (1, base) and first[3] == data[0], first
+        await b.request(base, 5, write=True, data=data[5], strobes=0xFFFFFFFF)
+        second = await b.wait_down(2)
+        expected = dict(zip(lines[1:], data[1:5]))
+        assert second[0] and second[3] == expected.pop(second[1])
+        await b.response(second[2])
+        await b.step(8)
+        assert [(rid, err) for rid, _, err in b.up] == [(n, 0) for n in range(6)]
+        for _ in range(20):
+            await b.step()
+            assert any(
+                int(dut.mshr_state_q[i].value) == 4  # MS_WRITE
+                and int(dut.mshr_line_q[i].value) == base >> 5
+                and int(dut.mshr_wb_wait_q[i].value) == 1 << (first[2] & 7)
+                for i in range(4)
+            ), "no-fetch install did not wait for the old dirty writeback"
+        assert len(b.down) == 2
+        await b.response(first[2])
+        await b.step(15)
+        expected[base] = data[5]
+        for addr, value in expected.items():
+            await b.request(addr, 6)
+            await b.step(12)
+            assert b.up[-1] == (6, value, 0)
+        dut.i_writeback_all.value = 1
+        for index in range(3, 7):
+            write = await b.wait_down(index)
+            assert write[0] and write[3] == expected.pop(write[1])
+            await b.response(write[2])
+        await b.step(20)
+        assert not b.live and not expected and len(b.down) == 6

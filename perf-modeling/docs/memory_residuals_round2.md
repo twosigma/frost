@@ -176,10 +176,11 @@ service, and no row receives a relaxed tolerance.
 ## Every published residual
 
 Round-one inputs are preserved in [before.json](../results/l1d_lookahead_r2/before.json)
-and its [archived audit](memory_residuals_round1.md). The
-[calibration](../results/vcu118_sync10i/calibration.json) and
-[full residual study](../results/vcu118_sync10i/residual_study.json) were rerun
-with the repository scripts. Errors are `100 * (prediction / measurement - 1)`.
+and its [archived audit](memory_residuals_round1.md). The calibration and
+residual study for the figures below are under
+`perf-modeling/results/vcu118_sync10i/` at `4da7ca95d`. The files at the same
+paths in later checkouts describe the restored default configuration.
+Errors are `100 * (prediction / measurement - 1)`.
 Rates use MB/s; the last two rows use ns/load. The last column measures the
 change in absolute disagreement, so positive means worse agreement.
 
@@ -253,14 +254,17 @@ The perf-model tests cover the new reply ownership, register edges, local
 turn, clean/dirty Detach, table advance/load collision and admission rules.
 Stored exploration/sweep outputs are regenerated rather than hand-edited.
 
-Run the model tools inside the repository image:
+Use the model checkout at `4da7ca95d` and run the commands from its root
+inside the repository image.
 
 ```bash
-python3 perf-modeling/tools/lookahead_validation.py --out /tmp/lookahead.json
+mkdir -p tests/calibration
+results_dir=$(mktemp -d tests/calibration/l1d-recalls.XXXXXX)
+python3 perf-modeling/tools/lookahead_validation.py --out "$results_dir/lookahead.json"
 python3 perf-modeling/tools/board_calibration.py \
-  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/calibration.json
+  --data-set perf-modeling/results/vcu118_sync10i --out "$results_dir/calibration.json"
 python3 perf-modeling/tools/residual_study.py \
-  --data-set perf-modeling/results/vcu118_sync10i --out /tmp/residuals.json
+  --data-set perf-modeling/results/vcu118_sync10i --out "$results_dir/residuals.json"
 python3 -m pytest tests/test_perf*.py tests/test_instruction_trace.py \
   tests/test_calibration_trace.py -q -p no:cacheprovider
 pre-commit run --all-files
