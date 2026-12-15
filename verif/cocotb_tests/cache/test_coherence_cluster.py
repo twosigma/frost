@@ -159,7 +159,10 @@ class Cluster:
                 for name in ("l1d", "l2", "l2_write"):
                     events: list[int]
                     if name == "l2_write":
-                        events = list(unpack(self.get("o_l2_write_perf"), (1, 5, 1, 1)))
+                        # The original write costs occupy the low byte.
+                        events = list(
+                            unpack(self.get("o_l2_write_perf") & 0xFF, (1, 5, 1, 1))
+                        )
                     else:
                         # The two refill fields, the two combining fields and
                         # the L1D hit path's two fields precede the tag-stage

@@ -23,6 +23,7 @@ models CPU atomic protection and home result and write-completion handshakes.
 from typing import Any
 
 import cocotb
+from cocotb.triggers import Timer
 
 from cocotb_tests.tomasulo.reorder_buffer.reorder_buffer_model import AllocationRequest
 from cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper import (
@@ -596,12 +597,14 @@ async def test_flushed_forward_is_not_observed(dut: Any) -> None:
 
     Reuse its tag for an ALU operation that creates no memory observation.
     A DMA write to the old line must not flag the reused tag. Sweep the
-    flush across the forwarding cycle.
+    flush across the forwarding cycle and require both early kills and an
+    observed store-to-load forward.
     """
     dut_if, _ = await setup_test(dut)
     dut_if.model_coherent_cache = True
     await dut_if.reset_dut()
-    for offset in range(0, 5):
+    forwarded = set()
+    for offset in range(5):
         await dut_if.reset_dut()
         dut_if.set_fu_ready(RS_MEM, True)
         dut_if.set_commit_hold(True)
@@ -610,17 +613,34 @@ async def test_flushed_forward_is_not_observed(dut: Any) -> None:
         await dut_if.step()
         dut_if.clear_rs_dispatch()
         for _ in range(6):
-            if dut_if.read_rs_issue_for(RS_MEM)["valid"]:
+            issue = dut_if.read_rs_issue_for(RS_MEM)
+            if issue["valid"]:
+                assert issue["rob_tag"] == tag_sw and issue["op"] == OP_SW
+                assert (
+                    issue["src1_value"] == WORD and issue["src2_value"] == 0x3333_4444
+                )
                 break
             await dut_if.step()
+        else:
+            raise AssertionError(f"offset {offset}: SW never issued")
         tag_lw = await dut_if.dispatch(make_int_req(pc=0x3004, rd=7))
         dut_if.drive_rs_dispatch(**_mem_rs(tag_lw, OP_LW, WORD))
         await dut_if.step()
         dut_if.clear_rs_dispatch()
-        for _ in range(offset):
+        # Sample the actual SQ forward and its coherence observation before
+        # each edge, including the edge that kills the load before broadcast.
+        for cycle in range(offset + 1):
+            if cycle == offset:
+                dut_if.drive_flush_en(tag_sw)
+            await Timer(1, unit="ps")
+            assert not dut_if.read_lq_mem_request()["en"], "LW went to memory"
+            if int(dut.u_lq.sq_do_forward.value):
+                assert int(dut.coh_observe_valid.value)
+                assert int(dut.coh_observe_rob_tag.value) == tag_lw
+                assert int(dut.coh_observe_addr.value) == WORD
+                assert int(dut.u_lq.fwd_bypass_value.value) == 0x3333_4444
+                forwarded.add(offset)
             await dut_if.step()
-        dut_if.drive_flush_en(tag_sw)  # kills everything younger than the store
-        await dut_if.step()
         dut_if.clear_flush_en()
         await dut_if.step()
 
@@ -651,6 +671,9 @@ async def test_flushed_forward_is_not_observed(dut: Any) -> None:
         await _release(dut, dut_if)
         dut_if.set_commit_hold(False)
         dut_if.set_fu_ready(RS_MEM, False)
+
+    assert forwarded, "No killed LW forwarded before or during the flush sweep"
+    assert 0 not in forwarded, "First offset should kill the LW before forwarding"
 
 
 @cocotb.test()

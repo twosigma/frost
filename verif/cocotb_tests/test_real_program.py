@@ -23,11 +23,13 @@ Each program runs twice by default, with reset between runs.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
 to check the TX FIFO crossing and transmitter. Registry entries can lower
-CLK_FREQ_HZ to shorten the simulated bit time.
+CLK_FREQ_HZ to shorten the simulated bit time. FROST_NATIVE_CAPTURE selects
+a fresh directory for Run 1 CPU writes and counters used by native parity.
 """
 
 import functools
 import importlib.util
+import json
 import os
 import random
 from pathlib import Path
@@ -51,6 +53,13 @@ from cocotb.utils import get_sim_time
 from typing import Any, TextIO
 
 from config import XLEN
+from native_result import (
+    CAPTURE_SUMMARY,
+    CAPTURE_UART,
+    COREMARK_CHECK_CYCLES,
+    HELLO_LINE,
+    image_hash,
+)
 from real_program_limits import real_program_cycle_limit, real_program_runs
 from sw.apps.coremark_report import parse_coremark_simulation_reports
 from cocotb_tests.calibration_trace import CalibrationTrace
@@ -83,6 +92,8 @@ COMMIT_MISPREDICTION_PATH = (
 # Success/failure markers that programs print
 PASS_MARKER = "<<PASS>>"
 FAIL_MARKER = "<<FAIL>>"
+# Count program cycles through the marker and continue sampling UART during the drain.
+UART_DRAIN_CYCLES = 10_000
 MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
 # Programs that end in a fatal writeback stop, and the line whose one failed
 # writeback must stop the CPU.
@@ -777,6 +788,10 @@ class UartMonitor:
                     self.output_buffer += char
                     print(char, end="", flush=True)
 
+    def cpu_bytes(self) -> bytes:
+        """Invert chr(byte) one for one, independent of stdout encoding and logs."""
+        return self.output_buffer.encode("latin-1")
+
     def contains(self, text: str) -> bool:
         """Check if the output buffer contains the given text."""
         return text in self.output_buffer
@@ -874,23 +889,32 @@ class UartLineMonitor:
 async def check_uart_line(
     dut: Any, uart_monitor: UartMonitor, line_monitor: UartLineMonitor
 ) -> None:
-    """Require the TX pin to carry exactly the bytes the CPU wrote this run.
+    """Compare complete 8N1 frames through FIFO and transmitter idle.
 
-    The transmitter lags the CPU, so wait until the line has carried as many
-    bytes as the CPU had written when the run finished, allowing twelve bit
-    times per byte still owed.
+    Include writes such as the newline following PASS. Allow twelve bit times
+    per outstanding byte and watch another frame time for surplus bytes.
     """
-    expected = bytes(ord(char) for char in uart_monitor.get_output())
-    owed = len(expected) - len(line_monitor.decoded)
-    budget = (owed + 2) * 12 * line_monitor.bit_cycles * 4 + 1000
-    for _ in range(budget):
-        if len(line_monitor.decoded) >= len(expected):
-            break
+    owed = max(0, len(uart_monitor.get_output()) - len(line_monitor.decoded))
+    frame = 12 * line_monitor.bit_cycles * 4
+    idle = 0
+    for _ in range((owed + 4) * frame + 1000):
         await RisingEdge(dut.i_clk)
-    decoded = bytes(line_monitor.decoded[: len(expected)])
-    assert line_monitor.framing_errors == 0, (
-        f"UART TX line: {line_monitor.framing_errors} framing error(s)"
-    )
+        if int(dut.uart_tx_empty.value) and int(dut.o_uart_tx.value):
+            idle += 1
+            if idle >= frame:
+                break
+        else:
+            idle = 0
+    else:
+        raise AssertionError("UART TX did not become idle")
+    expected = uart_monitor.cpu_bytes()
+    decoded = bytes(line_monitor.decoded)
+    if uart_monitor.contains(FAIL_MARKER):
+        raise AssertionError("Program printed <<FAIL>> while draining UART TX")
+    if line_monitor.framing_errors:
+        raise AssertionError(
+            f"UART TX line: {line_monitor.framing_errors} framing error(s)"
+        )
     if decoded != expected:
         mismatch = next(
             (
@@ -3089,10 +3113,69 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
                     # Interactive test handled separately (UART input injection)
                     return (None, None, False, app_name)
                 else:
-                    # CoreMark's pass marker ends capture for report validation.
+                    # CoreMark also checks the complete line after the marker.
                     return (PASS_MARKER, None, True, app_name)
 
     return (PASS_MARKER, None, True, None)
+
+
+def _native_cycle() -> int:
+    """Return the edge number in the synchronous Run 1 measurement.
+
+    The first rise is at 1 ps. The program loop observes each CPU write
+    on the next edge, at the completed cycle count used by the native bench.
+    """
+    cycle, phase = divmod(int(get_sim_time("ps")) - 1, CLK_PERIOD_NS * 1000)
+    if phase or os.environ.get("FROST_CPU_PERIOD_PS"):
+        raise AssertionError("native parity requires synchronous system clock edges")
+    return cycle
+
+
+def _write_native_capture(
+    directory: Path,
+    app: str | None,
+    uart: bytes,
+    *,
+    reset_cycles: int,
+    program_cycles: int,
+    marker_cycle: int,
+    image_sha256: str,
+) -> None:
+    """Publish one successful Run 1 before the separate serial pin check."""
+    from cocotb_tests.sim_assertions import simulation_assertions_enabled
+
+    cycles = _native_cycle()
+    check_cycles = 0
+    drain_cycles = 0
+    if app == "coremark":
+        check_cycles = cycles - marker_cycle
+        cycles = marker_cycle
+    elif app != "hello_world" or uart != HELLO_LINE:
+        raise AssertionError("native parity requires CoreMark or the first hello line")
+    else:
+        drain_cycles = cycles - marker_cycle
+    with (directory / CAPTURE_UART).open("xb") as stream:
+        stream.write(uart)
+    with (directory / CAPTURE_SUMMARY).open("x") as stream:
+        json.dump(
+            dict(
+                app=app,
+                mem_config=os.environ.get("FROST_COCOTB_MEM_CONFIG", "bram"),
+                image_sha256=image_sha256,
+                reset_cycles=reset_cycles,
+                program_cycles=program_cycles,
+                marker_cycle=marker_cycle,
+                drain_cycles=drain_cycles,
+                cycles=cycles,
+                verdict_check_cycles=check_cycles,
+                uart_bytes=len(uart),
+                assertions_armed=simulation_assertions_enabled(),
+                stop_reason="marker",
+                passed=True,
+                failed=False,
+            ),
+            stream,
+        )
 
 
 async def run_until_complete(
@@ -3109,7 +3192,8 @@ async def run_until_complete(
     """Run until a UART success marker, failure marker, or timeout.
 
     uart_monitor must already be running. Open-ended tests use initial_text
-    instead of success_marker. max_cycles bounds the run; run_number is a
+    instead of success_marker. max_cycles bounds the wait for a marker.
+    The drain and final verdict checks follow that edge. run_number is a
     1-based log index, and app_name selects tracing and diagnostics.
     On timeout, call on_timeout with the run number and cycle budget before
     raising the UART timeout. Raise AssertionError on failure or timeout.
@@ -3126,6 +3210,11 @@ async def run_until_complete(
         from cocotb_tests.mret_watch import MretWatch
 
         mret_watch = MretWatch(dut, app_name)
+    capture = os.environ.get("FROST_NATIVE_CAPTURE") if run_number == 1 else None
+    reset_cycles = _native_cycle() + 1 if capture else 0
+    image_sha256 = image_hash(Path.cwd()) if capture else ""
+    capture_marker = (success_marker or initial_text) if capture else None
+    marker_cycle: int | None = None
     progress_interval = 0
     if os.environ.get("COCOTB_PROGRESS_INTERVAL") is not None:
         progress_interval = int(os.environ["COCOTB_PROGRESS_INTERVAL"])
@@ -5735,6 +5824,8 @@ async def run_until_complete(
 
         if not output_changed:
             continue
+        if capture_marker and uart_monitor.contains(capture_marker):
+            marker_cycle = _native_cycle()
         if has_defined_endpoint:
             # Test suite: look for pass marker
             if success_marker and uart_monitor.contains(success_marker):
@@ -5754,9 +5845,19 @@ async def run_until_complete(
                         in output
                     )
                 if app_name == "coremark":
+                    # Keep the measured loop endpoint at PASS. Include the
+                    # final CRLF and reject a failure or other trailing data.
+                    for _ in range(COREMARK_CHECK_CYCLES):
+                        await clock_edge
+                    report = uart_monitor.get_output()
+                    if report.count(PASS_MARKER) != 1 or not report.endswith(
+                        "\r\n<<PASS>>\r\n"
+                    ):
+                        failure_reason = "CoreMark missing a unique final <<PASS>> line"
+                        break
                     try:
                         parse_coremark_simulation_reports(
-                            uart_monitor.get_output(),
+                            report,
                             seed_set=os.environ.get("COREMARK_SEED_SET", "performance"),
                         )
                     except ValueError as error:
@@ -5783,13 +5884,15 @@ async def run_until_complete(
         else:
             # Open-ended test: look for initial text
             if initial_text and uart_monitor.contains(initial_text):
+                for _ in range(UART_DRAIN_CYCLES):
+                    await clock_edge
+                if uart_monitor.contains(FAIL_MARKER):
+                    failure_reason = "program printed <<FAIL>> during the drain"
+                    break
                 cocotb.log.info(
-                    f"Run {run_number} PASSED: Found expected text '{initial_text}'"
+                    f"Run {run_number}: Found expected text '{initial_text}'"
                 )
                 test_passed = True
-                # Continue running a bit more to let output complete
-                for _ in range(10000):
-                    await clock_edge
                 break
 
     close_coremark_retire_trace()
@@ -5940,6 +6043,19 @@ async def run_until_complete(
         calibration.finish(uart_monitor.get_output())
     if capture_service is not None:
         capture_service.finish()
+
+    if capture:
+        if marker_cycle is None:
+            raise AssertionError("native parity requires an observed program marker")
+        _write_native_capture(
+            Path(capture),
+            app_name,
+            uart_monitor.cpu_bytes(),
+            reset_cycles=reset_cycles,
+            program_cycles=cycle + 1,
+            marker_cycle=marker_cycle,
+            image_sha256=image_sha256,
+        )
 
 
 async def run_uart_echo_interaction(
