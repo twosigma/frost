@@ -1646,12 +1646,14 @@
       "tests": {
         "existing": [
           "sw/apps/vm_test/main.c",
-          "sw/apps/satp_drain_test/main.c"
+          "sw/apps/satp_drain_test/main.c",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T7"
         ],
-        "gap": "Complete the route acceptance; listed sources alone are not passing evidence."
+        "gap": "The FROST DDR companion checks immediate Sv39-to-Bare data and fetch changes. The pinned ACT Bare cases require PMP and riscv-tests physical setup alone does not check this transition."
       }
     },
     {
@@ -2247,12 +2249,14 @@
       "tests": {
         "existing": [
           "sw/apps/ssstateen_test/main.c",
-          "verif/testrig/traces/ssstateen.S"
+          "verif/testrig/traces/ssstateen.S",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T6"
         ],
-        "gap": "The pinned architecture tests have no state-enable suite. CPU tests cover all registers and privileges; Sail comparison excludes AIA, which Sail does not model."
+        "gap": "The pinned suites lack state-enable cases. The FROST DDR companion checks independent SE grants, zero-only S readback and delegated S/U denials. Sail comparison excludes AIA."
       }
     },
     {
@@ -3318,13 +3322,16 @@
           "verif/cocotb_tests/imsic/test_imsic.py",
           "verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py",
           "sw/apps/imsic_csr_test/main.c",
-          "sw/apps/aplic_test/main.c"
+          "sw/apps/aplic_test/main.c",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T1",
-          "T6"
+          "T6",
+          "T8"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "The FROST DDR companion checks two machine external interrupt deliveries against the IMSIC block model and exact M trap fields. The pinned suites and Sail lack this AIA coverage."
       }
     },
     {
@@ -3355,13 +3362,16 @@
           "verif/cocotb_tests/imsic/test_imsic.py",
           "verif/cocotb_tests/aplic_imsic/test_aplic_imsic.py",
           "sw/apps/imsic_csr_test/main.c",
-          "sw/apps/aplic_test/main.c"
+          "sw/apps/aplic_test/main.c",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T1",
-          "T6"
+          "T6",
+          "T8"
         ],
-        "gap": "Dependency coverage follows the parent extension."
+        "gap": "The FROST DDR companion checks delegated SEIP, S indirect accesses, claims and pending clears. The pinned suites and Sail lack this AIA coverage."
       }
     },
     {
@@ -4312,12 +4322,14 @@
       "tests": {
         "existing": [
           "sw/apps/ssstateen_test/main.c",
-          "verif/testrig/traces/ssstateen.S"
+          "verif/testrig/traces/ssstateen.S",
+          "sw/apps/rva23_priv_test/priv_state.c",
+          "verif/cocotb_tests/priv_state.py"
         ],
         "routes": [
           "T6"
         ],
-        "gap": "Pinned architecture tests have no state-enable suite. Directed CPU tests cover all registers and privileges; Sail comparison covers the fields it models, excluding AIA."
+        "gap": "The pinned suites lack state-enable cases. The FROST DDR companion checks delegated illegal CSR traps and denied side effects across machine grants. Sail comparison excludes AIA."
       }
     }
   ],

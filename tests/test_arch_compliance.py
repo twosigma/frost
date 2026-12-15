@@ -53,6 +53,10 @@ The pinned CMO and A suites exercise cbo.zero and AMOs. For the separate
 cached DDR profile checks run ./scripts/frost.py cocotb rva23_cached_memory
 or append --testcase zic64b, ziccif, ziccrse, ziccamoa or za64rs to select
 one. These FROST companions do not contribute to ACT signature counts.
+
+The opt-in X3 DDR privilege companion uses the rva23_priv_test cocotb
+entry point documented in sw/apps/rva23_priv_test/README.md. Its Fast
+Python checks live here, outside ACT discovery and reference selection.
 """
 
 import argparse
@@ -1225,6 +1229,126 @@ def _print_result(result: TestResult) -> None:
 # =============================================================================
 # Pytest Integration
 # =============================================================================
+
+
+def test_privilege_state_selection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Select the companion on the full X3 DUT, keeping the default app intact."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    import rva23
+    from cocotb_tests import priv_state
+    from test_software_debug_profiles import scratch_app
+
+    config = rva23.load_json(REPO_ROOT / rva23.TEST_CONFIG)
+    case = config["privilege_state_companion"]
+    assert case["test"] == "rva23_priv_test"
+    assert case["environment"]["FROST_PRIV_STATE"] == "1"
+    assert case["source"] == "sw/apps/rva23_priv_test/priv_state.c"
+    assert REPO_ROOT / case["checker"] == Path(priv_state.__file__)
+    manifest = rva23.load_json(REPO_ROOT / rva23.MANIFEST)
+    assert sorted(priv_state.X3_ARGS) == sorted(rva23.simulator_args(manifest))
+    entries = {entry["name"]: entry for entry in manifest["extensions"]}
+    for name in case["body_counts"]:
+        assert name not in SUPPORTED_EXTENSIONS
+        assert entries[name]["status"] == "implemented"
+        assert {case["source"], case["checker"]} <= set(
+            entries[name]["tests"]["existing"]
+        )
+
+    for key, value in case["environment"].items():
+        monkeypatch.setenv(key, value)
+    runner = CocotbRunner.for_test(case["test"])
+    try:
+        assert runner.hdl_toplevel_module == "frost"
+        assert runner.python_test_module == "cocotb_tests.test_real_program"
+        env = runner.setup_environment()
+        priv_state.check_profile(runner.app_name, env)
+        with pytest.raises(AssertionError, match="VLEN"):
+            priv_state.check_profile(
+                runner.app_name,
+                dict(
+                    env,
+                    FROST_VERILATOR_EXTRA_ARGS=env["FROST_VERILATOR_EXTRA_ARGS"]
+                    + " -GVLEN=128",
+                ),
+            )
+        with pytest.raises(AssertionError):
+            priv_state.check_profile(
+                runner.app_name, dict(env, FROST_COCOTB_MEM_CONFIG="bram")
+            )
+    finally:
+        runner.restore_environment()
+
+    # Reuse the same scratch directory to catch a stale image when returning
+    # from the opt-in build to the ordinary CI program.
+    app = scratch_app(tmp_path, case["test"])
+    for enabled in (True, False):
+        if not enabled:
+            monkeypatch.delenv("FROST_PRIV_STATE")
+        subprocess.run(
+            ["make", "-s", "MEM_CONFIG=ddr", "sw.elf"],
+            cwd=app,
+            check=True,
+            timeout=120,
+        )
+        symbols = elf_symbols(app / "sw.elf")
+        assert symbols["main"] >= 0x8000_0000
+        assert ("__wrap_main" in symbols) == enabled
+
+
+def test_privilege_state_signature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Require every body and reject plausible substitutions in each extension."""
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "verif"))
+    import rva23
+    from cocotb_tests import priv_state
+
+    config = rva23.load_json(REPO_ROOT / rva23.TEST_CONFIG)
+    counts = config["privilege_state_companion"]["body_counts"]
+    assert counts == {
+        "Smstateen": 61,
+        "Ssstateen": 40,
+        "Smaia": 10,
+        "Ssaia": 10,
+        "Svbare": 2,
+    }
+    # Serialize a complete fixture in the same low-word-first order as the
+    # real-program bench. This exercises the checker without any submodules.
+    words = [priv_state.DWORDS, 0]
+    offsets = {}
+    for extension, body, fields in priv_state.records():
+        for field, value in fields.items():
+            offsets[extension, body, field] = len(words)
+            words.extend((value & 0xFFFF_FFFF, value >> 32))
+    assert priv_state.check_signature(words) == counts
+    for incomplete in ([], words[:-2], [0, *words[1:]], [*words, 0, 0]):
+        with pytest.raises(AssertionError):
+            priv_state.check_signature(incomplete)
+
+    for name, body, field, wrong in (
+        ("Smstateen", "S off senvcfg", "scause", 9),
+        ("Smstateen", "S revoked stopei", "post", 0),
+        ("Smstateen", "S CSRIND+IMSIC sireg EIE", "traps", 1),
+        ("Ssstateen", "SE1 S sstateen1", "mstateen", 0),
+        ("Ssstateen", "U sstateen3", "scause", 0),
+        ("Ssstateen", "all S sstateen0", "sstateen", 1),
+        ("Smaia", "equal threshold", "topei", 0x50005),
+        ("Smaia", "local mask", "traps", 1),
+        ("Smaia", "first claim", "claim", 0x290029),
+        ("Smaia", "second claim", "cause", 11),
+        ("Ssaia", "global mask", "traps", 1),
+        ("Ssaia", "first claim", "cause", (1 << 63) | 11),
+        ("Ssaia", "second claim", "claim", 0x70007),
+        ("Ssaia", "software clear", "eip", 1 << 53),
+        ("Svbare", "transition 0", "Bare load", 0x55550000),
+        ("Svbare", "transition 1", "Bare fetch", 0x52),
+        ("Svbare", "transition 1", "other frame", 0xAAAA0001),
+    ):
+        index = offsets[name, body, field]
+        corrupted = words.copy()
+        corrupted[index : index + 2] = [wrong & 0xFFFF_FFFF, wrong >> 32]
+        with pytest.raises(AssertionError, match=re.escape(f"{name} {body} {field}")):
+            priv_state.check_signature(corrupted)
 
 
 def _zvk_inventory() -> set[str]:

@@ -30,6 +30,9 @@ the final newline, with no trailing bytes. Registry entries can lower
 CLK_FREQ_HZ to shorten the simulated bit time.
 FROST_NATIVE_CAPTURE selects a fresh directory for Run 1 CPU writes and
 counters used by native parity.
+
+FROST_PRIV_STATE=1 adds the X3 DDR privilege companion to rva23_priv_test.
+Its BRAM observations must match the independent checks in priv_state.py.
 """
 
 import functools
@@ -6502,6 +6505,12 @@ async def test_real_program(dut: Any) -> None:
 
     configure_branch_prediction(dut)
 
+    check_priv_state = os.environ.get("FROST_PRIV_STATE") == "1"
+    if check_priv_state:
+        from cocotb_tests import priv_state
+
+        priv_state.check_profile(app_name, os.environ)
+
     max_cycles = real_program_cycle_limit(app_name, os.environ)
 
     cocotb.log.info(f"Running app_name={app_name}, max_cycles={max_cycles}")
@@ -6752,6 +6761,12 @@ async def test_real_program(dut: Any) -> None:
                 words = read_low_bram_words(dut, address, length // 4)
                 with open(os.environ["FROST_ARCH_SIGNATURE_FILE"], "a") as signature:
                     signature.write(" ".join(f"{word:08x}" for word in words) + "\n")
+        if check_priv_state:
+            words = read_low_bram_words(
+                dut, priv_state.ADDRESS, priv_state.SIGNATURE_WORDS
+            )
+            counts = priv_state.check_signature(words)
+            cocotb.log.info("Privilege state bodies checked %s", counts)
         if app_name == "mispen_probe":
             _check_mispen(uart_monitor.get_output())
         elif app_name == "vec_perf_bench":
