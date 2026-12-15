@@ -53,6 +53,7 @@ module load_queue #(
     // The legacy local-BRAM path permits L0 caching. An AXI uncached region
     // must bypass L0 as well as the line caches.
     parameter bit CACHE_UNCACHED_DATA = 1'b1,
+    parameter bit CACHED_TIER_EN = 1'b1,
     // Loads in [CACHED_BASE, CACHED_BASE+CACHED_SIZE_BYTES) have variable
     // latency. Each uses a cs_* slot whose ID tags the request and response.
     // AMOs launch only at ROB head and block younger loads until their write
@@ -119,6 +120,9 @@ module load_queue #(
     // Address Update (from MEM_RS issue path: base + imm, pre-computed)
     // =========================================================================
     input riscv_pkg::lq_addr_update_t i_addr_update,
+    // Only a translated IO leaf sets this bit. Physical devices are decoded
+    // by address in the router. NC still uses i_addr_update.is_mmio.
+    input logic i_addr_update_pbmt_io = 1'b0,
     // The vector memory table (idle: every entry dead), for range-ordering
     // holds: an entry does not issue while an older live vector memory
     // instruction overlaps it or has an unknown range (vec_hold_rows)
@@ -520,6 +524,7 @@ module load_queue #(
   logic [DEPTH-1:0] lq_addr_valid;
   logic [DEPTH-1:0] lq_sign_ext;
   logic [DEPTH-1:0] lq_is_mmio;
+  logic [DEPTH-1:0] lq_pbmt_io;
   logic [DEPTH-1:0] lq_issued;
   logic [DEPTH-1:0] lq_data_valid;
   // Transport faults complete through the ordinary staged CDB path. A bad
@@ -734,6 +739,7 @@ module load_queue #(
   logic sq_check_is_fp_q;
   logic sq_check_sign_ext_q;
   logic sq_check_is_mmio_q;
+  logic sq_check_pbmt_io_q;
   logic sq_check_is_lr_q;
   logic sq_check_is_amo_q;
   // Base-type copy of the staged data_fault_kind_e (bit-addressable for the
@@ -2381,7 +2387,12 @@ module load_queue #(
       sq_check_is_cached_region && sq_check_rob_tag_q == i_rob_head_tag && i_sq_committed_empty &&
       !coherent_address_fault && !i_flush_all && !i_flush_en;
   assign o_coherent_arm_tag = sq_check_rob_tag_q;
-  assign o_coherent_read_kind = sq_check_is_amo_q ? 2'd2 : sq_check_is_lr_q ? 2'd1 : 2'd0;
+  // Only PBMT=IO changes the replay policy for RAM. The shared MMIO bit
+  // keeps both NC and IO uncached and head-only. The IO bit travels with
+  // the request metadata and never gates issue, cache lookup or forwarding.
+  assign o_coherent_read_kind = sq_check_pbmt_io_q ? riscv_pkg::LqReadDevice :
+      sq_check_is_amo_q ? riscv_pkg::LqReadAmo :
+      sq_check_is_lr_q ? riscv_pkg::LqReadLr : riscv_pkg::LqReadLoad;
   assign o_coherent_read_tag = sq_check_rob_tag_q;
   assign o_coherent_write_tag = lq_rob_tag[amo_entry_idx];
 
@@ -2462,15 +2473,17 @@ module load_queue #(
     // PROBE_LAUNCH: the staged load may read memory during its probe when it
     // is an aligned, non-faulting ordinary load to cached memory. Every term
     // is already registered in the stage.
-    assign probe_launch_ok = PROBE_LAUNCH && cached_q && pma_ok_q && !misaligned_q &&
-        !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q &&
+    assign probe_launch_ok = CACHED_TIER_EN && PROBE_LAUNCH && cached_q && pma_ok_q &&
+        !misaligned_q && !sq_check_is_mmio_q && !sq_check_is_lr_q && !sq_check_is_amo_q &&
         (riscv_pkg::data_fault_kind_e'(sq_check_fault_kind_q) == riscv_pkg::DFAULT_NONE);
     // Svpbmt: the uncached alias of DDR is outside the PMA map, so an
     // untranslated access there faults; the data MMU sends an NC or IO access
     // there only as an MMIO load, which this check then accepts (atomics
     // there keep their access fault).
-    assign sq_check_pma_ok = pma_ok_q ||
-        (pbmt_alias_q && sq_check_is_mmio_q && !(sq_check_is_amo_q || sq_check_is_lr_q));
+    wire alias_ok = pbmt_alias_q && sq_check_is_mmio_q && !(sq_check_is_amo_q || sq_check_is_lr_q);
+    // Reject missing DDR before an SQ forward or an L0 hit can satisfy
+    // the load without ever reaching the memory port.
+    assign sq_check_pma_ok = CACHED_TIER_EN ? (pma_ok_q || alias_ok) : (pma_ok_q && !cached_q);
     assign sq_check_is_cached_region = cached_q;
     assign coherent_staged_misaligned = misaligned_q;
     assign coherent_staged_normal = normal_q;
@@ -5047,6 +5060,7 @@ module load_queue #(
   always_ff @(posedge i_clk) begin
     if (lq_addr_update_we) begin
       lq_is_mmio[lq_addr_update_idx] <= i_addr_update.is_mmio;
+      lq_pbmt_io[lq_addr_update_idx] <= i_addr_update_pbmt_io;
       lq_fault_kind[lq_addr_update_idx] <= i_addr_update.fault_kind;
     end
   end
@@ -5058,6 +5072,7 @@ module load_queue #(
   logic issue_mem_is_fp;
   logic issue_mem_sign_ext;
   logic issue_mem_is_mmio;
+  logic issue_mem_pbmt_io;
   logic issue_mem_is_lr;
   logic issue_mem_is_amo;
   riscv_pkg::data_fault_kind_e issue_mem_fault_kind;
@@ -5086,6 +5101,8 @@ module load_queue #(
                                                     : lq_sign_ext[issue_mem_stored_idx];
   assign issue_mem_is_mmio = issue_mem_from_update ? i_addr_update.is_mmio
                                                    : lq_is_mmio[issue_mem_stored_idx];
+  assign issue_mem_pbmt_io = issue_mem_from_update ? i_addr_update_pbmt_io
+                                                   : lq_pbmt_io[issue_mem_stored_idx];
   assign issue_mem_is_lr = issue_mem_from_update ? lq_is_lr[update_issue_payload_idx]
                                                  : lq_is_lr[issue_mem_stored_idx];
   assign issue_mem_is_amo = issue_mem_from_update ? lq_is_amo[update_issue_payload_idx]
@@ -5217,6 +5234,16 @@ module load_queue #(
 
   FDRE #(
       .INIT(1'b0)
+  ) sq_check_pbmt_io_ff (
+      .C (i_clk),
+      .CE(sq_check_payload_en),
+      .D (issue_mem_pbmt_io),
+      .Q (sq_check_pbmt_io_q),
+      .R (1'b0)
+  );
+
+  FDRE #(
+      .INIT(1'b0)
   ) sq_check_is_lr_ff (
       .C (i_clk),
       .CE(sq_check_payload_en),
@@ -5259,6 +5286,7 @@ module load_queue #(
       sq_check_is_fp_q      <= sq_check_is_fp_next;
       sq_check_sign_ext_q   <= sq_check_sign_ext_next;
       sq_check_is_mmio_q    <= sq_check_is_mmio_next;
+      sq_check_pbmt_io_q    <= issue_mem_pbmt_io;
       sq_check_is_lr_q      <= sq_check_is_lr_next;
       sq_check_is_amo_q     <= sq_check_is_amo_next;
       sq_check_fault_kind_q <= sq_check_fault_kind_next;
@@ -5582,16 +5610,16 @@ module load_queue #(
     end
   end
 
-  // -----------------------------------------------------------------
-  // Internal data: CDB completion stage result
-  // -----------------------------------------------------------------
+  // Queued results and bypasses both set valid. Keep their priority on
+  // the payload path so a late hit only joins the ready and hold terms.
+  (* keep = "true" *) wire cdb_stage_hold;
+  assign cdb_stage_hold = !cdb_stage_slot_available && !cdb_stage_result_flushed;
   always_ff @(posedge i_clk) begin
     if (!i_rst_n || i_flush_all) begin
       cdb_stage_valid <= 1'b0;
-    end else if (issue_cdb_fire || bypass_fire) begin
-      cdb_stage_valid <= 1'b1;
-    end else if (i_result_accepted || cdb_stage_result_flushed) begin
-      cdb_stage_valid <= 1'b0;
+    end else begin
+      cdb_stage_valid <= cdb_stage_hold ||
+          (completion_ready && (issue_cdb_found || bypass_source));
     end
   end
 
@@ -5822,7 +5850,7 @@ module load_queue #(
         $error("LQ: phase-identical SQ address anchors diverged");
       // Flush-cycle requests are legal; allocation gates reject them like the ROB.
       if (i_alloc_2.valid && i_alloc.valid && full_for_2)
-        $warning("LQ: slot-2 alloc attempted when full_for_2 (and slot-1 firing)");
+        $warning("LQ: slot-2 alloc offered with full_for_2 set and slot-1 valid");
       if (i_alloc_2.valid && !i_alloc.valid && full)
         $warning("LQ: slot-2 alloc attempted alone when full");
       if (i_flush_all && accept_mem_response)
@@ -6118,7 +6146,7 @@ module load_queue #(
   else $error("LQ: normal AMO compute/result boundary changed");
   assert property (@(posedge i_clk) disable iff (!reset_seen_q || !i_rst_n || i_flush_all)
       (amo_state == AMO_COMPUTE && amo_compute_owner_killed) |=> (amo_state == AMO_IDLE))
-  else $error("LQ: killed compute owner launched an AMO write");
+  else $error("LQ: killed AMO compute owner failed to return to IDLE");
 `endif
 `endif
 
@@ -6790,10 +6818,9 @@ module load_queue #(
     end
   end
 
-  // MMIO handoff requires ROB head. The router drains committed stores
-  // before accepting the device read.
+  // Only the ROB head may hand off MMIO on either launch path.
   always_comb begin
-    if (i_rst_n && launch_mem_issue && sq_check_is_mmio_q) begin
+    if (i_rst_n && (launch_mem_issue || probe_launch_fire) && sq_check_is_mmio_q) begin
       p_mmio_handoff_only_when_head : assert (sq_check_rob_tag_q == i_rob_head_tag);
     end
   end

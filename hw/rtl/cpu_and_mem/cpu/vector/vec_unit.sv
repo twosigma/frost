@@ -1769,7 +1769,7 @@ module vec_unit #(
           );
       end
       assert (!(push && (count_q == ($clog2(Depth) + 1)'(Depth))))
-      else $error("vec_unit: VIQ overflow on cpush_q push");
+      else $error("vec_unit: cpush_q requested a push with VIQ already full");
       assert (!push || ((cpush_vd_q & ((5'd1 << cpush_wlog2_q) - 5'd1)) == 5'd0))
       else
         $error(

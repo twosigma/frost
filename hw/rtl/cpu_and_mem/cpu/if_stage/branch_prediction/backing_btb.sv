@@ -18,11 +18,12 @@
  * Backing BTB: a set-associative second level behind the fast direct-mapped
  * BTB, 1024 entries in two ways by default (four ways for measurement). It
  * holds jumps: IF trains it with the BTB updates of JALs and JALRs, and
- * looks it up for the packet IF serves. PD turns a hit on a JAL or JALR that
- * fast prediction did not take into a PD redirect, with the return address
- * stack operation that the instruction's own encoding names, and refreshes
- * the entry that served it (hw/rtl/cpu_and_mem/cpu/README.md, "Backing
- * BTB").
+ * looks it up for the packet IF serves. PD can redirect a live JAL or JALR
+ * with a size-matched backing hit and no taken fast-BTB prediction, with
+ * the return address stack operation named by the instruction's encoding.
+ * Each such hit requests a refresh, including while PD holds a packet it
+ * may later squash and when ITTAGE supplies the target
+ * (hw/rtl/cpu_and_mem/cpu/README.md, "Backing BTB").
  *
  * Sets are indexed by PC word bits, like the fast BTB. An entry's tag holds
  * the PC bits above the index and PC[1], with the size and return type; its
@@ -123,9 +124,9 @@ module backing_btb #(
     input logic [XLEN-1:0] i_update_target,
     input logic            i_update_compressed,
     input logic            i_update_return,
-    // Refresh: the PC of an entry that served a prediction. A hit there
-    // points replacement away from its way. Dropped in a cycle with an
-    // update.
+    // The refresh PC names a live qualifying backing hit in PD. A refresh
+    // hit changes only replacement state, pointing it away from that way.
+    // An update takes priority in the same cycle.
     input logic            i_refresh,
     input logic [XLEN-1:0] i_refresh_pc
 );

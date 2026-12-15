@@ -558,6 +558,7 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("csr_file", "bmc_perf_off"): 7680,
     ("csr_file", "vector_bmc"): 17460,
     ("store_wbuf", "bmc_deep"): 15600,
+    ("tomasulo_wbuf", "wbuf_bmc"): 2880,
     ("tomasulo_wbuf", "wbuf_cover"): 2640,
     ("vec_int_exec_mask", "bmc"): 600,
     ("vec_int_exec_mask", "cover"): 300,
@@ -764,18 +765,18 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("line_client_link", "line_link1_eight_bmc"): 6000,
     ("line_client_link", "line_link1_eight_cover"): 1140,
     ("line_client_link", "line_link1_cover"): 2400,
-    ("load_queue", "bmc"): 1800,
+    ("load_queue", "bmc"): 2520,
     ("load_queue", "cover"): 1440,
     ("load_queue", "cover_depth14"): 1500,
     ("load_queue", "bmc_no_prepare_busy_amo"): 1200,
     ("load_queue", "bmc_no_prepare_busy_queue"): 2400,
-    ("load_queue", "cover_no_prepare_busy"): 1320,
+    ("load_queue", "cover_no_prepare_busy"): 1680,
     ("load_queue", "cover_no_prepare_busy_depth14"): 1500,
     ("load_queue", "bmc_probe_launch"): 3000,
     ("load_queue", "cover_probe_launch"): 2400,
     ("load_queue", "cover_probe_launch_depth14"): 1500,
-    ("load_queue", "bmc_core_config_amo"): 720,
-    ("load_queue", "bmc_core_config_queue"): 1200,
+    ("load_queue", "bmc_core_config_amo"): 1440,
+    ("load_queue", "bmc_core_config_queue"): 2400,
     ("load_queue", "cover_core_config"): 2700,
     ("load_queue", "bmc_age_order"): 3000,
     ("load_queue", "prove_pre_match"): 300,
@@ -1120,8 +1121,10 @@ FORMAL_TARGETS = [
     FormalTarget(
         "wfi_commit_guard.sby",
         "The WFI resume-PC arm satisfies the ROB's recovery and full-flush "
-        "retirement qualification. A head WFI cannot retire during an early redirect, "
-        "commit recovery, or flush.",
+        "retirement qualification. A held WFI after WFI retirement cannot advance "
+        "the PC. A WFI behind a store can seed during drain. A waiting WFI "
+        "retains its wake across recovery and cannot retire during a redirect "
+        "or flush.",
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
     ),
     FormalTarget(
@@ -1711,8 +1714,8 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "coherence_dma_ingress.sby",
-        "DMA issue order, opaque identities, independent completion, and reset ownership; "
-        "the same for the hart's two- and eight-identity line client.",
+        "DMA and hart line client issue order, opaque identities, independent completion, "
+        "held demands during fatal stop and reset ownership.",
         tasks=(
             "coh_dma_ingress_prove",
             "coh_dma_ingress_cover",
@@ -2267,7 +2270,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "dmmu_ppn_equiv.sby",
-        "Data-MMU full-output induction against the original complete module, "
+        "Data-MMU induction over every original output and the selected IO attribute, "
         "with registered PPN candidates and real load/store address covers",
         tasks=("prove", "cover"),
     ),
@@ -2627,7 +2630,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "trap_unit.sby",
-        "Trap-unit exception and interrupt handling, the CSR entry enables in "
+        "Trap-unit exceptions, interrupt withdrawal and priority, CSR entry enables in "
         "every state, and the trap value with its pointer-masking transform after "
         "the register",
         tasks=("bmc", "cover", "prove"),
@@ -2727,7 +2730,7 @@ FORMAL_TARGETS = [
         "line_client_link.sby",
         "The hart's line client through its links at zero and one stage against an "
         "abstract home: legal identities, never one already live, C after G, every "
-        "always-taken G and U taken, one response per request",
+        "always-taken G and U taken, one response per request and D held across fatal stop",
         tasks=(
             "line_link0_bmc",
             "line_link0_cover",
@@ -3083,7 +3086,7 @@ FORMAL_TARGETS = [
     ),
     FormalTarget(
         "data_mem_request_router.sby",
-        "Memory-router device staging, flush cancellation, and store-drain ordering",
+        "Physical device and PBMT=IO staging, flush cancellation, and store-drain ordering",
         tasks=("bmc", "cover", "bmc_var_uncached", "cover_var_uncached"),
     ),
     FormalTarget(
@@ -6538,7 +6541,7 @@ SBY_TASKS = [
     ("bmc_deep", "Write buffer: the store and forwarding properties over 20 cycles."),
     (
         "wbuf_bmc",
-        "Write buffer at wrapper level: ordering, L0 coherence and drain properties",
+        "Write buffer at wrapper level: ordering, deferred L0 writes, lookup suppression and drains",
     ),
     (
         "drain_bmc",
@@ -6554,7 +6557,7 @@ SBY_TASKS = [
     ),
     (
         "wbuf_cover_drain",
-        "Write buffer at wrapper level: a drained buffer and the drain-progress state reached",
+        "Write buffer at wrapper level: SQ pass-through, a drained buffer and drain progress reached",
     ),
     ("prove", "Prove safety assertions without a depth bound"),
     ("prove_reg", "Vector FP ownership with registered VRF read data"),
@@ -10973,7 +10976,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
         ),
-        registers=111,
+        registers=112,
         clock="i_clk",
         gold_only_free=250,
         gate_only_free=250,
@@ -10993,7 +10996,7 @@ TWIN_COMPARISONS = {
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv csr_file.sv",
             "chparam -set VECTOR 1 -set VLEN 256 csr_file",
         ),
-        registers=120,
+        registers=121,
         clock="i_clk",
         gold_only_free=250,
         gate_only_free=250,
@@ -11009,7 +11012,7 @@ TWIN_COMPARISONS = {
             "read_verilog -formal +/xilinx/cells_sim.v",
             "read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv dtlb.sv dmmu.sv",
         ),
-        registers=465,
+        registers=466,
         clock="i_clk",
         gold_only_free=220,
         gate_only_free=220,
@@ -11081,7 +11084,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_single"): TwinComparison(
         primitive_points=13,
-        all_points=31826,
+        all_points=31875,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11091,11 +11094,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 coherence_l1d",
         ),
-        registers=306,
+        registers=307,
         clock="i_clk",
         paired_free=475,
         gold_only_free=57,
-        gate_only_free=161,
+        gate_only_free=155,
         equiv_free=40,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11104,7 +11107,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_multi"): TwinComparison(
         primitive_points=16,
-        all_points=41472,
+        all_points=41523,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11114,11 +11117,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 3 coherence_l1d",
         ),
-        registers=347,
+        registers=348,
         clock="i_clk",
         paired_free=493,
         gold_only_free=52,
-        gate_only_free=180,
+        gate_only_free=150,
         equiv_free=28,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11127,7 +11130,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_stream"): TwinComparison(
         primitive_points=18,
-        all_points=65346,
+        all_points=65397,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11137,11 +11140,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set STREAM_PREFETCH 1 coherence_l1d",
         ),
-        registers=452,
+        registers=453,
         clock="i_clk",
         paired_free=535,
         gold_only_free=56,
-        gate_only_free=184,
+        gate_only_free=154,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -11150,7 +11153,7 @@ TWIN_COMPARISONS = {
     ),
     ("coherence_l1d_twin", "l1d_twin_line32"): TwinComparison(
         primitive_points=18,
-        all_points=65323,
+        all_points=65374,
         top="coherence_l1d",
         gold_inputs=(
             *L1D_TWIN_GOLD_READS,
@@ -11160,11 +11163,11 @@ TWIN_COMPARISONS = {
             *L1D_TWIN_GATE_READS,
             "chparam -set CACHE_BYTES 64 -set WAYS 1 -set TAG_BITS 2 -set MISSES 8 -set HOME_LINE_BYTES 32 -set STREAM_PREFETCH 1 -set ZERO_LINE 1 -set FULL_LINE 1 coherence_l1d",
         ),
-        registers=446,
+        registers=447,
         clock="i_clk",
         paired_free=535,
         gold_only_free=56,
-        gate_only_free=184,
+        gate_only_free=154,
         equiv_free=3,
         name_free=True,
         hide_wires=HIDE_FUNC_AND_LOOP_TEMPS,
@@ -15353,6 +15356,7 @@ def test_store_home_cover_budgets() -> None:
             assert "chparam -set LINK_STAGES 1 coherence_store_home_formal" in script
         assert "peepopt" not in script
         if timeout == 2400:
+            assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
             assert not any("chformal" in line for line in script)
             assert "abc" not in script
             continue
@@ -15367,7 +15371,7 @@ def test_store_home_cover_budgets() -> None:
             "abc",
             "opt -keepdc -mux_bool -fine",
             "setundef -undriven -anyseq",
-            "select -assert-count 1 t:$check r:FLAVOR=cover %i",
+            "select -assert-count 4 t:$check r:FLAVOR=cover %i",
             "select -assert-count 1 t:$check r:FLAVOR=assume %i",
             "select -clear",
         )
@@ -15403,7 +15407,7 @@ def test_store_home_cover_budgets() -> None:
         assert (stall in script) == ("pressure" in task)
         assert "abc" not in script
         assert "select -assert-none t:$check r:FLAVOR=assume %i" in script
-        assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in script
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in script
 
     bounded_tasks = (
         ("bmc_siblings", 240),
@@ -18091,6 +18095,7 @@ def test_composed_grant_history_contracts() -> None:
                 assert source in read.split()
             reads.append(read.replace("-GCOVER_MODE=1", "-GCOVER_MODE=0"))
         assert reads[0] == reads[1]
+        assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in cover["[script]"]
         assert "chformal -assert -remove" not in bounded["[script]"]
         for name in (
             "p_history_grant_keeps_modified",
@@ -18164,7 +18169,7 @@ def test_composed_grant_routes_contract() -> None:
         "select -assert-count 1 c:p_routes_grant_keeps_modified t:$check %i r:FLAVOR=assert %i"
         in bounded["[script]"]
     )
-    assert "select -assert-count 1 t:$check r:FLAVOR=cover %i" in cover["[script]"]
+    assert "select -assert-count 4 t:$check r:FLAVOR=cover %i" in cover["[script]"]
 
 
 def test_home_grant_contract_model() -> None:

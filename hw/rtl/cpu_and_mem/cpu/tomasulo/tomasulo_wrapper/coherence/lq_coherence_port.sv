@@ -633,12 +633,12 @@ module lq_coherence_port #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("lq_coherence_port: invalidation for slot %0d never admitted", i_inval_slot);
+        $error("lq_coherence_port: invalidation for slot %0d with no current owner", i_inval_slot);
       if (i_release_valid && !adm_valid_q[i_release_slot])
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("lq_coherence_port: release of slot %0d never admitted", i_release_slot);
+        $error("lq_coherence_port: release of slot %0d with no current owner", i_release_slot);
     end
   end
 `endif
