@@ -33,6 +33,22 @@ from test_run_cocotb import TEST_REGISTRY
 # Local configurations by reason. Enumerate the bases and widths explicitly so
 # neither a new variant nor an inherited include_in_pytest=False opts itself out.
 LOCAL = {
+    "Directed physical address limits, relocated DDR and cross-tier fetch": [
+        "cpu_top_fetch_dirty_span",
+        "dmmu_pa56",
+        "immu_pa56",
+        "platform_fetch_tier_span",
+        "ptw_pa56",
+        "ptw_relocated_ddr",
+    ],
+    "Misaligned exception priority with and without hardware assistance": [
+        "cpu_top_misaligned_assist",
+        "cpu_top_misaligned_no_assist",
+    ],
+    "Full-visibility fetch probes at intermediate DDR capacities": [
+        "fetch_prefetch_physical_limit_carry",
+        "fetch_prefetch_physical_limit_carry_4g",
+    ],
     "Long board-scale benchmarks and stress sweeps": """
         amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
         copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs

@@ -1175,7 +1175,8 @@ Block benches ignore this setting, and so do applications with a fixed
 layout, such as `opensbi_smoke`. In the DDR tier, pytest skips the programs
 in `DDR_TIER_EXCLUDE`: the DDR probes (`ddr_*`), which already target DDR,
 the fetch fuzzers (`*_fetch_fuzz`), which use their own build,
-`rvfi_memory` and `rvfi_memory_l1i32`, which already run from DDR,
+`rvfi_memory`, `rvfi_memory_l1i32`, `hart_mixed_page_word1` and
+`presenter_mixed_page_word1`, which already run from DDR,
 `vec_string_<part>_v*` correctness sweeps, which CI runs in the BRAM tier,
 `fencei_jit_bench`, whose generated code already runs in DDR,
 and `vec_perf_bench_v*` and `vec_perf_bench_shapes_v*`, which always
@@ -1331,6 +1332,7 @@ reset the CPU themselves for each case.
 | Entries that run once | Reason |
 | --- | --- |
 | `ddr_walk` | The zero sweep must precede all DDR writes. CPU reset retains the patterns from the first boot. |
+| `hart_mixed_page_word1`, `presenter_mixed_page_word1` | One boot of the fixed DDR image exercises both crossing directions and four same-page loops. The bench checks each retirement sequence through the final trap. |
 | `vec_perf_bench_v128`, `vec_perf_bench_v256`, `vec_perf_bench_v512`, `vec_perf_bench_shapes_v128`, `vec_perf_bench_shapes_v256`, `vec_perf_bench_shapes_v512` | One application boot with warmed scalar and vector measurements. Each width forces cached DDR and skips the duplicate tier. |
 | `coremark_pro_loops`, `coremark_pro_nnet`, `fencei_jit_bench`, `fetch_align_probe`, `fplat_probe`, `irq_take_latency`, `ldlat_probe`, `lq_stale_slot_probe`, `vec_stride_test_v256`, `vec_index_test_v256`, `vec_segment_test_v256`, `vec_ff_test_v256`, `vec_vstart_irq_test_v256`, `vec_uncached_test_v256`, `vec_uncached_grant_test_v256`, `vec_crypto_irq_test_v128_sha512`, `vec_crypto_irq_test_v128_aes_sha256`, `vec_crypto_irq_test_v256_sha512`, `vec_crypto_irq_test_v256_aes_sha256`, `vec_device_shield_test_v256`, `vec_csr_order_test_v256`, `vec_page_reuse_test_v256` | Run time |
 | `opensbi_smoke`, `opensbi_smoke_no_misaligned_hw` | The shim refuses to re-enter mutable OpenSBI state without a fresh preload |
@@ -3127,6 +3129,12 @@ They force full VPI visibility to inspect fixture geometry and fetch activity.
 The fixture keeps response-error reporting disabled; production provider and
 memory-error benches cover that policy.
 
+`presenter_mixed_page_word1` runs an Sv39 program on the real-memory fixture.
+`hart_mixed_page_word1` runs the same image on the production hart. Both
+check split instruction bytes in each direction between BRAM and DDR and
+count eight iterations of each same-page loop at a mixed boundary. Each
+configuration runs once on the BRAM axis of CI with a fixed DDR driver.
+
 ```bash
 ./scripts/frost.py run make -C tests clean
 ./scripts/frost.py run python3 tests/test_testrig.py
@@ -4830,18 +4838,18 @@ runs, but together grew from 42.8 to 54.3 minutes between the last two. The
 logs therefore indicate variation in hosted execution speed as well as new
 vector coverage; the added benches alone do not explain the increase.
 
-The five jobs run 464 benches, with 237 in A, 195 in B, 19 in C, seven in D
-and six in E. A includes `cpu_top_writethrough` and `debug_conformance`.
-B runs `nic_mac_cdc` alongside the other NIC unit tests. C contains the
-other five `cpu_top_*` cases, the four `platform_*_reset*` cases,
-`coherence_stale_line_prefetch_l2`, `coherence_stale_line_pressure`, both
-`coherence_home_progress*` configurations, the two fence retirement tests,
-`cpu_cdb_progress`, `directed_traps`, `vec_fp_exec_v128` and
-`vec_integer_exec_v256`. D and E split the four VLEN 256 and 512 vector FP
-executor benches. D also runs `coherence_stale_line`, the two external-DDR
-reset variants, `nic_pause_gmii` and `rvfi_no_cached_tier`. E runs
-`platform_asic_bram` and `platform_no_cached_tier` alongside
-`pmu_accounting` and `perf_vector_and_store_accounting`. The shard checks require each unit
+The five jobs run 472 benches, with 238 in A, 193 in B, 27 in C, 7 in D
+and 7 in E. A includes `cpu_top_writethrough`, `debug_conformance` and
+`platform_ext_ddr_reset_link`. B includes `nic_mac_cdc` and `fetch_parcel_queue`.
+C covers the other five `cpu_top_*` cases, the three remaining platform reset
+cases, `rvfi_no_cached_tier`, the two fence retirement tests, both
+`coherence_home_progress*` and `coherence_l1d_zero_two_set*` configurations,
+`cpu_cdb_progress`, `directed_traps` and `vec_fp_exec_v128`. D and E split
+the four VLEN 256 and 512 vector FP executor benches. D also runs
+`coherence_stale_line`, the two external-DDR board reset simulations,
+`nic_pause_gmii` and `coherent_cpu_faults`. E runs `platform_asic_bram`,
+`platform_no_cached_tier`, `vec_integer_exec_v256`, `pmu_accounting` and
+`perf_vector_and_store_accounting`. The shard checks require each unit
 bench to appear once.
 
 [ci_unit_budgets.json](fixtures/ci_unit_budgets.json) records the source jobs
@@ -4905,7 +4913,7 @@ lighter unit benches backfill beside them within the 11.5 GB ceiling (leaving
 headroom below 13 GB for host OS, Docker and the hosted runner agent on 16 GB
 runners). In [ci_unit_budgets.json](fixtures/ci_unit_budgets.json), each
 `toplevel_memory_peak_bytes` entry is marked `measured` (24 toplevels measured
-under toggle coverage in a 4-CPU/16 GB container) or `assumed` (147 ceilings of
+under toggle coverage in a 4-CPU/16 GB container) or `assumed` (148 ceilings of
 1.5 GB or 2.0 GB and an 8.7 GB ceiling for `frost_rvfi_platform` based on
 the full `frost` build). The vector and store accounting bench has its own
 `case_memory_peak_bytes` entry for its vector-enabled model with full signal

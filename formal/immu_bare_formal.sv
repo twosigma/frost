@@ -53,6 +53,7 @@ module immu_bare_formal #(
       .i_pc(pc),
       .o_pa0(pa0),
       .o_pa1(pa1),
+      .o_split_hint(),
       .o_pa_valid(pa_valid),
       .o_fault0(fault0),
       .o_fault0_page(page0),

@@ -8686,6 +8686,24 @@ for _capacity_log2 in (30, 31, 32, 33, 34, 35, 37):
         )
     )
 
+for _name, _size in (
+    ("fetch_prefetch_physical_limit_carry", "2g"),
+    ("fetch_prefetch_physical_limit_carry_4g", "4g"),
+):
+    _base_config = TEST_REGISTRY[f"pa_width_test_{_size}"]
+    TEST_REGISTRY[_name] = replace(
+        _base_config,
+        python_test_module="cocotb_tests.test_fetch_prefetch_physical_limit",
+        app_name="fetch_prefetch_physical_limit_carry",
+        description=f"Bare prefetch and Sv39 demand across 4 GiB with {_size[0]} GiB DDR",
+        rerun_after_reset=False,
+        extra_env=(
+            *_base_config.extra_env,
+            ("FROST_FULL_VISIBILITY", "1"),
+            ("COCOTB_TEST_FILTER", f"{_name}$"),
+        ),
+    )
+
 # Exercise both supported instruction-cache geometries without instruction injection.
 TEST_REGISTRY["rvfi_memory_l1i32"] = replace(
     TEST_REGISTRY["rvfi_memory"],
@@ -8694,6 +8712,24 @@ TEST_REGISTRY["rvfi_memory_l1i32"] = replace(
         *TEST_REGISTRY["rvfi_memory"].verilator_extra_args,
         "-GL1I_CACHE_BYTES=32768",
     ),
+)
+
+TEST_REGISTRY["presenter_mixed_page_word1"] = replace(
+    TEST_REGISTRY["rvfi_memory"],
+    python_test_module="cocotb_tests.test_presenter_mixed_page_word1",
+    app_name="presenter_mixed_page_word1",
+    description=(
+        "Cross-tier Sv39 fetch, same-page loops and retirement on the RVFI memory fixture"
+    ),
+    rerun_after_reset=False,
+)
+
+TEST_REGISTRY["hart_mixed_page_word1"] = replace(
+    TEST_REGISTRY["presenter_mixed_page_word1"],
+    description="Cross-tier Sv39 fetch, same-page loops and retirement on the production hart",
+    extra_env=(("FROST_COCOTB_MEM_CONFIG", "ddr"),),
+    verilator_extra_args=(),
+    nic_mac_clocks=False,
 )
 
 # Independent CPU clocks use each program's checks and peripheral settings.
@@ -8852,10 +8888,10 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "coherence_cluster_fill_cycle_2",
         "coherence_cluster_fill_cycle_4",
         "coherence_cluster_misses",
+        "coherence_cluster_stream",
         "coherence_cluster_stress",
         "coherence_cluster_stress_direct_mapped",
         "coherence_cluster_stress_wide",
-        "coherence_cluster_stream",
         "coherence_dma_ingress",
         "coherence_dma_ingress_8",
         "coherence_endpoints_local",
@@ -8903,6 +8939,7 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "dmmu",
         "early_misprediction_recovery",
         "ex_comb_synthesizer",
+        "fetch_parcel_queue",
         "fetch_provider_direct",
         "fetch_provider_direct128",
         "frost_cache_concurrency",
@@ -8989,24 +9026,24 @@ UNIT_TESTS_IN_JOB_B = frozenset(
         "vec_f2i_f16_i8",
         "vec_f2i_f64_i32",
         "vec_fd_fma",
-        "vec_fp_lane",
-        "vec_fp_overlap_v128",
-        "vec_fp_overlap_v256",
-        "vec_fp_overlap_v512",
-        "vec_fp_overlap_reg_v128",
-        "vec_fp_overlap_reg_v256",
-        "vec_fp_overlap_reg_v512",
-        "vec_fp_vmu_v128",
-        "vec_fp_vmu_v256",
-        "vec_fp_vmu_v512",
-        "vec_fp_contexts",
         "vec_fdivsqrt32",
         "vec_fdivsqrt64",
         "vec_fma16",
         "vec_fma32",
         "vec_fma64",
+        "vec_fp_contexts",
+        "vec_fp_lane",
         "vec_fp_misc32",
         "vec_fp_misc64",
+        "vec_fp_overlap_reg_v128",
+        "vec_fp_overlap_reg_v256",
+        "vec_fp_overlap_reg_v512",
+        "vec_fp_overlap_v128",
+        "vec_fp_overlap_v256",
+        "vec_fp_overlap_v512",
+        "vec_fp_vmu_v128",
+        "vec_fp_vmu_v256",
+        "vec_fp_vmu_v512",
         "vec_head_controls_v256",
         "vec_head_mmu_v128",
         "vec_hold_rows_direct",
@@ -9050,11 +9087,10 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "platform_dma_reset",
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
-        "platform_ext_ddr_reset_link",
-        "vec_fp_exec_v128",
-        "vec_integer_exec_v256",
         "ptw_leaf_change",
+        "rvfi_no_cached_tier",
         "tomasulo_wrapper_shared_link",
+        "vec_fp_exec_v128",
     }
 )
 # The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
@@ -9062,10 +9098,10 @@ UNIT_TESTS_IN_JOB_C = frozenset(
 UNIT_TESTS_IN_JOB_D = frozenset(
     {
         "coherence_stale_line",
+        "coherent_cpu_faults",
         "frost_reset_release_vcu118",
         "frost_reset_release_x3",
         "nic_pause_gmii",
-        "rvfi_no_cached_tier",
         "vec_fp_exec_reg_v256",
         "vec_fp_exec_v512",
     }
@@ -9073,11 +9109,12 @@ UNIT_TESTS_IN_JOB_D = frozenset(
 UNIT_TESTS_IN_JOB_E = frozenset(
     {
         "perf_vector_and_store_accounting",
-        "pmu_accounting",
         "platform_asic_bram",
         "platform_no_cached_tier",
+        "pmu_accounting",
         "vec_fp_exec_reg_v512",
         "vec_fp_exec_v256",
+        "vec_integer_exec_v256",
     }
 )
 UNIT_TEST_PARAMS = [
@@ -9106,7 +9143,7 @@ UNIT_TEST_PARAMS = [
 #   - ddr_*: already DDR-focused (execute-from-DDR, SMC, cached-region writes at
 #     CACHED_BASE). A whole-program DDR relocation would be redundant or would
 #     clobber their fixed-address writes, so they run in the bram-tier job only.
-#   - rvfi_memory*: real-DDR fixture checks already select their memory tier.
+#   - rvfi_memory* and the mixed-page programs already select their memory tier.
 #   - vec_string_*: the string correctness shards run once in the bram tier.
 #   - device_shield_test: the driver starts in BRAM during the L2 reset sweep
 #     to exercise a stalled device store.
@@ -9130,7 +9167,9 @@ DDR_TIER_EXCLUDE = {
         "cache_counters_openocd",
         "device_shield_test",
         "fencei_jit_bench",
+        "hart_mixed_page_word1",
         "hw_debug_check_openocd",
+        "presenter_mixed_page_word1",
     }
 }
 

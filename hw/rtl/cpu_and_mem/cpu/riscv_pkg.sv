@@ -1784,6 +1784,14 @@ package riscv_pkg;
     pma_cached_ok = (addr >= XLEN'(DdrBase)) && (addr < XLEN'(DdrLimit));
   endfunction
 
+  // A fault needs no second read and its PA may be a placeholder from
+  // the page lookup. Keep the fault in word 0's provider in that case.
+  function automatic logic fetch_word1_cached(input logic cached0,
+                                              input logic [PhysAddrBits-1:0] pa1, input logic valid,
+                                              input logic fault0, input logic fault1);
+    fetch_word1_cached = valid && !fault0 && !fault1 ? pma_cached_ok(XLEN'(pa1)) : cached0;
+  endfunction
+
   // Instruction fetch: configured executable Normal memory regions.
   function automatic logic pma_fetch_ok(input logic [XLEN-1:0] addr);
     pma_fetch_ok = ((PmaUncachedExecBytes != 0) &&

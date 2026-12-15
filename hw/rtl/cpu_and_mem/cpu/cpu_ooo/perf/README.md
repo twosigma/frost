@@ -400,7 +400,7 @@ in-flight L2 samples, including write statistics and occupancy levels.
 | 115 | 9 | `L2_HIT` | event | An L2 access hits at the tag stage |
 | 116 | 10 | `L2_MISS` | event | An L2 access misses at the tag stage |
 | 117 | 11 | `L2_WRITEBACK` | event | Memory accepts a write from an L2 writeback slot, including dirty-block writes from `cbo.clean` and `cbo.flush` |
-| 118 | 12 | `L1I_FETCH_MISS_STALL` | cycle | Fetch is in the cached tier, its window is not ready, and an L1I miss is outstanding (any miss, including a next-line prefetch). Pipeline stalls, low-BRAM fetch, fills discarded by `fence.i`, and prefetch misses behind a ready window do not count |
+| 118 | 12 | `L1I_FETCH_MISS_STALL` | cycle | At least one word needs the cached tier, its response is pending, and an L1I miss is outstanding (including a next-line prefetch). Pipeline stalls, BRAM-only fetches, fills discarded by `fence.i`, and prefetch misses behind a ready cached response do not count |
 | 119 | 13 | `L1D_MISS_CYCLES_SUM` | sum | The number of L1D misses outstanding this cycle: read slots waiting on a miss, acquired store records, the head store waiting to acquire after a miss, and a home SC waiting for its grant or result (`miss_outstanding`, `cache_perf_pkg::MissOutstandingBits` wide, at most 12) |
 | 120 | 14 | `L2_MISS_CYCLES_SUM` | sum | Occupied non-CMO home fills this cycle, including prefetch fills and installed fills waiting for their seats to clear |
 | 121 | 15 | `L1I_HIT_UNDER_MISS` | event | An L1I hit resolved while at least one L1I miss was outstanding |

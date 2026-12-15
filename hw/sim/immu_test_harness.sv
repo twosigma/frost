@@ -127,6 +127,7 @@ module immu_test_harness #(
       .i_pc(pc_q),
       .o_pa0(o_pa0),
       .o_pa1(o_pa1),
+      .o_split_hint(),
       .o_pa_valid(o_pa_valid),
       .o_pa_valid_copy(o_pa_valid_copy),
       .o_fault0(o_fault0),

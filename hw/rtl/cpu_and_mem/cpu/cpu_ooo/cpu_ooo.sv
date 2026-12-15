@@ -139,6 +139,7 @@ module cpu_ooo #(
     output logic [XLEN-1:0] o_pc,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa0,  // PA of the window's word 0
     output logic [riscv_pkg::PhysAddrBits-1:0] o_fetch_pa1,  // PA of the next word
+    output logic o_fetch_split_hint,  // early provider split, meaningful with PA valid
     output logic o_fetch_pa_valid,  // always with translation off; Sv39: o_pc's result is visible
     output logic o_fetch_fault0,  // word 0 unfetchable (deliver a fault-tagged window)
     output logic o_fetch_fault0_page,  // ...page fault (else access fault)
@@ -1056,6 +1057,7 @@ module cpu_ooo #(
       .o_fetch_pa0,
       .o_fetch_pa1,
       .o_fetch_pa_valid,
+      .o_fetch_split_hint,
       .o_fetch_fault0,
       .o_fetch_fault0_page,
       .o_fetch_fault1,
@@ -4098,7 +4100,8 @@ module cpu_ooo #(
     if (rst_self || flush_all) csr_irq_dispatch_hold_q <= 1'b0;
     else if (csr_commit_fire) csr_irq_dispatch_hold_q <= interrupt_pending || csr_irq_possible;
     // IMSIC file writes and claims need one more priority sample.
-    else if (imsic_irq_update_q) csr_irq_dispatch_hold_q <= csr_irq_dispatch_hold_q || interrupt_pending;
+    else if (imsic_irq_update_q)
+      csr_irq_dispatch_hold_q <= csr_irq_dispatch_hold_q || interrupt_pending;
     // Only the trap unit can extend the hold through arming and store drain.
     else
       csr_irq_dispatch_hold_q <= (csr_irq_update_q || csr_irq_dispatch_hold_q) && trap_drain_wait;

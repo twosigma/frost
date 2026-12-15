@@ -155,6 +155,7 @@ module btb_invalidate_hold_formal #(
       .o_fetch_need_word1(),
       .o_fetch_pa0(),
       .o_fetch_pa1(),
+      .o_fetch_split_hint(),
       .o_fetch_pa_valid(),
       .o_fetch_fault0(),
       .o_fetch_fault0_page(),

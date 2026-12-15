@@ -2092,8 +2092,12 @@ protocol). A fill of the line allocated before the probe's decision is never
 withheld: the probe waits for it and invalidates what it installs.
 
 Pending probe acknowledgements take the response port ahead of ordinary
-write acknowledgements and hold off new read hits. An owed miss response
-can go first. The next miss must wait behind the probe for its first cycle.
+acknowledgements and hold off new read hits, so a stream of hits cannot
+starve them. A probe can consume a store's response slot. In caches with
+probes, T then holds new read hits until the ordered store acknowledgements
+have drained. In-flight hit data keeps priority and the input skid can
+apply backpressure. Caches with no probe slots omit this drain state.
+An owed miss response can go first. The next miss must wait behind the probe for its first cycle.
 
 ### Maintenance
 

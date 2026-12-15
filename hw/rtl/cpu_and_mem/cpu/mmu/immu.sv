@@ -78,6 +78,9 @@ module immu #(
     output logic [riscv_pkg::PhysAddrBits-1:0] o_pa0,
     output logic [riscv_pkg::PhysAddrBits-1:0] o_pa1,
     output logic o_pa_valid,
+    // Early split indication for fetch steering. Exact when o_pa_valid,
+    // otherwise it may describe a stale pair and cannot authorize a read.
+    output logic o_split_hint,
     // Copies of o_pa_valid (of !o_pa_valid with PA_COPY_HOLD) for fanout to
     // decoded-queue shadow selects.
     output logic [PA_VALID_COPIES-1:0] o_pa_valid_copy,
@@ -1003,6 +1006,15 @@ module immu #(
   assign o_split_tier_early = pc_page_cross && (i_active ? split_tier_q : bare_split_tier);
   assign o_fault0_early = i_active ? f0_q : bare_verdict.bare_fault0;
   assign o_split_tier = o_pa_valid && o_split_tier_early;
+
+  // A resolved crossing key can also serve a non-crossing PC in its
+  // first page. Qualify the saved page pair with just the live offset so
+  // F1 sees entry and exit immediately, without the page tag comparison.
+  // A fault's placeholder PPN must never force a second provider.
+  wire translated_split = resolved_q && !f0_q && !f1_q &&
+      (riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'(pa0_q)) !=
+       riscv_pkg::pma_cached_ok(riscv_pkg::XLEN'({pa1_ppn, 12'b0})));
+  assign o_split_hint = pc_page_cross && (i_active ? translated_split : bare_split_tier);
 
   // Apply the live-PC compare last, for timing.
   (* keep = "true" *) logic visible_before_pc_compare;

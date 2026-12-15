@@ -330,6 +330,7 @@ module if_prediction_walk_past_formal (
       .o_fetch_need_word1(fetch_need_word1),
       .o_fetch_pa0(),
       .o_fetch_pa1(),
+      .o_fetch_split_hint(),
       .o_fetch_pa_valid(fetch_pa_valid),
       .o_fetch_fault0(fetch_fault0),
       .o_fetch_fault0_page(),
@@ -1025,6 +1026,7 @@ module immu #(
     input  logic                  [                   XLEN-1:0] i_pc,
     output logic                  [riscv_pkg::PhysAddrBits-1:0] o_pa0,
     output logic                  [riscv_pkg::PhysAddrBits-1:0] o_pa1,
+    output logic                                                o_split_hint,
     output logic                                                o_pa_valid,
     output logic                  [        PA_VALID_COPIES-1:0] o_pa_valid_copy,
     output logic                                                o_fault0,
@@ -1048,6 +1050,7 @@ module immu #(
   (* anyseq *) logic [riscv_pkg::Sv39VpnBits-1:0] f_walk_vpn;
   assign o_pa0 = f_pa0;
   assign o_pa1 = f_pa1;
+  assign o_split_hint = 1'b0;  // Unused by this single-provider harness.
   assign o_pa_valid = f_pa_valid;
   assign o_pa_valid_copy = {PA_VALID_COPIES{PA_COPY_HOLD ? !f_pa_valid : f_pa_valid}};
   assign o_fault0 = f_fault0;
