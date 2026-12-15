@@ -1,4 +1,4 @@
-# FROST Multi-Benchmark RTL Correlation & Simulation Speedup Report
+# FROST Multi-Benchmark RTL Correlation Report
 
 **Platform Baseline**: FROST `platform_top.sv` (`cpu_top.sv` + `soc_top.sv`)\
 **Memory Architecture**: Single-channel 512-bit (64B) AXI4 master/slave interface to DDR (`axi_behavioral_memory.sv`, `LATENCY=30`)\
@@ -16,17 +16,19 @@ This report records cycle-accurate Verilator RTL measurements across three compl
 2. **`tomasulo_perf`**: Microarchitectural directed benchmark measuring 14 isolated execution primitives (dependent vs. independent ALU, multiplier pipelining, store forwarding, loop buffers, FP, and atomics).
 3. **`ddr_mlp_test`**: Memory-Level Parallelism (MLP) probe measuring concurrent L1D/L2 demand misses, MSHR allocation, and single-channel 512-bit AXI DDR latency hiding.
 
-The synthetic CoreMark workload has a **+2.6% IPC difference** from the archived RTL run and executes at **65,372 simulated cycles/s**. The Tomasulo and DDR MLP event captures have no executable instruction stream or model IPC comparison.
+The stored aggregate CoreMark comparison gives a **+4.22% IPC difference**
+for unequal work. The Tomasulo and DDR MLP calibration records summarize
+their RTL traces.
 
 ---
 
 ## 2. Multi-Benchmark Correlation Summary Table
 
-| Benchmark | Domain Evaluated | RTL Verilator Cycles | RTL Retired Micro-ops | RTL Sustained IPC | Model Replay / Exec IPC | Correlation Delta | RTL Wall Time (s) | Model Wall Time (s) | Model Speedup Factor |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`coremark`** (Timed Region) | Integer Compute & Branch Locality | 239,452 | 234,317 | **0.9786** | **1.0045** | **+2.6%** | ~23.5 s | 0.142048 s | **165.4x runtime ratio** (unequal work) |
-| **`tomasulo_perf`** (Full Suite) | Microarchitectural Primitives (14 Benches) | 487,313 | 175,025 | **0.3592** | Not available | Not compared | 306.88 s (~5.1 min) | Not available | Not available |
-| **`ddr_mlp_test`** (Full Run) | Memory-Level Parallelism & DDR Overlap | 94,010 | 30,427 | **0.3237** | Not available | Not compared | 54.25 s | Not available | Not available |
+| Benchmark | RTL cycles | RTL retirements | RTL IPC | Synthetic model IPC | IPC difference |
+|---|---:|---:|---:|---:|---:|
+| **`coremark`** (timed region) | 239,452 | 234,317 | **0.9786** | **1.0199** | **+4.22%** (unequal work) |
+| **`tomasulo_perf`** (full suite) | 487,313 | 175,025 | **0.3592** | — | — |
+| **`ddr_mlp_test`** (full run) | 94,010 | 30,427 | **0.3237** | — | — |
 
 ---
 
@@ -34,14 +36,19 @@ The synthetic CoreMark workload has a **+2.6% IPC difference** from the archived
 
 - **Ground Truth RTL Run**:
   - Timed cycles (Run 2): `239,452` cycles
-  - Retired micro-ops: `234,317` uops (182,345 instructions)
-  - Hardware IPC: **0.9786** (matches published **4.23 CoreMark/MHz**)
+  - Retirements: 234,317, or **0.9786 IPC**.
+  - The console's 239,459 ticks for one iteration give about 4.18 iterations
+    per million cycles. This single iteration is a timing check.
   - Dual-dispatch cycles: 35.5% (85,041 cycles); Dual-commit cycles: 40.2% (96,191 cycles)
-  - TAGE branch mispredictions: only **411** across 234k uops (<0.18%)
+  - Commit misprediction events: 411, or about 1.75 per thousand retirements.
+    The counters give an aggregate across predictors and PCs.
 - **Model Correlation**:
-  - Model IPC: **1.0045** (9,286 cycles, 9,328 uops)
-  - Hardware RTL IPC: **0.9786**
-  - Correlation accuracy: within **+2.6%** (0.0259 IPC delta)
+  - [`calibration.json`](coremark/calibration.json) embeds a synthetic run
+    of 3,128 retirements in 3,067 cycles (1.0199 IPC).
+  - The current [synthetic fixture](coremark/model_coremark_output.json)
+    has 9,328 retirements in 7,054 cycles (1.3224 IPC). The
+    [BRAM instruction replay](../README.md#calibration-check-in-ci)
+    compares equal work.
 - **Key Architectural Features Modeled**:
   1. **L0 Data Cache (`lq_l0_cache.sv`)**: Models the 256-dword direct-mapped cache delivering 1-cycle fast-path bypass (`cache_hit_fast_path`).
   2. **Early Load Wakeup (`EARLY_LOAD_WAKEUP = 1`)**: A nonfaulting load wakes a dependent memory operation one cycle early when a registered CDB lane is free. Integer consumers use the ordinary dependency path.
@@ -57,9 +64,9 @@ The synthetic CoreMark workload has a **+2.6% IPC difference** from the archived
      TOMASULO PERFORMANCE MEASUREMENT
 ============================================================
   Bench 1: Dependent ADD chain (100 instrs)   -> Cycles: 216  Instrs: 103  IPC: 0.47
-  Bench 2: Independent ADD chains (4x25 inst) -> Cycles: 98   Instrs: 106  IPC: 1.08 (2.3x ILP speedup)
+  Bench 2: Independent ADD chains (4x25 inst) -> Cycles: 98   Instrs: 106  IPC: 1.08
   Bench 3: Dependent MUL chain (50 instrs)    -> Cycles: 466  Instrs: 54   IPC: 0.11
-  Bench 4: Independent MUL chains (4x12 inst) -> Cycles: 129  Instrs: 55   IPC: 0.42 (3.6x pipelining speedup)
+  Bench 4: Independent MUL chains (4x12 inst) -> Cycles: 129  Instrs: 55   IPC: 0.42
   Bench 5: Mixed MUL+ADD (50 pairs)           -> Cycles: 466  Instrs: 106  IPC: 0.22
   Bench 6: Load-store pairs (50 pairs)        -> Cycles: 284  Instrs: 103  IPC: 0.36
   Bench 7: Branch loop (200 iters)            -> Cycles: 434  Instrs: 606  IPC: 1.39
@@ -68,15 +75,17 @@ The synthetic CoreMark workload has a **+2.6% IPC difference** from the archived
 ============================================================
 ```
 
-### Microarchitectural Insights & Verification
-1. **Integer Dual-Issue Saturation**:
-   - Dependent ADD (Bench 1) requires 216 cycles for 103 instructions (~2 cycles/op with timer/loop setup).
-   - Independent ADD (Bench 2) completes the exact same workload in **98 cycles** (1.08 sustained IPC including loop overhead), demonstrating that FROST's dual integer reservation stations and dual ALU lanes execute independent integer arithmetic at full peak dual-issue bandwidth.
-2. **Pipelined Multiplier Concurrency**:
-   - Dependent MUL (Bench 3) requires 466 cycles for 54 instructions (~8.6 cycles/mul).
-   - Independent MUL (Bench 4) completes in **129 cycles** (3.6x speedup), confirming that the Tomasulo wrapper pipelines multiplier stages effectively across multi-cycle operations.
-3. **Branch Loop Buffering & Prediction**:
-   - The tight 3-instruction loop (Bench 7) runs at **1.39 IPC** (434 cycles for 606 instructions), confirming that the decoded queue (4 bundles = 8 instructions) and TAGE branch predictor sustain continuous multi-issue without frontend starvation.
+### Directed measurements
+
+- Each ADD test executes 100 additions. Four independent chains took 98
+  cycles compared with 216 for the dependent chain, a 2.20× cycle ratio.
+  The intervals averaged 1.08 and 0.48 IPC, including setup and counter reads.
+- The dependent MUL chain took 466 cycles for 50 multiplies (9.32
+  cycles per multiply). Four independent chains took 129 cycles for 48
+  multiplies (2.69 cycles per multiply), about 3.47 times the rate. These
+  intervals also include setup and counter reads.
+- The branch loop retired 606 instructions in 434 cycles, about 1.396 IPC.
+  The program displays IPC truncated to two decimal places.
 
 ---
 
@@ -95,45 +104,41 @@ store burst:                              cycles=9253  L1D misses=506           
 
 ### Memory Subsystem Insights & Verification
 1. **Memory-Level Parallelism (MLP) Factor**:
-   - Serialized pointer chase took **18,483 cycles** (each load blocks on the prior load's DDR response, `overlap-cycles = 147`).
-   - Independent loads across 512 lines took only **7,262 cycles** (a **2.54x speedup**), with **3,341 overlap cycles** where multiple 64-byte line fills were concurrently in flight over the 512-bit AXI bus.
+   - The pointer chase took **18,483 cycles**, computing each address from
+     the previous load's result. It recorded 147 cycles with at least two
+     L1D misses outstanding.
+   - Independent loads across 512 sectors took **7,262 cycles** and
+     recorded 3,341 cycles with at least two L1D misses outstanding.
 2. **AXI Bus Handshakes**:
-   - 2,476 AR line requests and 2,967 AW line requests were serviced with only **6 cycles of AR backpressure** and **0 cycles of AW backpressure**, proving the 512-bit single-channel interconnect has ample bandwidth for streaming line traffic.
+   - The full trace contains 2,476 reads and 2,967 writes across all
+     clients, including 1,907 cache reads and 481 cache writes. The bench
+     recorded six AR stall cycles and zero AW stall cycles. The trace's
+     `bytes` field records the 64-byte bus width for every request.
 
 ---
 
-## 6. Simulation Throughput & Speedup Comparison
+## 6. Recorded Host Throughput
 
-The wall-clock timing captured across all runs quantifies the execution velocity difference between Verilator and `frost_perf_model.py`:
+| RTL run | Recorded wall time | Simulated cycles/s |
+|---|---:|---:|
+| `tomasulo_perf` | 306.881 s | 1,587 |
+| `ddr_mlp_test` | 54.252 s | 1,732 |
 
-```
-+---------------------------------------------------------------------------------------+
-| SIMULATION ENGINE SPEEDUP COMPARISON                                                  |
-+----------------------+--------------------+---------------------+---------------------+
-| Benchmark Run        | Verilator RTL Time | Perf Model Wall Time| Speedup vs Verilator|
-+----------------------+--------------------+---------------------+---------------------+
-| tomasulo_perf (Full) | 306.88 s (5.1 min) | Not available      | Not available      |
-| ddr_mlp_test (Full)  | 54.25 s            | Not available      | Not available      |
-| coremark (Full Timed)| 23.50 s            | 0.142048 s       | 165.4x runtime ratio|
-+----------------------+--------------------+---------------------+---------------------+
-```
-
-- **Verilator Simulation Rate**: ~1,580 to 1,960 cycles/second.
-- **Architectural Model Replay Rate**: Not available for aggregate calibration events.
-- **Architectural Model Analytical Kernel Rate**: 65,372 simulated cycles/second; the synthetic workload contains 9,328 operations.
+The archived CoreMark RTL manifest has no wall time for its trace. The
+current synthetic CoreMark fixture records 65,678 simulated cycles/s for
+its 9,328 operations on the host that produced it.
 
 ---
 
 ## 7. Archived Deliverables in `perf-modeling/`
 
-| File | Size | Description |
-|---|---|---|
-| `perf-modeling/frost_perf_model.py` | 126 KB | Calibrated architectural performance model with $O(1)$ disambiguation, L0 cache bypass, wall-time telemetry, and multi-variant exploration. |
-| `perf-modeling/results/coremark/` | 20 MB | Full provenance, manifest, 239k-cycle timed trace, pipeline counters, and calibration record for CoreMark. |
-| `perf-modeling/results/tomasulo_perf/` | 21 MB | Full provenance, manifest, 487k-cycle timed trace, and pipeline counters for `tomasulo_perf`. |
-| `perf-modeling/results/ddr_mlp_test/` | 3.7 MB | Full provenance, manifest, 94k-cycle timed trace, and pipeline counters for `ddr_mlp_test`. |
-| `perf-modeling/traces/coremark_head5k.jsonl` | 420 KB | 5,000-event trace slice for CoreMark event validation. |
-| `perf-modeling/traces/tomasulo_perf_head5k.jsonl`| 380 KB | 5,000-event trace slice for microarchitecture event validation. |
-| `perf-modeling/traces/ddr_mlp_head5k.jsonl` | 390 KB | 5,000-event trace slice for memory-level parallelism event validation. |
-| `perf-modeling/results/coremark_optimization_report.md` | 3 KB | 20-variant architectural sensitivity study identifying MEM RS and L2 MSHR bottlenecks. |
-| `perf-modeling/results/multi_benchmark_correlation_report.md` | This file | Cross-benchmark correlation report spanning compute, microarchitecture, and memory tiers. |
+| File | Description |
+|---|---|
+| `perf-modeling/frost_perf_model.py` | Architectural model. Issue scans the ROB for the oldest unresolved store, then compares each candidate load against that store's ID. |
+| `perf-modeling/results/coremark/` | Timed trace, pipeline counters, manifest with cycle boundaries, and aggregate comparison. |
+| `perf-modeling/results/tomasulo_perf/` | Full-run trace and counters. The manifest records the memory-image hash and duration, with both boundary cycles set to zero. |
+| `perf-modeling/results/ddr_mlp_test/` | Full-run `ddr_mlp_timed.jsonl` and counters. The manifest records the memory-image hash and duration, with both boundary cycles set to zero. |
+| `perf-modeling/traces/coremark_head5k.jsonl` | 5,000 records, including the header (315 kB). |
+| `perf-modeling/traces/tomasulo_perf_head5k.jsonl` | 5,001 records, including the header (320 kB). |
+| `perf-modeling/traces/ddr_mlp_head5k.jsonl` | 5,001 records, including the header (320 kB). |
+| `perf-modeling/results/coremark_optimization_report.md` | Synthetic CoreMark sensitivity study. Its classification thresholds flag the ROB, which stalled dispatch for 762 cycles in the modeled reference run. |

@@ -29,8 +29,10 @@ Keep new logs and executables in a fresh directory. Parse each run with
 The required final exit is **0**, with no failed, repeat or unmeasured gates.
 Each capture must have application `copy_pair`, shift 0, mask `0x080`, default
 DMA length, method `deadline_resume_v1`, period 131072 and burst 2048. Every
-window needs at least one interrupt, zero refused starts, a bound below 0.5%
-of its cycles and a bound at most 0.4% per complete interrupt period. A
+window needs at least one interrupt and zero refused starts. The sum of the
+firmware bounds must be below 0.5% of the window cycles and at most 0.4%
+of `interrupts × 131072` cycles. The second limit uses the window's average
+bound per interrupt. A
 `<<PASS>>` marker alone does not establish duty. Exit 1 rejects measured gates,
 2 rejects malformed output, 3 requests additional retained repetitions and
 4 still lacks complete duty evidence; none accepts this rerun.
