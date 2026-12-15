@@ -1173,4 +1173,33 @@ module register_alias_table (
 
 `endif  // FORMAL
 
+`ifdef FVTRI_035
+  for (genvar lane = 0; lane < 2; lane++) begin : fv_lane
+    wire cv = lane ? i_commit_valid_2 && i_commit_dest_valid_2 :
+                     i_commit_valid && i_commit_dest_valid;
+    wire rf = lane ? i_commit_dest_rf_2 : i_commit_dest_rf;
+    wire [4:0] r = lane ? i_commit_dest_reg_2 : i_commit_dest_reg;
+    wire [4:0] t = lane ? i_commit_tag_2 : i_commit_tag;
+    for (genvar bank = 0; bank < 2; bank++) begin : fv_rf
+      wire av = bank ? fp_rat_valid[r] : int_rat_valid[r];
+      wire [4:0] a = bank ? fp_rat_tag[r] : int_rat_tag[r];
+      wire saved = bank ? restored_fp_valid[r] && restored_fp_tag[r] == t :
+          restored_int_valid[r] && restored_int_tag[r] == t && !restored_own_dest_hit[r];
+      wire collision = i_rst_n && i_checkpoint_restore && !i_flush_all &&
+          restored_branch_live && cv && rf == bank && saved && !i_rob_entry_valid[t] &&
+          av && i_rob_entry_valid[a] &&
+          (5'(a - i_rob_head_tag) > 5'(restored_branch_tag - i_rob_head_tag));
+      logic check_q = 0;
+      logic [4:0] reg_q;
+      always_ff @(posedge i_clk) begin
+        check_q <= collision;
+        reg_q <= r;
+        c_restore: cover (collision);
+        if (i_rst_n && check_q)
+          p_dead_saved: assert (!(bank ? fp_rat_valid[reg_q] : int_rat_valid[reg_q]));
+      end
+    end
+  end
+`endif
+
 endmodule : register_alias_table

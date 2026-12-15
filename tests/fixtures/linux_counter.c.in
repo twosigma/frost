@@ -1,0 +1,150 @@
+/*
+ *    Copyright 2026 Two Sigma Open Source, LLC
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *        http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+/*
+ * Read-only QEMU observer for one RV64 hart. The guest test fills in the
+ * probe sites from the installed PIE. Match the page offset and instruction
+ * word so that ASLR can stay enabled. All output goes to the host.
+ */
+#include <qemu-plugin.h>
+#include <stdio.h>
+#include <string.h>
+
+QEMU_PLUGIN_EXPORT int qemu_plugin_version = QEMU_PLUGIN_VERSION;
+
+enum action { CALL, RESULT, START, FINISH, MULTIPLY, EXEC, CHILD, STATUS };
+static const struct site {
+    unsigned offset;
+    uint32_t word;
+    enum action action;
+} sites[] = {
+    @SITES@
+};
+
+static GArray *registers;
+static qemu_plugin_u64 supervisor;
+static uint64_t iterations, fd, request, cycles, instructions, kernel;
+static unsigned return_offset = 4096;
+static bool exec_child;
+
+static void init(unsigned cpu, void *data)
+{
+    registers = qemu_plugin_get_registers();
+}
+
+static uint64_t reg(const char *name)
+{
+    for (unsigned i = 0; i < registers->len; i++) {
+        qemu_plugin_reg_descriptor r = g_array_index(registers, qemu_plugin_reg_descriptor, i);
+        if (!strcmp(name, r.name)) {
+            uint64_t value;
+            GByteArray *bytes = g_byte_array_new();
+            if (!qemu_plugin_read_register(r.handle, bytes) || bytes->len != sizeof(value))
+                g_error("Cannot read %s", name);
+            memcpy(&value, bytes->data, sizeof(value));
+            g_byte_array_unref(bytes);
+            return GUINT64_FROM_LE(value);
+        }
+    }
+    g_error("Missing register %s", name);
+}
+
+static void events(const char *where)
+{
+    fprintf(stderr, "pmu %s inhibited=%#lx event9=%#lx event10=%#lx\n", where,
+            reg("mcountinhibit") & 0x600, reg("mhpmevent9"), reg("mhpmevent10"));
+}
+
+static void observe(unsigned cpu, void *data)
+{
+    const struct site *site = data;
+    switch (site->action) {
+    case CALL:
+        fd = reg("a0");
+        request = reg("a1");
+        return_offset = (site->offset + 4) & 4095;
+        break;
+    case RESULT:
+        if (site->offset == return_offset) {
+            fprintf(stderr, "ioctl fd=%lu cmd=%#lx rc=%ld\n", fd, request, (long) reg("a0"));
+            return_offset = 4096;
+        }
+        break;
+    case MULTIPLY:
+        iterations++;
+        break;
+    case START:
+        events("begin");
+        iterations = 0;
+        kernel = qemu_plugin_u64_get(supervisor, cpu);
+        cycles = reg("mhpmcounter9");
+        instructions = reg("mhpmcounter10");
+        break;
+    case FINISH:
+        events("end");
+        fprintf(stderr, "parent iterations=%lu checksum=%08x S=%lu HPM9=%lu HPM10=%lu\n",
+                iterations, (unsigned) reg("a5"), qemu_plugin_u64_get(supervisor, cpu) - kernel,
+                reg("mhpmcounter9") - cycles, reg("mhpmcounter10") - instructions);
+        break;
+    case EXEC:
+        /* --boot uses execv. Only the measured child takes execvp. */
+        exec_child = true;
+        iterations = 0;
+        break;
+    case CHILD:
+        if (exec_child) {
+            events("child");
+            fprintf(stderr, "exec-child iterations=%lu checksum=%08x\n", iterations,
+                    (unsigned) reg("a5"));
+            exec_child = false;
+        }
+        break;
+    case STATUS:
+        fprintf(stderr, "wait status=%#lx\n", reg("a5"));
+        break;
+    }
+}
+
+static void translate(struct qemu_plugin_tb *tb, void *data)
+{
+    for (size_t i = 0; i < qemu_plugin_tb_n_insns(tb); i++) {
+        struct qemu_plugin_insn *insn = qemu_plugin_tb_get_insn(tb, i);
+        uint64_t pc = qemu_plugin_insn_vaddr(insn);
+        /* Sv39 Linux runs in the upper half. OpenSBI runs at low physical addresses. */
+        if ((int64_t) pc < 0) {
+            qemu_plugin_register_vcpu_insn_exec_inline_per_vcpu(
+                insn, QEMU_PLUGIN_INLINE_ADD_U64, supervisor, 1);
+            continue;
+        }
+        uint32_t word;
+        if (qemu_plugin_insn_data(insn, &word, 4) != 4)
+            continue;
+        for (unsigned j = 0; j < G_N_ELEMENTS(sites); j++) {
+            if ((pc & 4095) == sites[j].offset && GUINT32_FROM_LE(word) == sites[j].word)
+                qemu_plugin_register_vcpu_insn_exec_cb(
+                    insn, observe, QEMU_PLUGIN_CB_R_REGS, (void *) &sites[j]);
+        }
+    }
+}
+
+QEMU_PLUGIN_EXPORT int
+qemu_plugin_install(qemu_plugin_id_t id, const qemu_info_t *info, int argc, char **argv)
+{
+    supervisor = qemu_plugin_scoreboard_u64(qemu_plugin_scoreboard_new(sizeof(uint64_t)));
+    qemu_plugin_register_vcpu_init_cb(id, init, NULL);
+    qemu_plugin_register_vcpu_tb_trans_cb(id, translate, NULL);
+    return 0;
+}

@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
@@ -62,6 +63,57 @@ COMPLETE_PLANS = {
 PROGRAMS_PER_WIDTH = 3017
 FORMS_PER_WIDTH = 665
 SLICE_SECONDS = 90 * 60
+RESULT_FILES = {
+    "results.jsonl",
+    "selected.txt",
+    "summary.md",
+    "shard.log",
+    "simulator.json",
+}
+
+
+def result_manifest(output: Path, vlen: int, mode: str, part: str) -> dict:
+    """Bind a successful shard's five files to its matrix selection."""
+    files = {}
+    for name in sorted(RESULT_FILES):
+        path = output / name
+        if not path.is_file() or path.is_symlink() or not path.stat().st_size:
+            raise ValueError(f"missing or empty result file: {path}")
+        with path.open("rb") as stream:
+            files[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"vlen": vlen, "mode": mode, "part": part, "files": files}
+
+
+def write_result_manifest(output: Path, vlen: int, mode: str, part: str) -> None:
+    """Record the result digests before the separate packaging step."""
+    manifest = result_manifest(output, vlen, mode, part)
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def verify_results(output: Path, vlen: int, mode: str, part: str) -> None:
+    """Reject missing, changed, extra or misrouted evidence."""
+    expected = result_manifest(output, vlen, mode, part)
+    manifest = output / "manifest.json"
+    if manifest.is_symlink() or json.loads(manifest.read_text()) != expected:
+        raise ValueError(f"{output}: result manifest differs")
+    if {path.name for path in output.iterdir()} != RESULT_FILES | {"manifest.json"}:
+        raise ValueError(f"{output}: unexpected result files")
+
+
+def package(
+    output: Path, archive: Path, vlen: int, mode: str, part: str, outcome: str
+) -> str:
+    """Freeze the verified results or the available diagnostics of a failed run."""
+    if outcome == "success":
+        verify_results(output, vlen, mode, part)
+    paths = sorted(path for path in output.rglob("*") if path.is_file())
+    if not paths or any(path.is_symlink() for path in paths):
+        raise ValueError(f"{output}: expected regular result files")
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as bundle:
+        for path in paths:
+            bundle.write(path, path.relative_to(output))
+    with archive.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def matrix(
@@ -276,8 +328,16 @@ def run_shard(
     results = output / "results.jsonl"
     manifest = output / "simulator.json"
     selected = output / "selected.txt"
-    for old in (results, manifest, selected, *(output / "failures").glob("*.log")):
+    for old in (
+        results,
+        manifest,
+        selected,
+        output / "manifest.json",
+        *(output / "failures").glob("*.log"),
+    ):
         old.unlink(missing_ok=True)
+    if (output / "failures").is_dir():
+        (output / "failures").rmdir()
     summary = output / "summary.md"
     summary.write_text(
         f"### Generated vectors at VLEN {vlen}, {mode} {part}\n\n"
@@ -290,6 +350,7 @@ def run_shard(
         (output / "shard.log").open("w") as transcript,
     ):
         work = Path(tmp)
+        executable = prebuilt or work / "model/frost-native"
         command = [
             sys.executable,
             "-u",
@@ -302,20 +363,19 @@ def run_shard(
         ]
         try:
             if prebuilt is None:
-                prebuilt = work / "model/frost-native"
-                build = [*command, "--sim-threads", "4", "--build-sim", str(prebuilt)]
+                build = [*command, "--sim-threads", "4", "--build-sim", str(executable)]
                 if run_until(build, deadline, transcript):
                     print(
                         "\nSimulator build failed. Zero programs ran. See `shard.log`.",
                         file=log,
                     )
                     return 1
-            shutil.copyfile(f"{prebuilt}.json", manifest)
+            shutil.copyfile(f"{executable}.json", manifest)
             status = run_until(
                 [
                     *command,
                     "--prebuilt-sim",
-                    str(prebuilt),
+                    str(executable),
                     *shard_options(mode, part, root=ROOT),
                     "--results-jsonl",
                     str(results),
@@ -376,7 +436,20 @@ def run_shard(
             temp = results.with_suffix(".tmp")
             temp.write_text("".join(json.dumps(row) + "\n" for row in rows))
             temp.replace(results)
-        return int(bool(status or errors or failed))
+        if status or errors or failed:
+            return 1
+        # The suite checked the native executable against its settings and
+        # sources. Require the same manifest and binary in the saved evidence.
+        with executable.open("rb") as binary:
+            digest = hashlib.file_digest(binary, "sha256").hexdigest()
+        saved = json.loads(manifest.read_text())
+        if (
+            manifest.read_bytes() != Path(f"{executable}.json").read_bytes()
+            or not isinstance(saved, dict)
+            or saved.get("sha256") != digest
+        ):
+            raise ValueError("simulator manifest or executable digest differs")
+        return 0
 
 
 def collect(
@@ -412,6 +485,7 @@ def collect(
             ran = 0
             failed = []
             errors: list[str] = []
+            remaining = {f"{i}/{plan.shards}" for i in range(1, plan.shards + 1)}
             for shard in shards:
                 manifest = json.loads((shard / "simulator.json").read_text())
                 if (
@@ -423,6 +497,12 @@ def collect(
                 ):
                     raise ValueError(f"{shard.name}: native simulator identity differs")
                 binaries[shard.name] = manifest["sha256"]
+                evidence = json.loads((shard / "manifest.json").read_text())
+                part = evidence.get("part") if isinstance(evidence, dict) else None
+                if not isinstance(part, str) or part not in remaining:
+                    raise ValueError(f"{shard.name}: duplicate or unexpected shard")
+                remaining.remove(part)
+                verify_results(shard, vlen, "forms" if forms else "complete", part)
                 names = (shard / "selected.txt").read_text().splitlines()
                 runs, failures, issues = check_rows(
                     names, read_rows(shard / "results.jsonl"), vlen
@@ -496,6 +576,14 @@ def main() -> int:
     run.add_argument("part")
     run.add_argument("--output", type=Path, default=Path("rvv-results"))
     run.add_argument("--prebuilt-sim", type=Path)
+    manifest = commands.add_parser("manifest")
+    pack = commands.add_parser("package")
+    for command in (manifest, pack):
+        command.add_argument("vlen", type=int, choices=COMPLETE_PLANS)
+        command.add_argument("mode", choices=("slice", "forms", "complete", "corners"))
+        command.add_argument("part")
+    pack.add_argument("outcome", choices=("success", "failure", "skipped", "cancelled"))
+    pack.add_argument("archive", type=Path)
     merge = commands.add_parser("collect")
     merge.add_argument("artifacts", type=Path)
     merge.add_argument("output", type=Path)
@@ -513,9 +601,27 @@ def main() -> int:
             return collect(
                 args.artifacts, args.output, args.shard_status, forms=args.forms
             )
-        return run_shard(
+        if args.command == "manifest":
+            write_result_manifest(Path("rvv-results"), args.vlen, args.mode, args.part)
+            return 0
+        if args.command == "package":
+            print(
+                package(
+                    Path("rvv-results"),
+                    args.archive,
+                    args.vlen,
+                    args.mode,
+                    args.part,
+                    args.outcome,
+                )
+            )
+            return 0
+        status = run_shard(
             args.vlen, args.mode, args.part, args.output, args.prebuilt_sim
         )
+        if status == 0:
+            write_result_manifest(args.output, args.vlen, args.mode, args.part)
+        return status
     except ValueError as exc:
         parser.exit(2, f"error: {exc}\n")
 

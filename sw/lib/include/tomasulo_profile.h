@@ -34,12 +34,13 @@
  * zeroes and reads the counter array. Its timestamps therefore precede that
  * loop; callers that need kernel-only cycles must read their own timer after
  * the starting snapshot and before the ending snapshot. Keep the capture code
- * and snapshot layout fixed: existing callers depend on their code and stores
+ * and legacy counter offsets fixed. CoreMark depends on its code and stores
  * before the timer. The 35 cache counters (106-140) are read after the region
  * instead, into caller-bound arrays. Hardware keeps the preceding cache
- * snapshot, so both ends of the region are available then. A snapshot holds
- * its array's address in cache_counters_addr, a 32-bit field in what would
- * otherwise be alignment padding at offset 20. A build without the counters
+ * snapshot, so both ends of the region are available then. A bound snapshot
+ * keeps a full RV64 pointer after the legacy counters. CoreMark doesn't
+ * bind arrays and uses the original 872-byte layout in all translation units
+ * to preserve benchmark placement. A build without the counters
  * (PERF_COUNTERS=0) reads mperfcount as 0: snapshots then hold no counters and
  * every delta is 0.
  */
@@ -206,14 +207,21 @@ typedef struct tomasulo_profile_snapshot {
     uint64_t cycles;
     uint64_t instret;
     uint32_t counter_count;
-    uint32_t cache_counters_addr;
+#ifdef TOMASULO_PROFILE_UNBOUND
+    uint32_t cache_counters_addr; /* always zero in this layout */
+#endif
     uint64_t counters[TOMASULO_PROFILE_LEGACY_COUNTER_COUNT];
+#ifndef TOMASULO_PROFILE_UNBOUND
+    uintptr_t cache_counters_addr;
+#endif
 } tomasulo_profile_snapshot_t;
 
 _Static_assert(offsetof(tomasulo_profile_snapshot_t, counters) == 24U,
                "legacy profile counter offset must remain unchanged");
+#ifdef TOMASULO_PROFILE_UNBOUND
 _Static_assert(sizeof(tomasulo_profile_snapshot_t) == 872U,
                "legacy profile snapshot size must remain unchanged");
+#endif
 
 /*
  * Before its first capture, a snapshot object must be zero-initialized (static
@@ -226,12 +234,14 @@ static inline void tomasulo_profile_init_snapshot(tomasulo_profile_snapshot_t *s
     snapshot->cache_counters_addr = 0U;
 }
 
+#ifndef TOMASULO_PROFILE_UNBOUND
 static inline void
 tomasulo_profile_bind_cache_counters(tomasulo_profile_snapshot_t *snapshot,
                                      uint64_t cache_counters[TOMASULO_PROFILE_CACHE_COUNTER_COUNT])
 {
-    snapshot->cache_counters_addr = (uint32_t) (uintptr_t) cache_counters;
+    snapshot->cache_counters_addr = (uintptr_t) cache_counters;
 }
+#endif
 
 /*
  * Read the current (end) and preceding (start) cache snapshots into the arrays
