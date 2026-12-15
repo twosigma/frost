@@ -80,6 +80,12 @@ AIA selector permissions, absent H/high halves and denied-write effects.
 Run it with `./scripts/frost.py cocotb ssstateen_test`. CI includes it in
 the Interrupts shard for both memory tiers and in the DDR toggle partition.
 
+The `cpu_top_writethrough` interrupt suite checks SSI after an older store
+drains, retained SEI and newly eligible STI at SRET or SIE enable, MSI ahead
+of a queued WFI or misaligned LR.D, and M-mode counter overflow taking
+priority over SSI at Sstc timer rollover. The tests check saved trap state,
+retirement and handler-visible values.
+
 ## Directed tests for known failures
 
 Run each target with `./scripts/frost.py cocotb <target>`. Each test below
@@ -92,6 +98,10 @@ fixing the defect.
 | --- | --- | --- |
 | `ma_engine` | `test_hart_stop_masks_upper_write_error` | Split SD returns ID 0 OK, ID 1 error. Stop on ID 1 leaves busy high and fatal low. Stop one cycle later or no stop latches fatal. |
 | `cpu_debug_slice_cross_page` | `cross_page_debug_byte_widens` | With debug base `0x17fe0` and Normal caching on, byte `0x17fff` stays narrow. Byte `0x18003` issues at `0x18000` with size 3 and cache `1110`. The default slice ends at `0x17fff`. With caching off both reads stay narrow. |
+
+On `5d122e7a1`, `cpu_top_writethrough` also expects the specific failure
+in `wfi_wake_before_sc` and `wfi_wake_before_amoadd` where the queued atomic
+retires before the timer interrupt that woke WFI. The ADDI control passes.
 
 ## Fast checks
 
