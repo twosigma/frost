@@ -601,7 +601,21 @@ def run_case(case: SlangCase, yosys: str = "yosys") -> SlangResult:
                 end = source.index(";", start) + 1
                 interface = temp / (module + ".sv")
                 interface.write_text(source[start:end] + "\nendmodule\n")
-                options.append(str(interface))
+                if not case.tasks:
+                    options.append(str(interface))
+                    continue
+                # A proof's read sets are separate units, each with its own
+                # defines. The interface takes this view's defines, so ports
+                # under `ifdef are those the view's instances connect.
+                defines = dict.fromkeys(
+                    option
+                    for unit in case.units
+                    for option in unit.options
+                    if option.startswith("-D")
+                )
+                path = temp / (module + ".f")
+                path.write_text(shlex.join((*defines, str(interface))) + "\n")
+                options += ["-C", str(path)]
         command_file = temp / "options.f"
         command_file.write_text(shlex.join(options) + "\n")
         script = "read_slang -f " + str(command_file)
