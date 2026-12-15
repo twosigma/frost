@@ -4109,6 +4109,11 @@ module coherence_l1d #(
       (ep0_credit_wait ? !ep0_credit_yield : !acquire_ready &&
        (acq_ep_q == '0 || !load_acquire_block) &&
        (!StreamEnabled || operation_q != PrefetchOp || prefetch_acquire_ok));
+  // A fast prefetch has no array response. Prepare its Acquire alongside
+  // phase_base so the incoming store veto only gates the final choice.
+  (* keep = "true" *) wire phase_fast_prefetch;
+  assign phase_fast_prefetch = active && prefetch_fast && !array_valid &&
+      prefetch_ep_free && prefetch_accept;
   // Look-ahead retry, probe absorption and late Idle Lookup select last.
   localparam logic [3:0] LookupCode = Lookup, ProbeReplyCode = ProbeReply;
   (* keep = "true" *) wire phase_look_retry_en, phase_probe_absorb_en;
@@ -4163,9 +4168,7 @@ module coherence_l1d #(
               else phase_base = Idle;
             end
           endcase
-        end else if (prefetch_fast) begin
-          phase_base = prefetch_ep_free && prefetch_accept && !store_push ? Acquire : Idle;
-        end
+        end else if (prefetch_fast) phase_base = Idle;
         LocalCheck: begin
           if (local_decision) begin
             if (local_hit_q)
@@ -4204,8 +4207,8 @@ module coherence_l1d #(
     end
   end
   // When inactive only phase_base contributes, holding the current phase.
-  wire [3:0] phase_credit = (phase_store_miss || phase_read_miss || phase_acquire_hold) ?
-      Acquire : Idle;
+  wire [3:0] phase_credit = (phase_store_miss || phase_read_miss || phase_acquire_hold ||
+      (phase_fast_prefetch && !store_push)) ? Acquire : Idle;
   wire [3:0] phase_choice = phase_base | idle_phase_rest | phase_credit;
   wire [3:0] phase_next;
   for (genvar bit_index = 0; bit_index < 4; bit_index++) begin : gen_phase_select
