@@ -405,14 +405,18 @@ that pick does not assert read demand for the store turn even if another read
 waits; once the selector picks a read outside stages 1 and 2 (such as a load
 that missed past stage 2 or an atomic read), demand asserts normally. Because
 `coherence_read_select` picks by round-robin distance without prioritizing
-known misses, a waiting miss can stay invisible to the store turn while fresh
-loads keep taking the pick; `p_store_read_service_bound` resets its
+known misses, a waiting read can stay masked while fresh hitting loads keep
+taking the pick, and in speculative out-of-order issue an unretired load slot
+can hold a request outside stages 1 and 2 without stalling retirement. To bound
+that masking in the standalone controller as well, `read_masked_stores_q` counts
+store continuations and Idle store turns taken while `rd_candidate` is masked by
+`read_path_active` under `store_read_turn_q`. On the eighth masked store
+selection it asserts `read_masked_defer_q` into `path_store_defer`, so
+`coherence_read_select` skips hit-path stage 1 and stage 2 slots and surfaces
+the waiting read until the store buffer empties, a non-yielded `ReadOp` lookup
+completes, or no non-deferred waiter remains. `p_store_read_service_bound` resets its
 store-selection counter whenever `read_service_waiting` drops and
-`p_store_yields_read` narrows the same way, so the standalone L1D service bound
-is weaker than without hit-path hiding. At the system level the hiding is
-bounded: the store buffer holds four records, and a miss at the ROB head stops
-retirement, so no new stores arrive, and new loads stop once the load queue
-fills. Eligible demand load grants share that
+`p_store_yields_read` narrows the same way. Eligible demand load grants share that
 turn. A speculative grant that answers an attached demand load clears the turn
 only when the head store already holds a waiting grant and either another load
 grant is eligible or no read candidate waits; store lookups, look-ahead lookups
@@ -2049,6 +2053,15 @@ completed decision either that cycle or the next. This frees W one cycle
 later and leaves a gap in returning hits after the data read latency.
 Neither port reserves a gap without a waiting miss.
 
+`frost_cache_errors` holds a miss in ID 7 and recycles the other seven IDs
+across four hot sets. It checks installation under stores, replies under
+read hits and replies competing only with queued store acknowledgements
+(at most one loss). The CPU instantiates this cache for the read-only L1I.
+With one of `fetch_provider`'s two fill engines waiting on the miss, only
+the other can send a hit, and it must wait for its reply before reuse. It
+cannot keep the reply port busy every cycle. The write cases exercise the
+generic cache ports in isolation.
+
 ### Probes
 
 The L1D (`NUM_PROBE > 0`) takes per-line coherence probes on its upstream
@@ -2165,6 +2178,17 @@ over every port that is not starved. Another starved port may win first, so
 a port waits at most 17 competing grants. The bound counts grants, not cycles,
 so it holds however slowly the L2 accepts, and it gives the DMA port a
 progress guarantee under a sustained stream of CPU-side misses.
+
+That bound applies to each **group** at the top arbiter. Both child
+arbiters in `frost_cluster_cache` use `STARVATION_LIMIT=0`. Port 1 gets
+the first parent acceptance with port 0 absent. There is no finite bound
+if the walker or DMA takes every opening, even with idle clocks between
+them. `line_port_arbiter_fixed` checks this with 64 openings 32 clocks
+apart and a final uncontested grant. Only the `frost_cache_hierarchy`
+component bench connects these pairs. The CPU uses `coherent_hart_cache`
+with separate instruction and walker endpoints. DMA and prefetch enter
+the coherent home as distinct sources, so neither pair arbitrates live
+CPU or peripheral traffic.
 
 Each arbiter prefixes its port index to the ids it forwards, so ids stay
 unique across all upstream masters without a global plan. The tree yields a

@@ -182,7 +182,16 @@ An internal request register separates client arbitration from the master's ID a
 On a successful response, the uncached adapter may enqueue its next waiting
 request into that register on the same edge. The master releases the previous
 ID's ownership before accepting the replacement. Read and write completions
-are registered, and held read responses stay stable.
+are registered, and held read responses stay stable. When both a queued write
+and a pending read wait together, queued writes win response-turnover
+decisions ahead of the read; this standalone component behavior is bounded in
+the core because `data_mem_request_router` (`write_port_busy` including
+`i_uncached_write_inflight`) and the vector uncached grant do not admit an
+uncached read while an uncached write is in flight. Uncached writes originate
+from ordinary buffered SQ drains over the finite committed store queue,
+head-serialized precise uncached stores that can launch before commit at the
+ROB head, router uncached AMO writes (`amo_uncached_write_launch`), and optional
+vector write strobes (`vec_unc_write_launch`), each with its own serialization.
 
 `AXI_USER_BITS` is a positive width, default 1. AWUSER, ARUSER and WUSER are zero. RUSER and BUSER are ignored. A wrapper may omit USER or carry its own metadata without changing CPU semantics. AxQOS and AxREGION are zero. AXI exclusive transactions and ATOP extensions are not used.
 

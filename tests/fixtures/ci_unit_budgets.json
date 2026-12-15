@@ -260,6 +260,7 @@
     "int_muldiv_shim_direct_full_width": 18,
     "int_muldiv_shim_full_width": 22,
     "ittage_predictor": 18,
+    "l1d_lookup_cpu": 850,
     "l2_slots_4x2": 61,
     "l2_stream_prefetcher": 17,
     "l2_stream_prefetcher_8": 17,

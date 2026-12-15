@@ -937,7 +937,7 @@ for the limits that retirement and recovery impose on a running program.
 
 | Contention | Targets |
 | --- | --- |
-| Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `coherence_home` |
+| Cache fill, shared line ports, lookup and home placement | `frost_cache_errors`, `line_port_arbiter_fixed`, `coherence_l1d`, `l1d_lookup_cpu`, `coherence_home` |
 | Pending reads, store traffic and instruction walks | `cpu_uncached_adapter`, `data_mem_request_router`, `cached_tier_adapter`, `walk_request_select` |
 | Result lanes, a head square root and low-row reuse ahead of a ready INT instruction | `cdb_arbiter`, `reservation_station`, `tomasulo_wrapper`, `cpu_cdb_progress` |
 | Head fault, store conditional and aged writes | `load_queue`, `tomasulo_wrapper`, `store_wbuf` |
@@ -4836,7 +4836,7 @@ are available. Pending hosted measurements, the two external-DDR reset
 cases allow 600 seconds each based on `frost_reset_release`. The three
 memory-region cases allow 560 seconds each based on the platform reset
 builds. The PMU accounting case allows 840 seconds based on
-`cpu_top_writethrough`. The table shows earlier shard plans. The
+`cpu_top_writethrough`. `l1d_lookup_cpu` allows 850 seconds pending hosted measurements. The table shows earlier shard plans. The
 current plan is in `shard_planned_seconds` in
 [`ci_unit_budgets.json`](fixtures/ci_unit_budgets.json).
 

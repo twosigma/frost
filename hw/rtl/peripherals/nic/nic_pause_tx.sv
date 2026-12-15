@@ -35,6 +35,8 @@
  * A due refresh still waits for a frame boundary, MAC admission and wire time. See the
  * NIC README for the minimum interval for continuous coverage under load. When demand
  * or i_tx_en falls after a request, send one release with pause_time zero.
+ * After a generated frame give an already waiting FIFO frame a turn,
+ * subject to received PAUSE and MAC prefetch backpressure.
  *
  * The MAC side is registered (a one-entry pipeline stage), so the multiplexing between FIFO and
  * pause frames stays out of the MAC's input timing.
@@ -114,7 +116,7 @@ module nic_pause_tx #(
   logic [TimerBits-2:0] refresh_q;
   logic [47:0] frame_mac_q;
   logic [15:0] interval_q, frame_interval_q;
-  logic f_at_start_q;
+  logic f_at_start_q, data_turn_q;
 
   // The configured pause interval arrives whole (a mailbox message from the core). A zero
   // interval keeps the previous one.
@@ -131,13 +133,14 @@ module nic_pause_tx #(
   assign pending      = pend_pause || pend_release;
 
   logic sel_gen, blk, up_ready, m_valid, out_valid_q;
+  logic data_turn_active;
   logic [$bits(o_t_word)-1:0] m_word, out_word_q;
-  assign sel_gen   = (gen_q != G_IDLE);
-  // A stalled first beat must never block a local PAUSE behind two held
-  // data frames. Finish staging an already admitted packet as usual.
-  assign blk       = f_at_start_q && (paused || pending || i_tx_no_prefetch);
+  assign sel_gen = (gen_q != G_IDLE);
+  assign data_turn_active = data_turn_q && !paused;
+  // Do not stage a new data frame while both MAC banks can be busy.
+  assign blk = f_at_start_q && (paused || (pending && !data_turn_q) || i_tx_no_prefetch);
   // The pipeline stage takes a beat when it is empty or the MAC takes its beat.
-  assign up_ready  = !out_valid_q || i_t_ready;
+  assign up_ready = !out_valid_q || i_t_ready;
   assign o_f_ready = !sel_gen && !blk && up_ready;
 
   logic [15:0] interval_sent;
@@ -187,14 +190,17 @@ module nic_pause_tx #(
       kind_release_q <= 1'b0;
       refresh_q      <= '0;
       f_at_start_q   <= 1'b1;
+      data_turn_q    <= 1'b0;
       o_tx_pause_ev  <= 1'b0;
     end else begin
       o_tx_pause_ev <= 1'b0;
       if (refresh_q != '0 && i_tick) refresh_q <= refresh_q - 1'b1;
       if (i_f_valid && o_f_ready) f_at_start_q <= i_f_word[67];
+      if (gen_q == G_B2 && up_ready) data_turn_q <= i_f_valid && !paused;
+      else if (paused || !i_f_valid || (i_f_valid && o_f_ready)) data_turn_q <= 1'b0;
       unique case (gen_q)
         G_IDLE: begin
-          if (f_at_start_q && pending) begin
+          if (f_at_start_q && pending && !data_turn_active) begin
             frame_mac_q      <= i_mac;
             frame_interval_q <= (i_interval_cfg == '0) ? interval_q : i_interval_cfg;
             kind_release_q   <= pend_release;

@@ -242,14 +242,10 @@ async def test_failed_waiter_pair_beside_successful_fill(dut: Any) -> None:
     assert len(b.up) == 4
 
 
-class FillStarvedError(AssertionError):
-    """Hits can monopolize the fill write port or the installed miss's reply port."""
-
-
-@cocotb.test(expect_error=FillStarvedError)
+@cocotb.test()
 @cocotb.parametrize(traffic=["reads", "writes", "acks"])
 async def test_returned_fill_under_hits(dut: Any, traffic: str) -> None:
-    """Rotate hot sets every clock and return a cold line into the busy cache."""
+    """Keep offering hits through a cold return and bound losses at each port."""
     b = Bench(dut)
     await b.reset()
     hot = [0x1000 + 32 * i for i in range(4)]
@@ -272,14 +268,14 @@ async def test_returned_fill_under_hits(dut: Any, traffic: str) -> None:
     fire = dut.mshr_write_fire if installing else dut.mshr_resp_fire
     winner = dut.ack_pop if stores else dut.resp_data_now
     sel = dut.fw_sel_q if installing else dut.mshr_resp_sel
-    offered = replied = 0
+    offered = replied = stalls = 0
     live: set[int] = set()
     waited = 0
     cold_cycle = None
     first_loss = None
     for cycle in range(2080):
         # The cold request owns ID 7. Seven other IDs cover the hit pipeline.
-        sending = start <= cycle < start + 2064
+        sending = cycle >= start and offered < 2064
         if sending:
             ident = offered % 7
             assert ident not in live
@@ -288,16 +284,21 @@ async def test_returned_fill_under_hits(dut: Any, traffic: str) -> None:
             dut.i_up_req_id.value = ident
             dut.i_up_req_addr.value = hot[offered % 4]
             dut.i_up_req_wstrb.value = 0xFF if stores else 0
-            dut.i_up_req_wdata.value = cycle
-            live.add(ident)
-            offered += 1
+            dut.i_up_req_wdata.value = offered + 1
         else:
             dut.i_up_req_valid.value = 0
         dut.i_down_resp_valid.value = int(cycle == 8)
         dut.i_down_resp_id.value = cold[2]
         dut.i_down_resp_rdata.value = 0xC01D
         await Timer(1, unit="ns")
-        assert not sending or dut.o_up_req_ready.value
+        if sending:
+            if dut.o_up_req_ready.value:
+                live.add(ident)
+                offered += 1
+            else:
+                # Withhold one tag launch to free the contended port.
+                assert cycle > 8 and cold_cycle is None
+                stalls += 1
         if pending.value and not fire.value:
             if first_loss is None:
                 first_loss = cycle
@@ -318,11 +319,19 @@ async def test_returned_fill_under_hits(dut: Any, traffic: str) -> None:
                 if not stores:
                     assert data == 100 + replied % 4
                 replied += 1
-    assert (
-        len(b.down) == 5 and not live and replied == offered and cold_cycle is not None
+    assert len(b.down) == 5 and not live and replied == offered == 2064
+    assert cold_cycle is not None
+    dut._log.info(
+        "%s losses=%d, reply at R+%d, stalls=%d, hit replies=%d",
+        traffic,
+        waited,
+        cold_cycle - 8,
+        stalls,
+        replied,
     )
-    if waited >= 2048:
-        raise FillStarvedError(
-            f"{traffic}, {waited} lost cycles, {cold_cycle - 8} from memory to reply, "
-            f"{replied} hit replies"
-        )
+    # Count losses from selection, including the queued-ack-only case.
+    # The install pick comes three cycles after R, the reply pick one
+    # cycle after installation. Demand real contention on the chosen port.
+    assert 0 < waited <= {"writes": 3, "reads": 4, "acks": 1}[traffic]
+    assert cold_cycle - 8 <= 3 + 3 + 1 + 4
+    assert stalls <= 1
