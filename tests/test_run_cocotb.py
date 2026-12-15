@@ -7027,12 +7027,13 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_interrupts,"
             "cocotb_tests.integration.test_cpu_top,"
             "cocotb_tests.integration.test_cpu_top_store_amo,"
-            "cocotb_tests.integration.test_cpu_top_writethrough"
+            "cocotb_tests.integration.test_cpu_top_writethrough,"
+            "cocotb_tests.test_real_program"
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
         "buffered stores, fences, reset, precise atomic and debug-slice errors, "
-        "Svpbmt BRAM accesses and interrupt entry",
+        "Svpbmt BRAM accesses, interrupt entry, split fetch faults and compressed trap holds",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",
@@ -7129,7 +7130,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "Standalone CPU boot, cached/narrow traffic, store-to-AMO handoff, fences, cross-page FENCE.I, "
             "RAS state after ITTAGE call and jump overrides, SLVERR/DECERR faults, inactive coherence, "
             "halt and resume at reset or during boot fetch, and MTIP progress past "
-            "LR.D, SC.D and AMOADD.D"
+            "LR.D, SC.D and AMOADD.D, plus backing-BTB calls during recovery"
         ),
         verilator_extra_args=(
             "--assert",

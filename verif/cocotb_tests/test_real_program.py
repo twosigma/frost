@@ -19,7 +19,9 @@ memerr_test and ecc_scrub_test instead end with an independently checked fatal
 writeback stop; hello_world passes on "Hello, world!". CoreMark runs one
 iteration in simulation and also requires its own validation and reference CRCs.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
-Each program runs twice by default, with reset between runs.
+Each application runs twice by default, with reset between runs.
+The cpu_top group drives short programs and checks individual fetch responses
+and trap saves through the standalone hart and memory fabric.
 
 FROST_UART_LINE_CHECK=1 also compares serial TX bytes with CPU UART writes
 to check the TX FIFO crossing and transmitter. Registry entries can lower
@@ -5993,7 +5995,7 @@ async def run_uart_echo_interaction(
     cocotb.log.info(f"Run {run_number} PASSED: uart_echo echoed '{test_line}'")
 
 
-@cocotb.test()
+@cocotb.test(skip=os.environ.get("COCOTB_TOPLEVEL") == "cpu_top")
 @takes_last_edge
 async def test_real_program(dut: Any) -> None:
     """Reset and run the loaded program NUM_RUNS times, checking UART each run."""
@@ -6361,3 +6363,464 @@ if get_expected_behavior()[3] == "uart_echo":
     async def uart_break_release(dut: Any) -> None:
         """One break delivers one zero with FE and BI and one RX interrupt."""
         await check_uart_receive(dut, await _boot_uart_echo(dut), prolonged=True)
+
+
+# The standalone tile exposes both fetch IDs. Drive its AXI port so a single
+# response can fail or wait independently of the page-table walks.
+if os.environ.get("COCOTB_TOPLEVEL") == "cpu_top":
+    from cocotb_tests.integration.test_cpu_top import System, addi, csr, store
+    from encoders.instruction_encode import enc_b, enc_i, enc_lui, enc_r
+
+    P = 0x40FFE
+    Q = P + 2
+    P_LINE = 0x12FE0
+    Q_LINE = 0x16000
+    HANDLER = 0x2000
+    DATA = 0x80008000
+    MRET = 0x30200073
+
+    def _split_program(
+        dut: Any, entry: int, low: int = 0x0293, *, page_fault: bool = False
+    ) -> System:
+        """Enter S at entry with Sv39 RX code and M traps."""
+        s = System(dut)
+        # Root, middle and leaf tables in cached DDR. Set A/D in advance.
+        s.program([(0x80002 << 10) | 1], 0x80001000)
+        s.program([(0x80003 << 10) | 1], 0x80002000)
+        s.program([(0x12 << 10) | 0x4B], 0x80003000 + 8 * (P >> 12))
+        if page_fault:
+            s.program([((DATA >> 12) << 10) | 0xC7], 0x80003000 + 8 * 0x50)
+            s.program([store(0, 6, 0, 3)], P_LINE + 26)  # SD at P-4
+        else:
+            # ADDI t0,zero,1 across two noncontiguous physical pages.
+            s.program([(0x16 << 10) | 0x4B], 0x80003000 + 8 * (Q >> 12))
+            s.program([0x0010], Q_LINE)
+        s.program([low], P_LINE + 30)
+        s.program([MRET if page_fault else 0x6F], HANDLER)
+        boot = [
+            enc_lui(5, HANDLER >> 12),
+            csr(0, 5, 0x305),  # mtvec
+            csr(0, 0, 0x302),  # medeleg
+            addi(5, 0, 1),
+            enc_i(63, 5, 1, 5),  # Sv39
+            enc_lui(6, 0x80),
+            addi(6, 6, 1),  # root PPN
+            enc_r(0, 6, 5, 6, 5),
+            csr(0, 5, 0x180),
+            0x12000073,  # or, satp, sfence.vma
+            addi(5, 0, 1),
+            enc_i(11, 5, 1, 5),
+            csr(0, 5, 0x300),  # MPP=S
+            enc_lui(5, (entry + 2048) >> 12),
+            addi(5, 5, entry),
+            csr(0, 5, 0x341),  # mepc
+        ]
+        if page_fault:
+            # Enable only MTIE and point x6 at the cached store page.
+            boot.extend([addi(5, 0, 128), csr(0, 5, 0x304), enc_lui(6, 0x50)])
+        s.program([*boot, MRET])
+        return s
+
+    def _save(cpu: Any) -> tuple[int, int, int] | None:
+        """Sample the values on the CSR write edge."""
+        assert not cpu.trap_save_s.value
+        if cpu.trap_save_m.value:
+            return (
+                int(cpu.trap_cause_internal.value),
+                int(cpu.trap_pc_internal.value),
+                int(cpu.trap_value_internal.value),
+            )
+        return None
+
+    async def _early_error(dut: Any, *, branch: bool) -> None:
+        """Return Q's SLVERR before P's OKAY and follow the owed fault."""
+        entry = P - 0x7FE if branch else P
+        s = _split_program(dut, entry)
+        if branch:
+            s.program([enc_b(0, 0, 0, P - entry)], 0x12800)
+        s.read_latency[P_LINE] = 80
+        s.error_reads.add(Q_LINE)
+        await s.reset()
+        dut.i_disable_branch_prediction.value = 1
+        cpu = dut.hart.cpu_inst
+        front = cpu.if_stage_inst
+        pc = front.pc_controller_inst
+        fp = dut.hart.uncached_fetch
+        reads: list[tuple[int, int]] = []
+        pending_slots: set[int] = set()
+        responses: list[tuple[int, int]] = []
+        redirected = False
+        accepted = 0
+        saved = False
+        for _ in range(2000):
+            await s.step()
+            if pc.i_branch_taken.value and int(pc.i_branch_target.value) == P:
+                redirected = True
+            # Count reads up to the fault save. A speculative request can
+            # reach AXI after the hart has already selected the handler.
+            if not saved and s.accepted_read and s.accepted_read[0] in (P_LINE, Q_LINE):
+                # The fabric encodes the provider slot in bit 0 of IDs 34/35.
+                slot = s.accepted_read[1] & 1
+                assert slot not in pending_slots
+                pending_slots.add(slot)
+                reads.append(s.accepted_read)
+                s.error_reads.discard(s.accepted_read[0])
+                cocotb.log.info("c%d AR %#x ID %d", s.cycle, *s.accepted_read)
+            if reads and not saved:
+                assert not (
+                    fp.i_retarget.value
+                    or fp.i_invalidate.value
+                    or front.any_redirect.value
+                )
+                if (
+                    fp.i_line_resp_valid.value
+                    and (slot := int(fp.i_line_resp_id.value)) in pending_slots
+                ):
+                    pending_slots.remove(slot)
+                    responses.append((slot, int(fp.i_line_resp_error.value)))
+                    cocotb.log.info(
+                        "c%d provider ID %d error=%d", s.cycle, *responses[-1]
+                    )
+                    if len(responses) == 2:
+                        assert (
+                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
+                        ), "Q error missing before P response"
+                if int(fp.i_pc.value) == P and front.f1_push_valid.value:
+                    assert (
+                        int(cpu.csr_priv.value) == 1
+                        and cpu.csr_fetch_translation_active.value
+                    )
+                    assert reads == [(P_LINE, 35), (Q_LINE, 34)], reads
+                    assert responses == [(0, 1), (1, 0)], responses
+                    assert redirected == branch
+                    assert front.f1_collapsed_accept.value and int(fp.ask_q.value) == P
+                    assert int(fp.o_instr.value) >> 16 & 0xFFFF == 0x0293
+                    assert bool(front.f1_short_win.value) != branch
+                    assert int(front.f1_push_count.value) == (3 if branch else 1)
+                    assert bool(fp.ask_need_word1_q.value) == branch
+                    if branch:
+                        assert fp.o_instr_word1_ready.value and fp.o_served_fault1.value
+                    accepted = s.cycle
+                    cocotb.log.info(
+                        "c%d P collapsed short=%d push=%d",
+                        accepted,
+                        int(front.f1_short_win.value),
+                        int(front.f1_push_count.value),
+                    )
+                if accepted and not branch:
+                    if s.cycle == accepted + 1:
+                        assert int(fp.i_pc.value) == Q and int(fp.ask_q.value) == P
+                        assert fp.ask_load.value and not fp.i_pa_valid.value, (
+                            "missed Q translation gap"
+                        )
+                        assert (
+                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
+                        )
+                        cocotb.log.info(
+                            "c%d Q reload PA invalid owned=%d valid=%d error=%d",
+                            s.cycle,
+                            int(fp.slot_error_owned.value),
+                            int(fp.slot_valid_q.value),
+                            int(fp.slot_error_q.value),
+                        )
+                    if s.cycle == accepted + 2:
+                        assert (
+                            int(fp.slot_valid_q.value) & int(fp.slot_error_q.value) & 1
+                        ), "Q error lost on reload without a valid PA"
+                        cocotb.log.info(
+                            "c%d Q slot valid=%d", s.cycle, int(fp.slot_valid_q.value)
+                        )
+
+            if trap := _save(cpu):
+                assert accepted and not saved and trap == (1, P, Q), trap
+                assert len(reads) == 2, reads
+                saved = True
+                cocotb.log.info("c%d save cause=%d epc=%#x tval=%#x", s.cycle, *trap)
+            retired = s.committed_pcs()
+            assert P not in retired
+            if HANDLER in retired:
+                assert saved and len(reads) == 2
+                return
+        raise AssertionError(
+            f"split fetch timed out: {reads=} {responses=} {accepted=} {saved=}"
+        )
+
+    @cocotb.test()
+    async def split_fetch_error(dut: Any) -> None:
+        """Require one access fault after a short collapsed MRET window."""
+        await _early_error(dut, branch=False)
+
+    @cocotb.test()
+    async def split_fetch_branch_error(dut: Any) -> None:
+        """Require one access fault when branch recovery requests both words."""
+        await _early_error(dut, branch=True)
+
+    @cocotb.test()
+    async def split_fetch_interrupt(dut: Any) -> None:
+        """Compare an armed timer with a pending page fault at the same drain edge."""
+        timer = (MCAUSE_INTERRUPT_BIT | 7, P, 0)
+        fault = (12, P, Q)
+        control = None
+        for low in (0x0013, 0x202F):
+            s = _split_program(dut, P - 4, low, page_fault=True)
+            s.read_latency[DATA] = 32
+            await s.reset()
+            dut.i_disable_branch_prediction.value = 1
+            cpu = dut.hart.cpu_inst
+            t = cpu.trap_unit_inst
+            pd = _PackedStruct(cpu.from_pd_to_id, PD_TO_ID_FIELDS, "from_pd_to_id")
+            packet = _PackedStruct(
+                cpu.decoded_packet, ID_TO_EX_FIELDS, "decoded_packet"
+            )
+            saw_low = False
+            decoded_amo = None
+            pending = armed = refill = 0
+            store_retired = took_timer = returned = False
+            for _ in range(1500):
+                await s.step()
+                assert not cpu.u_tomasulo.u_lq.amo_launch.value
+                assert not (
+                    cpu.coherent_atomic_active.value or cpu.amo_mem_write_en.value
+                )
+                retired = s.committed_pcs()
+                assert P not in retired
+                store_retired |= P - 4 in retired
+                returned |= took_timer and bool(cpu.mret_taken.value)
+                # Check the fetched halfword before ID substitutes a NOP.
+                raw = int(pd.handle.value)
+                if not pd.field(raw, "inject_nop") and pd.field(raw, "fetch_fault"):
+                    assert pd.field(raw, "program_counter") == P
+                    assert pd.field(raw, "fetch_fault_hi")
+                    assert pd.field(raw, "instruction") & 0xFFFF == low
+                    saw_low = True
+                v = int(packet.handle.value)
+                if packet.field(v, "is_real") and packet.field(v, "is_fetch_fault"):
+                    assert saw_low
+                    assert packet.field(v, "program_counter") == P
+                    assert packet.field(v, "is_fetch_fault_page")
+                    decoded_amo = packet.field(v, "is_amo_instruction")
+                    assert not decoded_amo
+                    cocotb.log.info(
+                        "c%d low=%#06x fault decode AMO=%d", s.cycle, low, decoded_amo
+                    )
+                if t.exception_pending.value and not pending:
+                    assert store_retired and decoded_amo is not None
+                    assert (
+                        int(cpu.csr_priv.value) == 1
+                        and cpu.csr_fetch_translation_active.value
+                    )
+                    assert int(cpu.csr_mie.value) == 1 << 7
+                    assert not (int(cpu.csr_medeleg.value) & (1 << 12))
+                    assert not (t.i_sq_committed_empty.value or t.m_take_armed_q.value)
+                    pending = s.cycle
+                    dut.i_interrupts.value = 2  # MTIP
+                if t.m_take_armed_q.value and not armed:
+                    assert pending and not t.i_sq_committed_empty.value
+                    armed = s.cycle
+                if s.accepted_read and s.accepted_read[0] == DATA:
+                    # The store miss cannot drain until its line comes back.
+                    assert armed and not t.i_sq_committed_empty.value
+                    refill = s.cycle
+
+                trap = _save(cpu)
+                if pending and not took_timer:
+                    assert t.exception_pending.value and cpu.head_valid.value
+                    assert int(cpu.rob_trap_pc.value) == P
+                    assert (
+                        int(t.exception_cause_q.value),
+                        int(t.exception_pc_q.value),
+                        int(t.exception_tval_q.value),
+                    ) == fault
+                    if t.i_sq_committed_empty.value:
+                        assert (
+                            trap
+                            and refill
+                            and t.m_take_armed_q.value
+                            and t.m_int_eligible.value
+                        )
+                        assert not (
+                            t.i_device_read_at_head.value
+                            or t.i_csr_irq_update.value
+                            or t.i_pipeline_stall.value
+                            or cpu.ma_shield.value
+                            or cpu.vec_head_shield.value
+                        )
+                        # No Device transaction or other source of deferral.
+                        assert all(tx[4] != 0 for tx in s.transactions)
+                        timing = (pending, armed, refill, s.cycle)
+                        shield = (
+                            decoded_amo,
+                            int(cpu.rob_head_is_amo.value),
+                            int(cpu.amo_at_head_shield_q.value),
+                            int(cpu.trap_amo_shield.value),
+                        )
+                        cocotb.log.info(
+                            "low=%#06x pending/armed/refill/drained=%s AMO decode/head/registered/shield=%s",
+                            low,
+                            timing,
+                            shield,
+                        )
+                        assert shield == (0, 0, 0, 0)
+                        if low == 0x0013:
+                            control = timing
+                        else:
+                            assert timing == control
+                if trap:
+                    cocotb.log.info(
+                        "c%d save cause=%#x epc=%#x tval=%#x", s.cycle, *trap
+                    )
+                    assert pending and t.i_sq_committed_empty.value
+                    await s.step()
+                    assert P not in s.committed_pcs()
+                    csrs = cpu.csr_file_inst
+                    assert (
+                        int(csrs.mcause.value),
+                        int(csrs.mepc.value),
+                        int(csrs.mtval.value),
+                    ) == trap
+                    dut.i_interrupts.value = 0
+                    if took_timer:
+                        assert returned and trap == fault
+                        break
+                    assert trap == timer
+                    took_timer = True
+                    saw_low = False
+            else:
+                raise AssertionError(
+                    f"split fetch timeout {low=:#x} {pending=} {armed=} {refill=}"
+                )
+
+    async def _compressed_window(dut: Any, trap: int, *, second: bool) -> None:
+        """Check IF delivery and the committed stream through the two handler stores."""
+        s = System(dut)
+        window = s.boot + 32
+        first_pair = (1, trap) if second else (trap, 1)
+        epc = window + 2 * second
+        expected = (3, epc, epc) if trap == 0x9002 else (2, epc, 0)
+        s.program(
+            [
+                enc_lui(5, HANDLER >> 12),
+                csr(0, 5, 0x305),
+                enc_lui(6, 0x40000),
+                addi(1, 0, 17),
+                addi(2, 0, 23),
+                0x13,
+                0x13,
+                0x13,
+            ]
+        )
+        # Drain the boot stream first. Pad with C.NOP so the following window
+        # cannot set the slot-1 hold while the initial trap reaches ID.
+        s.read_latency[window] = 64
+        s.program(
+            [first_pair[0] | first_pair[1] << 16, 0x01050085] + [0x00010001] * 6, window
+        )
+        s.program([store(1, 6, 0x18, 3), store(2, 6, 0x20, 3), 0x6F], HANDLER)
+        await s.reset()
+        dut.i_disable_branch_prediction.value = 1
+        cpu = dut.hart.cpu_inst
+        front = cpu.if_stage_inst
+        one = _PackedStruct(cpu.from_if_to_pd, IF_TO_PD_FIELDS, "IF slot 1")
+        two = _PackedStruct(cpu.from_if_to_pd_2, IF_TO_PD_FIELDS, "IF slot 2")
+        pd2 = _PackedStruct(cpu.from_pd_to_id_2, PD_TO_ID_FIELDS, "PD slot 2")
+        start = flushed = handler = 0
+        saved = False
+        paused = (1, 1, 1, 0, 0)
+        retired: list[int] = []
+        for _ in range(2000):
+            await s.step()
+            a, b = int(one.handle.value), int(two.handle.value)
+            nops = one.field(a, "sel_nop"), two.field(b, "sel_nop")
+            if not nops[0] and one.field(a, "program_counter") == window:
+                assert not start and not cpu.dbg_pipeline_stall.value
+                assert not (front.any_redirect.value or cpu.fetch_trap_hold_q.value)
+                assert not front.q_count_ge.value and int(front.q_avail.value) == 4
+                assert int(front.q_pop_count.value) == 2 and not nops[1]
+                assert two.field(b, "program_counter") == window + 2
+                assert (
+                    one.field(a, "raw_parcel"),
+                    two.field(b, "raw_parcel"),
+                ) == first_pair
+                start = s.cycle
+                cocotb.log.info("c%d IF pair %04x %04x", start, *first_pair)
+            if start and 1 <= s.cycle - start <= 3:
+                status = (
+                    int(cpu.fetch_trap_hold_q.value),
+                    *nops,
+                    int(front.q_pop_count.value),
+                    int(front.f0_launch.value),
+                )
+                id2 = bool(cpu.id_slot2_uncond_trap.value)
+                cocotb.log.info(
+                    "c%d hold/nops/pop/launch=%s ID2 trap=%d", s.cycle, status, id2
+                )
+                if s.cycle == start + 1:
+                    assert not (
+                        cpu.dbg_pipeline_stall.value or front.any_redirect.value
+                    )
+                    assert int(front.q_count_ge.value) == 0b0011  # two parcels left
+                    assert (one.field(a, "raw_parcel"), two.field(b, "raw_parcel")) == (
+                        0x0085,
+                        0x0105,
+                    )
+                    pd = int(pd2.handle.value)
+                    assert bool(pd2.field(pd, "inject_nop")) != second
+                    if second:
+                        assert pd2.field(pd, "raw_parcel") == trap
+                        assert pd2.field(pd, "program_counter") == epc
+                    assert status == ((0, 0, 0, 2, 1) if second else paused)
+                elif s.cycle == start + 2:
+                    assert id2 == second and cpu.id_trap_hold_valid.value
+                    assert not cpu.if_s1_trap_hold_set.value
+                    # Slot 2 is first recognized in ID. This second pair is
+                    # already draining before the registered hold takes effect.
+                    assert status == ((0, 0, 0, 2, 1) if second else paused)
+                else:
+                    assert status == paused
+            if trap_save := _save(cpu):
+                assert start and not saved and trap_save == expected
+                saved = True
+                cocotb.log.info(
+                    "c%d save cause=%d epc=%#x tval=%#x", s.cycle, *trap_save
+                )
+            if saved and front.pqueue_flush.value and not flushed:
+                flushed = s.cycle
+            if flushed and s.cycle == flushed + 1:
+                assert not front.q_count_ge.value
+            for pc in s.committed_pcs():
+                if pc == HANDLER:
+                    assert flushed and not handler
+                    handler = s.cycle
+                retired.append(pc)
+            if HANDLER + 4 in retired:
+                assert handler and handler - start <= 1024
+                assert retired == [
+                    *range(s.boot, window, 4),
+                    *([window] if second else []),
+                    HANDLER,
+                    HANDLER + 4,
+                ], retired
+                assert [(addr, value) for _, addr, value in s.effects] == [
+                    (s.device_base + 0x18, 17),
+                    (s.device_base + 0x20, 23),
+                ]
+                cocotb.log.info(
+                    "queue flush c%d handler c%d stores=%s", flushed, handler, s.effects
+                )
+                return
+        raise AssertionError(
+            f"compressed trap timeout {start=} {saved=} {handler=} {retired=}"
+        )
+
+    @cocotb.test()
+    @cocotb.parametrize(trap=[0x9002, 0])
+    async def slot1_rvc_trap_stops_next_drain(dut: Any, trap: int) -> None:
+        """Check that PD suppresses slot 2 and IF pauses after a slot-1 trap."""
+        await _compressed_window(dut, trap, second=False)
+
+    # cpu_ooo checks slot 1 at acceptance, so a slot-2 trap waits for ID.
+    @cocotb.test()
+    @cocotb.parametrize(trap=[0x9002, 0])
+    async def slot2_rvc_trap_pauses_after_id(dut: Any, trap: int) -> None:
+        """Check both younger drains, the ID hold and precise slot-2 trap retirement."""
+        await _compressed_window(dut, trap, second=True)

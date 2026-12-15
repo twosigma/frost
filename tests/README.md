@@ -1011,6 +1011,33 @@ B before the AMO can reach the head.
 `cpu_top_writethrough` also checks device-read acceptance at the router,
 suppression of L0 fills on Normal read errors and precise SC and AMO faults.
 
+`cpu_top_boundary` checks a [backing-BTB call](../verif/cocotb_tests/integration/test_cpu_top.py)
+on the wrong path of an older branch. Early and commit recovery coincide
+with PD release, follow it by one cycle, or release PD after a stall. The
+bench delays a fetch reply for the sequential PC or the call target and
+checks PC selection, exactly one retirement at the correct successor and
+continued retirement. With the older prediction correct, PD must redirect
+once and the call must retire.
+
+`cpu_top_writethrough` checks device-read acceptance at the router. Its
+[fetch tests](../verif/cocotb_tests/test_real_program.py) drive the AXI port
+of `cpu_top` with Normal read caching enabled. They return a second-page
+fetch error before the first page completes and compare a short MRET window
+with a full window after a mispredicted branch. Both paths must save an
+instruction access fault with the split PC in `mepc` and the second parcel
+address in `mtval` before any retry. The short window checks that the
+provider retains the error while the next translation is pending. With an
+invalid second page, `split_fetch_interrupt` raises MTIP while an older store
+drains. For both `0x0013` and `0x202f`, the AMO shield must stay clear, the
+timer must win at drain and the page fault must follow MRET.
+
+The same group places C.EBREAK or the illegal halfword `0x0000` in either
+slot of an aligned compressed window with prediction disabled. The bench
+checks the next IF drain, the trap save and the first handler retirements.
+Slot 1 pauses fetch immediately. For slot 2, the bench requires both
+wrong-path drains before the ID hold, then a pause on the third cycle. The
+handler must store both original register values in all four cases.
+
 Run these directed issue and wakeup regressions by name with
 `./scripts/frost.py cocotb <target>`. They use standalone configurations
 outside the default pytest suite.
@@ -1031,7 +1058,9 @@ flag (requiring Verilator 5.052 or newer), and omit `reorder_buffer.sv`'s
 those helpers return `False` or `None`, and `tests/test_frost_signal_visibility.py`
 statically resolves every `frost` bench path against the RTL hierarchy and the
 visibility file, requiring `public_flat_rw` for writes and rejecting unresolvable
-f-string paths. A bench whose every registry configuration forces full VPI still
+f-string paths. For shared modules it follows direct `COCOTB_TOPLEVEL`
+comparisons when resolving module-level imports and test definitions.
+A bench whose every registry configuration forces full VPI still
 requires valid RTL paths, but does not require selective visibility rules.
 Imported helpers continue to require those rules. Waveform (`WAVES=1`) runs keep
 selective VPI visibility and run single-threaded; coverage (`FROST_COVERAGE=1`), hang-probe

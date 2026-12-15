@@ -20,6 +20,7 @@ import cocotb
 from cocotb.triggers import FallingEdge
 from cocotb_tests.predecode.test_fetch_provider import (
     DDR_BASE,
+    LINE_BYTES,
     TIMEOUT,
     _drive_pc,
     _line_slave,
@@ -90,3 +91,41 @@ async def straddling_second_word_fault(dut: Any) -> None:
     _drive_pc(dut, pc + 4)
     await wait_fault(dut, pc + 4, 1, 1)
     assert DDR_BASE + 32 in log
+
+
+@cocotb.test()
+@cocotb.parametrize(remap=[False, True])
+async def following_error_waits_for_translation(dut: Any, remap: bool) -> None:
+    """Resolve a short window's next line after three cycles of stale PA bits."""
+    await _setup(dut)
+    dut.i_line_after_ok.value = 0
+    next_page = DDR_BASE + 0x1000
+    errors = {next_page}
+    log: list[int] = []
+    cocotb.start_soon(_line_slave(dut, 4, log, latencies=(14, 3), errors=errors))
+    _drive_pc(dut, next_page - 4)
+    await wait_fault(dut, next_page - 4, 0, 1)
+    assert dut.o_instr_word1_ready.value
+    errors.clear()
+    await FallingEdge(dut.i_clk)
+    assert dut.accepted_prev_q.value
+
+    # The IMMU preserves offsets but the invisible PPN can select another tier.
+    dut.i_pc.value = next_page
+    dut.i_pa_valid.value = 0
+    dut.i_pa0.value = 0
+    dut.i_pa1.value = 4
+    for _ in range(3):
+        await FallingEdge(dut.i_clk)
+        assert not dut.o_instr_valid.value and not dut.o_line_req_valid.value
+        assert int(dut.slot_valid_q.value) & int(dut.slot_error_q.value) & 1
+
+    resolved = next_page + 0x1000 if remap else next_page
+    dut.i_pa0.value = resolved
+    dut.i_pa1.value = resolved + 4
+    dut.i_pa_valid.value = 1
+    await wait_fault(dut, next_page, int(not remap), int(not remap))
+    expected = [next_page - LINE_BYTES, next_page]
+    if remap:
+        expected.append(resolved)
+    assert log == expected

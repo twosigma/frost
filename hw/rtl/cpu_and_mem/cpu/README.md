@@ -171,9 +171,10 @@ uses the occupancy after draining, while metadata backpressure includes the
 arrival before retirement. Empty and partial bypass still add no fetch cycle.
 
 PD resets or clears packet validity (`inject_nop`) at the register. Its payload
-loads on an unstalled edge and otherwise holds. ID substitutes the invalid
-instruction and qualifies exception fields with validity before decode; later
-consumers qualify decoded payload with `is_real`.
+loads on an unstalled edge and otherwise holds. In both slots ID substitutes
+a NOP for bubbles and fetch faults. A fetch fault keeps `is_real`, its PC
+and its fault qualifiers, so dispatch selects the fault operation without
+letting the fetched bytes set the ROB's AMO interrupt shield.
 
 Fetch providers expand compressed instructions as part of predecode (see
 [Instruction fetch providers](#instruction-fetch-providers)). IF builds slot 2
@@ -588,8 +589,10 @@ The registered `o_instr_word1_ready` certificate accompanies the response
 identity and denotes resident word-1 bytes or its fault. F1 can expand a
 short predicted window only with that certificate. A word-1 fault remains
 attached to word 1 and suppresses any prediction that uses it; an unconsumed
-following-line fault belongs to a later window. Away from a boundary, both
-words of a 32-byte provider window share a line.
+following-line fault belongs to a later window. A reload with translation
+pending retains the fault until the resolved candidate lines can be compared
+with its physical tag. A retarget or invalidation still clears the old record.
+Away from a boundary, both words of a 32-byte provider window share a line.
 
 IF tolerates any provider latency. When no valid window arrives, F0 holds `o_pc`
 and F1 retains its launched request (`f1_req_q` and `f1_pred_hold_q`) while the
