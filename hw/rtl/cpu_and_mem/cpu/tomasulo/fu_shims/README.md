@@ -177,7 +177,8 @@ operands:
 | FSQRT | 58 to 59 | 79 to 80 |
 | FP-to-integer conversions | up to 31 | up to 31 |
 | Integer-to-FP conversions | 2 or 4 | 2 or 4 |
-| FCVT.S.D, FCVT.D.S | 9 | 9 |
+| FCVT.S.D, FCVT.D.S (by destination) | 9 | 7 |
+| FCVT.S.H, FCVT.D.H | 7 | 7 |
 | Compares, FMIN, FMAX | 2 | 2 |
 | FCLASS, sign injection | 2 | 2 |
 | FMV.X.*, FMV.*.X | 2 | 2 |
@@ -225,6 +226,10 @@ An improperly boxed single- or half-precision operand reads as the canonical
 NaN. FMV.X.H and FMV.X.W transfer the raw low bits with sign extension.
 
 Zfhmin supplies half-precision moves and conversions between H and S/D.
+Widening H to S or D and S to D preserves every significand bit. Once
+normalized, even a source subnormal fits in the destination exponent range.
+The engine packs the result directly after rounding preparation, skipping
+the increment and carry check. Special values still finish in decode.
 Zfa supplies FLI.S/D (and FLI.H when `VECTOR` and `VectorZvfh` are enabled),
 FMINM/FMAXM.S/D, FROUND/FROUNDNX.S/D, FLEQ/FLTQ.S/D and FCVTMOD.W.D. FLI reads
 its constant index from the RS immediate and captures the constant with its

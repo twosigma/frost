@@ -1,0 +1,5 @@
+{
+  "local-lq-sq-exclusion": {
+    "description": "Single-task wall-clock seconds in the pinned frost image on 2026-12-11 with a concurrent store queue proof. Each run used tests/test_run_formal.py --target lq_sq_exclusion --task TASK including container startup."
+  }
+}

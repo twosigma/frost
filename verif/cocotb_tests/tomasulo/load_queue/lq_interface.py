@@ -258,9 +258,17 @@ class LQInterface:
         self.dut.i_cache_invalidate_valid.value = 0
         self.dut.i_cache_invalidate_block.value = 0
         self.dut.i_cache_invalidate_addr.value = 0
+        self.dut.i_cache_drain.value = 0
+        self.dut.i_cache_drain_addr.value = 0
+        self.dut.i_sc_fault_valid.value = 0
+        self.dut.i_sc_fault_addr.value = 0
         self.dut.i_sc_clear_reservation.value = 0
         self.dut.i_reservation_snoop_invalidate.value = 0
         self.dut.i_sq_empty.value = 0
+        self.dut.i_sq_exclude_enable.value = 0
+        self.dut.i_sq_exclude_live.value = 0
+        self.dut.i_sq_exclude_single.value = 0
+        self.dut.i_sq_exclude_key.value = 0
         self.dut.i_sq_committed_empty.value = 1
         self.dut.i_trap_misaligned_accesses.value = 0
         self.dut.i_amo_mem_write_done.value = 0
@@ -466,6 +474,7 @@ class LQInterface:
 
     def clear_cache_invalidate(self) -> None:
         """Clear L0 cache invalidation."""
+        self.dut.i_cache_drain.value = 0
         self.dut.i_cache_invalidate_valid.value = 0
         self.dut.i_cache_invalidate_block.value = 0
 
