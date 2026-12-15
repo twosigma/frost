@@ -3645,8 +3645,9 @@ module reorder_buffer #(
 
   // i_flush_after_head_commit requires a flush and cannot overlap a head
   // held by the serializer. A ready serializing head has consumed its only
-  // CDB completion (CSR), or has none. No producer may rewrite it on state
-  // entry or while held. Head-independent retirement events rely on this.
+  // CDB completion (CSR), or has none. Check for valid CDB offers matching the
+  // head tag while the head is ready to serialize or held by the serializer.
+  // Head-independent retirement events rely on this.
   always @(posedge i_clk) begin
     if (dbg_mask_seen_reset && i_rst_n &&
         i_flush_after_head_commit && !(i_flush_en || i_flush_all)) begin
@@ -3672,13 +3673,15 @@ module reorder_buffer #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: CDB lane0 rewrote serializer-owned head %0d", head_idx);
+        $error("Reorder Buffer: valid CDB lane0 offer matched serializer-owned head tag %0d",
+               head_idx);
       end
       if (i_cdb_write_2.valid && (i_cdb_write_2.tag == head_idx)) begin
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: CDB lane1 rewrote serializer-owned head %0d", head_idx);
+        $error("Reorder Buffer: valid CDB lane1 offer matched serializer-owned head tag %0d",
+               head_idx);
       end
       if (serial_state == riscv_pkg::SERIAL_TRAP_WAIT) begin
         if (!head_exception)
@@ -3700,13 +3703,15 @@ module reorder_buffer #(
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: CDB lane0 rewrote ready serializer head %0d", head_idx);
+        $error("Reorder Buffer: valid CDB lane0 offer matched ready serializing head tag %0d",
+               head_idx);
       end
       if (i_cdb_write_2.valid && (i_cdb_write_2.tag == head_idx)) begin
 `ifdef FROST_SIM_ASSERTIONS
         assert (1'b0) else
 `endif
-        $error("Reorder Buffer: CDB lane1 rewrote ready serializer head %0d", head_idx);
+        $error("Reorder Buffer: valid CDB lane1 offer matched ready serializing head tag %0d",
+               head_idx);
       end
     end
   end

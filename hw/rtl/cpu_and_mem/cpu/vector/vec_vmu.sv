@@ -593,9 +593,9 @@ module vec_vmu #(
   // A captured retired store that still owns an identity moves into a free
   // record. On the capture edge that identity is the last sector's
   // (g_last_cap allocates it on this edge) or an earlier one (an all-inactive
-  // last sector skipped in stage L); a deferred move, for a store that
-  // captured while the record was busy, uses registered state only. An older
-  // waiting store moves first.
+  // last sector skipped in stage L). A deferred move uses registered state
+  // and has priority over a fresh capture. If both contexts qualify for a
+  // deferred move, context 0 has priority over context 1 regardless of age.
   logic move_cap, move_any;
   logic [NumCtx-1:0] move_def;
   logic move_ctx;
