@@ -319,3 +319,75 @@ always_ff @(posedge i_clk)
     cover (phase_q == LookupWait && array_valid && operation_q == GrantOp &&
         !selected_grant_store && array_hit);
   end
+
+`ifdef GRANT_LINE_HISTORY
+logic [7:0] trained39, held39, data_pair39;
+logic cross39, zero39, allocated39, first_q39, sc_ok39;
+wire train39 = phase_q == Acquire && operation_q == PrefetchOp && stream_confirmed;
+wire pf39 = grant_install && !selected_grant_store && grant_prefetch_q &&
+    trained39[grant_ep_q] && f_go_install_request.opcode == coherence_pkg::GetS;
+wire [7:0] waiting39 = demand_grant_mask & ~ep_grant_ready & ~ep_fail & 8'hfe;
+wire [7:0] blocked39 = waiting39 & {8{(&wb_live) && !wb_free}};
+wire other_p39 = twin_owed && probe_capture &&
+    probe_in.opcode == coherence_pkg::ProbeRead &&
+    probe_in.addr[ADDR_WIDTH-1:6] != pending_addr_q[ADDR_WIDTH-1:6];
+wire read39 = i_read_valid && i_read_kind == ReadLoad;
+wire first39 = zero39 && allocated39 && store_push && !i_write_zero && merge_claim;
+
+always_ff @(posedge i_clk) begin
+  if (i_rst) begin
+    trained39 <= 0;
+    data_pair39 <= 0;
+    sc_ok39 <= 0;
+    held39 <= 0;
+    cross39 <= 0;
+    zero39 <= 0;
+    allocated39 <= 0;
+    first_q39 <= 0;
+  end else if (active) begin
+    trained39 <= (trained39 & ~(ep_release | ep_accept)) | (ep_accept & {8{train39}});
+    data_pair39 <= (data_pair39 & ~(ep_release | ep_accept)) |
+                   (ep_accept & {8{store_acquire && pair_acquire_q}});
+    held39 <= (held39 & ~(ep_release | ep_accept)) | blocked39;
+    if (i_sc_valid && o_sc_ready) sc_ok39 <= 0;
+    else if (o_r_valid && i_r_ready && reply_q.opcode == coherence_pkg::CheckAck)
+      sc_ok39 <= reply_q.sc_valid && !reply_q.error && reply_q.addr == acquisition_q.addr;
+    if (!twin_owed || twin_install) cross39 <= 0;
+    else if (other_p39 && read39) cross39 <= 1;
+    if (store_push) begin
+      zero39 <= i_write_zero;
+      allocated39 <= 0;
+    end else if (zero39 && store_twin_alloc) allocated39 <= 1;
+    first_q39 <= first39;
+
+    c39_train_pf : cover (pf39);
+    if (HOME_LINE_BYTES == 64) c39_train_pair : cover (pf39 && |(f_gl_pair_pending & data_pair39));
+    c39_put_hold : cover (|blocked39);
+    c39_put_ack : cover ((|blocked39) && i_wa_valid && o_wa_ready && !ack.error);
+    c39_put_drain : cover (grant_install && held39[grant_ep_q]);
+    c39_twin_read : cover (twin_owed && read39);
+    c39_twin_probe : cover (other_p39);
+    c39_twin_both : cover (other_p39 && read39);
+    c39_twin_done : cover (cross39 && twin_install);
+    c39_scalar_first : cover (first39);
+    c39_scalar_last : cover (first_q39 && f_last_scalar_q && f_merge_claim_q && store_count != 0);
+    if (HOME_LINE_BYTES == 64)
+      c39_scalar_merge : cover (first_q39 && f_claim_credit && store_push && store_combined);
+    c39_sc_hit :
+    cover (phase_q == LookupWait && array_valid && operation_q == GrantOp &&
+                       grant_ep_q == 0 && acquisition_sc_q && sc_checked_q && sc_ok39 &&
+                       grant_q.tid == sc_tid_q && !selected_grant_store && array_hit);
+
+    if (phase_q == Update && update_ready && operation_q == GrantOp &&
+        !selected_grant_store && grant_prefetch_q)
+      p39_pf_image :
+      assert (update_addr_q == grant_q.addr && update_mask_q == '1 &&
+                            image_q == grant_q.data && state_q == coherence_pkg::Shared);
+  end
+end
+for (genvar e39 = 1; e39 < MISSES; e39++) begin : g_g39_hold
+  always_ff @(posedge i_clk)
+    if (!i_rst && active && f_past_valid && $past(!i_rst && active && blocked39[e39]))
+      assert (ep_grant_valid[e39] && $stable(ep_grant[e39]));
+end
+`endif

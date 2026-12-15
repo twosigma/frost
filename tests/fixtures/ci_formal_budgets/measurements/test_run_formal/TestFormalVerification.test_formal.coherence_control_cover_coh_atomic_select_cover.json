@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_control_cover_coh_atomic_select_cover]": {
+    "seconds": 3,
+    "source": "local-formal-history",
+    "memory_peak_bytes": 35680256
+  }
+}

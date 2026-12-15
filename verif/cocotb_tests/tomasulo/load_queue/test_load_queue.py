@@ -1077,6 +1077,28 @@ async def test_mmio_load(dut: Any) -> None:
     assert mem_req["en"], "MMIO should issue when at head"
 
 
+@cocotb.test()
+async def test_pbmt_read_kind_follows_entry(dut: Any) -> None:
+    """Keep the older load's NC or IO type across a younger address update."""
+    dut_if, _ = await setup(dut)
+    for older_io in (True, False):
+        await dut_if.reset_dut()
+        dut_if.drive_rob_head_tag(3)
+        for tag, addr, io in ((5, 0x104, older_io), (6, 0x108, not older_io)):
+            dut_if.drive_alloc(tag)
+            await dut_if.step()
+            dut_if.clear_alloc()
+            dut_if.drive_addr_update(tag, addr, is_mmio=True, pbmt_io=io)
+            await dut_if.step()
+            dut_if.clear_addr_update()
+        dut_if.drive_rob_head_tag(5)
+        dut_if.drive_sq_all_older_known(True)
+        dut_if.drive_sq_forward(match=False, can_forward=False)
+        request = await wait_for_mem_request(dut_if)
+        assert request["en"] and request["addr"] == 0x104
+        assert int(dut.o_coherent_read_kind.value) == (3 if older_io else 0)
+
+
 # ============================================================================
 # The router's pending bit serializes MMIO handoffs
 # ============================================================================
@@ -6074,3 +6096,54 @@ async def test_nc_io_vector_alias_hold(dut: Any) -> None:
             "The alias must issue after the older vector frees; younger and disjoint cached entries do not hold"
         )
     dut.i_vmt.value = 0
+
+
+@cocotb.test()
+async def test_delayed_head_fault_under_cached_returns(dut: Any) -> None:
+    """Stage a fault after younger launches across tag wrap, then answer all seven."""
+    port, model = await setup(dut)
+    head = 30
+    port.drive_rob_head_tag(head)
+    port.drive_sq_empty(True)
+    port.drive_sq_committed_empty(True)
+    port.drive_mem_request_pending(False)
+    port.drive_alloc(head, size=MEM_SIZE_WORD)
+    model.alloc(head, False, MEM_SIZE_WORD, False)
+    await port.step()
+    port.clear_alloc()
+    slots = {}
+    for n in range(1, LQ_DEPTH):
+        tag = (head + n) % 32
+        slots[tag] = await _launch_cached(
+            port, model, tag, CACHED_BASE + n * 64, head=head
+        )
+    assert len(set(slots.values())) == 7
+    fault = 0x4011_8000  # outside the device windows
+    port.drive_addr_update(head, fault, is_mmio=True)
+    await port.step()
+    port.clear_addr_update()
+    for _ in range(12):
+        if dut.sq_check_misaligned.value:
+            break
+        await port.step()
+    assert dut.sq_check_misaligned.value
+    for tag, slot in slots.items():
+        port.drive_mem_response(0x100 + tag, cached=True, slot=slot)
+        port.drive_result_accepted(port.read_fu_complete().valid)
+        await Timer(1, unit="ns")
+        assert dut.sq_check_misaligned.value and dut.resp_bypass_fire.value
+        assert not dut.misalign_bypass_fire.value and not port.read_mem_request()["en"]
+        await port.step()
+        result = port.read_fu_complete()
+        assert result.valid and result.tag == tag and result.value == 0x100 + tag
+    port.clear_mem_response()
+    await Timer(1, unit="ns")
+    assert dut.misalign_bypass_fire.value
+    await port.step()
+    result = port.read_fu_complete()
+    assert result.valid and result.tag == head and result.exception
+    assert result.value == fault and result.exc_cause == 5
+    await accept_fu_complete(port)
+    await port.step()
+    assert port.empty and not port.read_fu_complete().valid
+    dut._log.info("Fault captured after %d consecutive return bypasses", len(slots))
