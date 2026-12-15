@@ -22,7 +22,14 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.handle import Immediate
-from cocotb.triggers import FallingEdge, ReadWrite, RisingEdge, Timer, with_timeout
+from cocotb.triggers import (
+    FallingEdge,
+    ReadOnly,
+    ReadWrite,
+    RisingEdge,
+    Timer,
+    with_timeout,
+)
 
 from cocotb_tests.axi.timer import MASK32, MTIME, MTIMECMP, TimerModel
 from cocotb_tests.test_real_program import fail_on_nic_access
@@ -110,11 +117,19 @@ class Bench:
         reset_delay: int | None = None,
         status: int = 0,
         reset_after_response: bool = False,
+        *,
+        replicate: bool = False,
     ) -> None:
         """Complete a write, holding B and optionally resetting its slave."""
         await self.address("aw", addr, size)
         lane = addr & (self.bus_bytes - 1)
-        data <<= lane * 8
+        if replicate:
+            width = 1 << size
+            data = int.from_bytes(
+                data.to_bytes(width, "little") * (self.bus_bytes // width), "little"
+            )
+        else:
+            data <<= lane * 8
         strobe = (((1 << (1 << size)) - 1) if strb is None else strb) << lane
         for _ in range(50):
             s = await self.step(axi_wvalid=1, axi_wdata=data, axi_wstrb=strobe)
@@ -300,15 +315,7 @@ async def fifo_reads(dut: Any) -> None:
         task.cancel()
 
 
-class TimerWordReplacementError(AssertionError):
-    """A byte or halfword store replaced the entire timer word."""
-
-
 @cocotb.test()
-@cocotb.xfail(
-    reason="Narrow stores replace a timer word",
-    raises=TimerWordReplacementError,
-)
 @cocotb.parametrize(timer=["mtimecmp", "mtime"], size=[0, 1])
 async def timer_narrow_store(dut: Any, timer: str, size: int) -> None:
     """Preserve unselected timer bytes across the native and CLINT aliases."""
@@ -337,9 +344,246 @@ async def timer_narrow_store(dut: Any, timer: str, size: int) -> None:
         expected,
         (int(dut.o_cpu_interrupts.value) >> 1) & 1,
     )
-    if actual == 0:
-        raise TimerWordReplacementError(f"{timer} cleared the entire word")
     assert actual == expected
+    assert not (int(dut.o_cpu_interrupts.value) & 0b010)
+
+
+@cocotb.test()
+async def timer_write_timing(dut: Any) -> None:
+    """Check the tick, compare writes, triage pulse and registered MTIP."""
+    b = Bench(dut)
+    await b.reset()
+    time_native, time_clint = 0x4000_0010, 0x4001_BFF8
+    cmp_native, cmp_clint = 0x4000_0018, 0x4001_4000
+    seen: set[tuple[int, int]] = set()
+
+    async def check_edges() -> None:
+        while True:
+            await FallingEdge(dut.i_clk)
+            await ReadOnly()
+            addr = int(dut.data_memory_address_registered.value) & ~7
+            strb = int(dut.data_memory_byte_write_enable_registered.value)
+            data = int(dut.data_memory_write_data_registered.value)
+            time = int(dut.mtime.value)
+            compare = int(dut.mtimecmp.value)
+            compare_write = bool(strb and addr in (cmp_native, cmp_clint))
+            assert int(dut.mtimecmp_write_pulse.value) == compare_write
+            mask = sum(0xFF << (8 * lane) for lane in range(8) if strb & (1 << lane))
+            if strb and addr in (time_native, time_clint, cmp_native, cmp_clint):
+                seen.add((addr, strb))
+            expected_time = (
+                (time & ~mask) | (data & mask)
+                if strb and addr in (time_native, time_clint)
+                else (time + 1) & ((1 << 64) - 1)
+            )
+            expected_compare = (
+                (compare & ~mask) | (data & mask) if compare_write else compare
+            )
+            await RisingEdge(dut.i_clk)
+            await ReadOnly()
+            assert int(dut.mtime.value) == expected_time
+            assert int(dut.mtimecmp.value) == expected_compare
+            assert int(dut.mtip_registered.value) == (time >= compare)
+
+    monitor = cocotb.start_soon(check_edges())
+    try:
+        await b.write(cmp_clint, 0x0000_0001_0000_0000, size=3)
+        await b.write(time_native, 0x0000_0000_FFFF_FFFF, size=3)
+        await b.write(time_clint + 4, 0x1122_3344)
+        await b.write(time_native + 1, 0x96, size=0, replicate=True)
+        await b.write(cmp_native, 0x9876_5432)
+        await b.write(cmp_native + 1, 0xAB, size=0, replicate=True)
+        await b.write(cmp_clint + 6, 0x1234, size=1, replicate=True)
+        assert seen == {
+            (cmp_clint, 0xFF),
+            (time_native, 0xFF),
+            (time_clint, 0xF0),
+            (time_native, 0x02),
+            (cmp_native, 0x0F),
+            (cmp_native, 0x02),
+            (cmp_clint, 0xC0),
+        }
+    finally:
+        monitor.cancel()
+
+
+@cocotb.test()
+async def memory_error_narrow_store(dut: Any) -> None:
+    """STATUS clears and IRQ_EN updates require the low byte's strobe."""
+    b = Bench(dut)
+    await b.reset()
+    base = 0x4002_1000
+    status, irq_en = base + 4, base + 8
+    await b.write(irq_en, 3)
+    for _ in range(4 if b.cpu_period else 1):
+        await b.step(ecc_ce_valid=1, ecc_ce_count=1, ecc_ue_valid=1)
+    await b.step(ecc_ce_valid=0, ecc_ue_valid=0)
+    assert await b.read(status) == 3
+    assert int(dut.memerr_irq.value)
+
+    for offset, size in ((1, 0), (2, 1)):
+        await b.write(status + offset, 3, size=size, replicate=True)
+        await b.write(irq_en + offset, 0, size=size, replicate=True)
+        assert await b.read(status) == 3
+        assert await b.read(irq_en) == 3
+        assert int(dut.memerr_irq.value)
+
+    await b.write(status, 1, size=0, replicate=True)
+    assert await b.read(status) == 2
+    await b.write(irq_en, 1, size=1, replicate=True)
+    assert await b.read(irq_en) == 1
+    assert not int(dut.memerr_irq.value)
+    await b.write(base, 2 << 32, size=3)
+    assert await b.read(status) == 0
+
+
+@cocotb.test()
+async def dma_narrow_store(dut: Any) -> None:
+    """Legacy DMA configuration keeps unwritten lanes and gates command bits."""
+    b = Bench(dut)
+    await b.reset()
+    base = 0x4002_0000
+    for offset in range(8, 0x24, 4):
+        addr = base + offset
+        await b.write(addr, 0x1234_5678)
+        await b.write(addr + 1, 0x9A, size=0, replicate=True)
+        assert await b.read(addr) == 0x1234_9A78, hex(addr)
+        await b.write(addr + 2, 0xBCDE, size=1, replicate=True)
+        assert await b.read(addr) == 0xBCDE_9A78, hex(addr)
+        await b.write(addr, 0xA1B2_C3D4, strb=0b0101)
+        assert await b.read(addr) == 0xBCB2_9AD4, hex(addr)
+
+    await b.write(base + 1, 1, size=0, replicate=True)
+    assert await b.read(base) == 0
+    await b.write(base + 0x2A, 1, size=1, replicate=True)
+    assert await b.read(base + 0x28) == 2
+    assert await b.read(base + 8) == 0xBCB2_9AD4
+
+
+@cocotb.test()
+async def nic_narrow_store(dut: Any) -> None:
+    """NIC configuration and interrupt registers honor each writable byte."""
+    b = Bench(dut)
+    await b.reset()
+    base = 0x4003_0000
+    # MAC_LO, RX/TX_BASE, RX/TX_COALESCE and TICK.
+    for offset, seed, expected in (
+        (0x0C, 0x1234_5678, 0x1234_9A78),
+        (0x20, 0x8123_4560, 0x8123_9A60),
+        (0x30, 0x8123_4560, 0x8123_9A60),
+        (0x48, 0x0012_3456, 0x0012_9A56),
+        (0x4C, 0x0012_3456, 0x0012_9A56),
+        (0x50, 0x1234_5678, 0x1234_9A78),
+    ):
+        addr = base + offset
+        await b.write(addr, seed)
+        await b.write(addr + 1, 0x9A, size=0, replicate=True)
+        assert await b.read(addr) == expected, hex(offset)
+        await b.write(addr, 0xA1B2_C3E0, strb=0b0101)
+        merged = (expected & 0xFF00_FF00) | 0x00B2_00E0
+        assert await b.read(addr) == merged, hex(offset)
+        if offset in (0x48, 0x4C):
+            await b.write(addr + 3, 1, size=0, replicate=True)
+            assert await b.read(addr) == merged, hex(offset)
+
+    # MAC_HI, RX/TX_TAIL and PAUSE_INTERVAL.
+    for offset in (0x10, 0x28, 0x38, 0x138):
+        addr = base + offset
+        await b.write(addr, 0x1234)
+        await b.write(addr + 1, 0x56, size=0, replicate=True)
+        assert await b.read(addr) == 0x5634, hex(offset)
+        await b.write(addr, 0xABCD_1278, strb=0b0001)
+        assert await b.read(addr) == 0x5678, hex(offset)
+        for byte_offset, size in ((2, 0), (3, 0), (2, 1)):
+            await b.write(addr + byte_offset, 1, size=size, replicate=True)
+            assert await b.read(addr) == 0x5678, (hex(offset), byte_offset, size)
+
+    # RX_FIFO_LIMIT and PAUSE_HIGH/LOW_WATER merge before the range check.
+    for offset in (0x14, 0x130, 0x134):
+        addr = base + offset
+        await b.write(addr, 0x134)
+        await b.write(addr, 0x78, size=0, replicate=True)
+        assert await b.read(addr) == 0x178, hex(offset)
+        await b.write(addr, 0xABCD_0279, strb=0b0010)
+        assert await b.read(addr) == 0x278, hex(offset)
+        for byte_offset, size in ((2, 0), (3, 0), (2, 1)):
+            await b.write(addr + byte_offset, 1, size=size, replicate=True)
+            assert await b.read(addr) == 0x278, (hex(offset), byte_offset, size)
+
+    # Writes above the implemented bits leave the configuration alone.
+    for offset, seed in ((0x1C, 2), (0x24, 8), (0x34, 8), (0x64, 1), (0x6C, 4)):
+        await b.write(base + offset, seed)
+        before = await b.read(base + offset)
+        assert before & seed
+        await b.write(base + offset + 2, 1, size=1, replicate=True)
+        assert await b.read(base + offset) == before, hex(offset)
+
+    # An invalid RX enable sets DESC_ERR. Use it to check W1C and mask writes.
+    ctrl, irq_status, irq_mask = base + 4, base + 0x40, base + 0x44
+    await b.write(base + 0x24, 0)
+    await b.write(ctrl, 5)
+    assert await b.read(ctrl) & 4
+    await b.write(ctrl + 2, 1, size=0, replicate=True)
+    assert await b.read(ctrl) & 4
+    assert await b.read(irq_status) & 0x10
+    await b.write(irq_mask, 0x10)
+    await b.write(irq_status + 1, 0x10, size=0, replicate=True)
+    await b.write(irq_mask + 1, 0, size=0, replicate=True)
+    await b.write(base + 0x55, 1, size=0, replicate=True)  # IRQ_MASK_SET
+    await b.write(base + 0x59, 0x10, size=0, replicate=True)  # IRQ_MASK_CLR
+    assert await b.read(irq_status) & 0x10
+    assert await b.read(irq_mask) == 0x10
+    await b.write(irq_status, 0x10, size=0, replicate=True)
+    assert not (await b.read(irq_status) & 0x10)
+
+
+@cocotb.test()
+async def local_narrow_commands(dut: Any) -> None:
+    """UART and MSIP require their data byte, and a FIFO push requires a word."""
+    b = Bench(dut)
+    await b.reset()
+    uart_bytes: list[int] = []
+    fifo_words: list[list[int]] = [[], []]
+
+    async def capture_writes() -> None:
+        while True:
+            await RisingEdge(dut.i_clk)
+            if int(dut.o_uart_wr_en.value):
+                uart_bytes.append(int(dut.o_uart_wr_data.value))
+            if int(dut.o_fifo0_wr_en.value):
+                fifo_words[0].append(int(dut.o_fifo0_wr_data.value))
+            if int(dut.o_fifo1_wr_en.value):
+                fifo_words[1].append(int(dut.o_fifo1_wr_data.value))
+
+    monitor = cocotb.start_soon(capture_writes())
+    try:
+        for addr, byte in ((0x4000_0000, 0x42), (0x4000_1000, 0x43)):
+            await b.write(addr, 0x4141, strb=2)
+            await b.write(addr, byte, size=0)
+        assert uart_bytes == [0x42, 0x43]
+
+        scratch = 0x4000_101C
+        await b.write(scratch, 0xA5)
+        await b.write(scratch, 0x0101, strb=2)
+        assert await b.read(scratch) == 0xA5
+        await b.write(scratch, 0x5A, size=0)
+        assert await b.read(scratch) == 0x5A
+
+        for addr in (0x4000_0020, 0x4001_0000):
+            await b.write(addr, 0x0101, strb=2)
+            assert await b.read(addr) == 0
+            await b.write(addr, 1, size=0)
+            assert await b.read(addr) == 1
+            await b.write(addr, 0)
+
+        for addr in (0x4000_0008, 0x4000_000C):
+            await b.write(addr, 0x75, size=0, replicate=True)
+            await b.write(addr, 0x9687, size=1, replicate=True)
+        await b.write(0x4000_0008, 0x1234_5678_ABCD_EF01, size=3)
+        await b.write(0x4000_000C, 0x2345_6789)
+        assert fifo_words == [[0xABCD_EF01], [0x2345_6789]]
+    finally:
+        monitor.cancel()
 
 
 @cocotb.test()
@@ -761,12 +1005,15 @@ async def timer_alias_atomic_rollover(dut: Any) -> None:
             # A single application pulse per accepted store, even while B
             # is held. Also check the selected halves and resulting state.
             store = timer.pending
-            halves = 0
+            addr = int(dut.data_memory_address_registered.value)
+            strobes = int(dut.data_memory_byte_write_enable_registered.value)
+            expected_strobes = 0
             if store and store.addr & ~7 in MTIME:
-                halves = 3 if store.size == 3 else 1 << ((store.addr >> 2) & 1)
-            assert int(dut.writing_mtime_low.value) == (halves & 1)
-            assert int(dut.writing_mtime_high.value) == halves >> 1
-            assert int(dut.mtimecmp_write_pulse.value) == bool(store and not halves)
+                expected_strobes = ((1 << (1 << store.size)) - 1) << (store.addr & 7)
+            assert (strobes if addr & ~7 in MTIME else 0) == expected_strobes
+            assert int(dut.mtimecmp_write_pulse.value) == bool(
+                store and store.addr & ~7 in MTIMECMP
+            )
             timer.sample(dut)
 
     async def write(addr: int, value: int, size: int = 3) -> int:
