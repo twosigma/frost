@@ -739,6 +739,59 @@ module l2tlb #(
     end
   end
 
+`ifdef L2TLB_RETRY_PROOF
+  // Follow one 4 KiB fill through an actual hit response, an ASID-qualified
+  // invalidation and the first accepted retry. Any other fill breaks the
+  // chain, so replacement cannot explain the miss. A speculative compare
+  // takes place on acceptance, a normal one on the next edge.
+  logic f_filled, f_seen_hit, f_global, f_pending_retry, f_compare_retry;
+  logic f_pending_global, f_first_hit, f_scan;
+  wire f_key_req = i_req_valid && o_req_ready && i_req_vpn == f_vpn && i_asid == f_la;
+  wire f_retry = (f_pending_retry && f_key_req && spec_hit_req) ||
+      (f_compare_retry && state_q == S_CMP);
+  wire f_answer = f_resp_target && o_resp_valid && hit_resp_q.level == 0;
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_filled <= 0;
+      f_seen_hit <= 0;
+      f_pending_retry <= 0;
+      f_compare_retry <= 0;
+      f_pending_global <= 0;
+      f_first_hit <= 0;
+    end else begin
+      f_first_hit <= f_answer && f_key_req;
+      f_compare_retry <= f_pending_retry && f_key_req && !spec_hit_req;
+      f_pending_global <= f_retry && f_global && !i_discard;
+      if (f_key_req) f_pending_retry <= 0;
+      if (f_filled && f_answer && hit_resp_q.perm_g == f_global) f_seen_hit <= 1;
+      if (fill_en || sp_fill_en) begin
+        f_filled <= fill_en && i_ptw_resp.vpn == f_vpn && asid_q == f_la;
+        f_global <= i_ptw_resp.perm_g;
+        f_seen_hit <= 0;
+        f_pending_retry <= 0;
+      end
+      if (flush_start) begin
+        f_pending_retry <= f_seen_hit && !flush_busy && i_flush.use_asid && f_kills_ng;
+        f_scan <= !i_flush.use_va;
+        f_filled <= 0;
+        f_seen_hit <= 0;
+      end
+      if (f_past_valid) begin
+        c_retry_walk :
+        cover (f_retry && !f_global && !f_scan && !i_discard && f_target &&
+               !any_hit_all && o_ptw_req_valid && i_ptw_req_ready);
+        c_global_retry : cover (f_pending_global && f_answer && f_resp_g_ok);
+        // An ASID-only scan at 512 sets exceeds this safety horizon. The
+        // page + ASID form exercises the same global exception at either size.
+        if (SETS == 2)
+          c_global_scan : cover (f_pending_global && f_scan && f_answer && f_resp_g_ok);
+        c_two_answers : cover ($past(f_first_hit && !i_rst && !i_discard) && f_answer);
+        c_discard_wait : cover (state_q == S_WAIT && i_discard && i_ptw_resp_valid);
+      end
+    end
+  end
+`endif
+
   always_ff @(posedge i_clk) begin
     if (f_past_valid && !i_rst) begin
       c_fill_ng :

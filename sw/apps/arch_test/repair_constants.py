@@ -13,7 +13,7 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Repair the malformed data constants in the pinned riscv-arch-test F/D tests.
+"""Prepare local copies of pinned riscv-arch-test sources for both builds.
 
 Malformed `NAN_BOXED(value,width,FLEN)` entries append decimal digits to
 the intended hex value, omitting the first decimal digit: 0x7f7fffff
@@ -27,10 +27,11 @@ the first (one entry carries only the first suffix digit). Require exactly
 one split; stop with an error if none or several match. Values that fit are
 left alone.
 
-Both builds use the repaired copy: the arch_test Makefile for FROST and
-generate_references.py for the Spike reference.
+The arch_test Makefile for FROST and generate_references.py for Spike also
+request register fixes for the counted Zvk shards. Leave the upstream files
+and the standalone VLEN 128 reference inputs intact.
 
-    ./repair_constants.py <test.S> <repaired.S>
+    ./repair_constants.py <test.S> <repaired.S> [--zvk]
 """
 
 import re
@@ -70,14 +71,48 @@ def repair(text: str) -> tuple[str, int]:
     return _NAN_BOXED.sub(fix, text), count
 
 
+def source_text(source: Path, *, counted_zvk: bool) -> str:
+    """Prepare the F/D constants or the counted Zvk register assignments."""
+    text = source.read_text()
+    if not counted_zvk:
+        return repair(text)[0]
+
+    fixes: dict[str, str] = {}
+    if source.name in ("vandn.vx-01.S", "vrol.vx-01.S", "vror.vx-01.S"):
+        # The 1x64 and 2x64 loads into x3 and x5 would destroy the data
+        # pointer and the length used by subsequent skip branches. All RS1
+        # operands in these files are odd. Keep them and use two spare GPRs.
+        fixes = {
+            "#define DATA_BASE x3": "#define DATA_BASE x8",
+            "#define VLENB_CACHE x5": "#define VLENB_CACHE x10",
+        }
+    elif source.name in (
+        "vsha2ch-e32.vv-01.S",
+        "vsha2cl-e32.vv-01.S",
+        "vsha2ch-e64.vv-01.S",
+        "vsha2cl-e64.vv-01.S",
+        "vsha2ms-e64.vv-01.S",
+    ):
+        # inst_8 aliases vd and vs1. Follow the legal e32 MS allocation.
+        # TEST_CASE_WVV loads vd from the same offset as before.
+        sew = 64 if "-e64" in source.name else 32
+        size = sew // 8
+        case = f"TEST_CASE_WVV(4, {sew}, VINST, v16, 0*{size}, v17, 4*{size}, v16, 0*{size})"
+        fixes = {case: case.replace("v16", "v18", 1)}
+    for old, new in fixes.items():
+        text, count = re.subn(rf"^{re.escape(old)}$", new, text, flags=re.M)
+        if count != 1:
+            raise ValueError(f"{source.name}: expected exactly one {old}")
+    return text
+
+
 def main() -> int:
     """Write a repaired copy of one test source."""
-    if len(sys.argv) != 3:
+    if len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--zvk"]):
         print(__doc__, file=sys.stderr)
         return 2
     source, destination = Path(sys.argv[1]), Path(sys.argv[2])
-    text, _ = repair(source.read_text())
-    destination.write_text(text)
+    destination.write_text(source_text(source, counted_zvk=len(sys.argv) == 4))
     return 0
 
 

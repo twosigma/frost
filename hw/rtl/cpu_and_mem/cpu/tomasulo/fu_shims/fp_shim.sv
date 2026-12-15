@@ -171,7 +171,9 @@ module fp_shim #(
 `ifndef FP_SHIM_REAL_ENGINES
 `define FP_SHIM_ABSTRACT_PROOF
 `endif
+`ifndef FP_FULL_REUSE
 `define FP_SHIM_ABSTRACT_PIPE
+`endif
 `elsif FP_SHIM_ABSTRACT_PROOF
 `define FP_SHIM_ABSTRACT_PIPE
 `endif
@@ -296,9 +298,19 @@ module fp_shim #(
   // FP_RS presents an engine operation only while the engine is free.
   always_comb begin
     if (i_rst_n) begin
+
+`ifdef FP_FULL_REUSE
+      assert (!eng_issue || !o_fu_busy);
+`else
       assume (!eng_issue || !o_fu_busy);
+`endif
       // The station leaves a bubble after an issue covered by a flush.
+
+`ifdef FP_FULL_REUSE
+      if (squash_q) p_engine_squash_bubble : assert (!eng_issue);
+`else
       if (squash_q) a_engine_squash_bubble : assume (!eng_issue);
+`endif
     end
   end
 
@@ -418,7 +430,7 @@ module fp_shim #(
     logic pipe_in;
     assign pipe_in = i_rs_issue.valid && is_pipe_op;
 
-    // Datapath. Under FORMAL its results are arbitrary: the proofs cover
+    // The standalone control proofs use arbitrary datapath results to cover
     // tags, flushes and credits; fp_fma_pipe_equiv covers the arithmetic.
     logic [riscv_pkg::FLEN-1:0] pipe_result;
     riscv_pkg::fp_flags_t pipe_flags;
@@ -635,7 +647,12 @@ module fp_shim #(
     always @(posedge i_clk) if (i_rst_n && pipe_in)
       p_pipeline_fresh_tag : assert (!f_tag_live);
 `elsif FORMAL
+
+`ifdef FP_FULL_REUSE
+    always_comb if (i_rst_n) assert (!pipe_in || !f_tag_live);
+`else
     always_comb if (i_rst_n) assume (!pipe_in || !f_tag_live);
+`endif
 `else
     always @(posedge i_clk) if (reset_seen_q && i_rst_n && pipe_in && f_tag_live)
       $error("fp_shim: pipelined issue reuses live tag %0d", i_rs_issue.rob_tag);
@@ -645,13 +662,22 @@ module fp_shim #(
 
 `ifdef FORMAL
     // FP_RS presents a pipelined operation only with a credit.
+
+`ifdef FP_FULL_REUSE
+    always_comb if (i_rst_n) assert (!pipe_in || !pipe_busy_q);
+`else
     always_comb if (i_rst_n) assume (!pipe_in || !pipe_busy_q);
+`endif
 
     logic [FifoAw+1:0] f_occupancy;
     always_comb begin
       f_occupancy = (FifoAw + 2)'(fifo_count);
       for (int k = 0; k < PipeDepth; k++) f_occupancy = f_occupancy + (FifoAw + 2)'(trk_valid[k]);
     end
+
+`ifdef FP_FULL_REUSE
+`include "fp_pipe_full_reuse.svh"
+`endif
     always_comb begin
       if (i_rst_n) begin
         p_occupancy_bound : assert (f_occupancy <= (FifoAw + 2)'(FifoDepth));

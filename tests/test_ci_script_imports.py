@@ -630,6 +630,7 @@ def test_current_workflow_script_discovery() -> None:
         "tests/test_riscv_tests.py",
         "tests/test_riscv_torture.py",
         "tests/test_testrig.py",
+        "tests/test_vector_integer_corners.py",
         "tests/yosys_slang_equiv.py",
     )
     assert _workflow_python_scripts(REPO_ROOT) == [

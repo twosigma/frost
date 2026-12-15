@@ -28,11 +28,12 @@ SIM_BUILD       ?= sim_build
 
 # Generated HDL sources built into $(SIM_BUILD) by specific unit benches.
 # Coverage annotation regenerates every entry through the same Makefile rules.
+X3_CONE := $(SIM_BUILD)/x3_ddr_cone.sv
 VCU118_CONE := $(SIM_BUILD)/vcu118_ddr_cone.sv
 EARLY_JALR_OFF_PKG := $(SIM_BUILD)/riscv_pkg.sv
 EARLY_JALR_OFF_CPU_F := $(SIM_BUILD)/cpu_ooo_early_jalr_off.f
 EARLY_JALR_OFF_TOP_F := $(SIM_BUILD)/cpu_top_early_jalr_off.f
-GENERATED_COVERAGE_SOURCES := $(VCU118_CONE) $(EARLY_JALR_OFF_PKG)
+GENERATED_COVERAGE_SOURCES := $(X3_CONE) $(VCU118_CONE) $(EARLY_JALR_OFF_PKG)
 
 export TOPLEVEL COCOTB_TEST_MODULES TOPLEVEL_LANG SIM ROOT
 
@@ -229,6 +230,13 @@ COMPILE_ARGS := \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
         $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/frontend_validity_tracker.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),decoded_bundle_queue_tb)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/cpu_and_mem/cpu/tomasulo/dispatch/dispatch.f \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/pipeline_control/ooo_pipeline_control.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/frontend_validity_tracker.sv \
+        $(ROOT)/hw/rtl/cpu_and_mem/cpu/cpu_ooo/frontend_control/decoded_bundle_queue.sv
+VERILOG_SOURCES := $(ROOT)/hw/sim/decoded_bundle_queue_tb.sv
 else ifeq ($(TOPLEVEL),perf_counter_aggregator)
 COMPILE_ARGS := \
         $(ROOT)/hw/rtl/lib/cache/cache_perf_pkg.sv \
@@ -480,7 +488,7 @@ COMPILE_ARGS := $(ROOT)/hw/rtl/peripherals/nic/nic_pkg.sv \
         $(ROOT)/hw/rtl/lib/cdc/cdc_sync.sv \
         $(ROOT)/boards/vcu118/vcu118_eth1g.sv
 VERILOG_SOURCES :=
-else ifneq ($(filter $(TOPLEVEL),nic_top nic_engine nic_mac_10g nic_mac_1g nic_pause_rx_wire),)
+else ifneq ($(filter $(TOPLEVEL),nic_top nic_engine nic_mac_cdc nic_mac_10g nic_mac_1g nic_pause_rx_wire),)
 # The whole NIC, its core engine, or a pluggable MAC block
 COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/lib/ram/ram.f \
@@ -596,7 +604,7 @@ COMPILE_ARGS := \
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),axi_behavioral_memory)
 COMPILE_ARGS := \
-        $(ROOT)/hw/rtl/lib/cache/axi_behavioral_memory.sv
+        $(ROOT)/hw/sim/axi_behavioral_memory.sv
 VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),x3_ddr_init)
 # X3 power-up DDR4 region writer unit bench (AXI write master only)
@@ -607,12 +615,23 @@ else ifeq ($(TOPLEVEL),vcu118_ddr_init)
 COMPILE_ARGS := \
 	$(ROOT)/boards/vcu118/vcu118_ddr_init.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),x3_frost)
+# Unused SPI and secondary Ethernet outputs on the common subsystem.
+COMPILE_ARGS := -Wno-PINMISSING \
+    $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
+    $(ROOT)/boards/x3/x3_ddr_init.sv \
+    $(ROOT)/boards/x3/x3_ecc_reader.sv \
+    $(ROOT)/tests/fixtures/jtag_write_model.sv \
+    $(ROOT)/tests/fixtures/x3/BUFGCE_DIV.sv \
+    $(ROOT)/tests/fixtures/x3/ddr_subsys_wrapper.sv
+VERILOG_SOURCES := $(X3_CONE)
 else ifeq ($(TOPLEVEL),vcu118_frost)
 # Exercise the board itself. Cocotb drives the clock, CPU and DDR IP ports.
 # The omitted Ethernet and configuration primitives are outside this cone.
 COMPILE_ARGS := -Wno-MODMISSING -Wno-WIDTHTRUNC \
     $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv \
     $(ROOT)/boards/vcu118/vcu118_ddr_init.sv \
+    $(ROOT)/tests/fixtures/jtag_write_model.sv \
     $(ROOT)/tests/fixtures/vcu118/ddr_subsys_wrapper.sv
 VERILOG_SOURCES := $(VCU118_CONE)
 else ifeq ($(TOPLEVEL),x3_ecc_reader)
@@ -687,6 +706,19 @@ VERILOG_SOURCES := \
 else
 # frost.sv is already listed in frost.f, so it is not repeated here
 VERILOG_SOURCES :=
+endif
+endif
+
+# Check the complete DDR request channels before the memory drops sidebands.
+# RVFI uses the same line bridge as the component harnesses.
+ifneq ($(filter frost platform_top frost_cache_test_harness line_port_arbiter_test_harness,$(TOPLEVEL)),)
+VERILOG_SOURCES += $(ROOT)/hw/sim/ddr_line_monitor.sv
+ifneq ($(filter frost platform_top,$(TOPLEVEL)),)
+ifeq ($(filter +define+FROST_RVFI_DII +define+FROST_RVFI_MEMORY,$(FROST_VERILATOR_EXTRA_ARGS)),)
+COMPILE_ARGS += +define+FROST_DDR_SOC
+endif
+else ifeq ($(TOPLEVEL),line_port_arbiter_test_harness)
+COMPILE_ARGS += +define+FROST_DDR_PARTIAL
 endif
 endif
 
@@ -950,6 +982,18 @@ clean-local:
 $(VCU118_CONE): $(ROOT)/boards/vcu118/vcu118_frost.sv $(ROOT)/boards/vcu118/vcu118_clock.sv $(ROOT)/boards/xilinx_frost_subsystem.sv | $(SIM_BUILD)
 	sed "s/\.REGION_BYTES(32'h8000_0000)/.REGION_BYTES(256)/" $< > $@
 	for src in $(wordlist 2,3,$^); do sed '/^);/q' $$src; echo endmodule; done >> $@
+
+# Retain both X3 clock selections, the reset logic and all three AXI ports.
+# Shorten the sweep and poll interval. Bind an observer with the unmodified
+# programming reset flops to the port-only subsystem stub.
+$(X3_CONE): $(ROOT)/boards/x3/x3_frost.sv $(ROOT)/boards/x3/x3_cpu_clock_gty.sv $(ROOT)/boards/x3/x3_nic_gty.sv $(ROOT)/boards/xilinx_frost_subsystem.sv | $(SIM_BUILD)
+	sed -e 's/\.BEATS_PER_BURST(1)/.BEATS_PER_BURST(1), .REGION_BYTES(256)/' \
+	    -e 's/x3_ecc_reader ecc_reader/x3_ecc_reader #(.POLL_CYCLES(16)) ecc_reader/' $< > $@
+	for src in $(wordlist 2,4,$^); do sed -n "/^module $$(basename $$src .sv) /,/^);/p" $$src; echo endmodule; done >> $@
+	echo 'module programming_reset_probe(input logic i_clk_div4, i_rst_n);' >> $@
+	sed -n '/rst_n_div4_sync = /,/^  end$$/p' $(lastword $^) >> $@
+	echo 'endmodule' >> $@
+	echo 'bind xilinx_frost_subsystem programming_reset_probe programming (.i_clk_div4, .i_rst_n);' >> $@
 
 # Exercise EarlyJalrRecovery=0 with EarlyJalRecovery=1 on unmodified RTL sources.
 $(EARLY_JALR_OFF_PKG): $(ROOT)/hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv | $(SIM_BUILD)

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[rs_fold_delivery_rs_fold_delivery_cover]": {
+    "seconds": 14,
+    "source": "local-formal-history",
+    "memory_peak_bytes": 280301568
+  }
+}
