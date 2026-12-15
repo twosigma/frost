@@ -1,0 +1,5 @@
+{
+  "local-lq-core-config-queue-cadical": {
+    "description": "Depth-12 load-queue BMC with ABC BMC3 and CaDiCaL in frost:toolchain-linux on 2026-12-12. The first observation includes container startup and the formal runner. The second records the pytest call and container memory peak from ci_parallel.py with one worker. Both ran without result reuse."
+  }
+}

@@ -14,17 +14,15 @@
 
 """Load queue DUT access and packed request/response helpers."""
 
-from typing import Any
+from typing import Any, Literal
 
 from cocotb.triggers import FallingEdge, RisingEdge
 
-from .lq_model import FuComplete
+from .lq_model import FuComplete, MEM_SIZE_WORD
 from ..fu_shims.fp_shim_interface import _parse_instr_op_enum
-from config import FLEN, INSTR_OP_WIDTH, MASK32, MASK64, MASK_XLEN, XLEN
+from config import FLEN, INSTR_OP_WIDTH, MASK64, MASK_XLEN, XLEN
 
-# The response helper classifies addresses at or above CACHED_BASE as cached.
-# Tests must stay below the RTL's cached-window limit, 0xC000_0000; addresses
-# below CACHED_BASE use the fast tier. The base matches the RTL default.
+# Default base shared with the wrapper fixture.
 CACHED_BASE = 0x8000_0000
 
 # Width constants from riscv_pkg
@@ -98,6 +96,9 @@ def pack_lq_alloc(
     amo_op: int = 0,
 ) -> int:
     """Pack lq_alloc_req_t into bit vector (LSB-first matching SV packed struct)."""
+    if is_lr:
+        sign_ext = size == MEM_SIZE_WORD
+        amo_op = LR
     val = 0
     bit = 0
     val |= (amo_op & ((1 << OP_WIDTH) - 1)) << bit
@@ -208,22 +209,9 @@ class LQInterface:
         await FallingEdge(self.clock)
 
     async def step(self) -> None:
-        """Advance one cycle: rising edge then falling edge.
-
-        Samples the memory launch just before the edge so a later
-        ``drive_mem_response`` can tag the response with the launching
-        request's tier and cached slot (see ``read_mem_request``).
-        """
-        self._sample_launch()
+        """Advance one cycle through the active edge to the next falling edge."""
         await RisingEdge(self.clock)
         await FallingEdge(self.clock)
-
-    def _sample_launch(self) -> None:
-        """Remember the request presented on o_mem_read_* (if any)."""
-        if bool(self.dut.o_mem_read_en.value):
-            addr = int(self.dut.o_mem_read_addr.value)
-            self.last_launch_cached = addr >= CACHED_BASE
-            self.last_launch_slot = int(self.dut.o_mem_read_id.value)
 
     def _init_inputs(self) -> None:
         """Initialize all input signals to safe defaults."""
@@ -245,8 +233,6 @@ class LQInterface:
         self.dut.i_mem_bus_busy.value = 0
         self.dut.i_mem_request_pending.value = 0
         self.dut.i_cached_resp_held.value = 0
-        self.last_launch_cached = False
-        self.last_launch_slot = 0
         self.dut.i_adapter_result_pending.value = 0
         self.dut.i_result_accepted.value = 0
         self.dut.i_rob_head_tag.value = 0
@@ -258,9 +244,17 @@ class LQInterface:
         self.dut.i_cache_invalidate_valid.value = 0
         self.dut.i_cache_invalidate_block.value = 0
         self.dut.i_cache_invalidate_addr.value = 0
+        self.dut.i_cache_drain.value = 0
+        self.dut.i_cache_drain_addr.value = 0
+        self.dut.i_sc_fault_valid.value = 0
+        self.dut.i_sc_fault_addr.value = 0
         self.dut.i_sc_clear_reservation.value = 0
         self.dut.i_reservation_snoop_invalidate.value = 0
         self.dut.i_sq_empty.value = 0
+        self.dut.i_sq_exclude_enable.value = 0
+        self.dut.i_sq_exclude_live.value = 0
+        self.dut.i_sq_exclude_single.value = 0
+        self.dut.i_sq_exclude_key.value = 0
         self.dut.i_sq_committed_empty.value = 1
         self.dut.i_trap_misaligned_accesses.value = 0
         self.dut.i_amo_mem_write_done.value = 0
@@ -416,27 +410,21 @@ class LQInterface:
         self,
         data: int,
         *,
-        dword: bool = False,
-        cached: bool | None = None,
-        slot: int | None = None,
+        dword: Literal[True] = True,
+        cached: bool = False,
+        slot: int = 0,
         error: bool = False,
     ) -> None:
         """Drive an aligned 64-bit response (hw/rtl/README.md, "Data-tier bus contract").
 
-        Use dword=True for a full beat. Otherwise replicate the low 32 bits
-        into both word lanes so either addr[2] selects the supplied word.
-
-        cached and slot default to the most recent launch sampled by step or
-        read_mem_request. They identify the fast tracker or a cached slot.
+        The probe fixtures may explicitly pass dword=True for this same beat.
+        Responses default to the single fast tracker. Cached requests use
+        the slot predicted by the stimulus and checked at request acceptance.
         """
-        if dword:
-            self.dut.i_mem_read_data.value = data & MASK64
-        else:
-            word = data & MASK32
-            self.dut.i_mem_read_data.value = (word << 32) | word
-        is_cached = self.last_launch_cached if cached is None else cached
-        self.dut.i_mem_read_is_cached.value = 1 if is_cached else 0
-        self.dut.i_mem_read_id.value = self.last_launch_slot if slot is None else slot
+        assert dword is True
+        self.dut.i_mem_read_data.value = data & MASK64
+        self.dut.i_mem_read_is_cached.value = int(cached)
+        self.dut.i_mem_read_id.value = slot
         self.dut.i_mem_read_valid.value = 1
         self.dut.i_mem_read_error.value = int(error)
 
@@ -466,12 +454,12 @@ class LQInterface:
 
     def clear_cache_invalidate(self) -> None:
         """Clear L0 cache invalidation."""
+        self.dut.i_cache_drain.value = 0
         self.dut.i_cache_invalidate_valid.value = 0
         self.dut.i_cache_invalidate_block.value = 0
 
     def read_mem_request(self) -> dict:
-        """Read memory read request outputs (and remember the launch)."""
-        self._sample_launch()
+        """Sample the combinational request without accepting it."""
         return {
             "en": bool(self.dut.o_mem_read_en.value),
             "addr": int(self.dut.o_mem_read_addr.value),

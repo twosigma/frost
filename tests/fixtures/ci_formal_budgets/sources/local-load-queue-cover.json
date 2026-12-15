@@ -1,0 +1,6 @@
+{
+  "local-load-queue-cover": {
+    "description": "SymbiYosys elapsed clock time for a completed load queue cover with busy-port preparation disabled and a 1500-second limit in frost:toolchain-linux.",
+    "rtl_revision": "b332a8ecac6de53f12e7cf46525fda918040f698"
+  }
+}

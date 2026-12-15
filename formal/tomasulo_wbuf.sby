@@ -9,22 +9,27 @@ wbuf_cover_drain abstract covers
 [options]
 bmc: mode bmc
 bmc: depth 4
+bmc: timeout 2400
 wbuf_bmc: mode bmc
 wbuf_bmc: depth 12
+wbuf_bmc: timeout 6000
 wbuf_bmc: aigsmt boolector
-# Drain progress is checked deeper than the other properties: the buffer
-# drains only after a gather window of four cycles without an absorb.
+# Check the four-cycle gather window and the fifth cycle for a repeated byte.
 drain_bmc: mode bmc
 drain_bmc: depth 16
+drain_bmc: timeout 2400
 drain_bmc: aigsmt boolector
 # Three cover searches, each small enough for its limit: ordering and the
 # retired-load L0 hit, L0 hits beside and after a drain, and SQ pass-through
-# with the drained and drain-progress states.
+# with an empty buffer and drains at both deadlines.
 covers: mode cover
 covers: vcd off
 wbuf_cover: depth 12
+wbuf_cover: timeout 3600
 wbuf_cover_l0: depth 14
+wbuf_cover_l0: timeout 3300
 wbuf_cover_drain: depth 16
+wbuf_cover_drain: timeout 2400
 
 [engines]
 bmc: smtbmc boolector
@@ -98,14 +103,14 @@ setattr -unset init *reservation_station*/w:stage2_op *reservation_station*/w:st
 abstract: delete t:alu t:multiplier t:dsp_tiled_multiplier_unsigned t:cl_multiplier
 abstract: setundef -undriven -anyseq
 abstract: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_* %d
-wbuf_bmc: chformal -assert -remove c:p_wbuf_drain_progress
-drain_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_drain_progress %d
+wbuf_bmc: chformal -assert -remove c:p_wbuf_drain_progress c:p_wbuf_no_early_drain
+drain_bmc: chformal -assert -remove t:$check r:FLAVOR=assert %i c:p_wbuf_drain_progress c:p_wbuf_no_early_drain %u %d
 wbuf_bmc: chformal -cover -remove
 drain_bmc: chformal -cover -remove
 covers: chformal -assert -remove
 wbuf_cover: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_stale_load c:cover_wbuf_forward %u c:cover_wbuf_l0_hit_stale_dead %u %d
 wbuf_cover_l0: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_l0_hit_during_drain c:cover_wbuf_l0_hit_after_drain %u %d
-wbuf_cover_drain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_sq_pass c:cover_wbuf_drained_empty %u c:cover_wbuf_progress %u %d
+wbuf_cover_drain: chformal -cover -remove t:$check r:FLAVOR=cover %i c:cover_wbuf_sq_pass c:cover_wbuf_drained_empty %u c:cover_wbuf_progress %u c:cover_wbuf_progress_repeat %u %d
 # Only the selected properties and assumptions need to retain logic.
 abstract: delete -output tomasulo_wrapper/w:o_*
 abstract: setattr -mod -unset keep_hierarchy *
@@ -127,6 +132,9 @@ abstract: connect -nomap -set i_fu_complete_5 81'b0
 abstract: connect -nomap -set i_fu_complete_6 81'b0
 abstract: connect -nomap -set i_fu_complete_7 81'b0
 abstract: setattr -unset keep */w:* */c:*
+# Hide internal aliases before pruning. Partly unused buses otherwise let
+# BTOR witness conversion overwrite live input bits during Yosys replay.
+covers: rename -hide w:*
 abstract: opt_clean -purge
 # The eight write-buffer assumptions raise the count from 63 to 71.
 # Optimization merges eight identical initial-state INT issue tag checks.
@@ -143,20 +151,20 @@ abstract: setundef -undriven -anyseq
 abstract: opt_clean
 # The 63 assumptions include valid and tag equality for each of three
 # station bypass copies, plus equality of the four recovery hold copies.
-bmc: select -assert-count 792 t:$check r:FLAVOR=assert %i
+bmc: select -assert-count 796 t:$check r:FLAVOR=assert %i
 bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 bmc: select -assert-count 21 t:$check r:FLAVOR=cover %i
 wbuf_bmc: select -assert-count 11 t:$check r:FLAVOR=assert %i
 wbuf_bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 wbuf_bmc: select -assert-none t:$check r:FLAVOR=cover %i
-drain_bmc: select -assert-count 1 t:$check r:FLAVOR=assert %i
+drain_bmc: select -assert-count 2 t:$check r:FLAVOR=assert %i
 drain_bmc: select -assert-count 63 t:$check r:FLAVOR=assume %i
 drain_bmc: select -assert-none t:$check r:FLAVOR=cover %i
 covers: select -assert-none t:$check r:FLAVOR=assert %i
 covers: select -assert-count 63 t:$check r:FLAVOR=assume %i
 wbuf_cover: select -assert-count 3 t:$check r:FLAVOR=cover %i
 wbuf_cover_l0: select -assert-count 2 t:$check r:FLAVOR=cover %i
-wbuf_cover_drain: select -assert-count 3 t:$check r:FLAVOR=cover %i
+wbuf_cover_drain: select -assert-count 4 t:$check r:FLAVOR=cover %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

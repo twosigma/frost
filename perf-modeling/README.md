@@ -7,20 +7,28 @@ This directory provides a **fast, cycle-approximate architectural performance mo
 ## 1. Objectives & Executive Summary
 
 1. **Simulation Speedup**:
-   - Full-system Verilator RTL simulation runs at ~1.7 kHz (simulated cycles per second).
-   - An archived analytical CoreMark run executed at **65,372 simulated cycles/s**. This is an earlier implementation's host rate. Instruction replay requires instruction records with dependencies; aggregate calibration events are rejected.
+   - The archived Tomasulo and DDR MLP Verilator runs recorded about 1,587 and
+     1,732 simulated cycles per second, respectively.
+   - The current synthetic CoreMark fixture recorded 65,678 simulated cycles
+     per second on its host. Instruction replay requires separate instruction
+     records with dependencies.
    - This speed enables broad design space sweeps and bottleneck sensitivity analyses that would be computationally prohibitive in cycle-accurate RTL.
 
 2. **RTL Cycle Correlation**:
    - CoreMark has an aggregate IPC comparison against RTL. The Tomasulo microarchitectural suite and DDR MLP stress test have validated event captures without model IPC comparisons.
-   - The archived CoreMark comparison records model IPC **1.0045**, within **+2.6%** of that capture's **0.9786 IPC** (239,452 RTL cycles). These historical figures precede the current hit-path model; section 12 records its load-kernel calibration.
+   - The archived aggregate CoreMark comparison pairs **1.0199** synthetic
+     IPC with **0.9786** RTL IPC (+4.22%) for different amounts of work. Use
+     the binary-bound BRAM comparison in section 12 for equal-work IPC.
    - A VCU118 board data set (`results/vcu118_sync10i/`) compares the memory path with sequential, strided, store and chase benchmarks measured on an FPGA build under Linux (section 13).
    - Represents the Load Queue direct-mapped L0 data cache, early load wakeup (`EARLY_LOAD_WAKEUP = 1`), and the single-channel 512-bit AXI memory system. Binary-bound BRAM replay uses the production 512-entry L0 and measured three-cycle dependent hit path; the synthetic sweep defaults retain their earlier abstractions.
 
 3. **Modular SoC / Core Boundary**:
    - Reflects the structural hierarchy of `platform_top.sv`:
-     - `CpuTopModel` (`cpu_top.sv`): 2-wide out-of-order execution engine (ROB, RS, LQ, SQ, L0 D-cache, L1I, coherent L1D, 32B-to-64B sector adapter, and L2 home with its stream prefetch agent).
-     - `SocTopModel` (`soc_top.sv`): `soc_axi_slave.sv` physical address decode (local BRAM/MMIO vs. DDR) and a swappable single-channel 512-bit AXI DDR controller (`SingleChannelDdrController`) modeled after `axi_behavioral_memory.sv`.
+     - `FrostPipeline` models two-wide out-of-order execution. It uses
+       `CpuTopMemoryHierarchy` for L0, L1I, coherent L1D, and L2 service.
+     - `SocTopModel`, the default `SocTopPort` implementation, decodes BRAM,
+       MMIO, and DDR addresses and supplies a swappable DDR controller. The
+       default `SingleChannelDdrController` follows `axi_behavioral_memory.sv`.
    - Connected via an explicit 6-bit-ID, 512-bit (64B) AXI4 interface (`SocTopPort`), enabling independent exploration of alternative memory controllers, interconnects, or multi-core fabrics without modifying the CPU core model.
    - The RTL's CPU caches use the coherent hierarchy: an MSI L1D with buffered
      stores and probes, connected to the shared L2 coherence home.
@@ -60,7 +68,7 @@ perf-modeling/
 │   ├── rtl_correlation_guide.md # Comprehensive guide for RTL correlation and trace capture
 │   └── memory_residuals.md     # Memory residuals, probe evidence, U08/U04/U07 analysis and budget gates
 ├── calibration/
-│   ├── trace_schema.json        # JSON Schema for cycle-accurate trace validation
+│   ├── trace_schema.json        # Field reference for aggregate trace events
 │   ├── trace_contract.py        # Python validator enforcing the trace contract
 │   └── ci_baseline.json         # Stored CoreMark figures and tolerance of the CI calibration check
 ├── tools/
@@ -102,7 +110,7 @@ perf-modeling/
     │   ├── coremark_timed.jsonl              # 20 MB cycle-accurate JSONL execution trace
     │   ├── pipeline_counters.json            # Hardware-measured stall, dispatch, commit, and AXI counters
     │   ├── calibration.json                  # Model vs RTL correlation comparison record
-    │   ├── model_coremark_output.json        # Model's CoreMark workload run, the calibration's --model-run input
+    │   ├── model_coremark_output.json        # Current synthetic CoreMark fixture
     │   └── findings.md                       # Deep-dive bottleneck analysis and reproduction guide
     ├── coremark_bram_calibration/            # BRAM instruction replay calibration
     │   └── preservation.json                 # Exact before/after replay counters and source identities
@@ -143,23 +151,21 @@ The archived RTL results and model comparison below precede the hit-path extensi
 
 | Benchmark | Workload Characteristic | Timed RTL Cycles | Retired Uops | Hardware RTL IPC | Calibrated Model IPC | Correlation Delta | Status |
 |---|---|---:|---:|---:|---:|---:|:---:|
-| **CoreMark** | General compute / integer pipeline | 239,452 | 234,317 | **0.9786** | **1.0045** | **+2.6%** | PASS (CRC verified) |
+| **CoreMark** | General compute / integer pipeline | 239,452 | 234,317 | **0.9786** | **1.0199** | **+4.22%** (unequal work) | PASS (CRC verified) |
 | **tomasulo_perf** | 14 directed microarchitecture benchmarks | 487,313 | 175,025 | **0.3592** | Not available | Not compared | PASS (14/14 sub-benchmarks) |
 | **ddr_mlp_test** | Memory-level parallelism & AXI queueing | 94,010 | 30,427 | **0.3237** | Not available | Not compared | PASS |
 
-### Wall-Time & Simulation Speed Comparison
+### Recorded host throughput
 
-These host-rate measurements are archived with the earlier implementation.
-The current synthetic CoreMark fixture uses 7,054 cycles; its runtime depends
-on the host and is not an RTL accuracy measurement.
+The host times below come from the archived RTL counters and the current
+synthetic fixture. The archived RTL CoreMark manifest has no wall time.
+Run time depends on the host and the work simulated.
 
-| Benchmark / Model | Simulated Cycles | Wall-Clock Time | Simulated Cycles / Sec | Micro-Ops / Sec | Relative Speedup |
-|---|---:|---:|---:|---:|---:|
-| **CoreMark (Verilator RTL)** | 239,452 | 140.40 s | 1,705 cyc/s | 1,668 uop/s | **1.0x (Baseline)** |
-| **tomasulo_perf (Verilator RTL)** | 487,313 | 277.67 s | 1,755 cyc/s | 630 uop/s | **1.0x (Baseline)** |
-| **ddr_mlp_test (Verilator RTL)** | 94,010 | 56.63 s | 1,660 cyc/s | 537 uop/s | **1.0x (Baseline)** |
-| **FROST Perf Model (Aggregate Trace Replay)** | Rejected | Not available | Not available | Not available | Not available |
-| **FROST Perf Model (Analytical CoreMark)** | 9,286 | 0.142048 s | **65,372 cyc/s** | **65,667 uop/s** | **38.3x cycle-rate ratio** |
+| Benchmark / Model | Simulated cycles | Wall time | Simulated cycles/s | Retired ops/s |
+|---|---:|---:|---:|---:|
+| **tomasulo_perf (Verilator RTL)** | 487,313 | 306.881 s | 1,587 | 570 |
+| **ddr_mlp_test (Verilator RTL)** | 94,010 | 54.252 s | 1,732 | 561 |
+| **Synthetic CoreMark fixture** | 7,054 | 0.107402 s | 65,678 | 86,851 |
 
 ---
 
@@ -175,40 +181,58 @@ fields, prediction tiers, integrity checks, and CI capture policy.
 
 ### Step 1: Execute Simulation with Trace Capture
 
-Run the benchmark using `./scripts/frost.py cocotb <benchmark>` with the calibration environment variables:
+Use the repository image for the BRAM CoreMark capture. Run both steps from
+the repository root in the same shell.
 
 ```bash
-# Example: Capture CoreMark timed-region trace
-FROST_CALIBRATION_TRACE_PATH=perf-modeling/results/coremark/coremark_timed.jsonl \
-FROST_CALIBRATION_COUNTERS_PATH=perf-modeling/results/coremark/pipeline_counters.json \
-FROST_CALIBRATION_MANIFEST_PATH=perf-modeling/results/coremark/manifest.json \
-FROST_INSTRUCTION_TRACE_PATH=perf-modeling/results/coremark/instructions.jsonl.gz \
-FROST_GIT_COMMIT=$(git rev-parse HEAD) \
+mkdir -p tests/calibration
+capture_dir=$(mktemp -d tests/calibration/coremark.XXXXXX)
+rtl_commit=$(git rev-parse HEAD)
+FROST_COCOTB_MEM_CONFIG=bram \
+FROST_CALIBRATION_TEST=coremark \
+FROST_CALIBRATION_TRACE_PATH="$capture_dir/events.jsonl" \
+FROST_CALIBRATION_COUNTERS_PATH="$capture_dir/counters.json" \
+FROST_CALIBRATION_MANIFEST_PATH="$capture_dir/manifest.json" \
+FROST_INSTRUCTION_TRACE_PATH="$capture_dir/instructions.jsonl.gz" \
+FROST_GIT_COMMIT="$rtl_commit" \
 ./scripts/frost.py cocotb coremark
 ```
 
-CoreMark's window runs from the return of `start_time` to the entry of `stop_time`, which the capture finds in the program's `sw.S`, so it follows changes of the code layout. `FROST_CALIBRATION_START_PC` and `FROST_CALIBRATION_STOP_PC` override either end; for other programs they set the window, which is otherwise the whole run. Without `FROST_GIT_COMMIT`, the capture takes the commit from git. A relative path in a `FROST_CALIBRATION_*_PATH` variable starts at the repository root.
+CoreMark's window starts one cycle after the return from `start_time`
+retires and includes the entire cycle in which the first instruction of
+`stop_time` retires. The capture finds both PCs in the program's `sw.S`.
+`FROST_CALIBRATION_START_PC` and `FROST_CALIBRATION_STOP_PC` override them.
+Other programs default to the whole run. Without `FROST_GIT_COMMIT`, the
+recorder tries Git and writes `unknown` if HEAD cannot be resolved. Relative
+capture paths start at the repository root.
 
 ### Step 2: Validate the Trace and Run Correlation
 
-Validate the CoreMark trace and its UART evidence before computing correlation
-metrics against the model. The manifest from the same capture retains the UART
-report and identifies the trace by its hash.
+Run the CI comparison with the files produced by the capture. The manifest
+retains the validated UART report and the event trace's SHA-256 digest.
 
 ```bash
-python3 perf-modeling/tools/run_calibration.py \
-    --trace perf-modeling/results/coremark/coremark_timed.jsonl \
-    --manifest perf-modeling/results/coremark/manifest.json \
-    --out perf-modeling/results/coremark/calibration.json \
-    --rtl-commit $(git rev-parse HEAD) \
-    --model-run perf-modeling/results/coremark/model_coremark_output.json
+./scripts/frost.py run python3 perf-modeling/tools/run_calibration.py \
+    --trace "$capture_dir/events.jsonl" \
+    --counters "$capture_dir/counters.json" \
+    --manifest "$capture_dir/manifest.json" \
+    --instructions "$capture_dir/instructions.jsonl.gz" \
+    --baseline perf-modeling/calibration/ci_baseline.json \
+    --rtl-commit "$rtl_commit" --out "$capture_dir/calibration.json"
 ```
+
+Use the commit recorded in the event header if checking a different capture.
+For an aggregate-only comparison, `--model-run` records cycle and retirement
+deltas. The baseline and counter inputs enable the checks described under
+[Calibration Check in CI](#calibration-check-in-ci).
 
 ---
 
 ## 5. Trace Format & Contract Specifications
 
-Traces use line-delimited JSON (`JSONL`). The initial record is a `meta` header, followed by cycle-by-cycle events:
+Traces use line-delimited JSON (`JSONL`). A `meta` header precedes the
+dispatch, retirement, and accepted AXI transfers recorded by the bench.
+Cycles with none of these events can be absent.
 
 ```json
 {"cycle": 0, "event": "meta", "source": "frost_perf_probe", "rtl_commit": "411dee2224700a3d9d325a4f2df8bcbe83a9bed5", "clock_domain": "cpu", "memory_configuration": "axi_behavioral_memory"}
@@ -220,17 +244,24 @@ Traces use line-delimited JSON (`JSONL`). The initial record is a `meta` header,
 
 ### Supported Trace Events
 
-| Event | Mandatory Fields | RTL Source Signal / Handshake |
+Every record requires `cycle`, `event`, and `source`. The validator also
+accepts cache, MSHR, and backpressure records. The bench reports stalls as
+counter totals.
+
+| Event | Additional fields | Meaning |
 |---|---|---|
-| `dispatch` | `cycle`, `uops` | `dbg_rob_alloc_valid` (ROB allocation of 1 or 2 uops) |
-| `retire` | `cycle`, `uops` | `dbg_commit_valid` (ROB retirement of 1 or 2 uops) |
-| `cache_request` | `cycle`, `cache`, `address`, `is_write`, `request_id` | L1I / L1D / L2 input request valid-and-ready |
-| `cache_response` | `cycle`, `cache`, `request_id`, `ok` | Cache data/completion return |
-| `mshr_allocate` | `cycle`, `cache`, `slot`, `line_address` | MSHR entry allocation on cache miss |
-| `mshr_release` | `cycle`, `cache`, `slot` | MSHR entry release on fill completion |
-| `axi_request` | `cycle`, `axi_id`, `address`, `is_write`, `bytes` | `o_axi_arvalid` / `o_axi_awvalid` (512-bit / 64B transfer) |
-| `axi_response` | `cycle`, `axi_id`, `ok` | `i_axi_rvalid` / `i_axi_bvalid` |
-| `backpressure` | `cycle`, `resource`, `reason` | Pipeline/dispatch stall (`dbg_dispatch_stall`, `dbg_pipeline_stall`) |
+| `meta` | `rtl_commit`, `clock_domain`, `memory_configuration` | Trace header |
+| `dispatch` | `uops` | ROB allocation, with a second uop for a real slot-2 packet |
+| `retire` | `uops` | Number of valid commit slots |
+| `cache_request` | `cache`, `address`, `is_write`, `request_id` | Cache access |
+| `cache_response` | `cache`, `request_id`, `ok` | Cache completion |
+| `mshr_allocate` | `cache`, `slot`, `line_address` | MSHR entry allocation on a cache miss |
+| `mshr_release` | `cache`, `slot`, `line_address` | MSHR entry release |
+| `axi_request` | `axi_id`, `address`, `is_write`, `bytes` | Accepted AR or AW. `bytes` is the 64-byte bus width |
+| `axi_response` | `axi_id`, `ok` | Accepted R or B |
+| `backpressure` | `resource`, `reason` | Resource stall |
+
+The actual AXI transfer size depends on the client.
 
 ---
 
@@ -296,7 +327,12 @@ Maintainers evaluating this contribution can verify the model with four standard
    ```bash
    python3 perf-modeling/frost_perf_model.py audit --out /tmp/audit.json
    ```
-   *Expected output: Emits source-grounded alignment table citing specific `hw/rtl/` files and line ranges for all baseline parameters.*
+   The audit prints a fixed set of RTL references and model assumptions.
+   Check current parameter values against the source. For example, the
+   historical RTL reference had four L2 fill slots and 30-cycle behavioral
+   DDR. The sweep uses eight slots and 80 cycles, and the current RTL
+   defaults to eight L2 fill slots. The model's eight SQ entries also differ
+   from the RTL's 16.
 
 4. **Verify Synthesizable RTL Isolation**:
    ```bash
@@ -323,12 +359,14 @@ The Fast Python Tests job also runs `tests/test_perf_memory.py`, `tests/test_per
 
 CI's BRAM CoreMark shard records aggregate events and a separate compressed
 instruction stream during its ordinary CoreMark run. `run_calibration.py`
-validates the benchmark's UART success line and reference CRCs before
-comparing figures. It checks both trace contracts and their common binary,
-run and window identity, requires equal retirement counts, and checks current
-replay IPC within 10% of measured RTL IPC. Required dispatch, retirement and AXI events and the
-pipeline counter cross-check remain in place. The baseline retains its
-measured ten-cycle dependent local-BRAM load path and production 512-entry L0.
+validates the UART success report and reference CRCs in the manifest and
+matches its trace digest to the event file. It checks the instruction stream
+against the manifest's binary hashes, run, memory tier, and window PCs. It
+checks the RTL commit and retirement count across the streams, requires
+dispatch, retirement, and AXI events, and checks aggregate totals against
+the counters. Replay IPC must be within 10% of measured RTL IPC.
+The baseline retains its measured ten-cycle dependent local-BRAM load path
+and production 512-entry L0.
 Two cycles occupy the local port and eight account for the remaining pipeline
 stages. For a validated capture the check prints current and stored figures
 and deltas with the IPC verdict. To check a local capture:
@@ -356,8 +394,11 @@ It runs CoreMark in the BRAM tier with the capture on, writing to `tests/calibra
 
 As the FROST design evolves, maintainers can easily keep the performance model synchronized:
 
-- **Modifying Core Parameters**: Adjust `ModelConfig` in `frost_perf_model.py` (`rob_depth`, `mem_rs_depth`, `int_rs_depth`, `lq_depth`, `sq_depth`, `l0_cache_depth`, `l1d_mshrs`, `l2_mshrs`, etc.).
-- **Modifying SoC / Interconnect**: Adjust `SocConfig` in `frost_perf_model.py` (`ddr_capacity_bytes`, `local_bram_latency`, address decode boundaries) or plug in a custom `SocTopPort` implementation.
+- **Core parameters.** Set `rob_entries`, `mem_rs_entries`, `int_rs_entries`,
+  `load_queue_entries`, and `store_queue_entries` in `ModelConfig`.
+- **SoC and interconnect.** Set `ddr_bytes`, `local_bram_read_cycles`,
+  `local_bram_write_cycles`, and address decode boundaries in the `soc`
+  object (`SocConfig`), or supply a custom `SocTopPort`.
 - **Modifying Memory Controller / DDR Timing**: Adjust `DdrConfig` (`latency_cycles`, `num_slots`, reorder jitter) or replace `SingleChannelDdrController`.
 - **Adding New Workload Traces**: Supply instruction records with kinds, fetch and data addresses, and dependencies to `--trace`. Cocotb captures selected by `FROST_CALIBRATION_TRACE_PATH` contain aggregate calibration events.
 
@@ -396,11 +437,21 @@ The L2 uses the coherent home's reversible tag-folded set-index hash (`hw/rtl/li
 
 Caches reserve a victim way while a fill is pending. Same-line requests share a bounded miss record. The coherent L1D sends GetS/GetM first, then freezes a modified victim during grant installation after the acquisition response. Only endpoint 0 reserves writeback credit at acquisition, including upgrades and clean victims. A head store that finds no credit pays only for its initial lookup and sets a pending-miss flag; it yields the controller until a slot frees, allowing younger store look-ahead acquisitions. Nonzero endpoints acquire without that credit and wait for a free slot before starting GrantOp; a dirty victim takes the slot then. PutM retains the victim address and slot until acknowledgement. Endpoint 0 also retains its reserved credit through installation if PutM acknowledges sooner, and releases unused credit at installation. The home overlaps the replacement read with recalls, then sends a dirty victim after Detach. L1D victims remain visible to probes and the hit port until installation. Ordinary controller reads still exclude reserved ways, an earlier exclusion than in RTL. Cache responses are pipelined at one per cycle after their configured latency.
 
-MEM_RS frees an entry when it issues one load or store per cycle (`reservation_station.sv`), and the LQ frees an entry when its result reaches the CDB stage (`load_queue.sv`). An ordinary store is done at issue and retires without waiting for memory. A committed store keeps its SQ entry until it drains: cached stores launch one at a time, at most every `store_drain_cycles`, into the L1D's store records, and the L1D's acknowledgement a cycle later frees the entry (`store_queue.sv`). The SQ is full while the records are, so SQ depth and the records' installation rate set a store stream's throughput.
+MEM_RS frees an entry when it issues one load or store per cycle (`reservation_station.sv`), and the LQ frees an entry when its result reaches the CDB stage (`load_queue.sv`). An ordinary store is done at issue and retires without waiting for memory. A committed store keeps its SQ entry until it drains: cached stores launch one at a time, at most every `store_drain_cycles`, into the L1D's store records, and the L1D's acknowledgement a cycle later frees the entry (`store_queue.sv`). Full L1D records can stall the drain. Dispatch stalls for SQ capacity when the SQ itself fills. Full-line mode can combine a matching store into the youngest unsealed record even when all four records are occupied.
 
 The L1D follows `coherence_l1d.sv` with `l1d_hit_path=true` by default. Eight `l1d_read_slots` accept at most one new load per cycle, independently of the controller. A load is offered once to the hit port in the following cycle; it samples a tag copy and every way's data together, completes a hit's read slot four cycles after arrival, and uses the normal serialized response port. The port refuses active probe service, a controller data-bank claim, a same-set array update, or a sector held by buffered stores or frozen writebacks. A refused offer falls back to the controller, except that the RTL retries a bank refusal during a non-read controller lookup when no new read arrives; the model does not retry. The path can answer hits while a miss or store occupies the controller. A hit-port replacement touch yields to an array replacement write, even to another set. `l1d_request_cycles=1` covers MEM_RS launch to L1D arrival, `l1d_response_cycles=2` covers a ready slot to the read response, and `l1d_return_cycles=2` covers the response to the CDB. Thus a dependent cached hit takes nine launch-to-launch cycles, including the four-cycle hit path. These stages apply to cached loads only; BRAM and L0 bypass them.
 
-One controller still serves one operation at a time: by default (`l1d_recall_controller=false`), Idle priority is a grant's installation, the head store, a lent store endpoint, a FIFO load, then (if enabled) stream look-ahead; opting into `l1d_recall_controller=true` places an offered replacement probe ahead of local work (subject to local-service credits and credited read turns). As an approximation in `CoherentL1d._start_grant` (`frost_perf_model.py`), eligible grants pick endpoint 0 first and then the lowest load endpoint rather than rotating, and `read_turn` is cleared only on a demand grant (`primary.source == "l1d"`), whereas RTL `coherence_l1d.sv` also clears `store_read_turn_q` on a speculative grant serving an attached load when the head store grant is waiting alongside another eligible load grant or no waiting read candidate. A read selected while the hit path holds it, including a stage-3 hit, uses a tags-only shadow lookup: it neither reads data nor touches replacement state, and answers nothing if either path hits. A double miss uses that lookup to enter the miss path; a shadow whose tags alone hit leaves its read pending for a later normal lookup. A lookup holds the controller for `l1_tag_cycles + 3` cycles (Idle, Lookup, the tag read and the reply), a hit for `l1_data_cycles` more, an acquisition for one more, and an installation or store update for `l1_write_cycles + 2` beyond the lookup; a dirty victim adds its data read and the freeze. `l1d_mshrs` request endpoints carry acquisitions: endpoint 0 the head store's GetM, the others load misses, the lowest free one first. A demand grant answers its load in its lookup cycle, or on its acceptance edge when the RTL's bypass conditions are met; the model answers in the lookup cycle only. Loads that attached to the endpoint look up again after the installation, one of them ahead of the next grant. The hit port sees an installed tag/data image on the array write edge, while the way remains reserved through the controller's update wait. Each endpoint stays live until U, `coherence_release_cycles` after installation. Up to four store records hold committed stores; only the youngest unsealed record combines another store to its sector, a record seals at its head's lookup, and every record installs at the head, with one load endpoint lent to a younger record's GetM. A read of a sector with a buffered store waits. With `l1d_recall_controller=false`, `l1d_hit_path=false` disables the hit port and rejects new reads while the controller is busy; with `l1d_recall_controller=true`, `l1d_hit_path=false` retains independent read slots and circular controller selection. Invalidating probes, atomics and maintenance are still outside the workload model.
+With `l1d_recall_controller=false`, an idle controller first tries to
+install a grant or serve the head store unless a read has the turn.
+Eligible replays and queued reads then have a chance to run. If the
+controller is still idle it retries grant or head-store work before trying
+a younger store and then a stream hint. The read turn can clear on read
+selection or at the end of the load phase. With the recall controller
+enabled, offered replacement probes take priority subject to local-service
+credits and read turns, and a demand grant can also clear the read turn.
+The model selects grants by lowest eligible endpoint number.
+
+A read selected while the hit path holds it, including a stage-3 hit, uses a tags-only shadow lookup: it neither reads data nor touches replacement state, and answers nothing if either path hits. A double miss uses that lookup to enter the miss path; a shadow whose tags alone hit leaves its read pending for a later normal lookup. A lookup holds the controller for `l1_tag_cycles + 3` cycles (Idle, Lookup, the tag read and the reply), a hit for `l1_data_cycles` more, an acquisition for one more, and an installation or store update for `l1_write_cycles + 2` beyond the lookup; a dirty victim adds its data read and the freeze. `l1d_mshrs` request endpoints carry acquisitions: endpoint 0 the head store's GetM, the others load misses, the lowest free one first. A demand grant answers its load in its lookup cycle, or on its acceptance edge when the RTL's bypass conditions are met; the model answers in the lookup cycle only. Loads that attached to the endpoint look up again after the installation, one of them ahead of the next grant. The hit port sees an installed tag/data image on the array write edge, while the way remains reserved through the controller's update wait. Each endpoint stays live until U, `coherence_release_cycles` after installation. Up to four store records hold committed stores; only the youngest unsealed record combines another store to its sector, a record seals at its head's lookup, and every record installs at the head, with one load endpoint lent to a younger record's GetM. A read of a sector with a buffered store waits. With `l1d_recall_controller=false`, `l1d_hit_path=false` disables the hit port and rejects new reads while the controller is busy; with `l1d_recall_controller=true`, `l1d_hit_path=false` retains independent read slots and circular controller selection. Invalidating probes, atomics and maintenance are still outside the workload model.
 
 Stream look-ahead follows `coherence_read_stream.sv`. Three adjacent first-lookup demand sector misses confirm a stream; nonadjacent misses replace it. Confirmed streams advance on adjacent hits as well. The cursor stays within eight sectors of the frontier and its 4 KiB page. Hints use the highest `l1d_lookahead_endpoints` load endpoints (2 with at least four endpoints, 1 with three), with ownership held through U; demands may use every load endpoint. By default `l1d_lookahead_hints=false`, `l1d_recall_controller=false`, and `l2_coherent_home=false` preserve the `origin/main` model and every default fixture. Opting into `l1d_recall_controller=true` enables independent read slots with circular selection (even with `l1d_hit_path=false`), replacement recalls, and buffered hint checks (when `l1d_lookahead_hints=true`). Opting into `l2_coherent_home=true` requires `l1d_recall_controller=true` (validated by `ModelConfig.validate()`) so replacement recalls can complete.
 
@@ -429,11 +480,23 @@ reference predates the feature.
 
 `l2_clock_cycles` sets the home period in CPU cycles (one by default). By default `l2_lookup_interval_cycles=1` and `l2_prefetch_room_delay_cycles=0` preserve the `origin/main` `CacheLevel` defaults. When opting into `l2_coherent_home=true` (paired with `l1d_recall_controller=true`), D acceptance trains the stream through two registers before its tag decision, advancing every matching entry from the same old register image used for request loading, and `l2_lookup_interval_cycles=null` / `l2_prefetch_room_delay_cycles=null` (or explicit `5 * l2_clock_cycles` / `l2_clock_cycles`) select five home cycles per lookup and one home cycle for sampled room. Full completion and channel arbitration, completion way pins, and the conservative Select-to-Reply fill-room register remain approximations.
 
-Replacement follows the tree-PLRU walk in `frost_cache.sv`. An invalid unreserved way takes priority; otherwise the walk avoids reserved subtrees. Hits update the tree. An allocation updates it unless bimodal insertion is enabled and the low five bits of the free-running insertion LFSR are nonzero. The LFSR starts at `0xACE1` and uses the RTL's feedback taps. The model samples it at its allocation decision, not at fill completion. `l1d_bimodal_insert` defaults to true; `l2_bimodal_insert` defaults to false. Tag-stage timing is an abstraction, so the insertion phase is not calibrated cycle by cycle to RTL. The model still uses this tree-PLRU policy with 1-in-32 bimodal insertion for all caches, whereas the coherent L1D RTL (`coherence_array.sv` with `BIMODAL_INSERT && WAYS > 1`) uses 1-bit per-way NRU with 1/128 bimodal insertion.
+All three modeled cache levels use tree PLRU. The victim walk prefers an
+invalid unreserved way and avoids reserved subtrees. Hits update the tree.
+With bimodal insertion enabled, an allocation updates it only when the low
+five bits of the free-running LFSR are zero. The model samples the LFSR at
+allocation. By default only L1D uses 1-in-32 bimodal insertion. L2 has a
+separate `l2_bimodal_insert` switch, and L1I uses ordinary insertion. The
+multiway coherent L1D RTL uses 1-bit per-way NRU with 1-in-128 bimodal
+insertion. The L2 home uses tree PLRU.
 
 The `699b7068` validation reference still uses tree-PLRU and 1-in-32 insertion. The newer replacement policy therefore does not explain errors against that reference.
 
-`early_load_wakeup` lets an accepted, nonfaulting load wake a dependent memory operation one modeled cycle before its registered memory wakeup. It requires an idle registered CDB lane and supplies at most one early token per cycle, following `mem_wakeup_merge.sv`. Integer consumers use the ordinary dependency path. The model omits uncached-store completion arbitration and speculative recovery.
+With `early_load_wakeup`, an eligible load in synthetic execution can use
+one idle registered CDB lane to wake a dependent memory operation early.
+Scalar replay uses that lane-limited merge for integer issue and a separate
+early-load path for memory issue. The memory path can wake with both CDB
+lanes occupied, subject to local store completion ownership. Multiply uses
+registered broadcasts.
 
 `axi_id_pool_size` limits the total outstanding AXI transactions. Read and write transactions share this ownership pool. `axi_id_bits` sets the DDR port width and must cover `l2_id_bits`. The bridge carries each internal cache ID unchanged, as `line_port_axi_bridge.sv` does, and releases it on its response, including an error response. It does not renumber IDs. Cache slot counts and internal ID widths are separate fields. Widths beyond the production defaults describe architectural experiments and require corresponding RTL changes.
 
@@ -470,13 +533,12 @@ without that candidate's cache, home and workload settings. Separately,
 provides a measurement-derived opt-in profile (`ddr.latency_cycles = 115` from
 the `stride_128` Little's-Law bound and `ddr.write_latency_cycles = 81` from
 X3's `0.706` write/read ratio, with opt-in look-ahead, recall controller, and
-`CoherentHome`). It removes 25.50 of 34.68 cycles/line (73.5%) of U08's copy
-gap (-18.92% to -5.82%) and passes 9/10 published budgets. Because `dram_chase`
-fails its budget (-12.02% vs 5.20%) without an Sv39 page walker and 3/10
-historical RTL controls still fail due to home/L1D scheduling, `ModelConfig`
-defaults remain unchanged (`== origin/main`). The
-[current audit](docs/memory_residuals.md) records the explained discrepancy,
-all residuals, and ruled-out causes.
+`CoherentHome`). The changed read and write latencies remove 25.494 of the
+34.678 excess cycles per copied line. The remaining 9.184 cycles per line
+have no measured attribution. `dram_chase` misses its budget and the
+historical fixed-latency comparisons still show stream errors. The
+[memory residuals](docs/memory_residuals.md) give the measurements and
+possible causes.
 
 ## 10. Workload models and instruction replay
 
@@ -577,15 +639,27 @@ A model change that alters the stored results regenerates the corresponding JSON
 
 The report renderers reproduce `results/FROST_perf_model_report.md` and `results/coremark_optimization_report.md` from the corresponding sweep and exploration results. The model tests compare both documents with that output.
 
-CI captures the BRAM CoreMark timed region and its separate compressed
-instruction stream in the same simulation. The comparator verifies UART
-validation, binary hashes, RTL commit, run, memory tier, window, and retirement
-count before accepting the replay's IPC. CoreMark comparisons require a
-manifest from a capture that retained the full UART report.
-`calibration/ci_baseline.json` retains the measured figures and
-stream identity with a 10% tolerance. `tools/refresh_baseline.py` recaptures
-and compares before updating any figures. A passing check calibrates only
-this workload and BRAM configuration.
+The sweep varies L2 fill capacity starting at eight, with L1D held at eight
+endpoints. In the coherent RTL, slot 0 handles the head store and atomics.
+Slots 1–7 handle ordinary load misses and can also serve stream hints or a
+younger store. The RTL encodes the slot separately from source and port
+class. The model's four-bit `{type, slot}` capacity check applies to its
+local ID abstraction.
+
+In the CoreMark exploration report, `Speedup` is the percentage of reference
+cycles saved in the synthetic workload. The DDR variants change the assumed
+service latency. The 48-entry ROB variant changes a software occupancy limit.
+The RTL uses power-of-two pointers and would need depth-specific wrap and
+full detection for that size.
+
+CI's BRAM comparison requires both streams and the manifest from the same
+simulation, including the full UART report retained in the manifest. The
+UART, identity, and counter checks are described in
+[Calibration Check in CI](#calibration-check-in-ci).
+`calibration/ci_baseline.json` retains the measured figures and stream
+identity with a 10% tolerance. `tools/refresh_baseline.py` recaptures and
+compares before updating any figures. A passing check calibrates this
+workload in the BRAM configuration.
 
 For the current 226,801-instruction capture, RTL takes 200,797 cycles
 (IPC 1.1295) and replay takes 190,556 cycles (IPC 1.1902), a +5.37% IPC gap.
@@ -653,7 +727,13 @@ The CI model workload contains 3,219 cycles and 3,128 retired micro-ops (IPC
 
 ## 13. Board calibration data sets
 
-A board data set records benchmarks measured on hardware, with the platform's model configuration. `tools/board_calibration.py` runs each benchmark's loop body from `board_workloads.py`, starting with every cache full of unrelated lines (modified ones behind store streams), measures the steady state once the body's warm-up share has retired, and writes each figure, the model's, and their residual to the set's `calibration.json`. Points marked `fit` supplied the original latency calibration; their error can drift after implementation corrections. `--fit` searches those latencies again, and `--set FIELD=JSON` overrides a configuration field for a sensitivity study. The residual study never calls the fitter.
+A board data set records measurements and the platform's model configuration.
+`tools/board_calibration.py` runs the loop bodies in `board_workloads.py` and
+preloads L1D and L2 with unrelated lines for all kernels except `l2_chase`.
+Each kernel sets the dirty fraction and warm-up share. The steady-state
+window starts after that share retires. Points marked `fit` supplied the
+original latency calibration. `--fit` searches those latencies again, and
+`--set FIELD=JSON` overrides a configuration field for a sensitivity study.
 
 ```bash
 ./scripts/frost.py run python3 perf-modeling/tools/board_calibration.py \
@@ -663,12 +743,19 @@ A board data set records benchmarks measured on hardware, with the platform's mo
 
 The data set predates the L1D hit path. Its configuration explicitly disables that path and retains the earlier cached-load stages (`l1d_request_cycles=0`, `l1d_response_cycles=1`, `l1d_return_cycles=0`) for the controller-only comparison below; these figures do not calibrate the current hit path. The predictions include the corrected post-grant victim writeback order and home-clock prefetch cadence.
 
-`results/vcu118_sync10i/` is an archived platform dataset that records its revision, platform configuration, and raw benchmark measurement references in `manifest.json` (with parsed measurements in `measurements.json`), using the 2:1 CPU-to-SoC clock relationship under Linux. Its model configuration (`model_config.json`) models the RTL's eight home fills, sets `l2_clock_cycles=2` for the prefetch agent, scales the home's tag stage and C-to-U interval by the CPU/home ratio, and retains the dataset's archived `l2_data_cycles` and `ddr.latency_cycles` parameters (with the DDR parameter reflecting unmodeled page-walk overhead because the model has no page walker).
+`results/vcu118_sync10i/` records its platform configuration and raw
+measurement references in `manifest.json`, with parsed figures in
+`measurements.json`. The Linux target used a 2:1 CPU-to-home clock ratio.
+The model uses eight home fills, `l2_clock_cycles=2` for the prefetch agent,
+and a tag stage scaled by the clock ratio. The eight-CPU-cycle endpoint
+release timer starts when L1D installs an ordinary fill. The configuration
+retains the archived data and DDR latencies. The DDR latency was fitted to
+a translated chase and can include address-translation costs.
 
 | Benchmark | Board | Default (`origin/main`) | Opt-in `measured_ddr` (`115/81`) | Baseline role | Profile role |
 |---|---:|---:|---:|---|---|
 | Sequential 8-byte read | 132.2 MB/s | 129.7 MB/s (-1.93%) | 137.8 MB/s (+4.22%) | prediction | holdout |
-| Stride 16 B | 209.4 MB/s | 249.9 MB/s (+19.34%) | 207.1 MB/s (-1.12%) | prediction | holdout |
+| Stride 16 B | 209.4 MB/s | 249.9 MB/s (+19.34%) | 207.0 MB/s (-1.12%) | prediction | holdout |
 | Stride 32 B | 327.5 MB/s | 462.3 MB/s (+41.16%) | 280.6 MB/s (-14.32%) | prediction | holdout |
 | Stride 64 B | 518.1 MB/s | 524.2 MB/s (+1.18%) | 505.1 MB/s (-2.52%) | prediction | holdout |
 | Stride 128 B | 1108.0 MB/s | 868.2 MB/s (-21.64%) | 1107.1 MB/s (-0.08%) | prediction | calibration bound (`rd=115`) |
@@ -678,29 +765,33 @@ The data set predates the L1D hit path. Its configuration explicitly disables th
 | DRAM chase | 818.6 ns | 820.2 ns (+0.20%) | 720.2 ns (-12.02%) | fit | holdout |
 | L2 chain | 181.9 ns | 182.0 ns (+0.07%) | 184.0 ns (+1.15%) | fit | inherited L2 fit |
 
-All default numerical results and checked-in default artifacts (`FROST_perf_model_report.md`, `coremark/model_coremark_output.json`, `coremark_exploration.json`, `coremark_optimization_report.md`, `frost_perf_selftest.json`, and `vcu118_sync10i/calibration.json`) keep their CoreMark and `vcu118_sync10i` figures; `frost_perf_sweep.json` reflects the hashed L2's `faas_cold` eviction counts (with unchanged cycle counts and `FROST_perf_model_report.md`), `frost_perf_rtl_alignment.json` records the L2 hash audit fact, and `ci_baseline.json` and `vcu118_sync10i/residual_study.json` carry refreshed implementation SHA-256 source fingerprints; freshly run `board_calibration.py`, `residual_study.py`, and `sweep_memory.py` preserve `origin/main`'s emitted `"write_latency_cycles": null` schema. The
-look-ahead, recall controller, `CoherentHome` (which requires `l1d_recall_controller=true`), full-line `GetMZero`, `Ddr4Service`,
-`CoherentDma`, and `configs/vcu118_sync10i_measured_ddr.json` mechanisms are
-opt-in. Under `vcu118_sync10i_measured_ddr.json` (`rd = 115` inferred from
-`stride_128`'s Little's-Law bound; `wr = 81 = round(115 * 0.706)` from X3's
-write/read endpoint ratio carried over to VCU118, with no per-kernel fitting), **9 of 10** published budgets pass
-and **8 of 10** lie within 10%; `dram_chase` (-12.02% vs 5.20% ceiling) is the
-sole budget failure because the model omits an Sv39 page walker. On the ten
-constant-DDR historical `699b7068` RTL controls (testing the opt-in structural
-mechanisms under the symmetric RTL stub), **7 of 10** pass within 5%
-(`copy_steady_h2` at L80/L160 and `read_steady_h2` at L80 fail, consistent with
-the home/L1D scheduling differences measured in `schedule_L160_copy.json`).
-BRAM CoreMark remains 190,556 cycles within its unchanged 10% IPC tolerance.
+The table uses the archived [DDR profile evaluation](results/measured_ddr_profile/evaluation.json).
+The later L2 index hash changed sweep counters and source fingerprints.
+Stream hints, the recall controller, coherent home, full-line
+stores, and the experimental DDR and DMA mechanisms are opt-in. Store
+look-ahead is enabled by default.
+
+In the opt-in evaluation, `dram_chase` falls 98.42 ns per load below the
+board measurement (-12.02%, beyond its 5.20% budget). Unmodeled address
+translation could contribute. In the historical `699b7068` fixed-latency RTL
+controls, `copy_steady_h2` at L80 and L160 and `read_steady_h2` at L80 exceed
+5% cycle error. The [memory residuals](docs/memory_residuals.md) give the
+configuration, budgets and scheduling evidence.
 
 ```bash
+mkdir -p tests/calibration
+results_dir=$(mktemp -d tests/calibration/board-memory.XXXXXX)
 ./scripts/frost.py run python3 perf-modeling/tools/residual_study.py \
     --data-set perf-modeling/results/vcu118_sync10i \
-    --out /tmp/residual_study.json
+    --out "$results_dir/residual_study.json"
 ./scripts/frost.py run python3 perf-modeling/tools/measured_ddr_evaluation.py \
-    --out /tmp/measured_ddr_evaluation.json
+    --out "$results_dir/measured_ddr_evaluation.json"
 ```
 
 ### Home lookup calibration
+
+The home lookup command needs a checkout with Git history accessible inside
+the container so it can export the selected RTL revision.
 
 The standalone capture builds the selected revision's home array and RAMs in
 a fresh directory. When the array includes `coherence_l2_index.svh`, the driver
@@ -730,11 +821,28 @@ FROST_LOOKUP_CALIBRATION_REV=origin/main \
     'cd tests && make clean && pytest -m cocotb test_capture_home_lookup.py'
 ```
 
-### Explained discrepancies and open items
+### Measured differences and open items
 
-- **U08 (explained discrepancy)**: Under opt-in R1+R2 at archived `rd = wr = 148`, `memcpy` had 34.68 excess cycles/line (139.70 vs 172.3 MB/s, -18.92%). Under the measurement-derived opt-in profile `configs/vcu118_sync10i_measured_ddr.json` (`rd = 115` from `stride_128`'s Little's-Law bound, `wr = 81` from X3's `0.706` write/read ratio), **25.50 of 34.68 cycles/line (73.5%; exact 25.49393 / 34.67831)** come from the measurement-derived DDR read and write latencies (162.27 MB/s, -5.82%, 157.76 cycles/line), and the remaining **9.18 cycles/line (26.5%)** are attributed to the home and L1D scheduling differences observed in `schedule_L160_copy.json` (early primary forwarding, store-record sealing, `C -> U`, and parallel writeback arbitration; a corrected-model replay on the `115/81` configuration has not yet closed the exact remainder). Row conflicts, bank parallelism, bus turnaround, refresh, DMA pause, `GetMZero`, and loop shape are ruled out. The default model stays equal to `origin/main` while `dram_chase` (-12.02% without a page walker) and three historical RTL controls fail. See the [residual audit](docs/memory_residuals.md).
-- **U04 (wrong sign for U08; native DMA replay open)**: Periodic DMA slows X3 (`+8.28%` on `read_dmap_h2`, `+8.20%` on `read_dmap_h1`, `+1.06%` on `copy_dmap_h2`, pausing prefetch across 8.68–9.46% of the cycle bracket), which has the wrong sign for U08. Firmware interrupt overhead has a measured maximum per-kernel median upper bound of 0.219% (0.165% overall median). The opt-in `CoherentDma` adapter implements the seven-quiet-edge pause and mandatory absent-sector probes but underpredicts native periodic-read slowdown (+0.43% / -0.10% vs +8.20% / +8.28% measured; see [pair comparisons](results/memory_service_r6/acceptance.md#pair-and-dma-ratios)).
-- **U07 (small or wrong sign for U08; cycle-accurate DRAM scheduling open)**: X3 captures measure endpoint read/write means of 41.010 / 28.973 cycles (`Wr/Rd = 0.706`, supplying `wr = 81` above), row-conflict contrast 4.459 cycles/hop (slows `memcpy` +3.70 c/l), one-bank contrast 1.022 cycles/load (`<=0.34` physical), and sampled refresh tail 2.209% (slows `memcpy` +2.66 c/l). The opt-in `Ddr4Service` profile (`configs/ddr4_service_experiment.json`) gives 41.717 / 29.635 cycles (outside the 0.5-cycle fit gate) and zero one-bank contrast; full command scheduling and refresh postponement remain open.
+- **Copy throughput.** With equal 148-cycle read and write inputs, the opt-in
+  cache and home configuration had 34.678 excess cycles per copied line.
+  Changing the inputs to 115 and 81 saves 25.494 cycles per line. The remaining
+  9.184 cycles per line are unassigned. The historical fixed-latency RTL
+  probes identify home and L1D scheduling differences as candidates.
+- **Periodic DMA.** X3 takes 8.20% and 8.28% more cycles for the two read
+  halves and 1.06% more for the second copy half. The median ratios of
+  prefetch-pause counts to timed cycles range from 8.68% to 9.46%. The
+  pause counter includes work outside the timed interval. The firmware
+  interrupt bound has a 0.165% median across all windows and a maximum
+  per-kernel median of 0.219%. The
+  [pair comparisons](results/memory_service_r6/acceptance.md#pair-and-dma-ratios)
+  show the model underpredicts the read penalty.
+- **DDR service.** The X3 read and write counter intervals are 53.010 and
+  33.973 cycles. Subtracting the RTL control offsets of 12 and 5 gives
+  parameter estimates of 41.010 and 28.973. Their ratio of 0.70649 supplies
+  the VCU118 write parameter. The measured one-bank penalty exceeds the
+  interpolated fixed-latency control by 0.342 cycles per load. The
+  `Ddr4Service` profile gives 41.717 and 29.635 cycles, outside the
+  half-cycle gates, and predicts zero one-bank contrast.
 - Local BRAM service takes two cycles. CI adds eight cycles outside port occupancy to preserve the measured ten-cycle dependent alias chase; the placement of these intermediate pipeline stages remains approximate.
 - Synthetic workloads retain a one-cycle dependent L0 hit abstraction. Binary-bound BRAM replay uses the measured three-cycle dependent path.
 
@@ -757,23 +865,25 @@ scales, while preserving seven distinct L1 sets and unique lines. `dma_schedule`
 single-transfer or periodic traffic and mandatory final abort/drain. Periodic
 traffic uses 2,048-byte bursts every 131,072 cycles, preserving the former
 average byte rate with fewer interrupts. The burst shape is part of the
-workload. Qualification requires a whole-interrupt window bound below 0.5%
-and a bound per complete interrupt period at most 0.4%, reserving 20% for
-service variation across L38/L80/L160. See the program README for the measured
-reason for this schedule; it is not a fitted service parameter.
+workload. Each window needs at least one interrupt and zero refused starts.
+The summed deadline-to-resume bound must be below 0.5% of the window and at
+most 0.4% of `interrupts × 131072` cycles. The second gate averages over
+the complete periods represented by the interrupt count. See the program
+README for the measured reason for this schedule.
 The periodic executable now reports a firmware deadline-to-resume bound in
 `CAPTURE_DUTY`. Its checkpoints and accounting are included in the measured
 workload. Earlier executables with only `isr_cycles` cannot establish native
 whole-interrupt duty. Repetition groups separate the observation methods.
 `tools/memory_service_replay.py` executes these schedules with the optional
 `CoherentDma` adapter, including mandatory probes for absent L1D sectors and
-home pins through C/U. It rejects CPU/DMA buffer sharing, whose invalidation
-and dirty snapshots are not implemented. It assumes a clean CPU admission cut
-for disjoint buffers; that integrated path is not established by the component
-probe. The scalar arithmetic is representative; sampled refresh work also omits
-CSR brackets and histogram updates. Replay the captured executable for
-instruction-exact comparisons. Accepted endpoint means alone do not validate
-these CPU or home approximations.
+home pins through C/U. Use disjoint CPU and DMA buffers. The model checks
+each DMA sector at service time and raises an error if L1D holds it in a
+valid line, store record, writeback, or live endpoint. The capture kernels
+use representative operations and omit the refresh sampler's CSR brackets
+and histogram updates. For instruction-level comparisons, collect the
+instruction stream and aggregate events from the same window. The
+[isolated copy comparison](results/memory_service_r6/README.md) supplies an
+example from simulation.
 
 `DdrConfig.write_latency_cycles` independently selects the behavioral
 controller's write-response service. `None`, the default, uses
