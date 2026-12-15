@@ -110,7 +110,7 @@ CSR_MTVEC = 0x305
 
 GPR_REGNO_BASE = 0x1000
 
-FROST_IDCODE = 0x1F057001
+FROST_IDCODE = 0x1F057093
 
 # --------------------------------------------------------------------------
 # Instruction encoders (the handful the progbuf paths need)

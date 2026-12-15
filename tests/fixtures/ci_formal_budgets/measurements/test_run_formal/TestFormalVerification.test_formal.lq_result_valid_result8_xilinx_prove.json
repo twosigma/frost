@@ -1,11 +1,15 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[lq_result_valid_result8_xilinx_prove]": {
-    "seconds": 14.193,
-    "source": "local-integrated-l0-buffer",
+    "seconds": 19,
+    "source": "local-load-store-regression",
     "observations": [
       {
         "seconds": 8.97,
         "source": "ci-46098319719"
+      },
+      {
+        "seconds": 14.193,
+        "source": "local-integrated-l0-buffer"
       }
     ]
   }
