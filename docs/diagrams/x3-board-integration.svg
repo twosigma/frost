@@ -322,11 +322,12 @@
   <path d="M 812 1272 V 1252 H 690 V 914 H 762" class="memlink" marker-end="url(#memory-arrow)"/>
   <text x="698" y="904" class="xs accent-mint">S02_AXI</text>
 
-  <!-- mem_ok from ddr4_0 to Board reset release and x3_ddr_init (with halos over S00 and S02 vertical trunks). -->
+  <!-- mem_ok and ui_reset reach Board reset release. Only synchronized mem_ok starts x3_ddr_init. -->
   <path d="M 796 1180 V 1244 H 234 V 1272" class="halo"/>
   <path d="M 796 1180 V 1244 H 234 V 1272" class="ctl" marker-end="url(#control-arrow)"/>
   <path d="M 556 1244 V 1272" class="ctl" marker-end="url(#control-arrow)"/>
-  <text x="806" y="1214" class="xs accent-gold">mem_ok</text>
+  <text x="806" y="1214" class="xs accent-gold">mem_ok, ui_reset</text>
+  <text x="565" y="1263" class="xs accent-gold">mem_ok_synced</text>
 
   <!-- ddr_init_done from x3_ddr_init to Board reset release and x3_ecc_reader. -->
   <path d="M 438 1360 H 418" class="ctl" marker-end="url(#control-arrow)"/>
