@@ -185,10 +185,10 @@ module coherence_store_buffer #(
   // One below capacity, a write that claims its successor's sector leaves that
   // successor a record to combine into: its own, the new youngest, unsealed
   // and holding one write.
-  // Precompute both space decisions so the arriving write strobe only
-  // selects between them on the return path to the store queue.
-  (* keep = "true" *) wire space_idle = !twin_pending && o_count < CountBits'(RECORDS);
-  (* keep = "true" *) wire space_after_push = space_idle && !zero_in &&
+  // The arriving strobe selects between the two precomputed space decisions.
+  (* keep = "true" *) wire space_idle, space_after_push;
+  assign space_idle = !twin_pending && o_count < CountBits'(RECORDS);
+  assign space_after_push = space_idle && !zero_in &&
       (o_count != CountBits'(RECORDS - 1) || (FULL_LINE && i_merge_claim));
   assign o_ready = merge_ready || (i_push ? space_after_push : space_idle);
 
