@@ -134,37 +134,35 @@ module nic_engine #(
     input  logic        i_mac_rx_tlast,
 
     // Core-clock MAC sideband.
-    output logic                                  o_mac_rst,
-    output logic                                  o_mac_soft_rst,
-    output logic                                  o_mac_restart,
-    input  logic [                           1:0] i_mac_ready,
-    input  logic [                           7:0] i_mac_link,
-    input  logic                                  i_mac_raw_loopback_en,
-    output logic                                  o_mac_loopback,
-    output logic [                          47:0] o_mac_station_addr,
-    output logic [                           1:0] o_mac_pause_ctrl,
-    output logic [                 LimitBits-1:0] o_mac_pause_high_water,
-    output logic [                 LimitBits-1:0] o_mac_pause_low_water,
-    output logic [                          15:0] o_mac_pause_interval,
-    output logic [                 LimitBits-1:0] o_mac_rx_fifo_limit,
-    output logic                                  o_mac_rx_fifo_limit_wr,
-    input  logic                                  i_mac_rx_fifo_limit_busy,
-    output logic                                  o_mac_rx_desc_starved,
-    input  logic [nic_pkg::NumMacTotals*64-1:0]   i_mac_totals,
+    output logic                                o_mac_rst,
+    output logic                                o_mac_soft_rst,
+    output logic                                o_mac_restart,
+    input  logic [                         1:0] i_mac_ready,
+    input  logic [                         7:0] i_mac_link,
+    input  logic                                i_mac_raw_loopback_en,
+    output logic                                o_mac_loopback,
+    output logic [                        47:0] o_mac_station_addr,
+    output logic [                         1:0] o_mac_pause_ctrl,
+    output logic [               LimitBits-1:0] o_mac_pause_high_water,
+    output logic [               LimitBits-1:0] o_mac_pause_low_water,
+    output logic [                        15:0] o_mac_pause_interval,
+    output logic [               LimitBits-1:0] o_mac_rx_fifo_limit,
+    output logic                                o_mac_rx_fifo_limit_wr,
+    input  logic                                i_mac_rx_fifo_limit_busy,
+    output logic                                o_mac_rx_desc_starved,
+    input  logic [nic_pkg::NumMacTotals*64-1:0] i_mac_totals,
 
     // Board PHY status, MDIO diagnostics, and control lines.
-    input  logic [                    4:0] i_phy_status,
+    input  logic [                     4:0] i_phy_status,
     input  logic [nic_pkg::PhyDiagBits-1:0] i_phy_diag = '0,
-    output logic                           o_phy_diag_ack,
-    output logic [                    3:1] o_phy_ctrl
+    output logic                            o_phy_diag_ack,
+    output logic [                     3:1] o_phy_ctrl
 );
   localparam int unsigned TagBits = 4;
 
   initial begin
-    if (DMA_AXI_ID_BITS < IdBits)
-      $fatal(1, "nic_engine: DMA_AXI_ID_BITS must cover the 3 id bits");
-    if (DMA_AXI_ADDR_BITS < ADDR_WIDTH)
-      $fatal(1, "nic_engine: DMA_AXI_ADDR_BITS below ADDR_WIDTH");
+    if (DMA_AXI_ID_BITS < IdBits) $fatal(1, "nic_engine: DMA_AXI_ID_BITS must cover the 3 id bits");
+    if (DMA_AXI_ADDR_BITS < ADDR_WIDTH) $fatal(1, "nic_engine: DMA_AXI_ADDR_BITS below ADDR_WIDTH");
   end
 
   // ---- reset controller and register bridge ------------------------------------------------
@@ -175,6 +173,7 @@ module nic_engine #(
   logic reg_wr_en, reg_wr64_en;
   logic [11:0] reg_wr_offset, reg_rd_offset;
   logic [31:0] reg_wr_data;
+  logic [ 3:0] reg_wr_strb;
   logic [63:0] reg_wr64_data, reg_rd_pair;
 
   axil_reg_bridge #(
@@ -206,6 +205,7 @@ module nic_engine #(
       .o_wr_en(reg_wr_en),
       .o_wr_offset(reg_wr_offset),
       .o_wr_data(reg_wr_data),
+      .o_wr_strb(reg_wr_strb),
       .o_wr64_en(reg_wr64_en),
       .o_wr64_data(reg_wr64_data),
       .o_rd_offset(reg_rd_offset),
@@ -226,16 +226,14 @@ module nic_engine #(
     if (!$value$plusargs("frost_startup_assertion_control=%s", sim_assertion_control))
       sim_assertion_control = "";
   end
+  wire sim_probe_active = sim_assertion_probe && (sim_assertion_control == "nic_reset");
+`else
+  wire sim_probe_active = 1'b0;
 `endif
   always_ff @(posedge i_clk) begin
     if (rst_q) reset_seen_q <= 1'b1;
     if (reset_seen_q && !$isunknown({rst_q, soft_rst, nic_rst_q})) begin
-`ifdef FROST_SIM_ASSERTIONS
-      assert ((nic_rst_q == (rst_q || soft_rst)) &&
-          !(sim_assertion_probe && sim_assertion_control == "nic_reset"))
-`else
-      assert (nic_rst_q == (rst_q || soft_rst))
-`endif
+      assert ((nic_rst_q == (rst_q || soft_rst)) && !sim_probe_active)
       else $error("nic_rst_q is not the registered reset OR the RESET pulse");
     end
   end
@@ -278,7 +276,7 @@ module nic_engine #(
 
   // ---- registers and interrupts -----------------------------------------------------------
   logic [47:0] mac;
-  logic [3:0] phy_ctrl;
+  logic [ 3:0] phy_ctrl;
   assign o_phy_ctrl         = phy_ctrl[3:1];
   assign o_mac_loopback     = phy_ctrl[nic_pkg::PhyCtrlBitMacLoopback];
   assign o_mac_station_addr = mac;
@@ -291,6 +289,7 @@ module nic_engine #(
   logic link_change, desc_err, rx_drop;
   logic [31:0] irq_status, irq_mask, rx_coalesce, tx_coalesce, tick;
   logic rx_complete, tx_complete, rx_filtered;
+  logic rx_desc_err, tx_desc_err;
   logic [2:0] rx_complete_flags, tx_complete_flags;
   logic [15:0] rx_complete_bytes, tx_complete_bytes;
   logic [4:0] phy_status_sync, phy_status;
@@ -328,6 +327,7 @@ module nic_engine #(
       .i_wr_en(reg_wr_en),
       .i_wr_offset(reg_wr_offset),
       .i_wr_data(reg_wr_data),
+      .i_wr_strb(reg_wr_strb),
       .i_wr64_en(reg_wr64_en),
       .i_wr64_data(reg_wr64_data),
       .i_rd_offset(reg_rd_offset),
@@ -372,10 +372,12 @@ module nic_engine #(
       .i_phy_status(phy_status),
       .i_phy_diag(i_phy_diag),
       .o_phy_diag_ack(o_phy_diag_ack),
+      .i_rx_desc_err(rx_desc_err),
       .i_rx_complete(rx_complete),
       .i_rx_complete_flags(rx_complete_flags),
       .i_rx_complete_bytes(rx_complete_bytes),
       .i_rx_filtered(rx_filtered),
+      .i_tx_desc_err(tx_desc_err),
       .i_tx_complete(tx_complete),
       .i_tx_complete_flags(tx_complete_flags),
       .i_tx_complete_bytes(tx_complete_bytes),
@@ -394,6 +396,7 @@ module nic_engine #(
       .i_wr_en      (reg_wr_en && !reset_busy && !reset_req),
       .i_wr_offset  (reg_wr_offset),
       .i_wr_data    (reg_wr_data),
+      .i_wr_strb    (reg_wr_strb),
       .o_status     (irq_status),
       .o_mask       (irq_mask),
       .o_rx_coalesce(rx_coalesce),
@@ -460,6 +463,7 @@ module nic_engine #(
       .i_resp_tag      (resp_tag[0]),
       .i_resp_error    (resp_error[0]),
       .i_resp_rdata    (resp_rdata),
+      .o_desc_err      (rx_desc_err),
       .o_complete      (rx_complete),
       .o_complete_flags(rx_complete_flags),
       .o_complete_bytes(rx_complete_bytes),
@@ -511,6 +515,7 @@ module nic_engine #(
       .i_resp_tag      (resp_tag[1]),
       .i_resp_error    (resp_error[1]),
       .i_resp_rdata    (resp_rdata),
+      .o_desc_err      (tx_desc_err),
       .o_complete      (tx_complete),
       .o_complete_flags(tx_complete_flags),
       .o_complete_bytes(tx_complete_bytes)

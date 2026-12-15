@@ -2668,6 +2668,8 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
     ]
     assert "debug_target" in hw.valid_apps_for_board(board)
     assert "debug_target" not in stages
+    assert ("x3_ecc_capture_order" in hw.valid_apps_for_board(board)) == (board == "x3")
+    assert "x3_ecc_capture_order" not in stages
     # nic_echo needs a link partner sending the cocotb wire peer's frames.
     assert "nic_echo" in hw.valid_apps_for_board(board)
     assert "nic_echo" not in stages
@@ -2676,6 +2678,46 @@ def test_default_stages_match_board(board: str, board_apps: list[str]) -> None:
     assert "fsbl" not in hw.valid_apps_for_board(board)
     assert not set(hw.COREMARK_PRO_APP_NAMES) & set(stages)
     assert len(stages) == len(set(stages))
+
+
+@pytest.mark.parametrize(
+    "board,summary",
+    [
+        ("x3", "bytes=1073741824 zero_lines=16777216 patterns=12288"),
+        ("vcu118", "bytes=2147483648 zero_lines=0 patterns=0"),
+    ],
+)
+def test_ddr_walk_precedes_other_traffic_and_checks_ecc(
+    monkeypatch: pytest.MonkeyPatch, board: str, summary: str
+) -> None:
+    """Only a full walk on the selected board and an immediate JTAG check pass."""
+    seen = _stub_board(monkeypatch)
+    assert hw.WALK_STAGE in hw.valid_apps_for_board(board)
+    assert hw.WALK_STAGE not in hw.regression_stages(board)
+
+    def read_ecc(*args: Any, check_walk: bool) -> dict[str, Any]:
+        assert args[1] == board and check_walk
+        seen[hw.ECC_STAGE] = {}
+        return {"stage": hw.ECC_STAGE, "status": "PASS", "elapsed": 1, "note": ""}
+
+    monkeypatch.setattr(hw, "run_ecc_stage", read_ecc)
+    for extra in ([], ["ddr_ecc"], ["hello_world"]):
+        seen.clear()
+        monkeypatch.setattr(
+            hw.sys, "argv", ["runner", "--board", board, *extra, "ddr_walk"]
+        )
+        assert hw.main() == 0
+        assert list(seen) == ["ddr_walk", "ddr_ecc"] + (
+            ["hello_world"] if "hello_world" in extra else []
+        )
+    stage = seen["ddr_walk"]["stage"]
+    result = f"DDR_WALK {summary} tags=256 cycles=90000 us=300\r\n<<PASS>>"
+    assert stage.judge(result)[0]
+    assert not stage.judge("<<PASS>>")[0]
+    assert not stage.judge(result.replace("bytes=", "bytes=0"))[0]
+    assert not stage.judge(result.replace("256", "255"))[0]
+    assert not stage.judge(result + "<<FAIL>>")[0]
+    assert not stage.judge(result + "<<TRAP>>")[0]
 
 
 def test_ecc_stage_requires_a_design_window(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2699,7 +2741,9 @@ def test_default_stage_dispatch_uses_selected_board(
         return {"stage": stage, "status": "PASS", "elapsed": 0.0, "note": ""}
 
     monkeypatch.setattr(hw, "run_sweep_stage", lambda *args: finish(hw.SWEEP_STAGE))
-    monkeypatch.setattr(hw, "run_ecc_stage", lambda *args: finish(hw.ECC_STAGE))
+    monkeypatch.setattr(
+        hw, "run_ecc_stage", lambda *args, **kwargs: finish(hw.ECC_STAGE)
+    )
     monkeypatch.setattr(hw, "run_debug_stage", lambda *args: finish(hw.DEBUG_STAGE))
     monkeypatch.setattr(hw.sys, "argv", ["runner", "--board", board])
     assert hw.main() == 0
@@ -2804,6 +2848,8 @@ def test_selected_stage_helper_accepts_the_board(
         ("x3", "fsbl"),
         ("vcu118", "fsbl"),
         ("vcu118", "memerr_readback"),
+        ("x3", "x3_ecc_capture_order"),
+        ("vcu118", "x3_ecc_capture_order"),
         ("vcu118", "svpbmt_cmo_test"),
         ("vcu118", "bpred_probe"),
     ],
@@ -3055,6 +3101,9 @@ def test_ecc_stage_verdict_follows_the_script_exit(monkeypatch: Any) -> None:
     # index or a serial substring keeps working for this stage too.
     assert "--target" in calls[0] and "some:target" in calls[0]
     assert "--target-exact" not in calls[0]
+    assert "--check-walk" not in calls[0]
+    hw.run_ecc_stage(ROOT, "x3", "some:target", 60.0, check_walk=True)
+    assert "--check-walk" in calls[-1]
 
     reply["returncode"] = hw.ECC_DIRTY_EXIT
     reply["stdout"] = (

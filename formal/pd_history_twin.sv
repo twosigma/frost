@@ -48,6 +48,22 @@ module pd_history_twin (
       .state(new_state)
   );
 
+  // Only ITTAGE can redirect a fast-taken JALR. The frozen PD omits the
+  // call's push in that case and its wrapper masks the unused link. Derive
+  // both corrections independently from the reference redirect packet.
+  riscv_pkg::from_pd_to_id_t redirect_packet;
+  logic replay_call;
+  logic [riscv_pkg::XLEN-1:0] replay_link;
+  assign redirect_packet = ref_out.pd_redirect_slot2 ? ref_out.from_pd_to_id_2 :
+                                                       ref_out.from_pd_to_id;
+  assign replay_call = ref_out.pd_redirect && ref_out.pd_redirect_taken &&
+      redirect_packet.btb_predicted_taken &&
+      redirect_packet.instruction[6:0] == riscv_pkg::OPC_JALR &&
+      (redirect_packet.instruction[11:7] == 5'd1 || redirect_packet.instruction[11:7] == 5'd5);
+  assign replay_link = redirect_packet.program_counter +
+      (redirect_packet.is_compressed ? riscv_pkg::PcIncrementCompressed :
+                                       riscv_pkg::PcIncrement32bit);
+
   always @(posedge i_clk) begin
     started <= 1'b1;
     if (!started) begin
@@ -64,10 +80,11 @@ module pd_history_twin (
       p_pd_redirect_target : assert (ref_out.pd_redirect_target == new_out.pd_redirect_target);
       p_pd_redirect_slot2 : assert (ref_out.pd_redirect_slot2 == new_out.pd_redirect_slot2);
       p_pd_redirect_ras_push :
-      assert (ref_out.pd_redirect_ras_push == new_out.pd_redirect_ras_push);
+      assert (new_out.pd_redirect_ras_push == (ref_out.pd_redirect_ras_push || replay_call));
       p_pd_redirect_ras_pop : assert (ref_out.pd_redirect_ras_pop == new_out.pd_redirect_ras_pop);
       p_pd_redirect_ras_link :
-      assert (ref_out.pd_redirect_ras_link == new_out.pd_redirect_ras_link);
+      assert (new_out.pd_redirect_ras_link ==
+              (replay_call ? replay_link : ref_out.pd_redirect_ras_link));
       p_pd_backing_refresh : assert (ref_out.pd_backing_refresh == new_out.pd_backing_refresh);
       p_pd_backing_refresh_pc :
       assert (ref_out.pd_backing_refresh_pc == new_out.pd_backing_refresh_pc);
@@ -133,6 +150,8 @@ module pd_history_twin (
       p_state_retired_fold : assert (ref_state.retired_fold == new_state.retired_fold);
       p_state_early_fold : assert (ref_state.early_fold == new_state.early_fold);
       c_redirect : cover (ref_out.pd_redirect);
+      c_slot1_call_replay : cover (replay_call && !ref_out.pd_redirect_slot2);
+      c_slot2_call_replay : cover (replay_call && ref_out.pd_redirect_slot2);
       c_train : cover (ref_out.train_valid);
       c_indirect_train : cover (ref_out.itt_train_valid);
       c_write : cover (ref_out.write_enable[0]);

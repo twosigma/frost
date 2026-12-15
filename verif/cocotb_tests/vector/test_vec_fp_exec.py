@@ -24,7 +24,6 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
 
-from .pipeline import HalfFmaMinSubnormalRoundingError
 from .test_vec_engine import Model, signed, check_reads
 from .test_vec_fcvt import FLAGS, FTYPE, LIB, ROUNDING, TININESS, fp_value
 
@@ -342,21 +341,7 @@ def execute(
     return flags
 
 
-# The VLEN 256 seed hits the isolated vec_fma16 regression. Keep the complete
-# stream and report only this exact difference after every other check runs.
-_HALF_FMA_CASE = (
-    "-GVLEN=256" in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
-)
-
-
-@cocotb.test(
-    name=(
-        "floating_point_families_half_fma_min_subnormal_9002_instead_of_9003"
-        if _HALF_FMA_CASE
-        else "floating_point_families"
-    ),
-    expect_error=HalfFmaMinSubnormalRoundingError if _HALF_FMA_CASE else (),
-)
+@cocotb.test()
 async def floating_point_families(dut: Any) -> None:
     """Every instruction form, width, rounding mode, mask, tail and flag result."""
     vlen = len(dut.o_wdata)
@@ -364,13 +349,14 @@ async def floating_point_families(dut: Any) -> None:
     lanes = int(dut.LANES.value)
     model = Model(vlen)
     memory = [0] * 32
-    half_failure: str | None = None
+    saw_half_fma_boundary = False
     activity = dict(
         inflight=0, peak=0, streak=0, longest=0, writes=0, launches=0, parallel=0
     )
     throughput_checks = 0
     ordered_checks = 0
     masked_ordered_checks = 0
+    register_boundary_checks = 0
     reduction_checks: dict[tuple[str, int, int], int] = {}
     ordered_launch_cycles: list[int] = []
 
@@ -540,7 +526,7 @@ async def floating_point_families(dut: Any) -> None:
         if sew < 64 and rng.randrange(3):
             scalar |= ((1 << (64 - sew)) - 1) << sew
         start = rng.choice((0, 0, 1, vl, vl + 1)) if boundary and not red else 0
-        half_case = (
+        half_fma_boundary = (
             vlen == 256
             and (name, f3, sew, lm, vl, start, vm, rm)
             == ("macc", 5, 16, 8, 128, 0, 1, 0)
@@ -551,6 +537,9 @@ async def floating_point_families(dut: Any) -> None:
         expected_flags = execute(
             model, name, sew, vl, vm, vd, vs2, vs1, scalar, f3 == 5, rm, start
         )
+        if half_fma_boundary:
+            assert model.elem(8, 10, 16) == 0x9003
+            saw_half_fma_boundary = True
         if last:
             assert expected_flags == 16 and model.elem(vd, 0, 32) == 0x7FC00000
             last_lane.add(name)
@@ -598,13 +587,17 @@ async def floating_point_families(dut: Any) -> None:
         if name in {"redosum", "redusum"} and sew in (32, 64) and vl > 1:
             interval = 4 if sew == 32 else 5
             for k in range(1, vl):
+                gap = ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
                 if k % (vlen // sew):
-                    assert (
-                        ordered_launch_cycles[k] - ordered_launch_cycles[k - 1]
-                        == interval
-                    ), context
+                    assert gap == interval, context
                     ordered_checks += 1
                     masked_ordered_checks += int(not vm)
+                else:
+                    # Result capture advances the index. The next register
+                    # needs ADDRESS, READ, optional READ2, CAPTURE, EXTRACT
+                    # and OPERANDS before LAUNCH.
+                    assert gap == interval + 6 + int(reg_data), (context, gap)
+                    register_boundary_checks += 1
         if name == "mv_v_f":
             assert activity["launches"] == 0, f"{context}: broadcast used FP arithmetic"
             registers = (vl * sew + vlen - 1) // vlen - start * sew // vlen
@@ -649,18 +642,6 @@ async def floating_point_families(dut: Any) -> None:
             f"{context}: {pulses} flag pulses"
         )
         for r in range(32):
-            if half_case and r == 8 and memory[r] != model.regs[r]:
-                assert half_failure is None
-                assert model.elem(8, 10, 16) == 0x9003
-                # Match the one wrong bit only. Every other byte, flag,
-                # timing check and subsequent instruction must still pass.
-                assert memory[r] ^ model.regs[r] == 1 << (10 * 16), context
-                half_failure = (
-                    f"{context} case {n} 0xb28c5457 v8[10]: "
-                    "0x0001 * 0xf003 + 0x0001 gave 0x9002, expected 0x9003"
-                )
-                dut._log.warning(half_failure)
-                continue
             assert memory[r] == model.regs[r], (
                 f"{context}: v{r} {memory[r]:#x} != {model.regs[r]:#x}"
             )
@@ -671,7 +652,11 @@ async def floating_point_families(dut: Any) -> None:
         len(directed),
         len(overlaps),
     )
+    if vlen == 256:
+        assert saw_half_fma_boundary, "VLEN 256 stimulus missed the half FMA boundary"
     assert last_lane == {"wredosum", "wredusum"}
+    assert register_boundary_checks > 0
+    dut._log.info("%d sum register boundary checks", register_boundary_checks)
     assert ordered_checks > 0
     dut._log.info("%d ordered-add recurrence checks", ordered_checks)
     assert masked_ordered_checks > 0
@@ -794,5 +779,3 @@ async def floating_point_families(dut: Any) -> None:
                 reset_checks += 1
     assert reset_checks == 16
     dut._log.info("%d ordered/unordered mid-reduction reset checks", reset_checks)
-    if half_failure is not None:
-        raise HalfFmaMinSubnormalRoundingError(half_failure)

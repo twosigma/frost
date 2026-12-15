@@ -17,10 +17,6 @@
 from collections.abc import Iterator
 
 
-class HalfFmaMinSubnormalRoundingError(AssertionError):
-    """The single observed RNE difference for 0x0001 * 0xf003 + 0x0001."""
-
-
 def issue_slots(count: int, latency: int) -> Iterator[int | None]:
     """Preserve every input in order, with isolated holes, gaps and a full drain."""
     for index in range(count):

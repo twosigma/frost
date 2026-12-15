@@ -1,0 +1,51 @@
+# memory_cdc_late_alias_core_reset on RTL 564fa66c4fb050d775ef8ced665c6373cfb15104
+# platform_top, CPU 1300 ps, SoC 3000 ps, external DDR always ready for reads
+# C0 = CPU AR handshake into empty FIFO. S1 = next SoC rising edge.
+# S rows sample before the edge. AR = SoC handshake, state = local_state_q,
+# start = alias_start, abort = alias_aborted_q. DDR tuples are (ID, offset, LEN, SIZE, BURST).
+# none = no reset, active = pulse in state 6, queued = pulse from C0+1 ps to S1+1 ps.
+# RTL under hw/rtl at the revision above
+# soc_top/soc_top.sv:399-423,1493-1520,2172-2195,2225-2233,3034-3044
+# cpu_top/frost_cluster_memory.sv:479-489,542-555,573-594
+# lib/cache/coherence_home.sv:1924-1932,2079-2084,2282-2285,2311-2323
+# cpu_top/cpu_memory_fabric.sv:179-197,209,230-248,299-320
+# cpu_top/cpu_axi_master.sv:166-169,326-337
+# The only DDR read in the stalled case is the page-table line at offset 4096.
+1923.20ns none C0 push AR id=32 addr=0xc0000000 DDR=[(0, 4096, 0, 6, 1)]
+1926.00ns none S1 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=0 start=0 abort=0
+1929.00ns none S2 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=0 start=0 abort=0
+1932.00ns none S3 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=0 start=0 abort=0
+1935.00ns none S4 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=0 start=0 abort=0
+1938.00ns none S5 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=1 state=0 start=0 abort=0
+1941.00ns none S6 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=4 start=1 abort=0
+1944.00ns none S7 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=6 start=0 abort=0
+1954.40ns none C24 coherent read addr=0x80000000
+1966.10ns none C33 fill addr=0x80000000 ready=1
+2051.90ns none C99 R id=32 old=0 byte=0xa5
+2053.20ns none C100 published byte=0xa5
+3976.41ns active C0 push AR id=32 addr=0xc0000000 DDR=[(0, 4096, 0, 6, 1)]
+3979.20ns active S1 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=0 start=0 abort=0
+3982.20ns active S2 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=0 start=0 abort=0
+3985.20ns active S3 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=0 start=0 abort=0
+3988.20ns active S4 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=0 start=0 abort=0
+3991.20ns active S5 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=1 state=0 start=0 abort=0
+3994.20ns active S6 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=4 start=1 abort=0
+3997.20ns active S7 i_rst=0 rst_core=0 cpu_rst=0 stale32=0 AR=0 state=6 start=0 abort=0
+4006.20ns active state=6 abort=1 done=1
+4020.61ns active C34 R id=32 old=1 byte=0x0
+4063.51ns active C67 reboot fetch R id=34
+4478.20ns active C386 coherent read addr=0x80000000
+4489.90ns active C395 fill addr=0x80000000 ready=1
+4575.70ns active C461 R id=32 old=0 byte=0xa5
+4577.01ns active C462 published byte=0xa5
+6500.21ns queued C0 push AR id=32 addr=0xc0000000 DDR=[(0, 4096, 0, 6, 1)]
+6503.01ns queued S1 i_rst=1 rst_core=0 cpu_rst=1 stale32=1 AR=0 state=0 start=0 abort=0
+6506.01ns queued S2 i_rst=0 rst_core=1 cpu_rst=1 stale32=1 AR=0 state=0 start=0 abort=0
+6509.01ns queued S3 i_rst=0 rst_core=1 cpu_rst=1 stale32=1 AR=0 state=0 start=0 abort=1
+6512.01ns queued S4 i_rst=0 rst_core=1 cpu_rst=0 stale32=1 AR=0 state=0 start=0 abort=1
+6515.01ns queued S5 i_rst=0 rst_core=0 cpu_rst=0 stale32=1 AR=1 state=0 start=0 abort=1
+6518.01ns queued S6 i_rst=0 rst_core=0 cpu_rst=0 stale32=1 AR=0 state=4 start=1 abort=0
+6521.01ns queued S7 i_rst=0 rst_core=0 cpu_rst=0 stale32=1 AR=0 state=6 start=0 abort=0
+6531.41ns queued C24 coherent read addr=0x80000000
+6543.11ns queued C33 fill addr=0x80000000 ready=0
+11825.01ns queued C4096 state=6 abort=0 stale=0x100000000 stale_any=1 master_ready=0 pending=1 queued_id=34 queued_addr=0x0 cache_valid=1 cache_ready=0 cache_addr=0x80000000 blocked_cycles=4064 DDR_ready=1 DDR_reads=[(0, 4096, 0, 6, 1)] violations=[]

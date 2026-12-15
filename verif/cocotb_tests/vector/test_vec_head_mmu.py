@@ -160,6 +160,8 @@ async def test_translation_and_commit(dut: Any) -> None:
                     )
                     assert not launched, "duplicate descriptor"
                     launched = True
+                    assert not int(dut.o_desc_run_element.value)
+                    assert not int(dut.o_desc_run_sector.value)
                     assert int(dut.o_desc_first_elem.value) == 0
                     if fault_page < 0:
                         assert commit_at == cycle
@@ -287,6 +289,8 @@ async def _strided_case(
     leaf_of: Any = None,
     invalidate_when: Any = None,
     bus_error_elem: int | None = None,
+    bus_error_field: int = 0,
+    bus_error_upper: bool = False,
 ) -> None:
     """Run one strided or indexed instruction; check every descriptor, fault and pulse.
 
@@ -381,8 +385,12 @@ async def _strided_case(
             if ((fva + eew - 1) >> 12) != (fva >> 12):
                 fpages.append((fva + eew - 1) >> 12)
             expected.append((i, fva, fpages, 8 + f * (1 << vlmul)))
-        if i == bus_error_elem:
-            fault = (i, va)
+            if i == bus_error_elem and f == bus_error_field:
+                if bus_error_upper:
+                    assert fva % 32 + eew > 32
+                fault = (i, (fva & ~31) + 32 if bus_error_upper else fva)
+                break
+        if fault is not None:
             break
     trim = None
     if ff and fault is not None and fault[0] > 0:
@@ -526,7 +534,12 @@ async def _strided_case(
                 translated.add(vpn)
             response = None
         if done_at == cycle:
-            put(dut, vmu_done=1, vmu_run_error=int(pending_error))
+            put(
+                dut,
+                vmu_done=1,
+                vmu_run_error=int(pending_error),
+                vmu_run_error_upper=int(pending_error and bus_error_upper),
+            )
             errors += int(pending_error)
             done_at = None
             completed_fields += 1
@@ -571,6 +584,7 @@ async def _strided_case(
                 last,
             )
             assert int(dut.o_desc_run_sector.value) == sector
+            assert int(dut.o_desc_run_element.value) == (not sector)
             assert int(dut.o_desc_stride2.value) == (sector and stride2)
             consumed += 1
             if sector:
@@ -593,12 +607,19 @@ async def _strided_case(
             assert int(dut.o_desc_is_store.value) == store
             assert not int(dut.o_desc_free_vmt_on_done.value)
             launches.append(last)
-            pending_error = elem == bus_error_elem
+            pending_error = elem == bus_error_elem and vd == 8 + (
+                bus_error_field << vlmul
+            )
             done_at = cycle + 6
         valid = int(dut.o_vhead_complete.value) >> (len(dut.o_vhead_complete) - 1)
         if valid and completion is None:
             completion = cycle
             assert consumed == len(expected), (expected, launches, consumed)
+            pkt = unpack_struct(FU_COMPLETE_FIELDS, int(dut.o_vhead_complete.value))
+            assert pkt["exception"] == int(fault is not None)
+            if errors and fault is not None:
+                assert pkt["exc_cause"] == (7 if store else 5)
+                assert pkt["value"] == fault[1]
             if fault is None:
                 assert not int(dut.o_vmem_fault_vstart_valid.value)
             else:
@@ -869,6 +890,52 @@ async def test_fault_only_first_runs(dut: Any) -> None:
     await _strided_case(
         dut, store=0, eew_log2=1, base=0x401FF4, vl=5, nf=2, fault_vpn=0x402, ff=True
     )
+
+
+@cocotb.test()
+async def test_cached_element_errors(dut: Any) -> None:
+    """Late errors use the failing field's VA and the absolute restart index."""
+    for store in (0, 1):
+        # Field 1 of segment 1 starts at base + 12, two bytes before a
+        # sector, line or page boundary. Fail each half in turn.
+        for base in (0x400012, 0x400032, 0x400FF2):
+            for upper in (False, True):
+                await _strided_case(
+                    dut,
+                    store=store,
+                    eew_log2=2,
+                    base=base,
+                    vl=3,
+                    indices=[0, 8, 16],
+                    ieew_log2=2,
+                    nf=2,
+                    bus_error_elem=1,
+                    bus_error_field=1,
+                    bus_error_upper=upper,
+                )
+        await _strided_case(
+            dut,
+            store=store,
+            eew_log2=2,
+            base=0x400010,
+            stride=12,
+            vl=4,
+            mask=0b1101,
+            vstart=1,
+            bus_error_elem=2,
+        )
+    for bad in (0, 1):
+        await _strided_case(
+            dut,
+            store=0,
+            eew_log2=2,
+            base=0x400FFC,
+            vl=3,
+            nf=2,
+            ff=True,
+            bus_error_elem=bad,
+            bus_error_field=1,
+        )
 
 
 @cocotb.test()

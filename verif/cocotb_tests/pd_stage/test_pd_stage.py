@@ -2212,6 +2212,44 @@ async def test_slot2_backing_target_owns_a_two_hit_packet(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_itt_override_replays_only_the_redirected_call(dut: Any) -> None:
+    """Check both link registers, compressed links and plain jumps in both slots."""
+    await _setup_test(dut)
+    pc, target = 0x8000_0200, 0x8000_0624
+    width = len(dut.i_itt_target) // 2
+    for slot in (0, 1):
+        site = pc + 4 * slot
+        for rd, parcel in ((0, None), (1, None), (5, None), (0, 0x8382), (1, 0x9382)):
+            # C.JR x7 and C.JALR x7 expand to the same JALRs with a two-byte step.
+            jalr = _pack_i(imm=0, rs1=7, funct3=0, rd=rd, opcode=OPC_JALR)
+            for fast in (target, target + 4):
+                packet = _packet(
+                    site,
+                    jalr,
+                    sel_compressed=parcel is not None,
+                    raw_parcel=parcel if parcel is not None else jalr & 0xFFFF,
+                    btb_predicted_taken=True,
+                    btb_predicted_target=fast,
+                )
+                if slot:
+                    _drive_if_packet(dut, _packet(pc, NOP_INSTR))
+                _drive_if_packet(dut, packet, slot2=bool(slot))
+                dut.i_itt_hit.value = 1 << slot
+                dut.i_itt_target.value = (target >> 1) << (width * slot)
+                await _advance_cycle(dut)
+                redirect = fast != target
+                assert bool(dut.o_pd_redirect.value) is redirect
+                assert not bool(dut.o_pd_redirect_ras_pop.value)
+                assert bool(dut.o_pd_redirect_ras_push.value) is (redirect and rd != 0)
+                if redirect and rd:
+                    step = 2 if parcel is not None else 4
+                    assert int(dut.o_pd_redirect_ras_link.value) == site + step
+                _clear_inputs(dut)
+                await _advance_cycle(dut)
+                assert not bool(dut.o_pd_redirect_ras_push.value)
+
+
+@cocotb.test()
 async def test_itt_hit_requires_a_live_nonreturn_jalr_in_its_slot(dut: Any) -> None:
     """In either slot a stale ITT target for replaced, faulting or killed bytes is ignored."""
     await _setup_test(dut)
