@@ -1,0 +1,31 @@
+[tasks]
+vhold_lq_cover lq cover
+vhold_sq_cover sq direct cover
+vhold_sq_cursor_cover sq cursor cover
+
+[options]
+cover: mode cover
+depth 16
+timeout 2400
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -sv riscv_pkg.sv
+read -formal -sv vec_hold_rows.sv
+read -formal -sv -D FV118 vec_hold_rows_formal.sv
+direct: chparam -set DIRECT_ADDR 1 vec_hold_rows_formal
+cursor: chparam -set DIRECT_ADDR 1 -set CURSOR_ONLY 1 vec_hold_rows_formal
+hierarchy -top vec_hold_rows_formal
+script free_undefined.ys
+prep -top vec_hold_rows_formal
+select -assert-count 3 t:$check r:FLAVOR=assert %i
+lq: select -assert-count 16 t:$check r:FLAVOR=cover %i
+sq: select -assert-count 17 t:$check r:FLAVOR=cover %i
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+vec_hold_rows_formal.sv
+free_undefined.ys

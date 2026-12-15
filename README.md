@@ -114,12 +114,13 @@ WAVES=1 ./scripts/frost.py cocotb directed_traps
 ## Try it without an FPGA
 
 A standalone C++ Verilator runner simulates the `frost` SystemVerilog RTL with
-live UART output and no Python in the clock loop. In regular CI, `test-native`
-compares the BRAM and DDR `hello_world` runs and the BRAM CoreMark run with
-their live, unseeded cocotb counterparts. It compares cycles, CoreMark ticks,
-and UART bytes and checks each program's pass, CRC, and summary conditions.
-Run `./scripts/frost.py run python3 tests/test_native_sim.py --all` for the
-full comparison, which adds DDR CoreMark and checkpoint save and restore.
+live UART output and no Python in the clock loop. On full CI runs, `test-native`
+compares BRAM and DDR `hello_world` and BRAM CoreMark with their live, unseeded
+cocotb counterparts. It compares total cycles, CPU UART output reconstructed
+from the cocotb Run 1 log, and CoreMark's printed tick value. It also checks
+workload pass conditions, CoreMark CRCs, and native summary fields.
+Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the full
+comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint replay.
 
 ```bash
 ./scripts/frost.py native hello_world
@@ -131,7 +132,7 @@ With the `frost` development image built first (`docker build -t frost .`, see
 [Quick Start](#quick-start)) and the CoreMark submodule initialized,
 `demo/Dockerfile` packages baseline x86-64 simulator binaries (`1`, `4`, and `8`
 threads) and prebuilt programs into a small standalone runtime container
-(`frost-demo:local`), which CI builds and runs in `test-demo-image`:
+(`frost-demo:local`). On full CI runs, `test-demo-image` builds and runs it.
 
 ```bash
 git submodule update --init --recursive sw/apps/coremark/coremark

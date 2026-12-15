@@ -1,0 +1,6 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[nic_dma_equal_equal_cover]": {
+    "seconds": 253,
+    "source": "local-formal-reachability"
+  }
+}

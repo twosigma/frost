@@ -267,9 +267,9 @@ module cpu_uncached_adapter #(
   always @(posedge i_clk) begin
     if (reset_seen_q && !i_rst) begin
       assert (!i_read_enable || o_read_ready)
-      else $error("cpu_uncached_adapter: more than one outstanding uncached read");
+      else $error("cpu_uncached_adapter: uncached read port enabled while not ready");
       assert (!i_write_enable || o_write_ready)
-      else $error("cpu_uncached_adapter: SQ exceeded two outstanding stores");
+      else $error("cpu_uncached_adapter: uncached store port enabled while not ready");
       assert (!i_resp_valid || active_q)
       else $error("cpu_uncached_adapter: response without an outstanding request");
     end
