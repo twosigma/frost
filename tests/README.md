@@ -48,7 +48,9 @@ and `soc_axil_no_cached_tier` check the NIC-access guard. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
 `soc_ext_plugins` and `soc_ext_axil_bram` exercise `EXT_DMA_PORTS`,
-`EXTERNAL_MAC` and `EXT_AXIL_WINDOW` on `soc_top`.
+`EXTERNAL_MAC` and `EXT_AXIL_WINDOW` on `soc_top`. Both require CPU and external read
+address handshakes before reset, one OKAY response with all eight bytes zero,
+and a successful readback after reset.
 
 `soc_axil` and its asynchronous variants check byte and halfword stores
 to `mtimecmp` and `mtime` across the CLINT and native aliases. These narrow
@@ -2419,6 +2421,11 @@ buffers, `vec_ldst_ddr_v128`, `vec_ldst_ddr_v256` and `vec_ldst_ddr_v512` run
 `vec_ldst` in the DDR tier, where a program built with the vector extension
 places both its static data and its stack in cached DDR.
 
+The `vec_engine_v128` and `vec_engine_v256` benches issue 600 integer
+instructions each. The engine must be idle before each offer and return
+to idle within 500 clocks. The bench then compares all 32 vector registers
+with the reference model.
+
 The `vec_integer_test_v128`, `vec_integer_test_v256` and
 `vec_integer_test_v512` entries exercise 149 integer, fixed-point, mask and
 permutation instruction forms without vector memory, reading register images
@@ -3720,9 +3727,11 @@ duplicate record keys across files. No shared index or merge driver is needed.
 
 Build products go to `tests/sim_build/`, and cocotb writes JUnit results to
 `tests/results.xml`. A `test_run_cocotb.py` run passes only if the simulator
-exits with status 0 and writes a fresh report with at least one test and no
-failures. Before running a runner any way other than the `cocotb` and
-`pytest` shortcuts, clean `tests/` yourself
+exits with status 0 and writes a fresh report with no failures or errors.
+At least one test must run. If you specify `--testcase` or
+`COCOTB_TEST_FILTER`, at least one executed case must match your regex
+and any filter set by the registry. When invoking the runner outside
+the `cocotb` and `pytest` shortcuts, clean `tests/` first
 (`./scripts/frost.py run make -C tests clean`). If `doctor` reports a missing
 tool or a version that differs from the Dockerfile, rebuild the image. If a
 long program runs out of cycles, first measure a complete passing run with

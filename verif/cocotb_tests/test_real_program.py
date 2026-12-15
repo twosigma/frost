@@ -5671,6 +5671,15 @@ async def run_until_complete(
                     except ValueError as error:
                         failure_reason = f"CoreMark validation failed: {error}"
                         break
+                if app_name == "print_clock_speed":
+                    hz = int(
+                        os.environ.get("FPGA_CPU_CLK_FREQ", UART_CLK_FREQ_HZ_DEFAULT)
+                    )
+                    expected_line = f"FPGA Clock Frequency: {hz} Hz\r\n"
+                    actual = uart_monitor.get_output().partition(success_marker)[0]
+                    assert actual == expected_line, (
+                        f"Expected {expected_line!r} before PASS, got {actual!r}"
+                    )
                 if app_name == "opensbi_smoke":
                     assert "aia-imsic" in uart_monitor.get_output(), (
                         "OpenSBI did not select its IMSIC IPI device"

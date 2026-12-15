@@ -428,6 +428,9 @@ cycle does not count as waiting.
 
 ## Verification
 
+The mixed-traffic bench requires 50 accepted instructions. It checks PCs,
+tags, destinations, results, FP flags and branch outcomes across both slots.
+
 The `reorder_buffer` cocotb bench covers allocation, completion, branch
 resolution, two-wide commit, serialization (including translation CSRs),
 allocation-time faults, flushes, and tag reuse. The `reorder_buffer` formal
