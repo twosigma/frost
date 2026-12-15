@@ -143,8 +143,10 @@ module tomasulo_wrapper #(
     output riscv_pkg::reorder_buffer_alloc_resp_t o_alloc_resp_2,
 
     // =========================================================================
-    // FU Completion Test Injection (active when internal adapter is idle;
-    // slots 5 and 6 have no adapter, so their injection is always active)
+    // FU Completion Inputs
+    // A valid internal adapter output takes priority on slots 0 to 5 and 7,
+    // including vector configuration on slot 5. A valid i_fu_complete_6
+    // takes priority over the pipelined FP adapter on slot 6.
     // =========================================================================
     input riscv_pkg::fu_complete_t i_fu_complete_0,
     input riscv_pkg::fu_complete_t i_fu_complete_1,
@@ -156,7 +158,10 @@ module tomasulo_wrapper #(
     input riscv_pkg::fu_complete_t i_fu_complete_7,
 
     // =========================================================================
-    // CDB Grant (back-pressure to FUs)
+    // CDB Grant (one bit per slot)
+    // Each grant applies to the producer selected for that slot. Test drivers
+    // sharing a slot with an internal producer must coordinate their offers
+    // and consume a grant only when their packet was selected.
     // =========================================================================
     output logic [riscv_pkg::NumFus-1:0] o_cdb_grant,
 
@@ -846,9 +851,7 @@ module tomasulo_wrapper #(
   end
 `ifndef SYNTHESIS
   // Arm diagnostic checks only after reset initializes the state.
-  /* verilator lint_off MULTIDRIVEN */
   logic sc_check_armed;
-  /* verilator lint_on MULTIDRIVEN */
 `endif
   // Dispatch and early recovery drive each copy from the same D as the
   // generic signal. Equality is assumed at the wrapper's ports in formal
@@ -1034,9 +1037,10 @@ module tomasulo_wrapper #(
   logic [riscv_pkg::XLEN-1:0] sq_cdb_bus_restored_value;
   logic [riscv_pkg::XLEN-1:0] sq_cdb_bus_2_restored_value;
 
-  // Route FU adapter outputs to CDB arbiter inputs.  Internal adapters
-  // take priority; test-injection ports (i_fu_complete_*) fall through
-  // when the adapter is idle.  In production cpu_ooo ties them to '0.
+  // Route FU adapter outputs and external completions to the CDB arbiter.
+  // cpu_ooo uses i_fu_complete_6 for the vector unit's scalar results and
+  // ROB-head completions. That input is zero without the vector unit.
+  // cpu_ooo ties the other external completion inputs to zero.
   riscv_pkg::fu_complete_t cdb_arb_in_0;
   riscv_pkg::fu_complete_t cdb_arb_in_1;
   riscv_pkg::fu_complete_t cdb_arb_in_2;
@@ -1051,10 +1055,7 @@ module tomasulo_wrapper #(
     cdb_arb_in_2 = div_adapter_to_arbiter.valid ? div_adapter_to_arbiter : i_fu_complete_2;
     cdb_arb_in_3 = mem_adapter_to_arbiter.valid ? mem_adapter_to_arbiter : i_fu_complete_3;
     cdb_arb_in_4 = fp_adapter_to_arbiter.valid ? fp_adapter_to_arbiter : i_fu_complete_4;
-    // Slot 5 carries vector-config results (VECTOR). Slot 6 carries the
-    // pipelined FP results; cpu_ooo's slot-6 input (the vector unit's
-    // vector-to-scalar and vector-memory completions, held until granted)
-    // takes the slot first, and the FP pipeline adapter waits.
+    // The vector-config adapter on slot 5 is present when VECTOR is set.
     cdb_arb_in_5 = vcfg_adapter_to_arbiter.valid ? vcfg_adapter_to_arbiter : i_fu_complete_5;
     cdb_arb_in_6 = i_fu_complete_6.valid ? i_fu_complete_6 : fp_pipe_adapter_to_arbiter;
     cdb_arb_in_7 = alu2_adapter_to_arbiter.valid ? alu2_adapter_to_arbiter : i_fu_complete_7;
@@ -1916,8 +1917,9 @@ module tomasulo_wrapper #(
   logic store_misalign_issue;
   logic [riscv_pkg::ReorderBufferTagWidth-1:0] store_complete_tag;
 
-  // Plain stores mark the ROB done at MEM_RS issue without translation, or
-  // at a successful MMU S2 result with translation. SC completes through
+  // Stores that complete at issue, including permitted Zicbom operations,
+  // mark the ROB done at MEM_RS issue without translation or at a successful
+  // MMU S2 result with translation. SC completes through
   // sc_pending_unit, but still takes issue-time faults: the specs require
   // misaligned and permission-faulting SCs to raise exceptions even if their
   // reservations fail. Spike follows this rule; Linux futex COW depends on it.
@@ -2220,7 +2222,7 @@ module tomasulo_wrapper #(
   // MEM priority is store fault, SC, uncached store, then LQ. Store faults cannot wait;
   // SC holds while a fault is present. Giving SC priority would broadcast it
   // while also holding it for a duplicate delivery.
-  // Nonfaulting plain stores mark the ROB done directly without using the CDB.
+  // Stores that complete at issue mark the ROB done through the direct port.
   riscv_pkg::fu_complete_t mem_fu_to_adapter;
   // Form each age independently, then qualify selected sources before the
   // final valid reduction. The adapter checks surviving tags in simulation.
@@ -2319,10 +2321,15 @@ module tomasulo_wrapper #(
   logic sc_completion_fire_q;
   logic sc_completion_flush_all_q;
   logic sc_cdb_transfer_q;
+
+  // The arm bit has a time-zero initializer, so its clocked write uses always.
   initial sc_check_armed = 1'b0;
+  always @(posedge i_clk) begin
+    if (!i_rst_n) sc_check_armed <= 1'b1;
+  end
+
   always_ff @(posedge i_clk) begin
     if (!i_rst_n) begin
-      sc_check_armed            <= 1'b1;
       sc_completion_valid_q     <= 1'b0;
       sc_completion_fire_q      <= 1'b0;
       sc_completion_flush_all_q <= 1'b0;
