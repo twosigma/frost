@@ -50,6 +50,7 @@ from .tomasulo_interface import (
     instr_op_value,
 )
 from .fence_dispatch import check_fence_retirement
+from .dispatch_routes import check_wrapper_ports
 
 ALL_RS_TYPES = [RS_INT, RS_MUL, RS_MEM, RS_FP]
 RS_NAMES = {
@@ -1762,3 +1763,9 @@ async def test_held_jalr_link_three_cycles(dut: Any) -> None:
 async def test_held_jalr_link_at_head_next(dut: Any) -> None:
     """Two-wide commit does not retire a JALR at head+1 while its link is held."""
     await check_held_jalr_link(dut, contended_cycles=4, jalr_at_head_next=True)
+
+
+@cocotb.test()
+async def test_split_payload_and_live_counters(dut: Any) -> None:
+    """Check both payload muxes and the positive control for disabled profiling."""
+    await check_wrapper_ports(await setup_test(dut), split=True, enabled=True)

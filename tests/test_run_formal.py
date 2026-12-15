@@ -69,6 +69,12 @@ SBY_VERSION_TIMEOUT_S = 10
 # SBY files and separate CI jobs. Keep the runner's backstops in sync with
 # those files and document the budgets and depths in formal/README.md.
 SBY_TASK_TIMEOUT_OVERRIDES_S = {
+    ("cdb_live_value_restore", "prove"): 90,
+    ("cdb_live_value_restore", "cover"): 90,
+    ("issue_lane_tag_bit", "prove"): 90,
+    ("issue_lane_tag_bit", "cover"): 90,
+    ("rob_serializer", "prove"): 90,
+    ("rob_serializer", "cover"): 90,
     ("vec_sector", "prove_lemmas_ff"): 300,
     ("vec_sector", "prove_lemmas_stride"): 300,
     ("vec_sector", "prove_masks_ff"): 300,
@@ -389,6 +395,8 @@ SBY_TASK_TIMEOUT_OVERRIDES_S = {
     ("coherence_grant_history", "withdraw_s0_bmc"): 1800,
     ("coherence_grant_history", "withdraw_s2_cover"): 1200,
     ("coherence_grant_history", "withdraw_s2_bmc"): 1800,
+    ("coherence_grant_history", "withdraw_w4_l32_s2_cover"): 1800,
+    ("coherence_grant_history", "withdraw_w4_l32_s2_bmc"): 2400,
     ("coherence_grant_history", "matrix_w1_l32_s0_cover"): 1800,
     ("coherence_grant_history", "matrix_w1_l32_s0_bmc"): 1800,
     ("coherence_grant_history", "matrix_w1_l32_s2_cover"): 1800,
@@ -1395,6 +1403,21 @@ FORMAL_TARGETS = [
         tasks=("prove", "cover", "retirement_prove", "retirement_cover"),
     ),
     FormalTarget(
+        "cdb_live_value_restore.sby",
+        "Both CDB lanes restore live ALU results or preserve tree data at five widths",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "issue_lane_tag_bit.sby",
+        "Generic logic and Xilinx LUTs implement the same two-lane load tag truth table",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
+        "rob_serializer.sby",
+        "Serialized head ownership, drain and wake obligations, retirement and cancellation",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "rob_wfi_head_ready.sby",
         "Accepted WFI allocations complete and a nonexceptional WFI head is stored-ready",
         tasks=("prove", "cover"),
@@ -1585,6 +1608,8 @@ FORMAL_TARGETS = [
             "withdraw_s0_bmc",
             "withdraw_s2_cover",
             "withdraw_s2_bmc",
+            "withdraw_w4_l32_s2_cover",
+            "withdraw_w4_l32_s2_bmc",
             "matrix_w1_l32_s0_cover",
             "matrix_w1_l32_s0_bmc",
             "matrix_w1_l32_s2_cover",
@@ -4850,6 +4875,14 @@ SBY_TASKS = [
     (
         "withdraw_s2_bmc",
         "Check bytes for an absorbed dirty offer and successful SC with 2 link stages.",
+    ),
+    (
+        "withdraw_w4_l32_s2_cover",
+        "Reach checked SC, dirty W withdrawal and peer readback with four ways, 32-byte lines and two stages.",
+    ),
+    (
+        "withdraw_w4_l32_s2_bmc",
+        "Check recalled, installed and peer bytes for checked SC after four-way dirty W withdrawal.",
     ),
     (
         "matrix_w1_l32_s0_cover",
@@ -10295,6 +10328,9 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
             "protect_cover",
         ],
         "tomasulo_wrapper_commit_bus": ["bmc", "cover"],
+        "cdb_live_value_restore": ["prove", "cover"],
+        "issue_lane_tag_bit": ["prove", "cover"],
+        "rob_serializer": ["prove", "cover"],
         "store_wbuf": ["bmc", "bmc_deep", "cover"],
         "rs_mem_broadcast": ["prove", "prove_prims", "cover"],
         "axi_coherent_bridge": [
@@ -10546,11 +10582,17 @@ def test_atomic_proof_pairs_and_formal_shards() -> None:
     assert set(selected_by_shard["Coherence L1D grant line B"]) == (
         grant_line - grant_line_a
     )
-    for task in ("prove", "cover"):
-        assert any(
-            node.endswith(f"[nic_tx_hold_{task}]")
-            for node in selected_by_shard["Other tasks"]
-        )
+    for pair in (
+        "nic_tx_hold",
+        "cdb_live_value_restore",
+        "issue_lane_tag_bit",
+        "rob_serializer",
+    ):
+        for task in ("prove", "cover"):
+            assert any(
+                node.endswith(f"[{pair}_{task}]")
+                for node in selected_by_shard["Other tasks"]
+            ), (pair, task)
     assert all(selected_by_shard.values()), {
         name for name, items in selected_by_shard.items() if not items
     }
@@ -19145,6 +19187,9 @@ def test_composed_grant_history_contracts() -> None:
         "p_history_pending_conflict",
         "p_history_pending_exclusion",
         "p_history_sc_success",
+        "p_history_sc_checked",
+        "p_history_sc_absorbed_bytes",
+        "p_history_sc_peer_bytes",
         "p_history_sc_grant_bytes",
         "p_history_sc_install_bytes",
         "p_history_atomic_grant_bytes",
@@ -19193,6 +19238,14 @@ def test_composed_grant_history_contracts() -> None:
     )
     cases.extend(
         (7, f"withdraw_s{stages}", 400, {"LINK_STAGES": stages}) for stages in (0, 2)
+    )
+    cases.append(
+        (
+            7,
+            "withdraw_w4_l32_s2",
+            600,
+            {"WAYS": 4, "LINE_BYTES": 32, "LINK_STAGES": 2, "CHECK_CYCLE": 580},
+        )
     )
     cases.extend(
         (

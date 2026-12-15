@@ -129,8 +129,10 @@ class System(MemorySystem):
         address: int,
         data: int | None = None,
         check: Callable[[], None] | None = None,
+        *,
+        strobe: int = 1,
     ) -> int:
-        """Hold a line request through acceptance and collect its tagged response."""
+        """Hold a sector request until accepted. Writes default to byte zero."""
         d = self.dut
         accepted = len(self.coherent_requests)
         returned = len(self.coherent_responses)
@@ -138,7 +140,7 @@ class System(MemorySystem):
         d.i_coherent_req_id.value = 3
         d.i_coherent_req_write.value = int(data is not None)
         d.i_coherent_req_wdata.value = data or 0
-        d.i_coherent_req_wstrb.value = 1 if data is not None else 0
+        d.i_coherent_req_wstrb.value = strobe if data is not None else 0
         d.i_coherent_req_valid.value = 1
         for _ in range(20000):
             await self.step()

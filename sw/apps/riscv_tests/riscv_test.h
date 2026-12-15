@@ -145,6 +145,19 @@
     slli a0, a0, 31;                                                                               \
     blez a0, _frost_uart_fail
 
+// The ISA runner requires the last TESTNUM before RVTEST_PASS overwrites it.
+// Other users of this header (including generated vector programs) keep
+// their original UART protocol.
+#ifdef FROST_ISA_WITNESS
+#define FROST_SAVE_TESTNUM mv a6, TESTNUM
+#define FROST_REPORT_TESTNUM \
+    mv t2, a6; \
+    jal _frost_print_num
+#else
+#define FROST_SAVE_TESTNUM
+#define FROST_REPORT_TESTNUM
+#endif
+
 #define EXTRA_TVEC_USER
 #define EXTRA_TVEC_MACHINE
 #define EXTRA_INIT
@@ -291,6 +304,7 @@
                                                                                                    \
     _frost_uart_pass:                                                                              \
     FROST_DIRTY_ON_PASS;                                                                           \
+    FROST_REPORT_TESTNUM;                                                                          \
     li t0, 0x40000000;                                                                             \
     li t1, '<';                                                                                    \
     sb t1, 0(t0);                                                                                  \
@@ -314,11 +328,14 @@
     j _frost_pass_halt;                                                                            \
                                                                                                    \
     _frost_uart_fail:                                                                              \
+    mv t2, gp;                                                                                     \
+    jal _frost_print_num;                                                                          \
+    j _frost_print_failure;                                                                        \
+    _frost_print_num:                                                                              \
     li t0, 0x40000000;                                                                             \
-    /* Print TESTNUM (gp) in hex first: the simulation harness stops at <<FAIL>> */                \
+    /* Print the saved test number before the UART verdict. */                \
     li t1, '#';                                                                                    \
     sb t1, 0(t0);                                                                                  \
-    mv t2, gp;                                                                                     \
     li t3, 28;                                                                                     \
     _frost_fail_pre_hex:                                                                           \
     srl t4, t2, t3;                                                                                \
@@ -335,7 +352,8 @@
     bge t3, zero, _frost_fail_pre_hex;                                                             \
     li t1, ' ';                                                                                    \
     sb t1, 0(t0);                                                                                  \
-    /* Now print <<FAIL>> marker */                                                                \
+    ret;                                                                                           \
+    _frost_print_failure:                                                                          \
     li t1, '<';                                                                                    \
     sb t1, 0(t0);                                                                                  \
     li t1, '<';                                                                                    \
@@ -433,6 +451,7 @@
 #define RVTEST_PASS                                                                                \
     FROST_CHECK_BODY;                                                                              \
     fence;                                                                                         \
+    FROST_SAVE_TESTNUM;                                                                            \
     li TESTNUM, 1;                                                                                 \
     li a7, 93;                                                                                     \
     li a0, 0;                                                                                      \

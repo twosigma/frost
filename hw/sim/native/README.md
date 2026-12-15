@@ -110,7 +110,8 @@ and [`tests/test_run_cocotb.py`](../../../tests/test_run_cocotb.py) for the
   deterministic power-up state (matching unseeded local cocotb runs), whereas
   `tests/Makefile` compiles `TOPLEVEL=frost` with `+define+FROST_RUNTIME_DDR`
   so cocotb can pass per-job DDR timing plusargs (`+DDR_MODEL_LATENCY`,
-  `+DDR_MODEL_LATENCY_JITTER`, `+DDR_MODEL_REORDER`) and CI cocotb jobs draw
+  `+DDR_MODEL_LATENCY_JITTER`, `+DDR_MODEL_REORDER`), independent channel
+  phases, request stalls and response scheduling. CI cocotb jobs draw
   per-job memory timing and startup seeds from `FROST_DDR_MODEL_SEED` and
   `FROST_RANDOM_START_SEED`.
 

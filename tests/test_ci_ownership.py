@@ -17,6 +17,7 @@
 from collections import Counter
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 from typing import Any
@@ -32,9 +33,16 @@ from ci_verilator import aperture_matrix, job_matrix
 from test_run_cocotb import TEST_REGISTRY
 
 
-# Local configurations by reason. Enumerate the bases and widths explicitly so
-# neither a new variant nor an inherited include_in_pytest=False opts itself out.
+# Configurations that stay local unless assigned to a dedicated manual job.
+# Enumerate bases and widths so new variants need an explicit owner.
 LOCAL = {
+    "Directed X3 cached-memory profile checks with coherent DMA": [
+        "rva23_cached_memory"
+    ],
+    "Directed X3 DDR translation, retry and pointer masking": [
+        "rv64ssvnapot_ddr",
+        "vm_retry_test",
+    ],
     "Long board-scale benchmarks and stress sweeps": """
         amo_irq_torture amo_irq_torture_jitter copy_pair_main_chases
         copy_pair_main_dma_cont copy_pair_main_dma_periodic copy_pair_main_pairs
@@ -82,6 +90,7 @@ LOCAL = {
         "uart_mmio_repro",
         "uart_rx_backpressure",
     ],
+    "Periodic greeting with a shortened timer interval": ["hello_world_period"],
     "Intermediate PA capacities between CI boundary points": [
         f"{base}_{width}g"
         for base in (
@@ -147,14 +156,37 @@ def _assert_registry_owners(jobs: dict[str, Any]) -> None:
     }
     assert set(ordinary) & set(boundary) == overlap
     assert "test-testrig" in jobs
+    capture_job = jobs["test-service-captures"]
+    rows = expand_matrix(capture_job["strategy"]["matrix"])
+    captures = [row["case"] for row in rows]
+    capture_keys = {
+        key
+        for key, config in TEST_REGISTRY.items()
+        if ("FROST_CAPTURE_SERVICE_CHECK", "1") in config.extra_env
+    }
+    local = [
+        key for group in LOCAL.values() for key in group if key not in capture_keys
+    ]
+    assert capture_job["timeout-minutes"] == "${{ matrix.timeout_minutes }}"
+    assert all(row["timeout_minutes"] > 0 for row in rows)
+    (capture_step,) = (
+        step
+        for step in capture_job["steps"]
+        if step.get("name") == "Run and validate the capture"
+    )
+    assert capture_step["env"]["CASE"] == "${{ matrix.case }}"
+    assert 'cocotb "$CASE"' in capture_step["run"]
+    assert '--service-case "$CASE" --check-gates' in capture_step["run"]
+    assert capture_job["strategy"]["max-parallel"] == 2
     owners = Counter(
         [
             *ordinary,
             *boundary,
+            *captures,
             "rvfi_dii",
             *_extended_cases(),
             *NEGATIVE_PROBES,
-            *(key for group in LOCAL.values() for key in group),
+            *local,
         ]
     )
     expected = Counter(TEST_REGISTRY.keys()) + Counter(overlap)
@@ -300,7 +332,8 @@ def test_required_jobs_and_slow_owners() -> None:
         "ci_required.py kernel" in s.get("run", "")
         for s in jobs["build-frost-linux-mmu"]["steps"]
     )
-    assert len(GROUPS["negative"]) == len(set(NEGATIVE_PROBES.values())) == 5
+    assert len(NEGATIVE_PROBES) == 6
+    assert len(GROUPS["negative"]) == len(set(GROUPS["negative"])) == 19
     # Discover independently of the workflow path lists, including class markers.
     status, collected, output = _collect_pytest_nodes(
         ["tests", "-m", "slow or cocotb"], os.environ.copy()
@@ -340,6 +373,23 @@ def test_required_jobs_and_slow_owners() -> None:
         "tests/test_linux_stress.py::test_stress_vector_first_use_restore",
     }
     assert {node.partition("[")[0] for node in nodes - explicit} == cli.keys() | local
+
+
+@pytest.mark.parametrize("change", ["drop", "double"])
+def test_capture_selection_control(change: str) -> None:
+    """Reject a missing or a double-selected capture with its specific key."""
+    jobs = workflow_jobs()
+    rows = jobs["test-service-captures"]["strategy"]["matrix"]["include"]
+    key = "copy_pair_main_steady"
+    (row,) = (row for row in rows if row["case"] == key)
+    if change == "drop":
+        rows.remove(row)
+        expected = f"missing {{{key!r}: 1}}, extra {{}}"
+    else:
+        rows.append(row)
+        expected = f"missing {{}}, extra {{{key!r}: 1}}"
+    with pytest.raises(AssertionError, match=re.escape(expected)):
+        _assert_registry_owners(jobs)
 
 
 def test_benchmark_checks_are_required() -> None:

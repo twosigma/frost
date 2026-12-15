@@ -203,6 +203,7 @@ def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
         ("false", "true", "workflow_dispatch", "", True, True),
         ("false", "false", "workflow_dispatch", "slice", False, True),
         ("false", "false", "workflow_dispatch", "complete", True, True),
+        ("false", "false", "schedule", "complete", True, False),
     ],
 )
 def test_planner_cli_outputs_valid_github_step_outputs(
@@ -215,7 +216,13 @@ def test_planner_cli_outputs_valid_github_step_outputs(
 ) -> None:
     """The build-docker planner CLI produces valid outputs under every trigger."""
     if vectors_json is None:
-        rows = matrix("rotation", 1, "", 20 if event == "push" else 1)
+        rows = matrix(
+            "rotation",
+            1,
+            "",
+            20 if event == "push" else 1,
+            crypto=event == "pull_request",
+        )
         vectors = json.dumps({"include": rows}, separators=(",", ":"))
     elif vectors_json == "slice":
         vectors = json.dumps(
@@ -270,6 +277,11 @@ def test_planner_cli_outputs_valid_github_step_outputs(
             for model in bundle["models"]:
                 if "config" in model:
                     assert model["key"] == models.group(model["config"])
+    if event in ("pull_request", "schedule"):
+        # Shards at each width use the same native build.
+        requests = json.loads(outputs["sim_consumers"])["test-rvv"]
+        for width in ("128", "256", "512"):
+            assert requests[width]["shared"] == [f"rvv-{width}"]
     if expect_matrix:
         assert 1 <= len(sim_matrix["include"]) <= 256
 
@@ -874,6 +886,10 @@ def _workflow_runtime_cases(
             }
             if "coverage" in row:
                 env["FROST_COVERAGE"] = str(row["coverage"])
+            if row.get("extensions") == "Zfa_H":
+                env["FROST_VERILATOR_EXTRA_ARGS"] = (
+                    "-GVECTOR=1 -GVLEN=256 -GVECTOR_ADVERTISE=1"
+                )
             yield job_name, str(index), [(default, env)]
     tr_threads = _workflow_job_threads(jobs["test-testrig"])
     for index, row in enumerate(
@@ -1056,6 +1072,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
 _NON_KEY_MAKEFILE_FROST_VARS = frozenset(
     {
         "FROST_COVERAGE_FILE",
+        "FROST_DDR_PROFILE_ARGS",
         "FROST_DDR_TIMING_ARGS",
         "FROST_NO_RETIRE_TRACE",
         "FROST_RANDOM_START",
@@ -1139,6 +1156,7 @@ def _makefile_compile_command(tmp_path: Path, env_overrides: dict[str, str]) -> 
             "FROST_VERILATOR_THREADS",
             "FROST_RANDOM_START",
             "FROST_RANDOM_START_SEED",
+            "FROST_DDR_PROFILE_ARGS",
             "FROST_DDR_TIMING_ARGS",
             "FROST_SIM_EXPORT",
             "FROST_SIM_IMPORT",

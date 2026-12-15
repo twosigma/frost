@@ -24,7 +24,9 @@
  *           armcompare chase.c over 16 KiB).
  * Bare chains use the physical layout with translation off; Sv39 chains map
  * DVA page i to DATA page i with 4 KiB leaves and load through MPRV (MPP=S).
- * LDLAT_LIMITS turns the printed cycle counts into pass/fail assertions.
+ * Check the final link and its successor against the constructed order.
+ * Require the full instruction count and at least one cycle per two instructions.
+ * LDLAT_LIMITS also enforces the cycle ceilings.
  */
 #include "uart.h"
 #include <stdint.h>
@@ -36,11 +38,19 @@
 #define RW 0xc7ul
 
 struct result {
-    unsigned long cycles, last;
+    unsigned long last, next, retired;
 };
-extern struct result
-ld_chain(unsigned long, unsigned long, unsigned long, unsigned long, unsigned long);
-extern unsigned long add_chain(unsigned long, unsigned long);
+extern unsigned long ld_chain(unsigned long start,
+                              unsigned long warm,
+                              unsigned long groups,
+                              unsigned long id,
+                              unsigned long sv39,
+                              struct result *result);
+struct timing {
+    unsigned long cycles, retired;
+};
+extern struct timing add_chain(unsigned long, unsigned long);
+static int failures;
 
 enum { SPREAD, SAME, RANDOM };
 static const char *const layout_name[] = {"spread", "same", "random"};
@@ -120,11 +130,24 @@ static unsigned long run(unsigned layout, unsigned pages, unsigned sv39, unsigne
     unsigned long base = sv39 ? DVA : DATA;
     unsigned long first = build(layout, pages, base, &n);
     unsigned groups = 64;
-    struct result r = ld_chain(base + first, 2 * n + 16, groups, id, sv39);
-    return r.cycles * 100 / (groups * 8);
+    unsigned warm = 2 * n + 16;
+    struct result r;
+    unsigned long cycles = ld_chain(base + first, warm, groups, id, sv39, &r);
+    unsigned end = (warm + groups * 8) % n;
+    /* A second sample catches a self-loop even when the walk ends at node zero. */
+    if (r.last != base + node_offset(layout, order[end]) ||
+        r.next != base + node_offset(layout, order[(end + 1) % n])) {
+        uart_printf("LDLAT bad links id=%x last=%lx next=%lx\n", id, r.last, r.next);
+        failures++;
+    }
+    /* Eight loads and two loop instructions per group, plus three counter
+     * reads between instret samples. At most two instructions retire per cycle. */
+    if (r.retired != groups * 10 + 3 || cycles < groups * 10 / 2) {
+        uart_printf("LDLAT invalid id=%x cycles=%lu instret=%lu\n", id, cycles, r.retired);
+        failures++;
+    }
+    return cycles * 100 / (groups * 8);
 }
-
-static int failures;
 
 static void check(const char *what, unsigned long v, unsigned long limit)
 {
@@ -171,7 +194,12 @@ int main(void)
 {
     static const unsigned counts[] = {1, 2, 4, 16};
     uart_puts("LDLAT begin\n");
-    unsigned long a = add_chain(16, 0x7100);
+    struct timing add = add_chain(16, 0x7100);
+    unsigned long a = add.cycles;
+    if (add.retired != 16 * 34 + 3 || a < 16 * 34 / 2) {
+        uart_printf("LDLAT invalid add cycles=%lu instret=%lu\n", a, add.retired);
+        failures++;
+    }
     uart_printf("LDLAT add cycles/add=%lu.%02lu\n", a * 100 / 512 / 100, a * 100 / 512 % 100);
     for (unsigned layout = 0; layout < 3; layout++) {
         for (unsigned sv39 = 0; sv39 < 2; sv39++) {
@@ -197,7 +225,7 @@ int main(void)
     }
     __asm__ volatile("csrw satp, zero; sfence.vma" ::: "memory");
     if (failures) {
-        uart_printf("<<FAIL>> %d chains over their limits\n", failures);
+        uart_printf("<<FAIL>> %d load latency probe failures\n", failures);
         return 1;
     }
     uart_puts("LDLAT <<PASS>>\n");

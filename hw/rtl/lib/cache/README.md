@@ -1458,6 +1458,11 @@ Idle without waiting.
 `coherence_store_pressure`
 holds both dirty victim slots and delays endpoint releases while ordinary loads
 and probing DMA requests use the production home.
+A second case in this target and its `_link1` variant returns the two held
+writeback acknowledgements on separate DMA grants. It checks that the demand
+miss and ordered stores, including a borrowed store, drain within 320 cycles
+of the first acknowledgement. It then flushes the stores and checks every
+dword in backing memory across the CPU and DMA blocks.
 G and U route by message source identity, splitting source 0 between
 `coherent_hart_cache` and the hart's line client on `port_class == 3 && id <
 HartLineIds`, and routing inside `coherent_hart_cache` by `port_class`. Fair C

@@ -1,12 +1,12 @@
 # C Extension (Compressed Instructions) Test
 #
 # Exercises calls and returns through a mix of 32-bit and 16-bit
-# instructions, covering PC handling and decompression.
+# instructions. The callees record visits in order and save the link PCs.
 #
 # RV64C reinterprets several RV32C encodings: C.JAL's slot becomes C.ADDIW,
 # and C.FLW/C.FSW (+SP forms) become C.LD/C.SD (+SP forms), with C.SUBW and
-# C.ADDW added. Each of these RV64C-only encodings gets a value self-check;
-# a wrong result prints <<FAIL>> and halts.
+# C.ADDW added. Ordinary loads and stores cross-check the compressed
+# memory operations. A wrong result prints <<FAIL>> and halts.
 
     .section .init
     .option push
@@ -21,6 +21,13 @@ _start:
     # UART base in s0: callee-saved, so it survives the calls below.
     lui     s0, 0x40000
 
+    la      s1, visits          # next record
+    la      s2, visits_end
+    mv      t0, s1
+1:  sd      zero, 0(t0)         # discard records from a preceding boot
+    addi    t0, t0, 8
+    bne     t0, s2, 1b
+
     la      a0, msg_header
     jal     ra, print_string
 
@@ -29,7 +36,11 @@ _start:
     # =========================================
     la      a0, msg_test1
     jal     ra, print_string
+    li      a6, 1
     jal     ra, simple_func     # 32-bit JAL
+.Lafter_basic:
+    li      a0, 1
+    jal     ra, check_visits
     la      a0, msg_ok
     jal     ra, print_string
 
@@ -53,29 +64,49 @@ _start:
     la      a0, msg_test3
     jal     ra, print_string
     jal     ra, nested_func
+.Lafter_nested:
+    li      a0, 4
+    jal     ra, check_visits
     la      a0, msg_ok
     jal     ra, print_string
 
     # =========================================
-    # Test 4: C.LD/C.SD and C.LDSP/C.SDSP roundtrip
+    # Test 4: C.LD/C.SD and C.LDSP/C.SDSP round trips and ordinary accesses
     # =========================================
     la      a0, msg_test4
     jal     ra, print_string
     la      a1, scratch64       # a1 = x11, in the x8-x15 range C.LD/C.SD encodes
     li      a2, 0xdeadbeefcafe0123
+    sd      zero, 0(a1)
     .option rvc
     c.sd    a2, 0(a1)
     c.ld    a3, 0(a1)
     .option norvc
     bne     a3, a2, test_fail
+    ld      a3, 0(a1)
+    bne     a3, a2, test_fail
+
     addi    sp, sp, -16
     li      a4, 0x0123456789abcdef
+    sd      zero, 8(sp)
     .option rvc
     c.sdsp  a4, 8(sp)
     c.ldsp  a5, 8(sp)
     .option norvc
-    addi    sp, sp, 16
     bne     a5, a4, test_fail
+    ld      a5, 8(sp)
+    bne     a5, a4, test_fail
+
+    # The ordinary stores change both locations before the compressed loads.
+    sd      a4, 0(a1)
+    sd      a2, 8(sp)
+    .option rvc
+    c.ld    a3, 0(a1)
+    c.ldsp  a5, 8(sp)
+    .option norvc
+    addi    sp, sp, 16
+    bne     a3, a4, test_fail
+    bne     a5, a2, test_fail
     la      a0, msg_ok
     jal     ra, print_string
 
@@ -85,9 +116,13 @@ _start:
     la      a0, msg_test5
     jal     ra, print_string
     la      a1, simple_func
+    li      a6, 5
     .option rvc
     c.jalr  a1
+.Lafter_indirect:
     .option norvc
+    li      a0, 5
+    jal     ra, check_visits
     la      a0, msg_ok
     jal     ra, print_string
 
@@ -154,11 +189,35 @@ print_string:
     c.jr    ra
     .option norvc
 
-# =========================================
-# Call target that returns immediately
-# =========================================
+    .macro record_visit
+    bgeu    s1, s2, test_fail
+    sd      a6, 0(s1)
+    sd      ra, 8(s1)
+    addi    s1, s1, 16
+    .endm
+
+# Compare the exact visit count and all (ID, link PC) records so far.
+    .balign 4
+check_visits:
+    la      t0, visits
+    slli    t2, a0, 4
+    add     t2, t0, t2
+    bne     s1, t2, test_fail
+    la      t1, expected_visits
+1:  ld      t2, 0(t0)
+    ld      t3, 0(t1)
+    bne     t2, t3, test_fail
+    ld      t2, 8(t0)
+    ld      t3, 8(t1)
+    bne     t2, t3, test_fail
+    addi    t0, t0, 16
+    addi    t1, t1, 16
+    bne     t0, s1, 1b
+    ret
+
     .balign 4
 simple_func:
+    record_visit
     .option rvc
     c.jr    ra
     .option norvc
@@ -169,12 +228,18 @@ simple_func:
 # =========================================
     .balign 4
 nested_func:
+    li      a6, 2
+    record_visit
     addi    sp, sp, -16
     sd      ra, 8(sp)
 
+    li      a6, 3
     jal     ra, simple_func
+.Lafter_inner_first:
 
+    li      a6, 4
     jal     ra, simple_func
+.Lafter_inner_second:
 
     ld      ra, 8(sp)
     addi    sp, sp, 16
@@ -188,6 +253,13 @@ nested_func:
 # String data
 # =========================================
     .section .rodata
+    .balign 8
+expected_visits:
+    .dword 1, .Lafter_basic
+    .dword 2, .Lafter_nested
+    .dword 3, .Lafter_inner_first
+    .dword 4, .Lafter_inner_second
+    .dword 5, .Lafter_indirect
 msg_header:
     .asciz "=== C Extension Test ===\n"
 msg_test1:
@@ -220,6 +292,10 @@ scratch64:
     .dword 0
 
     .section .bss
+    .balign 8
+visits:
+    .space 5 * 16
+visits_end:
     .align 4
 stack_bottom:
     .space 512

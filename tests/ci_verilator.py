@@ -398,8 +398,8 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
             "pytest_filter": "[pause_test] or [ras_slot_bench] or [ras_repair_bench]",
         },
-        # Vector memory programs, CSR ordering, crypto interrupts and paired
-        # comparisons have dedicated shards. Other vec_ names share a shard.
+        # Vector memory programs, CSR ordering, crypto interrupts, profile checks
+        # and paired comparisons have dedicated shards. Other vec_ names share a shard.
         {
             "name": "Real Programs (Vector programs, memory and strides)",
             "workers": 4,
@@ -433,7 +433,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[vec_csr_order_test_v256] or "
                 "[vec_crypto_irq_test_v128_sha512] or [vec_crypto_irq_test_v128_aes_sha256] or "
                 "[vec_crypto_irq_test_v256_sha512] or [vec_crypto_irq_test_v256_aes_sha256] or "
-                "[vec_perf_bench_ or [vec_string_)"
+                "[vec_arch_test_ or [vec_perf_bench_ or [vec_string_)"
             ),
         },
         {
@@ -709,6 +709,17 @@ VERILATOR_MATRIX: dict[str, Any] = {
         {
             "mem_config": "bram",
             "shard": {
+                "name": "Real Programs (Vector profile checks)",
+                "workers": 2,
+                "timeout_minutes": 300,
+                "coverage": [],
+                "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                "pytest_filter": "[vec_arch_test_v128] or [vec_arch_test_v256]",
+            },
+        },
+        {
+            "mem_config": "bram",
+            "shard": {
                 "name": "Real Programs (Zicboz large cache)",
                 "workers": 2,
                 "coverage": [],
@@ -877,7 +888,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests D",
-                "workers": 2,
+                "workers": UNIT_WORKERS,
                 "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_d",
@@ -888,7 +899,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
             "mem_config": "bram",
             "shard": {
                 "name": "Unit Tests E",
-                "workers": 2,
+                "workers": UNIT_WORKERS,
                 "memory_budget_bytes": UNIT_MEMORY_BUDGET_BYTES,
                 "coverage": ["bram"],
                 "pytest_mark": "cocotb and cocotb_unit and cocotb_unit_e",

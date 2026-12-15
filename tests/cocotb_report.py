@@ -19,8 +19,15 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 
+class OptionalCasesSkippedError(RuntimeError):
+    """The simulator reported only explicitly optional cases, all skipped."""
+
+
 def check_cocotb_report(
-    path: Path, *test_filters: str | None, required: tuple[str, ...] = ()
+    path: Path,
+    *test_filters: str | None,
+    required: tuple[str, ...] = (),
+    optional: tuple[str, ...] = (),
 ) -> int:
     """Require a passing, executed selection and return the number of passes."""
     try:
@@ -34,9 +41,8 @@ def check_cocotb_report(
 
     # cocotb searches the fully qualified test name. A skipped match cannot
     # satisfy the selection, even if an unrelated test passed.
-    cases = [
-        case for case in report.findall(".//testcase") if case.find("skipped") is None
-    ]
+    all_cases = report.findall(".//testcase")
+    cases = [case for case in all_cases if case.find("skipped") is None]
     if required:
         ran = [case.get("name", "") for case in cases]
         if sorted(ran) != sorted(required):
@@ -46,6 +52,11 @@ def check_cocotb_report(
         for case in cases
     ]
     if not passed:
+        names = [case.get("name", "") for case in all_cases]
+        if names and all(name in optional for name in names):
+            raise OptionalCasesSkippedError(
+                f"Skipped optional sessions: {', '.join(names)}"
+            )
         raise RuntimeError(f"Simulator report has no executed tests: {path}")
     patterns = tuple(pattern for pattern in test_filters if pattern)
     if not any(

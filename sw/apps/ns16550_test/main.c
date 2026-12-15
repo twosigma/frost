@@ -20,6 +20,7 @@
  * alias the native UART TX/RX. Run console initialization, check readback
  * and transmit a banner. TEMT must stay low from a THR write until the byte
  * has been sent; THRE indicates FIFO space. Report through the native UART.
+ * The bench checks the banner and verdict on the serial pin at this clock.
  */
 
 #include <stdint.h>

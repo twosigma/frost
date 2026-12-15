@@ -53,6 +53,14 @@ legacy vector signatures at VLEN 128. The ten acceptance routes retain the
 production tests needed beyond those subsets. Full RVA23S64 includes H, so this target
 does not claim complete RVA23S64 conformance.
 
+The `vector_companions` entries select [cocotb checks in regular CI](../tests/README.md#vector-profile-checks)
+for T3. `vec_arch_test_v256` checks X3 vector advertisement, element
+capacities and the functional constituents of Zvkn, Zvknc and Zvkng in
+one image. `vec_arch_test_v128` uses a separate two-register SHA-512
+configuration. Both check independent SHA-512 results during timer and
+exception sweeps. All e64 SHA cases in the legacy ACT signatures skip
+their bodies at the reference width.
+
 The [Zkt/Zvkt formal inventory](../formal/operand_independence.md) records
 execution-unit operand-independence proofs, including scalar multiply and
 vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use
@@ -94,12 +102,13 @@ latency 160 for the seeded cases, jitter 0 and reordering 0. Bare
 `DDR_MODEL_LATENCY_JITTER` and `DDR_MODEL_REORDER` environment variables were
 ignored in those runs.
 
+Use compatibility service with the default phases and no request stalls.
 Pin all three DDR parameters through `FROST_VERILATOR_EXTRA_ARGS` for a
 qualification run (substitute each of 38, 40, 44, 80 and 160 for latency,
 and run each program in BRAM and DDR):
 
 ```bash
-FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 \
+FROST_COCOTB_MEM_CONFIG=ddr FROST_VERILATOR_THREADS=1 FROST_DDR_STRESS=0 \
 FROST_RANDOM_START_SEED=rva23priv-qualification \
 FROST_VERILATOR_EXTRA_ARGS="-GDDR_MODEL_LATENCY=160 -GDDR_MODEL_LATENCY_JITTER=31 -GDDR_MODEL_REORDER=1" \
 ./scripts/frost.py --image frost:toolchain-linux cocotb rva23_vm_test
@@ -212,7 +221,7 @@ the profiling check.
 
 | Component | Role |
 |-----------|------|
-| `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queues |
+| `TestState` | Register and PC state, counter shadows, LR/SC reservation, expected-store queue |
 | `DUTInterface` | Signal access through `DUTSignalPaths` |
 | Memory monitor | Checks each store's address, replicated beat and exact byte mask against the expected queue. The monitor leaves reads and reference memory updates to the driver |
 
@@ -227,11 +236,26 @@ instructions. `TestConfig` in
 
 Most applications and the architecture-test, riscv-tests and torture
 runners use `cocotb_tests/test_real_program.py`. It normally boots the
-program `COCOTB_NUM_RUNS` times with a reset between runs and checks the
-UART for the success or failure marker. For `print_clock_speed`, the
-exact frequency for `FPGA_CPU_CLK_FREQ` must precede the success marker. The `fatal_stop_irq` and
-`fatal_stop_irq_with_engine` tests each boot once per interrupt case.
+program `COCOTB_NUM_RUNS` times with a reset between runs. For each boot
+the program must print a single terminal `<<PASS>>` after its checks.
+The cycle count ends at that marker. The monitor watches another 10,000
+CPU cycles and rejects further output except line endings. A `<<FAIL>>`
+at any point through the drain or serial TX check fails the boot.
+
+`hello_world` starts the same drain at its first greeting and may keep
+printing. `uart_echo` uses an interactive exchange. CoreMark stops exactly
+at the marker for comparison with the native simulator and requires its
+validation report. For `print_clock_speed`, the exact frequency for
+`FPGA_CPU_CLK_FREQ` must precede the success marker. `memerr_test` and
+`ecc_scrub_test` require `<<EXPECT_FATAL>>`, the expected writeback error and a stopped CPU.
+The `fatal_stop_irq` and `fatal_stop_irq_with_engine` tests each boot once per interrupt case.
 SYSRESET and OpenSBI reboot tests use dedicated benches.
+
+The shared bench checks the formatted lines from `call_stress` and the DBCN
+message from `opensbi_smoke`. `hello_world_period` also checks the cycle
+report and the spacing between greetings. `ns16550_test` and
+`ns16550_irq_console_test` decode the full serial output and compare it with
+the expected transcripts.
 
 With the default shared clock, the run loop, divided-clock generator and
 UART monitor wake on edges of the same clock. With `FROST_CPU_PERIOD_PS`

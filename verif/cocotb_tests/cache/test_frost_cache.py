@@ -38,7 +38,6 @@ from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge, Timer
 
 from cocotb_tests.axi.write_responses import WriteEdge, check_single_write
-
 from cocotb_tests.cache.line_scoreboard import LinePort, drained, ports
 
 CLOCK_PERIOD_NS = 10
@@ -834,6 +833,7 @@ async def test_dirty_eviction_roundtrip(dut: Any) -> None:
 
 
 @cocotb.test()
+@drained
 async def test_write_response_ownership(dut: Any) -> None:
     """Check B prerequisites and faulty replay controls on one dirty eviction."""
     await _setup(dut)

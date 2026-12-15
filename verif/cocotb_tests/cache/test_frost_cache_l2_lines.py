@@ -25,6 +25,7 @@ those transfers and against the L2's tag-stage decisions on a line's writes.
 """
 
 from collections import deque
+import os
 from collections.abc import Iterable
 from typing import Any
 
@@ -925,11 +926,19 @@ async def test_outstanding_misses_across_both_halves(dut: Any) -> None:
     for port, req_id, addr in plan:
         got = (await cols[port].wait_for(req_id))[1]
         assert got == model.read_line(addr), f"{port} id {req_id} @0x{addr:08x}"
-    num_mshr = int(_l2(dut).NUM_MSHR.value)
+    args = dict(
+        arg[2:].split("=", 1)
+        for arg in os.environ.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
+        if arg.startswith("-G") and "=" in arg
+    )
+    num_mshr = int(args.get("L2_NUM_MSHR", "4"))
+    reorder = int(args.get("MEM_REORDER", "0"))
+    assert int(_l2(dut).NUM_MSHR.value) == num_mshr
+    assert int(dut.MEM_REORDER.value) == reorder
     assert mon.max_outstanding_reads >= min(num_mshr, 4), (
         f"at most {mon.max_outstanding_reads} reads were outstanding"
     )
-    if int(dut.MEM_REORDER.value):
+    if reorder:
         assert mon.out_of_order_reads > 0, "no read completed out of order"
     for col in cols.values():
         col.stop()
