@@ -12,16 +12,14 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Dry runs of the X3 fault masks, raw capture references and record checks."""
+"""Dry runs of X3 ECC helpers and the full capture-order script."""
 
 from pathlib import Path
 import subprocess
 
 
-def run_tcl(tmp_path: Path, body: str) -> str:
-    """Exercise the helpers without a hardware session."""
-    script = tmp_path / "check.tcl"
-    script.write_text("source x3_ecc_checks.tcl\nsource x3_ecc_inject.tcl\n" + body)
+def run_tcl_file(script: Path) -> str:
+    """Run a Tcl script from the ECC directory and return its transcript."""
     result = subprocess.run(
         ["tclsh", str(script)],
         cwd=Path(__file__).resolve().parents[1] / "fpga/ddr_ecc",
@@ -31,6 +29,56 @@ def run_tcl(tmp_path: Path, body: str) -> str:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     return result.stdout
+
+
+def run_tcl(tmp_path: Path, body: str) -> str:
+    """Exercise the helpers without a hardware session."""
+    script = tmp_path / "check.tcl"
+    script.write_text("source x3_ecc_checks.tcl\nsource x3_ecc_inject.tcl\n" + body)
+    return run_tcl_file(script)
+
+
+def test_capture_order_over_mocked_uart_and_axi() -> None:
+    """Run the entry point with the decoder, UART framing and AXI checks together."""
+    harness = Path(__file__).resolve().with_name("fixtures") / "x3_ecc_capture_mock.tcl"
+    lines = run_tcl_file(harness).splitlines()
+
+    assert lines[0] == "X3ECC Q 0 0 0 0 0 0 0 0 0 0 0 0 7cf 0"
+    addresses = (
+        "0x80000040",
+        "0x80000000",
+        "0x80000080",
+        "0x80000100",
+        "0x800001c0",
+        "0x80000200",
+        "0x8000ffc0",
+        "0x80010000",
+        "0x81000000",
+        "0xbfffffc0",
+    )
+    checks = [line for line in lines if line.startswith(("CHECKED ", "SWEEP "))]
+    assert checks == [
+        "CHECKED clean 0x80000040",
+        *(f"CHECKED {kind} {pa}" for pa in addresses for kind in ("ce", "ue")),
+        "CHECKED CE_CNT 0 -> 127 -> 1 -> 2, CE_COUNT +129",
+        "CHECKED split reads, JTAG placement inside reader quartet unconfirmed",
+        "SWEEP ce_ce before 49 after 98",
+        "CHECKED ue 0x80000040",
+        "SWEEP ce_ue normal 147",
+    ]
+    live_samples = [line for line in lines if line.startswith("LIVE ECC_STATUS=2 ")]
+    assert len(live_samples) == len(addresses)
+    split_samples = [line for line in lines if line.startswith("SPLIT ")]
+    split_pair = [
+        "SPLIT high=01000000 W1C low=00000000",
+        "SPLIT high=0100003f W1C low=00000000",
+    ]
+    assert split_samples == split_pair * 16
+    assert lines[-3].startswith("X3ECC Q 0 0 0 0 0 ")
+    assert lines[-2:] == [
+        "CTRL status=0 count=1 CE_FFA=0000000000000000 UE_FFA=0000000000000000",
+        "X3ECC CHECKS PASS (cycle placement unconfirmed)",
+    ]
 
 
 def test_inject_next_full_write(tmp_path: Path) -> None:

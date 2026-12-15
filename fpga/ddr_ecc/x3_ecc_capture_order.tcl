@@ -135,7 +135,7 @@ proc x3::threshold {} {
     puts "CHECKED CE_CNT 0 -> 127 -> 1 -> 2, CE_COUNT +129"
 }
 
-proc x3::split {} {
+proc x3::split_reads {} {
     variable axi
     variable a
     variable b
@@ -209,7 +209,7 @@ proc x3::run {port} {
             single $pa ue
         }
         threshold
-        split
+        split_reads
         sweep ce
         # Leave a different prior UE address for retention checks.
         single $a ue
