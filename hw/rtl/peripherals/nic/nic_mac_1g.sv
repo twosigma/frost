@@ -504,8 +504,7 @@ module nic_mac_1g #(
       .o_bad_fcs    (rx_bad_fcs),
       .o_overflow   (rx_overflow)
   );
-  /* verilator lint_off UNUSEDSIGNAL */  // the RX MAC publishes complete frames only: tuser is 0
+  // The RX MAC only publishes complete frames and drives TUSER low.
   logic m_user_unused;
-  /* verilator lint_on UNUSEDSIGNAL */
   assign m_user_unused = m_user;
 endmodule : nic_mac_1g
