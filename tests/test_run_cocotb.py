@@ -7124,7 +7124,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             "cocotb_tests.integration.test_cpu_top_store_amo,"
             "cocotb_tests.integration.test_cpu_top_retirement,"
             "cocotb_tests.integration.test_cpu_top_strict_map,"
-            "cocotb_tests.integration.test_cpu_top_frontend"
+            "cocotb_tests.integration.test_cpu_top_frontend,"
+            "cocotb_tests.integration.test_cpu_top_xret"
         ),
         hdl_toplevel_module="cpu_top",
         description=(
@@ -8089,7 +8090,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         description=(
             "Back-to-back issue of ALU operations, loads, stores and multiplies "
             "on INT_RS's two ALU stage-2 lanes, with held producers, partial flushes, "
-            "CDB fallback during overlapping FP activity and memory occupancy, "
+            "CDB fallback and live wakeup as FP and memory contention returns, "
             "and index-order memory issue under SQ pressure"
         ),
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
@@ -8115,8 +8116,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_split_rs",
         hdl_toplevel_module="tomasulo_wrapper",
         description=(
-            "Tomasulo integration with split-RS dispatch, done repair, and "
-            "fence/store dispatch with serialized retirement"
+            "Tomasulo split-RS dispatch, done repair, a held FP result feeding "
+            "a slot-two store across row reuse, and serialized fence/store retirement"
         ),
         verilator_extra_args=(
             "-GSPLIT_RS_DISPATCH=1",

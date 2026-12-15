@@ -623,6 +623,9 @@ top-level and cache counter blocks. See the
   runs the same suite with early load wakeup off,
   `tomasulo_wrapper_probe_launch` with `LQ_PROBE_LAUNCH=1`, and
   `tomasulo_wrapper_split_rs` tests per-station dispatch as the CPU uses it.
+  The split test holds an FP completion with three more in the FIFO and
+  checks a slot-two store's base and FP data through done repair, partial
+  flush and reuse of younger MEM_RS rows and ROB tags.
   `tomasulo_issue_default` checks FP buffer capture, refill and held FP
   packets. `tomasulo_issue_split` checks fault addresses across FENCE tag
   reuse and load selection on release from an SC hold.
@@ -637,6 +640,9 @@ top-level and cache counter blocks. See the
   consumer would issue. It also checks CDB wakeup while FP work overlaps
   two resident MEM_RS rows, activity after FP_RS empties, and reopening
   after 16 quiet cycles when FP drains or memory occupancy falls below two.
+  With a live ADD on edge 16, the test restores the second memory row on
+  edge 15, 16 or 17 and checks that the dependent XOR issues once with the
+  right operand and broadcasts one correct result.
   Its memory-order case fills the SQ, reuses a low MEM row behind older
   waiting loads, runs a partial flush, and checks that ready loads still issue
   in index order.
