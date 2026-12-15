@@ -459,7 +459,7 @@ VERILATOR_MATRIX: dict[str, Any] = {
                 "[debug_fatal_stop] or "
                 "[debug_fatal_stop_with_engine] or "
                 "[bram_reload] or [instret_test] or [hello_world] or [uart_burst] or "
-                "[uart_echo] or [print_clock_speed] or [sysreset_test] or [ddr_test] "
+                "[uart_echo] or [print_clock_speed] or [sysreset_test] or [ddr_test] or [ddr_walk] "
                 "or [ddr_exec_test] or [ddr_smc_test] or [ddr_heap_test] or "
                 "[ddr_mlp_test] or [ddr_atomic_test] or [ddr_bench] or "
                 "[hello_world_fetch_fuzz] or [branch_pred_test_fetch_fuzz] or "
@@ -672,6 +672,18 @@ VERILATOR_MATRIX: dict[str, Any] = {
                     "[branch_pred_test_fetch_fuzz] or [c_ext_test_fetch_fuzz] or "
                     "[call_stress_fetch_fuzz] or [itlb_test_fetch_fuzz]"
                 ),
+            },
+        },
+        # The small, reordering DDR model needs a distinct build. Keep its
+        # startup samples separate from the four DDR probe builds.
+        {
+            "mem_config": "bram",
+            "shard": {
+                "name": "Real Programs (DDR walk)",
+                "workers": 1,
+                "coverage": [],
+                "pytest_mark": "cocotb and cocotb_real_program and not coremark_pro",
+                "pytest_filter": "[ddr_walk]",
             },
         },
         # The SoC uses the ASIC flow's SRAM macros (asic/README.md).

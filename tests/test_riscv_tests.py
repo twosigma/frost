@@ -16,8 +16,15 @@
 
 """Run self-checking riscv-tests ISA tests and benchmarks on FROST.
 
-ISA tests report the terminal TESTNUM and a UART verdict. The runner checks
-the pinned source inventory and the final case of each FP test. Makefile.bench
+Tests report <<PASS>> or <<FAIL>> through UART. The UART marker supplies the
+verdict without a signature comparison. Physical ISA tests use a labeled
+exit ECALL with a7=93. In rv64mi/scall the preceding U-mode ECALL must reach
+the test's M-mode handler. In rv64si/csr the supervisor checks the user exit
+before relaying it. Paged tests pass with a0=1 at the user pass site, and F/D
+tests must reach their expected final case. Only the rv64ui/simple boot test
+and the rv64si/wfi progress test are unnumbered.
+The runner also reconciles the pinned source inventory and checks the
+terminal TESTNUM recorded before the UART pass marker. Makefile.bench
 stages local drivers for the warmup and result checks.
 
 The X3 DDR p Svnapot adapter checks both UART and a low RAM signature.
@@ -25,9 +32,10 @@ Run it in the frost image with the pinned riscv-tests checkout installed.
 
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --test rv64ssvnapot/napot --mem-config ddr --env p
 
-Run in the frost image from the repository root, cleaning tests/ before
-each invocation:
+Run these commands in the frost image from the repository root. Clean
+tests/ before each cocotb invocation.
 
+    ./scripts/frost.py run pytest tests/test_riscv_test_exits.py
     ./scripts/frost.py run make -C tests clean
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --suites rv64ui rv64um
     ./scripts/frost.py run python3 tests/test_riscv_tests.py --all
@@ -279,16 +287,13 @@ def compile_isa_test(
     )
 
     rel_src = test_src.relative_to(RISCV_TESTS_APP_DIR)
-    flags = ["-DFROST_ISA_WITNESS"]
-    if test_src == ISA_DIR / "rv64mi/scall.S":
-        flags.append("-DFROST_CHECK_SCALL")
     result = subprocess.run(
         [
             "make",
             f"TEST_SRC={rel_src}",
             f"MEM_CONFIG={mem_config}",
             f"ENV={env}",
-            f"TEST_CFLAGS={' '.join(flags)}",
+            "TEST_CFLAGS=-DFROST_ISA_WITNESS",
         ],
         cwd=RISCV_TESTS_APP_DIR,
         capture_output=True,

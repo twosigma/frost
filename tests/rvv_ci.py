@@ -95,6 +95,12 @@ def result_manifest(output: Path, vlen: int, mode: str, part: str) -> dict:
     return {"vlen": vlen, "mode": mode, "part": part, "files": files}
 
 
+def write_result_manifest(output: Path, vlen: int, mode: str, part: str) -> None:
+    """Record the result digests before the separate packaging step."""
+    manifest = result_manifest(output, vlen, mode, part)
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+
+
 def verify_results(output: Path, vlen: int, mode: str, part: str) -> None:
     """Reject missing, changed, extra or misrouted evidence."""
     expected = result_manifest(output, vlen, mode, part)
@@ -694,10 +700,12 @@ def main() -> int:
     run.add_argument("part")
     run.add_argument("--output", type=Path, default=Path("rvv-results"))
     run.add_argument("--prebuilt-sim", type=Path)
+    manifest = commands.add_parser("manifest")
     pack = commands.add_parser("package")
-    pack.add_argument("vlen", type=int, choices=COMPLETE_PLANS)
-    pack.add_argument("mode", choices=shard_modes)
-    pack.add_argument("part")
+    for command in (manifest, pack):
+        command.add_argument("vlen", type=int, choices=COMPLETE_PLANS)
+        command.add_argument("mode", choices=(*shard_modes, "corners"))
+        command.add_argument("part")
     pack.add_argument("outcome", choices=("success", "failure", "skipped", "cancelled"))
     pack.add_argument("archive", type=Path)
     merge = commands.add_parser("collect")
@@ -721,6 +729,9 @@ def main() -> int:
             return collect(
                 args.artifacts, args.output, args.shard_status, forms=args.forms
             )
+        if args.command == "manifest":
+            write_result_manifest(Path("rvv-results"), args.vlen, args.mode, args.part)
+            return 0
         if args.command == "package":
             print(
                 package(
@@ -737,10 +748,7 @@ def main() -> int:
             args.vlen, args.mode, args.part, args.output, args.prebuilt_sim
         )
         if status == 0:
-            manifest = result_manifest(args.output, args.vlen, args.mode, args.part)
-            (args.output / "manifest.json").write_text(
-                json.dumps(manifest, indent=2) + "\n"
-            )
+            write_result_manifest(args.output, args.vlen, args.mode, args.part)
         return status
     except ValueError as exc:
         parser.exit(2, f"error: {exc}\n")

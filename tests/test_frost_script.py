@@ -148,6 +148,22 @@ def test_environment_forwarding_is_scoped_and_deterministic() -> None:
     ]
 
 
+def test_cocotb_workflow_forwards_app_compiler_flags() -> None:
+    """The app build sees host EXTRA_CFLAGS in the container."""
+    workflow = workflow_command("cocotb", ["vec_device_shield_test_v256"])
+    command = build_docker_command(
+        workflow,
+        repository_root=Path("/work/frost"),
+        image="frost:test",
+        uid=1234,
+        gid=5678,
+        environment={"EXTRA_CFLAGS": "-DVDS_LONG_DIVIDES=7"},
+    )
+
+    assert command[command.index("EXTRA_CFLAGS") - 1] == "--env"
+    assert command[-len(workflow) :] == workflow
+
+
 def test_docker_command_runs_as_host_user_and_mounts_checkout() -> None:
     """Runs use the host UID/GID and local image, and mount the cache and checkout."""
     command = build_docker_command(

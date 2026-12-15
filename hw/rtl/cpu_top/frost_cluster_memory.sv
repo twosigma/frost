@@ -57,8 +57,9 @@ module frost_cluster_memory #(
     input logic i_clk,
     input logic i_rst,
     input logic i_axi_rst,
-    // The tile's sticky fatal indication: the coherent ingress accepts and
-    // presents nothing while it is set.
+    // The tile's sticky fatal indication blocks new DMA requests and new
+    // D offers. A stalled D stays valid until acceptance or reset. The
+    // ingress still returns granted reads and released writes.
     input logic i_fatal_error,
 
     // Coherent ingress (cpu_top's i_coherent_req_* / o_coherent_resp_*).
@@ -709,7 +710,7 @@ module frost_cluster_memory #(
     if (rst_self) reset_seen_q <= 1'b1;
     if (reset_seen_q && !rst_self && ENABLE_COHERENCE && i_coherent_req_valid)
       assert (coherent_address_ok)
-      else $error("frost_cluster_memory: coherent request outside cached memory");
+      else $error("frost_cluster_memory: coherent request misaligned or outside cached memory");
   end
 `endif
 endmodule

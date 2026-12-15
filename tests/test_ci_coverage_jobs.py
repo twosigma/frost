@@ -241,7 +241,7 @@ def test_cocotb_matrix_output(tmp_path: Path, toggle: bool) -> None:
         if row["shard"]["name"] == "Real Programs (Vector profile checks)"
     ] == ([] if toggle else ["bram"])
     assert len(matrix["include"]) == (
-        EXPECTED_TOGGLE_JOBS if toggle else 99 + len(STRING_CI_NAMES)
+        EXPECTED_TOGGLE_JOBS if toggle else 100 + len(STRING_CI_NAMES)
     )
 
 
@@ -551,7 +551,7 @@ def test_coverage_report_regenerates_all_makefile_generated_sources(
         pytest.skip("cocotb-config is not on PATH")
 
     required_sources = _probe_makefile_coverage_generated_sources(builds, tmp_path)
-    assert {"vcu118_ddr_cone.sv", "riscv_pkg.sv"} <= required_sources
+    assert {"vcu118_ddr_cone.sv", "x3_ddr_cone.sv", "riscv_pkg.sv"} <= required_sources
 
     regen_dir = tmp_path / "regen_sim_build"
     env = {

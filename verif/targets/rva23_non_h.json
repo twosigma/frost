@@ -4133,7 +4133,7 @@
       "category": "dependency",
       "profiles": [],
       "status": "implemented",
-      "note": "Minimum VLEN 256 bits on the advertised 256-bit configuration.",
+      "note": "V requires Zvl128b. The advertised configuration has VLEN=256.",
       "enable": {
         "parameters": {
           "VECTOR": 1,
@@ -4149,7 +4149,7 @@
         "isa_tokens": [
           "zvl256b"
         ],
-        "discovery": "riscv,isa and riscv,isa-extensions"
+        "discovery": "vlenb CSR or the device tree (riscv,isa and riscv,isa-extensions)."
       },
       "sail": {
         "derived_from": [
