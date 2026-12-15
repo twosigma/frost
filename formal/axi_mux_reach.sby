@@ -1,0 +1,44 @@
+[tasks]
+prove small
+prove_soc soc
+prove_soc4 soc4
+cover small
+cover_soc soc
+cover_soc4 soc4
+
+[options]
+prove: mode prove
+prove: depth 3
+prove_soc: mode prove
+prove_soc: depth 3
+prove_soc4: mode prove
+prove_soc4: depth 3
+cover: mode cover
+cover: depth 16
+cover_soc: mode cover
+cover_soc: depth 16
+cover_soc4: mode cover
+cover_soc4: depth 16
+
+[engines]
+smtbmc boolector
+
+[script]
+read -formal -D AXI_MUX_DEBT_PROOF -sv axi_mux.sv
+# prove and cover: three ports, so the port index has an unused value, and
+# narrow fields. The SoC proofs use its three- and four-port configurations,
+# ids and W FIFO depth, including the uncached DDR alias port.
+small: chparam -set NUM_PORTS 3 -set ADDR_WIDTH 12 -set DATA_WIDTH 32 -set UP_ID_WIDTH 2 -set W_DEPTH 2 axi_mux
+soc: chparam -set NUM_PORTS 3 -set ADDR_WIDTH 64 -set DATA_WIDTH 256 -set UP_ID_WIDTH 3 -set W_DEPTH 4 axi_mux
+soc4: chparam -set NUM_PORTS 4 -set ADDR_WIDTH 64 -set DATA_WIDTH 256 -set UP_ID_WIDTH 3 -set W_DEPTH 4 axi_mux
+hierarchy -top axi_mux
+script free_undefined.ys
+prep -top axi_mux
+small: select -assert-count 36 t:$check r:FLAVOR=assert %i
+select -assert-count 9 t:$check r:FLAVOR=cover %i
+soc: select -assert-count 38 t:$check r:FLAVOR=assert %i
+soc4: select -assert-count 42 t:$check r:FLAVOR=assert %i
+
+[files]
+../hw/rtl/lib/axi/axi_mux.sv
+free_undefined.ys

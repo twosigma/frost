@@ -328,4 +328,20 @@ module vec_vmt_formal (
     end
   end
 
+
+  // Consume a held, matching memory token after the fourth allocation.
+`ifdef FV118
+  logic wrap_return_q;
+  always_ff @(posedge i_clk) begin
+    if (rst) wrap_return_q <= 0;
+    else begin
+      wrap_return_q <= rob_order && g_allocations[0] == 4 && gen[0] == 0 &&
+          g_live[0] && live[0] && retired[0] && mem_token_q[0] &&
+          token_seq_q[0] == g_seq[0] && token_gen_q[0] == gen[0] &&
+          mem_done && mem_done_idx == 0 && done_mask[0];
+      c_wrap_return_free :
+      cover (rob_order && wrap_return_q && !live[0] && !mem_token_q[0] && !head_token_q[0]);
+    end
+  end
+`endif
 endmodule

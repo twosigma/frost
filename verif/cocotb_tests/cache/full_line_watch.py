@@ -105,7 +105,7 @@ class FullLineWatch:
         """Locate the production store queue, L1D and its store buffer."""
         hart = dut.cpu_and_memory_subsystem.cpu.hart
         self.clk = hart.i_clk
-        self.rst = hart.i_rst
+        self.rst = hart.rst_self
         self.l1d = hart.gen_coherent_tier.hart_cache.l1d
         self.buffer = self.l1d.store_buffer
         self.sq = hart.cpu_inst.u_tomasulo.u_sq

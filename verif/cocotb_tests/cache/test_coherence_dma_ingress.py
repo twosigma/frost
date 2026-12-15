@@ -74,26 +74,28 @@ class Ingress:
 
     def sample(self) -> None:
         """Match every handshake and pulse to its live request, even during waits."""
+        d_valid = self.get("o_d_valid")
         if not self.get("i_fatal_stop"):
-            assert self.get("o_d_valid") == bool(self.issue), self.issue
-            if self.issue:
-                r = self.issue[0]
-                expected = pack(
-                    (4, 8 if r.write else 7),
-                    (9, self.q(r.ident)),
-                    (self.p, r.address),
-                    (5, 0),
-                    (3, 5),
-                    (32, r.mask),
-                    (1, 0),
-                    (1, r.non_alloc),
-                    (1, 0),
-                    (256, r.data),
-                )
-                assert self.get("o_d") == expected, r
-                if self.get("i_d_ready"):
-                    self.issue.popleft()
-                    r.sent = True
+            assert d_valid == bool(self.issue), self.issue
+        if d_valid:
+            assert self.issue, "demand with no queued owner"
+            r = self.issue[0]
+            expected = pack(
+                (4, 8 if r.write else 7),
+                (9, self.q(r.ident)),
+                (self.p, r.address),
+                (5, 0),
+                (3, 5),
+                (32, r.mask),
+                (1, 0),
+                (1, r.non_alloc),
+                (1, 0),
+                (256, r.data),
+            )
+            assert self.get("o_d") == expected, r
+            if self.get("i_d_ready"):
+                self.issue.popleft()
+                r.sent = True
         due = {i for i, r in self.live.items() if r.released}
         early = {
             i
@@ -223,9 +225,11 @@ class Ingress:
         """Stall D, checking valid and the entire oldest payload through fire."""
         assert self.issue[0].ident == ident
         for _ in range(3):
+            assert self.get("o_d_valid")
             assert not self.get("o_resp_valid")
             await self.tick()
         await self.set(i_d_ready=1)
+        assert self.get("o_d_valid")
         await self.tick()
         await self.set(i_d_ready=0)
         assert self.live[ident].sent
@@ -344,6 +348,41 @@ async def all_ids_and_completion_delay(dut: Any) -> None:
                 await b.grant(ident, error=error)
                 await b.complete(ident, error=error)
     assert not b.live and all(r.response is not None for r in b.history)
+    assert not b.get("o_d_valid")
+
+
+@cocotb.test()
+async def fatal_stop_before_first_demand(dut: Any) -> None:
+    """Keep D idle when stop follows admission before the first stalled edge."""
+    b = Ingress(dut)
+    await b.reset()
+    await b.enqueue(15, write=True, non_alloc=1)
+    # No clock edge between accepting the request and asserting stop.
+    await b.set(i_fatal_stop=1, i_d_ready=1, i_req_valid=1, i_req_id=2)
+    for _ in range(4):
+        assert not b.get("o_req_ready") and not b.get("o_d_valid")
+        assert not b.get("o_resp_valid")
+        await b.tick()
+
+
+@cocotb.test()
+async def fatal_stop_holds_only_the_stalled_demand(dut: Any) -> None:
+    """Check that only the stalled head can transfer during fatal stop."""
+    b = Ingress(dut)
+    await b.reset()
+    await b.enqueue(15, write=True, non_alloc=1)
+    assert b.get("o_d_valid") and not b.get("i_d_ready")
+    await b.tick()  # Sample the stalled head before queueing the successor.
+    await b.enqueue(8, write=False)
+    await b.set(i_fatal_stop=1, i_req_valid=1, i_req_id=2)
+    assert not b.get("o_req_ready")
+    await b.demand(15)
+    await b.set(i_d_ready=1)
+    for _ in range(4):
+        assert not b.get("o_req_ready") and not b.get("o_d_valid")
+        assert not b.get("o_resp_valid")
+        await b.tick()
+    await b.reset()
     assert not b.get("o_d_valid")
 
 
@@ -483,11 +522,14 @@ async def younger_response_reuses_credit_before_oldest_grant(dut: Any) -> None:
 
 
 @cocotb.test()
-async def read_responses_contend_with_releases(dut: Any) -> None:
-    """Give a U's slot the response first, and reset reads before and after responding."""
+@cocotb.parametrize(stop=[False, True])
+async def read_responses_contend_with_releases(dut: Any, stop: bool) -> None:
+    """Give U priority over a read, including error responses during stop."""
     b = Ingress(dut)
 
-    grant = b.grant_packet
+    def grant(ident: int) -> int:
+        return b.grant_packet(ident, error=int(stop and ident in (1, 4)))
+
     release = b.release_packet
 
     await b.reset()
@@ -508,23 +550,26 @@ async def read_responses_contend_with_releases(dut: Any) -> None:
     # Read 4 holds its G data while the writes' U arrive: each U's slot wins.
     await b.set(i_g_valid=1, i_g=grant(4))
     await b.tick()
-    await b.set(i_g_valid=0, i_u_valid=1, i_u=release(1))
+    await b.set(i_fatal_stop=int(stop), i_g_valid=0, i_u_valid=1, i_u=release(1))
     assert b.get("o_u_ready") and not b.get("o_resp_valid")
     await b.tick()
     await b.set(i_u=release(3), i_c_ready=1)
     assert b.get("o_u_ready") and b.get("o_c_valid")
-    assert b.get("o_resp_valid") and b.get("o_resp_id") == 1
+    assert b.get("o_resp_valid")
+    b.check_response(1, int(stop))
     await b.tick()
     # Read 4's own U arrives before it was picked, so it responds next.
     await b.set(i_c_ready=0, i_u=release(4))
     assert b.get("o_u_ready")
-    assert b.get("o_resp_valid") and b.get("o_resp_id") == 3
+    assert b.get("o_resp_valid")
+    b.check_response(3, 0)
     await b.tick()
     await b.set(i_u_valid=0)
     assert b.get("o_resp_valid")
-    b.check_response(4, 0)
+    b.check_response(4, int(stop))
     await b.tick()
     assert not b.get("o_resp_valid")
+    await b.tick(4)
     assert [r[0] for r in b.responses] == [1, 3, 4]
     # Reset with a read's response loaded, and again after it responded
     # while its C and U were outstanding.

@@ -399,7 +399,7 @@ class StoreBurstWatch:
         """Sample every CPU cycle across both reset-separated program runs."""
         while True:
             await FallingEdge(self.hart.i_clk)
-            if int(self.hart.i_rst.value):
+            if int(self.hart.rst_self.value):
                 self._reset()
                 continue
             self.edge += 1

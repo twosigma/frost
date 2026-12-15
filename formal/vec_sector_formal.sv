@@ -268,7 +268,7 @@ module vec_sector_formal #(
 
   always_ff @(posedge i_clk) begin
     past_valid <= 1'b1;
-    assume (mask[0] && mask[1] && mask[2] && mask[16]);
+    a_active_boundaries : assume (mask[0] && mask[1] && mask[2] && mask[16]);
     assume (bad_page != 2'd2 && bad_sector != 2'd2);
 `ifdef VEC_SECTOR_COVER
     assume (walk_ready && walk_reply && mem_ready && mem_reply && !abort);

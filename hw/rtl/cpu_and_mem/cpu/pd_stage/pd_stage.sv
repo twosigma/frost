@@ -715,14 +715,10 @@ module pd_stage #(
   // fields are its native word's or its RV64C expansion's
   // (rvc_extra_predecoded).
   //
-  // Slot 1's conditional branch owns the shared target registers first, then
-  // a slot-1 jump (for its backing BTB target), then slot 2's conditional
-  // branch, and otherwise the backing target (serving slot 2's backing hit).
-  // A control-flow slot 1 ends the bundle in IF, so a valid non-faulting slot 2
-  // follows a slot 1 that is neither a branch nor a jump; keeping slot 1's jump
-  // decode ahead of slot 2's branch also preserves priority when slot 2's
-  // unused parcel behind a jump decodes as a branch. pd_redirect_next forms
-  // these selects from the decode terms; the copies here serve the checks.
+  // The live path registers each slot's branch candidates, backing BTB target
+  // and ITTAGE target separately. It selects the redirect target after the
+  // register edge. pd_redirect_next is a standalone reference exercised by
+  // pd_redirect_next_equiv.
   function automatic logic is_jalr(input logic [31:0] instruction);
     is_jalr = (instruction[6:0] == riscv_pkg::OPC_JALR) && (instruction[14:12] == 3'b000);
   endfunction
@@ -2031,6 +2027,7 @@ module pd_stage #(
               {instruction_non_nop[21], instruction_non_nop[17:16]});
       assume (i_from_if_to_pd.rs1_rest_predecoded ==
               {instruction_non_nop[19:18], instruction_non_nop[15]});
+      a_slot1_rs2 :
       assume (i_from_if_to_pd.bits24_20_predecoded == instruction_non_nop[24:20]);
     end
     if (!i_from_if_to_pd_2.sel_nop && !i_from_if_to_pd_2.fetch_fault) begin
@@ -2044,6 +2041,7 @@ module pd_stage #(
       assume (i_from_if_to_pd_2.source_hot_predecoded ==
               {instruction_non_nop_2[21], instruction_non_nop_2[17:16]});
       assume (source_reg_1_2 == instruction_non_nop_2[19:15]);
+      a_slot2_rs2 :
       assume (source_reg_2_2 == instruction_non_nop_2[24:20]);
       assume (source_reg_1_2[2:1] == i_from_if_to_pd_2.source_hot_predecoded[1:0]);
     end
