@@ -62,6 +62,17 @@ COMPLETE_PLANS = {
 }
 PROGRAMS_PER_WIDTH = 3017
 FORMS_PER_WIDTH = 665
+EXTRA_FP_PER_WIDTH = 1146
+CRYPTO_MNEMONICS = (
+    "vaesem",
+    "vghsh",
+    "vgmul",
+    "vsha2ms",
+    "vsha2ch",
+    "vsha2cl",
+    "vclmul",
+    "vror",
+)
 SLICE_SECONDS = 90 * 60
 RESULT_FILES = {
     "results.jsonl",
@@ -117,7 +128,12 @@ def package(
 
 
 def matrix(
-    campaign: str, run_number: int, requested: str, slices_per_run: int = 1
+    campaign: str,
+    run_number: int,
+    requested: str,
+    slices_per_run: int = 1,
+    *,
+    crypto: bool = False,
 ) -> list[dict]:
     """Return one row per runner that will simulate programs."""
     if not 1 <= slices_per_run <= SLICES:
@@ -147,15 +163,25 @@ def matrix(
     else:
         start = run_number * slices_per_run
         parts = [str((start + offset) % SLICES) for offset in range(slices_per_run)]
-    return [
+    rows = [
         {"vlen": width, "mode": "slice", "part": part}
         for width in reversed(list(COMPLETE_PLANS))
         for part in parts
     ]
+    if crypto:
+        rows.extend(
+            {"vlen": width, "mode": "crypto", "part": "all"}
+            for width in reversed(list(COMPLETE_PLANS))
+        )
+    return rows
 
 
 def shard_options(mode: str, part: str, *, root: Path = Path(".")) -> list[str]:
     """Keep slice numbering stable and balance the full selections by profile."""
+    if mode == "crypto":
+        if part != "all":
+            raise ValueError("the crypto selection runs as a single shard per width")
+        return ["--one-per-form", "--pattern", rf"^({'|'.join(CRYPTO_MNEMONICS)})\.vv$"]
     if mode == "slice":
         if part not in {str(k) for k in range(SLICES)}:
             raise ValueError("slice must be an integer from 0 to 19")
@@ -169,6 +195,86 @@ def shard_options(mode: str, part: str, *, root: Path = Path(".")) -> list[str]:
             part,
         ]
     return ["--shard-profile", str(root / COMPLETE_PROFILE), "--shard", part]
+
+
+def profile_names(profile: Path, vlen: int) -> set[str]:
+    """Read the pinned identities independently of the submitted artifacts."""
+    with (ROOT / profile).open() as stream:
+        names = [
+            row["name"] for row in csv.DictReader(stream) if int(row["vlen"]) == vlen
+        ]
+    if not names or len(set(names)) != len(names):
+        raise ValueError(f"empty or duplicate inventory in {profile} for VLEN {vlen}")
+    return set(names)
+
+
+def check_crypto_bodies(stage2: Path, names: list[str], vlen: int) -> dict[str, int]:
+    """Require unmasked, nonempty bodies followed by merged Spike checks."""
+    forms = {f"{op}_vv" for op in CRYPTO_MNEMONICS}
+    expected = {
+        n for n in profile_names(FORM_PROFILE, vlen) if n.rsplit("-", 1)[0] in forms
+    }
+    if len(names) != len(forms) or set(names) != expected:
+        raise ValueError(f"crypto selection differs from pinned forms at VLEN {vlen}")
+    counts = {}
+    for name in names:
+        mnemonic = re.escape(name.rsplit("-", 1)[0].replace("_", "."))
+        body = re.compile(
+            rf"^li t0, [1-9]\d*\nvsetvli t1, t0, [^\n]+\n{mnemonic} [^\n]+$",
+            re.M,
+        )
+        code = (stage2 / f"{name}.S").read_text().split("RVTEST_CODE_END", 1)[0]
+        count = 0
+        for case in code.split("# -------------- TEST BEGIN")[1:]:
+            match = body.search(case)
+            if (
+                match
+                and "v0.t" not in match[0]
+                and re.search(
+                    r"(?m)^[ \t]*TEST_CASE\(\d+, t0, 0x[0-9a-fA-F]+, ld t0,",
+                    case[match.end() :],
+                )
+            ):
+                count += 1
+        if not count:
+            raise ValueError(f"{name} has no checked nonzero-VL body")
+        counts[name] = count
+    return counts
+
+
+def check_campaign(rows: list[dict], vlen: int) -> int:
+    """Check a size-validated union against its profile and count additional FP splits."""
+    from test_riscv_vector_tests import instruction_class
+
+    full = profile_names(COMPLETE_PROFILE, vlen)
+    push = profile_names(FORM_PROFILE, vlen)
+    if (
+        not push <= full
+        or len(push) != FORMS_PER_WIDTH
+        or len(full) != PROGRAMS_PER_WIDTH
+    ):
+        raise ValueError(f"invalid pinned selection for VLEN {vlen}")
+    # The caller enforces the requested campaign's size before this comparison.
+    complete = len(rows) == PROGRAMS_PER_WIDTH
+    profile, expected, kind = (
+        (COMPLETE_PROFILE, full, "complete")
+        if complete
+        else (FORM_PROFILE, push, "push")
+    )
+    observed = {row["name"] for row in rows}
+    if observed != expected or len(rows) != len(expected):
+        raise ValueError(f"results differ from pinned {kind} inventory for VLEN {vlen}")
+    digest = hashlib.sha256((ROOT / profile).read_bytes()).hexdigest()
+    if any(row["profile_sha256"] != digest for row in rows):
+        raise ValueError(f"wrong {kind} profile for VLEN {vlen}")
+    if not complete:
+        return 0
+    extra = sum(instruction_class(name) == "float" for name in observed - push)
+    if extra != EXTRA_FP_PER_WIDTH:
+        raise ValueError(
+            f"expected {EXTRA_FP_PER_WIDTH} additional FP splits, got {extra}"
+        )
+    return extra
 
 
 def reproduce(vlen: int, selection: list[str]) -> str:
@@ -318,7 +424,7 @@ def run_shard(
 
     selection = shard_options(mode, part)
     seconds = SLICE_SECONDS
-    if mode != "slice":
+    if mode not in ("slice", "crypto"):
         plan = (FORM_PLANS if mode == "forms" else COMPLETE_PLANS)[vlen]
         if part not in {f"{k}/{plan.shards}" for k in range(1, plan.shards + 1)}:
             raise ValueError(f"invalid {mode} shard for VLEN {vlen}: {part}")
@@ -413,6 +519,13 @@ def run_shard(
         if read_error:
             errors.append(read_error)
         expected = PROGRAMS_PER_WIDTH if mode == "complete" else FORMS_PER_WIDTH
+        if mode == "crypto":
+            expected = len(CRYPTO_MNEMONICS)
+            try:
+                counts = check_crypto_bodies(work / "stage2", names, vlen)
+                print(f"\nChecked nonzero-VL bodies: {counts}", file=log)
+            except (OSError, ValueError) as exc:
+                errors.append(str(exc))
         try:
             count = json.loads((work / "selection.json").read_text())["selection_count"]
             if type(count) is not int or count != expected:
@@ -526,8 +639,15 @@ def collect(
                 raise ValueError(
                     f"{len(rows)} results, {ran} ran, {len(failed)} failed"
                 )
+            extra = check_campaign(rows, vlen)
+            item["additional_fp"] = extra
             item["passed"] = True
-            lines.append(f"- VLEN {vlen} passed all {ran} programs.")
+            detail = (
+                f" including {extra:,} FP splits outside the push selection"
+                if extra
+                else ""
+            )
+            lines.append(f"- VLEN {vlen} passed all {ran} programs{detail}.")
         except (OSError, KeyError, ValueError) as exc:
             item["error"] = str(exc)
             lines.append(f"- VLEN {vlen} failed verification: {exc}")
@@ -570,9 +690,13 @@ def main() -> int:
     plan.add_argument("--run-number", type=int, required=True)
     plan.add_argument("--slices-per-run", type=int, default=1)
     plan.add_argument("--slice", default="")
+    plan.add_argument(
+        "--crypto", action="store_true", help="add the fixed PR crypto cases"
+    )
+    shard_modes = ("slice", "crypto", "forms", "complete")
     run = commands.add_parser("run")
     run.add_argument("vlen", type=int, choices=COMPLETE_PLANS)
-    run.add_argument("mode", choices=("slice", "forms", "complete"))
+    run.add_argument("mode", choices=shard_modes)
     run.add_argument("part")
     run.add_argument("--output", type=Path, default=Path("rvv-results"))
     run.add_argument("--prebuilt-sim", type=Path)
@@ -580,7 +704,7 @@ def main() -> int:
     pack = commands.add_parser("package")
     for command in (manifest, pack):
         command.add_argument("vlen", type=int, choices=COMPLETE_PLANS)
-        command.add_argument("mode", choices=("slice", "forms", "complete", "corners"))
+        command.add_argument("mode", choices=(*shard_modes, "corners"))
         command.add_argument("part")
     pack.add_argument("outcome", choices=("success", "failure", "skipped", "cancelled"))
     pack.add_argument("archive", type=Path)
@@ -593,7 +717,11 @@ def main() -> int:
     try:
         if args.command == "matrix":
             rows = matrix(
-                args.campaign, args.run_number, args.slice, args.slices_per_run
+                args.campaign,
+                args.run_number,
+                args.slice,
+                args.slices_per_run,
+                crypto=args.crypto,
             )
             print(json.dumps({"include": rows}, separators=(",", ":")))
             return 0

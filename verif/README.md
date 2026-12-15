@@ -53,6 +53,14 @@ legacy vector signatures at VLEN 128. The ten acceptance routes retain the
 production tests needed beyond those subsets. Full RVA23S64 includes H, so this target
 does not claim complete RVA23S64 conformance.
 
+The `vector_companions` entries select [cocotb checks in regular CI](../tests/README.md#vector-profile-checks)
+for T3. `vec_arch_test_v256` checks X3 vector advertisement, element
+capacities and the functional constituents of Zvkn, Zvknc and Zvkng in
+one image. `vec_arch_test_v128` uses a separate two-register SHA-512
+configuration. Both check independent SHA-512 results during timer and
+exception sweeps. All e64 SHA cases in the legacy ACT signatures skip
+their bodies at the reference width.
+
 The [Zkt/Zvkt formal inventory](../formal/operand_independence.md) records
 execution-unit operand-independence proofs, including scalar multiply and
 vector integer, crypto, FP slide-one and off-head VMV.X.S paths. Whole-core dependent-use

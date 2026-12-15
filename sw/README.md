@@ -83,6 +83,10 @@ Cocotb supplies `VEC_VLEN` to `vec_smoke`, `vec_vsetvl_test` and
 also supplies the selected width for `vec_vsetvl_test`. Direct builds without
 the macro use the runtime `vlenb`.
 
+The [vector profile checks](../tests/README.md#vector-profile-checks) build
+`vec_crypto_irq_test` with `ARCH_VLEN` set to 256 or 128. The cocotb bench
+checks the BRAM length and crypto signature in addition to the UART result.
+
 ### Memory configuration
 
 The cached-DDR atomic self-test checks sign-extended word load reservations

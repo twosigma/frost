@@ -242,6 +242,8 @@
     "uart_echo": 7,
     "umode_test": 21,
     "vec_alloc_fault_test_v256": 7,
+    "vec_arch_test_v128": 29,
+    "vec_arch_test_v256": 29,
     "vec_arith_test_v256": 7,
     "vec_crypto_exec_test_v128": 7,
     "vec_crypto_exec_test_v256": 7,

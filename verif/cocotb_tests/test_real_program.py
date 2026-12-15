@@ -6803,6 +6803,22 @@ async def test_real_program(dut: Any) -> None:
             )
             counts = priv_state.check_signature(words)
             cocotb.log.info("Privilege state bodies checked %s", counts)
+        if "FROST_ARCH_VECTOR_VLEN" in os.environ:
+            from cocotb_tests.vector import arch_signature as vector_signature
+
+            vector_address = _load_symbol_address("vec_arch_signature", app_name)
+            assert vector_address is not None, "missing vector profile signature"
+            words = read_low_bram_words(
+                dut, vector_address, vector_signature.SIGNATURE_WORDS
+            )
+            cocotb.log.info(
+                "Vector signature: %s", " ".join(f"{word:08x}" for word in words)
+            )
+            cocotb.log.info(
+                vector_signature.verify(
+                    words, int(os.environ["FROST_ARCH_VECTOR_VLEN"])
+                )
+            )
         if app_name == "mispen_probe":
             _check_mispen(uart_monitor.get_output())
         elif app_name == "vec_perf_bench":

@@ -25,6 +25,12 @@ on:
   pull_request:
     branches: [main]
     types: [labeled]
+  # rvv-weekly.yml calls the complete campaign with the schedule event.
+  workflow_call:
+    inputs:
+      campaign:
+        type: string
+        required: true
   # Only regular manual CI can add the three DDR Zvk widths with arch_zvk.
   # A manual run can collect toggles, replay a vector slice, run the complete
   # vector campaign or run regular CI with optional fresh proofs and MSI faults.
@@ -91,7 +97,7 @@ permissions:
 # request keeps one run: adding run-ci again cancels the run an earlier
 # labelling started. The ASIC flow in asic.yml follows the same rule. Adding a
 # label other than run-ci starts a run in a group of its own, so it does not
-# cancel the pull request's run. Each manual vector replay, integer corner run
+# cancel the pull request's run. Each vector replay, integer corner run
 # or complete campaign has its own group so it can finish alongside a main
 # run. Toggle coverage and manual aperture sweeps have separate groups per ref.
 concurrency:
@@ -100,7 +106,7 @@ concurrency:
     github.event.action == 'labeled' &&
     github.event.label.name != 'run-ci' && '-label' || '' }}${{
     github.event_name == 'workflow_dispatch' && inputs.toggle_coverage && '-toggle' || '' }}${{
-    github.event_name == 'workflow_dispatch' && !inputs.toggle_coverage &&
+    (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && !inputs.toggle_coverage &&
     (inputs.campaign == 'complete' || inputs.slice != '' || inputs.integer_corners)
     && format('-rvv-{0}', github.run_id) || '' }}${{
     github.event_name == 'workflow_dispatch' && inputs.pa_width_sweep &&
@@ -123,12 +129,12 @@ env:
   FROST_REUSE_REF: ${{ github.ref_name }}
 
 jobs:
-  # Toggle coverage and manual vector runs go directly to the shared image.
+  # Toggle coverage and standalone vector runs go directly to the shared image.
   # Regular CI runs on main, on demand or for the run-ci label.
   gate:
     name: Select jobs
     if: >-
-      ${{ github.event_name != 'workflow_dispatch' ||
+      ${{ (github.event_name != 'workflow_dispatch' && github.event_name != 'schedule') ||
       (!inputs.toggle_coverage && !inputs.integer_corners &&
       inputs.campaign != 'complete' && inputs.slice == '') }}
     runs-on: ubuntu-26.04
@@ -276,9 +282,11 @@ jobs:
         run: |
           number=${MAIN_RUN:-$GITHUB_RUN_NUMBER}
           slices=1
+          extra=()
           case "$GITHUB_EVENT_NAME" in
             push) slices=$SLICES_PER_MAIN_RUN ;;
-            pull_request) number=$PR_NUMBER ;;
+            pull_request) number=$PR_NUMBER; extra+=(--crypto) ;;
+            schedule) test "$CAMPAIGN" = complete ;;
           esac
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "${INTEGER_CORNERS:-}" == true ]]; then
             if [[ "$CAMPAIGN" != rotation || -n "$SLICE" ]]; then
@@ -289,7 +297,7 @@ jobs:
           else
             matrix=$(python3 tests/rvv_ci.py matrix \
               --run-number "$number" --slices-per-run "$slices" \
-              --campaign "$CAMPAIGN" --slice "$SLICE")
+              --campaign "$CAMPAIGN" --slice "$SLICE" "${extra[@]}")
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
@@ -3105,7 +3113,8 @@ jobs:
     needs: [build-docker, test-rvv]
     if: >-
       ${{ !cancelled() && needs.build-docker.result == 'success' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' &&
+      (github.event_name == 'push' ||
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') &&
       !inputs.toggle_coverage && inputs.campaign == 'complete')) }}
     steps:
       - uses: actions/checkout@v7.0.1
