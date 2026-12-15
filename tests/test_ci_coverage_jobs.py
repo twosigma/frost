@@ -32,6 +32,7 @@ from ci_matrix import (
     UPLOAD_STEP,
     WORKFLOW,
     coverage_artifacts,
+    coverage_matrix,
     expand_matrix,
     workflow_jobs,
 )
@@ -71,11 +72,7 @@ def test_coverage_is_selected_by_the_matrix(toggle: bool) -> None:
     for name, axis in COVERAGE_AXES.items():
         job = jobs[name]
         steps = {s.get("name"): s for s in job["steps"]}
-        matrix = (
-            job_matrix(coverage_only=toggle)
-            if name == "test-verilator"
-            else job["strategy"]["matrix"]
-        )
+        matrix = coverage_matrix(name, job, toggle_coverage=toggle)
         for combo in expand_matrix(matrix):
             if axis is not None:
                 assert "coverage" in combo["shard"], (name, combo)

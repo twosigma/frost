@@ -7,19 +7,17 @@
  * of adds, subtracts, logic operations, W forms or shifts takes about one
  * cycle per operation (1.01 to 1.09 measured). Two independent add chains
  * take 1.02 cycles per operation: port 1 issues no entry that is ready only
- * through a wakeup lane. ALULAT_LIMITS turns the printed counts into
- * pass/fail assertions.
+ * through a wakeup lane. Check both results, retirement and minimum cycles.
+ * ALULAT_LIMITS adds the cycle ceilings.
  */
 #include "uart.h"
 
-extern unsigned long add_chain(unsigned long, unsigned long);
-extern unsigned long addi_chain(unsigned long, unsigned long);
-extern unsigned long xor_chain(unsigned long, unsigned long);
-extern unsigned long addw_chain(unsigned long, unsigned long);
-extern unsigned long sub_chain(unsigned long, unsigned long);
-extern unsigned long mix_chain(unsigned long, unsigned long);
-extern unsigned long pair_chain(unsigned long, unsigned long);
-extern unsigned long slli_chain(unsigned long, unsigned long);
+struct result {
+    unsigned long t4, t5, retired;
+};
+typedef unsigned long chain(unsigned long groups, unsigned long id, struct result *out);
+extern chain add_chain, addi_chain, xor_chain, addw_chain, sub_chain, mix_chain, pair_chain,
+    slli_chain;
 
 #define GROUPS 16ul
 
@@ -33,20 +31,22 @@ extern unsigned long slli_chain(unsigned long, unsigned long);
 
 struct probe {
     const char *name;
-    unsigned long (*run)(unsigned long, unsigned long);
+    chain *run;
     unsigned long ops_per_group;
     unsigned long limit;
+    unsigned long t4, t5;
 };
 
+/* 512 steps starting at t4=1, t5=2. Each mix step adds eight to t4. */
 static const struct probe probes[] = {
-    {"add", add_chain, 32, LIMIT_WAKE},
-    {"addi", addi_chain, 32, LIMIT_WAKE},
-    {"xor", xor_chain, 32, LIMIT_WAKE},
-    {"addw", addw_chain, 32, LIMIT_WAKE},
-    {"sub", sub_chain, 32, LIMIT_WAKE},
-    {"mix", mix_chain, 192, LIMIT_WAKE},
-    {"pair", pair_chain, 64, LIMIT_PAIR},
-    {"slli", slli_chain, 32, LIMIT_WAKE},
+    {"add", add_chain, 32, LIMIT_WAKE, 1537, 2},
+    {"addi", addi_chain, 32, LIMIT_WAKE, 513, 2},
+    {"xor", xor_chain, 32, LIMIT_WAKE, 1, 2},
+    {"addw", addw_chain, 32, LIMIT_WAKE, 1537, 2},
+    {"sub", sub_chain, 32, LIMIT_WAKE, 1ul - 1536, 2},
+    {"mix", mix_chain, 192, LIMIT_WAKE, 4097, 2},
+    {"pair", pair_chain, 64, LIMIT_PAIR, 1537, 1538},
+    {"slli", slli_chain, 32, LIMIT_WAKE, 0, 2},
 };
 
 int main(void)
@@ -55,8 +55,22 @@ int main(void)
     uart_puts("ALULAT begin\n");
     for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
         const struct probe *p = &probes[i];
-        p->run(2, 0); /* warm the instruction path */
-        unsigned long cycles = p->run(GROUPS, 0x7200 + i);
+        struct result r;
+        p->run(2, 0, &r); /* warm the instruction path */
+        unsigned long cycles = p->run(GROUPS, 0x7200 + i, &r);
+        /* Include the decrement and branch per group and three counter reads.
+         * At most two instructions retire per cycle. */
+        unsigned long body = GROUPS * (p->ops_per_group + 2);
+        if (r.retired != body + 3 || cycles < body / 2 || r.t4 != p->t4 || r.t5 != p->t5) {
+            uart_printf("ALULAT invalid %s cycles=%lu instret=%lu t4=%lx t5=%lx\n",
+                        p->name,
+                        cycles,
+                        r.retired,
+                        r.t4,
+                        r.t5);
+            failures++;
+            continue;
+        }
         unsigned long v = cycles * 100 / (GROUPS * p->ops_per_group);
         uart_printf("ALULAT %s cycles/op=%lu.%02lu\n", p->name, v / 100, v % 100);
 #ifdef ALULAT_LIMITS
@@ -72,7 +86,7 @@ int main(void)
 #endif
     }
     if (failures) {
-        uart_printf("<<FAIL>> %d chains over their limits\n", failures);
+        uart_printf("<<FAIL>> %d failed ALU chains\n", failures);
         return 1;
     }
     uart_puts("ALULAT <<PASS>>\n");

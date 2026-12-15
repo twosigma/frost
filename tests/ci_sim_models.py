@@ -152,17 +152,21 @@ def effective_verilator_threads(
 
 
 def ddr_timing_args(arguments: str) -> list[str]:
-    """Move decimal overrides to plusargs. Verilator evaluates other expressions."""
+    """Identify runtime decimal pins when planning a build. Reject unsafe draws."""
     values = {}
     for arg in arguments.split():
         name, _, value = arg.removeprefix("-G").partition("=")
         if arg.startswith("-G") and name in DDR_PARAMETERS:
             values[name] = value
-    return [
-        f"-G{name}={value}"
+    decimal = {
+        name: int(value)
         for name, value in values.items()
-        if re.fullmatch(r"0|[1-9][0-9]{0,9}", value) and int(value) <= 0xFFFFFFFF
-    ]
+        if re.fullmatch(r"0|[1-9][0-9]*", value)
+    }
+    latency, jitter, reorder = (decimal.get(name, 0) for name in DDR_PARAMETERS)
+    if reorder > 1 or latency + jitter + 7 * reorder > 65535:
+        raise ValueError("Invalid DDR delay or reordering pin")
+    return [f"-G{name}={value}" for name, value in decimal.items()]
 
 
 def ordered_parameters(arguments: list[str]) -> list[str]:
@@ -185,9 +189,10 @@ def ordered_parameters(arguments: list[str]) -> list[str]:
 def settings(top: str, env: Mapping[str, str]) -> dict[str, str]:
     """Describe the Makefile inputs for a clean build in the shared image."""
     arguments = env.get("FROST_VERILATOR_EXTRA_ARGS", "").split()
-    if top == "frost":
+    if top in ("frost", "axi_behavioral_memory"):
         runtime = {arg.split("=")[0] for arg in ddr_timing_args(" ".join(arguments))}
         arguments = [arg for arg in arguments if arg.split("=")[0] not in runtime]
+    if top == "frost":
         # The Makefile enables assertions for this top.
         if all(
             arg.startswith(("-G", "-D", "+define+"))

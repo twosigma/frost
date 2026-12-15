@@ -59,32 +59,62 @@ class OrderInterface(StreamInterface):
         super().__init__(dut)
         self.cycle = 0
         self.trace: list[dict[str, int]] = []
-        self.cdb_values: dict[int, list[int]] = {}
+        self.b_tag: int | None = None
+        self.b_slot: int | None = None
+        self.b_returned = False
+        self.b_launch = -1
+        self.new_granted = False
+        self.b_beat: int | None = None
 
     async def step(self) -> None:
         """Sample hit-path stages, probe service and the cut before the edge."""
         await Timer(1, unit="ps")
         c = self.dut.cache
+        d = self.dut
+        # After training, only NEW is supplied on the home grant bus.
+        if (
+            self.b_tag is not None
+            and d.i_cache_g_valid.value
+            and d.o_cache_g_ready.value
+        ):
+            self.new_granted = True
+        if d.o_lq_mem_read_en.value and int(d.o_coherent_read_tag.value) == self.b_tag:
+            assert self.b_slot is None and int(d.o_lq_mem_read_addr.value) == SECTOR
+            self.b_slot = int(d.o_lq_mem_read_id.value)
+            self.b_launch = self.cycle
+        live = self.b_slot is not None and not self.b_returned
         self.trace.append(
             {
                 "cycle": self.cycle,
-                "s2": int(c.s2_valid_q.value),
-                "s3": int(c.s3_valid_q.value),
-                "s4": int(c.s4_valid_q.value),
-                "answer": int(c.s4_valid_q.value) | int(c.bypass_path_s3.value),
+                "s2": int(
+                    live
+                    and c.s2_valid_q.value
+                    and int(c.s2_slot_q.value) == self.b_slot
+                ),
+                "answer": int(
+                    live
+                    and (
+                        (c.s4_valid_q.value and int(c.s4_slot_q.value) == self.b_slot)
+                        or (
+                            c.bypass_path_s3.value
+                            and int(c.s3_slot_q.value) == self.b_slot
+                        )
+                    )
+                ),
                 "probe": int(c.probe_valid_q.value),
-                "capture": int(self.dut.i_probe_valid.value)
-                & int(self.dut.o_probe_ready.value),
-                "cut": int(c.cut_phase_q.value),
-                "reply": int(self.dut.o_reply_valid.value)
-                & int(self.dut.i_reply_ready.value),
-                "replay": int(self.dut.core.u_rob.rob_replay.value),
             }
         )
-        if int(self.dut.i_rst_n.value):
-            cdb = self.read_cdb_output()
-            if cdb.valid:
-                self.cdb_values.setdefault(cdb.tag, []).append(cdb.value)
+        if (
+            live
+            and d.cache_read_valid.value
+            and not d.i_cache_read_hold.value
+            and int(d.cache_read_id.value) == self.b_slot
+        ):
+            assert not d.cache_read_error.value
+            self.b_beat = int(d.cache_read_data.value)
+            allowed = (OLD, NEW) if self.new_granted else (OLD,)
+            assert self.b_beat in {word * 0x100000001 for word in allowed}
+            self.b_returned = True
         self.cycle += 1
         await super().step()
 
@@ -125,6 +155,7 @@ async def run_offset(dut: Any, offset: int) -> dict[str, Any]:
     assert any(c["tag"] == seed for c in b.commits)
     older = await b.dispatch(make_int_req(pc=0x4000, rd=8))
     younger = await b.dispatch(make_int_req(pc=0x4004, rd=9))
+    b.b_tag = younger
     await issue(b, younger, OP_LW, SECTOR)
     issue_cycle = b.cycle
     for _ in range(offset):
@@ -168,30 +199,43 @@ async def run_offset(dut: Any, offset: int) -> dict[str, Any]:
         await b.step()
     assert older in b.values and younger in b.values, (b.values, b.requests)
     replay_flag = bool(int(dut.core.u_rob.rob_replay.value) >> younger & 1)
-    b.set_commit_hold(False)
-    for _ in range(40):
-        await b.step()
-    b.set_commit_hold(True)
-    trap_pending = bool(int(dut.o_trap_pending.value))
-    trap_cause = int(dut.o_trap_cause.value)
-    committed = [c["tag"] for c in b.commits]
+    assert b.b_returned and b.values[older] == NEW and b.values[younger] in (OLD, NEW)
+    a_value, b_value = b.values[older], b.values[younger]
+    assert (b.b_beat, b_value) in {(w * 0x100000001, w) for w in (OLD, NEW)}
+    b.b_tag = None  # A reissued B belongs to a different generation.
+    if b_value == OLD:
+        assert b.b_launch <= reply_cycle and replay_flag
+        await b.retire({older: NEW, younger: OLD}, younger)
+    else:
+        await b.retire(
+            {older: NEW, younger: NEW},
+            overlapping=younger if b.b_launch <= reply_cycle else None,
+        )
+    if b.live:
+        assert replay_flag
+        # Only the younger load spanned this cut. A conservative replay
+        # must still name B, have no writeback and make forward progress.
+        assert capture_cycle <= reply_cycle and int(dut.o_trap_pending.value)
+        assert int(dut.o_trap_cause.value) == EXC_MEM_REPLAY
+        await b.restart(SECTOR, image(NEW), NEW)
+    else:
+        assert not replay_flag
     answer_cycles = [
         t["cycle"] for t in b.trace if t["answer"] and t["cycle"] >= issue_cycle
     ]
     s2_cycles = [t["cycle"] for t in b.trace if t["s2"] and t["cycle"] >= issue_cycle]
-    overlap = [t["cycle"] for t in b.trace if t["answer"] and t["probe"]]
+    overlap = [
+        t["cycle"]
+        for t in b.trace
+        if t["answer"] and t["probe"] and capture_cycle <= t["cycle"] <= reply_cycle
+    ]
     return {
         "offset": offset,
         "older": older,
         "younger": younger,
-        "a_value": b.values[older],
-        "b_value": b.values[younger],
-        "b_values": b.cdb_values.get(younger, []),
-        "trap_pending": trap_pending,
-        "trap_cause": trap_cause,
+        "a_value": a_value,
+        "b_value": b_value,
         "b_replay_flag": replay_flag,
-        "a_committed": older in committed,
-        "b_committed": younger in committed,
         "issue": issue_cycle,
         "capture": capture_cycle,
         "reply": reply_cycle,
@@ -210,18 +254,6 @@ async def corr_hit_path_across_invalidating_probe(dut: Any) -> None:
         r = await run_offset(dut, offset)
         results.append(r)
         dut._log.info("CORR %s", r)
-        assert r["a_value"] == NEW
-        assert r["a_committed"]
-        # Each load answers once; a second answer could hide a stale first one.
-        assert r["b_values"] == [r["b_value"]], r
-        if r["b_value"] == OLD:
-            # B observed the line before the invalidation: it must be flagged
-            # and must not retire behind A; it waits at the head as a replay.
-            assert r["b_replay_flag"], r
-            assert not r["b_committed"], r
-            assert r["trap_pending"] and r["trap_cause"] == EXC_MEM_REPLAY, r
-        if r["b_committed"]:
-            assert r["b_value"] == NEW, r
     # The sweep must reach the reviewed case: a hit-path answer (stage-3 bypass
     # or stage-4 buffered) while the invalidating probe is in service.
     assert any(r["answer_during_probe"] for r in results), results

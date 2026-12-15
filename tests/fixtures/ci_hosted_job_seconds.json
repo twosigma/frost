@@ -174,7 +174,9 @@
     "Load queue configurations": "Estimated from the four retained task measurements, plus 600 seconds for job setup.",
     "Write buffer wrapper covers": "Estimated from the three measured cover searches plus 600 seconds for setup, rounded up.",
     "Vector 1a": "The 2700 s baseline estimate plus 2419.455 s of additional local task budget including admission above 501.915 s, scaled by the recorded hosted/local BMC ratio 12942.92 / 6140. The expanded shard has no hosted measurement.",
-    "Other tasks": "The 6150 s hosted job plus 268.14 s for the increase in the two full-width AXI mux checks, rounded up."
+    "Other tasks": "The 6150 s hosted job plus 268.14 s for the increase in the two full-width AXI mux checks, rounded up.",
+    "Vector 1d": "The three vector CSR tasks have a 324.338 s sum of local maxima. Round up after adding the 600 s formal setup allowance. The new shard has no hosted measurement.",
+    "Coherence L1D heavy 3a": "The full-line withdrawal BMC with dc2 took 6298.649 s locally. Round up after adding the 600 s formal setup allowance. The revised shard has no hosted measurement."
   },
   "formal": {
     "CSR profiling": 7654,
@@ -208,7 +210,7 @@
     "Coherence L1D heavy 1b": 6103,
     "Coherence L1D heavy 2a": 4930,
     "Coherence L1D heavy 2b": 3471,
-    "Coherence L1D heavy 3a": 6854,
+    "Coherence L1D heavy 3a": 6899,
     "Coherence L1D heavy 3b": 9289,
     "Coherence L1D home premises": 1347,
     "Coherence array 1": 5079,
@@ -264,7 +266,7 @@
     "Vector 1a": 7800,
     "Vector 1b": 2501,
     "Vector 1c": 2148,
-    "Vector 1d": 2670,
+    "Vector 1d": 925,
     "Vector 2a": 1978,
     "Vector 2b": 2658,
     "Vector 2c": 2528,

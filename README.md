@@ -115,12 +115,13 @@ WAVES=1 ./scripts/frost.py cocotb directed_traps
 
 A standalone C++ Verilator runner simulates the `frost` SystemVerilog RTL with
 live UART output and no Python in the clock loop. On full CI runs, `test-native`
-compares BRAM and DDR `hello_world` and BRAM CoreMark with their live, unseeded
-cocotb counterparts. It compares total cycles, CPU UART output reconstructed
-from the cocotb Run 1 log, and CoreMark's printed tick value. It also checks
-workload pass conditions, CoreMark CRCs, and native summary fields.
-Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the full
-comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint replay.
+compares BRAM and DDR `hello_world` and BRAM CoreMark with live, unseeded
+cocotb runs. It checks the staged images, measured cycle totals, CoreMark ticks
+and every Run 1 CPU UART write before the TX FIFO. Each run must also meet
+its workload's completion and validation checks.
+Run `./scripts/frost.py run python3 -m tests.test_native_sim --all` for the
+full comparison, which adds DDR CoreMark and BRAM `hello_world` checkpoint
+replay.
 
 ```bash
 ./scripts/frost.py native hello_world

@@ -18,7 +18,7 @@ The model's own round functions first reproduce the FIPS-197 examples (an
 AES-128 encryption and decryption, and the AES-128 and AES-256 key
 expansions), built only from the operations the block implements. Then random
 states, keys and round numbers, including out-of-range ones, run through every
-operation back to back; each result is compared three cycles after the cycle
+operation in bursts with bubbles; each result is compared three cycles after the cycle
 that takes the input.
 """
 
@@ -28,6 +28,8 @@ from typing import Any
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+from .pipeline import issue_slots
 
 LATENCY = 3
 OPS = {"EF": 0, "EM": 1, "DF": 2, "DM": 3, "Z": 4, "KF1": 5, "KF2": 6}
@@ -182,7 +184,7 @@ def check_model() -> None:
 
 @cocotb.test()
 async def test_vec_aes_group_random(dut: Any) -> None:
-    """Every operation on random values, back to back."""
+    """Every operation on random values, in bursts with bubbles."""
     check_model()
     rng = random.Random(2032)
     Clock(dut.i_clk, 2, unit="ns").start()
@@ -198,10 +200,10 @@ async def test_vec_aes_group_random(dut: Any) -> None:
     count = 3000
     pending: dict[int, tuple[str, int, int, int, int]] = {}
     checked = 0
-    for cycle in range(count + LATENCY + 1):
-        if cycle < count:
-            op = names[cycle % len(names)] if cycle < 7 * 16 else rng.choice(names)
-            rnd = cycle % 16 if cycle < 7 * 16 else rng.randrange(16)
+    for cycle, index in enumerate(issue_slots(count, LATENCY)):
+        if index is not None:
+            op = names[index % len(names)] if index < 7 * 16 else rng.choice(names)
+            rnd = index % 16 if index < 7 * 16 else rng.randrange(16)
             state, key = rng.getrandbits(128), rng.getrandbits(128)
             dut.i_valid.value = 1
             dut.i_op.value = OPS[op]
@@ -214,14 +216,16 @@ async def test_vec_aes_group_random(dut: Any) -> None:
         await RisingEdge(dut.i_clk)
         await ReadOnly()
         origin = cycle - LATENCY
+        assert int(dut.o_valid.value) == int(origin in pending), (
+            f"cycle {cycle}: incorrect valid for input cycle {origin}"
+        )
         if origin in pending:
             op, rnd, state, key, want = pending.pop(origin)
-            assert int(dut.o_valid.value) == 1
             got = int(dut.o_result.value)
             assert got == want, (
                 f"{op} rnd={rnd} state={state:#x} key={key:#x}: {got:#x} want {want:#x}"
             )
             checked += 1
         await FallingEdge(dut.i_clk)
-    assert checked == count
+    assert not pending and checked == count
     dut._log.info(f"{checked} AES operations checked")

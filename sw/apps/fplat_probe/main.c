@@ -6,29 +6,21 @@
  * FMA (through the addend and through the multiplicand), and divide chains,
  * for a square-root/add pair, and for independent add, multiply and FMA
  * streams at both precisions. FP load-to-use measures fld and fmv.x.d
- * per ring node against ld on the same ring. FPLAT_LIMITS checks the
+ * per ring node against ld on the same ring. All rows check result bits or
+ * pointers, retired instructions and minimum cycles. FPLAT_LIMITS caps the
  * dependent add, multiply, FMA and divide figures, the three independent
  * streams, and FP load-to-use.
  */
 #include "uart.h"
 #include <stdint.h>
 
-typedef unsigned long (*loop_fn)(unsigned long, const void *, unsigned long);
-
-#define DECL(p)                                                                                    \
-    extern unsigned long fadd_dep_##p(unsigned long, const void *, unsigned long);                 \
-    extern unsigned long fmul_dep_##p(unsigned long, const void *, unsigned long);                 \
-    extern unsigned long fmadd_acc_##p(unsigned long, const void *, unsigned long);                \
-    extern unsigned long fmadd_mul_##p(unsigned long, const void *, unsigned long);                \
-    extern unsigned long fdiv_dep_##p(unsigned long, const void *, unsigned long);                 \
-    extern unsigned long fsqrt_pair_##p(unsigned long, const void *, unsigned long);               \
-    extern unsigned long fadd_thr_##p(unsigned long, const void *, unsigned long);                 \
-    extern unsigned long fmul_thr_##p(unsigned long, const void *, unsigned long);                 \
-    extern unsigned long fmadd_thr_##p(unsigned long, const void *, unsigned long);
-DECL(s)
-DECL(d)
-extern unsigned long fld_chase(unsigned long, const void *, unsigned long);
-extern unsigned long ld_chase(unsigned long, const void *, unsigned long);
+struct result {
+    unsigned long retired, bits[16];
+};
+typedef unsigned long loop(unsigned long, const void *, unsigned long, struct result *);
+extern loop fadd_dep_s, fadd_dep_d, fmul_dep_s, fmul_dep_d, fmadd_acc_s, fmadd_acc_d, fmadd_mul_s,
+    fmadd_mul_d, fdiv_dep_s, fdiv_dep_d, fsqrt_pair_s, fsqrt_pair_d, fadd_thr_s, fadd_thr_d,
+    fmul_thr_s, fmul_thr_d, fmadd_thr_s, fmadd_thr_d, fld_chase, ld_chase;
 
 /* Doubles at 0, singles at byte 128; the slots match loops.S. */
 static union {
@@ -48,37 +40,54 @@ static unsigned long ring[RING_NODES * 8] __attribute__((aligned(64)));
 
 #define GROUPS 6
 
-/* Cycles per operation in hundredths: ops per group = 16 bodies x per_body.
- * warm_groups runs before timing to warm instructions and working data. */
-static unsigned long
-measure(loop_fn fn, const void *arg, unsigned per_body, unsigned long warm_groups, unsigned long id)
-{
-    fn(warm_groups, arg, 0); /* warm */
-    unsigned long c = fn(GROUPS, arg, id);
-    return c * 100 / (GROUPS * 16ul * per_body);
-}
+struct test {
+    const char *name;
+    loop *fn;
+    unsigned per_body;
+    unsigned long limit; /* hundredths of a cycle, 0 for none */
+    unsigned long expected;
+};
 
 static int failures;
 
-static void report(const char *name, unsigned long v, unsigned long limit)
+static void
+measure(const struct test *test, const void *arg, unsigned warm_groups, unsigned long id)
 {
-    uart_printf("FPLAT %s cycles/op=%lu.%02lu\n", name, v / 100, v % 100);
+    struct result r;
+    test->fn(warm_groups, arg, 0, &r);
+    unsigned long cycles = test->fn(GROUPS, arg, id, &r);
+    /* Two instructions per pair (also when reporting per pair or node),
+     * sixteen per stream body, two loop instructions and three counter reads. */
+    unsigned results = test->per_body == 16 ? 16 : 1;
+    unsigned body = GROUPS * (16 * (test->per_body == 16 ? 16 : 2) + 2);
+    if (r.retired != body + 3 || cycles < body / 2) {
+        uart_printf("FPLAT invalid %s cycles=%lu instret=%lu\n", test->name, cycles, r.retired);
+        failures++;
+        return;
+    }
+    for (unsigned i = 0; i < results; i++) {
+        if (r.bits[i] != test->expected) {
+            uart_printf("FPLAT %s result %u = %lx, expected %lx\n",
+                        test->name,
+                        i,
+                        r.bits[i],
+                        test->expected);
+            failures++;
+            return;
+        }
+    }
+    unsigned long v = cycles * 100 / (GROUPS * 16ul * test->per_body);
+    uart_printf("FPLAT %s cycles/op=%lu.%02lu\n", test->name, v / 100, v % 100);
 #ifdef FPLAT_LIMITS
-    if (limit && v > limit) {
-        uart_printf("FPLAT over limit: %s above %lu.%02lu\n", name, limit / 100, limit % 100);
+    if (test->limit && v > test->limit) {
+        uart_printf("FPLAT over limit: %s above %lu.%02lu\n",
+                    test->name,
+                    test->limit / 100,
+                    test->limit % 100);
         failures++;
     }
-#else
-    (void) limit;
 #endif
 }
-
-struct test {
-    const char *name;
-    loop_fn fn;
-    unsigned per_body;
-    unsigned long limit; /* hundredths of a cycle, 0 for none */
-};
 
 /* Limits (hundredths): the sync #20 targets (dependent add/multiply/FMA
  * 6-7 cycles, one independent operation per cycle, divide about 15 / 25,
@@ -113,36 +122,41 @@ int main(void)
     for (unsigned i = 0; i < RING_NODES; i++)
         ring[i * 8] = (unsigned long) &ring[((i * 37 + 11) % RING_NODES) * 8];
 
+    /* IEEE round-to-nearest-even results after 96 bodies, with fused FMAs
+     * and NaN-boxed singles. The inverse pairs return to 1 except fdiv.s. */
+#define ONE_S 0xffffffff3f800000ul
+#define ONE_D 0x3ff0000000000000ul
     static const struct test tests[] = {
-        {"fadd_dep_s", fadd_dep_s, 2, LIM_DEP},
-        {"fadd_dep_d", fadd_dep_d, 2, LIM_DEP},
-        {"fmul_dep_s", fmul_dep_s, 2, LIM_DEP},
-        {"fmul_dep_d", fmul_dep_d, 2, LIM_DEP},
-        {"fmadd_acc_s", fmadd_acc_s, 2, LIM_DEP},
-        {"fmadd_acc_d", fmadd_acc_d, 2, LIM_DEP},
-        {"fmadd_mul_s", fmadd_mul_s, 2, LIM_DEP},
-        {"fmadd_mul_d", fmadd_mul_d, 2, LIM_DEP},
-        {"fdiv_dep_s", fdiv_dep_s, 2, LIM_FDIV_S},
-        {"fdiv_dep_d", fdiv_dep_d, 2, LIM_FDIV_D},
-        {"fsqrt_pair_s", fsqrt_pair_s, 1, 0},
-        {"fsqrt_pair_d", fsqrt_pair_d, 1, 0},
-        {"fadd_thr_s", fadd_thr_s, 16, LIM_THR},
-        {"fadd_thr_d", fadd_thr_d, 16, LIM_THR},
-        {"fmul_thr_s", fmul_thr_s, 16, LIM_THR},
-        {"fmul_thr_d", fmul_thr_d, 16, LIM_THR},
-        {"fmadd_thr_s", fmadd_thr_s, 16, LIM_THR},
-        {"fmadd_thr_d", fmadd_thr_d, 16, LIM_THR},
+        {"fadd_dep_s", fadd_dep_s, 2, LIM_DEP, ONE_S},
+        {"fadd_dep_d", fadd_dep_d, 2, LIM_DEP, ONE_D},
+        {"fmul_dep_s", fmul_dep_s, 2, LIM_DEP, ONE_S},
+        {"fmul_dep_d", fmul_dep_d, 2, LIM_DEP, ONE_D},
+        {"fmadd_acc_s", fmadd_acc_s, 2, LIM_DEP, ONE_S},
+        {"fmadd_acc_d", fmadd_acc_d, 2, LIM_DEP, ONE_D},
+        {"fmadd_mul_s", fmadd_mul_s, 2, LIM_DEP, ONE_S},
+        {"fmadd_mul_d", fmadd_mul_d, 2, LIM_DEP, ONE_D},
+        {"fdiv_dep_s", fdiv_dep_s, 2, LIM_FDIV_S, 0xffffffff3f7ffffcul},
+        {"fdiv_dep_d", fdiv_dep_d, 2, LIM_FDIV_D, ONE_D},
+        {"fsqrt_pair_s", fsqrt_pair_s, 1, 0, 0xffffffff3fba827aul},
+        {"fsqrt_pair_d", fsqrt_pair_d, 1, 0, 0x3ff7504f333f9de7ul},
+        {"fadd_thr_s", fadd_thr_s, 16, LIM_THR, 0xffffffff3fe66666ul},
+        {"fadd_thr_d", fadd_thr_d, 16, LIM_THR, 0x3ffccccccccccccdul},
+        {"fmul_thr_s", fmul_thr_s, 16, LIM_THR, 0xffffffff3f451eb8ul},
+        {"fmul_thr_d", fmul_thr_d, 16, LIM_THR, 0x3fe8a3d70a3d70a4ul},
+        {"fmadd_thr_s", fmadd_thr_s, 16, LIM_THR, 0xffffffff3fa28f5cul},
+        {"fmadd_thr_d", fmadd_thr_d, 16, LIM_THR, 0x3ff451eb851eb852ul},
     };
     uart_puts("FPLAT begin\n");
     for (unsigned i = 0; i < sizeof tests / sizeof tests[0]; i++)
-        report(tests[i].name,
-               measure(tests[i].fn, &konst, tests[i].per_body, 1, 0x7800 + i),
-               tests[i].limit);
-    /* Warm every ring node so the timed chase measures load-to-use. */
-    report("fld_fmv_node", measure(fld_chase, &ring[0], 1, RING_NODES / 16, 0x7880), LIM_FLD_NODE);
-    report("ld_node", measure(ld_chase, &ring[0], 2, RING_NODES / 32, 0x7881), 0);
+        measure(&tests[i], &konst, 1, 0x7800 + i);
+    /* At 96 and 192 hops the 64-node permutation reaches nodes 32 and 0. */
+    const struct test fld = {
+        "fld_fmv_node", fld_chase, 1, LIM_FLD_NODE, (unsigned long) &ring[32 * 8]};
+    const struct test ld = {"ld_node", ld_chase, 2, 0, (unsigned long) &ring[0]};
+    measure(&fld, ring, RING_NODES / 16, 0x7880);
+    measure(&ld, ring, RING_NODES / 32, 0x7881);
     if (failures) {
-        uart_printf("<<FAIL>> %d FP figures over their limits\n", failures);
+        uart_printf("<<FAIL>> %d failed FP probe checks\n", failures);
         return 1;
     }
     uart_puts("FPLAT <<PASS>>\n");

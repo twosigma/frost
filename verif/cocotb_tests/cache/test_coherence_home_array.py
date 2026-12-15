@@ -12,13 +12,15 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Check independent tag decisions and physical-row data hazards."""
+"""Check independent tag decisions, row pipeline timing and data hazards."""
 
 import random
 from typing import Any
 
 import cocotb
 from cocotb.triggers import Timer
+
+from cocotb_tests.pipeline_timing import check_valid, pulse_train
 
 
 class Array:
@@ -32,6 +34,12 @@ class Array:
         self.reads: dict[int, int] = {}
         self.read_done: list[int] = []
         self.updated: list[int] = []
+        self.edge = 0
+        self.read_due: dict[int, int] = {}
+        self.update_due: dict[int, int] = {}
+        # Edges are sampled before the flop. Stage zero captures on fire.
+        self.read_delay = self.get("DATA_READ_LATENCY") + 1
+        self.update_delay = self.get("DATA_WRITE_LATENCY") + 1
         self.tags: list[tuple[int, ...]] = []
         self.overlap = 0
 
@@ -54,16 +62,22 @@ class Array:
         await Timer(1, unit="ns")
 
     async def tick(self, count: int = 1) -> None:
-        """Check every accepted read against the masked-write reference."""
+        """Reconcile both response pipelines and check all returned bytes."""
         for _ in range(count):
             await self.set(i_clk=0)
-            if self.get("o_read_valid"):
-                token = self.get("o_read_token")
-                assert token in self.reads
-                assert self.get("o_read_data") == self.reads.pop(token)
-                self.read_done.append(token)
-            if self.get("o_updated"):
-                self.updated.append(self.get("o_updated_token"))
+            read = self.read_due.pop(self.edge, None)
+            assert self.get("o_read_valid") == (read is not None), (self.edge, read)
+            assert self.get("o_read_valid_onehot") == (0 if read is None else 1 << read)
+            if read is not None:
+                assert self.get("o_read_token") == read
+                assert read in self.reads
+                assert self.get("o_read_data") == self.reads.pop(read)
+                self.read_done.append(read)
+            update = self.update_due.pop(self.edge, None)
+            assert self.get("o_updated") == (update is not None), (self.edge, update)
+            if update is not None:
+                assert self.get("o_updated_token") == update, (self.edge, update)
+                self.updated.append(update)
             if self.get("o_resp_valid") and self.get("i_resp_ready"):
                 self.tags.append(
                     tuple(
@@ -85,7 +99,11 @@ class Array:
                 token = self.get("i_read_token")
                 assert token not in self.reads
                 self.reads[token] = self.rows[row]
+                self.read_due[self.edge + self.read_delay] = token
             if wf:
+                self.update_due[self.edge + self.update_delay] = self.get(
+                    "i_update_token"
+                )
                 row = self.get("i_update_addr") & -self.line, self.get("i_update_way")
                 value = self.rows.get(row, 0)
                 for byte in range(self.line):
@@ -95,6 +113,7 @@ class Array:
                         )
                 self.rows[row] = value
             self.overlap += bool(rf and wf)
+            self.edge += 1
             await self.set(i_clk=1)
             await self.set(i_clk=0)
 
@@ -106,6 +125,8 @@ class Array:
         await self.set(i_rst=1)
         await self.set(i_clk=1)
         await self.set(i_clk=0, i_rst=0, i_resp_ready=1, i_resp_claim=1)
+        self.read_due.clear()
+        self.update_due.clear()
         self.reads.clear()
         self.read_done.clear()
         self.updated.clear()
@@ -164,6 +185,74 @@ class Array:
 
 
 @cocotb.test()
+async def row_pipeline_timing(dut: Any) -> None:
+    """Track each accepted update and explicit read from stage zero to its row."""
+    b = Array(dut)
+    await b.reset()
+    set_bits = len(dut.tag_raddr)
+    # Input indices double as sets. These addresses have no high bits to fold.
+    ways = [way % len(dut.i_exclude) for way in (2, 0, 3, 1)]
+    data = [int.from_bytes(bytes([i]) * b.line, "little") for i in range(1, 5)]
+
+    # Stage zero captures the request, so the output is at index LATENCY.
+    for cycle, slots in enumerate(pulse_train(b.get("DATA_WRITE_LATENCY") + 1)):
+        launch = slots[0]
+        if launch is None:
+            await b.set(i_update_valid=0, i_update_mask=0)
+        else:
+            await b.set(
+                i_update_valid=1,
+                i_update_addr=launch * b.line,
+                i_update_way=ways[launch],
+                i_update_data=data[launch],
+                i_update_mask=(1 << b.line) - 1,
+                i_update_token=launch + 1,
+            )
+            assert b.get("o_update_ready"), cycle
+        await b.tick()
+        check_valid("write_valid_q", cycle, b.get("write_valid_q"), slots)
+        assert not b.get("read_valid_q") and not b.get("o_read_valid"), cycle
+        for stage, item in enumerate(slots):
+            if item is not None:
+                row = (ways[item] << set_bits) | item
+                assert int(dut.write_token_q[stage].value) == item + 1, (cycle, stage)
+                assert int(dut.write_row_q[stage].value) == row, (cycle, stage)
+                assert b.get("write_data_q") & (1 << stage), (cycle, stage)
+        due = slots[-1]
+        assert b.get("o_updated") == (due is not None), cycle
+        if due is not None:
+            assert b.get("o_updated_token") == due + 1, cycle
+
+    for cycle, slots in enumerate(pulse_train(b.get("DATA_READ_LATENCY") + 1)):
+        launch = slots[0]
+        if launch is None:
+            await b.set(i_read_valid=0)
+        else:
+            await b.set(
+                i_read_valid=1,
+                i_read_addr=launch * b.line,
+                i_read_way=ways[launch],
+                i_read_token=launch + 9,
+            )
+            assert b.get("o_read_ready"), cycle
+        await b.tick()
+        check_valid("read_valid_q", cycle, b.get("read_valid_q"), slots)
+        assert not b.get("write_valid_q") and not b.get("o_updated"), cycle
+        for stage, item in enumerate(slots):
+            if item is not None:
+                assert int(dut.read_token_q[stage].value) == item + 9, (cycle, stage)
+                assert int(dut.read_set_q[stage].value) == item, (cycle, stage)
+                assert int(dut.read_way_q[stage].value) == ways[item], (cycle, stage)
+        due = slots[-1]
+        assert b.get("o_read_valid") == (due is not None), cycle
+        onehot = 0 if due is None else 1 << (due + 9)
+        assert b.get("o_read_valid_onehot") == onehot, cycle
+        if due is not None:
+            assert b.get("o_read_token") == due + 9, cycle
+            assert b.get("o_read_data") == data[due], cycle
+
+
+@cocotb.test()
 async def overlapping_ports_preserve_masked_bytes(dut: Any) -> None:
     """Read and update different rows concurrently, including partial writes."""
     b = Array(dut)
@@ -192,7 +281,7 @@ async def overlapping_ports_preserve_masked_bytes(dut: Any) -> None:
             i_update_tag=0,
             i_update_data=rng.getrandbits(8 * b.line),
             i_update_mask=rng.getrandbits(b.line),
-            i_update_token=token,
+            i_update_token=token ^ 8,
         )
         reading, writing = True, True
         for _ in range(40):
@@ -210,6 +299,7 @@ async def overlapping_ports_preserve_masked_bytes(dut: Any) -> None:
         assert not reading and not writing
     await b.tick(16)
     assert not b.reads and len(b.read_done) == 32 and b.overlap > 0
+    assert not b.update_due and b.updated == [0, 1] + [n % 16 ^ 8 for n in range(32)]
     for address in (a, z):
         await b.set(i_read_valid=1, i_read_addr=address, i_read_token=15)
         await b.wait("o_read_ready")
@@ -317,6 +407,9 @@ async def one_reset_cycle_with_an_update_and_a_read_on_its_edge(dut: Any) -> Non
     full = (1 << b.line) - 1
     await b.update(0, 0, 0x1234, full, 0)
     await b.tick(12)
+    # Cancel a tag-only update already in flight as well as the offers on reset.
+    await b.update(0, 0, 0, 0, 13)
+    assert b.update_due
     b.updated.clear()
     await b.set(
         i_update_valid=1,
@@ -336,6 +429,8 @@ async def one_reset_cycle_with_an_update_and_a_read_on_its_edge(dut: Any) -> Non
     await b.set(i_clk=1)
     await b.set(i_clk=0, i_rst=0, i_update_valid=0, i_read_valid=0)
     b.reads.clear()
+    b.read_due.clear()
+    b.update_due.clear()
     for _ in range(64):
         if b.get("o_init_done"):
             break
@@ -404,7 +499,7 @@ async def continuous_row_contention_services_both_ports(dut: Any) -> None:
         i_update_tag=0,
         i_update_mask=1,
         i_update_data=1,
-        i_update_token=0,
+        i_update_token=8,
     )
     for _ in range(200):
         rf, wf = b.get("o_read_ready"), b.get("o_update_ready")
@@ -415,12 +510,13 @@ async def continuous_row_contention_services_both_ports(dut: Any) -> None:
         write_wait = 0 if wf else write_wait + 1
         assert read_wait < 24 and write_wait < 24
         if rf:
-            await b.set(i_read_token=reads % 16)
+            await b.set(i_read_token=reads % 8)
         if wf:
-            await b.set(i_update_token=writes % 16, i_update_data=(writes + 1) % 256)
+            await b.set(i_update_token=8 + writes % 8, i_update_data=(writes + 1) % 256)
     await b.set(i_read_valid=0, i_update_valid=0)
     await b.tick(16)
     assert reads >= 8 and writes >= 8 and not b.reads
+    assert not b.update_due and len(b.updated) == writes + 1
 
 
 @cocotb.test()
@@ -499,6 +595,7 @@ async def resp_spec_excludes_final_data_read_stage(dut: Any) -> None:
     assert b.get("o_resp_spec") == 1
     assert b.get("o_read_valid") == 0
     b.reads[5] = payload
+    b.read_due[b.edge + 1] = 5
     await b.set(i_resp_ready=1, i_resp_keep=1)
     await b.tick()
     await b.set(i_resp_keep=0)

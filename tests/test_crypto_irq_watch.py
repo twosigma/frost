@@ -12,31 +12,31 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Exercise the instruction-relative ECALL gate and its failure checks."""
+"""Exercise the crypto interrupt monitors without a simulator."""
 
 import importlib
 import logging
 import sys
+from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
+from types import SimpleNamespace, coroutine
 from typing import Any
 
 import pytest
 from cocotb.handle import Force, Release
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "verif"))
-CryptoIrqWatch = importlib.import_module(
-    "cocotb_tests.vector.crypto_irq_watch"
-).CryptoIrqWatch
+watch_module = importlib.import_module("cocotb_tests.vector.crypto_irq_watch")
+CryptoIrqWatch = watch_module.CryptoIrqWatch
 
 
 @pytest.fixture(autouse=True)
 def cocotb_log(monkeypatch: pytest.MonkeyPatch) -> None:
     """Provide logging without starting a simulator."""
-    module = sys.modules[CryptoIrqWatch.__module__]
     monkeypatch.setattr(
-        module.cocotb, "log", logging.getLogger(__name__), raising=False
+        watch_module.cocotb, "log", logging.getLogger(__name__), raising=False
     )
 
 
@@ -156,6 +156,97 @@ def test_gate_rejects_undrained_memory(signal: str) -> None:
     getattr(watch.cpu, signal).value = 0
     with pytest.raises(AssertionError, match="did not drain older memory"):
         watch._gate_exception()
+
+
+@pytest.fixture
+def grant_watch(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Wire the signals used by the slot 6 monitor's trap and commit checks."""
+    rob = SimpleNamespace(head_idx=Signal(7), head_next_idx=Signal(8))
+    crypto = SimpleNamespace(o_wdata=Signal(width=128), o_we=Signal())
+    vec = SimpleNamespace(
+        u_engine=SimpleNamespace(u_crypto_exec=crypto),
+        xs=Signal(),
+        pop=Signal(),
+        o_lc_req_valid=Signal(),
+    )
+    cpu = SimpleNamespace(
+        u_tomasulo=SimpleNamespace(u_rob=rob),
+        gen_vector_unit=SimpleNamespace(u_vec_unit=vec),
+        trap_taken=Signal(),
+        trap_cause_internal=Signal((1 << 63) | 7),
+        trap_pc_internal=Signal(0x100),
+        dbg_commit_valid=Signal(),
+        dbg_commit_pc=Signal(0x100),
+        dbg_commit_value=Signal(),
+        dbg_commit_2_valid=Signal(),
+        dbg_commit_2_pc=Signal(),
+        dbg_commit_2_value=Signal(),
+    )
+    hart = SimpleNamespace(cpu_inst=cpu, i_clk=Signal(), rst_self=Signal())
+    platform = SimpleNamespace(cpu=SimpleNamespace(hart=hart), cpu_interrupts=Signal())
+    monkeypatch.setenv("FROST_CRYPTO_IRQ_GRANT", "45")
+    return watch_module.GrantWatch(
+        SimpleNamespace(cpu_and_memory_subsystem=platform),
+        {"grant_op": (0x100, 0), "grant_handler": (0x200, 0)},
+    )
+
+
+def test_precommit_trap_revokes_same_tag_completion(grant_watch: Any) -> None:
+    """A same-tag commit cannot use a trapped attempt's registered broadcast."""
+    q = watch_module.GrantTrial(
+        "registered",
+        start=5,
+        tag=7,
+        irq=12,
+        grant=13,
+        registered=14,
+        winner=7,
+        last_grant=13,
+        last_registered=14,
+    )
+    cpu = grant_watch.cpu
+    cpu.trap_taken.value = 1
+    grant_watch.observe(q, 14)
+    assert (q.trap, q.mepc) == (14, grant_watch.pc)
+    assert (q.grant, q.registered) == (13, 14)
+
+    cpu.trap_taken.value = 0
+    cpu.dbg_commit_valid.value = 1
+    with pytest.raises(AssertionError, match="no registered completion"):
+        grant_watch.observe(q, 15)
+    assert (q.last_grant, q.last_registered, q.commit) == (0, 0, 0)
+
+
+def test_grant_reset_releases_inflight_timer(
+    monkeypatch: pytest.MonkeyPatch, grant_watch: Any
+) -> None:
+    """A reset between MTIP injection and trap discards the whole sweep."""
+
+    @coroutine
+    def falling_edge(_: Signal) -> Iterator[None]:
+        yield
+
+    monkeypatch.setattr(watch_module, "FallingEdge", falling_edge)
+    grant_watch.index = 4
+    grant_watch.delay = 9
+    grant_watch.write_delay = 17
+    grant_watch.trial = watch_module.GrantTrial("deny", start=1, tag=7)
+
+    with closing(grant_watch.run()) as watcher:
+        watcher.send(None)
+        watcher.send(None)
+        assert isinstance(grant_watch.platform.cpu_interrupts.value, Force)
+        assert grant_watch.trial.irq
+
+        grant_watch.hart.rst_self.value = 1
+        watcher.send(None)
+        assert isinstance(grant_watch.platform.cpu_interrupts.value, Release)
+        assert grant_watch.trial is None
+        assert (grant_watch.index, grant_watch.delay, grant_watch.write_delay) == (
+            0,
+            0,
+            0,
+        )
 
 
 @pytest.mark.parametrize("width", (128, 256))
