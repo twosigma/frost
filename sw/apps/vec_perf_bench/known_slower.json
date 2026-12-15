@@ -13,7 +13,6 @@
     "dot_i32_wrap_n64",
     "dot_i64_n64",
     "dot_i64_wrap_n64",
-    "dot_i8_n64",
     "gemv_f32_8x64",
     "layernorm_f32_n64",
     "max_i32_n64",
@@ -47,7 +46,6 @@
   ],
   "512": [
     "axpy_f64_n64",
-    "dot_f32_ord_n64",
     "dot_f64_fma_n64",
     "dot_f64_ord_n64",
     "dot_i32_n64",

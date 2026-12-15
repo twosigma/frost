@@ -186,7 +186,7 @@ these instruction-copy writes before completing.
 | Peripheral | Address | Description |
 |------------|---------|-------------|
 | UART_TX | `0x40000000` | UART transmit register (write-only) |
-| UART_RX_DATA | `0x40000004` | UART receive data; a read pops one byte |
+| UART_RX_DATA | `0x40000004` | Pops one byte when `UART_RX_STATUS[0]` indicates data is available |
 | FIFO0 | `0x40000008` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
 | FIFO1 | `0x4000000C` | 32-bit FIFO. A store pushes one word. A load pops one word or returns zero when empty. |
 | MTIME_LO | `0x40000010` | Machine timer, low 32 bits |
@@ -196,7 +196,7 @@ these instruction-copy writes before completing.
 | MSIP | `0x40000020` | Machine software interrupt pending |
 | UART_RX_STATUS | `0x40000024` | Bit 0: receive data available |
 | UART_TX_STATUS | `0x40000028` | Bit 0: TX ready, at least 64 more bytes fit in the transmit FIFO |
-| NS16550 | `0x40001000` | 16550-compatible UART registers, `0x40001000` to `0x4000101C` |
+| NS16550 | `0x40001000` | [16550-compatible UART registers](../hw/rtl/README.md#memory-map), `0x40001000` to `0x4000101C` |
 | CLINT | `0x40010000` | SiFive CLINT-compatible alias of MSIP, `mtimecmp`, and `mtime`, for Linux |
 | DMA test engine | `0x40020000` | Coherent DMA copy and fill engine ([transfer behavior](../hw/rtl/README.md#dma-test-engine)) |
 | Memory error unit | `0x40021000` | DDR ECC counts and last reported addresses, AXI read and write error counts, and the direction, response and ID of the last AXI error |
@@ -388,6 +388,7 @@ can be debugged and where each one first stops.
 | `ddr_mlp_test/` | Independent cold DDR loads must overlap their L1D misses, measured with the profiling counters; a pointer chase is the control. The default eviction window targets 4 KiB caches. `DDR_MLP_FULL_CACHE=1` constructs hash collisions for the 128 KiB L1D and configured L2 (`FROST_L2_CACHE_BYTES`, 2 MiB by default); the CLI-only `ddr_mlp_test_full_cache` bench selects this mode |
 | `ddr_smc_test/` | Self-modifying code in DDR: store, `fence.i`, then execute cold and warm |
 | `ddr_test/` | Cached-DDR loads and stores, byte strobes, evictions, the preloaded `.ddr_rodata` image, and AMOs |
+| `ddr_walk/` | BRAM-only [DDR walk](apps/ddr_walk/main.c) with an X3 zero sweep and walking bits, and flushed byte tags across both halves of X3 and VCU118 DDR |
 | `debug_target/` | Debuggee with known symbols for the JTAG debug tests; waits for a debugger to write its flags |
 | `device_shield_test/` | With the hardware's L2 reset sweep (`SIM_FAST_MAINT=0`), a device store at the ROB head waits under the interrupt shield for cached-DDR stores held by the sweep and a device read for later stores' cache misses, a timer interrupt due during the store's wait is taken once, the data reads back intact, and 1,024 device stores back to back with interrupts off stay within the shield check's per-access bound; `-DSTALL_EXTERNAL_WINDOW` sends the store to the external AXI4-Lite window, which the bench never answers, for the shield check's negative probe |
 | `dma_torture/` | DMA test engine against the CPU caches, including visibility, overlapping copy order, atomics and evictions racing engine writes, completion interrupts, restart without ACK, abort and reuse |
@@ -466,6 +467,7 @@ can be debugged and where each one first stops.
 | `ldlat_probe/` | Load-to-use cycles of dependent-load rings with translation off and under Sv39 over 1, 2, 4 and 16 pages: one node per page at distinct or equal page offsets, and random 64-byte lines (the 16-page random ring spans 64 KiB, within the default 128 KiB L1D); with `-DLDLAT_LIMITS` (its CI entry) each ring must meet its cycle limit (L0 hit 3.1, L1D hit 9.1, plus one cycle for every Sv39 case at every page count) |
 | `lq_stale_slot_probe/` | Cached-load results must reach the right load across two partial flushes and ROB-tag reuse, with slow, reordered DDR responses; eviction aliases preserve the hashed set and follow `FROST_L2_CACHE_BYTES` (2 MiB by default, 4 MiB on VCU118) |
 | `mem_divergence_probe/` | Cold versus warm reads of cached DDR (both dword halves, 64-bit reads, store forwarding) |
+| `x3_ecc_capture_order/` | BRAM UART partner for [X3 ECC injection](../fpga/ddr_ecc/README.md) with corrected-data checks, precise read faults and per-poll capture checks |
 | `memerr_readback/` | The memory error unit on the X3: the ECC reader is active and polling, and a DDR write and readback twice the L2's size reports no error |
 | `memerr_test/` | The memory error unit in simulation: DDR error responses injected by the model and ECC reports from the bench reach its counters, addresses, and APLIC interrupt; dependent conflict reads after FENCE.I evict the fatal-writeback line |
 | `memory_test/` | Arena allocator and `malloc`/`free`/`calloc`/`realloc`, including a full neighbor canary after coalescing and byte preservation across successful and failed growth |
