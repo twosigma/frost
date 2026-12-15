@@ -419,7 +419,7 @@
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests C": {
-      "observed_seconds": 9610,
+      "observed_seconds": 9379,
       "old_timeout_minutes": 360,
       "source_runs": [
         46098319719,
@@ -445,12 +445,12 @@
       ]
     },
     "Unit Tests D": {
-      "observed_seconds": 9597,
+      "observed_seconds": 9435,
       "old_timeout_minutes": 360,
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },
     "Unit Tests E": {
-      "observed_seconds": 9723,
+      "observed_seconds": 9622,
       "old_timeout_minutes": 360,
       "coverage_measurements": "ci_unit_budgets.json#/coverage_measurements"
     },

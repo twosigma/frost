@@ -7320,8 +7320,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.axi.test_soc_axil",
         hdl_toplevel_module="soc_top",
         description=(
-            "SoC register mapping, empty FIFO reads, CPU backpressure and alias "
-            "recovery after an accepted-transfer reset, plus narrow MMIO stores"
+            "SoC register mapping, timer alias rollover, empty FIFO reads, "
+            "CPU backpressure and alias recovery after an accepted-transfer reset, "
+            "plus narrow MMIO stores"
         ),
         verilator_extra_args=("-GENABLE_CACHED_TIER=1", "-GUSE_BEHAVIORAL_DDR=0"),
     ),
@@ -7758,6 +7759,23 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         )
         for harts in range(1, 5)
     },
+    "imsic_predecode_alignment": CocotbRunConfig(
+        python_test_module="cocotb_tests.imsic.test_predecode",
+        hdl_toplevel_module="imsic_predecode_harness",
+        description="Registered and binary IMSIC decode, alternating levels, MSI bursts and claims",
+    ),
+    "interrupt_boundaries": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_interrupt_boundaries",
+        hdl_toplevel_module="frost",
+        description="RV64 IMSIC pages, claims, indirect selectors, predecode and machine timer edges",
+    ),
+    "timer_compare_steps_3": CocotbRunConfig(
+        python_test_module="cocotb_tests.test_interrupt_boundaries",
+        hdl_toplevel_module="frost",
+        verilator_extra_args=("-GSIM_TIMER_SPEEDUP=3",),
+        extra_env=(("COCOTB_TEST_FILTER", "timer_compare_steps$"), ("TIMER_STEP", "3")),
+        description="Registered MTIP and mip.MTIP with three ticks per SoC edge",
+    ),
     # The IMSIC in three shapes: two harts with 191 identities, three eip
     # words of which identities 192-255 do not exist; the module defaults;
     # and three harts, a page per region unused, with the spec's 2047
@@ -9059,8 +9077,6 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "coherence_home_progress_full",
         "coherence_stale_line_prefetch_l2",
         "coherence_stale_line_pressure",
-        "cpu_cdb_progress",
-        "cpu_top_boundary",
         "cpu_top_custom_map",
         "cpu_top_early_jal_ras_flush",
         "cpu_top_strict_map",
@@ -9068,6 +9084,8 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "directed_traps",
         "fence_i_pair_drain",
         "fence_pair_drain",
+        "imsic_predecode_alignment",
+        "interrupt_boundaries",
         "platform_dma_reset",
         "platform_dma_reset_async",
         "platform_ext_ddr_reset",
@@ -9075,27 +9093,29 @@ UNIT_TESTS_IN_JOB_C = frozenset(
         "test_memerr_decerr_rd_preserved_retry",
     }
 )
-# The VLEN 256/512 FP executor sweeps share D and E, one long and one shorter
-# sweep in each.
+# The VLEN 256/512 FP executor sweeps share D and E.
 UNIT_TESTS_IN_JOB_D = frozenset(
     {
         "coherence_stale_line",
-        "frost_reset_release_vcu118",
+        "cpu_cdb_progress",
+        "cpu_top_boundary",
         "frost_reset_release_x3",
         "nic_pause_gmii",
         "rvfi_no_cached_tier",
+        "timer_compare_steps_3",
         "vec_fp_exec_v128",
         "vec_fp_exec_reg_v256",
-        "vec_fp_exec_v512",
     }
 )
 UNIT_TESTS_IN_JOB_E = frozenset(
     {
+        "frost_reset_release_vcu118",
         "tomasulo_wrapper_wbuf",
         "perf_vector_and_store_accounting",
         "pmu_accounting",
         "platform_no_cached_tier",
         "vec_fp_exec_reg_v512",
+        "vec_fp_exec_v512",
         "vec_integer_exec_v256",
         "vec_fp_exec_v256",
     }

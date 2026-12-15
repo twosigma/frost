@@ -43,7 +43,10 @@ checks that one write wins, the waiting read is accepted on cycle 6, and
 all 1,024 writes complete.
 The `soc_axil` bench drives the CPU-facing SoC AXI port to check both
 register banks, ignored partial wide stores, error responses, CPU
-backpressure, and subsystem reset during reads and writes. Both `soc_axil`
+backpressure, and subsystem reset during reads and writes. Its common-clock
+`timer_alias_atomic_rollover` case holds R and B over low-word carries,
+compares loads with the value at read capture, counts timer write pulses
+and checks half writes at carry and a high/low/high retry. Both `soc_axil`
 and `soc_axil_no_cached_tier` check the NIC-access guard. The
 `axi_register_slice` and `axil_register_slice` benches check full-rate
 streaming, stalls and reset clearing across all five channels, and
@@ -54,7 +57,9 @@ and a successful readback after reset.
 
 `soc_axil` and its asynchronous variants check byte and halfword timer
 stores across the CLINT and native aliases, tick and compare timing, and
-narrow stores to the local, memory-error, DMA and NIC registers.
+narrow stores to the local, memory-error, DMA and NIC registers. The
+common-clock `soc_axil` bench also checks timer alias rollover while
+holding read and write responses.
 
 The standalone `axil_checker` bench drives the AXI4-Lite checker directly.
 Its five legal traces cover independent AW and W acceptance, B and R
@@ -107,6 +112,34 @@ drains, retained SEI and newly eligible STI at SRET or SIE enable, MSI ahead
 of a queued WFI or misaligned LR.D, and M-mode counter overflow taking
 priority over SSI at Sstc timer rollover. The tests check saved trap state,
 retirement and handler-visible values.
+
+The `interrupt_boundaries` bench loads short RV64 programs through the BRAM
+programming port of `frost`. Run them with
+`./scripts/frost.py cocotb interrupt_boundaries`, or select a case with
+`--testcase`. They complement `imsic_csr_test`, `imsic_msi_test`,
+`imsic_collision_test` and `clint_test`.
+
+| Case | Checks |
+| --- | --- |
+| `imsic_page_access_filter` | Store widths, misalignment, AMO faults and both word byte orders at the M and S pages |
+| `imsic_page_read_zero` | Zero reads from active and unused pages with both pending words preserved |
+| `imsic_topei_write_intent` | Register and immediate CSR forms, discarded results and U-mode traps |
+| `imsic_topei_next_access` | Retirement adjacency, file access spacing and the next winner after a claim, clear, disable or threshold write |
+| `imsic_topei_msi_order` | APLIC source 2 edges timed around M and S claims, including a duplicate MSI |
+| `imsic_rv64_ireg_exception` | Illegal odd array selectors, reserved controls and absent even words |
+| `imsic_predecode_producer` | The hart's registered select and MSI bitmaps against their binary inputs |
+| `timer_compare_steps` | Unsigned comparison through wrap, time rewrites, guarded and unguarded compare updates, registered MTIP and the hart's mip.MTIP |
+| `timer_alias_accesses` | Native and CLINT timer loads and stores in both half orders, sign extension and misaligned doubleword traps |
+
+`timer_compare_steps_3` reruns the compare case with three ticks per SoC
+edge so a tick can cross the deadline without sampling equality.
+Alongside the `imsic`, `imsic_default` and `imsic_limits` unit benches,
+`imsic_predecode_alignment` compares registered and internal decode for
+63 identities at each level with consecutive MSIs, idle cycles and claims.
+The plan allows 720 seconds for each full-system interrupt and timer
+configuration and 45 seconds for the IMSIC alignment bench pending hosted
+measurements. Unit Tests C runs the IMSIC alignment case.
+Unit Tests D runs the interrupt and three-tick timer cases.
 
 ## CPU error and debug access regressions
 
@@ -4462,7 +4495,8 @@ dirty it and force its eviction. The X3 variant also replays short pulses
 directly at FROST, checking the first BRAM byte delivered to the UART
 with initially empty FIFOs. The VCU118 variant holds a read SLVERR and
 a write-back DECERR under backpressure in separate boots without an ECC
-reader. Unit Tests D runs both variants in CI.
+reader. Unit Tests D runs the X3 variant and Unit Tests E runs the VCU118
+variant in CI.
 Initial local runs including
 compilation took 134 seconds for X3 and 91 seconds for VCU118. Run them with
 `./scripts/frost.py cocotb <name>`.
@@ -4813,7 +4847,7 @@ initramfs validation logic with fixtures.
 | --- | --- |
 | Cocotb applications | BRAM and DDR where supported; multi-test shards run up to four independent tests concurrently via `tests/ci_parallel.py` with isolated per-worker work directories, shared job-local Verilator builds (serialized onto all four cores so coverage builds stay near 4.5 GiB), and per-worker coverage directories merged at the end of the job. Matrix rows are ordered longest-first by median hosted duration ([`fixtures/ci_hosted_job_seconds.json`](fixtures/ci_hosted_job_seconds.json)), and the matrix is meant to start them in that order ([job order](#job-order-and-setup-cost)). The three longest CoreMark-PRO workloads run in jobs of their own and the other six share one; the `Vector crypto interrupts` shard runs its four disjoint case-mask halves (`v128`/`v256` x `sha512`/`aes_sha256`) in parallel; the two OpenSBI smoke jobs remain single-test shards because cold OpenSBI boot to S-mode payload entry accounts for ~97% of their runtime (leaving ~3% across all eight S-mode sections); the memory-system programs with one register stage between the hart and the cluster memory (`*_link1`) have three shards |
 | Zicboz applications | Basic, page and eviction configurations have separate BRAM/DDR shards. The two 4 MiB cache configurations select their own BRAM or DDR program layout in one additional shard; the clearing benchmark has its own shard |
-| Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — Unit Tests A through D at 3 workers and Unit Tests E at 2 workers under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
+| Cocotb unit benches (five memory-capped parallel jobs sized by measured duration — up to 3 workers per job under an 11.5 GB cap, split by the `cocotb_unit_a` through `cocotb_unit_e` marks; see [budgets](#unit-bench-shard-budgets)), DDR probes, fetch fuzzers, programs on the SRAM macros, OpenSBI smoke and reset, cache counters over OpenOCD | BRAM only: tier-independent or fixed-layout runs |
 | Physical address apertures | Software boundary, fetch, translation, DMA, and NIC checks at 1, 64, and 128 GiB (multi-test shards run up to four cases in parallel via `tests/ci_parallel.py`); generic synthesis at 128 GiB, with the Yosys jobs covering the 1 GiB default |
 | Architecture compliance | BRAM and DDR both include CMO's Zicboz `cbo.zero`. Zifencei runs in DDR. F and D share three BRAM shards. Manual `arch_ddr` adds [three DDR shards](#test_arch_compliancepy) for all 26 long or BRAM-overflowing F/D files. Only I B C in BRAM collects coverage. |
 | riscv-tests | Physical mode in BRAM and DDR (including `rv64mzicbo`), user-level Sv39 tests in DDR, and benchmarks in both (ordered longest-first with `mm` first); each job runs a group of suites or benchmarks on one Verilator build; a fast check compares the workflow's suites with the runner's supported suites |
@@ -5172,8 +5206,7 @@ vector coverage; the added benches alone do not explain the increase.
 
 The registry assigns each unit bench to one of five jobs. A includes
 `debug_conformance`, `axil_checker` and `platform_asic_bram`. B runs
-`nic_mac_cdc` with the other
-NIC unit tests. Jobs C through E cover the CPU boundary and map cases,
+`nic_mac_cdc` with the other NIC unit tests. Jobs C through E cover the CPU boundary and map cases,
 platform DMA and DDR reset, the three `coherence_stale_line*` cases, both
 `coherence_home_progress*` configurations, both fence retirement tests,
 `cpu_cdb_progress`, `directed_traps`, `nic_pause_gmii` and
@@ -5235,8 +5268,8 @@ current plan is in `shard_planned_seconds` in
 | Five-way split (448 benches, 3/2 workers, 11.5 GB cap) | 163.0 | 162.9 | 161.2 | 78.5 | 133.9 |
 | Five-way split (464 benches, 3/2 workers, 11.5 GB cap) | 158.0 | 162.9 | 157.8 | 158.9 | 158.4 |
 
-Unit Tests A through D run up to three unit benches concurrently. Unit Tests E
-runs up to two concurrently via `tests/ci_parallel.py` under an 11.5 GB
+Each unit job runs up to three benches concurrently via `tests/ci_parallel.py`
+under an 11.5 GB
 concurrent memory budget (`--memory-budget-bytes 11500000000`). Heavy
 full-core/platform Verilator builds (`frost`, `platform_top`, `cpu_top`, `cpu_tb`,
 peaking at 5.0-8.7 GB with toggle coverage) serialize on all four runner cores via

@@ -263,12 +263,14 @@
     "imsic": 25,
     "imsic_default": 18,
     "imsic_limits": 95,
+    "imsic_predecode_alignment": 45,
     "int_alu_shim": 30,
     "int_alu_shim_shift_hint": 28,
     "int_muldiv_shim": 22,
     "int_muldiv_shim_direct": 18,
     "int_muldiv_shim_direct_full_width": 18,
     "int_muldiv_shim_full_width": 22,
+    "interrupt_boundaries": 720,
     "ittage_predictor": 18,
     "l2_slots_4x2": 61,
     "l2_stream_prefetcher": 17,
@@ -384,6 +386,7 @@
     "tage_predictor": 19,
     "test_memerr_decerr_rd_preserved_retry": 510,
 
+    "timer_compare_steps_3": 720,
     "tomasulo_b2b_wakeup": 28,
     "tomasulo_coherence": 154,
     "tomasulo_coherence_l0_256": 153,
@@ -718,11 +721,11 @@
 
     "Unit Tests B": 9808,
 
-    "Unit Tests C": 9610,
+    "Unit Tests C": 9379,
 
-    "Unit Tests D": 9597,
+    "Unit Tests D": 9435,
 
-    "Unit Tests E": 9723
+    "Unit Tests E": 9622
   },
   "parallel_benchmark": {
     "base_commit": "5ba31095674bbc8603179370d3ec5e91bf794f4e",
@@ -1254,6 +1257,10 @@
       "source": "assumed"
     },
     "imsic": {
+      "bytes": 1500000000,
+      "source": "assumed"
+    },
+    "imsic_predecode_harness": {
       "bytes": 1500000000,
       "source": "assumed"
     },

@@ -665,6 +665,11 @@ COMPILE_ARGS := \
         -f $(ROOT)/hw/rtl/peripherals/imsic/imsic.f \
         $(ROOT)/hw/sim/aplic_imsic_test_harness.sv
 VERILOG_SOURCES :=
+else ifeq ($(TOPLEVEL),imsic_predecode_harness)
+COMPILE_ARGS := \
+        -f $(ROOT)/hw/rtl/peripherals/imsic/imsic.f \
+        $(ROOT)/hw/sim/imsic_predecode_harness.sv
+VERILOG_SOURCES :=
 else ifeq ($(TOPLEVEL),imsic)
 # IMSIC unit bench (machine and supervisor interrupt files per hart)
 COMPILE_ARGS := \
