@@ -1,0 +1,5 @@
+{
+  "local-deferred-l0-and-axi": {
+    "description": "Successful single-task runs of tests/test_run_formal.py in the frost image on 2026-12-14. The deferred L0 and full-width AXI mux checks use the updated store permission and skid logic, respectively. The seconds and cpu_seconds fields record elapsed clock and process time from SBY."
+  }
+}

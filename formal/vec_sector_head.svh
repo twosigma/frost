@@ -42,8 +42,14 @@ always_ff @(posedge i_clk) begin
     p_config_preparation :
     assert (!preparing_q && state_q != HM_PREPARED &&
           (FSecStride || (state_q != HM_STRIDE_RD && state_q != HM_STRIDE_CAP)));
+    // The scalar address is registered with the candidate. A stalled wait
+    // must keep the base selected until decode switches to the stride.
     p_config_admitted :
-    assert (config_initial || (tag_q == 5'd3 && insn_q == i_head_insn && vmt_idx_q == VmtIdxW'(2)));
+    assert (config_initial ||
+          (tag_q == 5'd3 && insn_q == i_head_insn && vmt_idx_q == VmtIdxW'(2) &&
+           ((state_q != HM_WAIT && state_q != HM_DECODE) || o_rf_read_addr == insn_q[19:15]) &&
+           ((state_q != HM_STRIDE_RD && state_q != HM_STRIDE_CAP) ||
+            o_rf_read_addr == insn_q[24:20])));
     p_config_sampled :
     assert (!config_sampled ||
           (vl_q == i_vl && vstart_q == 16'(i_vstart) &&

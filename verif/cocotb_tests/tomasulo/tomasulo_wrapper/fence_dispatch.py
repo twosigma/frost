@@ -23,7 +23,7 @@ from .tomasulo_interface import RS_MEM, TomasuloInterface, instr_op_value
 
 
 async def check_fence_retirement(dut_if: TomasuloInterface, *, split: bool) -> None:
-    """Fence issue does not complete store drain or instruction synchronization."""
+    """Both fences wait for store drain. Only FENCE.I issues and synchronizes."""
     dut = dut_if.dut
     for instruction_fence in (False, True):
         await dut_if.reset_dut()
@@ -50,7 +50,7 @@ async def check_fence_retirement(dut_if: TomasuloInterface, *, split: bool) -> N
         await dut_if.step()
         dut_if.clear_rs_dispatch()
         dut_if.clear_split_rs_dispatch()
-        assert dut_if.rs_count_for(RS_MEM) == 1
+        assert dut_if.rs_count_for(RS_MEM) == int(instruction_fence)
         assert dut_if.rob_count == 1
 
         dut_if.set_fu_ready(RS_MEM, True)
@@ -59,6 +59,7 @@ async def check_fence_retirement(dut_if: TomasuloInterface, *, split: bool) -> N
         for _ in range(8):
             await dut_if.step()
             assert not dut_if.commit_valid, "fence committed before stores drained"
+            assert not dut.issue_va_we_q.value, "fence wrote a bus-fault address"
             issue = dut_if.read_rs_issue_for(RS_MEM)
             if issue["valid"]:
                 assert issue["rob_tag"] == tag
@@ -67,7 +68,7 @@ async def check_fence_retirement(dut_if: TomasuloInterface, *, split: bool) -> N
                 )
                 fence_issues.append(issue)
             assert not dut.o_fence_i_sync_req.value
-        assert len(fence_issues) == 1
+        assert len(fence_issues) == int(instruction_fence)
         assert dut_if.rs_count_for(RS_MEM) == 0
         assert dut_if.sq_count == 0
 
