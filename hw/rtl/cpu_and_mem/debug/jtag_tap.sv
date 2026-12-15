@@ -30,7 +30,9 @@
  * leaves each state, matching the BSCANE2 interface.
  */
 module jtag_tap #(
-    parameter logic [31:0] IDCODE = 32'h1F05_7001
+    // Model the Xilinx FPGA target (JEP106 bank 0, identity 0x49).
+    // Override with the implementing manufacturer's IDCODE for other parts.
+    parameter logic [31:0] IDCODE = 32'h1F05_7093
 ) (
     input  logic i_tck,
     input  logic i_tms,

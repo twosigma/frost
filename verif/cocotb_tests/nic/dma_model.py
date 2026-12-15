@@ -169,7 +169,7 @@ class DmaModel:
                 counted = False
                 self.violations.append(f"request outside the aperture: {addr:#x}")
             elif write and kind == KIND_STATUS and self.withdraw_status:
-                error = 1  # the drain withdrew it: no write, an error response
+                error = 1  # no write, as for a failed B or a drain withdrawal
                 counted = False
                 rec["withdrawn"] = True
             elif write:

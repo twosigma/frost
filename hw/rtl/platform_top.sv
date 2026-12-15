@@ -154,6 +154,7 @@ module platform_top #(
 
     output logic       o_uart_wr_en,
     output logic [7:0] o_uart_wr_data,
+    output logic       o_uart_tx_clear,
     // TX status from frost.sv: room for a burst (the transmit FIFO is not
     // almost full), and transmitter empty (nothing queued or being sent).
     input  logic       i_uart_tx_ready,
@@ -163,6 +164,7 @@ module platform_top #(
     input  logic [7:0] i_uart_rx_data,
     input  logic       i_uart_rx_valid,
     output logic       o_uart_rx_ready,
+    output logic       o_uart_rx_clear,
 
     // FIFO interfaces
     output logic        o_fifo0_wr_en,
@@ -645,11 +647,13 @@ module platform_top #(
       .i_instr_mem_wrdata(i_instr_mem_wrdata),
       .o_uart_wr_en(o_uart_wr_en),
       .o_uart_wr_data(o_uart_wr_data),
+      .o_uart_tx_clear(o_uart_tx_clear),
       .i_uart_tx_ready(i_uart_tx_ready),
       .i_uart_tx_empty(i_uart_tx_empty),
       .i_uart_rx_data(i_uart_rx_data),
       .i_uart_rx_valid(i_uart_rx_valid),
       .o_uart_rx_ready(o_uart_rx_ready),
+      .o_uart_rx_clear(o_uart_rx_clear),
       .o_fifo0_wr_en(o_fifo0_wr_en),
       .o_fifo0_wr_data(o_fifo0_wr_data),
       .i_fifo0_rd_data(i_fifo0_rd_data),

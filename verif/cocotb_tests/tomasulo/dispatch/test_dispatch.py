@@ -805,6 +805,49 @@ async def test_slot2_raw_source_uses_slot1_rob_tag(dut: Any) -> None:
 
 
 @cocotb.test()
+async def test_copy_ld_pre_rename_base(dut: Any) -> None:
+    """The LD overwrites the copy source. Both slots read its old mapping."""
+    dut_if = await _setup(dut)
+    dut_if.drive_int_src1_2(renamed=1, tag=6, value=0xBAD)
+    dut_if.drive_instruction(
+        valid=True,
+        rs1_addr=9,
+        instruction_operation=ADDI,
+        instruction=_make_instr(dest_reg=21, opcode=OPC_OP_IMM, source_reg_1=9),
+    )
+    dut_if.drive_instruction_2(
+        valid=True,
+        rs1_addr=21,
+        instruction_operation=LOAD,
+        instruction=_make_instr(
+            dest_reg=9, opcode=OPC_LOAD, funct3=0b011, source_reg_1=21
+        ),
+    )
+    dut.i_copy_ld.value = 1
+    for renamed in (0, 1):
+        dut_if.drive_int_src1(renamed=renamed, tag=31, value=0x100004000)
+        await dut_if.step()
+        copy = dut_if.read_int_rs_dispatch()
+        load = dut_if.read_mem_rs_dispatch_2()
+        assert copy["valid"] and load["valid"]
+        assert dut_if.rat_alloc_dest_reg == 21 and dut_if.rat_alloc_dest_reg_2 == 9
+        assert copy["src1_ready"] == load["src1_ready"] == 1 - renamed
+        assert int(dut.o_bypass_valid_4.value) == renamed
+        if renamed:
+            assert copy["src1_tag"] == load["src1_tag"] == 31
+            assert int(dut.o_bypass_tag_4.value) == 31
+        else:
+            assert load["src1_value"] == 0x100004000
+
+    # Without the registered match the ordinary dependency still wins.
+    dut.i_copy_ld.value = 0
+    await dut_if.step()
+    load = dut_if.read_mem_rs_dispatch_2()
+    assert not load["src1_ready"] and load["src1_tag"] == 0
+    assert int(dut.o_bypass_tag_4.value) == 0
+
+
+@cocotb.test()
 async def test_slot2_same_rs_full_for_2_stalls_bundle(dut: Any) -> None:
     """Same-RS bundles should stall when the room-for-2 signal is full."""
     dut_if = await _setup(dut)
