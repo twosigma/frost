@@ -25,7 +25,7 @@ script free_undefined.ys
 prep -top load_queue
 select -assert-none t:$assume
 select -assert-none t:$check r:FLAVOR=assume %i
-select -assert-count 2 t:$check r:FLAVOR=assert %i
+select -assert-count 6 t:$check r:FLAVOR=assert %i
 
 [files]
 ../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv

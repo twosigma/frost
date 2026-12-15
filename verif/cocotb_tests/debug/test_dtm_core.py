@@ -41,13 +41,14 @@ def _dmistat(dtmcs: int) -> int:
 
 
 class DebugModuleModel:
-    """Counts every request pulse and answers them in order after ``latency`` cycles."""
+    """Count every pulse and answer uncancelled requests after ``latency`` cycles."""
 
     def __init__(self, dut: Any) -> None:
         """Start answering ``dut``'s core-side requests."""
         self.dut = dut
         self.regs: dict[int, int] = {}
         self.requests: list[tuple[int, int, int]] = []  # (op, addr, data)
+        self.cancelled = 0
         self.latency = 2
         self.resp_op = STATUS_OK
         self.read_override: int | None = None  # data for the next response
@@ -64,6 +65,10 @@ class DebugModuleModel:
             await FallingEdge(dut.i_clk)
             self._cycle += 1
             dut.i_dmi_resp_valid.value = 0
+            if int(dut.o_dmi_cancel.value):
+                assert not int(dut.o_dmi_req_valid.value)
+                self.cancelled += len(self._answers)
+                self._answers.clear()
             if self._answers and self._answers[0][0] <= self._cycle:
                 _, rdata, status = self._answers.pop(0)
                 dut.i_dmi_resp_valid.value = 1
@@ -215,8 +220,8 @@ async def test_read_write_roundtrip(dut: Any) -> None:
 async def test_hardreset_abandons_request_in_flight(dut: Any) -> None:
     """Dmihardreset abandons a slow request: it runs once and its data is dropped.
 
-    The DTM stays busy until the abandoned response arrives, then serves the
-    next request normally.
+    The DTM drops busy before the answer is due. The module withdraws the
+    reply and keeps the completed write.
     """
     jtag, model = await _setup(dut)
     await jtag.dmi(OP_WRITE, 0x05, 0x1111_1111)
@@ -229,7 +234,8 @@ async def test_hardreset_abandons_request_in_flight(dut: Any) -> None:
     model.read_override = 0xDEAD_BEEF
     await jtag.dmi(OP_WRITE, 0x06, 0x2222_2222)
     await jtag.dtmcs(DTMCS_DMIHARDRESET)
-    await _wait_answered(jtag, model, requests_before + 1)
+    assert not int(dut.busy.value), "hard reset still waits for a reply"
+    assert model.cancelled == 1
     await jtag.idle(40)
     assert len(model.requests) == requests_before + 1, (
         f"the abandoned request was issued again: {model.requests[requests_before:]}"
@@ -244,6 +250,27 @@ async def test_hardreset_abandons_request_in_flight(dut: Any) -> None:
     await jtag.dmi(OP_READ, 0x06)
     assert await jtag.result() == (STATUS_OK, 0x2222_2222)
     assert len(model.requests) == requests_before + 2
+
+
+@cocotb.test()
+async def test_hardreset_while_core_held(dut: Any) -> None:
+    """Queue a replacement while the core cannot acknowledge cancellation."""
+    jtag, model = await _setup(dut)
+    dut.i_power_on_rst.value = 1
+    await jtag.idle(4)
+    for addr in (0x04, 0x05):
+        status, _ = await jtag.dmi(OP_WRITE, addr, 0xDEAD_BEEF)
+        assert status == STATUS_OK and int(dut.busy.value)
+        await jtag.dtmcs(DTMCS_DMIHARDRESET)
+        assert not int(dut.busy.value)
+    status, _ = await jtag.dmi(OP_WRITE, 0x06, 0xABCD_1234)
+    assert status == STATUS_OK and int(dut.busy.value)
+    assert not model.requests
+    dut.i_power_on_rst.value = 0
+    await jtag.idle(20)
+    assert await jtag.dmi(OP_READ, 0x06) == (STATUS_OK, 0)
+    assert await jtag.result() == (STATUS_OK, 0xABCD_1234)
+    assert model.requests == [(OP_WRITE, 0x06, 0xABCD_1234), (OP_READ, 0x06, 0)]
 
 
 @cocotb.test()
