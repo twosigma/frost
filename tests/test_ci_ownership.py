@@ -83,6 +83,7 @@ LOCAL = {
         "uart_mmio_repro",
         "uart_rx_backpressure",
     ],
+    "Periodic greeting with a shortened timer interval": ["hello_world_period"],
     "Intermediate PA capacities between CI boundary points": [
         f"{base}_{width}g"
         for base in (

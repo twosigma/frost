@@ -19,6 +19,8 @@ post-marker drain fails the run. The same drain follows hello_world's
 "Hello, world!" greeting. memerr_test and ecc_scrub_test require a fatal
 writeback stop. CoreMark runs one iteration and must validate its reference
 CRCs. Its cycle measurement ends at the marker.
+The periodic greeting check requires two greetings and the intervening cycle
+report. Both ns16550 tests compare fixed serial transcripts.
 The MRET drain and machine timer programs must match a per-boot retirement trace.
 Each program runs twice by default, with reset between runs.
 
@@ -102,6 +104,16 @@ MRET_PROGRAMS = {"mret_drain_deadlock", "mtimer_stress"}
 # Programs that end in a fatal writeback stop, and the line whose one failed
 # writeback must stop the CPU.
 FATAL_WRITEBACK_LINES = {"memerr_test": 0x82000000, "ecc_scrub_test": 0x80000000}
+
+HELLO_WORLD_FIRST_GREETING = "[     0 s] Frost: Hello, world!\r\n"
+HELLO_WORLD_SECOND_GREETING = "[     1 s] Frost: Hello, world!\r\n"
+UART_TRANSCRIPTS = {
+    "ns16550_irq_console_test": (
+        b"irq-console: the quick brown fox jumps over the lazy dog\r\n\r\n<<PASS>>\r\n"
+    ),
+    "ns16550_test": b"[ns16550 face: TX path OK]\r\n\r\n<<PASS>>\r\n",
+    "uart_burst": b"ABC0123456789\n<<PASS>>\n",
+}
 
 _OBJDUMP_RE = re.compile(r"^\s*([0-9a-f]+):\s+([0-9a-f ]+)\s+\s*.*$")
 
@@ -894,30 +906,30 @@ async def check_uart_line(
     dut: Any,
     uart_monitor: UartMonitor,
     line_monitor: UartLineMonitor,
-    app_name: str | None = None,
+    transcript: bytes | None = None,
 ) -> None:
     """Compare complete 8N1 frames through FIFO and transmitter idle.
 
     Include writes such as the newline following PASS. Allow twelve bit times
-    per outstanding byte and watch another frame time for surplus bytes.
+    per outstanding byte and watch the idle tail for surplus bytes.
     """
-    owed = max(0, len(uart_monitor.get_output()) - len(line_monitor.decoded))
+    pending = max(len(uart_monitor.get_output()), len(transcript or b""))
+    owed = max(0, pending - len(line_monitor.decoded))
     frame = 12 * line_monitor.bit_cycles * 4
+    idle_target = 20 * line_monitor.bit_cycles * 4 if transcript is not None else frame
     idle = 0
     for _ in range((owed + 4) * frame + 1000):
         await RisingEdge(dut.i_clk)
         if int(dut.uart_tx_empty.value) and int(dut.o_uart_tx.value):
             idle += 1
-            if idle >= frame:
+            if idle >= idle_target:
                 break
         else:
             idle = 0
     else:
         raise AssertionError("UART TX did not become idle")
-    expected = uart_monitor.cpu_bytes()
-    if app_name == "uart_burst":
-        burst = b"ABC0123456789\n<<PASS>>\n"
-        assert expected == burst, f"UART burst writes: {expected!r}, expected {burst!r}"
+    expected = uart_monitor.cpu_bytes() if transcript is None else transcript
+    source = "the CPU's writes" if transcript is None else "the expected transcript"
     decoded = bytes(line_monitor.decoded)
     if uart_monitor.contains(FAIL_MARKER):
         raise AssertionError("Program printed <<FAIL>> while draining UART TX")
@@ -936,11 +948,17 @@ async def check_uart_line(
         )
         raise AssertionError(
             f"UART TX line carried {len(decoded)} of {len(expected)} bytes and "
-            f"differs from the CPU's writes at byte {mismatch}: "
+            f"differs from {source} at byte {mismatch}: "
             f"line {decoded[mismatch : mismatch + 16]!r}, "
-            f"CPU {expected[mismatch : mismatch + 16]!r}"
+            f"expected {expected[mismatch : mismatch + 16]!r}"
         )
-    cocotb.log.info(f"UART TX line matches the CPU's {len(expected)} bytes")
+    if transcript is None:
+        cocotb.log.info(f"UART TX line matches the CPU's {len(expected)} bytes")
+    else:
+        assert uart_monitor.cpu_bytes() == transcript, (
+            "CPU UART writes differ from the expected transcript"
+        )
+        cocotb.log.info(f"UART TX line matches {source} ({len(expected)} bytes)")
 
 
 _MIDRESET_CPU = "cpu_and_memory_subsystem.cpu.hart.cpu_inst.u_tomasulo"
@@ -3324,6 +3342,68 @@ def get_expected_behavior() -> tuple[str | None, str | None, bool, str | None]:
     return (PASS_MARKER, None, True, None)
 
 
+def check_hello_world_period(output: str, period: int, greeting_cycles: int) -> None:
+    """Check the timer report against the build period and the observed spacing."""
+    text = output.encode("latin-1").decode("utf-8", errors="replace")
+    match = re.fullmatch(
+        re.escape(HELLO_WORLD_FIRST_GREETING)
+        + r"Δticks = ([0-9]+) \(expect ≈ ([0-9]+)\)\r\n"
+        + re.escape(HELLO_WORLD_SECOND_GREETING),
+        text,
+    )
+    assert match is not None, f"Unexpected periodic Hello World output {text!r}"
+    delta, reported_period = map(int, match.groups())
+    assert reported_period == period, (
+        f"Hello World reported period {reported_period}, expected {period}"
+    )
+    # The reported delta includes printing the first greeting. The interval
+    # between writes of the two greetings includes formatting and writing the
+    # report and the second greeting, with potentially cold DDR fetches.
+    report_overhead = 4096
+    spacing_overhead = 8192
+    assert period <= delta <= period + report_overhead, (
+        f"Hello World measured {delta} ticks, expected {period} to {period + report_overhead}"
+    )
+    assert abs(greeting_cycles - period) <= spacing_overhead, (
+        f"Hello World greetings were {greeting_cycles} cycles apart, expected "
+        f"{period} ± {spacing_overhead}"
+    )
+    cocotb.log.info(
+        f"Hello World reported {delta} ticks and greetings were {greeting_cycles} cycles apart"
+    )
+
+
+def check_call_stress_printf(output: str) -> None:
+    """Require the complete call stress transcript through the pass marker."""
+    expected = (
+        "Call stress test starting...\r\n"
+        "Test 1: 10 simple calls...OK\r\n"
+        "Test 2: 10 nested calls...OK\r\n"
+        "Test 3: 10 multi-nested calls...OK\r\n"
+        "Test 4: printf calls...\r\n"
+        "  iteration 0\r\n  iteration 1\r\n  iteration 2\r\n  iteration 3\r\n  iteration 4\r\n"
+        "Test 5: format specifiers...\r\n"
+        "  int: 12345\r\n  hex: 0xdeadbeef\r\n  str: hello\r\n\r\n"
+        "Total calls: 70\r\n\r\n*** ALL TESTS PASSED ***\r\n"
+    )
+    assert output.partition(PASS_MARKER)[0] == expected, (
+        "Call stress printf transcript differs from the expected lines"
+    )
+
+
+def check_opensbi_dbcn(output: str) -> None:
+    """Compare the entire DBCN write between the section header and its count check."""
+    _, header, remainder = output.partition("\nE: console\r\n")
+    message, count_check, _ = remainder.partition(
+        "  ok   DBCN write returned the byte count\r\n"
+    )
+    # OpenSBI adds a CR before the payload's LF on this console device.
+    expected = "  [DBCN] hello from the SBI console\r\r\n"
+    assert header and count_check and message == expected, (
+        f"OpenSBI DBCN output was {message!r}, expected {expected!r} followed by the count check"
+    )
+
+
 def _check_mispen(output: str) -> None:
     """Validate the full measurement table and the conditional penalty divisor."""
     names = "COND JR CALL RET CONDL JRL CALLL RETL BTB BTBL".split()
@@ -3424,6 +3504,12 @@ async def run_until_complete(
     test_passed = False
     failure_reason: str | None = None
     cycle = 0
+    hello_world_period = (
+        int(os.environ["FROST_HELLO_WORLD_PERIOD_TICKS"])
+        if app_name == "hello_world" and initial_text == HELLO_WORLD_SECOND_GREETING
+        else None
+    )
+    first_greeting_cycle = None
     retired_count = 0
     last_progress_retired = 0
     is_coremark_like = app_name is not None and app_name.startswith("coremark")
@@ -6049,6 +6135,12 @@ async def run_until_complete(
 
         if not output_changed:
             continue
+        if (
+            hello_world_period is not None
+            and first_greeting_cycle is None
+            and uart_monitor.contains(HELLO_WORLD_FIRST_GREETING)
+        ):
+            first_greeting_cycle = cycle
         if capture_marker and uart_monitor.contains(capture_marker):
             marker_cycle = _native_cycle()
         if has_defined_endpoint:
@@ -6259,6 +6351,12 @@ async def run_until_complete(
                 f"'{initial_text}' within {max_cycles} cycles{suffix}"
             )
 
+    if hello_world_period is not None:
+        assert first_greeting_cycle is not None, "Missing Hello World greeting 0"
+        check_hello_world_period(
+            uart_monitor.get_output(), hello_world_period, cycle - first_greeting_cycle
+        )
+
     if coremark_if_check_enabled:
         if coremark_if_check_count == 0:
             raise AssertionError(
@@ -6365,6 +6463,9 @@ async def test_real_program(dut: Any) -> None:
         irq_count = len(IRQ_CASES)
     num_runs = real_program_runs(NUM_RUNS, irq_cases=irq_count)
 
+    if app_name == "hello_world" and "FROST_HELLO_WORLD_PERIOD_TICKS" in os.environ:
+        initial_text = HELLO_WORLD_SECOND_GREETING
+
     await prepare_program_start(dut)
     start_clocks((dut.i_clk,), CLK_PERIOD_NS * 1000)
     start_cpu_clock(dut)
@@ -6410,10 +6511,13 @@ async def test_real_program(dut: Any) -> None:
     # Start UART monitor (runs across every program run)
     uart_monitor = UartMonitor(dut)
     await uart_monitor.start()
+    transcript = UART_TRANSCRIPTS.get(app_name or "")
     line_monitor = None
     if os.environ.get("FROST_UART_LINE_CHECK") == "1":
         line_monitor = UartLineMonitor(dut)
         await line_monitor.start()
+    if transcript is not None or initial_text == HELLO_WORLD_SECOND_GREETING:
+        assert line_monitor is not None, "This test requires the UART TX line monitor"
 
     if app_name == "walk_past_test":
         from cocotb_tests.if_stage.walk_past_watch import watch
@@ -6662,8 +6766,12 @@ async def test_real_program(dut: Any) -> None:
                 uart_monitor.get_output(), int(os.environ["VLEN"])
             )
             cocotb.log.info("FP software method ratchet checked %d pairs", len(rows))
+        if app_name == "opensbi_smoke":
+            check_opensbi_dbcn(uart_monitor.get_output())
+        elif app_name == "call_stress":
+            check_call_stress_printf(uart_monitor.get_output())
         if line_monitor is not None:
-            await check_uart_line(dut, uart_monitor, line_monitor, app_name)
+            await check_uart_line(dut, uart_monitor, line_monitor, transcript)
         if coverage is not None:
             coverage.verify(run_number)
         if store_watch is not None:

@@ -348,6 +348,11 @@ run once, and so do the registry entries that
 [tests/README.md](../tests/README.md#test_run_cocotbpy) lists, among them the
 long CoreMark-PRO simulations.
 
+The `hello_world_period` simulation checks greetings 0 and 1, the reported
+cycle delta and the measured spacing between UART writes. The FreeRTOS
+demo checks successful queue sends, ordered data and exclusive UART
+ownership under contention.
+
 `coremark_pro_core` takes about 5,700,000 cycles within the default
 15,000,000-cycle budget, and `coremark_pro_nnet` about 12,900,000. CI turns
 off CoreMark-PRO's optional progress tracing to save host time.
@@ -388,10 +393,10 @@ floating-point probe checks the exact result bits or ring pointer.
 | `branch_pred_test/` | Checks that each of 45 branch, loop, call and indirect-jump cases passes exactly once |
 | `btb_mode_alias_test/` | One address holds a taken `beq` under Sv39 S-mode fetch and an `addi` under bare M-mode fetch, or the reverse: after S-mode training and a trap, or M-mode training and an `mret` or `sret`, the other mode's BTB entry must not redirect the `addi` |
 | `fast_btb_contract_test/` | Exercises the fast-BTB and backing-BTB contract in full-system simulation with per-case reach assertions: same-side M-mode trap/return and `mstatus` write survival, flushed interior-halfword walk-past, Sv39 `SFENCE.VMA` and `satp` BTB invalidation, and stale backing-BTB safety across `FENCE.I` |
-| `c_ext_test/` | Calls and returns through mixed 16- and 32-bit code, plus value checks of the RV64C-only encodings |
+| `c_ext_test/` | Ordered visits and link PCs through mixed 16- and 32-bit calls, RV64C arithmetic, and compressed loads and stores cross-checked with ordinary accesses |
 | `cache_counter_target/` | Makes L2 write fills with DMA, prints the cache counters from its own snapshot, then sleeps in `wfi` without touching the caches until a UART byte starts a second run, which the JTAG reader (`fpga/debug/cache_counters.py`) measures; runs from low BRAM in either memory configuration |
 | `cached_store_burst_test/` | Cached-DDR store-burst and subword merging (`sd`, `sb`, `sh` followed by `ld`) with trap checking |
-| `call_stress/` | Repeated and nested calls and returns, built with compressed instructions |
+| `call_stress/` | Repeated and nested calls built with compressed instructions, with exact visit order, counts, and formatted UART lines checked in simulation |
 | `cbo_mgmt_test/` | Zicbom `cbo.clean`, `cbo.flush` and `cbo.inval`: data intact in cached DDR (filled and flushed first) and low BRAM, an inval in M mode dropping the store just before it, device windows a no-op, the CBCFE and CBIE gates in S and U with dirty data and both invalidate policies, CBIE's WARL readback against `EXPECT_CBIE` (default 3, flush-only 1), load-permission translation (read-only, D-clear and X-with-MXR pages execute), store page and access faults with `mtval` = `rs1`, and program order with loads, stores, DMA, LR/SC, AMOs and repeated flushes interrupted by a timer |
 | `cbo_zero_bench/` | Cycles to clear 64 KiB and 1 MiB of cold and warm cached DDR with an `sd` loop and with `cbo.zero`; prints one `FROST_CBO_BENCH` line per run |
 | `cbo_zero_pages/` | S-mode Sv39 Linux-style `clear_page` loops using 64-byte `cbo.zero` blocks from cached DDR across 1 GiB linear and 4 KiB page-table mappings; each round uses at least eight pages in colliding hashed L2 sets and must write the first page's marked block back to DDR |
@@ -470,7 +475,7 @@ floating-point probe checks the exact result bits or ring pointer.
 | `vec_stream_bench/` | Streaming vector memory benchmark in cached DDR: 256- and 4096-byte copies at `m1` (one register, and two registers per iteration), `m4` and `m8`, and 64- and 1024-element i32 add strips (two loads, an add and a store per strip), each timed after a warming run against a scalar loop. The interval has no completion fence; every destination byte is checked after the final counter read |
 | `fs_off_test/` | F/D, Zfhmin and Zfa instructions with `mstatus.FS` Off: illegal-instruction ahead of access and misaligned faults, no device read by a trapping FP load, and `mstatus.FS` writes, through `mstatus` or `sstatus`, that apply from the next instruction; FP dirty state and halfword store forwarding |
 | `full_line_test/` | Full-line cached-DDR stores without fill and overlapping store-queue writes: gapped, unaligned and partial memset and copy streams, stores squashed inside a gathered line by a mispredicted branch or a faulting load, ordering after overlapped stores (store-to-load forwarding, `fence`, `fence.i`, `cbo.clean`/`flush`/`inval`/`zero`, LR/SC), and DMA reads and writes racing the no-fill window |
-| `hello_world/` | Prints a greeting and the cycle-count delta once a second; the initial BRAM program (VCU118 boots `bootrom`) |
+| `hello_world/` | Prints a numbered greeting and the cycle-count delta once a second by default. The opt-in periodic simulation uses a shorter period. This is the initial BRAM program (VCU118 boots `bootrom`) |
 | `ifread_test/` | Cached-DDR instruction refills and translation-invalidating recovery under Sv39 |
 | `instret_test/` | `minstret` counts NOPs, `mret`, `fence.i`, `sfence.vma`, a timer-ended `wfi`, and timer takes across a device load; 96 WFI deadlines and 48 device-load deadlines at four padding phases cover AXI latency, with each take's count equal to the instructions before `mepc` |
 | `irq_mie_window/` | A single `csrsi`/`csrci` pulse with MTIP pending must take exactly one timer trap with MPIE set and `mepc` at the clear |
@@ -509,10 +514,10 @@ floating-point probe checks the exact result bits or ring pointer.
 | `nic_rate/` | Simulation TX rate benchmark running the rate cases of `nic_sg_loopback` with cold buffers |
 | `nic_sg_loopback/` | Scatter-gather and offload NIC loopback test comparing every received byte over MAC or PMA loopback with fixed DDR rings |
 | `node_reuse_test/` | Slab-like reuse of sixteen 256-byte cached-DDR nodes with distinct physical tags and matching hashed L2 sets, mixing `memset`, `memcpy`, `cbo.zero`, and partial stores, checking sampled readbacks (`+0x80` free pointers, 0-11 destination words per copy, and random 8-word load passes) and a final full scan of all nodes against a shadow copy |
-| `ns16550_irq_console_test/` | Console output written one byte per THRE interrupt, each claimed through the APLIC |
-| `ns16550_test/` | The 16550 UART registers: Linux 8250 initialization, register file, LSR.THRE and LSR.TEMT around a write, and transmit |
+| `ns16550_irq_console_test/` | Console output written one byte per machine external interrupt, with exact APLIC claims, IER readback, and a complete serial transcript checked in simulation |
+| `ns16550_test/` | Linux 8250 initialization, register readback, LSR.THRE and LSR.TEMT timing, and the banner and verdict decoded at the serial pin |
 | `odd_halfword_pred_test/` | Pinned-alignment odd-halfword 32-bit loop branches and `jal ra` calls predicted by slot 1, even jumps to 32-bit odd targets, cache-line- and Sv39-page-spanning calls (with the second page unmapped for an `xtval = P + 2` fault and RAS check, then mapped and retried), and overlapping 32-bit instructions across odd BTB entries |
-| `opensbi_smoke/` | OpenSBI boots a bare S-mode payload that tests SBI calls, SRST presence with shutdown unsupported, APLIC delegation and supervisor interrupt delivery; scalar VCU118 device tree, fixed layout, ignores `MEM_CONFIG` |
+| `opensbi_smoke/` | OpenSBI boots a bare S-mode payload that tests SBI calls, SRST presence with shutdown unsupported, APLIC delegation and supervisor interrupt delivery, exact DBCN console output, and guarded misaligned stores in S and U mode. Uses the scalar VCU118 device tree and a fixed layout that ignores `MEM_CONFIG` |
 | `pa_dma_test/` | Full-top 64-bit MMIO and coherent DMA to high DDR using `FROST_WIDE_DDR_TEST`. Checks rejection of the exclusive end and an out-of-width alias, and checks all words in the final cache line at 2 through 32 GiB. |
 | `pa_nic_mmio_test/` | Full-top wide NIC ring-base MMIO readback. At 2 through 32 GiB, checks rejection of out-of-width writes and updates the RX base with the TX base held fixed. |
 | `pa_nic_packet_test/` | Full-top high-DDR NIC descriptors, coherent NIC DMA, and MAC loopback using `FROST_WIDE_DDR_TEST` |

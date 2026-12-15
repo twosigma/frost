@@ -17,34 +17,43 @@
 /**
  * Call stress: repeated and nested calls, built with the C extension.
  *
- * The source loops over calls up to three frames deep and checks the call
- * count after each loop. Tests 4 and 5 make printf calls into the UART
- * library, and nothing checks their output. noinline keeps the local
- * functions real calls at -O3, and each one counts itself after its inner
- * calls, so none of those calls becomes a tail call.
+ * Checks the call count after each loop and the order of completed call
+ * bodies up to three frames deep. The cocotb observer checks the printf
+ * lines in tests 4 and 5. noinline keeps the local functions real calls at
+ * -O3, and each one records its visit after its inner calls so those calls
+ * cannot become tail calls.
  */
 
 #include "uart.h"
 
 volatile int call_count = 0;
+static volatile char call_trace[70];
 static int failures = 0;
+
+static inline __attribute__((always_inline)) void record_call(char kind)
+{
+    unsigned int slot = (unsigned int) call_count;
+    if (slot < sizeof(call_trace))
+        call_trace[slot] = kind;
+    call_count++;
+}
 
 __attribute__((noinline)) void simple_func(void)
 {
-    call_count++;
+    record_call('S');
 }
 
 __attribute__((noinline)) void nested_func(void)
 {
     simple_func();
-    call_count++;
+    record_call('N');
 }
 
 __attribute__((noinline)) void multi_nested(void)
 {
     simple_func();
     nested_func();
-    call_count++;
+    record_call('M');
 }
 
 static void check_count(int want)
@@ -54,6 +63,22 @@ static void check_count(int want)
     } else {
         uart_printf("FAIL (count %d, want %d)\n", call_count, want);
         failures++;
+    }
+}
+
+static void check_trace(void)
+{
+    static const char expected[] = "SSSSSSSSSS"
+                                   "SNSNSNSNSNSNSNSNSNSN"
+                                   "SSNMSSNMSSNMSSNMSSNMSSNMSSNMSSNMSSNMSSNM";
+    _Static_assert(sizeof(expected) - 1 == sizeof(call_trace), "call trace length");
+
+    for (unsigned int i = 0; i < sizeof(call_trace); i++) {
+        if (call_trace[i] != expected[i]) {
+            uart_printf("FAIL (call trace at entry %u)\n", i);
+            failures++;
+            return;
+        }
     }
 }
 
@@ -90,6 +115,7 @@ int main(void)
     uart_printf("  str: %s\n", "hello");
 
     uart_printf("\nTotal calls: %d\n", call_count);
+    check_trace();
     if (failures == 0) {
         uart_puts("\n*** ALL TESTS PASSED ***\n");
         uart_puts("<<PASS>>\n");

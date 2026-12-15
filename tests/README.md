@@ -1330,6 +1330,28 @@ holds its delayed request, the program does not require a stale-window
 resteer; the `if_stage` bench supplies stale window tags directly and checks
 rejection, retry, and delayed-target handling.
 
+Run `c_ext_test` or `call_stress` to check ordered call records. The former
+checks each recorded link PC and crosses compressed loads and stores with
+ordinary accesses. The latter checks the three call counts and both printf
+sections. The `c_ext_test_fetch_fuzz` and `call_stress_fetch_fuzz` entries run
+the same checks with randomized fetch latency from BRAM.
+
+`hello_world` checks the first greeting at the serial pin. The application
+with its normal one-second period also serves as the boot image for reset
+and reload tests. To run the opt-in periodic check, use
+`./scripts/frost.py cocotb hello_world_period` with the desired memory tier.
+It sets a 65,536-cycle period, requires greetings 0 and 1 with one complete
+cycle-count report between them, and checks both that delta and the observed
+spacing between UART writes. The reported delta can exceed the period by
+up to 4,096 cycles. The greeting spacing can differ by up to 8,192 cycles
+to allow for formatting and sending the report and second greeting,
+including cold DDR fetches. The observer also decodes TX.
+
+`ns16550_test` and `ns16550_irq_console_test` compare the complete decoded
+serial transcript with fixed bytes at the normal UART clock. The first test
+also checks LSR timing. The interrupt test checks each machine external
+cause and APLIC claim and requires the final interrupt to clear IER.
+
 In the BRAM tier the default is two boots with a reset in between. The
 second boot starts from what the first leaves for the reset to clear, such as
 dirty L1D and L2 lines, interrupt enables and pending interrupts, a CLINT
@@ -1369,9 +1391,12 @@ waits for the final walk after each reload.
 
 `opensbi_smoke` uses a twenty-million-cycle budget for firmware boot and
 its S-mode payload. It requires the SRST extension and checks that shutdown
-returns `SBI_ERR_NOT_SUPPORTED`. Its misaligned loads and stores to DDR (phase F) run on
-the misaligned-access engine; `opensbi_smoke_no_misaligned_hw` builds without
-the engine, so OpenSBI emulates them, as it does for low BRAM.
+returns `SBI_ERR_NOT_SUPPORTED`. The observer compares the DBCN message bytes
+and the payload checks the returned byte count. Phase F checks both
+compressed store payloads and their adjacent guards in S and U mode. Its
+misaligned accesses to DDR use the misaligned-access engine.
+`opensbi_smoke_no_misaligned_hw` exercises the same checks with the engine
+disabled, so OpenSBI emulates those accesses, as it does for low BRAM.
 
 `opensbi_reset_cold` and `opensbi_reset_warm` each have a covered BRAM-only
 CI shard. Run them locally with
@@ -1426,7 +1451,11 @@ ReadOncePTW requests, and home probe data as JSONL without application markers.
 
 `freertos_demo` runs twice in BRAM to check that its private linker script
 and startup code reinitialize the kernel, heap, and application state.
-Its simulation budget is three million cycles.
+Each run requires five successful queue sends and receives the values 1
+through 5 in order. The first send wakes the higher-priority consumer while
+the producer owns the UART mutex. The consumer must see that contention and
+the ownership canary must stay exclusive throughout the protected sections.
+The simulation budget is three million cycles.
 
 Each boot of `mret_drain_deadlock` must retire the linked return target
 after all 16 MRETs, with four cached DDR stores per return. At least one

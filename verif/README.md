@@ -243,6 +243,12 @@ validation report. For `print_clock_speed`, the exact frequency for
 The `fatal_stop_irq` and `fatal_stop_irq_with_engine` tests each boot once per interrupt case.
 SYSRESET and OpenSBI reboot tests use dedicated benches.
 
+The shared bench checks the formatted lines from `call_stress` and the DBCN
+message from `opensbi_smoke`. `hello_world_period` also checks the cycle
+report and the spacing between greetings. `ns16550_test` and
+`ns16550_irq_console_test` decode the full serial output and compare it with
+the expected transcripts.
+
 With the default shared clock, the run loop, divided-clock generator and
 UART monitor wake on edges of the same clock. With `FROST_CPU_PERIOD_PS`
 set, the run loop counts `i_cpu_clk` edges and the other two follow the
