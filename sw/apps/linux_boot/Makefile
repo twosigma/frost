@@ -254,12 +254,21 @@ $(INITRD_IMG): $(BR2_INITRD) $(DEBIAN_KERNEL) $(DRIVER_DIR)/frost_net10g.c \
 rootfs.uimg: $(INITRD_IMG)
 	"$(MKIMAGE)" -A riscv -O linux -T ramdisk -C none -d "$<" "$@"
 
+# Board, clock, DTB, memory and command-line settings may change without
+# touching any input files. Include the selected paths as well as their mtimes.
+.pack-config.stamp: FORCE_PACK_CONFIG
+	$(file >$@.tmp,$(FPGA_CPU_CLK_FREQ) $(PAYLOAD) $(PACK_ARGS) $(SHIM_PREFIX))
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+.PHONY: FORCE_PACK_CONFIG
+FORCE_PACK_CONFIG:
+
 # Stage 2: pack for this board's clock. The firmware that Buildroot's
 # post-image hook built (images/fw_jump.bin) is packed with frost_boot_image.py.
 # Grouped target (&:): one packer run writes all four files, so make -j must
 # not start a second run for another of them.
 sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
-    $(FROST_LINUX_DTB) $(BOARD_DIR)/frost_boot_image.py
+    $(FROST_LINUX_DTB) $(BOARD_DIR)/frost_boot_image.py .pack-config.stamp
 	FPGA_CPU_CLK_FREQ=$(FPGA_CPU_CLK_FREQ) $(SHIM_CROSS) \
 	  python3 "$(BOARD_DIR)/frost_boot_image.py" \
 	    --firmware "$(FW_JUMP)" --payload "$(PAYLOAD)" $(PACK_ARGS) \
@@ -268,7 +277,7 @@ sw_ddr.mem sw.mem sw_ddr.txt sw.txt &: $(PAYLOAD) $(PACK_INITRD) $(FW_JUMP) \
 # Clean the board images and composed initramfs before each load. Keep the
 # Buildroot build and Debian kernel cache for repacking on another board.
 clean:
-	rm -f sw.mem sw64.mem sw.txt sw_ddr.mem sw_ddr.txt rootfs.cpio rootfs.uimg \
+	rm -f .pack-config.stamp .pack-config.stamp.tmp sw.mem sw64.mem sw.txt sw_ddr.mem sw_ddr.txt rootfs.cpio rootfs.uimg \
 	      shim.elf shim.bin frost_boot_shim.S \
 	      frost.dts frost.dtb
 

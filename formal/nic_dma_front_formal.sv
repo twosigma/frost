@@ -19,7 +19,8 @@
 // bounds, same-line read/write ordering exclusion, exact owner/kind/tag routing
 // on completions and refusals, response conservation across stop drains
 // (including requests presented during raw i_stop), STARVATION_LIMIT TX
-// fairness, and HOLD_LIMIT peer-engine backpressure.
+// fairness, and HOLD_LIMIT peer-engine backpressure. The DUT also checks
+// retry entry, priority selection and growth after a failed retry run.
 module nic_dma_front_formal #(
     parameter int unsigned        ADDR_WIDTH       = 8,
     parameter int unsigned        LINE_BYTES       = 4,
@@ -144,8 +145,8 @@ module nic_dma_front_formal #(
   logic                                   prev_tx_port_refused_q = 1'b0;
 
   // Documented downstream DMA fabric contract: responses return only for live
-  // in-range DMA IDs (nic_dma_front.sv:402-406). Engine i_req_valid is
-  // completely unconstrained, including during raw i_stop.
+  // in-range DMA IDs. Engine i_req_valid is completely unconstrained,
+  // including during raw i_stop.
   always_comb begin
     if (!i_rst && i_dma_resp_valid) begin
       assume (32'(i_dma_resp_id) < NUM_ENTRIES);

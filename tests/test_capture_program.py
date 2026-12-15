@@ -56,7 +56,13 @@ typedef struct { uint64_t cycles; } capture_result_t;
 static volatile uint64_t capture_sink;
 #define CAPTURE_SEED 0x13579bdu
 #define uart_printf printf
-static void capture_init(void) {}
+static int capture_init(void) {
+    if (getenv("CAPTURE_INCOMPLETE_BANK")) {
+        puts("<<FAIL>> incomplete bank");
+        return 0;
+    }
+    return 1;
+}
 static void capture_prime(unsigned dirty, unsigned shift) {}
 static void capture_prepare(capture_result_t *r) {}
 static void capture_begin(capture_result_t *r) {}
@@ -119,3 +125,16 @@ def test_capture_verdict_retains_every_zero_cycle_window(
     assert run.returncode == (zero_window >= 0), run.stdout + run.stderr
     marker = "<<FAIL>>" if zero_window >= 0 else "<<PASS>>"
     assert run.stdout.endswith(marker + "\n")
+
+
+def test_capture_rejects_incomplete_bank(capture_verdict_program: Path) -> None:
+    """A failed counter setup must stop the runner before the first window."""
+    run = subprocess.run(
+        [str(capture_verdict_program)],
+        env={**os.environ, "CAPTURE_INCOMPLETE_BANK": "1", "CAPTURE_ZERO_WINDOW": "-1"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert run.returncode == 1
+    assert run.stdout == "<<FAIL>> incomplete bank\n"

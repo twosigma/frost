@@ -188,7 +188,8 @@ set rx_clocks {nic_rx_clk nic_rx_clk_io}
 # FIFO Gray pointers, event counts, held configuration and checksum data.
 bound_crossing $soc_clocks $tx_clocks
 bound_crossing $soc_clocks $rx_clocks
-# RX-to-TX pause mailbox and the return acknowledgement.
+# RX-to-TX pause mailbox, MAC/PCS startup_reply and fault_sync,
+# plus the return acknowledgement and TX-to-RX startup_request.
 bound_crossing $rx_clocks $tx_clocks
 
 set cpu_clocks $soc_clocks
@@ -199,33 +200,35 @@ if {$cpu_boundary} {
 # The DTM sends held DMI requests and responses beside synchronized toggles.
 bound_crossing {jtag_tck jtag_tck_io} $cpu_clocks
 
-# Only the asynchronous controls of the two-flop release chains are exempt.
+# Only the asynchronous controls of the release chains are exempt.
 # Count pins per chain so even a partial match fails at synthesis. Use the
 # RTL scopes, independent of generated register names and library pins.
+# The MAC uses two stages. Each CPU reset pair uses three so its early
+# output has two synchronization stages. Keep paths to the CPU leaves timed.
 set reset_chains {}
 set mac_cdc soc.gen_cached_tier.gen_nic_mac_10g.nic_mac.u_cdc
 foreach domain {u_tx_reset u_rx_reset} {
   foreach chain {sync_core sync_req} {
-    lappend reset_chains $mac_cdc.$domain.$chain
+    lappend reset_chains $mac_cdc.$domain.$chain 2
   }
 }
 if {$cpu_boundary} {
   foreach pair {fabric_reset core_reset debug_reset} {
     foreach chain {reset_a reset_b peer_a peer_b} {
-      lappend reset_chains soc.gen_clock_resets.$pair.$chain
+      lappend reset_chains soc.gen_clock_resets.$pair.$chain 3
     }
   }
 }
 set async_pins [all_registers -async_pins]
-foreach scope $reset_chains {
+foreach {scope stages} $reset_chains {
   set reset_pins {}
   foreach pin $async_pins {
     if {[string match "$scope.*" [get_full_name $pin]]} {
       lappend reset_pins $pin
     }
   }
-  if {[llength $reset_pins] != 2} {
-    error "constraint.sdc: expected two asynchronous reset pins in $scope, found [llength $reset_pins]"
+  if {[llength $reset_pins] != $stages} {
+    error "constraint.sdc: expected $stages asynchronous reset pins in $scope, found [llength $reset_pins]"
   }
   set_false_path -to $reset_pins
 }

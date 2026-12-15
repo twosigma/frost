@@ -20,10 +20,11 @@ module sram_1w1r_8192x28(
   parameter DATA_WIDTH = 28 ;
   parameter ADDR_WIDTH = 13 ;
   parameter RAM_DEPTH = 1 << ADDR_WIDTH;
-  // FIXME: This delay is arbitrary.
+  // Read delay from the falling edge in simulation.
+  // Silicon timing comes from the characterized Liberty view.
   parameter DELAY = 0.5 ;
-  parameter VERBOSE = 0 ; //Set to 0 to only display warnings
-  parameter T_HOLD = 0.1 ; //Delay to hold dout value after posedge. Value is arbitrary
+  parameter VERBOSE = 0 ; // 0 silences access messages and collision warnings.
+  parameter T_HOLD = 0.1 ; // Hold read data after the rising edge, then drive X.
 
 `ifdef USE_POWER_PINS
     inout vdd;
