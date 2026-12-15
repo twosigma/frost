@@ -111,7 +111,6 @@ repos:
         args: [--rules_config_search]
         exclude: |
           (?x)^(
-            hw/third_party/.*|
             asic/sram/macros/.*
           )$
 

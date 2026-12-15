@@ -4599,7 +4599,9 @@ endmodule : vec_head_mmu
 // the result while the head waits, and any other cycle drops it. Clearing
 // (the end of the instruction, a squash or a change of translation context)
 // and translation invalidation drop every entry and result, ahead of a fill
-// or lookup in the same cycle. A fill replaces the entry used least recently.
+// or lookup in the same cycle. A fill writes the victim slot. A fill or a
+// taken hit makes the opposite slot the next victim, including a hit from
+// a saved copy of an evicted entry.
 module vec_page_reuse #(
     parameter int unsigned VpnBits   = riscv_pkg::Sv39VpnBits,
     parameter int unsigned PpnBits   = riscv_pkg::VmtPpnBits,
