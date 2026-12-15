@@ -91,6 +91,16 @@ static int frost_spi_xfer(struct udevice *dev, unsigned int bitlen,
 	return 0;
 }
 
+static u32 frost_spi_min_div(u32 clock_hz)
+{
+	/* Match flash_spi_min_div in flash_boot.h. Round the 28.6 ns
+	 * VCU118 return path up to 29 ns and allow two synchronizer cycles.
+	 */
+	u32 div = 2 + (29ULL * clock_hz + 999999999ULL) / 1000000000ULL;
+
+	return max_t(u32, 6, div);
+}
+
 static int frost_spi_set_speed(struct udevice *bus, uint speed)
 {
 	struct frost_spi_priv *priv = dev_get_priv(bus);
@@ -99,8 +109,7 @@ static int frost_spi_set_speed(struct udevice *bus, uint speed)
 	if (!speed)
 		return -EINVAL;
 	div = ((u64)priv->clock_hz + 2ULL * speed - 1) / (2ULL * speed);
-	/* Allow the input synchronizer to settle before each sample. */
-	div = max_t(u64, 6, div);
+	div = max_t(u64, frost_spi_min_div(priv->clock_hz), div);
 	if (div > 255)
 		return -EINVAL;
 	priv->clk_div = div;
@@ -130,7 +139,7 @@ static int frost_spi_probe(struct udevice *bus)
 	priv->clock_hz = dev_read_u32_default(bus, "clock-frequency", 0);
 	if (!priv->clock_hz)
 		return -EINVAL;
-	priv->clk_div = 6;
+	priv->clk_div = frost_spi_min_div(priv->clock_hz);
 
 	/* Deassert CS# initially */
 	writel(SPI_CTRL_CLK_DIV(priv->clk_div) | SPI_CTRL_CS_N, priv->regs + SPI_CTRL_REG);

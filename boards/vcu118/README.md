@@ -242,6 +242,13 @@ checksums. The ROM loads the FSBL at reset; the FSBL enters OpenSBI, which
 starts U-Boot in supervisor mode. No JTAG software load is needed for this
 path. The FSBL is a flash stage, not a standalone JTAG application.
 
+Rebuild the ROM, FSBL and U-Boot together for the selected clock. The
+STARTUPE3 clock and MISO routes cross between SLR2 and SLR1. To allow
+28.6 ns for that round trip and two CPU cycles for synchronization, the
+boot stages limit SCK to 12.5 MHz at 200 MHz (divider 8) or about
+11.61 MHz at 162.5 MHz (divider 7). A divider counts CPU cycles per
+half SCK period.
+
 | Stage | Flash offset | Load address | Maximum payload |
 |---|---|---|---|
 | FSBL | `0x04000000` | `0x00004000` | 79 KiB |
