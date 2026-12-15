@@ -38,11 +38,16 @@ ENABLE_1G_ETH=1 (the boot and SPI controller), CLK_FREQ_HZ=2000000 (both
 stages drain the UART before they jump), a sparse 2 GiB DDR aperture
 (FROST_WIDE_DDR_TEST, FROST_DDR_CAPACITY_LOG2_BYTES=31: the FSBL checks words
 up to 0xC000_0000 of the VCU118's 2 GiB). --purecap adds FROST_RVY=1.
+--hybrid runs the integer programs, the same bytes as without it, on the
+Zyhybrid design (FROST_RVY=1 and FROST_RVY_HYBRID=1), which leaves reset in
+Integer Pointer Mode. The run prints the SHA-256 of every image it loads, so
+two runs can be shown to load the same ones.
 
 Run inside the FROST simulation image; the caller takes the heavy-job lock.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -93,6 +98,25 @@ def run(command: list[str], **kwargs: object) -> None:
     subprocess.run(command, check=True, **kwargs)  # type: ignore[call-overload]
 
 
+def design_defines(purecap: bool, hybrid: bool) -> tuple[str, ...]:
+    """Return the Verilator arguments of the design the chain runs on."""
+    if purecap:
+        return DESIGN + ("+define+FROST_RVY=1",)
+    if hybrid:
+        return DESIGN + ("+define+FROST_RVY=1", "+define+FROST_RVY_HYBRID=1")
+    return DESIGN
+
+
+def print_sha256(label: str, path: Path) -> None:
+    """Print an image's size and SHA-256."""
+    data = path.read_bytes()
+    print(
+        f"image {label}: {path.name} {len(data)} bytes sha256 "
+        f"{hashlib.sha256(data).hexdigest()}",
+        flush=True,
+    )
+
+
 def markers_in_order(text: str) -> bool:
     """Return whether every marker appears, each after the one before."""
     position = 0
@@ -108,8 +132,14 @@ def main(argv: list[str] | None = None) -> int:
     """Build, pack and run; return 0 when the console shows the whole chain."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", required=True, help="output directory")
-    parser.add_argument(
+    builds = parser.add_mutually_exclusive_group()
+    builds.add_argument(
         "--purecap", action="store_true", help="RVY design and programs"
+    )
+    builds.add_argument(
+        "--hybrid",
+        action="store_true",
+        help="Zyhybrid design, integer programs",
     )
     parser.add_argument("--max-cycles", type=int, default=8_000_000)
     parser.add_argument("--threads", type=int, default=4)
@@ -137,12 +167,15 @@ def main(argv: list[str] | None = None) -> int:
     payloads["DTB"] = dtb
     for name, path in payloads.items():
         print(f"payload {name}: {path} ({path.stat().st_size} bytes)", flush=True)
+        print_sha256(name, path)
     image = out / "spi_flash.bin"
     packer.build_flash_image(ROOT, image, payloads)
+    print_sha256("flash", image)
     for name in ("sw.mem", "sw64.mem", "sw_ddr.mem"):
         shutil.copy(APPS / "bootrom" / name, out / name)
+        print_sha256(f"boot ROM {name}", out / name)
 
-    design = " ".join(DESIGN + (("+define+FROST_RVY=1",) if args.purecap else ()))
+    design = " ".join(design_defines(args.purecap, args.hybrid))
     sim_build = out / "sim_build"
     run(
         [

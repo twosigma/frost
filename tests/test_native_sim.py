@@ -18,6 +18,7 @@
 import argparse
 import asyncio
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -4314,3 +4315,61 @@ def test_region_splits_the_branches_of_a_pair_that_straddles_a_skipped_range(
     straddle = region_runner(0x2C, 0x34, skips=((0x34, 0x38),))
     assert (straddle["region_cycles"], straddle["region_instructions"]) == (4, 1)
     assert straddle["region_branches"] == 1
+
+
+def _load_boot_runner(name: str) -> Any:
+    """Import hw/sim/native/NAME.py as a module."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, NATIVE_DIR / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("name", ["flash_boot", "uboot_boot"])
+def test_boot_runners_build_the_design_of_each_profile(name: str) -> None:
+    """The boot runners' designs: integer, purecap, and Zyhybrid with integer images.
+
+    --hybrid adds both RVY defines and nothing else, so the integer chain runs
+    unchanged on the hybrid design; it cannot be combined with --purecap.
+    """
+    runner = _load_boot_runner(name)
+
+    def defines(purecap: bool, hybrid: bool) -> list[str]:
+        design = runner.design_defines(purecap, hybrid)
+        return list(design) if isinstance(design, tuple) else design.split()
+
+    integer = defines(False, False)
+    assert not any("FROST_RVY" in word for word in integer)
+    assert defines(True, False) == integer + ["+define+FROST_RVY=1"]
+    assert defines(False, True) == integer + [
+        "+define+FROST_RVY=1",
+        "+define+FROST_RVY_HYBRID=1",
+    ]
+    source = (NATIVE_DIR / f"{name}.py").read_text(encoding="utf-8")
+    assert "builds = parser.add_mutually_exclusive_group()" in source
+    assert 'builds.add_argument(\n        "--hybrid"' in source
+
+
+@pytest.mark.skipif(shutil.which("dtc") is None, reason="dtc is not installed")
+def test_flash_boot_packs_its_stand_in_images(tmp_path: Path) -> None:
+    """The flash image packer accepts the stand-in tree of flash_boot.py."""
+    runner = _load_boot_runner("flash_boot")
+    sys.path.insert(0, str(runner.FLASH_TOOLS))
+    try:
+        packer: Any = importlib.import_module("make_flash_image")
+    finally:
+        sys.path.remove(str(runner.FLASH_TOOLS))
+    tree = tmp_path / "standin.dtb"
+    subprocess.run(
+        ["dtc", "-I", "dts", "-O", "dtb", "-o", str(tree), str(runner.DEVICE_TREE)],
+        check=True,
+    )
+    program = tmp_path / "sw.bin"
+    program.write_bytes(bytes(64))
+    components = {name: program for name in runner.PROGRAMS} | {"DTB": tree}
+    image = tmp_path / "spi_flash.bin"
+    packer.build_flash_image(REPO_ROOT, image, components)
+    assert tree.read_bytes() in image.read_bytes()

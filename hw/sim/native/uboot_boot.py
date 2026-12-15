@@ -33,7 +33,10 @@ Two settings make the run fit simulation and both are set here:
   buffer, which U-Boot overwrites before dram_init reads the tree.
 
 --purecap replaces the packer's integer stub by purecap_ddr_boot_shim.S
-(assembled with the RVY LLVM) and builds the design with FROST_RVY=1. --app
+(assembled with the RVY LLVM) and builds the design with FROST_RVY=1.
+--hybrid keeps the integer stub and images and builds the Zyhybrid design
+(FROST_RVY=1 and FROST_RVY_HYBRID=1), which leaves reset in Integer Pointer
+Mode; the run prints the SHA-256 of both images. --app
 preloads one more image in the slot after the tree (the packer's initramfs
 slot) for a U-Boot built with a boot command that copies it to its load
 address and starts it with go; --app-build NAME builds sw/apps/NAME of this
@@ -90,6 +93,16 @@ def run(command: list[str], **kwargs: object) -> None:
     """Run a command, echoing it, and stop on failure."""
     print("+ " + " ".join(command), flush=True)
     subprocess.run(command, check=True, **kwargs)  # type: ignore[call-overload]
+
+
+def design_defines(purecap: bool, hybrid: bool) -> str:
+    """Return the Verilator arguments of the design the run boots."""
+    design = f"-GCLK_FREQ_HZ={SIM_CLK_HZ}"
+    if purecap:
+        design += " +define+FROST_RVY=1"
+    elif hybrid:
+        design += " +define+FROST_RVY=1 +define+FROST_RVY_HYBRID=1"
+    return design
 
 
 def rvy_llvm(given: str | None) -> Path:
@@ -238,8 +251,12 @@ def main(argv: list[str] | None = None) -> int:
         help="build sw/apps/NAME as a go application (needs --purecap) and preload it",
     )
     parser.add_argument("--out", required=True, help="output directory")
-    parser.add_argument(
+    builds = parser.add_mutually_exclusive_group()
+    builds.add_argument(
         "--purecap", action="store_true", help="RVY design, purecap stub"
+    )
+    builds.add_argument(
+        "--hybrid", action="store_true", help="Zyhybrid design, integer stub"
     )
     parser.add_argument("--llvm", help="RVY LLVM install prefix (with --purecap)")
     parser.add_argument(
@@ -263,6 +280,13 @@ def main(argv: list[str] | None = None) -> int:
 
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    for image in (args.firmware, args.payload):
+        data = Path(image).read_bytes()
+        print(
+            f"uboot_boot.py: image {image}: {len(data)} bytes, "
+            f"sha256 {hashlib.sha256(data).hexdigest()}",
+            flush=True,
+        )
     app = Path(args.app) if args.app else None
     if args.app_build:
         if not args.purecap:
@@ -303,10 +327,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.purecap:
         write_purecap_shim(out, rvy_llvm(args.llvm))
     run([sys.executable, str(DWORD_MEM), str(out / "sw.mem"), str(out / "sw64.mem")])
+    for name in ("frost.dtb", "sw.mem", "sw_ddr.mem"):
+        data = (out / name).read_bytes()
+        print(
+            f"uboot_boot.py: loaded {name}: {len(data)} bytes, "
+            f"sha256 {hashlib.sha256(data).hexdigest()}",
+            flush=True,
+        )
 
-    design = f"-GCLK_FREQ_HZ={SIM_CLK_HZ}"
-    if args.purecap:
-        design += " +define+FROST_RVY=1"
+    design = design_defines(args.purecap, args.hybrid)
     sim_build = out / "sim_build"
     run(
         [
