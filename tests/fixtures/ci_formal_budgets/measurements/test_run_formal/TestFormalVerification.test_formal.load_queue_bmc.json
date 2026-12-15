@@ -1,6 +1,16 @@
 {
   "tests/test_run_formal.py::TestFormalVerification::test_formal[load_queue_bmc]": {
-    "seconds": 558.05,
-    "source": "ci-46807564232"
+    "seconds": 1402.268,
+    "source": "local-aligned-integer-loads",
+    "observations": [
+      {
+        "seconds": 558.05,
+        "source": "ci-46807564232"
+      },
+      {
+        "seconds": 989.731,
+        "source": "local-aligned-integer-loads"
+      }
+    ]
   }
 }

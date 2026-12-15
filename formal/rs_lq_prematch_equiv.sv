@@ -17,8 +17,8 @@
 // MEM_RS -> LQ pre-issue slice of tomasulo_wrapper with the ready-pick
 // ports. The real merger drives MEM_RS's CDB inputs from the raw lanes and
 // early-load token; MEM_RS and the LQ are wired as in the wrapper, including
-// the translation-active muxes on the look-ahead tag, candidate tags and
-// needs-LQ bit, and the direct data-MMU tag port. Every other input,
+// the look-ahead tag, candidate tags and needs-LQ bit, and the direct port
+// shared by the data MMU and a held stage-2 load. Every other input,
 // including the back-to-back lanes MEM_RS reads from INT_RS, is
 // unconstrained. MEM_RS asserts (RS_PRETAG_LOCAL_PROOF) that its look-ahead
 // tag is the issue winner's and that the exported ready vectors pick the
@@ -58,6 +58,9 @@ module rs_lq_prematch_equiv #(
   logic [8*W-1:0] rs_pre_tags;
   logic [2:0] rs_pre_sel;
   logic rs_pre_needs_lq;
+  (* anyseq *) logic fu_ready;
+  riscv_pkg::rs_issue_t issue;
+  logic staged_load;
   logic [8*RsDepth-1:0] rs_pre_ready;
   logic [RsDepth*W-1:0] rs_pre_entry_tags;
   reservation_station #(
@@ -78,6 +81,9 @@ module rs_lq_prematch_equiv #(
       .B2B_EXTERNAL_LANES(1'b1)
   ) station (
       .i_clk(i_clk),
+      .i_fu_ready(fu_ready),
+      .o_issue(issue),
+      .o_next_issue_needs_lq(staged_load),
       .i_cdb(merged_0),
       .i_cdb_2(merged_1),
       .i_b2b_lane_valid(b2b_lane_valid),
@@ -98,10 +104,22 @@ module rs_lq_prematch_equiv #(
       .o_pre_issue_needs_lq(rs_pre_needs_lq)
   );
 
-  // tomasulo_wrapper's translation muxes.
-  wire [W-1:0] pre_tag_final = translation_active ? dmmu_pre_rob_tag : rs_pre_tag;
-  wire [8*W-1:0] pre_tags_final = translation_active ? {8{dmmu_pre_rob_tag}} : rs_pre_tags;
-  wire pre_needs_lq_final = translation_active ? dmmu_pre_needs_lq : rs_pre_needs_lq;
+  // tomasulo_wrapper's translation and hold muxes.
+  wire direct = translation_active || !fu_ready;
+  wire [W-1:0] direct_tag = translation_active ? dmmu_pre_rob_tag : issue.rob_tag;
+  wire [W-1:0] pre_tag_final = direct ? direct_tag : rs_pre_tag;
+  wire [8*W-1:0] pre_tags_final = direct ? {8{direct_tag}} : rs_pre_tags;
+  wire pre_needs_lq_final = translation_active ? dmmu_pre_needs_lq :
+      (rs_pre_needs_lq || (!fu_ready && staged_load));
+
+  // Every surviving load after a bare hold must have announced its tag on
+  // the preceding edge, including the last hold before a transfer.
+  logic past_valid = 1'b0;
+  always @(posedge i_clk) begin
+    past_valid <= 1'b1;
+    if (past_valid && $past(!translation_active && !fu_ready) && staged_load)
+      assert ($past(pre_needs_lq_final) && $past(pre_tag_final) == issue.rob_tag);
+  end
 
   load_queue #(
       .PREISSUE_CANDIDATES(1'b1),
@@ -118,7 +136,7 @@ module rs_lq_prematch_equiv #(
       .i_pre_issue_needs_lq(pre_needs_lq_final),
       .i_pre_issue_ready(rs_pre_ready),
       .i_pre_issue_entry_tags(rs_pre_entry_tags),
-      .i_pre_issue_direct(translation_active),
-      .i_pre_issue_direct_tag(dmmu_pre_rob_tag)
+      .i_pre_issue_direct(direct),
+      .i_pre_issue_direct_tag(direct_tag)
   );
 endmodule
