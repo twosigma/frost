@@ -238,7 +238,9 @@ def test_pin_refinement_modes_and_failure_boundaries(
     assert f"PASS {scenario}" in result.stdout
 
 
-HOOK_MODEL = r"""
+HOOK_MODEL = (
+    (REPO_ROOT / "tests/fixtures/placement_checkpoint.tcl").read_text()
+    + r"""
 proc trace {cmd args} {
     set f [open $::env(HOOK_TRACE) a]; puts $f [list $cmd {*}$args]; close $f
 }
@@ -278,11 +280,10 @@ proc unknown {cmd args} {
     trace $cmd {*}$args
     switch -- $cmd {
         get_clocks {return clock_from_mmcm}
-        get_cells {return subsystem/u_tomasulo/u_int_rs}
         get_timing_paths {return {}}
         open_checkpoint - close_design - read_checkpoint - set_param -
         set_property - set_clock_uncertainty - place_design -
-        write_checkpoint - report_timing_summary - report_utilization -
+        write_checkpoint - report_utilization -
         report_high_fanout_nets - report_design_analysis {return {}}
         default {error "Unexpected command $cmd $args"}
     }
@@ -291,6 +292,7 @@ set argv [list x3 place ExtraNetDelay_high fresh_input.dcp 0]
 set argc [llength $argv]
 source $::env(HOOK_SOURCE)
 """
+)
 
 
 @pytest.mark.parametrize(
@@ -320,6 +322,7 @@ proc get_property {property object} {
         return [expr {$::env(PLACE_SCENARIO) eq "bad_root" ? "X1Y8" : "X1Y9"}]
     }
     if {$property eq "GROUP"} {return clock_from_mmcm}
+    if {$property in {PART TOP}} {return [checkpoint_property $property $object]}
     error "Unexpected property request: $property $object"
 }
 proc report_route_status {args} {trace report_route_status {*}$args}
@@ -661,7 +664,7 @@ def test_checkpoint_constraint_reload_is_board_scoped(
 
 
 @pytest.mark.parametrize("step", ("opt", "place"))
-@pytest.mark.parametrize("frost_vector", ("0", "1", "invalid"))
+@pytest.mark.parametrize("frost_vector", ("0", "1", "invalid", "wrong_slr"))
 def test_vcu118_vector_checkpoint_constraint_reload(
     tmp_path: Path, step: str, frost_vector: str
 ) -> None:
@@ -681,10 +684,12 @@ def test_vcu118_vector_checkpoint_constraint_reload(
         key: value for key, value in os.environ.items() if not key.startswith("FROST_")
     }
     environment.update(
-        FROST_VECTOR=frost_vector,
+        FROST_VECTOR="1" if frost_vector == "wrong_slr" else frost_vector,
         HOOK_TRACE=str(trace),
         HOOK_SOURCE=str(REPO_ROOT / "fpga/build/build_step.tcl"),
     )
+    if frost_vector == "wrong_slr":
+        environment["HOOK_BAD_FLOORPLAN"] = "1"
     result = subprocess.run(
         ["tclsh", str(script)],
         cwd=tmp_path,
@@ -693,6 +698,10 @@ def test_vcu118_vector_checkpoint_constraint_reload(
         text=True,
         timeout=10,
     )
+    if frost_vector == "wrong_slr":
+        assert result.returncode != 0
+        assert "Incorrect vector floorplan" in result.stderr
+        return
     if frost_vector == "invalid":
         assert result.returncode != 0
         assert "FROST_VECTOR must be 0 or 1" in result.stderr

@@ -1,0 +1,7 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[coherence_grant_timing_gp_attached_cover]": {
+    "seconds": 122,
+    "source": "local-formal-history",
+    "memory_peak_bytes": 1804926976
+  }
+}

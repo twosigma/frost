@@ -37,6 +37,8 @@ from typing import Any
 
 import pytest
 
+from coverage_report import record_run
+
 import suite_guard
 from test_run_cocotb import CocotbRunner, run_in_process_group
 
@@ -72,7 +74,7 @@ class TestResult:
     __test__ = False
 
     test_name: str
-    status: str  # "PASS", "FAIL", "SKIP"
+    status: str  # "PASS" or "FAIL"
     message: str = ""
 
 
@@ -82,6 +84,15 @@ def discover_tests() -> list[Path]:
     if not tests_dir.is_dir():
         return []
     return sorted(tests_dir.glob("*.S"))
+
+
+def test_torture_corpus() -> None:
+    """Require all 20 checked-in source/reference pairs, including the last."""
+    expected = {f"test_{i:03d}" for i in range(1, 21)}
+    assert {p.stem for p in discover_tests()} == expected
+    assert {
+        p.stem for p in TORTURE_REFERENCES_DIR.glob("*.reference_output")
+    } == expected
 
 
 def get_reference_path(test_src: Path) -> Path:
@@ -95,12 +106,13 @@ def compile_test(
 ) -> bool:
     """Compile a single torture test, returns True on success.
 
-    ``paged`` selects the Sv39 S-mode identity-mapped environment, in which
-    the whole test runs translated. It requires the ddr config.
+    ``paged`` selects the Sv39 S-mode environment with a nonidentity DDR
+    alias probe. It requires the ddr config.
     """
     env = dict(os.environ)
     subprocess.run(
         ["make", "clean"],
+        check=True,
         cwd=TORTURE_APP_DIR,
         capture_output=True,
         text=True,
@@ -158,7 +170,7 @@ def run_simulation(
             sim_build_dir
         )
         if needs_clean:
-            subprocess.run(["make", "clean"], check=False)
+            subprocess.run(["make", "clean"], check=True)
 
         for mem_name in ("sw.mem", "sw64.mem"):
             mem_path = Path(mem_name)
@@ -180,6 +192,7 @@ def run_simulation(
             f"make COCOTB_TEST_MODULES='cocotb_tests.test_real_program' "
             f"TOPLEVEL=frost"
         )
+        record_run(env)
         result = run_in_process_group(["bash", "-c", cmd], env=env, timeout=7200)
 
         if simulator == "verilator" and result.returncode == 0:
@@ -225,8 +238,11 @@ def load_reference(ref_path: Path) -> list[str]:
     return lines
 
 
-# Signature layout: 32 GPRs followed by 32 FP registers, two words each.
-_TOTAL_WORDS = 128
+# frost_footer.S emits little-endian 32-bit words. After the 32 GPRs and
+# 32 FPRs come the body's FCSR, two directed fflags samples and 1 KiB of data.
+_FCSR_WORD = 2 * (32 + 32)
+_DATA_WORD = _FCSR_WORD + 3
+_TOTAL_WORDS = _DATA_WORD + 1024 // 4
 # The generator pins layout-dependent addresses to a known register set:
 # x2/sp, x3/gp, the x30 AMO-address temporary, and the x31 memory base (see
 # COMPUTE_GPRS in generate_tests.py). Only those registers' words are
@@ -277,8 +293,8 @@ def run_single_test(
     test_name = test_src.stem
 
     ref_path = get_reference_path(test_src)
-    if not ref_path.exists():
-        return TestResult(test_name, "SKIP", "No reference output")
+    if not ref_path.is_file():
+        return TestResult(test_name, "FAIL", f"No reference output: {ref_path}")
 
     if not compile_test(test_src, mem_config, paged):
         # These tests fit both tiers; compilation failure must fail the run.
@@ -324,8 +340,7 @@ def run_single_test(
 
 def _print_result(result: TestResult) -> None:
     """Print a single test result."""
-    status_str = {"PASS": "PASS", "FAIL": "FAIL", "SKIP": "SKIP"}[result.status]
-    line = f"  {result.test_name:40s} {status_str}"
+    line = f"  {result.test_name:40s} {result.status}"
     if result.message and result.status != "PASS":
         first_line = result.message.split("\n")[0]
         line += f"  ({first_line})"
@@ -351,8 +366,23 @@ def run_all_tests(
         f"\nriscv-torture ({len(tests)} tests, mem-config={mem_config}, paged={paged})"
     )
 
-    results = []
+    sources = {src.stem for src in tests}
+    references = {
+        ref.stem
+        for ref in TORTURE_REFERENCES_DIR.glob("*.reference_output")
+        if ref.is_file()
+    }
+    if sources != references:
+        return [
+            TestResult(
+                name,
+                "FAIL",
+                "Missing reference" if name in sources else "Missing source",
+            )
+            for name in sorted(sources ^ references)
+        ]
 
+    results = []
     for test_src in tests:
         result = run_single_test(test_src, simulator, mem_config, paged)
         results.append(result)
@@ -373,16 +403,14 @@ class TestRiscvTorture:
 
     def test_riscv_torture(self, capsys: Any) -> None:
         """Run all riscv-torture tests."""
-        tests = discover_tests()
-        if not tests:
-            pytest.skip("No torture tests found (generate with generate_tests.py)")
-
         os.environ["SIM"] = "verilator"
         with capsys.disabled():
             print("\nRunning riscv-torture tests...")
             results = run_all_tests("verilator")
 
-        failed = [r for r in results if r.status == "FAIL"]
+        if not results:
+            pytest.fail("No torture tests found (generate with generate_tests.py)")
+        failed = [r for r in results if r.status != "PASS"]
         if failed:
             msg = "\n".join(f"  {r.test_name}: {r.message}" for r in failed)
             pytest.fail(f"{len(failed)} torture test(s) failed:\n{msg}")
@@ -441,8 +469,8 @@ Examples:
         "--paged",
         action="store_true",
         help=(
-            "Run the tests in S-mode under an Sv39 identity map (translated "
-            "fetch and data). Requires --mem-config ddr."
+            "Run the tests in S-mode under Sv39 and verify a nonidentity "
+            "DDR alias. Requires --mem-config ddr."
         ),
     )
     args = parser.parse_args()
@@ -504,11 +532,10 @@ Examples:
 
     n_pass = sum(1 for r in all_results if r.status == "PASS")
     n_fail = sum(1 for r in all_results if r.status == "FAIL")
-    n_skip = sum(1 for r in all_results if r.status == "SKIP")
 
     print()
     print("=" * 60)
-    print(f"Summary: {n_pass} PASS, {n_fail} FAIL, {n_skip} SKIP")
+    print(f"Summary: {n_pass} PASS, {n_fail} FAIL")
     print("=" * 60)
 
     failed = [r for r in all_results if r.status == "FAIL"]

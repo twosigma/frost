@@ -21,7 +21,6 @@
 // only to launch stream beats and results and flags only with valid, so these
 // constant outputs leave every slide trace unchanged while the cover search
 // carries no arithmetic.
-// verilog_lint: waive module-filename
 module vec_fp_lane (
     input logic i_clk,
     i_rst,

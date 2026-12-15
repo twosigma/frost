@@ -20,6 +20,8 @@
 
 #include <stdint.h>
 
+#include "imsic.h"
+
 #define APLIC_M_BASE 0x44000000ul
 #define APLIC_S_BASE 0x44008000ul
 #define APLIC_NUM_SOURCES 5u
@@ -53,17 +55,29 @@
 #define APLIC_SOURCE_LEVEL_HIGH 6u
 #define APLIC_IDENTITY(topi) ((uint32_t) (topi) >> 16)
 
-/* Configure one level source for hart 0 in the machine domain. Other
- * sources retain their configuration. A level claim needs no completion;
- * the handler clears the interrupt condition in the device. */
-static inline void aplic_enable_machine_source(uint32_t source)
+/* Explicitly leave MSI mode. This affects every machine source. Quiesce
+ * existing users first. The domain stays disabled until a source is ready. */
+static inline void aplic_select_machine_direct(void)
 {
+    APLIC_DOMAINCFG(APLIC_M_BASE) = 0;
+    imsic_write(0, IMSIC_EIDELIVERY, IMSIC_APLIC_DELIVERY);
+}
+
+/* Configure a hart 0 level source. Return zero without modifying the domain
+ * if it or the hart uses MSI delivery. Call aplic_select_machine_direct()
+ * first to switch modes deliberately. Clear level conditions at the device. */
+static inline int aplic_enable_machine_source(uint32_t source)
+{
+    if ((APLIC_DOMAINCFG(APLIC_M_BASE) & APLIC_DOMAINCFG_DM) ||
+        imsic_read(0, IMSIC_EIDELIVERY) != IMSIC_APLIC_DELIVERY)
+        return 0;
     APLIC_SOURCECFG(APLIC_M_BASE, source) = APLIC_SOURCE_LEVEL_HIGH;
     APLIC_TARGET(APLIC_M_BASE, source) = 1;
     APLIC_SETIENUM(APLIC_M_BASE) = source;
     APLIC_ITHRESHOLD(APLIC_M_BASE) = 0;
     APLIC_IDELIVERY(APLIC_M_BASE) = 1;
     APLIC_DOMAINCFG(APLIC_M_BASE) = APLIC_DOMAINCFG_IE;
+    return 1;
 }
 
 static inline void aplic_disable_machine_source(uint32_t source)

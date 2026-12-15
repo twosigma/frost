@@ -21,17 +21,16 @@ e8,mf8 with 16-bit sources. Expected register bytes and vxsat
 come from the riscv-vector-tests patcher and merger, never a Python result
 model. Run in the frost image. By default all 80 programs are prepared.
 Use --test with exact file stems to select a subset, for example
---test vnclip_wi_wide vnclip_wi_fractional. Add --rtl to run the resulting
+--test vasub_vv_wide vasub_vv_fractional. Add --rtl to run the resulting
 DDR p images after cleaning tests/ and setting FROST_VERILATOR_EXTRA_ARGS
 to -GVECTOR=1 -GVLEN=<width> for the requested --vlen. Use a separate
 --work-dir per width and selection. With --rtl --resume, --negative-control
 reruns the first program with one flipped expected bit.
 
-Dispatch CI with integer_corners enabled, the default rotation, no slice
-and toggle coverage off. The test-rvv job uses --ci-matrix for its shards.
-The signed-clip shard runs vnclip.wi, vnclip.wv and vnclip.wx in both
-geometries at VLEN 128, 256 and 512. Each width builds its own model and
-runs the programs followed by the control. Fast Python checks the control here
+The integer_corners workflow dispatch uses --ci-matrix to select separate
+averaging-subtract and signed-clip shards for test-rvv. Each shard builds its
+own model and runs its selected programs followed by the control. Fast Python
+checks the control here
 and the matrix and references in test_riscv_vector_tests.py. Select both
 with pytest tests/test_{riscv_vector_tests,vector_integer_corners}.py -k integer_corner.
 """
@@ -55,6 +54,16 @@ FIXED = re.compile(
 DIVIDE = re.compile(r"^v(div|divu|rem|remu)\.")
 VLENS = (128, 256, 512)
 CI_SHARDS = {
+    "averaging-subtract": [
+        "vasub_vv_wide",
+        "vasub_vv_fractional",
+        "vasub_vx_wide",
+        "vasub_vx_fractional",
+        "vasubu_vv_wide",
+        "vasubu_vv_fractional",
+        "vasubu_vx_wide",
+        "vasubu_vx_fractional",
+    ],
     "signed-clip": [
         "vnclip_wi_wide",
         "vnclip_wi_fractional",
@@ -88,12 +97,12 @@ def programs(tests: list[str] | None = None) -> dict[str, tuple[str, bool]]:
 
 
 def ci_matrix() -> list[dict[str, object]]:
-    """Schedule named slices with exact stems, separate from numbered replays."""
+    """Schedule each selected program once at each width."""
     programs([name for names in CI_SHARDS.values() for name in names])
     return [
         {
             "vlen": vlen,
-            "mode": "slice",
+            "mode": "corners",
             "part": shard,
             "tests": " ".join(names),
             "step_minutes": 60,
@@ -201,10 +210,10 @@ def source(form: str, vlen: int, fractional: bool) -> tuple[str, dict[str, objec
     }
 
 
-def check_signed_clips(path: Path, form: str, fractional: bool, vlen: int) -> None:
+def check_rounding_results(
+    path: Path, form: str, vlen: int, geometry: str, operand: str
+) -> None:
     """Require 12 complete Spike comparisons per rounding and mask combination."""
-    geometry = "e8,mf8" if fractional else "e32,m1"
-    operand = {"i": r"\d+", "v": "v16", "x": "a3"}[form[-1]]
     check = r"\s*TEST_CASE\(\d+, t0, 0x[0-9a-fA-F]+, "
     word = check + r"ld t0, 0\(a0\); addi a0, a0, 8\)"
     block = (
@@ -222,6 +231,20 @@ def check_signed_clips(path: Path, form: str, fractional: bool, vlen: int) -> No
         raise ValueError(
             f"{path.stem}: incomplete Spike checks for v24 and vxsat: {observed}"
         )
+
+
+def check_subtractions(path: Path, form: str, fractional: bool, vlen: int) -> None:
+    """Require complete Spike checks for an averaging subtraction program."""
+    geometry = "e8,mf8" if fractional else "e64,m1"
+    operand = "v16" if form.endswith(".vv") else "a3"
+    check_rounding_results(path, form, vlen, geometry, operand)
+
+
+def check_signed_clips(path: Path, form: str, fractional: bool, vlen: int) -> None:
+    """Require complete Spike checks for a signed narrowing clip program."""
+    geometry = "e8,mf8" if fractional else "e32,m1"
+    operand = {"i": r"\d+", "v": "v16", "x": "a3"}[form[-1]]
+    check_rounding_results(path, form, vlen, geometry, operand)
 
 
 def prepare(work: Path, vlen: int, tests: list[str] | None = None) -> list[str]:
@@ -257,8 +280,11 @@ def prepare(work: Path, vlen: int, tests: list[str] | None = None) -> list[str]:
         )
     suite.merge_stage2(work)
     for name, (form, fractional) in selected.items():
-        if form.startswith("vnclip."):
-            check_signed_clips(work / "stage2" / f"{name}.S", form, fractional, vlen)
+        path = work / "stage2" / f"{name}.S"
+        if form.startswith(("vasub.", "vasubu.")):
+            check_subtractions(path, form, fractional, vlen)
+        elif form.startswith("vnclip."):
+            check_signed_clips(path, form, fractional, vlen)
     (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return list(selected)
 

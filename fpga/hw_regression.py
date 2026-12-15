@@ -17,7 +17,7 @@
 """Run board applications and Linux boots, then check DDR ECC state.
 
 Apps rebuild and load through JTAG; UART checks and score gates determine pass.
-Debugger-driven apps and apps needing a 10G link partner are excluded.
+Interactive diagnostics and apps needing a 10G link partner are excluded.
 The ``debug_port`` stage exercises the debug transport through OpenOCD (halt,
 read dpc, resume), confirms the hart is running in a separate OpenOCD process,
 and runs only when ``FROST_JTAG_SERIAL`` names the JTAG cable; otherwise it is
@@ -99,6 +99,7 @@ from sweep_coremark_pro import (  # noqa: E402
     LOAD_COMPLETE_SENTINEL,
     configure_serial,
     drain,
+    finish_loader,
     read_available,
     serial_holders,
 )
@@ -118,9 +119,10 @@ BASELINE_SCORES: dict[str, dict[str, float | None]] = {
 # FROST is cycle-deterministic; only DDR refresh adds sub-percent score jitter.
 DEFAULT_SCORE_TOLERANCE_PCT = 1.0
 
-# Non-app stage names; linux_boot also names its loader app.
+# Stages that need special handling in the runner.
 SWEEP_STAGE = "coremark_pro"
 LINUX_STAGE = "linux_boot"
+WALK_STAGE = "ddr_walk"
 ECC_STAGE = "ddr_ecc"
 DEBUG_STAGE = "debug_port"
 
@@ -382,8 +384,11 @@ LINUX_COUNTER_FAIL_RE = re.compile(
 # reload with the daily default.
 # Hardware error counts must stay zero. The self-test accounts for 64 scrubbed
 # lines and one skipped MMIO request on the pinned kernel's 4 KiB pages.
+# Collect both raw poll counts. The counter stops at its maximum even while
+# the reader remains active.
 # Digits after ``active=`` distinguish output from the echoed command.
 LINUX_MEMERR_TOKEN = "FROST_MEMERR"
+LINUX_MEMERR_POLL_MAX = (1 << 32) - 1
 # The batch and time limits stretch an accelerated pass over the X3's 1 GiB to
 # about 80 s.
 LINUX_MEMERR_PATROL_WAITS = 150
@@ -487,6 +492,10 @@ LINUX_ISA_FAILURE_WAIT_S = 60.0
 # startup, and the commands the stage types, whose waits are all bounded.
 DEFAULT_LINUX_TIMEOUT = 1200.0
 
+# The FROST CoreMark port prints "Total 64-bit ticks : N" and the score formula
+# iterations * CPU clock / ticks, which coremark_judge applies.
+COREMARK_TICKS_RE = re.compile(r"Total 64-bit ticks : ([0-9]{1,20})")
+
 
 def check_score(
     board: str,
@@ -498,14 +507,16 @@ def check_score(
 ) -> tuple[bool, str]:
     """Judge a measured score against BASELINE_SCORES[board][key].
 
-    Returns (ok, note). A clock-override image or a missing (None) baseline
-    reports the measured value and passes; a recorded baseline fails the check
-    when the measured score is more than tolerance_pct percent below it.
+    Returns (ok, note). At the rated frequency, fail a score more than
+    tolerance_pct percent below a recorded baseline. Report the measured
+    value without comparison at other frequencies or with no baseline.
     """
-    if board_clock_freq(board, vector=vector)[1]:
+    effective, _ = board_clock_freq(board, vector=vector)
+    rated, _ = board_clock_freq(board, {}, vector=vector)
+    if effective != rated:
         return True, (
-            f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override; "
-            "baseline check skipped"
+            f"{key} score {measured:.2f} at the {CPU_CLK_ENV} clock override "
+            f"of {effective} Hz, baseline check skipped outside the rated frequency"
         )
     baseline = BASELINE_SCORES.get(board, {}).get(key)
     if baseline is None:
@@ -600,6 +611,36 @@ def build_stage(
     vector: bool | None = None,
 ) -> UartStage:
     """Build the UART rules for one app stage."""
+    if app == WALK_STAGE:
+        # Reject a reduced simulation image, the other board's map and stale
+        # markers from unrelated applications.
+        expected = (
+            "bytes=1073741824 zero_lines=16777216 patterns=12288"
+            if board == "x3"
+            else "bytes=2147483648 zero_lines=0 patterns=0"
+        )
+        summary = re.compile(
+            rf"^DDR_WALK {expected} tags=256 cycles=([1-9][0-9]*) us=([0-9]+)\r*\n<<PASS>>",
+            re.MULTILINE,
+        )
+
+        def walk_judge(serial_buf: str) -> tuple[bool, str]:
+            """Require the selected capacity and all completed phases."""
+            ok, note = marker_verdict(serial_buf)
+            if not ok:
+                return ok, note
+            match = summary.search(serial_buf)
+            if not match:
+                return False, f"missing {board} DDR walk summary"
+            return True, f"DDR walk took {match[1]} cycles ({match[2]} us)"
+
+        return UartStage(
+            app,
+            success_done=lambda buf: "<<PASS>>" in buf,
+            failure_done=_default_failure_done,
+            judge=walk_judge,
+        )
+
     if board == "vcu118" and app == "bootrom":
 
         def bootrom_judge(serial_buf: str) -> tuple[bool, str]:
@@ -685,6 +726,14 @@ def build_stage(
                 clock_hz, _ = board_clock_freq(board, vector=vector)
             except ValueError as error:
                 return False, str(error)
+            tick_lines = [
+                line
+                for line in re.split(r"[\r\n]", serial_buf)
+                if line.lstrip().startswith("Total 64-bit ticks")
+                or "Total 64-bit ticks :" in line
+            ]
+            if len(tick_lines) != 1 or not COREMARK_TICKS_RE.fullmatch(tick_lines[0]):
+                return False, "Expected one complete positive 64-bit tick count"
             if report.clock_hz != clock_hz:
                 return (
                     False,
@@ -1239,7 +1288,9 @@ def memerr_problems(
     if has_ecc_reader:
         if values["active"] != 1:
             problems.append("the ECC reader is not active")
-        if values["polls_after"] <= values["polls_before"]:
+        if values["polls_after"] == LINUX_MEMERR_POLL_MAX:
+            problems.append("ECC poll counter saturated, reader liveness unknown")
+        elif values["polls_after"] <= values["polls_before"]:
             problems.append(
                 f"ECC polls did not advance ({values['polls_before']} then "
                 f"{values['polls_after']})"
@@ -2928,7 +2979,7 @@ def send_uart_probe(serial_fd: int, text: str) -> None:
 
 
 def run_ecc_stage(
-    repo: Path, board: str, target: str, timeout_s: float
+    repo: Path, board: str, target: str, timeout_s: float, *, check_walk: bool = False
 ) -> dict[str, Any]:
     """Read DDR ECC state over JTAG after application traffic.
 
@@ -2938,6 +2989,8 @@ def run_ecc_stage(
     # ``target`` is a pattern here, the same one the loader stages take, so it
     # is passed as one: an index or a serial substring has to keep working.
     command = [ECC_STAGE_SCRIPT, board, "--target", target, "--non-interactive"]
+    if check_walk:
+        command.append("--check-walk")
     try:
         proc = subprocess.run(
             command,
@@ -3585,7 +3638,8 @@ def run_uart_stage(
 
     A raw nonblocking loader fd avoids buffering the load sentinel. UART output
     before ``FROST_LOAD_COMPLETE`` belongs to the previous program and is
-    discarded. ``loader_env`` is added to this process's environment for the
+    discarded. The loader must exit zero before the stage deadline.
+    ``loader_env`` is added to this process's environment for the
     loader, which is how the Linux stage names the NFS root it packs.
     """
     drain(serial_fd)
@@ -3675,7 +3729,7 @@ def run_uart_stage(
                 stimuli_sent += 1
 
         if not loader_done and proc.poll() is not None:
-            loader_done = True
+            loader_done = time.monotonic() < deadline
             if loader_fd is not None:
                 while True:
                     data = read_available(loader_fd)
@@ -3684,14 +3738,8 @@ def run_uart_stage(
                     consume_loader(data.decode("utf-8", errors="replace"))
                 if loader_line_buf:
                     consume_loader("\n")
-            if proc.returncode != 0:
-                return {
-                    "stage": stage.app,
-                    "status": "LOAD_FAIL",
-                    "elapsed": time.monotonic() - start,
-                    "note": f"load_software.py exited {proc.returncode}",
-                    "loader_tail": list(loader_tail),
-                }
+            if not loader_done or proc.returncode != 0:
+                break
 
         # Require loader completion and the sentinel before judging the new image.
         if (
@@ -3719,25 +3767,21 @@ def run_uart_stage(
                     serial_buf += post_failure_output
             break
 
-    killed_loader = False
-    if not loader_done and proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        killed_loader = True
-
+    loader_failure = finish_loader(proc, loader_done)
     elapsed = time.monotonic() - start
-    if not program_started:
+    if loader_failure:
+        status = loader_failure
+        note = (
+            f"load_software.py exited {proc.returncode}"
+            if loader_failure == "LOAD_FAIL"
+            else f"loader did not finish within {timeout_s:.0f}s"
+        )
+    elif not program_started:
         status = "TIMEOUT"
         note = f"loader never reached {LOAD_COMPLETE_SENTINEL} within {timeout_s:.0f}s"
     elif success_ready() or stage.failure_done(serial_buf):
         ok, note = stage.judge(serial_buf)
         status = "PASS" if ok else "FAIL"
-        if killed_loader:
-            note = (note + "; " if note else "") + "loader hung and was killed"
     else:
         status = "TIMEOUT"
         note = f"no terminal UART output within {timeout_s:.0f}s"
@@ -3747,6 +3791,7 @@ def run_uart_stage(
         "status": status,
         "elapsed": elapsed,
         "note": note,
+        "loader_exit": proc.returncode,
         "loader_tail": list(loader_tail),
     }
     if post_failure_output is not None:
@@ -3783,7 +3828,7 @@ def run_sweep_stage(
         str(timeout_s),
     ]
     for extra in loader_extra:
-        cmd.extend(["--loader-extra", extra])
+        cmd.append(f"--loader-extra={extra}")
     start = time.monotonic()
     proc = subprocess.Popen(
         cmd,
@@ -3889,8 +3934,9 @@ def stage_loader_extra(
 def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     """Return the selected board's stages in order.
 
-    Start with hello_world and the debug port where configured.
-    Exclude apps for other boards, debugger-driven apps and those needing an
+    Start with hello_world and the debug port where configured. The DDR
+    initialization check needs a fresh image and runs only on request.
+    Exclude apps for other boards, interactive diagnostics and those needing an
     external link partner. Long measurement stages require explicit selection.
     VCU118 omits additional measurement-only applications.
     Keep ECC last so it covers all earlier traffic.
@@ -3898,7 +3944,8 @@ def regression_stages(board: str, *, vector: bool = False) -> list[str]:
     phase1 = [
         app
         for app in valid_apps_for_board(board, vector=vector)
-        if app != LINUX_STAGE
+        # The capture diagnostic needs its own UART and JTAG driver.
+        if app not in (LINUX_STAGE, WALK_STAGE, "x3_ecc_capture_order")
         and app not in COREMARK_PRO_APP_NAMES
         and app not in DEBUGGER_DRIVEN_APPS
         and app not in EXTERNAL_LINK_APPS
@@ -4028,7 +4075,7 @@ def _main() -> int:
         metavar="PCT",
         help=(
             "Allowed percent drop below a recorded baseline score before the "
-            f"stage fails (default: {DEFAULT_SCORE_TOLERANCE_PCT:g}%%)"
+            f"stage fails (0 <= PCT < 100, default: {DEFAULT_SCORE_TOLERANCE_PCT:g}%%)"
         ),
     )
     parser.add_argument(
@@ -4082,10 +4129,13 @@ def _main() -> int:
         help=(
             "Optional subset of stages to run, always in regression order (app "
             f"names plus '{DEBUG_STAGE}', '{SWEEP_STAGE}', '{LINUX_STAGE}' and "
-            f"'{ECC_STAGE}' where supported. Default: all for the selected board)"
+            f"'{ECC_STAGE}' where supported. Request {WALK_STAGE} explicitly "
+            "immediately after initialization to check DDR before other stages)"
         ),
     )
     args = parser.parse_args()
+    if not 0 <= args.score_tolerance < 100:
+        parser.error("--score-tolerance must be finite and in the range 0 <= PCT < 100")
 
     board = args.board
     target = args.target if args.target else DEFAULT_TARGETS[board]
@@ -4125,6 +4175,8 @@ def _main() -> int:
         all_stages += sorted(
             MEASUREMENT_STAGES & set(valid_apps_for_board(board, vector=vcu118_vector))
         )
+        if board in ECC_WINDOW_DESIGNS:
+            all_stages.insert(0, WALK_STAGE)
         requested = set(args.stages)
         excluded = sorted(requested & (DEBUGGER_DRIVEN_APPS | EXTERNAL_LINK_APPS))
         if excluded:
@@ -4141,6 +4193,10 @@ def _main() -> int:
                 f"valid stages: {', '.join(all_stages)}"
             )
         selected = [stage for stage in all_stages if stage in requested]
+        # Cross-check the walk through JTAG before another program changes
+        # DDR. A separately requested closing ECC check still covers later apps.
+        if WALK_STAGE in selected and selected[:2] != [WALK_STAGE, ECC_STAGE]:
+            selected.insert(1, ECC_STAGE)
     else:
         selected = all_stages
 
@@ -4242,7 +4298,10 @@ def _main() -> int:
                     "note": linux_env_error,
                 }
             elif stage_name == ECC_STAGE:
-                result = run_ecc_stage(args.repo, board, target, ECC_STAGE_TIMEOUT_S)
+                check_walk = index > 1 and selected[index - 2] == WALK_STAGE
+                result = run_ecc_stage(
+                    args.repo, board, target, ECC_STAGE_TIMEOUT_S, check_walk=check_walk
+                )
             elif stage_name == DEBUG_STAGE:
                 result = run_debug_stage(args.repo, board)
             elif stage_name == SWEEP_STAGE:
@@ -4370,8 +4429,9 @@ def _main() -> int:
     name_width = max(len(r["stage"]) for r in results) if results else 12
     for r in results:
         note = f"  {r['note']}" if r["note"] else ""
+        loader = f" loader_exit={r['loader_exit']}" if "loader_exit" in r else ""
         print(
-            f"  {r['stage']:<{name_width}} {r['status']:>9} {r['elapsed']:>8.1f}s{note}"
+            f"  {r['stage']:<{name_width}} {r['status']:>9} {r['elapsed']:>8.1f}s{loader}{note}"
         )
     if skipped:
         print(f"  skipped after failure: {', '.join(skipped)}")

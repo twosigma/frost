@@ -3101,30 +3101,47 @@ async def test_stress_full_empty(dut: Any) -> None:
 
 @cocotb.test()
 async def test_mixed_instruction_types(dut: Any) -> None:
-    """Random mix of ALU, branch, store, FP ALU and FP store instructions."""
-    cocotb.log.info("=== Test: Mixed Instruction Types ===")
+    """Retire all 50 accepted instructions in order across both commit slots."""
     log_random_seed()
+    dut_if, model = await setup_test(dut)
+    monitor = CommitMonitor(dut, model.expected_commits)
+    cocotb.start_soon(monitor.run(both_slots=True))
 
-    dut_if, _ = await setup_test(dut)
+    # Guarantee every class and start with an out-of-order FP completion.
+    kinds = ["alu", "fp_alu", "branch", "store", "fp_store"]
+    traffic = kinds + random.choices(kinds, weights=[40, 15, 20, 15, 10], k=45)
+    accepted: set[str] = set()
+    pending: dict[int, AllocationRequest] = {}
 
-    num_instructions = 50
-    pending_tags: dict[int, str] = {}  # tag -> type
-    all_allocated: list[tuple[int, str]] = []  # (tag, type) for debug
-    all_completed: list[tuple[int, str]] = []  # (tag, type) for debug
+    async def complete(tag: int) -> None:
+        req = pending.pop(tag)
+        if req.is_branch:
+            update = BranchUpdate(
+                tag=tag,
+                taken=random.random() < 0.5,
+                target=random.randint(0, 0xFFFF) << 2,
+            )
+            dut_if.drive_branch_update(update)
+            model.branch_update(update)
+        elif req.is_store:
+            dut_if.drive_store_complete(tag)
+            model.store_complete(tag)
+        else:
+            flags = random.randint(1, 31) if req.has_fp_flags else 0
+            write = CDBWrite(tag, random.getrandbits(64), fp_flags=flags)
+            dut_if.drive_cdb_write(write)
+            model.cdb_write(write)
 
-    for i in range(num_instructions):
-        instr_type = random.choices(
-            ["alu", "branch", "store", "fp_alu", "fp_store"],
-            weights=[0.4, 0.2, 0.15, 0.15, 0.1],
-        )[0]
+        # Queue the completed prefix before the edge for same-cycle CDB bypass.
+        while model.can_commit():
+            model.commit()
+        await dut_if.step()
+        dut_if.clear_cdb_write()
+        dut_if.clear_branch_update()
+        dut_if.clear_store_complete()
 
-        if dut_if.full:
-            await ClockCycles(dut_if.clock, 5)
-            await FallingEdge(dut_if.clock)
-            continue
-
+    for i, instr_type in enumerate(traffic):
         pc = 0x1000 + i * 4
-
         if instr_type == "alu":
             req = make_simple_alloc_request(pc=pc, rd=random.randint(1, 31))
         elif instr_type == "branch":
@@ -3133,95 +3150,58 @@ async def test_mixed_instruction_types(dut: Any) -> None:
                 predicted_taken=random.random() < 0.5,
                 predicted_target=random.randint(0, 0xFFFF) << 2,
             )
-        elif instr_type == "store":
-            req = make_store_request(pc=pc)
         elif instr_type == "fp_alu":
-            req = make_simple_alloc_request(pc=pc, rd=random.randint(0, 31), is_fp=True)
-        else:  # fp_store
-            req = make_store_request(pc=pc, is_fp=True)
-
-        dut_if.drive_alloc_request(req)
-        await RisingEdge(dut_if.clock)
-        ready, tag, full = dut_if.read_alloc_response()
-        if ready and not full:
-            pending_tags[tag] = instr_type
-            all_allocated.append((tag, instr_type))
-        await FallingEdge(dut_if.clock)
-        dut_if.clear_alloc_request()
-
-        if pending_tags and random.random() < 0.6:
-            tag_to_complete = random.choice(list(pending_tags.keys()))
-            itype = pending_tags[tag_to_complete]
-
-            if itype == "branch":
-                update = BranchUpdate(
-                    tag=tag_to_complete,
-                    taken=random.random() < 0.5,
-                    target=random.randint(0, 0xFFFF) << 2,
-                    mispredicted=False,
-                )
-                dut_if.drive_branch_update(update)
-                await RisingEdge(dut_if.clock)
-                await FallingEdge(dut_if.clock)
-                dut_if.clear_branch_update()
-            else:
-                value = random.randint(0, MASK64)
-                fp_flags = random.randint(0, 31) if "fp" in itype else 0
-                cdb = CDBWrite(tag=tag_to_complete, value=value, fp_flags=fp_flags)
-                dut_if.drive_cdb_write(cdb)
-                await RisingEdge(dut_if.clock)
-                await FallingEdge(dut_if.clock)
-                dut_if.clear_cdb_write()
-
-            all_completed.append((tag_to_complete, itype))
-            del pending_tags[tag_to_complete]
-
-    final_pending = list(pending_tags.items())
-    for tag, itype in final_pending:
-        all_completed.append((tag, itype))
-        if itype == "branch":
-            update = BranchUpdate(tag=tag, taken=False, target=0, mispredicted=False)
-            dut_if.drive_branch_update(update)
-            await RisingEdge(dut_if.clock)
-            await FallingEdge(dut_if.clock)
-            dut_if.clear_branch_update()
+            req = AllocationRequest(
+                pc=pc,
+                dest_rf=1,
+                dest_reg=random.randint(0, 31),
+                dest_valid=True,
+                is_fp_instruction=True,
+                has_fp_flags=True,
+            )
         else:
-            cdb = CDBWrite(tag=tag, value=0)
-            dut_if.drive_cdb_write(cdb)
-            await RisingEdge(dut_if.clock)
-            await FallingEdge(dut_if.clock)
-            dut_if.clear_cdb_write()
+            req = make_store_request(pc=pc, is_fp=instr_type == "fp_store")
 
-    for wait_cycle in range(50):
-        await RisingEdge(dut_if.clock)
-        await FallingEdge(dut_if.clock)
+        # Dispatch cannot assert valid when full. Make progress on older work
+        # and retry the same instruction until the ROB accepts it.
+        for _ in range(50):
+            if not dut_if.full:
+                dut_if.drive_alloc_request(req)
+                await RisingEdge(dut_if.clock)
+                ready, tag, full = dut_if.read_alloc_response()
+                await FallingEdge(dut_if.clock)
+                dut_if.clear_alloc_request()
+                if ready and not full:
+                    expected_tag = model.allocate(req)
+                    assert tag == expected_tag, (
+                        f"{pc:#x}: tag {tag}, expected {expected_tag}"
+                    )
+                    accepted.add(instr_type)
+                    pending[tag] = req
+                    break
+            if pending:
+                await complete(next(iter(pending)))
+            else:
+                await dut_if.step()
+        else:
+            raise AssertionError(f"ROB allocation stalled at instruction {i} ({pc:#x})")
+
+        if i == 1:
+            await complete(tag)
+        elif i > 1 and random.random() < 0.6:
+            await complete(random.choice(list(pending)))
+
+    while pending:
+        await complete(random.choice(list(pending)))
+    for _ in range(50):
+        await dut_if.step()
         if dut_if.empty:
             break
-        if wait_cycle == 25:
-            cocotb.log.warning(
-                f"Still not empty after 25 cycles: count={dut_if.count}, "
-                f"head_done={dut_if.head_done}, commit_valid={dut_if.commit_valid}"
-            )
 
-    if not dut_if.empty:
-        head_idx = dut_if.head_ptr & 31
-        cocotb.log.error(
-            f"Buffer not empty: count={dut_if.count}, "
-            f"head_ptr={dut_if.head_ptr}, tail_ptr={dut_if.tail_ptr}, "
-            f"head_idx={head_idx}"
-        )
-        cocotb.log.error(f"Total allocated: {len(all_allocated)}")
-        cocotb.log.error(f"Total completed: {len(all_completed)}")
-        cocotb.log.error(f"Final pending_tags before completion: {final_pending}")
-        cocotb.log.error(
-            f"head_valid={dut_if.head_valid}, head_done={dut_if.head_done}"
-        )
-        allocs_at_head = [a for a in all_allocated if a[0] == head_idx]
-        comps_at_head = [c for c in all_completed if c[0] == head_idx]
-        cocotb.log.error(f"Allocations at head_idx {head_idx}: {allocs_at_head}")
-        cocotb.log.error(f"Completions at head_idx {head_idx}: {comps_at_head}")
-    assert dut_if.empty, "Buffer should be empty after all commits"
-    cocotb.log.info("=== Test Passed ===")
+    monitor.check_complete()
+    assert accepted == set(kinds)
+    assert model.total_allocations == monitor.commits_seen == 50
+    assert model.empty and dut_if.empty, "ROB failed to drain"
 
 
 # =============================================================================
@@ -3601,7 +3581,7 @@ async def test_fence_i_waits_for_sq(dut: Any) -> None:
             break
     assert seen_flush, "fence_i_flush should pulse after FENCE.I commit"
 
-    # Pulse should be one cycle only  # type: ignore[unreachable]
+    # Pulse should be one cycle only
     await RisingEdge(dut_if.clock)
     assert not dut_if.fence_i_flush, "fence_i_flush should deassert after one cycle"
 

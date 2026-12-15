@@ -46,7 +46,8 @@ void arena_pop(arena_t *arena, uint32_t size);
 void arena_clear(arena_t *arena);
 
 /* Allocate 16-byte-aligned storage. Zero-size, overflowing, and out-of-heap
- * requests return NULL. Adjacent freed blocks are coalesced. */
+ * requests return NULL. Individual blocks including metadata must fit in
+ * uint32_t. Coalesced free extents can span the full RV64 heap. */
 void *malloc(size_t size);
 void free(void *ptr);
 

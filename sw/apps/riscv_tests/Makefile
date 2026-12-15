@@ -20,6 +20,8 @@
 # ENV=v. No crt0 is needed.
 
 TEST_SRC ?=
+SUITE := $(notdir $(patsubst %/,%,$(dir $(TEST_SRC))))
+CASE := $(SUITE)/$(basename $(notdir $(TEST_SRC)))
 
 # Architecture - matches common.mk RISCV_FLAGS -march value (see arch.mk).
 # tests/test_riscv_vector_tests.py overrides ARCH with a vector -march, sets
@@ -54,14 +56,53 @@ ifeq ($(ENV),v)
 INCLUDES = -Ienv_v -I. -Iriscv-tests/isa/macros/scalar -Iriscv-tests/env/p -Iriscv-tests/env
 # ENTROPY seeds the demand pager's frame order per test.
 ENV_SRC = env_v/entry.S env_v/vm.c env_v/string.c
+ENV_HEADER = env_v/riscv_test.h
 ENV_CFLAGS = -std=gnu99 -O2 -DENTROPY=$(ENTROPY) -Wno-implicit-function-declaration
 ENTROPY ?= 0x$(shell printf '%s' '$(TEST_SRC)' | cksum | cut -d' ' -f1 | xargs printf '%x')
+# The pinned FP tests leave their last case number in gp. Require that
+# specific case at the paged exit, even for tests with nonconsecutive IDs.
+ifneq ($(filter rv64uf rv64ud,$(SUITE)),)
+FP_LAST_fadd := 11
+FP_LAST_fclass := 11
+FP_LAST_fcmp := 16
+FP_LAST_fcvt := $(if $(filter rv64uf,$(SUITE)),9,12)
+FP_LAST_fcvt_w := 69
+FP_LAST_fdiv := 8
+FP_LAST_fmadd := 13
+FP_LAST_fmin := 33
+FP_LAST_ldst := $(if $(filter rv64uf,$(SUITE)),3,6)
+FP_LAST_move := $(if $(filter rv64uf,$(SUITE)),33,177)
+FP_LAST_recoding := $(if $(filter rv64uf,$(SUITE)),7,20)
+FP_LAST_structural := 7
+FP_LAST := $(FP_LAST_$(notdir $(CASE)))
+ifeq ($(FP_LAST),)
+$(error Missing final FP case for $(CASE))
+endif
+ENV_CFLAGS += -DFROST_FP_LAST=$(FP_LAST)
+endif
 else ifeq ($(ENV),p)
 INCLUDES = $(EXTRA_INCLUDES) -I. -Iriscv-tests/isa/macros/scalar -Iriscv-tests/env/p -Iriscv-tests/env
 ENV_SRC =
 ENV_CFLAGS = $(TEST_CFLAGS)
+# Two machine tests finish in a lower privilege mode. The syscall test
+# drops to U but must finish in its M-mode trap handler.
+ifeq ($(CASE),rv64mi/csr)
+ENV_CFLAGS += -DFROST_M_EXIT=CAUSE_USER_ECALL
+else ifeq ($(CASE),rv64mi/illegal)
+ENV_CFLAGS += -DFROST_M_EXIT=CAUSE_SUPERVISOR_ECALL
+else ifeq ($(CASE),rv64mi/scall)
+ENV_CFLAGS += -DFROST_MI_SCALL
+else ifeq ($(CASE),rv64si/csr)
+# Its S-mode handler relays a U-mode exit to M-mode.
+ENV_CFLAGS += -DFROST_S_CSR
+endif
 else
 $(error ENV must be one of: p, v (got '$(ENV)'))
+endif
+
+# Only the boot and WFI progress tests have no numbered test case.
+ifneq ($(filter rv64ui/simple rv64si/wfi,$(CASE)),)
+ENV_CFLAGS += -DFROST_UNNUMBERED_TEST
 endif
 
 # tests/test_riscv_tests.py selects MEM_CONFIG:
@@ -84,6 +125,10 @@ else ifeq ($(MEM_CONFIG),ddr)
 LINKER_SCRIPT = link_riscv_tests_ddr.ld
 BOOT_STUB     = crt0_riscv_tests_ddr.S
 DDR_SECTIONS  = .text.init .text .rodata .data .sdata .tohost
+# Require the pinned dirty.S trap sequence before accepting its pass ECALL.
+ifeq ($(abspath $(TEST_SRC)),$(abspath riscv-tests/isa/rv64si/dirty.S))
+ENV_CFLAGS   += -DFROST_CHECK_RV64SI_DIRTY
+endif
 else
 $(error MEM_CONFIG must be one of: bram, ddr (got '$(MEM_CONFIG)'))
 endif
@@ -104,7 +149,7 @@ images: $(VERILOG_HEX_FILE) $(DWORD_HEX_FILE) $(DDR_VERILOG_HEX_FILE)
 
 # GCC preprocesses the .S test. DDR builds also link a ROM stub that jumps
 # to _start.
-$(EXECUTABLE_ELF_FILE): $(TEST_SRC) riscv_test.h $(BOOT_STUB) $(LINKER_SCRIPT) $(ENV_SRC)
+$(EXECUTABLE_ELF_FILE): $(TEST_SRC) riscv_test.h $(ENV_HEADER) $(BOOT_STUB) $(LINKER_SCRIPT) $(ENV_SRC) Makefile
 ifndef TEST_SRC
 	$(error TEST_SRC is not set. Usage: make TEST_SRC=riscv-tests/isa/rv64ui/add.S)
 endif

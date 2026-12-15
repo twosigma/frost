@@ -146,6 +146,10 @@ module frost #(
     input logic i_power_on_rst,
 `endif
 
+    // Low-BRAM programming interface (div4 clock domain). Whole-word writes
+    // update both copies in the code region. Drive all four byte enables or
+    // none. Any enable writes the whole instruction word. The data copy
+    // updates only the enabled bytes.
     input logic        i_instr_mem_en,
     input logic [ 3:0] i_instr_mem_we,
     input logic [31:0] i_instr_mem_addr,
@@ -408,11 +412,13 @@ module frost #(
   logic async_soc_reset, async_div4_reset;
   if (ASYNC_CPU_CLOCK) begin : gen_external_reset_pair
     cdc_reset_pair external_reset (
-        .i_arst (!i_rst_n),
+        .i_arst(!i_rst_n),
         .i_a_clk(i_clk),
         .i_b_clk(i_clk_div4),
         .o_a_rst(async_soc_reset),
-        .o_b_rst(async_div4_reset)
+        .o_b_rst(async_div4_reset),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
   end else begin : gen_external_reset_unused
     assign async_soc_reset  = 1'b0;

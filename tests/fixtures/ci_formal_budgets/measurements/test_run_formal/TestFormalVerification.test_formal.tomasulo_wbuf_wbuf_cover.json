@@ -1,0 +1,13 @@
+{
+  "tests/test_run_formal.py::TestFormalVerification::test_formal[tomasulo_wbuf_wbuf_cover]": {
+    "seconds": 941.734,
+    "source": "local-wrapper-deferred-l0",
+    "observations": [
+      {
+        "seconds": 1189.96,
+        "source": "local-wrapper-write-buffer",
+        "superseded": "Measured before pruning unused wrapper outputs and keeping BTOR operations at word level after mapping RAMs."
+      }
+    ]
+  }
+}

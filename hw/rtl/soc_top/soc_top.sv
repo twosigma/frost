@@ -68,8 +68,10 @@ module soc_top #(
     input logic i_rst,
     input logic i_power_on_rst,
 
-    // Low-BRAM programming interface (div4 clock domain); writes go to both the
-    // instruction and data copies
+    // Low-BRAM programming interface (div4 clock domain). Whole-word writes
+    // update both copies in the code region. Drive all four byte enables or
+    // none. Any enable writes the whole instruction word. The data copy
+    // updates only the enabled bytes.
     input logic        i_instr_mem_en,
     input logic [ 3:0] i_instr_mem_we,
     input logic [31:0] i_instr_mem_addr,
@@ -302,6 +304,11 @@ module soc_top #(
     input logic [63:0] i_ext_axil_rdata = '0,
     input logic [1:0] i_ext_axil_rresp = '0,
     output logic o_cpu_rst,
+    // o_cpu_rst one core-clock edge ahead: it rises with o_cpu_rst (or one
+    // edge earlier on the common clock) and falls one edge earlier. cpu_top
+    // loads it into the reset copies placed beside their loads, so each copy
+    // follows o_cpu_rst on every edge.
+    output logic o_cpu_rst_next,
     output logic o_cpu_axi_rst,
     output riscv_pkg::interrupt_t o_cpu_interrupts,
     output logic [NUM_HARTS-1:0] o_cpu_msi_valid,
@@ -399,29 +406,37 @@ module soc_top #(
   // Each domain's reset is built here from the requests that cover it.
   wire  fabric_reset_request = (USE_BEHAVIORAL_DDR != 0) ? i_rst : i_ddr_axi_rst;
   if (ASYNC_CPU_CLOCK) begin : gen_clock_resets
-    logic core_reset_cpu;
     cdc_reset_pair fabric_reset (
-        .i_arst (fabric_reset_request),
+        .i_arst(fabric_reset_request),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(soc_axi_rst),
-        .o_b_rst(o_cpu_axi_rst)
+        .o_b_rst(o_cpu_axi_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
+    // Include the fabric's paired CPU reset in the request so it holds
+    // CPU owners throughout transport reset, even if the clocks stop.
+    // One core-clock chain now drives both the DMA bridge reset and the
+    // preceding tap that asynchronously sets the distributed CPU leaves.
     cdc_reset_pair core_reset (
-        .i_arst (i_rst || dbg_ndmreset || sysreset_q || fabric_reset_request),
+        .i_arst(i_rst || dbg_ndmreset || sysreset_q || o_cpu_axi_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(reset_request_soc),
-        .o_b_rst(core_reset_cpu)
+        .o_b_rst(o_cpu_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next(o_cpu_rst_next)
     );
     cdc_reset_pair debug_reset (
-        .i_arst (i_rst),
+        .i_arst(i_rst),
         .i_a_clk(i_clk),
         .i_b_clk(core_clk),
         .o_a_rst(debug_soc_rst),
-        .o_b_rst(debug_cpu_rst)
+        .o_b_rst(debug_cpu_rst),
+        .o_a_rst_next(),
+        .o_b_rst_next()
     );
-    assign o_cpu_rst = core_reset_cpu || o_cpu_axi_rst;
   end else begin : gen_common_clock_resets
     assign soc_axi_rst = fabric_reset_request;
     assign o_cpu_axi_rst = soc_axi_rst;
@@ -496,17 +511,17 @@ module soc_top #(
   localparam int unsigned ClintMtimeHi = 32'h4001_BFFC;  // mtime[63:32]
 
   // DMA test engine @ 0x4002_0000, a 256-byte window of
-  // 32-bit registers (dma_test_engine.sv). It reaches the cache hierarchy's
-  // coherent DMA port through the line-port arbiter it shares with the NIC;
-  // its completion interrupt is APLIC source 3.
+  // 32-bit registers (dma_test_engine.sv). The engine and NICs reach the cache
+  // hierarchy's coherent DMA port through the AXI multiplexer, an optional
+  // clock crossing and the coherent bridge. The engine's completion
+  // interrupt is APLIC source 3.
   localparam int unsigned DmaEngineBase = 32'h4002_0000;
   // Both NICs build their RX ingress FIFO 8192 words deep (68 bits, about 16 BRAM36 each); the
   // RX_FIFO_LIMIT register picks the occupancy it reports full at.
   localparam int unsigned NicRxFifoDepth = 8192;
   // NIC @ 0x4003_0000, a 4 KiB window of 32-bit registers
   // (hw/rtl/peripherals/nic/nic_pkg.sv). It shares the coherent DMA port with
-  // the test engine through a line-port arbiter; its interrupt is APLIC
-  // source 4.
+  // the test engine. Its interrupt is APLIC source 4.
   localparam int unsigned NicBase = 32'h4003_0000;
   // Secondary 1G SGMII NIC @ 0x4002_2000 (when ENABLE_1G_ETH != 0), a 4 KiB
   // window of 32-bit registers sharing the coherent DMA port; its interrupt
@@ -583,7 +598,7 @@ module soc_top #(
         (riscv_pkg::ImsicLastPage == 20'h7_FFFF) ||
         (riscv_pkg::AplicLastPage + 20'd1 >= riscv_pkg::ImsicFirstPage) ||
         (riscv_pkg::MmioLastPage + 20'd1 >= riscv_pkg::ImsicFirstPage))
-      $fatal(1, "soc_top: IMSIC pages break the device-window layout");
+      $fatal(1, "soc_top: invalid IMSIC window layout or NUM_HARTS outside 1 through 256");
     if (EXT_DMA_PORTS > 0 && ENABLE_CACHED_TIER == 0)
       $fatal(1, "soc_top: EXT_DMA_PORTS requires ENABLE_CACHED_TIER != 0");
     if (EXT_DMA_PORTS > 0 && EXT_DMA_ID_BITS == 0)
@@ -913,7 +928,10 @@ module soc_top #(
   end else begin : gen_soc_cpu_reset_common
     // Assert with the DMA bridge and keep the ingress in reset for the
     // following edge, even when the core request lasts only one cycle.
-    always_ff @(posedge i_clk) soc_cpu_rst <= rst_core_next || rst_core;
+    // o_cpu_rst_next is this register's input; cpu_top's reset copies load it
+    // too, so the hart and the ingress enter reset with the DMA bridge.
+    assign o_cpu_rst_next = rst_core_next || rst_core;
+    always_ff @(posedge i_clk) soc_cpu_rst <= o_cpu_rst_next;
   end
   if (ASYNC_CPU_CLOCK) begin : gen_cpu_controls
     cdc_sync #(
@@ -1017,14 +1035,16 @@ module soc_top #(
         .o_sync (power_on_rst_core)
     );
     cdc_reset_sync u_power_on_div4 (
-        .i_clk (i_clk_div4),
+        .i_clk(i_clk_div4),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_div4)
+        .o_rst(power_on_rst_div4),
+        .o_rst_next()
     );
     cdc_reset_sync u_power_on_tck (
-        .i_clk (dtm_tck),
+        .i_clk(dtm_tck),
         .i_arst(i_power_on_rst),
-        .o_rst (power_on_rst_tck)
+        .o_rst(power_on_rst_tck),
+        .o_rst_next()
     );
   end else begin : gen_no_power_on_reset
     assign power_on_rst_core = 1'b0;
@@ -1262,6 +1282,9 @@ module soc_top #(
       .i_clk_div4(i_clk_div4),
       .i_rst_div4(rst_div4),
       .i_port_busy(i_instr_mem_en),
+      .i_loader_word_addr(i_instr_mem_addr[MemByteAddrWidth-1:2]),
+      .i_loader_we(i_instr_mem_we),
+      .i_loader_data(i_instr_mem_wrdata),
       .o_port_a_byte_addr(slice_port_a_addr),
       .o_port_a_data(slice_port_a_data),
       .o_imem_we(slice_imem_we),
@@ -1615,9 +1638,10 @@ AxilPorts
     // DMA: the NIC (port 0) and the DMA test engine (port 1) are AXI4 masters
     // on dma_interconnect, whose one master enters the hierarchy's coherent
     // DMA port through dma_bridge (hw/rtl/lib/axi/README.md). The bus is 256
-    // bits, one beat per line. The bridge's three-bit line ids are
-    // zero-extended at the ingress. The bridge uses the CPU clock
-    // when ASYNC_CPU_CLOCK is set. Paired resets cover both DMA domains.
+    // bits, one beat per line. The bridge uses four-bit line IDs, 0-7 for
+    // writes and 8-15 for reads. Request IDs are zero-extended to the ingress
+    // port width. The bridge uses the CPU clock when ASYNC_CPU_CLOCK is set.
+    // Paired resets cover both DMA domains.
     // The common-clock profile resets all four blocks with rst_core.
     // AliasPort carries the hart's Svpbmt NC and IO accesses to DDR; any
     // external DMA ports follow it, each behind an axi_register_slice.
@@ -1985,9 +2009,7 @@ AxilPorts
       logic [NicMacTotalsBits-1:0] nic_1g_mac_totals;
       logic [7:0] nic_1g_gmii_txd;
       logic nic_1g_gmii_tx_en, nic_1g_gmii_tx_er, nic_1g_gmii_tx_clk_en;
-      /* verilator lint_off UNUSEDSIGNAL */
       wire nic_1g_rx_raw_unused = |i_nic_1g_rx_raw_data[63:26];
-      /* verilator lint_on UNUSEDSIGNAL */
 
       nic_engine #(
           .ADDR_WIDTH(riscv_pkg::PhysAddrBits),
@@ -2719,9 +2741,8 @@ AxilPorts
     );
     assign o_coherent_req_id = LineIdBits'(dma_line_req_id);
     if (LineIdBits > DmaLineIdBits) begin : gen_resp_id_high
-      /* verilator lint_off UNUSEDSIGNAL */  // the bridge's ids fill the low bits
+      // The bridge's IDs occupy the low bits.
       logic dma_resp_id_high_unused;
-      /* verilator lint_on UNUSEDSIGNAL */
       assign dma_resp_id_high_unused = |i_coherent_resp_id[LineIdBits-1:DmaLineIdBits];
     end
 
@@ -3759,9 +3780,7 @@ AxilPorts
     assign boot_sram_addr_word = 32'({boot_sram_word_addr_q, 2'b00});
     assign boot_sram_data_word = boot_sram_wdata_q;
   end else begin : gen_no_boot_spi
-    /* verilator lint_off UNUSEDSIGNAL */
     wire boot_spi_unused = i_spi_miso ^ (|i_ddr_status);
-    /* verilator lint_on UNUSEDSIGNAL */
     assign o_spi_cs_n            = 1'b1;
     assign o_spi_sck             = 1'b0;
     assign o_spi_mosi            = 1'b0;

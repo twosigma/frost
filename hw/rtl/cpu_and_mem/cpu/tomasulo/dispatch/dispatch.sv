@@ -178,6 +178,11 @@ module dispatch #(
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_5,
     output logic                                        o_bypass_valid_6,
     output logic [riscv_pkg::ReorderBufferTagWidth-1:0] o_bypass_tag_6,
+    // Per-station register copies of the six requests above (index
+    // riscv_pkg::RepairCopy*; element k is channel k+1): same D, same cycle.
+    output logic [riscv_pkg::RepairCopies-1:0][5:0]     o_station_bypass_valid,
+    output logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+        o_station_bypass_tag,
 
     // =========================================================================
     // RS Dispatch (to tomasulo_wrapper)
@@ -1079,6 +1084,10 @@ module dispatch #(
     // decoded queue carry both fields together, clearing source 3 use on
     // reset and flush.
     if (i_from_id_to_ex_2.uses_fp_rs3) assume (rs_type_2 == riscv_pkg::RS_FP);
+`ifdef ROB_DISPATCH_PROOF
+    p_rob_port1 : assert (!i_rob_full || !o_rob_alloc_req.alloc_valid);
+    p_rob_port2 : assert (!i_rob_full_for_2 || !o_rob_alloc_req_2.alloc_valid);
+`endif
     p_slot1_station_full :
     assert (rs_full == ((rs_type == riscv_pkg::RS_INT && i_int_rs_full) ||
                         (rs_type == riscv_pkg::RS_MUL && i_mul_rs_full) ||
@@ -1332,6 +1341,56 @@ module dispatch #(
   assign o_bypass_tag_4 = bypass_tag_4_q;
   assign o_bypass_tag_5 = bypass_tag_5_q;
   assign o_bypass_tag_6 = bypass_tag_6_q;
+
+  // Per-station copies of the repair requests: the same D as the valid bits
+  // and tags above, one copy per capturing station. Keep and
+  // equivalent_register_removal hold them apart, so each station's done
+  // lookup and entry compares start from a register placed beside it.
+  logic [5:0] station_bypass_valid_next;
+  logic [5:0][riscv_pkg::ReorderBufferTagWidth-1:0] station_bypass_tag_next;
+  assign station_bypass_valid_next = {
+    slot2_can_fire && bypass_valid_6_next,
+    slot2_can_fire && bypass_valid_5_next,
+    slot2_can_fire && bypass_valid_4_next,
+    dispatch_fire && bypass_valid_3_next,
+    dispatch_fire && bypass_valid_2_next,
+    dispatch_fire && bypass_valid_1_next
+  };
+  assign station_bypass_tag_next = {
+    bypass_tag_6_next,
+    bypass_tag_5_next,
+    bypass_tag_4_next,
+    bypass_tag_3_next,
+    bypass_tag_2_next,
+    bypass_tag_1_next
+  };
+  (* keep = "true", equivalent_register_removal = "no", max_fanout = 48 *)
+  logic [riscv_pkg::RepairCopies-1:0][5:0] station_bypass_valid_q;
+  (* keep = "true", equivalent_register_removal = "no", max_fanout = 48 *)
+  logic [riscv_pkg::RepairCopies-1:0][5:0][riscv_pkg::ReorderBufferTagWidth-1:0]
+      station_bypass_tag_q;
+  always_ff @(posedge i_clk) begin
+    for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
+      if (!i_rst_n) station_bypass_valid_q[copy] <= '0;
+      else station_bypass_valid_q[copy] <= station_bypass_valid_next;
+      station_bypass_tag_q[copy] <= station_bypass_tag_next;
+    end
+  end
+  assign o_station_bypass_valid = station_bypass_valid_q;
+  assign o_station_bypass_tag   = station_bypass_tag_q;
+`ifdef FORMAL
+  // The valid copies share reset with the requests. The first edge establishes
+  // equality for both the valid bits and the unreset tags.
+  always_comb
+    for (int copy = 0; copy < int'(riscv_pkg::RepairCopies); copy++) begin
+      if (!$initstate) begin
+        assert (station_bypass_valid_q[copy] == {o_bypass_valid_6, o_bypass_valid_5,
+            o_bypass_valid_4, o_bypass_valid_3, o_bypass_valid_2, o_bypass_valid_1});
+        assert (station_bypass_tag_q[copy] == {bypass_tag_6_q, bypass_tag_5_q,
+            bypass_tag_4_q, bypass_tag_3_q, bypass_tag_2_q, bypass_tag_1_q});
+      end
+    end
+`endif
 
   // Renamed sources wait for CDB or registered done-repair wakeup. Each RS
   // packet selects the INT or FP source family it consumes.

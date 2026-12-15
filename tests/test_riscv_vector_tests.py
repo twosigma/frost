@@ -28,8 +28,10 @@ repository root:
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --list
 
 Without --rtl the finished tests run on Spike. With --rtl the runner builds
-FROST DDR images and a vector core at the selected VLEN. Cocotb is the
-default. The native C++ harness can run several processes sharing one model:
+FROST DDR images and a vector core at the selected VLEN. These images use
+the physical ISA adapter, which checks RV64 and requires a nonzero test
+number before a labeled U-mode exit ECALL. Cocotb is the default. The native C++
+harness can run several processes sharing one model.
 
     ./scripts/frost.py run python3 tests/test_riscv_vector_tests.py --rtl \
         --simulator native --rtl-jobs 2 --vlen 128 --class float --shard 1/20
@@ -928,6 +930,13 @@ class TestHelpers:
             parse_shard("5/4")
 
 
+AVERAGING_SUBTRACTIONS = {
+    f"{op}_{operand}_{geometry}"
+    for op in ("vasub", "vasubu")
+    for operand in ("vv", "vx")
+    for geometry in ("wide", "fractional")
+}
+
 SIGNED_CLIPS = {
     f"vnclip_{operand}_{geometry}"
     for operand in ("wi", "wv", "wx")
@@ -973,15 +982,35 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
     key, data = output.read_text().split("=", 1)
     assert key == "matrix"
     rows = json.loads(data)["include"]
-    assert all(
-        r["mode"] == "slice" and r["part"] == "signed-clip" and r["tests"] for r in rows
+    assert all(r["mode"] == "corners" and r["tests"] for r in rows)
+    assert Counter((r["vlen"], r["part"]) for r in rows) == Counter(
+        (width, part)
+        for width in SUPPORTED_VLENS
+        for part in ("averaging-subtract", "signed-clip")
     )
+    for row in rows:
+        expected = (
+            SIGNED_CLIPS if row["part"] == "signed-clip" else AVERAGING_SUBTRACTIONS
+        )
+        assert set(row["tests"].split()) == expected
+
+    from ci_sim_plan import plan
+
+    models, consumers = plan(False, rows, event="workflow_dispatch")
+    assert not models
+    assert consumers == {
+        "test-rvv": {
+            str(width): {"shared": [], "local": []} for width in SUPPORTED_VLENS
+        }
+    }
     assert all(0 < r["step_minutes"] < r["job_minutes"] <= 140 for r in rows)
     selected = [(r["vlen"], name) for r in rows for name in r["tests"].split()]
 
     def check_union(actual: list[tuple[int, str]]) -> None:
         expected = Counter(
-            (width, name) for width in (128, 256, 512) for name in SIGNED_CLIPS
+            (width, name)
+            for width in SUPPORTED_VLENS
+            for name in AVERAGING_SUBTRACTIONS | SIGNED_CLIPS
         )
         assert Counter(actual) == expected, "missing or repeated integer corner"
 
@@ -1002,7 +1031,7 @@ def test_integer_corner_dispatch(tmp_path: Path) -> None:
         for s in job["steps"]
     )
     run = next(s["run"] for s in job["steps"] if s.get("id") == "programs")
-    assert 'if [[ -n "${CORNER_TESTS:-}" ]]' in run
+    assert 'if [[ "$MODE" == corners ]]' in run
     assert 'FROST_VERILATOR_EXTRA_ARGS="-GVECTOR=1 -GVLEN=$VLEN"' in run
     assert "FROST_COCOTB_MEM_CONFIG=ddr" in run
     assert run.index("make -C tests clean") < run.index(
@@ -1022,6 +1051,48 @@ def test_integer_corner_filter() -> None:
         corners.programs(["vnclip_wi"])
     with pytest.raises(ValueError, match="duplicate"):
         corners.programs(["vnclip_wi_wide"] * 2)
+    assert (
+        set(corners.programs(sorted(AVERAGING_SUBTRACTIONS))) == AVERAGING_SUBTRACTIONS
+    )
+    with pytest.raises(ValueError, match="unknown"):
+        corners.programs(["vasub_vv"])
+    with pytest.raises(ValueError, match="duplicate"):
+        corners.programs(["vasub_vv_wide"] * 2)
+
+
+@needs_suite
+@pytest.mark.parametrize("vlen", SUPPORTED_VLENS)
+def test_integer_corner_references(tmp_path: Path, vlen: int) -> None:
+    """Check merged Spike data for a rounding tie, inactive lanes and vxsat."""
+    import test_vector_integer_corners as corners
+
+    names = sorted(AVERAGING_SUBTRACTIONS)
+    assert corners.prepare(tmp_path, vlen, names) == names
+    assert sorted(p.stem for p in (tmp_path / "stage2").glob("*.S")) == names
+    for name in names:
+        path = tmp_path / "stage2" / f"{name}.S"
+        text = path.read_text()
+        cases = text.split("vs1r.v v24, (a0)\n")[1:]
+        assert len(cases) == 96
+        assert text.count("csrr t0, vxsat)") == text.count("0x0, csrr t0, vxsat)") == 96
+        # Pair 2 subtracts zero from all ones. At the tie, RNU/RNE
+        # round up and RDN/ROD keep the odd lower result.
+        size = 1 if name.endswith("_fractional") else 8
+        half = (1 << (8 * size - 1)) if name.startswith("vasubu_") else 0
+        for mode in range(4):
+            value = (half - int(mode >= 2)) % (1 << (8 * size))
+            for masked in (0, 1):
+                expected = bytearray([0xA5] * (vlen // 8))
+                for lane in range(0, vlen // 64, 1 + masked):
+                    expected[lane * size : (lane + 1) * size] = value.to_bytes(
+                        size, "little"
+                    )
+                case = cases[mode * 24 + masked * 12 + 2]
+                words = re.findall(r"t0, (0x[0-9a-f]+), ld t0,", case)
+                assert (
+                    b"".join(int(w, 16).to_bytes(8, "little") for w in words)
+                    == expected
+                )
 
 
 @needs_suite
@@ -1107,7 +1178,16 @@ def test_complete_rtl_inventory(tmp_path: Path, vlen: int) -> None:
         "bitmanip": 63,
         "crypto": 18,
     }
-    assert len(one_per_form(names, vlen)) == 665
+    # Verify the pinned slice plan against the generator's actual inputs.
+    import rvv_ci
+
+    forms = one_per_form(names, vlen)
+    assert len(forms) == 665
+    weights = shard_weights(tmp_path / "stage1", forms, vlen, b"", one=True)
+    for index in range(rvv_ci.SLICES):
+        assert select_shard(weights, index + 1, rvv_ci.SLICES) == rvv_ci.rotation_names(
+            vlen, str(index)
+        )
 
 
 @needs_suite

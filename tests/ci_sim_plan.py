@@ -19,6 +19,7 @@ import argparse
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 import json
+from pathlib import Path
 
 from _pytest.mark.expression import Expression
 
@@ -105,7 +106,10 @@ def cocotb_jobs(
 ) -> Iterator[tuple[str, str, list[dict[str, str]]]]:
     """List the elaborations requested by each selected CI cocotb job."""
     if full or toggle:
-        for row in expand_matrix(job_matrix(coverage_only=toggle)):
+        # First use determines bundle names, model order and download lists.
+        # A scheduling refresh must leave these identical.
+        rows = expand_matrix(job_matrix(coverage_only=toggle))
+        for row in sorted(rows, key=lambda row: row["artifact_index"]):
             tier, shard = row["mem_config"], row["shard"]
             unit = shard["name"].startswith("Unit Tests")
             covered = tier in shard["coverage"]
@@ -195,15 +199,24 @@ def plan(
     *,
     toggle: bool = False,
     event: str = "push",
+    image_root: Path | None = None,
 ) -> tuple[list[dict], dict]:
     """Group repeated builds into artifacts downloaded by the same jobs."""
     jobs = workflow_jobs()
+    checkout = Path(__file__).resolve().parents[1]
     configs = {}
     consumers: dict[str, dict] = defaultdict(dict)
     counts: Counter[str] = Counter()
     for job, label, cases in cocotb_jobs(jobs, full=full, toggle=toggle, event=event):
         keys = []
         for config in cases:
+            # TestRIG embeds absolute HDL paths in the Verilator arguments.
+            # Hash and export the paths seen by both builders and consumers.
+            if image_root is not None and image_root != checkout:
+                config = {
+                    key: value.replace(f"{checkout}/", f"{image_root}/")
+                    for key, value in config.items()
+                }
             key = group(config)
             configs[key] = config
             keys.append(key)
@@ -226,7 +239,12 @@ def plan(
                 "shared": [key for key in keys if counts[key] > 1],
                 "local": [key for key in keys if counts[key] == 1],
             }
-    for width, count in Counter(row["vlen"] for row in vectors).items():
+    # The Spike corner shards each build an assertion-enabled simulator locally.
+    regular_counts = Counter(
+        row["vlen"] for row in vectors if row.get("mode") != "corners"
+    )
+    for width in dict.fromkeys(row["vlen"] for row in vectors):
+        count = regular_counts[width]
         key = f"rvv-{width}"
         consumers["test-rvv"][str(width)] = {
             "shared": [key] if count > 1 else [],
@@ -267,12 +285,16 @@ if __name__ == "__main__":
     parser.add_argument("--toggle", choices=["true", "false"], default="false")
     parser.add_argument("--event", default="push")
     parser.add_argument("--vectors", default="")
+    parser.add_argument(
+        "--image-root", type=Path, help="Checkout path in the build image"
+    )
     args = parser.parse_args()
     matrix, consumers = plan(
         args.full == "true",
         parse_vectors(args.vectors),
         toggle=args.toggle == "true",
         event=args.event,
+        image_root=args.image_root,
     )
     for name, value in (
         ("sim_matrix", {"include": matrix} if matrix else {}),

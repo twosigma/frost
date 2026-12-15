@@ -37,18 +37,20 @@ from xml.etree import ElementTree
 
 from cocotb_tools import config
 
+from ci_sim_models import group, settings
+
 DEFAULT_BASE = "frost-startup"
 STARTUP_BUDGET_SECONDS = 180
 STARTUP_TIMEOUT_SECONDS = 300
+PROCESS_TIMEOUT_SECONDS = 120
 FULL_SWEEP_TIMEOUT_SECONDS = 1800
 CONTROL_STARTS = 3
-# Empirical 4-vCPU contention multipliers for cumulative startup-sweep elapsed
-# time across concurrent CI workers, calibrated from 4-CPU / 15 GiB container
-# measurements:
+# Contention multipliers for explicit timeout and full sweep requests,
+# calibrated from 4-CPU / 15 GiB container measurements:
 # - 1-worker serial: 64.22 s (non-cov, 72 starts) / 106.90 s (cov, 42 starts)
 # - 4-worker simultaneous sweeps: 77.35 s cum (1.205x) / 109.38 s norm (1.023x)
 # - 1 sweep alongside a -j4 build and 2 simulating workers (7 active on 4 CPUs):
-#   119.67 s (1.863x) / 219.34 s (2.052x); 2.2 * 219.34 s = 482.6 s <= 630 s.
+#   119.67 s (1.863x) / 219.34 s (2.052x).
 STARTUP_PARALLEL_CONTENTION_FACTOR: dict[int, float] = {
     1: 1.00,
     2: 1.35,
@@ -113,32 +115,26 @@ def startup_parallel_workers(environment: dict[str, str] | None = None) -> int:
     return workers
 
 
-def startup_parallel_factor(workers: int) -> float:
-    """Return the cumulative startup-sweep contention factor for ``workers``."""
-    if workers <= 0:
-        raise ValueError("FROST_PARALLEL_WORKERS must be positive")
-    clamped = min(workers, max(STARTUP_PARALLEL_CONTENTION_FACTOR))
-    return STARTUP_PARALLEL_CONTENTION_FACTOR[clamped]
-
-
 def startup_limits(parallel_workers: int | None = None) -> tuple[int, int]:
     """Return the estimated allocation and hard cumulative job limit."""
-    if os.environ.get("FROST_STARTUP_SEEDS", "").strip():
-        allocation = timeout = FULL_SWEEP_TIMEOUT_SECONDS
-    else:
-        allocation, timeout = STARTUP_BUDGET_SECONDS, STARTUP_TIMEOUT_SECONDS
-    override = os.environ.get("FROST_STARTUP_TIMEOUT_SEC", "").strip()
-    if override:
-        timeout = int(override)
-        if timeout <= 0:
-            raise ValueError("FROST_STARTUP_TIMEOUT_SEC must be positive")
     workers = (
         startup_parallel_workers() if parallel_workers is None else parallel_workers
     )
-    factor = startup_parallel_factor(workers)
-    if factor > 1.0:
-        timeout = math.ceil(timeout * factor)
-    return allocation, timeout
+    if workers <= 0:
+        raise ValueError("FROST_PARALLEL_WORKERS must be positive")
+    workers = min(workers, max(STARTUP_PARALLEL_CONTENTION_FACTOR))
+    requested = os.environ.get("FROST_STARTUP_SEEDS", "").strip()
+    override = os.environ.get("FROST_STARTUP_TIMEOUT_SEC", "").strip()
+    if not requested and not override:
+        # A four-worker job exhausted 630 s on the last of 72 starts.
+        # Each sweep charges wall time, including CPU contention.
+        # Give the shared deadline one serial allowance per active worker.
+        return STARTUP_BUDGET_SECONDS, STARTUP_TIMEOUT_SECONDS * workers
+    allocation = FULL_SWEEP_TIMEOUT_SECONDS if requested else STARTUP_BUDGET_SECONDS
+    timeout = int(override) if override else FULL_SWEEP_TIMEOUT_SECONDS
+    if timeout <= 0:
+        raise ValueError("FROST_STARTUP_TIMEOUT_SEC must be positive")
+    return allocation, math.ceil(timeout * STARTUP_PARALLEL_CONTENTION_FACTOR[workers])
 
 
 def startup_count(cost: float, control_cost: float | None = None) -> int:
@@ -162,7 +158,7 @@ def startup_count(cost: float, control_cost: float | None = None) -> int:
 def plan_startup_sweeps(
     test_names: list[str], *, parallel_workers: int | None = None
 ) -> None:
-    """Share the job budget across its distinct system build configurations."""
+    """Share the job budget across distinct model and startup configurations."""
     from test_run_cocotb import CocotbRunner
 
     costs = {}
@@ -174,16 +170,17 @@ def plan_startup_sweeps(
             environment = runner.setup_environment()
             if environment.get("FROST_STARTUP_SWEEP") == "0":
                 continue
+            model = settings(runner.hdl_toplevel_module, environment)
             key = (
-                environment["FROST_VERILATOR_EXTRA_ARGS"],
-                bool(environment.get("FROST_CPU_PERIOD_PS")),
-                environment.get("FROST_COVERAGE", "0"),
-                environment.get("SIM_FAST_MAINT", "1"),
+                group(model),
+                environment.get("FROST_DDR_TIMING_ARGS", ""),
+                startup_base(environment),
             )
             cost = startup_seed_cost(environment)
+            controls = has_assertion_controls(model["FROST_VERILATOR_EXTRA_ARGS"])
             costs[key] = (
                 cost,
-                CONTROL_STARTS * cost if has_assertion_controls(key[0]) else 0,
+                CONTROL_STARTS * cost if controls else 0,
             )
         finally:
             runner.restore_environment()
@@ -335,7 +332,10 @@ def check_built_model(binary: Path, environment: dict[str, str]) -> None:
                     finally:
                         fcntl.flock(plan_lock.fileno(), fcntl.LOCK_UN)
             if not passed or used_seconds > limit_seconds:
-                raise RuntimeError(f"Random-start startup check failed; logs: {output}")
+                raise RuntimeError(
+                    f"Random-start startup check failed, cumulative time "
+                    f"{used_seconds:.3f}s of {limit_seconds}s, logs in {output}"
+                )
             marker.touch()
         finally:
             fcntl.flock(model_lock.fileno(), fcntl.LOCK_UN)
@@ -536,14 +536,10 @@ def run_startup_sweep(
             )
         )
         started = time.monotonic()
+        remaining = deadline - started
         try:
-            remaining = deadline - started
             if remaining <= 0:
-                raise subprocess.TimeoutExpired(
-                    arguments,
-                    budget_seconds,
-                    output="startup job time budget exhausted",
-                )
+                raise subprocess.TimeoutExpired(arguments, 0)
             result = subprocess.run(
                 arguments,
                 cwd=working_directory,
@@ -551,19 +547,22 @@ def run_startup_sweep(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                timeout=min(120, remaining),
+                timeout=min(PROCESS_TIMEOUT_SECONDS, remaining),
             )
             returncode, transcript = result.returncode, result.stdout
         except subprocess.TimeoutExpired as exc:
             captured = exc.stdout or b""
+            if remaining <= 0:
+                reason = "cumulative startup budget exhausted before launch"
+            elif remaining <= PROCESS_TIMEOUT_SECONDS:
+                reason = f"cumulative startup budget exhausted ({remaining:.3f}s left at launch)"
+            else:
+                reason = f"startup process exceeded {PROCESS_TIMEOUT_SECONDS}s"
             transcript = (
-                (
-                    captured.decode(errors="replace")
-                    if isinstance(captured, bytes)
-                    else captured
-                )
-                + "\nAssertionError: startup simulation exceeded its process or job time limit\n"
-            )
+                captured.decode(errors="replace")
+                if isinstance(captured, bytes)
+                else captured
+            ) + f"\nAssertionError: {reason}\n"
             returncode = 124
         (output / f"{label}.log").write_text(transcript)
         try:
@@ -664,6 +663,11 @@ def run_startup_sweep(
             flush=True,
         )
         if not result["passed"]:
+            print(
+                f"Withheld control returned {result['returncode']}, "
+                f"errors: {result['errors']}",
+                flush=True,
+            )
             print(f"Rerun this control in the image: {result['command']}", flush=True)
     elapsed = time.monotonic() - started
     with binary.open("rb") as executable:
@@ -704,7 +708,20 @@ def run_startup_sweep(
 
 def main() -> int:
     """Use a registry entry's environment with an already compiled model."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "The shared job limit uses up to four active workers from "
+            "FROST_PARALLEL_WORKERS (default 1). With no timeout override or explicit "
+            "seed count, the limit is 300 seconds per worker. "
+            "When FROST_STARTUP_TIMEOUT_SEC, --count, or FROST_STARTUP_SEEDS is set, "
+            "the runner multiplies the serial limit by 1.00, 1.35, 1.75, or 2.10 "
+            "for one through four workers and rounds up to a whole second. "
+            "The serial limit is FROST_STARTUP_TIMEOUT_SEC when set, or 1800 seconds "
+            "when only the seed count is set. "
+            "FROST_STARTUP_TIMEOUT_SEC=300 gives 630 seconds with four workers."
+        ),
+    )
     parser.add_argument("--test", help="registry entry used for the build")
     parser.add_argument(
         "--plan", nargs="+", help="registry entries sharing the job budget"
@@ -722,7 +739,13 @@ def main() -> int:
         default=None,
         help="number of derived seeds (201 for a full sweep)",
     )
-    parser.add_argument("--workers", type=int, choices=(1, 2), default=1)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        choices=(1, 2),
+        default=1,
+        help="number of seeded starts to run in parallel within this sweep",
+    )
     parser.add_argument(
         "--seed", type=int, action="append", help="explicit Verilator seed; repeatable"
     )

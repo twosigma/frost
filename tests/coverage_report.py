@@ -48,9 +48,11 @@ import shutil
 import subprocess
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
+from typing import BinaryIO
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPORT_DIR = REPO_ROOT / "tests" / "coverage_report"
@@ -122,10 +124,39 @@ class ModuleSummary:
     files: Counter[str] = field(default_factory=Counter)
 
 
+def record_run(env: Mapping[str, str]) -> None:
+    """Register one actual launch, after build planning and before starting make."""
+    if env.get("FROST_COVERAGE") != "1":
+        return
+    path = Path(env["FROST_COVERAGE_FILE"])
+    directory = Path(env.get("FROST_COVERAGE_ROOT") or path.parent)
+    if path.exists():
+        raise ValueError(f"Stale coverage before launch: {path}")
+    # Workers have private subdirectories. One append to the shared manifest
+    # keeps the launch visible even if a whole worker directory disappears.
+    with (directory / "runs.txt").open("a") as stream:
+        stream.write(f"{path.relative_to(directory)}\n")
+
+
+def check_runs(directory: Path, files: Sequence[Path]) -> None:
+    """Require exactly one fresh file for each recorded simulation."""
+    manifest = directory / "runs.txt"
+    expected = [directory / name for name in manifest.read_text().splitlines()]
+    if (
+        not expected
+        or len(expected) != len(set(expected))
+        or sorted(expected) != sorted(files)
+    ):
+        raise ValueError(
+            f"Coverage runs differ from {manifest}: expected {len(expected)} unique files, "
+            f"missing {sorted(set(expected) - set(files))}, unexpected {sorted(set(files) - set(expected))}"
+        )
+
+
 def coverage_files(paths: Iterable[Path], exclude: Path | None = None) -> list[Path]:
     """Return the coverage files that paths name: files as given, directories searched.
 
-    Empty files and ``exclude`` (a merge's own output) are left out.
+    Only the merge output is excluded. Missing or empty inputs fail the merge.
     """
     found: list[Path] = []
     for path in paths:
@@ -134,13 +165,9 @@ def coverage_files(paths: Iterable[Path], exclude: Path | None = None) -> list[P
         elif path.is_file():
             found.append(path)
         else:
-            print(f"warning: {path} does not exist", file=sys.stderr)
+            raise ValueError(f"Missing coverage input: {path}")
     skip = exclude.resolve() if exclude is not None else None
-    return [
-        path
-        for path in found
-        if path.stat().st_size > 0 and (skip is None or path.resolve() != skip)
-    ]
+    return [path for path in found if skip is None or path.resolve() != skip]
 
 
 def split_record(record: bytes) -> tuple[dict[str, str], int] | None:
@@ -182,6 +209,7 @@ def toplevel(hierarchy: str) -> str:
     return hierarchy.partition(".")[0]
 
 
+@lru_cache(maxsize=4096)
 def canonical_source(path: str, root: Path = REPO_ROOT) -> str:
     """Return the path of the file a recorded source path was built from.
 
@@ -246,7 +274,7 @@ def parse_point(record: bytes) -> CoveragePoint | None:
     return CoveragePoint(
         kind=keys.get("t", ""),
         module=module_name(keys.get("page", "")),
-        file=keys.get("f", ""),
+        file=sys.intern(keys.get("f", "")),
         line=int(keys.get("l") or 0),
         column=int(keys.get("n") or 0),
         comment=keys.get("o", ""),
@@ -256,12 +284,19 @@ def parse_point(record: bytes) -> CoveragePoint | None:
     )
 
 
-def read_points(path: Path) -> list[CoveragePoint]:
+def read_points(
+    path: Path,
+    *,
+    line_and_branch: BinaryIO | None = None,
+    record_sources: list[str | None] | None = None,
+) -> list[CoveragePoint]:
     """Return the points of a coverage file, one per source location.
 
     The points of every toplevel, instance, and parameter set of a module at
     one source location become one point, which counts as covered when any of
-    them was.
+    them was. On the same pass, optionally copy the original line and branch
+    records for LCOV and index each record by its interned source path for
+    annotation. A header has no point and belongs in every copy.
     """
     counts: dict[tuple[str, str, str, int, int, str], list[int]] = defaultdict(
         lambda: [0, 0]
@@ -270,6 +305,12 @@ def read_points(path: Path) -> list[CoveragePoint]:
     with path.open("rb") as stream:
         for record in stream:
             point = parse_point(record)
+            if line_and_branch is not None and (
+                point is None or point.kind in ("line", "branch")
+            ):
+                line_and_branch.write(record)
+            if record_sources is not None:
+                record_sources.append(point.file if point is not None else None)
             if point is not None:
                 key = (
                     point.kind,
@@ -291,6 +332,7 @@ def read_points(path: Path) -> list[CoveragePoint]:
     ]
 
 
+@lru_cache(maxsize=4096)
 def relative_path(path: str, root: Path = REPO_ROOT) -> str:
     """Return path relative to the repository root when it lies inside it.
 
@@ -422,18 +464,41 @@ def verilator_coverage(arguments: Sequence[str]) -> None:
     subprocess.run([tool, *arguments], check=True)
 
 
-def merge(inputs: Sequence[Path], output: Path) -> list[Path]:
-    """Merge the coverage files that inputs name into output; return them."""
+def merge(
+    inputs: Sequence[Path], output: Path, *, require_runs: bool = False
+) -> list[Path]:
+    """Merge each distinct coverage file that inputs name and return those files."""
+    if any(path.resolve() == output.resolve() for path in inputs):
+        raise ValueError("Use a separate merged coverage output")
+    output.unlink(missing_ok=True)
     files = coverage_files(inputs, exclude=output)
     if not files:
-        return files
+        raise ValueError("No coverage files found")
+    if require_runs:
+        if len(inputs) != 1 or not inputs[0].is_dir():
+            raise ValueError("Give one coverage run directory")
+        check_runs(inputs[0], files)
     counts: dict[str, int] = defaultdict(int)
+    files_by_path: dict[Path, Path] = {}
     for path in files:
+        files_by_path.setdefault(path.resolve(), path)
+    files = list(files_by_path.values())
+    for path in files:
+        valid = False
         with path.open("rb") as stream:
             for record in stream:
                 parsed = split_record(record)
-                if parsed is not None:
+                if (
+                    parsed is not None
+                    and parsed[0].get("f")
+                    and parsed[0].get("t") in KIND_TITLES
+                ):
                     counts[merge_key(parsed[0])] += parsed[1]
+                    valid = True
+                elif record.startswith(b"C "):
+                    raise ValueError(f"Malformed coverage record in {path}")
+        if not valid:
+            raise ValueError(f"No coverage records in {path}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as stream:
         stream.write(HEADER)
@@ -460,14 +525,28 @@ def ci_coverage_files(directory: Path, *, toggle_coverage: bool = False) -> list
         if len(payloads) != 1 or not payloads[0].is_file():
             errors.append(f"{name} ({expected[name]}) must contain one .dat file")
             continue
+        required = {"line", "branch"}
+        # Some unit designs have no user cover statements. Whole-SoC
+        # designs always have them, including with selective toggles.
+        unit = " / Unit " in expected[name]
+        if not unit:
+            required.add("user")
+        if toggle_coverage or " / Unit Tests " in expected[name]:
+            required.add("toggle")
+        found: set[str] = set()
         with payloads[0].open("rb") as stream:
             for record in stream:
                 parsed = split_record(record)
                 if parsed is not None and parsed[0].get("f") and parsed[0].get("t"):
-                    break
-            else:
-                errors.append(f"{name} ({expected[name]}) has no coverage records")
-                continue
+                    found.add(parsed[0]["t"])
+                    if required <= found:
+                        break
+        if not found:
+            errors.append(f"{name} ({expected[name]}) has no coverage records")
+        elif missing := required - found:
+            errors.append(
+                f"{name} ({expected[name]}) missing instrumentation: {sorted(missing)}"
+            )
         files.append(payloads[0])
     if errors:
         raise ValueError("Incomplete CI coverage:\n" + "\n".join(sorted(errors)))
@@ -479,30 +558,18 @@ def missing_source_paths(sources: Iterable[str]) -> list[str]:
     return sorted(source for source in set(sources) if not Path(source).is_file())
 
 
-def write_lcov(merged: Path, info: Path) -> set[str]:
-    """Write lcov with repository-relative paths and return every recorded source path.
+def write_lcov(line_and_branch: Path, info: Path) -> None:
+    """Write lcov with repository-relative paths from the filtered records.
 
     verilator_coverage writes toggle and cover points as lcov branches, so the
     lcov file is written from a copy that holds only line and branch points
     (its --filter-type takes a single type pattern).
     """
-    line_and_branch = info.with_suffix(".lines.dat")
-    sources: set[str] = set()
-    with merged.open("rb") as source, line_and_branch.open("wb") as copy:
-        for record in source:
-            point = parse_point(record)
-            if point is not None and point.file:
-                sources.add(point.file)
-            if point is None or point.kind in ("line", "branch"):
-                copy.write(record)
-    try:
-        # Without --annotate-min 1, --write-info counts a branch as hit only
-        # after ten hits (its default threshold).
-        verilator_coverage(
-            ["--annotate-min", "1", "--write-info", str(info), str(line_and_branch)]
-        )
-    finally:
-        line_and_branch.unlink()
+    # Without --annotate-min 1, --write-info counts a branch as hit only
+    # after ten hits (its default threshold).
+    verilator_coverage(
+        ["--annotate-min", "1", "--write-info", str(info), str(line_and_branch)]
+    )
     text = info.read_text(encoding="utf-8")
     info.write_text(
         "".join(
@@ -513,7 +580,6 @@ def write_lcov(merged: Path, info: Path) -> set[str]:
         ),
         encoding="utf-8",
     )
-    return sources
 
 
 def annotation_groups(sources: Iterable[str]) -> list[list[str]]:
@@ -535,30 +601,42 @@ def annotation_groups(sources: Iterable[str]) -> list[list[str]]:
     return groups
 
 
-def annotate_sources(merged: Path, output_dir: Path) -> None:
+def annotate_sources(
+    merged: Path,
+    output_dir: Path,
+    sources: set[str],
+    record_sources: Sequence[str | None],
+) -> None:
     """Write annotated sources of merged coverage under output_dir.
 
     Sources that share a file name go to ``output_dir/duplicate-<n>/``, so no
     annotation replaces another.
     """
-    sources = {
-        point.file
-        for point in map(parse_point, merged.read_bytes().splitlines(True))
-        if point and point.file
-    }
     for index, group in enumerate(annotation_groups(sources)):
         wanted = set(group)
         part = merged.with_name(f"{merged.stem}.annotate{index}.dat")
-        with merged.open("rb") as stream, part.open("wb") as copy:
-            for record in stream:
-                point = parse_point(record)
-                if point is None or point.file in wanted:
-                    copy.write(record)
         destination = output_dir if index == 0 else output_dir / f"duplicate-{index}"
         try:
+            with merged.open("rb") as stream, part.open("wb") as copy:
+                for record, source in zip(stream, record_sources, strict=True):
+                    if source is None or source in wanted:
+                        copy.write(record)
+            expected = [destination / Path(source).name for source in group]
+            for path in expected:
+                path.unlink(missing_ok=True)
             verilator_coverage(
-                ["--annotate", str(destination), "--annotate-min", "1", str(part)]
+                [
+                    "--annotate",
+                    str(destination),
+                    "--annotate-all",
+                    "--annotate-min",
+                    "1",
+                    str(part),
+                ]
             )
+            for path in expected:
+                if not path.is_file() or not path.stat().st_size:
+                    raise ValueError(f"Missing coverage annotation: {path}")
         finally:
             part.unlink()
 
@@ -567,12 +645,26 @@ def report(inputs: Sequence[Path], output_dir: Path, *, annotate: bool = False) 
     """Merge inputs into output_dir and write the report; return an exit status."""
     output_dir.mkdir(parents=True, exist_ok=True)
     merged = output_dir / "coverage.dat"
-    files = merge(inputs, merged)
-    if not files:
-        print("No coverage files found", file=sys.stderr)
+    try:
+        files = merge(inputs, merged)
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
         return 1
-    sources = write_lcov(merged, output_dir / "coverage.info")
+    info = output_dir / "coverage.info"
+    filtered = info.with_suffix(".lines.dat")
+    record_sources: list[str | None] = []
+    try:
+        with filtered.open("wb") as copy:
+            points = read_points(
+                merged,
+                line_and_branch=copy,
+                record_sources=record_sources if annotate else None,
+            )
+        write_lcov(filtered, info)
+    finally:
+        filtered.unlink(missing_ok=True)
     if annotate:
+        sources = {source for source in record_sources if source}
         missing = missing_source_paths(sources)
         if missing:
             print(
@@ -581,8 +673,8 @@ def report(inputs: Sequence[Path], output_dir: Path, *, annotate: bool = False) 
                 file=sys.stderr,
             )
             return 1
-        annotate_sources(merged, output_dir / "annotated")
-    text = summary_markdown(read_points(merged), sorted(path.name for path in files))
+        annotate_sources(merged, output_dir / "annotated", sources, record_sources)
+    text = summary_markdown(points, sorted(path.name for path in files))
     (output_dir / "summary.md").write_text(text, encoding="utf-8")
     print(text, end="")
     return 0
@@ -596,6 +688,9 @@ def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     merge_parser = commands.add_parser("merge", help="merge coverage files into one")
     merge_parser.add_argument(
         "inputs", nargs="+", type=Path, help="files or directories"
+    )
+    merge_parser.add_argument(
+        "--require-runs", action="store_true", help="check every recorded CI launch"
     )
     merge_parser.add_argument("--output", type=Path, required=True)
 
@@ -629,7 +724,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the merge or report command."""
     arguments = parse_arguments(argv)
     if arguments.command == "merge":
-        files = merge(arguments.inputs, arguments.output)
+        try:
+            files = merge(
+                arguments.inputs, arguments.output, require_runs=arguments.require_runs
+            )
+        except (OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+            return 1
         print(f"Merged {len(files)} coverage files into {arguments.output}")
         return 0
     inputs = arguments.inputs

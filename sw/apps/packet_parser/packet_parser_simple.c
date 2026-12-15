@@ -17,8 +17,8 @@
 /**
  * FIX (Financial Information eXchange) message parser demo. Writes a FIX 4.2
  * execution report into the two MMIO FIFOs as length-prefixed strings (tags on
- * FIFO 0, values on FIFO 1), parses it back into a venue-accepted message, and
- * reports the parse time in clock cycles.
+ * FIFO 0, values on FIFO 1), parses it back into a venue-accepted message,
+ * checks the tag sequence and populated fields, and reports the parse time.
  */
 #include "fifo.h"
 #include "fix.h"
@@ -163,6 +163,12 @@ static void drain_fifo_pairs(void)
 
 static packet_v1_venue_accepted_t parse_venue_accepted(bool *ok, bool *fix_version_ok)
 {
+    static const uint16_t expected_tags[] = {
+        8,  9,  35, 49, 56, 34,  52, 37, 11, 109, 9139, 17, 20,   19,   150,  39,
+        54, 55, 38, 40, 44, 151, 14, 59, 6,  31,  32,   60, 9821, 9175, 9120, 10,
+    };
+    const size_t tag_count = sizeof(expected_tags) / sizeof(expected_tags[0]);
+    size_t index = 0;
     packet_v1_venue_accepted_t msg;
     string_buffer_t key_buf, val_buf;
     bool success = true;
@@ -186,6 +192,9 @@ static packet_v1_venue_accepted_t parse_venue_accepted(bool *ok, bool *fix_versi
         }
 
         int tag = atoi(key_buf.data);
+        if (index >= tag_count || tag != expected_tags[index])
+            success = false;
+        index++;
 
         switch (tag) {
             case FIX_TAG_BEGIN_STRING:
@@ -248,7 +257,7 @@ static packet_v1_venue_accepted_t parse_venue_accepted(bool *ok, bool *fix_versi
     }
 
     if (ok) {
-        *ok = success;
+        *ok = success && index == tag_count;
     }
     if (fix_version_ok) {
         *fix_version_ok = fix_ok;
@@ -397,13 +406,20 @@ int main(void)
     bool parse_ok = true;
     bool fix_version_ok = true;
     packet_v1_venue_accepted_t msg = parse_venue_accepted(&parse_ok, &fix_version_ok);
+    /* Timestamps count nanoseconds from 1970-01-01 using 365-day years and 30-day months. */
     bool message_ok =
         fifo_framing_ok && parse_ok && fix_version_ok && msg.msg_header.msg_type == 38 &&
-        msg.venue_id == 76 && msg.accepted_quantity.amount == 150 &&
+        msg.msg_header.len == sizeof(msg) && msg.venue_id == 76 && msg.currency == 1 &&
+        msg.mapped_order_id == 0x10000000400ULL && msg.order_id == 4 &&
+        msg.accepted_order_id.offset == 0 && msg.accepted_order_id.length == 19 &&
+        msg.accepted_quantity.amount == 150 && msg.accepted_quantity.scale == 0 &&
         msg.accepted_price.amount == 9400000000LL && msg.accepted_price.scale == TARGET_SCALE &&
-        msg.venue_sent_timestamp - msg.venue_transx_timestamp == 1000000ULL;
+        msg.display_price.amount == 9400000000LL && msg.display_price.scale == TARGET_SCALE &&
+        msg.venue_sent_timestamp == UINT64_C(1753213015528000000) &&
+        msg.venue_transx_timestamp == UINT64_C(1753213015527000000);
 
-    end_time = read_timer();
+    end_time = (uint32_t) rdcycle64_after(message_ok);
+    message_ok = message_ok && parse_timestamp("99991231-23:59:59.999") == 0;
 
     uart_printf("\n=== FROST Packet Parser - Full Parsed Message ===\n");
     uart_printf("Writing FIX message to FIFOs...\n");
@@ -411,7 +427,7 @@ int main(void)
         uart_printf("Warning: Expected FIX.4.2\n");
     }
     if (!parse_ok) {
-        uart_printf("ERROR: FIFO mismatch\n");
+        uart_printf("ERROR: FIFO framing or tag sequence mismatch\n");
     }
     if (!fifo_framing_ok) {
         uart_printf("ERROR: oversized FIFO string corrupted framing\n");

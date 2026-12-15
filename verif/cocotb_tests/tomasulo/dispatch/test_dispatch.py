@@ -14,6 +14,7 @@
 
 """Dispatch unit tests."""
 
+from itertools import product
 from typing import Any
 
 import cocotb
@@ -33,9 +34,15 @@ from .dispatch_interface import (
     STORE,
     BEQ,
     JAL,
+    MRET,
     WFI,
     SRET,
     DRET,
+    FENCE,
+    FENCE_I,
+    FETCH_FAULT,
+    FETCH_PAGE_FAULT,
+    ILLEGAL,
     SFENCE_VMA,
     ADDI,
     AUIPC,
@@ -228,6 +235,123 @@ async def test_illegal_memory_ops_take_no_queue_entry(dut: Any) -> None:
     )
     await dut_if.step()
     assert dut_if.stall, "a legal load must wait for a full load queue"
+
+
+@cocotb.test()
+async def id_fault_priority(dut: Any) -> None:
+    """Fetch faults override illegal bytes and operations that complete at allocation."""
+    dut_if = await _setup(dut)
+    dut_if.set_lq_full(True)
+    dut_if.set_sq_full(True)
+    dut_if.drive_checkpoint(available=False)
+    dut_if.drive_int_src1(renamed=1, tag=6)
+    dut_if.drive_int_src2(renamed=1, tag=7)
+    dut_if.drive_int_src1_2(renamed=1, tag=6)
+    dut.i_int_src2_2.value = pack_rat_lookup(renamed=1, tag=7)
+
+    pc = 0x1FFE
+    # Without a fetch fault, FS Off makes FLW an illegal instruction.
+    # An invalid ID image must not allocate even with both fault bits set.
+    flw = 0x0080_A287
+    for valid in (False, True):
+        dut_if.drive_instruction(
+            valid=valid,
+            is_real=valid,
+            instruction_operation=LOAD_FP,
+            instruction=flw,
+            insn_bits=flw,
+            is_illegal_instruction=1,
+            is_fetch_fault=not valid,
+            program_counter=pc,
+        )
+        await dut_if.step()
+        assert dut_if.read_rob_alloc_req()["alloc_valid"] == valid
+        rs = dut_if.read_int_rs_dispatch()
+        assert rs["valid"] == valid
+        if valid:
+            assert rs["op"] == ILLEGAL
+
+    cases = (
+        (JAL, 0x0400_00EF),
+        (JALR, 0x0080_82E7),
+        (MRET, 0x3020_0073),
+        (SRET, 0x1020_0073),
+        (DRET, 0x7B20_0073),
+        (WFI, 0x1050_0073),
+        (FENCE, 0x0FF0_000F),
+        (FENCE_I, 0x0000_100F),
+        (CSR_REG, 0x3000_92F3),  # csrrw x5, mstatus, x1
+        (STORE, 0x0020_B023),
+        (SC, 0x1820_B2AF),
+        (AMOADD, 0x0020_B2AF),
+        (LOAD_FP, flw),
+        (ILLEGAL, 0xFFFF_FFFF),
+    )
+    # IF normally defers a slot-2 fault. Exercise both dispatch ports locally
+    # with a harmless older NOP whenever the marker is in the second slot.
+    for slot2, illegal, page, high in product((False, True), repeat=4):
+        if slot2:
+            dut_if.drive_instruction(
+                instruction_operation=ADDI, instruction=0x13, program_counter=pc - 4
+            )
+        drive = dut_if.drive_instruction_2 if slot2 else dut_if.drive_instruction
+        xtval = pc + 2 if high else pc
+        for op, word in cases:
+            case = (hex(word), slot2, illegal, page, high)
+            drive(
+                instruction_operation=op,
+                instruction=word,
+                insn_bits=word,
+                rs1_addr=(word >> 15) & 31,
+                rs2_addr=(word >> 20) & 31,
+                program_counter=pc,
+                pc_relative_precomputed=xtval,
+                link_address=pc + 4,
+                jal_target_precomputed=pc + 64,
+                is_fetch_fault=1,
+                is_fetch_fault_page=page,
+                is_illegal_instruction=illegal,
+                # Also challenge the ROB masks directly. ID normally clears
+                # the two fence qualifiers in its neutral operand class.
+                is_fence=op == FENCE and not illegal,
+                is_fence_i=op == FENCE_I and not illegal,
+            )
+            await dut_if.step()
+            assert not dut_if.stall, case
+            req = (
+                dut_if.read_rob_alloc_req_2() if slot2 else dut_if.read_rob_alloc_req()
+            )
+            assert req["alloc_valid"] and req["pc"] == pc, case
+            assert req["rs_type"] == RS_INT and not req["dest_valid"], case
+            for flag in (
+                "is_jal",
+                "is_jalr",
+                "is_fence",
+                "is_fence_i",
+                "is_wfi",
+                "is_mret",
+            ):
+                assert not req[flag], (case, flag)
+            rs = (
+                dut_if.read_int_rs_dispatch_2()
+                if slot2
+                else dut_if.read_int_rs_dispatch()
+            )
+            assert rs["valid"] and rs["rs_type"] == RS_INT, case
+            assert rs["op"] == (FETCH_PAGE_FAULT if page else FETCH_FAULT), case
+            assert rs["imm"] == xtval and not rs["use_imm"], case
+            assert rs["src1_ready"] and rs["src2_ready"] and rs["src3_ready"], case
+            assert not rs["mem_needs_lq"] and not rs["mem_needs_sq"], case
+            mem = (
+                dut_if.read_mem_rs_dispatch_2()
+                if slot2
+                else unpack_rs_dispatch(int(dut.o_mem_rs_dispatch.value))
+            )
+            assert not mem["valid"], case
+            assert not dut_if.rat_alloc_valid and not dut_if.rat_alloc_valid_2, case
+            assert not rs["has_checkpoint"] and not dut_if.checkpoint_save, case
+            assert not dut_if.checkpoint_save_for_slot2, case
+            assert not dut_if.rob_checkpoint_valid, case
 
 
 @cocotb.test()
