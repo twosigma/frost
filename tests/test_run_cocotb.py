@@ -4719,7 +4719,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         hdl_toplevel_module="vec_page_reuse",
         description=(
             "Head translation reuse: two entries, registered per-page lookups, held copies, "
-            "least-recently-used replacement and clearing ahead of fills, against a model"
+            "victim selection by slot and clearing ahead of fills, against a model"
         ),
         verilator_extra_args=("--assert",),
     ),
@@ -6806,12 +6806,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     ),
     "cpu_top_writethrough": CocotbRunConfig(
         python_test_module=(
+            "cocotb_tests.integration.test_cpu_top_interrupts,"
             "cocotb_tests.integration.test_cpu_top,"
+            "cocotb_tests.integration.test_cpu_top_store_amo,"
             "cocotb_tests.integration.test_cpu_top_writethrough"
         ),
         hdl_toplevel_module="cpu_top",
         description="Normal read caching, narrow write-through stores, device reads behind "
-        "buffered stores, fences, reset, precise atomic errors and Svpbmt BRAM accesses",
+        "buffered stores, fences, reset, precise atomic errors, Svpbmt BRAM accesses and interrupt entry",
         verilator_extra_args=(
             "--assert",
             "-GCACHE_NORMAL_MEMORY=1",
@@ -6897,11 +6899,14 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     "cpu_top_boundary": CocotbRunConfig(
         python_test_module=(
             "cocotb_tests.integration.test_cpu_top,"
+            "cocotb_tests.integration.test_cpu_top_store_amo,"
             "cocotb_tests.integration.test_cpu_top_strict_map"
         ),
         hdl_toplevel_module="cpu_top",
-        description="Standalone CPU boot, cached/narrow traffic, fences, errors, and inactive coherence",
+        description="Standalone CPU boot, cached/narrow traffic, store-to-AMO handoff, "
+        "fences, SLVERR/DECERR faults and inactive coherence",
         verilator_extra_args=(
+            "--assert",
             "-GSIM_FAST_MAINT=1",
             "-GL1_CACHE_BYTES=2048",
             "-GL1I_CACHE_BYTES=2048",
@@ -7090,8 +7095,9 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         python_test_module="cocotb_tests.cache.test_cpu_uncached_adapter",
         hdl_toplevel_module="cpu_uncached_adapter",
         description=(
-            "Uncached CPU reads and stores: exact narrow byte lanes, two-store queue, "
-            "strict debug reads, write turnover, variable response latency, errors, and side-effect-free backpressure"
+            "Uncached CPU reads and stores, narrow byte lanes, strict debug reads, "
+            "full-queue turnover, precise and fatal errors, variable response latency "
+            "and side-effect-free backpressure"
         ),
     ),
     "line_port_axi_bridge": CocotbRunConfig(
@@ -7726,6 +7732,18 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
         "repair enabled",
         verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1",),
     ),
+    "tomasulo_wrapper_sc_checker": CocotbRunConfig(
+        python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper",
+        hdl_toplevel_module="tomasulo_wrapper",
+        description="SC completion checker across startup, sampled reset and LR/SC",
+        include_in_pytest=False,
+        verilator_extra_args=("-GENABLE_DISPATCH_DONE_REPAIR=1", "--assert"),
+        extra_env=(
+            ("COCOTB_TEST_FILTER", "test_lr_sc_success_flow$"),
+            ("FROST_SC_CHECKER_STARTUP", "1"),
+        ),
+        required_cases=("test_lr_sc_success_flow",),
+    ),
     "tomasulo_wrapper_axi": CocotbRunConfig(
         python_test_module="cocotb_tests.tomasulo.tomasulo_wrapper.test_tomasulo_wrapper_axi",
         hdl_toplevel_module="tomasulo_wrapper",
@@ -7908,7 +7926,7 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
     # Negative probe invoked by tests/test_frost_signal_visibility.py: the
     # bench never answers the external AXI4-Lite window, so a device store
     # there holds the interrupt shield after the cached stores ahead of it
-    # drain, and the shield check must fire.
+    # drain, exceeding the shield's service budget.
     "device_shield_stall_probe": CocotbRunConfig(
         python_test_module="cocotb_tests.test_real_program",
         hdl_toplevel_module="frost",
@@ -7921,8 +7939,8 @@ TEST_REGISTRY: dict[str, CocotbRunConfig] = {
             ("COCOTB_MAX_CYCLES", "200000"),
         ),
         description=(
-            "Negative probe: a device store the external window never answers trips "
-            "the interrupt shield check once older stores drain"
+            "Negative probe: an unanswered external window store exceeds the "
+            "device interrupt shield's service budget after older stores drain"
         ),
         include_in_pytest=False,
     ),
@@ -8603,6 +8621,9 @@ UNIT_TEST_PARAMS = [
 #     CACHED_BASE). A whole-program DDR relocation would be redundant or would
 #     clobber their fixed-address writes, so they run in the bram-tier job only.
 #   - rvfi_memory*: real-DDR fixture checks already select their memory tier.
+#   - vec_string_*: the string correctness shards run once in the bram tier.
+#   - device_shield_test: the driver starts in BRAM during the L2 reset sweep
+#     to exercise a stalled device store.
 #   - ecc_scrub_test: the patterned line must be at CACHED_BASE, with the
 #     program in BRAM, so the write-error plusarg counts only its writebacks.
 #   - fencei_jit_bench: the BRAM driver already executes its generated code
@@ -9665,7 +9686,7 @@ def test_mret_programs_reject_false_pass(
     )
     dut = MagicMock()
     cpu = dut.cpu_and_memory_subsystem.cpu.hart.cpu_inst
-    cpu.i_rst.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
+    cpu.rst_self.value = cpu.trap_taken.value = cpu.mret_taken.value = 0
     cpu.u_tomasulo.u_rob.serial_state.value = 0
     for packet in (cpu.rob_commit_comb, cpu.rob_commit_comb_2):
         packet.__len__.return_value = struct_width(bench.COMMIT_FIELDS)
