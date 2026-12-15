@@ -20,6 +20,8 @@ bytes it masks, keep the others, and leave the L1D without a stale copy.
 Every check compares with a byte-level reference memory.
 """
 
+from collections import deque
+from dataclasses import dataclass
 import random
 from typing import Any
 
@@ -31,6 +33,20 @@ SECTOR = 32
 BASE = 0x8000_0000
 
 
+@dataclass
+class Transfer:
+    """Keep the offer, acceptance snapshot and pulse together across ID reuse."""
+
+    ident: int
+    address: int
+    data: int | None
+    mask: int
+    expected: int
+    accepted: int
+    replied: int = -1
+    result: tuple[int, int, int] | None = None
+
+
 class LineCluster(Cluster):
     """The cluster bench with the line client's request and response ports."""
 
@@ -38,6 +54,34 @@ class LineCluster(Cluster):
         """Track a byte-level reference memory beside the cluster's state."""
         super().__init__(dut)
         self.ref: dict[int, int] = {}
+        self.live: dict[int, Transfer] = {}
+        self.history: list[Transfer] = []
+        self.replies: deque[Transfer] = deque()
+        self.dma_grants: list[int] = []
+
+    async def tick(self, count: int = 1) -> None:
+        """Capture every non-backpressured pulse, including inside DMA and ready waits."""
+        for _ in range(count):
+            if not self.get("i_rst"):
+                if self.get("o_agent_g_valid") and self.get("i_agent_g_ready"):
+                    self.dma_grants.append(self.cycle)
+                if self.get("o_line_resp_valid"):
+                    ident = self.get("o_line_resp_id")
+                    assert ident in self.live, ("stray line reply", self.cycle, ident)
+                    op = self.live.pop(ident)
+                    data = self.get("o_line_resp_data")
+                    error = self.get("o_line_resp_error")
+                    op.replied = self.cycle
+                    op.result = (ident, data, error)
+                    assert not error, op
+                    if op.data is None:
+                        assert data == op.expected, op
+                    else:
+                        for i in range(SECTOR):
+                            if op.mask >> i & 1:
+                                self.ref[op.address + i] = (op.data >> (8 * i)) & 255
+                    self.replies.append(op)
+            await super().tick()
 
     def ref_byte(self, address: int) -> int:
         """Return the reference byte at address (memory starts zero)."""
@@ -50,7 +94,9 @@ class LineCluster(Cluster):
     async def line_request(
         self, address: int, ident: int, data: int | None = None, mask: int = 0
     ) -> None:
-        """Present one line-client request until the client takes it."""
+        """Present one request, allowing an older use of its ID to finish."""
+        assert 0 <= ident < 8 and address % SECTOR == 0
+        assert (data is None and not mask) or (data is not None and 0 < mask < 1 << 32)
         await self.set(
             i_line_req_valid=1,
             i_line_req_write=int(data is not None),
@@ -60,19 +106,27 @@ class LineCluster(Cluster):
             i_line_req_id=ident,
         )
         await self.wait("o_line_req_ready")
+        assert ident not in self.live
+        # Pipelined operations use independent sectors. A read's allowed bytes
+        # are fixed now, even if its pulse comes after several later requests.
+        assert all(r.address != address for r in self.live.values())
+        op = Transfer(
+            ident, address, data, mask, self.ref_bytes(address, SECTOR), self.cycle
+        )
         await self.tick()
+        self.live[ident] = op
+        self.history.append(op)
         await self.set(i_line_req_valid=0)
 
     async def line_response(self) -> tuple[int, int, int]:
         """Wait for one response and return (id, data, error)."""
-        await self.wait("o_line_resp_valid")
-        response = (
-            self.get("o_line_resp_id"),
-            self.get("o_line_resp_data"),
-            self.get("o_line_resp_error"),
-        )
-        await self.tick()
-        return response
+        for _ in range(2000):
+            if self.replies:
+                result = self.replies.popleft().result
+                assert result is not None
+                return result
+            await self.tick()
+        raise AssertionError(f"missing line response: {self.live}")
 
     async def line_read(self, address: int, ident: int = 0) -> int:
         """Read one sector through the line client."""
@@ -88,9 +142,6 @@ class LineCluster(Cluster):
         await self.line_request(address, ident, data, mask)
         rid, _, error = await self.line_response()
         assert rid == ident and not error
-        for i in range(SECTOR):
-            if (mask >> i) & 1:
-                self.ref[address + i] = (data >> (8 * i)) & 0xFF
 
     async def l1d_store(self, address: int, value: int, mask: int) -> None:
         """Store through the L1D, wait for installation, and record the bytes.
@@ -99,6 +150,7 @@ class LineCluster(Cluster):
         the L1D's store records (its committed-empty status), so the bench
         waits for the same condition.
         """
+        assert 0 < mask < 256
         await self.store(address, value, mask)
         await self.wait("o_pending_store", 0)
         for i in range(8):
@@ -146,7 +198,7 @@ async def write_replaces_masked_bytes_and_cuts_l1d_copy(dut: Any) -> None:
 
 @cocotb.test()
 async def two_identities_in_flight(dut: Any) -> None:
-    """Keep both identities outstanding at once and check each answer."""
+    """Keep two of the eight identities outstanding and check each answer."""
     cluster = await setup(dut)
     first, second = BASE + 0x3000, BASE + 0x3020
     await cluster.l1d_store(second, 0xDEAD_BEEF, 0x0F)
@@ -159,8 +211,6 @@ async def two_identities_in_flight(dut: Any) -> None:
         assert not error and rid not in seen
         seen[rid] = (rdata, error)
     assert set(seen) == {0, 1}, seen
-    for i in range(SECTOR):
-        cluster.ref[first + i] = (data >> (8 * i)) & 0xFF
     cluster.check_sector(second, seen[1][0])
     cluster.check_sector(first, await cluster.line_read(first))
 
@@ -170,29 +220,55 @@ async def random_mix_with_l1d_traffic(dut: Any) -> None:
     """Mix random L1D loads and stores with line reads and writes."""
     cluster = await setup(dut)
     rng = random.Random(11)
-    sectors = [BASE + 0x4000 + SECTOR * i for i in range(6)] + [BASE + 0x8000]
+    sectors = [BASE + 0x4000 + SECTOR * i for i in range(8)] + [BASE + 0x8000]
     for _ in range(120):
         sector = rng.choice(sectors)
         choice = rng.random()
         if choice < 0.3:
             offset = 8 * rng.randrange(4)
             await cluster.l1d_store(
-                sector + offset, rng.getrandbits(64), rng.getrandbits(8)
+                sector + offset, rng.getrandbits(64), rng.randrange(1, 256)
             )
         elif choice < 0.55:
             offset = 8 * rng.randrange(4)
             value = await cluster.read(sector + offset)
             assert value == cluster.ref_bytes(sector + offset, 8), hex(sector + offset)
-        elif choice < 0.75:
-            cluster.check_sector(
-                sector, await cluster.line_read(sector, rng.randrange(2))
-            )
         else:
-            await cluster.line_write(
-                sector, rng.getrandbits(256), rng.getrandbits(32), rng.randrange(2)
-            )
+            # Group independent sectors only. Drain before the next scalar
+            # operation and snapshot each ID separately, in acceptance order.
+            ids = rng.sample(range(8), rng.randint(1, 8))
+            for ident, addr in zip(ids, rng.sample(sectors, len(ids)), strict=True):
+                if rng.randrange(2):
+                    await cluster.line_request(
+                        addr, ident, rng.getrandbits(256), rng.randrange(1, 1 << 32)
+                    )
+                else:
+                    await cluster.line_request(addr, ident)
+            assert {(await cluster.line_response())[0] for _ in ids} == set(ids)
+            assert not cluster.live and not cluster.replies
     for sector in sectors:
         cluster.check_sector(sector, await cluster.line_read(sector))
+
+
+@cocotb.test()
+async def full_client_and_stalled_reuse(dut: Any) -> None:
+    """Hold the ninth request until an early reply and Release free its ID."""
+    b = await setup(dut)
+    b.read_delay = 40
+    addresses = [BASE + 0x9000 + 64 * i for i in range(9)]
+    for i, address in enumerate(addresses):
+        b.memory[address] = (1 + i) * 0x102030405060708
+        for byte in range(8):
+            b.ref[address + byte] = b.memory[address] >> (8 * byte) & 255
+    for ident in range(8):
+        await b.line_request(addresses[ident], ident)
+    assert len(b.live) == 8 and not b.get("o_line_req_ready")
+    await b.line_request(addresses[8], 0)
+    assert b.history[0].replied < b.history[8].accepted and b.replies
+    for _ in addresses:
+        await b.line_response()
+    assert not b.live and not b.replies
+    assert all(r.result is not None for r in b.history)
 
 
 @cocotb.test()
@@ -210,3 +286,26 @@ async def line_request_beside_dma(dut: Any) -> None:
     assert rid == 0 and not error
     cluster.check_sector(line_sector, rdata)
     cluster.check_sector(dma_sector, await cluster.line_read(dma_sector, ident=1))
+    # Give another dirty-sector read a head start, keeping the DMA
+    # handshake inside the line request's lifetime.
+    await cluster.l1d_store(line_sector, 0xAA55_AA55, 0x0F)
+    await cluster.line_request(line_sector, 2)
+    await cluster.tick(20)
+    assert 2 in cluster.live
+    await cluster.dma(dma_sector, data)
+    rid, rdata, error = await cluster.line_response()
+    assert rid == 2 and not error
+    cluster.check_sector(line_sector, rdata)
+    assert cluster.history[-1].replied < cluster.dma_grants[-1]
+
+    # Reverse the order with a cold line read beside a hot DMA sector.
+    cluster.read_delay = 100
+    cold = BASE + 0x6040
+    await cluster.line_request(cold, 7)
+    await cluster.dma(dma_sector, data ^ 0xFF)
+    cluster.ref[dma_sector] ^= 0xFF
+    rid, rdata, error = await cluster.line_response()
+    assert rid == 7 and not error
+    assert cluster.dma_grants[-1] < cluster.history[-1].replied
+    cluster.check_sector(cold, rdata)
+    cluster.check_sector(dma_sector, await cluster.line_read(dma_sector))

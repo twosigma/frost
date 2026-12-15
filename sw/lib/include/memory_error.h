@@ -31,7 +31,8 @@
  * the controller captures one corrected-error address per poll interval and
  * one uncorrectable-error address until its UE status is cleared over JTAG,
  * and a capture that a clear overlapped leaves its error without an address.
- * An uncorrectable CPU read also returns an AXI error.
+ * The X3 DDR controller also returns an AXI error for each uncorrectable
+ * CPU demand read.
  * Each accepted DDR read error response increments AXI_RD_ERRS up to its
  * maximum value. A failed fill leaves the line out of the cache, and loads
  * waiting for it take a precise load access fault (cause 5).

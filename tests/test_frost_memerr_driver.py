@@ -18,12 +18,15 @@ DKMS and linux/debian_kernel.py build the same module. The driver's register
 offsets and bits are the unit's (hw/rtl/cpu_and_mem/memory_error_unit.sv) and
 the bare-metal header's (sw/lib/include/memory_error.h).
 Replay captures at individual MMIO accesses in the probe and interrupt paths.
+The slow test runs the scrub worker on the pinned RISC-V kernel under QEMU.
 """
 
+import errno
 import importlib.util
 import re
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 
@@ -394,3 +397,91 @@ def test_saturated_counts_still_report_sticky_errors(
     assert "saturated" in repeat and "unlimited" not in repeat
     assert "0 DDR" not in repeat and "0 corrected" not in repeat
     assert not quiet.strip()
+
+
+def test_scrub_amo_uses_exception_table_recovery() -> None:
+    """The scrub word helper guards amoadd.d directly with _ASM_EXTABLE."""
+    source = DRIVER_SOURCE.read_text()
+    helper = re.search(
+        r"static int memerr_scrub_word\(u64 \*word\)\n\{(.*?)\n\}", source, re.S
+    )
+    assert helper is not None
+    body = helper.group(1)
+    assert "amoadd.d zero, zero," in body
+    assert "_ASM_EXTABLE(" in body
+    assert "atomic64_add(0," not in source
+
+
+@pytest.mark.slow
+def test_scrub_recovers_from_amo_access_fault(tmp_path: Path) -> None:
+    """Fault a real AMO in the worker and debugfs setter, then race a writer."""
+    kernel = _debian_kernel()
+    driver = replace(kernel.MEMERR, directory=tmp_path, name="scrub_test")
+    # build_module stages a single translation unit. Only the test module
+    # substitutes a mapping and an init function for the platform probe.
+    fixture = REPO_ROOT / "tests" / "fixtures" / "frost_memerr_scrub.c.in"
+    (tmp_path / "scrub_test.c").write_text(
+        fixture.read_text().replace(
+            '#include "frost_memerr.c"', DRIVER_SOURCE.read_text()
+        )
+    )
+    (tmp_path / "Makefile").write_text("obj-m := scrub_test.o\n")
+    module = kernel.build_module(driver=driver)
+
+    # A minimal initramfs just loads the fixture and powers down.
+    init = tmp_path / "init"
+    subprocess.run(
+        [kernel.cross_prefix() + "gcc", "-static", "-x", "c", "-", "-o", init],
+        input=r"""
+#include <fcntl.h>
+#include <sys/reboot.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+int main(void)
+{
+    syscall(SYS_finit_module, open("/scrub_test.ko", O_RDONLY), "", 0);
+    return reboot(RB_POWER_OFF);
+}
+""",
+        text=True,
+        check=True,
+    )
+    archive = tmp_path / "initramfs.cpio"
+    archive.write_bytes(
+        kernel.cpio_entry("init", 0o100755, init.read_bytes(), ino=1)
+        + kernel.cpio_entry(module.name, 0o100644, module.read_bytes(), ino=2)
+        + kernel.cpio_entry("TRAILER!!!", 0)
+    )
+    boot = subprocess.run(
+        [
+            "qemu-system-riscv64",
+            "-M",
+            "virt",
+            "-m",
+            "512M",
+            "-smp",
+            "2",
+            "-nographic",
+            "-no-reboot",
+            "-kernel",
+            kernel.kernel_image(),
+            "-initrd",
+            archive,
+            "-append",
+            "console=ttyS0 oops=panic panic=1",
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=120,
+    )
+    log = boot.stdout
+    assert boot.returncode == 0 and "FROST_SCRUB_PASS" in log, log[-3000:]
+    assert not re.search(r"Oops|Kernel panic|BUG:|WARNING:", log), log[-3000:]
+    reports = re.findall(r"scrub failed at line (0x[0-9a-f]+) \((-?\d+)\)", log)
+    assert [int(code) for _, code in reports] == [-errno.EFAULT, -errno.EFAULT]
+    queued, manual = (int(addr, 16) for addr, _ in reports)
+    line_bytes = _defines(DRIVER_SOURCE.read_text(), "MEMERR_")["LINE_BYTES"]
+    assert queued % line_bytes == 0 and manual == queued + line_bytes

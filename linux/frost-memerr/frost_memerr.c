@@ -14,8 +14,11 @@
  * The driver samples new addresses before clearing the observed status bits,
  * logs the reports and exposes counters as read-only sysfs attributes.
  * Observed CE addresses queue line scrubs in process context. A background
- * patrol reads RAM to find errors in idle data. A DDR read error on a CPU load
- * raises a precise load access fault (cause 5).
+ * patrol reads RAM to find errors in idle data. A failed fill raises a
+ * precise load access fault (cause 5) for a CPU load or a store/AMO access
+ * fault for the scrub AMO. The scrub and patrol paths recover locally from
+ * synchronous faults. A fatal dirty writeback can stop the hart before
+ * software can respond.
  *
  * Registers are 32 bits, read with readl() and written with writel() at
  * 4-aligned offsets; the two 64-bit address registers are read with readq().
@@ -43,6 +46,10 @@
 #include <linux/uaccess.h>
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
+
+#ifdef CONFIG_RISCV
+#include <asm/asm-extable.h>
+#endif
 
 #define MEMERR_CAPS 0x00
 #define MEMERR_STATUS 0x04
@@ -124,13 +131,37 @@ static int memerr_check_ram(struct resource *res, void *arg)
 	return check->found;
 }
 
+static int memerr_scrub_word(u64 *word)
+{
+#if defined(CONFIG_RISCV) && defined(CONFIG_64BIT) && defined(CONFIG_MMU)
+	int err = 0;
+
+	/*
+	 * Keep the add-zero atomic against CPU and DMA writers. A prior load
+	 * cannot protect a later AMO fill. If the AMO faults, the exception
+	 * table resumes at label 3 and returns -EFAULT.
+	 */
+	asm volatile("1:\tamoadd.d zero, zero, %[word]\n"
+		     "\tj 2f\n"
+		     "3:\tli %[err], %[efault]\n"
+		     "2:\n"
+		     _ASM_EXTABLE(1b, 3b)
+		     : [err] "+r" (err), [word] "+A" (*word)
+		     : [efault] "i" (-EFAULT)
+		     : "memory");
+	return err;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
 static int frost_memerr_scrub_line(struct frost_memerr *me, u64 addr)
 {
 	struct memerr_ram_check check = {
 		.addr = round_down(addr, MEMERR_LINE_BYTES),
 	};
 	struct page *page;
-	atomic64_t *words;
+	u64 *words;
 	void *mapping;
 	int err = -ENXIO;
 	int i;
@@ -152,10 +183,17 @@ static int frost_memerr_scrub_line(struct frost_memerr *me, u64 addr)
 		goto skipped;
 	}
 	words = mapping + offset_in_page(check.addr);
-	/* DMA admission waits for each AMO. A load/store pair could lose a write. */
-	for (i = 0; i < MEMERR_LINE_BYTES / sizeof(*words); i++)
-		atomic64_add(0, &words[i]);
+	for (i = 0; i < MEMERR_LINE_BYTES / sizeof(*words); i++) {
+		err = memerr_scrub_word(&words[i]);
+		if (err)
+			break;
+	}
 	vunmap(mapping);
+	if (err) {
+		dev_err_ratelimited(me->dev, "scrub failed at line %#llx (%d)\n",
+				    check.addr, err);
+		goto skipped;
+	}
 	atomic64_inc(&me->scrubbed_lines);
 	return 0;
 
@@ -593,5 +631,5 @@ module_platform_driver(frost_memerr_driver);
 
 MODULE_DESCRIPTION("FROST memory error unit driver");
 /* The DKMS package version: PACKAGE_VERSION in dkms.conf matches it */
-MODULE_VERSION("1.2");
+MODULE_VERSION("1.3");
 MODULE_LICENSE("Dual BSD/GPL");

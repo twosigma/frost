@@ -97,6 +97,9 @@ int main(void)
     volatile unsigned long *l1 = (volatile unsigned long *) PT_L1;
     volatile unsigned long *l0 = (volatile unsigned long *) PT_L0;
     const unsigned long code_pa[2] = {DDR_BASE + 0x2000ul, DDR_END - 4096ul};
+    /* addi a0,x0,0x61 and addi a0,x0,0xb7. Use literal opcodes so the
+     * expected trap register value is independent of the instruction word. */
+    const uint32_t addi[2] = {0x06100513u, 0x0b700513u};
     const unsigned long marker[2] = {0x61ul, 0xb7ul};
     int failures = 0;
 
@@ -111,8 +114,8 @@ int main(void)
 
     for (unsigned i = 0; i < 2; ++i) {
         volatile uint32_t *code = (volatile uint32_t *) code_pa[i];
-        code[0] = (uint32_t) ((marker[i] << 20) | 0x00000513ul); /* addi a0,x0,marker */
-        code[1] = 0x00000073u;                                   /* ecall */
+        code[0] = addi[i];
+        code[1] = 0x00000073u; /* ecall */
         l0[0] = PTE_PPN(code_pa[i]) | PTE_V | PTE_X | PTE_A;
         __asm__ volatile("fence rw,rw\nfence.i\nsfence.vma" ::: "memory");
         __asm__ volatile("csrw satp, %0" : : "r"(SATP_SV39 | (PT_ROOT >> 12)) : "memory");

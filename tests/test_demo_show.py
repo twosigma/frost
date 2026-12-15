@@ -482,6 +482,35 @@ def test_require_final_region_activity(
         assert "checksum verified" not in out
 
 
+@pytest.mark.parametrize("app", ["raytrace_small_bram", "coremark_bram"])
+@pytest.mark.parametrize(
+    "defect", ["no_pass", "no_final", "duplicate_final", "corrupt_final", "trap"]
+)
+def test_demo_rejects_incomplete_runs(
+    frost_show: Path, tmp_path: Path, app: str, defect: str
+) -> None:
+    """A zero exit needs a final guest verdict and exactly one final sample."""
+    bin_dir, apps = _stage(tmp_path)
+    stats = apps / app / "stats.txt"
+    if defect in ("no_pass", "trap"):
+        uart = apps / app / "uart.txt"
+        text = uart.read_bytes()
+        uart.write_bytes(
+            text.replace(b"<<PASS>>", b"")
+            if defect == "no_pass"
+            else b"<<TRAP>>\r\n" + text
+        )
+    elif defect == "no_final":
+        stats.write_bytes(stats.read_bytes().replace(b"final=1", b"final=0"))
+    elif defect == "corrupt_final":
+        stats.write_bytes(stats.read_bytes().replace(b"final=1", b"final=1junk"))
+    else:
+        stats.write_bytes(stats.read_bytes() * 2)
+    proc = _run_show(frost_show, bin_dir, apps)
+    assert proc.returncode != 0
+    assert "Both programs verified" not in proc.stdout
+
+
 def test_coremark_column_cycles_are_the_reported_iteration_cycles(
     frost_show: Path, tmp_path: Path
 ) -> None:
@@ -711,6 +740,12 @@ def test_too_narrow_terminal_gets_one_sentence_not_a_picture(
 
 COREMARK_VARIANTS = {
     "exit_status": (COREMARK_OK, 1),
+    "trailing_fail": (COREMARK_OK + "<<FAIL>>\r\n", 0),
+    "trailing_data": (COREMARK_OK + "still running\r\n", 0),
+    "partial_cr": (COREMARK_OK[:-1], 0),
+    "doubled_cr": (COREMARK_OK[:-1] + "\r\n", 0),
+    "duplicate": (COREMARK_OK + "<<PASS>>", 0),
+    "substring": (COREMARK_OK.replace("<<PASS>>", "embedded<<PASS>>"), 0),
     "fail_marker": (COREMARK_OK.replace("<<PASS>>", "<<FAIL>>"), 0),
     "wrong_crc": (COREMARK_OK.replace("0x1fd7", "0x1fd8"), 0),
     "missing_crc": (COREMARK_OK.replace("[0]crcstate : 0x8e3a\r\n", ""), 0),

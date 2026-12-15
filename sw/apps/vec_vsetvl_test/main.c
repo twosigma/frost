@@ -18,7 +18,7 @@
 /*
  * vsetvli, vsetivli and vsetvl: rd, vl, vtype and vstart after each, against
  * a reference model of the specification's rules (Spike's set_vl), at the
- * VLEN the vector unit reports in vlenb. Sweeps vtype through every vsew,
+ * requested VLEN (runtime vlenb in standalone builds). Sweeps every vsew,
  * vlmul, vta and vma value plus reserved bits, and AVL around VLMAX; covers
  * the rs1 = x0 forms (VLMAX, and keep with rd = x0), a dependent use of rd,
  * back-to-back configuration, the Dirty setting of mstatus.VS, and the
@@ -40,11 +40,13 @@
 static int g_ok = 1;
 static unsigned long g_vlen;
 static volatile unsigned long g_cause;
-static volatile unsigned long g_epc;
+static volatile unsigned long g_epc, g_traps;
 
 __attribute__((naked, aligned(4))) static void vsetvl_trap_handler(void)
 {
-    __asm__ volatile("csrr t0, mcause\n"
+    __asm__ volatile("addi sp, sp, -16\n sd t0, 0(sp)\n sd t1, 8(sp)\n"
+                     "la t1, g_traps\n ld t0, 0(t1)\n addi t0, t0, 1\n sd t0, 0(t1)\n"
+                     "csrr t0, mcause\n"
                      "la   t1, g_cause\n"
                      "sd   t0, 0(t1)\n"
                      "csrr t0, mepc\n"
@@ -54,7 +56,7 @@ __attribute__((naked, aligned(4))) static void vsetvl_trap_handler(void)
                      "csrw mepc, t0\n"
                      "li   t0, 0x1800\n"
                      "csrs mstatus, t0\n"
-                     "mret\n");
+                     "ld t0, 0(sp)\n ld t1, 8(sp)\n addi sp, sp, 16\n mret\n");
 }
 
 static void check(const char *name, unsigned long got, unsigned long want)
@@ -150,17 +152,43 @@ int main(void)
 
     /* VS Off: every form is an illegal instruction. */
     csr_clear(mstatus, MSTATUS_VS);
-    g_cause = ~0ul;
-    __asm__ volatile(".insn i 0x57, 7, t4, t5, 0x018" ::: "t4", "memory");
-    check("vsetvli illegal with VS Off", g_cause, 2);
-    g_cause = ~0ul;
-    __asm__ volatile(".insn r 0x57, 7, 0x40, t4, t5, t6" ::: "t4", "memory");
-    check("vsetvl illegal with VS Off", g_cause, 2);
+#define CHECK_OFF(op, insn)                                                                        \
+    do {                                                                                           \
+        unsigned long pc, before = g_traps;                                                        \
+        g_cause = g_epc = ~0ul;                                                                    \
+        __asm__ volatile("la %0, 1f\n1: " insn : "=r"(pc) : : "t4", "memory");                     \
+        check(op " VS Off trap", g_traps - before, 1);                                             \
+        check(op " illegal with VS Off", g_cause, 2);                                              \
+        check(op " fault PC", g_epc, pc);                                                          \
+    } while (0)
+    CHECK_OFF("vsetvli", ".insn i 0x57, 7, t4, t5, 0x018");
+    CHECK_OFF("vsetivli", ".insn i 0x57, 7, t4, x3, -1024");
+    CHECK_OFF("vsetvl", ".insn r 0x57, 7, 0x40, t4, t5, t6");
+#undef CHECK_OFF
 
     csr_set(mstatus, VS_INITIAL);
     __asm__ volatile("csrr %0, 0xC22" : "=r"(v));
+#ifdef VEC_VLEN
+    check("configured vlenb", v, VEC_VLEN / 8);
+    if (!g_ok) {
+        uart_printf("<<FAIL>>\n");
+        for (;;) {
+        }
+    }
+    g_vlen = VEC_VLEN;
+#else
     g_vlen = v * 8;
+#endif
     uart_printf("VLEN %lu\n", g_vlen);
+
+    /* A vstart write also dirties VS. Isolate configuration with FS Off. */
+    csr_clear(mstatus, MSTATUS_VS | (3ul << 13));
+    csr_set(mstatus, 2ul << 9);
+    unsigned long dirty_mask = MSTATUS_VS | (1ul << 63);
+    check("Clean before vsetvl", csr_read(mstatus) & dirty_mask, 2ul << 9);
+    unsigned long initial = do_vsetvl(3, 0x010);
+    check("vsetvl sets Dirty and SD", csr_read(mstatus) & dirty_mask, dirty_mask);
+    check_state("vsetvl from Clean", initial, 3, 0x010);
 
     /* Every vsew/vlmul/vta/vma value, then reserved high bits. */
     unsigned long checked = 0;
@@ -173,7 +201,16 @@ int main(void)
             unsigned long rd = do_vsetvl(avls[i], vt);
             if (g_ok && rd != (vlmax ? min_ul(avls[i], vlmax) : 0))
                 uart_printf("  avl %lx\n", avls[i]);
-            check_state("vsetvl sweep", rd, vlmax ? min_ul(avls[i], vlmax) : 0, vt);
+            unsigned long want = min_ul(avls[i], vlmax);
+            int middle = avls[i] > vlmax && avls[i] < 2 * vlmax;
+            unsigned long lo = middle ? (avls[i] + 1) / 2 : want;
+            check("ISA vl interval", rd >= lo && rd <= want, 1);
+            check_state("FROST maximum grant", rd, want, vt);
+            if (middle) {
+                unsigned long repeat = do_vsetvl(avls[i], vt);
+                check("deterministic grant", repeat, rd);
+                check_state("FROST repeat", repeat, want, vt);
+            }
             checked++;
         }
     }
@@ -219,11 +256,18 @@ int main(void)
         check_state("vsetvli rd, x0 e32 m2", rd, ref_vlmax(0x011), 0x011);
     }
 
-    /* rs1 = rd = x0: keep min(vl, VLMAX) under the new vtype. */
+    /* Portable keep-vl form, e32,m1 and e16,mf2 have the same VLMAX. */
+    check_state("keep setup", do_vsetvl(3, 0x010), 3, 0x010);
+    __asm__ volatile(".insn i 0x57, 7, x0, x0, 0x00f" ::: "memory");
+    check("keep vl", read_vl(), 3);
+    check("keep e16 mf2", read_vtype(), 0x00f);
+
+    /* FROST policy for reserved x0,x0 changes of VLMAX. */
     {
         unsigned long rd;
         __asm__ volatile(".insn i 0x57, 7, %0, x0, 0x013" : "=r"(rd)::"memory"); /* e32 m8 */
         unsigned long big = ref_vlmax(0x013);
+        check_state("FROST keep setup", rd, big, 0x013);
         __asm__ volatile(".insn i 0x57, 7, x0, x0, 0x010" ::: "memory"); /* e32 m1 */
         check("keep shrinks vl", read_vl(), min_ul(big, ref_vlmax(0x010)));
         check("keep vtype", read_vtype(), 0x010);
@@ -307,6 +351,7 @@ int main(void)
 
     check("VS Dirty after vsetvl", csr_read(mstatus) & MSTATUS_VS, VS_DIRTY);
 
+    check("no other traps", g_traps, 3);
     uart_printf(g_ok ? "<<PASS>>\n" : "<<FAIL>>\n");
     for (;;) {
     }

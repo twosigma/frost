@@ -1,0 +1,112 @@
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 6
+
+[engines]
+smtbmc boolector
+
+[script]
+# Keep the portable DUT intact until both copies are in the same design.
+read -sv -D SYNTHESIS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv
+read -formal -sv lq_state_pins.sv
+hierarchy -top lq_pin_side
+script free_undefined.ys
+select -assert-none c:gen_cdb_value*.u_select c:sq_check_pending_ff c:gen_sq_check_idx_ff*.sq_check_idx_ff c:gen_cached_inval*.cs_inval_ff
+setattr -mod -unset keep_hierarchy
+setattr -unset keep_hierarchy
+flatten
+design -stash portable
+design -reset
+
+read_verilog -formal +/xilinx/cells_sim.v
+read -sv -D SYNTHESIS -D FROST_XILINX_PRIMS riscv_pkg.sv vec_hold_rows.sv sdp_dist_ram.sv mwp_dist_ram.sv load_unit.sv coherent_l0_flags.sv lq_l0_cache.sv lq_issue_selector.sv coherent_lq_issue_selector.sv coherent_lq_candidate_select.sv coherent_lq_address_store.sv load_queue.sv
+read -formal -sv lq_state_pins.sv
+design -copy-from portable -as lq_portable lq_pin_side
+hierarchy -top lq_state_pins
+script free_undefined.ys
+select -assert-count 1 t:lq_portable
+select -assert-count 1 t:lq_pin_side
+select -assert-count 64 c:gen_cdb_value*.u_select
+select -assert-count 1 c:sq_check_pending_ff
+select -assert-count 3 c:gen_sq_check_idx_ff*.sq_check_idx_ff
+select -assert-count 8 c:gen_cached_inval*.cs_inval_ff
+setattr -mod -unset keep_hierarchy
+setattr -unset keep_hierarchy
+flatten
+cd lq_state_pins
+select -assert-count 1 w:p.dut.cdb_value_next
+select -assert-count 1 w:x.dut.cdb_value_next
+# Cut the drivers including aliases used by the portable processes. Drive
+# the resulting nets from common primary inputs and reject undriven paths.
+select -set original_free t:$anyseq
+cutpoint w:*.dut.cdb_value_other w:*.dut.fwd_bypass_value w:*.dut.resp_bypass_value w:*.dut.cdb_value_select_forward w:*.dut.cdb_value_select_response
+cutpoint w:*.dut.sq_check_in_flight_mask_next w:*.dut.sq_check_phase2_next w:*.dut.sq_check_no_older_store_next w:*.dut.sq_check_pending_next
+cutpoint w:*.dut.sq_check_payload_en w:*.dut.sq_check_fault_kind_next w:*.dut.sq_check_is_amo_next w:*.dut.sq_check_is_lr_next w:*.dut.sq_check_is_mmio_next
+cutpoint w:*.dut.sq_check_sign_ext_next w:*.dut.sq_check_is_fp_next w:*.dut.sq_check_size_next w:*.dut.sq_check_rob_tag_next w:*.dut.sq_check_idx_next
+cutpoint w:*.dut.cs_capture w:*.dut.cs_inval_now w:*.dut.cs_coh_inval_now w:*.dut.cs_is_lr
+delete t:$anyseq @original_free %d
+connect -nounset -set p.dut.cdb_value_other other_value
+connect -nounset -set p.dut.fwd_bypass_value forward_value
+connect -nounset -set p.dut.resp_bypass_value response_value
+connect -nounset -set p.dut.cdb_value_select_forward select_forward
+connect -nounset -set p.dut.cdb_value_select_response select_response
+connect -nounset -set p.dut.sq_check_in_flight_mask_next,p.dut.sq_check_phase2_next,p.dut.sq_check_no_older_store_next,p.dut.sq_check_pending_next control
+connect -nounset -set p.dut.sq_check_payload_en take
+connect -nounset -set p.dut.sq_check_fault_kind_next,p.dut.sq_check_is_amo_next,p.dut.sq_check_is_lr_next,p.dut.sq_check_is_mmio_next,p.dut.sq_check_sign_ext_next,p.dut.sq_check_is_fp_next,p.dut.sq_check_size_next,p.dut.sq_check_rob_tag_next,p.dut.sq_check_idx_next payload
+connect -nounset -set p.dut.cs_capture launch
+connect -nounset -set p.dut.cs_inval_now invalidate
+connect -nounset -set p.dut.cs_coh_inval_now probe
+connect -nounset -set p.dut.cs_is_lr is_lr
+connect -nounset -set p_value p.dut.cdb_value_next
+connect -nounset -set p_control p.dut.sq_check_in_flight_mask,p.dut.sq_check_phase2,p.dut.sq_check_no_older_store_q,p.dut.sq_check_pending
+connect -nounset -set p_payload p.dut.sq_check_fault_kind_q,p.dut.sq_check_is_amo_q,p.dut.sq_check_is_lr_q,p.dut.sq_check_is_mmio_q,p.dut.sq_check_sign_ext_q,p.dut.sq_check_is_fp_q,p.dut.sq_check_size_q,p.dut.sq_check_rob_tag_q,p.dut.sq_check_idx
+connect -nounset -set p_flags p.dut.cs_lr_suppress,p.dut.cs_inval
+connect -nounset -set x.dut.cdb_value_other other_value
+connect -nounset -set x.dut.fwd_bypass_value forward_value
+connect -nounset -set x.dut.resp_bypass_value response_value
+connect -nounset -set x.dut.cdb_value_select_forward select_forward
+connect -nounset -set x.dut.cdb_value_select_response select_response
+connect -nounset -set x.dut.sq_check_in_flight_mask_next,x.dut.sq_check_phase2_next,x.dut.sq_check_no_older_store_next,x.dut.sq_check_pending_next control
+connect -nounset -set x.dut.sq_check_payload_en take
+connect -nounset -set x.dut.sq_check_fault_kind_next,x.dut.sq_check_is_amo_next,x.dut.sq_check_is_lr_next,x.dut.sq_check_is_mmio_next,x.dut.sq_check_sign_ext_next,x.dut.sq_check_is_fp_next,x.dut.sq_check_size_next,x.dut.sq_check_rob_tag_next,x.dut.sq_check_idx_next payload
+connect -nounset -set x.dut.cs_capture launch
+connect -nounset -set x.dut.cs_inval_now invalidate
+connect -nounset -set x.dut.cs_coh_inval_now probe
+connect -nounset -set x.dut.cs_is_lr is_lr
+connect -nounset -set x_value x.dut.cdb_value_next
+connect -nounset -set x_control x.dut.sq_check_in_flight_mask,x.dut.sq_check_phase2,x.dut.sq_check_no_older_store_q,x.dut.sq_check_pending
+connect -nounset -set x_payload x.dut.sq_check_fault_kind_q,x.dut.sq_check_is_amo_q,x.dut.sq_check_is_lr_q,x.dut.sq_check_is_mmio_q,x.dut.sq_check_sign_ext_q,x.dut.sq_check_is_fp_q,x.dut.sq_check_size_q,x.dut.sq_check_rob_tag_q,x.dut.sq_check_idx
+connect -nounset -set x_flags x.dut.cs_lr_suppress,x.dut.cs_inval
+cd ..
+setattr -unset keep
+setattr -unset dont_touch
+opt_clean
+check -assert
+prep -top lq_state_pins
+select -assert-none t:$assume t:$*latch* t:$mem* t:$anyseq
+select -assert-none t:$check r:FLAVOR=assume %i
+select -assert-count 4 t:$check r:FLAVOR=assert %i
+select -assert-count 1 t:$check r:FLAVOR=cover %i
+prove: chformal -cover -remove
+
+[files]
+../hw/rtl/cpu_and_mem/cpu/riscv_pkg.sv
+../hw/rtl/cpu_and_mem/cpu/vector/vec_hold_rows.sv
+../hw/rtl/lib/ram/sdp_dist_ram.sv
+../hw/rtl/lib/ram/mwp_dist_ram.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_unit.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_l0_flags.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_l0_cache.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_issue_selector.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_candidate_select.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/coherent_lq_address_store.sv
+../hw/rtl/cpu_and_mem/cpu/tomasulo/load_queue/load_queue.sv
+free_undefined.ys
+lq_state_pins.sv
