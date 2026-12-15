@@ -274,11 +274,12 @@ async def run(
     trace = Trace()
     for cycle in range(5000):
         await FallingEdge(dut.i_clk)
+        core_in_reset = int(cpu.rst_self.value)
         if timer and not int(soc.rst_core.value):
             expected = timer.sample(soc)
-            if not int(cpu.i_rst.value):
+            if not core_in_reset:
                 assert (int(cpu.csr_file_inst.mip.value) >> 7) & 1 == expected, cycle
-        if int(cpu.i_rst.value):
+        if core_in_reset:
             continue
         if trace.sample(cpu, soc, cycle):
             cocotb.log.info(

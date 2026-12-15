@@ -1681,11 +1681,20 @@ package riscv_pkg;
   localparam int unsigned MemDataBits = 64;
   localparam int unsigned MemStrbBits = MemDataBits / 8;
 
-  // Maximum cached loads in flight, tagged by slot ID through the router
-  // and adapter. Matches the L1D miss-status slot count, so every load in
-  // flight can miss on its own line.
+  // Eight slot IDs tag outstanding cached loads through the router and
+  // adapter. With MISSES > 1, ordinary L1D load misses use endpoints 1
+  // through MISSES-1, seven in the default hierarchy. With one endpoint,
+  // all acquisitions share endpoint 0.
   localparam int unsigned CachedLoadSlots = 8;
   localparam int unsigned CachedLoadSlotBits = 3;
+
+  // LQ request kind. The first three encodings match coherence_l1d. The
+  // fourth carries PBMT=IO to the router on uncached requests. NC memory
+  // uses LqReadLoad. The router recognizes physical devices by address.
+  localparam bit [1:0] LqReadLoad = 2'd0;
+  localparam bit [1:0] LqReadLr = 2'd1;
+  localparam bit [1:0] LqReadAmo = 2'd2;
+  localparam bit [1:0] LqReadDevice = 2'd3;
 
   // Entries in the load queue's direct-mapped L0 cache, eight bytes each.
   // Default when Normal read caching is disabled. L0_CACHE_DEPTH can override
@@ -1697,9 +1706,11 @@ package riscv_pkg;
   // With cacheable normal memory a store writes the L0 one cycle after its
   // launch, from its registered tag verdict (lq_l0_cache STORE_DEFER).
   localparam bit NormalLqL0StoreDefer = 1'b1;
-  // With the coherent hierarchy, committed cached stores leave the SQ into a
-  // coalescing post-commit write buffer of 32-byte sector entries
-  // (store_wbuf), which drains into the L1D when loads leave the port idle.
+  // With CMO_HOME and CACHE_NORMAL_MEMORY enabled, the post-commit write
+  // buffer (store_wbuf) coalesces committed plain cached stores in four
+  // ordered entries and drains them into the L1D. An entry holds a 32-byte
+  // sector or a 64-byte zero block. With Normal caching disabled, the SQ
+  // bypasses the buffer.
   localparam bit NormalStoreWbuf = 1'b1;
   localparam int unsigned StoreWbufDepth = 4;
 
@@ -1807,10 +1818,9 @@ package riscv_pkg;
   // the pma_* decodes below contain it). Only an NC or IO leaf reaches it, and
   // the MMUs classify that access as MMIO. NC/IO loads over the alias or low
   // BRAM issue at the ROB head and bypass caches and store forwarding. The
-  // router uses the physical device quadrant for parking, committed-store
-  // draining and interrupt shielding. Memory loads do not get those three
-  // protections: an interrupt or debug halt can flush an accepted load and
-  // cause a second read after resumption. These targets are idempotent memory.
+  // LQ passes PBMT=IO to the router as LqReadDevice. IO is non-idempotent
+  // even over RAM, so the router parks it until committed stores drain and
+  // the interrupt/debug shield is up. NC memory can issue live and replay.
   // Alias stores retire after their bus response; NC/IO low-BRAM stores are
   // buffered and can retire before it. Device registers use the full device
   // mechanism regardless of PBMT. The load queue's PMA check accepts the alias
@@ -2287,8 +2297,9 @@ package riscv_pkg;
     // The instruction bytes could not be fetched; the payload is invalid.
     // Decode substitutes FETCH_FAULT (cause 1) or FETCH_PAGE_FAULT (cause 12).
     // IF/PD suppress prediction and redirect use so invalid bytes cannot
-    // redirect execution. fetch_fault_hi marks a fault only in the second
-    // halfword of a page-straddling instruction; xtval is then PC+2.
+    // redirect execution. For an instruction whose separately fetched upper
+    // halfword faulted (next page or failed read), fetch_fault_hi selects
+    // PC+2 for xtval if the lower halfword fetched successfully.
     logic fetch_fault;
     logic fetch_fault_page;
     logic fetch_fault_hi;
@@ -2824,15 +2835,19 @@ package riscv_pkg;
   // Alias for FP register width (FLEN) - uses FpWidth from Section 5
   localparam int unsigned FLEN = FpWidth;  // 64 bits for D extension
 
-  // CDB parameters
-  localparam int unsigned NumFus = 8;  // ALU, MUL, DIV, MEM, FP, two spare slots, ALU2
+  // CDB arbiter input slots
+  localparam int unsigned NumFus = 8;
 
   // ---------------------------------------------------------------------------
   // Functional Unit Enumeration and RS Assignment
   // ---------------------------------------------------------------------------
-  // Identifies the functional unit behind a completion. The CDB arbiter
-  // indexes its grants by it and tags each broadcast with it; dispatch
-  // routes by rs_type_e instead.
+  // Identifies the CDB input slot for a completion. The CDB arbiter indexes
+  // grants by slot and tags each broadcast with that slot. Dispatch routes
+  // by rs_type_e.
+  // Slot 5 uses i_fu_complete_5 when no vector-config result is valid.
+  // Slot 6 gives i_fu_complete_6 priority over pipelined FP results. cpu_ooo
+  // connects that input to the vector unit's scalar results and ROB-head
+  // completions.
 
   typedef enum logic [2:0] {
     FU_ALU    = 3'd0,  // Integer ALU pipe 0 (ADD, SUB, AND, OR, XOR, SLT, branches)
@@ -2840,7 +2855,7 @@ package riscv_pkg;
     FU_DIV    = 3'd2,  // Integer divider
     FU_MEM    = 3'd3,  // Load/store unit (both INT and FP)
     FU_FP_ADD = 3'd4,  // fp_engine and fp_div_unit (every FP operation not pipelined)
-    FU_FP_MUL = 3'd5,  // Spare: only the wrapper's test-injection input
+    FU_FP_MUL = 3'd5,  // Vector configuration when VECTOR is enabled
     FU_FP_DIV = 3'd6,  // fp_fma_pipe (FADD, FSUB, FMUL, FMA), through fp_shim's FIFO
     FU_ALU2   = 3'd7   // Integer ALU pipe 1 (plain ALU ops only; branches stay on pipe 0)
   } fu_type_e;

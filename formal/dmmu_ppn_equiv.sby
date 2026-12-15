@@ -46,7 +46,7 @@ design -copy-from gate -as gate gate
 read_verilog -formal -sv dmmu_ppn_equiv_harness.sv
 hierarchy -check -top dmmu_ppn_equiv_harness
 script free_undefined.ys
-select -assert-count 420 t:$check r:FLAVOR=assert %i
+select -assert-count 422 t:$check r:FLAVOR=assert %i
 select -assert-count 2 t:$check r:FLAVOR=assume %i
 select -assert-count 7 t:$check r:FLAVOR=cover %i
 select -clear

@@ -28,9 +28,9 @@ dispatch: hierarchy -top dispatch
 dispatch: script free_undefined.ys
 dispatch: prep -top dispatch
 dispatch: select -assert-none t:$assume a:init
-# Each of the RepairCopies (3) station bypass copies adds an initial-state
-# valid and tag assume and a valid and tag equality assert (dispatch.sv).
-dispatch: select -assert-count 8 t:$check r:FLAVOR=assume %i
+# The dispatch proof assumes the reference arithmetic legality and restart
+# inputs. Its assertion count includes six station bypass copy checks.
+dispatch: select -assert-count 2 t:$check r:FLAVOR=assume %i
 dispatch: select -assert-count 12 t:$check r:FLAVOR=assert %i
 # stage: vec_dispatch_legality's registered result is the queue head's
 # legality under the current vtype whenever it is ready, given that the
