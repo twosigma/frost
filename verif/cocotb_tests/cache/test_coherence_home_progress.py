@@ -74,7 +74,7 @@ class ProgressBench(FillCycle):
                 )
                 assert not error and data == self.port.expected(addr)
                 self.completions.append(
-                    pack((9, q), (6, tid), (self.p, addr), (2, 0), (1, 1))
+                    pack((9, q), (6, tid), (self.p, addr), (2, 0), (1, 0))
                 )
             await self.edge()
 

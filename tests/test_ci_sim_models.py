@@ -33,14 +33,13 @@ import yaml  # type: ignore[import-untyped]
 from ci_matrix import expand_matrix, workflow_jobs
 import ci_sim_models as models
 from ci_sim_plan import (
-    aperture_tests,
     cocotb_jobs,
     config_for,
     parse_vectors,
     plan,
     registry_tests,
 )
-from ci_verilator import job_matrix
+from ci_verilator import aperture_matrix, job_matrix
 from rvv_ci import matrix
 from test_native_sim import UNSEEDED_COCOTB_STRIP_ENV
 from test_run_cocotb import TEST_REGISTRY, CocotbRunConfig
@@ -173,15 +172,37 @@ def test_every_full_push_cocotb_execution_is_assigned_once() -> None:
     assert assigned > 0
 
 
+def test_aperture_sweep_shards_share_one_model_per_capacity() -> None:
+    """The two shards at each capacity receive the same sparse DDR model."""
+    producers, consumers = plan(
+        True, [], event="workflow_dispatch", pa_width_sweep=True
+    )
+    built = _assert_plan_consistent(producers, consumers)
+    ordinary = aperture_matrix()["include"]
+    models_by_capacity: dict[int, set[str]] = {}
+    for row in aperture_matrix(sweep=True)["include"][len(ordinary) :]:
+        capacity = row["capacity_gib"]
+        selection = consumers["test-pa-width"][f"{capacity}/{row['shard']['name']}"]
+        assert not selection["local"]
+        (key,) = selection["shared"]
+        (artifact,) = selection["artifacts"]
+        assert built[artifact] == [key]
+        models_by_capacity.setdefault(capacity, set()).add(key)
+    assert models_by_capacity.keys() == {2, 4, 8, 16, 32}
+    assert all(len(keys) == 1 for keys in models_by_capacity.values())
+    assert len(set().union(*models_by_capacity.values())) == len(models_by_capacity)
+
+
 @pytest.mark.parametrize(
-    ("full", "toggle", "event", "vectors_json", "expect_matrix"),
+    ("full", "toggle", "event", "vectors_json", "expect_matrix", "pa_width_sweep"),
     [
-        ("true", "false", "push", None, True),
-        ("true", "false", "pull_request", None, True),
-        ("true", "false", "workflow_dispatch", None, True),
-        ("false", "true", "workflow_dispatch", "", True),
-        ("false", "false", "workflow_dispatch", "slice", False),
-        ("false", "false", "workflow_dispatch", "complete", True),
+        ("true", "false", "push", None, True, True),
+        ("true", "false", "pull_request", None, True, True),
+        ("true", "false", "workflow_dispatch", None, True, False),
+        ("true", "false", "workflow_dispatch", None, True, True),
+        ("false", "true", "workflow_dispatch", "", True, True),
+        ("false", "false", "workflow_dispatch", "slice", False, True),
+        ("false", "false", "workflow_dispatch", "complete", True, True),
     ],
 )
 def test_planner_cli_outputs_valid_github_step_outputs(
@@ -190,6 +211,7 @@ def test_planner_cli_outputs_valid_github_step_outputs(
     event: str,
     vectors_json: str | None,
     expect_matrix: bool,
+    pa_width_sweep: bool,
 ) -> None:
     """The build-docker planner CLI produces valid outputs under every trigger."""
     if vectors_json is None:
@@ -220,6 +242,8 @@ def test_planner_cli_outputs_valid_github_step_outputs(
             event,
             "--vectors",
             vectors,
+            "--pa-width-sweep",
+            str(pa_width_sweep).lower(),
         ],
         cwd=models.ROOT,
         capture_output=True,
@@ -228,7 +252,13 @@ def test_planner_cli_outputs_valid_github_step_outputs(
         timeout=60,
     )
     outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
-    assert set(outputs) == {"sim_matrix", "sim_consumers"}
+    assert set(outputs) == {"pa_width_matrix", "sim_matrix", "sim_consumers"}
+    assert json.loads(outputs["pa_width_matrix"]) == aperture_matrix(
+        sweep=full == "true"
+        and toggle == "false"
+        and event == "workflow_dispatch"
+        and pa_width_sweep
+    )
     assert len(outputs["sim_matrix"]) < 1_000_000
     assert len(outputs["sim_consumers"]) < 1_000_000
     sim_matrix = json.loads(outputs["sim_matrix"])
@@ -784,7 +814,7 @@ def _workflow_job_threads(job: dict) -> str:
 
 
 def _workflow_runtime_cases(
-    jobs: dict, *, full: bool, toggle: bool, event: str
+    jobs: dict, *, full: bool, toggle: bool, event: str, pa_width_sweep: bool
 ) -> Iterator[tuple[str, str, list[tuple[CocotbRunConfig, dict[str, str]]]]]:
     """Build each CI job's actual runtime environment from .github/workflows/ci.yml."""
     if full or toggle:
@@ -814,9 +844,7 @@ def _workflow_runtime_cases(
     if not full:
         return
     pa_threads = _workflow_job_threads(jobs["test-pa-width"])
-    for index, row in enumerate(
-        expand_matrix(jobs["test-pa-width"]["strategy"]["matrix"])
-    ):
+    for index, row in enumerate(aperture_matrix(sweep=pa_width_sweep)["include"]):
         capacity, shard = row["capacity_gib"], row["shard"]
         unit = shard["name"] == "Unit boundaries"
         env = {
@@ -831,7 +859,7 @@ def _workflow_runtime_cases(
         yield (
             "test-pa-width",
             f"{capacity}/{shard['name']}",
-            [(TEST_REGISTRY[name], env) for name in aperture_tests(capacity, shard)],
+            [(TEST_REGISTRY[name], env) for name in row["tests"]],
         )
     default = CocotbRunConfig("cocotb_tests.test_real_program", "frost")
     for job_name in RAW_DOCKER_CONSUMERS:
@@ -930,11 +958,12 @@ def _workflow_runtime_cases(
 
 
 @pytest.mark.parametrize(
-    ("full", "toggle", "event"),
+    ("full", "toggle", "event", "pa_width_sweep"),
     [
-        (True, False, "push"),
-        (True, False, "pull_request"),
-        (False, True, "workflow_dispatch"),
+        (True, False, "push", False),
+        (True, False, "pull_request", False),
+        (True, False, "workflow_dispatch", True),
+        (False, True, "workflow_dispatch", False),
     ],
 )
 def test_plan_and_job_keys_match_for_every_ci_job(
@@ -943,6 +972,7 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     full: bool,
     toggle: bool,
     event: str,
+    pa_width_sweep: bool,
 ) -> None:
     """Every CI job's runtime env produces the exact key planned by ci_sim_plan.py."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
@@ -952,17 +982,19 @@ def test_plan_and_job_keys_match_for_every_ci_job(
     monkeypatch.setattr(models, "STORE", store)
     monkeypatch.setattr(os, "process_cpu_count", lambda: 8, raising=False)
 
-    _, consumers = plan(full, [], toggle=toggle, event=event)
+    _, consumers = plan(
+        full, [], toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
+    )
     planned = {
         (job, label): [models.group(cfg) for cfg in cases]
         for job, label, cases in cocotb_jobs(
-            jobs, full=full, toggle=toggle, event=event
+            jobs, full=full, toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
         )
     }
     seen: set[tuple[str, str]] = set()
     checked_cases = 0
     for job, label, runtime_cases in _workflow_runtime_cases(
-        jobs, full=full, toggle=toggle, event=event
+        jobs, full=full, toggle=toggle, event=event, pa_width_sweep=pa_width_sweep
     ):
         seen.add((job, label))
         selection = consumers[job][label]

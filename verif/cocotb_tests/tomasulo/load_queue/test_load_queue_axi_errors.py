@@ -20,12 +20,13 @@ import cocotb
 from cocotb.triggers import Timer
 
 from .lq_interface import AMOADD_W, LR_D
-from .lq_model import MEM_SIZE_DOUBLE, MEM_SIZE_WORD
+from .lq_model import MEM_SIZE_DOUBLE, MEM_SIZE_WORD, cached
 from .test_load_queue import (
     accept_fu_complete,
     setup,
     wait_for_fu_complete,
     wait_for_mem_request,
+    word_image,
 )
 
 
@@ -37,8 +38,9 @@ async def launch(
     is_fp: bool = False,
     is_lr: bool = False,
     is_amo: bool = False,
-) -> Any:
-    """Issue the operation and retain its response owner."""
+    slot: int = 0,
+) -> None:
+    """Check the issued operation and the predicted response owner."""
     dut_if.drive_rob_head_tag(tag)
     dut_if.drive_alloc(
         tag,
@@ -57,8 +59,13 @@ async def launch(
     dut_if.drive_sq_forward(match=False, can_forward=False)
     request = await wait_for_mem_request(dut_if, max_cycles=16)
     assert request["en"], f"No request for tag {tag}, address {address:#x}"
+    assert request["addr"] == address
+    assert request["size"] == (MEM_SIZE_DOUBLE if is_lr else MEM_SIZE_WORD)
+    assert int(dut_if.dut.o_coherent_read_tag.value) == tag
+    assert int(dut_if.dut.o_coherent_read_kind.value) == (2 if is_amo else int(is_lr))
+    if cached(address):
+        assert request["id"] == slot
     await dut_if.step()
-    return request
 
 
 async def expect_fault(dut_if: Any, tag: int, cause: int) -> None:
@@ -89,7 +96,7 @@ async def test_read_errors_do_not_fill_cache(dut: Any) -> None:
         for _ in range(12):
             await dut_if.step()
             assert not dut_if.read_fu_complete().valid
-        dut_if.drive_mem_response(0xBADDBADD, error=True)
+        dut_if.drive_mem_response(0xBADDBADD, cached=cached(address), error=True)
         await Timer(1, unit="ns")
         assert not bool(dut.o_l0_fill.value)
         await dut_if.step()
@@ -97,7 +104,9 @@ async def test_read_errors_do_not_fill_cache(dut: Any) -> None:
         await expect_fault(dut_if, 1, 5)
         # A later access to the same location must reach memory again.
         await launch(dut_if, 2, address)
-        dut_if.drive_mem_response(0x12345678)
+        dut_if.drive_mem_response(
+            word_image(address, 0x12345678), cached=cached(address)
+        )
         await dut_if.step()
         dut_if.clear_mem_response()
         result = await wait_for_fu_complete(dut_if)
@@ -111,7 +120,7 @@ async def test_lr_error_does_not_create_reservation(dut: Any) -> None:
     """Check lr error does not create reservation."""
     dut_if, _ = await setup(dut)
     await launch(dut_if, 1, 0x80003000, is_lr=True)
-    dut_if.drive_mem_response(0xDEADBEEF, error=True)
+    dut_if.drive_mem_response(0xDEADBEEF, cached=True, error=True)
     await dut_if.step()
     dut_if.clear_mem_response()
     await expect_fault(dut_if, 1, 5)
@@ -143,7 +152,7 @@ async def test_amo_write_error_is_store_access_fault(dut: Any) -> None:
     """Check amo write error is store access fault."""
     dut_if, _ = await setup(dut)
     await launch(dut_if, 1, 0x80003000, is_amo=True)
-    dut_if.drive_mem_response(0xABCD)
+    dut_if.drive_mem_response(0xABCD, cached=True)
     await dut_if.step()
     dut_if.clear_mem_response()
     for _ in range(8):
@@ -167,12 +176,12 @@ async def test_amo_write_error_is_store_access_fault(dut: Any) -> None:
 async def test_error_after_flush_does_not_fault_reused_entry(dut: Any) -> None:
     """Check error after flush does not fault reused entry."""
     dut_if, _ = await setup(dut)
-    old = await launch(dut_if, 1, 0x80004000)
+    await launch(dut_if, 1, 0x80004000)
     dut_if.drive_flush_all()
     await dut_if.step()
     dut_if.clear_flush_all()
-    new = await launch(dut_if, 2, 0x80004080)
-    dut_if.drive_mem_response(0xDEADBEEF, cached=True, slot=int(old["id"]), error=True)
+    await launch(dut_if, 2, 0x80004080, slot=1)
+    dut_if.drive_mem_response(0xDEADBEEF, cached=True, slot=0, error=True)
     await Timer(1, unit="ns")
     assert not bool(dut.o_l0_fill.value)
     await dut_if.step()
@@ -180,7 +189,7 @@ async def test_error_after_flush_does_not_fault_reused_entry(dut: Any) -> None:
     for _ in range(5):
         await dut_if.step()
         assert not dut_if.read_fu_complete().valid
-    dut_if.drive_mem_response(0x4567, cached=True, slot=int(new["id"]))
+    dut_if.drive_mem_response(0x4567, cached=True, slot=1)
     await dut_if.step()
     dut_if.clear_mem_response()
     result = await wait_for_fu_complete(dut_if)

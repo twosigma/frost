@@ -18,7 +18,7 @@ The historical model is 139.695 versus 172.300 MB/s (-18.92%). This is 183.25638
 
 The measured integer-copy target is 171.5 MB/s. Using that target removes 0.69308 cycles/line (2.00% of the gap), leaving **33.98524 cycles/line**. This is a benchmark-target difference, not a causal decomposition. Only a best result is retained; rounded throughput is not a repeated-run noise estimate.
 
-The old target has different CPU/home periods, software, replacement behavior, address placement and memory service from the new acquisition. Neither a transfer coefficient nor a historical run-to-run noise estimate is measured. The remaining components cannot be ranked by a defensible share of historical U08.
+The historical Linux and newer copy experiments use different CPU/home periods and programs. The historical model uses synthetic buffers at `0x90000000` and `0x92000000` and explicit cache priming. The isolated simulation uses `0x82200000` and `0x82600000`. The Linux archive records throughput without physical buffer locations or initial cache contents.
 
 ## Newer binary-bound copy experiment
 
@@ -67,6 +67,8 @@ The copy deficits at the two controlled memory settings are joint CPU/L1D/home e
 
 ## Every published budget
 
+These comparisons use the ceilings retained in the [earlier acceptance report](../memory_service_r5/acceptance.json), derived from the [earlier board study](../l1d_lookahead_r2/before.json) plus five percentage points.
+
 | Kernel | Unit | Measured | Model | Before | After | Ceiling | Gate |
 |---|---|---:|---:|---:|---:|---:|---|
 | sequential_read | MB/s | 132.200 | 126.114 | -4.60% | -4.60% | 26.03% | pass |
@@ -80,4 +82,4 @@ The copy deficits at the two controlled memory settings are joint CPU/L1D/home e
 | dram_chase | ns per load | 818.600 | 880.218 | +7.53% | +7.53% | 5.20% | FAIL |
 | l2_chain | ns per load | 181.900 | 184.523 | +1.44% | +1.44% | 6.21% | pass |
 
-All before/after values are unchanged. Unchanged failures are still failures: optional-feature noninterference does not satisfy the requested all-pass release gate. Existing home/controller and translation limitations remain; no baseline, ceiling or failed reference is replaced.
+The historical before and after columns give the same residuals for this comparison. Stride-64, sequential write, memset, and the DRAM chase exceed their ceilings.

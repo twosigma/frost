@@ -14,6 +14,7 @@
 
 """Control G/C/U around the real instruction cache, fetch provider and walker."""
 
+from collections import deque
 from typing import Any
 
 import cocotb
@@ -41,10 +42,64 @@ class Readers:
         self.if_debt: set[int] = set()
         self.early: tuple[int, int] | None = None
         self.expected_word: int | None = None
+        self.memory: dict[int, int] = {}
+        self.fetches: deque[tuple[int, int]] = deque()
+        self.refills: dict[int, tuple[int, int, int]] = {}
+        self.slots: dict[int, tuple[int, int, int]] = {}
+        self.pte_reads: deque[int] = deque()
+        self.translation: dict[str, int] | None = None
+        self.next_tid = 19
 
     def get(self, name: str) -> int:
         """Read a signal after combinational settling."""
         return int(getattr(self.dut, name).value)
+
+    def reserve(self, port: int, addr: int, ident: int, mshr: int = -1) -> None:
+        """Bind the oldest accepted miss to the first idle slot of its class."""
+        q = port << 5
+        if q in self.slots:
+            q += 2
+        assert q not in self.slots and addr in self.memory, (q, addr)
+        self.slots[q] = (addr, ident, mshr)
+
+    def accept_readers(self, s: dict[str, int]) -> None:
+        """Predict the addresses before any D can be issued."""
+        if self.get("i_use_fetch"):
+            if self.get("fetch_req") and s["req_ready"]:
+                addr = self.get("i_pc") & -32
+                assert self.get("fetch_addr") == addr
+                self.fetches.append((addr, self.get("fetch_id")))
+        elif self.get("i_req_valid") and s["req_ready"]:
+            self.fetches.append((self.get("i_req_addr") & -32, self.get("i_req_id")))
+        if s["if_accept"]:
+            addr, ident = self.fetches.popleft()
+            self.reserve(1, addr, ident, s["if_id"])
+        if s["line_valid"]:
+            assert self.pte_reads and self.get("line_addr") == self.pte_reads[0]
+            if s["line_ready"]:
+                self.reserve(2, self.pte_reads.popleft(), self.get("line_id"))
+        if s["d_valid"]:
+            d = unpack(s["d"], (4, 9, 32, 5, 3, 32, 1, 1, 1, 256))
+            q = d[1]
+            assert q in self.slots and q not in self.live, ("unowned D", d)
+            addr, ident, mshr = self.slots[q]
+            assert d == (5 if mshr >= 0 else 6, q, addr, 0, 0, 0, 0, 0, 0, 0), d
+            if self.get("i_d_ready"):
+                used = {r["tid"] for r in self.live.values()}
+                while self.next_tid in used:
+                    self.next_tid = (self.next_tid + 7) % 20
+                self.live[q] = dict(
+                    addr=addr,
+                    ident=ident,
+                    mshr=mshr,
+                    granted=0,
+                    completed=0,
+                    tid=self.next_tid,
+                    error=0,
+                    data=self.memory[addr],
+                )
+                self.next_tid = (self.next_tid + 7) % 20
+                self.demands.append(d)
 
     async def step(self, **inputs: int) -> dict[str, int]:
         """Observe all handshakes before the active clock edge."""
@@ -84,13 +139,21 @@ class Readers:
         if not self.get("i_rst"):
             if self.expected_word is not None and s["instr_valid"]:
                 assert s["served_word"] == self.expected_word
+                pc = self.expected_word << 2
+                assert s["instr"] == (self.memory[pc & -32] >> (8 * (pc & 31))) & (
+                    (1 << 64) - 1
+                )
             if self.early is not None:
                 q, error = self.early
                 # Walker identities have class 2.
                 if (q >> 5) & 3 == 2:
                     assert s["line_resp"] and s["line_error"] == error
+                    assert not s["if_response"]
+                    assert self.get("line_resp_id") == self.live[q]["ident"]
+                    assert self.get("line_data") == self.live[q]["data"]
                 else:
-                    assert s["if_response"]
+                    assert s["if_response"] and not s["line_resp"]
+                    assert s["if_response_id"] == self.live[q]["mshr"]
             else:
                 assert not s["if_response"] and not s["line_resp"]
             self.early = None
@@ -101,34 +164,45 @@ class Readers:
                 assert s["if_id"] not in self.if_debt
                 self.if_debt.add(s["if_id"])
                 self.if_ids.append(s["if_id"])
-            if s["d_valid"] and self.get("i_d_ready"):
-                d = unpack(s["d"], (4, 9, 32, 5, 3, 32, 1, 1, 1, 256))
-                assert d[1] not in self.live, "identity reused before U"
-                self.live[d[1]] = dict(
-                    addr=d[2], granted=0, completed=0, tid=0, error=0
-                )
-                self.demands.append(d)
+            self.accept_readers(s)
             if self.get("i_g_valid") and s["g_ready"]:
                 g = unpack(self.get("i_g"), (3, 9, 6, 32, 256, 1))
                 record = self.live[g[1]]
                 assert not record["granted"] and record["addr"] == g[3]
-                record.update(granted=1, tid=g[2], error=g[5])
+                assert (g[0], g[2], g[4]) == (3, record["tid"], record["data"])
+                record.update(granted=1, error=g[5])
+                if record["mshr"] >= 0:
+                    ident = record["ident"]
+                    assert ident not in self.refills
+                    self.refills[ident] = (ident, record["data"], g[5])
                 self.early = g[1], g[5]
             if s["c_valid"] and self.get("i_c_ready"):
                 c = unpack(s["c"], (9, 6, 32, 2, 1))
                 record = self.live[c[0]]
                 assert record["granted"] and not record["completed"]
                 assert (c[1], c[2]) == (record["tid"], record["addr"])
-                assert c[3] == (2 if record["error"] else 0)
+                assert c[3:] == (2 if record["error"] else 0, 1)
                 record["completed"] = 1
             if self.get("i_u_valid") and s["u_ready"]:
                 u = unpack(self.get("i_u"), (9, 6, 32))
                 assert self.live[u[0]]["completed"]
+                assert u[1:] == (self.live[u[0]]["tid"], self.live[u[0]]["addr"])
+                del self.slots[u[0]]
                 del self.live[u[0]]
             if s["resp_valid"]:
-                self.responses.append((s["resp_id"], s["resp_data"], s["resp_error"]))
+                expected = self.refills.pop(s["resp_id"])
+                actual = (s["resp_id"], s["resp_data"], s["resp_error"])
+                assert actual[2] == expected[2]
+                if not actual[2]:
+                    assert actual == expected
+                self.responses.append(actual)
             if s["walk_valid"]:
-                self.walks.append(unpack_struct(PTW_RESP_FIELDS, s["translation"]))
+                result = unpack_struct(PTW_RESP_FIELDS, s["translation"])
+                assert self.translation is not None and not self.pte_reads
+                for field, value in self.translation.items():
+                    assert result[field] == value, (field, value, result)
+                self.walks.append(result)
+                self.translation = None
         self.dut.i_clk.value = 1
         await Timer(5, unit="ns")
         self.cycle += 1
@@ -148,6 +222,12 @@ class Readers:
             if signal._name.startswith("i_"):
                 signal.value = 0
         self.live.clear()
+        self.fetches.clear()
+        self.refills.clear()
+        self.slots.clear()
+        self.pte_reads.clear()
+        self.memory.clear()
+        self.translation = None
         self.demands.clear()
         self.responses.clear()
         self.walks.clear()
@@ -160,18 +240,20 @@ class Readers:
         for _ in range(100):
             await self.step()
 
-    async def request(self, addr: int, ident: int) -> None:
+    async def request(self, addr: int, ident: int, word: int) -> None:
         """Offer one instruction line until the L1I accepts it."""
+        self.memory[addr] = line(word)
         self.dut.i_req_valid.value = 1
         self.dut.i_req_addr.value = addr
         self.dut.i_req_id.value = ident
         await self.wait(lambda s: s["req_ready"])
         self.dut.i_req_valid.value = 0
 
-    async def grant(self, q: int, data: int, error: int = 0, gap: bool = True) -> None:
+    async def grant(self, q: int, error: int = 0, gap: bool = True) -> None:
         """Return final data and check the registered early pulse."""
         record = self.live[q]
-        tid = (q >> 1) & 63
+        tid = record["tid"]
+        data = record["data"]
         g = pack(
             (3, 3), (9, q), (6, tid), (32, record["addr"]), (256, data), (1, error)
         )
@@ -189,16 +271,55 @@ class Readers:
         assert s["u_ready"]
         await self.step(u_valid=0)
 
-    async def walk(self, vpn: int = 7) -> None:
-        """Start a translation while its previous bridge tail may remain live."""
-        s = await self.step(walk_valid=1, vpn=vpn)
+    async def walk(
+        self,
+        vpn: int = 7,
+        *,
+        depth: int = 2,
+        fault: bool = False,
+        discard: bool = False,
+    ) -> None:
+        """Build a physical Sv39 path from the requested VPN and scripted table PPNs."""
+        assert not self.pte_reads and self.translation is None
+        root = 0x80000
+        leaf = 0x80000 if not depth else 0x81235
+        for index in range(depth + 1):
+            level = 2 - index
+            pte_addr = ((root + index) << 12) + 8 * ((vpn >> (9 * level)) & 511)
+            sector = pte_addr & -32
+            pte = (
+                ((root + index + 1) << 10) | 1 if index < depth else (leaf << 10) | 0xCF
+            )
+            # Neighbours are distinct invalid entries. Only the selected
+            # doubleword can advance this walk or yield its translation.
+            self.memory[sector] = sum(
+                (pte if sector + 8 * lane == pte_addr else (sector + 8 * lane) << 8)
+                << (64 * lane)
+                for lane in range(4)
+            )
+            self.pte_reads.append(sector)
+        if not discard:
+            self.translation = {"vpn": vpn, "fault_kind": 3 if fault else 0}
+            if not fault:
+                self.translation.update(
+                    ppn=leaf,
+                    level=2 - depth,
+                    pbmt=0,
+                    perm_r=1,
+                    perm_w=1,
+                    perm_x=1,
+                    perm_u=0,
+                    perm_d=1,
+                    perm_g=0,
+                )
+        s = await self.step(walk_valid=1, vpn=vpn, root=root)
         assert s["walk_ready"]
         await self.step(walk_valid=0)
 
 
 def line(word: int) -> int:
-    """Replicate a PTE across the four doublewords of its sector."""
-    return sum(word << (64 * n) for n in range(4))
+    """Place distinguishable instruction pairs in all four lanes."""
+    return sum((word + (n << 20) + (n << 52)) << (64 * n) for n in range(4))
 
 
 @cocotb.test()
@@ -207,8 +328,8 @@ async def two_refills_fence_and_reversed_completion(dut: Any) -> None:
     b = Readers(dut)
     await b.reset()
     await b.step(c_ready=0)
-    await b.request(0x80000000, 3)
-    await b.request(0x80000020, 6)
+    await b.request(0x80000000, 3, 0x1111)
+    await b.request(0x80000020, 6, 0x2222)
     await b.wait(lambda _: len(b.demands) == 2)
     assert set(b.live) == {0x20, 0x22} and not b.responses
     for q, addr in ((0x24, 0x80000000), (0x40, 0x80000000)):
@@ -222,17 +343,17 @@ async def two_refills_fence_and_reversed_completion(dut: Any) -> None:
     await b.step(fence=1)
     for _ in range(10):
         assert not (await b.step())["fence_done"]
-    await b.grant(0x22, line(0x2222), gap=False)
-    await b.grant(0x20, line(0x1111))
+    await b.grant(0x22, gap=False)
+    await b.grant(0x20)
     await b.wait(lambda s: bool(s["fence_done"]))
     assert sorted(b.responses) == [(3, line(0x1111), 0), (6, line(0x2222), 0)]
     assert all(not r["completed"] for r in b.live.values())
     await b.step(c_ready=1, fence=0)
     await b.release(0x22)
     await b.release(0x20)
-    await b.request(0x80000000, 9)
+    await b.request(0x80000000, 9, 0x3333)
     await b.wait(lambda _: len(b.demands) == 3)
-    await b.grant(0x20, line(0x3333))
+    await b.grant(0x20)
     await b.wait(lambda _: len(b.responses) == 3)
     assert b.responses[-1] == (9, line(0x3333), 0)
     await b.release(0x20)
@@ -243,32 +364,34 @@ async def reused_mshr_error_and_held_identity(dut: Any) -> None:
     """Reuse an answered MSHR in the other slot and hold a third request for U."""
     b = Readers(dut)
     await b.reset()
-    await b.request(0x80000000, 0)
+    await b.request(0x80000000, 0, 0x1234)
     await b.wait(lambda _: len(b.demands) == 1)
-    await b.grant(0x20, line(0x1234), error=1)
+    await b.grant(0x20, error=1)
     await b.wait(lambda _: len(b.responses) == 1)
     assert b.responses[0][2] == 1
-    await b.request(0x80000020, 1)
+    await b.request(0x80000020, 1, 0x5678)
     await b.wait(lambda _: len(b.demands) == 2)
     assert b.if_ids[0] == b.if_ids[1]
-    await b.grant(0x22, line(0x5678))
+    await b.grant(0x22)
     await b.wait(lambda _: len(b.responses) == 2)
-    await b.request(0x80000040, 2)
+    await b.request(0x80000040, 2, 0x9ABC)
     for _ in range(15):
         await b.step()
         assert len(b.demands) == 2
-    # Wrong TID, address, and identity cannot release a live slot.
+    # Robustness only: an out-of-partition tid must be refused. Perturb
+    # address and q independently, preserving the legal tid in each case.
+    tid0 = b.live[0x20]["tid"]
     for q, tid, addr in (
         (0x20, 63, 0x80000000),
-        (0x20, 16, 0x80000080),
-        (0x24, 16, 0x80000000),
+        (0x20, tid0, 0x80000080),
+        (0x24, tid0, 0x80000000),
     ):
         s = await b.step(u_valid=1, u=pack((9, q), (6, tid), (32, addr)))
         assert not s["u_ready"]
     await b.step(u_valid=0)
     await b.release(0x20)
     await b.wait(lambda _: len(b.demands) == 3)
-    await b.grant(0x20, line(0x9ABC))
+    await b.grant(0x20)
     await b.wait(lambda _: len(b.responses) == 3)
     await b.release(0x22)
     await b.release(0x20)
@@ -282,7 +405,7 @@ async def walk_errors_discard_and_retry_with_release_held(dut: Any) -> None:
     for depth in range(3):
         for discarded in (False, True):
             await b.reset()
-            await b.walk()
+            await b.walk(depth=depth, fault=True, discard=discarded)
             for level in range(depth + 1):
                 await b.wait(lambda _, n=level + 1: len(b.demands) == n)
                 # Each read takes an idle walker slot.
@@ -292,10 +415,10 @@ async def walk_errors_discard_and_retry_with_release_held(dut: Any) -> None:
                 assert (await b.step(g_valid=0, g=g))["g_ready"]
                 if level == depth:
                     await b.step(discard=int(discarded))
-                    await b.grant(q, line((0x80000 << 10) | 0xCF), error=1)
+                    await b.grant(q, error=1)
                     await b.step(discard=0)
                 else:
-                    await b.grant(q, line(((0x80001 + level) << 10) | 1))
+                    await b.grant(q)
                     await b.release(q)
             failed = b.demands[-1][1]
             await b.wait(lambda s: bool(s["walk_ready"]))
@@ -307,11 +430,11 @@ async def walk_errors_discard_and_retry_with_release_held(dut: Any) -> None:
             # The next walk's read takes the other slot while the failed
             # read's slot waits for U.
             before = len(b.demands)
-            await b.walk(vpn=11)
+            await b.walk(vpn=11, depth=0)
             await b.wait(lambda _: len(b.demands) == before + 1)
             retry = b.demands[-1][1]
             assert retry != failed and failed in b.live
-            await b.grant(retry, line((0x80000 << 10) | 0xCF))
+            await b.grant(retry)
             await b.wait(lambda s: bool(s["walk_ready"]))
             assert b.walks[-1]["fault_kind"] == 0
             assert b.walks[-1]["vpn"] == 11
@@ -327,11 +450,11 @@ async def walk_reads_leave_before_the_previous_release(dut: Any) -> None:
     await b.walk(vpn=5)
     await b.wait(lambda _: len(b.demands) == 1)
     first = b.demands[-1][1]
-    await b.grant(first, line((0x80001 << 10) | 1))
+    await b.grant(first)
     await b.wait(lambda _: len(b.demands) == 2)
     second = b.demands[-1][1]
     assert (first, second) == (0x40, 0x42) and first in b.live
-    await b.grant(second, line((0x80002 << 10) | 1))
+    await b.grant(second)
     # Both slots wait for U, so the leaf read waits for a release.
     await b.wait(lambda s: bool(s["line_valid"]))
     for _ in range(8):
@@ -341,7 +464,7 @@ async def walk_reads_leave_before_the_previous_release(dut: Any) -> None:
     await b.release(first)
     await b.wait(lambda _: len(b.demands) == 3)
     assert b.demands[-1][1] == first
-    await b.grant(first, line((0x80000 << 10) | 0xCF))
+    await b.grant(first)
     await b.wait(lambda s: bool(s["walk_ready"]))
     assert len(b.walks) == 1 and b.walks[0]["fault_kind"] == 0
     assert b.walks[0]["vpn"] == 5
@@ -350,13 +473,13 @@ async def walk_reads_leave_before_the_previous_release(dut: Any) -> None:
     assert not b.live
     # A failed read on the second slot ends the walk with an access fault.
     b.walks.clear()
-    await b.walk(vpn=9)
+    await b.walk(vpn=9, depth=1, fault=True)
     await b.wait(lambda _: len(b.demands) == 4)
     assert b.demands[-1][1] == 0x40
-    await b.grant(0x40, line((0x80001 << 10) | 1))
+    await b.grant(0x40)
     await b.wait(lambda _: len(b.demands) == 5)
     assert b.demands[-1][1] == 0x42 and 0x40 in b.live
-    await b.grant(0x42, line((0x80000 << 10) | 0xCF), error=1)
+    await b.grant(0x42, error=1)
     await b.wait(lambda s: bool(s["walk_ready"]))
     assert len(b.walks) == 1 and b.walks[0]["fault_kind"] == 3
     assert b.walks[0]["vpn"] == 9
@@ -370,20 +493,23 @@ async def killed_fetch_and_fatal_tail(dut: Any) -> None:
     """Retarget an accepted fetch and preserve its response-free fatal tail."""
     b = Readers(dut)
     await b.reset()
+    b.memory[0x80000000] = line(0x0010009300100093)
+    b.memory[0x80000080] = line(0x0030009300200093)
     await b.step(use_fetch=1, fetch_valid=1, pc=0x80000000)
     await b.wait(lambda _: len(b.demands) == 1)
     await b.step(pc=0x80000080, retarget=1, invalidate=1)
     b.expected_word = 0x80000080 >> 2
     await b.step(retarget=0, invalidate=0)
-    await b.grant(0x20, line(0x0010009300100093))
+    await b.grant(0x20)
     await b.wait(lambda _: len(b.demands) == 2)
     for _ in range(12):
         s = await b.step()
         assert not s["instr_valid"] or s["served_word"] == 0x80000080 >> 2
     await b.step(fatal_stop=1)
-    await b.grant(0x22, line(0x0020009300200093))
-    await b.wait(lambda s: bool(s["instr_valid"]))
-    assert b.get("o_served_word") == 0x80000080 >> 2
+    await b.grant(0x22)
+    served = await b.wait(lambda s: bool(s["instr_valid"]))
+    assert served["served_word"] == 0x80000080 >> 2
+    assert served["instr"] == 0x0030009300200093
     await b.release(0x22)
     await b.release(0x20)
     for _ in range(10):
@@ -398,13 +524,13 @@ async def reset_during_each_protocol_phase(dut: Any) -> None:
     for phase in range(4):
         await b.reset()
         await b.step(d_ready=int(phase != 0), c_ready=int(phase == 3))
-        await b.request(0x80000000, 0)
+        await b.request(0x80000000, 0, 0xCF)
         if phase == 0:
             await b.wait(lambda s: bool(s["d_valid"]))
         else:
             await b.wait(lambda _: len(b.demands) == 1)
         if phase >= 2:
-            await b.grant(0x20, line(0xCF))
+            await b.grant(0x20)
         if phase == 3:
             await b.wait(lambda _: bool(b.live[0x20]["completed"]))
         await b.reset()

@@ -49,6 +49,10 @@ class ReorderBufferEntry:
     exception: bool = False
     exc_cause: int = 0
 
+    observed_sector: int | None = None
+    replay: bool = False
+    sfence_ready: bool = True
+
     # Instruction identification
     pc: int = 0
 
@@ -220,11 +224,20 @@ class ExpectedCommit:
     is_csr: bool = False
     is_fence: bool = False
     is_fence_i: bool = False
+    is_sfence_vma: bool = False
     is_wfi: bool = False
     is_mret: bool = False
     is_amo: bool = False
     is_lr: bool = False
     is_sc: bool = False
+
+
+@dataclass(frozen=True)
+class Retirement:
+    """One combinational decision, consumed at the next edge."""
+
+    ready: bool
+    state: SerialState
 
 
 class ReorderBufferModel:
@@ -234,12 +247,14 @@ class ReorderBufferModel:
         model = ReorderBufferModel()
         tag = model.allocate(request)
         model.cdb_write(CDBWrite(tag=tag, value=result))
-        if model.can_commit():
-            expected = model.commit()
+        expected = model.advance()  # once per cycle, even on a stall
     """
 
-    def __init__(self, depth: int = REORDER_BUFFER_DEPTH):
+    def __init__(
+        self, depth: int = REORDER_BUFFER_DEPTH, *, sfence_operands: bool = False
+    ):
         """Initialize reorder buffer model with given depth."""
+        self.sfence_operands = sfence_operands
         self.depth = depth
         self.tag_mask = depth - 1
 
@@ -337,8 +352,11 @@ class ReorderBufferModel:
             return None
 
         tag = self.tail_idx
-        entry = self.entries[tag]
-
+        # Each allocation gets a new object. A delayed cut retains the old
+        # generation even if this tag has since wrapped or been flushed.
+        entry = self.entries[tag] = ReorderBufferEntry()
+        entry.is_sfence_vma = req.is_sfence_vma
+        entry.sfence_ready = not (self.sfence_operands and req.is_sfence_vma)
         entry.valid = True
         entry.done = False
         entry.exception = exception
@@ -427,6 +445,8 @@ class ReorderBufferModel:
         # fetch fault can replace an allocation fault with a different cause;
         # it has priority over illegal-instruction.
         if write.exception:
+            entry.replay = False
+            entry.observed_sector = None
             entry.exception = True
             entry.exc_cause = write.exc_cause
         entry.fp_flags = write.fp_flags
@@ -488,115 +508,118 @@ class ReorderBufferModel:
             or self.flush_after_head_commit
         )
 
-    def _check_serial_stall(self) -> bool:
-        """Advance the serializer for a valid, done head entry.
+    def observe_load(self, tag: int, physical_address: int) -> None:
+        """Record a physical observation for the current load generation."""
+        entry = self.entries[tag]
+        assert entry.valid and not entry.is_store
+        if not entry.exception:
+            entry.observed_sector = physical_address >> 5
 
-        Returns True if commit should stall.
-        """
-        if self.empty:
-            return False
+    def cut(self, physical_address: int) -> dict[int, ReorderBufferEntry]:
+        """Snapshot the observed generations before the invalidation edge."""
+        return {
+            i: e
+            for i, e in enumerate(self.entries)
+            if e.valid and e.observed_sector == physical_address >> 5
+        }
 
-        entry = self.head_entry
-        if not entry.valid or not entry.done:
-            return False
+    def apply_cut(self, observations: dict[int, ReorderBufferEntry]) -> None:
+        """After same-edge retirement, faults and kills, replay surviving loads."""
+        for tag, entry in observations.items():
+            if self.entries[tag] is entry and entry.valid and not entry.exception:
+                entry.replay = entry.exception = True
+                entry.exc_cause = 24  # ExcMemReplay, restart at this instruction
 
-        if self.serial_state == SerialState.IDLE:
-            if entry.exception:
-                self.serial_state = SerialState.TRAP_WAIT
-                return True
-            elif entry.is_wfi:
-                if not self.interrupt_pending:
-                    self.serial_state = SerialState.WFI_WAIT
-                    return True
-            elif entry.is_csr:
-                self.serial_state = SerialState.CSR_EXEC
-                return True
-            elif entry.is_fence or entry.is_fence_i:
-                # FENCE/FENCE.I: wait for committed stores to drain
+    @property
+    def trap(self) -> tuple[int, int] | None:
+        """Return expected restart PC and cause at a faulting head."""
+        if (
+            not self.empty
+            and self.head_entry.exception
+            and self.head_entry.done
+            and (
+                self.serial_state == SerialState.TRAP_WAIT
+                or not (self.commit_hold or self.early_recovery_en)
+            )
+        ):
+            return self.head_entry.pc, self.head_entry.exc_cause
+        return None
+
+    @property
+    def sfence_window(self) -> bool:
+        """The operand-qualified translation sync window."""
+        return (
+            self.serial_state == SerialState.FENCE_I_SYNC
+            and self.head_entry.is_sfence_vma
+        )
+
+    def retirement(self) -> Retirement:
+        """Predict retirement and next state without advancing the clock."""
+        state = self.serial_state
+        permit = self.retire_permit
+        if self.flush_all_active:
+            return Retirement(False, SerialState.IDLE)
+        if self.empty or not self.head_entry.done:
+            return Retirement(False, state)
+        e = self.head_entry
+        if state == SerialState.IDLE:
+            if not permit:
+                return Retirement(False, state)
+            if e.exception:
+                return Retirement(False, SerialState.TRAP_WAIT)
+            if e.is_wfi and not self.interrupt_pending:
+                return Retirement(False, SerialState.WFI_WAIT)
+            if e.is_csr:
+                return Retirement(False, SerialState.CSR_EXEC)
+            if e.is_mret:
+                return Retirement(False, SerialState.MRET_EXEC)
+            if not e.sfence_ready:
+                return Retirement(False, state)
+            if e.is_fence or e.is_fence_i:
                 if not self.sq_committed_empty:
-                    self.serial_state = SerialState.WAIT_SQ
-                    return True
-                if entry.is_fence_i:
-                    self.serial_state = SerialState.FENCE_I_SYNC
-                    return True
-            elif entry.is_amo or entry.is_lr:
-                # The LQ orders these at issue: an LR issues only at the ROB
-                # head, and an AMO only at the head with committed stores
-                # drained. Once done, they commit normally.
-                pass
-            elif entry.is_mret:
-                self.serial_state = SerialState.MRET_EXEC
-                return True
-
-        elif self.serial_state == SerialState.WAIT_SQ:
+                    return Retirement(False, SerialState.WAIT_SQ)
+                if e.is_fence_i:
+                    return Retirement(False, SerialState.FENCE_I_SYNC)
+        elif state == SerialState.WAIT_SQ:
             if not self.sq_committed_empty:
-                return True
-            if entry.is_fence_i:
-                self.serial_state = SerialState.FENCE_I_SYNC
-                return True
-            self.serial_state = SerialState.IDLE
-
-        elif self.serial_state == SerialState.CSR_EXEC:
+                return Retirement(False, state)
+            if e.is_fence_i:
+                return Retirement(False, SerialState.FENCE_I_SYNC)
+        elif state == SerialState.CSR_EXEC:
             if not self.csr_done:
-                return True
-            if entry.csr_may_change_translation:
-                self.serial_state = SerialState.CSR_TRANSLATION_DRAIN
-                return True
-            self.serial_state = SerialState.IDLE
-
-        elif self.serial_state == SerialState.CSR_TRANSLATION_DRAIN:
-            if not self.sq_committed_empty or not self.retire_permit:
-                return True
-            self.serial_state = SerialState.IDLE
-
-        elif self.serial_state == SerialState.FENCE_I_SYNC:
-            if not self.fence_i_sync_done or not self.retire_permit:
-                return True
-            self.serial_state = SerialState.IDLE
-
-        elif self.serial_state == SerialState.MRET_EXEC:
-            if not self.mret_done:
-                return True
-            self.serial_state = SerialState.IDLE
-
-        elif self.serial_state == SerialState.WFI_WAIT:
-            if not self.interrupt_pending:
-                return True
-            self.serial_state = SerialState.IDLE
-
-        elif self.serial_state == SerialState.TRAP_WAIT:
-            if not self.trap_taken:
-                return True
-            self.serial_state = SerialState.IDLE
-
-        return False
+                return Retirement(False, state)
+            if e.csr_may_change_translation:
+                return Retirement(False, SerialState.CSR_TRANSLATION_DRAIN)
+        elif state == SerialState.TRAP_WAIT:
+            return Retirement(False, SerialState.IDLE if self.trap_taken else state)
+        elif not {
+            SerialState.FENCE_I_SYNC: self.fence_i_sync_done and permit,
+            SerialState.CSR_TRANSLATION_DRAIN: self.sq_committed_empty and permit,
+            SerialState.WFI_WAIT: self.interrupt_pending,
+            SerialState.MRET_EXEC: self.mret_done,
+        }[state]:
+            return Retirement(False, state)
+        return Retirement(permit and not e.exception, SerialState.IDLE)
 
     def can_commit(self) -> bool:
-        """Check if head entry can commit this cycle."""
-        if self.empty:
-            return False
-
-        entry = self.head_entry
-        if not entry.valid or not entry.done:
-            return False
-
-        # Leaving IDLE requires retire_permit. Except for FENCE_I_SYNC and
-        # CSR_TRANSLATION_DRAIN, active states may finish without it, but the
-        # final permit check still blocks retirement.
-        if self.serial_state == SerialState.IDLE and not self.retire_permit:
-            return False
-
-        serial_stall = self._check_serial_stall()
-        return self.retire_permit and not serial_stall and not entry.exception
+        """Observe the current edge without consuming the decision."""
+        return self.retirement().ready
 
     def commit(self) -> ExpectedCommit:
-        """Commit head entry and return expected output.
-
-        Call only after can_commit() returns True.
-        """
-        if not self.can_commit():
+        """Consume a successful retirement, leaving stalls untouched."""
+        decision = self.retirement()
+        if not decision.ready:
             raise RuntimeError("Cannot commit - check can_commit() first")
+        self.serial_state = decision.state
+        return self._retire()
 
+    def advance(self) -> ExpectedCommit | None:
+        """Clock the serializer exactly once, including stalled edges."""
+        decision = self.retirement()
+        self.serial_state = decision.state
+        return self._retire() if decision.ready else None
+
+    def _retire(self) -> ExpectedCommit:
         entry = self.head_entry
 
         # The misprediction flag comes from the branch unit (branch_update), or
@@ -647,6 +670,7 @@ class ReorderBufferModel:
             is_csr=entry.is_csr,
             is_fence=entry.is_fence,
             is_fence_i=entry.is_fence_i,
+            is_sfence_vma=entry.is_sfence_vma,
             is_wfi=entry.is_wfi,
             is_mret=entry.is_mret,
             is_amo=entry.is_amo,

@@ -12,9 +12,10 @@
 #    See the License for the specific language governing permissions and
 #    limitations under the License.
 
-"""Behavioral load queue model with one outstanding memory response.
+"""Functional load queue oracle for the standalone fixture.
 
-The model has no L0 storage; tests report hits through cache_hit_complete.
+Track accepted fast and cached reads across slot reuse. The caller supplies
+the launch and response edges, SQ verdicts, ROB head and recovery inputs.
 """
 
 from dataclasses import dataclass
@@ -41,6 +42,8 @@ MEM_SIZE_DOUBLE = 3
 class LQEntry:
     """One load queue entry."""
 
+    generation: int = -1
+    error: bool = False
     valid: bool = False
     rob_tag: int = 0
     is_fp: bool = False
@@ -103,11 +106,13 @@ def sign_extend_half(val: int, unsigned: bool) -> int:
 
 
 def load_unit_model(size: int, sign_ext: bool, address: int, raw_data: int) -> int:
-    """Extract and extend a byte, halfword, or word from an aligned 64-bit beat.
+    """Extract and extend a byte, halfword, word or dword from an aligned 64-bit beat.
 
     addr[2:0] selects the lane (hw/rtl/README.md, "Data-tier bus contract").
     """
     raw_data = raw_data & MASK64
+    if size == MEM_SIZE_DOUBLE:
+        return raw_data
     if size == MEM_SIZE_BYTE:
         byte_sel = address & 0x7
         byte_val = (raw_data >> (byte_sel * 8)) & 0xFF
@@ -130,68 +135,84 @@ def is_younger(entry_tag: int, flush_tag: int, head: int) -> bool:
     return entry_age > flush_age
 
 
-class LQModel:
-    """Golden model for the load queue."""
+@dataclass
+class ReadOwner:
+    """One request generation, retained independently of LQ slot reuse."""
 
-    def __init__(self, depth: int = LQ_DEPTH) -> None:
-        """Initialize with empty state."""
+    entry: LQEntry
+    accepted: bool
+    drop: bool = False
+    invalidated: bool = False
+    suppress_lr: bool = False
+
+
+def l0_index(address: int) -> int:
+    """Hash the dword address in the standalone queue's 128-entry L0."""
+    return ((address >> 3) & 127) ^ ((address >> 10) & 7)
+
+
+def cached(address: int) -> bool:
+    """Return whether the standalone fixture routes the read to DDR."""
+    return 0x8000_0000 <= address < 0xC000_0000
+
+
+def load_value(entry: LQEntry, beat: int) -> int:
+    """Extract from an aligned response, L0 or SQ image, then box FP loads."""
+    signed = entry.sign_ext or entry.is_lr or entry.is_amo
+    value = load_unit_model(entry.size, signed, entry.address, beat)
+    if entry.is_fp:
+        payload = (1 << (8 << entry.size)) - 1
+        return (MASK64 ^ payload) | (value & payload)
+    return value
+
+
+FAST = -1  # Untagged fast responses use a separate tracker.
+CACHED_SLOTS = 8
+
+
+class LQModel:
+    """Predict ownership and values for the standalone load queue fixture."""
+
+    def __init__(self, depth: int = LQ_DEPTH, *, forwarding: bool = False) -> None:
+        """Start with no loads, responses, cache lines or reservation."""
         self.depth = depth
-        self.entries: list[LQEntry] = [LQEntry() for _ in range(depth)]
-        self.head_ptr = 0
-        self.tail_ptr = 0
-        self.mem_outstanding = False
-        self.issued_idx = 0
-        self._ptr_wrap = 2 * depth  # Pointer wrapping boundary
-        self.cdb_stage = FuComplete()
-        # Reservation register (LR/SC)
-        self.reservation_valid = False
-        self.reservation_addr = 0
-        # AMO FSM
-        self.amo_state = 0  # 0=IDLE, 1=WRITE_ACTIVE, 2=COMPUTE
-        self.amo_old_value = 0
-        self.amo_entry_idx = 0
+        self.forwarding = forwarding
+        self.reset()
 
     def reset(self) -> None:
-        """Reset to empty state."""
+        """Reset all state, including accepted reads and L0 contents."""
         self.entries = [LQEntry() for _ in range(self.depth)]
-        self.head_ptr = 0
         self.tail_ptr = 0
-        self.mem_outstanding = False
-        self.issued_idx = 0
+        self.next_generation = 0
+        self.reads: dict[int, ReadOwner] = {}
+        self.rob_head_tag = 0
         self.cdb_stage = FuComplete()
+        self.cdb_generation: int | None = None
+        self.lines: dict[int, tuple[int, int]] = {}
         self.reservation_valid = False
         self.reservation_addr = 0
-        self.amo_state = 0
-        self.amo_old_value = 0
-        self.amo_entry_idx = 0
+        self.reservation_size = 0
+        self.amo_write: LQEntry | None = None
+        self.computing = False
 
     @property
-    def head_idx(self) -> int:
-        """Return the head pointer index within the circular buffer."""
-        return self.head_ptr % self.depth
-
-    @property
-    def tail_idx(self) -> int:
-        """Return the tail pointer index within the circular buffer."""
-        return self.tail_ptr % self.depth
+    def mem_outstanding(self) -> bool:
+        """Include accepted reads whose replies are owed only for discard."""
+        return bool(self.reads)
 
     @property
     def count(self) -> int:
-        """Return the number of valid entries."""
-        n = 0
-        for e in self.entries:
-            if e.valid:
-                n += 1
-        return n
+        """Return occupancy excluding a detached CDB result."""
+        return sum(e.valid for e in self.entries)
 
     @property
     def full(self) -> bool:
-        """Count-based full (matches the sparse-hole RTL)."""
+        """Return whether all queue slots are live."""
         return self.count == self.depth
 
     @property
     def empty(self) -> bool:
-        """Return whether the load queue model is empty."""
+        """Return whether the queue has no live entries."""
         return self.count == 0
 
     def alloc(
@@ -204,33 +225,24 @@ class LQModel:
         is_amo: bool = False,
         amo_op: int = 0,
     ) -> bool:
-        """Allocate a new entry at the next invalid slot. Returns True if successful."""
+        """Create a fresh generation even when both the slot and tag repeat."""
         if self.full:
             return False
-        ptr = self.tail_ptr
-        for _ in range(self.depth):
-            if not self.entries[ptr % self.depth].valid:
-                break
-            ptr = (ptr + 1) % self._ptr_wrap
-        idx = ptr % self.depth
-        e = self.entries[idx]
-        e.valid = True
-        e.rob_tag = rob_tag & MASK_TAG
-        e.is_fp = is_fp
-        e.addr_valid = False
-        e.address = 0
-        e.size = size
-        e.sign_ext = sign_ext
-        e.is_mmio = False
-        e.issued = False
-        e.data_valid = False
-        e.data = 0
-        e.forwarded = False
-        e.is_lr = is_lr
-        e.is_amo = is_amo
-        e.amo_op = amo_op
-        e.amo_rs2 = 0
-        self.tail_ptr = (ptr + 1) % self._ptr_wrap
+        while self.entries[self.tail_ptr].valid:
+            self.tail_ptr = (self.tail_ptr + 1) % self.depth
+        self.entries[self.tail_ptr] = LQEntry(
+            generation=self.next_generation,
+            valid=True,
+            rob_tag=rob_tag & MASK_TAG,
+            is_fp=is_fp,
+            size=size,
+            sign_ext=sign_ext,
+            is_lr=is_lr,
+            is_amo=is_amo,
+            amo_op=amo_op,
+        )
+        self.next_generation += 1
+        self.tail_ptr = (self.tail_ptr + 1) % self.depth
         return True
 
     def addr_update(
@@ -240,7 +252,7 @@ class LQModel:
         is_mmio: bool = False,
         amo_rs2: int = 0,
     ) -> None:
-        """Update address for matching entry."""
+        """Resolve the address on the live allocation only."""
         for e in self.entries:
             if e.valid and not e.addr_valid and e.rob_tag == (rob_tag & MASK_TAG):
                 e.addr_valid = True
@@ -248,82 +260,93 @@ class LQModel:
                 e.is_mmio = is_mmio
                 e.amo_rs2 = amo_rs2 & MASK_XLEN
 
-    def _issue_scan(
+    def ordered(self) -> list[LQEntry]:
+        """Rank live tags from the current ROB head, including across wrap."""
+        return sorted(
+            (e for e in self.entries if e.valid),
+            key=lambda e: ((e.rob_tag - self.rob_head_tag) & MASK_TAG, e.generation),
+        )
+
+    def candidate(
         self,
-        rob_head_tag: int = 0,
+        rob_head_tag: int,
         sq_committed_empty: bool = True,
-    ) -> tuple[int | None, int | None]:
-        """Return (cdb_idx, mem_idx), giving the ROB-head load issue priority.
+    ) -> LQEntry | None:
+        """Select the oldest eligible read before consulting the SQ or L0."""
+        self.rob_head_tag = rob_head_tag & MASK_TAG
+        for e in self.ordered():
+            if e.data_valid:
+                continue
+            head = e.rob_tag == self.rob_head_tag
+            if e.is_amo:
+                # Even an unresolved or issued AMO fences every younger
+                # candidate through the end of the write.
+                if not (head and sq_committed_empty and e.addr_valid and not e.issued):
+                    return None
+            if e.is_lr and not (head and sq_committed_empty):
+                continue
+            if e.is_mmio and not head:
+                continue
+            if e.addr_valid and not e.issued:
+                return e
+        return None
 
-        Other entries are scanned in physical ring order. LR, AMO, and MMIO
-        loads require rob_tag == rob_head_tag. LRs and AMOs also require
-        sq_committed_empty. The router holds MMIO reads until committed stores
-        drain; the LQ may hand them off before then.
-        """
-        cdb_idx = None
-        mem_idx = None
-        for i in range(self.depth):
-            idx = (self.head_idx + i) % self.depth
-            e = self.entries[idx]
-            if e.valid:
-                if cdb_idx is None and e.data_valid:
-                    cdb_idx = idx
-        # ROB-head priority prevents starvation behind a younger blocked entry
-        # after a hole is reused (RTL head_mem_stored/head_mem_update).
-        for idx, e in enumerate(self.entries):
-            if (
-                e.valid
-                and e.rob_tag == (rob_head_tag & MASK_TAG)
-                and e.addr_valid
-                and not e.issued
-                and not e.data_valid
-                and (not (e.is_lr or e.is_amo) or sq_committed_empty)
-            ):
-                mem_idx = idx
-                break
+    def apply_forward(
+        self,
+        sq_forward: SQForwardResult,
+        *,
+        all_older_known: bool,
+        rob_head_tag: int,
+        sq_committed_empty: bool = True,
+    ) -> bool:
+        """Apply a permitted SQ forward from the complete aligned dword."""
+        e = self.candidate(rob_head_tag, sq_committed_empty)
+        if (
+            e is None
+            or e.is_mmio
+            or e.is_lr
+            or e.is_amo
+            or not self.forwarding
+            or not all_older_known
+            or not sq_forward.match
+            or not sq_forward.can_forward
+        ):
+            return False
+        e.data = load_value(e, sq_forward.data)
+        e.forwarded = e.data_valid = True
+        return True
 
-        if mem_idx is None:
-            for i in range(self.depth):
-                idx = (self.head_idx + i) % self.depth
-                e = self.entries[idx]
-                if e.valid and e.addr_valid and not e.issued and not e.data_valid:
-                    # Keep MMIO head-qualified, as in the RTL's normal scan.
-                    if e.is_mmio and e.rob_tag != (rob_head_tag & MASK_TAG):
-                        continue
-                    if (e.is_lr or e.is_amo) and (
-                        e.rob_tag != (rob_head_tag & MASK_TAG) or not sq_committed_empty
-                    ):
-                        continue
-                    mem_idx = idx
-                    break
-        return cdb_idx, mem_idx
+    def lookup(self, e: LQEntry) -> int | None:
+        """Return a matching warm beat for an ordinary load only."""
+        line = self.lines.get(l0_index(e.address))
+        if (
+            not e.is_lr
+            and not e.is_amo
+            and not e.is_mmio
+            and line is not None
+            and line[0] == e.address >> 3
+        ):
+            return line[1]
+        return None
 
-    def apply_forward(self, sq_forward: SQForwardResult) -> None:
-        """Apply an SQ forwarding result to the memory-issue candidate."""
-        _, mem_idx = self._issue_scan()
-        if mem_idx is None:
-            return
-        e = self.entries[mem_idx]
-        if sq_forward.can_forward and not e.is_mmio and not e.is_lr and not e.is_amo:
-            e.data_valid = True
-            e.forwarded = True
-            e.data = sq_forward.data & MASK64
-
-    def cache_hit_complete(self) -> None:
-        """Mark the issue candidate's data valid on an L0 hit, with no memory read."""
-        _, mem_idx = self._issue_scan()
-        if mem_idx is None:
-            return
-
-        e = self.entries[mem_idx]
-
-        # All sizes can hit the dword-line L0, including FLD.
-        if e.is_mmio:
-            return
-        if e.is_lr or e.is_amo:
-            return
-
+    def cache_hit_complete(
+        self,
+        all_older_known: bool,
+        sq_forward: SQForwardResult,
+        *,
+        rob_head_tag: int,
+        sq_committed_empty: bool = True,
+    ) -> bool:
+        """Predict and complete an eligible hit from previously returned bytes."""
+        e = self.candidate(rob_head_tag, sq_committed_empty)
+        if e is None or not all_older_known or sq_forward.match:
+            return False
+        beat = self.lookup(e)
+        if beat is None:
+            return False
+        e.data = load_value(e, beat)
         e.data_valid = True
+        return True
 
     def issue_to_memory(
         self,
@@ -331,176 +354,180 @@ class LQModel:
         sq_forward: SQForwardResult,
         rob_head_tag: int = 0,
         sq_committed_empty: bool = True,
-    ) -> dict | None:
-        """Determine if a memory read should be issued. Returns request or None."""
-        _, mem_idx = self._issue_scan(rob_head_tag, sq_committed_empty)
-        if mem_idx is None or self.mem_outstanding:
+        *,
+        parked: bool = False,
+    ) -> dict[str, int] | None:
+        """Register a checked handoff, with acceptance delayed if the router parks it."""
+        e = self.candidate(rob_head_tag, sq_committed_empty)
+        if (
+            e is None
+            or not all_older_known
+            or sq_forward.match
+            or self.lookup(e) is not None
+            or any(not r.accepted for r in self.reads.values())
+        ):
             return None
-        e = self.entries[mem_idx]
-        can_issue = all_older_known and not sq_forward.match
-        if not can_issue:
+        free = next((i for i in range(CACHED_SLOTS) if i not in self.reads), None)
+        if free is None or FAST in self.reads:
             return None
-
+        key = free if cached(e.address) else FAST
+        self.reads[key] = ReadOwner(e, accepted=not parked)
         e.issued = True
-        self.mem_outstanding = True
-        self.issued_idx = mem_idx
-
         return {"addr": e.address, "size": e.size}
 
-    def mem_response(self, data: int) -> None:
-        """Handle a memory response beat (aligned 64-bit dword)."""
-        if not self.mem_outstanding:
-            return
-        idx = self.issued_idx
-        e = self.entries[idx]
-        data = data & MASK64
+    def accept_parked(self, key: int) -> None:
+        """Transfer a parked request to memory, creating a response obligation."""
+        owner = self.reads[key]
+        assert not owner.accepted
+        owner.accepted = True
 
-        if e.is_amo:
-            # AMO.W returns its addressed word sign-extended to XLEN; AMO.D
-            # returns the full architectural value unchanged.
-            if e.size == MEM_SIZE_DOUBLE:
-                self.amo_old_value = data & MASK_XLEN
-            else:
-                word_sel = (e.address >> 2) & 0x1
-                old_word = (data >> (word_sel * 32)) & MASK32
-                self.amo_old_value = sign_extend_to_xlen(old_word, 32)
-            self.amo_entry_idx = idx
-            self.amo_state = 1 if e.amo_op in _MINMAX_OPS else 2
-            self.mem_outstanding = False
-        elif e.is_lr:
-            # LR: normal data capture + set reservation. LR.D keeps the whole
-            # beat, like LD.
-            if e.size == MEM_SIZE_DOUBLE:
-                e.data = data
-            else:
-                processed = load_unit_model(e.size, e.sign_ext, e.address, data)
-                e.data = processed & MASK64
-            e.data_valid = True
-            self.mem_outstanding = False
+    def mem_response(
+        self,
+        data: int,
+        *,
+        key: int | None = None,
+        error: bool = False,
+        partial_flush: tuple[int, int] | None = None,
+    ) -> None:
+        """Consume exactly one response for the original generation."""
+        if key is None:
+            assert len(self.reads) == 1, (
+                "ambiguous or unexpected response",
+                self.reads,
+            )
+            key = next(iter(self.reads))
+        owner = self.reads[key]
+        assert owner.accepted
+        already_dropped = owner.drop
+        if partial_flush is not None:
+            self.partial_flush(*partial_flush)
+        del self.reads[key]
+        e = owner.entry
+        # A safe ordinary response coincident with a partial flush can
+        # warm L0. A later discard, full flush or cut must never refill it.
+        if (
+            not error
+            and not owner.invalidated
+            and not (e.is_mmio or e.is_lr or e.is_amo)
+            and not already_dropped
+        ):
+            self.lines[l0_index(e.address)] = (e.address >> 3, data & MASK64)
+        if owner.drop:
+            return
+        assert e.valid and e.issued and not e.data_valid, e
+        e.data = 0 if error else load_value(e, data)
+        e.error = error
+        if e.is_amo and not error:
+            assert self.amo_write is None
+            self.amo_write = e
+            self.computing = e.amo_op not in _MINMAX_OPS
+            return
+        e.data_valid = True
+        if e.is_lr and not error and not owner.suppress_lr:
             self.reservation_valid = True
             self.reservation_addr = e.address
-        elif e.size == MEM_SIZE_DOUBLE:
-            # LD or FLD: the full beat in one response
-            e.data = data
-            e.data_valid = True
-            self.mem_outstanding = False
-        else:
-            # Sub-beat: run through the load unit (word/half/byte extract)
-            processed = load_unit_model(e.size, e.sign_ext, e.address, data)
-            e.data = processed & MASK64
-            e.data_valid = True
-            self.mem_outstanding = False
+            self.reservation_size = e.size
 
     def amo_compute_complete(self) -> None:
-        """Finish AMO_COMPUTE (SWAP/ADD/XOR/AND/OR): write unless a flush killed the AMO."""
-        if self.amo_state == 2:
-            self.amo_state = 1 if self.entries[self.amo_entry_idx].valid else 0
+        """Advance a surviving AMO from arithmetic to its write."""
+        assert self.amo_write is not None and self.computing
+        self.computing = False
 
-    def amo_write_done(self) -> None:
-        """Handle AMO write completion."""
-        if self.amo_state != 1:
-            return
-        idx = self.amo_entry_idx
-        e = self.entries[idx]
-        e.data = self.amo_old_value & MASK64
+    def amo_write_done(self, *, error: bool = False) -> None:
+        """Release younger loads at write completion and return the old value."""
+        e = self.amo_write
+        assert e is not None and e.valid and not self.computing
+        self.amo_write = None
         e.data_valid = True
-        self.amo_state = 0
-        # The write cancels a reservation on its 32-byte line.
-        if self.reservation_valid and (e.address >> 5) == (self.reservation_addr >> 5):
+        e.error = error
+        self.invalidate(e.address)
+        if self.reservation_addr >> 5 == e.address >> 5:
+            self.reservation_valid = False
+
+    def invalidate(self, address: int) -> None:
+        """Evict a written dword and prevent delayed cached refills."""
+        index = l0_index(address)
+        if index in self.lines and self.lines[index][0] == address >> 3:
+            del self.lines[index]
+        for key, owner in self.reads.items():
+            if key != FAST and owner.entry.address >> 3 == address >> 3:
+                owner.invalidated = True
+
+    def coherence_cut(self, address: int) -> None:
+        """Invalidate a sector before or on the response edge of its cached reads."""
+        group = l0_index(address) & ~3
+        for index in range(group, group + 4):
+            self.lines.pop(index, None)
+        for key, owner in self.reads.items():
+            if key != FAST and owner.entry.address >> 5 == address >> 5:
+                owner.invalidated = True
+                owner.suppress_lr = True
+        if self.reservation_addr >> 5 == address >> 5:
             self.reservation_valid = False
 
     def sc_clear_reservation(self) -> None:
-        """Clear reservation on SC commit."""
+        """Clear an existing reservation on SC commit."""
         self.reservation_valid = False
 
     def reservation_snoop_invalidate(self) -> None:
-        """Invalidate reservation on snoop."""
+        """Clear an existing reservation on a snoop."""
         self.reservation_valid = False
 
-    def _capture_ready_fu_complete(self) -> None:
-        """Capture the next ready completion into the one-entry output stage."""
-        if self.cdb_stage.valid:
-            return
-        cdb_idx, _ = self._issue_scan()
-        if cdb_idx is None:
-            return
-        e = self.entries[cdb_idx]
-        value = 0
-        if e.is_fp:
-            if e.size == MEM_SIZE_DOUBLE:
-                value = e.data & MASK64
-            elif e.size == MEM_SIZE_HALF:
-                value = (MASK64 ^ 0xFFFF) | (e.data & 0xFFFF)
-            else:
-                value = (0xFFFFFFFF << 32) | (e.data & MASK32)
-        else:
-            value = e.data & MASK_XLEN
-        self.cdb_stage = FuComplete(valid=True, tag=e.rob_tag, value=value & MASK64)
-        self.entries[cdb_idx].valid = False
+    def get_fu_complete(self) -> FuComplete:
+        """Stage the oldest buffered result if the output is available.
 
-    def get_fu_complete(self, adapter_pending: bool = False) -> FuComplete:
-        """Get the staged FU completion output."""
-        del adapter_pending
-        self._capture_ready_fu_complete()
-        return FuComplete(
-            valid=self.cdb_stage.valid,
-            tag=self.cdb_stage.tag,
-            value=self.cdb_stage.value,
-            exception=self.cdb_stage.exception,
-            exc_cause=self.cdb_stage.exc_cause,
-            fp_flags=self.cdb_stage.fp_flags,
-        )
+        For simultaneous events call this before adding a new response,
+        then again for bypass if the stage is still free.
+        """
+        if not self.cdb_stage.valid:
+            for e in self.ordered():
+                if e.data_valid:
+                    self.cdb_stage = FuComplete(
+                        valid=True,
+                        tag=e.rob_tag,
+                        value=0 if e.error else e.data,
+                        exception=e.error,
+                        exc_cause=(7 if e.is_amo else 5) if e.error else 0,
+                    )
+                    self.cdb_generation = e.generation
+                    e.valid = False
+                    break
+        return self.cdb_stage
 
-    def free_cdb_entry(self, adapter_pending: bool = False) -> None:
-        """Accept and clear the currently-presented staged completion."""
-        del adapter_pending
+    def free_cdb_entry(self) -> None:
+        """Consume or squash the staged result."""
         self.cdb_stage = FuComplete()
-
-    def advance_head(self) -> None:
-        """Advance head pointer past freed entries."""
-        while self.count and not self.entries[self.head_idx].valid:
-            self.head_ptr = (self.head_ptr + 1) % self._ptr_wrap
+        self.cdb_generation = None
 
     def flush_all(self, full: bool = True) -> None:
-        """Full flush: clear all state.
-
-        A trap, xRET, or FENCE-class flush also clears the reservation;
-        commit-time misprediction recovery (full=False) keeps it.
-        """
-        reservation = (self.reservation_valid, self.reservation_addr)
-        self.reset()
-        if not full:
-            self.reservation_valid, self.reservation_addr = reservation
-
-    def mem_response_drain(self, data: int) -> None:
-        """Handle memory response with drain logic.
-
-        If the issued entry was flushed, discard the response and clear
-        mem_outstanding. Otherwise process normally.
-        """
-        if not self.mem_outstanding:
-            return
-        idx = self.issued_idx
-        e = self.entries[idx]
-        if not e.valid:
-            # Stale response drain: entry was flushed
-            self.mem_outstanding = False
-            return
-        self.mem_response(data)
+        """Cancel parked reads and retain accepted debts across either full recovery."""
+        for key, owner in list(self.reads.items()):
+            if owner.accepted:
+                owner.drop = True
+            else:
+                del self.reads[key]
+        for e in self.entries:
+            e.valid = False
+        self.tail_ptr = 0
+        self.amo_write = None
+        self.computing = False
+        self.free_cdb_entry()
+        if full:
+            self.reservation_valid = False
 
     def partial_flush(self, flush_tag: int, rob_head_tag: int) -> None:
-        """Invalidate entries younger than flush_tag, leaving holes and the tail unchanged.
-
-        Keep mem_outstanding set for an owed response; mem_response_drain
-        discards it if the entry is invalid. The RTL's fast tier instead clears
-        mem_outstanding and records the debt in drop_mem_response_pending.
-        """
+        """Drop killed generations without retargeting debts at a reused slot."""
+        self.rob_head_tag = rob_head_tag & MASK_TAG
         for e in self.entries:
-            if e.valid and is_younger(
-                e.rob_tag, flush_tag & MASK_TAG, rob_head_tag & MASK_TAG
-            ):
+            if e.valid and is_younger(e.rob_tag, flush_tag, rob_head_tag):
                 e.valid = False
+        for owner in self.reads.values():
+            if not owner.entry.valid:
+                owner.drop = True
+        if self.amo_write is not None and not self.amo_write.valid:
+            self.amo_write = None
+            self.computing = False
         if self.cdb_stage.valid and is_younger(
-            self.cdb_stage.tag, flush_tag & MASK_TAG, rob_head_tag & MASK_TAG
+            self.cdb_stage.tag, flush_tag, rob_head_tag
         ):
-            self.cdb_stage = FuComplete()
+            self.free_cdb_entry()

@@ -2371,6 +2371,11 @@ FORMAL_TARGETS = [
         tasks=("result_pins_prove", "result_pins_xilinx_prove"),
     ),
     FormalTarget(
+        "lq_state_pins.sby",
+        "Portable and Xilinx CDB mux, SQ check registers and cached-slot flags agree on shared pins.",
+        tasks=("prove", "cover"),
+    ),
+    FormalTarget(
         "lq_sector_copy.sby",
         "The staged load's registered sector matches equal its entry's matches.",
         tasks=("sector_copy_prove", "sector_copy_xilinx_prove"),
