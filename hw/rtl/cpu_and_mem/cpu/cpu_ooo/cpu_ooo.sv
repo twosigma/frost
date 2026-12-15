@@ -1124,8 +1124,8 @@ module cpu_ooo #(
       .o_from_pd_to_id(from_pd_to_id),
       .i_from_if_to_pd_2(from_if_to_pd_2),
       .o_from_pd_to_id_2(from_pd_to_id_2),
-      // A build that disables branch prediction, such as TestRIG's, gets no
-      // backing BTB redirects.
+      // The external disable masks backing BTB and ITTAGE hits in PD. PD
+      // can still redirect on bimodal or tagged direction predictions.
       .i_backing_hit(if_backing_hit & {2{!i_disable_branch_prediction}}),
       .i_backing_compressed(if_backing_compressed),
       .i_backing_return(if_backing_return),
@@ -4271,8 +4271,8 @@ module cpu_ooo #(
   assign tage_alloc_jal[0] = rob_alloc_req.is_branch && rob_alloc_req.is_jal;
   assign tage_alloc_jal[1] = rob_alloc_req_2.is_branch && rob_alloc_req_2.is_jal;
 
-  // The registered commit bus: retired conditional branches train, and every
-  // retired taken control-flow instruction extends the retirement history.
+  // The registered commit bus supplies outcomes for predictor training.
+  // Every retired taken control-flow instruction extends the retirement history.
   logic [1:0] tage_commit_valid;
   logic [1:0][riscv_pkg::ReorderBufferTagWidth-1:0] tage_commit_tag;
   logic [1:0] tage_commit_cond_branch;
