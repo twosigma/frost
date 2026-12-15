@@ -811,8 +811,8 @@ module ptw #(
     end
   end
 
-  // Walk cache. The line port answers reads of one watched line with fixed
-  // data (an arbitrary but stable memory line). Every cached pointer read
+  // Walk cache. The watched line stays fixed throughout the base proof and
+  // between discards in PTW_EPOCH_PROOF. Every cached pointer read
   // from that line must equal the pointer the line holds and be a valid
   // non-leaf PTE: the cache never returns an invalid PTE or a value memory
   // does not hold. The other properties: a discard empties the cache, only a
@@ -821,14 +821,29 @@ module ptw #(
   // at most one entry, and a hit starts the walk at the level below with the
   // cached table.
   (* anyconst *) logic [riscv_pkg::PhysAddrBits-1:0] f_watch_line;
+`ifdef PTW_EPOCH_PROOF
+  // A discard invalidates both pointer arrays at this edge. A read already
+  // issued (including one accepted on this edge) belongs to the old image.
+  (* anyseq *) logic [LINE_BYTES*8-1:0] f_new_image;
+  logic [LINE_BYTES*8-1:0] f_watch_data, f_read_image;
+  always_ff @(posedge i_clk) begin
+    if (i_rst || i_discard) f_watch_data <= f_new_image;
+    if (o_line_req_valid && i_line_req_ready) f_read_image <= f_watch_data;
+  end
+`else
   (* anyconst *) logic [LINE_BYTES*8-1:0] f_watch_data;
+`endif
   logic [riscv_pkg::PhysAddrBits-1:0] f_read_addr;
   always_ff @(posedge i_clk) begin
     if (o_line_req_valid && i_line_req_ready) f_read_addr <= o_line_req_addr;
   end
   always_comb begin
     if (i_line_resp_valid && (f_read_addr == f_watch_line))
+`ifdef PTW_EPOCH_PROOF
+      assume (i_line_resp_rdata == f_read_image);
+`else
       assume (i_line_resp_rdata == f_watch_data);
+`endif
     assume (f_watch_line[LineAddrLow-1:0] == '0);
   end
 
@@ -976,6 +991,58 @@ module ptw #(
                 riscv_pkg::PtePpnBits'(pwc_root_ppn_q[e]) == f_root_pointer[e]);
     end
   end
+
+`ifdef PTW_EPOCH_PROOF
+  // Observe the exact PTE, including its word offset. Require the cached
+  // pointer to have been used before invalidation when a PWC is present.
+  logic [riscv_pkg::PtePpnBits+11:0] f_old_pa;
+  logic [riscv_pkg::PtePpnBits-1:0] f_old_pointer;
+  logic f_saved, f_used, f_invalidated, f_changed, f_late;
+  wire f_root_reply = i_line_resp_valid && f_outstanding && !discard_q && !i_discard &&
+      f_read_addr == f_watch_line && f_ref_level_q == 2 && f_valid_pointer(f_ref_pte);
+  always_ff @(posedge i_clk) begin
+    if (i_rst) begin
+      f_saved <= 0;
+      f_used <= 0;
+      f_invalidated <= 0;
+      f_changed <= 0;
+      f_late <= 0;
+    end else begin
+      if (f_root_reply) begin
+        f_old_pa <= f_ref_pa;
+        f_old_pointer <= f_ref_pte[53:10];
+        f_saved <= 1;
+        f_used <= PWC_ROOT_ENTRIES == 0;
+        f_invalidated <= 0;
+      end
+      if (f_saved && state_q == PTW_PWC && !i_discard && !discard_q &&
+          !pwc_l1_hit && pwc_root_hit && f_req_vpn[26:18] == f_old_pa[11:3] &&
+          f_context_root_q == f_old_pa[riscv_pkg::PtePpnBits+11:12] &&
+          riscv_pkg::PtePpnBits'(pwc_root_ppn) == f_old_pointer)
+        f_used <= 1;
+      if (i_discard) begin
+        f_invalidated <= f_used;
+        f_saved <= 0;
+        f_used <= 0;
+      end
+      if (i_discard || (i_req_valid && o_req_ready)) f_changed <= 0;
+      else if (f_root_reply && f_invalidated && f_ref_pa == f_old_pa &&
+               f_ref_pte[53:10] != f_old_pointer)
+        f_changed <= 1;
+      c_epoch_fresh_walk :
+      cover (f_changed && o_resp_valid && o_resp.fault_kind == riscv_pkg::DFAULT_NONE);
+
+      // An old response drains silently even if the watched bytes have
+      // changed. The next request may select another root.
+      if (i_req_valid && o_req_ready) f_late <= 0;
+      if (i_line_resp_valid && f_outstanding && discard_q && !i_discard &&
+          f_read_addr == f_watch_line && f_read_image != f_watch_data)
+        f_late <= 1;
+      c_epoch_late_root :
+      cover (f_late && i_req_valid && o_req_ready && i_root_ppn != f_context_root_q);
+    end
+  end
+`endif
 
   // Every valid entry read from the watched line holds that line's pointer;
   // no two valid entries of an array share a tag.

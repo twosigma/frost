@@ -251,6 +251,10 @@ class TomasuloInterface:
         self.read_history: list[ReadOwner] = []
         self.read_operands: dict[int, tuple[int | None, int, int]] = {}
         self._pulse: ReadOwner | None = None
+        # The coherent-cut harness derives station copies from the generic inputs.
+        self._drive_station_copy_ports = (
+            getattr(dut, "_name", None) != "tomasulo_coherent_cut_test_harness"
+        )
         # Generic done-repair requests, mirrored into the per-station copies.
         self._bypass_valid = [0] * 6
         self._bypass_tag = [0] * 6
@@ -691,7 +695,8 @@ class TomasuloInterface:
         self.dut.i_flush_all.value = 0
         self.dut.i_flush_after_head_commit.value = 0
         self.dut.i_backend_recovery_hold.value = 0
-        self.dut.i_station_backend_recovery_hold.value = 0
+        if self._drive_station_copy_ports:
+            self.dut.i_station_backend_recovery_hold.value = 0
         self.dut.i_early_recovery_flush.value = 0
         self.dut.i_early_recovery_en.value = 0
         self.dut.i_early_recovery_tag.value = 0
@@ -1104,12 +1109,14 @@ class TomasuloInterface:
         return int(self.dut.o_bypass_value_6.value)
 
     def _drive_station_bypass_copies(self) -> None:
-        """Drive every per-station copy equal to the six generic requests.
+        """Drive the standalone wrapper's copies equal to the six generic requests.
 
         Dispatch registers i_station_bypass_valid/tag from the same D as
-        i_bypass_valid_N/tag_N, and the wrapper checks equality on every cycle,
-        so the bench mirrors each generic write into all copies.
+        i_bypass_valid_N/tag_N. The wrapper checks equality after reset, so
+        direct wrapper tests mirror each generic write into all copies.
         """
+        if not self._drive_station_copy_ports:
+            return
         tag_width = len(self.dut.i_bypass_tag_1)
         copies = len(self.dut.i_station_bypass_valid) // 6
         valid_row = 0
@@ -1145,11 +1152,6 @@ class TomasuloInterface:
         """Clear all registered dispatch done-repair query channels."""
         for channel in range(1, 7):
             self._set_dispatch_bypass(channel, 0, 0)
-
-    def set_backend_recovery_hold(self, hold: bool) -> None:
-        """Drive the backend recovery hold and its four per-station copies."""
-        self.dut.i_backend_recovery_hold.value = int(hold)
-        self.dut.i_station_backend_recovery_hold.value = 0xF if hold else 0
 
     def set_rob_entry_epoch_mask(self, epoch_mask: int) -> None:
         """Drive synthetic ROB entry epochs for direct wrapper tests."""

@@ -49,10 +49,11 @@
 #define NIC_RX_FIFO_DEPTH 0x018u
 #define NIC_RX_FIFO_LIMIT_MIN 8u
 #define NIC_RX_FIFO_LIMIT_DEFAULT 512u
-/* 802.3x pause (ABI_CTRL bit 5 advertises it): PAUSE_CTRL bit 0 honours received PAUSE frames,
- * bit 1 sends flow control frames from the RX FIFO occupancy; high/low water thresholds in FIFO
- * words (0 = default, three quarters / one quarter of the limit) and the pause interval.
- * Writable like RX_FIFO_LIMIT.
+/* 802.3x pause (ABI_CTRL bit 5 advertises it). PAUSE_CTRL bit 0 honours received PAUSE frames.
+ * Bit 1 sends flow control frames from the RX FIFO occupancy. High and low water thresholds use
+ * FIFO words. Zero selects limit minus floor(limit/4) for high and floor(limit/4) for low.
+ * High is capped at limit - 4. Low at or above the effective high becomes floor(high/2).
+ * Limit 8 gives high 4 and low 2. All four registers are writable like RX_FIFO_LIMIT.
  */
 #define NIC_PAUSE_CTRL 0x01Cu
 #define NIC_PAUSE_HIGH_WATER 0x130u

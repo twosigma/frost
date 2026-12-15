@@ -112,8 +112,10 @@ CSR_STVAL = 0x143
 
 def _expected_misa() -> int:
     """Return the ISA register value selected by the simulation build."""
-    return 0x8000_0000_0014_112F | (
-        int(os.environ.get("FROST_EXPECT_MISA_V", "0")) << 21
+    return (
+        0x8000_0000_0014_112F
+        | (int(os.environ.get("FROST_EXPECT_MISA_V", "0")) << 21)
+        | (int(os.environ.get("FROST_EXPECT_MISA_X", "0")) << 23)
     )
 
 

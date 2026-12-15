@@ -1,0 +1,79 @@
+[tasks]
+bmc stable
+cover stable
+bmc_raw
+
+[options]
+bmc: mode bmc
+bmc_raw: mode bmc
+cover: mode cover
+depth 140
+vcd_sim on
+
+[engines]
+btor btormc
+
+[script]
+# The raw run reproduces a changing observer index in p_local_image.
+# Both configurations keep all the connected controller and home assertions.
+bmc_raw: read_slang --top coherent_local_owners_reach --single-unit --no-synthesis-define -DL1D_HOME_PROOF coherent_local_owners_reach.sv
+stable: read_slang --top coherent_local_owners_reach --single-unit --no-synthesis-define -DL1D_HOME_PROOF -DOWNER_STABLE_BYTE coherent_local_owners_reach.sv
+hierarchy -top coherent_local_owners_reach
+script free_undefined.ys
+prep -flatten -top coherent_local_owners_reach
+bmc_raw: select -assert-count 23 t:$check r:FLAVOR=assume %i
+stable: select -assert-count 24 t:$check r:FLAVOR=assume %i
+select -assert-count 1 c:dut.hart.p_local_image t:$check %i r:FLAVOR=assert %i
+select -assert-count 8 c:p_owner_* c:p_failed_* c:p_peer_* %u %u t:$check %i r:FLAVOR=assert %i
+chformal -cover -remove t:$check r:FLAVOR=cover %i c:c_failed_then_peer_then_success %d
+select -assert-count 1 t:$check r:FLAVOR=cover %i
+setattr -unset keep
+opt_clean -purge
+memory_map -keepdc
+opt -keepdc
+techmap
+opt -fast -keepdc
+setundef -undriven -anyseq
+setundef -anyseq
+opt_clean -purge
+check -assert
+
+[files]
+../hw/rtl/lib/cache/coherence_l2_index.svh
+../hw/rtl/lib/cache/coherence_seat_select.sv
+../hw/rtl/lib/cache/coherence_work_select.sv
+../hw/rtl/lib/ram/sdp_block_ram.sv
+../hw/rtl/lib/ram/sdp_packed_tag_uram.sv
+../hw/rtl/lib/ram/sdp_ram_byte_en.sv
+../hw/rtl/lib/cache/coherence_pkg.sv
+../hw/rtl/lib/cache/coherence_types.svh
+../hw/rtl/lib/cache/coherence_home_array.sv
+../hw/rtl/lib/cache/coherence_home_engine.sv
+../hw/rtl/lib/cache/coherence_home_endpoint.sv
+../hw/rtl/lib/cache/coherence_home.sv
+../hw/rtl/lib/cache/coherence_home_completions.sv
+../hw/rtl/lib/cache/coherence_d_arbiter.sv
+../hw/rtl/lib/cache/cache_perf_pkg.sv
+free_undefined.ys
+coherence_home_grant_formal.sv
+coherence_home_serial_properties.svh
+coherence_l1d_grant_schedule.svh
+coherence_l1d_grant_properties.svh
+coherence_l1d_line_properties.svh
+../hw/rtl/lib/cache/coherence_read_stream.sv
+../hw/rtl/lib/cache/coherence_array.sv
+../hw/rtl/lib/cache/coherence_request_endpoint.sv
+../hw/rtl/lib/cache/coherence_put_endpoint.sv
+../hw/rtl/lib/cache/coherence_l1d.sv
+../hw/rtl/lib/cache/coherence_read_owners.sv
+../hw/rtl/lib/cache/coherence_miss_credit.sv
+../hw/rtl/lib/cache/coherence_read_flags.sv
+../hw/rtl/lib/cache/coherence_grant_select.sv
+../hw/rtl/lib/cache/coherence_read_select.sv
+../hw/rtl/lib/cache/coherence_read_payload.sv
+../hw/rtl/lib/cache/coherence_store_buffer.sv
+coherence_l1d_home_unit.sv
+coherence_l1d_home_formal.sv
+coherence_l1d_home_properties.svh
+coherence_l1d_path_facts.svh
+coherent_local_owners_reach.sv

@@ -89,9 +89,7 @@ module sdp_block_ram_dc_init #(
   localparam int unsigned RamDepth = 2 ** ADDR_WIDTH;
 
   // A simulation that fills the array writes it from outside this module.
-  /* verilator lint_off MULTIDRIVEN */
   (* ram_style = "block" *) logic [DATA_WIDTH-1:0] ram[RamDepth];
-  /* verilator lint_on MULTIDRIVEN */
 
   initial begin
     if (USE_INIT_FILE) $readmemh(INIT_FILE, ram, 0, RamDepth - 1);
