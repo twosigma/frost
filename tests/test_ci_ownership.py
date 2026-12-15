@@ -44,6 +44,9 @@ LOCAL = {
         mmu_reach mmu_resident node_reuse_dup_test node_reuse_test_board
         store_fill_bench_board tick_torture
     """.split(),
+    "Synthetic DDR responses for the ECC demand-read diagnostic": [
+        "test_x3_ue_each_ddr_read",
+    ],
     "Performance instrumentation, parameter sweeps and debug reproducers": """
         dma_envelope_lock3 dma_envelope_lock3_big_l2 dma_envelope_lock3_mem30
         dma_envelope_lock4 dma_envelope_lock6 dma_envelope_lock8 dma_test_engine_wide

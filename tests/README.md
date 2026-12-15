@@ -4145,6 +4145,11 @@ same variable.
 `41317470809-test-verilator-10`. It checks fatal writeback twice with a
 20-cycle reset between runs in BRAM, and once in DDR. The Cache management and memory
 errors shard runs this entry alongside `memerr_test`, whose seeds come from the job.
+
+Job C runs `test_memerr_decerr_rd_preserved_retry` with a 510-second
+allowance. It injects a DDR DECERR and checks that the faulting load
+preserves its destination register and retries the fill after MRET.
+Job D takes `vec_fp_exec_v128` from Job C to keep the plans within budget.
 The eviction addresses depend on a CSR result after FENCE.I and on each
 preceding read, so speculative fills cannot warm the eviction set before
 the target store installs.

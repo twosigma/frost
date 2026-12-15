@@ -2414,6 +2414,7 @@
     "store_wbuf",
     "tage_history",
     "tage_predictor",
+    "test_memerr_decerr_rd_preserved_retry",
 
     "tomasulo_b2b_wakeup",
     "tomasulo_coherence",
@@ -2892,6 +2893,7 @@
     "store_wbuf",
     "tage_history",
     "tage_predictor",
+    "test_memerr_decerr_rd_preserved_retry",
 
     "tomasulo_b2b_wakeup",
     "tomasulo_coherence",
